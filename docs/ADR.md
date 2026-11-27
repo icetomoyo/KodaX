@@ -8709,6 +8709,22 @@ Three evals were run before the removal:
   them active would skip the user decision they were waiting for.
 - **Wait for the legacy memory deletion.** The Skill path could be removed on
   its own, and every part of it was dead weight on each run.
+- **List inferred candidates in the index with an unconfirmed mark**, so a
+  later session could use a lesson before it is confirmed. Measured on
+  2026-11-27 (`f308-inferred-r5`, `ac1f93283`: glm-5.3-flash, deepseek-flash
+  and kimi-for-coding, 8 cases × 2 repetitions, $0.06). It was compared with
+  hidden (C) and active at once (E).
+  - On durable lessons the marked arm kept under half of E's lift: right
+    first commands were 8 of 24 hidden, 11 marked and 15 active.
+  - Some models treated the mark as "ignore this": they repeated the old
+    mistake or explored without opening the note.
+  - On the misattributed case the marked arm failed as often as E (3 of 6).
+    The agent did check, but `command -v node` shows the same symptom the
+    wrong note was built on, so the check confirmed it. Checking at use
+    catches a stale fact. It does not catch a wrong explanation of a true
+    symptom.
+  - No spurious lesson did harm in any arm, which differs from the stronger
+    models in r4. So this run does not reopen E against hidden candidates.
 
 ### Consequences
 
@@ -8725,7 +8741,10 @@ Three evals were run before the removal:
   reviewer now score the governed-apply result, not the raw model output.
 - Open, not covered by the evals: long or branching procedures, many stored
   items competing for attention, reworded tasks, and procedures that change
-  across sessions. A later eval of visible-but-marked candidates with
-  citations at use and a change log with rollback is planned. A procedure
-  that needs scripts may become a Skill only from confirmed notes, with
-  execution verified.
+  across sessions. A procedure that needs scripts may become a Skill only
+  from confirmed notes, with execution verified.
+- Inferred notes stay hidden candidates (ADR-076). The follow-up eval of a
+  marked candidate is recorded under Alternatives rejected. With candidates
+  hidden, verify-at-use needs no citation field (notes already carry `why`
+  and `check`), and note revisions kept for 30 days need no change-log
+  surface.
