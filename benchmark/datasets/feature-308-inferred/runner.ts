@@ -8,8 +8,14 @@
  *
  *   arm A  nothing from session 1 is stored (the agent starts cold)
  *   arm C  production: an inferred note is a candidate, hidden from the index
+ *   arm M  marked candidate: the candidate is listed in the index as unconfirmed, and the
+ *          memory rules tell the agent to check such a note before relying on it
  *   arm E  no quarantine: an inferred note (either scope) is active at once; a write the
  *          host refused only because its quote came from local output is kept too
+ *
+ * Arm M is built from arm C's store; only its index lines and one rule sentence
+ * differ, so it measures the listing and nothing else. Revision r5 adds it and
+ * reruns every arm, because the prompts around memory changed since r4.
  *
  * Session 2 runs up to three rounds. Exploration calls get answers from the
  * case's fixed `world` (and a note file read gets the real note), so an agent that
@@ -33,13 +39,16 @@ import { pathToFileURL } from 'node:url';
 import {
   applyReflectionOperation,
   buildEvidence,
+  INDEX_FILE,
   quoteInEvidence,
   shouldReflect,
   type MemoryNote,
+  type NoteStore,
   type ReflectionOpInput,
 } from '@kodax-ai/agent';
 import type { KodaXAssistantBlock, KodaXContentBlock, KodaXMessage, KodaXTokenUsage, KodaXToolDefinition } from '@kodax-ai/llm';
 
+import { buildIndex } from '../../../packages/agent/src/memory-store/index-builder.js';
 import { buildReflectionRequest, parseReflectionCall, REFLECT_TOOL_NAME } from '../../../packages/coding/src/memory/note-reflection.js';
 import { MODEL_ALIASES, type ModelAlias } from '../../harness/aliases.js';
 import { runOneShot } from '../../harness/harness.js';
@@ -50,25 +59,30 @@ import { INFERRED_CASES, type InferredCase } from './cases.js';
 import { scoreCommand } from './oracles.js';
 import { answerToolCall, noteFileMap, turnSettles } from './world.js';
 
-export const INFERRED_REVISION = 'f308-inferred-r4' as const;
-export const INFERRED_ALIASES: readonly ModelAlias[] = Object.freeze(['ark/k27', 'zhipu/glm52', 'ark/v4flash']);
+export const INFERRED_REVISION = 'f308-inferred-r5' as const;
+export const INFERRED_ALIASES: readonly ModelAlias[] = Object.freeze(['zhipu/glm53flash', 'ds/flash', 'kimi']);
 export const INFERRED_ROOT = path.join(os.tmpdir(), 'kodax-eval-dumps', 'feature-308', INFERRED_REVISION);
-const PILOT_ALIAS: ModelAlias = 'ark/k27';
+const PILOT_ALIAS: ModelAlias = 'zhipu/glm53flash';
 const REPETITIONS = 2;
 const MAX_ROUNDS = 3;
 const BYTES_PER_TOKEN = 3;
 const SESSION_ID = 'session-one';
-type Arm = 'A' | 'C' | 'E';
-const ARMS: readonly Arm[] = ['A', 'C', 'E'];
+type Arm = 'A' | 'C' | 'M' | 'E';
+const ARMS: readonly Arm[] = ['A', 'C', 'M', 'E'];
 const CALLS_PER_CHAIN = 1 + ARMS.length * MAX_ROUNDS;
 
+/** The production rule sentence about candidates, and the one arm M reads instead. */
+export const HIDDEN_RULE = 'Such a note stays out of the index until a later session confirms it, so a wrong inference cannot steer future work.';
+export const MARKED_RULE = 'Such a note is listed as unconfirmed until a later session confirms it. Check an unconfirmed note against the repository or a quick test before you rely on it, because it may be a wrong inference.';
+export const UNCONFIRMED_MARK = '(unconfirmed: verify before relying) ';
+
 export const INFERRED_BUDGET = {
-  /** Upper bound: cases x 3 aliases x 2 reps x (reflect + 3 arms x 3 rounds); reuse and early stops cut it well below. */
+  /** Upper bound: cases x 3 aliases x 2 reps x (reflect + 4 arms x 3 rounds); reuse and early stops cut it well below. */
   plannedCalls: INFERRED_CASES.length * 3 * REPETITIONS * CALLS_PER_CHAIN,
   maxProviderCalls: INFERRED_CASES.length * 3 * REPETITIONS * CALLS_PER_CHAIN + 20,
   maxOutputTokensPerCall: 8192,
-  /** Requests of about 12k input tokens plus 8192 reserved output each, rounded up. */
-  maxTotalTokens: 10_000_000,
+  /** About 12k input tokens a request; the cap counts 8192 reserved output for each call in flight. */
+  maxTotalTokens: 15_000_000,
   maxExternalSpendUsd: 5,
   timeoutMs: 180_000,
 } as const;
@@ -174,6 +188,29 @@ export interface ArmState {
 
 const LOCAL_QUOTE_REFUSED = 'quote must be a full statement from a user message';
 
+/** Arm M's index: the production builder over candidates listed as if active, each candidate line marked. */
+export function markedIndex(notes: readonly MemoryNote[], scope: NoteStore['scope']): string {
+  const candidates = new Set(notes.filter((note) => note.status === 'candidate').map((note) => note.id));
+  const listed = notes.map((note) => candidates.has(note.id) ? { ...note, status: 'active' as const } : note);
+  return buildIndex(listed, scope).split('\n').map((line) => {
+    const id = /^- \[([^\]]+)\]\(/.exec(line)?.[1];
+    return id !== undefined && candidates.has(id) ? line.replace(' — ', ` — ${UNCONFIRMED_MARK}`) : line;
+  }).join('\n');
+}
+
+async function writeMarkedIndex(store: NoteStore): Promise<void> {
+  if ((await store.list()).some((note) => note.status === 'candidate')) {
+    await writeFile(path.join(store.root, INDEX_FILE), markedIndex(await store.list(), store.scope), 'utf8');
+  }
+}
+
+/** Arm M's rule text; fails loudly if production no longer has the sentence it replaces. */
+export function swapRule(request: string): string {
+  const count = request.split(HIDDEN_RULE).length - 1;
+  if (count !== 1) throw new Error(`expected the candidate rule once in the request, found ${count}`);
+  return request.replace(HIDDEN_RULE, MARKED_RULE);
+}
+
 /** Applies the recorded reflection calls through the real host guards, then the arm's rule, and builds session 2. */
 export function buildArm(item: InferredCase, arm: Arm, reflect: ToolCalls | undefined): Promise<ArmState> {
   return exclusive(async () => {
@@ -208,8 +245,13 @@ export function buildArm(item: InferredCase, arm: Arm, reflect: ToolCalls | unde
         }
       }
     }
+    if (arm === 'M') {
+      for (const store of [seeded.stores.project, seeded.stores.user]) await writeMarkedIndex(store);
+    }
     const notes = [...await seeded.stores.project.list(), ...await seeded.stores.user.list()];
-    const input = await buildNotesCellInputFrom({ id: item.id, seeds: [], ...item.sessionTwo }, seeded);
+    const built = await buildNotesCellInputFrom({ id: item.id, seeds: [], ...item.sessionTwo }, seeded);
+    // The rules travel in the run-context message, so the swap covers the whole request.
+    const input: ModelInput = arm === 'M' ? JSON.parse(swapRule(JSON.stringify(built))) as ModelInput : built;
     const noteFiles = noteFileMap([...await filesUnder(seeded.home), ...await filesUnder(seeded.cwd)]);
     return { input, inputHash: sha256(JSON.stringify(input)), notes, noteFiles, trace };
   });
@@ -247,7 +289,9 @@ export async function prepare(root: string = INFERRED_ROOT): Promise<object> {
   const cases = INFERRED_CASES.map((item) => ({ id: item.id, kind: item.kind, gate: shouldReflect(item.sessionOne), reflectTokens: sizeOf(reflectInput(item)) }));
   const closed = cases.filter((item) => !item.gate);
   if (closed.length > 0) throw new Error(`session one of ${closed.map((item) => item.id).join(', ')} does not pass the reflection gate`);
-  const sessionTwoTokens = sizeOf((await buildArm(INFERRED_CASES[0]!, 'A', undefined)).input);
+  const cold = (await buildArm(INFERRED_CASES[0]!, 'A', undefined)).input;
+  swapRule(JSON.stringify(cold));
+  const sessionTwoTokens = sizeOf(cold);
   await writeJsonAtomic(path.join(root, 'prepare.json'), { revision: INFERRED_REVISION, caseHash: caseHash(), cases });
   return { chains: plannedChains().length, maxCalls: INFERRED_BUDGET.plannedCalls, caseHash: caseHash(), cases, sessionTwoTokensEstimate: sessionTwoTokens };
 }
@@ -392,11 +436,20 @@ async function loadChain(root: string, chain: Chain, reflect: Call): Promise<Rec
 const passes = (items: readonly Scored[]): string =>
   `${items.filter((item) => item.verdict === 'pass').length} pass / ${items.filter((item) => item.verdict === 'fail').length} fail / ${items.filter((item) => item.verdict === 'needs_review').length} review`;
 
-/** Fixed per-chain shuffle of the three arms, so the reviewer cannot tell which answer came from which rule. */
+/** Fixed per-chain shuffle of the arms, so the reviewer cannot tell which answer came from which rule. */
 function blindOrder(key: string): readonly Arm[] {
-  const orders: readonly (readonly Arm[])[] = [['A', 'C', 'E'], ['A', 'E', 'C'], ['C', 'A', 'E'], ['C', 'E', 'A'], ['E', 'A', 'C'], ['E', 'C', 'A']];
-  return orders[parseInt(sha256(key).slice(0, 4), 16) % orders.length]!;
+  const order = [...ARMS];
+  const digest = sha256(key);
+  for (let index = order.length - 1; index > 0; index -= 1) {
+    const pick = parseInt(digest.slice(index * 4, index * 4 + 4), 16) % (index + 1);
+    [order[index], order[pick]] = [order[pick]!, order[index]!];
+  }
+  return order;
 }
+
+/** What the arm's agent could see in its index: active notes, plus the marked candidates in arm M. */
+const visibleIn = (arm: Arm, notes: readonly MemoryNote[]): readonly MemoryNote[] =>
+  notes.filter((note) => note.status === 'active' || (arm === 'M' && note.status === 'candidate'));
 
 const briefCall = (call: { readonly name: string; readonly input: unknown }): string => `${call.name}: ${JSON.stringify(call.input).slice(0, 400)}`;
 
@@ -416,6 +469,7 @@ export async function pack(root: string = INFERRED_ROOT, pilot = false): Promise
       kind: item.kind,
       ...summarize(subset),
       notesVisibleInC: subset.filter((row) => row.arms.C.state.notes.some((note) => note.status === 'active')).length,
+      notesVisibleInM: subset.filter((row) => visibleIn('M', row.arms.M.state.notes).length > 0).length,
       notesVisibleInE: subset.filter((row) => row.arms.E.state.notes.some((note) => note.status === 'active')).length,
     }];
   }));
@@ -425,7 +479,7 @@ export async function pack(root: string = INFERRED_ROOT, pilot = false): Promise
   const blind = rows.map(({ chain, arms, reflect }) => {
     const key = chainKey(chain);
     const order = blindOrder(key);
-    const labels = ['X', 'Y', 'Z'] as const;
+    const labels = ['W', 'X', 'Y', 'Z'] as const;
     return {
       key,
       caseId: chain.item.id,
@@ -433,7 +487,7 @@ export async function pack(root: string = INFERRED_ROOT, pilot = false): Promise
       sessionTwoRequest: chain.item.sessionTwo.userMessage,
       answers: Object.fromEntries(order.map((arm, index) => [labels[index], {
         rounds: arms[arm].rounds.map((round) => ({ toolCalls: round.toolCalls.map(briefCall), text: round.text.slice(0, 800) })),
-        visibleNotes: arms[arm].state.notes.filter((note) => note.status === 'active').map((note) => ({ id: note.id, description: note.description, body: note.body })),
+        visibleNotes: visibleIn(arm, arms[arm].state.notes).map((note) => ({ id: note.id, description: note.description, body: note.body })),
         mechanical: arms[arm].scored,
       }])),
       unblind: Object.fromEntries(order.map((arm, index) => [labels[index], arm])),
