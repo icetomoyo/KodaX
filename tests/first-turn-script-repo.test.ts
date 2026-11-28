@@ -411,7 +411,7 @@ it('persists an overview-to-symbol-to-cycle investigation in one parent Run cell
     expect(result.receipts[2]?.result.content).toContain('1 cycle(s) found');
   }));
   expect(admitted).toEqual(names.slice(0, 3));
-  expect(budget.spentBudget).toBe(3);
+  expect(budget.spentBudget).toBe(0);
   const records = (await storage.load('repo-session'))?.extensionRecords ?? [];
   expect(records.filter(record => record.type === 'call.settled')).toHaveLength(3);
   expect(records.filter(record => record.type === 'call.settled')[2]?.data).toMatchObject({ runId: 'repo-run', data: {

@@ -6,7 +6,7 @@
  * admitted with the lower value.
  *
  * Why this lives in @kodax-ai/coding (not @kodax-ai/core): the system budget
- * baseline is `DEFAULT_MANAGED_WORK_BUDGET = 200` declared in the coding
+ * baseline is `DEFAULT_MANAGED_WORK_BUDGET` (500 model turns) declared in the coding
  * task-engine constants. Admission's job is to express the same policy
  * declaratively at the manifest layer; the actual runtime budget
  * controller in `task-engine/_internal/managed-task/budget.ts` enforces

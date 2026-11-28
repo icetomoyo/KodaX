@@ -42,7 +42,8 @@ export async function withScriptCells<T>(
   const disposal = new AbortController();
   const signal = AbortSignal.any([disposal.signal, ...[options.abortSignal, ctx.abortSignal]
     .filter((candidate): candidate is AbortSignal => candidate !== undefined)]);
-  const budget = ctx.managedWorkBudget ??= { totalBudget: limits.maxCalls, spentBudget: 0, currentHarness: 'H0_DIRECT' as const };
+  // Leaf calls count against this scope's own call limit. The Run's work budget counts model turns.
+  const budget = { totalBudget: limits.maxCalls, spentBudget: 0, currentHarness: 'H0_DIRECT' as const };
   const records = createExtensionRuntimeSessionController(state);
   let closed = false;
   let busy = false;

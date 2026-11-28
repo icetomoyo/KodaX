@@ -443,7 +443,7 @@ Run 的 Provider 失败，主任务结果继续读取 `runs` 及其 `failureDeta
 | `children[].status`, `children[].startedAt` | running/completed 与首次活动 Unix 毫秒时间 | 当前 Host 完成时通常移除子活动，不保证观察到 completed 过渡帧 |
 | `managedTask?` | managed task 状态事件的显示投影 | 不是第二套 Run 状态机；Run 结束时隐藏实时忙碌提示 |
 | `managedTask.harnessProfile?` | 执行 harness 名称 | 展示来源，不据未知名称猜运行模式 |
-| `managedTask.globalWorkBudget?`, `managedTask.budgetUsage?`, `managedTask.budgetApprovalRequired?` | 执行域提供的工作预算、已用量、需审批事实 | 按该领域预算含义显示，不混作 context token 或费用，不凭布尔值自行批准 |
+| `managedTask.globalWorkBudget?`, `managedTask.budgetUsage?`, `managedTask.budgetApprovalRequired?` | 执行域提供的工作预算、已用量、需审批事实；单位是本次 Run 的模型轮次（含子代理），工具调用不计 | 按该领域预算含义显示，不混作 context token 或费用，不凭布尔值自行批准 |
 | `managedTask.phase?`, `managedTask.workerId?`, `managedTask.workerTitle?` | managed 执行阶段和当前 worker 身份/标题 | phase 是字符串，未知阶段显示通用活动，不能判成功 |
 | `managedTask.breadcrumb?`, `managedTask.expandedBreadcrumb?` | Host 格式化的简短/展开执行路径 | 是展示文本，不是可导航的 Actor ID |
 | `managedTask.round?`, `managedTask.maximumRounds?` | 当前 managed 轮次与轮次上限 | 与 Runner iteration 分开，不相互覆盖 |

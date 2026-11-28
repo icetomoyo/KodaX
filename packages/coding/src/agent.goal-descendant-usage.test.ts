@@ -59,6 +59,13 @@ describe('descendant goal usage on the direct substrate', () => {
     expect(goalUsageSink).toHaveBeenCalledExactlyOnceWith(CALL_USAGE);
   });
 
+  it('charges each child model turn to the inherited work budget', async () => {
+    const managedWorkBudget = { totalBudget: 500, spentBudget: 7, currentHarness: 'H0_DIRECT' as const };
+    await runLeafAgent({ provider: PROVIDER_NAME, reasoningMode: 'off', maxIter: 1,
+      context: { repoIntelligenceMode: 'off', currentAgentId: '/root/child', managedWorkBudget } }, 'inspect');
+    expect(managedWorkBudget.spentBudget).toBe(8);
+  });
+
   it('settles pending descendant tokens with the root call that follows them', async () => {
     let lineage = lineageWithGoal(10_000);
     const binding = buildGoalRuntimeBinding({

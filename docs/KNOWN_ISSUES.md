@@ -47,6 +47,88 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 451: The AMA work-budget dialog counts tool calls, appears near turn 50, and "Stop" does not stop
+
+- Priority: High
+- Status: Resolved
+- Introduced: the managed work budget charged every tool call, script leaf call and Actor turn
+- Created / Resolved: 2026-11-28 / 2026-11-28
+- Fixed: unreleased (after `v0.7.97-rc.5`)
+- Reported by: KodaX Space (SDK client), on `v0.7.97-rc.5`
+
+### Original Problem
+
+Space showed the work-budget dialog at turn 56 of 500, saying
+"181/200 工作单元". Every tool call, every leaf call of a Script cell and
+every Actor turn charged one unit, so a tool-heavy Run reached 90% of the
+200-unit budget long before the 500-turn limit in the status bar. The
+dialog also:
+
+- offered "从第 0/8 轮继续", a handoff-round counter that means nothing to
+  the user;
+- showed the hard-coded English summary "Execution needs additional work
+  budget." as the latest progress in a Chinese dialog;
+- did nothing when the user chose Stop. The Run went on with a flag set.
+
+Without `askUser`, the budget could never grow. Sub-agents and Script cells
+were refused with "budget exhausted" and the model saw only failed tools.
+
+### Resolution
+
+- The work budget counts model turns. The root and every descendant charge
+  one per model turn. Tool calls, Script leaf calls and Actor admission
+  charge nothing. Admission still refuses a new Actor turn once the budget is
+  spent.
+- The default is 500 turns. The dialog appears at 90% (450), and each
+  approval adds 500.
+- The dialog uses one unit: "本次 AMA 运行已用 450/500 轮（含子代理），是否再追加
+  500 轮？" (English for an English task). It has no round counter and no
+  summary.
+- Stop ends the Run with the transcript so far, and the result reports
+  `limitReached`.
+- Without `askUser`, the budget extends silently, so headless Runs never
+  block. The 500-turn runaway fuse of one Runner pass still applies to them.
+- After the user approves more turns, a pass that reaches the 500-turn fuse
+  continues in a fresh pass instead of failing.
+- A Script cell scope keeps its own call ledger of `maxCalls`. It no longer
+  charges or attaches the Run's work budget.
+
+Space should display `managedTask.budgetUsage` / `globalWorkBudget` from the
+managed status event. Those numbers match the dialog. The status-bar
+`turn n/500` is the runaway fuse of one Runner pass.
+
+No LLM-facing text changed. The dialog is user-facing.
+
+Files changed:
+
+- `packages/coding/src/task-engine/_internal/constants.ts`: 500 / 500.
+- `packages/coding/src/task-engine/_internal/managed-task/budget.ts`:
+  `needsMoreWorkBudget`, `requestMoreWorkBudget`, `WorkBudgetStop`.
+- `packages/coding/src/task-engine/runner-driven.ts`: the dialog, Stop, the
+  fuse continuation; tool calls no longer charge.
+- `packages/coding/src/task-engine/_internal/managed-task/llm-adapter.ts`,
+  `packages/coding/src/agent-runtime/run-substrate.ts`: root and descendant
+  turns charge.
+- `packages/coding/src/agent-runtime/actor-runtime.ts`: admission checks
+  without charging.
+- `packages/coding/src/agent-runtime/script/run.ts`: per-scope call ledger.
+
+Tests:
+
+- `runner-driven.work-budget.test.ts` (new): a Run with three tool calls per
+  turn asks only at turn 450, Stop ends it with `limitReached`, approval
+  carries it past the 500-turn fuse, a headless Run extends silently and
+  still stops at the fuse.
+- `budget.test.ts` (new): threshold, Chinese and English wording, headless
+  extension.
+- `agent.goal-descendant-usage.test.ts`, `actor-runtime.test.ts`: a child
+  turn charges one, an Actor spawn charges none.
+- `result-verification.test.ts`: 180 tool calls in one turn do not ask.
+- `tests/first-turn-script-*.test.ts`: Script leaf calls leave the Run
+  budget alone; a cell still stops at its own call limit.
+
+See `docs/test-guides/ISSUE_451_v0.7.97_REGRESSION_GUIDE.md`.
+
 ## Issue 450: A session whose history the provider keeps rejecting is never offered recovery
 
 - Priority: High
@@ -5161,6 +5243,7 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 451 | High | Resolved | The AMA work-budget dialog counts tool calls, appears near turn 50, and "Stop" does not stop | managed work budget | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
 | 450 | High | Resolved | A session whose history the provider keeps rejecting is never offered recovery | session recovery offer | unreleased (after `v0.7.97-rc.4`) | 2026-11-28 | 2026-11-28 |
 | 449 | High | Resolved | An image over the provider's pixel limit blocks every later request in the session | image `read` / history replay; recovery since Issue 335 | unreleased (after `v0.7.97-rc.4`) | 2026-11-28 | 2026-11-28 |
 | 448 | High | Resolved | Windows sandbox setup fails when UAC is approved late, and its failures have no codes | Windows v2 sandbox setup | unreleased (after `v0.7.97-rc.3`) | 2026-11-27 | 2026-11-27 |
@@ -20951,12 +21034,19 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 320 (47 Open including 1 needs-info, 1 ready, 271 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 321 (47 Open including 1 needs-info, 1 ready, 272 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-11-28: Issue 451
+
+- The AMA work budget counts model turns of the Run and its sub-agents:
+  500 by default, asked at 450, +500 per approval. The dialog uses one unit
+  and no English summary, Stop ends the Run, and a headless Run extends
+  silently. Unreleased.
 
 ### 2026-11-28: Issues 449 and 450
 

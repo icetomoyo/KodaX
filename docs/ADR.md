@@ -8381,3 +8381,47 @@ and [DD repeated history rejection](DD.md#repeated-history-rejection-adr-087).
   Issue 335 diagnostic also cannot fix every cause.
 - **Persist the accepted-image and rejection records.** Losing them costs one
   extra rejection, which does not justify a new store.
+
+## ADR-088: The AMA Work Budget Counts Model Turns
+
+**Status**: Accepted (2026-11-28). Unreleased (after `v0.7.97-rc.5`); amends
+ADR-042 item 3.
+
+**Context**: The managed work budget charged one unit per tool call, Script
+leaf call and Actor turn, with a 200-unit default. Users see turns: the
+status bar shows the 500-turn runaway fuse. A tool-heavy Run asked for more
+budget near turn 50, in a unit nobody could relate to (Issue 451). Stop did
+not stop, and a host without `askUser` could never extend the budget, so its
+sub-agents and Script cells failed with "budget exhausted".
+
+**Decision**:
+
+- The budget counts model turns of the Run, including every descendant. Tool
+  calls, Script leaf calls and Actor admission do not charge. Admission still
+  refuses a new Actor turn once the budget is spent.
+- The default is 500. The user is asked at 90%, and each approval adds 500.
+- Stop ends the Run with its transcript and `limitReached`.
+- Without `askUser`, the budget extends silently. The per-pass runaway fuse
+  (500 root turns) remains the backstop for headless Runs.
+- Turns the user approved outrank the fuse: a pass that reaches it continues
+  in a fresh pass while the budget has room.
+- A Script cell scope bounds its leaf calls with its own `maxCalls` ledger.
+
+**Consequences**:
+
+- The dialog and `managedTask.budgetUsage` / `globalWorkBudget` use the same
+  unit. Clients should show those, not the fuse counter.
+- A Run with many sub-agents reaches the budget before its own root turn
+  count does. The dialog says the count includes sub-agents.
+- The number of tool calls in one turn is bounded only by the model and the
+  per-cell Script limit, as for native tools before.
+
+**Rejected alternatives**:
+
+- **Keep counting tool calls with a larger default.** The unit still differs
+  from what the user sees, and tool-dense Runs would still ask early.
+- **A host option for the budget size.** No client needs a different size,
+  and a silent extension already keeps headless Runs unblocked.
+- **Share one Script call ledger across all cells of a Run.** It mixed call
+  and turn units again. The per-cell limit already bounds each cell, and
+  turns bound the number of cells.

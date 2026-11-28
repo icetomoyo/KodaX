@@ -1265,26 +1265,22 @@ function escapeXml(value: string): string {
     .replaceAll('"', '&quot;');
 }
 
+// The budget counts model turns, which each child charges as it runs. Starting
+// a child Turn costs nothing, but no new Turn starts once the turns are used up.
 function managedWorkBudgetPort(
   budget: KodaXManagedWorkBudget,
 ): AgentBudgetPort {
   return {
-    async admit(input) {
-      if (budget.spentBudget + input.units > budget.totalBudget) {
-        return {
-          admitted: false,
-          fact: {
-            code: 'agent_budget_exhausted',
-            retryable: false,
-            reason: `shared root work budget exhausted (${budget.spentBudget}/${budget.totalBudget})`,
-          },
-        };
-      }
-      budget.spentBudget += input.units;
-      return { admitted: true };
-    },
-    async refund() {
-      budget.spentBudget = Math.max(0, budget.spentBudget - 1);
+    async admit() {
+      if (budget.spentBudget < budget.totalBudget) return { admitted: true };
+      return {
+        admitted: false,
+        fact: {
+          code: 'agent_budget_exhausted',
+          retryable: false,
+          reason: `shared root work budget exhausted (${budget.spentBudget}/${budget.totalBudget} model turns)`,
+        },
+      };
     },
     snapshot: () => ({ ...budget }),
   };

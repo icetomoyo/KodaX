@@ -149,6 +149,7 @@ import {
   sanitizeManagedOutputText,
 } from './sanitize.js';
 import type { ContextTokenSnapshotRef } from './compaction.js';
+import { incrementManagedBudgetUsage } from './budget.js';
 import type { TodoStore } from '../../todo-store.js';
 import {
   buildTodoReminderText,
@@ -602,6 +603,8 @@ export function buildRunnerLlmAdapter(
     // Only an explicitly declared specialist profile adds a role constraint.
 
     iterationState.current += 1;
+    // One model turn of the Run; descendants charge theirs in the substrate loop.
+    if (options.context?.managedWorkBudget) incrementManagedBudgetUsage(options.context.managedWorkBudget);
     options.events?.onIterationStart?.(iterationState.current, MAX_ITER_HINT);
 
     // FEATURE_164 (v0.7.41) — mid-iteration yield retired here.

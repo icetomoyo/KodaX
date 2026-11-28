@@ -14,16 +14,13 @@ import {
   buildManagedStatusBudgetFields,
   type ManagedTaskBudgetController,
 } from './budget.js';
-import {
-  DEFAULT_MANAGED_WORK_BUDGET,
-  GLOBAL_WORK_BUDGET_INCREMENT,
-} from '../constants.js';
+import { DEFAULT_MANAGED_WORK_BUDGET } from '../constants.js';
 import type { ObserverBridge } from './types.js';
 
 /**
- * Managed-task work-budget cap, in LLM-turn units. Each role emit + each
- * coding-tool invocation consumes one unit (via `incrementManagedBudgetUsage`);
- * the 90%-utilization extension dialog tops it up on demand.
+ * Managed-task work-budget cap, in model turns. Every LLM turn of the run,
+ * root and descendants alike, consumes one unit; tool calls do not. At 90%
+ * the root asks the user for another `GLOBAL_WORK_BUDGET_INCREMENT` turns.
  *
  * Reasoning single-tracking: the former per-harness tiered Records
  * (`BUDGET_CAP_BY_HARNESS` H0=100/H1=H2=200, `BUDGET_EXTENSION_BY_HARNESS`,
@@ -38,12 +35,6 @@ import type { ObserverBridge } from './types.js';
  * single-cap model.
  */
 export const MANAGED_WORK_BUDGET_CAP = DEFAULT_MANAGED_WORK_BUDGET;
-
-/**
- * Budget granted each time the user approves the 90%-threshold extension
- * dialog. Single constant for the same reason as `MANAGED_WORK_BUDGET_CAP`.
- */
-export const MANAGED_WORK_BUDGET_EXTENSION = GLOBAL_WORK_BUDGET_INCREMENT;
 
 /**
  * Display-name mapping for each role. The REPL UI renders this as the
@@ -64,7 +55,7 @@ const ROLE_TO_TITLE: Record<KodaXTaskRole, string> = {
  * Max-rounds hint for progress reporting only. The Runner.run inner loop caps
  * per-agent tool iterations at `MAX_TOOL_LOOP_ITERATIONS` (20); this value is
  * the role-chain length upper bound rendered as the "round i of N" denominator
- * (and auto-grows by 1 on each approved budget extension). It does NOT cap
+ * and does NOT cap
  * work — the actual ceiling is the LLM loop + budget controller. Collapsed
  * from the per-harness `MAX_ROUNDS_BY_HARNESS` Record (see
  * `MANAGED_WORK_BUDGET_CAP` for the rationale); PLANNED's 8 is the canonical

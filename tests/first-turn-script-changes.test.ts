@@ -321,7 +321,7 @@ it('persists a dependent scope-to-diff task in the parent Run with two leaves an
     expect(result.receipts[1]?.result.content).toBe(baseline);
   }));
   expect(admitted).toEqual(names);
-  expect(budget.spentBudget).toBe(2);
+  expect(budget.spentBudget).toBe(0);
   const records = (await storage.load('changes-session'))?.extensionRecords ?? [];
   const settled = records.filter(record => record.type === 'call.settled');
   expect(settled).toHaveLength(2);

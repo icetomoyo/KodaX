@@ -105,7 +105,7 @@ it('computes from concurrent Host JSON in a production Script cell and reads its
     expect(hostCall).toHaveBeenCalledTimes(2);
     expect(hostCall.mock.calls.map(([, , input]) => input)).toEqual([{ region: 'west' }, { region: 'east' }]);
     expect(executed).toEqual(['measurements.sample-grid', 'measurements.sample-grid', 'write', 'read']);
-    expect(budget.spentBudget).toBe(4);
+    expect(budget.spentBudget).toBe(requests);
     expect(await readFile(join(root, 'summary.json'), 'utf8')).toBe(JSON.stringify(expected));
     const records = (await storage.load('json-session'))?.extensionRecords ?? [];
     const receipts = records.filter(record => record.type === 'call.settled')

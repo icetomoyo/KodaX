@@ -306,7 +306,7 @@ it('settles an admitted insertion on cancellation without committing or executin
     expect(result.scriptCell.receipts).toHaveLength(1);
     expect(result.scriptCell.receipts[0]).toMatchObject({ name: 'insert_after_anchor', result: { isError: true } });
     expect(committing).toHaveBeenCalledTimes(1);
-    expect(budget.spentBudget).toBe(1);
+    expect(budget.spentBudget).toBe(0);
     expect(await readFile(path.join(root, 'value.txt'), 'utf8')).toBe('before');
     expect((await storage.load('script-session'))?.extensionRecords?.at(-1)?.data).toMatchObject({ data: { status: 'cancelled' } });
   } finally { release(); await operation; }
@@ -330,17 +330,24 @@ it('validates cell limits before accepting or persisting its source', async () =
   expect(save).not.toHaveBeenCalled();
 });
 
-it('uses the existing Run work budget instead of creating a second allowance', async () => {
+it('runs leaf calls on a nearly spent Run work budget, which counts model turns', async () => {
   const { options } = await fixture();
   const budget = { totalBudget: 2, spentBudget: 1, currentHarness: 'H0_DIRECT' as const };
   const started = vi.fn();
   const result = await runScriptInvocation({ ...options, context: { ...options.context, managedWorkBudget: budget },
     events: { onToolExecutionStart: started } },
   "await tools.read({path:'value.txt'}); return await tools.read({path:'value.txt'});", limits);
-  expect(started).toHaveBeenCalledTimes(1);
-  expect(budget.spentBudget).toBe(2);
+  expect(started).toHaveBeenCalledTimes(2);
+  expect(budget.spentBudget).toBe(1);
+  expect(result.success).toBe(true);
+});
+
+it('stops a cell at its own call limit', async () => {
+  const { options } = await fixture();
+  const result = await runScriptInvocation(options,
+    "await tools.read({path:'value.txt'}); return await tools.read({path:'value.txt'});", { ...limits, maxCalls: 1 });
   expect(result.success).toBe(false);
-  expect(result.scriptCell.receipts[1]?.result.content).toContain('budget exhausted');
+  expect(result.scriptCell.receipts).toHaveLength(1);
 });
 
 it.each([0, 7])('preserves actual shell exit %i in the durable Run outcome', async exitCode => {

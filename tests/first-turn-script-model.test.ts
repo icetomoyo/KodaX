@@ -272,7 +272,7 @@ it.each([false, true].flatMap(persistedByHost => ['success', 'projected', 'denie
     expect(executed).toEqual(expected);
     expect(results.filter(name => name !== 'script_exec')).toEqual(expected);
     expect(requests).toBe(scenario === 'cancelled' ? 1 : 2);
-    expect(budget.spentBudget).toBe(expected.length - (scenario === 'denied' ? 1 : 0));
+    expect(budget.spentBudget).toBe(requests);
     await expect(readFile(path.join(root, 'blocked.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
     const records = (await storage.load('script-session'))?.extensionRecords ?? [];
     expect(records.filter(record => record.type === 'call.settled')).toHaveLength(expected.length);

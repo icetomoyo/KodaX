@@ -1540,6 +1540,9 @@ async function runSubstrateInContext(
       });
       // CAP-058: user-facing iteration-start event.
       emitIterationStartStep(events, iter, iterationLimit);
+      // A descendant of a managed Run charges each model turn to the root's work budget.
+      const workBudget = options.context?.managedWorkBudget;
+      if (workBudget) workBudget.spentBudget += 1;
 
       const preparedProviderState = await applyProviderPrepareHook({
         provider: turnState.currentProviderName,
