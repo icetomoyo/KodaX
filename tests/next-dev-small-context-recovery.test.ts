@@ -18,7 +18,9 @@ it.each([32_768, 65_536])('keeps paged and owned evidence recoverable across Run
   const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-next-small-context-'));
   const imagePath = path.join(root, 'source.png');
   const textPath = path.join(root, 'evidence.txt');
-  const png = await new Jimp({ width: 2, height: 2, color: 0x00ff00ff }).getBuffer('image/png');
+  // 1,125,000 px estimates at the former flat 1500 tokens (ADR-090), so 24 single-view siblings
+  // still exceed the shared visual batch bound together.
+  const png = await new Jimp({ width: 1500, height: 750, color: 0x00ff00ff }).getBuffer('image/png');
   const line = Array.from({ length: 16_000 }, (_, index) => `entry-${index}:🙂;`).join('');
   const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
   await writeFile(imagePath, png); await writeFile(textPath, line);
