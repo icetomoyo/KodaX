@@ -10,7 +10,7 @@ import type {
   KodaXTaskResultMetadata,
   KodaXToolResultContentItem,
 } from '@kodax-ai/llm';
-import { KodaXContextOverflowError, mapLegacyReasoningModeToEffortIntent, withPreparedImageHistory } from '@kodax-ai/llm';
+import { KodaXContextOverflowError, mapLegacyReasoningModeToEffortIntent, setImagePixelCap, withPreparedImageHistory } from '@kodax-ai/llm';
 import { createVisualOutputReservations } from './visual-output-reservations.js';
 import { bindVisualObservationAdmission, isSessionVisualObservationOwner } from '../media/visual-owner.js';
 import type {
@@ -1693,7 +1693,6 @@ async function runManagedTaskViaRunnerInner(
       budget,
       plan,
       entries: entriesRef.items,
-      degradedContinue: degradedContinueRef.current,
       taskId,
       extraArtifacts: skillArtifactsRef.current,
       rawRoutingDecision,
@@ -1765,7 +1764,6 @@ async function runManagedTaskViaRunnerInner(
   observer.preflight();
 
   const planRef = { current: plan };
-  const degradedContinueRef: { current: boolean } = { current: false };
   const tokenStateRef: { current: RunnerAdapterTokenState } = {
     current: { totalTokens: 0, source: 'estimate' },
   };
@@ -2709,7 +2707,6 @@ async function runManagedTaskViaRunnerInner(
       if (asking) observer.notifyBudgetApprovalRequest();
       try {
         if (await requestMoreWorkBudget(options.events, budget, prompt) === 'denied') {
-          degradedContinueRef.current = true;
           // The user chose to stop: end the Run with the transcript so far.
           throw new WorkBudgetStop(turnCtx.transcript);
         }
@@ -2928,7 +2925,10 @@ async function runManagedTaskViaRunnerInner(
       let imageProviderName = options.provider ?? 'anthropic';
       let prepareImages = !adapterOverride
         && resolveProvider(imageProviderName).getCapabilityProfile().transport === 'native-api';
-      return await withPreparedImageHistory(() => runWithIdleYield({
+      return await withPreparedImageHistory(() => {
+        // The first context check runs before any model call sets the cap (ADR-090).
+        setImagePixelCap(resolveProvider(imageProviderName).getModelDescriptor(options.modelOverride ?? options.model)?.imagePixelCap);
+        return runWithIdleYield({
     initialAgent: entryAgent,
     initialInput: runnerInput,
     runOnce,
@@ -3045,7 +3045,8 @@ async function runManagedTaskViaRunnerInner(
     // completions. Keep the generic wrapper's defensive default for other
     // callers, but do not turn it into a task-wide ceiling here.
     maxIterations: MANAGED_TASK_IDLE_YIELD_ITERATIONS,
-      }), options.abortSignal, () => {
+      });
+      }, options.abortSignal, () => {
         const providerName = options.provider ?? 'anthropic';
         if (providerName !== imageProviderName) {
           imageProviderName = providerName;
@@ -3109,7 +3110,6 @@ async function runManagedTaskViaRunnerInner(
     budget,
     plan,
     entries: entriesRef.items,
-    degradedContinue: degradedContinueRef.current,
     taskId,
     extraArtifacts: skillArtifactsRef.current,
     rawRoutingDecision,

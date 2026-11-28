@@ -207,8 +207,9 @@ compaction had come late.
 - The size is the one the run serialized for the block; no file is read.
   Unknown sizes keep 1500.
 - The run sets the cap from its model at start and on every turn, before
-  the compaction check. `estimateTokens` caches only text per message, so a
-  later size or a model switch applies at once.
+  the compaction check: `run-substrate` for a direct run; for AMA, the Run
+  start and each model call in the managed adapter. `estimateTokens` caches
+  only text per message, so a later size or a model switch applies at once.
 - `visual_inspect` reserves each view by its output size, and
   `visual_observe` reserves a 2000 × 2000 frame before capture.
 - The notice reads "Context auto-compacted (was ~413k tokens, now ~119k)"
@@ -226,7 +227,10 @@ Files changed:
   `provider-capabilities.json`, `custom-provider.ts`: `imagePixelCap`.
 - `packages/agent/src/tokenizer.ts`: per-message text cache, per-call image
   cost.
-- `packages/coding/src/agent-runtime/run-substrate.ts`: the cap per turn.
+- `packages/coding/src/agent-runtime/run-substrate.ts`,
+  `packages/coding/src/task-engine/runner-driven.ts`,
+  `packages/coding/src/task-engine/_internal/managed-task/llm-adapter.ts`:
+  the cap per turn.
 - `packages/agent/src/media/visual-tools.ts`,
   `packages/coding/src/media/visual-environment.ts`: reservations.
 - `src/session-view-notices.ts`, `packages/repl/src/ui/InkREPL.tsx`: the
@@ -244,6 +248,8 @@ Tests:
 - `visual-tools.test.ts`, `visual-environment.test.ts`: reservations follow
   the view size and the model cap.
 - `sdk-client.observe.test.ts`: the notice shows both sizes.
+- `runner-driven.test.ts`: an AMA model call prices images by the model's
+  cap.
 
 See `docs/test-guides/ISSUE_452_v0.7.97_REGRESSION_GUIDE.md`.
 
@@ -21243,6 +21249,15 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-11-28: Review follow-ups for Issues 451, 452, 453 and 454
+
+- 452: AMA Runs set the model's pixel cap too; the first fix set it only on
+  the direct run path.
+- 451: a user's Stop no longer marks the Run `degradedContinue`.
+- 453: the oversized-frame replacement moved to
+  `src/runtime-daemon/oversize-frame.ts`.
+- 454: text that only starts like a data URL stays in the record.
 
 ### 2026-11-28: Issue 454
 

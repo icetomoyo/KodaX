@@ -2641,7 +2641,10 @@ export interface KodaXResult {
   usage?: KodaXTokenUsage;
   /** Best-known execution total across fallback attempts; component usage may be incomplete. */
   totalTokensUsed?: number;
-  /** Serializable runtime-owned session state for host-owned persistence. */
+  /**
+   * Serializable runtime-owned session state for host-owned persistence. Returned by a direct
+   * `runKodaX`; Runtime Run results (`runs.await`, Run handles) leave it out (ADR-089).
+   */
   runtimeSessionSnapshot?: KodaXRuntimeSessionSnapshot;
   /**
    * FEATURE_076: artifact ledger pre-extracted before round-boundary reshape.

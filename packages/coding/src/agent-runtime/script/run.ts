@@ -7,7 +7,8 @@ import { snapshotRuntimeSessionState, type RuntimeSessionState } from '../runtim
 import { createScriptPilot } from './pilot.js';
 import { validateScriptCell, type ScriptCellLimits, type ScriptCellResult, type ScriptCellScope } from './cell.js';
 
-const INLINE_BASE64 = /^data:([^;,]*)(?:;[^;,]*)*;base64,/i;
+// The whole string must be the data URL; text that only starts like one is content.
+const INLINE_BASE64 = /^data:([^;,]*)(?:;[^;,]*)*;base64,([A-Za-z0-9+/_-]*={0,2})$/i;
 
 /**
  * A call record keeps a hash in place of an inline base64 data URL. Nothing reads the bytes back:
@@ -17,7 +18,7 @@ function omitInlineBase64(_key: string, value: unknown): unknown {
   if (typeof value !== 'string') return value;
   const match = INLINE_BASE64.exec(value);
   if (!match) return value;
-  const bytes = Buffer.from(value.slice(match[0].length), 'base64');
+  const bytes = Buffer.from(match[2]!, 'base64');
   return `[omitted ${match[1] || 'data'};base64: ${bytes.length} bytes, sha256 ${createHash('sha256').update(bytes).digest('hex')}]`;
 }
 

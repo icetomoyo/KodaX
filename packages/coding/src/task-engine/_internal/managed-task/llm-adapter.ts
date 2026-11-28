@@ -52,6 +52,7 @@ import {
   classifyStopReason,
   resolvePromptCacheDisabled,
   resolveWireEffort,
+  setImagePixelCap,
   withProviderRequestCredential,
 } from '@kodax-ai/llm';
 import {
@@ -679,6 +680,8 @@ export function buildRunnerLlmAdapter(
       );
     } else {
       const provider = resolveProvider(options.provider ?? 'anthropic');
+      // Image estimates in this call follow the model it goes to (ADR-090).
+      setImagePixelCap(provider.getModelDescriptor(activeModel)?.imagePixelCap);
       const availableToolDefinitions = assembledTools;
       const schemaContextWindow = contextTokenSnapshotRef?.contextWindow
         ?? contextTokenSnapshotRef?.current?.capacityWindow ?? contextBudgetCatalogs?.contextWindow;

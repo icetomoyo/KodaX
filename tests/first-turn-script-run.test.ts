@@ -133,6 +133,8 @@ it('keeps an inline base64 image out of the Session records while the tool still
   const { storage, options } = await fixture();
   const payload = Buffer.alloc(48 * 1024, 7).toString('base64');
   const image = `data:image/jpeg;base64,${payload}`;
+  // Text that merely starts like a data URL is content, not an inline image.
+  const caption = 'data:text/plain;base64,aGk= is how the logo starts';
   const received: unknown[] = [];
   const extensionRuntime: ExtensionRuntimeContract = {
     listRunTools: () => [{ name: 'host_artifact', description: 'Artifact fixture', capabilityId: 'fixture:artifact',
@@ -144,13 +146,14 @@ it('keeps an inline base64 image out of the Session records while the tool still
     getCapabilityPromptContext: async () => undefined,
   };
   const result = await runScriptInvocation({ ...options, extensionRuntime },
-    `return await tools.host_artifact({ kind: 'image', content: ${JSON.stringify(image)} });`, limits);
+    `return await tools.host_artifact({ kind: ${JSON.stringify(caption)}, content: ${JSON.stringify(image)} });`, limits);
   expect(result.success, result.scriptCell.error).toBe(true);
   expect(received).toEqual([expect.objectContaining({ content: image })]);
   const records = (await storage.load('script-session'))?.extensionRecords ?? [];
   expect(records.filter(record => record.type === 'call.settled')).toHaveLength(1);
   const calls = JSON.stringify(records.filter(record => record.type.startsWith('call.')));
   expect(calls).not.toContain(payload.slice(0, 256));
+  expect(calls).toContain(caption);
   expect(calls).toContain(`[omitted image/jpeg;base64: ${48 * 1024} bytes, sha256 ${createHash('sha256').update(Buffer.alloc(48 * 1024, 7)).digest('hex')}]`);
 });
 

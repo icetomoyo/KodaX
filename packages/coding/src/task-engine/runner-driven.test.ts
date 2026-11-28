@@ -1550,6 +1550,39 @@ describe('buildRunnerLlmAdapter — max_tokens escalation (FEATURE_085 Scout par
     };
   }
 
+  it('prices images by the current model pixel cap during an AMA model call', async () => {
+    const llm = await import('@kodax-ai/llm');
+    const observed: number[] = [];
+    class Capped extends KodaXBaseProviderRef {
+      readonly name = ESCALATION_PROVIDER_NAME;
+      readonly supportsThinking = false;
+      protected readonly config = {
+        apiKeyEnv: ESCALATION_PROVIDER_API_KEY_ENV,
+        model: 'capped',
+        supportsThinking: false,
+        reasoningCapability: 'prompt-only' as const,
+        maxOutputTokens: 32_000,
+      };
+      override getModelDescriptor(modelId?: string): import('@kodax-ai/llm').KodaXModelDescriptor | undefined {
+        return { ...super.getModelDescriptor(modelId), id: 'capped', imagePixelCap: 6_100_000 };
+      }
+      async stream(): Promise<KodaXStreamResult> {
+        observed.push(llm.estimateImageTokensForSize(4000, 3000));
+        return { textBlocks: [{ type: 'text', text: 'done' }], toolBlocks: [], thinkingBlocks: [], stopReason: 'end_turn' };
+      }
+    }
+    process.env[ESCALATION_PROVIDER_API_KEY_ENV] = 'test-key';
+    registerModelProviderFn(ESCALATION_PROVIDER_NAME, () => new Capped());
+
+    const adapter = buildRunnerLlmAdapter(makeAdapterOptions());
+    await llm.withPreparedImageHistory(() => adapter(
+      [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Look.' }],
+      { name: 'worker', instructions: '' },
+    ));
+
+    expect(observed).toEqual([Math.ceil(6_100_000 / 750)]);
+  });
+
   it('removes volatile oversized-input artifacts when a managed run settles', async () => {
     let artifactPath: string | undefined;
     class Scripted extends KodaXBaseProviderRef {
