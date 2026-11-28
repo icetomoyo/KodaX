@@ -11,16 +11,16 @@
 
 | Item | Value |
 |---|---|
-| Current released version | `v0.7.97-rc.5` (Git tag); `v0.7.96` remains the last stable release |
-| Current package version | `@kodax-ai/kodax@0.7.97-rc.5`; npm `rc` is `0.7.97-rc.4` (published 2026-11-28T01:10:35Z); rc.5 npm publication remains a manual maintainer step |
+| Current released version | `v0.7.97-rc.6` (Git tag); `v0.7.96` remains the last stable release |
+| Current package version | `@kodax-ai/kodax@0.7.97-rc.6`; npm `rc` is `0.7.97-rc.5` (published 2026-11-28T09:05:43Z); rc.6 npm publication remains a manual maintainer step |
 | Workspace baseline | `llm / agent / coding / repl` 4 core packages + private optional `artifacts` source workspace; one public npm package |
 | Released implementation | [FEATURE_301 v0.7.97](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) — managed Artifact SDK and PPT review loop, released in `v0.7.97-alpha.4` and extended with the unified Artifact SDK in `v0.7.97-alpha.5`; [FEATURE_298 v0.7.97](features/v0.7.97.md#feature_298-product-host-and-client-contract-simplification) — unified product Host and client contract, T01–T56 implemented, released through `v0.7.97-alpha.3` and extended with startup streamlining, Session recency ordering, draft admission, concurrent-launch recovery and shared-Session Host ownership resolution through `v0.7.97-alpha.7`; [FEATURE_299 v0.7.96](features/v0.7.96.md#feature_299-unified-stop-full-access-and-extension-execution-contracts) remains stable through `v0.7.96` |
 | Result review | Main-agent evidence checks + universal visual-review skill; verifier retirement released in alpha.4; missing visual capabilities remain unverified; [design](ADR.md#verification-responsibility-and-tradeoffs) |
 | Artifact distribution revision | `2026-10-18` — one `@kodax-ai/kodax` npm package; four `/artifacts` subpaths and resources staged in the main tarball; local implementation, not yet published |
 | Current Artifact SDK additions | Unified visual evidence SDK and format backends released in `v0.7.97-alpha.5`: nine public operations, PDF/image/SVG/DOCX evidence, local HTML/SMIL capture and same-Host PNG reads; [support and limits](ARTIFACT_SDK.md) |
-| Current development | `v0.7.97-rc.5` request image limits and session recovery for a rejected history — requests scale images over 8000 px on a side while the file and the transcript keep the original; on a 400, 413 or 422 that is not about the account, the images a model never accepted are retried at 2000 px and then omitted with the provider's reason, without a model call (Issue 449); when the same content rejection ends two Runs of a session, the REPL suggests `/recover` and the Host reports `failureDetail.historyRejected` (Issue 450, ADR-087); the CLI bundle ceiling is a regression tripwire of the largest release CLI build plus 64 KiB, 5 MiB + 9 KiB (ADR-086); the licence text is KAI-FCL 1.1 and `npm run release` publishes the CI-built tarball; [release preparation](release.md#v0797-rc5-release-preparation). On top of the rc.4 Windows sandbox setup consent repair, the rc.3 MCP detail on demand, PowerShell-free Windows sandbox helper, per-fix writer lanes and temporal artifact evidence. Cross-platform manual acceptance, installed Space/SDK acceptance, the Space dependency bump and the original slow first resume after rebuild remain open; Issue 395's intermittent failure cause and Issue 394's whole-task non-inferiority remain unproven. |
+| Current development | `v0.7.97-rc.6` work budget, image token estimates, oversized daemon frames and Script call records — the AMA work budget counts model turns of the Run and its sub-agents, 500 by default, asked at 450, and Stop on the dialog ends the Run (Issue 451, ADR-088); an image costs `ceil(min(width × height, cap) / 750)` tokens for the size sent, with a 6.1 MP cap on GLM models and `imagePixelCap` on custom provider models (Issue 452, ADR-090); a Runtime Run result leaves out `runtimeSessionSnapshot` and a daemon frame over 8 MiB fails only its own request with `response_too_large` (Issue 453, ADR-089); a Script call record keeps a size and hash in place of an inline base64 data URL (Issue 454); [release preparation](release.md#v0797-rc6-release-preparation). On top of the rc.5 request image limits and session recovery for a rejected history, the rc.4 Windows sandbox setup consent repair and the rc.3 MCP detail on demand. Cross-platform manual acceptance, installed Space/SDK acceptance, the Space dependency bump and the original slow first resume after rebuild remain open; Issue 395's intermittent failure cause and Issue 394's whole-task non-inferiority remain unproven. |
 | Visual harness implementation | P3/P4/P5/P6 implemented within declared scope and released in `v0.7.97-beta.5` through the next-dev integration; [final ID/receipt contract delivery](designs/visual-harness-id-contract-delivery-2026-10-30.md). P7 task-value evaluation concluded **mixed; net task-quality/token value unproven**, against optimized pre-visual 1826cc22; [final review and limits](designs/visual-harness-current-version-closure-2026-10-30.md). The 2026-10-29 plan's "not executed" state and old r3 single-response results are historical, not the current outcome. Historical default suite 18,094 passed / 0 failed; earlier failures and unlocated causes remain recorded; [mainline integration acceptance](designs/next-dev-integration-execution-2026-11-09.md). No new feature ID/version assigned |
-| Roadmap updated | `2026-11-28` — rc.5 prepared on top of the npm-published rc.4 with request image limits and session recovery for a rejected history (Issues 449-450, ADR-087), the CLI bundle tripwire (ADR-086), KAI-FCL 1.1 and `npm run release`; rc.4 published with the Windows sandbox setup consent repair; FEATURE_300 remains Planned |
+| Roadmap updated | `2026-11-29` — rc.6 prepared on top of the npm-published rc.5 with the model-turn work budget (Issue 451, ADR-088), size-based image token estimates (Issue 452, ADR-090), snapshot-free Run results and per-request oversized-frame errors (Issue 453, ADR-089) and hashed Script call records (Issue 454); rc.5 published with request image limits and session recovery for a rejected history; FEATURE_300 remains Planned |
 | Artifact SDK | `2026-10-15` — complete preparation/evidence-read SDK and existing Host bridge shipped in `v0.7.97-alpha.5`; PDF/image/SVG, candidate DOCX, local HTML/SMIL backends; bundle acceptance requires prepared Chromium; [actual contract/support](ARTIFACT_SDK.md), [design](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) |
 | Total tracked features | `96` |
 | InProgress | `3` |
@@ -555,6 +555,37 @@ Final frozen package **80** and historical/real-alpha.11 Host gates **4** passed
 and build fingerprints remained unchanged throughout. See the J guide for exact checkpoints.
 Space stays independently at `da531f0a`; its historical I counts do not certify a newly paired
 Space build. No push/publication.
+
+## v0.7.97-rc.6 Release Record
+
+`v0.7.97-rc.6` is the sixth release candidate of the v0.7.97 line: the
+work budget, image token estimates, oversized daemon frames and Script
+call records (Issues 451-454, ADR-088, ADR-089, ADR-090). The AMA work
+budget counts model turns of the Run and its sub-agents instead of tool
+calls, Script leaf calls and Actor turns: 500 by default, asked at 450,
+500 more per approval. Stop on the dialog ends the Run with its
+transcript, and a Run without `askUser` extends the budget silently
+instead of failing its sub-agents or Script cells. An image costs
+`ceil(min(width × height, cap) / 750)` tokens for the size the Run sent;
+GLM models declare a 6.1 MP cap, other models use 1.15 MP, custom
+provider models may set `imagePixelCap`, and the compaction notice shows
+the sizes before and after. A Runtime Run result leaves out
+`runtimeSessionSnapshot`, which had copied every extension record of the
+Session and pushed a `run.await` result past the 8 MiB frame limit. The
+Host now measures each frame: an oversized response fails only its own
+request with `response_too_large`, an oversized `session.view` becomes
+`status: interrupted`, and another subscription notification becomes
+`subscription.error`; before, the client dropped the connection and
+reconnected in a loop. A Script call record keeps a size and hash in
+place of a string that is a whole base64 data URL, while the tool still
+receives the full image. The CI/Release in-place upgrade gate now pins
+the published rc.5 tarball. Every v0.7.96 stable and v0.7.97-alpha.1
+through rc.5 client contract is retained; Runtime Run results drop
+`runtimeSessionSnapshot`, and the public `degradedContinue` field is
+deprecated and never set. The changes are listed in the
+[CHANGELOG](../CHANGELOG.md). Cross-platform manual acceptance, installed
+Space/SDK acceptance, the Space dependency bump and npm publication
+remain manual maintainer steps.
 
 ## v0.7.97-rc.5 Release Record
 
