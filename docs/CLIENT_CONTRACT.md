@@ -315,6 +315,10 @@ Host 超时或 Stop 结算后才到达的回调异常不能改写结果。未回
 
 `runs.stop` 的 `accepted` 仅表示本次创建了持久 Stop 请求；返回的 state/outcome/phase 与 Run 真实终态分别解释。`runs.await` 的 `phase: 'unknown'` 表示终态无法确认，例如终态持久化失败；连接可能仍然健康。Host 能力 `actorSettlementConvergence:3` 起，Actor 结算无法确认的 Run 不再停在 unknown，而是以 `failed` + `actor_settlement_not_persisted` + `effectOutcome: 'unknown'` 结束；此后该 Session 保持隔离，`runs.start` 被拒绝，直到 Host 在后台修复或重新接管 Actor 树（无需重启）；只有写盘或隔离前的工具调用永不返回时才需重启 Host；隔离中的 Session 不阻止 Host 停止，preflight 不把它的 Actor turn 计为阻塞项；已请求 Stop 的 Run 或 Workflow 即使执行体不返回也不计为阻塞项，Host 退出后由下一个 Host 标为 `interrupted`。隔离期间 `sessions.load`、`sessions.list` 和会话视图的 `session` 带 `recovery: { state, since, code }`，修复完成后整个字段消失，视图随之更新。`state` 是 `recovering`，进入隔离 10 分钟后变成 `stalled`：后台修复仍在重试，但可能需要人来看；不认识的值按 `recovering` 处理。`since` 是进入隔离的 ISO 时间，只记在内存里，Host 重启后重新计。客户端应显示为“已停止，会话恢复中”，不是模型错误，详见 [SDK 迁移指南](SDK_MIGRATION.md#beta11-之后actor-结算收敛-v3随-v0797-beta12-发布)。它绝不是成功或取消，也不保证重新连接可以解决。传输失败通常使在途 Promise reject，应与 unknown 分开处理并保留 error 原因。phase 当前是字符串类型，UI 必须保留未知值的安全显示，不能把不认识的状态当成功。结果中的 error 是错误文本，不能通过是否存在 result 单独推断成功。
 
+`runs.await` 和 Run 句柄的 `result` 不含 `runtimeSessionSnapshot`：Host 在 Run 结算前已把会话状态（扩展状态与扩展记录）写入 Session，需要时从 Session 读取。直接调用 `runKodaX` 的结果仍带该字段。
+
+单个 daemon 帧上限为 8 MiB。响应超过上限时，Host 只让该请求失败，错误码为 `response_too_large`，`data` 为 `{ method, bytes, limit, fields }`，`fields` 是最大的若干字段（最多三层，如 `result.messages`）的字节数，按从大到小排列；连接及其他请求不受影响，Run 状态仍可用 `runs.read` 读取。客户端不应重试同一请求，需要正文时读 Session。通知超过上限时：`session.view` 改发 `status: interrupted`，观察者保留当前视图，下一帧可容纳的视图恢复 live；其他订阅通知改发 `subscription.error`，订阅按既有规则从快照重建；其余通知丢弃。每次替换都记录诊断 `runtime.daemon.transport`，含方法名、字节数和 `fields`。`v0.7.97-alpha.1` 之前的 SDK 不认识 `subscription.error`，会断开连接，与以前遇到超限帧时相同；不认识 `response_too_large` 的 SDK 无法把错误对应到请求，该请求会一直等待，但连接不再循环重连。
+
 delivery 的队列行为如下；空 queue 不能证明所有已知输入已经交付。
 
 | delivery | 行为与确认 |
@@ -454,7 +458,7 @@ Run 的 Provider 失败，主任务结果继续读取 `runs` 及其 `failureDeta
 | `children[].status`, `children[].startedAt` | running/completed 与首次活动 Unix 毫秒时间 | 当前 Host 完成时通常移除子活动，不保证观察到 completed 过渡帧 |
 | `managedTask?` | managed task 状态事件的显示投影 | 不是第二套 Run 状态机；Run 结束时隐藏实时忙碌提示 |
 | `managedTask.harnessProfile?` | 执行 harness 名称 | 展示来源，不据未知名称猜运行模式 |
-| `managedTask.globalWorkBudget?`, `managedTask.budgetUsage?`, `managedTask.budgetApprovalRequired?` | 执行域提供的工作预算、已用量、需审批事实 | 按该领域预算含义显示，不混作 context token 或费用，不凭布尔值自行批准 |
+| `managedTask.globalWorkBudget?`, `managedTask.budgetUsage?`, `managedTask.budgetApprovalRequired?` | 执行域提供的工作预算、已用量、需审批事实；单位是本次 Run 的模型轮次（含子代理），工具调用不计 | 按该领域预算含义显示，不混作 context token 或费用，不凭布尔值自行批准 |
 | `managedTask.phase?`, `managedTask.workerId?`, `managedTask.workerTitle?` | managed 执行阶段和当前 worker 身份/标题 | phase 是字符串，未知阶段显示通用活动，不能判成功 |
 | `managedTask.breadcrumb?`, `managedTask.expandedBreadcrumb?` | Host 格式化的简短/展开执行路径 | 是展示文本，不是可导航的 Actor ID |
 | `managedTask.round?`, `managedTask.maximumRounds?` | 当前 managed 轮次与轮次上限 | 与 Runner iteration 分开，不相互覆盖 |
@@ -477,6 +481,8 @@ Run 的 Provider 失败，主任务结果继续读取 `runs` 及其 `failureDeta
 | 冻结/空闲状态 | Ink 冻结浏览停用实时 managed/iteration/compacting 的活动投影，使用冻结显示状态；终态后不因残留 activity 继续显示忙碌。未知数值用“—”或省略，未知状态显示通用文字，不补 0、不默认 success |
 
 顶层 contextBudget 描述当前选择的有效配置，空闲时不能冒充某次请求的最终容量。activity.contextBudget 来自既有执行预算事件，保留执行器实际使用的 compaction.triggerTokens/physicalCapacityTokens、reservedResponseTokens 和 reservedMemoryTokens；managed 根执行的 reservedMemoryTokens 为 0，worker 的预算沿自己的上下文发出，不能套用父预留。物理容量包含执行器既有安全余量；当前上下文计数包含其 system/tool envelope，客户端不重算阈值。这里的响应预留属于压缩准入策略，不能当作之后每次 Provider 请求实际 max_tokens 的不可变凭证。
+
+自动压缩完成后，视图追加一条 info 项，文本为 `Context auto-compacted (was ~413k tokens, now ~119k)`。was 是压缩前下一次请求的估算，已包含刚加入的工具结果；now 是压缩后的估算。执行器每次压缩都先发送压缩统计；缺少统计时退回旧文本 `Context auto-compacted (was ~Nk tokens)`。按文本解析的客户端应同时接受两种格式；压缩后的数值也可从 `activity.context.tokenCount` 读取。
 
 产品 Ink 在运行时优先使用匹配 scope 的执行预算，未知 worker 预算只显示数量与归属；空闲使用父配置窗口。最终阈值未知时不显示推算的压力颜色。配置预留、上下文占用与 usage 不混算。独立嵌入 REPL 保留本地配置解析路径。压缩常开，没有新增可写开关。
 
@@ -559,9 +565,18 @@ Space 的注册和调用前检查由 Space 单独接入。
 源扫描不完整时，已发现的技能继续可用；缺失目标不能被断言为不存在，须返回
 注册表不可用。修复来源后重新发现会更新该事实；可选来源缺失不算扫描失败。
 
+`failureDetail.historyRejected: true` 表示同一 Session 的上一个 Run 也以同一
+Provider、同一模型、同一状态（400/413/422，非账号或配额错误）的内容拒绝结束，
+且该 Session 已有回答过的轮次，因此历史很可能是原因。客户端可以提示用户用
+`sessions.recoverSession` 从安全摘要派生新 Session 继续；Host 不自动改动任何东西。
+成功的 Run 会清除该记录；记录只在 Host 内存中，Host 重启后需要再失败两次。
+已结算 Run 的该字段跨重启保留。字段缺失不代表历史无害。
+
 以 `failed` 结束且带 `failureDetail` 的 Run，会在会话视图追加并保存一条 `type: 'error'` 项：`sourceRunId` 为该 Run，`text` 等于 `failureDetail.safeMessage`，`afterInputId` 为该 Run 最后交付的输入，因此重开会话后失败仍位于对应输入之后。`cancelled`/`interrupted` 不追加。Provider 用尽恢复后，视图不再写入命令行版“输入 continue/stop”提示；SDK 不处理这两个指令，失败由上述错误项说明。客户端按 `sourceRunId` 是否为当前 Run 决定是否补充 `failureDetail` 详情。
 
 常见边界包括 conflict（意图或 revision 冲突）、not_found、permission_denied、unauthorized、version_incompatible/client_upgrade_required、resync_required/data_changed、runtime_changed、observation_invalidated 和读取超时/取消。不要将这些错误统一吞为“没有数据”或“已完成”。具体码以 [daemon protocol](../src/runtime-daemon/protocol.ts) 及执行域为准，当前协议码表不是纯产品 SDK 的穷尽错误类型。Runtime 自己命名的失败码经 daemon 转成客户端可处理的协议码，原码放在 data 里：冲突类在 `data.conflict`，其余在 `data.reason`。例如 Session 在后台修复 Actor 结算期间，`runs.start` 和 `inputs.submit` 报告 `conflict`，`data.conflict` 为 `actor_settlement_not_persisted` 或 `actor_settlement_retrying`，修复完成后重试即可；隔离超过 10 分钟后，`runs.start` 的 `data.conflict` 改为 `recovery_stalled`，修复成功后同样可以重试；以前 daemon 报告的是 `internal_error`。读取或操作一个不存在的 Session 或 Run 报告 `not_found`；这两种情况以前有的路径报告的是 `internal_error`。
+
+Windows 本机 Host 启动失败时，`daemon_startup_failed` 的 `reason` 若为 `native_artifact_removed_after_provision`，表示 KodaX 刚写入的原生组件随即被删除，通常是 Windows Defender 等安全软件隔离了它。该错误 `retryable` 为 `false`，自动重试只会再次被隔离；客户端应提示用户从隔离区恢复或把 `%LOCALAPPDATA%\KodaXNativeArtifactsV3` 加入排除项后重启。错误消息以 `[native_artifact_removed_after_provision]` 开头，原始错误保留在 `cause`。
 
 普通产品消费者将错误视为 unknown，收窄后展示错误消息；不需要导入底层诊断错误类。低层 Node 宿主可从 `/runtime` 导入既有 `RuntimeDaemonCapabilityUpgradeError`：其 code 为 `daemon_capability_upgrade_required`，包含 capability、recoverable、restartRequired 和可选 preflight。例如构建或旧启动器问题可标为 runtimeBuild/launcherBuild；应展示具体原因，不据这些字符串构建 UI 业务能力矩阵。recoverable/restartRequired 不授权强停忙碌 Host，也不意味着可以自动重试所有操作。该类不从 `/client` 导出，不属于纯数据契约，也不覆盖全部连接/执行错误。
 

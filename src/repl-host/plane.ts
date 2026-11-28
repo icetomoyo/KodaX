@@ -63,7 +63,12 @@ export function toRoundOutcome(run: HostRun): ClientRoundOutcome {
   }
   if (status === 'failed' || status === 'unknown') {
     const why = run.outcome?.failure?.safeMessage ?? run.outcome?.message;
-    return { phase: run.phase, error: why ?? `Run ${run.id} ended without a known outcome.` };
+    return {
+      phase: run.phase,
+      error: why ?? `Run ${run.id} ended without a known outcome.`,
+      // The REPL offers /recover when the Session's history is the likely cause.
+      ...(run.outcome?.failure?.historyRejected ? { failureDetail: { historyRejected: true } } : {}),
+    };
   }
   return { phase: run.phase };
 }

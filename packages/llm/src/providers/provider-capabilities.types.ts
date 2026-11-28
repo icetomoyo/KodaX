@@ -236,6 +236,15 @@ function optionalMaxOutputTokensField(
   return value as KodaXOpenAICompatMaxOutputTokensField;
 }
 
+/** Zero would price every image at nothing and silently disable the estimate. */
+function optionalImagePixelCap(value: unknown, path: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`provider-capabilities.json: ${path} must be a positive finite number`);
+  }
+  return value;
+}
+
 function optionalNumber(value: unknown, path: string): number | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
@@ -575,6 +584,7 @@ function validateModelDescriptor(
     raw.streamMaxDurationMs,
     `${path}.streamMaxDurationMs`,
   );
+  const imagePixelCap = optionalImagePixelCap(raw.imagePixelCap, `${path}.imagePixelCap`);
   const reasoningCapability =
     raw.reasoningCapability === undefined
       ? undefined
@@ -586,7 +596,7 @@ function validateModelDescriptor(
   const descriptor: KodaXModelDescriptor = { id, ...constraintMetadata(raw, path) };
   for (const [field, value] of Object.entries({ wireModel, displayName, multimodalSupport, contextWindow, maxOutputTokens,
     outputTokenLimit, maxOutputTokensField, thinkingBudgetCap, reasoningCapability, reasoningProfile,
-    replayReasoningContent, strictThinkingSignature, streamMaxDurationMs })) {
+    replayReasoningContent, strictThinkingSignature, streamMaxDurationMs, imagePixelCap })) {
     if (value !== undefined) Object.assign(descriptor, { [field]: value });
   }
   return descriptor;

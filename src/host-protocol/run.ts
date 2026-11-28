@@ -78,6 +78,12 @@ const RunOutcome = z.object({
     detail: z.string().optional(),
     skillName: z.string().optional(),
     retryAfterMs: z.number().optional(),
+    /**
+     * The same provider content rejection also ended the Session's previous Run,
+     * so its history is the likely cause. A client may offer `session.recover`;
+     * nothing is changed automatically.
+     */
+    historyRejected: z.literal(true).optional(),
   }).optional(),
   /**
    * The model's last text, unless the Run was stopped. It is cut at 64,000

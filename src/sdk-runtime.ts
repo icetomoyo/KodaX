@@ -196,6 +196,8 @@ import {
   parseInlineSkillReferences,
   parseBareInlineSlashReferences,
   cancelPromptCacheWarming,
+  isReadOnlyMcpCall,
+  isHistoryRejected,
   type KodaXShellPermissionMode,
 } from "@kodax-ai/coding";
 import {
@@ -2537,6 +2539,11 @@ export interface RuntimeFailureDetail {
   };
   /** Upstream token evidence; bounds are never presented as exact required totals. */
   readonly contextOverflow?: KodaXContextOverflowFacts;
+  /**
+   * The same Provider content rejection also ended this Session's previous Run, so its
+   * history is the likely cause. Clients may offer `recoverSession`; nothing is changed automatically.
+   */
+  readonly historyRejected?: true;
 }
 
 export interface RuntimeTerminalFact {
@@ -2584,6 +2591,16 @@ export interface RuntimeRunResult {
   readonly failureDetail?: RuntimeFailureDetail;
   readonly terminal?: RuntimeTerminalFact;
   readonly stop?: RuntimeRunStopStatus;
+}
+
+/**
+ * The Host has already saved the Session state a Run changed, so a Runtime Run result leaves out
+ * `runtimeSessionSnapshot`. It copies every extension record of the Session and grows with it (Issue 453).
+ */
+function withoutRuntimeSessionSnapshot(outcome: RuntimeRunResult): RuntimeRunResult {
+  if (outcome.result?.runtimeSessionSnapshot === undefined) return outcome;
+  const { runtimeSessionSnapshot: _saved, ...result } = outcome.result;
+  return { ...outcome, result };
 }
 
 export interface RuntimeRunHandle {
@@ -5969,7 +5986,8 @@ async function createKodaXRuntimeInternal(
         record.abortController = new AbortController();
         const signal = AbortSignal.any([execution.signal, record.abortController.signal]);
         let resolveResult!: (result: RuntimeRunResult | PromiseLike<RuntimeRunResult>) => void;
-        Object.assign(record, { result: new Promise<RuntimeRunResult>(resolve => { resolveResult = resolve; }) });
+        Object.assign(record, { result: new Promise<RuntimeRunResult>(resolve => { resolveResult = resolve; })
+          .then(withoutRuntimeSessionSnapshot) });
         const execPolicy = await loadExecPolicy({ userConfigDir: configHome, projectRoot: session.gitRoot,
           trustProjectPolicy: options.execPolicy?.trustedProjectRoots?.some(root => isSameFilesystemPath(root, session.gitRoot)) === true,
           adminRules: options.execPolicy?.adminRules });
@@ -13189,7 +13207,7 @@ async function createRuntimeRunService(deps: {
     let resolveResult: (result: RuntimeRunResult | PromiseLike<RuntimeRunResult>) => void = () => undefined;
     const result = new Promise<RuntimeRunResult>((resolve) => {
       resolveResult = resolve;
-    });
+    }).then(withoutRuntimeSessionSnapshot);
     if (requiredAfterRun !== undefined) {
       assertContinuationTarget(requiredAfterRun, input.sessionId);
     }
@@ -20333,6 +20351,7 @@ function parseRuntimeFailureDetail(
       : {}),
     ...(readRuntimeContextOverflow(value.contextOverflow)
       ? { contextOverflow: readRuntimeContextOverflow(value.contextOverflow) } : {}),
+    ...(value.historyRejected === true ? { historyRejected: true as const } : {}),
   };
 }
 
@@ -22593,6 +22612,12 @@ function wrapKodaXEvents(input: {
         record.trustedTextApprovals?.grant(exactCall);
         return true;
       }
+      // MCP tools carry their own read-only declaration; the policy needs it
+      // wherever mcp_call is not otherwise auto-allowed.
+      const policyFacts: RuntimePermissionPolicyFacts = tool === "mcp_call"
+        && (permissionMode === "plan" || permissionMode === "accept-edits")
+        ? { mcpReadOnly: await isReadOnlyMcpCall(toolInput, record.start?.options.extensionRuntime) }
+        : {};
       if (permissionMode === "accept-edits" && tool === "bash") {
         // Edits also attempts the OS sandbox before creating user permission
         // work. A failed boundary escalates through the runtime's forced
@@ -22604,6 +22629,7 @@ function wrapKodaXEvents(input: {
           record,
           tool,
           toolInput,
+          policyFacts,
         );
         if (planDecision !== true && planDecision !== undefined)
           return planDecision;
@@ -22625,7 +22651,7 @@ function wrapKodaXEvents(input: {
       // fallback for headless/daemon execution where no executable callback can
       // cross the wire.
       const policyDecision = original?.beforeToolExecute === undefined
-        ? resolveRuntimePermissionPolicy(record, tool, toolInput)
+        ? resolveRuntimePermissionPolicy(record, tool, toolInput, policyFacts)
         : undefined;
       if (policyDecision !== undefined) return policyDecision;
       // FEATURE_298 T14: exactly one authority answers each action. An
@@ -26165,6 +26191,7 @@ function buildRuntimeFailureDetail(
     ...(isRuntimeElapsedMs(elapsedMs) ? { elapsedMs } : {}),
     ...(contextTokens !== undefined ? { contextTokens } : {}),
     ...(contextOverflow !== undefined ? { contextOverflow } : {}),
+    ...(isHistoryRejected(error) ? { historyRejected: true as const } : {}),
   };
 }
 
@@ -27223,10 +27250,16 @@ async function createRuntimeAutoModeGuardrail(input: {
   return guardrail;
 }
 
+interface RuntimePermissionPolicyFacts {
+  /** The mcp_call target declares readOnlyHint without a destructive hint. */
+  readonly mcpReadOnly?: boolean;
+}
+
 function resolveRuntimePermissionPolicy(
   record: RuntimeRunRecord,
   tool: string,
   input: Record<string, unknown>,
+  facts: RuntimePermissionPolicyFacts = {},
 ): RuntimePermissionToolDecision | undefined {
   if (RUNTIME_PERMISSION_BRIDGE_TOOLS.has(tool)) return true;
   const mode = replApi.normalizePermissionMode(record.permissionMode);
@@ -27243,6 +27276,7 @@ function resolveRuntimePermissionPolicy(
     rawProjectRoot === undefined ? undefined : path.resolve(rawProjectRoot);
   const executionCwd = resolveRuntimeExecutionCwd(record);
   if (mode === "plan") {
+    if (tool === "mcp_call" && facts.mcpReadOnly === true) return true;
     // FEATURE_294: run-scoped host tools resolve plan-mode admission through
     // their materialized metadata; unknown names stay fail-closed.
     const runScopedTools = runScopedToolMap(
@@ -27291,6 +27325,9 @@ function resolveRuntimePermissionPolicy(
     ) {
       return undefined;
     }
+  }
+  if (tool === "mcp_call" && mode === "accept-edits") {
+    return facts.mcpReadOnly === true ? true : undefined;
   }
   return replApi.computeConfirmTools(mode).has(tool) ? undefined : true;
 }

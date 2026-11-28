@@ -574,6 +574,8 @@ S3 长任务与 Run 内数据；不以 JavaScript 可执行或选择 Script 模�
   分页、截断和未决副作用不得消失，无法分类的结果保守完整返回。
   `script_read({cell_id,call_id,offset})` 在同一 Session 回读原始参数及结果，
   按 `nextOffset` 续页；unknown 不是执行失败或可重放证明。
+  记录中整串为 base64 data URL 的字符串替换为
+  `[omitted <媒体类型>;base64: <字节数> bytes, sha256 <hex>]`，工具本身仍收到完整数据。
   单次传输过大的结果先保存完整 receipt，再向 cell 返回 `result_ref`，
   `await read_result(callId,offset)` 只允许读取本 cell 已完成的结果，按页处理原始 JSON。
   不截掉原文后伪称已完整处理，也不因回读再次执行工具。
@@ -675,7 +677,7 @@ metadata 猜测。对象、数组、有限数字、布尔值、字符串和 null
 额外遍历/复制。JSON 投影不将未知正文标作可省略，`selected_output` 保留全部原文、
 图片及不明警告，不以 typed data 的存在推断上游结果完整。
 
-VM 与持久回执保留 `content` 和完整 `data`，既有 `result_ref/read_result` 与
+VM 与持久回执保留 `content` 和完整 `data`（持久记录中整串 base64 data URL 改为大小与 sha256 占位），既有 `result_ref/read_result` 与
 `script_read` 可回读完整 DTO。模型侧回执可用原文引用省略重复的派生 `data.text`，
 保留窗口与续读信息；用户主动返回的值、输出以及失败/警告继续保留。
 这会增加持久化和 VM 传输字节，可能更早触发大结果引用，须计入实际性能结果。

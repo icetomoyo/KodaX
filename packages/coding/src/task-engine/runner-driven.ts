@@ -129,8 +129,10 @@ import {
 import type { ManagedTaskBudgetController } from './_internal/managed-task/budget.js';
 import {
   buildManagedStatusBudgetFields,
-  canRequestAdditionalWorkBudget,
-  maybeRequestAdditionalWorkBudget,
+  isWorkBudgetStop,
+  needsMoreWorkBudget,
+  requestMoreWorkBudget,
+  WorkBudgetStop,
 } from './_internal/managed-task/budget.js';
 import { deleteCheckpoint } from './_internal/managed-task/checkpoint.js';
 import {
@@ -694,6 +696,7 @@ interface RunnerMemoryRuntime {
   readonly preferredReviewJobRef: { current: string | undefined };
   reviewDrain: Promise<void>;
   observationSequence: number;
+  readonly observedCallIds: Set<string>;
   readonly handledMemoryOperations: KodaXHandledMemoryOperation[];
   finished: boolean;
 }
@@ -882,6 +885,7 @@ async function startRunnerMemoryRuntime(
         preferredReviewJobRef,
         reviewDrain,
         observationSequence: 0,
+        observedCallIds: new Set(),
         handledMemoryOperations: [],
         finished: false,
       },
@@ -1643,6 +1647,7 @@ async function runManagedTaskViaRunnerInner(
   const roundRef = { current: 0 };
   const maxRoundsRef = { current: MANAGED_MAX_ROUNDS };
   const budgetApprovalRef = { current: false };
+  const userGrantedTurnsRef = { current: false };
   // Shard 6d-R: append-only evidence entries accumulator. Populated from
   // `onRoleEmit` so each role turn contributes exactly one entry to
   // `managedTask.evidence.entries[]`.
@@ -1708,7 +1713,6 @@ async function runManagedTaskViaRunnerInner(
       budget,
       plan,
       entries: entriesRef.items,
-      degradedContinue: degradedContinueRef.current,
       taskId,
       extraArtifacts: skillArtifactsRef.current,
       rawRoutingDecision,
@@ -1780,7 +1784,6 @@ async function runManagedTaskViaRunnerInner(
   observer.preflight();
 
   const planRef = { current: plan };
-  const degradedContinueRef: { current: boolean } = { current: false };
   const tokenStateRef: { current: RunnerAdapterTokenState } = {
     current: { totalTokens: 0, source: 'estimate' },
   };
@@ -2031,7 +2034,8 @@ async function runManagedTaskViaRunnerInner(
   const chain = buildRunnerAgentChain(
     baseCtx,
     observer,
-    budget,
+    // Tool calls do not charge the work budget; the LLM adapter charges each model turn.
+    undefined,
     resolveEffectiveVerification(options),
     chainPromptContext,
     options.events,
@@ -2593,10 +2597,12 @@ async function runManagedTaskViaRunnerInner(
         }],
         startSequence: memoryRuntime.observationSequence,
         observedAt: new Date().toISOString(),
+        priorCallIds: memoryRuntime.observedCallIds,
         ...(plan?.decision.primaryTask === undefined
           ? {}
           : { decisionActionSignature: `task:${plan.decision.primaryTask}` }),
       });
+      memoryRuntime.observedCallIds.add(call.id);
       for (const observation of observations) memoryRuntime.session.observe(observation);
       memoryRuntime.observationSequence =
         observations.at(-1)?.sequence ?? memoryRuntime.observationSequence;
@@ -2722,20 +2728,21 @@ async function runManagedTaskViaRunnerInner(
     readonly iteration: number;
     readonly lastTurnToolNames?: readonly string[];
   }) => Promise<readonly KodaXMessage[]> = async (turnCtx) => {
-    if (canRequestAdditionalWorkBudget(options.events, budget)) {
-      observer.notifyBudgetApprovalRequest();
+    if (needsMoreWorkBudget(budget)) {
+      const asking = options.events?.askUser !== undefined;
+      if (asking) observer.notifyBudgetApprovalRequest();
       try {
-        const decision = await maybeRequestAdditionalWorkBudget(options.events, budget, {
-          summary: 'Execution needs additional work budget.',
-          originalTask: prompt,
-          currentRound: roundRef.current,
-          maxRounds: maxRoundsRef.current,
-        });
-        if (decision === 'approved') maxRoundsRef.current += 1;
-        if (decision === 'denied') degradedContinueRef.current = true;
+        if (await requestMoreWorkBudget(options.events, budget, prompt) === 'denied') {
+          // The user chose to stop: end the Run with the transcript so far.
+          throw new WorkBudgetStop(turnCtx.transcript);
+        }
+        // Turns the user granted outrank the runaway fuse; a silent headless extension does not.
+        if (asking) userGrantedTurnsRef.current = true;
       } finally {
-        budgetApprovalRef.current = false;
-        observer.agentSwitched('worker');
+        if (asking) {
+          budgetApprovalRef.current = false;
+          observer.agentSwitched('worker');
+        }
       }
     }
     const runtimeContextMessage = buildManagedRuntimeContextDelta();
@@ -2814,17 +2821,27 @@ async function runManagedTaskViaRunnerInner(
     const fuse = Math.min(MANAGED_RUNNER_PANIC_ITERATIONS, resumedBudget?.remainingIterations ?? Infinity);
     const remainingRootIterations = options.maxIter === undefined
       ? Infinity : Math.max(0, options.maxIter - rootIterationsUsed);
+    let continueFrom: readonly KodaXMessage[] | undefined;
     try {
       return await runOnceWithin(agent, input, resumedBudget, Math.min(fuse, remainingRootIterations));
     } catch (error) {
-      if (!isRunnerIterationLimitError(error) || remainingRootIterations > fuse) throw error;
-      limitReachedRef.current = true;
-      const messages = readRunnerRecoveryTranscript(error) ?? input;
-      return { output: lastAssistantText(messages), messages };
+      continueFrom = canContinuePastFuse(error, remainingRootIterations) ? readRunnerRecoveryTranscript(error) : undefined;
+      if (!continueFrom) {
+        if (!isWorkBudgetStop(error)
+          && (!isRunnerIterationLimitError(error) || remainingRootIterations > fuse)) throw error;
+        limitReachedRef.current = true;
+        const messages = readRunnerRecoveryTranscript(error) ?? input;
+        return { output: lastAssistantText(messages), messages };
+      }
     } finally {
       rootIterationsUsed += iterationStateRef.current;
     }
+    // The user granted more turns than one Runner pass may take: continue in a fresh pass.
+    return runOnce(agent, continueFrom);
   };
+  const canContinuePastFuse = (error: unknown, remainingRootIterations: number): boolean =>
+    isRunnerIterationLimitError(error) && remainingRootIterations === Infinity
+    && userGrantedTurnsRef.current && budget.spentBudget < budget.totalBudget;
   const runOnceWithin = (
     agent: Agent,
     input: readonly KodaXMessage[],
@@ -3123,7 +3140,6 @@ async function runManagedTaskViaRunnerInner(
     budget,
     plan,
     entries: entriesRef.items,
-    degradedContinue: degradedContinueRef.current,
     taskId,
     extraArtifacts: skillArtifactsRef.current,
     rawRoutingDecision,

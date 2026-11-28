@@ -2,7 +2,7 @@
 
 `/side` (alias `/btw`) opens a private side chat seeded from the parent session. Only an explicit
 `send_to_parent` letter reaches the parent. Decisions: ADR-081;
-design: HLD §8 and DD §10 "Side chat"; open gaps: Issue 443.
+design: HLD §8 and DD §10 "Side chat"; open gaps: Issue 455.
 
 ## Automated checks
 

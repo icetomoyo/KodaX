@@ -12,12 +12,11 @@
  * and lets the controller be passed around as a record.
  */
 
-import { asSingleSelection } from '@kodax-ai/agent';
+import { asSingleSelection, attachRunnerRecoveryTranscript } from '@kodax-ai/agent';
 import {
   GLOBAL_WORK_BUDGET_APPROVAL_THRESHOLD,
   GLOBAL_WORK_BUDGET_INCREMENT,
 } from '../constants.js';
-import { truncateText } from '../text-utils.js';
 import type {
   KodaXBudgetDisclosureZone,
   KodaXEvents,
@@ -25,6 +24,7 @@ import type {
   KodaXManagedTask,
   KodaXManagedTaskStatusEvent,
   KodaXManagedWorkBudget,
+  KodaXMessage,
   KodaXTaskRole,
   KodaXTaskRoutingDecision,
 } from '../../../types.js';
@@ -32,7 +32,7 @@ import type {
 /**
  * FEATURE_062 simplified budget state. Four fields: the total cap, the amount
  * spent, the currently-active harness, and an optional upgrade ceiling. Plus a
- * last-approval stamp used by `maybeRequestAdditionalWorkBudget` to avoid
+ * last-approval stamp used by `needsMoreWorkBudget` to avoid
  * re-prompting when the controller state hasn't changed.
  */
 export type ManagedTaskBudgetController = KodaXManagedWorkBudget;
@@ -121,91 +121,69 @@ export function extendManagedWorkBudget(
   controller.totalBudget += additionalUnits;
 }
 
-export function canRequestAdditionalWorkBudget(
-  events: KodaXEvents | undefined,
-  controller: ManagedTaskBudgetController,
-  force = false,
-): boolean {
-  if (!events?.askUser) {
-    return false;
-  }
-  if (!force) {
-    const threshold = Math.ceil(controller.totalBudget * GLOBAL_WORK_BUDGET_APPROVAL_THRESHOLD);
-    if (controller.spentBudget < threshold) {
-      return false;
-    }
-  }
-  return controller.lastApprovalBudgetTotal !== controller.totalBudget;
+/** True once the run has used 90% of its turn budget and has not asked at this total yet. */
+export function needsMoreWorkBudget(controller: ManagedTaskBudgetController): boolean {
+  const threshold = Math.ceil(controller.totalBudget * GLOBAL_WORK_BUDGET_APPROVAL_THRESHOLD);
+  return controller.spentBudget >= threshold
+    && controller.lastApprovalBudgetTotal !== controller.totalBudget;
 }
 
-export async function maybeRequestAdditionalWorkBudget(
+/**
+ * Asks the user for more model turns. A host without `askUser` extends
+ * silently: nobody could answer, and a headless run must not stall.
+ */
+export async function requestMoreWorkBudget(
   events: KodaXEvents | undefined,
   controller: ManagedTaskBudgetController,
-  context: {
-    summary: string;
-    currentRound: number;
-    maxRounds: number;
-    originalTask?: string;
-    /**
-     * Per-harness extension amount. Defaults to the legacy
-     * `GLOBAL_WORK_BUDGET_INCREMENT` (200) so behaviour is unchanged for
-     * callers that don't care. Runner-driven path passes harness-specific
-     * values (H0 -> +100, H1/H2 -> +200) matching the tiered cap model.
-     */
-    additionalUnits?: number;
-    /**
-     * v0.7.26 Risk-3 fix — bypass the 90% threshold short-circuit. Set
-     * to `true` when a role explicitly requests more budget (e.g.
-     * Evaluator's `budget_request` field). Still honours the
-     * `lastApprovalBudgetTotal` dedup so a single explicit request does
-     * not loop the dialog.
-     */
-    force?: boolean;
-  },
-): Promise<'approved' | 'denied' | 'skipped'> {
+  originalTask: string,
+): Promise<'approved' | 'denied'> {
+  const increment = GLOBAL_WORK_BUDGET_INCREMENT;
+  const promptedBudgetTotal = controller.totalBudget;
+  controller.lastApprovalBudgetTotal = promptedBudgetTotal;
   const askUser = events?.askUser;
-  if (
-    !askUser
-    || !canRequestAdditionalWorkBudget(events, controller, context.force)
-  ) {
-    return 'skipped';
+  if (!askUser) {
+    extendManagedWorkBudget(controller, increment);
+    return 'approved';
   }
-
-  const increment = context.additionalUnits ?? GLOBAL_WORK_BUDGET_INCREMENT;
-  const usedPercent = Math.min(100, Math.round((controller.spentBudget / Math.max(1, controller.totalBudget)) * 100));
-  const useChinese = /[\u4e00-\u9fff]/.test(context.originalTask ?? context.summary);
+  const used = `${controller.spentBudget}/${controller.totalBudget}`;
+  const useChinese = /[\u4e00-\u9fff]/.test(originalTask);
   const choice = asSingleSelection(await askUser({
     question: useChinese
-      ? `当前 AMA 运行已使用 ${controller.spentBudget}/${controller.totalBudget} 工作单元（${usedPercent}%），需要更多工作量。是否追加 ${increment} 单元？`
-      : `This AMA run has used ${controller.spentBudget}/${controller.totalBudget} work units (${usedPercent}%) and needs more work. Add ${increment} more work units?`,
+      ? `本次 AMA 运行已用 ${used} 轮（含子代理），是否再追加 ${increment} 轮？`
+      : `This AMA run has used ${used} model turns, including subagents. Add ${increment} more turns?`,
     allowCustomInput: false,
     options: [
       {
-        label: useChinese ? `继续 (+${increment})` : `Continue (+${increment})`,
+        label: useChinese ? `继续 (+${increment} 轮)` : `Continue (+${increment} turns)`,
         value: 'continue',
-        description: useChinese
-          ? `追加 ${increment} 工作单元，从第 ${context.currentRound}/${context.maxRounds} 轮继续。`
-          : `Grant ${increment} more work units and continue from round ${context.currentRound}/${context.maxRounds}.`,
+        description: useChinese ? `追加 ${increment} 轮后继续运行。` : `Add ${increment} turns and keep going.`,
       },
       {
-        label: useChinese ? '停止' : 'Stop here',
+        label: useChinese ? '停止' : 'Stop',
         value: 'stop',
-        description: useChinese
-          ? `使用当前最佳结果。最新进展：${truncateText(context.summary, 80)}`
-          : `Finish now with the current best result. Latest note: ${truncateText(context.summary, 80)}`,
+        description: useChinese ? '结束本次运行，保留当前结果。' : 'End this run and keep the current result.',
       },
     ],
     default: 'continue',
   }));
+  if (choice !== 'continue') return 'denied';
+  extendManagedWorkBudget(controller, increment);
+  return 'approved';
+}
 
-  const promptedBudgetTotal = controller.totalBudget;
-  if (choice === 'continue') {
-    controller.lastApprovalBudgetTotal = promptedBudgetTotal;
-    extendManagedWorkBudget(controller, increment);
-    return 'approved';
+/** Ends a managed Run when the user declines more turns; carries the transcript so far. */
+export class WorkBudgetStop extends Error {
+  readonly code = 'MANAGED_WORK_BUDGET_STOP';
+
+  constructor(transcript: readonly KodaXMessage[]) {
+    super('The user stopped the run at its work budget.');
+    this.name = 'WorkBudgetStop';
+    attachRunnerRecoveryTranscript(this, transcript[0]?.role === 'system' ? transcript.slice(1) : transcript);
   }
-  controller.lastApprovalBudgetTotal = promptedBudgetTotal;
-  return 'denied';
+}
+
+export function isWorkBudgetStop(error: unknown): error is WorkBudgetStop {
+  return error instanceof WorkBudgetStop;
 }
 
 // FEATURE_062: Simplified budget hint based on used/cap ratio.

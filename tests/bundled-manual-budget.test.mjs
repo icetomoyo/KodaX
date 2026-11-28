@@ -15,8 +15,8 @@ test('npm package includes the required manual data', () => {
   assert.ok(packed[0].files.some(file => file.path === 'dist/generated-config-templates.json'));
 });
 
-test('CLI leaves room for the universal artifact within the 5.25 MiB limit', () => {
-  assert.ok(statSync(new URL('../dist/kodax_cli.js', import.meta.url)).size <= 5376 * 1024 - 49 * 1024);
+test('CLI stays within the ADR-086 bundle tripwire', () => {
+  assert.ok(statSync(new URL('../dist/kodax_cli.js', import.meta.url)).size <= 5 * 1024 * 1024 + 139 * 1024);
 });
 
 test('published root and standalone Agent retain byte-identical audited Windows programs', () => {
@@ -46,7 +46,7 @@ test('published SDK preserves standalone built-in tool definitions after prompt 
   const standalone = await import('../packages/coding/dist/index.js');
   const bundled = await import('../dist/sdk-coding.js');
   assert.deepEqual(JSON.parse(JSON.stringify(bundled.KODAX_TOOLS)), JSON.parse(JSON.stringify(standalone.KODAX_TOOLS)));
-  assert.equal(bundled.KODAX_TOOLS.length, 82);
+  assert.equal(bundled.KODAX_TOOLS.length, 84);
   for (const name of ['visual_history', 'visual_inspect', 'visual_read_pixels']) {
     assert.ok(bundled.KODAX_TOOLS.some(tool => tool.name === name));
   }

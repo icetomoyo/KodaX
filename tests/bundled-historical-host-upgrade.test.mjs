@@ -11,24 +11,24 @@ import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Provision this exact public npm artifact outside the test. CI never downloads implicitly:
-// npm pack @kodax-ai/kodax@0.7.97-rc.1 --ignore-scripts --pack-destination <temp>
-// KODAX_RC1_TARBALL=<temp>/kodax-ai-kodax-0.7.97-rc.1.tgz node --test <this file>
-const archive = process.env.KODAX_RC1_TARBALL;
-const integrity = 'gQRxS0S5FgE6JCvNd1gt+vswILSPQ1QIpjX61S2BrYAKpoF76H+VTa+JNGl+eSxnyiJRiVBJFzMxVmnbRvI7QA==';
+// npm pack @kodax-ai/kodax@0.7.97-rc.4 --ignore-scripts --pack-destination <temp>
+// KODAX_RC4_TARBALL=<temp>/kodax-ai-kodax-0.7.97-rc.4.tgz node --test <this file>
+const archive = process.env.KODAX_RC4_TARBALL;
+const integrity = 'YtcHyh49Zqjv/Zu3KviVG2WrTCpd9mVkgfGw56UAmkjAqmu3mSUqMS5bc78D7qNVFd32H8lRaLW0zW0rDdFLzg==';
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const execute = promisify(execFile);
 
-test('real rc.1 Host keeps busy work and upgrades in place without losing its Session', {
+test('real rc.4 Host keeps busy work and upgrades in place without losing its Session', {
   timeout: 180_000,
 }, async t => {
-  assert.ok(archive, 'Provide the integrity-pinned rc.1 npm tarball through KODAX_RC1_TARBALL.');
+  assert.ok(archive, 'Provide the integrity-pinned rc.4 npm tarball through KODAX_RC4_TARBALL.');
   const bytes = await readFile(archive);
   assert.equal(createHash('sha512').update(bytes).digest('base64'), integrity);
   const root = await mkdtemp(path.join(await realpath(os.tmpdir()), 'kodax-historical-host-upgrade-'));
   const installation = path.join(root, 'package');
   const homeDir = path.join(root, 'home');
   const configHome = path.join(homeDir, '.kodax');
-  const evidence = { historicalVersion: '0.7.97-rc.1', integrity: `sha512-${integrity}`, stages: [], requests: [] };
+  const evidence = { historicalVersion: '0.7.97-rc.4', integrity: `sha512-${integrity}`, stages: [], requests: [] };
   const env = { ...process.env, KODAX_HOME: configHome, KODAX_TRACING: '0', KODAX_H05_TEST_KEY: 'local-fixture-only' };
   delete env.KODAX_VERSION;
   delete env.KODAX_BUNDLED;

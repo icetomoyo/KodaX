@@ -26,6 +26,7 @@ import {
   type RuntimeDaemonNotification,
   type RuntimeDaemonErrorCode,
 } from './protocol.js';
+import { replaceOversizedFrame } from './oversize-frame.js';
 import type { RuntimeDaemonDispatcher } from './server.js';
 import { normalizeRuntimeDaemonProfile } from './state.js';
 
@@ -562,6 +563,7 @@ export async function createRuntimeDaemonSocketServer(
   const server = net.createServer();
   const sockets = new Set<net.Socket>();
   const peers = new Set<RuntimeDaemonFramePeer>();
+  const maxFrameBytes = options.maxFrameBytes ?? RUNTIME_DAEMON_MAX_FRAME_BYTES;
   let closed = false;
 
   server.on('connection', (socket) => {
@@ -574,7 +576,7 @@ export async function createRuntimeDaemonSocketServer(
     let backpressured = false;
     const pendingViews = new Map<string, RuntimeDaemonFrame>();
 
-    const send = (frame: RuntimeDaemonFrame): void => {
+    const send = (frame: RuntimeDaemonFrame, requestMethod?: string): void => {
       if (socket.destroyed) return;
       // Under backpressure only session.view notifications coalesce (each view is a
       // full replacement); RPC responses and other notifications are never dropped.
@@ -592,6 +594,15 @@ export async function createRuntimeDaemonSocketServer(
           message: `Runtime daemon response is not JSON-serializable: ${normalizeTransportError(error).message}`,
         }, frame.kind === 'response' || frame.kind === 'error' ? frame.id : undefined);
         encoded = JSON.stringify(fallback);
+      }
+      const bytes = Buffer.byteLength(encoded, 'utf8');
+      // Transport errors such as invalid_frame answer no request and stay as they are.
+      if (bytes > maxFrameBytes && (frame.kind === 'notification' || requestMethod !== undefined)) {
+        // The client drops its whole connection on an oversized frame, failing every
+        // request on it; fail only this frame instead.
+        const replacement = replaceOversizedFrame(frame, requestMethod, bytes, maxFrameBytes);
+        if (!replacement) return;
+        encoded = JSON.stringify(replacement);
       }
       writeFrame(encoded);
     };
@@ -632,7 +643,7 @@ export async function createRuntimeDaemonSocketServer(
         receive(line) {
           const frame = parseRuntimeDaemonFrame(line);
           if (isRuntimeDaemonRequest(frame)) {
-            void dispatcher.handle(frame).then(send, (error: unknown) => {
+            void dispatcher.handle(frame).then((response) => send(response, frame.method), (error: unknown) => {
               send(createRuntimeDaemonErrorResponse({
                 code: 'internal_error',
                 message: normalizeTransportError(error).message,

@@ -427,6 +427,10 @@ writeFileSync(path.join(distDir, 'runtime-daemon-schema.json'), JSON.stringify(s
 log('Building dist/kodax_cli.js (CLI entry)…');
 const cliResult = await build({
   ...commonOptions,
+  // The CLI carries CJK UI text. The same strings take about half the bytes
+  // as UTF-8 instead of six-byte \uXXXX escapes, and the startup budget below
+  // counts bytes.
+  charset: 'utf8',
   metafile: true,
   entryPoints: [path.join(repoRoot, 'src/kodax_cli.ts')],
   external: [...external, './provider-auth-cli.js', './storage-repair-cli.js', './kodax_doctor.js', './one-shot-task.js', './history-turn.js', './client-history.js', './maintenance-scheduler.js', './acp_server.js', './integration-cli.js', './host-rpc-protocol.js'],
@@ -446,11 +450,9 @@ assertSingleProviderCredentialModule('CLI', cliResult);
 
 const cliBytes = statSync(path.join(distDir, 'kodax_cli.js')).size;
 if (writeMetafile) writeFileSync(path.join(distDir, 'cli-meta.json'), JSON.stringify(cliResult.metafile));
-// A tripwire on growth, not a startup measure: startup is guarded by the eager
-// import boundary above. The outer limit is 5.25 MiB; 49 KiB stays free for
-// the native manifests the universal release artifact adds. Raising it needs a
-// cut analysis first (docs/DD.md "CLI bundle budget").
-assertBundleSize('CLI', cliBytes, 5376 * 1024 - 49 * 1024);
+// A regression tripwire, not a capacity cap: the measured CLI plus a 64 KiB
+// reserve (ADR-086). Reset it under the DD "CLI bundle budget" rules.
+assertBundleSize('CLI', cliBytes, 5 * 1024 * 1024 + 139 * 1024);
 log(`  ✓ dist/kodax_cli.js (${(cliBytes / 1024).toFixed(0)} kB)`);
 
 // Bare `-r` must show the picker without evaluating the full CLI graph.

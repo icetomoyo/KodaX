@@ -1243,6 +1243,11 @@ export interface KodaXExecutionFailure {
   readonly requestId?: string;
   readonly retryAfterMs?: number;
   readonly elapsedMs?: number;
+  /**
+   * The same Provider content rejection ended this session's previous Run too, so
+   * something in the history is the likely cause. Clients may offer session recovery.
+   */
+  readonly historyRejected?: boolean;
 }
 
 export interface KodaXChildAgentResult {
@@ -2504,6 +2509,7 @@ export interface KodaXManagedTaskRuntimeState {
     reason: string;
     debugReason?: string;
   };
+  /** @deprecated Never set: a refused work-budget extension ends the Run with `limitReached` (ADR-088). */
   degradedContinue?: boolean;
   reviewFilesOrAreas?: string[];
   toolOutputTruncated?: boolean;
@@ -2628,7 +2634,10 @@ export interface KodaXResult {
   usage?: KodaXTokenUsage;
   /** Best-known execution total across fallback attempts; component usage may be incomplete. */
   totalTokensUsed?: number;
-  /** Serializable runtime-owned session state for host-owned persistence. */
+  /**
+   * Serializable runtime-owned session state for host-owned persistence. Returned by a direct
+   * `runKodaX`; Runtime Run results (`runs.await`, Run handles) leave it out (ADR-089).
+   */
   runtimeSessionSnapshot?: KodaXRuntimeSessionSnapshot;
   /**
    * FEATURE_076: artifact ledger pre-extracted before round-boundary reshape.

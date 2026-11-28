@@ -15,6 +15,7 @@
 import type {
   CapabilityKind,
   CapabilityProvider,
+  CapabilityExecuteOptions,
   CapabilityResult,
   CapabilitySearchSnapshot,
   KodaXExtensionSessionRecord,
@@ -79,7 +80,8 @@ export interface CapabilityRuntimeContract {
     providerId: string,
     capabilityId: string,
     input: Record<string, unknown>,
-    call?: { readonly toolCallId?: string },
+    /** `toolCallId` names the model's call; run-scoped tools such as side chats key on it. */
+    options?: CapabilityExecuteOptions & { readonly toolCallId?: string },
   ): Promise<CapabilityResult>;
 
   readCapability(

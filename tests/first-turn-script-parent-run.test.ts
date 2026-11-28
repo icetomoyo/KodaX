@@ -42,7 +42,7 @@ async function fixture(totalBudget = 4) {
   return { root, storage, trustedHost, budget, options };
 }
 
-it('shares parent backup authority and budget across cells and native undo without extra discovery calls', async () => {
+it('shares parent backup authority across cells and native undo without extra discovery calls', async () => {
   const { root, storage, trustedHost, budget, options } = await fixture();
   const commit = vi.spyOn(trustedHost, 'commit');
   let retained!: (code: string) => Promise<ScriptCellResult>;
@@ -52,12 +52,12 @@ it('shares parent backup authority and budget across cells and native undo witho
     expect(first.receipts.map(receipt => receipt.name)).toEqual(['read', 'edit']);
     expect(first.hadToolErrors).toBe(false);
     expect(await readFile(path.join(root, 'value.txt'), 'utf8')).toBe('after');
-    const native = wrapCodingToolAsRunnable(getToolDefinition('undo')!, (input, ctx) => executeTool('undo', input, ctx), parent.ctx, budget);
+    const native = wrapCodingToolAsRunnable(getToolDefinition('undo')!, (input, ctx) => executeTool('undo', input, ctx), parent.ctx);
     expect((await native.execute({}, { agent: { name: 'fixture', instructions: '' } })).content).toContain('Restored:');
     const second = await runCell("return await tools.read({path:'value.txt'});");
     expect(second.receipts).toHaveLength(1);
     expect(second.receipts[0]?.result.content).toContain('before');
-    expect(budget.spentBudget).toBe(4);
+    expect(budget.spentBudget).toBe(0);
   }));
   await expect(retained("return await tools.write({path:'value.txt',content:'late'});")).rejects.toThrow(/closed/i);
   expect(await readFile(path.join(root, 'value.txt'), 'utf8')).toBe('before');
@@ -73,32 +73,27 @@ it('shares parent backup authority and budget across cells and native undo witho
   expect(records.filter(record => record.type === 'call.settled')).toHaveLength(3);
 });
 
-it.each([2, 4])('retains the %i-unit parent budget across cells and refuses extra writes', async total => {
-  const { root, budget, options } = await fixture(total);
-  await withHostInvocation(options, 'Bound all cells to the parent budget', parent => withScriptCells(parent, limits, async runCell => {
-    for (let i = 0; i < total; i++) {
+it('leaves the parent Run turn budget to model turns while cells spend their own call limit', async () => {
+  const { root, storage, budget, options } = await fixture(2);
+  await withHostInvocation(options, 'Cells do not spend parent turns', parent => withScriptCells(parent, limits, async runCell => {
+    for (let i = 0; i < 3; i++) {
       const cell = await runCell(`return await tools.write({path:'value.txt',content:'value${i}'});`);
       expect(cell.hadToolErrors).toBe(false);
     }
-    const extra = await runCell("return await tools.write({path:'value.txt',content:'must not execute'});");
-    expect(extra.receipts[0]?.result.content).toContain('budget exhausted');
   }));
-  expect(await readFile(path.join(root, 'value.txt'), 'utf8')).toBe('value' + (total - 1));
-  expect(budget.spentBudget).toBe(total);
+  expect(await readFile(path.join(root, 'value.txt'), 'utf8')).toBe('value2');
+  expect(budget.spentBudget).toBe(0);
+  const settled = ((await storage.load('parent-session'))?.extensionRecords ?? []).filter(record => record.type === 'cell.settled');
+  expect(settled.at(-1)?.data).toMatchObject({ data: { spentBudget: 3 } });
 });
 
-it('attaches a finite fallback budget to the parent instead of replenishing it when a cell scope reopens', async () => {
-  const { root, options } = await fixture();
+it('does not attach a work budget to a parent that has none', async () => {
+  const { options } = await fixture();
   delete options.context!.managedWorkBudget;
-  await withHostInvocation(options, 'Fallback budget belongs to the parent', async parent => {
-    const bounded = { ...limits, maxCalls: 2 };
-    await withScriptCells(parent, bounded, runCell => runCell("return await tools.write({path:'value.txt',content:'after'});"));
-    await withScriptCells(parent, bounded, runCell => runCell("return await tools.read({path:'value.txt'});"));
-    const exhausted = await withScriptCells(parent, bounded, runCell => runCell("return await tools.write({path:'value.txt',content:'must not execute'});"));
-    expect(exhausted.receipts[0]?.result.content).toContain('budget exhausted');
-    expect(parent.ctx.managedWorkBudget?.spentBudget).toBe(2);
+  await withHostInvocation(options, 'No parent budget', async parent => {
+    await withScriptCells(parent, limits, runCell => runCell("return await tools.read({path:'value.txt'});"));
+    expect(parent.ctx.managedWorkBudget).toBeUndefined();
   });
-  expect(await readFile(path.join(root, 'value.txt'), 'utf8')).toBe('after');
 });
 
 it.each(['abort', 'return', 'throw'] as const)('drains an admitted write on parent %s and rejects retained cell entry points', async ending => {
@@ -135,7 +130,7 @@ it.each(['abort', 'return', 'throw'] as const)('drains an admitted write on pare
     expect(await child).toMatchObject({ status: 'cancelled', receipts: [{ name: 'write', result: { isError: true } }] });
     expect(await readFile(path.join(root, 'value.txt'), 'utf8')).toBe('before');
     expect(committing).toHaveBeenCalledTimes(1);
-    expect(budget.spentBudget).toBe(1);
+    expect(budget.spentBudget).toBe(0);
     expect((await storage.load('parent-session'))?.extensionRecords?.at(-1)?.data)
       .toMatchObject({ runId: 'parent-run', data: { status: 'cancelled', spentBudget: 1 } });
     await expect(retained("return 1;")).rejects.toThrow(/closed/i);
@@ -167,9 +162,9 @@ it('honors parent cancellation after a shell refusal, without committing or repl
     expect(await readFile(path.join(root, 'value.txt'), 'utf8')).toBe('before');
     await expect(readFile(path.join(root, 'later.txt'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(readFile(path.join(root, 'tests'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-    // Production work budget charges admitted execution, not a pre-execution refusal.
+    // The cell ledger charges admitted execution, not a pre-execution refusal.
     // The separate eval attempt cap still counts refused calls.
-    expect(committing).toHaveBeenCalledTimes(1); expect(budget.spentBudget).toBe(1);
+    expect(committing).toHaveBeenCalledTimes(1); expect(budget.spentBudget).toBe(0);
   } finally { release(); await operation; }
 });
 
@@ -184,11 +179,11 @@ it('keeps cells sequential and edit recovery state shared while isolating VM glo
     const blocked = await runCell("return [typeof previousCell, await tools.write({path:'value.txt',content:'overwrite'})];");
     expect(blocked.value).toEqual(['undefined', expect.objectContaining({ isError: true })]);
     expect(blocked.receipts[0]?.result.content).toContain('BLOCKED_AFTER_EDIT_FAILURE');
-    expect(budget.spentBudget).toBe(1);
+    expect(budget.spentBudget).toBe(0);
     const repaired = await runCell("return await tools.edit({path:'value.txt',old_string:'before',new_string:'after'});");
     expect(repaired.hadToolErrors).toBe(false);
     expect(parent.state.blockedEditWrites.size).toBe(0);
-    expect(budget.spentBudget).toBe(2);
+    expect(budget.spentBudget).toBe(0);
   }));
   expect(await readFile(path.join(root, 'value.txt'), 'utf8')).toBe('after');
 });
@@ -210,7 +205,7 @@ it('closes the cell scope after receipt persistence fails instead of admitting a
     await expect(runCell("await tools.write({path:'value.txt',content:'must not execute'});")).rejects.toThrow(/closed/i);
   }));
   expect(await readFile(path.join(root, 'value.txt'), 'utf8')).toBe('retained');
-  expect(budget.spentBudget).toBe(1);
+  expect(budget.spentBudget).toBe(0);
 });
 
 it('rechecks parent permissions between cells without charging a refused mutation or admitting native controls', async () => {
@@ -225,10 +220,10 @@ it('rechecks parent permissions between cells without charging a refused mutatio
     const denied = await runCell("return await tools.write({path:'value.txt',content:'must not execute'});");
     expect(denied.receipts[0]?.result).toMatchObject({ content: '[Blocked] Parent is now read-only', isError: true });
     expect(denied.receipts[0]?.input).toEqual({ path: 'value.txt', content: 'must not execute' });
-    expect(budget.spentBudget).toBe(1);
+    expect(budget.spentBudget).toBe(0);
     const recovered = await runCell("return await tools.read({path:'value.txt'});");
     expect(recovered.receipts[0]?.result.content).toContain('before');
-    expect(budget.spentBudget).toBe(2);
+    expect(budget.spentBudget).toBe(0);
   }));
   expect(permission.mock.calls.map(([name]) => name)).toEqual(['read', 'write', 'read']);
   expect(await readFile(path.join(root, 'value.txt'), 'utf8')).toBe('before');
@@ -248,7 +243,7 @@ it('honors parent inventory replacement between cells and before leaf admission'
       const revoked = await runCell("return await tools.read({path:'value.txt'});");
       expect(revoked.hadToolErrors).toBe(true);
       expect(revoked.receipts[0]?.result.content).toContain('outside this Script pilot');
-      expect(budget.spentBudget).toBe(1);
+      expect(budget.spentBudget).toBe(0);
     });
   });
 });
@@ -322,14 +317,14 @@ it('completes read/edit/test/fix/test across cells with the same leaf work as na
   await withHostInvocation(native.options, 'Native leaf baseline', async parent => {
     parent.ctx.reportShellExecutionOutcome = outcome => { nativeShell.push(outcome.success); };
     for (const call of calls) {
-      const tool = wrapCodingToolAsRunnable(getToolDefinition(call.name)!, (input, ctx) => executeTool(call.name, input, ctx), parent.ctx, native.budget);
+      const tool = wrapCodingToolAsRunnable(getToolDefinition(call.name)!, (input, ctx) => executeTool(call.name, input, ctx), parent.ctx);
       await tool.execute(call.input, { agent: { name: 'fixture', instructions: '' } });
     }
   });
   expect(nativeShell).toEqual([false, true]);
   expect(cells.flatMap(cell => cell.receipts.map(receipt => receipt.name))).toEqual(calls.map(call => call.name));
-  expect(script.budget.spentBudget).toBe(5);
-  expect(native.budget.spentBudget).toBe(5);
+  expect(script.budget.spentBudget).toBe(0);
+  expect(native.budget.spentBudget).toBe(0);
   expect(commits).toHaveBeenCalledTimes(2);
   for (const fixture of [script, native]) expect(await readFile(path.join(fixture.root, 'value.mjs'), 'utf8')).toBe('export const value = 3;\n');
 }, 30_000);

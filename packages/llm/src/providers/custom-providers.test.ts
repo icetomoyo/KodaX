@@ -458,6 +458,18 @@ describe('custom providers', () => {
     ).toThrowError(/maxoutputtokensfield is only valid for protocol="openai"/i);
   });
 
+  it('carries a custom model image pixel cap and rejects a non-positive one', () => {
+    const provider = createCustomProvider({
+      ...cloneConfig(OPENAI_CUSTOM),
+      models: [{ id: 'glm-route', imagePixelCap: 6_100_000 }],
+    });
+    expect(provider.getModelDescriptor('glm-route')?.imagePixelCap).toBe(6_100_000);
+    expect(() => createCustomProvider({
+      ...cloneConfig(OPENAI_CUSTOM),
+      models: [{ id: 'glm-route', imagePixelCap: -1 }],
+    })).toThrowError(/imagePixelCap must be a positive finite number/);
+  });
+
   it('tracks registered custom providers without instantiating them', () => {
     vi.stubEnv('CUSTOM_OPENAI_API_KEY', 'configured-key');
     registerCustomProviders([cloneConfig(OPENAI_CUSTOM), cloneConfig(ANTHROPIC_CUSTOM)]);

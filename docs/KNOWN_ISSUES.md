@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-11-26_
+_Last Updated: 2026-11-29_
 
 ---
 
@@ -46,6 +46,665 @@ This predates the child contract projection; the eval uses raw per-call usage,
 not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
+
+## Issue 455: Side chat gaps left after FEATURE_307
+
+- Priority: Low
+- Status: Open
+- Introduced: FEATURE_307 (unreleased, `KodaX-next-dev`)
+- Created: 2026-11-24
+- Reported by: FEATURE_307 review (2026-11-12) and wrap-up
+
+### Original Problem
+
+FEATURE_307 shipped with these known gaps (ADR-081):
+
+- **Binding cache across Host processes.** `SideChats` caches each parent's
+  binding file in memory and does not reread it when another Host process
+  changes it. One Host per `KODAX_HOME` (ADR-075) makes this rare.
+- **Marker after restart.** The REPL footer marker covers only side chats
+  opened in the current REPL process; after a restart it appears once `/side`
+  is opened again.
+- **Unreachable approval path.** The panel's `/allow` and `/deny` handling runs
+  only when a hook or extension returns `ask`; the built-in side tools never
+  ask, so the path has no end-to-end test. Keep or delete is undecided.
+- **Untested Host cases.** A retried `send_to_parent` with the same id and
+  changed text, a wake refused by a pending approval or stop, and two windows of
+  one owner on the same side chat have no automated case.
+- **Ambiguous singular requests on a low-tier model.** In the 2026-11-16 eval,
+  `ark/v4flash` answered "tell the parent about that cause" (two candidates) by
+  sending both or guessing one, 0/3; `zhipu/glm52` and `ark/k27` asked, 3/3
+  each. Both sides see a receipt and the letter is reference material for the
+  parent, not an instruction it must act on.
+- **Extension hooks end to end.** `sideToolRuntime` forwarding of
+  `emit`/`runHook` is unit-tested only; a real Host hook was not run against a
+  side Run.
+
+### Next step
+
+Fix when a user report or a second Host process sharing one home makes one of
+these real.
+
+## Issue 454: Inline base64 images in Script tool calls are stored in the session file several times
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: Script cell records (`kodax.script`)
+- Created / Resolved: 2026-11-28 / 2026-11-28
+- Fixed: unreleased (after `v0.7.97-rc.5`)
+- Reported by: KodaX Space (SDK client), on `v0.7.97-rc.5`, while
+  investigating Issue 453
+
+### Original Problem
+
+A Script cell records each tool call in the Session as `kodax.script`
+records (`packages/coding/src/agent-runtime/script/run.ts`): `call.started`,
+`call.prepared` and `call.settled`. Each record keeps the full call input,
+and `call.settled` keeps it again in `result.metadata.toolCall`. When a
+script calls `create_artifact({ kind: "image", content: "data:image/jpeg;base64,…" })`,
+every copy holds the whole image.
+
+In Space's PPT session (991 records, 12.25 MiB) 5.89 MiB were 32 such
+images; the largest `call.settled` record was 795 KB. The session file was
+15.6 MB while the transcript was about 2.4 MB. Before Issue 453 was fixed,
+these records also went into every Run result.
+
+Expected: a record keeps a reference to the image instead of the base64
+data, and recovery still works.
+
+### Resolution
+
+- Before a `call.started`, `call.prepared` or `call.settled` record is
+  saved, every string that is a whole base64 data URL becomes
+  `[omitted image/jpeg;base64: <bytes> bytes, sha256 <hex>]`. The hash is
+  of the decoded bytes, so it matches the file the tool saved.
+- The tool still receives the full data URL. Live events and the receipt
+  the cell returns are unchanged.
+- No `.media` copy is kept, because nothing reads the bytes back:
+  - The tool has already received them.
+  - Script recovery never replays a call.
+  - REPL recovery only checks that a `call.settled` record exists.
+  - `script_read` would page hundreds of KB of base64 into the model's
+    context.
+- Not changed:
+  - A data URL inside longer text, such as an HTML file passed to `write`,
+    stays, because it is file content.
+  - Raw base64 without the `data:` prefix stays.
+  - Session files saved before the fix are not rewritten. Since Issue 453
+    their records no longer go into Run results.
+
+Files changed: `packages/coding/src/agent-runtime/script/run.ts`.
+
+Tests: `tests/first-turn-script-run.test.ts` sends a 48 KB JPEG data URL
+through a host tool. The tool receives it whole, and no call record holds
+the base64.
+
+See `docs/test-guides/ISSUE_454_v0.7.97_REGRESSION_GUIDE.md`.
+
+## Issue 453: One oversized `run.await` result makes the client reconnect forever, and every session stays at "preparing"
+
+- Priority: High
+- Status: Resolved
+- Introduced: Runtime Run results that copy every extension record of the
+  Session, with the 8 MiB daemon frame limit
+- Created / Resolved: 2026-11-28 / 2026-11-28
+- Fixed: unreleased (after `v0.7.97-rc.5`)
+- Reported by: KodaX Space (SDK client), on `v0.7.97-rc.5`
+
+### Original Problem
+
+A `run.await` result went over the 8 MiB frame limit in a long Space
+session. The client parser rejected the line and dropped the connection,
+which failed every request on it. The client reconnected, asked again and
+got the same line, so every session shown by Space stayed at
+「正在准备会话」.
+
+Space found the oversized part from the session file. In script mode every
+script call writes extension records, and the Run result's
+`runtimeSessionSnapshot` copied every extension record of the Session, not
+only the Run's. They had reached 12.25 MiB, half of it inline base64 images
+(Issue 454). The transcript was about 2.4 MB. The first Run of the session
+already had 9 MiB of records but ended `interrupted`, a path that does not
+add the snapshot.
+
+### Resolution
+
+- A Runtime Run result leaves out `runtimeSessionSnapshot`. The Host has
+  already saved those records in the Session, and no Runtime caller reads
+  them. The Runtime removes the field where the result settles, so
+  `handle.result`, `runs.await` and the daemon `run.await` all return it
+  without the field. `runKodaX` keeps it.
+- The Host checks the size of every response and notification before
+  writing it, so any future oversized field fails only its request.
+  - An oversized response becomes `response_too_large`
+    (`data: { method, bytes, limit, fields }`) for that request only.
+    `fields` lists the byte sizes of the largest fields. The connection and
+    other requests continue.
+  - An oversized `session.view` becomes `status: interrupted`. Another
+    subscription notification becomes `subscription.error`. Any other
+    notification is dropped.
+  - Each case logs `runtime.daemon.transport` with method, size and
+    `fields`.
+- The client still drops a connection on an oversized line, and the limit
+  stays 8 MiB. See ADR-089.
+
+Space needs no change to `run.await`. On `response_too_large` it should
+read state with `runs.read` and not retry.
+
+The CLI REPL needs no change. The Host owns every write to the Session, and
+the REPL never saved or sent the snapshot.
+
+Files changed:
+
+- `src/sdk-runtime.ts`: `withoutRuntimeSessionSnapshot` on both Run result
+  promises.
+- `src/runtime-daemon/transport.ts`: the size check and its replacements.
+- `src/runtime-daemon/protocol.ts`, `server.ts`: the error code.
+
+Tests:
+
+- `sdk-runtime.test.ts`: the handle result and `runs.await` leave out the
+  snapshot that the Run returned.
+- `transport.test.ts`: an oversized response fails only its request, names
+  its largest fields, and a later ping succeeds; oversized notifications
+  become the interrupted view status and `subscription.error`, and a
+  warning is dropped.
+
+See `docs/test-guides/ISSUE_453_v0.7.97_REGRESSION_GUIDE.md`.
+
+## Issue 452: Image token estimates are a flat 1500, and the auto-compaction notice shows only the size before
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: the flat image estimate in the tokenizer and visual tools
+- Created / Resolved: 2026-11-28 / 2026-11-28
+- Fixed: unreleased (after `v0.7.97-rc.5`)
+- Reported by: KodaX Space (SDK client), on `v0.7.97-rc.5`
+
+### Original Problem
+
+Every image was estimated at 1500 tokens. Space measured GLM through
+zhipu-coding: about `pixels / 770`, capped near 8000 tokens at about
+6.1 MP (512×512 → 363, 1920×1080 → 2693, 3840×2160 → 7975). Screenshots
+were underestimated three to five times and small images overestimated
+four times. The step that added a large image compacted late, and the
+physical capacity check, tool result admission and the visual tool
+reservations were too loose.
+
+The notice "Context auto-compacted (was ~413k tokens)" showed only the size
+of the request before compaction. With a 393k threshold it read as if
+compaction had come late.
+
+### Resolution
+
+- An image costs `ceil(min(width × height, cap) / 750)`. `cap` comes from
+  `imagePixelCap` on the model descriptor. All GLM models in
+  `provider-capabilities.json` declare 6 100 000; other models use
+  1 150 000, Anthropic's documented downscale. Custom provider models may
+  set the field.
+- The size is the one the run serialized for the block; no file is read.
+  Unknown sizes keep 1500.
+- The run sets the cap from its model at start and on every turn, before
+  the compaction check: `run-substrate` for a direct run; for AMA, the Run
+  start and each model call in the managed adapter. `estimateTokens` caches
+  only text per message, so a later size or a model switch applies at once.
+- `visual_inspect` reserves each view by its output size, and
+  `visual_observe` reserves a 2000 × 2000 frame before capture.
+- The notice reads "Context auto-compacted (was ~413k tokens, now ~119k)"
+  in the session view and in the REPL. Without compaction stats it keeps
+  the old text.
+- `compaction-pressure.ts` is unchanged. See ADR-090.
+
+No LLM-facing text changed.
+
+Files changed:
+
+- `packages/llm/src/providers/image-serialization.ts`: `setImagePixelCap`,
+  `estimateImageTokens`, `estimateImageTokensForSize`.
+- `packages/llm/src/types.ts`, `provider-capabilities.types.ts`,
+  `provider-capabilities.json`, `custom-provider.ts`: `imagePixelCap`.
+- `packages/agent/src/tokenizer.ts`: per-message text cache, per-call image
+  cost.
+- `packages/coding/src/agent-runtime/run-substrate.ts`,
+  `packages/coding/src/task-engine/runner-driven.ts`,
+  `packages/coding/src/task-engine/_internal/managed-task/llm-adapter.ts`:
+  the cap per turn.
+- `packages/agent/src/media/visual-tools.ts`,
+  `packages/coding/src/media/visual-environment.ts`: reservations.
+- `src/session-view-notices.ts`, `packages/repl/src/ui/InkREPL.tsx`: the
+  notice.
+
+Tests:
+
+- `tokenizer.test.ts`: GLM large image, default large image, small image,
+  unknown size, tool result image, and a message counted before its size was
+  known and again after a model switch.
+- `provider-capabilities.test.ts`: every GLM model declares the cap,
+  Anthropic models do not, and zero is rejected.
+- `custom-providers.test.ts`: a custom model carries the cap; a negative cap
+  is rejected.
+- `visual-tools.test.ts`, `visual-environment.test.ts`: reservations follow
+  the view size and the model cap.
+- `sdk-client.observe.test.ts`: the notice shows both sizes.
+- `runner-driven.test.ts`: an AMA model call prices images by the model's
+  cap.
+
+See `docs/test-guides/ISSUE_452_v0.7.97_REGRESSION_GUIDE.md`.
+
+## Issue 451: The AMA work-budget dialog counts tool calls, appears near turn 50, and "Stop" does not stop
+
+- Priority: High
+- Status: Resolved
+- Introduced: the managed work budget charged every tool call, script leaf call and Actor turn
+- Created / Resolved: 2026-11-28 / 2026-11-28
+- Fixed: unreleased (after `v0.7.97-rc.5`)
+- Reported by: KodaX Space (SDK client), on `v0.7.97-rc.5`
+
+### Original Problem
+
+Space showed the work-budget dialog at turn 56 of 500, saying
+"181/200 工作单元". Every tool call, every leaf call of a Script cell and
+every Actor turn charged one unit, so a tool-heavy Run reached 90% of the
+200-unit budget long before the 500-turn limit in the status bar. The
+dialog also:
+
+- offered "从第 0/8 轮继续", a handoff-round counter that means nothing to
+  the user;
+- showed the hard-coded English summary "Execution needs additional work
+  budget." as the latest progress in a Chinese dialog;
+- did nothing when the user chose Stop. The Run went on with a flag set.
+
+Without `askUser`, the budget could never grow. Sub-agents and Script cells
+were refused with "budget exhausted" and the model saw only failed tools.
+
+### Resolution
+
+- The work budget counts model turns. The root and every descendant charge
+  one per model turn. Tool calls, Script leaf calls and Actor admission
+  charge nothing. Admission still refuses a new Actor turn once the budget is
+  spent.
+- The default is 500 turns. The dialog appears at 90% (450), and each
+  approval adds 500.
+- The dialog uses one unit: "本次 AMA 运行已用 450/500 轮（含子代理），是否再追加
+  500 轮？" (English for an English task). It has no round counter and no
+  summary.
+- Stop ends the Run with the transcript so far, and the result reports
+  `limitReached`.
+- Without `askUser`, the budget extends silently, so headless Runs never
+  block. The 500-turn runaway fuse of one Runner pass still applies to them.
+- After the user approves more turns, a pass that reaches the 500-turn fuse
+  continues in a fresh pass instead of failing.
+- A Script cell scope keeps its own call ledger of `maxCalls`. It no longer
+  charges or attaches the Run's work budget.
+
+Space should display `managedTask.budgetUsage` / `globalWorkBudget` from the
+managed status event. Those numbers match the dialog. The status-bar
+`turn n/500` is the runaway fuse of one Runner pass.
+
+No LLM-facing text changed. The dialog is user-facing.
+
+Files changed:
+
+- `packages/coding/src/task-engine/_internal/constants.ts`: 500 / 500.
+- `packages/coding/src/task-engine/_internal/managed-task/budget.ts`:
+  `needsMoreWorkBudget`, `requestMoreWorkBudget`, `WorkBudgetStop`.
+- `packages/coding/src/task-engine/runner-driven.ts`: the dialog, Stop, the
+  fuse continuation; tool calls no longer charge.
+- `packages/coding/src/task-engine/_internal/managed-task/llm-adapter.ts`,
+  `packages/coding/src/agent-runtime/run-substrate.ts`: root and descendant
+  turns charge.
+- `packages/coding/src/agent-runtime/actor-runtime.ts`: admission checks
+  without charging.
+- `packages/coding/src/agent-runtime/script/run.ts`: per-scope call ledger.
+
+Tests:
+
+- `runner-driven.work-budget.test.ts` (new): a Run with three tool calls per
+  turn asks only at turn 450, Stop ends it with `limitReached`, approval
+  carries it past the 500-turn fuse, a headless Run extends silently and
+  still stops at the fuse.
+- `budget.test.ts` (new): threshold, Chinese and English wording, headless
+  extension.
+- `agent.goal-descendant-usage.test.ts`, `actor-runtime.test.ts`: a child
+  turn charges one, an Actor spawn charges none.
+- `result-verification.test.ts`: 180 tool calls in one turn do not ask.
+- `tests/first-turn-script-*.test.ts`: Script leaf calls leave the Run
+  budget alone; a cell still stops at its own call limit.
+
+See `docs/test-guides/ISSUE_451_v0.7.97_REGRESSION_GUIDE.md`.
+
+## Issue 450: A session whose history the provider keeps rejecting is never offered recovery
+
+- Priority: High
+- Status: Resolved
+- Introduced: session recovery offer (`/recover`, `sessions.recoverSession`) matched only overload and thinking-replay errors
+- Created / Resolved: 2026-11-28 / 2026-11-28
+- Fixed: unreleased (after `v0.7.97-rc.4`)
+- Reported by: owner, while reviewing Issue 449
+
+### Original Problem
+
+In Issue 449 one rejected screenshot stayed in the history, and every later
+request of the session failed with the same 400. Issue 449 now handles
+images, but anything else the provider refuses in the history has the same
+effect. Every new message fails, and the session cannot continue.
+
+KodaX can already continue in a new session from a safe summary: `/recover`
+in the REPL and `sessions.recoverSession` for SDK clients. The REPL offered
+it only for overload errors, thinking-replay errors and a few history
+messages. A plain 400 never matched, and the Host told clients nothing they
+could act on.
+
+### Resolution
+
+- `runManagedTask` remembers each session's last content rejection: HTTP
+  400, 413 or 422 from the provider, without account, key, quota or rate
+  wording. When the next Run of that session ends with the same rejection
+  from the same provider and model, the failure is marked
+  `historyRejected`. The session must already have an answered turn, so a
+  configuration error in a new session is not blamed on its history. A
+  successful Run clears the record. Failures that say nothing about the
+  request, such as 5xx or network errors, leave it as it is.
+- The record lives in Host memory. After a restart, two more failures are
+  needed.
+- The Host reports `failureDetail.historyRejected: true`, and the value
+  survives a Host restart. Clients may offer `sessions.recoverSession`. The
+  Host changes nothing itself.
+- The REPL shows its `/recover` hint for a marked failure, in both the Ink
+  and the classic REPL.
+
+No LLM-facing text changed.
+
+Files changed:
+
+- `packages/coding/src/resilience/history-rejection.ts` (new): the record,
+  the mark and `isHistoryRejected`.
+- `packages/coding/src/task-engine.ts`: `runManagedTask` records every
+  result and error.
+- `packages/coding/src/types.ts`, `client-contract.ts`: `historyRejected`.
+- `packages/coding/src/resilience/classifier.ts`: the recovery offer accepts
+  a marked failure.
+- `src/sdk-runtime.ts`, `src/runtime-daemon/schema.ts`: `failureDetail`
+  field, also on reload.
+- `packages/repl/src/ui/client-plane.ts`: the thrown round error keeps the
+  mark.
+
+Tests:
+
+- `history-rejection.test.ts`: the second identical rejection is marked, also
+  on every carrier of a thrown error; a success clears it; a 5xx or network
+  failure in between keeps it; another provider, model or status does not
+  match; account 400, 401, 404, 500 and local failures are ignored; a session
+  without an answered turn is not marked; sessions are separate.
+- `resilience.test.ts`: the recovery offer accepts a marked failure, and the
+  flag set on an error by a client.
+- `sdk-runtime.test.ts`: `failureDetail.historyRejected` after the Run and
+  after a Host restart.
+- `client-plane.test.ts`: command and input rounds keep the mark on the
+  thrown error.
+
+Not covered: a real provider rejecting a history. The manual check uses a
+model id the provider answers with 400. See
+`docs/test-guides/ISSUE_449_450_v0.7.97_REGRESSION_GUIDE.md`.
+
+## Issue 449: An image over the provider's pixel limit blocks every later request in the session
+
+- Priority: High
+- Status: Resolved
+- Introduced: image `read` and history image replay (no pixel limit ever existed); recovery crash since Issue 335
+- Created / Resolved: 2026-11-28 / 2026-11-28
+- Fixed: unreleased (after `v0.7.97-rc.4`)
+- Reported by: owner, on Space `v0.1.47-rc.2` with KodaX `v0.7.97-rc.2`, `deepseek/deepseek-flash`
+
+### Original Problem
+
+The owner reported a Space/CLI conflict: after switching the CLI model,
+Space kept failing with provider 400 until both used `glm-5.4`. The copied
+data root showed no conflict. The CLI ran in another session.
+
+- In the Space session, `read` returned a full-page screenshot of 520x9800
+  px. DeepSeek's Anthropic-compatible endpoint answered 400: "width and
+  height must each be at most 8192 pixels". A live probe confirmed the
+  limit: 520x8192 passes, 520x8193 fails. The image stays in history, so
+  every later request of the session failed the same way. GLM accepts it.
+- `read` checks only the file size, and the serializer sends the original
+  pixels. pi and opencode resize every image to 2000 px when it enters, but
+  neither recovers from this 400.
+- The Issue 335 recovery should have omitted the rejected image. Its
+  diagnostic called non-streaming `complete` with the model's full output
+  limit (128,000 for DeepSeek). The Anthropic SDK refuses a non-streaming
+  request without a `timeout` when `max_tokens` exceeds about 21,333
+  ("Streaming is required for operations that may take longer than 10
+  minutes"). The diagnostic failed locally, and the image stayed. The
+  non-streaming fallbacks have the same defect for every
+  Anthropic-compatible model with a large output limit.
+- The diagnostic failure was appended to the error text. Its "10 minutes"
+  matched the hard-timeout pattern, so a 400 was shown as "Provider request
+  timed out" and retried.
+- The omission placeholder does not say why the image was omitted, so the
+  model cannot retake a smaller one.
+
+### Resolution
+
+Three layers, all on the request only. The transcript and the file keep
+the original image.
+
+- Every request scales an image larger than 8000 px on a side down to 8000
+  px, for every provider. 8000 is Anthropic's limit and below DeepSeek's
+  8192. Local image validation now reports the pixel size, so no extra
+  decode is needed. The codec runs in the existing Photon worker. If the
+  codec fails, the original is sent. A text notice goes before a scaled
+  image: original and sent size, and the factor from its pixel coordinates
+  to the original's.
+- After each successful response, KodaX records the images that the
+  provider and model accepted, by the hash of the bytes sent. The record
+  lives in process memory. Scaling is deterministic, so the same image in a
+  later Run is still known.
+- When a provider answers 400, 413 or 422, the error is not about the
+  account, and the request has images the model never accepted, only those
+  images are retried at 2000 px. The error text does not need to mention
+  images: if the earlier requests passed, the new images are the suspects.
+  Accepted images keep their bytes, so the prompt cache stays valid. If
+  every image was accepted before and the error mentions images, all images
+  are capped at 2000 px instead. Each image is reduced at most once, and
+  the cap is not stored.
+- If the provider still rejects the request, the images it never accepted
+  are omitted. No diagnostic request is needed. The placeholder carries the
+  provider's reason and suggests a smaller or cropped copy. An image that
+  cannot be decoded keeps its own wording.
+- These steps need no model call, so they do not use a retry slot. The
+  Issue 335 diagnostic stays available for a failure they cannot explain.
+- The Anthropic SDK client now has an explicit 10-minute timeout, which
+  every request already received by default. That stops the SDK's local
+  refusal of large non-streaming requests, so the diagnostic and the
+  non-streaming fallbacks work again.
+- The resilience classifier decides a 4xx answer (except 408 and 429) by
+  its status. Timeout, connection and stream wording in the message no
+  longer turns it into a retried transport failure. Rate limits and the
+  thinking-replay repair are unchanged.
+
+Prompt eval (`benchmark/image-limit-prompt.eval.ts`, 36 calls,
+`ds/flash`, `kimi`, `zhipu/glm53flash`, blind review: recommend-ship):
+
+- Placeholder (rerun with the final wording, "rejected the request that
+  included this image"): with the old text, the model re-read the same
+  rejected file in 5 of 9 samples. With the new text, 0 of 9 (6 wins, 3
+  ties, 0 losses).
+- Scale notice: with the notice, the model cropped the original at once in
+  6 of 9 samples, against 1 of 9 without it. No arm made up the panel text.
+  One sample with the notice stopped and said it could not read the panel.
+
+Files changed:
+
+- `packages/llm/src/image-validation.ts`: pixel size, `scaleImageBytes`.
+- `packages/llm/src/providers/image-serialization.ts`: request-time fit,
+  notice, accepted-image record, `reducePreparedImages`,
+  `unacceptedPreparedImages`; `packages/llm/src/index.ts`.
+- `packages/llm/src/providers/anthropic.ts`: client timeout.
+- `packages/coding/src/resilience/text-recovery.ts`: 2000 px retry and
+  omission of new images, placeholder with reason, `acceptRequestImages`.
+- `packages/coding/src/resilience/classifier.ts`: status-first 4xx.
+- `packages/coding/src/agent-runtime/run-substrate.ts` and
+  `task-engine/_internal/managed-task/llm-adapter.ts`: record accepted
+  images; an image step does not spend a retry slot or the diagnostic.
+
+Tests:
+
+- `image-provider-fit.test.ts`: pixel size; 520x9800 sent as 424x8000 with
+  a notice and the file unchanged; JPEG stays JPEG; 8000 px unchanged;
+  admitted tool images scaled; the 2000 px cap applies only when an image
+  is larger and holds for the Run; no cap outside a Run; codec failure sends
+  the original.
+- `anthropic-non-streaming-timeout.test.ts`: DeepSeek non-streaming
+  `complete` at the full 128k output limit reaches the network.
+- `image-provider-fit.test.ts` (accepted images): only never-accepted
+  images are reduced, whatever the message says; accepted images stay
+  byte-identical; all images are reduced when all were accepted and the
+  message mentions images; acceptance is per model and carries across Runs.
+- `text-recovery.test.ts`: size retry before the diagnostic, also without
+  image wording; no image step for account 400, balance 400, 401 or 500;
+  omission of new images before the diagnostic; reason in the placeholder,
+  decode wording kept.
+- `text-recovery.integration.test.ts`: Direct and AMA retry a pixel-limit
+  rejection with 424x8000 and then 106x2000, and succeed; a new image still
+  rejected at 2000 px is dropped with no diagnostic request; with an
+  accepted image in history, only the new image is reduced.
+- `sdk-client.text-recovery.test.ts`: the model accepts the image in a first
+  round, so a later rejection still reaches the diagnostic, and input that
+  arrives during it is still respected.
+- `resilience.test.ts`: 4xx with timeout, connection or stream wording is
+  not retried; 408, 429 and thinking replay still are; 5xx still retried.
+
+Not covered: a live DeepSeek request with the real screenshot. The probe
+that measured the 8192 limit used a synthetic image. See
+`docs/test-guides/ISSUE_449_450_v0.7.97_REGRESSION_GUIDE.md`.
+
+## Issue 448: Windows sandbox setup fails when UAC is approved late, and its failures have no codes
+
+- Priority: High
+- Status: Resolved (code); real-UAC acceptance on the customer machine pending
+- Introduced: Windows v2 sandbox setup
+- Created / Resolved: 2026-11-27 / 2026-11-27
+- Fixed: unreleased (after `v0.7.97-rc.3`)
+- Reported by: Space, from a Windows customer
+
+### Original Problem
+
+Space ran `activateKodaXSandbox()` from a background process. The UAC prompt
+only flashed in the taskbar, and setup failed before the user found it.
+
+- Each elevated step had its own clock that started before the UAC prompt
+  appeared. ASRT gave `srt-win uninstall` 15 s and `srt-win install` 60 s,
+  so a prompt approved later failed with a timeout. A prompt approved after
+  the timeout could still run an orphaned elevated uninstall.
+- Rotating an old sandbox account asked for consent three times: uninstall,
+  install, then the account capability step through PowerShell
+  `Start-Process -Verb RunAs`.
+- Failures were free text. A host could not tell a busy setup lock, a
+  failed idle probe, a busy sandbox account, a UAC timeout, a dismissed
+  prompt or a missing native helper apart. `cancelled` was guessed from the
+  word "cancelled" in the message.
+- A second caller waited 35 s for the setup lock and then failed, although
+  the embedder guide promised that callers converge. The waiting caller
+  then worked from a stale doctor result and could run setup again.
+- A setup interrupted part-way left the marker in its `installing` state.
+  Doctor reported it as "an incompatible schema or SID", as if the file
+  were corrupt.
+- The guide did not say that activation blocks until setup finishes.
+
+### Resolution
+
+- One consent for the whole setup. `kodax-windows-sandbox.exe
+  __elevated-setup` asks for UAC once and starts an elevated session. The
+  session connects back to a named pipe served by the calling process and
+  refuses a pipe served by any other process. Setup sends `srt-win
+  uninstall`, `srt-win install` and the account capability step over the
+  pipe. The session runs only those steps, with a fixed flag set. The
+  PowerShell `RunAs` script is gone.
+- The elevated session trusts only the runner hash built into the helper.
+  `scripts/build-native.mjs` passes the pinned ASRT runner's hash to the
+  build. The path and hash the caller passes are untrusted. Another program
+  on the desktop therefore cannot use the KodaX prompt to run its own
+  executable. A wrong hash is refused before the prompt. The session opens
+  the runner so that nobody can write, delete or rename it or its folders,
+  hashes that open file, and runs the resolved path while still holding it.
+  The file swap between the check and the start (Space review) is closed.
+- The UAC wait has its own clock: 10 minutes. Each step then has its own
+  limit: 5 minutes for `srt-win`, 15 minutes for account capabilities. A
+  prompt approved after the wait gave up finds no pipe, and the session
+  exits without doing anything.
+- `SandboxSetupOutcome.code` carries a stable code next to `error`:
+  `setup_lock_busy`, `idle_probe_failed`, `sandbox_account_busy`,
+  `elevation_timeout`, `elevation_cancelled`, `elevated_step_failed`,
+  `native_artifact_unavailable`, or `setup_failed` for anything else. The
+  `error` text starts with the code in brackets. `status: 'cancelled'`
+  now means exactly `elevation_cancelled`.
+- The idle probe reports an inconclusive inspection as `idle_probe_failed`,
+  not as a busy account.
+- A second caller waits up to 45 minutes for the running setup, then
+  re-reads the state inside the lock. A setup that finished in the meantime
+  is reused, and no second UAC prompt appears. A launch failure seen before
+  the wait is re-proved inside the lock before the generation is
+  reinstalled.
+- An interrupted setup is reported as `[windows_setup_interrupted] The
+  previous sandbox setup was interrupted. Run "kodax sandbox setup" again
+  to finish it.` Running setup again finishes it.
+- `activateKodaXSandbox({ onProgress })` and `setupKodaXSandbox({
+  onProgress })` report `waiting-for-other-setup`, `awaiting-elevation` and
+  `elevated`. `kodax sandbox setup` prints these phases on stderr. The
+  embedder guide documents the blocking call, the codes and the phases.
+
+Files changed:
+
+- Native: `native/windows-sandbox-v2/src/elevated_setup.rs` (new),
+  `main.rs` and `Cargo.toml`.
+- TypeScript: `src/windows-elevated-setup.ts` (new),
+  `src/sandbox-runtime.ts`, `src/sdk-sandbox.ts`, `src/index.ts` and
+  `src/integration-cli.ts`.
+
+Tests:
+
+- Rust `elevated_setup`: pipe name, runner hash and prefix validation; only
+  `install` with `--force`/`--proxy-port-range` and a bare `uninstall`
+  reach the runner; request decoding; output tail. Only the built-in runner
+  hash is accepted. While the runner is open it cannot be rewritten, renamed
+  or deleted, and its folder cannot be renamed.
+- `windows-elevated-setup.test.ts`, with a stand-in helper: all steps run
+  through one session, phases are reported, and each failure carries its
+  code (dismissed prompt, consent timeout, helper crash, missing helper,
+  step timeout).
+- `sandbox-runtime.test.ts`: account rotation runs uninstall, install and
+  capabilities in one session; consent failures return their codes; a busy
+  account and a failed probe are told apart; an interrupted marker gets its
+  own diagnostic and setup finishes it; a launch that works again by the
+  time setup holds the lock is reused without elevation.
+- Manual: the real helper's session entry talks to a Node pipe server,
+  refuses commands outside the allowed set, and exits without acting when
+  the pipe is gone. The real helper refuses a wrong runner hash before any
+  UAC prompt. It refuses another executable named with the pinned hash.
+
+Not covered:
+
+- A real UAC approval. The acceptance run needs a desktop: start setup from
+  a background process, wait at least 30 s, then approve the prompt in the
+  taskbar. With an old sandbox account it must show one prompt. See
+  `docs/test-guides/ISSUE_448_v0.7.97_REGRESSION_GUIDE.md`.
+- The 45-minute lock wait and the `setup_lock_busy` mapping have no
+  automated test.
+- The pipe server accepts the first client. A program running as the same
+  user could connect first and fake a successful reply. That gains no
+  rights: the readiness check after setup starts a real sandboxed process,
+  so the result is "not ready". Checking the client was declined. Node
+  cannot read the client PID, and a token on the command line is readable
+  by any program running as the same user.
+- The helper and the runner run elevated from the user's own profile, so a
+  program running as the same user can still replace them or plant a DLL
+  next to them before the prompt. The helper is not code-signed, so the
+  prompt shows an unknown publisher either way. Revisit this before signing
+  the helper: copy the runner to a folder only administrators can write.
+- A background process cannot bring the UAC prompt to the foreground.
+  Windows decides that; the host should tell the user to look in the
+  taskbar while the phase is `awaiting-elevation`.
 
 ## Issue 447: One badly formed Memory key throws away the whole episode review
 
@@ -173,43 +832,107 @@ passed on the joined output.
   `multi-edit.test.ts` (exact output for CRLF drift; two normalized edits in
   one batch).
 
-## Issue 443: Side chat gaps left after FEATURE_307
+## Issue 443: Windows Defender quarantines the sandbox helper that PowerShell writes into AppData
 
-- Priority: Low
-- Status: Open
-- Introduced: FEATURE_307 (unreleased, `KodaX-next-dev`)
-- Created: 2026-11-24
-- Reported by: FEATURE_307 review (2026-11-12) and wrap-up
+- Priority: High
+- Status: Resolved (code); quarantine on a customer machine not yet re-verified
+- Introduced: native artifact store V3 (PowerShell provisioning)
+- Created / Resolved: 2026-11-25 / 2026-11-25
+- Fixed: unreleased (after `v0.7.97-rc.2`)
+- Reported by: Space, from a Windows customer
 
 ### Original Problem
 
-FEATURE_307 shipped with these known gaps (ADR-081):
+KodaX copied `kodax-windows-sandbox.exe` into
+`%LOCALAPPDATA%\KodaXNativeArtifactsV3\v2\win32-x64\shellSandbox\host-only\<sha>\`
+with `powershell.exe -ExecutionPolicy Bypass -EncodedCommand`. The script
+decoded the image from base64 and wrote a PE file into AppData. Defender
+treats that as a script host dropping an executable and quarantined the file
+right after it was written. The Host then failed with "A compatible KodaX
+shellSandbox native artifact is unavailable". That message was buried in the
+candidate list and gave no hint that security software was the cause, and
+the startup error was marked retryable, so retries were quarantined again.
 
-- **Binding cache across Host processes.** `SideChats` caches each parent's
-  binding file in memory and does not reread it when another Host process
-  changes it. One Host per `KODAX_HOME` (ADR-075) makes this rare.
-- **Marker after restart.** The REPL footer marker covers only side chats
-  opened in the current REPL process; after a restart it appears once `/side`
-  is opened again.
-- **Unreachable approval path.** The panel's `/allow` and `/deny` handling runs
-  only when a hook or extension returns `ask`; the built-in side tools never
-  ask, so the path has no end-to-end test. Keep or delete is undecided.
-- **Untested Host cases.** A retried `send_to_parent` with the same id and
-  changed text, a wake refused by a pending approval or stop, and two windows of
-  one owner on the same side chat have no automated case.
-- **Ambiguous singular requests on a low-tier model.** In the 2026-11-16 eval,
-  `ark/v4flash` answered "tell the parent about that cause" (two candidates) by
-  sending both or guessing one, 0/3; `zhipu/glm52` and `ark/k27` asked, 3/3
-  each. Both sides see a receipt and the letter is reference material for the
-  parent, not an instruction it must act on.
-- **Extension hooks end to end.** `sideToolRuntime` forwarding of
-  `emit`/`runHook` is unit-tested only; a real Host hook was not run against a
-  side Run.
+The effect Job supervisor and the sandbox SID probe had the same shape: on
+every call, PowerShell compiled C# with `Add-Type` and loaded it.
 
-### Next step
+Code signing would help but is not available, so the fix removes the
+behavior that looks like a dropper.
 
-Fix when a user report or a second Host process sharing one home makes one of
-these real.
+### Resolution
+
+- `kodax-windows-sandbox.exe` writes and verifies the cache itself:
+  `__provision-artifact` and `__control-directory verify|ensure|repair`.
+  The security rules are unchanged. Paths still use the content hash. The
+  DACL keeps the same shape and existing DENY entries are preserved.
+  Reparse points are rejected. Hashes are checked before and after the
+  copy. Publishing is atomic and safe under concurrent starts.
+- KodaX does not need a cached copy to run the writer. On a cold start, the
+  shipped helper is hash-checked and writes its own protected copy. A cold
+  start no longer launches `powershell.exe`.
+- Existing V3 caches and control directories written by PowerShell are
+  accepted unchanged. Caches written by the native helper still pass the old
+  PowerShell verifier, so a rollback works.
+- If the helper exits with code 3, or the image is gone right after a
+  successful write, KodaX raises `NativeArtifactRemovedError`. Its code is
+  `native_artifact_removed_after_provision` and it is not retryable. It
+  stops the candidate search instead of being listed with the other
+  candidates. The daemon reports `daemon_startup_failed` with
+  `reason: 'native_artifact_removed_after_provision'`,
+  `retryable: false` and the original error as `cause`.
+- The effect Job supervisor, Job recovery and SID probe run as native
+  subcommands: `__effect-job-supervise`, `__effect-job-recover` and
+  `__sid-active`. The stdout protocol is unchanged
+  (READY/DRAINED/NOT_FOUND/ACTIVE/CLEAR). PowerShell is used only as a
+  fallback: when no helper is installed (standalone `@kodax-ai/agent`), when
+  the helper cannot launch, or when the sandbox user cannot run its readable
+  copy.
+
+Files changed:
+
+- Native: `native/windows-sandbox-v2/src/artifact_store.rs` and
+  `effect_job.rs` (new), plus `acl.rs`, `win.rs`, `main.rs` and
+  `Cargo.toml`.
+- TypeScript: `src/windows-native-artifacts.ts`,
+  `src/windows-native-scripts.json`, `src/runtime-daemon/process.ts`,
+  `src/sandbox-runtime.ts`,
+  `packages/agent/src/runtime/windows-effect-job.ts` and
+  `process-tree.ts`.
+
+Tests:
+
+- Rust: `artifact_store` covers ACL shape, DENY preservation, reparse
+  rejection, hash mismatch and concurrent publish. `effect_job` covers name
+  and SID validation, a missing Job, the SID probe and draining a target's
+  descendants.
+- `windows-native-artifacts.test.ts`: a cold start with `SystemRoot` hidden
+  proves PowerShell is not launched. A fake quarantine that deletes the
+  image after the write, or exits 3, yields the dedicated non-retryable
+  error.
+- `process-admission.test.ts`: the daemon maps the error to
+  `reason: 'native_artifact_removed_after_provision'`, `retryable: false`.
+- `windows-effect-job.test.ts`: the whole suite runs in PowerShell mode and
+  in native mode with PowerShell hidden. Native mode also checks that a
+  helper which cannot launch falls back to PowerShell and reports it.
+- Legacy compatibility (manual): caches and control directories written by
+  PowerShell pass native verify, ensure and repair; native output passes
+  the old PowerShell verifier.
+
+Not covered:
+
+- The sandbox-user probe through `srt-win exec` with the native helper has
+  run only against mocks; it needs an installed sandbox account.
+- No Defender or ASR machine has re-run a cold start. Heuristics can still
+  flag an unsigned exe. In that case the user now sees the dedicated code
+  and the restore instructions, not a generic "unavailable".
+
+Further mitigations without signing:
+
+- Add a VERSIONINFO resource and an application manifest to the exe.
+- Submit the exe as a false positive to Microsoft WDSI, and to 360 and
+  Huorong, for each release.
+- Document the exclusion path
+  `%LOCALAPPDATA%\KodaXNativeArtifactsV3` for managed fleets.
 
 ## Issue 442: Gemini and pi-messages replay another model's tool calls as text
 
@@ -4915,11 +5638,19 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 455 | Low | Open | Side chat gaps left after FEATURE_307 | FEATURE_307 (unreleased, `KodaX-next-dev`) | — | 2026-11-24 | — |
+| 454 | Medium | Resolved | Inline base64 images in Script tool calls are stored in the session file several times | Script cell records | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
+| 453 | High | Resolved | One oversized `run.await` result makes the client reconnect forever, and every session stays at "preparing" | Run results copying all Session extension records | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
+| 452 | Medium | Resolved | Image token estimates are a flat 1500, and the auto-compaction notice shows only the size before | flat image estimate | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
+| 451 | High | Resolved | The AMA work-budget dialog counts tool calls, appears near turn 50, and "Stop" does not stop | managed work budget | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
+| 450 | High | Resolved | A session whose history the provider keeps rejecting is never offered recovery | session recovery offer | unreleased (after `v0.7.97-rc.4`) | 2026-11-28 | 2026-11-28 |
+| 449 | High | Resolved | An image over the provider's pixel limit blocks every later request in the session | image `read` / history replay; recovery since Issue 335 | unreleased (after `v0.7.97-rc.4`) | 2026-11-28 | 2026-11-28 |
+| 448 | High | Resolved | Windows sandbox setup fails when UAC is approved late, and its failures have no codes | Windows v2 sandbox setup | unreleased (after `v0.7.97-rc.3`) | 2026-11-27 | 2026-11-27 |
 | 447 | Medium | Resolved | One badly formed Memory key throws away the whole episode review | `v0.7.85` | unreleased (after `v0.7.97-rc.2`) | 2026-11-26 | 2026-11-26 |
 | 446 | High | Resolved | Automatic Memory writes are rejected when the reviewer cites evidence as a target | `v0.7.85` | unreleased (after `v0.7.97-rc.2`) | 2026-11-26 | 2026-11-26 |
 | 445 | Medium | Resolved | A Run with no reasoning setting fails on a model that always thinks | `v0.7.57` | unreleased (after `v0.7.97-rc.2`) | 2026-11-26 | 2026-11-26 |
 | 444 | High | Resolved | A multi-line edit on a CRLF file joins the next line onto the replacement | `v0.7.15` | unreleased (after `v0.7.97-rc.2`) | 2026-11-26 | 2026-11-26 |
-| 443 | Low | Open | Side chat gaps left after FEATURE_307 | FEATURE_307 (unreleased, `KodaX-next-dev`) | — | 2026-11-24 | — |
+| 443 | High | Resolved | Windows Defender quarantines the sandbox helper that PowerShell writes into AppData | native artifact store V3 (PowerShell provisioning) | unreleased (after `v0.7.97-rc.2`) | 2026-11-25 | 2026-11-25 |
 | 442 | Medium | Resolved | Gemini and pi-messages replay another model's tool calls as text | `v0.7.97-alpha.12` | unreleased (after `v0.7.97-rc.1`) | 2026-11-23 | 2026-11-23 |
 | 441 | High | Resolved | Replayed reasoning from another model becomes reply text, and models learn to write their thinking into the answer | `v0.7.97-alpha.12` | unreleased (after `v0.7.97-rc.1`) | 2026-11-23 | 2026-11-23 |
 | 437 | Low | Open | Per-session lock and review directories are never reclaimed | `v0.7.85` | - | 2026-11-22 | - |
@@ -20707,12 +21438,69 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 322 (48 Open including 1 needs-info, 1 ready, 271 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 330 (48 Open including 1 needs-info, 1 ready, 279 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-11-28: Review follow-ups for Issues 451, 452, 453 and 454
+
+- 452: AMA Runs set the model's pixel cap too; the first fix set it only on
+  the direct run path.
+- 451: a user's Stop no longer marks the Run `degradedContinue`.
+- 453: the oversized-frame replacement moved to
+  `src/runtime-daemon/oversize-frame.ts`.
+- 454: text that only starts like a data URL stays in the record.
+- 452: the AMA context check sets the cap of the model it resolved each
+  turn, so a mid-Run model switch prices images right away.
+- 451: the unused `degradedContinue` plumbing is gone; the public field is
+  deprecated.
+- 454: line-folded base64 data URLs are replaced again.
+
+### 2026-11-28: Issue 454
+
+- Script call records keep a size and hash in place of an inline base64
+  data URL. The tool still receives the whole image. Unreleased.
+
+### 2026-11-28: Issues 452, 453 and 454
+
+- Image token estimates follow the sent size and the model's pixel cap
+  (6.1 MP for GLM, 1.15 MP otherwise), and the auto-compaction notice shows
+  the size after compaction. Unreleased.
+- A Run result no longer copies every extension record of the Session,
+  an oversized daemon response fails only its request with
+  `response_too_large`, and oversized notifications degrade per
+  subscription. Unreleased.
+- Recorded Issue 454: inline base64 images in Script tool calls are
+  stored in the session file several times.
+
+### 2026-11-28: Issue 451
+
+- The AMA work budget counts model turns of the Run and its sub-agents:
+  500 by default, asked at 450, +500 per approval. The dialog uses one unit
+  and no English summary, Stop ends the Run, and a headless Run extends
+  silently. Unreleased.
+
+### 2026-11-28: Issues 449 and 450
+
+- Requests scale images over 8000 px on a side. When a provider rejects a
+  request, images the model never accepted are retried at 2000 px and then
+  omitted, whatever the error text says. The recovery placeholder carries
+  the provider's reason, the Anthropic client stops refusing large
+  non-streaming requests, and a 4xx is no longer reported as a timeout.
+  Unreleased.
+- When the same content rejection ends two Runs of a session in a row, the
+  failure is marked `historyRejected`. The REPL suggests `/recover`, and
+  Host clients can offer `sessions.recoverSession`. Unreleased.
+
+### 2026-11-27: Issue 448
+
+- Windows sandbox setup asks for UAC once and waits up to 10 minutes for it,
+  separately from the setup steps. Failures carry stable codes, a second
+  caller waits for the running setup, and an interrupted setup has its own
+  diagnostic. Unreleased.
 
 ### 2026-11-26: Issues 446 and 447
 

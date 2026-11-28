@@ -186,6 +186,7 @@ async function waitForOutcome(runId: string) {
 - `run.wait` 在 Run 有了结果时回答，或者过了 `timeoutMs`（最多 60 秒）以 `timeout` 失败。Run 会继续；再问一次即可。
 - `outcome.status` 是 `completed`、`failed`、`cancelled`、`interrupted` 或 `unknown`。`unknown` 不是成功：Host 暂时还说不准。
 - `outcome.effects` 说明 Run 在对话之外改了什么是否已知。`code` 对程序是稳定的。
+- `outcome.failure.historyRejected: true` 表示该 Session 的上一个 Run 也以同样的 Provider 内容拒绝结束，历史很可能是原因。可以提示用户用 `session.recover` 继续；Host 不会自动改动任何东西。
 - `finalText` 是模型最后的文本，截断在 64,000 个字符（`finalTextTruncated`）。`run.list` 不包含它。
 
 ### 停止 Run

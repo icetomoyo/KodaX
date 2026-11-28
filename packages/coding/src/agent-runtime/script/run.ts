@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { collectGuardrails, createAgent } from '@kodax-ai/agent';
 import type { KodaXJsonValue, KodaXOptions, KodaXResult } from '../../types.js';
 import { withHostInvocation, type HostInvocation } from '../host-invocation.js';
@@ -6,6 +6,26 @@ import { createExtensionRuntimeSessionController } from '../middleware/extension
 import { snapshotRuntimeSessionState, type RuntimeSessionState } from '../runtime-session-state.js';
 import { createScriptPilot } from './pilot.js';
 import { validateScriptCell, type ScriptCellLimits, type ScriptCellResult, type ScriptCellScope } from './cell.js';
+
+// The whole string must be the data URL; text that only starts like one is content.
+// Line breaks are allowed, for MIME-folded base64 and a trailing newline.
+const INLINE_BASE64 = /^data:([^;,]*)(?:;[^;,]*)*;base64,([A-Za-z0-9+/_=\r\n-]*)$/i;
+
+/**
+ * A call record keeps a hash in place of an inline base64 data URL. Nothing reads the bytes back:
+ * the tool already received them, and recovery never replays a call (Issue 454).
+ */
+function omitInlineBase64(_key: string, value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const match = INLINE_BASE64.exec(value);
+  if (!match) return value;
+  const bytes = Buffer.from(match[2]!, 'base64');
+  return `[omitted ${match[1] || 'data'};base64: ${bytes.length} bytes, sha256 ${createHash('sha256').update(bytes).digest('hex')}]`;
+}
+
+function toCallRecord(call: unknown): KodaXJsonValue {
+  return JSON.parse(JSON.stringify(call), omitInlineBase64) as KodaXJsonValue;
+}
 
 /** Internal explicit Run entry. No registry registration, public mode, or model request.
  * Storage is mandatory: an interrupted cell is evidence to inspect, never a replay queue.
@@ -42,7 +62,8 @@ export async function withScriptCells<T>(
   const disposal = new AbortController();
   const signal = AbortSignal.any([disposal.signal, ...[options.abortSignal, ctx.abortSignal]
     .filter((candidate): candidate is AbortSignal => candidate !== undefined)]);
-  const budget = ctx.managedWorkBudget ??= { totalBudget: limits.maxCalls, spentBudget: 0, currentHarness: 'H0_DIRECT' as const };
+  // Leaf calls count against this scope's own call limit. The Run's work budget counts model turns.
+  const budget = { totalBudget: limits.maxCalls, spentBudget: 0, currentHarness: 'H0_DIRECT' as const };
   const records = createExtensionRuntimeSessionController(state);
   let closed = false;
   let busy = false;
@@ -88,11 +109,11 @@ export async function withScriptCells<T>(
       onStore: (key, value) => { if (value === undefined) scope.storedValues.delete(key); else scope.storedValues.set(key, value); },
       onOutput: async text => { await persist('cell.output', { text }); scope.onOutput?.(text); },
       onYield: async () => { await persist('cell.yielded', {}); scope.onYield?.(); },
-      onCall: async call => { await persist('call.started', JSON.parse(JSON.stringify(call)) as KodaXJsonValue); scope.onCall?.(call); },
-      onPrepared: async call => { await persist('call.prepared', JSON.parse(JSON.stringify(call)) as KodaXJsonValue); scope.onCall?.(call); },
-      // cell validates JSON DTOs before this boundary; canonical calls, recovery and artifacts stay intact.
+      onCall: async call => { await persist('call.started', toCallRecord(call)); scope.onCall?.(call); },
+      onPrepared: async call => { await persist('call.prepared', toCallRecord(call)); scope.onCall?.(call); },
+      // cell validates JSON DTOs before this boundary; records keep canonical calls except inline base64 bytes.
       onReceipt: async receipt => {
-        await persist('call.settled', JSON.parse(JSON.stringify(receipt)) as KodaXJsonValue);
+        await persist('call.settled', toCallRecord(receipt));
         scope.onReceipt?.(receipt);
       },
     });

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -128,6 +129,38 @@ it('pages a large authorized Host result inside one production cell while retain
   const records = (await storage.load('script-session'))?.extensionRecords ?? [];
   expect(JSON.stringify(records.filter(record => record.type === 'call.settled'))).toContain(body.slice(0, 1024));
   expect(JSON.stringify(records.filter(record => record.type === 'call.settled'))).toContain('WARNING: partial source');
+});
+
+it('keeps an inline base64 image out of the Session records while the tool still receives it', async () => {
+  const { storage, options } = await fixture();
+  const payload = Buffer.alloc(48 * 1024, 7).toString('base64');
+  const image = `data:image/jpeg;base64,${payload}`;
+  // Text that merely starts like a data URL is content, not an inline image.
+  const caption = 'data:text/plain;base64,aGk= is how the logo starts';
+  // MIME-folded base64 with a trailing newline is still an inline image.
+  const folded = `data:image/png;base64,${payload.slice(0, 76)}\r\n${payload.slice(76, 152)}\n`;
+  const received: unknown[] = [];
+  const extensionRuntime: ExtensionRuntimeContract = {
+    listRunTools: () => [{ name: 'host_artifact', description: 'Artifact fixture', capabilityId: 'fixture:artifact',
+      inputSchema: { type: 'object', properties: { kind: { type: 'string' }, content: { type: 'string' }, preview: { type: 'string' } } },
+      sideEffect: 'mutates-state', planModeAllowed: true }],
+    searchCapabilities: async () => [], describeCapability: async () => undefined,
+    executeCapability: async (_provider, _capability, input) => { received.push(input); return { kind: 'tool', content: 'artifact saved' }; },
+    readCapability: async () => ({ kind: 'resource', content: '' }), getCapabilityPrompt: async () => undefined,
+    getCapabilityPromptContext: async () => undefined,
+  };
+  const result = await runScriptInvocation({ ...options, extensionRuntime },
+    `return await tools.host_artifact({ kind: ${JSON.stringify(caption)}, content: ${JSON.stringify(image)}, preview: ${JSON.stringify(folded)} });`, limits);
+  expect(result.success, result.scriptCell.error).toBe(true);
+  expect(received).toEqual([expect.objectContaining({ content: image })]);
+  const records = (await storage.load('script-session'))?.extensionRecords ?? [];
+  expect(records.filter(record => record.type === 'call.settled')).toHaveLength(1);
+  const calls = JSON.stringify(records.filter(record => record.type.startsWith('call.')));
+  expect(calls).not.toContain(payload.slice(0, 256));
+  expect(calls).toContain(caption);
+  expect(calls).not.toContain(payload.slice(76, 152));
+  expect(calls).toContain('[omitted image/png;base64: 114 bytes, sha256 ');
+  expect(calls).toContain(`[omitted image/jpeg;base64: ${48 * 1024} bytes, sha256 ${createHash('sha256').update(Buffer.alloc(48 * 1024, 7)).digest('hex')}]`);
 });
 
 it('durably owns partial effects and resumes evidence without replaying a previous Script cell', async () => {
@@ -308,7 +341,7 @@ it('settles an admitted insertion on cancellation without committing or executin
     expect(result.scriptCell.receipts).toHaveLength(1);
     expect(result.scriptCell.receipts[0]).toMatchObject({ name: 'insert_after_anchor', result: { isError: true } });
     expect(committing).toHaveBeenCalledTimes(1);
-    expect(budget.spentBudget).toBe(1);
+    expect(budget.spentBudget).toBe(0);
     expect(await readFile(path.join(root, 'value.txt'), 'utf8')).toBe('before');
     expect((await storage.load('script-session'))?.extensionRecords?.at(-1)?.data).toMatchObject({ data: { status: 'cancelled' } });
   } finally { release(); await operation; }
@@ -332,17 +365,24 @@ it('validates cell limits before accepting or persisting its source', async () =
   expect(save).not.toHaveBeenCalled();
 });
 
-it('uses the existing Run work budget instead of creating a second allowance', async () => {
+it('runs leaf calls on a nearly spent Run work budget, which counts model turns', async () => {
   const { options } = await fixture();
   const budget = { totalBudget: 2, spentBudget: 1, currentHarness: 'H0_DIRECT' as const };
   const started = vi.fn();
   const result = await runScriptInvocation({ ...options, context: { ...options.context, managedWorkBudget: budget },
     events: { beforeToolExecute: allowAll, onToolExecutionStart: started } },
   "await tools.read({path:'value.txt'}); return await tools.read({path:'value.txt'});", limits);
-  expect(started).toHaveBeenCalledTimes(1);
-  expect(budget.spentBudget).toBe(2);
+  expect(started).toHaveBeenCalledTimes(2);
+  expect(budget.spentBudget).toBe(1);
+  expect(result.success).toBe(true);
+});
+
+it('stops a cell at its own call limit', async () => {
+  const { options } = await fixture();
+  const result = await runScriptInvocation(options,
+    "await tools.read({path:'value.txt'}); return await tools.read({path:'value.txt'});", { ...limits, maxCalls: 1 });
   expect(result.success).toBe(false);
-  expect(result.scriptCell.receipts[1]?.result.content).toContain('budget exhausted');
+  expect(result.scriptCell.receipts).toHaveLength(1);
 });
 
 it.each([0, 7])('preserves actual shell exit %i in the durable Run outcome', async exitCode => {

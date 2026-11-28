@@ -243,6 +243,9 @@ async function waitForOutcome(runId: string) {
   not success: the Host cannot tell yet.
 - `outcome.effects` says whether what the Run changed outside the conversation is known. `code` is
   stable for programs.
+- `outcome.failure.historyRejected: true` means the Session's previous Run ended with the same
+  provider content rejection, so the history is the likely cause. You may offer `session.recover`;
+  the Host changes nothing by itself.
 - `finalText` is the model's last text, cut at 64,000 characters (`finalTextTruncated`). `run.list`
   leaves it out.
 

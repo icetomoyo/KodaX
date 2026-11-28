@@ -41,11 +41,12 @@ import {
   resolvePromptCacheDisabled,
   withProviderRequestCredential,
   prepareHistoryImages,
+  setImagePixelCap,
   withPreparedImageHistory,
   type CostTracker,
 } from '@kodax-ai/llm';
 import path from 'path';
-import { createTextRecoveryState, projectTextRecovery, tryTextRecovery } from '../resilience/text-recovery.js';
+import { acceptRequestImages, createTextRecoveryState, projectTextRecovery, tryTextRecovery } from '../resilience/text-recovery.js';
 import { waitForContextRecovery } from '../context-recovery-wait.js';
 import { prepareUserInputMemory } from '../user-input-memory.js';
 import { countTokens, estimateTokens } from '../tokenizer.js';
@@ -478,7 +479,7 @@ import {
 // non-bash dispatch are wrapped inside `runToolDispatch` in the same
 // module.
 
-// CAP-025 (`tryMcpFallback`, `MCP_FALLBACK_ALLOWED_TOOLS`) lives in
+// CAP-025 (`withMcpFallbackHint`, `MCP_FALLBACK_ALLOWED_TOOLS`) lives in
 // `agent-runtime/tool-dispatch.ts` since FEATURE_100 P2.
 
 // CAP-077 (`runToolDispatch` — bash sequential / non-bash parallel +
@@ -710,6 +711,7 @@ async function runSubstrateInContext(
   // window.
   const initialProvider = resolveProvider(turnState.currentProviderName);
   setImagePreparation(initialProvider.getCapabilityProfile().transport === 'native-api');
+  setImagePixelCap(initialProvider.getModelDescriptor(turnState.currentModelOverride)?.imagePixelCap);
   assertProviderConfigured(initialProvider, turnState.currentProviderName);
   options = installProductionLearningReviewer(
     options,
@@ -1283,6 +1285,7 @@ async function runSubstrateInContext(
     messages.length === 1,
   );
   let memoryObservationSequence = 0;
+  const memoryObservedCallIds = new Set<string>();
   let pendingMemoryInterventionTriggers: MemoryInterventionTrigger[] = [];
   // FEATURE_308: the note memory's form of the F275 failure reminder, for the request after a failed batch.
   let noteFailurePending = false;
@@ -1561,6 +1564,9 @@ async function runSubstrateInContext(
       });
       // CAP-058: user-facing iteration-start event.
       emitIterationStartStep(events, iter, iterationLimit);
+      // A descendant of a managed Run charges each model turn to the root's work budget.
+      const workBudget = options.context?.managedWorkBudget;
+      if (workBudget) workBudget.spentBudget += 1;
 
       const preparedProviderState = await applyProviderPrepareHook({
         provider: turnState.currentProviderName,
@@ -1583,6 +1589,7 @@ async function runSubstrateInContext(
       const streamProvider = resolveProvider(turnState.currentProviderName);
       // Hooks/session settings may switch CLI to native; admit using the actual transport.
       setImagePreparation(streamProvider.getCapabilityProfile().transport === 'native-api');
+      setImagePixelCap(streamProvider.getModelDescriptor(turnState.currentModelOverride)?.imagePixelCap);
       const preparedProviderImages = prepareHistoryImages(messages);
       if (preparedProviderImages) await preparedProviderImages;
       contextWindow = resolveContextWindow(
@@ -2103,6 +2110,7 @@ async function runSubstrateInContext(
             activeProviderRequestId,
           );
           emitPromptCacheDiagnosticResponse(events, cacheDiagnostic, result.usage);
+          acceptRequestImages(wireMessages, streamProvider, turnState.currentModelOverride);
 
           messages = providerMessages;
           break;
@@ -2283,7 +2291,9 @@ async function runSubstrateInContext(
                 cacheReadTokens: usage.cachedReadTokens, cacheWriteTokens: usage.cachedWriteTokens });
                 reportRecoveryUsage?.(usage); },
             });
-            if (recovered) { attempt += 1; textRecoveryRetry = true; continue; }
+            // An image step needs no model call and changes each image once, so it keeps this retry slot
+            // and the diagnostic stays available. The diagnostic itself consumes one more slot.
+            if (recovered) { attempt += textRecovery.used ? 1 : -1; textRecoveryRetry = textRecovery.used; continue; }
             messages = providerMessages;
             const boundary = boundarySession.snapshot();
             terminalExecutionFailure = buildProviderExecutionFailure({
@@ -2855,10 +2865,12 @@ async function runSubstrateInContext(
             toolResults,
             startSequence: memoryObservationSequence,
             observedAt: new Date().toISOString(),
+            priorCallIds: memoryObservedCallIds,
             ...(memoryDecisionBinding?.actionSignature !== undefined
               ? { decisionActionSignature: memoryDecisionBinding.actionSignature }
               : {}),
           });
+          for (const block of result.toolBlocks) memoryObservedCallIds.add(block.id);
           for (const observation of observations) memorySession.observe(observation);
           memoryObservationSequence = observations.at(-1)?.sequence ?? memoryObservationSequence;
           for (const observation of observations) {

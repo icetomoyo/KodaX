@@ -26,7 +26,10 @@ are `capabilities`, `prepare`, `create`, `open`, `edit`, `export`, `render`,
   `unverified`.
 - Local HTML at a fixed viewport, and SVG SMIL animation at given seconds:
   capture.
-- GIF, video, spreadsheets and 3D have no default backend.
+- GIF and animated WebP: frames sampled at given seconds.
+- MP4, MOV and WebM video: sampled frames only when the Host passes an
+  absolute `ffmpegExecutable`. Without it, video stays `unverified`.
+- Spreadsheets and 3D have no default backend.
 
 Rendering runs in a headless Chromium, so it works on a terminal-only machine.
 Every operation except rendering a whole PNG image needs that Chromium. Call
@@ -114,8 +117,8 @@ const doctor = await doctorKodaXSandbox();
 if (!doctor.ready) {
   show(getKodaXSandboxSetupGuidance(doctor));
   // Only when the person clicks "Set up sandbox". On Windows this may show UAC.
-  const outcome = await activateKodaXSandbox();
-  if (outcome.status !== 'ready') show(outcome.guidance);
+  const outcome = await activateKodaXSandbox({ onProgress: phase => showProgress(phase) });
+  if (outcome.status !== 'ready') show(outcome.guidance, outcome.code);
 }
 ```
 
@@ -124,6 +127,22 @@ if (!doctor.ready) {
   returns `unavailable` with guidance. Call it only from a setup
   screen the person chose to open. Never call it at startup, during a tool
   call or in a background check.
+- Activation blocks until setup finishes. On Windows that includes waiting
+  up to 10 minutes for UAC consent, so call it from an async UI action
+  without a short timeout. One setup asks for consent once.
+- `onProgress` reports `waiting-for-other-setup` (another caller is setting
+  up; this one waits up to 45 minutes and reuses its result),
+  `awaiting-elevation` (the UAC prompt is up; a background process may only
+  flash it in the taskbar, so tell the person to click it there) and
+  `elevated` (consent given, setup is finishing).
+- A failed activation carries `code` next to `error`: `setup_lock_busy`,
+  `idle_probe_failed`, `sandbox_account_busy` (close sandboxed shells and
+  retry), `elevation_timeout`, `elevation_cancelled` (`status` is
+  `cancelled`), `elevated_step_failed` (`error` has the step's output),
+  `native_artifact_unavailable` (the native helper or runner is missing or
+  was removed by security software) or `setup_failed`.
+- When doctor reports `[windows_setup_interrupted]`, a previous setup stopped
+  part-way. Activating again finishes it.
 - On Linux and macOS, show the guidance for the missing packages. Do not run
   `sudo` or a package manager for the person, and do not change sysctls or
   AppArmor silently.

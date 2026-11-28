@@ -21,7 +21,10 @@ Agent 或人查看。它的九个操作是 `capabilities`、`prepare`、`create`
 - DOCX：渲染成页面。配置了 LibreOffice 可执行文件时，页面来自真实的转换。
   没有配置时，得到的是标记为 `unverified` 的粗略预览。
 - 固定视口下的本地 HTML，以及指定秒数下的 SVG SMIL 动画：截取。
-- GIF、视频、电子表格和 3D 没有默认后端。
+- GIF 和动画 WebP：在指定秒数采样帧。
+- MP4、MOV 和 WebM 视频：只有 Host 传入绝对路径的 `ffmpegExecutable` 时才采样帧。
+  没有它时，视频保持 `unverified`。
+- 电子表格和 3D 没有默认后端。
 
 渲染在无头 Chromium 里运行，所以只有终端的机器也能用。除了渲染整张 PNG 图片，
 每个操作都需要这个 Chromium。调用 `prepare()` 下载它；不会自动安装任何东西。
@@ -102,14 +105,25 @@ const doctor = await doctorKodaXSandbox();
 if (!doctor.ready) {
   show(getKodaXSandboxSetupGuidance(doctor));
   // 只在用户点击“配置沙箱”时调用。在 Windows 上可能弹出 UAC。
-  const outcome = await activateKodaXSandbox();
-  if (outcome.status !== 'ready') show(outcome.guidance);
+  const outcome = await activateKodaXSandbox({ onProgress: phase => showProgress(phase) });
+  if (outcome.status !== 'ready') show(outcome.guidance, outcome.code);
 }
 ```
 
 - `doctorKodaXSandbox()` 检查是否就绪。它从不做任何配置。
 - `activateKodaXSandbox()` 在 Windows 上配置沙箱；在其他平台返回 `unavailable` 和指引。只从用户自己选择打开的配置界面调用它。
   不要在启动时、工具调用中或后台检查里调用。
+- 激活会一直阻塞到配置结束。在 Windows 上这包括最长 10 分钟的 UAC 同意等待，
+  所以从异步的界面操作里调用，不要套一个很短的超时。一次配置只请求一次同意。
+- `onProgress` 报告 `waiting-for-other-setup`（另一个调用方正在配置；本次最多
+  等 45 分钟并复用它的结果）、`awaiting-elevation`（UAC 提示已弹出；后台进程的
+  提示可能只在任务栏闪烁，请提示用户去那里点击）和 `elevated`（已同意，正在收尾）。
+- 激活失败时 `error` 旁边带 `code`：`setup_lock_busy`、`idle_probe_failed`、
+  `sandbox_account_busy`（关闭沙箱中的 shell 后重试）、`elevation_timeout`、
+  `elevation_cancelled`（`status` 为 `cancelled`）、`elevated_step_failed`
+  （`error` 含该步骤的输出）、`native_artifact_unavailable`（原生助手或运行器
+  缺失，或被安全软件删除）或 `setup_failed`。
+- doctor 报告 `[windows_setup_interrupted]` 时，上一次配置中途停止了。再次激活即可完成。
 - 在 Linux 和 macOS 上，展示缺少哪些软件包的指引。不要替用户运行 `sudo` 或
   包管理器，也不要悄悄修改 sysctl 或 AppArmor。
 - 不要把是否就绪当作普通工作的门槛。沙箱没有就绪时，已授权的工作仍然按正常

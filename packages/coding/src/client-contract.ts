@@ -1122,6 +1122,11 @@ export interface ClientRunFailureDetail {
   readonly providerErrorCode: string;
   readonly safeMessage: string;
   readonly skillName?: string;
+  /**
+   * The same Provider content rejection also ended the previous Run of this Session, so its
+   * history is the likely cause. Offer `sessions.recoverSession`; the Host changes nothing itself.
+   */
+  readonly historyRejected?: boolean;
 }
 
 /**
@@ -1310,6 +1315,10 @@ export interface ClientMcpServerConfig {
   readonly connect?: 'lazy' | 'prewarm' | 'disabled';
   readonly startupTimeoutMs?: number;
   readonly requestTimeoutMs?: number;
+  /** Exact tool names to expose; omitted means every tool the server lists. */
+  readonly enabledTools?: string[];
+  /** Exact tool names to hide and refuse; applied after enabledTools. */
+  readonly disabledTools?: string[];
   readonly auth?: {
     readonly type: 'oauth2';
     readonly clientId?: string;

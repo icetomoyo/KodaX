@@ -47,11 +47,336 @@ on one commit.
 - `test:bundle` bounds each test at three minutes, so a hang is still caught.
   The step limit is ten minutes because the passing Windows suite alone takes
   about 4.6 minutes.
+- `scripts/build-bundle.mjs` fails when `dist/kodax_cli.js` exceeds a
+  regression tripwire: the largest release CLI build plus 64 KiB, rounded up
+  to a whole KiB (5 MiB + 9 KiB from rc.4; ADR-086). When it fails, attribute
+  the growth per module and fix an unexpected block. Reset it only under the
+  DD "CLI bundle budget" rules.
+- The maintainer publishes the CI-built tarball with `npm run release`, the
+  same command as `node scripts/release.mjs`: it downloads the release asset,
+  checks its sha256 and audits the sidecars. The tree must be clean, untracked
+  files included, and unknown arguments are refused.
+
+## v0.7.97-rc.5 release preparation
+
+Release state: `v0.7.97-rc.5` is a candidate awaiting the publishing
+dispatch. npm publication has not occurred. The candidate is the fifth
+release candidate of the v0.7.97 line: request image limits and session
+recovery for a rejected history (Issues 449, 450, ADR-087). Requests
+scale images over 8000 px on a side while the file and the transcript
+keep the original. KodaX records which image payloads each provider and
+model accepted; on a 400, 413 or 422 that is not about the account, the
+images that model never accepted are retried at 2000 px and then omitted
+with the provider's reason, even when the error does not mention images.
+Accepted images keep their bytes and the prompt cache, and these steps
+make no model call and use no retry slot. The Anthropic-compatible client
+sets a request timeout, so the non-streaming recovery request is no
+longer refused locally, and a 4xx is classified by its status before its
+text. When the same content rejection from the same provider and model
+ends two Runs of a session that has an answered turn, the failure is
+marked `historyRejected`: the REPL suggests `/recover` and the Host
+reports `failureDetail.historyRejected`, also after a restart. Nothing
+changes automatically. A live request with the real screenshot that
+triggered Issue 449 has not been run; the 8192 px limit was measured
+with a synthetic image. The release also ships KAI-FCL 1.1, with Wei
+Zhang (icetomoyo) as the copyright owner and licensor, `npm run release`,
+and ADR-086: the CLI bundle ceiling is a regression tripwire of the
+largest release CLI build plus 64 KiB, 5 MiB + 9 KiB (5,252,096 bytes),
+which replaces the 5 MiB − 49 KiB gate that rc.4 only passed through
+UTF-8 output. Every v0.7.96 stable and v0.7.97-alpha.1 through rc.4
+client contract is retained; `failureDetail` gains the optional
+`historyRejected`.
+
+The CI/Release in-place upgrade gates now pin the published
+`0.7.97-rc.4` tarball (published 2026-11-28T01:10:35.739Z; registry
+dist.integrity sha512-YtcHyh49…Lzg== packs to the same bytes as the
+kodax-ai-kodax-0.7.97-rc.4.tgz asset of the v0.7.97-rc.4 GitHub
+Release, sha256 8aadb8fb…feb20c). Run that fixture locally with Windows
+`tar.exe` ahead of Git's GNU `tar` on `PATH`: GNU `tar` reads the `C:`
+drive in the archive path as a remote host.
+
+Local candidate validation on Windows with Node 22.23.1: full build
+(after the version bump, so `dist` carries 0.7.97-rc.5; the CLI bundle is
+5,191,201 bytes, 60,895 bytes under the ADR-086 tripwire), source and
+test typechecks, the fast tier (3,820 passed, 60 skipped), `test:bundle`
+(110 passed under Node 22 and under Node 20), `npm run test:native` (149
+Rust tests), the installed Artifact SDK gate, `test:host-cutover` (3
+passed), the real published rc.4 Host in-place upgrade against the
+integrity-pinned public tarball (1 passed), the Windows portable tier
+(3,210 passed, 35 skipped across both shards), the two Windows system
+shards (944 passed, 29 skipped), the complete system tier (1,791 passed,
+29 skipped), the shell execution contract gate (303 passed, 2 skipped),
+the Runtime Session shell contract gate, and the packaged Electron job's
+steps that need neither Electron nor sandbox activation: concurrent Host
+startup and rebuild refresh, the SDK attachment run under CPU contention,
+the startup ownership and cancellation contracts (173 passed), the trusted
+text integration and the WFP probe regression. Under Node 20.20.2 the
+contract tier passed (1,059) and the unit tier had 14,276 passed, the same
+one local failure as rc.3 and rc.4 (`read.test.ts` "reads a giant line and
+giant lookahead within a bounded child heap": tsx alone holds about 97 MB
+of live heap at startup on this workstation, above the test's 96 MB child
+limit) and one load flake, `pilot-runner.test.ts` "sends exactly the four
+frozen bodies", which passed alone twice; it is unchanged since 2026-10-29
+and failed the same way in the beta.8 preparation.
+
+Two bundle gates were stale after Issue 449 and were fixed before the
+dispatch; `test:bundle` runs in seven CI jobs. `validateImageBytes` now
+reports the pixel size of a decoded image, so
+`tests/bundled-image-validation.test.mjs` failed its deep-equality check on
+every format. ADR-087 omits an image the model never accepted without the
+Issue 335 diagnostic call, so `tests/bundled-text-recovery.test.mjs` saw
+two requests instead of three; it now warms up with a turn that accepts
+the image, as `src/sdk-client.text-recovery.test.ts` does, and then
+exercises the diagnostic path it was written for. A third bundle failure
+in the first run, `Product quit verifies exact process cleanup offline`,
+also passed when the gate ran alone.
+
+The win-x64 build job's archive gates were reproduced locally with the
+pinned bun 1.4.4: `kodax.exe --version` prints 0.7.97-rc.5, the archive
+carries every required sidecar, and the offline work-mode gate passed on
+that archive (17.8 s). The local binary is a single-manifest host build;
+the five-manifest universal build in Release CI is authoritative.
+
+This release follows the single publishing dispatch described under
+[Current release execution](#current-release-execution): `target=all`
+with `release_tag=v0.7.97-rc.5` runs Full CI, all five archive builds
+and the npm package gates, then creates the tag at the dispatched
+commit and the GitHub pre-release from that run's artifacts. Ordinary
+branch pushes do not run CI. Cross-platform manual acceptance, installed
+Space/SDK acceptance, the Space dependency bump and npm publication
+remain separate maintainer steps.
+
+## v0.7.97-rc.4 release preparation
+
+Release state: `v0.7.97-rc.4` was published on 2026-11-27 as a GitHub
+prerelease from run 46036007806 at `9e817facc` (every job green on that
+dispatch's first attempt, including the packaged Electron job whose
+`Activate Windows v2 sandbox` step ran the new elevated setup for real;
+13 assets) and to npm on 2026-11-28T01:10:35Z (dist-tag `rc`). The universal
+npm tarball asset is `kodax-ai-kodax-0.7.97-rc.4.tgz`, sha256
+`8aadb8fb…feb20c`, matching `SHA256SUMS`. The candidate was the fourth
+release candidate of the v0.7.97 line: the Windows sandbox setup consent
+repair (Issue 448). `kodax-windows-sandbox.exe __elevated-setup` asks for
+UAC consent once and starts an elevated session that connects back to a
+named pipe served by the calling process; setup sends `srt-win uninstall`,
+`srt-win install` and the account capability step over that pipe, so
+replacing an old sandbox account shows one prompt instead of three and the
+PowerShell `RunAs` script is gone. The session trusts only the sandbox
+runner hash that `scripts/build-native.mjs` builds into the helper, opens
+the runner so that it cannot be replaced, and refuses a wrong hash before
+the prompt. The UAC wait has its own 10-minute clock; each step then has
+its own limit (5 minutes for `srt-win`, 15 minutes for account
+capabilities), and a prompt approved after the wait gave up finds no pipe
+and runs nothing. `SandboxSetupOutcome.code` is one of `setup_lock_busy`,
+`idle_probe_failed`, `sandbox_account_busy`, `elevation_timeout`,
+`elevation_cancelled`, `elevated_step_failed`,
+`native_artifact_unavailable` or `setup_failed`, and `status: 'cancelled'`
+means exactly `elevation_cancelled`. `activateKodaXSandbox({ onProgress })`
+and `setupKodaXSandbox({ onProgress })` report
+`waiting-for-other-setup`, `awaiting-elevation` and `elevated`, a second
+caller waits up to 45 minutes for a running setup and reuses it, and an
+interrupted setup is reported as `[windows_setup_interrupted]`. Real-UAC
+acceptance on the customer machine remains pending: the automated tests
+use a stand-in helper, and the acceptance steps are in the
+[Issue 448 regression guide](test-guides/ISSUE_448_v0.7.97_REGRESSION_GUIDE.md).
+Every v0.7.96 stable and v0.7.97-alpha.1 through rc.3 client contract is
+retained; `SandboxSetupOutcome` gains the optional `code`, and `/sandbox`
+exports the `KodaXSandboxSetupErrorCode` and `KodaXSandboxSetupPhase`
+types.
+
+The Issue 448 change put the CLI bundle 351 bytes past the audited
+5 MiB minus 49 KiB gate, so `build:bundle` failed at 5,193,055 bytes
+(rc.3 had 4,698 bytes of headroom) and `npm run build` failed in every job
+that runs it. The gate is unchanged and no behavior was trimmed: the CLI
+entry now builds with esbuild's `utf8` charset, so its non-ASCII
+characters (CJK UI text) are emitted as UTF-8 instead of six-byte
+`\uXXXX` escapes. The local CLI is 5,184,510 bytes, 8,194 bytes under the
+gate. The universal build in the npm package job carries all five native
+manifests and runs about 1 KiB larger (the rc.3 asset held a 5,189,018-byte
+CLI against 5,188,006 locally; the rc.4 asset holds 5,185,522 bytes).
+ADR-086 replaced this gate with a regression tripwire in rc.5.
+
+The CI/Release in-place upgrade gates pinned the published
+`0.7.97-rc.3` tarball for this candidate (published
+2026-11-27T02:57:57.463Z; registry dist.integrity
+sha512-gNyTkhGT…Kn8A== packs to the same bytes as the
+kodax-ai-kodax-0.7.97-rc.3.tgz asset of the v0.7.97-rc.3 GitHub
+Release, sha256 7b44c56e…f7d5f93). Run that fixture locally with Windows
+`tar.exe` ahead of Git's GNU `tar` on `PATH`: GNU `tar` reads the `C:`
+drive in the archive path as a remote host.
+
+Local candidate validation on Windows with Node 22.23.1: full build
+(after the version bump, so `dist` carries 0.7.97-rc.4), source and
+test typechecks, the fast tier (3,817 passed, 60 skipped), `test:bundle`
+(110 passed under Node 22 and under Node 20), `npm run test:native` (149
+Rust tests, including the `elevated_setup` session tests), the installed
+Artifact SDK gate, `test:host-cutover` (3 passed), the real published rc.3
+Host in-place upgrade against the integrity-pinned public tarball (1
+passed), the Windows portable tier (3,207 passed, 35 skipped across both
+shards), the two Windows system shards (943 passed, 29 skipped), the
+complete system tier (1,790 passed, 29 skipped), the shell execution
+contract gate (303 passed, 2 skipped), the Runtime Session shell contract
+gate, and the packaged Electron job's steps that need neither Electron
+nor sandbox activation: concurrent Host startup and rebuild refresh, the
+SDK attachment run under CPU contention, the startup ownership and
+cancellation contracts (173 passed), the trusted text integration and
+the WFP probe regression. Under Node 20.20.2 the contract tier passed
+(1,059) and the unit tier had 14,226 passed and the same one local
+failure as rc.3, `read.test.ts` "reads a giant line and giant lookahead
+within a bounded child heap": tsx alone holds about 97 MB of live heap at
+startup on this workstation, above the test's 96 MB child limit. The
+session half of the elevated setup was exercised against the real helper
+without elevation: `__elevated-setup-session` connected to a local pipe
+server, refused `srt-win --version`, `srt-win uninstall --keep-user` and
+a malformed capability envelope, and exited cleanly on `exit`. Two load
+flakes appeared only while two full bundle suites ran side by side (a
+Host shutdown verification in `host-denied-ama` and an `ENOTEMPTY`
+repo-intelligence cache cleanup in `image-admission.test.ts`); both
+passed with one bundle suite per Node version.
+
+The win-x64 build job's archive gates were reproduced locally with the
+pinned bun 1.4.4: `kodax.exe --version` prints 0.7.97-rc.4, the archive
+carries every required sidecar, and the offline work-mode gate passed on
+that archive (15.9 s). The local binary is a single-manifest host build;
+the five-manifest universal build in Release CI is authoritative. The
+release commit also adds the Issue 443 row that the Issue Index lacked.
+
+This release followed the single publishing dispatch described under
+[Current release execution](#current-release-execution): `target=all`
+with `release_tag=v0.7.97-rc.4` ran Full CI, all five archive builds
+and the npm package gates, then created the tag at the dispatched
+commit and the GitHub pre-release from that run's artifacts. The run's
+`Activate Windows v2 sandbox for packaged Electron gate` step ran the new
+elevated setup on a GitHub Windows runner, its first real execution.
+Ordinary branch pushes do not run CI. Cross-platform manual acceptance,
+the real-UAC acceptance run on the customer machine (a background
+process and a late approval), installed Space/SDK acceptance and the
+Space dependency bump remain separate maintainer steps.
+
+## v0.7.97-rc.3 release preparation
+
+Release state: `v0.7.97-rc.3` was published on 2026-11-27 as a GitHub
+prerelease from run 45926154024 at `0f394af5d` (every job green on that
+dispatch's first attempt: Full CI including the packaged Electron daemon
+job, all five archive builds and the npm package gates; 13 assets) and to
+npm on 2026-11-27T02:57:57Z (dist-tag `rc`). The universal npm tarball
+asset is `kodax-ai-kodax-0.7.97-rc.3.tgz`, sha256 `7b44c56e…f7d5f93`,
+matching `SHA256SUMS`. The candidate was the third
+release candidate of the v0.7.97 line: MCP detail on demand (ADR-083),
+the PowerShell-free Windows sandbox helper (Issue 443), one writer lane
+per independent fix (ADR-084), temporal artifact evidence (FEATURE_320)
+and unique memory tool-outcome ids. MCP keeps its resident manifest in
+the retained Managed Run Context and discloses detail on demand:
+`mcp_search` rows carry an argument signature, `mcp_describe` accepts up
+to 10 ids, a call rejected for its arguments returns the tool's input
+schema, and each server line can carry a cached one-line purpose from
+the initialize result. `mcp_call` follows the target tool's annotations:
+Plan and Edits run a tool marked `readOnlyHint` that is not destructive,
+Edits asks before any other MCP tool, a Session grant binds the MCP tool
+id rather than its arguments, and a failed read-only built-in names a
+same-named MCP tool in its error and never runs it (CAP-025). Server
+configs accept `enabledTools` and `disabledTools`, tool calls default to
+a 300-second timeout restarted by server progress, a stop sends
+`notifications/cancelled`, discovery retries HTTP 408/429/5xx twice, and
+the catalog cache carries a config fingerprint. On Windows, KodaX no
+longer uses PowerShell to write its sandbox helper into `%LOCALAPPDATA%`,
+which Windows Defender had quarantined: the hash-verified helper writes
+and verifies its own protected copy, a cold start launches no
+`powershell.exe`, the effect Job supervisor, Job recovery and the sandbox
+SID probe run as native subcommands with PowerShell only as a fallback,
+and a helper that security software removes fails with
+`daemon_startup_failed`, `reason: 'native_artifact_removed_after_provision'`
+and `retryable: false` (Issue 443; quarantine on a customer machine is
+not yet re-verified). A request listing several independent fixes now
+normally dispatches one writer lane per fix once a quick look shows
+where each fix lives, and fixes that may touch the same files stay in
+one lane (ADR-084). `artifact_open` reports GIF, animated WebP and
+MP4/MOV/WebM timelines, and temporal `artifact_capture` returns PNG
+samples at the requested seconds: GIF and WebP decode in the prepared
+Chromium, video needs the Host's absolute `ffmpegExecutable` and stays
+unverified without it, and coverage is always `sampled` (FEATURE_320).
+Memory keeps tool outcome observation ids unique when a provider reuses
+a tool call id. Every v0.7.96 stable and v0.7.97-alpha.1 through rc.2
+client contract is retained; `ClientMcpServerConfig` gains the optional
+`enabledTools` and `disabledTools`, and `CapabilityProvider.execute`
+gains an optional options argument that carries `signal`.
+
+The CI/Release in-place upgrade gates pinned the published
+`0.7.97-rc.2` tarball for this candidate (published
+2026-11-23T15:05:11.186Z; registry dist.integrity
+sha512-Ix50r+zx…Op8Q== packs to the same bytes as the
+kodax-ai-kodax-0.7.97-rc.2.tgz asset of the v0.7.97-rc.2 GitHub
+Release, sha256 5b7e96bf…1bab2e1). Run that fixture locally with Windows
+`tar.exe` ahead of Git's GNU `tar` on `PATH`: GNU `tar` reads the `C:`
+drive in the archive path as a remote host.
+
+Local candidate validation on Windows with Node 22.23.1: full build
+(after the version bump, so `dist` carries 0.7.97-rc.3), source and
+test typechecks, the fast tier (3,811 passed, 60 skipped), `test:bundle`
+(110 passed), `npm run test:native`, the installed Artifact SDK gate,
+`test:host-cutover` (3 passed), the real published rc.2 Host in-place
+upgrade against the integrity-pinned public tarball (1 passed), the
+Windows portable tier (3,201 passed, 35 skipped across both shards), the
+two Windows system shards (937 passed, 29 skipped), the complete system
+tier (1,784 passed, 29 skipped), the shell execution contract gate
+(303 passed, 2 skipped), the Runtime Session shell contract gate, and
+the packaged Electron job's steps that need neither Electron nor sandbox
+activation: concurrent Host startup and rebuild refresh, the SDK
+attachment run under CPU contention, the startup ownership and
+cancellation contracts (173 passed), the trusted text integration and
+the WFP probe regression. Under Node 20.20.2 the contract tier passed
+(1,059) and the unit tier had 14,225 passed and one failure:
+`read.test.ts` "reads a giant line and giant lookahead within a bounded
+child heap". On this workstation tsx alone holds about 97 MB of live
+heap at startup, above the test's 96 MB child limit, before any
+repository module loads; the test is untouched by this candidate and
+passed in the rc.2 Linux unit row.
+
+The win-x64 build job's archive gates were reproduced locally with the
+pinned bun 1.4.4: `kodax.exe --version` prints 0.7.97-rc.3, the archive
+carries every required sidecar, and the offline work-mode gate passed on
+that archive (20.6 s). The local binary is a single-manifest host build;
+the five-manifest universal build in Release CI is authoritative.
+
+Two breaks left by the pre-release commits were fixed before the
+dispatch. The FEATURE_320 commit had added its Completed row without the
+curated counters, so `tests/tracker-consistency.test.ts` failed in the
+fast tier (Completed 68 to 69 live rows, Total 95 to 96). The two Edits
+scenarios of `tests/bundled-mcp-output-recovery.test.mjs` call an MCP
+tool with no annotation; ADR-083 makes Edits ask before such a call, the
+fixture answers no prompt, and `host-denied-unlabeled` timed out, which
+fails `test:bundle` in seven CI jobs: the fixture tool now declares
+`readOnlyHint` (8/8 scenarios). The `kodax_manual` topics for MCP,
+permissions, the Windows sandbox helper, writer lanes and temporal
+artifact evidence were brought up to date in the same change set.
+
+The first publishing dispatch (run 45921442058 at `29db344f9`) failed its
+two attempts only on `test (node 22 fast)` and created no tag. Both
+attempts ran on a slower runner than rc.2 (the fast step took 652 s and
+702 s against 469 s; on the first attempt 53 heavy files unrelated to
+this test slowed by a median 1.38 times): `tests/first-turn-script-repo.test.ts`
+reached its 30-second test deadline in `charges relationship scan
+internals once under parent budget 4` (23.7 s in the rc.2 run) on both
+attempts, and in `projects the native contracts and preserves real
+overview, symbol and cycle evidence` on the second. The file and the
+repo-intelligence code are unchanged since rc.2; every other job passed on
+the first attempt, including `test (node 20 fast)` with the same test at
+24.5 s. `0f394af5d` gives the file's real-process tests a 60-second
+deadline. The second dispatch (run 45926154024 at `0f394af5d`, again
+with `target=all` and `release_tag=v0.7.97-rc.3`) passed every job on its
+first attempt and published. Ordinary branch pushes do not run CI.
+Cross-platform manual acceptance, installed Space/SDK acceptance and the
+Space dependency bump remain separate maintainer steps.
 
 ## v0.7.97-rc.2 release preparation
 
-Release state: `v0.7.97-rc.2` is a candidate awaiting the publishing
-dispatch. npm publication has not occurred. The candidate is the
+Release state: `v0.7.97-rc.2` was published on 2026-11-23 as a GitHub
+prerelease from run 45190653439 at `6a23e43c1` (every job green on that
+dispatch's first attempt: Full CI including the packaged Electron daemon
+job, all five archive builds and the npm package gates; 13 assets) and to
+npm on 2026-11-23T15:05:11Z (dist-tag `rc`). The universal npm tarball
+asset is `kodax-ai-kodax-0.7.97-rc.2.tgz`, sha256 `5b7e96bf…1bab2e1`,
+matching `SHA256SUMS`. The candidate was the
 second release candidate of the v0.7.97 line: RepoIntel phase 0, the
 reasoning-replay repairs and the `glm-5.4` listing. RepoIntel keeps to
 what git can answer by default (FEATURE_317): under the default `auto`
@@ -85,8 +410,8 @@ limits and image input are unverified and image input stays off.
 Every v0.7.96 stable and v0.7.97-alpha.1 through rc.1 client contract
 is retained.
 
-The CI/Release in-place upgrade gates now pin the published
-`0.7.97-rc.1` tarball (published 2026-11-23T00:09:21.196Z; registry
+The CI/Release in-place upgrade gates pinned the published
+`0.7.97-rc.1` tarball for this candidate (published 2026-11-23T00:09:21.196Z; registry
 dist.integrity sha512-gQRxS0S5…vI7QA== packs to the same bytes as the
 kodax-ai-kodax-0.7.97-rc.1.tgz asset of the v0.7.97-rc.1 GitHub
 Release, sha256 bfa64c8b…9afe17). Run that fixture locally with Windows
@@ -102,14 +427,14 @@ published rc.1 Host in-place upgrade against the integrity-pinned
 public tarball, `test:bundle` and the fast tier. The packaged Electron
 daemon gate runs in Release CI.
 
-This release follows the single publishing dispatch described under
+This release followed the single publishing dispatch described under
 [Current release execution](#current-release-execution): `target=all`
-with `release_tag=v0.7.97-rc.2` runs Full CI, all five archive builds
-and the npm package gates, then creates the tag at the dispatched
+with `release_tag=v0.7.97-rc.2` ran Full CI, all five archive builds
+and the npm package gates, then created the tag at the dispatched
 commit and the GitHub pre-release from that run's artifacts. Ordinary
 branch pushes do not run CI. Cross-platform manual acceptance,
-installed Space/SDK acceptance, the Space dependency bump and npm
-publication remain separate maintainer steps.
+installed Space/SDK acceptance and the Space dependency bump
+remain separate maintainer steps.
 
 ## v0.7.97-rc.1 release preparation
 

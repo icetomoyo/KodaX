@@ -92,6 +92,8 @@ const V1_ERROR_CODES: Readonly<Record<RuntimeDaemonErrorCode, HostErrorCode>> = 
   data_corrupt: 'internal',
   version_incompatible: 'internal',
   internal_error: 'internal',
+  // Only the v1 transport writes it; v2 answers are not size-checked there.
+  response_too_large: 'internal',
 };
 
 /**
@@ -1377,6 +1379,7 @@ function runOutcome(status: RuntimeRunStatus): Readonly<Record<string, unknown>>
       detail: failureDetail.detail,
       skillName: failureDetail.skillName,
       retryAfterMs: failureDetail.retryAfterMs,
+      historyRejected: failureDetail.historyRejected,
     },
   };
 }

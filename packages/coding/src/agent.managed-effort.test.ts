@@ -102,7 +102,8 @@ it.for([
       expect(selections).toEqual([{ provider: 'managed-effort-fixture', model: 'prepared-model' },
         { provider: kind === 'race' ? 'managed-effort-next' : 'managed-effort-fixture', model: kind === 'race' ? 'next-model' : undefined }]);
     } else if (kind === 'budget') {
-      expect(budgetCharges).toEqual([1]);
+      // Spawning charges nothing; the child's model turns charge the shared budget.
+      expect(budgetCharges).toEqual([0]);
       expect(requested.length).toBeGreaterThanOrEqual(3);
       expect(requested.slice(1).every(request => request.effort === 'max')).toBe(true);
     } else expect(requested).toEqual(live ? [{ enabled: true, effort: ['defaults', 'hydrate', 'hook'].includes(kind) ? 'max' : 'high' },

@@ -1659,4 +1659,17 @@ describe('F270 coding Actor runtime adapter', () => {
       .rejects.toMatchObject({ code: 'agent_budget_exhausted' });
     expect(root.list().actors.some((actor) => actor.path === '/root/worker')).toBe(false);
   });
+
+  it('starts an Actor turn without charging the budget, which counts model turns', async () => {
+    const session = new CodingActorSession({ sessionId: 'session-1' });
+    const { ctx, options } = environment();
+    const managedWorkBudget = { totalBudget: 500, spentBudget: 499, currentHarness: 'H0_DIRECT' as const };
+    const root = session.attach(ctx, { ...options, context: { managedWorkBudget } });
+
+    await root.spawn({ taskName: 'worker', objective: 'Within budget.' });
+    await settle();
+
+    expect(executeChildAgentsMock).toHaveBeenCalledOnce();
+    expect(managedWorkBudget.spentBudget).toBe(499);
+  });
 });

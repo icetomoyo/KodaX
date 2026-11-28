@@ -69,6 +69,19 @@ describe('the REPL client plane over v2', () => {
     expect(await plane.stop(accepted.runId!)).toMatchObject({ runId: accepted.runId, state: 'confirmed' });
   });
 
+  it('marks the second identical rejection of a Session, so the REPL can offer /recover', async () => {
+    const { plane, sessionId } = await replHost('reject');
+    const run = async (text: string) => {
+      const accepted = await plane.submit({ sessionId, text, inputId: createRequestId() });
+      return plane.awaitRun(sessionId, accepted.runId!);
+    };
+    expect(await run('first')).toMatchObject({ phase: 'completed' });
+    const once = await run('second');
+    expect(once).toMatchObject({ phase: 'failed', error: expect.any(String) });
+    expect(once.failureDetail).toBeUndefined();
+    expect(await run('third')).toMatchObject({ phase: 'failed', failureDetail: { historyRejected: true } });
+  });
+
   it('changes settings v2 knows, leaving out the ones effort replaced, and keeps notices and side chats', async () => {
     const { client, plane, sessionId } = await replHost('answer');
     await plane.updateSettings!(sessionId, { permissionMode: 'plan', reasoningMode: 'deep', thinking: true });

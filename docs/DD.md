@@ -5,8 +5,8 @@
 > daemons are retired. Internal Runtime and independent libraries remain. See
 > [migration and ownership limits](SDK_MIGRATION.md#统一-host-sdk-收口随-v0797-alpha12-发布).
 
-Last updated: 2026-11-23. Current development tree: FEATURE_298/299/301/302/303/304/305/306 on package
-`0.7.97-rc.2`; `v0.7.96` is the last stable release.
+Last updated: 2026-11-28. Current development tree: FEATURE_298/299/301/302/303/304/305/306 on package
+`0.7.97-rc.5`; `v0.7.96` is the last stable release.
 
 The [Client contract](CLIENT_CONTRACT.md) and [SDK migration guide](SDK_MIGRATION.md)
 define current product integration. Version-labelled release context below does
@@ -132,7 +132,7 @@ reference and does not duplicate every type. It should answer three questions:
 
 ## 2. Published Package And Build Entries
 
-The development package version is `@kodax-ai/kodax@0.7.97-rc.2`, which includes the v2
+The development package version is `@kodax-ai/kodax@0.7.97-rc.5`, which includes the v2
 scoped Provider credential broker (ADR-068) and bounded daemon client
 inventory on top of the v0.7.96-alpha.1 feature set and the v0.7.96-alpha.2
 Windows boot-identity hotfix. The v0.7.96-alpha.1
@@ -525,12 +525,13 @@ Only `llm`, `agent`, `coding`, and `repl` are workspace package build roots.
 ### CLI bundle budget
 
 `scripts/build-bundle.mjs` fails the build when `dist/kodax_cli.js` exceeds
-`5376 * 1024 - 49 * 1024` bytes (5,327 KiB = 5,454,848 bytes). The builder
+`5 * 1024 * 1024 + 139 * 1024` bytes (5,259 KiB = 5,385,216 bytes). The builder
 and `tests/bundled-manual-budget.test.mjs` use the same expression. There is no
-environment override and no automatic growth. The outer limit is 5.25 MiB; the
-49 KiB below it is kept for the native manifests that the universal release
-artifact adds over a local build. The
-bare-resume entry (`dist/kodax_resume.js`) is limited to 160 KiB and has its own
+environment override and no automatic growth. The ceiling is a regression
+tripwire, not a capacity cap ([ADR-086](ADR.md#adr-086-the-cli-bundle-ceiling-is-a-regression-tripwire-with-a-64-kib-reserve)):
+it is the largest release CLI build plus a 64 KiB reserve, rounded up to a
+whole KiB. The CLI is emitted as UTF-8 (`charset: 'utf8'`), so non-ASCII text
+is not escaped; lone surrogates stay escaped. The bare-resume entry (`dist/kodax_resume.js`) is limited to 160 KiB and has its own
 heavy-import and input boundaries.
 
 Checks that run before the size check: the eager heavy-import boundary
@@ -547,7 +548,18 @@ through `src/runtime-daemon/host-rpc-protocol.ts`, a lazy CLI component that a
 Host process imports once before it accepts connections, the same way it loads
 `maintenance-scheduler.js`.
 
-2026-11-22 raise, on `KodaX-next-dev`, from an outer limit of 5 MiB to 5.25 MiB.
+`KodaX-next-dev` ceiling, set 2026-11-29 when rc.3 to rc.5 were merged in.
+Mainline's ADR-086 ceiling (5 MiB + 9 KiB) is measured on a CLI without the
+protocol v2 Host, side chat and the FEATURE_318 CLI. This line has no release
+run yet, so the measurement is the local Windows build after the merge: 5,319,202
+bytes (5,195 kB), against 5,194,437 bytes for mainline `c8805cee4` built the
+same way (+122 KiB). On mainline the local build was 9 KiB above the rc.4
+release run, so a local measurement does not understate a release build. The
+ceiling is 5,195 + 64 KiB. It resets to the first `KodaX-next-dev` release
+run plus 64 KiB, and drops when the cuts below land.
+
+History of this line's growth. On 2026-11-22 the outer limit was raised from
+5 MiB to 5.25 MiB, with 49 KiB kept free below it; ADR-086 replaces that rule.
 Measured CLI sizes: mainline `790eb3eb9` 5,170,933 bytes; `KodaX-next-dev` at
 `e41739c03` 5,241,918 bytes (+69 KiB, mostly the FEATURE_308 memory store and
 FEATURE_307 side chat); the protocol v2 work 5,411,581 bytes (+166 KiB:
@@ -623,26 +635,27 @@ in `client-runtime-adapter.ts`, `execution-services.ts` and
 `workflows/workflow-runner.test.ts`, `tests/prompt-spec-descendants.test.ts`
 and `src/sdk-prompt-spec.test.ts`.
 
-To change the ceiling:
+Reset the ceiling when the build fails:
 
 1. Reproduce the failure on the real builder.
 2. Build a paired baseline that differs only in the changed modules, with the
    same esbuild options, input count and external import set.
-3. Measure the native Windows manifest plus five-manifest builds selected from
-   Linux and Windows hosts. The synthesized non-Windows manifests check size
-   only, not native execution.
-4. Pick the smallest whole-KiB ceiling that fits, and attribute growth per
-   module.
-5. Prefer moving complete data to packaged resources over trimming behavior or
-   lowering the reserve.
+3. Attribute the growth per module. A single unexpected block, such as a
+   dependency bundled by mistake or an optional path imported eagerly, is the
+   regression the tripwire exists for. Fix it rather than reset.
+4. Move what can load on demand, and move complete data to packaged resources.
+   Do not trim behavior to pass the gate.
+5. If the rest is normal growth, set the ceiling to the largest CLI build in
+   the latest release run plus 64 KiB, rounded up to a whole KiB, and record
+   the reason in ADR-086.
 
-The release CI gate on the real universal artifact is authoritative. After
-beta.4 the five-native universal build had 356 bytes of headroom (CHANGELOG).
-For beta.5, loading optional CLI integrations, ACP and hosted A2A on demand
-left 28,034 bytes in the five-manifest composition measured at the next-dev
-integration ([record](designs/next-dev-integration-execution-2026-11-09.md)).
-v0.7.99 targets a reserve of at least 64 KiB
-([release notes](release.md), `docs/features/v0.7.99.md`).
+Lower the ceiling the same way when a removal shrinks the CLI by more than
+64 KiB, such as the v1 SDK removal or the legacy memory deletion, so the
+freed space does not drift back unnoticed.
+
+The release CI gate on the real universal artifact is authoritative. The
+v0.7.97-rc.4 release run built the CLI at up to 5064 kB, which sets the
+current ceiling.
 
 ## 3. Main Entry Points
 
@@ -913,7 +926,8 @@ remain distinct. Path matchers are limited to known built-in file tools and
 bind one tool to one normalized absolute path, not to one Write/Edit body.
 Extension, MCP, and other unknown tool shapes use an exact-call matcher even
 when their input happens to contain a field named `path`, and are eligible only
-for an in-memory Session grant. High-risk, absolute-deny,
+for an in-memory Session grant. An `mcp_call` matcher binds the MCP tool id
+only, because the arguments change on every call. High-risk, absolute-deny,
 dangerous-pattern, and dynamically expanded shell calls never receive a
 persistent suggestion. New grants are revisioned and audited; legacy
 `toolName`/`sessionId` grants remain listable, matchable, and revocable but are
@@ -1283,6 +1297,18 @@ Child Agents are controlled through one Runtime-owned Actor/Turn tree:
 - `interrupt_agent` requests active-turn cancellation;
 - one scheduler, mailbox, event stream, and root-owned work budget cover native,
   constructed, Workflow-owned, and external turns.
+
+The work budget (ADR-088) counts model turns of the root Run and every
+descendant. The managed adapter charges each root turn, and `run-substrate`
+charges a descendant's turn to `context.managedWorkBudget`. Tool calls, Script
+leaf calls and Actor admission are free; admission refuses a new Actor turn once
+the budget is spent. The default is 500. Before the next root turn,
+`needsMoreWorkBudget` asks at 90%. Each approval adds 500, and Stop throws
+`WorkBudgetStop`, which ends the Run with its transcript and `limitReached`.
+Without `askUser` the budget extends silently. Turns the user approved outrank
+the 500-turn runaway fuse: a pass that reaches the fuse continues in a fresh pass
+while the budget has room. A Script cell bounds its leaf calls with its own
+`maxCalls` ledger.
 
 The model sees child capacity as a fact, not as arithmetic. The ACTOR CAPACITY
 block in the first request states how many child Agents the session runs at
@@ -1836,6 +1862,65 @@ and display.
 - Explicit local execution failures are classified as `local_execution`, not
   provider failures.
 
+### Request image limits and rejected images (ADR-087)
+
+`image-serialization.ts` in `@kodax-ai/llm` scales any image over 8000 px on
+a side when the request is prepared. The file and the transcript keep the
+original, and the sent image carries a notice with both sizes.
+
+After each successful response, `acceptRequestImages`
+(`coding/src/resilience/text-recovery.ts`) records `provider\0model\0sha256`
+of every image payload sent. The record is process memory, capped at 4096
+entries. Scaling is deterministic, so a later Run sends the same bytes and
+still finds them.
+
+On a provider 400, 413 or 422 that does not match `ACCOUNT_FAILURE`,
+`tryTextRecovery` tries these steps in order:
+
+1. `reducePreparedImages` caps the images that model never accepted at
+   2000 px. If every image was accepted and the error mentions images, it
+   caps all of them. Each image is reduced at most once per Run.
+2. `unacceptedPreparedImages` lists the images still never accepted, and
+   they are omitted with the provider's reason in the placeholder.
+3. The Issue 335 diagnostic runs as before.
+
+Steps 1 and 2 make no model call, so the call sites give the retry slot
+back (`attempt += used ? 1 : -1`). The run substrate and the managed-task
+adapter share this order.
+
+### Repeated history rejection (ADR-087)
+
+`resilience/history-rejection.ts` keeps one record per session in process
+memory, capped at 256: `provider\0model\0httpStatus\0upstreamCode` of the
+last failure that was a 400, 413 or 422 outside `ACCOUNT_FAILURE`.
+`runManagedTask` calls `recordRunResult` for each result and `recordRunError`
+for each thrown error. When the key repeats and the messages already hold an
+assistant turn, the failure gets `historyRejected: true`. On a thrown error
+the mark goes on both carriers it may have: the provider failure and the
+failure result. A success clears the record. A failure without a key (5xx,
+network, local) leaves it as it is.
+
+`isHistoryRejected` reads every carrier. `isSessionRecoveryCandidateError`
+accepts it, which shows the REPL `/recover` hint. The Host copies it into
+`failureDetail.historyRejected` and keeps it when it reloads a settled Run.
+The REPL client plane puts the flag on the error it throws for a failed
+round.
+
+### Image token estimate (ADR-090)
+
+`image-serialization.ts` prices an image at `ceil(min(width × height, cap) / 750)`
+tokens, using the size the run serialized for that block. Estimation reads no
+file; an image of unknown size counts 1500. `cap` is `imagePixelCap` on the model
+descriptor. Every GLM model in `provider-capabilities.json` declares 6 100 000, a
+model without it uses 1 150 000, and custom provider models may set it.
+
+The cap lives in the run's prepared-image scope. `run-substrate` sets it at run
+start and on each turn. AMA sets it at the start of each turn's context check,
+after a provider or model switch is resolved, and on each model call in the
+managed adapter. `estimateTokens` caches text tokens per
+message and adds image tokens on every call, so a size learned later or a model
+switch takes effect at once.
+
 ## 13. MCP And A2A
 
 MCP lives under `packages/agent/src/capabilities/mcp`.
@@ -1852,6 +1937,25 @@ Core modules:
 The published `@kodax-ai/kodax/mcp` subpath exposes a focused MCP surface.
 Coding tools consume MCP through capability providers rather than duplicating
 connection logic.
+
+MCP disclosure and calls (ADR-083):
+
+- The resident manifest lives in the retained Managed Run Context. It lists
+  exact ids, then names, then per-server summaries, then a fleet summary,
+  whichever fits 320 tokens. Each server line can add a cached purpose of up
+  to 100 characters, with its own budget allowance.
+- `mcp_search` rows carry an argument signature. `mcp_describe` takes `id` or
+  up to 10 `ids`. A call rejected for its arguments returns the input schema.
+- In Plan and Edits, an `mcp_call` to a tool annotated `readOnlyHint` and not
+  destructive runs like a read. Edits asks before any other `mcp_call`.
+- A failed read-only built-in names a same-named MCP tool in its error; it
+  never runs it (CAP-025).
+- `tools/call` defaults to 300 seconds, restarted by server progress, and a
+  stop sends `notifications/cancelled`. Discovery requests keep 60 seconds and
+  retry HTTP 408, 429 and 5xx twice; `tools/call` never retries.
+- The catalog cache carries a config fingerprint; a mismatch refetches.
+  `enabledTools` / `disabledTools` hide tools from search, the manifest and
+  the cache, and refuse calls to them.
 
 MCP tool-output recovery keeps the model preview separate from SDK full reads.
 Direct MCP provider calls return complete normalized content and structured
@@ -2234,6 +2338,18 @@ opaque revision-bound cursors; a single oversized entry uses bounded
 `base64-json` chunks. The legacy daemon full-transcript method is capped at 512
 KiB and points callers to page/chunk recovery before the transport's 8 MiB
 frame can be approached.
+
+The Host measures each response and notification before writing it (ADR-089,
+`runtime-daemon/oversize-frame.ts`). A response over 8 MiB becomes a
+`response_too_large` error for its own request with
+`{ method, bytes, limit, fields }`; `fields` lists the largest fields up to three
+levels deep. An oversized `session.view` becomes `status: interrupted`, another
+subscription notification becomes `subscription.error`, and any other
+notification is dropped. Each case logs `runtime.daemon.transport`. Transport
+errors that answer no request carry only a short message and are not measured.
+Runtime Run results leave out `runtimeSessionSnapshot`
+(`withoutRuntimeSessionSnapshot`), because the Host saved that state to the
+Session before the Run settled.
 
 The compaction update carries `preCompactionMessages` only to the in-process
 host callback. It never enters the replacement provider input or a serialized

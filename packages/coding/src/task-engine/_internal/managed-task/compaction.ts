@@ -18,6 +18,7 @@ import {
 } from '@kodax-ai/agent';
 import {
   resolvePromptCacheDisabled,
+  setImagePixelCap,
   type KodaXContextOverflowError,
   type KodaXReasoningRequest,
   type KodaXToolDefinition,
@@ -1058,6 +1059,8 @@ export async function buildManagedTaskCompactionHook(
         snapshotRef.current = undefined;
       }
     }
+    // Every estimate of this check prices images by the model it resolved, also after a switch (ADR-090).
+    setImagePixelCap(resolved.provider.getModelDescriptor(resolved.activeModel)?.imagePixelCap);
     const reservedResponseTokens = resolved.provider.getEffectiveMaxOutputTokens(resolved.activeModel);
     const original = transcript as KodaXMessage[];
     if (rejection) {

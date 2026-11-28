@@ -117,7 +117,7 @@ describe('managed result verification', () => {
     expect(result.managedTask?.runtime).not.toHaveProperty('completionContractStatus');
     expect(result.managedProtocolPayload).toBeUndefined();
   });
-  it('offers budget extension at the normal tool boundary without a verifier revision', async () => {
+  it('does not ask for more work budget when one turn makes many tool calls', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'kodax-result-budget-'));
     directories.push(directory);
     const askUser = vi.fn(async () => 'continue');
@@ -132,8 +132,8 @@ describe('managed result verification', () => {
         type: 'tool_use' as const, id: `budget-${i}`, name: 'todo_list', input: {},
       })),
     } : { textBlocks: [{ type: 'text', text: 'Checks finished.' }], toolBlocks: [] });
-    expect(askUser).toHaveBeenCalledTimes(1);
-    expect(result.managedTask?.runtime?.globalWorkBudget).toBe(400);
+    expect(askUser).not.toHaveBeenCalled();
+    expect(result.managedTask?.runtime).toMatchObject({ globalWorkBudget: 500, budgetUsage: 2 });
   });
   it('finishes through the worker without a second completion judge or an unfinished managed verdict', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'kodax-result-verification-'));

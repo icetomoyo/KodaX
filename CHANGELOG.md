@@ -259,6 +259,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Over protocol v2, a Run the provider rejects because of the Session's history
+  now reports `outcome.failure.historyRejected`, so the REPL offers `/recover`
+  as it does over v1 (Issues 449, 450).
 - Automatic memory writes from the episode reviewer are no longer rejected
   when the model names its evidence as the record to update (Issue 446),
   and one badly formed memory key no longer throws away the whole review
@@ -310,6 +313,218 @@ All notable changes to this project will be documented in this file.
   error data and its message, and the Host log records the same id with the
   original error, the method, the request id and the connection's subject.
   `view.closed` for an internal failure carries it too.
+- The AMA work budget counts model turns of the Run and its sub-agents
+  (Issue 451, ADR-088). It is 500 turns by default; the user is asked at
+  450, and each approval adds 500. Tool calls and Script leaf calls no
+  longer count, so a tool-heavy Run no longer asks near turn 50. Stop on
+  the dialog ends the Run with its transcript. A Run without `askUser`
+  extends the budget silently instead of failing its sub-agents or Script
+  cells. `managedTask.globalWorkBudget` and `managedTask.budgetUsage` use
+  the same unit.
+- Image token estimates follow the size sent and the model's pixel cap
+  (Issue 452, ADR-090): `ceil(min(width × height, cap) / 750)`. GLM models
+  declare a 6.1 MP cap, other models use 1.15 MP, and an image of unknown
+  size still counts 1500. Custom provider models can set `imagePixelCap`.
+  GLM sessions with large screenshots compact on the step that adds them,
+  and small images no longer inflate the estimate. The compaction notice
+  shows both sizes: "Context auto-compacted (was ~413k tokens, now ~119k)".
+- A Run result no longer carries the saved Session state, and an oversized
+  daemon frame fails only that frame (Issue 453, ADR-089). `runs.await` and
+  a Run handle's `result` leave out `runtimeSessionSnapshot`, which the Host
+  has already saved to the Session; a direct `runKodaX` still returns it. A
+  response over the 8 MiB frame limit fails its own request with
+  `response_too_large` and `data: { method, bytes, limit, fields }`. An
+  oversized `session.view` becomes `status: interrupted`, and another
+  subscription notification becomes `subscription.error`. The connection
+  and its other requests stay up; before, the client dropped the connection
+  and reconnected in a loop.
+- Script call records keep a size and hash in place of an inline base64
+  data URL (Issue 454): `[omitted image/jpeg;base64: <bytes> bytes, sha256
+  <hex>]`. The tool still receives the whole image, so a script that makes
+  32 images no longer writes several MiB of records. `script_read` returns
+  the placeholder for such an argument.
+
+---
+
+## [0.7.97-rc.5] - 2026-11-28
+
+Fifth release candidate of the v0.7.97 line: request image limits and
+session recovery for a rejected history (Issues 449, 450, ADR-087). An
+image larger than the provider's pixel limit no longer blocks every later
+request of a session: requests scale images over 8000 px on a side while
+the transcript and the file keep the original, and when a provider rejects
+a request the images that model never accepted are retried at 2000 px and
+then omitted with the provider's reason, without a model call. When the
+same 400, 413 or 422 from the same provider and model ends two Runs of a
+session in a row, the REPL suggests `/recover` and the Host reports
+`failureDetail.historyRejected: true`; nothing changes automatically. The
+CLI bundle ceiling is now a regression tripwire of the largest release CLI
+build plus 64 KiB, 5 MiB + 9 KiB, instead of 5 MiB − 49 KiB (ADR-086). The
+licence text is KAI-FCL 1.1 and names Wei Zhang (icetomoyo) as the
+copyright owner and licensor. `npm run release <flags>` is the same
+command as `node scripts/release.mjs <flags>`, and unknown arguments are
+refused. Every v0.7.96 stable and v0.7.97-alpha.1 through rc.4 client
+contract is retained; `failureDetail` gains the optional `historyRejected`.
+npm publication remains a manual maintainer action.
+
+### Fixed
+
+- An image larger than the provider's pixel limit no longer blocks every
+  later request of a session (Issue 449). Requests scale images over 8000 px
+  on a side; the transcript and the file keep the original, and the model is
+  told the original size. When a provider rejects a request, the images the
+  model never accepted are retried at 2000 px and then omitted with the
+  provider's reason, even when the error text does not mention images.
+  Images it accepted before keep their bytes and the prompt cache. The
+  Anthropic-compatible client no longer refuses large non-streaming requests
+  locally, which had broken the older recovery, and a 4xx answer is no
+  longer reported as a timeout.
+- A session whose history the provider keeps rejecting can now be
+  recovered (Issue 450). When the same 400, 413 or 422 from the same
+  provider and model ends two Runs of a session in a row, the REPL suggests
+  `/recover`, and the Host reports `failureDetail.historyRejected: true` so
+  clients can offer `sessions.recoverSession`.
+
+### Changed
+
+- The CLI bundle ceiling is now a regression tripwire rather than a fixed cap:
+  the largest release CLI build plus a 64 KiB reserve, currently
+  5 MiB + 9 KiB (ADR-086). It replaces 5 MiB − 49 KiB, which left a few KB
+  of headroom and blocked releases over a few hundred bytes.
+- The licence text is KAI-FCL 1.1. Organisational use cannot be presented
+  as individual use, modified copies and forks stay under the licence, there
+  is no competing use, and licence versions and general terms are stated.
+  Wei Zhang (icetomoyo) is named as the copyright owner and licensor.
+- `npm run release <flags>` is the same command as
+  `node scripts/release.mjs <flags>`. Unknown arguments are refused, so a
+  typo such as `--dryrun` never falls through to a real publish.
+
+---
+
+## [0.7.97-rc.4] - 2026-11-28
+
+Fourth release candidate of the v0.7.97 line: the Windows sandbox setup
+consent repair (Issue 448). Windows sandbox setup asks for UAC consent once
+for the whole setup, including when it replaces an old sandbox account,
+which used to ask three times. The wait for the prompt has its own
+10-minute clock, separate from the setup steps, so a prompt that only
+flashes in the taskbar can still be approved; a prompt approved after that
+wait finds nothing to run. `activateKodaXSandbox()` results carry a stable
+`code`, the new `onProgress` option reports where setup is, a second caller
+waits for a running setup instead of failing after 35 s, and an interrupted
+setup is reported as `[windows_setup_interrupted]` instead of a corrupt
+marker. The elevated session runs only the sandbox runner whose hash is
+built into the native helper. Real-UAC acceptance on the customer machine
+remains pending. Every v0.7.96 stable and v0.7.97-alpha.1 through rc.3
+client contract is retained; `SandboxSetupOutcome` gains the optional
+`code`, and `/sandbox` exports the `KodaXSandboxSetupErrorCode` and
+`KodaXSandboxSetupPhase` types. npm publication remains a manual maintainer
+action.
+
+### Fixed
+
+- Windows sandbox setup survives a UAC prompt that is approved late
+  (Issue 448). The whole setup asks for consent once, including when it
+  replaces an old sandbox account, which used to ask three times. The UAC
+  wait has its own 10-minute clock, separate from the setup steps, and a
+  prompt approved after that finds nothing to run.
+  `activateKodaXSandbox()` results carry a stable `code`:
+  `setup_lock_busy`, `idle_probe_failed`, `sandbox_account_busy`,
+  `elevation_timeout`, `elevation_cancelled`, `elevated_step_failed`,
+  `native_artifact_unavailable` or `setup_failed`. The new `onProgress`
+  option reports `waiting-for-other-setup`, `awaiting-elevation` and
+  `elevated`. A second caller waits for the running setup and reuses it
+  instead of failing after 35 s. An interrupted setup is reported as
+  `[windows_setup_interrupted]` instead of a corrupt marker.
+
+---
+
+## [0.7.97-rc.3] - 2026-11-27
+
+Third release candidate of the v0.7.97 line: MCP detail on demand
+(ADR-083), the PowerShell-free Windows sandbox helper (Issue 443), one
+writer lane per independent fix (ADR-084) and temporal artifact evidence
+(FEATURE_320). `mcp_search` rows carry an argument signature,
+`mcp_describe` accepts up to 10 ids, a call rejected for its arguments
+returns the tool's input schema, and each MCP server line in the manifest
+can carry a cached one-line purpose. `mcp_call` follows the target tool's
+annotations: Plan and Edits run tools marked `readOnlyHint` that are not
+destructive, Edits asks before any other MCP tool, and a Session approval
+covers one MCP tool with any arguments. A failed read-only built-in names a
+same-named MCP tool in its error and never runs it (CAP-025). On Windows,
+KodaX no longer uses PowerShell to write its sandbox helper into
+`%LOCALAPPDATA%`, which Windows Defender had quarantined: the helper writes
+and verifies its own protected copy, a cold start launches no
+`powershell.exe`, and a helper that security software removes fails with
+the non-retryable `native_artifact_removed_after_provision`. A request
+that lists several independent fixes now normally runs one writer lane per
+fix. Artifact review samples GIF, animated WebP and MP4/MOV/WebM video:
+temporal `artifact_capture` returns PNG frames at the requested seconds,
+and video needs the Host's `ffmpegExecutable`. Memory keeps tool outcome
+ids unique when a provider reuses a tool call id. Every v0.7.96 stable and
+v0.7.97-alpha.1 through rc.2 client contract is retained;
+`ClientMcpServerConfig` gains the optional `enabledTools` and
+`disabledTools`. npm publication remains a manual maintainer action.
+
+### Added
+
+- MCP server configs accept `enabledTools` and `disabledTools` (exact tool
+  names). Hidden tools are absent from search and the prompt, and calls to
+  them are refused.
+- `mcp_search` rows show each capability's arguments, such as
+  `(owner, repo, body?)`. `mcp_describe` accepts up to 10 `ids` in one call.
+- The MCP manifest can show a one-line purpose for each server, taken from
+  its initialize result, so the model knows when a server is worth searching.
+- Artifact review can check GIF, animated WebP and MP4/MOV/WebM video.
+  `artifact_open` reports the timeline. `artifact_capture` with
+  `kind: 'temporal'` returns PNG frames at the requested seconds. GIF and
+  WebP decode in the prepared Chromium. Video needs the Host to pass
+  `ffmpegExecutable`; without it, video stays unverified. Video files may be
+  up to 1 GiB. Samples never count as continuous playback.
+
+### Changed
+
+- A request listing several independent fixes now usually runs them in
+  parallel subagents. The root dispatches a writer lane per fix once it
+  knows where each fix lives, instead of diagnosing every fix first. Fixes
+  that may touch the same files stay in one lane (ADR-084).
+- `mcp_call` follows the target tool's annotations. Plan and Edits run tools
+  marked `readOnlyHint` (and not destructive) without asking. Edits now asks
+  before any other MCP tool. A Session approval covers one MCP tool with any
+  arguments.
+- A failed read-only built-in no longer runs a same-named MCP tool. Its error
+  names the MCP tool, and the model calls it through `mcp_call`.
+- MCP tool calls default to a 300-second timeout, restarted by server
+  progress. Stopping a Run cancels the call on the server. An explicit
+  `requestTimeoutMs` or `MCP_REQUEST_TIMEOUT` still applies.
+
+### Fixed
+
+- Windows: KodaX no longer uses PowerShell to write its sandbox helper into
+  `%LOCALAPPDATA%`. Windows Defender quarantined the helper written that way
+  (Issue 443). The helper now writes and verifies its own protected copy,
+  with the same hash, ACL and atomic-publish checks. A cold start no longer
+  launches `powershell.exe`. Existing caches are still accepted.
+- Windows: the effect Job supervisor, Job recovery and sandbox process probe
+  run in the native helper instead of compiling C# in PowerShell.
+  PowerShell is now only a fallback when the helper is unavailable.
+- Windows: when security software removes a native component right after
+  KodaX writes it, startup fails with `daemon_startup_failed`,
+  `reason: 'native_artifact_removed_after_provision'` and
+  `retryable: false`. The message says how to restore or allow the file.
+  Previously this was a generic "native artifact is unavailable" error that
+  was retried.
+- An MCP call rejected for its arguments now returns the tool's input schema,
+  so the model can fix the call in one step.
+- MCP discovery retries HTTP 408, 429 and 5xx twice before failing.
+- Editing an MCP server's command, args, env, url, headers or tool filters
+  refetches its catalog instead of reusing the stale cache.
+- Stdio MCP server stderr no longer surfaces as errors. It is reported only
+  when the process exits unexpectedly.
+- Memory: tool outcome observations keep unique ids when a provider reuses
+  a tool call id within one batch or across rounds of a Run. A repeat
+  inside one batch is skipped, because it carries no new result; an id
+  already seen earlier in the Run gets a sequence suffix.
 
 ---
 

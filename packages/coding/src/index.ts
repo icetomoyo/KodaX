@@ -493,6 +493,7 @@ export {
   inspectEditFailure,
   parseEditToolError,
   proposeFileChange,
+  isReadOnlyMcpCall,
 } from './tools/index.js';
 
 export type {
@@ -1006,6 +1007,7 @@ export {
   classifyResilienceError,
   isSessionRecoveryCandidateError,
 } from './resilience/classifier.js';
+export { isHistoryRejected } from './resilience/history-rejection.js';
 
 export {
   StableBoundaryTracker,

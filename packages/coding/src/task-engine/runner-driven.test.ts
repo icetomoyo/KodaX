@@ -1551,6 +1551,39 @@ describe('buildRunnerLlmAdapter — max_tokens escalation (FEATURE_085 Scout par
     };
   }
 
+  it('prices images by the current model pixel cap during an AMA model call', async () => {
+    const llm = await import('@kodax-ai/llm');
+    const observed: number[] = [];
+    class Capped extends KodaXBaseProviderRef {
+      readonly name = ESCALATION_PROVIDER_NAME;
+      readonly supportsThinking = false;
+      protected readonly config = {
+        apiKeyEnv: ESCALATION_PROVIDER_API_KEY_ENV,
+        model: 'capped',
+        supportsThinking: false,
+        reasoningCapability: 'prompt-only' as const,
+        maxOutputTokens: 32_000,
+      };
+      override getModelDescriptor(modelId?: string): import('@kodax-ai/llm').KodaXModelDescriptor | undefined {
+        return { ...super.getModelDescriptor(modelId), id: 'capped', imagePixelCap: 6_100_000 };
+      }
+      async stream(): Promise<KodaXStreamResult> {
+        observed.push(llm.estimateImageTokensForSize(4000, 3000));
+        return { textBlocks: [{ type: 'text', text: 'done' }], toolBlocks: [], thinkingBlocks: [], stopReason: 'end_turn' };
+      }
+    }
+    process.env[ESCALATION_PROVIDER_API_KEY_ENV] = 'test-key';
+    registerModelProviderFn(ESCALATION_PROVIDER_NAME, () => new Capped());
+
+    const adapter = buildRunnerLlmAdapter(makeAdapterOptions());
+    await llm.withPreparedImageHistory(() => adapter(
+      [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Look.' }],
+      { name: 'worker', instructions: '' },
+    ));
+
+    expect(observed).toEqual([Math.ceil(6_100_000 / 750)]);
+  });
+
   it('removes volatile oversized-input artifacts when a managed run settles', async () => {
     let artifactPath: string | undefined;
     class Scripted extends KodaXBaseProviderRef {
@@ -5254,98 +5287,6 @@ describe('Shard 6d-c4 — onIterationEnd + contextTokenSnapshot', () => {
     }));
     expect(result.contextTokenSnapshot!.currentTokens)
       .toBeGreaterThan(result.contextTokenSnapshot!.baselineEstimatedTokens);
-  });
-});
-
-describe('Shard 6d-c3 — budget extension at 90% threshold', () => {
-  // FEATURE_193 v0.7.43: 'budget extension askUser is NOT fired on short Scout→Generator run' deleted
-  //   (used makeChainMockLlm with scout:/generator: — V1 chain roles retired)
-
-  it('fires askUser when revise summary lands and usage crosses 90% threshold', async () => {
-    const { maybeRequestAdditionalWorkBudget } = await import(
-      './_internal/managed-task/budget.js'
-    );
-    const askUserCalls: Array<{ question: string }> = [];
-    const events: KodaXEvents = {
-      askUser: async (q: { question: string }) => {
-        askUserCalls.push({ question: q.question });
-        return 'continue';
-      },
-    } as KodaXEvents;
-    const controller = {
-      totalBudget: 400,
-      spentBudget: 370, // 92.5% — over 90% threshold
-      currentHarness: 'H1_EXECUTE_EVAL' as const,
-    };
-    const decision = await maybeRequestAdditionalWorkBudget(events, controller, {
-      summary: 'needs more inspection',
-      currentRound: 4,
-      maxRounds: 6,
-      originalTask: 'Heavy task',
-    });
-    expect(decision).toBe('approved');
-    expect(askUserCalls.length).toBe(1);
-    expect(askUserCalls[0]!.question).toMatch(/work units|budget/i);
-    // Extension increased the budget
-    expect(controller.totalBudget).toBeGreaterThan(400);
-  });
-
-  it('does not fire askUser when usage is below 90% threshold', async () => {
-    const { maybeRequestAdditionalWorkBudget } = await import(
-      './_internal/managed-task/budget.js'
-    );
-    const askUserCalls: Array<unknown> = [];
-    const events: KodaXEvents = {
-      askUser: async () => {
-        askUserCalls.push({});
-        return 'continue';
-      },
-    } as KodaXEvents;
-    const controller = {
-      totalBudget: 400,
-      spentBudget: 100, // 25% — well under threshold
-      currentHarness: 'H1_EXECUTE_EVAL' as const,
-    };
-    const decision = await maybeRequestAdditionalWorkBudget(events, controller, {
-      summary: 'minor revise',
-      currentRound: 2,
-      maxRounds: 6,
-      originalTask: 'Task',
-    });
-    expect(decision).toBe('skipped');
-    expect(askUserCalls.length).toBe(0);
-    expect(controller.totalBudget).toBe(400);
-  });
-
-  it('Risk-3: force=true bypasses the 90% threshold short-circuit', async () => {
-    // Evaluator explicit budgetRequest funnels through this path: the
-    // caller sets `force: true` so the dialog fires even when spent
-    // budget is well below the 90% gate.
-    const { maybeRequestAdditionalWorkBudget } = await import(
-      './_internal/managed-task/budget.js'
-    );
-    const askUserCalls: Array<{ question: string }> = [];
-    const events: KodaXEvents = {
-      askUser: async (q: { question: string }) => {
-        askUserCalls.push({ question: q.question });
-        return 'continue';
-      },
-    } as KodaXEvents;
-    const controller = {
-      totalBudget: 400,
-      spentBudget: 50, // 12.5% — deeply under the auto threshold
-      currentHarness: 'H1_EXECUTE_EVAL' as const,
-    };
-    const decision = await maybeRequestAdditionalWorkBudget(events, controller, {
-      summary: 'Evaluator requested more budget: need e2e',
-      currentRound: 2,
-      maxRounds: 6,
-      originalTask: 'Task',
-      force: true,
-    });
-    expect(decision).toBe('approved');
-    expect(askUserCalls.length).toBe(1);
-    expect(controller.totalBudget).toBeGreaterThan(400);
   });
 });
 

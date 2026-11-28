@@ -11871,6 +11871,10 @@
                     },
                     "retryAfterMs": {
                       "type": "number"
+                    },
+                    "historyRejected": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": [
@@ -12097,6 +12101,10 @@
                       },
                       "retryAfterMs": {
                         "type": "number"
+                      },
+                      "historyRejected": {
+                        "type": "boolean",
+                        "const": true
                       }
                     },
                     "required": [
@@ -12320,6 +12328,10 @@
                     },
                     "retryAfterMs": {
                       "type": "number"
+                    },
+                    "historyRejected": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": [
@@ -12624,6 +12636,10 @@
                     },
                     "retryAfterMs": {
                       "type": "number"
+                    },
+                    "historyRejected": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": [
@@ -12875,6 +12891,10 @@
                     },
                     "retryAfterMs": {
                       "type": "number"
+                    },
+                    "historyRejected": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": [
@@ -13123,6 +13143,10 @@
                     },
                     "retryAfterMs": {
                       "type": "number"
+                    },
+                    "historyRejected": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": [
@@ -13365,6 +13389,10 @@
                     },
                     "retryAfterMs": {
                       "type": "number"
+                    },
+                    "historyRejected": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": [
@@ -13607,6 +13635,10 @@
                     },
                     "retryAfterMs": {
                       "type": "number"
+                    },
+                    "historyRejected": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": [

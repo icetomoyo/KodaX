@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { validateImageBytesInRun } from '@kodax-ai/llm';
+import { estimateImageTokensForSize, validateImageBytesInRun } from '@kodax-ai/llm';
 import { countTokens } from '@kodax-ai/agent';
 import { MAX_DIMENSION, TARGET_RAW_SIZE_BYTES, preflightVisualPng, type VisualOutputReservation } from '@kodax-ai/agent/media';
 import { getToolResultAdmissionLimits } from '../tools/tool-result-policy.js';
@@ -54,7 +54,8 @@ export function createVisualEnvironmentTools(sources: Readonly<Record<string, Vi
     const reserve = (version: string, lastAction = owner.adapter.state().lastAction) => {
       const text = JSON.stringify({ source, version, lastAction, actionFact });
       const bytes = Buffer.byteLength(text, 'utf8') * 2 + 1024;
-      const tokens = 1500 + countTokens(text) * 2 + 1024;
+      // A frame may be as large as the display limit; price it for the current model before capture.
+      const tokens = estimateImageTokensForSize(MAX_DIMENSION, MAX_DIMENSION) + countTokens(text) * 2 + 1024;
       const limits = getToolResultAdmissionLimits('visual_observe');
       if (bytes > limits.maxBytes || tokens > limits.perEntryTokens) throw new Error('Visual environment metadata exceeds result capacity.');
       if (tokens > reserved) { reservations.push(ctx.reserveVisualOutput!(tokens - reserved)); reserved = tokens; }

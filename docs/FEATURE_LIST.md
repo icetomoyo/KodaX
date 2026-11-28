@@ -11,32 +11,32 @@
 
 | Item | Value |
 |---|---|
-| Current released version | `v0.7.97-rc.2` (Git tag); `v0.7.96` remains the last stable release |
-| Current package version | `@kodax-ai/kodax@0.7.97-rc.2`; npm `rc` is `0.7.97-rc.1` (published 2026-11-23T00:09:21Z); rc.2 npm publication remains a manual maintainer step |
+| Current released version | `v0.7.97-rc.5` (Git tag); `v0.7.96` remains the last stable release |
+| Current package version | `@kodax-ai/kodax@0.7.97-rc.5`; npm `rc` is `0.7.97-rc.4` (published 2026-11-28T01:10:35Z); rc.5 npm publication remains a manual maintainer step |
 | Workspace baseline | `llm / agent / coding / repl` 4 core packages + private optional `artifacts` source workspace; one public npm package |
 | Released implementation | [FEATURE_301 v0.7.97](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) — managed Artifact SDK and PPT review loop, released in `v0.7.97-alpha.4` and extended with the unified Artifact SDK in `v0.7.97-alpha.5`; [FEATURE_298 v0.7.97](features/v0.7.97.md#feature_298-product-host-and-client-contract-simplification) — unified product Host and client contract, T01–T56 implemented, released through `v0.7.97-alpha.3` and extended with startup streamlining, Session recency ordering, draft admission, concurrent-launch recovery and shared-Session Host ownership resolution through `v0.7.97-alpha.7`; [FEATURE_299 v0.7.96](features/v0.7.96.md#feature_299-unified-stop-full-access-and-extension-execution-contracts) remains stable through `v0.7.96` |
 | Result review | Main-agent evidence checks + universal visual-review skill; verifier retirement released in alpha.4; missing visual capabilities remain unverified; [design](ADR.md#verification-responsibility-and-tradeoffs) |
 | Artifact distribution revision | `2026-10-18` — one `@kodax-ai/kodax` npm package; four `/artifacts` subpaths and resources staged in the main tarball; local implementation, not yet published |
 | Current Artifact SDK additions | Unified visual evidence SDK and format backends released in `v0.7.97-alpha.5`: nine public operations, PDF/image/SVG/DOCX evidence, local HTML/SMIL capture and same-Host PNG reads; [support and limits](ARTIFACT_SDK.md) |
-| Current development | `v0.7.97-rc.2` RepoIntel phase 0, reasoning-replay repairs and the `glm-5.4` listing — RepoIntel keeps to what git can answer by default (FEATURE_317): under the default `auto` mode agents get `repo_overview`, `changed_scope` and `changed_diff` while the semantic tools, the injected module/impact context and the background index build need `repoIntelligenceMode` `full` or `light`, truncated lists report omitted counts with no placeholder results, and the index moves from `.agent/repo-intelligence/` in the workspace to `<config home>/repo-intelligence/`; switching models no longer teaches the new model to write its thinking into the reply because readable reasoning replays only through the target's reasoning channel (Issue 441), Gemini and pi-messages endpoints replay foreign tool calls as real calls instead of `<prior_tool_call>` text (Issue 442), and `zhipu-coding` lists `glm-5.4` with the `glm-5.3-flash` settings (unverified upstream at listing time); [release preparation](release.md#v0797-rc2-release-preparation). On top of the rc.1 model catalog refresh and late provider/Host/REPL repairs. Cross-platform manual acceptance, installed Space/SDK acceptance, the Space dependency bump and the original slow first resume after rebuild remain open; Issue 395's intermittent failure cause and Issue 394's whole-task non-inferiority remain unproven. |
+| Current development | `v0.7.97-rc.5` request image limits and session recovery for a rejected history — requests scale images over 8000 px on a side while the file and the transcript keep the original; on a 400, 413 or 422 that is not about the account, the images a model never accepted are retried at 2000 px and then omitted with the provider's reason, without a model call (Issue 449); when the same content rejection ends two Runs of a session, the REPL suggests `/recover` and the Host reports `failureDetail.historyRejected` (Issue 450, ADR-087); the CLI bundle ceiling is a regression tripwire of the largest release CLI build plus 64 KiB, 5 MiB + 9 KiB (ADR-086); the licence text is KAI-FCL 1.1 and `npm run release` publishes the CI-built tarball; [release preparation](release.md#v0797-rc5-release-preparation). On top of the rc.4 Windows sandbox setup consent repair, the rc.3 MCP detail on demand, PowerShell-free Windows sandbox helper, per-fix writer lanes and temporal artifact evidence. Cross-platform manual acceptance, installed Space/SDK acceptance, the Space dependency bump and the original slow first resume after rebuild remain open; Issue 395's intermittent failure cause and Issue 394's whole-task non-inferiority remain unproven. |
 | Visual harness implementation | P3/P4/P5/P6 implemented within declared scope and released in `v0.7.97-beta.5` through the next-dev integration; [final ID/receipt contract delivery](designs/visual-harness-id-contract-delivery-2026-10-30.md). P7 task-value evaluation concluded **mixed; net task-quality/token value unproven**, against optimized pre-visual 1826cc22; [final review and limits](designs/visual-harness-current-version-closure-2026-10-30.md). The 2026-10-29 plan's "not executed" state and old r3 single-response results are historical, not the current outcome. Historical default suite 18,094 passed / 0 failed; earlier failures and unlocated causes remain recorded; [mainline integration acceptance](designs/next-dev-integration-execution-2026-11-09.md). No new feature ID/version assigned |
-| Roadmap updated | `2026-11-23` — rc.2 prepared on top of the npm-published rc.1 with RepoIntel phase 0 (FEATURE_317 default surface), the reasoning/tool-call replay repairs (Issues 441-442) and `glm-5.4` on zhipu-coding; rc.1 published with the model catalog refresh; FEATURE_300 remains Planned; `2026-11-24` — merged into `KodaX-next-dev`, which carries the unreleased SDK v2 work (FEATURE_312–316, 318), FEATURE_307 side chat and FEATURE_308 note memory |
+| Roadmap updated | `2026-11-28` — rc.5 prepared on top of the npm-published rc.4 with request image limits and session recovery for a rejected history (Issues 449-450, ADR-087), the CLI bundle tripwire (ADR-086), KAI-FCL 1.1 and `npm run release`; rc.4 published with the Windows sandbox setup consent repair; FEATURE_300 remains Planned; `2026-11-29` — rc.3 to rc.5 merged into `KodaX-next-dev`, which carries the unreleased SDK v2 work (FEATURE_312–316, 318), FEATURE_307 side chat and FEATURE_308 note memory |
 | Artifact SDK | `2026-10-15` — complete preparation/evidence-read SDK and existing Host bridge shipped in `v0.7.97-alpha.5`; PDF/image/SVG, candidate DOCX, local HTML/SMIL backends; bundle acceptance requires prepared Chromium; [actual contract/support](ARTIFACT_SDK.md), [design](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) |
-| Total tracked features | `102` |
+| Total tracked features | `104` |
 | InProgress | `2` |
-| Planned | `23` |
-| Completed | `71` |
+| Planned | `24` |
+| Completed | `72` |
 | Reviewed out of active roadmap | `6` (`108, 231, 232, 235, 238, 244`) |
-| Tracked feature IDs | `007, 030, 093, 105, 108, 113, 139, 174, 211, 221, 224, 225, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318` |
+| Tracked feature IDs | `007, 030, 093, 105, 108, 113, 139, 174, 211, 221, 224, 225, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320` |
 | Archive cutoff | Shipped / canceled / absorbed / shelved items through `v0.7.49` are archived. |
 
 ### 一览表
 
 | Status | Count | Feature IDs | Next checkpoint |
 |---|---:|---|---|
-| Completed | 71 | `318, 307, 317, 311, 310, 308, 306, 305, 304, 303, 302, 301, 299, 297, 295, 296, 294, 293, 292, 291, 290, 289, 286, 284, 281, 277, 276, 263, 275, 274, 273, 272, 271, 270, 266, 269, 268, 267, 260, 261, 259, 258, 253, 254, 255, 256, 257, 228, 251, 252, 250, 248, 249, 247, 246, 245, 243, 242, 241, 233, 240, 239, 224, 221, 174, 211, 237, 229, 230, 234, 236` | `299` shipped in beta.9 and is extended by the rc.1 trusted-text authority unification; `297` is implemented and Issue 326 is stabilized through v0.7.96; `295` and `296` shipped in alpha.1. npm publication remains manual. |
+| Completed | 72 | `320, 318, 307, 317, 311, 310, 308, 306, 305, 304, 303, 302, 301, 299, 297, 295, 296, 294, 293, 292, 291, 290, 289, 286, 284, 281, 277, 276, 263, 275, 274, 273, 272, 271, 270, 266, 269, 268, 267, 260, 261, 259, 258, 253, 254, 255, 256, 257, 228, 251, 252, 250, 248, 249, 247, 246, 245, 243, 242, 241, 233, 240, 239, 224, 221, 174, 211, 237, 229, 230, 234, 236` | `299` shipped in beta.9 and is extended by the rc.1 trusted-text authority unification; `297` is implemented and Issue 326 is stabilized through v0.7.96; `295` and `296` shipped in alpha.1. npm publication remains manual. |
 | InProgress | 2 | `298, 225` | `298`: cross-platform/manual release verification pending. `225` remains the bounded cleanup. |
-| Planned, SDK v2 | 3 | `312, 313, 316` | `312`, `313` and `316` are implemented on `KodaX-next-dev`, unreleased; they ship with the SDK v2 work. `313`, including its stall limit, is built wholly on `KodaX-next-dev`; mainline adds nothing. |
+| Planned, SDK v2 | 4 | `312, 313, 316, 319` | `312`, `313` and `316` are implemented on `KodaX-next-dev`, unreleased; they ship with the SDK v2 work. `319` starts after the v2 protocol work settles. `313`, including its stall limit, is built wholly on `KodaX-next-dev`; mainline adds nothing. |
 | Planned, 0.7.99 | 1 | `300` | Consolidate ordinary Git execution in coding; preserve specialized executors and share only the macOS platform check across layers. |
 | Planned, 0.7.100 | 1 | `314` | Remove Host protocol v1 (or in `v0.8.0` if that comes first); KodaX's own v1 callers move to v2 first. `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build. |
 | Planned, on demand | 1 | `315` | AG-UI adapter in front of the v2 Host; starts when a real AG-UI client needs it. |
@@ -557,6 +557,119 @@ Final frozen package **80** and historical/real-alpha.11 Host gates **4** passed
 and build fingerprints remained unchanged throughout. See the J guide for exact checkpoints.
 Space stays independently at `da531f0a`; its historical I counts do not certify a newly paired
 Space build. No push/publication.
+
+## v0.7.97-rc.5 Release Record
+
+`v0.7.97-rc.5` is the fifth release candidate of the v0.7.97 line:
+request image limits and session recovery for a rejected history
+(Issues 449, 450, ADR-087). A 520x9800 screenshot had exceeded the
+provider's 8192 px limit, and every later request of the session failed
+with the same 400. Requests now scale images over 8000 px on a side while
+the file and the transcript keep the original. KodaX records which image
+payloads each provider and model accepted; on a 400, 413 or 422 that is
+not about the account, the images that model never accepted are retried
+at 2000 px and then omitted with the provider's reason, even when the
+error does not mention images. Accepted images keep their bytes and the
+prompt cache, and these steps make no model call and use no retry slot.
+The Anthropic-compatible client sets a request timeout, so the
+non-streaming recovery request is no longer refused locally, and a 4xx
+is classified by its status before its text. When the same content
+rejection from the same provider and model ends two Runs of a session
+that has an answered turn, the failure is marked `historyRejected`: the
+REPL suggests `/recover` and the Host reports
+`failureDetail.historyRejected`, also after a restart. Nothing changes
+automatically, and a live request with the real screenshot has not been
+run. ADR-086 makes the CLI bundle ceiling a regression tripwire of the
+largest release CLI build plus 64 KiB, 5 MiB + 9 KiB (5,252,096 bytes),
+replacing the 5 MiB − 49 KiB gate. The licence text is KAI-FCL 1.1, with
+Wei Zhang (icetomoyo) as the copyright owner and licensor, and
+`npm run release <flags>` is the same command as
+`node scripts/release.mjs <flags>`, with unknown arguments refused. The
+CI/Release in-place upgrade gate now pins the published rc.4 tarball.
+Every v0.7.96 stable and v0.7.97-alpha.1 through rc.4 client contract is
+retained; `failureDetail` gains the optional `historyRejected`. The
+changes are listed in the [CHANGELOG](../CHANGELOG.md). Cross-platform
+manual acceptance, installed Space/SDK acceptance, the Space dependency
+bump and npm publication remain manual maintainer steps.
+
+## v0.7.97-rc.4 Release Record
+
+`v0.7.97-rc.4` is the fourth release candidate of the v0.7.97 line: the
+Windows sandbox setup consent repair (Issue 448). `kodax-windows-sandbox.exe
+__elevated-setup` asks for UAC consent once and starts an elevated session
+that connects back to a named pipe served by the calling process; setup
+sends `srt-win uninstall`, `srt-win install` and the account capability
+step over that pipe, so replacing an old sandbox account shows one prompt
+instead of three and the PowerShell `RunAs` script is gone. The session
+trusts only the sandbox runner hash built into the native helper and
+refuses a wrong hash before the prompt. The UAC wait has its own 10-minute
+clock, each step has its own limit, and a prompt approved after the wait
+gave up finds no pipe and runs nothing. `SandboxSetupOutcome.code` is one
+of `setup_lock_busy`, `idle_probe_failed`, `sandbox_account_busy`,
+`elevation_timeout`, `elevation_cancelled`, `elevated_step_failed`,
+`native_artifact_unavailable` or `setup_failed`, `status: 'cancelled'`
+means exactly `elevation_cancelled`, and `onProgress` reports
+`waiting-for-other-setup`, `awaiting-elevation` and `elevated`. A second
+caller waits up to 45 minutes for a running setup and reuses it, and an
+interrupted setup is reported as `[windows_setup_interrupted]`. Real-UAC
+acceptance on the customer machine remains pending. The Issue 448 change
+put the CLI bundle 351 bytes past the audited 5 MiB minus 49 KiB gate; the
+gate is unchanged, and the CLI entry now builds with the `utf8` charset so
+its CJK UI text is no longer emitted as six-byte escapes. The CI/Release
+in-place upgrade gate now pins the published rc.3 tarball. Every v0.7.96
+stable and v0.7.97-alpha.1 through rc.3 client contract is retained;
+`SandboxSetupOutcome` gains the optional `code`, and `/sandbox` exports
+the `KodaXSandboxSetupErrorCode` and `KodaXSandboxSetupPhase` types. The
+changes are listed in the [CHANGELOG](../CHANGELOG.md). Cross-platform
+manual acceptance, the real-UAC acceptance run, installed Space/SDK
+acceptance, the Space dependency bump and npm publication remain manual
+maintainer steps.
+
+## v0.7.97-rc.3 Release Record
+
+`v0.7.97-rc.3` is the third release candidate of the v0.7.97 line: MCP
+detail on demand (ADR-083), the PowerShell-free Windows sandbox helper
+(Issue 443), one writer lane per independent fix (ADR-084), temporal
+artifact evidence (FEATURE_320) and unique memory tool-outcome ids. MCP
+keeps its resident manifest in the retained Managed Run Context and
+discloses detail on demand: `mcp_search` rows carry an argument
+signature, `mcp_describe` accepts up to 10 ids, a call rejected for its
+arguments returns the tool's input schema, and each server line can carry
+a cached one-line purpose from the initialize result. `mcp_call` follows
+the target tool's annotations: Plan and Edits run a tool marked
+`readOnlyHint` that is not destructive, Edits asks before any other MCP
+tool, a Session grant binds the MCP tool id rather than its arguments, and
+a failed read-only built-in names a same-named MCP tool in its error and
+never runs it (CAP-025). Server configs accept `enabledTools` and
+`disabledTools`, tool calls default to a 300-second timeout restarted by
+server progress, a stop sends `notifications/cancelled`, discovery retries
+HTTP 408/429/5xx twice, and the catalog cache carries a config
+fingerprint. On Windows, KodaX no longer uses PowerShell to write its
+sandbox helper into `%LOCALAPPDATA%`, which Windows Defender had
+quarantined: the hash-verified helper writes and verifies its own
+protected copy, a cold start launches no `powershell.exe`, the effect Job
+supervisor, Job recovery and the sandbox SID probe run as native
+subcommands with PowerShell only as a fallback, and a helper that security
+software removes fails with `daemon_startup_failed`,
+`reason: 'native_artifact_removed_after_provision'` and `retryable: false`
+(Issue 443; quarantine on a customer machine is not yet re-verified). A
+request listing several independent fixes now normally dispatches one
+writer lane per fix once a quick look shows where each fix lives, and
+fixes that may touch the same files stay in one lane (ADR-084).
+`artifact_open` reports GIF, animated WebP and MP4/MOV/WebM timelines, and
+temporal `artifact_capture` returns PNG samples at the requested seconds:
+GIF and WebP decode in the prepared Chromium, video needs the Host's
+absolute `ffmpegExecutable` and stays unverified without it, and coverage
+is always `sampled` (FEATURE_320). Memory keeps tool outcome observation
+ids unique when a provider reuses a tool call id. The CI/Release in-place
+upgrade gate now pins the published rc.2 tarball. Every v0.7.96 stable and
+v0.7.97-alpha.1 through rc.2 client contract is retained;
+`ClientMcpServerConfig` gains the optional `enabledTools` and
+`disabledTools`, and `CapabilityProvider.execute` gains an optional
+options argument that carries `signal`. The changes are listed in the
+[CHANGELOG](../CHANGELOG.md). Cross-platform manual acceptance, installed
+Space/SDK acceptance, the Space dependency bump and npm publication remain
+manual maintainer steps.
 
 ## v0.7.97-rc.2 Release Record
 
@@ -2581,6 +2694,18 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 ---
 
+## 2026-11-26 FEATURE_320 Addition
+
+- Status: Completed 2026-11-26 on `KodaX`, shipped in `v0.7.97-rc.3` (owner decision 2026-11-26: build on mainline, not next-dev). ID 320 skips 318–319,
+  which `KodaX-next-dev` already uses. `KodaX-next-dev` touches `packages/artifacts` only through the format-agnostic
+  `host-port.ts`, so the merge back is expected to be clean.
+- Source: visual-review covers GIF, video and animation as method only; `artifact_render`/`artifact_capture` reject
+  them, `read` sends only the first GIF frame on Anthropic routes, and animated WebP returns `animated-webp`.
+- Scope: temporal `artifact_capture` samples GIF and animated WebP through the prepared Chromium (`ImageDecoder`, no new
+  dependency) and MP4/MOV/WebM through an embedder-supplied absolute `ffmpegExecutable`; `artifact_open` reports the
+  timeline. Sending video natively to providers is out of scope.
+- Design block: [v0.7.97](features/v0.7.97.md#feature_320-temporal-artifact-evidence-for-gif-animated-webp-and-video).
+
 ## 2026-11-25 FEATURE_319 Addition
 
 - Status: Planned. Owner decision (2026-11-25): customers need to see progress
@@ -2712,7 +2837,7 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 ## 2026-11-23 FEATURE_317 Addition
 
-- Status: Completed 2026-11-23, unreleased; ships with the `v0.7.97` final release (rc.1 is out). ID 317 skips 314–316, which
+- Status: Completed 2026-11-23, shipped in `v0.7.97-rc.2`. ID 317 skips 314–316, which
   `KodaX-next-dev` already uses.
 - Source: the 2026-11-23 RepoIntel audit. The name-matched semantic index (sample call-target precision
   42.7%, recall 55.1%) was on the default tool surface, in automatic context injection and in background
@@ -2943,7 +3068,7 @@ fixed GitHub binary archive sidecar omission before tagging.
 - Status: Completed on `KodaX-next-dev` 2026-11-24, unreleased. First version `de105cf26`; hardening R1–R6 done.
 - Scope: `/side` and `/btw` open a private side Session seeded with a one-time snapshot of the parent's committed history. The side agent may read, and may send one explicit message back to the parent through `send_to_parent`. A message to a running parent is consumed at the next safe point. A message to an idle parent is left as a note, or starts a parent Run when the user asked for it (`wake`).
 - Decisions: `wake` is kept without an extra approval step; the Host reports the request truthfully and both sides show a receipt. The side chat does not inherit the parent's prompt cache; shared prefix is a conditional fallback decided after measurement.
-- Decisions: ADR-081. Design: HLD §8 and DD §10 "Side chat". Open gaps: KNOWN_ISSUES Issue 443.
+- Decisions: ADR-081. Design: HLD §8 and DD §10 "Side chat". Open gaps: KNOWN_ISSUES Issue 455.
 - Test guide: [FEATURE_307](test-guides/FEATURE_307_v0.7.97_TEST_GUIDE.md).
 - Design: [v0.7.97](features/v0.7.97.md#feature_307-private-side-chat-with-selective-delivery-to-the-parent-session).
 
@@ -3023,8 +3148,9 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 | ID | Title | Version | Design | Notes |
 |---|---|---|---|---|
+| `320` | Temporal Artifact Evidence for GIF, Animated WebP and Video | `v0.7.97-rc.3` | [v0.7.97](features/v0.7.97.md#feature_320-temporal-artifact-evidence-for-gif-animated-webp-and-video) | `artifact_open` reports GIF, animated WebP and MP4/MOV/WebM timelines; temporal `artifact_capture` returns PNG samples at actual seconds. GIF and WebP decode in the prepared Chromium (`ImageDecoder`); video uses the host's absolute `ffmpegExecutable` and stays unverified without it. Coverage is always `sampled`; render and static capture return `temporal-capture-required`; video may be up to 1 GiB, hashed by streaming. Prompt eval (66 calls, blind-reviewed) recommended ship after the first skill wording was rejected. |
 | `318` | CLI, REPL Command, Help and Health Redesign | `v0.7.97` (on `KodaX-next-dev`, unreleased) | [v0.7.97](features/v0.7.97.md#feature_318-cli-repl-command-help-and-health-redesign) | `kodax daemon` becomes `kodax host` (hidden alias until 0.7.100); the Commander tree is the one command table for help, completion and docs; CLI, REPL `/status` and `kodax doctor` share one health model; result commands print text and take `--json`; usage errors exit 2. Manual eval recommended ship (ADR-082). [Test guide](test-guides/FEATURE_318_v0.7.97_TEST_GUIDE.md). |
-| `307` | Private Side Chat with Selective Delivery to the Parent Session | `v0.7.97` (on `KodaX-next-dev`, unreleased) | [v0.7.97](features/v0.7.97.md#feature_307-private-side-chat-with-selective-delivery-to-the-parent-session) | `/side` (`/btw`) opens a separate side Session from a snapshot of the parent's committed history; it can read and send letters to the parent with `send_to_parent`, optionally waking an idle parent; `/side end` deletes it (ADR-081). Gaps in Issue 443. [Test guide](test-guides/FEATURE_307_v0.7.97_TEST_GUIDE.md). |
+| `307` | Private Side Chat with Selective Delivery to the Parent Session | `v0.7.97` (on `KodaX-next-dev`, unreleased) | [v0.7.97](features/v0.7.97.md#feature_307-private-side-chat-with-selective-delivery-to-the-parent-session) | `/side` (`/btw`) opens a separate side Session from a snapshot of the parent's committed history; it can read and send letters to the parent with `send_to_parent`, optionally waking an idle parent; `/side end` deletes it (ADR-081). Gaps in Issue 455. [Test guide](test-guides/FEATURE_307_v0.7.97_TEST_GUIDE.md). |
 | `317` | RepoIntel Phase 0 — Honest Default Surface | `v0.7.97-rc.2` | [v0.7.97](features/v0.7.97.md#feature_317-repointel-phase-0--honest-default-surface) | Default `auto` offers `repo_overview`, `changed_scope` and `changed_diff`; the semantic tools, module/impact injection and the background index build need explicit `full` or `light`, and routing signals come from git changes. Output reports omitted items, not-found names and warming/unavailable indexes instead of placeholders. Storage moves to `<config home>/repo-intelligence`; `target_path` must stay in the workspace. Prompt eval (82 calls, blind-reviewed) recommended ship; `npm run bench:repo-intel-truth` holds the old-engine baseline. KNOWN_ISSUES #133 closed. |
 | `311` | Unified Prompt Chain | `v0.7.97` (shipped in `v0.7.97-beta.12`) | [v0.7.97](features/v0.7.97.md#feature_311-unified-prompt-chain) | Every root Run uses the managed Worker and every entry sends one tool text: the request-time projection, the canonical Worker and tool texts, the direct root engine and `system.md` are deleted. `runs.start({ mode: 'coding' })` is ignored with a warning; the leaf executor stays internal for child Agents. `tests/f311-entry-matrix.test.ts` pins every entry; ADR "Every root Run uses one Worker and one tool text" records it. |
 | `310` | SA Mode Residue Removal | `v0.7.97` (shipped in `v0.7.97-beta.12`) | [v0.7.97](features/v0.7.97.md#feature_310-sa-mode-residue-removal) | Public and config.json `agentMode: 'sa'` normalize the way `amaw` did: managed entries run AMA, `runKodaX` and `runs.start` without a mode treat it as unset, and persisted `'sa'` records stay readable. The SA dispatch branch, Direct Path overlay, `'sa'` labels and the FEATURE_100 golden recorder are gone; ADR "SA mode is retired from every caller" records it. The `sa-mutation-reflection` eval id keeps its name. |

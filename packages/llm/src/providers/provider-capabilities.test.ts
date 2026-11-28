@@ -398,6 +398,23 @@ describe('FEATURE_198 — provider-capabilities loader', () => {
       expect(z.model).toBe('glm-5');
     });
 
+    it('GLM models declare their measured image pixel cap on every route', () => {
+      const snapshots = getProviderSnapshots();
+      const glm = Object.entries(snapshots).flatMap(([name, snapshot]) =>
+        (snapshot.models ?? []).filter((model) => model.id.startsWith('glm-')).map((model) => ({ name, model })));
+      expect(glm.length).toBeGreaterThan(0);
+      for (const { name, model } of glm) expect([name, model.id, model.imagePixelCap]).toEqual([name, model.id, 6_100_000]);
+      expect(snapshots.anthropic.models?.some((model) => model.imagePixelCap !== undefined)).toBe(false);
+    });
+
+    it('rejects a non-positive image pixel cap', () => {
+      const raw = JSON.parse(JSON.stringify({ version: 1, updatedAt: '2026-11-28', providers: {
+        p: { apiKeyEnv: 'P_KEY', model: 'm', reasoningCapability: 'none', verifyStrategy: 'unsupported', capabilityProfile: 'image-input-native',
+          models: [{ id: 'm', imagePixelCap: 0 }] },
+      } }));
+      expect(() => validateProviderCapabilitiesJson(raw)).toThrow(/imagePixelCap/);
+    });
+
     it('zhipu-coding: bench-tuned 16K maxOutputTokens + thinkingBudgetCap', () => {
       const z = getProviderSnapshots()['zhipu-coding'];
       expect(z.maxOutputTokens).toBe(16000);

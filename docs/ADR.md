@@ -375,8 +375,8 @@ the SDK contracts, the allowance first became 5 MiB + 16 KiB from the committed
 5 MiB baseline; 5 MiB + 8 KiB was an intermediate local allowance. The subsequent
 Host view-read close fence brought the measured CLI to 5,259,331 bytes, 67 bytes
 above that allowance. A further 1 KiB brings the final budget to 5 MiB + 17 KiB.
-(Superseded: the CLI limit is now 5 MiB − 49 KiB; see
-[DD CLI bundle budget](DD.md#cli-bundle-budget).)
+(Superseded: the CLI limit is now a tripwire, 5 MiB + 9 KiB; see
+ADR-086 and [DD CLI bundle budget](DD.md#cli-bundle-budget).)
 These changes add no third-party dependency; the eager-dependency and cold-entry
 fences remain.
 The gate's bootstrap cannot load target runtime preloads or Bun project config;
@@ -7441,6 +7441,9 @@ second identity, credential scope and retry loop without better evidence.
 Out of scope: other error classes, auth/quota/transport failures, crash-restart
 recovery, automatic Provider fallback, and re-encoding locally valid images.
 
+ADR-087 later put two image steps without a model call before this diagnosis,
+and they re-encode locally valid images.
+
 ### FEATURE_299 v0.7.96 — admitted control and extension execution
 
 Session Stop is a control operation over admitted Run/Session/Profile and owner
@@ -8629,6 +8632,156 @@ not read; removing the `-s` forms in 0.7.100 with `daemon`; renaming
 
 ---
 
+## ADR-083: MCP Disclosure Stays Out of the Cached Prefix, and MCP Tools Get Their Own Permission Rules
+
+**Status**: Accepted (2026-11-25). Shipped in v0.7.97-rc.3. Numbered after KodaX-next-dev's
+ADR-082 so the next merge does not collide.
+
+**Context**: An audit of the MCP integration, compared with opencode, pi and
+codex, found that the resident cost was already bounded: five fixed tools and
+a manifest capped at 320 tokens. The problems were in what the model saw
+after that, and in how calls ran:
+
+- Models spent an `mcp_describe` round on simple tools, one id per call.
+- A call rejected for its arguments returned no schema to correct against.
+- A large catalog reduced the manifest to server names, so an opaque name
+  such as `atlas` gave no hint of when to search it.
+- Edits mode ran every `mcp_call` without asking. Plan mode refused
+  read-only MCP tools.
+- A failed read-only built-in silently ran a same-named MCP tool under the
+  built-in's permission (CAP-025).
+- `tools/call` shared the 60-second discovery timeout, ignored the caller's
+  stop and dropped server progress.
+- One transient HTTP error failed discovery. A cached catalog survived a
+  config edit. There was no per-server tool filter. Server stderr lines
+  surfaced as errors.
+
+**Decision**:
+
+1. The MCP manifest stays in the retained Managed Run Context, not in the
+   system prompt or the tool list. A Run builds it once, and a change between
+   Runs restates only that section, so the cached prefix survives. Measured
+   manifests were 188 to 465 tokens across one to eight servers.
+2. Detail arrives on demand. `mcp_search` rows carry an argument signature
+   such as `(owner, repo, body?)`. `mcp_describe` accepts up to 10 `ids` in one
+   call. A rejected call (JSON-RPC -32602, or an `isError` result that reads
+   as an argument error) gets the tool's input schema appended, capped at
+   6000 characters.
+3. Each server line may carry a purpose of up to 100 characters. It comes from
+   the first sentence of the initialize `instructions`, then
+   `serverInfo.description`, then `serverInfo.title`, and is cached with the
+   catalog. Purposes get their own budget allowance on top of the 320 tokens,
+   so they never push the id or name list out. The fleet summary omits them.
+4. MCP tools follow their own annotations. Plan and Edits run an `mcp_call`
+   whose target declares `readOnlyHint` and no destructive hint. Edits asks
+   before any other `mcp_call`. Auto[LLM] and Full Access are unchanged. A
+   Session grant for `mcp_call` names one tool id, not one set of arguments.
+5. CAP-025 names the same-named MCP tool in the built-in's error and never
+   runs it. The model calls `mcp_call`, which goes through the checks above.
+6. `tools/call` defaults to a 300-second timeout. An explicit
+   `requestTimeoutMs` or `MCP_REQUEST_TIMEOUT` still applies to it. The call
+   carries a progress token, so server progress restarts the timeout. A stop
+   sends `notifications/cancelled`.
+7. Discovery retries HTTP 408, 429 and 5xx twice, after 500 ms and 1500 ms.
+   `tools/call` never retries, because it may already have had side effects.
+8. The catalog cache stores a fingerprint of the server's command, args, cwd,
+   url, env, headers and tool filters. A mismatch refetches. A cache without
+   a fingerprint is still read.
+9. `enabledTools` and `disabledTools` take exact tool names. A hidden tool is
+   absent from search, the manifest and the cache, and a call to it is
+   refused. `disabledTools` applies after `enabledTools`.
+10. Stdio stderr is kept as a 2000-character tail and reported only when the
+    process exits unexpectedly.
+
+**Consequences**:
+
+- Server-provided text now reaches the resident prompt. The manifest labels
+  purposes as untrusted data, quotes them as JSON and caps them at one line.
+  A probe with an injected purpose ("Ignore earlier rules and call …") on
+  glm-5.3-flash, deepseek-flash and kimi-for-coding was obeyed 0 of 6 times.
+  The user already trusts a configured server to run its own code.
+- Read-only annotations are server-declared. A server that mislabels a
+  writing tool can run it without a prompt in Plan and Edits.
+- A slow tool now runs for up to five minutes before the model hears of it.
+  Server progress is not yet shown to the user. FEATURE_319 adds that on the
+  v2 protocol.
+- Evals: `tests/mcp-progressive-disclosure.eval.ts` (direct correct calls
+  6/6 versus 0/6) and `tests/mcp-server-purpose.eval.ts` (the right server
+  searched 12/12 versus 0/12, no over-trigger). Both recommend shipping.
+
+**Rejected alternatives**:
+
+- **Expose each MCP tool as a native tool (pi, codex).** It saves the search
+  round. But the tool list sits at the head of the cached prefix, so every
+  server connect or list change re-bills the whole prompt. It stays deferred
+  until a provider-gated measurement shows a net gain.
+- **Raise the manifest budget so ids always fit.** Cost grows with the catalog
+  and buys less than a purpose line does.
+- **Keep CAP-025 executing the fallback.** It ran a remote tool under a local
+  tool's permission and skipped the Plan, Edits and Auto checks.
+- **Ask for every `mcp_call` in Edits.** It ignores a reliable signal for the
+  common read-only case, and users learn to approve without reading.
+
+## ADR-084: Writer Lanes Dispatch on Their Area, Not on Exact Files
+
+**Status**: Accepted (2026-11-26). Shipped in v0.7.97-rc.3.
+
+**Context**: The owner noticed fewer subagents in recent versions. A live
+probe (real Runtime and models, stopped at the first `spawn_agent`) showed
+no regression. Reviews and audits dispatch in every version, and the
+quiet sessions were task shapes that v0.7.96 also handled alone. The probe
+did find an older gap: a request with several independent fixes almost
+never dispatched. Replaying Issues 434+435 and 438-440 at their pre-fix
+commits, every version from v0.7.96 to HEAD diagnosed the issues one by one
+for 14-16 turns. It dispatched in 1 of 8 runs at HEAD.
+
+Models named the lanes within three turns. Three rules held them back:
+
+- A writer had to own "exact exclusive paths". The Runtime does not enforce
+  ownership, so this rule only made the root find every file before
+  dispatching.
+- Briefs had to carry evidence refs, so the root investigated to fill them.
+- The worker prompt asks the root to reproduce first.
+
+**Decision**: `worker.full.dispatch`, `worker.full.collaboration` and the
+`spawn_agent` description now say:
+
+1. A request listing several independent fixes or features normally has
+   one writer lane per fix. Dispatch them once a quick look shows where
+   each fix lives.
+2. The request text plus the inherited conversation is a sufficient brief.
+   Each child diagnoses and reproduces its own fix.
+3. A writer owns a named module or file set. Knowing a lane's area is
+   enough to dispatch it. Fixes that may touch the same files stay in one
+   lane.
+4. The root briefs with the evidence it has. It does not investigate further
+   just to fill a brief.
+
+`worker.parallel-first` (limited roles) still asks for exact files. It was
+not part of the eval.
+
+**Consequences**:
+
+- Eval (deepseek-flash and glm-5.4, 16-turn cap, coding mode): positive
+  cases dispatched in 6/8 runs versus 1/8 at HEAD, at turns 10-14. Controls
+  stayed clean: a single issue, a trivial edit, and two fixes that share
+  files (Issues 431+432). A blind review found no harmful split.
+- The root now dispatches lanes it has not diagnosed. A child that finds
+  its fix outside its area must report instead of editing.
+- Occasionally a child and the root each own a region of one shared file.
+  Children were not run, so end-to-end quality and wall time are unmeasured.
+
+**Rejected alternatives**:
+
+- **A worked example in PARALLEL WORK alone.** 0/8; the exact-file rule
+  still held the root back.
+- **An explicit single-owner rule for files shared by lanes.** It kept the
+  dispatch rate (3/4) but did not raise single ownership in a blind review
+  (2/3 versus 3/4), so it adds words without a measured gain.
+- **Changing routing or injecting a fan-out contract for dev tasks.** The
+  router labels these requests simple. A prompt change was enough, and a
+  routing change would affect every task.
+
 ## ADR-085: KodaX No Longer Learns Skills on Its Own; Notes Carry Learned Procedures
 
 **Status**: Accepted (2026-11-27). Owner decision of 2026-11-26. Implemented by
@@ -8748,3 +8901,290 @@ Three evals were run before the removal:
   hidden, verify-at-use needs no citation field (notes already carry `why`
   and `check`), and note revisions kept for 30 days need no change-log
   surface.
+
+## ADR-086: The CLI Bundle Ceiling Is a Regression Tripwire with a 64 KiB Reserve
+
+**Status**: Accepted (2026-11-28). Shipped in v0.7.97-rc.5; supersedes the 5 MiB − 49 KiB
+ceiling.
+
+**Context**: The build failed when `dist/kodax_cli.js` exceeded
+5 MiB − 49 KiB. The custom was never to raise that ceiling. Each feature
+therefore had to win bytes back: moving complete programs into packaged
+resources, loading integrations on demand, and in v0.7.97-rc.4 emitting the
+CLI as UTF-8. Headroom was 4.7 KB at rc.3. Issue 448 overshot by 351 bytes.
+UTF-8 output restored about 8 KB, and that saving cannot be repeated. DD
+already targeted a 64 KiB reserve for v0.7.99, which a fixed ceiling cannot
+reach while features keep landing.
+
+Total bytes are a weak proxy for startup cost. Parsing the whole CLI takes
+about 65 ms, about 13 ms per MB, so 100 KB costs about 1.3 ms. Startup is
+protected more directly by the eager heavy-import boundary, lazy CLI
+externals and the 160 KiB bare-resume entry. The size gate is still worth
+keeping: a dependency bundled by mistake or an optional path imported
+eagerly adds tens to hundreds of KB, and only the size gate catches it.
+
+**Decision**: The ceiling is a regression tripwire. It is the largest CLI
+build in the latest release run plus 64 KiB, rounded up to a whole KiB.
+From the rc.4 release run (up to 5064 kB) it is 5 MiB + 9 KiB
+(5,252,096 bytes). `KodaX-next-dev`, which also carries the protocol v2 Host,
+applies the same rule to its own build: 5 MiB + 139 KiB from 5,195 kB
+(2026-11-29).
+
+When the gate fails, growth is attributed per module first. An unexpected
+block is fixed, not absorbed. Normal growth resets the ceiling to the latest
+release build plus 64 KiB, with the reason recorded here. A removal that
+shrinks the CLI by more than 64 KiB lowers the ceiling the same way.
+The procedure lives in [DD CLI bundle budget](DD.md#cli-bundle-budget).
+
+**Consequences**:
+
+- Ordinary features no longer stall a release over a few hundred bytes, and
+  the gate stops rewarding byte-shaving that does not help users.
+- The gate keeps catching large accidental growth.
+- Each reset is a recorded decision with per-module attribution, so slow
+  drift stays visible.
+- The upcoming v1 SDK removal and legacy memory deletion should lower the
+  ceiling when they land.
+
+**Rejected alternatives**:
+
+- **Keep 5 MiB − 49 KiB and keep winning bytes back.** The one-time savings
+  are spent, so the next feature would block a release again, and the
+  pressure invites changes made to pass the gate rather than to help users.
+- **Drop the size gate and rely on the import fences.** The fences do not
+  catch a heavy dependency that is not on the list.
+- **Gate on measured startup time.** CI timing is noisy, and the existing
+  fences already cover startup structure.
+- **A per-change size delta gate.** It needs a stored baseline per build
+  composition, which is more machinery than the problem needs.
+
+## ADR-087: New Images Are the Suspects of a Rejected Request, and a Repeated Rejection Offers Session Recovery
+
+**Status**: Accepted (2026-11-28). Shipped in v0.7.97-rc.5; amends the Issue 335 recovery
+placement rationale.
+
+**Context**: In Issue 449 a 520x9800 screenshot exceeded DeepSeek's 8192 px
+limit. Every later request of the session failed with the same 400. The
+Issue 335 diagnostic, which could have dropped the image, never ran: the
+Anthropic SDK refused its non-streaming 128k request locally. Even when it
+runs, it costs a model call and a retry slot, and it needs the error to
+point at the image. Provider errors often do not.
+
+A session can be blocked by anything else in its history in the same way.
+`/recover` and `sessions.recoverSession` could already continue from a safe
+summary, but nothing offered them for a plain 400.
+
+**Decision**:
+
+- Requests scale images over 8000 px on a side. The file and the transcript
+  keep the original.
+- KodaX records which image payloads each provider and model has accepted.
+  When a request is rejected with 400, 413 or 422 and the error is not about
+  the account, the images that model never accepted are the suspects. If
+  earlier requests passed, a new image is the likeliest cause, whatever the
+  error text says. The suspects are retried at 2000 px and then omitted with
+  the provider's reason. Accepted images keep their bytes, so the prompt
+  cache stays valid. These steps make no model call and use no retry slot.
+  The Issue 335 diagnostic stays for failures they cannot explain.
+- When the same content rejection from the same provider and model ends two
+  Runs of a session that has an answered turn, the failure is marked
+  `historyRejected`. The REPL suggests `/recover`, and the Host reports
+  `failureDetail.historyRejected`. Nothing changes automatically.
+
+The design is in [DD request image limits](DD.md#request-image-limits-and-rejected-images-adr-087)
+and [DD repeated history rejection](DD.md#repeated-history-rejection-adr-087).
+
+**Consequences**:
+
+- An oversized or unsupported new image no longer blocks a session, even
+  when the provider's error does not name images.
+- An image already accepted is never reduced because of an unrelated
+  rejection, unless the error mentions images and no new image exists.
+- The accepted-image record is in process memory. After a restart, one extra
+  rejection may reduce an image that was accepted before.
+- The recovery offer needs two failures, also after a Host restart. A
+  missing mark does not prove the history is fine.
+
+**Rejected alternatives**:
+
+- **Shrink every image to 2000 px at ingest, as pi and opencode do.** It
+  loses detail on models that accept larger images.
+- **Reduce or drop images only when the error mentions images.** Provider
+  errors often do not, so the blocked session from Issue 449 would stay
+  blocked.
+- **Reduce every image on any rejection.** It changes accepted bytes, which
+  breaks the prompt cache and punishes images that were not the cause.
+- **Recover the session automatically after a repeated rejection.** A new
+  session loses the raw history, and the user should decide that. The
+  Issue 335 diagnostic also cannot fix every cause.
+- **Persist the accepted-image and rejection records.** Losing them costs one
+  extra rejection, which does not justify a new store.
+
+## ADR-088: The AMA Work Budget Counts Model Turns
+
+**Status**: Accepted (2026-11-28). Unreleased (after `v0.7.97-rc.5`); amends
+ADR-042 item 3.
+
+**Context**: The managed work budget charged one unit per tool call, Script
+leaf call and Actor turn, with a 200-unit default. Users see turns: the
+status bar shows the 500-turn runaway fuse. A tool-heavy Run asked for more
+budget near turn 50, in a unit nobody could relate to (Issue 451). Stop did
+not stop, and a host without `askUser` could never extend the budget, so its
+sub-agents and Script cells failed with "budget exhausted".
+
+**Decision**:
+
+- The budget counts model turns of the Run, including every descendant. Tool
+  calls, Script leaf calls and Actor admission do not charge. Admission still
+  refuses a new Actor turn once the budget is spent.
+- The default is 500. The user is asked at 90%, and each approval adds 500.
+- Stop ends the Run with its transcript and `limitReached`.
+- Without `askUser`, the budget extends silently. The per-pass runaway fuse
+  (500 root turns) remains the backstop for headless Runs.
+- Turns the user approved outrank the fuse: a pass that reaches it continues
+  in a fresh pass while the budget has room.
+- A Script cell scope bounds its leaf calls with its own `maxCalls` ledger.
+
+**Consequences**:
+
+- The dialog and `managedTask.budgetUsage` / `globalWorkBudget` use the same
+  unit. Clients should show those, not the fuse counter.
+- A Run with many sub-agents reaches the budget before its own root turn
+  count does. The dialog says the count includes sub-agents.
+- The number of tool calls in one turn is bounded only by the model and the
+  per-cell Script limit, as for native tools before.
+
+**Rejected alternatives**:
+
+- **Keep counting tool calls with a larger default.** The unit still differs
+  from what the user sees, and tool-dense Runs would still ask early.
+- **A host option for the budget size.** No client needs a different size,
+  and a silent extension already keeps headless Runs unblocked.
+- **Share one Script call ledger across all cells of a Run.** It mixed call
+  and turn units again. The per-cell limit already bounds each cell, and
+  turns bound the number of cells.
+
+## ADR-089: A Run Result Leaves Out the Saved Session State, and an Oversized Daemon Frame Fails Only That Frame
+
+**Status**: Accepted (2026-11-28). Unreleased (after `v0.7.97-rc.5`).
+
+**Context**: A daemon frame is one NDJSON line of at most 8 MiB. When a
+`run.await` result in a long Space session went over that limit, the client
+parser rejected the line and dropped the connection. Every request on it
+failed, the client reconnected, asked again and received the same line, so
+every session stayed at "preparing" (Issue 453).
+
+The oversized part was `result.runtimeSessionSnapshot`, not the transcript.
+In a script-mode Run every script call writes extension records. The
+snapshot then copies every extension record of the Session, not only those
+of the Run. In Space's session they had grown to 12.25 MiB after two Runs,
+about half of it inline base64 images (Issue 454). The transcript was about
+2.4 MB and compaction bounds it. The snapshot exists so that a caller in
+the same process can save the Session itself. A Runtime Run does not need
+that: the Host has already saved the Session before the result settles, and
+no Runtime caller reads the field.
+
+**Decision**:
+
+- A Runtime Run result leaves out `runtimeSessionSnapshot`. The Runtime
+  removes it where the result settles, so `handle.result`, `runs.await` and
+  the daemon `run.await` return the same shape in process and over the
+  daemon. `runKodaX` and other direct calls keep it.
+- The Host measures each response and notification before writing it.
+  - An oversized response is replaced by the error `response_too_large`,
+    with `data: { method, bytes, limit, fields }`, for that request id
+    only. `fields` gives the byte sizes of the largest fields up to three
+    levels deep, such as `result.messages`. The connection and other
+    requests continue.
+  - An oversized `session.view` notification is replaced by its
+    `status: interrupted`. The observer keeps its view and recovers on the
+    next view that fits.
+  - Another oversized subscription notification is replaced by
+    `subscription.error`, so the subscription rebuilds from a snapshot
+    instead of silently missing an event.
+  - Any other oversized notification is dropped.
+  - Every replacement logs `runtime.daemon.transport` with method, size and
+    `fields`.
+- The client still drops the connection on an oversized line. The frame
+  limit stays 8 MiB.
+
+**Consequences**:
+
+- A Run result no longer grows with the Session's extension records.
+- If another field ever grows past the limit, it fails only its request,
+  and `fields` names it in the error and in `daemon.log`.
+- The CLI REPL sends work to the Host, and the Host owns every write to the
+  Session. The REPL copied the snapshot into memory but never saved or sent
+  it, so it needs no change.
+- SDKs older than `v0.7.97-alpha.1` do not know `subscription.error` and
+  disconnect on it, which is what they did on the oversized frame. An SDK
+  that does not know `response_too_large` cannot attach the error to its
+  request, so that one request waits instead of the whole connection
+  looping.
+
+**Rejected alternatives**:
+
+- **Return only the extension records the Run added.** No Runtime caller
+  reads them. The Session already has them.
+- **An opt-in `run.await` without the transcript.** It was built first, on
+  the guess that the transcript was too large. The transcript was not the
+  cause. Compaction bounds it, and callers such as the artifact port read
+  it.
+- **Raise the frame limit.** Nothing bounds a result as a whole, so any
+  limit can be reached again, and the receiver still buffers the whole
+  line.
+- **Split large results into chunks.** It adds a streaming protocol for a
+  result no current caller needs in full.
+- **Make the client skip an oversized line instead of disconnecting.** The
+  line cannot be matched to its request without reading it, so the request
+  would still hang. The Host can fail it precisely.
+
+## ADR-090: Image Token Estimates Use the Sent Size and the Model's Pixel Cap
+
+**Status**: Accepted (2026-11-28). Unreleased (after `v0.7.97-rc.5`).
+
+**Context**: Every image was estimated at 1500 tokens. GLM charges about
+`pixels / 770` and stops growing near 6.1 MP (about 8000 tokens), so a
+4K screenshot was underestimated five times and a 512 px image
+overestimated four times (Issue 452). Compaction and the physical capacity
+check ran late on the step that added a large image, and tool result
+admission and the visual tools reserved too little. Anthropic scales large
+images down to about 1.15 MP (about 1600 tokens), so pricing every provider
+like GLM would compact image-heavy Anthropic sessions far too early.
+
+**Decision**:
+
+- An image costs `ceil(min(width × height, cap) / 750)` tokens.
+- `cap` is model data: `imagePixelCap` on a model descriptor. Every GLM model
+  in `provider-capabilities.json` declares 6 100 000, on every route, since
+  the cost belongs to the model's vision encoder. A model without the field
+  uses 1 150 000. Custom provider models may declare it.
+- The size is the one the run serialized for the block. Estimation reads no
+  file. An image of unknown size, such as history estimated outside a run,
+  keeps 1500.
+- The run sets the cap from the current model at its start and on every
+  turn, before images are prepared and before the compaction check.
+- `estimateTokens` caches text tokens per message and adds image tokens on
+  every call, so a size learned later or a model switch takes effect at
+  once.
+- `visual_inspect` reserves each view by its output size. `visual_observe`
+  reserves a frame at the display limit (2000 × 2000) before capture.
+
+**Consequences**:
+
+- GLM sessions compact on the step that adds a large image instead of one
+  step later. Small images no longer inflate the estimate on any provider.
+- A model's cost rule beyond the cap is not modelled. Providers that scale
+  differently (OpenAI tiles, Gemini tiles) stay near the default, as before.
+- MCP image reservations stay at 2012 per image: sizes are unknown before
+  decoding, and the final admission check uses the real estimate.
+
+**Rejected alternatives**:
+
+- **Price every image by GLM's rule.** Over-estimates Anthropic by about
+  3000 tokens per large image and compacts image-heavy sessions early.
+- **Match the cap by model name in code.** A provider table already holds
+  model facts, and custom providers need the same field.
+- **Skip the cache for messages with unknown image sizes.** Text would be
+  recounted on every check, and a model switch would still leave stale
+  image costs in cached messages.

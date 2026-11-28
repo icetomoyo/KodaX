@@ -8332,9 +8332,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
       // Auto-compaction happened during agent execution
       // Insert a minimal info message into the UI history
-      const tokensBefore = lastCompactionTokensBeforeRef.current ?? estimatedTokens;
+      const tokensBefore = lastCompactionTokensBeforeRef.current;
       lastCompactionTokensBeforeRef.current = null;
-      const prevK = Math.round(tokensBefore / 1000);
+      const nowK = Math.round(estimatedTokens / 1000);
+      const text = tokensBefore === null
+        ? `Context auto-compacted (was ~${nowK}k tokens)`
+        : `Context auto-compacted (was ~${Math.round(tokensBefore / 1000)}k tokens, now ~${nowK}k)`;
       // Route through the layer-aware emitter so the compact notice
       // renders inline with the managed worker output instead of
       // stacking right below the user prompt when a managed task is
@@ -8344,7 +8347,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       emitInfoItemToCorrectLayer({
         type: "info",
         icon: "\u2728",
-        text: `Context auto-compacted (was ~${prevK}k tokens)`,
+        text,
       }, 'compact');
     },
     onCompactEnd: () => {

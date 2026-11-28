@@ -9,7 +9,7 @@ import path from 'node:path';
 import { vi } from 'vitest';
 import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
-import { KodaXBaseProvider, registerModelProvider, type KodaXProviderConfig, type KodaXStreamResult } from '@kodax-ai/llm';
+import { KodaXBaseProvider, KodaXProviderError, registerModelProvider, type KodaXProviderConfig, type KodaXStreamResult } from '@kodax-ai/llm';
 import type { InkClientPlane } from '@kodax-ai/repl';
 
 import { createKodaXRuntime } from './runtime-fixture.js';
@@ -24,7 +24,8 @@ export const MODEL = 'repl-v2-model';
 /** Longer than a view sends of one item, so the rest must be read. */
 export const LONG_REPLY = `${'a long reply '.repeat(1_200)}END`;
 
-type ModelMode = 'answer' | 'ask' | 'hold';
+/** `reject`: answers the first input, then the provider rejects every request with HTTP 400. */
+type ModelMode = 'answer' | 'ask' | 'hold' | 'reject';
 
 const cleanup: Array<() => Promise<void> | void> = [];
 
@@ -59,6 +60,9 @@ function scriptedModel(mode: ModelMode): ScriptedModel {
           if (signal?.aborted) reject(signal.reason);
           signal?.addEventListener('abort', () => { held.delete(release); reject(signal.reason); }, { once: true });
         });
+      }
+      if (mode === 'reject' && messages.some(message => message.role === 'assistant')) {
+        throw new KodaXProviderError('Invalid request: content rejected', MODEL, { httpStatus: 400 });
       }
       const last = messages.at(-1)?.content;
       const answered = Array.isArray(last) && last.some(block => block.type === 'tool_result');

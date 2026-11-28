@@ -1,5 +1,5 @@
 import type { KodaXToolDefinition, KodaXToolResultContentItem } from '@kodax-ai/llm';
-import { prepareValidatedImageBlock, validateImageBytesInRun } from '@kodax-ai/llm';
+import { estimateImageTokensForSize, prepareValidatedImageBlock, validateImageBytesInRun } from '@kodax-ai/llm';
 import type { RunnableTool, RunnerToolResult } from '../primitives/runner-tool-loop.js';
 import { MAX_DIMENSION, TARGET_RAW_SIZE_BYTES } from './image-normalize.js';
 import { visualObservationImage, type VisualObservation, type VisualObservationOwner } from './visual-observations.js';
@@ -58,10 +58,14 @@ export async function executeVisualTool(name: string, input: Record<string, unkn
     });
     if (name === 'visual_read_pixels') return await sampleViews(input.question, selections, binding);
     const { validateVisualDisplay } = await import('./visual-raster.js');
-    for (const { view, observation } of selections) if (view.region !== undefined || view.displayLongEdge !== undefined) {
-      validateVisualDisplay(view, { width: observation.width ?? Number.MAX_SAFE_INTEGER, height: observation.height ?? Number.MAX_SAFE_INTEGER });
-    }
-    return await inspectViews(input.question, selections, binding);
+    const imageTokens = selections.map(({ view, observation }) => {
+      const source = { width: observation.width ?? Number.MAX_SAFE_INTEGER, height: observation.height ?? Number.MAX_SAFE_INTEGER };
+      // A whole observation over the display limit fails later, so the limit bounds every view.
+      const size = view.region !== undefined || view.displayLongEdge !== undefined ? validateVisualDisplay(view, source)
+        : { width: Math.min(source.width, MAX_DIMENSION), height: Math.min(source.height, MAX_DIMENSION) };
+      return estimateImageTokensForSize(size.width, size.height);
+    });
+    return await inspectViews(input.question, selections, binding, imageTokens);
   } catch (error) {
     return { content: `[Tool Error] ${name}: ${error instanceof Error ? error.message : String(error)}`, isError: true };
   }
@@ -112,8 +116,9 @@ async function sampleViews(question: string, selections: readonly VisualSelectio
   return { content, ...(errors.size ? { isError: true } : {}) };
 }
 
-async function inspectViews(question: string, selections: readonly VisualSelection[], binding: VisualToolBinding): Promise<RunnerToolResult> {
-  const reservation = binding.reserveOutput(selections.reduce((sum, { view, observation }) => sum + 1500 + 512
+async function inspectViews(question: string, selections: readonly VisualSelection[], binding: VisualToolBinding,
+  imageTokens: readonly number[]): Promise<RunnerToolResult> {
+  const reservation = binding.reserveOutput(selections.reduce((sum, { view, observation }, index) => sum + imageTokens[index]! + 512
     + countTokens(`${question}\n${view.label}\n${visualObservationLabel(observation)}`), 0));
   const groups = new Map<string, VisualSelection[]>();
   for (const selection of selections) groups.set(selection.observation.sha256, [...groups.get(selection.observation.sha256) ?? [], selection]);
