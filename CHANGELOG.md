@@ -6,6 +6,39 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- The AMA work budget counts model turns of the Run and its sub-agents
+  (Issue 451, ADR-088). It is 500 turns by default; the user is asked at
+  450, and each approval adds 500. Tool calls and Script leaf calls no
+  longer count, so a tool-heavy Run no longer asks near turn 50. Stop on
+  the dialog ends the Run with its transcript. A Run without `askUser`
+  extends the budget silently instead of failing its sub-agents or Script
+  cells. `managedTask.globalWorkBudget` and `managedTask.budgetUsage` use
+  the same unit.
+- Image token estimates follow the size sent and the model's pixel cap
+  (Issue 452, ADR-090): `ceil(min(width × height, cap) / 750)`. GLM models
+  declare a 6.1 MP cap, other models use 1.15 MP, and an image of unknown
+  size still counts 1500. Custom provider models can set `imagePixelCap`.
+  GLM sessions with large screenshots compact on the step that adds them,
+  and small images no longer inflate the estimate. The compaction notice
+  shows both sizes: "Context auto-compacted (was ~413k tokens, now ~119k)".
+- A Run result no longer carries the saved Session state, and an oversized
+  daemon frame fails only that frame (Issue 453, ADR-089). `runs.await` and
+  a Run handle's `result` leave out `runtimeSessionSnapshot`, which the Host
+  has already saved to the Session; a direct `runKodaX` still returns it. A
+  response over the 8 MiB frame limit fails its own request with
+  `response_too_large` and `data: { method, bytes, limit, fields }`. An
+  oversized `session.view` becomes `status: interrupted`, and another
+  subscription notification becomes `subscription.error`. The connection
+  and its other requests stay up; before, the client dropped the connection
+  and reconnected in a loop.
+- Script call records keep a size and hash in place of an inline base64
+  data URL (Issue 454): `[omitted image/jpeg;base64: <bytes> bytes, sha256
+  <hex>]`. The tool still receives the whole image, so a script that makes
+  32 images no longer writes several MiB of records. `script_read` returns
+  the placeholder for such an argument.
+
 ---
 
 ## [0.7.97-rc.5] - 2026-11-28

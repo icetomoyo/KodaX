@@ -275,6 +275,18 @@ describe('FEATURE_218 manual registry', () => {
     expect(troubleshooting).toContain('Every message of one session fails with the same 400');
   });
 
+  it('documents the turn budget, image estimates and oversized daemon frames', () => {
+    const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
+
+    expect(topic('agents')).toContain('The managed work budget counts model turns of the Run');
+    expect(topic('custom-providers')).toContain('Set `imagePixelCap`');
+    expect(topic('tools')).toContain('ceil(min(width × height, cap) / 750)');
+    expect(topic('tools')).toContain('`script_read` shows the placeholder');
+    expect(topic('sdk')).toContain('leave out `runtimeSessionSnapshot`');
+    expect(topic('troubleshooting')).toContain('`response_too_large`: one Host response exceeded the 8 MiB frame');
+    expect(topic('compaction')).toContain('was ~413k tokens, now ~119k');
+  });
+
   it('documents per-fix writer lanes and temporal artifact evidence', () => {
     const agents = resolveKodaXManual({ topic: 'agents' }).content;
     const tools = resolveKodaXManual({ topic: 'tools' }).content;

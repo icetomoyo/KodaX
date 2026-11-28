@@ -5855,8 +5855,14 @@ leases, and observes the session again.
 `RuntimeDaemonDisconnectCode` reports only transport-observable facts:
 `protocol_closed`, `transport_error`, `invalid_frame`, or `client_closed`.
 The lifecycle state and pending RPC rejection carry the same `connectionId`
-and `reconnectable` value. `invalid_frame` includes the 8 MiB protocol boundary;
-outbound oversize is rejected before socket write. A transport close alone is
+and `reconnectable` value. `invalid_frame` includes the 8 MiB protocol boundary
+for frames the client sends. A Host response over that limit fails only its own
+request with `response_too_large` and `data: { method, bytes, limit, fields }`;
+do not retry it, read the Session instead. An oversized `session.view` arrives
+as `status: interrupted`, and another subscription notification as
+`subscription.error`; the connection stays up. `runs.await` and a Run handle's
+`result` leave out `runtimeSessionSnapshot`, which the Host has already saved to
+the Session. A transport close alone is
 not evidence of `daemon_crashed`; use durable Run status or launcher/crash
 evidence for that classification.
 

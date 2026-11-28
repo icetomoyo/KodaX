@@ -1263,6 +1263,18 @@ Child Agents are controlled through one Runtime-owned Actor/Turn tree:
 - one scheduler, mailbox, event stream, and root-owned work budget cover native,
   constructed, Workflow-owned, and external turns.
 
+The work budget (ADR-088) counts model turns of the root Run and every
+descendant. The managed adapter charges each root turn, and `run-substrate`
+charges a descendant's turn to `context.managedWorkBudget`. Tool calls, Script
+leaf calls and Actor admission are free; admission refuses a new Actor turn once
+the budget is spent. The default is 500. Before the next root turn,
+`needsMoreWorkBudget` asks at 90%. Each approval adds 500, and Stop throws
+`WorkBudgetStop`, which ends the Run with its transcript and `limitReached`.
+Without `askUser` the budget extends silently. Turns the user approved outrank
+the 500-turn runaway fuse: a pass that reaches the fuse continues in a fresh pass
+while the budget has room. A Script cell bounds its leaf calls with its own
+`maxCalls` ledger.
+
 The model sees child capacity as a fact, not as arithmetic. The ACTOR CAPACITY
 block in the first request states how many child Agents the session runs at
 once, and either how many are free now or that none is. The runtime refresh
@@ -1820,6 +1832,20 @@ accepts it, which shows the REPL `/recover` hint. The Host copies it into
 The REPL client plane puts the flag on the error it throws for a failed
 round.
 
+### Image token estimate (ADR-090)
+
+`image-serialization.ts` prices an image at `ceil(min(width × height, cap) / 750)`
+tokens, using the size the run serialized for that block. Estimation reads no
+file; an image of unknown size counts 1500. `cap` is `imagePixelCap` on the model
+descriptor. Every GLM model in `provider-capabilities.json` declares 6 100 000, a
+model without it uses 1 150 000, and custom provider models may set it.
+
+The cap lives in the run's prepared-image scope. `run-substrate` sets it at run
+start and on each turn. AMA sets it when its prepared-image scope opens and on
+each model call in the managed adapter. `estimateTokens` caches text tokens per
+message and adds image tokens on every call, so a size learned later or a model
+switch takes effect at once.
+
 ## 13. MCP And A2A
 
 MCP lives under `packages/agent/src/capabilities/mcp`.
@@ -2225,6 +2251,18 @@ opaque revision-bound cursors; a single oversized entry uses bounded
 `base64-json` chunks. The legacy daemon full-transcript method is capped at 512
 KiB and points callers to page/chunk recovery before the transport's 8 MiB
 frame can be approached.
+
+The Host measures each response and notification before writing it (ADR-089,
+`runtime-daemon/oversize-frame.ts`). A response over 8 MiB becomes a
+`response_too_large` error for its own request with
+`{ method, bytes, limit, fields }`; `fields` lists the largest fields up to three
+levels deep. An oversized `session.view` becomes `status: interrupted`, another
+subscription notification becomes `subscription.error`, and any other
+notification is dropped. Each case logs `runtime.daemon.transport`. Transport
+errors that answer no request carry only a short message and are not measured.
+Runtime Run results leave out `runtimeSessionSnapshot`
+(`withoutRuntimeSessionSnapshot`), because the Host saved that state to the
+Session before the Run settled.
 
 The compaction update carries `preCompactionMessages` only to the in-process
 host callback. It never enters the replacement provider input or a serialized
