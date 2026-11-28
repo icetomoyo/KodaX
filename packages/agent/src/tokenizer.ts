@@ -6,7 +6,13 @@
  * these estimates account for new messages and enforce protective budgets.
  */
 
-import type { KodaXContentBlock, KodaXMessage } from '@kodax-ai/llm';
+import {
+  estimateImageTokens,
+  type KodaXContentBlock,
+  type KodaXImageBlock,
+  type KodaXMessage,
+  type KodaXToolResultImageItem,
+} from '@kodax-ai/llm';
 
 const DENSE_ENCODED_MINIMUM_RUN = 512;
 const DENSE_ENCODED_TOKENS_PER_UTF16_UNIT = 0.75;
@@ -57,52 +63,63 @@ function countTextTokens(text: string): number {
   return Math.ceil(Math.max(multilingual, dense));
 }
 
-function countMessageTokens(message: KodaXMessage): number {
-  let total = 4;
+type ImageBlock = KodaXImageBlock | KodaXToolResultImageItem;
+
+/** Text tokens are fixed per message; images are kept so their size-based cost is read at each call. */
+interface MessageEstimate {
+  readonly text: number;
+  readonly images: readonly ImageBlock[];
+}
+
+function estimateMessage(message: KodaXMessage): MessageEstimate {
+  let text = 4;
+  const images: ImageBlock[] = [];
 
   if (typeof message.content === 'string') {
-    total += countTextTokens(message.content);
+    text += countTextTokens(message.content);
   } else {
     for (const block of message.content as KodaXContentBlock[]) {
       if (block.type === 'text') {
-        total += countTextTokens(block.text);
+        text += countTextTokens(block.text);
       } else if (block.type === 'tool_use') {
-        total += countTextTokens(block.name);
-        total += countTextTokens(JSON.stringify(block.input));
+        text += countTextTokens(block.name);
+        text += countTextTokens(JSON.stringify(block.input));
       } else if (block.type === 'tool_result') {
-        total += 4;
-        total += typeof block.content === 'string'
-          ? countTextTokens(block.content)
-          : block.content.reduce(
-              (sum, item) => sum + (item.type === 'text' ? countTextTokens(item.text) : 1500),
-              0,
-            );
+        text += 4;
+        if (typeof block.content === 'string') {
+          text += countTextTokens(block.content);
+        } else {
+          for (const item of block.content) {
+            if (item.type === 'text') text += countTextTokens(item.text);
+            else images.push(item);
+          }
+        }
       } else if (block.type === 'thinking') {
-        total += countTextTokens(block.thinking);
+        text += countTextTokens(block.thinking);
       } else if (block.type === 'image') {
-        total += 1500;
+        images.push(block);
       }
     }
   }
 
-  return total;
+  return { text, images };
 }
 
 /** Messages are immutable, so repeated budget checks only estimate new tails. */
-const messageTokenCache = new WeakMap<KodaXMessage, number>();
+const messageEstimateCache = new WeakMap<KodaXMessage, MessageEstimate>();
 
 export function estimateTokens(messages: readonly KodaXMessage[]): number {
   let total = 0;
 
   for (const message of messages) {
-    const cached = messageTokenCache.get(message);
-    if (cached !== undefined) {
-      total += cached;
-      continue;
+    let estimate = messageEstimateCache.get(message);
+    if (!estimate) {
+      estimate = estimateMessage(message);
+      messageEstimateCache.set(message, estimate);
     }
-    const count = countMessageTokens(message);
-    messageTokenCache.set(message, count);
-    total += count;
+    total += estimate.text;
+    // The run learns an image's size when it serializes it, and the model can change between turns.
+    for (const image of estimate.images) total += estimateImageTokens(image);
   }
 
   return total;

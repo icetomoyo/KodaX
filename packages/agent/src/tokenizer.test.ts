@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { KodaXMessage } from '@kodax-ai/llm';
+import {
+  prepareValidatedImageBlock,
+  setImagePixelCap,
+  withPreparedImageHistory,
+  type KodaXImageBlock,
+  type KodaXMessage,
+} from '@kodax-ai/llm';
 
 import {
   countTokens,
@@ -146,5 +152,76 @@ describe('countTokens', () => {
     expect(tokens).toBe(Math.ceil(text.length * 0.75));
     expect(performance.now() - startedAt).toBeLessThan(250);
     expect(await nextTimer).toBeLessThan(250);
+  });
+});
+
+describe('estimateTokens — provider-aware image size', () => {
+  const GLM_PIXEL_CAP = 6_100_000;
+  const imageMessage = (block: KodaXImageBlock): KodaXMessage[] => [{ role: 'user', content: [block] }];
+  const prepare = (block: KodaXImageBlock, width: number, height: number): void =>
+    prepareValidatedImageBlock(block, Buffer.from('image'), { status: 'valid', mediaType: 'image/png', width, height });
+  const inRun = <T>(run: () => T): Promise<T> =>
+    withPreparedImageHistory(async () => run(), undefined, () => true);
+
+  it('caps a large image at the GLM pixel limit', async () => {
+    const tokens = await inRun(() => {
+      setImagePixelCap(GLM_PIXEL_CAP);
+      const block: KodaXImageBlock = { type: 'image', path: '/tmp/4k.png', mediaType: 'image/png' };
+      prepare(block, 3840, 2160);
+      return estimateTokens(imageMessage(block));
+    });
+    expect(tokens).toBe(4 + Math.ceil(GLM_PIXEL_CAP / 750));
+  });
+
+  it('caps a large image near 1600 tokens when the model declares no limit', async () => {
+    const tokens = await inRun(() => {
+      setImagePixelCap(undefined);
+      const block: KodaXImageBlock = { type: 'image', path: '/tmp/4k.png', mediaType: 'image/png' };
+      prepare(block, 3840, 2160);
+      return estimateTokens(imageMessage(block));
+    });
+    expect(tokens).toBe(4 + Math.ceil(1_150_000 / 750));
+  });
+
+  it('counts a small image by its pixels', async () => {
+    const tokens = await inRun(() => {
+      setImagePixelCap(GLM_PIXEL_CAP);
+      const block: KodaXImageBlock = { type: 'image', path: '/tmp/small.png', mediaType: 'image/png' };
+      prepare(block, 512, 512);
+      return estimateTokens(imageMessage(block));
+    });
+    expect(tokens).toBe(4 + Math.ceil((512 * 512) / 750));
+  });
+
+  it('keeps 1500 tokens for an image of unknown size', async () => {
+    const tokens = await inRun(() => {
+      setImagePixelCap(GLM_PIXEL_CAP);
+      return estimateTokens(imageMessage({ type: 'image', path: '/tmp/unknown.png', mediaType: 'image/png' }));
+    });
+    expect(tokens).toBe(4 + 1500);
+  });
+
+  it('counts tool result images the same way', async () => {
+    const tokens = await inRun(() => {
+      setImagePixelCap(GLM_PIXEL_CAP);
+      const image = { type: 'image' as const, path: '/tmp/shot.png', mediaType: 'image/png' };
+      prepare(image, 1920, 1080);
+      return estimateTokens([{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: [image] }] }]);
+    });
+    expect(tokens).toBe(4 + 4 + Math.ceil((1920 * 1080) / 750));
+  });
+
+  it('follows a later preparation and a model switch for an already-counted message', async () => {
+    const counts = await inRun(() => {
+      const block: KodaXImageBlock = { type: 'image', path: '/tmp/late.png', mediaType: 'image/png' };
+      const messages = imageMessage(block);
+      setImagePixelCap(GLM_PIXEL_CAP);
+      const unknown = estimateTokens(messages);
+      prepare(block, 3840, 2160);
+      const glm = estimateTokens(messages);
+      setImagePixelCap(undefined);
+      return [unknown, glm, estimateTokens(messages)];
+    });
+    expect(counts).toEqual([4 + 1500, 4 + Math.ceil(GLM_PIXEL_CAP / 750), 4 + Math.ceil(1_150_000 / 750)]);
   });
 });

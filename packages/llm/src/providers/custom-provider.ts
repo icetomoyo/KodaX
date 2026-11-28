@@ -427,6 +427,10 @@ export function validateCustomProviderConfig(
   custom.models?.forEach((model, index) => {
     if (typeof model !== 'string') {
       optionalOutputTokenLimit(model.outputTokenLimit, `${custom.name}.models[${index}]`);
+      const cap = model.imagePixelCap;
+      if (cap !== undefined && !(Number.isFinite(cap) && cap > 0)) {
+        throw new Error(`Custom provider "${custom.name}": models[${index}].imagePixelCap must be a positive finite number.`);
+      }
       validateMaxOutputTokensField(
         custom,
         model.maxOutputTokensField,

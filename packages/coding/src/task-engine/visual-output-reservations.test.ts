@@ -16,7 +16,8 @@ it.each([1, 2])('reserves sibling %i-view calls together even with repeated prov
   const receipts: VisualObservation[] = [];
   const owner = createFileVisualObservationOwner({ ownerId: 'session', directory, list: async () => receipts });
   try {
-    receipts.push(await owner.pin(await new Jimp({ width: 2, height: 2, color: 0xff0000ff }).getBuffer('image/png'),
+    // About 1334 image tokens per view at the default cap: one call fits the capacity below, two siblings do not.
+    receipts.push(await owner.pin(await new Jimp({ width: 1000, height: 1000, color: 0xff0000ff }).getBuffer('image/png'),
       { sourceKey: 'user', originEntryId: 'entry', mediaType: 'image/png' }));
     const read = vi.spyOn(owner, 'read');
     const reservations = createVisualOutputReservations();

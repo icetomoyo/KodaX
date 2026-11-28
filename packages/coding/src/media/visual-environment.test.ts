@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Jimp } from 'jimp';
 import { expect, it, vi } from 'vitest';
 import { createFileVisualObservationOwner, visualObservationImage, type VisualObservation } from '@kodax-ai/agent/media';
+import { setImagePixelCap, withPreparedImageHistory } from '@kodax-ai/llm';
 import type { KodaXToolExecutionContext } from '../types.js';
 import type { ToolHandlerSync } from '../tools/types.js';
 import { createVisualEnvironmentTools, type VisualActionFact, type VisualEnvironmentAdapter } from './visual-environment.js';
@@ -53,6 +54,23 @@ async function fixture(initialUnknown = false) {
   };
 }
 const action = (basis: Record<string, unknown>, source = 'cards') => ({ source, action: 'reveal', expectedObservationId: basis.observationId, expectedSourceVersion: basis.sourceVersion });
+
+it('reserves a display-limit frame at the current model image cost before capture', async () => {
+  const f = await fixture();
+  try {
+    const firstReservation = async (cap: number | undefined) => {
+      const reserved: number[] = [];
+      await withPreparedImageHistory(async () => {
+        setImagePixelCap(cap);
+        await f.call('visual_observe', { source: 'cards' }, { ...f.ctx,
+          reserveVisualOutput: tokens => { reserved.push(tokens); return { cancel() {} }; } });
+      }, undefined, () => true);
+      return reserved[0]!;
+    };
+    expect(await firstReservation(6_100_000) - await firstReservation(undefined))
+      .toBe(Math.ceil((2000 * 2000) / 750) - Math.ceil(1_150_000 / 750));
+  } finally { await f.close(); }
+});
 
 it('reserves complete action metadata before capture and rejects over-display PNG before admission', async () => {
   const f = await fixture();

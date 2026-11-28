@@ -47,6 +47,79 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 452: Image token estimates are a flat 1500, and the auto-compaction notice shows only the size before
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: the flat image estimate in the tokenizer and visual tools
+- Created / Resolved: 2026-11-28 / 2026-11-28
+- Fixed: unreleased (after `v0.7.97-rc.5`)
+- Reported by: KodaX Space (SDK client), on `v0.7.97-rc.5`
+
+### Original Problem
+
+Every image was estimated at 1500 tokens. Space measured GLM through
+zhipu-coding: about `pixels / 770`, capped near 8000 tokens at about
+6.1 MP (512×512 → 363, 1920×1080 → 2693, 3840×2160 → 7975). Screenshots
+were underestimated three to five times and small images overestimated
+four times. The step that added a large image compacted late, and the
+physical capacity check, tool result admission and the visual tool
+reservations were too loose.
+
+The notice "Context auto-compacted (was ~413k tokens)" showed only the size
+of the request before compaction. With a 393k threshold it read as if
+compaction had come late.
+
+### Resolution
+
+- An image costs `ceil(min(width × height, cap) / 750)`. `cap` comes from
+  `imagePixelCap` on the model descriptor. All GLM models in
+  `provider-capabilities.json` declare 6 100 000; other models use
+  1 150 000, Anthropic's documented downscale. Custom provider models may
+  set the field.
+- The size is the one the run serialized for the block; no file is read.
+  Unknown sizes keep 1500.
+- The run sets the cap from its model at start and on every turn, before
+  the compaction check. `estimateTokens` caches only text per message, so a
+  later size or a model switch applies at once.
+- `visual_inspect` reserves each view by its output size, and
+  `visual_observe` reserves a 2000 × 2000 frame before capture.
+- The notice reads "Context auto-compacted (was ~413k tokens, now ~119k)"
+  in the session view and in the REPL. Without compaction stats it keeps
+  the old text.
+- `compaction-pressure.ts` is unchanged. See ADR-090.
+
+No LLM-facing text changed.
+
+Files changed:
+
+- `packages/llm/src/providers/image-serialization.ts`: `setImagePixelCap`,
+  `estimateImageTokens`, `estimateImageTokensForSize`.
+- `packages/llm/src/types.ts`, `provider-capabilities.types.ts`,
+  `provider-capabilities.json`, `custom-provider.ts`: `imagePixelCap`.
+- `packages/agent/src/tokenizer.ts`: per-message text cache, per-call image
+  cost.
+- `packages/coding/src/agent-runtime/run-substrate.ts`: the cap per turn.
+- `packages/agent/src/media/visual-tools.ts`,
+  `packages/coding/src/media/visual-environment.ts`: reservations.
+- `src/session-view-notices.ts`, `packages/repl/src/ui/InkREPL.tsx`: the
+  notice.
+
+Tests:
+
+- `tokenizer.test.ts`: GLM large image, default large image, small image,
+  unknown size, tool result image, and a message counted before its size was
+  known and again after a model switch.
+- `provider-capabilities.test.ts`: every GLM model declares the cap,
+  Anthropic models do not, and zero is rejected.
+- `custom-providers.test.ts`: a custom model carries the cap; a negative cap
+  is rejected.
+- `visual-tools.test.ts`, `visual-environment.test.ts`: reservations follow
+  the view size and the model cap.
+- `sdk-client.observe.test.ts`: the notice shows both sizes.
+
+See `docs/test-guides/ISSUE_452_v0.7.97_REGRESSION_GUIDE.md`.
+
 ## Issue 451: The AMA work-budget dialog counts tool calls, appears near turn 50, and "Stop" does not stop
 
 - Priority: High
@@ -5243,6 +5316,7 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 452 | Medium | Resolved | Image token estimates are a flat 1500, and the auto-compaction notice shows only the size before | flat image estimate | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
 | 451 | High | Resolved | The AMA work-budget dialog counts tool calls, appears near turn 50, and "Stop" does not stop | managed work budget | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
 | 450 | High | Resolved | A session whose history the provider keeps rejecting is never offered recovery | session recovery offer | unreleased (after `v0.7.97-rc.4`) | 2026-11-28 | 2026-11-28 |
 | 449 | High | Resolved | An image over the provider's pixel limit blocks every later request in the session | image `read` / history replay; recovery since Issue 335 | unreleased (after `v0.7.97-rc.4`) | 2026-11-28 | 2026-11-28 |
@@ -21034,12 +21108,18 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 321 (47 Open including 1 needs-info, 1 ready, 272 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 322 (47 Open including 1 needs-info, 1 ready, 273 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-11-28: Issue 452
+
+- Image token estimates follow the sent size and the model's pixel cap
+  (6.1 MP for GLM, 1.15 MP otherwise), and the auto-compaction notice shows
+  the size after compaction. Unreleased.
 
 ### 2026-11-28: Issue 451
 

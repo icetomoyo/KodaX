@@ -40,6 +40,7 @@ import {
   resolvePromptCacheDisabled,
   withProviderRequestCredential,
   prepareHistoryImages,
+  setImagePixelCap,
   withPreparedImageHistory,
   type CostTracker,
 } from '@kodax-ai/llm';
@@ -706,6 +707,7 @@ async function runSubstrateInContext(
   // window.
   const initialProvider = resolveProvider(turnState.currentProviderName);
   setImagePreparation(initialProvider.getCapabilityProfile().transport === 'native-api');
+  setImagePixelCap(initialProvider.getModelDescriptor(turnState.currentModelOverride)?.imagePixelCap);
   assertProviderConfigured(initialProvider, turnState.currentProviderName);
   options = installProductionLearningReviewer(
     options,
@@ -1565,6 +1567,7 @@ async function runSubstrateInContext(
       const streamProvider = resolveProvider(turnState.currentProviderName);
       // Hooks/session settings may switch CLI to native; admit using the actual transport.
       setImagePreparation(streamProvider.getCapabilityProfile().transport === 'native-api');
+      setImagePixelCap(streamProvider.getModelDescriptor(turnState.currentModelOverride)?.imagePixelCap);
       const preparedProviderImages = prepareHistoryImages(messages);
       if (preparedProviderImages) await preparedProviderImages;
       contextWindow = resolveContextWindow(

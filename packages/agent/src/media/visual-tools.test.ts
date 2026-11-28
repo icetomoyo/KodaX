@@ -5,7 +5,7 @@ import { Jimp } from 'jimp';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAgent } from '../primitives/agent.js';
-import { withPreparedImageHistory, getPreparedImageDiagnostic, prepareHistoryImages } from '@kodax-ai/llm';
+import { withPreparedImageHistory, getPreparedImageDiagnostic, prepareHistoryImages, setImagePixelCap } from '@kodax-ai/llm';
 import { createFileVisualObservationOwner, type VisualObservation } from './visual-observations.js';
 import { createVisualTools } from './visual-tools.js';
 
@@ -113,6 +113,23 @@ it('returns ordered regions and repeated observations while decoding an original
   expect(f.records).toHaveLength(2);
   expect(f.reserveOutput).toHaveBeenCalledOnce();
   expect(f.reserveOutput.mock.results[0]!.value.cancel).not.toHaveBeenCalled();
+});
+
+it('reserves each view by its output size under the current model image cap', async () => {
+  const f = await fixture(); const observation = await f.admit();
+  const reserveFor = async (cap: number | undefined, displayLongEdge?: number) => {
+    f.reserveOutput.mockClear();
+    await withPreparedImageHistory(async () => {
+      setImagePixelCap(cap);
+      await f.call('visual_inspect', { question: 'Size?', views: [{ label: 'v', observationId: observation.observationId,
+        ...(displayLongEdge ? { displayLongEdge } : {}) }] });
+    }, undefined, () => true);
+    return (f.reserveOutput.mock.calls[0] as unknown as [number])[0];
+  };
+  const whole = Math.ceil((3 * 2) / 750);
+  const enlarged = 2000 * 1333;
+  expect(await reserveFor(6_100_000, 2000) - await reserveFor(6_100_000)).toBe(Math.ceil(enlarged / 750) - whole);
+  expect(await reserveFor(undefined, 2000) - await reserveFor(undefined)).toBe(Math.ceil(1_150_000 / 750) - whole);
 });
 
 it('retains successful view reservations when another derived output fails', async () => {

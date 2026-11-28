@@ -673,6 +673,11 @@ export interface KodaXModelDescriptor {
    */
   maxOutputTokensField?: KodaXOpenAICompatMaxOutputTokensField;
   thinkingBudgetCap?: number;
+  /**
+   * Pixel count past which this model's image token cost stops growing. Image
+   * estimates use `min(width × height, cap) / 750`; omitted means about 1.15 MP.
+   */
+  imagePixelCap?: number;
   /** @deprecated Auto-migrated on load. Prefer `reasoning: { efforts, default }`. */
   reasoningCapability?: KodaXReasoningCapability;
   /** @deprecated Internal preset name; auto-migrated on load. Prefer `reasoning`. */

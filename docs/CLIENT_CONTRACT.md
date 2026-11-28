@@ -467,6 +467,8 @@ Run 的 Provider 失败，主任务结果继续读取 `runs` 及其 `failureDeta
 
 顶层 contextBudget 描述当前选择的有效配置，空闲时不能冒充某次请求的最终容量。activity.contextBudget 来自既有执行预算事件，保留执行器实际使用的 compaction.triggerTokens/physicalCapacityTokens、reservedResponseTokens 和 reservedMemoryTokens；managed 根执行的 reservedMemoryTokens 为 0，worker 的预算沿自己的上下文发出，不能套用父预留。物理容量包含执行器既有安全余量；当前上下文计数包含其 system/tool envelope，客户端不重算阈值。这里的响应预留属于压缩准入策略，不能当作之后每次 Provider 请求实际 max_tokens 的不可变凭证。
 
+自动压缩完成后，视图追加一条 info 项，文本为 `Context auto-compacted (was ~413k tokens, now ~119k)`。was 是压缩前下一次请求的估算，已包含刚加入的工具结果；now 是压缩后的估算。执行器每次压缩都先发送压缩统计；缺少统计时退回旧文本 `Context auto-compacted (was ~Nk tokens)`。按文本解析的客户端应同时接受两种格式；压缩后的数值也可从 `activity.context.tokenCount` 读取。
+
 产品 Ink 在运行时优先使用匹配 scope 的执行预算，未知 worker 预算只显示数量与归属；空闲使用父配置窗口。最终阈值未知时不显示推算的压力颜色。配置预留、上下文占用与 usage 不混算。独立嵌入 REPL 保留本地配置解析路径。压缩常开，没有新增可写开关。
 
 ### 两条短时序示例

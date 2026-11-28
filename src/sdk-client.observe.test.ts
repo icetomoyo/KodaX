@@ -302,7 +302,7 @@ it('keeps earlier output and retry history when replacing exactly one failed out
       'Earlier complete output.', 'Connection reset · retry 1/2', 'Replacement partial output.',
       'Complete reasoning.', '42 tests passed.', 'Worker needs attention.',
       '[Overloaded] (mock-provider) — retrying in 2s [retry-after-seconds] (1/3)',
-      'Context auto-compacted (was ~12k tokens)', '[memory] Saved the requested preference',
+      'Context auto-compacted (was ~12k tokens, now ~3k)', '[memory] Saved the requested preference',
     ]);
     const shown = views.at(-1)!.items;
     expect(views.at(-1)!.activity?.compacting).toBe(false);

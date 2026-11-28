@@ -43,6 +43,8 @@ const preparedHistory = new AsyncLocalStorage<{
   expectedImageHash?: (filePath: string) => string | undefined;
   /** Side limit for every image of the run; `reduced` images use REDUCED_MAX_SIDE regardless. */
   maxSide: number; reduced: WeakSet<ImageBlock>;
+  /** Pixel count past which the current model's image cost stops growing. */
+  imagePixelCap: number;
 }>();
 
 // Anthropic rejects a side over 8000 px and DeepSeek over 8192 px. Providers that accept more scale
@@ -52,6 +54,11 @@ const PROVIDER_MAX_SIDE = 8000;
 // as strict. Used after a provider rejects a request that mentions images.
 const REDUCED_MAX_SIDE = 2000;
 type Size = { width: number; height: number };
+// Anthropic's documented downscale target (~1600 tokens); used for models that declare no cap.
+const DEFAULT_IMAGE_PIXEL_CAP = 1_150_000;
+const PIXELS_PER_IMAGE_TOKEN = 750;
+// Kept for images whose size is not known in this run, such as history outside a run.
+const UNKNOWN_IMAGE_TOKENS = 1500;
 /** Sent and original pixel size of each serialized image, kept off the payload object. */
 const imageSizes = new WeakMap<SentImage, { sent: Size; original: Size }>();
 
@@ -66,7 +73,27 @@ const ACCEPTED_IMAGES_LIMIT = 4096;
 export function withPreparedImageHistory<T>(run: () => Promise<T>, signal?: AbortSignal,
   shouldPrepare?: () => boolean, expectedImageHash?: (filePath: string) => string | undefined): Promise<T> {
   return preparedHistory.run({ images: new WeakMap(), signal, shouldPrepare, expectedImageHash,
-    maxSide: PROVIDER_MAX_SIDE, reduced: new WeakSet() }, run);
+    maxSide: PROVIDER_MAX_SIDE, reduced: new WeakSet(), imagePixelCap: DEFAULT_IMAGE_PIXEL_CAP }, run);
+}
+
+/** Set by the run for each turn's model; `undefined` means the model declares no cap. */
+export function setImagePixelCap(cap: number | undefined): void {
+  const store = preparedHistory.getStore();
+  if (store) store.imagePixelCap = cap ?? DEFAULT_IMAGE_PIXEL_CAP;
+}
+
+/** Image tokens for a pixel size under the current model's cap. Never reads files. */
+export function estimateImageTokensForSize(width: number, height: number): number {
+  const cap = preparedHistory.getStore()?.imagePixelCap ?? DEFAULT_IMAGE_PIXEL_CAP;
+  return Math.ceil(Math.min(width * height, cap) / PIXELS_PER_IMAGE_TOKEN);
+}
+
+/** Uses the size this run serialized for the block; unknown sizes keep the flat estimate. */
+export function estimateImageTokens(block: ImageBlock): number {
+  const result = preparedHistory.getStore()?.images.get(block)?.result;
+  const image = result && 'image' in result ? result.image : undefined;
+  const size = image && 'data' in image ? imageSizes.get(image)?.sent : undefined;
+  return size ? estimateImageTokensForSize(size.width, size.height) : UNKNOWN_IMAGE_TOKENS;
 }
 
 function maxSideFor(block: ImageBlock): number {

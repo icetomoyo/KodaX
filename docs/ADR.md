@@ -8425,3 +8425,53 @@ sub-agents and Script cells failed with "budget exhausted".
 - **Share one Script call ledger across all cells of a Run.** It mixed call
   and turn units again. The per-cell limit already bounds each cell, and
   turns bound the number of cells.
+
+## ADR-090: Image Token Estimates Use the Sent Size and the Model's Pixel Cap
+
+**Status**: Accepted (2026-11-28). Unreleased (after `v0.7.97-rc.5`).
+
+**Context**: Every image was estimated at 1500 tokens. GLM charges about
+`pixels / 770` and stops growing near 6.1 MP (about 8000 tokens), so a
+4K screenshot was underestimated five times and a 512 px image
+overestimated four times (Issue 452). Compaction and the physical capacity
+check ran late on the step that added a large image, and tool result
+admission and the visual tools reserved too little. Anthropic scales large
+images down to about 1.15 MP (about 1600 tokens), so pricing every provider
+like GLM would compact image-heavy Anthropic sessions far too early.
+
+**Decision**:
+
+- An image costs `ceil(min(width × height, cap) / 750)` tokens.
+- `cap` is model data: `imagePixelCap` on a model descriptor. Every GLM model
+  in `provider-capabilities.json` declares 6 100 000, on every route, since
+  the cost belongs to the model's vision encoder. A model without the field
+  uses 1 150 000. Custom provider models may declare it.
+- The size is the one the run serialized for the block. Estimation reads no
+  file. An image of unknown size, such as history estimated outside a run,
+  keeps 1500.
+- The run sets the cap from the current model at its start and on every
+  turn, before images are prepared and before the compaction check.
+- `estimateTokens` caches text tokens per message and adds image tokens on
+  every call, so a size learned later or a model switch takes effect at
+  once.
+- `visual_inspect` reserves each view by its output size. `visual_observe`
+  reserves a frame at the display limit (2000 × 2000) before capture.
+
+**Consequences**:
+
+- GLM sessions compact on the step that adds a large image instead of one
+  step later. Small images no longer inflate the estimate on any provider.
+- A model's cost rule beyond the cap is not modelled. Providers that scale
+  differently (OpenAI tiles, Gemini tiles) stay near the default, as before.
+- MCP image reservations stay at 2012 per image: sizes are unknown before
+  decoding, and the final admission check uses the real estimate.
+
+**Rejected alternatives**:
+
+- **Price every image by GLM's rule.** Over-estimates Anthropic by about
+  3000 tokens per large image and compacts image-heavy sessions early.
+- **Match the cap by model name in code.** A provider table already holds
+  model facts, and custom providers need the same field.
+- **Skip the cache for messages with unknown image sizes.** Text would be
+  recounted on every check, and a model switch would still leave stale
+  image costs in cached messages.

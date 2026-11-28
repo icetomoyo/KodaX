@@ -70,7 +70,12 @@ function compactionNotices(append: (notice: DisplayNotice) => void): KodaXEvents
   return {
     onCompactStats: (info) => { tokensBefore = info.tokensBefore; },
     onCompact: (estimatedTokens) => {
-      append({ type: 'info', icon: '✨', text: `Context auto-compacted (was ~${Math.round((tokensBefore ?? estimatedTokens) / 1000)}k tokens)` });
+      const now = Math.round(estimatedTokens / 1000);
+      // Every compaction path reports its stats first; the older text stays as a fallback.
+      const text = tokensBefore === undefined
+        ? `Context auto-compacted (was ~${now}k tokens)`
+        : `Context auto-compacted (was ~${Math.round(tokensBefore / 1000)}k tokens, now ~${now}k)`;
+      append({ type: 'info', icon: '✨', text });
       tokensBefore = undefined;
     },
     onCompactEnd: () => { tokensBefore = undefined; },
