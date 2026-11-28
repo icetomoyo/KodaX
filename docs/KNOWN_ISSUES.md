@@ -50,9 +50,10 @@ No production accounting change is claimed here. See the
 ## Issue 454: Inline base64 images in Script tool calls are stored in the session file several times
 
 - Priority: Medium
-- Status: ready
+- Status: Resolved
 - Introduced: Script cell records (`kodax.script`)
-- Created: 2026-11-28
+- Created / Resolved: 2026-11-28 / 2026-11-28
+- Fixed: unreleased (after `v0.7.97-rc.5`)
 - Reported by: KodaX Space (SDK client), on `v0.7.97-rc.5`, while
   investigating Issue 453
 
@@ -70,10 +71,37 @@ images; the largest `call.settled` record was 795 KB. The session file was
 15.6 MB while the transcript was about 2.4 MB. Before Issue 453 was fixed,
 these records also went into every Run result.
 
-Expected: a record keeps a reference to the image, such as a `.media`
-path, instead of the base64 data. Script recovery reads
-`result.metadata.toolCall` (`script/model.ts`), so the reference must still
-let a recovered call run.
+Expected: a record keeps a reference to the image instead of the base64
+data, and recovery still works.
+
+### Resolution
+
+- Before a `call.started`, `call.prepared` or `call.settled` record is
+  saved, every string that is a whole base64 data URL becomes
+  `[omitted image/jpeg;base64: <bytes> bytes, sha256 <hex>]`. The hash is
+  of the decoded bytes, so it matches the file the tool saved.
+- The tool still receives the full data URL. Live events and the receipt
+  the cell returns are unchanged.
+- No `.media` copy is kept, because nothing reads the bytes back:
+  - The tool has already received them.
+  - Script recovery never replays a call.
+  - REPL recovery only checks that a `call.settled` record exists.
+  - `script_read` would page hundreds of KB of base64 into the model's
+    context.
+- Not changed:
+  - A data URL inside longer text, such as an HTML file passed to `write`,
+    stays, because it is file content.
+  - Raw base64 without the `data:` prefix stays.
+  - Session files saved before the fix are not rewritten. Since Issue 453
+    their records no longer go into Run results.
+
+Files changed: `packages/coding/src/agent-runtime/script/run.ts`.
+
+Tests: `tests/first-turn-script-run.test.ts` sends a 48 KB JPEG data URL
+through a host tool. The tool receives it whole, and no call record holds
+the base64.
+
+See `docs/test-guides/ISSUE_454_v0.7.97_REGRESSION_GUIDE.md`.
 
 ## Issue 453: One oversized `run.await` result makes the client reconnect forever, and every session stays at "preparing"
 
@@ -5415,7 +5443,7 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
-| 454 | Medium | ready | Inline base64 images in Script tool calls are stored in the session file several times | Script cell records | - | 2026-11-28 | - |
+| 454 | Medium | Resolved | Inline base64 images in Script tool calls are stored in the session file several times | Script cell records | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
 | 453 | High | Resolved | One oversized `run.await` result makes the client reconnect forever, and every session stays at "preparing" | Run results copying all Session extension records | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
 | 452 | Medium | Resolved | Image token estimates are a flat 1500, and the auto-compaction notice shows only the size before | flat image estimate | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
 | 451 | High | Resolved | The AMA work-budget dialog counts tool calls, appears near turn 50, and "Stop" does not stop | managed work budget | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
@@ -21209,12 +21237,17 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 324 (48 Open including 1 needs-info, 2 ready, 274 Resolved, 0 Partially Resolved, 1 Won't Fix)
-- Ready: 2 (420, 454)
+- Total: 324 (47 Open including 1 needs-info, 1 ready, 275 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-11-28: Issue 454
+
+- Script call records keep a size and hash in place of an inline base64
+  data URL. The tool still receives the whole image. Unreleased.
 
 ### 2026-11-28: Issues 452, 453 and 454
 

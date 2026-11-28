@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { collectGuardrails, createAgent } from '@kodax-ai/agent';
 import type { KodaXJsonValue, KodaXOptions, KodaXResult } from '../../types.js';
 import { withHostInvocation, type HostInvocation } from '../host-invocation.js';
@@ -6,6 +6,24 @@ import { createExtensionRuntimeSessionController } from '../middleware/extension
 import { snapshotRuntimeSessionState, type RuntimeSessionState } from '../runtime-session-state.js';
 import { createScriptPilot } from './pilot.js';
 import { validateScriptCell, type ScriptCellLimits, type ScriptCellResult, type ScriptCellScope } from './cell.js';
+
+const INLINE_BASE64 = /^data:([^;,]*)(?:;[^;,]*)*;base64,/i;
+
+/**
+ * A call record keeps a hash in place of an inline base64 data URL. Nothing reads the bytes back:
+ * the tool already received them, and recovery never replays a call (Issue 454).
+ */
+function omitInlineBase64(_key: string, value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const match = INLINE_BASE64.exec(value);
+  if (!match) return value;
+  const bytes = Buffer.from(value.slice(match[0].length), 'base64');
+  return `[omitted ${match[1] || 'data'};base64: ${bytes.length} bytes, sha256 ${createHash('sha256').update(bytes).digest('hex')}]`;
+}
+
+function toCallRecord(call: unknown): KodaXJsonValue {
+  return JSON.parse(JSON.stringify(call), omitInlineBase64) as KodaXJsonValue;
+}
 
 /** Internal explicit Run entry. No registry registration, public mode, or model request.
  * Storage is mandatory: an interrupted cell is evidence to inspect, never a replay queue.
@@ -89,11 +107,11 @@ export async function withScriptCells<T>(
       onStore: (key, value) => { if (value === undefined) scope.storedValues.delete(key); else scope.storedValues.set(key, value); },
       onOutput: async text => { await persist('cell.output', { text }); scope.onOutput?.(text); },
       onYield: async () => { await persist('cell.yielded', {}); scope.onYield?.(); },
-      onCall: async call => { await persist('call.started', JSON.parse(JSON.stringify(call)) as KodaXJsonValue); scope.onCall?.(call); },
-      onPrepared: async call => { await persist('call.prepared', JSON.parse(JSON.stringify(call)) as KodaXJsonValue); scope.onCall?.(call); },
-      // cell validates JSON DTOs before this boundary; canonical calls, recovery and artifacts stay intact.
+      onCall: async call => { await persist('call.started', toCallRecord(call)); scope.onCall?.(call); },
+      onPrepared: async call => { await persist('call.prepared', toCallRecord(call)); scope.onCall?.(call); },
+      // cell validates JSON DTOs before this boundary; records keep canonical calls except inline base64 bytes.
       onReceipt: async receipt => {
-        await persist('call.settled', JSON.parse(JSON.stringify(receipt)) as KodaXJsonValue);
+        await persist('call.settled', toCallRecord(receipt));
         scope.onReceipt?.(receipt);
       },
     });

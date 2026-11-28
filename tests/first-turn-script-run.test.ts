@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -126,6 +127,31 @@ it('pages a large authorized Host result inside one production cell while retain
   const records = (await storage.load('script-session'))?.extensionRecords ?? [];
   expect(JSON.stringify(records.filter(record => record.type === 'call.settled'))).toContain(body.slice(0, 1024));
   expect(JSON.stringify(records.filter(record => record.type === 'call.settled'))).toContain('WARNING: partial source');
+});
+
+it('keeps an inline base64 image out of the Session records while the tool still receives it', async () => {
+  const { storage, options } = await fixture();
+  const payload = Buffer.alloc(48 * 1024, 7).toString('base64');
+  const image = `data:image/jpeg;base64,${payload}`;
+  const received: unknown[] = [];
+  const extensionRuntime: ExtensionRuntimeContract = {
+    listRunTools: () => [{ name: 'host_artifact', description: 'Artifact fixture', capabilityId: 'fixture:artifact',
+      inputSchema: { type: 'object', properties: { kind: { type: 'string' }, content: { type: 'string' } } },
+      sideEffect: 'mutates-state', planModeAllowed: true }],
+    searchCapabilities: async () => [], describeCapability: async () => undefined,
+    executeCapability: async (_provider, _capability, input) => { received.push(input); return { kind: 'tool', content: 'artifact saved' }; },
+    readCapability: async () => ({ kind: 'resource', content: '' }), getCapabilityPrompt: async () => undefined,
+    getCapabilityPromptContext: async () => undefined,
+  };
+  const result = await runScriptInvocation({ ...options, extensionRuntime },
+    `return await tools.host_artifact({ kind: 'image', content: ${JSON.stringify(image)} });`, limits);
+  expect(result.success, result.scriptCell.error).toBe(true);
+  expect(received).toEqual([expect.objectContaining({ content: image })]);
+  const records = (await storage.load('script-session'))?.extensionRecords ?? [];
+  expect(records.filter(record => record.type === 'call.settled')).toHaveLength(1);
+  const calls = JSON.stringify(records.filter(record => record.type.startsWith('call.')));
+  expect(calls).not.toContain(payload.slice(0, 256));
+  expect(calls).toContain(`[omitted image/jpeg;base64: ${48 * 1024} bytes, sha256 ${createHash('sha256').update(Buffer.alloc(48 * 1024, 7)).digest('hex')}]`);
 });
 
 it('durably owns partial effects and resumes evidence without replaying a previous Script cell', async () => {
