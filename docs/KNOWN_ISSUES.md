@@ -47,6 +47,105 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 454: Inline base64 images in Script tool calls are stored in the session file several times
+
+- Priority: Medium
+- Status: ready
+- Introduced: Script cell records (`kodax.script`)
+- Created: 2026-11-28
+- Reported by: KodaX Space (SDK client), on `v0.7.97-rc.5`, while
+  investigating Issue 453
+
+### Original Problem
+
+A Script cell records each tool call in the Session as `kodax.script`
+records (`packages/coding/src/agent-runtime/script/run.ts`): `call.started`,
+`call.prepared` and `call.settled`. Each record keeps the full call input,
+and `call.settled` keeps it again in `result.metadata.toolCall`. When a
+script calls `create_artifact({ kind: "image", content: "data:image/jpeg;base64,…" })`,
+every copy holds the whole image.
+
+In Space's PPT session (991 records, 12.25 MiB) 5.89 MiB were 32 such
+images; the largest `call.settled` record was 795 KB. The session file was
+15.6 MB while the transcript was about 2.4 MB. Before Issue 453 was fixed,
+these records also went into every Run result.
+
+Expected: a record keeps a reference to the image, such as a `.media`
+path, instead of the base64 data. Script recovery reads
+`result.metadata.toolCall` (`script/model.ts`), so the reference must still
+let a recovered call run.
+
+## Issue 453: One oversized `run.await` result makes the client reconnect forever, and every session stays at "preparing"
+
+- Priority: High
+- Status: Resolved
+- Introduced: Runtime Run results that copy every extension record of the
+  Session, with the 8 MiB daemon frame limit
+- Created / Resolved: 2026-11-28 / 2026-11-28
+- Fixed: unreleased (after `v0.7.97-rc.5`)
+- Reported by: KodaX Space (SDK client), on `v0.7.97-rc.5`
+
+### Original Problem
+
+A `run.await` result went over the 8 MiB frame limit in a long Space
+session. The client parser rejected the line and dropped the connection,
+which failed every request on it. The client reconnected, asked again and
+got the same line, so every session shown by Space stayed at
+「正在准备会话」.
+
+Space found the oversized part from the session file. In script mode every
+script call writes extension records, and the Run result's
+`runtimeSessionSnapshot` copied every extension record of the Session, not
+only the Run's. They had reached 12.25 MiB, half of it inline base64 images
+(Issue 454). The transcript was about 2.4 MB. The first Run of the session
+already had 9 MiB of records but ended `interrupted`, a path that does not
+add the snapshot.
+
+### Resolution
+
+- A Runtime Run result leaves out `runtimeSessionSnapshot`. The Host has
+  already saved those records in the Session, and no Runtime caller reads
+  them. The Runtime removes the field where the result settles, so
+  `handle.result`, `runs.await` and the daemon `run.await` all return it
+  without the field. `runKodaX` keeps it.
+- The Host checks the size of every response and notification before
+  writing it, so any future oversized field fails only its request.
+  - An oversized response becomes `response_too_large`
+    (`data: { method, bytes, limit, fields }`) for that request only.
+    `fields` lists the byte sizes of the largest fields. The connection and
+    other requests continue.
+  - An oversized `session.view` becomes `status: interrupted`. Another
+    subscription notification becomes `subscription.error`. Any other
+    notification is dropped.
+  - Each case logs `runtime.daemon.transport` with method, size and
+    `fields`.
+- The client still drops a connection on an oversized line, and the limit
+  stays 8 MiB. See ADR-089.
+
+Space needs no change to `run.await`. On `response_too_large` it should
+read state with `runs.read` and not retry.
+
+The CLI REPL needs no change. The Host owns every write to the Session, and
+the REPL never saved or sent the snapshot.
+
+Files changed:
+
+- `src/sdk-runtime.ts`: `withoutRuntimeSessionSnapshot` on both Run result
+  promises.
+- `src/runtime-daemon/transport.ts`: the size check and its replacements.
+- `src/runtime-daemon/protocol.ts`, `server.ts`: the error code.
+
+Tests:
+
+- `sdk-runtime.test.ts`: the handle result and `runs.await` leave out the
+  snapshot that the Run returned.
+- `transport.test.ts`: an oversized response fails only its request, names
+  its largest fields, and a later ping succeeds; oversized notifications
+  become the interrupted view status and `subscription.error`, and a
+  warning is dropped.
+
+See `docs/test-guides/ISSUE_453_v0.7.97_REGRESSION_GUIDE.md`.
+
 ## Issue 452: Image token estimates are a flat 1500, and the auto-compaction notice shows only the size before
 
 - Priority: Medium
@@ -5316,6 +5415,8 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 454 | Medium | ready | Inline base64 images in Script tool calls are stored in the session file several times | Script cell records | - | 2026-11-28 | - |
+| 453 | High | Resolved | One oversized `run.await` result makes the client reconnect forever, and every session stays at "preparing" | Run results copying all Session extension records | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
 | 452 | Medium | Resolved | Image token estimates are a flat 1500, and the auto-compaction notice shows only the size before | flat image estimate | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
 | 451 | High | Resolved | The AMA work-budget dialog counts tool calls, appears near turn 50, and "Stop" does not stop | managed work budget | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
 | 450 | High | Resolved | A session whose history the provider keeps rejecting is never offered recovery | session recovery offer | unreleased (after `v0.7.97-rc.4`) | 2026-11-28 | 2026-11-28 |
@@ -21108,18 +21209,24 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 322 (47 Open including 1 needs-info, 1 ready, 273 Resolved, 0 Partially Resolved, 1 Won't Fix)
-- Ready: 1 (420)
+- Total: 324 (48 Open including 1 needs-info, 2 ready, 274 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Ready: 2 (420, 454)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
 
-### 2026-11-28: Issue 452
+### 2026-11-28: Issues 452, 453 and 454
 
 - Image token estimates follow the sent size and the model's pixel cap
   (6.1 MP for GLM, 1.15 MP otherwise), and the auto-compaction notice shows
   the size after compaction. Unreleased.
+- A Run result no longer copies every extension record of the Session,
+  an oversized daemon response fails only its request with
+  `response_too_large`, and oversized notifications degrade per
+  subscription. Unreleased.
+- Recorded Issue 454: inline base64 images in Script tool calls are
+  stored in the session file several times.
 
 ### 2026-11-28: Issue 451
 

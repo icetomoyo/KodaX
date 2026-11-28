@@ -337,6 +337,7 @@ export type RuntimeDaemonErrorCode =
   | 'credential_unavailable'
   | 'host_tool_unavailable'
   | 'host_tool_unknown'
+  | 'response_too_large'
   | 'internal_error';
 
 interface RuntimeDaemonFrameBase {
@@ -720,6 +721,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set<RuntimeDaemonErrorCode>([
   'overloaded',
   'client_upgrade_required',
   'resync_required',
+  'response_too_large',
   'read_timeout',
   'read_cancelled',
   'data_changed',

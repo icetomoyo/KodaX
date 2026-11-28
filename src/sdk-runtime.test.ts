@@ -13665,6 +13665,24 @@ describe("createKodaXRuntime", () => {
     } finally { await runtime.close(); }
   });
 
+  it('leaves the saved Session state out of the awaited Run result', async () => {
+    const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
+    const runtime = await createKodaXRuntime({ homeDir: tempRoot, sessionsDir: path.join(tempRoot, 'await-snapshot'), defaultProvider: 'mock-provider' });
+    try {
+      const session = await runtime.sessions.create({ title: 'Await without Session state' });
+      codingMock.runManagedTask.mockImplementationOnce(() => Promise.resolve({
+        success: true, lastText: 'done', messages: [], sessionId: session.id,
+        runtimeSessionSnapshot: { extensionRecords: [{ id: 'record-1', extensionId: 'kodax.script', type: 'call.settled', ts: 1 }] },
+      }));
+      const handle = await runtime.runs.start({ sessionId: session.id, prompt: 'Run once' });
+      // The daemon answers run.await from the handle result, so both must leave it out.
+      for (const outcome of [await handle.result, await runtime.runs.await(handle.runId)]) {
+        expect(outcome.result).toMatchObject({ success: true, lastText: 'done' });
+        expect(outcome.result).not.toHaveProperty('runtimeSessionSnapshot');
+      }
+    } finally { await runtime.close(); }
+  });
+
   it('preserves a verified generation checkpoint when the Host closes normally', async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
     const runtime = await createKodaXRuntime({ homeDir: tempRoot, sessionsDir: path.join(tempRoot, 'generation-close'), defaultProvider: 'mock-provider' });

@@ -4108,6 +4108,7 @@ function isRuntimeDaemonErrorCode(
     value === "overloaded" ||
     value === "client_upgrade_required" ||
     value === "resync_required" ||
+    value === "response_too_large" ||
     value === "read_timeout" ||
     value === "read_cancelled" ||
     value === "data_changed" ||

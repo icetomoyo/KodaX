@@ -6,6 +6,8 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { setKodaXDiagnosticSink, type KodaXDiagnostic } from '@kodax-ai/agent';
+
 import {
   createRuntimeDaemonErrorResponse,
   createRuntimeDaemonNotification,
@@ -391,6 +393,77 @@ describe('runtime daemon transport', () => {
     });
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(receivedBytes).toBe(0);
+  });
+
+  it('answers an oversized response with response_too_large and keeps the connection', async () => {
+    const endpoint = await makeTestEndpoint();
+    const server = await createRuntimeDaemonSocketServer({
+      endpoint,
+      maxFrameBytes: 512,
+      createDispatcher: () => ({
+        async handle(request) {
+          return createRuntimeDaemonSuccessResponse(request.id,
+            request.method === 'run.await'
+              ? { runId: 'run_1', result: { lastText: 'done', messages: ['x'.repeat(1024)], managedTask: { evidence: 'y'.repeat(300) } } }
+              : { ok: true });
+        },
+        close() {},
+      }),
+    });
+    cleanupTasks.push(() => server.close());
+    const transport = await createRuntimeDaemonSocketClientTransport(endpoint);
+    cleanupTasks.push(async () => {
+      await transport.close?.();
+    });
+
+    const diagnostics: KodaXDiagnostic[] = [];
+    const restore = setKodaXDiagnosticSink((diagnostic) => diagnostics.push(diagnostic));
+    cleanupTasks.push(async () => restore());
+
+    // The largest fields name what made the result oversized.
+    const fields = { 'result': expect.any(Number), 'result.messages': expect.any(Number), 'result.managedTask': expect.any(Number) };
+    const error = await transport.request('run.await', { runId: 'run_1' }).catch((reason: unknown) => reason);
+    expect(error).toMatchObject({
+      code: 'response_too_large',
+      data: { method: 'run.await', bytes: expect.any(Number), limit: 512, fields },
+    });
+    const reported = (error as { data: { fields: Record<string, number> } }).data.fields;
+    expect(Object.keys(reported).slice(0, 2)).toEqual(['result', 'result.messages']);
+    expect(reported['result.messages']).toBeGreaterThan(1024);
+    expect(diagnostics).toContainEqual(expect.objectContaining({ source: 'runtime.daemon.transport', detail: expect.objectContaining({ fields: reported }) }));
+    await expect(transport.request('ping')).resolves.toEqual({ ok: true });
+  });
+
+  it('drops oversized notifications and tells the affected subscription', async () => {
+    const endpoint = await makeTestEndpoint();
+    const big = 'x'.repeat(1024);
+    const server = await createRuntimeDaemonSocketServer({
+      endpoint,
+      maxFrameBytes: 512,
+      createDispatcher: (notify) => ({
+        async handle(request) {
+          notify(createRuntimeDaemonNotification('session.view', { subscriptionId: 'sub_view', view: { big } }));
+          notify(createRuntimeDaemonNotification('event', { subscriptionId: 'sub_event', event: { big } }));
+          notify(createRuntimeDaemonNotification('runtime.warning', { big }));
+          return createRuntimeDaemonSuccessResponse(request.id, { ok: true });
+        },
+        close() {},
+      }),
+    });
+    cleanupTasks.push(() => server.close());
+    const transport = await createRuntimeDaemonSocketClientTransport(endpoint);
+    cleanupTasks.push(async () => {
+      await transport.close?.();
+    });
+    const notifications: RuntimeDaemonNotification[] = [];
+    transport.subscribe((notification) => notifications.push(notification));
+
+    await expect(transport.request('ping')).resolves.toEqual({ ok: true });
+
+    expect(notifications.map(({ method, params }) => ({ method, params }))).toEqual([
+      { method: 'session.view', params: { subscriptionId: 'sub_view', status: { state: 'interrupted' } } },
+      { method: 'subscription.error', params: { subscriptionId: 'sub_event', message: expect.stringContaining('512-byte') } },
+    ]);
   });
 
   it('fails non-serializable request and response payloads without leaking requests', async () => {

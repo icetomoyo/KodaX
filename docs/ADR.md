@@ -8426,6 +8426,81 @@ sub-agents and Script cells failed with "budget exhausted".
   and turn units again. The per-cell limit already bounds each cell, and
   turns bound the number of cells.
 
+## ADR-089: A Run Result Leaves Out the Saved Session State, and an Oversized Daemon Frame Fails Only That Frame
+
+**Status**: Accepted (2026-11-28). Unreleased (after `v0.7.97-rc.5`).
+
+**Context**: A daemon frame is one NDJSON line of at most 8 MiB. When a
+`run.await` result in a long Space session went over that limit, the client
+parser rejected the line and dropped the connection. Every request on it
+failed, the client reconnected, asked again and received the same line, so
+every session stayed at "preparing" (Issue 453).
+
+The oversized part was `result.runtimeSessionSnapshot`, not the transcript.
+In a script-mode Run every script call writes extension records. The
+snapshot then copies every extension record of the Session, not only those
+of the Run. In Space's session they had grown to 12.25 MiB after two Runs,
+about half of it inline base64 images (Issue 454). The transcript was about
+2.4 MB and compaction bounds it. The snapshot exists so that a caller in
+the same process can save the Session itself. A Runtime Run does not need
+that: the Host has already saved the Session before the result settles, and
+no Runtime caller reads the field.
+
+**Decision**:
+
+- A Runtime Run result leaves out `runtimeSessionSnapshot`. The Runtime
+  removes it where the result settles, so `handle.result`, `runs.await` and
+  the daemon `run.await` return the same shape in process and over the
+  daemon. `runKodaX` and other direct calls keep it.
+- The Host measures each response and notification before writing it.
+  - An oversized response is replaced by the error `response_too_large`,
+    with `data: { method, bytes, limit, fields }`, for that request id
+    only. `fields` gives the byte sizes of the largest fields up to three
+    levels deep, such as `result.messages`. The connection and other
+    requests continue.
+  - An oversized `session.view` notification is replaced by its
+    `status: interrupted`. The observer keeps its view and recovers on the
+    next view that fits.
+  - Another oversized subscription notification is replaced by
+    `subscription.error`, so the subscription rebuilds from a snapshot
+    instead of silently missing an event.
+  - Any other oversized notification is dropped.
+  - Every replacement logs `runtime.daemon.transport` with method, size and
+    `fields`.
+- The client still drops the connection on an oversized line. The frame
+  limit stays 8 MiB.
+
+**Consequences**:
+
+- A Run result no longer grows with the Session's extension records.
+- If another field ever grows past the limit, it fails only its request,
+  and `fields` names it in the error and in `daemon.log`.
+- The CLI REPL sends work to the Host, and the Host owns every write to the
+  Session. The REPL copied the snapshot into memory but never saved or sent
+  it, so it needs no change.
+- SDKs older than `v0.7.97-alpha.1` do not know `subscription.error` and
+  disconnect on it, which is what they did on the oversized frame. An SDK
+  that does not know `response_too_large` cannot attach the error to its
+  request, so that one request waits instead of the whole connection
+  looping.
+
+**Rejected alternatives**:
+
+- **Return only the extension records the Run added.** No Runtime caller
+  reads them. The Session already has them.
+- **An opt-in `run.await` without the transcript.** It was built first, on
+  the guess that the transcript was too large. The transcript was not the
+  cause. Compaction bounds it, and callers such as the artifact port read
+  it.
+- **Raise the frame limit.** Nothing bounds a result as a whole, so any
+  limit can be reached again, and the receiver still buffers the whole
+  line.
+- **Split large results into chunks.** It adds a streaming protocol for a
+  result no current caller needs in full.
+- **Make the client skip an oversized line instead of disconnecting.** The
+  line cannot be matched to its request without reading it, so the request
+  would still hang. The Host can fail it precisely.
+
 ## ADR-090: Image Token Estimates Use the Sent Size and the Model's Pixel Cap
 
 **Status**: Accepted (2026-11-28). Unreleased (after `v0.7.97-rc.5`).

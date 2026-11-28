@@ -2515,6 +2515,16 @@ export interface RuntimeRunResult {
   readonly stop?: RuntimeRunStopStatus;
 }
 
+/**
+ * The Host has already saved the Session state a Run changed, so a Runtime Run result leaves out
+ * `runtimeSessionSnapshot`. It copies every extension record of the Session and grows with it (Issue 453).
+ */
+function withoutRuntimeSessionSnapshot(outcome: RuntimeRunResult): RuntimeRunResult {
+  if (outcome.result?.runtimeSessionSnapshot === undefined) return outcome;
+  const { runtimeSessionSnapshot: _saved, ...result } = outcome.result;
+  return { ...outcome, result };
+}
+
 export interface RuntimeRunHandle {
   readonly runId: string;
   readonly sessionId: string;
@@ -5785,7 +5795,8 @@ async function createKodaXRuntimeInternal(
         record.abortController = new AbortController();
         const signal = AbortSignal.any([execution.signal, record.abortController.signal]);
         let resolveResult!: (result: RuntimeRunResult | PromiseLike<RuntimeRunResult>) => void;
-        Object.assign(record, { result: new Promise<RuntimeRunResult>(resolve => { resolveResult = resolve; }) });
+        Object.assign(record, { result: new Promise<RuntimeRunResult>(resolve => { resolveResult = resolve; })
+          .then(withoutRuntimeSessionSnapshot) });
         const execPolicy = await loadExecPolicy({ userConfigDir: configHome, projectRoot: session.gitRoot,
           trustProjectPolicy: options.execPolicy?.trustedProjectRoots?.some(root => isSameFilesystemPath(root, session.gitRoot)) === true,
           adminRules: options.execPolicy?.adminRules });
@@ -12618,7 +12629,7 @@ async function createRuntimeRunService(deps: {
     let resolveResult: (result: RuntimeRunResult | PromiseLike<RuntimeRunResult>) => void = () => undefined;
     const result = new Promise<RuntimeRunResult>((resolve) => {
       resolveResult = resolve;
-    });
+    }).then(withoutRuntimeSessionSnapshot);
     if (requiredAfterRun !== undefined) {
       assertContinuationTarget(requiredAfterRun, input.sessionId);
     }
