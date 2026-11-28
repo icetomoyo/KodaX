@@ -158,6 +158,23 @@ describe('managed history compaction', () => {
     })).resolves.toBeTypeOf('function');
   });
 
+  it('prices images by the current model pixel cap before the compaction check', async () => {
+    const { estimateImageTokensForSize, withPreparedImageHistory } = await import('@kodax-ai/llm');
+    const capacity = resolvedCapacity(100);
+    vi.spyOn(capacity.provider, 'getModelDescriptor').mockReturnValue({ id: 'claude-test', imagePixelCap: 6_100_000 });
+    const hook = await buildManagedTaskCompactionHook(options(), { activeToolDefinitions: [readDefinition],
+      resolvedContextCapacity: capacity,
+      contextTokenSnapshotRef: { current: snapshot(10_000, makeMessages()) },
+    });
+
+    const priced = await withPreparedImageHistory(async () => {
+      await hook?.(makeMessages());
+      return estimateImageTokensForSize(4000, 3000);
+    });
+
+    expect(priced).toBe(Math.ceil(6_100_000 / 750));
+  });
+
   it('does nothing while the complete request fits physical capacity', async () => {
     const messages = makeMessages();
     const ref: ContextTokenSnapshotRef = { current: snapshot(70_000, messages) };

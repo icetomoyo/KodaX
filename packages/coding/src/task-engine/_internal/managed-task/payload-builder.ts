@@ -62,7 +62,6 @@ export function buildManagedTaskPayload(args: {
   readonly budget?: ManagedTaskBudgetController;
   readonly plan?: ReasoningPlan;
   readonly entries?: readonly KodaXTaskEvidenceEntry[];
-  readonly degradedContinue?: boolean;
   /**
    * Stable taskId for the run. Callers that need deterministic snapshot
    * paths (runManagedTaskViaRunnerInner, checkpoint writer, skill-artifact
@@ -106,7 +105,6 @@ export function buildManagedTaskPayload(args: {
     budget,
     plan,
     entries,
-    degradedContinue,
     taskId: providedTaskId,
     extraArtifacts,
     rawRoutingDecision,
@@ -254,11 +252,6 @@ export function buildManagedTaskPayload(args: {
       // (Scout role retired, no V2 source). The runtime literal omits them
       // entirely; downstream consumers read `ctx.skillInvocation` / the
       // routing-overlay system-prompt section (FEATURE_143) for skill context.
-      // Shard 6d-U: propagate the degraded-continue signal. `true` when the
-      // Evaluator requested an upgrade beyond `plan.decision.upgradeCeiling`
-      // (rewritten back to Generator) or when budget-extension approval was
-      // denied / skipped during revise. `undefined` when no degradation.
-      degradedContinue: degradedContinue || undefined,
       // Shard 6d-S: derive per-criterion / per-runtime-check completion
       // status from the final verdict. Absent when no verification
       // contract was declared.

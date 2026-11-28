@@ -21258,6 +21258,11 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 - 453: the oversized-frame replacement moved to
   `src/runtime-daemon/oversize-frame.ts`.
 - 454: text that only starts like a data URL stays in the record.
+- 452: the AMA context check sets the cap of the model it resolved each
+  turn, so a mid-Run model switch prices images right away.
+- 451: the unused `degradedContinue` plumbing is gone; the public field is
+  deprecated.
+- 454: line-folded base64 data URLs are replaced again.
 
 ### 2026-11-28: Issue 454
 

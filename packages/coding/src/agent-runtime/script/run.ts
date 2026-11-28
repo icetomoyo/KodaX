@@ -8,7 +8,8 @@ import { createScriptPilot } from './pilot.js';
 import { validateScriptCell, type ScriptCellLimits, type ScriptCellResult, type ScriptCellScope } from './cell.js';
 
 // The whole string must be the data URL; text that only starts like one is content.
-const INLINE_BASE64 = /^data:([^;,]*)(?:;[^;,]*)*;base64,([A-Za-z0-9+/_-]*={0,2})$/i;
+// Line breaks are allowed, for MIME-folded base64 and a trailing newline.
+const INLINE_BASE64 = /^data:([^;,]*)(?:;[^;,]*)*;base64,([A-Za-z0-9+/_=\r\n-]*)$/i;
 
 /**
  * A call record keeps a hash in place of an inline base64 data URL. Nothing reads the bytes back:

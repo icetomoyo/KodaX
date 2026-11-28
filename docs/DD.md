@@ -1841,8 +1841,9 @@ descriptor. Every GLM model in `provider-capabilities.json` declares 6 100 000, 
 model without it uses 1 150 000, and custom provider models may set it.
 
 The cap lives in the run's prepared-image scope. `run-substrate` sets it at run
-start and on each turn. AMA sets it when its prepared-image scope opens and on
-each model call in the managed adapter. `estimateTokens` caches text tokens per
+start and on each turn. AMA sets it at the start of each turn's context check,
+after a provider or model switch is resolved, and on each model call in the
+managed adapter. `estimateTokens` caches text tokens per
 message and adds image tokens on every call, so a size learned later or a model
 switch takes effect at once.
 

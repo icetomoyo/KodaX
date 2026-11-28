@@ -2517,6 +2517,7 @@ export interface KodaXManagedTaskRuntimeState {
     reason: string;
     debugReason?: string;
   };
+  /** @deprecated Never set: a refused work-budget extension ends the Run with `limitReached` (ADR-088). */
   degradedContinue?: boolean;
   reviewFilesOrAreas?: string[];
   toolOutputTruncated?: boolean;
