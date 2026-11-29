@@ -34,7 +34,7 @@ export interface HostMethodSpec {
   readonly params: z.ZodType;
   /** Absent for a notification. */
   readonly result?: z.ZodType;
-  /** Top-level params only a role that reaches the named plane may send. */
+  /** Params, by dotted path such as `patch.shellExecution`, that only a role reaching the named plane may send. */
   readonly restricted?: Readonly<Record<string, RuntimeMethodPlane>>;
   /**
    * What a role that reaches the local plane is answered instead: `result`

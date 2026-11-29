@@ -5990,6 +5990,116 @@
         "workModeLocked"
       ],
       "additionalProperties": false
+    },
+    "localResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "settings": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "effort": {
+              "type": "string"
+            },
+            "planModeEffort": {
+              "type": "string"
+            },
+            "permissionMode": {
+              "type": "string",
+              "enum": [
+                "plan",
+                "accept-edits",
+                "auto",
+                "full-access"
+              ]
+            },
+            "workMode": {
+              "type": "string",
+              "enum": [
+                "agent",
+                "coding",
+                "script"
+              ]
+            },
+            "autoModeClassifierModel": {
+              "type": "string"
+            },
+            "compactionTriggerPercent": {
+              "type": "number"
+            },
+            "compactionTriggerTokens": {
+              "type": "number"
+            },
+            "maxIter": {
+              "type": "number"
+            },
+            "repoIntelligenceMode": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "off",
+                "light",
+                "full"
+              ]
+            },
+            "repoIntelligenceTrace": {
+              "type": "boolean"
+            },
+            "compactionReasoning": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "effort": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "effort"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "shellExecution": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "additionalProperties": false
+        },
+        "revision": {
+          "type": "string"
+        },
+        "workModeLocked": {
+          "type": "boolean"
+        },
+        "_meta": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "settings",
+        "revision",
+        "workModeLocked"
+      ],
+      "additionalProperties": false
     }
   },
   "session.settings.update": {
@@ -6192,6 +6302,20 @@
                   "type": "null"
                 }
               ]
+            },
+            "shellExecution": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -6215,6 +6339,9 @@
         "patch"
       ],
       "additionalProperties": false
+    },
+    "restricted": {
+      "patch.shellExecution": "local"
     },
     "result": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -6294,6 +6421,116 @@
                   "additionalProperties": false
                 }
               ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "revision": {
+          "type": "string"
+        },
+        "workModeLocked": {
+          "type": "boolean"
+        },
+        "_meta": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "settings",
+        "revision",
+        "workModeLocked"
+      ],
+      "additionalProperties": false
+    },
+    "localResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "settings": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "effort": {
+              "type": "string"
+            },
+            "planModeEffort": {
+              "type": "string"
+            },
+            "permissionMode": {
+              "type": "string",
+              "enum": [
+                "plan",
+                "accept-edits",
+                "auto",
+                "full-access"
+              ]
+            },
+            "workMode": {
+              "type": "string",
+              "enum": [
+                "agent",
+                "coding",
+                "script"
+              ]
+            },
+            "autoModeClassifierModel": {
+              "type": "string"
+            },
+            "compactionTriggerPercent": {
+              "type": "number"
+            },
+            "compactionTriggerTokens": {
+              "type": "number"
+            },
+            "maxIter": {
+              "type": "number"
+            },
+            "repoIntelligenceMode": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "off",
+                "light",
+                "full"
+              ]
+            },
+            "repoIntelligenceTrace": {
+              "type": "boolean"
+            },
+            "compactionReasoning": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "effort": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "effort"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "shellExecution": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
             }
           },
           "additionalProperties": false

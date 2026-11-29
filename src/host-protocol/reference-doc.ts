@@ -114,13 +114,13 @@ function fieldRows(
   for (const [key, field] of Object.entries(object.properties)) {
     if (key === '_meta') continue;
     const name = `${prefix}${key}`;
-    const plane = restricted?.[key];
+    const plane = restricted?.[name];
     const notes = [docs.get(name) ?? (name === 'requestId' ? 'The command runs once per id; send the same id to retry.' : ''),
       ...(plane ? [`Only ${ROLES.filter(role => runtimeRoleHasPlane(role, plane)).join(' and ')} may send it.`] : [])].filter(Boolean).join(' ');
     rows.push(`| \`${name}\` | ${cell(typeOf(field))} | ${object.required?.includes(key) ? 'yes' : 'no'} | ${cell(notes)} |`);
     if (depth < MAX_DEPTH) {
       const element = arrayElement(field);
-      rows.push(...fieldRows(element ?? field, docs, `${name}${element ? '[]' : ''}.`, depth + 1));
+      rows.push(...fieldRows(element ?? field, docs, `${name}${element ? '[]' : ''}.`, depth + 1, restricted));
     }
   }
   return rows;

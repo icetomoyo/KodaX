@@ -1005,7 +1005,8 @@ blob.read({sessionId, blobId, cursor?}) -> {data, mediaType, byteLength, sha256,
 - **结果**：`{ settings, revision, workModeLocked }`。`revision` 是字符串。`workModeLocked` 为真表示 Session 已有历史，`workMode` 不能再改。
 - **v2 能读写的设置**：`provider`、`model`、`effort`、`planModeEffort`、`permissionMode`、`workMode`、`autoModeClassifierModel`、`compactionTriggerPercent`、`compactionTriggerTokens`、`maxIter`、`repoIntelligenceMode`、`repoIntelligenceTrace`、`compactionReasoning`。
 - **v2 不提供的设置**：
-  - `executionCwd`、`shellExecution` 属于 Host 的执行契约，不由数据面的客户端改，结果里也不返回（`executionCwd` 是 Host 路径）。
+  - `executionCwd` 属于 Host 的执行契约，不由数据面的客户端改，结果里也不返回（它是 Host 路径）。
+  - `shellExecution`（会话命令用哪个 shell）只有本机 owner 能写（`restricted: {'patch.shellExecution': 'local'}`，其他角色报 `forbidden`/`param_not_allowed`），也只回给本机 owner（`localResult`）：它指向 Host 上的程序，还能带在 Host 上执行的 `setup` 代码。契约本身由 Host 校验，不合法报 `invalid_params`。来由：Space 的终端 shell 是应用级选择，v1 在每次执行前写进会话设置，v2 原先没有对应入口（2026-11-30）。
   - `agentMode`、`reasoningMode`、`thinking` 是旧的叫法，分别被固定的 AMA 模式和 `effort` 取代。
   - 补丁里出现这些键报 `invalid_params`。
 - **补丁**：只写要改的键。`null` 清除一项，让它重新跟随 Host 的默认值。

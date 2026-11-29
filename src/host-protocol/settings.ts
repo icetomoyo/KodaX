@@ -6,6 +6,10 @@
  * `session.settings.get` answers with the Session's own choices. The Session
  * view shows what is in effect: those choices, and the Host's default wherever
  * the Session made none.
+ *
+ * Only the owner on the Host's own machine may choose the shell a Session's
+ * commands run in, and only it is sent that choice back: it names a program on
+ * the Host and can run setup code there.
  */
 import { z } from 'zod/v4';
 
@@ -45,6 +49,17 @@ export const Settings = z.object({
   compactionReasoning: z.union([z.boolean(), z.object({ effort: z.string() })]),
 }).partial();
 
+/**
+ * The shell a Session's commands run in, as the SDK's shell-execution contract:
+ * `version` 1, `shell` (`kind`, which is `pwsh`, `powershell`, `cmd`, `bash` or
+ * `zsh`, then `executable`, `args` and `profile`), and optionally `environment`,
+ * `cache` and `probeTimeoutMs`. The Host checks the rest.
+ */
+const ShellExecution = z.record(z.string(), z.unknown());
+
+/** What the owner on the Host's own machine is sent: the settings, plus the shell it chose. */
+const LocalSettings = Settings.extend({ shellExecution: ShellExecution.optional() });
+
 const Model = z.string().min(1).max(256);
 const Effort = z.string().min(1).max(64);
 
@@ -63,6 +78,8 @@ const SettingsPatch = z.strictObject({
   repoIntelligenceMode: RepoIntelligenceMode.nullable(),
   repoIntelligenceTrace: z.boolean().nullable(),
   compactionReasoning: z.union([z.boolean(), z.strictObject({ effort: Effort })]).nullable(),
+  /** The shell the Session's commands run in. Owner only: it names a program on the Host. */
+  shellExecution: ShellExecution.nullable(),
 }).partial();
 
 const SettingsState = {
@@ -80,6 +97,7 @@ export const SETTINGS_METHODS = {
     plane: 'data',
     params: hostParams({ sessionId: SessionRef }),
     result: hostResult(SettingsState),
+    localResult: hostResult({ ...SettingsState, settings: LocalSettings }),
   },
   /**
    * Answers with the settings as they are after the change.
@@ -95,6 +113,8 @@ export const SETTINGS_METHODS = {
       patch: SettingsPatch,
       ifRevision: z.string().min(1).max(64).optional(),
     }),
+    restricted: { 'patch.shellExecution': 'local' },
     result: hostResult(SettingsState),
+    localResult: hostResult({ ...SettingsState, settings: LocalSettings }),
   },
 } as const satisfies HostMethodRegistry;

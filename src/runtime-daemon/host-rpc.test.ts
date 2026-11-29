@@ -11,7 +11,7 @@ import {
   createReferenceAgentExecutorFactory, setKodaXDiagnosticSink,
   type KodaXDiagnostic,
 } from '@kodax-ai/agent';
-import { awaitLatestCodingMemoryReviewDrain, getActiveExtensionRuntime, getTool, registerTool } from '@kodax-ai/coding';
+import { awaitLatestCodingMemoryReviewDrain, getActiveExtensionRuntime, getTool, registerTool, type KodaXShellExecutionContract } from '@kodax-ai/coding';
 import {
   KodaXBaseProvider, registerModelProvider, type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
@@ -1436,6 +1436,24 @@ describe('v2 Session settings served by the v1 implementation', () => {
       .rejects.toMatchObject({ kodaxCode: 'not_found' });
     await expect(client.request('session.settings.update', { requestId: 'set-2', sessionId: 'no-such-session', patch: {} }))
       .rejects.toMatchObject({ kodaxCode: 'not_found' });
+  });
+
+  it('lets only the owner choose the shell, and sends the choice back only to it', async () => {
+    const shell = { version: 1, shell: { kind: 'bash', executable: 'bash', profile: 'none' } };
+    const owner = await sessionWithSettings('owner');
+    const chosen = await owner.change('shell-1', { shellExecution: shell });
+    expect(chosen.settings).toMatchObject({ shellExecution: shell });
+    expect((await owner.read()).settings).toMatchObject({ shellExecution: shell });
+    expect(await owner.runtime.sessions.getSettings(owner.sessionId)).toMatchObject({ shellExecution: shell });
+    await expect(owner.change('shell-2', { shellExecution: { version: 2 } }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    expect((await owner.change('shell-3', { shellExecution: null })).settings).not.toHaveProperty('shellExecution');
+
+    const user = await sessionWithSettings('user');
+    await expect(user.change('shell-1', { shellExecution: shell }))
+      .rejects.toMatchObject({ kodaxCode: 'forbidden', reason: 'param_not_allowed' });
+    await user.runtime.sessions.updateSettings(user.sessionId, { shellExecution: shell as KodaXShellExecutionContract });
+    expect(JSON.stringify([(await user.read()).settings, await user.watch()])).not.toContain('shellExecution');
   });
 
   it.each(['owner', 'user'] as const)('sends a %s no Host path the Session was given', async (role) => {

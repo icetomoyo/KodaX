@@ -1293,6 +1293,8 @@ Kind: query · Who: owner, user, service
 | `revision` | string | yes |  |
 | `workModeLocked` | boolean | yes |  |
 
+The owner on the Host's own machine also receives paths on that machine.
+
 ### `session.settings.update`
 
 Answers with the settings as they are after the change. With `ifRevision`, fails with `conflict` when the settings changed since that revision was read, unless they already hold what the patch asks, as when it is sent again after it applied.
@@ -1317,6 +1319,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `patch.repoIntelligenceMode` | "auto" or "off" or "light" or "full" or null | no |  |
 | `patch.repoIntelligenceTrace` | boolean or null | no |  |
 | `patch.compactionReasoning` | boolean or object or null | no |  |
+| `patch.shellExecution` | object or null | no | Only owner may send it. |
 | `ifRevision` | string | no |  |
 
 | Result field | Type | Always | Notes |
@@ -1337,6 +1340,8 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `settings.compactionReasoning` | boolean or object | no |  |
 | `revision` | string | yes |  |
 | `workModeLocked` | boolean | yes |  |
+
+The owner on the Host's own machine also receives paths on that machine.
 
 ### `session.cancel`
 

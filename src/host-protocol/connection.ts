@@ -232,7 +232,7 @@ export function createHostConnection(options: HostConnectionOptions): HostConnec
       return;
     }
     const refused = Object.entries(spec.restricted ?? {})
-      .find(([name, plane]) => Object.hasOwn(params.data as object, name) && !reaches(plane));
+      .find(([name, plane]) => sendsParam(params.data, name) && !reaches(plane));
     if (refused !== undefined) {
       fail(id, new HostProtocolError('forbidden', `This connection may not send ${refused[0]} to ${method}.`, {
         reason: 'param_not_allowed',
@@ -291,6 +291,16 @@ export function createHostConnection(options: HostConnectionOptions): HostConnec
     },
     close,
   };
+}
+
+/** Whether params hold the field a dotted path names, such as `patch.shellExecution`. */
+function sendsParam(params: unknown, dottedPath: string): boolean {
+  let value = params;
+  for (const key of dottedPath.split('.')) {
+    if (typeof value !== 'object' || value === null || !Object.hasOwn(value, key)) return false;
+    value = (value as Record<string, unknown>)[key];
+  }
+  return true;
 }
 
 function describeIssues(issues: readonly SchemaIssue[], root: string): string {

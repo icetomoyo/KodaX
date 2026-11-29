@@ -78,7 +78,8 @@ describe('host method definitions', () => {
 
   it.each(entries)('%s restricts only params it defines', (_name, spec) => {
     for (const params of paramShapes(spec.params)) {
-      for (const name of Object.keys(spec.restricted ?? {})) expect(params.properties).toHaveProperty(name);
+      const defined = fieldPaths(params);
+      for (const name of Object.keys(spec.restricted ?? {})) expect(defined).toContain(`.${name}`);
     }
   });
 

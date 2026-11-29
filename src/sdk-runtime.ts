@@ -24193,11 +24193,14 @@ function applyNullableShellExecutionPatch(
     deleteMutableSetting(target, "shellExecution");
     return;
   }
-  setMutableSetting(
-    target,
-    "shellExecution",
-    normalizeShellExecutionContract(value),
-  );
+  let contract: KodaXShellExecutionContract;
+  try {
+    contract = normalizeShellExecutionContract(value);
+  } catch (error: unknown) {
+    // A contract the client got wrong is its mistake to fix, not a Host failure.
+    throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: "invalid_params" as const });
+  }
+  setMutableSetting(target, "shellExecution", contract);
 }
 
 function parseRuntimeCompactionReasoning(value: unknown): RuntimeCompactionReasoning {
