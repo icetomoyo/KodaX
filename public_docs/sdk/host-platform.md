@@ -386,6 +386,40 @@ On a Host, external Agents come from A2A configuration. The owner manages their
 registrations with `agent.registration.*`. A Host without external Agents answers those
 methods with `method_not_found`.
 
+Any role that may start child Agents may start one on an external Agent. List them for a
+Session first:
+
+```ts
+const { items } = await host.call('actor.agents', { sessionId: session.id });
+const partner = items.find(agent => agent.id === 'partner');
+```
+
+- Each Agent comes with its `protocol`, its `configurationRevision`, what a child it runs
+  can be asked to do (`control`), and what a task may change (`effects`).
+- `dispatch.status` is `dispatchable` or `degraded` when the Agent takes work now, and
+  `busy` when it is at its limit of tasks and takes work once one ends. Otherwise it is
+  `unavailable`. `dispatch.reasons` says why, for display.
+- An Agent with `effects.remote` of `write` or `unknown` takes only work sent with
+  `readOnly: false`. Pass the same `readOnly` to `actor.agents` to see that.
+
+```ts
+const { actorPath, turnId } = await host.call('actor.spawn', {
+  requestId: createRequestId(), sessionId: session.id,
+  taskName: 'partner-review', objective: 'Review the order totals.',
+  agent: { id: partner.id, ifRevision: partner.configurationRevision },
+});
+```
+
+- The Agent takes the objective alone and runs on its own credentials. `forkTurns`,
+  `capabilities` and `leases` sent with `agent` fail with `invalid_params`.
+- The Host checks the Agent before the child starts. An unknown id fails with
+  `not_found`. A changed `configurationRevision` fails with `conflict`. A busy Agent
+  fails with `unavailable`, so send it again later. An Agent that cannot take work
+  otherwise fails with `invalid_state`, or `unavailable` with `retryAfterMs`.
+- Read, follow up, message and interrupt the child with the other `actor.*` methods.
+  The owner reads which Agent ran a turn in its `metadata` (`agentId`, `readOnly`,
+  `protocol`, `expectedConfigurationRevision`) and its artifacts in `artifactDetails`.
+
 To run an executor plane of your own, use `createAgentExecutorPlane` from
 `@kodax-ai/kodax/agent` in your process.
 

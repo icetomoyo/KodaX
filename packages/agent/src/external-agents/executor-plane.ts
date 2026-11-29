@@ -33,6 +33,7 @@ import type {
   CreateAgentExecutorPlaneOptions,
   DispatchableAgentDescriptor,
   DispatchableAgentListing,
+  DispatchableAgentListOptions,
   DispatchableAgentQuery,
   ExternalAgentRegistration,
   ExternalAgentRegistrationSummary,
@@ -442,6 +443,23 @@ function buildFactoryMap(
   return result;
 }
 
+/** What an Actor backed by an external Agent can be asked to do, read from the Agent's card. */
+const CONCURRENCY_LIMIT_REASON = 'agent concurrency limit reached';
+
+export function externalAgentControl(capabilities: AgentCapabilityDeclaration): {
+  readonly followup: boolean;
+  readonly interrupt: boolean;
+  readonly streaming: boolean;
+  readonly artifacts: boolean;
+} {
+  return {
+    followup: capabilities.inputRequired !== 'unsupported',
+    interrupt: capabilities.cancellation !== 'unsupported',
+    streaming: capabilities.streaming !== 'unsupported',
+    artifacts: capabilities.artifacts !== 'unsupported',
+  };
+}
+
 function capabilityMismatchReasons(
   capabilities: AgentCapabilityDeclaration,
   required: AgentCapabilityRequirements | undefined,
@@ -778,6 +796,7 @@ class AgentExecutorPlaneRuntime {
   async listDispatchable(
     query: DispatchableAgentQuery,
     localAgents: readonly DispatchableAgentDescriptor[] = [],
+    options: DispatchableAgentListOptions = {},
   ): Promise<readonly DispatchableAgentListing[]> {
     this.assertOpen();
     const local = localAgents.map((descriptor) => localEvaluation(descriptor, query, this.nowIso()));
@@ -785,7 +804,8 @@ class AgentExecutorPlaneRuntime {
       [...this.#registrations.values()].map((registration) => this.evaluateRegistration(registration, query)),
     );
     return [...local, ...external]
-      .filter((entry) => entry.dispatchability.status === 'dispatchable' || entry.dispatchability.status === 'degraded')
+      .filter((entry) => options.includeUnavailable === true
+        || entry.dispatchability.status === 'dispatchable' || entry.dispatchability.status === 'degraded')
       .sort((left, right) => left.descriptor.agentId.localeCompare(right.descriptor.agentId))
       .map(clone);
   }
@@ -917,10 +937,12 @@ class AgentExecutorPlaneRuntime {
     this.appendResourceReasons(registration, query, reasons);
     await this.appendPolicyReasons(registration, query, reasons);
     const degraded = registration.health?.status === 'degraded';
+    // At its limit and nothing else wrong, the Agent takes work again once a task of its own ends.
+    const busy = reasons.length === 1 && reasons[0] === CONCURRENCY_LIMIT_REASON;
     return {
       descriptor: descriptorFromRegistration(registration),
       dispatchability: {
-        status: reasons.length > 0 ? 'unavailable' : degraded ? 'degraded' : 'dispatchable',
+        status: busy ? 'busy' : reasons.length > 0 ? 'unavailable' : degraded ? 'degraded' : 'dispatchable',
         checkedAt: this.nowIso(),
         reasons,
         ...(registration.health?.retryAfterMs !== undefined
@@ -964,7 +986,7 @@ class AgentExecutorPlaneRuntime {
       (task) => task.agentId === registration.agentId && !isTerminal(task.state),
     ).length;
     if (registration.maxConcurrency !== undefined && active >= registration.maxConcurrency) {
-      reasons.push('agent concurrency limit reached');
+      reasons.push(CONCURRENCY_LIMIT_REASON);
     }
     if (registration.minimumBudget !== undefined && (query.budget ?? -1) < registration.minimumBudget) {
       reasons.push('dispatch budget is insufficient');
@@ -2270,7 +2292,7 @@ export async function createAgentExecutorPlane(
   return {
     registrations: runtime.registrations,
     tasks: runtime.tasks,
-    listDispatchable: (query, locals) => runtime.listDispatchable(query, locals),
+    listDispatchable: (query, locals, options) => runtime.listDispatchable(query, locals, options),
     describe: (agentId, query, locals) => runtime.describe(agentId, query, locals),
     preflight: (input, locals) => runtime.preflight(input, locals),
     close: () => runtime.close(),

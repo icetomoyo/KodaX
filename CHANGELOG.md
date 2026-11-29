@@ -66,6 +66,19 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Protocol v2 clients can start a child Agent on an external Agent. The new
+  `actor.agents` lists the external Agents a Session can use, including the
+  ones that cannot take work now with the reasons why. `actor.spawn` takes
+  `agent: { id, readOnly?, ifRevision? }`. The Host checks the Agent before the
+  child starts, and refuses with `not_found`, `conflict` (`revision_mismatch`),
+  `invalid_state` or `unavailable` (`agent_busy` for an Agent at its limit of
+  tasks). The executor plane now reports such an Agent as `busy` instead of
+  `unavailable`. The owner reads `agentId`, `readOnly`,
+  `protocol` and `expectedConfigurationRevision` in the turn's `metadata`.
+  These replace the v1 `agents.listDispatchable`, `agents.preflight` and
+  `kind: 'external'` spawns. The check runs as the same actor the task does,
+  which is `externalAgents.defaultContext` when it is set
+  (`runtime.agents.sessionContext`).
 - Protocol v2 `onView` observers get a second argument, `{ epoch, reset }`.
   `reset` is true when the view moved to another epoch (the Host restarted,
   or the Session was rewound or moved to another branch), so a client knows

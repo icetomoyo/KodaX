@@ -171,7 +171,45 @@ const Capabilities = z.strictObject({
   canAskUser: z.boolean().optional(),
 });
 
+/** An external Agent the Host's owner registered, as a Session would send it work. */
+const ExternalAgent = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().optional(),
+  protocol: z.enum(['a2a', 'mcp', 'http']),
+  /** Changes with each change the owner makes to the Agent. `actor.spawn` can insist on it with `agent.ifRevision`. */
+  configurationRevision: z.string(),
+  /** What a child it runs can be asked to do. A started child carries the same as `capabilities.control`. */
+  control: z.object({
+    followup: z.boolean(),
+    interrupt: z.boolean(),
+    streaming: z.boolean(),
+    artifacts: z.boolean(),
+  }),
+  /** What a task may change on the Agent's side and in the project. An Agent with `remote: 'write'` or `'unknown'` takes only `readOnly: false` work. */
+  effects: z.object({ remote: z.enum(['none', 'read', 'write', 'unknown']), workspace: z.enum(['none', 'proposal', 'direct']) }),
+  dispatch: z.object({
+    /** `dispatchable` and `degraded` take work now. `busy` is at its limit of tasks and takes work once one ends. `unavailable` does not take work until something changes. */
+    status: z.enum(['dispatchable', 'degraded', 'busy', 'unavailable']),
+    /** Why the Agent cannot take work now, for display. Empty when it can. */
+    reasons: z.array(z.string()),
+    /** When asking again may find it able. */
+    retryAfterMs: z.int().optional(),
+  }),
+});
+
 export const ACTOR_METHODS = {
+  /**
+   * The external Agents a child of this Session can be started on, the ones
+   * that cannot take work now included, each with the reasons why. `readOnly`
+   * is the one `actor.spawn` would send, and is `true` when absent there and here.
+   */
+  'actor.agents': {
+    primitive: 'query',
+    plane: 'data',
+    params: hostParams({ sessionId: SessionRef, readOnly: z.boolean().optional() }),
+    result: hostResult({ items: z.array(ExternalAgent) }),
+  },
   /** The Session's Agents as a tree: the main Agent and the children each started. */
   'actor.tree': {
     primitive: 'query',
@@ -236,6 +274,15 @@ export const ACTOR_METHODS = {
    * the turn use the key the Session binds; `leases` sent there are refused
    * with `invalid_params`, reason `lease_bound_by_session`. In a Session that
    * binds none, they use the key of `leases.credential`, else the Host's own.
+   *
+   * With `agent`, an external Agent runs the child. The Agent is checked
+   * before the child starts: an id with no external Agent is `not_found`, an
+   * Agent whose `configurationRevision` is not `agent.ifRevision` is
+   * `conflict`, a busy one is `unavailable`, and one that cannot take work
+   * otherwise is `invalid_state`, or `unavailable` with `retryAfterMs` when
+   * its health says when to ask again. `actor.agents` says
+   * why. The turn runs on the revision checked, and the owner reads `agentId`,
+   * `readOnly`, `protocol` and `expectedConfigurationRevision` in its `metadata`.
    */
   'actor.spawn': {
     primitive: 'command',
@@ -249,6 +296,18 @@ export const ACTOR_METHODS = {
       forkTurns: z.union([z.enum(['all', 'none']), z.int().min(1)]).optional(),
       capabilities: Capabilities.optional(),
       leases: RunLeases.optional(),
+      /**
+       * An external Agent from `actor.agents`. It takes the objective alone, runs
+       * on its own credentials and declares what it can do, so `forkTurns`,
+       * `capabilities` and `leases` are refused with it as `invalid_params`.
+       */
+      agent: z.strictObject({
+        id: z.string().min(1).max(256),
+        /** `true` when absent: an Agent that may write on its side is refused. */
+        readOnly: z.boolean().optional(),
+        /** The `configurationRevision` the Agent must still have. */
+        ifRevision: z.string().min(1).max(256).optional(),
+      }).optional(),
     }),
     restricted: { leases: 'trusted' },
     result: hostResult({ actorPath: z.string(), turnId: z.string() }),

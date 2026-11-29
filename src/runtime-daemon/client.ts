@@ -1329,8 +1329,8 @@ export function createRuntimeDaemonClient(
     },
     agents: {
       enabled: options.capabilities?.externalAgents === true,
-      listDispatchable(query) {
-        return request('agents.listDispatchable', query) as ReturnType<KodaXRuntime['agents']['listDispatchable']>;
+      listDispatchable(query, listOptions) {
+        return request('agents.listDispatchable', listOptions?.includeUnavailable ? { ...query, includeUnavailable: true } : query) as ReturnType<KodaXRuntime['agents']['listDispatchable']>;
       },
       describe(agentId, query) {
         return request('agents.describe', { agentId, query })

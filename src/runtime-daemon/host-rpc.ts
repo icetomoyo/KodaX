@@ -7,8 +7,9 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import {
-  emitKodaXDiagnostic, type AgentActor, type AgentDetail, type AgentEvent, type AgentFollowupResult, type AgentMailboxMessage,
+  emitKodaXDiagnostic, externalAgentControl, type AgentActor, type AgentDetail, type AgentEvent, type AgentFollowupResult, type AgentMailboxMessage,
   type AgentOutput, type AgentProgressItem, type AgentTreeSnapshot, type AgentTurn, type AgentTurnRef,
+  type AgentPreflightResult, type DispatchableAgentDescriptor, type DispatchableAgentListing,
 } from '@kodax-ai/agent';
 
 import type { HostCloseReason } from '../host-protocol/close.js';
@@ -436,7 +437,16 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
     }));
     return {};
   },
-  'actor.spawn': async ({ requestId, sessionId, taskName, objective, forkTurns, capabilities, leases }, v1, caller) => {
+  'actor.agents': async ({ sessionId, readOnly = true }, v1) => {
+    // Loading the Session refuses one the caller may not reach.
+    await v1('session.load', { sessionId });
+    const listings = await v1('agents.listDispatchable', { sessionId, readOnly, includeUnavailable: true }) as
+      readonly DispatchableAgentListing[];
+    return { items: listings.filter(({ descriptor }) => descriptor.origin === 'external').map(toExternalAgent) };
+  },
+  'actor.spawn': async (params, v1, caller) => {
+    if (params.agent !== undefined) return spawnExternalActor({ ...params, agent: params.agent }, v1, caller);
+    const { requestId, sessionId, taskName, objective, forkTurns, capabilities, leases } = params;
     // The turn keeps the request's name, so a repeat finds the child the first one started.
     const { actorPath, turnId } = await v1('agents.spawn', defined({
       sessionId, input: defined({ taskName, objective, forkTurns, capabilities }),
@@ -1180,6 +1190,101 @@ function toTurn({ createdAt, startedAt, completedAt, progress, requestId: _reque
     completedAt: utcMilliseconds(completedAt),
     progress: progress?.map(toProgress),
   };
+}
+
+function toExternalAgent({ descriptor, dispatchability }: DispatchableAgentListing): Readonly<Record<string, unknown>> {
+  return {
+    id: descriptor.agentId,
+    name: descriptor.displayName,
+    description: descriptor.description,
+    protocol: descriptor.protocol,
+    configurationRevision: descriptor.configurationRevision,
+    control: externalAgentControl(descriptor.capabilities),
+    effects: descriptor.effects,
+    dispatch: { status: dispatchability.status, reasons: dispatchability.reasons, retryAfterMs: dispatchability.retryAfterMs },
+  };
+}
+
+type ExternalSpawnParams = HostParams<'actor.spawn'> & { readonly agent: NonNullable<HostParams<'actor.spawn'>['agent']> };
+
+/**
+ * Starts a child on an external Agent, checked the way `startTask` checks it.
+ * The turn pins the revision the check saw, so a change the owner makes
+ * before the task starts fails the task instead of running the new setup.
+ */
+async function spawnExternalActor(
+  { requestId, sessionId, taskName, objective, forkTurns, capabilities, leases, agent }: ExternalSpawnParams,
+  v1: V1Call,
+  caller: HostCaller,
+): Promise<{ readonly actorPath: string; readonly turnId: string }> {
+  if (forkTurns !== undefined || capabilities !== undefined || leases !== undefined) {
+    throw new HostProtocolError('invalid_params',
+      'An external Agent takes the objective alone and runs on its own credentials; send no forkTurns, capabilities or leases with agent.',
+      { reason: 'agent_params' });
+  }
+  const readOnly = agent.readOnly ?? true;
+  const request = `${caller.subject}:${requestId}`;
+  const checked = await v1('agents.preflight', defined({
+    sessionId, agentId: agent.id, query: { readOnly }, expectedConfigurationRevision: agent.ifRevision,
+  })) as AgentPreflightResult;
+  const descriptor = checked.descriptor?.origin === 'external' ? checked.descriptor : undefined;
+  if (descriptor === undefined || !checked.ok) {
+    // A repeat of a spawn that started may now find the Agent busy or changed; it gets the child it started.
+    const repeated = await repeatedSpawn(v1, sessionId, taskName, request);
+    if (repeated !== undefined) return repeated;
+    throw externalAgentRefusal(agent, descriptor, checked);
+  }
+  const { actorPath, turnId } = await v1('agents.spawn', {
+    sessionId,
+    requestId: request,
+    input: {
+      kind: 'external',
+      taskName,
+      objective,
+      capabilities: { filesystem: 'read', canAskUser: false, control: externalAgentControl(descriptor.capabilities) },
+      metadata: {
+        agentId: descriptor.agentId,
+        readOnly,
+        protocol: descriptor.protocol,
+        expectedConfigurationRevision: descriptor.configurationRevision,
+      },
+    },
+  }) as AgentTurnRef;
+  return { actorPath, turnId };
+}
+
+function externalAgentRefusal(
+  agent: ExternalSpawnParams['agent'],
+  descriptor: DispatchableAgentDescriptor | undefined,
+  { dispatchability, reasons }: AgentPreflightResult,
+): HostProtocolError {
+  if (descriptor === undefined) {
+    return new HostProtocolError('not_found', `No external Agent is registered as ${agent.id}.`, { reason: 'agent_not_found' });
+  }
+  if (agent.ifRevision !== undefined && descriptor.configurationRevision !== agent.ifRevision) {
+    return new HostProtocolError('conflict', 'The Agent changed since that revision. Read actor.agents again.', {
+      reason: 'revision_mismatch',
+    });
+  }
+  const why = `The Agent cannot take work now: ${reasons.join('; ')}.`;
+  // A busy Agent takes work again once one of its tasks ends, so asking again later can succeed.
+  if (dispatchability.status === 'busy') {
+    return new HostProtocolError('unavailable', why, { reason: 'agent_busy', retryAfterMs: dispatchability.retryAfterMs });
+  }
+  return dispatchability.retryAfterMs === undefined
+    ? new HostProtocolError('invalid_state', why, { reason: 'agent_unavailable' })
+    : new HostProtocolError('unavailable', why, { reason: 'agent_unavailable', retryAfterMs: dispatchability.retryAfterMs });
+}
+
+/** The child an earlier spawn under this request started, if it did. */
+async function repeatedSpawn(
+  v1: V1Call, sessionId: string, taskName: string, request: string,
+): Promise<{ readonly actorPath: string; readonly turnId: string } | undefined> {
+  const { rootPath, actors } = await v1('agents.tree', { sessionId }) as AgentTreeSnapshot;
+  const actorPath = `${rootPath}/${taskName}`;
+  if (!actors.some(actor => actor.path === actorPath)) return undefined;
+  const first = (await v1('agents.detail', { sessionId, actorPath }) as AgentDetail).turns[0];
+  return first?.requestId === request ? { actorPath, turnId: first.turnId } : undefined;
 }
 
 /** `requestId` names a client's intent and is not sent back. */

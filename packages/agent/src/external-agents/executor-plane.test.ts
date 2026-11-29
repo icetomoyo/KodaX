@@ -2358,6 +2358,10 @@ describe('FEATURE_258 AgentExecutorPlane', () => {
     });
     await denied.registrations.upsert(registration({ credentialRef: undefined }));
     expect(await denied.listDispatchable({ actorId: 'actor-1' })).toEqual([]);
+    // Asked for them, the Agents that cannot take work are listed with why.
+    expect(await denied.listDispatchable({ actorId: 'actor-1' }, [], { includeUnavailable: true })).toEqual([
+      expect.objectContaining({ dispatchability: expect.objectContaining({ status: 'unavailable', reasons: ['policy denied'] }) }),
+    ]);
     await expect(denied.tasks.start(taskInput())).rejects.toThrow(/policy denied/i);
 
     const plane = await createAgentExecutorPlane({
@@ -2577,6 +2581,9 @@ describe('FEATURE_258 AgentExecutorPlane', () => {
     });
     expect(busy.ok).toBe(false);
     expect(busy.reasons.join(' ')).toMatch(/concurrency/i);
+    // At its limit and nothing else wrong, the Agent is busy rather than unavailable.
+    expect(busy.dispatchability.status).toBe('busy');
+    expect(resourceMismatch.dispatchability.status).toBe('unavailable');
     expect(executor.starts).toHaveLength(1);
   });
 

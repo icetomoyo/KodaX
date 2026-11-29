@@ -16323,6 +16323,171 @@
       "additionalProperties": false
     }
   },
+  "actor.agents": {
+    "primitive": "query",
+    "plane": "data",
+    "params": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "_meta": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "protocol": {
+                "type": "string",
+                "enum": [
+                  "a2a",
+                  "mcp",
+                  "http"
+                ]
+              },
+              "configurationRevision": {
+                "type": "string"
+              },
+              "control": {
+                "type": "object",
+                "properties": {
+                  "followup": {
+                    "type": "boolean"
+                  },
+                  "interrupt": {
+                    "type": "boolean"
+                  },
+                  "streaming": {
+                    "type": "boolean"
+                  },
+                  "artifacts": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "followup",
+                  "interrupt",
+                  "streaming",
+                  "artifacts"
+                ],
+                "additionalProperties": false
+              },
+              "effects": {
+                "type": "object",
+                "properties": {
+                  "remote": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "read",
+                      "write",
+                      "unknown"
+                    ]
+                  },
+                  "workspace": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "proposal",
+                      "direct"
+                    ]
+                  }
+                },
+                "required": [
+                  "remote",
+                  "workspace"
+                ],
+                "additionalProperties": false
+              },
+              "dispatch": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "dispatchable",
+                      "degraded",
+                      "busy",
+                      "unavailable"
+                    ]
+                  },
+                  "reasons": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "retryAfterMs": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "status",
+                  "reasons"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "protocol",
+              "configurationRevision",
+              "control",
+              "effects",
+              "dispatch"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "_meta": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    }
+  },
   "actor.tree": {
     "primitive": "query",
     "plane": "data",
@@ -17913,6 +18078,28 @@
               "maxLength": 256
             }
           },
+          "additionalProperties": false
+        },
+        "agent": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "readOnly": {
+              "type": "boolean"
+            },
+            "ifRevision": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "id"
+          ],
           "additionalProperties": false
         },
         "_meta": {

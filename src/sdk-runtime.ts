@@ -411,6 +411,7 @@ import type {
   AgentPreflightResult,
   AgentRegistrationService,
   DispatchableAgentListing,
+  DispatchableAgentListOptions,
   DispatchableAgentQuery,
   McpServerConfig,
   McpServerStatus,
@@ -1137,8 +1138,14 @@ export interface RuntimeAgentService {
   readonly enabled: boolean;
   /** Present when this facade owns an embedded execution substrate. */
   readonly execution?: RuntimeAgentBindingService;
+  /**
+   * Whom an external Agent checks the children of this Session as, both before
+   * one starts and when its task does. Present on an embedded runtime.
+   */
+  readonly sessionContext?: (sessionId: string) => AgentDispatchContext;
   listDispatchable(
     query: DispatchableAgentQuery,
+    options?: DispatchableAgentListOptions,
   ): Promise<readonly DispatchableAgentListing[]>;
   describe(
     agentId: string,
@@ -6099,6 +6106,7 @@ async function createKodaXRuntimeInternal(
         rebindGenerationOptions(recovery.start, trusted.actorExtensionRuntime ? { extensionRuntime: integrations.forSession(sessionId) } : {});
         trusted.assertAdmission?.();
       },
+      options.externalAgents?.defaultContext,
     ),
     close: closeRuntime,
   };
@@ -16320,6 +16328,11 @@ function buildRunOptions(input: {
   };
 }
 
+/** Whom an external Agent checks a Session's children as. */
+function sessionAgentContext(defaultContext: AgentDispatchContext | undefined, sessionId: string): AgentDispatchContext {
+  return defaultContext ?? { actorId: `runtime:${sessionId}` };
+}
+
 function assertRuntimeAgentContext(context: AgentDispatchContext): void {
   if (context.actorId.trim().length === 0) {
     throw new Error("Runtime agent context actorId must not be empty.");
@@ -16470,7 +16483,7 @@ function createRuntimeAgentActorRegistry(
         ? {
             executor: createExternalActorTurnExecutor({
               plane,
-              context: defaultContext ?? { actorId: `runtime:${sessionId}` },
+              context: sessionAgentContext(defaultContext, sessionId),
             }),
           }
         : {}),
@@ -16734,6 +16747,7 @@ function createRuntimeAgentService(
   ensureOpen: () => void,
   environment: (sessionId: string, options: RuntimeTrustedAgentOperationOptions) => CodingActorEnvironmentFactory,
   admitRecovery: (sessionId: string, actorPath: string, turnId: string, options: RuntimeTrustedAgentOperationOptions) => Promise<void>,
+  defaultContext: AgentDispatchContext | undefined,
 ): RuntimeAgentService {
   const withActorSession = <T>(
     sessionId: string,
@@ -16778,12 +16792,13 @@ function createRuntimeAgentService(
   return {
     execution: bindings,
     enabled: plane !== undefined,
-    async listDispatchable(query) {
+    sessionContext: (sessionId) => sessionAgentContext(defaultContext, sessionId),
+    async listDispatchable(query, options) {
       ensureOpen();
       assertRuntimeAgentContext(query);
       const local = listCodingDispatchableAgents(query);
       return plane
-        ? plane.listDispatchable(query, local)
+        ? plane.listDispatchable(query, local, options)
         : runtimeLocalListings(query);
     },
     async describe(agentId, query) {

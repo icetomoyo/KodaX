@@ -4243,6 +4243,148 @@ describe('v2 extensions and external Agents served by the v1 implementation', ()
     expect(await owner.request('agent.registration.list')).toEqual({ items: [] });
   });
 
+  it('starts a child of a Session on an external Agent, checked as the Agent checks the task', async () => {
+    const host = await makeHost();
+    const runtime = await createKodaXRuntime({
+      homeDir: host.homeDir,
+      sharedDaemonHost: true,
+      externalAgents: {
+        factories: [createReferenceAgentExecutorFactory({ executorId: 'reference-http', protocol: 'http' })],
+        // The Agent takes work only from the actor the Host's tasks run as, so a check made as anyone else would differ from the task's.
+        policy: async ({ query }) => (query.actorId === 'runtime-host' ? { allowed: true } : { allowed: false, reasons: ['wrong actor'] }),
+        defaultContext: { actorId: 'runtime-host' },
+      },
+    });
+    cleanup.push(() => runtime.close());
+    const owner = await connect('owner', runtime, host.workspace, { allowAgentRegistrationAdmin: true });
+    const user = await connect('user', runtime, host.workspace);
+    const all = { streaming: 'supported', durableTasks: 'supported', inputRequired: 'supported', cancellation: 'supported', artifacts: 'supported' };
+    const register = (agentId: string, fields: Record<string, unknown>): Promise<unknown> => owner.request('agent.registration.upsert', {
+      requestId: `add-${agentId.replace(":", "-")}`,
+      registration: {
+        agentId, displayName: agentId, enabled: true, executorId: 'reference-http', protocol: 'http', configurationRevision: 'rev-1',
+        endpointIdentityHash: `sha256:${agentId}`, capabilities: all, effects: { remote: 'read', workspace: 'none' }, ...fields,
+      },
+    });
+    await register('external:asker', { executorConfig: { inputRequired: true, inputPrefix: 'Heard: ' } });
+    await register('external:writer', {
+      executorConfig: { output: 'Filed.', artifactName: 'ticket', artifactUri: 'https://tracker.example/T-1' },
+      capabilities: { ...all, inputRequired: 'unsupported', cancellation: 'unsupported' },
+      effects: { remote: 'write', workspace: 'none' },
+    });
+    await register('external:off', { executorConfig: {} });
+    await register('external:single', { executorConfig: { inputRequired: true }, maxConcurrency: 1 });
+    await owner.request('agent.registration.setEnabled', { requestId: 'off-1', agentId: 'external:off', enabled: false });
+    const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    const sessionId = session.id;
+
+    // A person sees each external Agent, the ones that cannot take work included, and why.
+    type Listed = { readonly items: ReadonlyArray<{ readonly id: string; readonly [field: string]: unknown }> };
+    const listed = await user.request('actor.agents', { sessionId }) as Listed;
+    expect(listed.items.map(item => item.id).sort()).toEqual(['external:asker', 'external:off', 'external:single', 'external:writer']);
+    expect(listed.items.find(item => item.id === 'external:asker')).toEqual({
+      id: 'external:asker', name: 'external:asker', protocol: 'http', configurationRevision: 'rev-1',
+      control: { followup: true, interrupt: true, streaming: true, artifacts: true },
+      effects: { remote: 'read', workspace: 'none' },
+      dispatch: { status: 'dispatchable', reasons: [] },
+    });
+    expect(listed.items.find(item => item.id === 'external:off')).toMatchObject({
+      dispatch: { status: 'unavailable', reasons: ['registration is disabled'] },
+    });
+    // An Agent that may write on its side takes only work that may write.
+    expect(listed.items.find(item => item.id === 'external:writer')).toMatchObject({ dispatch: { status: 'unavailable' } });
+    expect(await user.request('actor.agents', { sessionId, readOnly: false })).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ id: 'external:writer', dispatch: { status: 'dispatchable', reasons: [] } })]),
+    });
+    await expect(user.request('actor.agents', { sessionId: 'no-such-session' })).rejects.toMatchObject({ kodaxCode: 'not_found' });
+
+    // Refused before a child starts, each with what to do about it.
+    const spawn = (requestId: string, taskName: string, agent: Record<string, unknown>, extra: Record<string, unknown> = {}): Promise<unknown> =>
+      user.request('actor.spawn', { requestId, sessionId, taskName, objective: 'Look into it.', agent, ...extra });
+    await expect(spawn('bad-1', 'nobody', { id: 'external:absent' })).rejects.toMatchObject({ kodaxCode: 'not_found', reason: 'agent_not_found' });
+    await expect(spawn('bad-2', 'stale', { id: 'external:asker', ifRevision: 'rev-0' }))
+      .rejects.toMatchObject({ kodaxCode: 'conflict', reason: 'revision_mismatch' });
+    await expect(spawn('bad-3', 'off', { id: 'external:off' })).rejects.toMatchObject({ kodaxCode: 'invalid_state', reason: 'agent_unavailable' });
+    await expect(spawn('bad-4', 'writer', { id: 'external:writer' })).rejects.toMatchObject({ kodaxCode: 'invalid_state', reason: 'agent_unavailable' });
+    await expect(spawn('bad-5', 'leased', { id: 'external:asker' }, { forkTurns: 'none' }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params', reason: 'agent_params' });
+    expect((await user.request('actor.tree', { sessionId }) as { readonly items: readonly unknown[] }).items).toHaveLength(1);
+
+    // A child waiting for input takes the follow-up into its turn.
+    const asked = await spawn('ask-1', 'asker', { id: 'external:asker', ifRevision: 'rev-1' }) as { readonly actorPath: string; readonly turnId: string };
+    expect(asked).toEqual({ actorPath: '/root/asker', turnId: expect.any(String) });
+    expect(await spawn('ask-1', 'asker', { id: 'external:asker', ifRevision: 'rev-1' })).toEqual(asked);
+    type Turn = { readonly state: string; readonly [field: string]: unknown };
+    const turnState = async (actorPath: string): Promise<string | undefined> =>
+      ((await user.request('actor.get', { sessionId, actorPath }) as { readonly turns: readonly Turn[] }).turns[0])?.state;
+    await expect.poll(() => turnState('/root/asker'), { timeout: 15_000 }).toBe('running');
+    expect(await user.request('actor.followup', { requestId: 'follow-1', sessionId, actorPath: '/root/asker', objective: 'Use the staging data.' }))
+      .toEqual({ delivery: 'current_turn', turnId: asked.turnId });
+    await expect.poll(() => turnState('/root/asker'), { timeout: 15_000 }).toBe('completed');
+    expect(await user.request('actor.output', { sessionId, actorPath: '/root/asker' }))
+      .toMatchObject({ turnId: asked.turnId, state: 'completed', output: expect.stringContaining('Heard: ') });
+    // A repeat once the Agent changed still gets the child it started.
+    await owner.request('agent.registration.setEnabled', { requestId: 'off-2', agentId: 'external:asker', enabled: false });
+    expect(await spawn('ask-1', 'asker', { id: 'external:asker', ifRevision: 'rev-1' })).toEqual(asked);
+    await owner.request('agent.registration.setEnabled', { requestId: 'on-2', agentId: 'external:asker', enabled: true });
+
+    // A message goes into the waiting turn too, and a waiting client hears each step; an interrupt ends a turn.
+    type Waited = { readonly event?: { readonly sequence: number; readonly kind: string; readonly actorPath?: string } };
+    // Read up to the newest event, then wait for the next one.
+    let latest = 0;
+    for (let read = true; read;) {
+      const { event } = await user.request('actor.wait', { sessionId, afterSequence: latest, timeoutMs: 0 }) as Waited;
+      read = event !== undefined;
+      if (event) latest = event.sequence;
+    }
+    const waiting = user.request('actor.wait', { sessionId, afterSequence: latest, timeoutMs: 20_000 }) as Promise<Waited>;
+    const messaged = await spawn('ask-2', 'messaged', { id: 'external:asker' }) as { readonly turnId: string };
+    const first = (await waiting).event!;
+    expect(first).toMatchObject({ kind: 'actor_spawned', actorPath: '/root/messaged', turnId: messaged.turnId });
+    await expect.poll(() => turnState('/root/messaged'), { timeout: 15_000 }).toBe('running');
+    await user.request('actor.send', { requestId: 'send-1', sessionId, actorPath: '/root/messaged', text: 'Staging only.' });
+    const kinds = [first.kind];
+    for (let after = first.sequence; kinds.at(-1) !== 'turn_completed' && kinds.length < 50;) {
+      const { event } = await user.request('actor.wait', { sessionId, afterSequence: after, timeoutMs: 10_000 }) as Waited;
+      if (event === undefined) break;
+      kinds.push(event.kind);
+      after = event.sequence;
+    }
+    expect(kinds.at(-1)).toBe('turn_completed');
+    expect(await turnState('/root/messaged')).toBe('completed');
+
+    // An Agent at its limit of tasks is busy: listed so, and a spawn on it can be sent again later.
+    await spawn('single-1', 'single', { id: 'external:single' });
+    await expect.poll(() => turnState('/root/single'), { timeout: 15_000 }).toBe('running');
+    expect((await user.request('actor.agents', { sessionId }) as Listed).items.find(item => item.id === 'external:single'))
+      .toMatchObject({ dispatch: { status: 'busy', reasons: ['agent concurrency limit reached'] } });
+    await expect(spawn('single-2', 'single-again', { id: 'external:single' }))
+      .rejects.toMatchObject({ kodaxCode: 'unavailable', reason: 'agent_busy', retryable: true });
+    // A repeat of the spawn that started its task still gets that child.
+    expect(await spawn('single-1', 'single', { id: 'external:single' })).toMatchObject({ actorPath: '/root/single' });
+    const stopped = await spawn('ask-3', 'stopped', { id: 'external:asker' }) as { readonly turnId: string };
+    await expect.poll(() => turnState('/root/stopped'), { timeout: 15_000 }).toBe('running');
+    await user.request('actor.interrupt', { requestId: 'stop-1', sessionId, actorPath: '/root/stopped', turnId: stopped.turnId, reason: 'Not needed.' });
+    await expect.poll(() => turnState('/root/stopped'), { timeout: 15_000 }).toBe('interrupted');
+
+    // Work that may write runs on an Agent that writes, and the owner reads what it filed and which Agent did it.
+    const filed = await spawn('write-1', 'writer', { id: 'external:writer', readOnly: false }) as { readonly turnId: string };
+    await expect.poll(() => turnState('/root/writer'), { timeout: 15_000 }).toBe('completed');
+    const { actor, turns } = await owner.request('actor.get', { sessionId, actorPath: '/root/writer' }) as {
+      readonly actor: Record<string, unknown>; readonly turns: readonly Turn[];
+    };
+    expect(actor).toMatchObject({ kind: 'external', capabilities: { control: { followup: false, interrupt: false, streaming: true, artifacts: true } } });
+    expect(turns[0]).toMatchObject({
+      turnId: filed.turnId, output: 'Filed.',
+      metadata: { agentId: 'external:writer', readOnly: false, protocol: 'http', expectedConfigurationRevision: 'rev-1' },
+      artifactDetails: [expect.objectContaining({ name: 'ticket', uri: 'https://tracker.example/T-1' })],
+    });
+    // A person reads the turn, but not the owner's metadata and artifacts.
+    const seen = JSON.stringify(await user.request('actor.get', { sessionId, actorPath: '/root/writer' }));
+    expect(seen).not.toContain('artifactDetails');
+    expect(seen).not.toContain('expectedConfigurationRevision');
+  }, 90_000);
+
   it('says a Host started without external Agents has no registrations to manage', async () => {
     const host = await makeHost();
     const owner = await connect('owner', await host.start(), host.workspace, { allowAgentRegistrationAdmin: true });

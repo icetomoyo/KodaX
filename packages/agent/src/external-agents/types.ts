@@ -453,12 +453,18 @@ export interface AgentExecutorPlaneBinding {
   readonly context: AgentDispatchContext;
 }
 
+export interface DispatchableAgentListOptions {
+  /** Also lists the Agents that cannot take work now, each with the reasons why. */
+  readonly includeUnavailable?: boolean;
+}
+
 export interface AgentExecutorPlane {
   readonly registrations: AgentRegistrationService;
   readonly tasks: AgentTaskService;
   listDispatchable(
     query: DispatchableAgentQuery,
     localAgents?: readonly DispatchableAgentDescriptor[],
+    options?: DispatchableAgentListOptions,
   ): Promise<readonly DispatchableAgentListing[]>;
   describe(
     agentId: string,

@@ -1089,6 +1089,7 @@ Session 策略的落地细节（2026-11-21，未经用户确认）。这是 D12 
 - **`agent.list`**：所有角色可读，每项是 `{ name, description, tools?, provider?, model?, effort? }`，不带正文和路径。它对应新增的 v1 方法 `agent.list`，不是 `agents.listDispatchable`。
   - 原因：`agents.listDispatchable` 列的是一个正在跑的 Agent 能把活派给谁，要带 `actorId` 才能调，而且 Host 进程里它根本不加载 markdown Agent。它回答不了"建会话时能选谁"。
   - `agent.list` 列出的和 `session.create` 接受的是同一批，两处用同一个加载函数。
+  - 外部 Agent 不在 `agent.list` 里。Session 的子 Agent 能派给哪个外部 Agent，由 `actor.agents` 回答（2026-11-29），它就是按这个 Session 的身份查的 `agents.listDispatchable`。
   - `agent.get` 不做：`agent.list` 已经给了选人设要用的全部信息。
 - **没有复用 `bindLocal`**：它是给远程 Agent 互调（A2A）用的，要带执行授权和工作区绑定，绑定只存在内存里，Host 重启就没了。这里复用的是它底下的加载和准入（`loadMarkdownAgentScope`），所以同一个 Agent 文件在两条路径上过的是同一道检查。
 - **第一版只收 Host 主目录的 Agent**（`<Host 主目录>/agents/*.md`）：
@@ -1454,19 +1455,27 @@ v1 的 `agents.*` 同时指"已安装的 Agent 定义"和"运行中的子代理"
 | `actor.get` | 查 | `agents.detail` | M1a 已转发。Host 路径只发给 owner |
 | `actor.output` | 查 | `agents.output` | M1a 已转发。Host 路径只发给 owner |
 | `actor.wait` | 查 | `agents.wait` | M1a 已转发。等待上限 60 秒，默认 30 秒 |
-| `actor.spawn` | 命 | `agents.spawn` | 2026-11-23 转发，见下面的落地细节 |
+| `actor.agents` | 查 | `agents.listDispatchable`、`agents.preflight` | 2026-11-29 新增，Space 确认。见下面的外部 Agent 落地细节 |
+| `actor.spawn` | 命 | `agents.spawn` | 2026-11-23 转发；2026-11-29 加外部 Agent，见下面的落地细节 |
 | `actor.send` | 命 | `agents.send` | M1a 已转发。按 `requestId` 去重 |
 | `actor.followup` | 命 | `agents.followup` | 已核实，不并入 `actor.send`。`send` 只往信箱里放一条消息，不会开新的 Turn；`followup` 需要控制权限和 revision 检查，要绑定凭证，可能开新的 Turn，返回值也不同（`controller.ts:509-534`、`561-624`）。Space 用的是 `followup`。2026-11-23 转发，见下面的落地细节 |
 | `actor.interrupt` | 命 | `agents.interrupt` | M1a 已转发。必须带 `turnId` |
 
 `agents.events` 删除：并入会话视图。
 
-`agents.preflight` 删除（已核实）：它等于 `agents.describe` 加一次配置 revision 比对，针对的是可派发的外部 Agent 定义，不是 `actor.spawn`。启动任务时 Host 自己会做同一个检查并报告原因（`executor-plane.ts:994-1006`）。本仓库没有产品调用方，只有 embedder-guide 里的一个示例。
+`agents.preflight` 和 `agents.listDispatchable` 不单独进 v2：Session 要的是"它的子 Agent 能派给哪个外部 Agent、为什么不能派"，由 `actor.agents` 回答；`actor.spawn` 带 `agent` 时 Host 先做同一个检查（2026-11-29，Space 确认）。
 
 子代理的落地细节（2026-11-21，未经用户确认）。转发了六个方法：`actor.tree`、`actor.get`、`actor.output`、`actor.wait`、`actor.send`、`actor.interrupt`。2026-11-23 又转发了 `actor.spawn` 和 `actor.followup`。客户端都是以根（`/root`）的身份读和操作。
 
 - **`actor.spawn` 和 `actor.followup`**（2026-11-23 落地）：
-  - 客户端开子 Agent、给子 Agent 新目标，和模型调用 `spawn_agent`/`followup_task` 一样。`actor.spawn` 只开原生子 Agent，因为外部 Agent 要靠 `metadata` 指定，v2 不带这个字段（未经用户确认）。
+  - 客户端开子 Agent、给子 Agent 新目标，和模型调用 `spawn_agent`/`followup_task` 一样。外部 Agent 的子 Agent 见下一条。
+- **外部 Agent 的子 Agent**（2026-11-29 落地，Space 确认）：
+  - `actor.agents {sessionId, readOnly?}` 列出注册过的外部 Agent，不能接活的也列，每项带 `dispatch: {status, reasons, retryAfterMs?}`（`dispatchable`/`degraded` 能接；只差并发上限时是 `busy`，plane 原来把它报成 `unavailable`），以及 `protocol`、`configurationRevision`、`control`、`effects`。不限 owner：注册仍只有本机 owner 能改，读和派活与 `actor.spawn` 同样的角色。plane 的 `listDispatchable` 为此加了 `includeUnavailable`。
+  - `actor.spawn` 带 `agent: {id, readOnly?, ifRevision?}` 时开外部子 Agent。Host 先做 `startTask` 同样的检查（启用、策略、健康、凭证、并发、只读、revision）：没有这个外部 Agent 报 `not_found`（`agent_not_found`），revision 不符报 `conflict`（`revision_mismatch`），到了并发上限报 `unavailable`（`agent_busy`），其他不能接活的情况报 `invalid_state`（`agent_unavailable`），健康状态给了 `retryAfterMs` 时报 `unavailable`。错误数据是封闭的，具体原因在错误文本里，结构化的原因读 `actor.agents`。
+  - 带 `agent` 时 `forkTurns`、`capabilities`、`leases` 报 `invalid_params`（`agent_params`）：外部 Agent 只拿目标，用自己的 `credentialRef`，能做什么由 Agent Card 决定。`control` 和 `spawn_agent` 用同一个函数（`externalAgentControl`）从 Card 推出。
+  - 检查和任务用同一个身份：embedder 配了 `externalAgents.defaultContext` 就用它，否则是 `runtime:<sessionId>`。runtime 用 `agents.sessionContext` 给出这个身份，v1 的 `agents.listDispatchable`、`agents.preflight` 带 `sessionId` 时按它查。原来 Host 侧没有这个入口，按别的身份查会和任务启动时的策略判断不一致。
+  - Turn 的 `metadata` 记 `agentId`、`readOnly`、`protocol`、`expectedConfigurationRevision`（检查时看到的 revision，任务启动时 plane 会再核对一次）。只有 owner 读得到，Space 按 `agentId` 过滤外部任务列表。
+  - 重发：检查通过时由控制器按 `requestId` 去重；检查不通过时（比如第一次之后 Agent 被停用或到了并发上限）先找这个 `requestId` 开过的子 Agent，找到就返回它。
   - 新 Turn 用哪把 key 和 Run 一样：先用客户端自己的 `leases.credential`，再用 Session 策略绑定的租约，都没有就用 Host 自己的 key。原来 ADR-068 要求客户端开的子 Agent Turn 必须借 key，否则拒绝；2026-11-23 用户决定放开，理由和改法记在 ADR-068 第 5 条。外部 Agent 不变，仍然只用自己的 `credentialRef`。`user` 不能传 `leases`，只能用 Session 借出的。Session 绑定了租约时客户端再带自己的，报 `lease_bound_by_session`，和 Run 一样。
   - 客户端开的子 Agent Turn 现在受 Session 策略和 Host 工具上限约束，v1 和 v2 都一样。工具取交集；`maxDurationMs` 到点停下这个 Turn，记为 `interrupted`；`interactions: 'reject'` 也生效。
   - `maxIter`（2026-11-24 补上，未经用户确认）：子 Agent Turn 的轮数上限取 Run/Session 策略的 `maxIter` 和子 Agent 自己的 200 里较小的那个，只能调低，不能调高。模型自己开的子 Agent 同样受所在 Run 的 `maxIter` 约束。
@@ -1493,7 +1502,7 @@ v1 的 `agents.*` 同时指"已安装的 Agent 定义"和"运行中的子代理"
   - 第一次读一个 Session 的子代理树会认领这棵树并恢复上一个 Host 留下的 Turn，所以这几个读方法可能写盘。没被准入的 Session 报 `session_not_admitted`。
   - 中断之后，子代理的 `revision` 还会再涨一次（执行器被中止后补记的结算），所以不能拿 `revision` 判断"重复的中断什么也没做"。控制器的单元测试直接检查了没有写盘。
   - 中断只是中止执行器，不等它退出；控制器关闭时也只等结算，不等被中止的执行器。provider 不理会中止的话，执行器会在 `runtime.close()` 之后继续写项目目录下的 `.agent/managed-tasks`。测试里的假 provider 原来就不理会中止，删临时目录时偶尔报 `EBUSY`；现在它像真实 provider 一样响应中止（Issue 421 之后真实 provider 都会），问题消失。嵌入方关闭后立刻删项目目录的场景没有改，也没有验证。
-- **没有验证的**：外部（A2A）和 Workflow 类型的子代理；`artifactDetails.uri` 是不是一定是 Host 路径（外部子代理可能给的是远端 URL，现在一律只发给 owner）；Host 重启之后读一个正在运行的子代理；`subtree` 范围的中断（v2 没有开放）；service 角色调用这六个方法。
+- **没有验证的**：Workflow 类型的子代理；真实 A2A Agent（测试用的是 reference 执行器，外部子代理的 `artifactDetails.uri` 是远端 URL，和 Host 路径一样只发给 owner）；Host 重启之后读一个正在运行的子代理；`subtree` 范围的中断（v2 没有开放）；service 角色调用这六个方法。
 
 **数据面：Workflow（所有角色）**
 
@@ -1742,11 +1751,13 @@ Host 发出的宿主请求是通知 `lease.request`。三种租约合成一组�
   - 回执里的 Host 进程标识也不返回：Host 已经退出时，是 SDK 读本机的回执文件来判断恢复状态，不经过协议。
 - **`session.diagnostics`**：`{sessionId, runId?}`，结果是 `{diagnostics}`，一份带 `schemaVersion` 的支持包，原样返回，不按契约裁剪。它是给人和支持工具读的，不是给客户端分支用的。
 - **`repo.intelligence.inspect` / `prewarm`**：`{sessionId}`（`prewarm` 另带 `requestId`），结果是代码索引的状态：`configuredMode`、`requestedMode`、`effectiveEngine`、`status`、`initialized`、`warnings`、`workspaceRoot`。
-- **`session.identityAlias.confirm` 不进 v2**：它是给 beta.8 以前写下的旧数据做的人工修复。没有客户端调用，也没有文档引用。进程内 SDK 和 v1 继续提供。
+- **`session.identityAlias.confirm` 不进 v2**：它是给 beta.8 以前写下的旧数据做的人工修复。没有客户端调用，也没有文档引用。进程内 SDK 和 v1 继续提供，随 v1 退役。
+  - 2026-11-29 和 Space 确认不做自动修复：本机扫描 130 条已送达回执，符合这个缺陷特征的只有 3 个 8 月 Session 里的 6 条，原设计也不允许推断身份。Space 删掉 `/repair-identity`。
+  - 同日确认不做：`provider.cache.diagnostics` 的哈希、`repo_intelligence.trace` 事件、Run 阶段的子阶段。Space 没有用到它们的界面。
 
 **小结**
 
-- 数据面 83 个，用户设置 20 个，可信面 8 个，本机管理 10 个，合计 121 个（2026-11-21 本机管理去掉了 `session.identityAlias.confirm`）；技能学习的 12 个已在 v2 落地（本机管理面），记忆的 12 个等 FEATURE_309 之后重定。v1 的 15 个已退役方法不带到 v2。
+- 数据面 84 个，用户设置 20 个，可信面 8 个，本机管理 10 个，合计 122 个（2026-11-21 本机管理去掉了 `session.identityAlias.confirm`；2026-11-29 数据面加了 `actor.agents`）；技能学习的 12 个已在 v2 落地（本机管理面），记忆的 12 个等 FEATURE_309 之后重定。v1 的 15 个已退役方法不带到 v2。
 - 第 3 版写的"约 85 个"没有清单支撑。逐个归并之后做不到 85，除非砍功能。砍哪些功能是产品决策，不在这份方案里做。
 - 精简的收益不在数量上：每个方法都属于四种原语之一，遵守同一套保证。
 
@@ -2630,7 +2641,7 @@ KodaX 在实例契约里给出检查清单，但不实现：
 ## 10. 精简收益
 
 - 每个方法都属于四种原语之一，遵守同一套保证。重试、版本、订阅和错误各只有一种做法。
-- RPC 方法从 189 个降到 121 个，另有技能学习 12 个（本机管理面）和记忆 12 个（等 FEATURE_309 之后重定），见 §4 的方法表。`server.ts` 拆成领域 handler（关键路径上只拆 ★ 部分）。
+- RPC 方法从 189 个降到 122 个，另有技能学习 12 个（本机管理面）和记忆 12 个（等 FEATURE_309 之后重定），见 §4 的方法表。`server.ts` 拆成领域 handler（关键路径上只拆 ★ 部分）。
 - 能力键从 55 个降到"基线 + 不超过 12 个 feature"；删掉约 26 处升级分支。
 - `schema.ts`（2027 行）和手写契约合并成一份 zod 定义。方法表、角色白名单和参考文档都从它生成。
 - 删掉 ACP 的 `infer*` 猜测，以及 REPL 从文本里解析 diff 的逻辑。

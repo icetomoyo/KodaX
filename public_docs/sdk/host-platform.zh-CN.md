@@ -271,6 +271,29 @@ KodaX 双向支持 [A2A](https://a2a-protocol.org)，都用 `kodax a2a` 命令�
 
 在 Host 上，外部 Agent 来自 A2A 配置。owner 用 `agent.registration.*` 管理它们的注册。没有外部 Agent 的 Host 对这些方法回答 `method_not_found`。
 
+能启动子 Agent 的角色都能让外部 Agent 来跑子 Agent。先列出这个 Session 能用的：
+
+```ts
+const { items } = await host.call('actor.agents', { sessionId: session.id });
+const partner = items.find(agent => agent.id === 'partner');
+```
+
+- 每一项带 `protocol`、`configurationRevision`、它跑的子 Agent 能被要求做什么（`control`），以及任务可能改动什么（`effects`）。
+- `dispatch.status` 为 `dispatchable` 或 `degraded` 时 Agent 现在能接活；为 `busy` 时它的任务数到了上限，有任务结束后就能接；其余情况为 `unavailable`。`dispatch.reasons` 说明原因，供显示。
+- `effects.remote` 为 `write` 或 `unknown` 的 Agent 只接带 `readOnly: false` 的活。给 `actor.agents` 传同样的 `readOnly` 就能看到。
+
+```ts
+const { actorPath, turnId } = await host.call('actor.spawn', {
+  requestId: createRequestId(), sessionId: session.id,
+  taskName: 'partner-review', objective: 'Review the order totals.',
+  agent: { id: partner.id, ifRevision: partner.configurationRevision },
+});
+```
+
+- Agent 只拿目标，用它自己的凭证。带 `agent` 时再发 `forkTurns`、`capabilities` 或 `leases`，报 `invalid_params`。
+- Host 在子 Agent 开始前检查这个 Agent。不认识的 id 报 `not_found`；`configurationRevision` 变了报 `conflict`；Agent 忙报 `unavailable`，稍后重发；其他不能接活的情况报 `invalid_state`，带 `retryAfterMs` 时报 `unavailable`。
+- 子 Agent 的读取、追加目标、发消息和中断用其他 `actor.*` 方法。owner 在一轮的 `metadata` 里读到是哪个 Agent 跑的（`agentId`、`readOnly`、`protocol`、`expectedConfigurationRevision`），在 `artifactDetails` 里读到它的产物。
+
 要运行你自己的执行器平面，在你的进程里使用 `@kodax-ai/kodax/agent` 的 `createAgentExecutorPlane`。
 
 ## 同一台机器上的受信 Main

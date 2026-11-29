@@ -1,4 +1,4 @@
-import type { AgentControlErrorCode, MemoryRefFilter, MemoryRememberInput } from '@kodax-ai/agent';
+import type { AgentControlErrorCode, AgentDispatchContext, MemoryRefFilter, MemoryRememberInput } from '@kodax-ai/agent';
 import { RUNTIME_AUTO_MODE_GUARDRAIL_CAPABILITY } from '../runtime-capability-facts.js';
 import { randomUUID, timingSafeEqual, createHash } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
@@ -1485,12 +1485,13 @@ async function dispatchRuntimeDaemonRequest(
           },
         );
       }
-    case "agents.listDispatchable":
+    case "agents.listDispatchable": {
+      const { includeUnavailable, sessionId, ...query } = requireRecord(request.params);
       return runtime.agents.listDispatchable(
-        requireRecord(request.params) as unknown as Parameters<
-          KodaXRuntime["agents"]["listDispatchable"]
-        >[0],
+        { ...query, ...sessionAgentContext(runtime, sessionId) } as unknown as Parameters<KodaXRuntime["agents"]["listDispatchable"]>[0],
+        includeUnavailable === true ? { includeUnavailable: true } : undefined,
       );
+    }
     case "agents.describe": {
       const params = requireRecord(request.params);
       return runtime.agents.describe(
@@ -1500,12 +1501,14 @@ async function dispatchRuntimeDaemonRequest(
         >[1],
       );
     }
-    case "agents.preflight":
+    case "agents.preflight": {
+      const { sessionId, ...input } = requireRecord(request.params);
       return runtime.agents.preflight(
-        requireRecord(request.params) as unknown as Parameters<
+        (sessionId === undefined ? input : { ...input, query: { ...optionalRecord(input.query), ...sessionAgentContext(runtime, sessionId) } }) as unknown as Parameters<
           KodaXRuntime["agents"]["preflight"]
         >[0],
       );
+    }
     case "agents.tree":
       return runtime.agents.tree(
         requireStringParam(request.params, "sessionId"),
@@ -2644,6 +2647,13 @@ function sessionLeaseAuthorization(
     ...(credential !== undefined ? { credential: { leaseId: credential.id, mode: 'scoped', providers: [...credential.providers] } } : {}),
     ...(leases.hostTools !== undefined ? { hostTools: { leaseId: leases.hostTools } } : {}),
   } };
+}
+
+/** With a `sessionId`, an Agent query is asked as that Session's children are checked when they start. */
+function sessionAgentContext(runtime: KodaXRuntime, sessionId: unknown): Partial<AgentDispatchContext> {
+  if (sessionId === undefined) return {};
+  if (typeof sessionId !== 'string' || sessionId.length === 0) throw daemonError('invalid_params', 'sessionId must be a non-empty string.');
+  return runtime.agents.sessionContext?.(sessionId) ?? { actorId: `runtime:${sessionId}` };
 }
 
 /**

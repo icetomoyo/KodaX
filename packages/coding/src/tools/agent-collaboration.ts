@@ -9,7 +9,7 @@ import type {
   AgentMetadataValue,
   AgentSpawnInput,
 } from '@kodax-ai/agent';
-import { emitKodaXDiagnostic, getMessageQueue } from '@kodax-ai/agent';
+import { emitKodaXDiagnostic, externalAgentControl, getMessageQueue } from '@kodax-ai/agent';
 import type { KodaXMessage, KodaXTaskResultMetadata } from '@kodax-ai/llm';
 
 import type { KodaXToolExecutionContext } from '../types.js';
@@ -616,16 +616,7 @@ async function resolveAgentSelector(
   if (!described || described.descriptor.origin !== 'external') {
     throw new Error(`agent_id is not known in the dispatchable catalog: ${agentId}`);
   }
-  const capabilities = described.descriptor.capabilities;
-  return {
-    kind: 'external',
-    control: {
-      followup: capabilities.inputRequired !== 'unsupported',
-      interrupt: capabilities.cancellation !== 'unsupported',
-      streaming: capabilities.streaming !== 'unsupported',
-      artifacts: capabilities.artifacts !== 'unsupported',
-    },
-  };
+  return { kind: 'external', control: externalAgentControl(described.descriptor.capabilities) };
 }
 
 function intersectToolCeilings(

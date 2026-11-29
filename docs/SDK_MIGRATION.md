@@ -160,7 +160,8 @@ Markdown Agent / SDK profile 的行为指令通过 `agentProfile.instructions` �
 | `actor.get` | `agents.detail` |
 | `actor.output` | `agents.output` |
 | `actor.wait` | `agents.wait` |
-| `actor.spawn` | `agents.spawn` |
+| `actor.agents` | `agents.listDispatchable`、`agents.preflight`（只列外部 Agent，含不能接活的和原因） |
+| `actor.spawn` | `agents.spawn`；外部 Agent 用 `agent: {id, readOnly?, ifRevision?}`，代替 `kind: 'external'` 加 `metadata.agentId` |
 | `actor.send` | `agents.send` |
 | `actor.followup` | `agents.followup` |
 | `actor.interrupt` | `agents.interrupt` |

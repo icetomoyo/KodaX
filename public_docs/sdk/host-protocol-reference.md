@@ -42,7 +42,7 @@ the Host checks requests against. How to connect and call them is in
 - **interaction**: [`interaction.list`](#interactionlist), [`interaction.respond`](#interactionrespond)
 - **permission**: [`permission.grant.list`](#permissiongrantlist), [`permission.grant.revoke`](#permissiongrantrevoke)
 - **stats**: [`stats.get`](#statsget), [`stats.requests`](#statsrequests), [`stats.tools`](#statstools)
-- **actor**: [`actor.tree`](#actortree), [`actor.get`](#actorget), [`actor.output`](#actoroutput), [`actor.wait`](#actorwait), [`actor.spawn`](#actorspawn), [`actor.followup`](#actorfollowup), [`actor.send`](#actorsend), [`actor.interrupt`](#actorinterrupt)
+- **actor**: [`actor.agents`](#actoragents), [`actor.tree`](#actortree), [`actor.get`](#actorget), [`actor.output`](#actoroutput), [`actor.wait`](#actorwait), [`actor.spawn`](#actorspawn), [`actor.followup`](#actorfollowup), [`actor.send`](#actorsend), [`actor.interrupt`](#actorinterrupt)
 - **workflow**: [`workflow.list`](#workflowlist), [`workflow.get`](#workflowget), [`workflow.start`](#workflowstart), [`workflow.pause`](#workflowpause), [`workflow.resume`](#workflowresume), [`workflow.stop`](#workflowstop)
 - **workspace**: [`workspace.list`](#workspacelist), [`workspace.read`](#workspaceread), [`workspace.gitDiff`](#workspacegitdiff)
 - **host**: [`host.get`](#hostget), [`host.preflight`](#hostpreflight), [`host.stop`](#hoststop), [`host.logs`](#hostlogs)
@@ -2012,6 +2012,29 @@ The owner on the Host's own machine also receives paths on that machine.
 
 ## actor
 
+### `actor.agents`
+
+The external Agents a child of this Session can be started on, the ones that cannot take work now included, each with the reasons why. `readOnly` is the one `actor.spawn` would send, and is `true` when absent there and here.
+
+Kind: query · Who: owner, user, service
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `sessionId` | string | yes |  |
+| `readOnly` | boolean | no |  |
+
+| Result field | Type | Always | Notes |
+| --- | --- | --- | --- |
+| `items` | object[] | yes |  |
+| `items[].id` | string | yes |  |
+| `items[].name` | string | yes |  |
+| `items[].description` | string | no |  |
+| `items[].protocol` | "a2a" or "mcp" or "http" | yes |  |
+| `items[].configurationRevision` | string | yes | Changes with each change the owner makes to the Agent. `actor.spawn` can insist on it with `agent.ifRevision`. |
+| `items[].control` | object | yes | What a child it runs can be asked to do. A started child carries the same as `capabilities.control`. |
+| `items[].effects` | object | yes | What a task may change on the Agent's side and in the project. An Agent with `remote: 'write'` or `'unknown'` takes only `readOnly: false` work. |
+| `items[].dispatch` | object | yes |  |
+
 ### `actor.tree`
 
 The Session's Agents as a tree: the main Agent and the children each started.
@@ -2161,6 +2184,8 @@ Kind: query · Who: owner, user, service
 
 Starts a child of the root at `/root/<taskName>` with its first turn. A name in use is refused with `conflict`. As for a Run, the model calls of the turn use the key the Session binds; `leases` sent there are refused with `invalid_params`, reason `lease_bound_by_session`. In a Session that binds none, they use the key of `leases.credential`, else the Host's own.
 
+With `agent`, an external Agent runs the child. The Agent is checked before the child starts: an id with no external Agent is `not_found`, an Agent whose `configurationRevision` is not `agent.ifRevision` is `conflict`, a busy one is `unavailable`, and one that cannot take work otherwise is `invalid_state`, or `unavailable` with `retryAfterMs` when its health says when to ask again. `actor.agents` says why. The turn runs on the revision checked, and the owner reads `agentId`, `readOnly`, `protocol` and `expectedConfigurationRevision` in its `metadata`.
+
 Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
@@ -2179,6 +2204,10 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `leases` | object | no | Only owner and service may send it. |
 | `leases.credential` | string | no | The model calls of the Run get their provider keys from this lease. |
 | `leases.hostTools` | string | no | The Run may call the tools of this lease. |
+| `agent` | object | no | An external Agent from `actor.agents`. It takes the objective alone, runs on its own credentials and declares what it can do, so `forkTurns`, `capabilities` and `leases` are refused with it as `invalid_params`. |
+| `agent.id` | string | yes |  |
+| `agent.readOnly` | boolean | no | `true` when absent: an Agent that may write on its side is refused. |
+| `agent.ifRevision` | string | no | The `configurationRevision` the Agent must still have. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
