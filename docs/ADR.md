@@ -9022,7 +9022,7 @@ and [DD repeated history rejection](DD.md#repeated-history-rejection-adr-087).
 
 ## ADR-088: The AMA Work Budget Counts Model Turns
 
-**Status**: Accepted (2026-11-28). Unreleased (after `v0.7.97-rc.5`); amends
+**Status**: Accepted (2026-11-28). Shipped in v0.7.97-rc.6; amends
 ADR-042 item 3.
 
 **Context**: The managed work budget charged one unit per tool call, Script
@@ -9066,7 +9066,7 @@ sub-agents and Script cells failed with "budget exhausted".
 
 ## ADR-089: A Run Result Leaves Out the Saved Session State, and an Oversized Daemon Frame Fails Only That Frame
 
-**Status**: Accepted (2026-11-28). Unreleased (after `v0.7.97-rc.5`).
+**Status**: Accepted (2026-11-28). Shipped in v0.7.97-rc.6.
 
 **Context**: A daemon frame is one NDJSON line of at most 8 MiB. When a
 `run.await` result in a long Space session went over that limit, the client
@@ -9141,7 +9141,7 @@ no Runtime caller reads the field.
 
 ## ADR-090: Image Token Estimates Use the Sent Size and the Model's Pixel Cap
 
-**Status**: Accepted (2026-11-28). Unreleased (after `v0.7.97-rc.5`).
+**Status**: Accepted (2026-11-28). Shipped in v0.7.97-rc.6.
 
 **Context**: Every image was estimated at 1500 tokens. GLM charges about
 `pixels / 770` and stops growing near 6.1 MP (about 8000 tokens), so a

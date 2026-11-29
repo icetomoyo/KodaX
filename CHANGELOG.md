@@ -313,6 +313,30 @@ All notable changes to this project will be documented in this file.
   error data and its message, and the Host log records the same id with the
   original error, the method, the request id and the connection's subject.
   `view.closed` for an internal failure carries it too.
+
+---
+
+## [0.7.97-rc.6] - 2026-11-29
+
+Sixth release candidate of the v0.7.97 line: the work budget, image token
+estimates, oversized daemon frames and Script call records (Issues 451-454,
+ADR-088, ADR-089, ADR-090). The AMA work budget counts model turns of the
+Run and its sub-agents instead of tool calls, 500 by default, asked at 450,
+and Stop on the dialog ends the Run; a Run without `askUser` extends the
+budget silently. Image token estimates follow the size sent and the model's
+pixel cap, `ceil(min(width × height, cap) / 750)`, so a large screenshot
+compacts on the step that adds it and the compaction notice shows both
+sizes. A Runtime Run result leaves out the saved Session state, and a
+daemon response over the 8 MiB frame limit fails only its own request with
+`response_too_large` instead of making the client reconnect in a loop.
+Script call records keep a size and hash in place of an inline base64 data
+URL. Every v0.7.96 stable and v0.7.97-alpha.1 through rc.5 client contract
+is retained; Runtime Run results drop `runtimeSessionSnapshot`, which the
+Host has already saved to the Session, and the public `degradedContinue`
+field is deprecated. npm publication remains a manual maintainer action.
+
+### Fixed
+
 - The AMA work budget counts model turns of the Run and its sub-agents
   (Issue 451, ADR-088). It is 500 turns by default; the user is asked at
   450, and each approval adds 500. Tool calls and Script leaf calls no

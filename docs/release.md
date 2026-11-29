@@ -57,10 +57,115 @@ on one commit.
   checks its sha256 and audits the sidecars. The tree must be clean, untracked
   files included, and unknown arguments are refused.
 
+## v0.7.97-rc.6 release preparation
+
+Release state: `v0.7.97-rc.6` is a candidate awaiting the publishing
+dispatch. npm publication has not occurred. The candidate is the sixth
+release candidate of the v0.7.97 line: the work budget, image token
+estimates, oversized daemon frames and Script call records (Issues 451-454,
+ADR-088, ADR-089, ADR-090). The AMA work budget counts model turns of the
+Run and its sub-agents; tool calls, Script leaf calls and Actor admission
+no longer charge. It is 500 by default, the user is asked at 450, and each
+approval adds 500. Stop ends the Run with its transcript and `limitReached`.
+Without `askUser` the budget extends silently, and the 500-root-turn
+runaway fuse remains the backstop for headless Runs. A Script cell bounds
+its leaf calls with its own `maxCalls` ledger (Issue 451). An image costs
+`ceil(min(width × height, cap) / 750)` tokens for the size the Run sent:
+every GLM model declares a 6.1 MP cap, other models use 1.15 MP, custom
+provider models may set `imagePixelCap`, and an image of unknown size keeps
+1500. The cap follows the current model on every turn, and the compaction
+notice reads "Context auto-compacted (was ~413k tokens, now ~119k)"
+(Issue 452). A Runtime Run result leaves out `runtimeSessionSnapshot`,
+which copied every extension record of the Session (12.25 MiB in Space's
+script-mode session) and had pushed a `run.await` result past the 8 MiB
+frame limit. The Host has already saved that state, and `handle.result`,
+`runs.await` and the daemon `run.await` now agree. The Host measures each
+frame before writing it: an oversized response becomes
+`response_too_large` with `data: { method, bytes, limit, fields }` for
+that request only, an oversized `session.view` becomes
+`status: interrupted`, another subscription notification becomes
+`subscription.error`, and any other oversized notification is dropped
+(Issue 453). Before, the client dropped the connection and reconnected in
+a loop. A Script call record keeps `[omitted image/jpeg;base64: <bytes>
+bytes, sha256 <hex>]` in place of a string that is a whole base64 data
+URL; the tool still receives the full data URL, and live events and the
+returned receipt are unchanged. Existing session files are not rewritten,
+and a data URL inside longer text stays as it is (Issue 454). The frame
+limit stays 8 MiB, and the client still drops the connection on an
+oversized line. Every v0.7.96 stable and v0.7.97-alpha.1 through rc.5
+client contract is retained; Runtime Run results drop
+`runtimeSessionSnapshot`, and the public `degradedContinue` field is
+deprecated and never set.
+
+The CI/Release in-place upgrade gates now pin the published
+`0.7.97-rc.5` tarball (published 2026-11-28T09:05:43.131Z; registry
+dist.integrity sha512-8KIYoiW1…Xlw== packs to the same bytes as the
+kodax-ai-kodax-0.7.97-rc.5.tgz asset of the v0.7.97-rc.5 GitHub
+Release, sha256 1a3577b4…f8a72). Run that fixture locally with Windows
+`tar.exe` ahead of Git's GNU `tar` on `PATH`: GNU `tar` reads the `C:`
+drive in the archive path as a remote host.
+
+Local candidate validation on Windows with Node 22.23.1: full build
+(after the version bump, so `dist` carries 0.7.97-rc.6; the CLI bundle is
+5,194,437 bytes, 57,659 bytes under the ADR-086 tripwire), source and
+test typechecks, the fast tier (3,829 passed, 60 skipped), `test:bundle`
+(110 passed under Node 22 and under Node 20), `npm run test:native` (149
+Rust tests), the installed Artifact SDK gate, `test:host-cutover` (3
+passed), the real published rc.5 Host in-place upgrade against the
+integrity-pinned public tarball (1 passed), the Windows portable tier
+(3,213 passed, 35 skipped across both shards), the two Windows system
+shards (945 passed, 29 skipped), the complete system tier (1,792 passed,
+29 skipped), the shell execution contract gate (303 passed, 2 skipped),
+the Runtime Session shell contract gate, the Shared Host ownership
+regressions (116 passed, 1 skipped), the Windows real-terminal streaming
+history regression, and the packaged Electron job's steps that need
+neither Electron nor sandbox activation: concurrent Host startup and
+rebuild refresh, the SDK attachment run under CPU contention, the startup
+ownership and cancellation contracts (173 passed), the trusted text
+integration and the WFP probe regression. Under Node 20.20.2 the
+contract tier passed (1,058) and the unit tier had 14,293 passed and the
+same one local failure as rc.3 through rc.5 (`read.test.ts` "reads a
+giant line and giant lookahead within a bounded child heap": tsx alone
+holds about 97 MB of live heap at startup on this workstation, above the
+test's 96 MB child limit).
+
+One fast-tier test was stale after Issue 452 and was fixed before the
+dispatch; the fast tier runs in the Node 20 and Node 22 CI jobs.
+`tests/next-dev-small-context-recovery.test.ts` expected 24 single-view
+`visual_inspect` siblings to exhaust the shared visual batch bound
+together, but a view is now reserved by its pixel size and the 2x2
+fixture image costs 1 token instead of the flat 1500. The fixture image
+is 1500x750, which estimates at the former 1500 tokens, so the scenario
+keeps its calibration. Two load flakes passed when the queues ran alone:
+`sdk-profile-contract.e2e.test.ts` could not acquire its fixture Host
+while the unit tier ran beside it (13 passed alone), and
+`sdk-runtime.test.ts` "honors timeout while the first snapshot waits on
+slow global Temp cleanup" missed its 40 ms deadline under the same load.
+
+The win-x64 build job's archive gates were reproduced locally with the
+pinned bun 1.4.4: `kodax.exe --version` prints 0.7.97-rc.6, the archive
+carries every required sidecar, and the offline work-mode gate passed on
+that archive (16.9 s). The local binary is a
+single-manifest host build; the five-manifest universal build in Release
+CI is authoritative.
+
+This release follows the single publishing dispatch described under
+[Current release execution](#current-release-execution): `target=all`
+with `release_tag=v0.7.97-rc.6` runs Full CI, all five archive builds
+and the npm package gates, then creates the tag at the dispatched
+commit and the GitHub pre-release from that run's artifacts. Ordinary
+branch pushes do not run CI. Cross-platform manual acceptance, installed
+Space/SDK acceptance, the Space dependency bump and npm publication
+remain separate maintainer steps.
+
 ## v0.7.97-rc.5 release preparation
 
-Release state: `v0.7.97-rc.5` is a candidate awaiting the publishing
-dispatch. npm publication has not occurred. The candidate is the fifth
+Release state: `v0.7.97-rc.5` was published on 2026-11-28 as a GitHub
+prerelease from run 46123199921 at `62cfbb8a4` (every job green on that
+dispatch's first attempt; 13 assets) and to npm on 2026-11-28T09:05:43Z
+(dist-tag `rc`). The universal npm tarball asset is
+`kodax-ai-kodax-0.7.97-rc.5.tgz`, sha256 `1a3577b4…f8a72`, matching
+`SHA256SUMS`. The candidate was the fifth
 release candidate of the v0.7.97 line: request image limits and session
 recovery for a rejected history (Issues 449, 450, ADR-087). Requests
 scale images over 8000 px on a side while the file and the transcript
@@ -87,9 +192,10 @@ UTF-8 output. Every v0.7.96 stable and v0.7.97-alpha.1 through rc.4
 client contract is retained; `failureDetail` gains the optional
 `historyRejected`.
 
-The CI/Release in-place upgrade gates now pin the published
-`0.7.97-rc.4` tarball (published 2026-11-28T01:10:35.739Z; registry
-dist.integrity sha512-YtcHyh49…Lzg== packs to the same bytes as the
+The CI/Release in-place upgrade gates pinned the published
+`0.7.97-rc.4` tarball for this candidate (published
+2026-11-28T01:10:35.739Z; registry dist.integrity
+sha512-YtcHyh49…Lzg== packs to the same bytes as the
 kodax-ai-kodax-0.7.97-rc.4.tgz asset of the v0.7.97-rc.4 GitHub
 Release, sha256 8aadb8fb…feb20c). Run that fixture locally with Windows
 `tar.exe` ahead of Git's GNU `tar` on `PATH`: GNU `tar` reads the `C:`
@@ -137,14 +243,14 @@ carries every required sidecar, and the offline work-mode gate passed on
 that archive (17.8 s). The local binary is a single-manifest host build;
 the five-manifest universal build in Release CI is authoritative.
 
-This release follows the single publishing dispatch described under
+This release followed the single publishing dispatch described under
 [Current release execution](#current-release-execution): `target=all`
-with `release_tag=v0.7.97-rc.5` runs Full CI, all five archive builds
-and the npm package gates, then creates the tag at the dispatched
+with `release_tag=v0.7.97-rc.5` ran Full CI, all five archive builds
+and the npm package gates, then created the tag at the dispatched
 commit and the GitHub pre-release from that run's artifacts. Ordinary
 branch pushes do not run CI. Cross-platform manual acceptance, installed
-Space/SDK acceptance, the Space dependency bump and npm publication
-remain separate maintainer steps.
+Space/SDK acceptance and the Space dependency bump remain separate
+maintainer steps.
 
 ## v0.7.97-rc.4 release preparation
 
