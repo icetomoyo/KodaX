@@ -67,21 +67,21 @@ describe('Windows trusted text transaction integration', () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
-  windowsIt('rejects short-name input while canonical input writes and undoes through the actual Host', async () => {
+  windowsIt('Host rejects short-name paths while tools expand short input and write and undo through it', async () => {
     const short = (await execFile('cmd.exe', ['/d', '/c', `for %I in ("${root}") do @echo %~sI`],
       { windowsVerbatimArguments: true, windowsHide: true })).stdout.trim();
     expect(fsSync.realpathSync.native(short)).toBe(fsSync.realpathSync.native(root));
     const target = path.join(short, 'short-path.md');
     await fs.writeFile(target, 'before');
+    const host = createWindowsTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget);
     const ctx: KodaXToolExecutionContext = {
-      backups: new Map(), executionCwd: root, gitRoot: root,
-      trustedTextMutationHost: createWindowsTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget),
+      backups: new Map(), executionCwd: root, gitRoot: root, trustedTextMutationHost: host,
     };
     if (short.toLowerCase() !== fsSync.realpathSync.native(root).toLowerCase()) {
-      await expect(toolWrite({ path: target, content: 'after' }, ctx)).rejects.toMatchObject({ code: 'text_mutation_unsafe_path' });
+      await expect(host.snapshot({ path: target, createParentDirectories: false })).rejects.toMatchObject({ code: 'text_mutation_unsafe_path' });
     }
-    const canonicalTarget = path.join(fsSync.realpathSync.native(root), 'short-path.md');
-    expect(await toolWrite({ path: canonicalTarget, content: 'after' }, ctx)).toContain('File updated');
+    expect(await toolWrite({ path: target, content: 'after' }, ctx)).toContain('File updated');
+    expect(await fs.readFile(target, 'utf8')).toBe('after');
     expect(await toolUndo({}, ctx)).toContain('Restored');
     expect(await fs.readFile(target, 'utf8')).toBe('before');
   });

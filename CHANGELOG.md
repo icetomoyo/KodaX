@@ -68,6 +68,11 @@ writes. npm publication remains a manual maintainer action.
   permission check and the file tools, so an approved `~/x` no longer lands
   in `<cwd>/~/x`. The coding package exports the resolver as
   `resolveToolTargetPath`.
+- On Windows, text tools can write under a TEMP that uses 8.3 short names
+  (`C:\Users\RUNNER~1\...`). The resolver replaces each short component of
+  an existing entry that is not a link with its long name. The trusted text
+  host still refuses short components, because they can alias protected
+  names.
 
 ---
 

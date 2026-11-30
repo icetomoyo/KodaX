@@ -102,6 +102,14 @@ tarball (1 passed). The release archive work-mode gate needs a built
 archive and runs in the Release build jobs; bun is not installed on this
 workstation, so it was not reproduced locally.
 
+The first manual CI run on the release commit (46365233869) failed four
+temp-write tests on the Windows runner, whose TEMP is the 8.3 short path
+`C:\Users\RUNNER~1\...`. The trusted text host refuses short components,
+and the temp alias now resolved to that path. The tool path resolver now
+replaces each short component of an existing entry that is not a link
+with its long name, and the host still refuses any short component that
+reaches it. Re-run CI on the fix commit before the publishing dispatch.
+
 This release follows the single publishing dispatch described under
 [Current release execution](#current-release-execution): `target=all`
 with `release_tag=v0.7.97-rc.7` runs Full CI, all five archive builds
