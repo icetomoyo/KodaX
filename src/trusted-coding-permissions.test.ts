@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -213,7 +214,7 @@ describe('public SDK trusted text permissions', () => {
     { mode: 'auto', review: 'block', decision: true },
     { mode: 'auto', review: undefined, decision: undefined },
     { mode: 'plan', review: undefined, decision: true },
-    { mode: 'accept-edits', review: undefined, decision: true },
+    { mode: 'accept-edits', review: undefined, decision: false },
     { mode: 'full-access', review: undefined, decision: false },
   ] as const)('keeps $mode refusal binding (review=$review, host=$decision)', async ({ mode, review, decision }) => {
     const target = path.join(root, 'must-not-write.txt');
@@ -232,6 +233,106 @@ describe('public SDK trusted text permissions', () => {
       events: decision === undefined ? undefined : { beforeToolExecute: async () => decision },
     }, 'Attempt the write.');
     await expect(fs.access(target)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('applies an Edits host approval to that one external write', async () => {
+    const target = path.join(root, 'approved-external.txt');
+    const other = path.join(root, 'not-approved.txt');
+    TextPermissionProvider.responses = [
+      { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
+        { type: 'tool_use', id: 'approved-write', name: 'write', input: { path: target, content: 'approved' } },
+      ] },
+      { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
+        { type: 'tool_use', id: 'approved-edit', name: 'edit', input: { path: target, old_string: 'approved', new_string: 'approved edit' } },
+      ] },
+      { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
+        { type: 'tool_use', id: 'refused-write', name: 'write', input: { path: other, content: 'refused' } },
+      ] },
+      { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' },
+    ];
+    await runKodaX({ provider: 'text-permission-test', reasoningMode: 'off', lsp: false,
+      context: { executionCwd: workspace, gitRoot: workspace, skillsPrompt: '', repoIntelligenceMode: 'off',
+        systemPromptOverride: 'Use tools.', resolveShellPermissionMode: () => 'accept-edits' },
+      events: { beforeToolExecute: async (_tool, input) => input.path === target },
+    }, 'Write both files.');
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('approved edit');
+    await expect(fs.access(other)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('writes Edits paths that need no approval outside the workspace', async () => {
+    const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-edits-temp-'));
+    try {
+      const targets = [path.join(temp, 'scratch.txt'), path.join(root, 'home', 'wikis', 'note.md')];
+      TextPermissionProvider.responses = [
+        ...targets.map((target, index): KodaXStreamResult => ({ textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use',
+          toolBlocks: [{ type: 'tool_use', id: `free-write-${index}`, name: 'write', input: { path: target, content: target } }] })),
+        { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' },
+      ];
+      await runKodaX({ provider: 'text-permission-test', reasoningMode: 'off', lsp: false,
+        context: { executionCwd: workspace, gitRoot: workspace, skillsPrompt: '', repoIntelligenceMode: 'off',
+          systemPromptOverride: 'Use tools.', resolveShellPermissionMode: () => 'accept-edits' },
+      }, 'Write scratch files.');
+      for (const target of targets) await expect(fs.readFile(target, 'utf8')).resolves.toBe(target);
+    } finally {
+      await fs.rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  it('writes Edits Runtime paths that need no approval outside the workspace', async () => {
+    const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-edits-runtime-temp-'));
+    const runtime = await createKodaXRuntime({ homeDir: root, sessionsDir: path.join(root, 'sessions'),
+      sharedDaemonHost: true, defaultProvider: 'text-permission-test' });
+    try {
+      const targets = [path.join(temp, 'scratch.txt'), path.join(root, 'home', 'agents', 'note.md')];
+      TextPermissionProvider.responses = [
+        ...targets.map((target, index): KodaXStreamResult => ({ textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use',
+          toolBlocks: [{ type: 'tool_use', id: `runtime-free-write-${index}`, name: 'write', input: { path: target, content: target } }] })),
+        { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' },
+      ];
+      const session = await runtime.sessions.create({ projectPath: workspace });
+      await runtime.sessions.updateSettings(session.id, { permissionMode: 'accept-edits', executionCwd: workspace });
+      let requests = 0;
+      runtime.events.subscribe({ sessionId: session.id, type: 'permission.requested' }, () => { requests += 1; });
+      const handle = await runtime.runs.start({ sessionId: session.id, prompt: 'Write scratch files.',
+        options: { lsp: false, reasoningMode: 'off', context: { executionCwd: workspace, gitRoot: workspace,
+          skillsPrompt: '', repoIntelligenceMode: 'off', systemPromptOverride: 'Use tools.' } } });
+      await handle.result;
+      expect(requests).toBe(0);
+      for (const target of targets) await expect(fs.readFile(target, 'utf8')).resolves.toBe(target);
+    } finally {
+      await runtime.close();
+      await fs.rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  it.each(['allow_once', 'reject'] as const)('applies an Edits Runtime %s answer to an external write', async (answer) => {
+    const target = path.join(root, 'runtime-edits-external.txt');
+    TextPermissionProvider.responses = [
+      { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
+        { type: 'tool_use', id: 'runtime-edits-write', name: 'write', input: { path: target, content: 'runtime edits' } },
+      ] },
+      { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' },
+    ];
+    const runtime = await createKodaXRuntime({ homeDir: root, sessionsDir: path.join(root, 'sessions'),
+      sharedDaemonHost: true, defaultProvider: 'text-permission-test' });
+    try {
+      const session = await runtime.sessions.create({ projectPath: workspace });
+      await runtime.sessions.updateSettings(session.id, { permissionMode: 'accept-edits', executionCwd: workspace });
+      let requests = 0;
+      runtime.events.subscribe({ sessionId: session.id, type: 'permission.requested' }, (event) => {
+        const id = (event.payload as { readonly id?: unknown }).id;
+        if (typeof id !== 'string') return;
+        requests += 1;
+        void runtime.permissions.respond(id, { type: answer });
+      });
+      const handle = await runtime.runs.start({ sessionId: session.id, prompt: 'Write the external file.',
+        options: { lsp: false, reasoningMode: 'off', context: { executionCwd: workspace, gitRoot: workspace,
+          skillsPrompt: '', repoIntelligenceMode: 'off', systemPromptOverride: 'Use tools.' } } });
+      await handle.result;
+      expect(requests).toBe(1);
+      if (answer === 'allow_once') await expect(fs.readFile(target, 'utf8')).resolves.toBe('runtime edits');
+      else await expect(fs.access(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await runtime.close(); }
   });
 
   it('isolates simultaneous Client text approvals with identical tool IDs', async () => {

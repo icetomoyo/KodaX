@@ -1,6 +1,7 @@
 import {
   KodaXClient as CodingKodaXClient,
   assertTrustedTextMutationPolicy,
+  isAlwaysConfirmPath,
   createDefaultCodingAgent as createCodingDefaultCodingAgent,
   createKodaXTaskRunner as createCodingKodaXTaskRunner,
   runKodaX as runCodingKodaX,
@@ -18,15 +19,23 @@ import {
 } from '@kodax-ai/coding';
 
 import { createTrustedTextMutationHost } from './windows-text-transaction.js';
-import { createTrustedTextApprovals } from './trusted-text-approvals.js';
+import { createTrustedTextApprovals, TEXT_TARGET_TOOLS } from './trusted-text-approvals.js';
 import type { ToolGuardrail } from '@kodax-ai/agent';
+import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { KodaXTrustedTextToolCall } from '@kodax-ai/coding';
 
 function withDirectTextApprovals<TOptions extends KodaXOptions>(
   options: TOptions, approvals: ReturnType<typeof createTrustedTextApprovals>,
+  workspaceRoot: string, executionCwd: string,
 ): TOptions {
   const events = options.events;
+  // Edits writes system temp and auto-writable Agent home paths without approval.
+  const editsNeedsNoApproval = (name: string, input: Record<string, unknown>) =>
+    TEXT_TARGET_TOOLS.has(name)
+    && options.context?.resolveShellPermissionMode?.() === 'accept-edits'
+    && typeof input.path === 'string'
+    && !isAlwaysConfirmPath(path.resolve(executionCwd, input.path), workspaceRoot);
   const reviewedCalls = new Map<string, KodaXTrustedTextToolCall>();
   return {
     ...options,
@@ -53,7 +62,8 @@ function withDirectTextApprovals<TOptions extends KodaXOptions>(
         const decision = await events?.beforeToolExecute?.(name, input, meta);
         if (id !== undefined) {
           const call = { id, name, input };
-          if (decision === true || (decision === undefined && isDeepStrictEqual(call, reviewed))) approvals.grant(call);
+          if (decision === true || (decision === undefined
+            && (isDeepStrictEqual(call, reviewed) || editsNeedsNoApproval(name, input)))) approvals.grant(call);
         }
         return decision ?? true;
       },
@@ -73,8 +83,10 @@ export function withTrustedTextMutationHost<TOptions extends KodaXOptions>(
     ?? options.context?.executionCwd
     ?? process.cwd();
   const executionCwd = options.context?.executionCwd ?? workspaceRoot;
-  const approvals = createTrustedTextApprovals(executionCwd,
-    () => options.context?.resolveShellPermissionMode?.() === 'auto');
+  const approvals = createTrustedTextApprovals(executionCwd, () => {
+    const mode = options.context?.resolveShellPermissionMode?.();
+    return mode === 'auto' || mode === 'accept-edits';
+  });
   const trustedTextMutationHost = createTrustedTextMutationHost(
     () => [
       workspaceRoot,
@@ -93,7 +105,7 @@ export function withTrustedTextMutationHost<TOptions extends KodaXOptions>(
       ...options.context,
       trustedTextMutationHost,
     },
-  } as TOptions, approvals);
+  } as TOptions, approvals, workspaceRoot, executionCwd);
 }
 
 /** KodaX-owned root SDK entry (managed Worker) with the native trusted-text authority bound. */

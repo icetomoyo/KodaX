@@ -15423,8 +15423,10 @@ function buildRunOptions(input: {
     sessionManager,
     workspaceRoot,
   });
-  const textApprovals = createTrustedTextApprovals(executionCwd, () =>
-    replApi.normalizePermissionMode(record.permissionMode) === "auto");
+  const textApprovals = createTrustedTextApprovals(executionCwd, () => {
+    const mode = replApi.normalizePermissionMode(record.permissionMode);
+    return mode === "auto" || mode === "accept-edits";
+  });
   record.trustedTextApprovals = textApprovals;
   const runtimeTrustedTextMutationHost = createTrustedTextMutationHost(
     () => [
@@ -21858,6 +21860,12 @@ function wrapKodaXEvents(input: {
         record.trustedTextApprovals?.grant(exactCall);
         return true;
       }
+      // Whatever admits this exact call (policy, grant, host hook or user
+      // answer) also authorizes its text write outside the Runtime roots.
+      const admit = (decision: RuntimePermissionToolDecision) => {
+        if (decision === true) record.trustedTextApprovals?.grant(exactCall);
+        return decision;
+      };
       // MCP tools carry their own read-only declaration; the policy needs it
       // wherever mcp_call is not otherwise auto-allowed.
       const policyFacts: RuntimePermissionPolicyFacts = tool === "mcp_call"
@@ -21891,7 +21899,7 @@ function wrapKodaXEvents(input: {
           shellPermission?.shellContractFingerprint,
         )
       ) {
-        return true;
+        return admit(true);
       }
       // An in-process host hook is authoritative. The runtime policy is the
       // fallback for headless/daemon execution where no executable callback can
@@ -21899,7 +21907,7 @@ function wrapKodaXEvents(input: {
       const policyDecision = original?.beforeToolExecute === undefined
         ? resolveRuntimePermissionPolicy(record, tool, toolInput, policyFacts)
         : undefined;
-      if (policyDecision !== undefined) return policyDecision;
+      if (policyDecision !== undefined) return admit(policyDecision);
       // FEATURE_298 T14: exactly one authority answers each action. An
       // in-process embedder hook owns the decision and no runtime permission
       // request exists for it; headless execution answers through the shared
@@ -21908,12 +21916,12 @@ function wrapKodaXEvents(input: {
         const hostHook = original.beforeToolExecute;
         return withPermissionPhase(async () => {
           const decision = await hostHook(tool, toolInput, meta);
-          return managedStopDecision() ?? decision;
+          return admit(managedStopDecision() ?? decision);
         });
       }
       const decision = await authorizeTrackedPermission(tool, toolInput, meta, shellPermission);
       if (decision === true && exactCallKey !== undefined) approvedAtAdmission.add(exactCallKey);
-      return decision;
+      return admit(decision);
     },
     // An embedder that owns approvals but cannot answer an extension ask
     // leaves the member out, so the permission gate blocks the call.
@@ -26419,13 +26427,14 @@ function resolveRuntimePermissionPolicy(
     )
       return undefined;
   }
-  if (projectRoot && replApi.FILE_MODIFICATION_TOOLS.has(tool)) {
+  // Admission issues a write receipt, so the path check never skips.
+  if (replApi.FILE_MODIFICATION_TOOLS.has(tool)) {
     const targetPath = typeof input.path === "string" ? input.path : undefined;
     if (
       targetPath &&
       replApi.isAlwaysConfirmPath(
         resolveExecutionPath(targetPath, executionCwd),
-        projectRoot,
+        projectRoot ?? executionCwd,
       )
     ) {
       return undefined;
