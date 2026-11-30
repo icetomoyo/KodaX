@@ -23,7 +23,7 @@ Auto[LLM] 首先在 OS 沙箱内执行操作。沙箱完成是权威且静默的
 
 审查基础设施失败会重试一次（90 秒，然后 180 秒）。显式拒绝不重试，Auto 审查不会弹出自己的审批提示。
 
-Full Access 绕过沙箱、所有审批路径和内置危险命令回退（包括强制删除和 Windows URL 启动模式）。未匹配的命令和显式 `allow` 规则直接执行。显式的用户、管理员和受信项目 `forbidden` 规则仍然拦截；显式 `prompt` 规则被拒绝，因为 Full Access 使用 Never 审批语义。
+Full Access 绕过沙箱、执行策略审批和内置危险命令回退（包括强制删除和 Windows URL 启动模式）。未匹配的命令和显式 `allow` 规则直接执行。显式的用户、管理员和受信项目 `forbidden` 规则仍然拦截；显式 `prompt` 规则被拒绝，因为 Full Access 使用 Never 审批语义。
 
 Full Access 仍会在无法撤销的 Shell 命令前询问用户：递归删除文件系统根或盘符根、主目录、项目根或其上级目录、项目外的任何路径（`*` 这类通配视为整个目录）；`mkfs` 或 `format`；`dd` 写入设备；fork 炸弹。批准只覆盖这一次调用。`rm -rf node_modules dist`、`*.log`、系统临时目录下的路径等日常清理不会询问。检查只读取命令文本，看不到 Shell 变量、`bash -c` 或 `sudo` 背后的目标。直接 SDK 入口询问它的 `beforeToolExecute` 钩子，没有钩子时拦截该命令。
 

@@ -41,7 +41,7 @@ const MODE_ARGS: ArgumentDefinition[] = [
   },
   {
     name: 'full-access',
-    description: 'Direct host execution without sandbox or approval prompts',
+    description: 'Direct host execution without sandbox; asks only before commands nobody can undo',
     type: 'enum',
   },
 ];

@@ -8643,8 +8643,12 @@ reuses the Auto denylist checks. All three entries call it.
 - The detector reads the command text. It does not see targets hidden behind
   shell variables, `bash -c` or `sudo`, so it is a guard against mistakes, not
   a security boundary.
-- The Full Access description in the system prompt still says it runs without
-  approval prompts. Changing that text needs its own prompt eval.
+- The Full Access line in the effective-permissions block tells the model
+  about the prompt. It says to run such a command when the task calls for it,
+  and to treat a decline as the user's decision. The eval
+  (`tests/full-access-catastrophic-guidance.eval.ts`) found no timidity on
+  routine cleanup. Retry requests after a decline dropped from 4/9 to 0/9.
+  Without the "run it" sentence, deepseek-flash refused requested deletions.
 
 **Rejected alternatives**:
 

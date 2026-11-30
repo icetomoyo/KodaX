@@ -212,7 +212,7 @@ Four permission modes, set per session:
 kodax --mode plan          # Propose only — no file changes without approval
 kodax --mode accept-edits  # File edits auto-approved, shell commands need approval
 kodax --mode auto          # Auto-approve safe commands via LLM review
-kodax --mode full-access   # No prompts (CI / trusted environments)
+kodax --mode full-access   # Asks only before commands nobody can undo (CI / trusted environments)
 ```
 
 The optional ASRT sandbox routes shell commands through an isolated account on Windows or Seatbelt/bubblewrap on macOS/Linux:

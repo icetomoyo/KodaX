@@ -12,7 +12,7 @@ describe('effective task permission context', () => {
     expect(text).toContain('Current task scope: read-only');
     expect(text).toContain('does not authorize mutation or writable delegation');
     expect(text).not.toContain('Ordinary local text targets may be outside the workspace');
-    expect(text).not.toContain('Shell runs on the host without sandbox or approval prompts');
+    expect(text).not.toContain('Shell runs on the host without a sandbox');
   });
 
   it('does not require a host-mode resolver to disclose a known read-only scope', () => {
@@ -28,7 +28,8 @@ describe('effective task permission context', () => {
     permissionIntent.readOnly = false;
     const text = withEffectivePermissionContext('Base', context);
     expect(text).not.toContain('Current task scope: read-only');
-    expect(text).toContain('Shell runs on the host without sandbox or approval prompts');
+    expect(text).toContain('Shell runs on the host without a sandbox');
+    expect(text).toContain('first waits for the user to approve it');
     expect(withEffectivePermissionContext('Base', undefined)).toBe('Base');
   });
 });

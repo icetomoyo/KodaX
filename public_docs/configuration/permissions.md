@@ -30,7 +30,7 @@ Reviewer infrastructure failures retry once (90 seconds, then 180 seconds).
 Explicit deny does not retry and Auto review never opens its own approval
 prompt.
 
-Full Access bypasses sandbox, every approval path, and built-in dangerous-command
+Full Access bypasses sandbox, Exec Policy approval, and built-in dangerous-command
 fallbacks (including forced deletion and Windows URL launch patterns). Unmatched
 commands and explicit `allow` rules run directly. Explicit user, administrator,
 and trusted-project `forbidden` rules block; an explicit `prompt` rule is
