@@ -218,7 +218,8 @@ describe('toolUndo Agent Home hard boundary', () => {
     expect(fs.readFileSync(target, 'utf8')).toBe('approved-previous');
   });
 
-  it('restores a Runtime target after the outer permission policy approved it', async () => {
+  // Live Host state takes no approval, so even a recorded backup cannot restore it.
+  it('refuses to restore a Runtime target', async () => {
     const home = fs.mkdtempSync(path.join(canonicalTemporaryRoot, 'kodax-undo-runtime-'));
     roots.push(home);
     setAgentConfigHome(home);
@@ -227,9 +228,8 @@ describe('toolUndo Agent Home hard boundary', () => {
     fs.writeFileSync(target, 'runtime-current');
     const backups = new Map([[target, 'attacker-content']]);
 
-    await expect(toolUndo({}, context(backups))).resolves.toContain('Restored');
-    expect(fs.readFileSync(target, 'utf8')).toBe('attacker-content');
-    expect(backups.has(target)).toBe(false);
+    await expect(toolUndo({}, context(backups))).rejects.toMatchObject({ matchedRule: 'protected_agent_home_state' });
+    expect(fs.readFileSync(target, 'utf8')).toBe('runtime-current');
   });
 
   it('canonicalizes a Session-path junction before restoring its target', async () => {
@@ -244,8 +244,7 @@ describe('toolUndo Agent Home hard boundary', () => {
     const target = path.join(link, 'state.json');
     fs.writeFileSync(path.join(runtime, 'state.json'), 'runtime-current');
 
-    await expect(toolUndo({}, context(new Map([[target, 'attacker-content']]))))
-      .rejects.toThrow('Backup path identity changed');
+    await expect(toolUndo({}, context(new Map([[target, 'attacker-content']])))).rejects.toThrow();
     expect(fs.readFileSync(path.join(runtime, 'state.json'), 'utf8')).toBe('runtime-current');
   });
 

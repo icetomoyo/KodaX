@@ -8550,3 +8550,54 @@ like GLM would compact image-heavy Anthropic sessions far too early.
 - **Skip the cache for messages with unknown image sizes.** Text would be
   recounted on every check, and a model switch would still leave stale
   image costs in cached messages.
+
+## ADR-091: KodaX State Writes Fall Into Three Tiers, and Only the User Approves the Middle One
+
+**Status**: Accepted (2026-11-30).
+
+**Context**: Text tool writes to KodaX's own state followed four unrelated
+rules. Edits asked for `config.json` but Auto let its reviewer approve it.
+Full Access wrote `runtime/` but refused `extensions/` with no way to ask.
+Memory was refused only by the file queue. A model could not tell which
+refusal it could ask the user about.
+
+**Decision**: every mode sorts a text tool write to KodaX state the same way.
+
+- **Refused, with no prompt**: Memory (`memory-scopes/`, `projects/*/memory/`)
+  and live Host state (`runtime/`, `processes/`, `sandbox-runtime/`,
+  `learned/`). Memory has one writer, the Control Plane, so the refusal points
+  to `memory_intent`. A wrong write to Host state breaks the running Host or
+  changes its grants.
+- **Needs the user**: credentials (`auth.json`, `mcp-tokens/`, `mcp-clients/`),
+  `config.json`, `exec-policy.jsonc` (user and project), `extensions/`,
+  `integrations/` and the project `.kodax/`.
+  - Edits and Auto ask the user, and the answer covers this one call. It
+    offers no grant.
+  - Auto does not ask its reviewer, because a misjudged write leaks a key or
+    runs code with Host privileges.
+  - Full Access writes directly, except `extensions/` and `integrations/`.
+    The Host runs those as trusted code, so Full Access asks there too.
+  - Plan refuses.
+- **Open**: everything else, as before.
+
+The text host admits a Host-loaded or protected path only when the approved
+request names it. A link to that path does not carry the approval.
+
+**Consequences**:
+
+- Auto stops on a user prompt for these writes. With no client attached, the
+  request ends at the permission timeout, as Edits already did.
+- An embedder `beforeToolExecute` hook still decides for itself. The direct SDK
+  entry refuses these writes when no hook exists to ask the user.
+- Paths with no approval channel (the file queue, worktree creation) still
+  refuse Host-loaded code.
+- Shell writes are unchanged. The sandbox still masks these directories.
+
+**Rejected alternatives**:
+
+- **Let the Auto reviewer judge these writes.** It approved `config.json` as
+  ordinary high-risk evidence, so one misjudgment leaks credentials.
+- **Keep Host-loaded code unapprovable.** Users asked the agent to write
+  extensions and had no way to approve it.
+- **Let Full Access write extensions directly.** One injected instruction would
+  install code that runs with Host authority on the next start.

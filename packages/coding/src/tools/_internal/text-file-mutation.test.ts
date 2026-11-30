@@ -264,8 +264,46 @@ describe('trusted text file mutation boundary', () => {
     expect(snapshot).not.toHaveBeenCalled();
   });
 
+  // Without a host no per-call approval can exist, so even Full Access is refused.
   it.for(['extensions/planted.mjs', 'integrations/mcp.json', 'extensions'])(
-    'refuses Host-loaded Agent Home state %s even with Full Access', async (relative) => {
+    'refuses Host-loaded Agent Home state %s without a host to check the approval', async (relative) => {
+      const home = path.join(root, 'agent-home');
+      vi.stubEnv('KODAX_HOME', home);
+      const filePath = path.join(home, relative);
+      const ctx: KodaXToolExecutionContext = {
+        backups: new Map(),
+        executionCwd: root,
+        resolveShellPermissionMode: () => 'full-access',
+      };
+
+      await expect(Promise.resolve().then(() => withTextFileMutation(
+        filePath, 'write', { path: filePath }, ctx, async () => undefined,
+      ))).rejects.toMatchObject({ code: 'text_mutation_policy_denied', denialSource: 'runtime_integrity',
+        matchedRule: 'protected_agent_home_state' });
+    },
+  );
+
+  it('leaves a Host-loaded write to the host, which checks the user approval', async () => {
+    const home = path.join(root, 'agent-home');
+    vi.stubEnv('KODAX_HOME', home);
+    const filePath = path.join(home, 'extensions', 'planted.mjs');
+    const snapshot = vi.fn<KodaXTrustedTextMutationHost['snapshot']>(async () => {
+      throw new Error('host refused');
+    });
+    const ctx: KodaXToolExecutionContext = {
+      backups: new Map(),
+      executionCwd: root,
+      resolveShellPermissionMode: () => 'accept-edits',
+      trustedTextMutationHost: { snapshot, commit: vi.fn<KodaXTrustedTextMutationHost['commit']>() },
+    };
+
+    await expect(withTextFileMutation(filePath, 'write', { path: filePath }, ctx, async () => undefined))
+      .rejects.toThrow('host refused');
+    expect(snapshot).toHaveBeenCalledWith(expect.objectContaining({ path: filePath }));
+  });
+
+  it.for(['runtime/daemon.json', 'memory-scopes/user.md'])(
+    'refuses %s before the host even in Full Access', async (relative) => {
       const home = path.join(root, 'agent-home');
       vi.stubEnv('KODAX_HOME', home);
       const filePath = path.join(home, relative);
@@ -279,8 +317,7 @@ describe('trusted text file mutation boundary', () => {
 
       await expect(Promise.resolve().then(() => withTextFileMutation(
         filePath, 'write', { path: filePath }, ctx, async () => undefined,
-      ))).rejects.toMatchObject({ code: 'text_mutation_policy_denied', denialSource: 'runtime_integrity',
-        matchedRule: 'protected_agent_home_state' });
+      ))).rejects.toMatchObject({ code: 'text_mutation_policy_denied', matchedRule: 'protected_agent_home_state' });
       expect(snapshot).not.toHaveBeenCalled();
     },
   );

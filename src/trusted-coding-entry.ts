@@ -1,7 +1,10 @@
 import {
   KodaXClient as CodingKodaXClient,
+  agentHomeWriteRefusal,
   assertTrustedTextMutationPolicy,
+  isAgentHomeHostLoadedTarget,
   isAlwaysConfirmPath,
+  isUserOwnedKodaXStatePath,
   isPlanModeAllowedPath,
   resolveToolTargetPath,
   createDefaultCodingAgent as createCodingDefaultCodingAgent,
@@ -40,6 +43,23 @@ function withDirectTextApprovals<TOptions extends KodaXOptions>(
     return mode === 'accept-edits'
       && !isAlwaysConfirmPath(resolveToolTargetPath(input.path, { executionCwd }), workspaceRoot);
   };
+  const textTarget = (name: string, input: Record<string, unknown>): string | undefined => (
+    TEXT_TARGET_TOOLS.has(name) && typeof input.path === 'string'
+      ? resolveToolTargetPath(input.path, { executionCwd }) : undefined
+  );
+  const kodaxStateRefusal = (name: string, input: Record<string, unknown>): string | undefined => {
+    const target = textTarget(name, input);
+    return target === undefined ? undefined : agentHomeWriteRefusal(target, executionCwd);
+  };
+  // KodaX state only the user may approve. Full Access writes it directly,
+  // except code the Host loads; Plan refuses it through its own policy.
+  const needsUserApproval = (name: string, input: Record<string, unknown>): boolean => {
+    const target = textTarget(name, input);
+    if (target === undefined) return false;
+    const mode = options.context?.resolveShellPermissionMode?.();
+    if (mode === 'full-access') return isAgentHomeHostLoadedTarget(target, executionCwd);
+    return mode !== 'plan' && isUserOwnedKodaXStatePath(target, workspaceRoot);
+  };
   const reviewedCalls = new Map<string, KodaXTrustedTextToolCall>();
   return {
     ...options,
@@ -52,6 +72,10 @@ function withDirectTextApprovals<TOptions extends KodaXOptions>(
         const concreteCall = bridge?.ok ? bridge.call : call;
         approvals.revoke(concreteCall.id);
         reviewedCalls.delete(concreteCall.id);
+        const refusal = kodaxStateRefusal(concreteCall.name, concreteCall.input);
+        if (refusal !== undefined) return { action: 'block', reason: refusal };
+        // The approval hook decides this call, so the reviewer never sees it.
+        if (needsUserApproval(concreteCall.name, concreteCall.input)) return { action: 'allow' };
         const verdict = await beforeTool.call(guardrail, call, context);
         if (verdict.action === 'allow') reviewedCalls.set(concreteCall.id, structuredClone(concreteCall));
         return verdict;
@@ -63,17 +87,24 @@ function withDirectTextApprovals<TOptions extends KodaXOptions>(
         const id = meta?.toolId;
         const reviewed = id === undefined ? undefined : reviewedCalls.get(id);
         if (id !== undefined) { approvals.revoke(id); reviewedCalls.delete(id); }
+        const refusal = kodaxStateRefusal(name, input);
+        if (refusal !== undefined) return refusal;
         const decision = await events?.beforeToolExecute?.(name, input, meta);
+        const userApproval = needsUserApproval(name, input);
         if (id !== undefined) {
           const call = { id, name, input };
           // The direct entry has no Plan policy of its own, so even a host approval
           // reaches only the paths Plan allows.
           const planMode = options.context?.resolveShellPermissionMode?.() === 'plan';
-          const admitted = planMode
-            ? (decision === true || decision === undefined) && admittedWithoutApproval(name, input)
-            : decision === true || (decision === undefined
-              && (isDeepStrictEqual(call, reviewed) || admittedWithoutApproval(name, input)));
+          const admitted = userApproval ? decision === true
+            : planMode
+              ? (decision === true || decision === undefined) && admittedWithoutApproval(name, input)
+              : decision === true || (decision === undefined
+                && (isDeepStrictEqual(call, reviewed) || admittedWithoutApproval(name, input)));
           if (admitted) approvals.grant(call);
+        }
+        if (userApproval && decision === undefined) {
+          return `[Blocked] ${String(input.path)} is KodaX state only the user may approve, and this entry has no approval hook to ask them. Tell the user what should change instead.`;
         }
         return decision ?? true;
       },
@@ -93,18 +124,19 @@ export function withTrustedTextMutationHost<TOptions extends KodaXOptions>(
     ?? options.context?.executionCwd
     ?? process.cwd();
   const executionCwd = options.context?.executionCwd ?? workspaceRoot;
-  const approvals = createTrustedTextApprovals(executionCwd, () => {
-    const mode = options.context?.resolveShellPermissionMode?.();
-    return mode === 'auto' || mode === 'accept-edits' || mode === 'plan';
-  });
+  // Every mode issues receipts: Full Access needs one for Host-loaded code.
+  const approvals = createTrustedTextApprovals(
+    executionCwd, () => options.context?.resolveShellPermissionMode?.() !== undefined,
+  );
   const trustedTextMutationHost = createTrustedTextMutationHost(
     () => [
       workspaceRoot,
       executionCwd,
       ...(options.context?.workspaceSandboxRoots?.list() ?? []),
     ],
-    (canonicalTarget) => assertTrustedTextMutationPolicy(
+    (canonicalTarget, approvedRequest) => assertTrustedTextMutationPolicy(
       canonicalTarget, executionCwd, [], options.context?.resolveShellPermissionMode?.() === 'full-access',
+      approvedRequest,
     ),
     () => options.context?.resolveShellPermissionMode?.() === 'full-access',
     approvals.authorize,

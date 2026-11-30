@@ -21,6 +21,7 @@ import type { KodaXToolExecutionContext } from '../types.js';
 import {
   isAgentHomeHardMutationTarget,
   isAgentHomeHardRemovalTarget,
+  isAgentHomeHostLoadedTarget,
 } from '../permissions/agent-home-policy.js';
 import {
   withPathMutation,
@@ -397,7 +398,8 @@ async function createWorktree(
   return withPathMutation(
     worktreePath,
     async () => {
-      if (!explicitBaseDir && isAgentHomeHardMutationTarget(worktreePath, cwd)) {
+      if (!explicitBaseDir && (isAgentHomeHardMutationTarget(worktreePath, cwd)
+        || isAgentHomeHostLoadedTarget(worktreePath, cwd))) {
         throw new Error(`Worktree path targets protected KodaX state: ${worktreePath}`);
       }
 

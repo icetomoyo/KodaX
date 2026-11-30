@@ -8,6 +8,8 @@ import {
   type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult, type KodaXToolUseBlock,
 } from '@kodax-ai/llm';
 import type { ClientInteraction, ClientSessionView } from '@kodax-ai/coding/client-contract';
+import { createMcpTestServerFixture } from '@kodax-ai/agent';
+import { parseMcpIntegrationDocument, writeIntegrationDocument } from '@kodax-ai/repl';
 import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
@@ -34,6 +36,7 @@ class PermissionsProvider extends KodaXBaseProvider {
 }
 
 let homeDir: string;
+let mcpToolId: string;
 let scriptedToolCall: () => KodaXToolUseBlock[] = () => [];
 let requests: KodaXMessage[][] = [];
 let runtime: Awaited<ReturnType<typeof createKodaXRuntime>>;
@@ -45,6 +48,12 @@ beforeEach(async () => {
   homeDir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'kodax-product-permissions-'));
   requests = [];
   scriptedToolCall = () => [];
+  const mcp = await createMcpTestServerFixture(homeDir);
+  mcpToolId = mcp.toolId;
+  writeIntegrationDocument({
+    domain: 'mcp', configHome: path.join(homeDir, '.kodax'),
+    document: { version: 1, servers: mcp.servers }, validate: parseMcpIntegrationDocument,
+  });
   registerModelProvider('product-permissions-test', () => new PermissionsProvider(() => scriptedToolCall()));
   vi.stubEnv('KODAX_PRODUCT_PERMISSIONS_TEST_KEY', 'test-only');
   runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'product-permissions-test' });
@@ -83,6 +92,21 @@ function writeMarkerCall(id: string, marker: string, content: string): KodaXTool
   };
 }
 
+/**
+ * An unannotated MCP call, which Edits asks about with a session grant. KodaX
+ * state writes are approved one call at a time, so they offer no grant.
+ */
+function grantableCall(id: string): KodaXToolUseBlock {
+  return { type: 'tool_use', id, name: 'mcp_call', input: { id: mcpToolId, args: { text: 'grant-marker ran' } } };
+}
+
+/** How many times the grantable MCP call returned its echo. */
+function grantableRuns(): number {
+  const results = requests.at(-1)?.flatMap((message) => Array.isArray(message.content) ? message.content : []) ?? [];
+  return results.filter((block) => block.type === 'tool_result'
+    && JSON.stringify(block.content).includes('grant-marker ran')).length;
+}
+
 function pendingPermission(views: readonly ClientSessionView[]): ClientInteraction | undefined {
   for (const view of views) {
     const found = view.interactions.find((item) => item.kind === 'permission');
@@ -102,8 +126,8 @@ it('lets a new client distinguish and revoke same-label grants in different Sess
   const sessions = await Promise.all([first.sessions.create({ projectPath: homeDir }), first.sessions.create({ projectPath: homeDir })]);
   for (const [index, session] of sessions.entries()) {
     await first.sessions.updateSettings(session.id, { permissionMode: 'accept-edits' });
-    scriptedToolCall = () => [writeMarkerCall(`scope-${index}`, 'scope-marker.txt', 'same operation')];
-    const context = await submitAndView(session.id, `grant-${index}`);
+    scriptedToolCall = () => [grantableCall(`scope-${index}`)];
+    const context = await submitAndView(session.id, `grant-${index}`, 'mcp_call', null);
     try {
       const permission = pendingPermission(context.views)!;
       await first.interactions.respond(permission.requestId, {
@@ -126,7 +150,7 @@ it('lets a new client distinguish and revoke same-label grants in different Sess
     .rejects.toMatchObject({ code: 'conflict' });
 }, 90_000);
 
-async function submitAndView(sessionId: string, inputId: string): Promise<{
+async function submitAndView(sessionId: string, inputId: string, toolName = 'write', previewText: string | null = 'marker.txt'): Promise<{
   readonly runId: string;
   readonly views: ClientSessionView[];
   readonly close: () => void;
@@ -138,8 +162,8 @@ async function submitAndView(sessionId: string, inputId: string): Promise<{
   const permission = pendingPermission(views)!;
   if (permission.kind !== 'permission') throw new Error(`Expected permission, got ${permission.kind}`);
   // The request binds the exact action: tool identity and input preview.
-  expect(permission.options.toolName).toBe('write');
-  expect(permission.options.inputPreview).toContain('marker.txt');
+  expect(permission.options.toolName).toBe(toolName);
+  if (previewText !== null) expect(permission.options.inputPreview).toContain(previewText);
   return { runId: accepted.runId!, views, close: () => observation.close() };
 }
 
@@ -197,11 +221,10 @@ it('stopping the run during a pending permission invalidates it without restarti
 }, 90_000);
 
 it('keeps allowed work out of the reviewer and revokes grants by their own identity', async () => {
-  scriptedToolCall = () => [writeMarkerCall('call-grant-1', 'grant-marker.txt', 'granted once')];
+  scriptedToolCall = () => [grantableCall('call-grant-1')];
   const session = await first.sessions.create({ projectPath: homeDir });
   await runtime.sessions.updateSettings(session.id, { permissionMode: 'accept-edits' });
-  let context = await submitAndView(session.id, 'grant-run');
-  let marker: string;
+  let context = await submitAndView(session.id, 'grant-run', 'mcp_call', null);
   try {
     const permission = pendingPermission(context.views)!;
     const suggestion = sessionSuggestion(permission);
@@ -210,8 +233,7 @@ it('keeps allowed work out of the reviewer and revokes grants by their own ident
     });
     expect(granted).toMatchObject({ accepted: true, status: 'answered' });
     await runtime.runs.await(context.runId);
-    marker = await readFile(path.join(homeDir, '.kodax', 'grant-marker.txt'), 'utf8');
-    expect(marker.trim()).toBe('granted once');
+    expect(grantableRuns()).toBe(1);
 
     // The explicit grant is queryable by both clients under its domain identity.
     const listed = await first.permissions.listGrants();
@@ -221,14 +243,14 @@ it('keeps allowed work out of the reviewer and revokes grants by their own ident
       .toEqual(listed.grants.map((item) => item.id));
 
     // The identical call is already allowed: no second permission request.
-    scriptedToolCall = () => [writeMarkerCall('call-grant-2', 'grant-marker.txt', 'granted twice')];
+    scriptedToolCall = () => [grantableCall('call-grant-2')];
     const secondViews: ClientSessionView[] = [];
     const secondObservation = await second.sessions.observe(session.id, (view) => secondViews.push(view));
     try {
-      const rerun = await first.inputs.submit({ sessionId: session.id, inputId: 'grant-rerun', text: 'Write the marker file again.' });
+      const rerun = await first.inputs.submit({ sessionId: session.id, inputId: 'grant-rerun', text: 'Run the command again.' });
       await runtime.runs.await(rerun.runId!);
       expect(secondViews.flatMap((view) => view.interactions).some((item) => item.kind === 'permission')).toBe(false);
-      expect((await readFile(path.join(homeDir, '.kodax', 'grant-marker.txt'), 'utf8')).trim()).toBe('granted twice');
+      expect(grantableRuns()).toBe(2);
     } finally { secondObservation.close(); }
 
     // Precise revocation by grant identity makes the next call ask again.
@@ -236,14 +258,14 @@ it('keeps allowed work out of the reviewer and revokes grants by their own ident
     const afterRevoke = await first.permissions.listGrants();
     expect(afterRevoke.grants).toHaveLength(0);
 
-    scriptedToolCall = () => [writeMarkerCall('call-grant-3', 'grant-marker.txt', 'granted thrice')];
-    context = await submitAndView(session.id, 'grant-again');
+    scriptedToolCall = () => [grantableCall('call-grant-3')];
+    context = await submitAndView(session.id, 'grant-again', 'mcp_call', null);
     try {
       expect(pendingPermission(context.views)).toBeTruthy();
       const again = pendingPermission(context.views)!;
       await first.interactions.respond(again.requestId, { kind: 'permission', decision: { type: 'allow_once' } });
       await runtime.runs.await(context.runId);
-      expect((await readFile(path.join(homeDir, '.kodax', 'grant-marker.txt'), 'utf8')).trim()).toBe('granted thrice');
+      expect(grantableRuns()).toBe(3);
     } finally { context.close(); }
   } finally { context.close(); }
 }, 120_000);

@@ -278,7 +278,7 @@ describe('Windows trusted text transaction integration', () => {
     },
   );
 
-  portableIt('uses Full Access authority for Git metadata and external targets while keeping explicit protected paths', async () => {
+  portableIt('uses Full Access authority for Git metadata, external targets and the project Exec Policy', async () => {
     const workspace = path.join(root, 'workspace');
     const outside = path.join(root, 'external');
     await fs.mkdir(workspace);
@@ -293,26 +293,32 @@ describe('Windows trusted text transaction integration', () => {
       await expect(toolEdit({ path: target, old_string: 'authorized', new_string: 'updated' }, ctx)).resolves.toContain('File edited');
       await expect(fs.readFile(target, 'utf8')).resolves.toBe('updated');
     }
-    await expect(toolWrite({ path: protectedPath, content: '{}' }, ctx)).rejects.toMatchObject({ code: 'text_mutation_policy_denied' });
+    await expect(toolWrite({ path: protectedPath, content: '{}' }, ctx)).resolves.toContain('File created');
   });
 
-  portableIt('keeps a protected path protected when the workspace is reached through a directory alias', async () => {
+  portableIt('admits an approved protected path only through the spelling the user approved', async () => {
     const realParent = path.join(root, 'real-parent');
     const aliasParent = path.join(root, 'alias-parent');
     await fs.mkdir(path.join(realParent, 'workspace'), { recursive: true });
     await fs.symlink(realParent, aliasParent, process.platform === 'win32' ? 'junction' : 'dir');
     const workspace = path.join(aliasParent, 'workspace');
     const protectedPath = path.join(workspace, '.kodax', 'exec-policy.jsonc');
-    const host = createWindowsTrustedTextMutationHost(() => [workspace],
-      (target) => assertTrustedTextMutationPolicy(target, workspace, [protectedPath], true), () => true);
-    const ctx: KodaXToolExecutionContext = { backups: new Map(), executionCwd: workspace,
-      gitRoot: workspace, trustedTextMutationHost: host, resolveShellPermissionMode: () => 'full-access' };
+    const unapproved = createWindowsTrustedTextMutationHost(() => [workspace],
+      (target, approved) => assertTrustedTextMutationPolicy(target, workspace, [protectedPath], false, approved));
+    const approved = createWindowsTrustedTextMutationHost(() => [workspace],
+      (target, request) => assertTrustedTextMutationPolicy(target, workspace, [protectedPath], false, request),
+      () => false, () => true);
+    const ctx = (host: typeof approved): KodaXToolExecutionContext => ({ backups: new Map(), executionCwd: workspace,
+      gitRoot: workspace, trustedTextMutationHost: host, resolveShellPermissionMode: () => 'accept-edits' });
 
-    for (const target of [protectedPath, path.join(realParent, 'workspace', '.kodax', 'exec-policy.jsonc')]) {
-      await expect(toolWrite({ path: target, content: '{}' }, ctx)).rejects.toMatchObject({ code: 'text_mutation_policy_denied' });
-    }
+    await expect(toolWrite({ path: protectedPath, content: '{}' }, ctx(unapproved)))
+      .rejects.toMatchObject({ code: 'text_mutation_policy_denied' });
+    // Another spelling of the same file is a different request than the one approved.
+    const realSpelling = path.join(realParent, 'workspace', '.kodax', 'exec-policy.jsonc');
+    await expect(toolWrite({ path: realSpelling, content: '{}' }, ctx(approved)))
+      .rejects.toMatchObject({ code: 'text_mutation_policy_denied' });
     await expect(fs.stat(path.join(realParent, 'workspace', '.kodax'))).rejects.toMatchObject({ code: 'ENOENT' });
-    await expect(toolWrite({ path: path.join(workspace, 'ordinary.txt'), content: 'ok' }, ctx)).resolves.toContain('File created');
+    await expect(toolWrite({ path: protectedPath, content: '{}' }, ctx(approved))).resolves.toContain('File created');
   });
 
   portableIt('fails closed when a protected path cannot be resolved', async () => {
@@ -585,21 +591,25 @@ describe('Windows trusted text transaction integration', () => {
     ))).toBe(true);
   });
 
-  it('leaves approvable Agent Home files to the outer permission policy', () => {
+  it('leaves approvable Agent Home files to the outer permission policy and refuses live Host state', () => {
     const agentHome = path.join(root, 'agent-home');
     vi.stubEnv('KODAX_HOME', agentHome);
 
     expect(() => assertTrustedTextMutationPolicy(path.join(agentHome, 'config.json')))
       .not.toThrow();
     expect(() => assertTrustedTextMutationPolicy(path.join(agentHome, 'runtime', 'daemon.json')))
-      .not.toThrow();
+      .toThrow(/live KodaX Host state/);
+    expect(() => assertTrustedTextMutationPolicy(path.join(agentHome, 'memory-scopes', 'user.md')))
+      .toThrow(/memory_intent/);
   });
 
-  it('protects an explicitly trusted project Exec Policy from text-tool mutation', () => {
+  it('protects an explicitly trusted project Exec Policy until the user approves that path', () => {
     const policyPath = path.join(root, '.kodax', 'exec-policy.jsonc');
 
     expect(() => assertTrustedTextMutationPolicy(policyPath, root, [policyPath]))
       .toThrow(/protected KodaX state/i);
+    expect(() => assertTrustedTextMutationPolicy(policyPath, root, [policyPath], false, policyPath))
+      .not.toThrow();
     expect(() => assertTrustedTextMutationPolicy(
       path.join(root, '.kodax', 'config.json'),
       root,

@@ -204,10 +204,14 @@ export function withTextFileMutation<T>(
 ): Promise<T> {
   const request = textFileMutationRequest(filePath, toolName, toolInput, ctx);
   const trustedHost = ctx.trustedTextMutationHost;
+  // A bound host checks the user's per-call approval itself. Without one there is
+  // no approval channel, so Host-loaded code stays refused.
+  const approvedRequest = trustedHost !== undefined ? filePath : undefined;
   assertTrustedTextMutationPolicy(
     filePath,
     ctx.executionCwd ?? ctx.gitRoot ?? process.cwd(),
     [], ctx.resolveShellPermissionMode?.() === 'full-access',
+    approvedRequest,
   );
   if (trustedHost !== undefined) {
     return trustedHost.snapshot({
@@ -220,6 +224,7 @@ export function withTextFileMutation<T>(
         snapshot.canonicalPath,
         ctx.executionCwd ?? ctx.gitRoot ?? process.cwd(),
         [], ctx.resolveShellPermissionMode?.() === 'full-access',
+        approvedRequest,
       );
       return operation({
         state: snapshot.state,

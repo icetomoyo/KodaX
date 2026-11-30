@@ -33,7 +33,10 @@ import {
 import { isNullDevice, parseBashCommand } from './bash-ast.js';
 import { analyzePowerShellMutation } from './powershell-mutation.js';
 import {
+  agentHomeWriteRefusal,
   canonicalizeAgentHomePolicyPath,
+  isAgentHomeHostLoadedTarget,
+  isProtectedAgentHomeMutationTarget,
   isAutoWritableAgentHomePath,
   isProtectedAgentHomeReadTarget,
   isGovernedMemoryMutationTarget,
@@ -1088,6 +1091,23 @@ export function isAlwaysConfirmPath(targetPath: string, projectRoot: string): bo
       message: 'Cannot resolve protected-path policy; confirmation is required.', detail: error });
     return true;
   }
+}
+
+/**
+ * KodaX state that only the user may approve writing: credentials, config,
+ * Exec Policy, Host-loaded code and project `.kodax`. Auto asks the user for
+ * these instead of its reviewer, because a misjudged write leaks a key or runs
+ * code with Host privileges. Memory and live Host state are refused instead.
+ */
+export function isUserOwnedKodaXStatePath(targetPath: string, projectRoot: string): boolean {
+  if (agentHomeWriteRefusal(targetPath) !== undefined) return false;
+  if (isProtectedAgentHomeMutationTarget(targetPath) || isAgentHomeHostLoadedTarget(targetPath)) return true;
+  const projectKodax = path.join(path.resolve(projectRoot), '.kodax');
+  if (isPathInsideDirectory(path.resolve(targetPath), projectKodax)) return true;
+  const canonicalTarget = canonicalizeAgentHomePolicyPath(targetPath);
+  const canonicalKodax = canonicalizeAgentHomePolicyPath(projectKodax);
+  return canonicalTarget === undefined || canonicalKodax === undefined
+    || isPathInsideDirectory(canonicalTarget, canonicalKodax);
 }
 
 /**

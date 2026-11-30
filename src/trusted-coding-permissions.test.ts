@@ -259,6 +259,28 @@ describe('public SDK trusted text permissions', () => {
     await expect(fs.access(other)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it.each([true, undefined] as const)('lets only the host hook approve a direct Auto config write (host=%s)', async (decision) => {
+    const target = path.join(root, 'home', 'config.json');
+    let reviews = 0;
+    const guardrails: ToolGuardrail[] = [{ kind: 'tool', name: 'auto-mode', beforeTool: async () => {
+      reviews += 1;
+      return { action: 'allow' };
+    } }];
+    TextPermissionProvider.responses = [
+      { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
+        { type: 'tool_use', id: 'direct-config', name: 'write', input: { path: target, content: 'config' } } ] },
+      { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' },
+    ];
+    await runKodaX({ provider: 'text-permission-test', reasoningMode: 'off', lsp: false, guardrails,
+      context: { executionCwd: workspace, gitRoot: workspace, skillsPrompt: '', repoIntelligenceMode: 'off',
+        systemPromptOverride: 'Use tools.', resolveShellPermissionMode: () => 'auto' },
+      events: decision === undefined ? undefined : { beforeToolExecute: async () => decision },
+    }, 'Write the config.');
+    expect(reviews).toBe(0);
+    if (decision === true) await expect(fs.readFile(target, 'utf8')).resolves.toBe('config');
+    else await expect(fs.access(target)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('writes Edits paths that need no approval outside the workspace', async () => {
     const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-edits-temp-'));
     try {
@@ -455,6 +477,87 @@ describe('public SDK trusted text permissions', () => {
       await expect(fs.readFile(target, 'utf8')).resolves.toBe('bridged approval');
     },
   );
+
+  /** One Runtime write; the post-Run Memory review makes a second Run per runtime unreliable. */
+  async function runtimeWrite(input: {
+    readonly mode: 'accept-edits' | 'auto' | 'full-access';
+    readonly target: string;
+    readonly answer?: 'allow_once' | 'reject';
+  }): Promise<{ readonly requests: number; readonly reasons: readonly unknown[] }> {
+    TextReviewProvider.decision = 'allow';
+    TextPermissionProvider.responses = [
+      { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
+        { type: 'tool_use', id: 'kodax-state-write', name: 'write', input: { path: input.target, content: input.mode } },
+      ] },
+      { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' },
+    ];
+    const runtime = await createKodaXRuntime({ homeDir: root, sessionsDir: path.join(root, 'sessions'),
+      sharedDaemonHost: true, defaultProvider: 'text-permission-test' });
+    try {
+      const session = await runtime.sessions.create({ projectPath: workspace });
+      await runtime.sessions.updateSettings(session.id, { permissionMode: input.mode, executionCwd: workspace,
+        ...(input.mode === 'auto' ? { autoModeClassifierModel: 'text-review-test:test' } : {}) });
+      const reasons: unknown[] = [];
+      runtime.events.subscribe({ sessionId: session.id, type: 'permission.requested' }, (event) => {
+        const payload = event.payload as { readonly id?: unknown; readonly reason?: unknown };
+        if (typeof payload.id !== 'string') return;
+        reasons.push(payload.reason);
+        void runtime.permissions.respond(payload.id, { type: input.answer ?? 'reject' });
+      });
+      const handle = await runtime.runs.start({ sessionId: session.id, prompt: 'Write the file.',
+        options: { lsp: false, reasoningMode: 'off', context: { executionCwd: workspace, gitRoot: workspace,
+          skillsPrompt: '', repoIntelligenceMode: 'off', systemPromptOverride: 'Use tools.' } } });
+      await handle.result;
+      return { requests: reasons.length, reasons };
+    } finally { await runtime.close(); }
+  }
+
+  it.each([
+    { mode: 'accept-edits', relative: 'memory-scopes/user.md' },
+    { mode: 'full-access', relative: 'runtime/daemon.json' },
+    { mode: 'auto', relative: 'processes/state.json' },
+  ] as const)('refuses $mode writes to $relative without asking anyone', async ({ mode, relative }) => {
+    const target = path.join(root, 'home', relative);
+    const result = await runtimeWrite({ mode, target, answer: 'allow_once' });
+    expect(result.requests).toBe(0);
+    expect(TextReviewProvider.calls).toBe(0);
+    await expect(fs.access(target)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['allow_once', 'reject'] as const)('asks the user instead of the reviewer for an Auto config write (%s)', async (answer) => {
+    const target = path.join(root, 'home', 'config.json');
+    const result = await runtimeWrite({ mode: 'auto', target, answer });
+    expect(result.requests).toBe(1);
+    expect(result.reasons[0]).toEqual(expect.stringContaining('Only you can approve it'));
+    expect(TextReviewProvider.calls).toBe(0);
+    if (answer === 'allow_once') await expect(fs.readFile(target, 'utf8')).resolves.toBe('auto');
+    else await expect(fs.access(target)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['allow_once', 'reject'] as const)('asks before a Full Access write to Host-loaded extensions (%s)', async (answer) => {
+    const target = path.join(root, 'home', 'extensions', 'tool.mjs');
+    const result = await runtimeWrite({ mode: 'full-access', target, answer });
+    expect(result.requests).toBe(1);
+    if (answer === 'allow_once') await expect(fs.readFile(target, 'utf8')).resolves.toBe('full-access');
+    else await expect(fs.access(target)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('writes Full Access config directly', async () => {
+    const target = path.join(root, 'home', 'config.json');
+    const result = await runtimeWrite({ mode: 'full-access', target });
+    expect(result.requests).toBe(0);
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('full-access');
+  });
+
+  it('does not let an approval reach Host-loaded extensions through a workspace link', async () => {
+    const extensions = path.join(root, 'home', 'extensions');
+    await fs.mkdir(extensions, { recursive: true });
+    await fs.symlink(extensions, path.join(workspace, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+    const result = await runtimeWrite({ mode: 'accept-edits', target: path.join(workspace, 'linked', 'tool.mjs'),
+      answer: 'allow_once' });
+    expect(result.requests).toBe(1);
+    await expect(fs.access(path.join(extensions, 'tool.mjs'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 
   it.each(['allow', 'ask'] as const)('enforces actual Runtime reviewer %s on an external write', async (decision) => {
     const target = path.join(root, 'runtime-auto-external.txt');

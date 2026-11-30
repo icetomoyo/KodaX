@@ -3018,6 +3018,11 @@ later runs with Host authority, without a user action.
 - The shell sandbox `denyWrite` list masks both directories, and explicit Agent
   Home write grants to them are refused.
 
+- Superseded in part by ADR-091 (2026-11-30): a text tool write to
+  `extensions/` or `integrations/` now needs the user's approval of that exact
+  path in every mode, Full Access included. `runtime/`, `processes/`,
+  `sandbox-runtime/` and `learned/` are refused in every mode.
+
 Users still install MCP servers and extensions through `kodax mcp add`, the
 integration commands, or a Host UI.
 
