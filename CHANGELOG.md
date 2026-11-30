@@ -6,6 +6,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows sandbox doctor no longer depends on the Host's working folder
+  (Issue 456). An app installed per user under `%LOCALAPPDATA%\Programs`
+  starts in a folder the sandbox account cannot open, so a ready sandbox
+  reported setup required and each setup click asked for UAC again. The
+  launch probe now starts in the shell's own folder. When setup ends with
+  the sandbox still unable to start a process, the result carries `error`
+  and `code: 'launch_probe_failed'`.
+
 ---
 
 ## [0.7.97-rc.7] - 2026-11-30

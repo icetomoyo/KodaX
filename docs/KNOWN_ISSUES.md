@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-11-28_
+_Last Updated: 2026-11-30_
 
 ---
 
@@ -46,6 +46,64 @@ This predates the child contract projection; the eval uses raw per-call usage,
 not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
+
+## Issue 456: The Windows sandbox launch probe fails in the Host's cwd, so a ready sandbox reports setup required and every retry asks for UAC
+
+- Priority: High
+- Status: Resolved
+- Introduced: explicit execution doctor (`doctorSandboxExecution`)
+- Created / Resolved: 2026-11-30 / 2026-11-30
+- Fixed: unreleased (after `v0.7.97-rc.7`)
+- Reported by: KodaX Space (SDK client), on `v0.7.97-rc.6`, ASRT 0.0.65,
+  Windows 11
+
+### Original Problem
+
+KodaX Space installs per user under `%LOCALAPPDATA%\Programs\KodaX Space`,
+and its shortcut starts the app in that folder. In Space the sandbox stayed
+at "setup required", while `kodax sandbox doctor` in a terminal on the same
+machine reported `ready: true`.
+
+`doctorSandboxExecution()` launched its `cmd /d /s /c whoami` probe with
+`cwd = process.cwd()`. `CreateProcessWithLogonW` needs the sandbox account to
+open that folder. `%LOCALAPPDATA%\Programs` does not inherit ACLs, so setup's
+profile read grants never reach the app folders below it. The probe failed
+with `0x8007010B` (the directory name is invalid), and doctor reported
+`setupRequired: true`. The probe's read-only policy gives `cwd` no grant.
+Real shell commands are not affected, because their workspace is a write
+root and gets its grant before launch.
+
+Clicking setup made it worse. A launch-probe failure reinstalls the
+sandbox: one UAC prompt and a new sandbox account each time. The probe
+still failed afterwards. The outcome was `status: 'unavailable'` with no
+`error` or `code`, so the Host could not tell the user why.
+
+### Resolution
+
+- On Windows the probe launches from the shell's own folder
+  (`path.dirname(COMSPEC)`, normally `System32`). The probe has to reach
+  that folder to run `cmd.exe` at all, so it adds no new requirement. The
+  Host's cwd no longer matters. macOS and Linux keep `process.cwd()`.
+- When setup ran but the execution check still fails,
+  `prepareSandboxRuntimeForSetup` / `activateKodaXSandbox` return `error`
+  and a `code`. The code is `launch_probe_failed` when the launch probe
+  failed, otherwise `setup_failed`.
+- Not changed: launch failures are not split into "setup can fix this" and
+  "setup cannot fix this". With the probe in the shell's folder, the
+  reported `0x8007010B` cannot happen unless the shell itself is
+  unreachable. Telling the two cases apart would mean parsing localized
+  error text.
+
+Files changed: `src/sandbox-runtime.ts`, `src/windows-elevated-setup.ts`.
+
+Tests: `src/sandbox-runtime.test.ts` makes the native host launch fail for
+one cwd. With the Host cwd set to that folder, explicit doctor is ready.
+With the shell's folder blocked, setup returns `launch_probe_failed` and the
+error text. On a real Windows 11 machine with a ready sandbox, `kodax
+sandbox doctor` run from `%LOCALAPPDATA%\Programs\Obsidian` reported
+`0x8007010B` before the fix and `ready: true` after it.
+
+See `docs/test-guides/ISSUE_456_v0.7.97_REGRESSION_GUIDE.md`.
 
 ## Issue 454: Inline base64 images in Script tool calls are stored in the session file several times
 
@@ -21248,12 +21306,18 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 324 (47 Open including 1 needs-info, 1 ready, 275 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 325 (47 Open including 1 needs-info, 1 ready, 276 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-11-30: Issue 456
+
+- The Windows sandbox launch probe starts in the shell's folder instead of
+  the Host's cwd, and setup that ends unready returns `error` and `code`
+  (`launch_probe_failed`). Unreleased.
 
 ### 2026-11-28: Review follow-ups for Issues 451, 452, 453 and 454
 

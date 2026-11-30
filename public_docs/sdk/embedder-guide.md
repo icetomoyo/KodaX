@@ -7072,6 +7072,7 @@ account. A failed activation carries `code` next to `error`:
 | `elevation_cancelled` | The user dismissed the UAC prompt. `status` is `cancelled`. |
 | `elevated_step_failed` | An elevated step failed after consent; `error` has the step's output. |
 | `native_artifact_unavailable` | The KodaX native helper or the sandbox runner is missing, or security software removed it. |
+| `launch_probe_failed` | Setup finished, but a sandboxed process still could not start; `error` has the launch failure. |
 | `setup_failed` | Any other failure; read `error`. |
 
 If doctor reports `[windows_setup_interrupted]`, a previous setup stopped
