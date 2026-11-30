@@ -8553,7 +8553,7 @@ like GLM would compact image-heavy Anthropic sessions far too early.
 
 ## ADR-091: KodaX State Writes Fall Into Three Tiers, and Only the User Approves the Middle One
 
-**Status**: Accepted (2026-11-30).
+**Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7.
 
 **Context**: Text tool writes to KodaX's own state followed four unrelated
 rules. Edits asked for `config.json` but Auto let its reviewer approve it.
@@ -8604,7 +8604,7 @@ request names it. A link to that path does not carry the approval.
 
 ## ADR-092: Full Access Asks Before Shell Commands Nobody Can Undo
 
-**Status**: Accepted (2026-11-30).
+**Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7.
 
 **Context**: Full Access ran every shell command with no sandbox and no
 prompt. One mistaken or injected command could wipe the project, the home

@@ -1,10 +1,12 @@
 # KodaX SDK — Product Client and Host Integration
 
 This page describes the current FEATURE_298/299/301/303/304/305/306 development tree, checked against
-package version `0.7.97-rc.6`. The version alone does not claim that all current
+package version `0.7.97-rc.7`. The version alone does not claim that all current
 working-tree changes are already published to npm. Check the installed
 package exports and the connected Host's capabilities when migrating.
-The rc.6 model-turn work budget, size-based image estimates, per-request
+The rc.7 KodaX state write tiers and the Full Access ask before commands
+nobody can undo (ADR-091, ADR-092), the rc.6 model-turn work budget,
+size-based image estimates, per-request
 oversized-frame errors and hashed Script call records (Issues 451-454,
 ADR-088, ADR-089, ADR-090), the rc.5 request image limits and
 rejected-history recovery (Issues 449-450, ADR-087), the rc.4 Windows
@@ -6418,7 +6420,8 @@ engine.
 
 ```text
 Plan mutation ------------------------------------> deny
-Full Access -> Exec Policy -----------------------> one host attempt or deny; never prompt
+Full Access -> Exec Policy -----------------------> one host attempt or deny
+            ` command nobody can undo -----------> user decision for this call
 Edits / Auto -> sandbox
                   | completed --------------------> return silently
                   | started or uncertain --------> return; never replay
@@ -6439,10 +6442,19 @@ single host retry; a tool implementation must never fall through and execute
 the command itself.
 
 Full Access samples the current profile once when each Bash call starts, then
-skips the sandbox, every approval path, and built-in dangerous-command fallbacks.
+skips the sandbox, Exec Policy approval, and built-in dangerous-command fallbacks.
 Explicit `forbidden` rules still block; unmatched commands and
 explicit `allow` rules run directly. An explicit `prompt` rule is rejected
 under Never approval semantics and creates no Runtime permission event.
+
+A command nobody can undo still asks under Full Access (ADR-092, from
+rc.7): recursive deletion of the filesystem or drive root, the home
+directory, the project root or an ancestor, or a path outside the project;
+`mkfs`/`format`; `dd` to a device; and fork bombs. The Runtime raises a
+permission request with a `reason` and no grant suggestions. Saved grants do
+not match it, and the answer covers that one call. The direct SDK entry asks
+`beforeToolExecute` and blocks the call when no hook is set. Routine cleanup
+such as `rm -rf node_modules dist` runs without a request.
 
 Exec Policy denials remain Bash text results, encoded as JSON with `code`,
 `denialSource`, `source`, `sourcePath`, `permissionMode`, `matchedRules`,

@@ -8,6 +8,69 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [0.7.97-rc.7] - 2026-11-30
+
+Seventh release candidate of the v0.7.97 line: permission tiers for KodaX
+state writes and the Full Access ask before commands nobody can undo
+(ADR-091, ADR-092). Memory and live Host state refuse text tool writes in
+every mode. Credentials, config, Exec Policy, the project `.kodax/`,
+extensions and integrations need the user, one call at a time. Full Access
+asks before recursive deletion of the root, home, the project or anything
+outside it, `mkfs`/`format`, `dd` to a device and fork bombs, and the
+model is told so. Edits and Plan permission decisions now authorize the
+exact text write they admit, and `~` and temp aliases resolve the same way
+for the permission check and the file tools. Every v0.7.96 stable and
+v0.7.97-alpha.1 through rc.6 client contract is retained; the direct SDK
+entry now blocks these user-approved writes and commands when no
+`beforeToolExecute` hook is set, and Auto stops on a user prompt for the
+writes. npm publication remains a manual maintainer action.
+
+### Changed
+
+- Text tool writes to KodaX state fall into three tiers (ADR-091). Memory
+  (`memory-scopes/`, `projects/*/memory/`) and live Host state (`runtime/`,
+  `processes/`, `sandbox-runtime/`, `learned/`) are refused in every mode,
+  and the Memory refusal points to `memory_intent`. Credentials
+  (`auth.json`, `mcp-tokens/`, `mcp-clients/`), `config.json`,
+  `exec-policy.jsonc`, `extensions/`, `integrations/` and the project
+  `.kodax/` need the user. Edits and Auto ask one call at a time and offer
+  no grant, and Auto skips its reviewer. Full Access writes them directly
+  except `extensions/` and `integrations/`, and Plan refuses. Every other
+  path is unchanged.
+- Full Access asks before a shell command nobody can undo (ADR-092):
+  recursive deletion of the filesystem or drive root, the home directory,
+  the project root or an ancestor, or a path outside the project; `mkfs`
+  or `format`; `dd` to a device; and fork bombs. The request carries a
+  `reason` and no grant suggestions, saved grants do not match it, and the
+  answer covers that one call. Routine cleanup such as
+  `rm -rf node_modules dist` still runs without a prompt. The coding
+  package exports `detectCatastrophicShellCommand`.
+- The effective-permissions prompt tells the model that Full Access asks
+  before such a command, that it should still run one the task calls for,
+  and that a decline is the user's decision. The REPL, ACP and README mode
+  descriptions match. In a three-model eval, requests to retry a declined
+  deletion fell from 4/9 to 0/9 with no added hesitation on routine
+  cleanup.
+- The direct SDK entry asks `beforeToolExecute` for these writes and
+  commands, and blocks them when no hook is set.
+
+### Fixed
+
+- In Edits, a user-approved write outside the project, and writes to
+  system temp or auto-writable Agent home paths, no longer fail at the text
+  host. Whatever admits the exact call (policy, session grant, host hook or
+  user answer) issues a one-call, one-target receipt, as Auto already did.
+  The Runtime policy no longer skips the outside-project check when a Run
+  has no project root.
+- Plan can write its plan doc and system temp: it issues receipts for the
+  calls its policy admits.
+- `~` and temp aliases (`$TMPDIR`, `%TEMP%`, ...) resolve once for both the
+  permission check and the file tools, so an approved `~/x` no longer lands
+  in `<cwd>/~/x`. The coding package exports the resolver as
+  `resolveToolTargetPath`.
+
+---
+
 ## [0.7.97-rc.6] - 2026-11-29
 
 Sixth release candidate of the v0.7.97 line: the work budget, image token

@@ -719,6 +719,7 @@ matcher 匹配。它适用于同一 Agent Home 下的所有 Run，包括带授�
 用户为交互工作授予的持久授权，因此也会放行任务中的相同调用。需要逐次判断的策略应放在扩展 `tool:before` 中：它在授权匹配之后运行，
 抛错或超时即阻止。它可以返回 `{ decision: 'ask', reason }`，在任何权限模式下请人批准这一次调用，
 包括 Full Access 和已有授权的调用；无人回答时按权限超时拒绝。进程内宿主的 `beforeToolExecute` 不会看到已被授权匹配的调用。
+**逐次批准的请求。** 以下调用发出带 `reason` 的权限请求，不附授权建议，已有授权不放行，回答只覆盖这一次调用（rc.7 起）：需要用户批准的 KodaX 状态写入（凭据、`config.json`、执行策略、项目 `.kodax/`、`extensions/`、`integrations/`，ADR-091），以及 Full Access 下无法撤销的 Shell 命令（递归删除根目录、主目录、项目根或其上级、项目外路径；`mkfs`/`format`；`dd` 写设备；fork 炸弹，ADR-092）。直接 SDK 入口把它们交给 `beforeToolExecute`，没有钩子时拦截。
 宿主可用 `permissions.listGrants` 和 `revokeGrant` 查看与撤销授权。
 
 **每个交互都要结算。** 无人值守客户端必须回答或拒绝每个 Interaction。

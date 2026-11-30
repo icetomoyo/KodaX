@@ -57,10 +57,68 @@ on one commit.
   checks its sha256 and audits the sidecars. The tree must be clean, untracked
   files included, and unknown arguments are refused.
 
+## v0.7.97-rc.7 release preparation
+
+Release state: `v0.7.97-rc.7` is a candidate awaiting the publishing
+dispatch. npm publication has not occurred. The candidate is the seventh
+release candidate of the v0.7.97 line: permission tiers for KodaX state
+writes and the Full Access ask before commands nobody can undo (ADR-091,
+ADR-092). Text tool writes to Memory and live Host state are refused in
+every mode. Writes to credentials, `config.json`, Exec Policy,
+`extensions/`, `integrations/` and the project `.kodax/` need the user:
+Edits and Auto ask one call at a time and offer no grant, Auto skips its
+reviewer, Full Access writes them directly except `extensions/` and
+`integrations/`, and Plan refuses. Full Access asks before recursive
+deletion of the root, home, the project root or an ancestor, or a path
+outside the project; `mkfs`/`format`; `dd` to a device; and fork bombs.
+The request carries a `reason` and no grant suggestions, saved grants do
+not match it, and the answer covers that one call. The effective-permissions
+prompt says so; `tests/full-access-catastrophic-guidance.eval.ts` (89
+calls across glm-5.3-flash, deepseek-flash and kimi-for-coding) found no
+hesitation on routine cleanup and cut retry requests after a decline from
+4/9 to 0/9. Edits and Plan permission decisions issue the one-call text
+write receipt Auto already issued, and `~` and temp aliases resolve once
+for the permission check and the file tools. Every v0.7.96 stable and
+v0.7.97-alpha.1 through rc.6 client contract is retained; the direct SDK
+entry now blocks these writes and commands when no `beforeToolExecute`
+hook is set, and Auto stops on a user prompt for the writes.
+
+The CI/Release in-place upgrade gates now pin the published
+`0.7.97-rc.6` tarball (published 2026-11-29T01:20:35.517Z; registry
+dist.integrity sha512-QAUc9sph…vnQ== packs to the same bytes as the
+kodax-ai-kodax-0.7.97-rc.6.tgz asset of the v0.7.97-rc.6 GitHub
+Release, sha256 82a2f7a0…ac22e9). Run that fixture locally with Windows
+`tar.exe` ahead of Git's GNU `tar` on `PATH`.
+
+Local candidate validation on Windows with Node 22.23.1: full build
+(after the version bump, so `dist` carries 0.7.97-rc.7; the CLI bundle is
+5,200,290 bytes, 51,806 bytes under the ADR-086 tripwire), source and
+test typechecks, `tests/release-workflow.test.ts` and the npm pack
+inventory checks, the fast tier (3,860 passed, 60 skipped), the unit tier
+(14,337 passed, 8 skipped), the contract tier (1,058 passed),
+`test:bundle` (110 passed), `test:host-cutover` (3 passed) and the real
+published rc.6 Host in-place upgrade against the integrity-pinned public
+tarball (1 passed). The release archive work-mode gate needs a built
+archive and runs in the Release build jobs; bun is not installed on this
+workstation, so it was not reproduced locally.
+
+This release follows the single publishing dispatch described under
+[Current release execution](#current-release-execution): `target=all`
+with `release_tag=v0.7.97-rc.7` runs Full CI, all five archive builds
+and the npm package gates, then creates the tag at the dispatched
+commit and the GitHub pre-release from that run's artifacts.
+Cross-platform manual acceptance, installed Space/SDK acceptance, the
+Space dependency bump and npm publication remain separate maintainer
+steps.
+
 ## v0.7.97-rc.6 release preparation
 
-Release state: `v0.7.97-rc.6` is a candidate awaiting the publishing
-dispatch. npm publication has not occurred. The candidate is the sixth
+Release state: `v0.7.97-rc.6` was published on 2026-11-28 as a GitHub
+prerelease from run 46170906954 at `e8c7da42f` (every job green on that
+dispatch's first attempt; 13 assets) and to npm on 2026-11-29T01:20:35Z
+(dist-tag `rc`). The universal npm tarball asset is
+`kodax-ai-kodax-0.7.97-rc.6.tgz`, sha256 `82a2f7a0…ac22e9`. The candidate
+was the sixth
 release candidate of the v0.7.97 line: the work budget, image token
 estimates, oversized daemon frames and Script call records (Issues 451-454,
 ADR-088, ADR-089, ADR-090). The AMA work budget counts model turns of the
