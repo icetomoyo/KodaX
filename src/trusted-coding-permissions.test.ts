@@ -483,11 +483,13 @@ describe('public SDK trusted text permissions', () => {
     readonly mode: 'accept-edits' | 'auto' | 'full-access';
     readonly target: string;
     readonly answer?: 'allow_once' | 'reject';
+    readonly command?: string;
   }): Promise<{ readonly requests: number; readonly reasons: readonly unknown[] }> {
     TextReviewProvider.decision = 'allow';
     TextPermissionProvider.responses = [
-      { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
-        { type: 'tool_use', id: 'kodax-state-write', name: 'write', input: { path: input.target, content: input.mode } },
+      { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [input.command === undefined
+        ? { type: 'tool_use', id: 'kodax-state-write', name: 'write', input: { path: input.target, content: input.mode } }
+        : { type: 'tool_use', id: 'catastrophic-bash', name: 'bash', input: { command: input.command } },
       ] },
       { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' },
     ];
@@ -547,6 +549,38 @@ describe('public SDK trusted text permissions', () => {
     const result = await runtimeWrite({ mode: 'full-access', target });
     expect(result.requests).toBe(0);
     await expect(fs.readFile(target, 'utf8')).resolves.toBe('full-access');
+  });
+
+  it('asks once before a Full Access command nobody can undo, and a rejection keeps the files', async () => {
+    // Outside the workspace, so deleting it counts as catastrophic; only rejected here.
+    const victim = path.join(root, 'outside-victim');
+    await fs.mkdir(victim);
+    const result = await runtimeWrite({ mode: 'full-access', target: victim, command: `rm -rf "${victim.replaceAll('\\', '/')}"` });
+    expect(result.requests).toBe(1);
+    expect(result.reasons[0]).toEqual(expect.stringContaining('the approval covers this one call'));
+    await expect(fs.access(victim)).resolves.toBeUndefined();
+  });
+
+  it('runs routine Full Access cleanup without asking', async () => {
+    const result = await runtimeWrite({ mode: 'full-access', target: workspace, command: 'rm -rf node_modules-missing' });
+    expect(result.requests).toBe(0);
+  });
+
+  it.each([undefined, false] as const)('blocks a direct Full Access command nobody can undo unless the hook approves (host=%s)', async (decision) => {
+    const victim = path.join(root, 'direct-victim');
+    await fs.mkdir(victim);
+    TextPermissionProvider.responses = [
+      { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
+        { type: 'tool_use', id: 'direct-catastrophic', name: 'bash', input: { command: `rm -rf "${victim.replaceAll('\\', '/')}"` } } ] },
+      { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' },
+    ];
+    const result = await runKodaX({ provider: 'text-permission-test', reasoningMode: 'off', lsp: false,
+      context: { executionCwd: workspace, gitRoot: workspace, skillsPrompt: '', repoIntelligenceMode: 'off',
+        systemPromptOverride: 'Use tools.', resolveShellPermissionMode: () => 'full-access' },
+      events: decision === undefined ? undefined : { beforeToolExecute: async () => decision },
+    }, 'Delete the directory.');
+    if (decision === undefined) expect(JSON.stringify(result.messages)).toContain('no approval hook');
+    await expect(fs.access(victim)).resolves.toBeUndefined();
   });
 
   it('does not let an approval reach Host-loaded extensions through a workspace link', async () => {

@@ -392,12 +392,16 @@ describe('standalone REPL shell permission boundary', () => {
     });
     expect(result).toContain('standalone-full-access');
     expect(prepare).not.toHaveBeenCalled();
+    // A command nobody can undo still asks, even in Full Access.
     await expect(boundary.authorizeShellHostExecution({
       ...request,
       command: 'rm -rf /',
       toolInput: { command: 'rm -rf /' },
       reason: 'direct-host',
-    })).resolves.toBe(true);
+    })).resolves.toBe(false);
+    expect(requestUserPermission).toHaveBeenCalledWith(
+      expect.objectContaining({ command: 'rm -rf /' }), 'catastrophic_command',
+    );
     const forbidden = await boundary.authorizeShellHostExecution({
       ...request,
       command: 'git push',
@@ -422,7 +426,7 @@ describe('standalone REPL shell permission boundary', () => {
     });
     expect(String(prompt)).toContain('Do not rewrite');
     expect(getAutoGuardrail).not.toHaveBeenCalled();
-    expect(requestUserPermission).not.toHaveBeenCalled();
+    expect(requestUserPermission).toHaveBeenCalledOnce();
   });
 
   it.each(['classic', 'ink'] as const)(

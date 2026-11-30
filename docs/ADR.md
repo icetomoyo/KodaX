@@ -8601,3 +8601,57 @@ request names it. A link to that path does not carry the approval.
   extensions and had no way to approve it.
 - **Let Full Access write extensions directly.** One injected instruction would
   install code that runs with Host authority on the next start.
+
+## ADR-092: Full Access Asks Before Shell Commands Nobody Can Undo
+
+**Status**: Accepted (2026-11-30).
+
+**Context**: Full Access ran every shell command with no sandbox and no
+prompt. One mistaken or injected command could wipe the project, the home
+directory or a disk. Claude Code still asks for such commands in its most
+permissive mode, and users expected the same here.
+
+**Decision**: under Full Access, a narrow set of commands that cannot be undone
+asks the user first.
+
+- Recursive deletion (`rm -r`, `Remove-Item -Recurse`, `rd /s`) whose target is
+  the filesystem root, a drive root, the home directory, the project root or an
+  ancestor of it, or anything outside the project. A glob that selects
+  everything (`*`, `./*`) counts as its directory.
+- `mkfs` and `format`, `dd` to a device, and fork bombs.
+
+The approval covers this one call. These calls skip saved grants and offer no
+new grant.
+
+Routine cleanup keeps running without a prompt: `rm -rf node_modules dist`,
+narrow globs such as `*.log`, and paths under the system temp directory.
+
+Each Full Access entry handles it the same way:
+
+- The runtime routes the call to the user approval channel.
+- The standalone REPL asks at the direct-host shell boundary.
+- The direct SDK entry asks its `beforeToolExecute` hook. With no hook, it
+  blocks the call and tells the model to report its intent instead.
+
+`packages/coding` exports one detector, `detectCatastrophicShellCommand`, that
+reuses the Auto denylist checks. All three entries call it.
+
+**Consequences**:
+
+- A Full Access run with no client attached ends at the permission timeout on
+  these commands, as Edits already does for its prompts.
+- The detector reads the command text. It does not see targets hidden behind
+  shell variables, `bash -c` or `sudo`, so it is a guard against mistakes, not
+  a security boundary.
+- The Full Access description in the system prompt still says it runs without
+  approval prompts. Changing that text needs its own prompt eval.
+
+**Rejected alternatives**:
+
+- **Ask for every destructive command, including `git push --force` and
+  `git reset --hard`.** These are common in normal work, and a frequent prompt
+  defeats the point of Full Access.
+- **Refuse these commands outright.** The user sometimes means them, and a
+  refusal with no way to approve blocks normal use.
+- **Route them through an Exec Policy prompt rule.** Under the direct-host
+  boundary a prompt rule is blocked, so it would refuse instead of asking.

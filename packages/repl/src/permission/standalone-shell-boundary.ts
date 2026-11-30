@@ -7,6 +7,7 @@ import type {
   ToolGuardrail,
 } from '@kodax-ai/agent';
 import {
+  detectCatastrophicShellCommand,
   evaluateShellExecPolicy,
   formatExecPolicyConfigurationError,
   formatExecPolicyRejection,
@@ -24,7 +25,7 @@ import {
 } from '@kodax-ai/coding';
 import type { PermissionMode } from './types.js';
 
-export type StandaloneShellPermissionReason = 'exec_policy_prompt' | 'mode_boundary';
+export type StandaloneShellPermissionReason = 'exec_policy_prompt' | 'mode_boundary' | 'catastrophic_command';
 
 export interface StandaloneExecPolicyOptions {
   readonly adminRules?: readonly ExecPolicyRuleInput[];
@@ -125,7 +126,13 @@ export function createStandaloneShellPermissionBoundary(
       return formatExecPolicyRejection(evaluation, mode);
     }
 
-    if (request.reason === 'direct-host') return true;
+    if (request.reason === 'direct-host') {
+      // Full Access still asks before a command nobody can undo.
+      const catastrophic = detectCatastrophicShellCommand(
+        request.command, options.projectRoot ?? request.cwd, request.cwd,
+      );
+      return catastrophic === undefined ? true : options.requestUserPermission(request, 'catastrophic_command');
+    }
     if (mode === 'accept-edits') {
       return options.requestUserPermission(request, 'mode_boundary');
     }

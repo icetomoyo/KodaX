@@ -30,6 +30,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { getAgentConfigHome, isPathInsideDirectory, resolveExecutionPath } from '@kodax-ai/agent';
 import type { RunnerToolCall } from '@kodax-ai/agent';
@@ -591,6 +592,62 @@ function checkUserKodaxBashWrite(
     }
   }
   return MISS;
+}
+
+// ============== Catastrophic commands (Full Access asks first) ==============
+
+const GLOB_SEGMENT = /[*?[\]{}]/;
+const SELECTS_EVERYTHING = /^[.*]*\*[.*]*$/;
+const HOME_VARIABLE = /^(?:\$HOME|\$\{HOME\}|\$env:USERPROFILE|%USERPROFILE%)(?=$|[\\/])/i;
+
+function strictlyInside(target: string, directory: string): boolean {
+  return isPathInsideDirectory(target, directory) && !isPathInsideDirectory(directory, target);
+}
+
+/**
+ * Whether a recursive removal of `target` destroys more than disposable work:
+ * the project root, an ancestor, the home or a drive root, everything in the
+ * project, or anything outside the project. System temp stays disposable.
+ */
+function removalIsCatastrophic(target: string, projectRoot: string, executionCwd: string): boolean {
+  const expanded = target.replace(HOME_VARIABLE, os.homedir());
+  // Another variable's value is unknown here; ordinary scripts use them for build dirs.
+  if (expanded.includes('$') || expanded.includes('%')) return false;
+  const resolved = resolveExecutionPath(expanded, executionCwd);
+  const temp = os.tmpdir();
+  // Removing a whole directory, or everything in it.
+  const destroysDirectory = (directory: string): boolean => isPathInsideDirectory(projectRoot, directory)
+    || (!strictlyInside(directory, projectRoot) && !strictlyInside(directory, temp));
+  const parsed = path.parse(resolved);
+  const segments = resolved.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+  const firstGlob = segments.findIndex((segment) => GLOB_SEGMENT.test(segment));
+  if (firstGlob < 0) return destroysDirectory(resolved);
+  const staticRoot = path.join(parsed.root, ...segments.slice(0, firstGlob));
+  const selectsEverything = firstGlob < segments.length - 1 || SELECTS_EVERYTHING.test(segments[firstGlob]!);
+  if (selectsEverything) return destroysDirectory(staticRoot);
+  // A narrower pattern such as `*.log` is routine inside the project or temp.
+  return !isPathInsideDirectory(staticRoot, projectRoot) && !isPathInsideDirectory(staticRoot, temp);
+}
+
+/**
+ * The reason a shell command can do damage nobody can undo, or undefined.
+ * Full Access asks the user before running one. The list stays narrow so
+ * routine cleanup such as `rm -rf node_modules` never asks.
+ */
+export function detectCatastrophicShellCommand(
+  command: string,
+  projectRoot: string,
+  executionCwd = projectRoot,
+): string | undefined {
+  for (const check of [checkRmRfRoot, checkMkfsOrFormat, checkDdDiskWrite, checkForkBomb]) {
+    const result = check(command);
+    if (result.denied) return result.reason;
+  }
+  const target = recursiveRemovalTargets(command)
+    .find((candidate) => removalIsCatastrophic(candidate, projectRoot, executionCwd));
+  return target === undefined
+    ? undefined
+    : `Recursive deletion of \`${target}\` reaches the project root, the home directory or files outside the project, and cannot be undone.`;
 }
 
 // ============== Public entrypoint ==============

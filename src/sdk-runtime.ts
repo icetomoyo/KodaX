@@ -284,6 +284,7 @@ import {
   planGoalTransition,
   resolveToolTargetPath,
   agentHomeWriteRefusal,
+  detectCatastrophicShellCommand,
   isAgentHomeHostLoadedTarget,
   isUserOwnedKodaXStatePath,
 } from "@kodax-ai/coding";
@@ -21823,6 +21824,15 @@ function wrapKodaXEvents(input: {
       const permissionMode = replApi.normalizePermissionMode(record.permissionMode);
       const kodaxState = classifyRuntimeKodaXStateWrite(record, tool, toolInput);
       if (kodaxState.refusal !== undefined) return kodaxState.refusal;
+      const catastrophic = permissionMode === "full-access"
+        ? runtimeCatastrophicShellCommand(record, tool, toolInput)
+        : undefined;
+      // Only the user approves these, one call at a time.
+      const oneCallReason = kodaxState.userOwned
+        ? KODAX_STATE_APPROVAL_REASON
+        : catastrophic === undefined
+          ? undefined
+          : `${catastrophic} Full Access still asks before running it, and the approval covers this one call.`;
       if (permissionMode === "full-access" && !forcedPermission) {
         const fullAccessDecision = resolveRuntimePermissionPolicy(
           record,
@@ -21830,8 +21840,8 @@ function wrapKodaXEvents(input: {
           toolInput,
         );
         if (fullAccessDecision !== undefined) return fullAccessDecision;
-        // `undefined` in Full Access is reachable only for an explicit policy
-        // prompt or a write to Host-loaded code; both fall through to the user.
+        // `undefined` in Full Access is reachable only for a write to
+        // Host-loaded code or a command nobody can undo; both go to the user.
       }
       const autoGuardrail = getRuntimeAutoModeGuardrail(record);
       // Auto asks the user, not its reviewer, about KodaX state only the user
@@ -21898,10 +21908,9 @@ function wrapKodaXEvents(input: {
           return planDecision;
       }
       const shellPermission = runtimeShellPermissionIdentity(record);
-      // A user-owned KodaX state write is approved one call at a time, so no
-      // standing grant admits it.
+      // A one-call approval never comes from a standing grant.
       if (
-        !kodaxState.userOwned &&
+        oneCallReason === undefined &&
         permissions.isGranted(
           meta?.sessionId ?? record.sessionId,
           tool,
@@ -21933,8 +21942,7 @@ function wrapKodaXEvents(input: {
       }
       // A reason makes the request one-call only: it offers no grant.
       const decision = await authorizeTrackedPermission(
-        tool, toolInput, meta, shellPermission,
-        kodaxState.userOwned ? KODAX_STATE_APPROVAL_REASON : undefined,
+        tool, toolInput, meta, shellPermission, oneCallReason,
       );
       if (decision === true && exactCallKey !== undefined) approvedAtAdmission.add(exactCallKey);
       return admit(decision);
@@ -25914,6 +25922,18 @@ function classifyRuntimeKodaXStateWrite(
   return { userOwned: isUserOwnedKodaXStatePath(target, projectRoot) };
 }
 
+/** Why a bash call can do damage nobody can undo, or undefined. */
+function runtimeCatastrophicShellCommand(
+  record: RuntimeRunRecord,
+  tool: string,
+  input: Readonly<Record<string, unknown>>,
+): string | undefined {
+  if (tool !== "bash" || typeof input.command !== "string") return undefined;
+  const executionCwd = resolveRuntimeExecutionCwd(record);
+  const projectRoot = path.resolve(record.start?.options.context?.gitRoot ?? executionCwd);
+  return detectCatastrophicShellCommand(input.command, projectRoot, executionCwd);
+}
+
 function runtimeShellPermissionIdentity(
   record: RuntimeRunRecord,
 ):
@@ -26441,6 +26461,8 @@ function resolveRuntimePermissionPolicy(
     if (target !== undefined && isAgentHomeHostLoadedTarget(target, resolveRuntimeExecutionCwd(record))) {
       return undefined;
     }
+    // A command nobody can undo asks the user even here.
+    if (runtimeCatastrophicShellCommand(record, tool, input) !== undefined) return undefined;
     // Bash snapshots Full Access at call entry and routes directly to host
     // policy without invoking the sandbox adapter.
     return true;

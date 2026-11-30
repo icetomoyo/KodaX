@@ -1394,6 +1394,7 @@ export { bashSignalCollector } from './guardrails/auto-mode/bash-signals.js';
 export { fileSignalCollector } from './guardrails/auto-mode/file-signals.js';
 export {
   checkAbsoluteDeny,
+  detectCatastrophicShellCommand,
   type AbsoluteDenyCheck,
   type AbsoluteDenyResult,
   type AbsoluteDenyMatch,

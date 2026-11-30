@@ -2,6 +2,7 @@ import {
   KodaXClient as CodingKodaXClient,
   agentHomeWriteRefusal,
   assertTrustedTextMutationPolicy,
+  detectCatastrophicShellCommand,
   isAgentHomeHostLoadedTarget,
   isAlwaysConfirmPath,
   isUserOwnedKodaXStatePath,
@@ -60,6 +61,13 @@ function withDirectTextApprovals<TOptions extends KodaXOptions>(
     if (mode === 'full-access') return isAgentHomeHostLoadedTarget(target, executionCwd);
     return mode !== 'plan' && isUserOwnedKodaXStatePath(target, workspaceRoot);
   };
+  // Full Access still needs the user for a command nobody can undo.
+  const catastrophicCommand = (name: string, input: Record<string, unknown>): string | undefined => (
+    name === 'bash' && typeof input.command === 'string'
+      && options.context?.resolveShellPermissionMode?.() === 'full-access'
+      ? detectCatastrophicShellCommand(input.command, workspaceRoot, executionCwd)
+      : undefined
+  );
   const reviewedCalls = new Map<string, KodaXTrustedTextToolCall>();
   return {
     ...options,
@@ -105,6 +113,12 @@ function withDirectTextApprovals<TOptions extends KodaXOptions>(
         }
         if (userApproval && decision === undefined) {
           return `[Blocked] ${String(input.path)} is KodaX state only the user may approve, and this entry has no approval hook to ask them. Tell the user what should change instead.`;
+        }
+        const catastrophic = catastrophicCommand(name, input);
+        if (catastrophic !== undefined && decision !== true) {
+          return decision === undefined
+            ? `[Blocked] ${catastrophic} Full Access still needs the user for it, and this entry has no approval hook to ask them. Tell the user what you intended instead.`
+            : decision;
         }
         return decision ?? true;
       },
