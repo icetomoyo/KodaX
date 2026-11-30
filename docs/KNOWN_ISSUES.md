@@ -47,13 +47,79 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 457: Host-owned A2A serving holds KodaX at "Initializing Agent connections" until startup times out
+
+- Priority: High
+- Status: Resolved
+- Introduced: FEATURE_298 T21 (A2A serving inside the Host)
+- Created / Resolved: 2026-11-30 / 2026-11-30
+- Fixed: `v0.7.97-rc.7`
+- Reported by: a CLI user, on `v0.7.97-rc.5` and `rc.6`, Windows; beta.11
+  started normally
+
+### Original Problem
+
+The user's `a2a.json` had no outbound Agents. It only served one local
+Agent from the Host (`server.listen` on `127.0.0.1:8893`, task store
+`~/.kodax/a2a/tasks`), which had been used for many test dialogs. KodaX
+stayed at "Initializing Agent connections" until the 60-second startup
+timeout. Starting it again usually worked.
+
+Every Host start mints a new runtime id, so every unfinished A2A task
+belongs to an earlier Host. `recover()` failed those tasks one at a time,
+and each failure rewrote the whole `tasks.json` twice (save, then prune).
+With a large task file this ran past the startup timeout. The attempt
+that timed out had already failed and saved some tasks, so the next start
+had less to do.
+
+Serving also decided whether the Host started at all. A busy port, a task
+store locked by `kodax a2a serve`, an unreadable `tasks.json` or a broken
+Agent binding failed Host startup, so KodaX could not start until the user
+fixed `a2a.json` by hand. Outbound Card discovery waited on DNS and remote
+Agents before the Host became ready.
+
+### Resolution
+
+- Recovery fails all interrupted tasks with one task-file write
+  (`A2AServerTaskStore.saveMany`), then prunes once per principal.
+- Serving runs under a supervisor (`src/a2a/serving-supervisor.ts`). Host
+  startup waits at most 3 seconds for the first attempt. A failure keeps
+  the Host usable and becomes the `a2a` integration diagnostic
+  (`code: 'activation-failed'`). The supervisor retries after 30 s, 60 s,
+  120 s, then every 5 minutes, and at once when `a2a.json` changes.
+- The message names the cause and the fix. For a busy port it names
+  `server.listen.port` in `a2a.json`, offers a nearby free port, and says
+  the user can ask KodaX to change it; the new port applies without a
+  restart. KodaX does not move to another port by itself, because clients
+  call the configured address.
+- The REPL prints the message before the prompt, and `/status` lists it
+  as a notice.
+- Outbound Agent reconciliation finishes in the background. A failure is
+  reported and the Host keeps working.
+- Not changed: a corrupt `tasks.json` is not renamed automatically. The
+  message tells the user to rename it, or to ask KodaX to.
+
+Files changed: `src/a2a/task-store.ts`, `src/a2a/server.ts`,
+`src/a2a/serving-supervisor.ts`, `src/kodax_cli.ts`,
+`packages/repl/src/commands/types.ts`,
+`packages/repl/src/interactive/commands.ts`.
+
+Tests: `src/a2a/a2a.test.ts` restarts over 30 interrupted tasks and
+expects two task-file writes. `src/a2a/serving-supervisor.test.ts` covers
+the messages, backoff, retry on config change and the startup wait.
+`src/kodax_cli.daemon-smoke.test.ts` starts a real Host while the
+configured port is held. The Host becomes ready, reports the port, and
+serves the Card once `a2a.json` names a free port.
+
+See ADR-093 and `docs/test-guides/ISSUE_457_v0.7.97_REGRESSION_GUIDE.md`.
+
 ## Issue 456: The Windows sandbox launch probe fails in the Host's cwd, so a ready sandbox reports setup required and every retry asks for UAC
 
 - Priority: High
 - Status: Resolved
 - Introduced: explicit execution doctor (`doctorSandboxExecution`)
 - Created / Resolved: 2026-11-30 / 2026-11-30
-- Fixed: unreleased (after `v0.7.97-rc.7`)
+- Fixed: `v0.7.97-rc.7`
 - Reported by: KodaX Space (SDK client), on `v0.7.97-rc.6`, ASRT 0.0.65,
   Windows 11
 
@@ -5512,6 +5578,8 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 457 | High | Resolved | Host-owned A2A serving holds KodaX at "Initializing Agent connections" until startup times out | FEATURE_298 T21 (A2A serving inside the Host) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
+| 456 | High | Resolved | The Windows sandbox launch probe fails in the Host's cwd, so a ready sandbox reports setup required and every retry asks for UAC | explicit execution doctor (`doctorSandboxExecution`) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
 | 454 | Medium | Resolved | Inline base64 images in Script tool calls are stored in the session file several times | Script cell records | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
 | 453 | High | Resolved | One oversized `run.await` result makes the client reconnect forever, and every session stays at "preparing" | Run results copying all Session extension records | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
 | 452 | Medium | Resolved | Image token estimates are a flat 1500, and the auto-compaction notice shows only the size before | flat image estimate | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
@@ -21306,18 +21374,24 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 325 (47 Open including 1 needs-info, 1 ready, 276 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 326 (47 Open including 1 needs-info, 1 ready, 277 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
 
+### 2026-11-30: Issue 457
+
+- A2A serving no longer holds Host startup: recovery writes the task file
+  once, startup waits at most 3 seconds for A2A, and a serving failure is
+  shown with its fix and retried (ADR-093). Ships in `v0.7.97-rc.7`.
+
 ### 2026-11-30: Issue 456
 
 - The Windows sandbox launch probe starts in the shell's folder instead of
   the Host's cwd, and setup that ends unready returns `error` and `code`
-  (`launch_probe_failed`). Unreleased.
+  (`launch_probe_failed`). Ships in `v0.7.97-rc.7`.
 
 ### 2026-11-28: Review follow-ups for Issues 451, 452, 453 and 454
 

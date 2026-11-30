@@ -110,6 +110,17 @@ replaces each short component of an existing entry that is not a link
 with its long name, and the host still refuses any short component that
 reaches it. Re-run CI on the fix commit before the publishing dispatch.
 
+Two fixes landed after the release commit and ship in this candidate.
+Issue 456: the Windows sandbox launch probe starts in the shell's folder,
+so a per-user install no longer reports setup required. Issue 457
+(ADR-093): A2A serving and outbound Agents no longer decide whether the
+Host starts. A user on rc.5 and rc.6 hung at "Initializing Agent
+connections" because restart recovery rewrote a large `tasks.json` twice
+per interrupted task. Recovery now writes once, startup waits at most 3
+seconds for A2A, and a serving failure is shown with its fix and retried.
+A user who cannot upgrade yet can rename `tasks.json` in the A2A task
+store, or start KodaX a second time.
+
 This release follows the single publishing dispatch described under
 [Current release execution](#current-release-execution): `target=all`
 with `release_tag=v0.7.97-rc.7` runs Full CI, all five archive builds

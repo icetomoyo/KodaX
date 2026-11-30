@@ -1056,6 +1056,13 @@ obsolete cleanup runs after the serialized registration mutation lane. Daemon
 auto-start retains ownership of startup children until readiness and terminates
 abandoned children on timeout or cancellation.
 
+A2A never decides whether the Host starts (ADR-093). Host-owned serving runs
+under `src/a2a/serving-supervisor.ts`: startup waits at most 3 seconds for the
+first attempt, a failure becomes the `a2a` integration diagnostic
+(`activation-failed`) with the cause and the fix, and serving retries on a
+backoff and at once when `a2a.json` changes. Outbound reconciliation finishes in
+the background.
+
 ## 10. Governed Memory Runtime
 
 FEATURE_260 adds a thin experimental Memory Agent without creating a second

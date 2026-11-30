@@ -136,6 +136,23 @@ function closeNodeServer(server: Server): Promise<void> {
   });
 }
 
+/** @internal A nearby port that accepts a listener right now, offered when the configured port is busy. */
+export async function findFreeA2AListenerPort(hostname: string, busyPort: number): Promise<number | undefined> {
+  for (let port = busyPort + 1; port <= Math.min(busyPort + 20, 65_535); port += 1) {
+    if (FETCH_BLOCKED_PORTS.has(port)) continue;
+    const probe = createServer();
+    try {
+      await listenNodeServer(probe, port, hostname);
+    } catch {
+      // This port is taken too; the next candidate is probed.
+      continue;
+    }
+    await closeNodeServer(probe);
+    return port;
+  }
+  return undefined;
+}
+
 function nowIso(now: () => Date): string {
   return now().toISOString();
 }
@@ -1463,17 +1480,36 @@ class KodaXA2AServerRuntime implements KodaXA2AServer {
     if (this.#closed) return;
     const record = this.#store.get(taskId);
     if (!record || TERMINAL_STATES.has(record.task.status.state)) return;
-    const statusMessage = agentMessage(taskId, record.contextId, message);
+    this.#store.save(this.failedRecord(record, message));
+    this.#runtimeSubscriptions.get(taskId)?.close();
+    this.#runtimeSubscriptions.delete(taskId);
+    this.pruneRetained(record.principalKey, options);
+  }
+
+  private failedRecord(record: A2AServerTaskRecord, message: string): A2AServerTaskRecord {
+    const statusMessage = agentMessage(record.taskId, record.contextId, message);
     const { pendingUserInput: _pending, ...withoutPending } = record;
-    this.#store.save({
+    return {
       ...withoutPending,
       task: { ...record.task, status: { state: 'TASK_STATE_FAILED', message: statusMessage, timestamp: nowIso(this.#now) } },
       updatedAt: nowIso(this.#now),
       eventSeq: record.eventSeq + 1,
-    });
-    this.#runtimeSubscriptions.get(taskId)?.close();
-    this.#runtimeSubscriptions.delete(taskId);
-    this.pruneRetained(record.principalKey, options);
+    };
+  }
+
+  /**
+   * A Host restart mints a new Runtime identity, so every unfinished task of
+   * the previous Host fails here. One write for the whole batch keeps a large
+   * task file from delaying serving by one full rewrite per task.
+   */
+  private failInterruptedTasks(records: readonly A2AServerTaskRecord[], options: PreparedA2AServerOptions): void {
+    if (records.length === 0) return;
+    this.#store.saveMany(records.map((record) => (
+      this.failedRecord(record, 'Runtime execution was interrupted before A2A recovery.')
+    )));
+    for (const principal of new Set(records.map((record) => record.principalKey))) {
+      this.pruneRetained(principal, options);
+    }
   }
 
   private pruneRetained(principal: string, options: PreparedA2AServerOptions): void {
@@ -1727,13 +1763,14 @@ class KodaXA2AServerRuntime implements KodaXA2AServer {
 
   private async recover(): Promise<void> {
     const options = this.options;
-    for (const record of this.#store.all()) {
-      if (TERMINAL_STATES.has(record.task.status.state)) continue;
+    const unfinished = this.#store.all().filter((record) => !TERMINAL_STATES.has(record.task.status.state));
+    const interrupted = (record: A2AServerTaskRecord): boolean => (
+      record.runIds.at(-1) === undefined || record.runtimeIdentity !== options.runtime.identity.runtimeId
+    );
+    this.failInterruptedTasks(unfinished.filter(interrupted), options);
+    for (const record of unfinished) {
       const runId = record.runIds.at(-1);
-      if (!runId || record.runtimeIdentity !== options.runtime.identity.runtimeId) {
-        this.failTask(record.taskId, 'Runtime execution was interrupted before A2A recovery.', options);
-        continue;
-      }
+      if (!runId || interrupted(record)) continue;
       try {
         const status = await options.runtime.runs.get(runId);
         if (isLiveRunPhase(status.phase)) {
@@ -1838,12 +1875,24 @@ async function prepareExecution(options: A2AServerOptions): Promise<PreparedA2AE
 /** Prepare an immutable Runtime execution binding before exposing an A2A handler. */
 export async function prepareKodaXA2AServer(options: A2AServerOptions, dependencies = defaultDependencies): Promise<KodaXA2AServer> {
   const preparedExecution = await prepareExecution(options);
+  let server: KodaXA2AServerRuntime | undefined;
   try {
-    const server = new KodaXA2AServerRuntime({ ...options, preparedExecution }, dependencies);
+    server = new KodaXA2AServerRuntime({ ...options, preparedExecution }, dependencies);
     await server.whenReady();
     return server;
   } catch (error: unknown) {
-    await preparedExecution.close();
+    // A failed recovery must release the store lock (closing the server also
+    // closes the prepared execution); otherwise every later serving retry in
+    // this Host fails with "already owned".
+    const cleanup = server ? server.close() : preparedExecution.close();
+    await cleanup.catch((cleanupError: unknown) => {
+      dependencies.emitDiagnostic({
+        source: 'a2a.server',
+        level: 'warn',
+        message: 'A2A server cleanup after a failed start did not complete.',
+        detail: cleanupError,
+      });
+    });
     throw error;
   }
 }

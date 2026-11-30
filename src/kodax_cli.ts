@@ -67,6 +67,7 @@ import {
   createKodaXHostRuntime,
   ensureKodaXRuntime,
   type KodaXRuntime,
+  type RuntimeIntegrationDomainStatus,
 } from './sdk-runtime.js';
 import {
   isRuntimeDaemonPidAlive,
@@ -255,6 +256,13 @@ import {
   createA2AServerOptionsFromConfig,
 } from './a2a/product.js';
 import type { prepareKodaXA2AServer } from './a2a/server.js';
+import {
+  describeA2AServingFailure,
+  settleWithin,
+  superviseA2AServing,
+  type A2AServingAttemptResult,
+  type A2AServingSupervisor,
+} from './a2a/serving-supervisor.js';
 import { createReplLearningBinding } from './repl-learning-binding.js';
 import {
   renderMissingProviderCredentialGuide,
@@ -440,6 +448,25 @@ interface CliRuntimeSurfaceStatus {
   readonly queuedRuns?: number;
   readonly pendingPermissions?: number;
   readonly workflows?: number;
+  readonly notices?: readonly string[];
+}
+
+/** The Host's A2A serving failure, if any; advisory, so an unavailable answer is only logged. */
+async function readA2AServingNotice(runtime: KodaXRuntime): Promise<string | undefined> {
+  if (!runtime.daemon) return undefined;
+  try {
+    const health = await runtime.daemon.integrations();
+    return health.domains.find((domain) => domain.domain === 'a2a' && domain.diagnostic?.code === 'activation-failed')
+      ?.diagnostic?.message;
+  } catch (error: unknown) {
+    emitKodaXDiagnostic({
+      source: 'cli.integrations',
+      level: 'debug',
+      message: 'A2A serving health was unavailable.',
+      detail: error,
+    });
+    return undefined;
+  }
 }
 
 async function printDaemonStatus(input: {
@@ -571,6 +598,7 @@ async function getInteractiveRuntimeStatus(input: {
     endpoint = observation.state?.endpoint;
   }
   const runs = snapshot.runs as readonly unknown[];
+  const a2aNotice = await readA2AServingNotice(input.runtime);
   return {
     mode: input.runtime.identity.mode,
     runtimeId: input.runtime.identity.runtimeId,
@@ -584,6 +612,7 @@ async function getInteractiveRuntimeStatus(input: {
     queuedRuns: runs.filter(isQueuedDaemonRunStatus).length,
     pendingPermissions: snapshot.pendingPermissions.length,
     workflows: snapshot.workflows.length,
+    ...(a2aNotice !== undefined ? { notices: [a2aNotice] } : {}),
   };
 }
 
@@ -801,6 +830,21 @@ function daemonHostLocation(homeDir: string | undefined): { readonly profile: st
   return { ...location, profile: daemonHostSlot(location.configHome) };
 }
 
+/** How long Host startup waits for the first A2A serving attempt before continuing without it. */
+const HOSTED_A2A_STARTUP_WAIT_MS = 3_000;
+
+/**
+ * The a2a domain as status surfaces see it. A configuration diagnostic
+ * outranks a serving failure, which shows only when the config is fine.
+ */
+function a2aIntegrationStatus(
+  status: RuntimeIntegrationDomainStatus | undefined,
+  serving: RuntimeIntegrationDomainStatus['diagnostic'],
+): RuntimeIntegrationDomainStatus[] {
+  if (!status) return [];
+  return [status.diagnostic || !serving ? status : { ...status, diagnostic: serving }];
+}
+
 async function serveDaemonCommand(input: {
   readonly profile: string;
   readonly homeDir: string;
@@ -852,9 +896,109 @@ async function serveDaemonCommand(input: {
   let a2aHandle: ConfiguredA2ARuntimeHandle | undefined;
   let hostedA2AServer: Awaited<ReturnType<typeof prepareKodaXA2AServer>> | undefined;
   let hostedA2AConfigController: IntegrationConfigController<A2AIntegrationDocument> | undefined;
+  let hostedA2AServing: A2AServingSupervisor | undefined;
+  let hostedA2AStopped = false;
+  let hostedA2ABaseUrl = '';
+  let appliedA2AServer: A2AIntegrationDocument['server'];
+  // One serving attempt from the current config. Any failure becomes a
+  // user-facing reason for the supervisor, which keeps the Host usable and
+  // retries; nothing here may fail the Host itself.
+  const startHostedA2AServing = async (runtime: KodaXRuntime): Promise<A2AServingAttemptResult> => {
+    let snapshot: ReturnType<typeof readA2AIntegration>;
+    try {
+      snapshot = readA2AIntegration(daemonConfigHome);
+    } catch {
+      // An invalid config is already reported as the a2a domain diagnostic.
+      return 'not-configured';
+    }
+    const serverConfig = snapshot.document.server;
+    if (!serverConfig?.listen) return 'not-configured';
+    const { hostname, port } = serverConfig.listen;
+    const { prepareKodaXA2AServer, findFreeA2AListenerPort } = await loadCliComponent('./sdk-a2a.js', () => import('./a2a/server.js'));
+    let server: Awaited<ReturnType<typeof prepareKodaXA2AServer>> | undefined;
+    try {
+      server = await prepareKodaXA2AServer(
+        createA2AServerOptionsFromConfig({
+          runtime,
+          config: serverConfig,
+          listenBaseUrl: `http://${hostname.includes(':') ? `[${hostname}]` : hostname}:${port}`,
+        }),
+        { emitDiagnostic: emitKodaXDiagnostic, acquireStorageLock: tryAcquireStorageFileLock },
+      );
+      commitStartup();
+      const baseUrl = await server.listen({
+        hostname,
+        port,
+        ...(serverConfig.publicBaseUrl ? { publicBaseUrl: serverConfig.publicBaseUrl } : {}),
+      });
+      if (hostedA2AStopped) {
+        await server.close();
+        return 'serving';
+      }
+      hostedA2AServer = server;
+      hostedA2ABaseUrl = baseUrl;
+      appliedA2AServer = serverConfig;
+      console.error(chalk.dim(`[integrations] A2A serving on ${baseUrl}`));
+      return 'serving';
+    } catch (error: unknown) {
+      await server?.close().catch((cleanupError: unknown) => {
+        emitKodaXDiagnostic({
+          source: 'a2a.serving',
+          level: 'warn',
+          message: 'A2A server cleanup after a failed listen did not complete.',
+          detail: cleanupError,
+        });
+      });
+      const code = error instanceof Error && 'code' in error ? error.code : undefined;
+      const freePort = code === 'EADDRINUSE' || code === 'EACCES'
+        ? await findFreeA2AListenerPort(hostname, port)
+        : undefined;
+      throw new Error(describeA2AServingFailure(error, {
+        hostname,
+        port,
+        configPath: snapshot.path,
+        dataDir: serverConfig.dataDir,
+        ...(freePort !== undefined ? { freePort } : {}),
+      }), { cause: error });
+    }
+  };
+  // Hot fields (published/auth/limits) apply live while serving; binding,
+  // store, and listen changes stay restart-required by classification.
+  // While serving is not running, any change is a reason to retry at once.
+  const onHostedA2AConfigChange = (snapshot: { readonly document: A2AIntegrationDocument }): void => {
+    const next = snapshot.document.server;
+    if (!hostedA2AServer || !appliedA2AServer) {
+      hostedA2AServing?.retryNow();
+      return;
+    }
+    if (!next) {
+      console.error(chalk.yellow(
+        '[integrations] A2A server block removed; serving continues until Host restart.',
+      ));
+      return;
+    }
+    const change = classifyA2AServerChange(appliedA2AServer, next);
+    if (change.kind === 'restart-required') {
+      console.error(chalk.yellow(
+        `[integrations] A2A config change pending Host restart: ${change.fields.join(', ')}`,
+      ));
+      return;
+    }
+    if (change.kind === 'hot') {
+      hostedA2AServer.updateHot(
+        createA2AServerHotOptions({ config: next, listenBaseUrl: hostedA2ABaseUrl }),
+      );
+      appliedA2AServer = next;
+      console.error(chalk.dim(
+        `[integrations] A2A serving hot-reloaded: ${change.fields.join(', ')}`,
+      ));
+    }
+  };
   // Shared teardown for the hosted A2A serving pair; watcher close is best
   // effort so a failing close cannot skip the server and outbound cleanup.
   const closeHostedA2AServing = async (): Promise<void> => {
+    hostedA2AStopped = true;
+    hostedA2AServing?.close();
     try {
       hostedA2AConfigController?.close();
     } catch {
@@ -875,14 +1019,20 @@ async function serveDaemonCommand(input: {
       homeDir: input.homeDir,
       configHome: daemonConfigHome,
       sessionsDir: input.sessionsDir,
-      // The host is created only after createRuntime returns, so this trusted
-      // fact is never observable until reconcile and watcher startup succeed.
+      // This Host process owns A2A config reconciliation. The initial outbound
+      // reconcile may still be finishing in the background when clients
+      // attach; its watcher then applies any edit made in the meantime.
       ownsA2AConfigReconciler: true,
-      keepAlive: () => hostedA2AServer !== undefined,
+      // Configured serving keeps the Host resident while it runs and while
+      // it waits to retry, so a freed port or fixed config can still heal it.
+      keepAlive: () => hostedA2AServing?.active() === true,
       commitStartup,
       integrationStatuses: () => [
         ...extensions.hotReload.statuses(),
-        ...(a2aHandle ? [a2aHandle.status()] : []),
+        ...a2aIntegrationStatus(
+          a2aHandle?.status() ?? hostedA2AConfigController?.status(),
+          hostedA2AServing?.diagnostic(),
+        ),
       ],
       ...(input.orphanExitMs !== undefined ? { orphanExitMs: input.orphanExitMs } : {}),
       createRuntime: async (runtimeId) => {
@@ -911,78 +1061,55 @@ async function serveDaemonCommand(input: {
         ownedRuntime = runtime;
         try {
           reportDaemonStartupPhase('a2a');
-          a2aHandle = await a2aIntegration.start(runtime);
+          // Outbound card discovery waits on DNS and remote Agents, so it
+          // finishes in the background instead of holding Host readiness.
+          const outboundStart = a2aIntegration.start(runtime).then(
+            (handle) => {
+              if (hostedA2AStopped) handle.close();
+              else a2aHandle = handle;
+            },
+            (error: unknown) => {
+              emitKodaXDiagnostic({
+                source: 'a2a.runtime-config',
+                level: 'warn',
+                message: 'Configured A2A outbound Agents could not start.',
+                detail: error,
+              });
+              console.error(chalk.yellow(
+                `[integrations] A2A outbound Agents could not start: ${error instanceof Error ? error.message : String(error)}. KodaX keeps working; restart KodaX to retry.`,
+              ));
+            },
+          );
           // FEATURE_298 T21 — restricted local-Agent preparation, workspace
-          // binding, and A2A serving all execute in this Host process when
-          // the bootstrap config names a listen address; live config changes
-          // to serving require an explicit Host restart. An invalid config
-          // keeps the Host's existing degraded-domain behavior — serving
-          // simply does not start.
-          let serverConfig: A2AIntegrationDocument['server'];
-          try {
-            serverConfig = readA2AIntegration(daemonConfigHome).document.server;
-          } catch {
-            serverConfig = undefined;
-          }
-          if (serverConfig?.listen) {
-            const { hostname, port } = serverConfig.listen;
-            // A busy listen port fails the whole Host startup: serving was
-            // explicitly enabled by bootstrap config, so silently serving
-            // nowhere would hide the misconfiguration.
-            const { prepareKodaXA2AServer } = await loadCliComponent('./sdk-a2a.js', () => import('./a2a/server.js'));
-            hostedA2AServer = await prepareKodaXA2AServer(
-              createA2AServerOptionsFromConfig({
-                runtime,
-                config: serverConfig,
-                listenBaseUrl: `http://${hostname.includes(':') ? `[${hostname}]` : hostname}:${port}`,
-              }),
-              { emitDiagnostic: emitKodaXDiagnostic, acquireStorageLock: tryAcquireStorageFileLock },
-            );
-            commitStartup();
-            const baseUrl = await hostedA2AServer.listen({
-              hostname,
-              port,
-              ...(serverConfig.publicBaseUrl
-                ? { publicBaseUrl: serverConfig.publicBaseUrl }
-                : {}),
-            });
-            console.error(chalk.dim(`[integrations] A2A serving on ${baseUrl}`));
-            // Hot fields (published/auth/limits) apply live; binding, store,
-            // and listen changes stay restart-required by classification.
-            let appliedServer = serverConfig;
-            hostedA2AConfigController = new IntegrationConfigController({
-              domain: 'a2a',
-              configHome: daemonConfigHome,
-              validate: parseA2AIntegrationDocument,
-              read: () => readA2AIntegration(daemonConfigHome),
-            });
-            hostedA2AConfigController.subscribe((snapshot) => {
-              const next = snapshot.document.server;
-              if (!next) {
-                console.error(chalk.yellow(
-                  '[integrations] A2A server block removed; serving continues until Host restart.',
-                ));
-                return;
-              }
-              const change = classifyA2AServerChange(appliedServer, next);
-              if (change.kind === 'restart-required') {
-                console.error(chalk.yellow(
-                  `[integrations] A2A config change pending Host restart: ${change.fields.join(', ')}`,
-                ));
-                return;
-              }
-              if (change.kind === 'hot' && hostedA2AServer) {
-                hostedA2AServer.updateHot(
-                  createA2AServerHotOptions({ config: next, listenBaseUrl: baseUrl }),
-                );
-                appliedServer = next;
-                console.error(chalk.dim(
-                  `[integrations] A2A serving hot-reloaded: ${change.fields.join(', ')}`,
-                ));
-              }
-            });
-            hostedA2AConfigController.startWatching();
-          }
+          // binding, and A2A serving execute in this Host process when the
+          // config names a listen address. Serving never decides whether the
+          // Host starts: a failure (busy port, locked or unreadable task
+          // store, broken Agent binding) is reported and retried while the
+          // Host stays usable, and a config change retries at once.
+          hostedA2AServing = superviseA2AServing({
+            attempt: () => startHostedA2AServing(runtime),
+            notify: (message) => console.error(chalk.yellow(`[integrations] ${message}`)),
+          });
+          hostedA2AConfigController = new IntegrationConfigController({
+            domain: 'a2a',
+            configHome: daemonConfigHome,
+            validate: parseA2AIntegrationDocument,
+            read: () => readA2AIntegration(daemonConfigHome),
+            coldStartDefault: { version: 2, agents: {} },
+          });
+          // The baseline read keeps the first metadata poll from looking like a change.
+          await hostedA2AConfigController.initialize();
+          hostedA2AConfigController.subscribe((snapshot, previous) => {
+            if (snapshot.revision !== previous?.revision) onHostedA2AConfigChange(snapshot);
+          });
+          hostedA2AConfigController.startWatching();
+          // A short head start lets fast work finish and a fast failure reach
+          // the first client as a notice; slow work keeps going in the
+          // background while the Host becomes ready.
+          await settleWithin(
+            Promise.all([outboundStart, hostedA2AServing.start()]),
+            HOSTED_A2A_STARTUP_WAIT_MS,
+          );
           reportDaemonStartupPhase('listener');
           return runtime;
         } catch (error: unknown) {
@@ -4692,6 +4819,8 @@ complete -c kodax -l version -d 'Show version'`);
         }
 
         const interactiveRuntime = await getCliRuntime();
+        // A2A serving never blocks startup, so a failure is shown here instead.
+        const a2aServingNotice = await readA2AServingNotice(interactiveRuntime);
         const interactiveClient = toKodaXProductClient(interactiveRuntime, authorizeCli);
         // FEATURE_298 T18 — resume selection reads the Host sessions face
         // (newest-first); the resolved id keeps the same-file local load.
@@ -4731,7 +4860,12 @@ complete -c kodax -l version -d 'Show version'`);
           ...(program.getOptionValueSource('repoIntelligenceTrace') === 'cli' ? { repoIntelligenceTrace: opts.repoIntelligenceTrace === true } : {}),
         };
         const interactiveOptions = {
-          onBeforeRender: () => startupProgress?.stop(),
+          onBeforeRender: () => {
+            startupProgress?.stop();
+            if (a2aServingNotice !== undefined) {
+              process.stderr.write(`\n${chalk.yellow('A2A serving notice:')} ${a2aServingNotice}\n\n`);
+            }
+          },
           initialClientSettings,
           provider: interactiveKodaXOptions.provider,
           model: interactiveKodaXOptions.model,

@@ -2817,6 +2817,9 @@ async function printRuntimeSurfaceStatus(callbacks: CommandCallbacks | undefined
   if (counters.length > 0) {
     console.log(chalk.dim(`  Runtime Ctrs:${' '} ${counters.join('  ')}`));
   }
+  for (const notice of status.notices ?? []) {
+    console.log(chalk.yellow(`  Notice:      ${notice}`));
+  }
 }
 
 function formatRuntimeCount(label: string, value: number | undefined): string | undefined {

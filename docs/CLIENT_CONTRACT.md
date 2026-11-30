@@ -176,6 +176,9 @@ Main 的可信 Runtime 连接可用 `(await runtime.daemon.inspect()).integratio
 只读集成健康时用 `runtime.daemon.integrations()`（`daemon.integrations.get`），它不跑
 daemon preflight，适合状态面板轮询；Host 以 `integrationConfigResilience.healthQuery`
 声明支持，旧 Host 上客户端抛 `daemon_upgrade_required`。
+A2A 服务不决定 Host 能否启动（ADR-093）：端口被占、任务库被锁或不可读等失败时
+Host 照常 ready，`a2a` 域带 `code: 'activation-failed'` 的诊断，`message` 是写给
+用户的原因与修复方法；Host 自动重试，`a2a.json` 改动后立即重试，恢复后诊断消失。
 `restart` 表示 SDK 承诺的重新装配边界；单个读取路径更早看到保存值，不证明整个
 执行进程已完成重配。locale 等消费端选项还需相应 UI/客户端重新读取或重启。
 

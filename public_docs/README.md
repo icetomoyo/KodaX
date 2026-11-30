@@ -9,7 +9,9 @@ writes to KodaX state into refused, user-approved and open tiers (ADR-091),
 asks under Full Access before a shell command nobody can undo (ADR-092),
 lets Edits and Plan permission decisions authorize the exact text write
 they admit, and resolves `~` and temp aliases once for the permission check
-and the file tools. `v0.7.97-rc.6` counts the work
+and the file tools; A2A serving no longer holds Host startup, and its
+failures are shown with the fix and retried (Issue 457, ADR-093).
+`v0.7.97-rc.6` counts the work
 budget in model turns, prices images by the size sent and the model's
 pixel cap, leaves the saved Session state out of a Run result, fails only
 the request whose daemon frame exceeds 8 MiB (`response_too_large`), and

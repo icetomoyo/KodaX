@@ -8659,3 +8659,52 @@ reuses the Auto denylist checks. All three entries call it.
   refusal with no way to approve blocks normal use.
 - **Route them through an Exec Policy prompt rule.** Under the direct-host
   boundary a prompt rule is blocked, so it would refuse instead of asking.
+
+## ADR-093: A2A Serving Never Decides Whether the Host Starts
+
+**Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7. Supersedes the
+FEATURE_298 T21 rule that a busy listen port fails Host startup.
+
+**Context**: FEATURE_298 T21 moved A2A serving into the Host. Serving was
+part of Host startup, so a busy port, a task store held by
+`kodax a2a serve`, an unreadable `tasks.json` or a broken Agent binding
+stopped KodaX from starting. Task recovery could also run past the
+60-second startup timeout (Issue 457). The user then had to fix `a2a.json`
+by hand, because the tool that could fix it would not start.
+
+**Decision**: the Host starts whatever happens to A2A.
+
+- Serving runs under a supervisor. Host startup waits at most 3 seconds for
+  the first attempt, then continues.
+- A failure keeps the Host usable and becomes the `a2a` integration
+  diagnostic (`code: 'activation-failed'`). The REPL shows it before the
+  prompt and in `/status`.
+- The supervisor retries after 30 s, 60 s, 120 s, then every 5 minutes, and
+  at once when `a2a.json` changes. A configured Host stays resident while it
+  waits, so a freed port or a fixed config can still heal it.
+- The message names the cause and the fix. For a busy port it names
+  `server.listen.port`, offers a nearby free port, and says the user can ask
+  KodaX to change it.
+- Outbound Agent reconciliation finishes in the background. A failure is
+  reported and the Host keeps working.
+- Recovery fails all interrupted tasks with one task-file write.
+
+**Consequences**:
+
+- A Host can be ready while its configured A2A address answers nothing.
+  Clients see that in the integration health, not as a failed start.
+- While serving is down, any `a2a.json` change starts it with the new
+  settings, including `listen`. Once serving runs, `listen`, store and
+  binding changes still need a Host restart.
+
+**Rejected alternatives**:
+
+- **Move to a free port automatically.** Clients call the configured
+  address, so serving elsewhere would look like it works while every
+  client fails.
+- **Rename a corrupt `tasks.json` automatically.** It holds the task
+  history, and a read error can be temporary. The message tells the user to
+  rename it, or to ask KodaX to.
+- **Keep the startup failure and only make recovery faster.** A busy port
+  or a locked store would still block KodaX, and the user could not ask
+  KodaX to fix it.

@@ -1,6 +1,6 @@
 # Issue 456: the Windows sandbox launch probe and the Host's cwd
 
-Fixed after `v0.7.97-rc.7`, unreleased. Unit tests simulate a cwd the
+Fixed in `v0.7.97-rc.7`. Unit tests simulate a cwd the
 sandbox account cannot open. Run these steps on a real Windows machine
 before release.
 

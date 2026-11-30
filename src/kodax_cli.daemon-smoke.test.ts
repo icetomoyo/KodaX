@@ -575,6 +575,101 @@ describe('daemon CLI smoke', () => {
     }
   }, 150_000);
 
+  it('keeps the Host ready when the A2A port is busy and serves once the config names a free port', async () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-daemon-a2a-busy-'));
+    tempRoots.push(homeDir);
+    const listenOnFreePort = async (): Promise<ReturnType<typeof createServer>> => {
+      const server = createServer();
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      return server;
+    };
+    const portOf = (server: ReturnType<typeof createServer>): number => {
+      const address = server.address();
+      if (address === null || typeof address === 'string') throw new Error('Probe address unavailable.');
+      return address.port;
+    };
+    const blocker = await listenOnFreePort();
+    const busyPort = portOf(blocker);
+    const configHomeDir = path.join(homeDir, '.kodax');
+    fs.mkdirSync(path.join(configHomeDir, 'integrations'), { recursive: true });
+    fs.writeFileSync(path.join(configHomeDir, 'integrations', 'a2a.json'), JSON.stringify({
+      version: 2,
+      agents: {},
+      server: {
+        execution: { kind: 'runtime-default' },
+        published: {
+          name: 'Busy Port Agent',
+          description: 'Starts once its port is free.',
+          version: '1.0.0',
+          skills: [],
+          inputModes: ['text/plain'],
+          outputModes: ['text/plain'],
+        },
+        listen: { hostname: '127.0.0.1', port: busyPort },
+        authentication: { type: 'bearer-env', tokenEnv: 'KODAX_TEST_BUSY_A2A_TOKEN', principalId: 'busy-caller' },
+        dataDir: path.join(configHomeDir, 'a2a-tasks'),
+      },
+    }), 'utf8');
+
+    const child = spawn(process.execPath, [
+      '--import', 'tsx', path.join(process.cwd(), 'src', 'kodax_cli.ts'),
+      'daemon', 'serve', '--home', homeDir,
+      '--provider', 'mock-provider',
+      '--orphan-exit-ms', '150',
+    ], {
+      cwd: process.cwd(),
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+      env: { ...process.env, KODAX_TEST_BUSY_A2A_TOKEN: 'busy-secret', KODAX_TRACING: '0' },
+    });
+    let bootstrapError = '';
+    child.stderr?.on('data', (chunk: Buffer) => {
+      bootstrapError = (bootstrapError + chunk.toString('utf8')).slice(-RUNTIME_DAEMON_BOOTSTRAP_LOG_MAX_BYTES);
+    });
+    const paths = resolveRuntimeDaemonPaths(homeDir, RUNTIME_HOST_SLOT);
+    try {
+      try { await waitForHealthyDaemonStatus(paths, 'ready'); }
+      catch (error: unknown) {
+        throw new Error(`${String(error)}; busy-port Host exit=${child.exitCode}; ${bootstrapError}`, { cause: error });
+      }
+      const noticeDeadline = Date.now() + 15_000;
+      while (!bootstrapError.includes(`port ${busyPort}`)) {
+        if (Date.now() > noticeDeadline) throw new Error(`No busy-port notice: ${bootstrapError}`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(bootstrapError).toContain('server.listen.port');
+
+      const probe = await listenOnFreePort();
+      const freePort = portOf(probe);
+      await new Promise<void>((resolve) => probe.close(() => resolve()));
+      const busyConfig = readA2AIntegration(configHomeDir).document.server;
+      if (!busyConfig) throw new Error('A2A server block disappeared.');
+      setA2AServerConfig(configHomeDir, { ...busyConfig, listen: { hostname: '127.0.0.1', port: freePort } });
+
+      const servingDeadline = Date.now() + 15_000;
+      for (;;) {
+        const card = await fetch(`http://127.0.0.1:${freePort}/.well-known/agent-card.json`).catch(() => undefined);
+        if (card?.status === 200) {
+          expect((await card.json() as { readonly name: string }).name).toBe('Busy Port Agent');
+          break;
+        }
+        if (Date.now() > servingDeadline) throw new Error(`Serving did not start on the new port: ${bootstrapError}`);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      expect(isRuntimeDaemonPidAlive(child.pid ?? -1)).toBe(true);
+
+      await runDaemonCommand(['stop', '--home', homeDir, '--timeout-ms', '30000', '--json']).catch(() => undefined);
+    } finally {
+      await new Promise<void>((resolve) => blocker.close(() => resolve()));
+      if (isRuntimeDaemonPidAlive(child.pid ?? -1)) {
+        await killChildProcessTree(child, { forceMs: 2_000, taskkillMs: 5_000 });
+      }
+    }
+  }, 150_000);
+
   it('SDK auto-start owns a daemon process outside the embedding process', async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-daemon-sdk-smoke-'));
     tempRoots.push(homeDir);

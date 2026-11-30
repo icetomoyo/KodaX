@@ -6,16 +6,6 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Fixed
-
-- Windows sandbox doctor no longer depends on the Host's working folder
-  (Issue 456). An app installed per user under `%LOCALAPPDATA%\Programs`
-  starts in a folder the sandbox account cannot open, so a ready sandbox
-  reported setup required and each setup click asked for UAC again. The
-  launch probe now starts in the shell's own folder. When setup ends with
-  the sandbox still unable to start a process, the result carries `error`
-  and `code: 'launch_probe_failed'`.
-
 ---
 
 ## [0.7.97-rc.7] - 2026-11-30
@@ -66,6 +56,23 @@ writes. npm publication remains a manual maintainer action.
 
 ### Fixed
 
+- KodaX no longer hangs at "Initializing Agent connections" when it serves
+  A2A Agents (Issue 457, ADR-093). Restart recovery failed each
+  interrupted task with two full rewrites of `tasks.json`, so a large
+  task file ran past the startup timeout. It now writes once. A2A serving
+  and outbound Agents no longer decide whether the Host starts: startup
+  waits at most 3 seconds for them. A busy port, a locked or unreadable
+  task store or a broken Agent binding is shown before the prompt and in
+  `/status` with the fix, and serving retries on its own and at once when
+  `a2a.json` changes. For a busy port the message names a free port, and
+  the user can ask KodaX to change it without a restart.
+- Windows sandbox doctor no longer depends on the Host's working folder
+  (Issue 456). An app installed per user under `%LOCALAPPDATA%\Programs`
+  starts in a folder the sandbox account cannot open, so a ready sandbox
+  reported setup required and each setup click asked for UAC again. The
+  launch probe now starts in the shell's own folder. When setup ends with
+  the sandbox still unable to start a process, the result carries `error`
+  and `code: 'launch_probe_failed'`.
 - In Edits, a user-approved write outside the project, and writes to
   system temp or auto-writable Agent home paths, no longer fail at the text
   host. Whatever admits the exact call (policy, session grant, host hook or
