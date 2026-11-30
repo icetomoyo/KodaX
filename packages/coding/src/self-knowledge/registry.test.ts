@@ -287,6 +287,25 @@ describe('FEATURE_218 manual registry', () => {
     expect(topic('compaction')).toContain('was ~413k tokens, now ~119k');
   });
 
+  it('documents the state write tiers, the Full Access ask, supervised A2A serving and the launch probe', () => {
+    const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
+
+    expect(topic('permissions')).toContain("A text tool write to KodaX's own state sorts the same way in every mode");
+    expect(topic('permissions')).toContain('Full Access writes directly except `extensions/` and `integrations/`');
+    expect(topic('permissions')).toContain('a shell command nobody can undo asks first');
+    expect(topic('permissions')).not.toContain('no sandbox or approval prompt');
+    expect(topic('config')).toContain('needs the user in Edits and Auto and is refused in Plan');
+    expect(topic('memory')).toContain('Text tools cannot write Memory files in any mode');
+    expect(topic('sdk')).toContain('with\nno hook set it blocks the call');
+    expect(topic('a2a')).toContain('never decides whether the Host starts');
+    expect(topic('a2a')).toContain("`code:\n`activation-failed`");
+    expect(topic('a2a')).toContain('retries after 30 s, 60 s and 120 s, then every 5 minutes');
+    expect(topic('sandbox')).toContain("the launch probe starts in the shell's own folder");
+    expect(topic('sandbox')).toContain('or `setup_failed`. `launch_probe_failed`');
+    expect(topic('troubleshooting')).toContain('`launch_probe_failed`: setup finished but the sandbox still could not start a process');
+    expect(topic('troubleshooting')).toContain('A2A serving could not start: KodaX still works and retries by itself');
+  });
+
   it('documents per-fix writer lanes and temporal artifact evidence', () => {
     const agents = resolveKodaXManual({ topic: 'agents' }).content;
     const tools = resolveKodaXManual({ topic: 'tools' }).content;
