@@ -75,8 +75,7 @@ had less to do.
 Serving also decided whether the Host started at all. A busy port, a task
 store locked by `kodax a2a serve`, an unreadable `tasks.json` or a broken
 Agent binding failed Host startup, so KodaX could not start until the user
-fixed `a2a.json` by hand. Outbound Card discovery waited on DNS and remote
-Agents before the Host became ready.
+fixed `a2a.json` by hand.
 
 ### Resolution
 
@@ -94,8 +93,10 @@ Agents before the Host became ready.
   call the configured address.
 - The REPL prints the message before the prompt, and `/status` lists it
   as a notice.
-- Outbound Agent reconciliation finishes in the background. A failure is
-  reported and the Host keeps working.
+- Outbound Agents still finish their initial reconcile before the Host is
+  ready, so clients see them. Each Agent's discovery is bounded by request
+  timeouts. If the whole reconcile throws, it is reported and the Host
+  starts without it.
 - Not changed: a corrupt `tasks.json` is not renamed automatically. The
   message tells the user to rename it, or to ask KodaX to.
 

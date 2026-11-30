@@ -113,8 +113,7 @@ reaches it. Re-run CI on the fix commit before the publishing dispatch.
 Two fixes landed after the release commit and ship in this candidate.
 Issue 456: the Windows sandbox launch probe starts in the shell's folder,
 so a per-user install no longer reports setup required. Issue 457
-(ADR-093): A2A serving and outbound Agents no longer decide whether the
-Host starts. A user on rc.5 and rc.6 hung at "Initializing Agent
+(ADR-093): A2A serving no longer decides whether the Host starts. A user on rc.5 and rc.6 hung at "Initializing Agent
 connections" because restart recovery rewrote a large `tasks.json` twice
 per interrupted task. Recovery now writes once, startup waits at most 3
 seconds for A2A, and a serving failure is shown with its fix and retried.

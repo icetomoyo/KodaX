@@ -8685,8 +8685,10 @@ by hand, because the tool that could fix it would not start.
 - The message names the cause and the fix. For a busy port it names
   `server.listen.port`, offers a nearby free port, and says the user can ask
   KodaX to change it.
-- Outbound Agent reconciliation finishes in the background. A failure is
-  reported and the Host keeps working.
+- Outbound Agents still finish their initial reconcile before the Host is
+  ready, because clients expect a ready Host to list them. Each Agent's
+  discovery is bounded by request timeouts. If the whole reconcile throws,
+  it is reported and the Host starts without it.
 - Recovery fails all interrupted tasks with one task-file write.
 
 **Consequences**:

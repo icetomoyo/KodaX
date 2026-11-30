@@ -1019,9 +1019,8 @@ async function serveDaemonCommand(input: {
       homeDir: input.homeDir,
       configHome: daemonConfigHome,
       sessionsDir: input.sessionsDir,
-      // This Host process owns A2A config reconciliation. The initial outbound
-      // reconcile may still be finishing in the background when clients
-      // attach; its watcher then applies any edit made in the meantime.
+      // The host is created only after createRuntime returns, so this trusted
+      // fact is never observable until the initial outbound reconcile ends.
       ownsA2AConfigReconciler: true,
       // Configured serving keeps the Host resident while it runs and while
       // it waits to retry, so a freed port or fixed config can still heal it.
@@ -1061,25 +1060,23 @@ async function serveDaemonCommand(input: {
         ownedRuntime = runtime;
         try {
           reportDaemonStartupPhase('a2a');
-          // Outbound card discovery waits on DNS and remote Agents, so it
-          // finishes in the background instead of holding Host readiness.
-          const outboundStart = a2aIntegration.start(runtime).then(
-            (handle) => {
-              if (hostedA2AStopped) handle.close();
-              else a2aHandle = handle;
-            },
-            (error: unknown) => {
-              emitKodaXDiagnostic({
-                source: 'a2a.runtime-config',
-                level: 'warn',
-                message: 'Configured A2A outbound Agents could not start.',
-                detail: error,
-              });
-              console.error(chalk.yellow(
-                `[integrations] A2A outbound Agents could not start: ${error instanceof Error ? error.message : String(error)}. KodaX keeps working; restart KodaX to retry.`,
-              ));
-            },
-          );
+          // Readiness still means the initial outbound reconcile finished, so
+          // clients see the configured Agents. Each Agent's discovery is
+          // bounded by request timeouts and fails on its own; a failure of the
+          // whole reconcile is reported and the Host starts without it.
+          try {
+            a2aHandle = await a2aIntegration.start(runtime);
+          } catch (error: unknown) {
+            emitKodaXDiagnostic({
+              source: 'a2a.runtime-config',
+              level: 'warn',
+              message: 'Configured A2A outbound Agents could not start.',
+              detail: error,
+            });
+            console.error(chalk.yellow(
+              `[integrations] A2A outbound Agents could not start: ${error instanceof Error ? error.message : String(error)}. KodaX keeps working; restart KodaX to retry.`,
+            ));
+          }
           // FEATURE_298 T21 — restricted local-Agent preparation, workspace
           // binding, and A2A serving execute in this Host process when the
           // config names a listen address. Serving never decides whether the
@@ -1103,13 +1100,9 @@ async function serveDaemonCommand(input: {
             if (snapshot.revision !== previous?.revision) onHostedA2AConfigChange(snapshot);
           });
           hostedA2AConfigController.startWatching();
-          // A short head start lets fast work finish and a fast failure reach
-          // the first client as a notice; slow work keeps going in the
-          // background while the Host becomes ready.
-          await settleWithin(
-            Promise.all([outboundStart, hostedA2AServing.start()]),
-            HOSTED_A2A_STARTUP_WAIT_MS,
-          );
+          // A short head start lets a fast failure reach the first client as
+          // a notice; a slow attempt keeps going while the Host becomes ready.
+          await settleWithin(hostedA2AServing.start(), HOSTED_A2A_STARTUP_WAIT_MS);
           reportDaemonStartupPhase('listener');
           return runtime;
         } catch (error: unknown) {

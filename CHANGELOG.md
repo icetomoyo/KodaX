@@ -60,8 +60,9 @@ writes. npm publication remains a manual maintainer action.
   A2A Agents (Issue 457, ADR-093). Restart recovery failed each
   interrupted task with two full rewrites of `tasks.json`, so a large
   task file ran past the startup timeout. It now writes once. A2A serving
-  and outbound Agents no longer decide whether the Host starts: startup
-  waits at most 3 seconds for them. A busy port, a locked or unreadable
+  no longer decides whether the Host starts: startup waits at most 3
+  seconds for it, and a failed outbound reconcile is reported instead of
+  failing the Host. A busy port, a locked or unreadable
   task store or a broken Agent binding is shown before the prompt and in
   `/status` with the fix, and serving retries on its own and at once when
   `a2a.json` changes. For a busy port the message names a free port, and

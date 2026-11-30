@@ -1060,8 +1060,9 @@ A2A never decides whether the Host starts (ADR-093). Host-owned serving runs
 under `src/a2a/serving-supervisor.ts`: startup waits at most 3 seconds for the
 first attempt, a failure becomes the `a2a` integration diagnostic
 (`activation-failed`) with the cause and the fix, and serving retries on a
-backoff and at once when `a2a.json` changes. Outbound reconciliation finishes in
-the background.
+backoff and at once when `a2a.json` changes. Initial outbound reconciliation
+still completes before readiness; a failure of the whole reconcile is reported and
+the Host starts without it.
 
 ## 10. Governed Memory Runtime
 

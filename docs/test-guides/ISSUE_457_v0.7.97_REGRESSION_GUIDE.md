@@ -6,8 +6,10 @@ build before release.
 
 ## Contract
 
-- A2A serving and outbound Agent reconciliation never decide whether the
-  Host starts. Host startup waits at most 3 seconds for them.
+- A2A serving never decides whether the Host starts. Host startup waits
+  at most 3 seconds for it.
+- Outbound Agents finish their initial reconcile before the Host is ready.
+  If the whole reconcile throws, the Host starts without it.
 - A serving failure is the `a2a` integration diagnostic with
   `code: 'activation-failed'`. Its message says what failed, that KodaX
   keeps working, and how to fix it.
