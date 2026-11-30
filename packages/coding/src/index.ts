@@ -1307,6 +1307,8 @@ export type {
 } from './guardrails/auto-mode/classify.js';
 export * from './guardrails/auto-mode/permission-analyzer.js';
 export * from './permissions/permission.js';
+/** Resolves a file-tool `path` exactly as the file tools do, including `~` and temp aliases. */
+export { resolveExecutionPath as resolveToolTargetPath } from './runtime-paths.js';
 export * from './permissions/agent-home-policy.js';
 export * from './permissions/bash-ast.js';
 export * from './permissions/exec-policy.js';

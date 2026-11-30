@@ -2,6 +2,8 @@ import {
   KodaXClient as CodingKodaXClient,
   assertTrustedTextMutationPolicy,
   isAlwaysConfirmPath,
+  isPlanModeAllowedPath,
+  resolveToolTargetPath,
   createDefaultCodingAgent as createCodingDefaultCodingAgent,
   createKodaXTaskRunner as createCodingKodaXTaskRunner,
   runKodaX as runCodingKodaX,
@@ -21,7 +23,6 @@ import {
 import { createTrustedTextMutationHost } from './windows-text-transaction.js';
 import { createTrustedTextApprovals, TEXT_TARGET_TOOLS } from './trusted-text-approvals.js';
 import type { ToolGuardrail } from '@kodax-ai/agent';
-import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { KodaXTrustedTextToolCall } from '@kodax-ai/coding';
 
@@ -30,12 +31,15 @@ function withDirectTextApprovals<TOptions extends KodaXOptions>(
   workspaceRoot: string, executionCwd: string,
 ): TOptions {
   const events = options.events;
-  // Edits writes system temp and auto-writable Agent home paths without approval.
-  const editsNeedsNoApproval = (name: string, input: Record<string, unknown>) =>
-    TEXT_TARGET_TOOLS.has(name)
-    && options.context?.resolveShellPermissionMode?.() === 'accept-edits'
-    && typeof input.path === 'string'
-    && !isAlwaysConfirmPath(path.resolve(executionCwd, input.path), workspaceRoot);
+  // Plan writes only its plan doc and system temp. Edits writes system temp and
+  // auto-writable Agent home paths without approval.
+  const admittedWithoutApproval = (name: string, input: Record<string, unknown>): boolean => {
+    if (!TEXT_TARGET_TOOLS.has(name) || typeof input.path !== 'string') return false;
+    const mode = options.context?.resolveShellPermissionMode?.();
+    if (mode === 'plan') return isPlanModeAllowedPath(input.path, workspaceRoot, executionCwd);
+    return mode === 'accept-edits'
+      && !isAlwaysConfirmPath(resolveToolTargetPath(input.path, { executionCwd }), workspaceRoot);
+  };
   const reviewedCalls = new Map<string, KodaXTrustedTextToolCall>();
   return {
     ...options,
@@ -62,8 +66,14 @@ function withDirectTextApprovals<TOptions extends KodaXOptions>(
         const decision = await events?.beforeToolExecute?.(name, input, meta);
         if (id !== undefined) {
           const call = { id, name, input };
-          if (decision === true || (decision === undefined
-            && (isDeepStrictEqual(call, reviewed) || editsNeedsNoApproval(name, input)))) approvals.grant(call);
+          // The direct entry has no Plan policy of its own, so even a host approval
+          // reaches only the paths Plan allows.
+          const planMode = options.context?.resolveShellPermissionMode?.() === 'plan';
+          const admitted = planMode
+            ? (decision === true || decision === undefined) && admittedWithoutApproval(name, input)
+            : decision === true || (decision === undefined
+              && (isDeepStrictEqual(call, reviewed) || admittedWithoutApproval(name, input)));
+          if (admitted) approvals.grant(call);
         }
         return decision ?? true;
       },
@@ -85,7 +95,7 @@ export function withTrustedTextMutationHost<TOptions extends KodaXOptions>(
   const executionCwd = options.context?.executionCwd ?? workspaceRoot;
   const approvals = createTrustedTextApprovals(executionCwd, () => {
     const mode = options.context?.resolveShellPermissionMode?.();
-    return mode === 'auto' || mode === 'accept-edits';
+    return mode === 'auto' || mode === 'accept-edits' || mode === 'plan';
   });
   const trustedTextMutationHost = createTrustedTextMutationHost(
     () => [

@@ -305,6 +305,61 @@ describe('public SDK trusted text permissions', () => {
     }
   });
 
+  it.each([
+    { mode: 'plan', input: '$TMPDIR/kodax-plan-alias.md', target: () => path.join(os.tmpdir(), 'kodax-plan-alias.md') },
+    { mode: 'accept-edits', input: '~/home/wikis/alias.md', target: () => path.join(root, 'home', 'wikis', 'alias.md') },
+  ] as const)('writes a $mode alias path where the permission layer resolved it', async ({ mode, input, target }) => {
+    // One Run per runtime: the post-Run Memory review would consume a second Run's scripted reply.
+    vi.stubEnv('USERPROFILE', root);
+    vi.stubEnv('HOME', root);
+    const runtime = await createKodaXRuntime({ homeDir: root, sessionsDir: path.join(root, 'sessions'),
+      sharedDaemonHost: true, defaultProvider: 'text-permission-test' });
+    try {
+      const session = await runtime.sessions.create({ projectPath: workspace });
+      let requests = 0;
+      runtime.events.subscribe({ sessionId: session.id, type: 'permission.requested' }, () => { requests += 1; });
+      TextPermissionProvider.responses = [
+        { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
+          { type: 'tool_use', id: 'alias-write', name: 'write', input: { path: input, content: mode } } ] },
+        { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' },
+      ];
+      await runtime.sessions.updateSettings(session.id, { permissionMode: mode, executionCwd: workspace });
+      const handle = await runtime.runs.start({ sessionId: session.id, prompt: 'Write the file.',
+        options: { lsp: false, reasoningMode: 'off', context: { executionCwd: workspace, gitRoot: workspace,
+          skillsPrompt: '', repoIntelligenceMode: 'off', systemPromptOverride: 'Use tools.' } } });
+      await handle.result;
+      await expect(fs.readFile(target(), 'utf8')).resolves.toBe(mode);
+      expect(requests).toBe(0);
+      await expect(fs.access(path.join(workspace, input.split('/')[0]!))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await runtime.close();
+      await fs.rm(target(), { force: true });
+    }
+  });
+
+  it('writes a Plan temp file through the direct entry and still refuses other Plan writes', async () => {
+    const tempTarget = path.join(os.tmpdir(), `kodax-plan-direct-${path.basename(root)}.md`);
+    const outside = path.join(root, 'plan-outside.txt');
+    try {
+      TextPermissionProvider.responses = [
+        { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
+          { type: 'tool_use', id: 'plan-temp', name: 'write', input: { path: tempTarget, content: 'plan draft' } } ] },
+        { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
+          { type: 'tool_use', id: 'plan-outside', name: 'write', input: { path: outside, content: 'refused' } } ] },
+        { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' },
+      ];
+      await runKodaX({ provider: 'text-permission-test', reasoningMode: 'off', lsp: false,
+        context: { executionCwd: workspace, gitRoot: workspace, skillsPrompt: '', repoIntelligenceMode: 'off',
+          systemPromptOverride: 'Use tools.', resolveShellPermissionMode: () => 'plan' },
+        events: { beforeToolExecute: async () => true },
+      }, 'Write the plan files.');
+      await expect(fs.readFile(tempTarget, 'utf8')).resolves.toBe('plan draft');
+      await expect(fs.access(outside)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(tempTarget, { force: true });
+    }
+  });
+
   it.each(['allow_once', 'reject'] as const)('applies an Edits Runtime %s answer to an external write', async (answer) => {
     const target = path.join(root, 'runtime-edits-external.txt');
     TextPermissionProvider.responses = [

@@ -282,6 +282,7 @@ import {
   buildSessionGoalRuntimeBinding,
   planGoalCreate,
   planGoalTransition,
+  resolveToolTargetPath,
 } from "@kodax-ai/coding";
 import {
   createSessionManager,
@@ -346,7 +347,6 @@ import {
   isPathInsideDirectory,
   normalizeCompactionConfig,
   resolveContextWindow,
-  resolveExecutionPath,
   getAgentConfigPath,
   type WorkflowModule,
   initializeSkillRegistry,
@@ -15425,7 +15425,7 @@ function buildRunOptions(input: {
   });
   const textApprovals = createTrustedTextApprovals(executionCwd, () => {
     const mode = replApi.normalizePermissionMode(record.permissionMode);
-    return mode === "auto" || mode === "accept-edits";
+    return mode === "auto" || mode === "accept-edits" || mode === "plan";
   });
   record.trustedTextApprovals = textApprovals;
   const runtimeTrustedTextMutationHost = createTrustedTextMutationHost(
@@ -26433,7 +26433,7 @@ function resolveRuntimePermissionPolicy(
     if (
       targetPath &&
       replApi.isAlwaysConfirmPath(
-        resolveExecutionPath(targetPath, executionCwd),
+        resolveToolTargetPath(targetPath, { executionCwd }),
         projectRoot ?? executionCwd,
       )
     ) {

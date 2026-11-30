@@ -1,3 +1,4 @@
+import os from 'os';
 import path from 'path';
 import type { KodaXContextOptions, KodaXToolExecutionContext } from './types.js';
 
@@ -11,9 +12,27 @@ export function resolveExecutionCwd(context?: RuntimePathContext): string {
   return path.resolve(context?.executionCwd ?? context?.gitRoot ?? process.cwd());
 }
 
+export function expandHomePath(targetPath: string): string {
+  if (targetPath === '~') return os.homedir();
+  if (targetPath.startsWith('~/') || targetPath.startsWith('~\\')) {
+    return path.join(os.homedir(), targetPath.slice(2));
+  }
+  return targetPath;
+}
+
+const TEMP_ALIASES = [/^%temp%/i, /^%tmp%/i, /^\$env:temp\b/i, /^\$env:tmp\b/i, /^\$tmpdir\b/i, /^\$temp\b/i, /^\$tmp\b/i];
+
+/** `~` and the system temp aliases, expanded the same way for permission checks and file tools. */
+export function expandToolPathAliases(targetPath: string): string {
+  const expanded = expandHomePath(targetPath);
+  const alias = TEMP_ALIASES.find((pattern) => pattern.test(expanded));
+  return alias === undefined ? expanded : expanded.replace(alias, os.tmpdir());
+}
+
 export function resolveExecutionPath(targetPath: string, context?: RuntimePathContext): string {
   const baseDir = resolveExecutionCwd(context);
-  return path.isAbsolute(targetPath) ? path.resolve(targetPath) : path.resolve(baseDir, targetPath);
+  const expanded = expandToolPathAliases(targetPath);
+  return path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseDir, expanded);
 }
 
 /**

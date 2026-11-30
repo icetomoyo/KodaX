@@ -23,6 +23,7 @@ import {
 } from '@kodax-ai/agent';
 import type { BashPrefixExtractor, BashPrefixResult } from '../guardrails/auto-mode/bash-prefix-extractor.js';
 import { isToolPlanModeAllowed } from '../tools/registry.js';
+import { expandHomePath, expandToolPathAliases } from '../runtime-paths.js';
 import type { RunScopedToolDefinition } from '../extensions/runtime-contract.js';
 import {
   BASH_SAFE_READ_COMMANDS,
@@ -1937,7 +1938,7 @@ export function isPathInsideProject(targetPath: string, projectRoot: string): bo
     const resolvedRoot = path.resolve(projectRoot);
     const resolvedTarget = path.resolve(
       resolvedRoot,
-      expandSystemTempAlias(expandHomeDirectory(targetPath)),
+      expandToolPathAliases(targetPath),
     );
     return isPathInsideDirectory(resolvedTarget, resolvedRoot);
   } catch {
@@ -1986,44 +1987,13 @@ function resolveExistingPathPrefix(targetPath: string): string {
   return fullPath;
 }
 
-function expandHomeDirectory(targetPath: string): string {
-  if (targetPath === '~') {
-    return os.homedir();
-  }
-  if (targetPath.startsWith(`~${path.sep}`) || targetPath.startsWith('~/') || targetPath.startsWith('~\\')) {
-    return path.join(os.homedir(), targetPath.slice(2));
-  }
-  return targetPath;
-}
-
-function expandSystemTempAlias(targetPath: string): string {
-  const tempDir = os.tmpdir();
-  const patterns: Array<[RegExp, string]> = [
-    [/^%temp%/i, tempDir],
-    [/^%tmp%/i, tempDir],
-    [/^\$env:temp\b/i, tempDir],
-    [/^\$env:tmp\b/i, tempDir],
-    [/^\$tmpdir\b/i, tempDir],
-    [/^\$temp\b/i, tempDir],
-    [/^\$tmp\b/i, tempDir],
-  ];
-
-  for (const [pattern, replacement] of patterns) {
-    if (pattern.test(targetPath)) {
-      return targetPath.replace(pattern, replacement);
-    }
-  }
-
-  return targetPath;
-}
-
 function resolvePermissionPath(
   targetPath: string,
   projectRoot?: string,
   executionCwd = projectRoot,
 ): string {
   const baseRoot = path.resolve(executionCwd ?? projectRoot ?? process.cwd());
-  const expanded = expandSystemTempAlias(expandHomeDirectory(targetPath));
+  const expanded = expandToolPathAliases(targetPath);
   const resolved = path.isAbsolute(expanded)
     ? path.resolve(expanded)
     : path.resolve(baseRoot, expanded);
@@ -2269,7 +2239,7 @@ function collectBashWriteTargetsAtDepth(
   const tree = parseBashCommand(command);
   let cwd = executionCwd;
   const resolveTarget = (value: string): string => {
-    let expanded = expandHomeDirectory(value).replace(/^(?:\$env:KODAX_(?:CONFIG_)?HOME|\$\{KODAX_(?:CONFIG_)?HOME\}|\$KODAX_(?:CONFIG_)?HOME|%KODAX_(?:CONFIG_)?HOME%)(?=$|[\\/])/iu,
+    let expanded = expandHomePath(value).replace(/^(?:\$env:KODAX_(?:CONFIG_)?HOME|\$\{KODAX_(?:CONFIG_)?HOME\}|\$KODAX_(?:CONFIG_)?HOME|%KODAX_(?:CONFIG_)?HOME%)(?=$|[\\/])/iu,
       () => agentHome ?? getAgentConfigHome());
     if (process.platform === 'win32') expanded = expanded.replace(/^(?:%USERPROFILE%|\$env:USERPROFILE)(?=$|[\\/])/iu, () => process.env.USERPROFILE ?? os.homedir());
     const homePattern = process.platform === 'win32' ? /^(?:\$HOME|\$\{HOME\})(?=$|[\\/])/iu : /^(?:\$HOME|\$\{HOME\})(?=$|[\\/])/u;

@@ -1,6 +1,5 @@
-import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { KodaXTrustedTextToolCall } from '@kodax-ai/coding';
+import { resolveToolTargetPath, type KodaXTrustedTextToolCall } from '@kodax-ai/coding';
 
 export const TEXT_TARGET_TOOLS: ReadonlySet<string> = new Set(['write', 'edit', 'multi_edit', 'insert_after_anchor']);
 interface ApprovedTextCall {
@@ -11,13 +10,13 @@ interface ApprovedTextCall {
 
 /**
  * Per-Run receipts: one approved call can snapshot and commit exactly its target once.
- * `issuesReceipts` is true only in modes whose permission decision authorizes a
- * write outside the Runtime write roots (Auto and Edits); Plan never does.
+ * The caller grants only calls its permission policy admitted; Plan admits
+ * only its plan doc and system temp.
  */
 export function createTrustedTextApprovals(executionCwd: string, issuesReceipts: () => boolean) {
   const approvals = new Map<string, ApprovedTextCall>();
   const normalize = (target: string) => {
-    const resolved = path.resolve(executionCwd, target);
+    const resolved = resolveToolTargetPath(target, { executionCwd });
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
   };
   return {
