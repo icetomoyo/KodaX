@@ -294,12 +294,15 @@ it.each([2, 4])('charges relationship scan internals once under parent budget %i
   for (let i = 0; i < total; i++) await native.execute(inputFor('relationship_scan'), { agent: { name: 'fixture', instructions: '' } });
   const result = await createScriptPilot(dispatch, budget).run(`
     for (let i=0; i<${total + 1}; i++) await tools.relationship_scan(${JSON.stringify(inputFor('relationship_scan'))});
-  `, limits);
+  `, { ...limits, timeoutMs: 60_000 });
+  // One scan takes 4-5 s on a loaded CI runner, so the shared 15 s script
+  // deadline would end this budget check after three calls.
+  expect(result.status, result.error).toBe('completed');
   expect(result.receipts.filter(receipt => !receipt.result.isError)).toHaveLength(total);
   expect(result.receipts.at(-1)?.result.content).toContain('budget exhausted');
   expect(budget.spentBudget).toBe(total);
   expect(nativeBudget.spentBudget).toBe(total);
-}, 60_000);
+}, 120_000);
 
 it.each(relations.filter(name => name !== 'module_context'))('recovers from an admitted %s argument error in one cell', async name => {
   const { ctx, budget, dispatch } = await fixture(2);
