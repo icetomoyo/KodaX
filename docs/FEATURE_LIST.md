@@ -18,9 +18,9 @@
 | Result review | Main-agent evidence checks + universal visual-review skill; verifier retirement released in alpha.4; missing visual capabilities remain unverified; [design](ADR.md#verification-responsibility-and-tradeoffs) |
 | Artifact distribution revision | `2026-10-18` — one `@kodax-ai/kodax` npm package; four `/artifacts` subpaths and resources staged in the main tarball; local implementation, not yet published |
 | Current Artifact SDK additions | Unified visual evidence SDK and format backends released in `v0.7.97-alpha.5`: nine public operations, PDF/image/SVG/DOCX evidence, local HTML/SMIL capture and same-Host PNG reads; [support and limits](ARTIFACT_SDK.md) |
-| Current development | `v0.7.97-rc.7` permission tiers — text tool writes to KodaX state are refused (Memory, live Host state), need the user one call at a time (credentials, `config.json`, Exec Policy, `extensions/`, `integrations/`, project `.kodax/`) or stay open (ADR-091); Full Access asks before shell commands nobody can undo and the model is told so (ADR-092); Edits and Plan permission decisions authorize the exact text write they admit, and `~` and temp aliases resolve once for the permission check and the file tools |
+| Current development | `v0.7.97-rc.7` permission tiers — text tool writes to KodaX state are refused (Memory, live Host state), need the user one call at a time (credentials, `config.json`, Exec Policy, `extensions/`, `integrations/`, project `.kodax/`) or stay open (ADR-091); Full Access asks before shell commands nobody can undo and the model is told so (ADR-092); Edits and Plan permission decisions authorize the exact text write they admit, and `~` and temp aliases resolve once for the permission check and the file tools; A2A serving never holds Host startup (Issue 457, ADR-093); the Windows sandbox launch probe runs from the shell's folder (Issue 456) |
 | Visual harness implementation | P3/P4/P5/P6 implemented within declared scope and released in `v0.7.97-beta.5` through the next-dev integration; [final ID/receipt contract delivery](designs/visual-harness-id-contract-delivery-2026-10-30.md). P7 task-value evaluation concluded **mixed; net task-quality/token value unproven**, against optimized pre-visual 1826cc22; [final review and limits](designs/visual-harness-current-version-closure-2026-10-30.md). The 2026-10-29 plan's "not executed" state and old r3 single-response results are historical, not the current outcome. Historical default suite 18,094 passed / 0 failed; earlier failures and unlocated causes remain recorded; [mainline integration acceptance](designs/next-dev-integration-execution-2026-11-09.md). No new feature ID/version assigned |
-| Roadmap updated | `2026-11-30` — rc.7 prepared on top of the npm-published rc.6 with KodaX state write tiers (ADR-091), the Full Access ask before commands nobody can undo (ADR-092), Edits and Plan text write receipts and one-time tool path alias resolution; rc.6 published with the model-turn work budget, size-based image estimates, per-request oversized-frame errors and hashed Script call records; FEATURE_300 remains Planned |
+| Roadmap updated | `2026-11-30` — rc.7 prepared on top of the npm-published rc.6 with KodaX state write tiers (ADR-091), the Full Access ask before commands nobody can undo (ADR-092), Edits and Plan text write receipts and one-time tool path alias resolution, the supervised A2A serving that never holds Host startup (Issue 457, ADR-093), the Windows sandbox launch-probe repair (Issue 456) and 8.3 short-name TEMP paths; rc.6 published with the model-turn work budget, size-based image estimates, per-request oversized-frame errors and hashed Script call records; FEATURE_300 remains Planned |
 | Artifact SDK | `2026-10-15` — complete preparation/evidence-read SDK and existing Host bridge shipped in `v0.7.97-alpha.5`; PDF/image/SVG, candidate DOCX, local HTML/SMIL backends; bundle acceptance requires prepared Chromium; [actual contract/support](ARTIFACT_SDK.md), [design](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) |
 | Total tracked features | `96` |
 | InProgress | `3` |
@@ -573,8 +573,14 @@ still runs without a prompt. The effective-permissions prompt tells the
 model so; a three-model eval cut retry requests after a decline from 4/9
 to 0/9. Edits and Plan permission decisions issue the one-call text write
 receipt Auto already issued, and `~` and temp aliases resolve once for the
-permission check and the file tools. The CI/Release in-place upgrade gate
-now pins the published rc.6 tarball. Every v0.7.96 stable and
+permission check and the file tools. A2A serving no longer decides whether
+the Host starts (Issue 457, ADR-093): restart recovery writes the task file
+once, startup waits at most 3 seconds for serving, a failure is shown with
+its cause and fix and retried on a backoff, and an `a2a.json` change applies
+without a restart. The Windows sandbox launch probe starts in the shell's
+folder, so a per-user install no longer reports setup required (Issue 456),
+and text tools write under a Windows TEMP that uses 8.3 short names. The
+CI/Release in-place upgrade gate now pins the published rc.6 tarball. Every v0.7.96 stable and
 v0.7.97-alpha.1 through rc.6 client contract is retained; the direct SDK
 entry blocks these writes and commands when no `beforeToolExecute` hook is
 set. The changes are listed in the [CHANGELOG](../CHANGELOG.md).

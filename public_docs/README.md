@@ -10,7 +10,9 @@ asks under Full Access before a shell command nobody can undo (ADR-092),
 lets Edits and Plan permission decisions authorize the exact text write
 they admit, and resolves `~` and temp aliases once for the permission check
 and the file tools; A2A serving no longer holds Host startup, and its
-failures are shown with the fix and retried (Issue 457, ADR-093).
+failures are shown with the fix and retried (Issue 457, ADR-093); the
+Windows sandbox launch probe starts in the shell's folder, so a per-user
+install no longer reports setup required (Issue 456).
 `v0.7.97-rc.6` counts the work
 budget in model turns, prices images by the size sent and the model's
 pixel cap, leaves the saved Session state out of a Run result, fails only

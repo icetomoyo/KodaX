@@ -63,8 +63,9 @@ Release state: `v0.7.97-rc.7` is a candidate awaiting the publishing
 dispatch. npm publication has not occurred. The candidate is the seventh
 release candidate of the v0.7.97 line: permission tiers for KodaX state
 writes and the Full Access ask before commands nobody can undo (ADR-091,
-ADR-092). Text tool writes to Memory and live Host state are refused in
-every mode. Writes to credentials, `config.json`, Exec Policy,
+ADR-092), A2A serving that never holds Host startup (Issue 457, ADR-093) and
+the Windows sandbox launch probe repair (Issue 456). Text tool writes to Memory
+and live Host state are refused in every mode. Writes to credentials, `config.json`, Exec Policy,
 `extensions/`, `integrations/` and the project `.kodax/` need the user:
 Edits and Auto ask one call at a time and offer no grant, Auto skips its
 reviewer, Full Access writes them directly except `extensions/` and
@@ -90,44 +91,75 @@ kodax-ai-kodax-0.7.97-rc.6.tgz asset of the v0.7.97-rc.6 GitHub
 Release, sha256 82a2f7a0…ac22e9). Run that fixture locally with Windows
 `tar.exe` ahead of Git's GNU `tar` on `PATH`.
 
-Local candidate validation on Windows with Node 22.23.1: full build
-(after the version bump, so `dist` carries 0.7.97-rc.7; the CLI bundle is
-5,200,290 bytes, 51,806 bytes under the ADR-086 tripwire), source and
-test typechecks, `tests/release-workflow.test.ts` and the npm pack
-inventory checks, the fast tier (3,860 passed, 60 skipped), the unit tier
-(14,337 passed, 8 skipped), the contract tier (1,058 passed),
-`test:bundle` (110 passed), `test:host-cutover` (3 passed) and the real
-published rc.6 Host in-place upgrade against the integrity-pinned public
-tarball (1 passed). The release archive work-mode gate needs a built
-archive and runs in the Release build jobs; bun is not installed on this
-workstation, so it was not reproduced locally.
+Local candidate validation on Windows with Node 22.23.1, on `47f5d947c`
+with the manual, example-config and document changes of the dispatched
+commit: full build (`dist` carries 0.7.97-rc.7; the CLI bundle is 5,205,316
+bytes, 46,780 bytes under the ADR-086 tripwire), source and test
+typechecks, the fast tier (3,861 passed, 60 skipped), `test:bundle` (110
+passed under Node 22 and under Node 20), the node half of `test:windows`
+(4 passed), `test:host-cutover` (3 passed) and the real published rc.6
+Host in-place upgrade against the integrity-pinned public tarball (1
+passed). Under Node 20.20.2 the unit tier passed (14,345 passed, 9
+skipped; `read.test.ts` "reads a giant line and giant lookahead within a
+bounded child heap", the one local failure of rc.3 through rc.6, passed
+this time with the tiers running one after another) and the contract tier
+passed (1,058). The system tier and the four Windows source shards were not
+re-run locally: their inputs did not change, and Full CI run 46393507433
+covers them on `47f5d947c`. One fast-tier flake,
+`src/sdk-client.capabilities.test.ts` "probes and forgets capabilities in
+the actual Host", answered its fake-provider probe with "Connection error."
+once and passed in the clean re-run of the whole tier; the file is
+unchanged since before rc.6 and passed both fast jobs of that CI run.
 
-The first manual CI run on the release commit (46365233869) failed four
+`kodax_manual` did not describe this candidate: the permission modes still
+said Full Access has no approval prompt, and the A2A, sandbox and
+troubleshooting topics predated ADR-093 and Issue 456. Seven topics now
+carry the state write tiers, the Full Access ask, supervised A2A serving,
+`launch_probe_failed` and the direct SDK entry without a hook, with a
+registry test for each fact. The example config's permission note said
+the same about Full Access and now matches ADR-091 and ADR-092.
+
+The win-x64 build job's archive gates were reproduced locally with the
+pinned bun 1.4.4: `kodax.exe --version` prints 0.7.97-rc.7, the archive
+carries every required sidecar, and the offline work-mode gate passed on
+that archive (16.7 s). The local binary is a single-manifest host build;
+the five-manifest universal build in Release CI is authoritative.
+
+Full CI was dispatched by hand before the publishing dispatch. The run on the
+release commit (46365233869) failed four
 temp-write tests on the Windows runner, whose TEMP is the 8.3 short path
-`C:\Users\RUNNER~1\...`. The trusted text host refuses short components,
-and the temp alias now resolved to that path. The tool path resolver now
+`C:\Users\RUNNER~1\...`: the trusted text host refuses short components,
+and the temp alias resolved to that path. The tool path resolver now
 replaces each short component of an existing entry that is not a link
 with its long name, and the host still refuses any short component that
-reaches it. Re-run CI on the fix commit before the publishing dispatch.
+reaches it (336d00c26). The run on that fix (46375982081) failed
+`tests/first-turn-script-repo.test.ts` "charges relationship scan internals
+once under parent budget 4" on the loaded runners, and
+`windows-job-supervisor.test.ts` once; the budget check is about accounting,
+so its script now gets 60 s (47f5d947c), and the supervisor test is
+unchanged. A third run was cancelled. Full CI on `47f5d947c` (46393507433)
+passed every job.
 
 Two fixes landed after the release commit and ship in this candidate.
 Issue 456: the Windows sandbox launch probe starts in the shell's folder,
 so a per-user install no longer reports setup required. Issue 457
-(ADR-093): A2A serving no longer decides whether the Host starts. A user on rc.5 and rc.6 hung at "Initializing Agent
-connections" because restart recovery rewrote a large `tasks.json` twice
-per interrupted task. Recovery now writes once, startup waits at most 3
-seconds for A2A, and a serving failure is shown with its fix and retried.
-A user who cannot upgrade yet can rename `tasks.json` in the A2A task
-store, or start KodaX a second time.
+(ADR-093): A2A serving no longer decides whether the Host starts. A user on
+rc.5 and rc.6 hung at "Initializing Agent connections" because restart
+recovery rewrote a large `tasks.json` twice per interrupted task. Recovery
+now writes once, startup waits at most 3 seconds for A2A, and a serving
+failure is shown with its fix and retried. A user who cannot upgrade yet
+can rename `tasks.json` in the A2A task store, or start KodaX a second
+time. Text tools also write under a Windows TEMP that uses 8.3 short
+names.
 
 This release follows the single publishing dispatch described under
 [Current release execution](#current-release-execution): `target=all`
 with `release_tag=v0.7.97-rc.7` runs Full CI, all five archive builds
 and the npm package gates, then creates the tag at the dispatched
-commit and the GitHub pre-release from that run's artifacts.
-Cross-platform manual acceptance, installed Space/SDK acceptance, the
-Space dependency bump and npm publication remain separate maintainer
-steps.
+commit and the GitHub pre-release from that run's artifacts. Ordinary
+branch pushes do not run CI. Cross-platform manual acceptance, installed
+Space/SDK acceptance, the Space dependency bump and npm publication remain
+separate maintainer steps.
 
 ## v0.7.97-rc.6 release preparation
 
@@ -135,8 +167,8 @@ Release state: `v0.7.97-rc.6` was published on 2026-11-28 as a GitHub
 prerelease from run 46170906954 at `e8c7da42f` (every job green on that
 dispatch's first attempt; 13 assets) and to npm on 2026-11-29T01:20:35Z
 (dist-tag `rc`). The universal npm tarball asset is
-`kodax-ai-kodax-0.7.97-rc.6.tgz`, sha256 `82a2f7a0…ac22e9`. The candidate
-was the sixth
+`kodax-ai-kodax-0.7.97-rc.6.tgz`, sha256 `82a2f7a0…ac22e9`. The candidate was the
+sixth
 release candidate of the v0.7.97 line: the work budget, image token
 estimates, oversized daemon frames and Script call records (Issues 451-454,
 ADR-088, ADR-089, ADR-090). The AMA work budget counts model turns of the

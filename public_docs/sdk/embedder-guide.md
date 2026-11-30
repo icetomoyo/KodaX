@@ -5,7 +5,9 @@ package version `0.7.97-rc.7`. The version alone does not claim that all current
 working-tree changes are already published to npm. Check the installed
 package exports and the connected Host's capabilities when migrating.
 The rc.7 KodaX state write tiers and the Full Access ask before commands
-nobody can undo (ADR-091, ADR-092), the rc.6 model-turn work budget,
+nobody can undo (ADR-091, ADR-092), supervised A2A serving that never
+holds Host startup (Issue 457, ADR-093) and the Windows launch-probe repair
+(Issue 456), the rc.6 model-turn work budget,
 size-based image estimates, per-request
 oversized-frame errors and hashed Script call records (Issues 451-454,
 ADR-088, ADR-089, ADR-090), the rc.5 request image limits and
@@ -6321,6 +6323,15 @@ To poll only integration health (MCP and extensions), call
 the preflight. The Host advertises it as
 `integrationConfigResilience.healthQuery`; an older Host makes the client throw
 `daemon_upgrade_required`.
+
+A2A serving no longer decides whether the Host starts (ADR-093, from
+rc.7). Startup waits at most 3 seconds for it, and a failure — a busy or
+disallowed port, a task store in use by another server, an unreadable
+`tasks.json` or a broken Agent binding — becomes the `a2a` integration
+diagnostic (`code: 'activation-failed'`) with the cause and the fix. Serving
+retries after 30 s, 60 s and 120 s, then every 5 minutes, and at once when
+`a2a.json` changes. Show that diagnostic instead of treating the Host as
+failed to start.
 
 Preflight is useful for UI, but it is not a stop authorization token. Use
 `runtime.daemon.inspect()` to obtain one consistent management revision,

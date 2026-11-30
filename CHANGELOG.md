@@ -12,14 +12,20 @@ All notable changes to this project will be documented in this file.
 
 Seventh release candidate of the v0.7.97 line: permission tiers for KodaX
 state writes and the Full Access ask before commands nobody can undo
-(ADR-091, ADR-092). Memory and live Host state refuse text tool writes in
-every mode. Credentials, config, Exec Policy, the project `.kodax/`,
+(ADR-091, ADR-092), A2A serving that never holds Host startup (Issue 457,
+ADR-093) and the Windows sandbox launch probe repair (Issue 456). Memory and
+live Host state refuse text tool writes in every mode. Credentials, config, Exec Policy, the project `.kodax/`,
 extensions and integrations need the user, one call at a time. Full Access
 asks before recursive deletion of the root, home, the project or anything
 outside it, `mkfs`/`format`, `dd` to a device and fork bombs, and the
 model is told so. Edits and Plan permission decisions now authorize the
 exact text write they admit, and `~` and temp aliases resolve the same way
-for the permission check and the file tools. Every v0.7.96 stable and
+for the permission check and the file tools. KodaX no longer hangs at
+"Initializing Agent connections" when A2A serving cannot start: the Host
+starts, the failure is shown with its fix, and serving retries on its own. The
+Windows sandbox launch probe starts in the shell's folder, so a per-user
+install no longer reports setup required, and text tools write under a Windows
+TEMP that uses 8.3 short names. Every v0.7.96 stable and
 v0.7.97-alpha.1 through rc.6 client contract is retained; the direct SDK
 entry now blocks these user-approved writes and commands when no
 `beforeToolExecute` hook is set, and Auto stops on a user prompt for the
