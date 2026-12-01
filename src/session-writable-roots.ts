@@ -2,13 +2,16 @@
  * Directories outside the project that a Session may write to, chosen by the
  * owner on the Host's machine. Each must be an existing absolute directory that
  * neither is nor holds a place KodaX protects: the filesystem root, the user
- * home, a KodaX home, or the native text state.
+ * home, a KodaX home, or the native text state. Inside a KodaX home only the
+ * directories the agent already writes on its own qualify (ADR-091), such as
+ * `wikis/<id>`; state that only KodaX or the user may change stays out.
  */
 import { realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { getActiveAgentHomes, getAgentConfigHome, isPathInsideDirectory } from '@kodax-ai/agent';
+import { isAutoWritableAgentHomePath, isGovernedMemoryMutationTarget } from '@kodax-ai/coding';
 
 import { trustedTextNativeArtifactStateRoots } from './windows-native-artifacts.js';
 
@@ -36,12 +39,24 @@ function writableRootRefusal(root: string): string | undefined {
   if (isPathInsideDirectory(canonical(os.homedir()), target)) {
     return `${root} is a protected location: it holds the user home.`;
   }
-  const kodaxState = [getAgentConfigHome(), ...getActiveAgentHomes(), ...trustedTextNativeArtifactStateRoots()]
-    .map(canonical);
-  if (kodaxState.some(state => isPathInsideDirectory(state, target) || isPathInsideDirectory(target, state))) {
+  const nativeState = trustedTextNativeArtifactStateRoots().map(canonical);
+  if (nativeState.some(state => isPathInsideDirectory(state, target) || isPathInsideDirectory(target, state))) {
+    return `${root} is a protected location: it overlaps KodaX state.`;
+  }
+  const homes = [getAgentConfigHome(), ...getActiveAgentHomes()].map(canonical);
+  if (homes.some(home => isPathInsideDirectory(home, target) || !agentHomeAllows(target, home))) {
     return `${root} is a protected location: it overlaps KodaX state.`;
   }
   return undefined;
+}
+
+/**
+ * A directory inside a KodaX home qualifies only when the agent may write it
+ * without approval, and it holds no memory store, which only the memory tool may change.
+ */
+function agentHomeAllows(target: string, home: string): boolean {
+  if (!isPathInsideDirectory(target, home)) return true;
+  return isAutoWritableAgentHomePath(target, home) && !isGovernedMemoryMutationTarget(target, target, home, true);
 }
 
 /** Checks a requested list; a list the client got wrong fails with `invalid_params`. */

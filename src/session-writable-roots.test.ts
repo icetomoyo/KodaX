@@ -43,7 +43,6 @@ it.each([
   ['the filesystem root', (): string => path.parse(root).root, 'protected'],
   ['the user home', (): string => os.homedir(), 'protected'],
   ['the KodaX home', (): string => agentHome, 'protected'],
-  ['a directory inside the KodaX home', (): string => { mkdirSync(path.join(agentHome, 'notes')); return path.join(agentHome, 'notes'); }, 'protected'],
   ['a directory holding the KodaX home', (): string => root, 'protected'],
 ] as const)('refuses %s as invalid params', (_name, candidate, message) => {
   const value = candidate();
@@ -51,6 +50,32 @@ it.each([
     code: 'invalid_params',
     message: expect.stringContaining(message),
   }));
+});
+
+function homeDir(relative: string): string {
+  const created = path.join(agentHome, relative);
+  mkdirSync(created, { recursive: true });
+  return created;
+}
+
+it.each(['wikis/team-wiki', 'wikis', 'artifacts/report'])('allows %s, a KodaX home directory the agent writes on its own', (relative) => {
+  const open = homeDir(relative);
+  expect(normalizeWritableRoots([open])).toEqual([open]);
+  expect(usableWritableRoots([open])).toEqual([open]);
+});
+
+it.each([
+  'runtime', 'runtime/daemon', 'processes', 'sandbox-runtime', 'learned',
+  'extensions', 'extensions/tool', 'integrations', 'mcp-tokens', 'mcp-clients',
+  'memory-scopes', 'notes', 'projects', 'projects/repo', 'projects/repo/memory', 'projects/repo/notes',
+  'wikis/config.json', 'wikis/credentials', 'wikis/.ssh', 'exec-policy.jsonc',
+])('refuses %s in the KodaX home, which only KodaX or the user may change', (relative) => {
+  const closed = homeDir(relative);
+  expect(() => normalizeWritableRoots([closed])).toThrow(expect.objectContaining({
+    code: 'invalid_params',
+    message: expect.stringContaining('protected'),
+  }));
+  expect(usableWritableRoots([closed])).toEqual([]);
 });
 
 it('refuses more roots than the cap', () => {

@@ -62,8 +62,11 @@ const ShellExecution = z.record(z.string(), z.unknown());
  * Directories outside the project the Session writes to as if they were in it:
  * Accept Edits writes there without asking, and the shell sandbox may write
  * there. Each is an existing absolute directory on the Host that is not the
- * filesystem root, does not hold the user home and does not overlap KodaX
- * state; at most 16. A Run reads them when it starts.
+ * filesystem root and does not hold the user home or a KodaX home. Inside a
+ * KodaX home only a directory the agent already writes without asking
+ * qualifies, such as `wikis/<id>`; memory, credentials, configuration, Host
+ * extensions and internal state do not. At most 16. A Run reads them when it
+ * starts and leaves out any that no longer qualify.
  */
 const WritableRoots = z.array(z.string().min(1).max(4096)).max(16);
 
