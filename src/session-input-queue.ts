@@ -314,7 +314,7 @@ export class SessionInputQueue {
 
   list(sessionId: string): readonly ClientQueuedInput[] {
     return this.ordered(sessionId).map(({ input, enqueuedAt }) => ({
-      inputId: input.inputId, text: queuePreview(input.text), enqueuedAt,
+      inputId: input.inputId, text: queuePreview(input.text), enqueuedAt, delivery: input.delivery ?? 'immediate',
       ...(this.facts.get(this.key(sessionId, input.inputId))?.admissionError === undefined ? {} : {
         admissionError: structuredClone(this.facts.get(this.key(sessionId, input.inputId))!.admissionError),
       }),

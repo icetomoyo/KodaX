@@ -661,6 +661,7 @@ Kind: query · Who: owner, user, service
 | `items[].sideChat` | object | no |  |
 | `items[].revision` | string | no |  |
 | `items[].recovery` | object | no |  |
+| `items[].lastRun` | object | no |  |
 | `nextCursor` | string | no |  |
 
 The owner on the Host's own machine also receives paths on that machine.
@@ -692,6 +693,7 @@ Kind: query · Who: owner, user, service
 | `session.sideChat` | object | no | Present on a side conversation: the Session it was opened from. |
 | `session.revision` | string | no | Changes when the Session's title, tag or place does. Compare, do not parse. |
 | `session.recovery` | object | no |  |
+| `session.lastRun` | object | no | The newest Run of the Session that has ended, among the Runs the Host still keeps. `status` is that Run's `outcome.status`. `endedAt` is UTC milliseconds, absent when the Host does not know it. |
 | `phase` | string | yes |  |
 | `runId` | string | no |  |
 
@@ -743,6 +745,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `session.sideChat` | object | no | Present on a side conversation: the Session it was opened from. |
 | `session.revision` | string | no | Changes when the Session's title, tag or place does. Compare, do not parse. |
 | `session.recovery` | object | no |  |
+| `session.lastRun` | object | no | The newest Run of the Session that has ended, among the Runs the Host still keeps. `status` is that Run's `outcome.status`. `endedAt` is UTC milliseconds, absent when the Host does not know it. |
 
 The owner on the Host's own machine also receives paths on that machine.
 
@@ -869,6 +872,7 @@ Kind: command · Resend: auto · Who: owner, service
 | `session.sideChat` | object | no |  |
 | `session.revision` | string | no |  |
 | `session.recovery` | object | no |  |
+| `session.lastRun` | object | no |  |
 
 The owner on the Host's own machine also receives paths on that machine.
 
@@ -900,6 +904,7 @@ Kind: query · Who: owner, service
 | `session.sideChat` | object | no |  |
 | `session.revision` | string | no |  |
 | `session.recovery` | object | no |  |
+| `session.lastRun` | object | no |  |
 
 The owner on the Host's own machine also receives paths on that machine.
 
@@ -1007,6 +1012,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `session.sideChat` | object | no | Present on a side conversation: the Session it was opened from. |
 | `session.revision` | string | no | Changes when the Session's title, tag or place does. Compare, do not parse. |
 | `session.recovery` | object | no |  |
+| `session.lastRun` | object | no | The newest Run of the Session that has ended, among the Runs the Host still keeps. `status` is that Run's `outcome.status`. `endedAt` is UTC milliseconds, absent when the Host does not know it. |
 
 The owner on the Host's own machine also receives paths on that machine.
 
@@ -1169,6 +1175,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `session.sideChat` | object | no |  |
 | `session.revision` | string | no |  |
 | `session.recovery` | object | no |  |
+| `session.lastRun` | object | no |  |
 
 The owner on the Host's own machine also receives paths on that machine.
 
@@ -1202,6 +1209,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `session.sideChat` | object | no |  |
 | `session.revision` | string | no |  |
 | `session.recovery` | object | no |  |
+| `session.lastRun` | object | no |  |
 
 The owner on the Host's own machine also receives paths on that machine.
 
@@ -1236,6 +1244,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `session.sideChat` | object | no |  |
 | `session.revision` | string | no |  |
 | `session.recovery` | object | no |  |
+| `session.lastRun` | object | no |  |
 
 The owner on the Host's own machine also receives paths on that machine.
 
@@ -1267,6 +1276,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `session.sideChat` | object | no |  |
 | `session.revision` | string | no |  |
 | `session.recovery` | object | no |  |
+| `session.lastRun` | object | no |  |
 
 The owner on the Host's own machine also receives paths on that machine.
 

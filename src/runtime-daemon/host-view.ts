@@ -358,7 +358,7 @@ export function toSessionView(
 
 /** A v1 Session in v2 terms. `project` names where it works inside the Host workspace, when it does. */
 export function toSessionResource(session: ClientSession, project: string | undefined): Readonly<Record<string, unknown>> {
-  const { msgCount, metadataRevision, createdAt, lastMessageAt, recovery, ...facts } = session;
+  const { msgCount, metadataRevision, createdAt, lastMessageAt, recovery, lastRun, ...facts } = session;
   return {
     ...facts,
     archived: session.archived === true,
@@ -368,6 +368,7 @@ export function toSessionResource(session: ClientSession, project: string | unde
     createdAt: utcMilliseconds(createdAt),
     lastMessageAt: utcMilliseconds(lastMessageAt),
     recovery: recovery && { ...recovery, since: utcMilliseconds(recovery.since) },
+    lastRun: lastRun && { id: lastRun.runId, status: lastRun.status, endedAt: utcMilliseconds(lastRun.endedAt) },
   };
 }
 
@@ -444,7 +445,8 @@ export function toViewItem(
     : stillWritten(item, writing));
   return {
     id,
-    type: item.type,
+    // Only history saved before the Verifier was retired holds `sidecar`; v2 never had that type.
+    type: item.type === 'sidecar' ? 'info' : item.type,
     state: live ? 'live' : 'settled',
     text: item.text,
     textTotal: item.totalTextLength,

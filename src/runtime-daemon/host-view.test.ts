@@ -503,4 +503,14 @@ describe('a v1 view in v2 terms', () => {
       { title: 'View', gitRoot: '', messages: [], uiHistory: persistSessionViewItems(notices) }, []);
     expect(SessionView.parse(toSessionView(v1View(saved))).items.map(item => item.notice)).toEqual(live);
   });
+
+  it('shows a verdict of the retired Verifier, kept in old history, as a plain note', () => {
+    const saved = restoreSessionViewItems('session-1', { title: 'View', gitRoot: '', messages: [], uiHistory: [
+      { id: 'verdict', type: 'sidecar', text: 'Check the result.', sidecarVerdict: 'revise', sidecarDelivery: 'synthetic-user-message' },
+    ] }, []);
+    expect(saved[0]).toMatchObject({ type: 'sidecar', sidecar: { verdict: 'revise' } });
+    expect(SessionView.parse(toSessionView(v1View(saved))).items).toEqual([
+      expect.objectContaining({ id: 'verdict', type: 'info', text: 'Check the result.' }),
+    ]);
+  });
 });

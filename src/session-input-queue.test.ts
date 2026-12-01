@@ -91,6 +91,8 @@ it.each([undefined, 'immediate', 'after_turn', 'redirect'] as const)('preserves 
   second.restore(saved, true);
   withProductExecution(fresh, () => expect(second.rebind(input)).toMatchObject({ state: 'queued' }));
   expect(second.batch('s')).toMatchObject([{ input }]);
+  // A client shows how each waiting input was sent.
+  expect(second.list('s')).toEqual([expect.objectContaining({ inputId: 'pending', delivery: delivery ?? 'immediate' })]);
 });
 
 it('preserves other principals in order without blocking recovery or borrowing authority', async () => {

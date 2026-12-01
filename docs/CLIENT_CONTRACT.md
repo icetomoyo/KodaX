@@ -362,10 +362,12 @@ Interaction 的 kind 决定 options 和 response：单选问题、多问题、�
 | `session.gitRoot?`, `session.workspaceRoot?` | Host 保存的仓库/工作区定位 | 不从标题或浏览器目录推断路径 |
 | `session.surface?`, `session.profileId?` | Session 的界面/配置归属元数据 | 不是 Host 权限凭据 |
 | `session.createdAt?` | Session 保存的创建时间字符串 | 缺失时显示未知，不用连接时间代替 |
+| `session.lastRun?` | 该 Session 最新一个已结束 Run 的 `runId`、`status`（`completed`/`failed`/`cancelled`/`interrupted`/`unknown`，与 v2 `outcome.status` 相同）和可选 `endedAt`；`sessions.load` / `sessions.list` 同样提供 | 只覆盖 Host 仍保留的 Run，缺失不表示从未运行；进行中的 Run 看 `runs` |
 | `settings` | Host 当前 profile 配置与 Session 覆盖合并后的有效选择，复用执行侧解析 | 与 getSettings/updateSettings 的原始覆盖区分；按各字段默认解析。workMode 不读取全局 profile，清除后采用 Coding；其他字段不能由 UI 补造默认事实 |
 | `items` | canonical 历史与当前运行显示项合并后的有序、有界列表 | 每帧替换，保持 Host 顺序；窗口外的项不等于被删除的历史 |
 | `queue` | Host 当前等待交付的输入 | 不是本地草稿；顺序和撤回目标以 Host 为准 |
 | `queue[].inputId`, `queue[].text`, `queue[].enqueuedAt` | 输入身份、有界预览、入队 Unix 毫秒时间 | 同文本可有不同身份；编辑全文通过 withdraw 返回值获取 |
+| `queue[].delivery` | 提交时的交付方式，未指定时为 `immediate` | Host 重启后不变；`steer` 直接进入目标 Run，不在队列里等待 |
 | `interactions` | Host 当前等待答案的精确请求集合 | 用 requestId 呈现/回答；另一 Client 回答后可从下一帧消失 |
 | `runs` | 当前 Host 记录中本 Session 的非终态 Run，以及最近一个 Run | 不是持久的全部 Run 历史；重启后缺失不表示过去没有运行 |
 | `runs[].runId`, `runs[].phase` | 运行身份与实际生命周期字符串 | 以 Run 事实判断完成，不通过工具状态/文本推断；未知 phase 保留为未知 |
@@ -382,7 +384,7 @@ Interaction 的 kind 决定 options 和 response：单选问题、多问题、�
 | `id` | Host 为该显示项给出的身份；同项更新沿用 ID | 可作组件 key，不解析内部字符串格式；不同读取面或修订的 ID 不保证互换 |
 | `inputId?` | canonical user 消息对应的已接受输入身份 | 关联乐观输入与 Host 正式项；旧历史可能没有，不能据全文全局去重 |
 | `inputIds?` | 该 canonical user 消息合并的全部已接受输入，头部（`inputId`）在前 | 仅合批消息出现；据此退役每个已合并输入的 pending 呈现。未合批消息与旧历史没有该字段，不能据全文猜测合并关系 |
-| `type` | user/assistant/thinking/info/error/event/hint/sidecar/system/tool | 用户、助手、思考、通知与工具分别呈现；不同类型不因相邻而合成同一条原文 |
+| `type` | user/assistant/thinking/info/error/event/hint/sidecar/system/tool | 用户、助手、思考、通知与工具分别呈现；不同类型不因相邻而合成同一条原文。`sidecar` 只来自 Sidecar Verifier 退役前保存的历史；v2 视图把它显示为 `info` |
 | `text` | 该类型的显示正文；tool 时是工具输出 | 可能是有界后缀；原文为空时空文本合法，不代表没有工具输入或运行失败。不能因其他项目用完预算而把非空原文投影成空壳 |
 | `textOffset?`, `totalTextLength?` | 有界正文后缀的绝对 UTF-16 偏移与完整长度 | 按 readItem 补齐；不能用 text.length 代替完整长度 |
 | `timestamp?` | Unix 毫秒时间；实时项生成时取时钟，后续同 ID 更新保留原时间，恢复项采用保存的信息 | 保持 Host 数组顺序，不按本地到达时间重排；缺失不补成“现在” |

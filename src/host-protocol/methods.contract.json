@@ -1520,6 +1520,34 @@
                   "code"
                 ],
                 "additionalProperties": false
+              },
+              "lastRun": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "completed",
+                      "failed",
+                      "cancelled",
+                      "interrupted",
+                      "unknown"
+                    ]
+                  },
+                  "endedAt": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "id",
+                  "status"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [
@@ -1639,6 +1667,34 @@
                   "state",
                   "since",
                   "code"
+                ],
+                "additionalProperties": false
+              },
+              "lastRun": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "completed",
+                      "failed",
+                      "cancelled",
+                      "interrupted",
+                      "unknown"
+                    ]
+                  },
+                  "endedAt": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "id",
+                  "status"
                 ],
                 "additionalProperties": false
               },
@@ -1795,6 +1851,34 @@
                 "code"
               ],
               "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -1915,6 +1999,34 @@
                 "state",
                 "since",
                 "code"
+              ],
+              "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
               ],
               "additionalProperties": false
             },
@@ -2469,6 +2581,34 @@
                 "code"
               ],
               "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -2582,6 +2722,34 @@
                 "state",
                 "since",
                 "code"
+              ],
+              "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
               ],
               "additionalProperties": false
             },
@@ -3985,6 +4153,34 @@
                 "code"
               ],
               "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -4098,6 +4294,34 @@
                 "state",
                 "since",
                 "code"
+              ],
+              "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
               ],
               "additionalProperties": false
             },
@@ -4255,6 +4479,34 @@
                 "code"
               ],
               "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -4368,6 +4620,34 @@
                 "state",
                 "since",
                 "code"
+              ],
+              "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
               ],
               "additionalProperties": false
             },
@@ -4824,6 +5104,34 @@
                 "code"
               ],
               "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -4937,6 +5245,34 @@
                 "state",
                 "since",
                 "code"
+              ],
+              "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
               ],
               "additionalProperties": false
             },
@@ -5615,6 +5951,34 @@
                 "code"
               ],
               "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -5728,6 +6092,34 @@
                 "state",
                 "since",
                 "code"
+              ],
+              "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
               ],
               "additionalProperties": false
             },
@@ -5895,6 +6287,34 @@
                 "code"
               ],
               "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -6008,6 +6428,34 @@
                 "state",
                 "since",
                 "code"
+              ],
+              "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
               ],
               "additionalProperties": false
             },
@@ -6181,6 +6629,34 @@
                 "code"
               ],
               "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -6294,6 +6770,34 @@
                 "state",
                 "since",
                 "code"
+              ],
+              "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
               ],
               "additionalProperties": false
             },
@@ -6452,6 +6956,34 @@
                 "code"
               ],
               "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -6565,6 +7097,34 @@
                 "state",
                 "since",
                 "code"
+              ],
+              "additionalProperties": false
+            },
+            "lastRun": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                    "unknown"
+                  ]
+                },
+                "endedAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "status"
               ],
               "additionalProperties": false
             },
@@ -7682,6 +8242,34 @@
                         "code"
                       ],
                       "additionalProperties": false
+                    },
+                    "lastRun": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "completed",
+                            "failed",
+                            "cancelled",
+                            "interrupted",
+                            "unknown"
+                          ]
+                        },
+                        "endedAt": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "status"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -7763,6 +8351,15 @@
                         "minimum": -9007199254740991,
                         "maximum": 9007199254740991
                       },
+                      "delivery": {
+                        "type": "string",
+                        "enum": [
+                          "immediate",
+                          "after_turn",
+                          "steer",
+                          "redirect"
+                        ]
+                      },
                       "admissionError": {
                         "type": "object",
                         "properties": {
@@ -7783,7 +8380,8 @@
                     "required": [
                       "id",
                       "text",
-                      "enqueuedAt"
+                      "enqueuedAt",
+                      "delivery"
                     ],
                     "additionalProperties": false
                   }
@@ -8925,6 +9523,34 @@
                           "code"
                         ],
                         "additionalProperties": false
+                      },
+                      "lastRun": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "completed",
+                              "failed",
+                              "cancelled",
+                              "interrupted",
+                              "unknown"
+                            ]
+                          },
+                          "endedAt": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "status"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
@@ -9696,6 +10322,34 @@
                       ],
                       "additionalProperties": false
                     },
+                    "lastRun": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "completed",
+                            "failed",
+                            "cancelled",
+                            "interrupted",
+                            "unknown"
+                          ]
+                        },
+                        "endedAt": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    },
                     "workspaceRoot": {
                       "type": "string"
                     },
@@ -9785,6 +10439,15 @@
                         "minimum": -9007199254740991,
                         "maximum": 9007199254740991
                       },
+                      "delivery": {
+                        "type": "string",
+                        "enum": [
+                          "immediate",
+                          "after_turn",
+                          "steer",
+                          "redirect"
+                        ]
+                      },
                       "admissionError": {
                         "type": "object",
                         "properties": {
@@ -9805,7 +10468,8 @@
                     "required": [
                       "id",
                       "text",
-                      "enqueuedAt"
+                      "enqueuedAt",
+                      "delivery"
                     ],
                     "additionalProperties": false
                   }
@@ -10958,6 +11622,34 @@
                           "state",
                           "since",
                           "code"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "lastRun": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "completed",
+                              "failed",
+                              "cancelled",
+                              "interrupted",
+                              "unknown"
+                            ]
+                          },
+                          "endedAt": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "status"
                         ],
                         "additionalProperties": false
                       },

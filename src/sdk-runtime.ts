@@ -79,6 +79,7 @@ import type {
   ClientSessionFilter,
   ClientCreateSessionInput,
   ClientSessionPolicy,
+  ClientSessionLastRun,
   ClientPromoteSessionInput,
   ClientSessionPromotionResult,
   ClientSubmitInput,
@@ -4806,7 +4807,7 @@ async function createKodaXRuntimeInternal(
   const sessionViews = new SessionViewOwner(async (sessionId, includeHistory, previous, liveItems) => {
     const readingData = includeHistory ? sessionManager.storage.load(sessionId) : Promise.resolve(undefined);
     const [session, data, conversation] = await Promise.all([
-      includeHistory || !previous ? sessionService.load(sessionId) : sessionRecoveries.attach(previous.session),
+      includeHistory || !previous ? sessionService.load(sessionId) : sessionRecoveries.attach(withLastRun(runs.values(), previous.session)),
       readingData,
       includeHistory && !sessionManager.storage.isDraft(sessionId) ? readingData.then(data => readConversationHistory(sessionId, [...new Set([
         ...(data?.uiHistory ?? []).flatMap(item => [
@@ -5688,6 +5689,7 @@ async function createKodaXRuntimeInternal(
     { provider: options.defaultProvider, model: options.defaultModel },
     sessionRecoveries,
     sessionListChanged,
+    (session) => withLastRun(runs.values(), session),
   );
   const managedWorkspaceRoot = path.join(
     options.homeDir ? path.resolve(options.homeDir) : os.homedir(),
@@ -7560,6 +7562,8 @@ function createRuntimeSessionService(
   recoveries: SessionRecoveryTracker,
   /** Tells those following the Session list that it may have changed. */
   sessionListChanged: () => void,
+  /** Adds how the Session's last Run ended. */
+  attachLastRun: <Session extends ClientSession>(session: Session) => Session,
 ): RuntimeSessionService & { deleteTemporary(sessionId: string): Promise<void> } {
   const creatingSessionIds = new Set<string>();
   // FEATURE_298 T31 — in-flight manual compactions register occupancy so
@@ -9335,8 +9339,8 @@ function createRuntimeSessionService(
         sessionId,
         sessionReadOptionsFromBudget(budget),
       );
-      return recoveries.attach({ ...toRuntimeSession(sessionId, data),
-        ...(await manager.storage.isArchived(sessionId) ? { archived: true } : {}) });
+      return recoveries.attach(attachLastRun({ ...toRuntimeSession(sessionId, data),
+        ...(await manager.storage.isArchived(sessionId) ? { archived: true } : {}) }));
     },
 
     async list(filter) {
@@ -9346,7 +9350,7 @@ function createRuntimeSessionService(
       return summaries
         .filter(summary => admission.admitsSummary(summary) && !isSideId(summary.id))
         .slice(0, filter?.limit ?? 50)
-        .map(summary => recoveries.attach(toRuntimeSessionSummary(summary)));
+        .map(summary => recoveries.attach(attachLastRun(toRuntimeSessionSummary(summary))));
     },
 
     async status(sessionId) {
@@ -25450,6 +25454,30 @@ function runtimeInterruptInputStatus(
     ...(input.entryId !== undefined ? { entryId: input.entryId } : {}),
     ...(input.origin !== undefined ? { origin: input.origin } : {}),
   };
+}
+
+/** The Session with how its newest ended Run ended, among the Runs this Host holds. */
+function withLastRun<Session extends ClientSession>(runs: Iterable<RuntimeRunRecord>, session: Session): Session {
+  const { lastRun: _previous, ...rest } = session;
+  let last: { readonly run: RuntimeRunRecord; readonly status: ClientSessionLastRun['status'] } | undefined;
+  for (const run of runs) {
+    const status = run.sessionId === session.id ? endedAs(run) : undefined;
+    if (status === undefined) continue;
+    const newer = last === undefined || run.sessionOrder > last.run.sessionOrder
+      || (run.sessionOrder === last.run.sessionOrder && run.startedAt > last.run.startedAt);
+    if (newer) last = { run, status };
+  }
+  if (last === undefined) return rest as Session;
+  const { run, status } = last;
+  const lastRun: ClientSessionLastRun = { runId: run.runId, status, ...(run.endedAt !== undefined ? { endedAt: run.endedAt } : {}) };
+  return { ...rest, lastRun } as Session;
+}
+
+/** How a Run ended; undefined while it may still go on. Matches the v2 Run outcome. */
+function endedAs(run: RuntimeRunRecord): ClientSessionLastRun['status'] | undefined {
+  if (run.terminal !== undefined) return run.terminal.kind;
+  if (run.phase === "unknown") return "unknown";
+  return isTerminalRunPhase(run.phase) ? run.phase as ClientSessionLastRun['status'] : undefined;
 }
 
 function statusFromRecord(run: RuntimeRunRecord): RuntimeRunStatus {

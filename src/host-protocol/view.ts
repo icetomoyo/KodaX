@@ -18,7 +18,7 @@
 import { z } from 'zod/v4';
 
 import { FileChange, Interaction, LocalInteraction } from './interaction.js';
-import { RunWaiting } from './run.js';
+import { Delivery, RunWaiting } from './run.js';
 import { HostId, hostParams, hostResult, type HostMethodRegistry } from './schema.js';
 import { LocalSession, Session, SessionRef } from './session.js';
 import { Settings } from './settings.js';
@@ -108,6 +108,8 @@ const QueuedInput = z.object({
   /** A preview. Withdrawing the input returns its whole text. */
   text: z.string(),
   enqueuedAt: z.int(),
+  /** As the input was submitted; `immediate` when it named none. */
+  delivery: Delivery,
   admissionError: z.object({ code: z.string(), message: z.string() }).optional(),
 });
 

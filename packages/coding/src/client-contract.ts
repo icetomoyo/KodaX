@@ -119,6 +119,16 @@ export interface ClientSession {
   readonly policy?: ClientSessionPolicy;
   /** Present only while the Session is quarantined and refuses new Runs. */
   readonly recovery?: ClientSessionRecovery;
+  /** The newest Run of the Session that has ended, among the Runs the Host still keeps. */
+  readonly lastRun?: ClientSessionLastRun;
+}
+
+export interface ClientSessionLastRun {
+  readonly runId: string;
+  /** `unknown`: the Host lost track of the Run and cannot tell how it ended. */
+  readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'unknown';
+  /** Absent when the Host does not know when the Run ended. */
+  readonly endedAt?: string;
 }
 
 /**
@@ -1060,6 +1070,8 @@ export interface ClientQueuedInput {
   /** Bounded display preview; withdraw returns the complete original text. */
   readonly text: string;
   readonly enqueuedAt: number;
+  /** As the input was submitted; `immediate` when it named none. */
+  readonly delivery: NonNullable<ClientSubmitInput['delivery']>;
 }
 
 export interface ClientInputAdmissionError {

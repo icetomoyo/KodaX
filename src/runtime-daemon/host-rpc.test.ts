@@ -600,6 +600,7 @@ interface RunFacts {
   readonly id: string;
   readonly phase: string;
   readonly inputId?: string;
+  readonly endedAt?: number;
   readonly outcome?: {
     readonly status: string; readonly effects: string; readonly code: string;
     readonly finalText?: string; readonly finalTextTruncated?: boolean; readonly usage?: unknown;
@@ -703,6 +704,40 @@ describe('v2 inputs and Runs served by the v1 implementation', () => {
     await expect(user.request('input.submit', { ...submit, text: 'Say something else.' }))
       .rejects.toMatchObject({ kodaxCode: 'conflict' });
     expect(JSON.stringify(run)).not.toContain(path.basename(host.homeDir));
+  });
+
+  it('tells every reader of a Session how its last Run ended, also after a Host restart', async () => {
+    const host = await makeModelHost();
+    const first = await host.start();
+    const user = await connect('user', first, host.workspace);
+    const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    expect(session).not.toHaveProperty('lastRun');
+    const sent = notifications(user);
+    await user.request('view.subscribe', { subscriptionId: 'host', target: { kind: 'host' } });
+
+    const { input } = await user.request('input.submit', { requestId: 'input-1', sessionId: session.id, text: 'Say done.' }) as InputAnswer;
+    const { run } = await user.request('run.wait', { runId: input.runId }) as RunAnswer;
+    const lastRun = { id: run.id, status: 'completed', endedAt: run.endedAt };
+    expect(lastRun.endedAt).toEqual(expect.any(Number));
+    // The Host document is read again when a Run ends.
+    await expect.poll(() => (shown(sent, 'sessions') as readonly SessionFacts[] | undefined)?.[0]?.lastRun, { timeout: 5000 })
+      .toEqual(lastRun);
+    const readers = async (client: HostRpcClient): Promise<readonly unknown[]> => {
+      const { snapshot } = await client.request('view.subscribe', {
+        subscriptionId: 'main', target: { kind: 'session', sessionId: session.id },
+      }) as unknown as { readonly snapshot: { readonly session: SessionFacts } };
+      return [
+        (await client.request('session.get', { sessionId: session.id }) as SessionAnswer).session.lastRun,
+        (await client.request('session.list') as SessionPage).items[0]!.lastRun,
+        snapshot.session.lastRun,
+      ];
+    };
+    expect(await readers(user)).toEqual([lastRun, lastRun, lastRun]);
+
+    user.close();
+    await first.close();
+    const after = await connect('user', await host.start(), host.workspace);
+    expect(await readers(after)).toEqual([lastRun, lastRun, lastRun]);
   });
 
   it('keeps an input to one Run across a Host restart', async () => {

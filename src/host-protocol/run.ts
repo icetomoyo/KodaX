@@ -11,7 +11,7 @@ import {
 } from './schema.js';
 import { BlobAttachment } from './blob.js';
 import { RunLeases } from './lease.js';
-import { PromptSpec, RunBudget, SessionRef } from './session.js';
+import { PromptSpec, RunBudget, RunEndStatus, SessionRef } from './session.js';
 
 /** Names a Run or an input that already exists. Looser than a new id, for the reason `SessionRef` is. */
 const RunRef = z.string().min(1).max(256);
@@ -33,7 +33,7 @@ const Input = z.object({
 });
 
 /** `steer` and `redirect` act on a Run in progress, so they name it in `targetRunId`. */
-const Delivery = z.enum(['immediate', 'after_turn', 'steer', 'redirect']);
+export const Delivery = z.enum(['immediate', 'after_turn', 'steer', 'redirect']);
 
 /** A file on the Host's own machine that the input refers to. */
 const LocalAttachment = z.strictObject({
@@ -63,7 +63,7 @@ const WithdrawnInput = z.object({
  * a later read may answer with what happened.
  */
 const RunOutcome = z.object({
-  status: z.enum(['completed', 'failed', 'cancelled', 'interrupted', 'unknown']),
+  status: RunEndStatus,
   /** Whether what the Run changed outside the conversation is known. */
   effects: z.enum(['none', 'known', 'unknown']),
   /** Stable, for programs. More codes may be added. */

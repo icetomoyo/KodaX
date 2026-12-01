@@ -24,10 +24,10 @@ describe('a v2 view in the shapes the REPL renders', () => {
       session: {
         id: 'session-1', title: 'View', archived: false, msgCount: 4, metadataRevision: '3',
         createdAt: STARTED, lastMessageAt: STARTED, recovery: { state: 'stalled', since: STARTED, code: 'actor_settlement_not_persisted' },
-        workspaceRoot: 'C:/work', executionCwd: 'C:/work',
+        workspaceRoot: 'C:/work', executionCwd: 'C:/work', lastRun: { runId: 'run-0', status: 'failed', endedAt: STARTED },
       } as ClientSessionView['session'],
       runs: [{ runId: 'run-1', phase: 'running', provider: 'anthropic', model: 'sonnet' }],
-      queue: [{ inputId: 'input-1', text: 'next', enqueuedAt: 5 }],
+      queue: [{ inputId: 'input-1', text: 'next', enqueuedAt: 5, delivery: 'after_turn' }],
       interactions: [{
         requestId: 'ask-1', sessionId: 'session-1', runId: 'run-1', createdAt: STARTED, kind: 'question',
         options: { question: 'Which?', options: [{ label: 'A', value: 'a' }] },

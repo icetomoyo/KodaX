@@ -33,6 +33,9 @@ const SessionRecovery = z.object({
   code: z.string(),
 });
 
+/** How a Run ended. `unknown`: the Host lost track of it and cannot tell. */
+export const RunEndStatus = z.enum(['completed', 'failed', 'cancelled', 'interrupted', 'unknown']);
+
 export const Session = z.object({
   id: z.string(),
   title: z.string(),
@@ -54,6 +57,12 @@ export const Session = z.object({
   /** Changes when the Session's title, tag or place does. Compare, do not parse. */
   revision: z.string().optional(),
   recovery: SessionRecovery.optional(),
+  /**
+   * The newest Run of the Session that has ended, among the Runs the Host
+   * still keeps. `status` is that Run's `outcome.status`. `endedAt` is UTC
+   * milliseconds, absent when the Host does not know it.
+   */
+  lastRun: z.object({ id: z.string(), status: RunEndStatus, endedAt: z.int().optional() }).optional(),
 });
 
 export const LocalSession = Session.extend({

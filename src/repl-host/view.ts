@@ -2,7 +2,8 @@
  * A v2 Session view in the v1 shapes the REPL renders. The REPL was written
  * against v1, and v2 carries the same facts under other names, so this is the
  * inverse of `runtime-daemon/host-view.ts`. What v2 leaves out on purpose
- * (`outputId`, `sidecar`, `compactText`, `historyBoundary`) stays out.
+ * (`outputId`, `compactText`, `historyBoundary`, and the retired Verifier's
+ * `sidecar` items, which v2 shows as `info`) stays out.
  */
 import type {
   ClientInteraction,
@@ -35,7 +36,7 @@ function isoTime(milliseconds: number | undefined): string | undefined {
 }
 
 export function toClientSession(session: LocalSession | LocalSessionListItem): ClientSession {
-  const { messageCount, revision, createdAt, lastMessageAt, recovery, project: _project, ...facts } = session;
+  const { messageCount, revision, createdAt, lastMessageAt, recovery, lastRun, project: _project, ...facts } = session;
   return {
     ...facts,
     ...(messageCount !== undefined ? { msgCount: messageCount } : {}),
@@ -43,6 +44,8 @@ export function toClientSession(session: LocalSession | LocalSessionListItem): C
     ...(createdAt !== undefined ? { createdAt: isoTime(createdAt) } : {}),
     ...(lastMessageAt !== undefined ? { lastMessageAt: isoTime(lastMessageAt) } : {}),
     ...(recovery !== undefined ? { recovery: { ...recovery, since: isoTime(recovery.since)! } as ClientSession['recovery'] } : {}),
+    ...(lastRun !== undefined ? { lastRun: { runId: lastRun.id, status: lastRun.status,
+      ...(lastRun.endedAt !== undefined ? { endedAt: isoTime(lastRun.endedAt) } : {}) } } : {}),
   };
 }
 
