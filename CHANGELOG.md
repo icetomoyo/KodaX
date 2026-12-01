@@ -15,6 +15,11 @@ All notable changes to this project will be documented in this file.
   everything in one of them, with or without `-r`. `mkfs`, `dd` to a device,
   fork bombs and deeper deletions outside the project no longer ask.
 
+### Fixed
+
+- A client that asked to exit can no longer register a Host Tool lease. It
+  already could not register a credential lease.
+
 ---
 
 ## [0.7.97-rc.7] - 2026-11-30

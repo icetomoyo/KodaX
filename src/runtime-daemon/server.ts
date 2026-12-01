@@ -475,6 +475,17 @@ function isInitializeMethod(method: RuntimeDaemonMethod): boolean {
   return method === "initialize" || method === "runtime.initialize";
 }
 
+/**
+ * The methods that start work owned by the calling client, or lend the Host a
+ * lease for it. A client that asked to exit may call none of them. Typed, so a
+ * misspelt method cannot slip past the check.
+ */
+const CLIENT_WORK: ReadonlySet<RuntimeDaemonMethod> = new Set<RuntimeDaemonMethod>([
+  'input.submit', 'run.start', 'run.recover', 'run.input.submit', 'workflow.start', 'agents.spawn', 'agents.followup',
+  'session.compact', 'invocations.executeCommand', 'invocations.startReview', 'invocations.startAgentsLean',
+  'credential.register', 'host_tool.register',
+]);
+
 export function createRuntimeDaemonDispatcher(
   options: RuntimeDaemonDispatcherOptions,
 ): RuntimeDaemonDispatcher {
@@ -746,10 +757,7 @@ export function createRuntimeDaemonDispatcher(
       let dispatched: unknown;
       try {
         const execute = () => dispatchMutation(request, options, dispatch);
-        const ownedAdmission = ['input.submit', 'run.start', 'run.recover', 'run.input.submit', 'workflow.start', 'agents.spawn', 'agents.followup',
-          'session.compact', 'invocations.executeCommand', 'invocations.startReview', 'invocations.startAgentsLean',
-          'credential.register', 'credential.resume', 'hostTool.register', 'hostTool.resume'].includes(request.method);
-        const mutation = options.clientLifecycle && ownedAdmission
+        const mutation = options.clientLifecycle && CLIENT_WORK.has(request.method)
           ? options.clientLifecycle.admit(principalId, execute) : execute();
         dispatched = isRuntimeDaemonDrainingSensitiveMethod(request.method)
           ? await mutation

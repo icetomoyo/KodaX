@@ -55,6 +55,7 @@ import {
 } from './client.js';
 import { createRuntimeDaemonReverseBridgeHub } from './reverse-bridge.js';
 import type { RuntimeDaemonManagementController } from './management.js';
+import type { RuntimeClientLifecycleController } from './client-lifecycle.js';
 import type { OAuthSessionRecord, OAuthSessionStore } from '@kodax-ai/llm';
 
 function restoreEnvironment(name: string, value: string | undefined): void {
@@ -90,6 +91,27 @@ describe('runtime daemon dispatcher', () => {
         }));
         expect(invalid).toMatchObject({ kind: 'error', error: { code: 'invalid_request' } });
       }
+    } finally { dispatcher.close(); }
+  });
+
+  it('lends the Host no new key or tools for a client that asked to exit', async () => {
+    const exiting = Object.assign(new Error('This client has requested exit and cannot admit new work.'), { code: 'conflict' });
+    const clientLifecycle = {
+      admit: async () => { throw exiting; },
+      assertAdmission: () => { throw exiting; },
+    } as unknown as RuntimeClientLifecycleController;
+    const dispatcher = createRuntimeDaemonDispatcher({ runtime: makeRuntime(), clientLifecycle });
+    try {
+      await initializeDispatcher(dispatcher);
+      const tool = { name: 'late_tool', description: 'Too late.', inputSchema: { type: 'object' }, sideEffect: 'none' };
+      const answers = [
+        await dispatcher.handle(createRuntimeDaemonRequest('late-key', 'credential.register', { leaseId: 'late-key', providers: ['anthropic'] })),
+        await dispatcher.handle(createRuntimeDaemonRequest('late-tools', 'host_tool.register', { leaseId: 'late-tools', tools: [tool] })),
+      ];
+      expect(answers).toMatchObject([
+        { kind: 'error', error: { code: 'conflict' } },
+        { kind: 'error', error: { code: 'conflict' } },
+      ]);
     } finally { dispatcher.close(); }
   });
 
