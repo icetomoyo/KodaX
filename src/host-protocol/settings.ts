@@ -9,7 +9,8 @@
  *
  * Only the owner on the Host's own machine may choose the shell a Session's
  * commands run in, and only it is sent that choice back: it names a program on
- * the Host and can run setup code there.
+ * the Host and can run setup code there. The same holds for the directories
+ * outside the project a Session may write to: they are paths on the Host.
  */
 import { z } from 'zod/v4';
 
@@ -57,8 +58,20 @@ export const Settings = z.object({
  */
 const ShellExecution = z.record(z.string(), z.unknown());
 
-/** What the owner on the Host's own machine is sent: the settings, plus the shell it chose. */
-const LocalSettings = Settings.extend({ shellExecution: ShellExecution.optional() });
+/**
+ * Directories outside the project the Session writes to as if they were in it:
+ * Accept Edits writes there without asking, and the shell sandbox may write
+ * there. Each is an existing absolute directory on the Host that is not the
+ * filesystem root, does not hold the user home and does not overlap KodaX
+ * state; at most 16. A Run reads them when it starts.
+ */
+const WritableRoots = z.array(z.string().min(1).max(4096)).max(16);
+
+/** What the owner on the Host's own machine is sent: the settings, plus the shell and the writable roots it chose. */
+const LocalSettings = Settings.extend({
+  shellExecution: ShellExecution.optional(),
+  writableRoots: WritableRoots.optional(),
+});
 
 const Model = z.string().min(1).max(256);
 const Effort = z.string().min(1).max(64);
@@ -80,6 +93,8 @@ const SettingsPatch = z.strictObject({
   compactionReasoning: z.union([z.boolean(), z.strictObject({ effort: Effort })]).nullable(),
   /** The shell the Session's commands run in. Owner only: it names a program on the Host. */
   shellExecution: ShellExecution.nullable(),
+  /** Directories outside the project the Session may write to. Owner only: they are paths on the Host. */
+  writableRoots: WritableRoots.nullable(),
 }).partial();
 
 const SettingsState = {
@@ -113,7 +128,7 @@ export const SETTINGS_METHODS = {
       patch: SettingsPatch,
       ifRevision: z.string().min(1).max(64).optional(),
     }),
-    restricted: { 'patch.shellExecution': 'local' },
+    restricted: { 'patch.shellExecution': 'local', 'patch.writableRoots': 'local' },
     result: hostResult(SettingsState),
     localResult: hostResult({ ...SettingsState, settings: LocalSettings }),
   },

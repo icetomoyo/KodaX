@@ -450,6 +450,7 @@ import {
 } from "./sandbox-runtime.js";
 import { createTrustedTextMutationHost } from "./windows-text-transaction.js";
 import { createTrustedTextApprovals } from "./trusted-text-approvals.js";
+import { normalizeWritableRoots, usableWritableRoots } from "./session-writable-roots.js";
 import type {
   RuntimeAgentBindingService,
   RuntimeAgentOwnerSession,
@@ -1687,6 +1688,8 @@ export interface RuntimeSessionSettings {
   readonly permissionMode?: RuntimePermissionMode;
   readonly executionCwd?: string;
   readonly shellExecution?: KodaXShellExecutionContract;
+  /** Directories outside the project this Session writes to as if they were in it. */
+  readonly writableRoots?: readonly string[];
   readonly agentMode?: KodaXOptions["agentMode"];
   readonly workMode?: KodaXOptions["workMode"];
   readonly autoModeClassifierModel?: string;
@@ -1711,6 +1714,7 @@ export interface RuntimeSessionSettingsPatch {
   readonly permissionMode?: RuntimePermissionModeInput | null;
   readonly executionCwd?: string | null;
   readonly shellExecution?: KodaXShellExecutionContract | null;
+  readonly writableRoots?: readonly string[] | null;
   readonly agentMode?: KodaXOptions["agentMode"] | null;
   readonly workMode?: KodaXOptions["workMode"] | null;
   readonly autoModeClassifierModel?: string | null;
@@ -3872,6 +3876,8 @@ interface RuntimeRunRecord {
   readonly trustedProjectExecPolicySnapshotPath?: string;
   forcedPermissionCalls?: Set<string>;
   trustedTextApprovals?: ReturnType<typeof createTrustedTextApprovals>;
+  /** The Session's writable roots as they were when this Run started. */
+  writableRoots?: readonly string[];
   reasoning?: KodaXReasoningMode;
   error?: string;
   failureDetail?: RuntimeFailureDetail;
@@ -5994,6 +6000,7 @@ async function createKodaXRuntimeInternal(
         Object.assign(record, { independentActorRef: { actorPath: execution.actor.path, turnId: execution.turn.turnId, createdAt: execution.turn.createdAt },
           admittedSessionContext: { gitRoot: session.gitRoot, runtimeInfo: session.runtimeInfo } });
         record.permissionMode = settings.permissionMode;
+        record.writableRoots = usableWritableRoots(settings.writableRoots);
         record.permissionBroker = 'runtime';
         record.abortController = new AbortController();
         const signal = AbortSignal.any([execution.signal, record.abortController.signal]);
@@ -13259,6 +13266,7 @@ async function createRuntimeRunService(deps: {
       ...(settings.permissionMode !== undefined
         ? { permissionMode: settings.permissionMode }
         : {}),
+      writableRoots: usableWritableRoots(settings.writableRoots),
       ...(settings.autoModeClassifierModel !== undefined
         ? { autoModeClassifierModel: settings.autoModeClassifierModel }
         : {}),
@@ -16115,6 +16123,7 @@ function buildRunOptions(input: {
     sessionManager,
     workspaceRoot,
   });
+  const writableRoots = record.writableRoots ?? [];
   // Every mode issues receipts: Full Access needs one for Host-loaded code.
   const textApprovals = createTrustedTextApprovals(executionCwd, () => (
     replApi.normalizePermissionMode(record.permissionMode) !== undefined
@@ -16125,6 +16134,7 @@ function buildRunOptions(input: {
       workspaceRoot,
       executionCwd,
       ...workspaceSandboxRoots.list(),
+      ...writableRoots,
     ],
     (canonicalTarget, approvedRequest) => assertTrustedTextMutationPolicy(
       canonicalTarget,
@@ -16144,7 +16154,7 @@ function buildRunOptions(input: {
         executionCwd,
         signals: [],
       });
-      return review === undefined || workspaceSandboxCanContainReview(review);
+      return review === undefined || workspaceSandboxCanContainReview(review, executionCwd, writableRoots);
     } catch {
       // The sandbox remains selected with workspace-only writes and broad reads.
       return true;
@@ -16152,7 +16162,7 @@ function buildRunOptions(input: {
   };
   const runtimeWorkspaceShellSandbox = createAsrtShellSandbox({
     workspaceRoot,
-    additionalWorkspaceRoots: workspaceSandboxRoots.list,
+    additionalWorkspaceRoots: () => [...workspaceSandboxRoots.list(), ...writableRoots],
     ...(record.trustedProjectExecPolicySnapshotPath === undefined
       ? {}
       : {
@@ -24119,6 +24129,8 @@ function applySessionSettingsPatch(
   applyNullableStringPatch(next, "permissionMode", patch.permissionMode);
   applyNullableStringPatch(next, "executionCwd", patch.executionCwd, true);
   applyNullableShellExecutionPatch(next, patch.shellExecution);
+  if (patch.writableRoots === null) deleteMutableSetting(next, "writableRoots");
+  else if (patch.writableRoots !== undefined) setMutableSetting(next, "writableRoots", normalizeWritableRoots(patch.writableRoots));
   applyNullableStringPatch(
     next,
     "autoModeClassifierModel",
@@ -24396,7 +24408,8 @@ function resolveEffectiveRuntimeSessionSettings(config: unknown, overrides: Runt
   const defaults = capturedSessionDefaults(overrides);
   const retainDefaults = (value: RuntimeSessionSettings): RuntimeSessionSettings => defaults === undefined
     ? value : withCapturedSessionDefaults(value, defaults);
-  const { workMode: _profileWorkMode, ...profileSettings } = withCanonicalAgentMode(
+  // Writable roots are a Session's own choice; config.json sets none for every Session.
+  const { workMode: _profileWorkMode, writableRoots: _profileWritableRoots, ...profileSettings } = withCanonicalAgentMode(
     defaults ?? parseRuntimeSessionSettings(config));
   const settings: RuntimeSessionSettings = { ...(productSession ? { permissionMode: 'accept-edits' as const, agentMode: 'ama' as const } : {}),
     ...profileSettings, ...withCanonicalAgentMode(overrides) };
@@ -24452,6 +24465,9 @@ function parseRuntimeSessionSettings(value: unknown): RuntimeSessionSettings {
       "shellExecution",
       normalizeShellExecutionContract(value.shellExecution),
     );
+  }
+  if (Array.isArray(value.writableRoots) && value.writableRoots.every(root => typeof root === "string")) {
+    setMutableSetting(settings, "writableRoots", [...value.writableRoots]);
   }
   setStringIfPresent(
     settings,
@@ -25346,6 +25362,8 @@ function serializeSessionSettings(
       normalizeShellExecutionContract(settings.shellExecution),
     );
   }
+  if (settings.writableRoots !== undefined)
+    setMutableSetting(result, "writableRoots", [...settings.writableRoots]);
   if (settings.agentMode !== undefined)
     setMutableSetting(result, "agentMode", settings.agentMode);
   if (settings.workMode !== undefined)
@@ -26993,20 +27011,28 @@ function getRuntimeAutoModeGuardrail(
   return record.start?.options.guardrails?.find(isRuntimeAutoModeGuardrail);
 }
 
-function workspaceSandboxCanContainReview(review: AutoModePermissionReview): boolean {
-  const writable = (boundary: AutoModePermissionTarget["boundary"]): boolean => (
-    boundary === "workspace" || boundary === "system-temp"
+function workspaceSandboxCanContainReview(
+  review: AutoModePermissionReview,
+  executionCwd: string,
+  writableRoots: readonly string[],
+): boolean {
+  // The sandbox also grants the Session's writable roots; it, not this lexical
+  // check, keeps a command inside them.
+  const writable = (target: AutoModePermissionTarget): boolean => (
+    target.boundary === "workspace" || target.boundary === "system-temp"
+    || (target.boundary === "outside-workspace" && writableRoots.some(root => (
+      isPathInsideDirectory(path.resolve(executionCwd, target.path), root))))
   );
   return review.operations.every((operation) => {
     if (operation.options?.whatIf === true) return true;
     if (operation.kind === "execute" || operation.kind === "unknown") return true;
     if ("target" in operation) {
-      return operation.kind === "read" || writable(operation.target.boundary);
+      return operation.kind === "read" || writable(operation.target);
     }
-    if (operation.kind === "copy") return writable(operation.destination.boundary);
+    if (operation.kind === "copy") return writable(operation.destination);
     return "source" in operation
-      && writable(operation.source.boundary)
-      && writable(operation.destination.boundary);
+      && writable(operation.source)
+      && writable(operation.destination);
   });
 }
 
@@ -27436,9 +27462,12 @@ function resolveRuntimePermissionPolicy(
     const resolvedTarget = targetPath === undefined
       ? undefined
       : resolveToolTargetPath(targetPath, { executionCwd });
+    // A write in one of the Session's writable roots counts as one in the project.
+    const alwaysConfirm = (target: string): boolean => [projectRoot ?? executionCwd, ...(record.writableRoots ?? [])]
+      .every(root => replApi.isAlwaysConfirmPath(target, root));
     if (
       resolvedTarget !== undefined &&
-      (replApi.isAlwaysConfirmPath(resolvedTarget, projectRoot ?? executionCwd)
+      (alwaysConfirm(resolvedTarget)
         || isUserOwnedKodaXStatePath(resolvedTarget, projectRoot ?? executionCwd))
     ) {
       return undefined;

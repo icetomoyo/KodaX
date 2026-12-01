@@ -350,6 +350,34 @@ describe('public SDK trusted text permissions', () => {
     }
   });
 
+  it('writes without asking under Edits in a directory the Session made writable', async () => {
+    const extra = path.join(root, 'extra');
+    await fs.mkdir(extra);
+    const target = path.join(extra, 'result.txt');
+    const runtime = await createKodaXRuntime({ homeDir: root, sessionsDir: path.join(root, 'sessions'),
+      sharedDaemonHost: true, defaultProvider: 'text-permission-test' });
+    try {
+      TextPermissionProvider.responses = [
+        { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
+          { type: 'tool_use', id: 'writable-root-write', name: 'write', input: { path: target, content: 'extra' } } ] },
+        { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' },
+      ];
+      const session = await runtime.sessions.create({ projectPath: workspace });
+      await runtime.sessions.updateSettings(session.id,
+        { permissionMode: 'accept-edits', executionCwd: workspace, writableRoots: [extra] });
+      let requests = 0;
+      runtime.events.subscribe({ sessionId: session.id, type: 'permission.requested' }, () => { requests += 1; });
+      const handle = await runtime.runs.start({ sessionId: session.id, prompt: 'Write the result.',
+        options: { lsp: false, reasoningMode: 'off', context: { executionCwd: workspace, gitRoot: workspace,
+          skillsPrompt: '', repoIntelligenceMode: 'off', systemPromptOverride: 'Use tools.' } } });
+      await handle.result;
+      expect(requests).toBe(0);
+      await expect(fs.readFile(target, 'utf8')).resolves.toBe('extra');
+    } finally {
+      await runtime.close();
+    }
+  });
+
   it.each([
     { mode: 'plan', input: '$TMPDIR/kodax-plan-alias.md', target: () => path.join(os.tmpdir(), 'kodax-plan-alias.md') },
     { mode: 'accept-edits', input: '~/home/wikis/alias.md', target: () => path.join(root, 'home', 'wikis', 'alias.md') },

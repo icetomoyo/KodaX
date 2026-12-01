@@ -1007,6 +1007,7 @@ blob.read({sessionId, blobId, cursor?}) -> {data, mediaType, byteLength, sha256,
 - **v2 不提供的设置**：
   - `executionCwd` 属于 Host 的执行契约，不由数据面的客户端改，结果里也不返回（它是 Host 路径）。
   - `shellExecution`（会话命令用哪个 shell）只有本机 owner 能写（`restricted: {'patch.shellExecution': 'local'}`，其他角色报 `forbidden`/`param_not_allowed`），也只回给本机 owner（`localResult`）：它指向 Host 上的程序，还能带在 Host 上执行的 `setup` 代码。契约本身由 Host 校验，不合法报 `invalid_params`。来由：Space 的终端 shell 是应用级选择，v1 在每次执行前写进会话设置，v2 原先没有对应入口（2026-11-30）。
+  - `writableRoots`（项目外会话可写的目录）同样只有本机 owner 能写、只回给本机 owner：它们是 Host 上的路径。每项必须是已存在的绝对目录，最多 16 项；文件系统根、包含用户主目录的目录、与 KodaX home 或原生文本状态重叠的目录报 `invalid_params`。Run 开始时读取：这些目录进入文本写入层的根、shell 沙箱的可写目录和权限判断（Accept Edits 当作项目内，不再逐次确认；Auto 仍交给审查）。开始时已删除或变成受保护位置的项被跳过。config.json 不能给所有 Session 设默认值。来由：Space F154（2026-12-01）。
   - `agentMode`、`reasoningMode`、`thinking` 是旧的叫法，分别被固定的 AMA 模式和 `effort` 取代。
   - 补丁里出现这些键报 `invalid_params`。
 - **补丁**：只写要改的键。`null` 清除一项，让它重新跟随 Host 的默认值。

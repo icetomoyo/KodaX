@@ -16950,6 +16950,41 @@ describe("createKodaXRuntime", () => {
     }
   });
 
+  it("lets the shell sandbox write the Session's writable roots", async () => {
+    const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
+    const projectRoot = path.join(tempRoot, "writable-roots-project");
+    // Outside system Temp, where the sandbox writes anyway.
+    const extra = await fs.mkdtemp(path.join(process.cwd(), ".writable-roots-test-"));
+    await fs.mkdir(projectRoot, { recursive: true });
+    const runtime = await createKodaXRuntime({
+      homeDir: tempRoot, sessionsDir: path.join(tempRoot, "sessions"),
+      defaultProvider: "mock-provider", sharedDaemonHost: true,
+    });
+    const session = await runtime.sessions.create({ title: "Writable roots", projectPath: projectRoot });
+    await runtime.sessions.updateSettings(session.id, {
+      permissionMode: "accept-edits", executionCwd: projectRoot, writableRoots: [extra],
+    });
+    codingMock.runManagedTask.mockImplementation(() => new Promise<KodaXResult>(() => undefined));
+    const sandboxModule = await import("./sandbox-runtime.js");
+    const factory = vi.spyOn(sandboxModule, "createAsrtShellSandbox").mockReturnValue({ prepare: async () => undefined });
+    let runId: string | undefined;
+    try {
+      runId = (await runtime.runs.start({ sessionId: session.id, prompt: "wait",
+        options: { context: { executionCwd: projectRoot, gitRoot: projectRoot } } })).runId;
+      const selection = factory.mock.calls.find(([input]) => input.workspaceRoot === projectRoot)?.[0];
+      expect(selection?.additionalWorkspaceRoots?.()).toContain(extra);
+      const writeExtra = { id: "bash_extra", name: "bash", input: { command: `echo x > "${path.join(extra, "out.txt")}"` } };
+      await expect(selection?.shouldSandbox(writeExtra)).resolves.toBe(true);
+      const writeElsewhere = { id: "bash_elsewhere", name: "bash", input: { command: `echo x > "${path.join(process.cwd(), ".kodax-never-written", "out.txt")}"` } };
+      await expect(selection?.shouldSandbox(writeElsewhere)).resolves.toBe(false);
+    } finally {
+      factory.mockRestore();
+      if (runId !== undefined) await runtime.runs.abort(runId);
+      await runtime.close();
+      await fs.rm(extra, { recursive: true, force: true });
+    }
+  });
+
   it("carries exact Auto approvals into external text transactions without granting sibling targets", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
     const externalRoot = await fs.mkdtemp(path.join(process.cwd(), ".runtime-text-test-"));

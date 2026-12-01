@@ -6076,6 +6076,15 @@
                 "type": "string"
               },
               "additionalProperties": {}
+            },
+            "writableRoots": {
+              "maxItems": 16,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              }
             }
           },
           "additionalProperties": false
@@ -6316,6 +6325,22 @@
                   "type": "null"
                 }
               ]
+            },
+            "writableRoots": {
+              "anyOf": [
+                {
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -6341,7 +6366,8 @@
       "additionalProperties": false
     },
     "restricted": {
-      "patch.shellExecution": "local"
+      "patch.shellExecution": "local",
+      "patch.writableRoots": "local"
     },
     "result": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -6531,6 +6557,15 @@
                 "type": "string"
               },
               "additionalProperties": {}
+            },
+            "writableRoots": {
+              "maxItems": 16,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              }
             }
           },
           "additionalProperties": false

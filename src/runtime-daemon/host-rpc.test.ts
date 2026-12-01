@@ -1459,6 +1459,26 @@ describe('v2 Session settings served by the v1 implementation', () => {
     expect(JSON.stringify([(await user.read()).settings, await user.watch()])).not.toContain('shellExecution');
   });
 
+  it('lets only the owner choose writable roots, and sends them back only to it', async () => {
+    const owner = await sessionWithSettings('owner');
+    const docs = path.join(owner.host.workspaceRoot, 'docs');
+    await mkdir(docs);
+    const chosen = await owner.change('roots-1', { writableRoots: [docs] });
+    expect(chosen.settings).toMatchObject({ writableRoots: [docs] });
+    expect((await owner.read()).settings).toMatchObject({ writableRoots: [docs] });
+    await expect(owner.change('roots-2', { writableRoots: [path.join(owner.host.workspaceRoot, 'missing')] }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    await expect(owner.change('roots-3', { writableRoots: [path.parse(docs).root] }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    expect((await owner.change('roots-4', { writableRoots: null })).settings).not.toHaveProperty('writableRoots');
+
+    const user = await sessionWithSettings('user');
+    await expect(user.change('roots-1', { writableRoots: [docs] }))
+      .rejects.toMatchObject({ kodaxCode: 'forbidden', reason: 'param_not_allowed' });
+    await user.runtime.sessions.updateSettings(user.sessionId, { writableRoots: [docs] });
+    expect(JSON.stringify([(await user.read()).settings, await user.watch()])).not.toContain('writableRoots');
+  });
+
   it.each(['owner', 'user'] as const)('sends a %s no Host path the Session was given', async (role) => {
     const { host, runtime, sessionId, read, watch } = await sessionWithSettings(role);
     await runtime.sessions.updateSettings(sessionId, { executionCwd: path.join(host.workspaceRoot, 'app'), effort: 'high' });
