@@ -425,6 +425,8 @@ export interface KodaXSessionUiTextHistoryItem {
   sidecarDelivery?: 'synthetic-user-message' | 'budget-exhausted' | 'terminal-block';
   icon?: string;
   compactText?: string;
+  /** Token counts of a compaction notice; `tokensBefore` is absent when the compaction did not report it. */
+  compaction?: { tokensBefore?: number; tokensAfter: number };
 }
 
 export type KodaXSessionUiToolCallStatus =

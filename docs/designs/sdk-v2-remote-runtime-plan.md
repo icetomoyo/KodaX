@@ -1269,15 +1269,16 @@ Run 的限制与选项的落地细节（2026-11-21，未经用户确认）。这
   - Run 选项 `budget` 和 `prompt` 见"Run 的限制与选项的落地细节"。`tokenBudget` 没有带，理由和 Session 策略里一样。
 - **`input.get`**：查不到报 `not_found`（`input_not_found`）；v1 返回 `null`。
 - **`input.withdraw`**：返回原来提交的内容 `{id, text, delivery?, targetRunId?}`（v2 现在不返回它的 Run 选项），方便改了之后用新 ID 重发；owner 另外拿回 `localAttachments`。重复调用返回同样的内容。
-- **Run**：`{id, sessionId, phase, inputId?, provider, model?, startedAt?, endedAt?, stop?, outcome?}`。
+- **Run**：`{id, sessionId, phase, inputId?, provider, model?, startedAt?, endedAt?, stop?, waiting?, outcome?}`。
   - 没有 `outcome` 就是还在进行。客户端按这一点分支，不按 `phase`；`phase` 是开放字符串，只用于显示。
   - 时间都是 UTC 毫秒。
   - `stop` 是 `{requestedAt?, confirmed}`，有人请求过 Stop 才出现。
+  - `waiting` 是 `{kind, since?, requiredTokens?, availableTokens?}`，只在 Run 没有 `outcome`、也没被请求 Stop 时出现（2026-12-01，Space 提的需求）。`kind` 是开放字符串，现在只有 `context`：上下文放不下下一次请求，Run 停在生成边界等着。来源是 v1 的 `contextRecovery`（`onContextCapacityBlocked` 写的），Session 换成更大的模型会唤醒它，`run.recover` 也会用 Session 现在的模型继续。Host 关闭时也会把同一个 Run 的其他生成停在边界上，这些等待不带数字，所以 token 数取自带数字的那个等待。视图里的 Run 带同样的 `waiting`。
 - **`RunOutcome`**：`{status, effects, code, message?, failure?, finalText?, finalTextTruncated?, signal?, signalReason?, limitReached?, usage?}`。
   - `status` 沿用 v1 的含义：`cancelled` 是还没开始做事就停了；`interrupted` 是做到一半停下，用户 Stop、Host 退出和到了时间上限都算，由 `code` 区分（例如 `interrupted`、`runtime_restarted`、`time_limit`）。
   - `effects` 来自 v1 的终态事实。v1 更早的版本没有记终态事实，这种 Run 的 `effects` 一律是 `unknown`。
   - `status: unknown` 表示 Host 现在说不清这个 Run 结束没有（例如它属于另一个还不确定死活的 Host 进程）。之后再读可能换成真实的结局。
-  - `failure` 是 `{kind, stage, code, safeMessage, detail?, skillName?, retryAfterMs?}`，只在 `failed` 而且 Host 记下了失败细节时出现。
+  - `failure` 是 `{kind, stage, code, safeMessage, detail?, skillName?, retryAfterMs?, historyRejected?, providerRequestId?, httpStatus?}`，只在 `failed` 而且 Host 记下了失败细节时出现。`providerRequestId` 和 `httpStatus` 是提供方给的请求 ID 和 HTTP 状态（2026-12-01，Space 提的需求），用于找提供方查问题。
   - 结局里的回答和用量（2026-11-23 协议审查定的，同日落地）：v1 在 Run 结束时把它们存进 Run 状态的 `answer`，Host 重启后照样读得到。
     - `finalText` 是模型最后一段文字。被停下的 Run 没有这一项，因为那时的文字不是回答，可能只是"已取消"的提示。
     - `finalText` 最多保留 64,000 个字符，超出时截断并带 `finalTextTruncated: true`，完整内容在 Session 历史里（未经用户确认）。选了文字而不是 `outputItemId`：视图里的条目会随压缩消失，ID 不一定一直指得到。
@@ -1292,7 +1293,7 @@ Run 的限制与选项的落地细节（2026-11-21，未经用户确认）。这
   - 放弃等待之后总是再读一次 Run，所以恰好在放弃那一刻结束的 Run 也会被正常返回。
   - v1 对"属于别的 Host 进程的 Run"会立刻返回一个还没结束的状态。v2 这时照样等到上限才报 `timeout`，否则客户端会原地打转。
 - **`run.stop`**：`{requestId, runId}`，结果是空对象，表示请求记下了；Run 怎么结束的看它的 `outcome`。可以重复发。
-- **`session.cancel`**：`{requestId, sessionId, ifRunId}`，结果是空对象。`ifRunId` 是 v1 的 `expectedRunId`：只有它还是这个 Session 当前的 Run 时才停，晚到的 Stop 不会误停之后才开始的工作；不是了报 `conflict`。同一个 `requestId` 重发返回成功。
+- **`session.cancel`**：`{requestId, sessionId, ifRunId}`，结果是空对象。`ifRunId` 是 v1 的 `expectedRunId`：只有它还是这个 Session 当前的 Run 时才停，晚到的 Stop 不会误停之后才开始的工作；不是了报 `conflict`；这个 Run 已经结束时 `reason` 是 `stale_run`（2026-12-01），客户端重新读 Session 而不是重发。v1 其他拒绝原因（`session_binding`、`run_ownership`、`control_record`、`session_stop`）是 Host 内部的记账，仍然只报 `conflict`。同一个 `requestId` 重发返回成功。
 - **`run.startTool`**：`{requestId, sessionId, tool, input, text}`，结果是 `{run}`。
   - 不经过模型，直接执行用户点名的一个工具。工具照常过权限检查，和模型调用的工具走同一道门。
   - `text` 是用户敲的原文，作为用户消息进入对话；工具的输出也进入对话。
@@ -2034,7 +2035,7 @@ Host 发出的宿主请求是通知 `lease.request`。三种租约合成一组�
   - 出错后是否提示 `/recover`，用 Host 的消息条数判断。只有可能是历史被拒的错误才去读这个数，普通失败不多一次读取。
   - `/copy` 从显示项找最后一条助手回复，被截断的用 `item.read` 读全文。
   - 标题本来就由 Host 写，REPL 的本地写入在绑定时都被跳过，不用改。
-- **显示项只加 `notice: {kind}`**。`kind` 是开放的字符串，现在有 `retry` 和 `compaction`，REPL 用它选图标。不加 `icon`、`compactText`、`sidecar`，也不加文本改写计数：
+- **显示项只加 `notice: {kind}`**。`kind` 是开放的字符串，现在有 `retry` 和 `compaction`，REPL 用它选图标。`compaction` 另带 `tokensAfter` 和（压缩报了统计时的）`tokensBefore`（2026-12-01，Space 提的需求），保存的显示历史里也有。不加 `icon`、`compactText`、`sidecar`，也不加文本改写计数：
   - `icon` 是 REPL 自己的展示方式，pi、codex、opencode 的协议都只给事件种类，由客户端选图标。
   - `compactText` 是 REPL 折叠显示用的短文本，客户端可以从正文自己截。
   - verifier 的 `sidecar` 已经废弃，剩下的投递方式信息没有客户端在用。

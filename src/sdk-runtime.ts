@@ -15,6 +15,7 @@ import { createSessionRecoveryTracker, type SessionRecoveryTracker } from './ses
 import type { RuntimeExecutionBindingService, RuntimeExecutionBindingSnapshot } from './client-host-authorization.js';
 import { parseExecutionBindingSnapshot } from './execution-binding-snapshot.js';
 export type { ClientStartupProgress } from '@kodax-ai/coding/client-contract';
+import { contextWaiting } from './run-waiting.js';
 
 import type {
   RuntimeCredentialRequest,
@@ -4848,7 +4849,8 @@ async function createKodaXRuntimeInternal(
       queue: runService.queuedInputs(sessionId),
       interactions: await interactions.list({ sessionId }),
       runs: currentRuns.filter((run) => !isTerminalRunPhase(run.phase) || run.runId === latest?.runId)
-        .map(({ runId, phase, provider, model, error }) => ({ runId, phase, provider, model, error })) };
+        .map(({ runId, phase, provider, model, error, stop, contextRecovery }) => ({ runId, phase, provider, model, error,
+          ...(isTerminalRunPhase(phase) || stop !== undefined ? {} : { waiting: contextWaiting(contextRecovery) }) })) };
   }, async (sessionId, runIds, items) => {
     // Mid-Run checkpoints append a delta; the checkpoint after the last Run
     // ends rewrites the file so Sessions at rest stay compact.

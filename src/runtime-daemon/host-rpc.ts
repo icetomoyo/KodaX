@@ -37,12 +37,13 @@ import type {
 import type { HostDeviceRegistry } from '../host-server/devices.js';
 import type { HostBlobStore } from './host-blobs.js';
 import type { HostProviderKeys } from './host-provider-keys.js';
+import { contextWaiting } from '../run-waiting.js';
 import { createHostDocumentStreams, type HostDocumentStreams } from './host-document.js';
 import { createNote, forgetNote, getNote, listNotes, updateNote, type HostNoteStores } from './host-notes.js';
 import { boundViewItem } from '../session-view.js';
 import { runtimeAuthorizationSubject, runtimeRoleHasPlane, type RuntimeConnectionRole } from './access.js';
 import {
-  createHostViewStreams, parseAttachmentBlobId, toInteraction, toSessionResource, toViewItem, toWorkflow, utcMilliseconds,
+  createHostViewStreams, parseAttachmentBlobId, toInteraction, toRunWaiting, toSessionResource, toViewItem, toWorkflow, utcMilliseconds,
   type HostViewStreams,
 } from './host-view.js';
 import {
@@ -1453,8 +1454,15 @@ function toRun(status: RuntimeRunStatus): { readonly outcome?: unknown; readonly
       requestedAt: utcMilliseconds(status.stop.requestedAt),
       confirmed: status.stop.state === 'confirmed',
     },
-    outcome: runOutcome(status),
+    ...settledOrWaiting(status),
   };
+}
+
+/** A Run has an outcome once it ended; until then, it may say what it waits for. */
+function settledOrWaiting(status: RuntimeRunStatus): Readonly<Record<string, unknown>> {
+  const outcome = runOutcome(status);
+  if (outcome !== undefined) return { outcome };
+  return { waiting: status.stop === undefined ? toRunWaiting(contextWaiting(status.contextRecovery)) : undefined };
 }
 
 function runOutcome(status: RuntimeRunStatus): Readonly<Record<string, unknown>> | undefined {
@@ -1485,6 +1493,8 @@ function runOutcome(status: RuntimeRunStatus): Readonly<Record<string, unknown>>
       skillName: failureDetail.skillName,
       retryAfterMs: failureDetail.retryAfterMs,
       historyRejected: failureDetail.historyRejected,
+      providerRequestId: failureDetail.requestId,
+      httpStatus: failureDetail.httpStatus,
     },
   };
 }
@@ -2078,7 +2088,11 @@ export function hostErrorFromV1(error: RuntimeDaemonError): HostProtocolError {
   if (quarantine !== undefined) return new HostProtocolError('invalid_state', error.message, { reason: quarantine });
   const staleRevision = conflict === 'revision_conflict';
   // Where v1 says more than its code, such as what changed or which conflict, the client is told that.
-  const said = typeof data === 'object' && data !== null ? (data as { readonly reason?: unknown }).reason : undefined;
+  const facts = typeof data === 'object' && data !== null
+    ? data as { readonly reason?: unknown; readonly denialSource?: unknown } : {};
+  // A Stop whose Run already ended: the client refreshes rather than retries. Other
+  // refusals of a Stop are the Host's own bookkeeping and stay a plain conflict.
+  const said = facts.denialSource === 'stale_run' ? 'stale_run' : facts.reason;
   const detail = typeof conflict === 'string' ? conflict : typeof said === 'string' ? said : undefined;
   return new HostProtocolError(V1_ERROR_CODES[error.code] ?? 'internal', error.message, {
     reason: staleRevision ? 'revision_mismatch' : detail ?? error.code,

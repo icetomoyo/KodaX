@@ -13,7 +13,7 @@ import {
 } from '@kodax-ai/agent';
 import { awaitLatestCodingMemoryReviewDrain, getActiveExtensionRuntime, getTool, registerTool, type KodaXShellExecutionContract } from '@kodax-ai/coding';
 import {
-  KodaXBaseProvider, registerModelProvider, type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult,
+  KodaXBaseProvider, KodaXProviderError, registerModelProvider, type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
 import { sessionVisualMediaDirectory } from '@kodax-ai/agent/media';
 import { FileSessionStorage } from '@kodax-ai/repl';
@@ -605,6 +605,7 @@ interface RunFacts {
     readonly finalText?: string; readonly finalTextTruncated?: boolean; readonly usage?: unknown;
   };
   readonly stop?: { readonly confirmed: boolean };
+  readonly waiting?: unknown;
 }
 type RunAnswer = { readonly run: RunFacts };
 type InputAnswer = { readonly input: { readonly id: string; readonly state: string; readonly runId?: string } };
@@ -848,8 +849,20 @@ describe('v2 inputs and Runs served by the v1 implementation', () => {
     expect((await user.request('run.wait', { runId: input.runId }) as RunAnswer).run.outcome).toMatchObject({ status: 'interrupted' });
     // The Run ended, so a new Stop that still names it has nothing to stop.
     await expect(user.request('session.cancel', { ...cancel, requestId: 'cancel-2' }))
-      .rejects.toMatchObject({ kodaxCode: 'conflict' });
+      .rejects.toMatchObject({ kodaxCode: 'conflict', reason: 'stale_run' });
   });
+
+  it('tells a failed Run apart by the HTTP status and request id the provider gave', async () => {
+    const host = await makeModelHost(() => {
+      throw new KodaXProviderError('The request was malformed.', MODEL, { httpStatus: 400, requestId: 'req_7f3a9c' });
+    });
+    const user = await connect('user', await host.start(), host.workspace);
+    const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    const { input } = await user.request('input.submit', { requestId: 'input-1', sessionId: session.id, text: 'Say done.' }) as InputAnswer;
+    expect((await user.request('run.wait', { runId: input.runId }) as RunAnswer).run.outcome).toMatchObject({
+      status: 'failed', failure: { httpStatus: 400, providerRequestId: 'req_7f3a9c' },
+    });
+  }, 60_000);
 
   it('pages through the Runs of a Session, the newest first', async () => {
     const host = await makeModelHost();
@@ -1944,7 +1957,9 @@ describe('v2 named tools and Run recovery served by the v1 implementation', () =
    * A Session that talked once, and on disk two Runs of it the way a Host that
    * shut down part-way leaves one: stopped where the conversation stands now.
    */
-  async function sessionWithRunsLeftWaiting(startOptions: Record<string, unknown> = { provider: MODEL }) {
+  async function sessionWithRunsLeftWaiting(
+    startOptions: Record<string, unknown> = { provider: MODEL }, room: Record<string, number> = {},
+  ) {
     const host = await makeModelHost();
     const first = await host.start();
     const before = await connect('user', first, host.workspace);
@@ -1971,7 +1986,7 @@ describe('v2 named tools and Run recovery served by the v1 implementation', () =
       await writeFile(path.join(runsDir, runId, 'status.json'), JSON.stringify({
         runId, sessionId: session.id, phase: 'recovering', provider: MODEL, model: 'host-rpc-test', startedAt: stoppedAt,
         origin: { principalId: 'a-client-that-is-gone', subject: 'person' },
-        contextRecovery: { waitingSince: stoppedAt, checkpoint },
+        contextRecovery: { waitingSince: stoppedAt, checkpoint, ...room },
         _runtime: { revision: 1, owner: { ownerId: 'stopped-owner', runtimeId: 'stopped-runtime', pid: 2147483647, startedAt: stoppedAt } },
       }));
       await writeFile(path.join(runsDir, runId, 'generation-recovery.json'), JSON.stringify({
@@ -2016,6 +2031,18 @@ describe('v2 named tools and Run recovery served by the v1 implementation', () =
     expect(host.calls() - asked).toBe(1);
     await expect(user.request('run.recover', { requestId: 'recover-5', runId: 'no-such-run' }))
       .rejects.toMatchObject({ kodaxCode: 'not_found' });
+  }, 60_000);
+
+  it('says a Run waits for room in its context until it goes on', async () => {
+    const { host, runtime } = await sessionWithRunsLeftWaiting(undefined, { requiredTokens: 40_000, availableTokens: 32_768 });
+    const user = await connect('user', runtime, host.workspace);
+    expect((await user.request('run.get', { runId: 'run-left-waiting' }) as RunAnswer).run.waiting).toEqual({
+      kind: 'context', since: Date.parse('2026-11-21T00:00:00.000Z'), requiredTokens: 40_000, availableTokens: 32_768,
+    });
+    await user.request('run.recover', { requestId: 'recover-1', runId: 'run-left-waiting' });
+    const { run } = await user.request('run.wait', { runId: 'run-left-waiting' }) as RunAnswer;
+    expect(run.outcome).toMatchObject({ status: 'completed' });
+    expect(run.waiting).toBeUndefined();
   }, 60_000);
 
   it('continues a Run as the persona it started as, within the limits its Session has now', async () => {

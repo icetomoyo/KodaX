@@ -8,6 +8,7 @@ import type {
   ClientInteraction,
   ClientSession,
   ClientSessionActivity,
+  ClientRunWaiting,
   ClientSessionSettings,
   ClientSessionView,
   ClientViewItem,
@@ -120,6 +121,14 @@ function rewritten(seen: SeenText, start: number, text: string): boolean {
   return from < to && seen.text.slice(from - seen.start, to - seen.start) !== text.slice(from - start, to - start);
 }
 
+/** v2 names what a Run waits for with an open kind; v1 knows only `context`. */
+function toClientWaiting(waiting: LocalSessionView['runs'][number]['waiting']): { readonly waiting?: ClientRunWaiting } {
+  if (waiting?.kind !== 'context' || waiting.since === undefined) return {};
+  const { requiredTokens, availableTokens } = waiting;
+  return { waiting: { kind: 'context', since: new Date(waiting.since).toISOString(),
+    ...(requiredTokens === undefined ? {} : { requiredTokens }), ...(availableTokens === undefined ? {} : { availableTokens }) } };
+}
+
 export interface ClientViewMapper {
   (view: LocalSessionView): ClientSessionView;
   /** The revision and state the REPL last saw an item's text at, for a read that must not mix two versions. */
@@ -149,7 +158,7 @@ export function createClientViewMapper(): ClientViewMapper {
     return {
       session: toClientSession(view.session),
       items,
-      runs: view.runs.map(({ id, ...run }) => ({ ...run, runId: id })),
+      runs: view.runs.map(({ id, waiting, ...run }) => ({ ...run, runId: id, ...toClientWaiting(waiting) })),
       queue: view.queue.map(({ id, admissionError, ...input }) => ({
         ...input, inputId: id,
         ...(admissionError !== undefined ? { admissionError: admissionError as NonNullable<ClientSessionView['queue'][number]['admissionError']> } : {}),

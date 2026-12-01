@@ -777,7 +777,21 @@ export interface ClientSessionView {
     readonly provider: string;
     readonly model?: string;
     readonly error?: string;
+    readonly waiting?: ClientRunWaiting;
   }[];
+}
+
+/**
+ * A Run in progress that cannot go on until its context has room. A larger
+ * model for the Session wakes it, as does `runs.recover`, which continues it
+ * with the model the Session has now.
+ */
+export interface ClientRunWaiting {
+  readonly kind: 'context';
+  /** ISO time the Run began to wait. */
+  readonly since: string;
+  readonly requiredTokens?: number;
+  readonly availableTokens?: number;
 }
 
 export interface ClientContextBudget {
@@ -892,6 +906,8 @@ export interface ClientViewItem {
   readonly timestamp?: number;
   readonly icon?: string;
   readonly compactText?: string;
+  /** Token counts of a compaction notice; `tokensBefore` is absent when the compaction did not report it. */
+  readonly compaction?: { readonly tokensBefore?: number; readonly tokensAfter: number };
   /** Verifier facts, independent of the consumer's label, icon or color. */
   readonly sidecar?: {
     readonly verdict?: 'revise' | 'blocked';

@@ -8,7 +8,7 @@
  * on a subscription of its own, and the Host then reads them again.
  */
 import type { ProposedFileChange } from '@kodax-ai/coding';
-import type { ClientInteraction, ClientSession, ClientSessionView, ClientViewItem } from '@kodax-ai/coding/client-contract';
+import type { ClientInteraction, ClientRunWaiting, ClientSession, ClientSessionView, ClientViewItem } from '@kodax-ai/coding/client-contract';
 
 import { HostProtocolError, hostRpcNotification } from '../host-protocol/codec.js';
 // codec, not connection: the CLI loads this module at startup, and connection loads every method schema.
@@ -344,7 +344,7 @@ export function toSessionView(
     }),
     session: toSessionResource(view.session, workspaceRoot !== undefined && view.session.workspaceRoot !== undefined
       ? within(workspaceRoot, view.session.workspaceRoot) : undefined),
-    runs: view.runs.map(({ runId, ...run }) => ({ ...run, id: runId })),
+    runs: view.runs.map(({ runId, waiting, ...run }) => ({ ...run, id: runId, waiting: toRunWaiting(waiting) })),
     queue: view.queue.map(({ inputId, ...input }) => ({ ...input, id: inputId })),
     interactions: view.interactions.map(interaction => toInteraction(interaction, workspaceRoot)),
     settings: view.settings,
@@ -369,6 +369,11 @@ export function toSessionResource(session: ClientSession, project: string | unde
     lastMessageAt: utcMilliseconds(lastMessageAt),
     recovery: recovery && { ...recovery, since: utcMilliseconds(recovery.since) },
   };
+}
+
+/** What a Run waits for, in v2 terms. */
+export function toRunWaiting(waiting: ClientRunWaiting | undefined): Readonly<Record<string, unknown>> | undefined {
+  return waiting && { ...waiting, since: utcMilliseconds(waiting.since) };
 }
 
 export function utcMilliseconds(time: string | undefined): number | undefined {
@@ -459,7 +464,7 @@ export function toViewItem(
       startedAt: wholeNumber(tool.startedAt),
       endedAt: wholeNumber(tool.endedAt),
     },
-    notice: notice === undefined ? undefined : { kind: notice },
+    notice: notice === undefined ? undefined : { kind: notice, ...item.compaction },
   };
 }
 

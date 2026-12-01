@@ -18,6 +18,7 @@
 import { z } from 'zod/v4';
 
 import { FileChange, Interaction, LocalInteraction } from './interaction.js';
+import { RunWaiting } from './run.js';
 import { HostId, hostParams, hostResult, type HostMethodRegistry } from './schema.js';
 import { LocalSession, Session, SessionRef } from './session.js';
 import { Settings } from './settings.js';
@@ -76,9 +77,14 @@ export const ViewItem = z.object({
   /**
    * What a notice the Host wrote is about, so a client can show it its own way:
    * `retry` (a rate limit, a wait or a stream recovery) or `compaction`. A client
-   * that does not know a kind shows the text.
+   * that does not know a kind shows the text. A `compaction` notice carries the
+   * context size after it, and before it when the compaction reported that.
    */
-  notice: z.object({ kind: z.string() }).optional(),
+  notice: z.object({
+    kind: z.string(),
+    tokensBefore: z.int().nonnegative().optional(),
+    tokensAfter: z.int().nonnegative().optional(),
+  }).optional(),
 });
 
 /** The owner on the Host's machine also gets where each attachment is, and the file a tool changed. */
@@ -93,6 +99,8 @@ const Run = z.object({
   provider: z.string(),
   model: z.string().optional(),
   error: z.string().optional(),
+  /** What the Run waits for, as `run.get` says. */
+  waiting: RunWaiting.optional(),
 });
 
 const QueuedInput = z.object({

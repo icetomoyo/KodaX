@@ -923,7 +923,8 @@ function restorePersistedViewItems(history: readonly KodaXSessionUiHistoryItem[]
       ...(item.type === 'sidecar' && (verdict || delivery) ? { sidecar: {
         ...(verdict ? { verdict } : {}), ...(delivery ? { delivery } : {}),
       } } : {}),
-      ...(item.icon !== undefined ? { icon: item.icon } : {}), ...(item.compactText !== undefined ? { compactText: item.compactText } : {}) }];
+      ...(item.icon !== undefined ? { icon: item.icon } : {}), ...(item.compactText !== undefined ? { compactText: item.compactText } : {}),
+      ...(item.compaction !== undefined ? { compaction: item.compaction } : {}) }];
   });
 }
 

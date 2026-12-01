@@ -389,6 +389,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `run.startedAt` | integer | no | UTC milliseconds. |
 | `run.endedAt` | integer | no |  |
 | `run.stop` | object | no | Present once the Run was asked to stop, by a Stop or by the Host at the Run's time limit. The Run has stopped when `outcome` says so. |
+| `run.waiting` | object | no | Present only while the Run has no `outcome` and is not asked to stop. |
 | `run.outcome` | object | no |  |
 | `success` | boolean | no | Whether a command the Host finished itself did what was asked. Absent with `run`: the outcome of the Run tells. |
 | `message` | string | no | What the command says to the person. |
@@ -514,6 +515,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `run.startedAt` | integer | no | UTC milliseconds. |
 | `run.endedAt` | integer | no |  |
 | `run.stop` | object | no | Present once the Run was asked to stop, by a Stop or by the Host at the Run's time limit. The Run has stopped when `outcome` says so. |
+| `run.waiting` | object | no | Present only while the Run has no `outcome` and is not asked to stop. |
 | `run.outcome` | object | no |  |
 | `success` | boolean | no | Whether a command the Host finished itself did what was asked. Absent with `run`: the outcome of the Run tells. |
 | `message` | string | no | What the command says to the person. |
@@ -1350,7 +1352,7 @@ The owner on the Host's own machine also receives paths on that machine.
 
 ### `session.cancel`
 
-Stops everything the Session is doing, provided `ifRunId` is still its current Run: a Stop that arrives late must not end work started after it.
+Stops everything the Session is doing, provided `ifRunId` is still its current Run: a Stop that arrives late must not end work started after it. A Stop that names a Run which already ended is refused with `conflict` and reason `stale_run`; the client reads the Session again instead of retrying.
 
 Kind: command · Resend: auto · Who: owner, user, service
 
@@ -1619,6 +1621,7 @@ Kind: query · Who: owner, user, service
 | `run.startedAt` | integer | no | UTC milliseconds. |
 | `run.endedAt` | integer | no |  |
 | `run.stop` | object | no | Present once the Run was asked to stop, by a Stop or by the Host at the Run's time limit. The Run has stopped when `outcome` says so. |
+| `run.waiting` | object | no | Present only while the Run has no `outcome` and is not asked to stop. |
 | `run.outcome` | object | no |  |
 
 ### `run.list`
@@ -1645,6 +1648,7 @@ Kind: query · Who: owner, user, service
 | `items[].startedAt` | integer | no |  |
 | `items[].endedAt` | integer | no |  |
 | `items[].stop` | object | no |  |
+| `items[].waiting` | object | no |  |
 | `items[].outcome` | object | no |  |
 | `nextCursor` | string | no |  |
 
@@ -1671,6 +1675,7 @@ Kind: query · Who: owner, user, service
 | `run.startedAt` | integer | no | UTC milliseconds. |
 | `run.endedAt` | integer | no |  |
 | `run.stop` | object | no | Present once the Run was asked to stop, by a Stop or by the Host at the Run's time limit. The Run has stopped when `outcome` says so. |
+| `run.waiting` | object | no | Present only while the Run has no `outcome` and is not asked to stop. |
 | `run.outcome` | object | no |  |
 
 ### `run.stop`
@@ -1715,6 +1720,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `run.startedAt` | integer | no | UTC milliseconds. |
 | `run.endedAt` | integer | no |  |
 | `run.stop` | object | no | Present once the Run was asked to stop, by a Stop or by the Host at the Run's time limit. The Run has stopped when `outcome` says so. |
+| `run.waiting` | object | no | Present only while the Run has no `outcome` and is not asked to stop. |
 | `run.outcome` | object | no |  |
 
 ### `run.recover`
@@ -1743,6 +1749,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `run.startedAt` | integer | no | UTC milliseconds. |
 | `run.endedAt` | integer | no |  |
 | `run.stop` | object | no | Present once the Run was asked to stop, by a Stop or by the Host at the Run's time limit. The Run has stopped when `outcome` says so. |
+| `run.waiting` | object | no | Present only while the Run has no `outcome` and is not asked to stop. |
 | `run.outcome` | object | no |  |
 
 ## review
@@ -1774,6 +1781,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `run.startedAt` | integer | no | UTC milliseconds. |
 | `run.endedAt` | integer | no |  |
 | `run.stop` | object | no | Present once the Run was asked to stop, by a Stop or by the Host at the Run's time limit. The Run has stopped when `outcome` says so. |
+| `run.waiting` | object | no | Present only while the Run has no `outcome` and is not asked to stop. |
 | `run.outcome` | object | no |  |
 | `success` | boolean | no | Whether a command the Host finished itself did what was asked. Absent with `run`: the outcome of the Run tells. |
 | `message` | string | no | What the command says to the person. |

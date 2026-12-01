@@ -57,6 +57,7 @@ import type {
   KodaXShellSandbox,
   KodaXToolSandboxObservationUpdate,
 } from "@kodax-ai/coding";
+import type { ClientSessionView } from "@kodax-ai/coding/client-contract";
 import {
   CANCELLED_TOOL_RESULT_MESSAGE,
   resolveProviderModelDescriptors,
@@ -13341,15 +13342,25 @@ describe("createKodaXRuntime", () => {
       })();
       return result;
     });
+    const views: ClientSessionView[] = [];
+    const observation = await runtime.sessions.observeView(session.id, (view) => { views.push(view); });
     const handle = await runtime.runs.start({ sessionId: session.id, prompt: 'continue' });
     await vi.waitFor(async () => expect(await runtime.runs.get(handle.runId)).toMatchObject({
       phase: 'recovering', contextRecovery: { requiredTokens: 40_000, availableTokens: 32_768 },
+    }));
+    // The view says why the Run does not go on.
+    await vi.waitFor(() => expect(views.at(-1)?.runs.find(run => run.runId === handle.runId)?.waiting).toMatchObject({
+      kind: 'context', since: expect.any(String), requiredTokens: 40_000, availableTokens: 32_768,
     }));
     expect(resumed).toBe(false);
     await runtime.runs.setModel(handle.runId, 'larger-model');
     expect((await handle.result).phase).toBe('completed');
     expect(resumed).toBe(true);
     expect((await runtime.runs.get(handle.runId))?.contextRecovery).toBeUndefined();
+    await vi.waitFor(() => expect(views.at(-1)?.runs.find(run => run.runId === handle.runId))
+      .toMatchObject({ phase: 'completed' }));
+    expect(views.at(-1)?.runs.find(run => run.runId === handle.runId)?.waiting).toBeUndefined();
+    observation.close();
     await runtime.close();
   });
 

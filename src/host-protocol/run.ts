@@ -84,6 +84,10 @@ const RunOutcome = z.object({
      * nothing is changed automatically.
      */
     historyRejected: z.literal(true).optional(),
+    /** The id the provider gave its failed request, for the provider's support to look up. */
+    providerRequestId: z.string().optional(),
+    /** The HTTP status the provider answered with. */
+    httpStatus: z.int().optional(),
   }).optional(),
   /**
    * The model's last text, unless the Run was stopped. It is cut at 64,000
@@ -111,6 +115,21 @@ const RunOutcome = z.object({
   }).optional(),
 });
 
+/**
+ * Why a Run in progress does not go on. The one kind so far is `context`: the
+ * context has no room for the next request, so the Run goes on once the Session
+ * runs on a model with more room, or after `run.recover`, which continues it with
+ * the model the Session has now. A client that does not know a kind shows the
+ * Run as waiting.
+ */
+export const RunWaiting = z.object({
+  kind: z.string(),
+  /** UTC milliseconds. */
+  since: z.int().optional(),
+  requiredTokens: z.int().nonnegative().optional(),
+  availableTokens: z.int().nonnegative().optional(),
+});
+
 /** A Run is in progress until it has an `outcome`. Branch on that, not on `phase`. */
 const Run = z.object({
   id: z.string(),
@@ -129,6 +148,8 @@ const Run = z.object({
    * Run's time limit. The Run has stopped when `outcome` says so.
    */
   stop: z.object({ requestedAt: z.int().optional(), confirmed: z.boolean() }).optional(),
+  /** Present only while the Run has no `outcome` and is not asked to stop. */
+  waiting: RunWaiting.optional(),
   outcome: RunOutcome.optional(),
 });
 
@@ -337,6 +358,8 @@ export const RUN_METHODS = {
   /**
    * Stops everything the Session is doing, provided `ifRunId` is still its
    * current Run: a Stop that arrives late must not end work started after it.
+   * A Stop that names a Run which already ended is refused with `conflict` and
+   * reason `stale_run`; the client reads the Session again instead of retrying.
    */
   'session.cancel': {
     primitive: 'command',

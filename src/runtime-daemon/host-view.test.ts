@@ -9,6 +9,7 @@ import { applyViewOps, type SyncItem, type SyncView, type ViewOp } from '../host
 import type { RuntimeWorkflowSummary } from '../sdk-runtime.js';
 import type { ItemBoundedSessionView } from '../session-view.js';
 import { createSessionNoticeEvents } from '../session-view-notices.js';
+import { persistSessionViewItems, restoreSessionViewItems } from '../session-view.js';
 import {
   attachmentBlobId, createHostViewStreams, parseAttachmentBlobId, toSessionView, type HostViewStreams,
 } from './host-view.js';
@@ -472,5 +473,34 @@ describe('a v1 view in v2 terms', () => {
     const view = SessionView.parse(toSessionView(v1View(items)));
     expect(view.items.map(item => item.notice?.kind)).toEqual(
       ['retry', 'retry', 'retry', 'compaction', 'retry', undefined, undefined]);
+  });
+
+  it('says what a Run waits for, in UTC milliseconds', () => {
+    const view = SessionView.parse(toSessionView(v1View([], { runs: [
+      { runId: 'run-1', phase: 'recovering', provider: 'anthropic',
+        waiting: { kind: 'context', since: '2026-12-01T00:00:00.000Z', requiredTokens: 40_000, availableTokens: 32_768 } },
+      { runId: 'run-2', phase: 'running', provider: 'anthropic' },
+    ] })));
+    expect(view.runs.map(run => run.waiting)).toEqual([
+      { kind: 'context', since: Date.parse('2026-12-01T00:00:00.000Z'), requiredTokens: 40_000, availableTokens: 32_768 },
+      undefined,
+    ]);
+  });
+
+  it('gives a compaction notice its token counts, also once it is saved', () => {
+    const notices: ClientViewItem[] = [];
+    const events = createSessionNoticeEvents('session-1', notice => { notices.push({ id: `n${notices.length}`, ...notice }); });
+    events.onCompactStats?.({ tokensBefore: 90_000, tokensAfter: 40_000, contextKind: 'root' });
+    events.onCompact?.(42_000);
+    // A compaction that reported no stats first still says what is left.
+    events.onCompact?.(30_000);
+    const live = SessionView.parse(toSessionView(v1View(notices))).items.map(item => item.notice);
+    expect(live).toEqual([
+      { kind: 'compaction', tokensBefore: 90_000, tokensAfter: 42_000 },
+      { kind: 'compaction', tokensAfter: 30_000 },
+    ]);
+    const saved = restoreSessionViewItems('session-1',
+      { title: 'View', gitRoot: '', messages: [], uiHistory: persistSessionViewItems(notices) }, []);
+    expect(SessionView.parse(toSessionView(v1View(saved))).items.map(item => item.notice)).toEqual(live);
   });
 });

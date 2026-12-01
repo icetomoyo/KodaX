@@ -15,7 +15,7 @@ export function noticeKind(icon: string | undefined): NoticeKind | undefined {
   return (Object.keys(NOTICE_ICONS) as NoticeKind[]).find(kind => NOTICE_ICONS[kind] === icon);
 }
 
-type DisplayNotice = Pick<ClientViewItem, 'type' | 'text' | 'icon'> & { readonly id?: string };
+type DisplayNotice = Pick<ClientViewItem, 'type' | 'text' | 'icon' | 'compaction'> & { readonly id?: string };
 type AppendNotice = (notice: DisplayNotice, meta?: KodaXActivityEventMeta) => void;
 
 /** Retained display facts, including ones which begin and end between two view deliveries. */
@@ -81,14 +81,16 @@ function rateLimitNotices(append: AppendNotice): KodaXEvents {
 function compactionNotices(append: (notice: DisplayNotice) => void): KodaXEvents {
   let tokensBefore: number | undefined;
   return {
-    onCompactStats: (info) => { tokensBefore = info.tokensBefore; },
+    onCompactStats: (info) => { tokensBefore = Math.max(0, Math.round(info.tokensBefore)); },
     onCompact: (estimatedTokens) => {
       const now = Math.round(estimatedTokens / 1000);
       // Every compaction path reports its stats first; the older text stays as a fallback.
       const text = tokensBefore === undefined
         ? `Context auto-compacted (was ~${now}k tokens)`
         : `Context auto-compacted (was ~${Math.round(tokensBefore / 1000)}k tokens, now ~${now}k)`;
-      append({ type: 'info', icon: NOTICE_ICONS.compaction, text });
+      const tokensAfter = Math.max(0, Math.round(estimatedTokens));
+      append({ type: 'info', icon: NOTICE_ICONS.compaction, text,
+        compaction: tokensBefore === undefined ? { tokensAfter } : { tokensBefore, tokensAfter } });
       tokensBefore = undefined;
     },
     onCompactEnd: () => { tokensBefore = undefined; },

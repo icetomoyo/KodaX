@@ -220,7 +220,17 @@ export function isKodaXSessionUiHistoryItem(value: unknown): value is KodaXSessi
     && (value.sidecarDelivery === undefined || value.sidecarDelivery === 'synthetic-user-message'
       || value.sidecarDelivery === 'budget-exhausted' || value.sidecarDelivery === 'terminal-block')
     && (value.icon === undefined || typeof value.icon === 'string')
-    && (value.compactText === undefined || typeof value.compactText === 'string');
+    && (value.compactText === undefined || typeof value.compactText === 'string')
+    && (value.compaction === undefined || isCompactionCounts(value.compaction));
+}
+
+function isCompactionCounts(value: unknown): boolean {
+  return isRecord(value) && isTokenCount(value.tokensAfter)
+    && (value.tokensBefore === undefined || isTokenCount(value.tokensBefore));
+}
+
+function isTokenCount(value: unknown): boolean {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 /**
