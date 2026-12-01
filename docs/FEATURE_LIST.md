@@ -36,9 +36,9 @@
 |---|---:|---|---|
 | Completed | 72 | `320, 318, 307, 317, 311, 310, 308, 306, 305, 304, 303, 302, 301, 299, 297, 295, 296, 294, 293, 292, 291, 290, 289, 286, 284, 281, 277, 276, 263, 275, 274, 273, 272, 271, 270, 266, 269, 268, 267, 260, 261, 259, 258, 253, 254, 255, 256, 257, 228, 251, 252, 250, 248, 249, 247, 246, 245, 243, 242, 241, 233, 240, 239, 224, 221, 174, 211, 237, 229, 230, 234, 236` | `299` shipped in beta.9 and is extended by the rc.1 trusted-text authority unification; `297` is implemented and Issue 326 is stabilized through v0.7.96; `295` and `296` shipped in alpha.1. npm publication remains manual. |
 | InProgress | 2 | `298, 225` | `298`: cross-platform/manual release verification pending. `225` remains the bounded cleanup. |
-| Planned, SDK v2 | 4 | `312, 313, 316, 319` | `312`, `313` and `316` are implemented on `KodaX-next-dev`, unreleased; they ship with the SDK v2 work. `319` starts after the v2 protocol work settles. `313`, including its stall limit, is built wholly on `KodaX-next-dev`; mainline adds nothing. |
+| Planned, SDK v2 | 5 | `312, 313, 316, 319, 321` | `312`, `313` and `316` are implemented on `KodaX-next-dev`, unreleased; they ship with the SDK v2 work. `319` starts after the v2 protocol work settles. `321` (Host library with memory and stdio transports, ADR-094) ships in the release that ships protocol v2, by owner decision 2026-12-01, so that release waits for it; design in [v0.7.100](features/v0.7.100.md). `313`, including its stall limit, is built wholly on `KodaX-next-dev`; mainline adds nothing. |
 | Planned, 0.7.99 | 1 | `300` | Consolidate ordinary Git execution in coding; preserve specialized executors and share only the macOS platform check across layers. |
-| Planned, 0.7.100 | 2 | `314, 321` | `314`: remove Host protocol v1 as a layer (or in `v0.8.0` if that comes first); v2 handlers move onto the engine domain by domain and the launcher moves to v2 first. `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build. `321`: Host library with memory and stdio transports; additive, so it may ship earlier with the SDK v2 work. Design: [v0.7.100](features/v0.7.100.md), ADR-094. |
+| Planned, 0.7.100 | 1 | `314` | Remove Host protocol v1 as a layer (or in `v0.8.0` if that comes first); v2 handlers move onto the engine domain by domain and the launcher moves to v2 first. `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build. Design: [v0.7.100](features/v0.7.100.md), ADR-094. |
 | Planned, after v1 removal | 1 | `322` | Host package and engine file split; starts when v1 is deleted and `KodaX-next-dev` has merged into mainline. |
 | Planned, on demand | 1 | `315` | AG-UI adapter in front of the v2 Host; starts when a real AG-UI client needs it. |
 | Planned, 0.8.x | 11 | `278, 279, 282, 283, 285, 280, 309, 287, 288, 265, 105` | `v0.8.10` -> `v0.8.11` -> `v0.8.13` -> `v0.8.14` -> `v0.8.15` -> `v0.8.20` -> `v0.8.25` |
@@ -95,7 +95,7 @@
 | `v0.7.97` | `1` |
 | `v0.7.98` | `0` |
 | `v0.7.99` | `1` |
-| `v0.7.100` | `2` |
+| `v0.7.100` | `1` |
 | `v0.7.105` | `0` |
 | `v0.8.10` | `5` |
 | `v0.8.11` | `2` |
@@ -2733,7 +2733,7 @@ fixed GitHub binary archive sidecar omission before tagging.
 | `312` | Stable Product History Identity | SDK / Session History | High | SDK v2 | [Addition](#2026-11-21-feature_312-addition) — Implemented on `KodaX-next-dev` 2026-11-21, unreleased |
 | `313` | Queryable Session Recovery State | SDK / Runtime Recovery | High | SDK v2 | [Addition](#2026-11-21-feature_313-addition) — Implemented on `KodaX-next-dev` 2026-11-21, unreleased; built wholly there |
 | `314` | Host Protocol v1 Removal | SDK / Host Protocol | High | `v0.7.100` | [v0.7.100](features/v0.7.100.md#feature_314-host-protocol-v1-removal) and [Addition](#2026-11-22-feature_314-addition) — Planned; scope extended 2026-12-01 to the v1 layer (ADR-094); `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build |
-| `321` | Host Library with Memory and Stdio Transports | SDK / Host | High | `v0.7.100` at the latest | [v0.7.100](features/v0.7.100.md#feature_321-host-library-with-memory-and-stdio-transports) — Planned; additive, may ship with the SDK v2 work (ADR-094) |
+| `321` | Host Library with Memory and Stdio Transports | SDK / Host | High | SDK v2 | [v0.7.100](features/v0.7.100.md#feature_321-host-library-with-memory-and-stdio-transports) — Planned; ships in the release that ships protocol v2 (owner decision 2026-12-01, ADR-094) |
 | `322` | Host Package and Engine File Split | Internal / Refactor | Medium | After v1 removal | [Addition](#2026-12-01-feature_322-addition) — Planned; waits for the v1 deletion and the merge of `KodaX-next-dev` into mainline (ADR-094) |
 | `315` | AG-UI Adapter for the v2 Host | SDK / Host Protocol | Medium | On demand | [Addition](#2026-11-23-feature_315-addition) — Planned; waits for a real AG-UI client |
 | `316` | Prompt Cache Warming | LLM Cost / Runtime | High | SDK v2 | [Addition](#2026-11-23-feature_316-addition) — Implemented on `KodaX-next-dev` 2026-11-23, unreleased |
@@ -2804,10 +2804,15 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 ## 2026-12-01 FEATURE_321 Addition
 
-- Status: Planned. Target `v0.7.100` at the latest; it is additive and may
-  ship earlier with the SDK v2 work. Decision: ADR-094 items 1–7. Design
-  block, spec and tickets:
+- Status: Planned. It ships in the release that ships protocol v2 (owner
+  decision 2026-12-01), so that release waits for its acceptance list.
+  Decision: ADR-094 items 1–7. Design block, spec and tickets:
   [v0.7.100](features/v0.7.100.md#feature_321-host-library-with-memory-and-stdio-transports).
+- Confirmed by the owner 2026-12-01: the in-process Host is public, which
+  reverses one sentence of the FEATURE_298 cutover (ADR-094, "Relation to
+  the 2026-10-29 cutover"); `createKodaXHost` is exported from `./runtime`;
+  the stdio form is `kodax host serve --stdio` and the client entry is
+  `spawnKodaXHostClient`.
 - Source: the owner's 2026-12-01 review of what the daemon costs a third
   party that embeds KodaX, and the decision to end the v2 refactor at the
   best architecture instead of adding one small entry on top.
@@ -3099,8 +3104,17 @@ fixed GitHub binary archive sidecar omission before tagging.
     `enableKodaXDaemonOwner` in `src/sdk-runtime.ts` are on no published
     entry (`tests/runtime-public-entry.test.ts` asserts that) and have no
     production caller; they go with their tests. The legacy-slot redirect
-    and the deprecated `profile` field exist for older Space builds; the
-    owner names the oldest supported Space before they go.
+    and the deprecated `profile` field exist for older Space builds that
+    speak only v1; they go with v1 (owner confirmed 2026-12-01). The
+    Session storage lock keeps the single writer without the redirect.
+  - Access, first look (2026-12-01, a static scan, not the ticket's
+    test): of the 102 v2 handlers that call v1, none has a v2 plane that
+    reaches a role the called v1 method's plane does not. Restricted
+    parameters are declared per method in v2 and by one global list in v1;
+    the handlers that pass the listed names agree. The comparison is
+    expected to come out empty or close to it. Rule for what it finds
+    (owner confirmed 2026-12-01): the migration keeps today's result;
+    each difference goes to the owner, and a widening is its own commit.
 
 ## 2026-11-21 FEATURE_313 Addition
 

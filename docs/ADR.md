@@ -9367,8 +9367,13 @@ transports, and "v1 is then removed" means the layer, not only the wire.
 ADR-075 (one Host per `KODAX_HOME`) and the ADR-079 boundary (a single-user
 Host, the platform owns tenancy) are unchanged. Reverses one point of the
 2026-10-29 Unified Host SDK ownership cutover (FEATURE_298); see "Relation
-to the 2026-10-29 cutover" below. The owner accepted the direction before
-this relation was written down and has not confirmed it (未经用户确认).
+to the 2026-10-29 cutover" below. Confirmed by the owner 2026-12-01, after
+that relation was written down: the in-process Host is public;
+`createKodaXHost` is exported from `./runtime`; the stdio form is `kodax
+host serve --stdio` with `spawnKodaXHostClient`; FEATURE_321 ships in the
+release that ships protocol v2; the legacy-slot redirect and the deprecated
+`profile` field go with v1; removing the v1 layer keeps the access result
+in force today, and a widening is its own commit decided by the owner.
 
 **Context**: the Host exists only as a separate process.
 
@@ -9436,8 +9441,11 @@ owner of a home. The leftover inline switches
    the v2 handlers and the shared collaborators in the calling process,
    takes the home's locks and returns a handle. It installs no signal
    handler, never ends the process and leaves stdout and stderr alone. It
-   is exported from the existing `./runtime` subpath; no subpath is added
-   (未经用户确认).
+   is exported from the existing `./runtime` subpath; no subpath is added.
+   A `./host` subpath was considered: the name fits, but it would settle
+   one name ahead of the subpath consolidation, and until then two
+   Host-side subpaths would exist. `./client` was ruled out because it
+   should load without the engine once v1 is gone.
 2. **One contract and one client.** Every consumer uses `KodaXHostClient`
    over protocol v2. Four transports carry the same text frames: memory,
    stdio, IPC, and WebSocket with its HTTP fallback. Engine services stay
@@ -9450,7 +9458,10 @@ owner of a home. The leftover inline switches
    transport proves the `owner` role: no token, no endpoint file, no
    launcher. The Host lives as long as its creator. `kodax host serve
    --stdio` serves one connection on stdin and stdout and exits when stdin
-   ends (未经用户确认: the flag name and `spawnKodaXHostClient`).
+   ends; `spawnKodaXHostClient` starts it. A flag on `serve` keeps one
+   assembly path and one set of options. A `private` switch on
+   `ensureKodaXHostClient` was ruled out: it would put the private case
+   back into the launcher.
 5. **One Host per process.** The data root is a process-wide value by
    design, and the provider-key source has one slot. A second
    `createKodaXHost` in the same process is refused. A program that needs

@@ -2558,7 +2558,7 @@ Space 怎么迁、什么时候切换，由 Space 的线程自己定（§8 "客�
 决策在 ADR-094，规格、票和验收标准在 [v0.7.100 的设计块](../features/v0.7.100.md)，这里只写它和前面各里程碑的关系。
 
 - **共同的前置**：`startRuntimeDaemonHost` 拆成"Host 核心"和"监听"。核心持有跨连接共享的协作对象和数据根的锁，提供"接入一条连接"的入口；IPC 和网络监听改为往核心上接连接，token、状态文件和端点归 IPC 监听。行为不变。M1b 做的"连接层与传输方式解耦"到监听为止，这一步把它做到 Host 本身。
-- **FEATURE_321（只增不改）**：`createKodaXHost({ home })` 和内存传输；`kodax host serve --stdio` 和 `spawnKodaXHostClient`；`kodax host serve` 改为调用同一个库；锁记录写明持有者是否接受外部连接。M1a 的场景契约测试增加内存和 stdio 两个驱动，同一批场景在三种传输上通过。
+- **FEATURE_321（只增不改，随发布 v2 的版本发布，2026-12-01 用户决定；v2 的发布因此要等它的验收清单）**：`createKodaXHost({ home })` 和内存传输；`kodax host serve --stdio` 和 `spawnKodaXHostClient`；`kodax host serve` 改为调用同一个库；锁记录写明持有者是否接受外部连接。M1a 的场景契约测试增加内存和 stdio 两个驱动，同一批场景在三种传输上通过。
 - **FEATURE_314 的迁移阶段（v1 还能用）**：
   - 先比对 v1 和 v2 两张访问表。现在生效的是两者的交集，把交集写进 v2 表之后才能去掉 v1 那次检查。
   - 连接流水线（准入、排空、请求方上下文、两类安全事件、取消）归 v2 对端。
@@ -2753,6 +2753,15 @@ KodaX 在实例契约里给出检查清单，但不实现：
 22. 审批默认超时按第 3 条落进代码：30 分钟，超时拒绝、模型继续。普通提问保持一直等（用户选定）。等待期间的缓存保温另立 FEATURE_316，v2 协议做完后同一批做完。
 23. 命令按 `resend` 标记决定 SDK 能否自动重发（§3 "命令与回执"）。
 
+2026-12-01 确认（ADR-094）：
+
+24. 公开进程内 Host（`createKodaXHost`）。这推翻了 FEATURE_298 "发布入口上不能构造 owner"这一句；当时删掉的三样东西（第二种 owner 和模式开关、注入调用方函数的公开 API、连不上时退回进程内）都不恢复。
+25. `createKodaXHost` 从 `./runtime` 导出，不新增子路径。
+26. stdio 的形态是 `kodax host serve --stdio`，客户端入口是 `spawnKodaXHostClient`。
+27. FEATURE_321 随发布 v2 的版本发布。
+28. 旧 slot 的重定向和已弃用的 `profile` 字段随 v1 删除。
+29. 删 v1 层时访问权限保持今天生效的结果。FEATURE_314 T01 查出的差异逐项由 owner 决定，要放宽的单独一次提交。
+
 ## 12. 风险与待核实
 
 1. 方法表里原先标"核实"的 7 个条目已在 M0 对照本仓库确认。还没有核对的是 Space 的调用点（Space 仓库不在这里）：Space 是否直接调用 `runs.setModel` 一类的方法、是否分页读原始 transcript、是否发原始的 `run.start`、是否调用 `prepareSkill`。M1c 切 Space 之前要对照 Space 的代码确认；任何一项有调用方，对应的 v2 方法要补回来。
@@ -2778,11 +2787,11 @@ KodaX 在实例契约里给出检查清单，但不实现：
     - ~~只写进文档：同一个 `instanceSecret` 被多个浏览器标签页共用时会互相顶掉，浏览器 SDK 本身不存它，所以只影响自己传它又持有租约的调用方；JWT 时钟偏差会让重连失败几次，每次重连都会取新凭证，能自己恢复。~~ 2026-11-23 写进 `public_docs/deployment/host.md`。时钟偏差那条核对后改了说法：Host 只查 `exp` 和 `nbf`，容差 30 秒；偏差超过容差时，同一个提供方新签的 token 偏得一样多，重连解决不了，文档改成要求两边时钟同步。
     - 不改：`learning.*` 不合并成一个 `learning.decide`（闭合的动作枚举加一项就要升 revision）；review 的三个入口不合并（Space 的授权方把它们当成不同的类别）；附件放开到图片以外推迟，v1 本身也不收，以后的做法是把文件复制进工作目录、把路径写进输入。
 14. 2026-12-01（ADR-094）待核实和待定的：
-    - 旧 slot 的重定向和线路上已弃用的 `profile` 字段是为旧版 Space（slot `coder`）留的。它们随不随 v1 删除，取决于最低支持的 Space 版本，由 owner 定。
-    - 访问表比对的结果还没有：哪些方法的 v2 平面比 v1 宽，要等 FEATURE_314 T01 的测试跑出来，再逐项由 owner 决定。
+    - ~~旧 slot 的重定向和已弃用的 `profile` 字段随不随 v1 删除~~：2026-12-01 用户确认随 v1 删除。
+    - 访问表比对：2026-12-01 静态粗扫，102 个调用 v1 的 v2 handler 里没有 v2 平面比 v1 宽的，受限参数抽查一致；约 30 个不在 handler 里直接调用 v1 的方法没有扫到。以 FEATURE_314 T01 的测试为准；发现差异时的处理方式见 §11 第 29 项。
     - 打包后的 `./runtime` 入口加载时是否会加载终端 UI（Ink、React）没有核实。Host 现在从 `@kodax-ai/repl` 的根入口取配置、Session 存储和命令注册表，这个入口也导出 UI。FEATURE_321 T09 要验证，加载了就给 Host 一条不经 UI 的导入路径。
     - 进程内 Host 和嵌入方共用的进程级状态不逐个消除，只写进文档：`config.json` 投影的 `KODAX_*` 环境变量、provider 和工具注册表、LSP 服务、Windows 进程助手。不能接受的嵌入方用 stdio 子进程。
-    - 未经用户确认的命名和位置：`createKodaXHost` 放在 `./runtime`；`kodax host serve --stdio`；`spawnKodaXHostClient`。
+    - ~~命名和位置~~：2026-12-01 用户确认，`createKodaXHost` 放在 `./runtime`；`kodax host serve --stdio`；`spawnKodaXHostClient`。
 
 ## 13. 后续 Feature（不在 v2.0 范围）
 
