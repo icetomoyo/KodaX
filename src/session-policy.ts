@@ -11,7 +11,6 @@ import type {
 } from '@kodax-ai/coding/client-contract';
 
 import { createExecutionToolPolicy, intersectExecutionToolCeilings } from './execution-profile.js';
-import { TaskVerification } from './host-protocol/session.js';
 import type { RuntimeKodaXOptions } from './sdk-runtime.js';
 
 const PROFILE_FIELDS = ['surface', 'id', 'version', 'name', 'instructions'] as const;
@@ -99,14 +98,70 @@ function parseLeases(value: unknown): ClientSessionLeases | undefined {
   return leases.credential === undefined && leases.hostTools === undefined ? undefined : leases;
 }
 
+/** Checks a value at a path such as `verification.criteria.0.id`, throwing when it does not fit. */
+type Check = (value: unknown, at: string) => void;
+
+const text = (max: number): Check => (value, at) => {
+  if (typeof value !== 'string' || value.length > max) throw invalid(`${at} must be text of at most ${max} characters`);
+};
+const finite: Check = (value, at) => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw invalid(`${at} must be a number`);
+};
+const oneOf = (values: readonly string[]): Check => (value, at) => {
+  if (typeof value !== 'string' || !values.includes(value)) throw invalid(`${at} must be one of ${values.join(', ')}`);
+};
+const list = (item: Check, max = 64): Check => (value, at) => {
+  if (!Array.isArray(value) || value.length > max) throw invalid(`${at} must be a list of at most ${max} entries`);
+  value.forEach((entry, index) => item(entry, `${at}.${index}`));
+};
+const textRecord = (maxKey: number, item: Check): Check => (value, at) => {
+  if (!isRecord(value)) throw invalid(`${at} must be an object`);
+  for (const [key, entry] of Object.entries(value)) {
+    if (key.length > maxKey) throw invalid(`${at} has a name longer than ${maxKey} characters`);
+    item(entry, `${at}.${key}`);
+  }
+};
+/** An object with only these fields; a field outside `optional` must be present. */
+const fields = (shape: Record<string, Check>, optional: readonly string[] = Object.keys(shape)): Check => (value, at) => {
+  if (!isRecord(value)) throw invalid(`${at} must be an object`);
+  assertKnownFields(value, Object.keys(shape), `${at}.`);
+  for (const [name, check] of Object.entries(shape)) {
+    if (value[name] !== undefined) check(value[name], `${at}.${name}`);
+    else if (!optional.includes(name)) throw invalid(`${at}.${name} is required`);
+  }
+};
+
+const VERIFICATION_TEXT = text(4000);
+const VERIFICATION_LIST = list(VERIFICATION_TEXT);
+/**
+ * The protocol's TaskVerification, written without zod so CLI startup does not load it.
+ * A test keeps the two in step.
+ */
+const VERIFICATION = fields({
+  summary: VERIFICATION_TEXT,
+  instructions: VERIFICATION_LIST,
+  requiredEvidence: VERIFICATION_LIST,
+  requiredChecks: VERIFICATION_LIST,
+  capabilityHints: list(fields(
+    { kind: oneOf(['skill', 'tool', 'command', 'workflow']), name: text(256), details: VERIFICATION_TEXT },
+    ['details'],
+  )),
+  rubricFamily: oneOf(['code-review', 'frontend', 'product-completeness', 'functionality', 'code-quality', 'partner-research']),
+  criteria: list(fields({
+    id: text(128), label: text(256), description: VERIFICATION_TEXT,
+    threshold: finite, weight: finite, requiredEvidence: VERIFICATION_LIST,
+  }, ['requiredEvidence'])),
+  runtime: fields({
+    startupCommand: VERIFICATION_TEXT, cwd: text(4096), env: textRecord(256, VERIFICATION_TEXT),
+    readySignal: VERIFICATION_TEXT, baseUrl: text(4096), uiFlows: VERIFICATION_LIST,
+    apiChecks: VERIFICATION_LIST, dbChecks: VERIFICATION_LIST, fixtures: VERIFICATION_LIST,
+  }),
+});
+
 /** Checked here too, because a v1 client and a stored Session reach the Host without the protocol schema. */
 function parseVerification(value: unknown): NonNullable<ClientSessionPolicy['verification']> {
-  const parsed = TaskVerification.safeParse(value);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    throw invalid(`verification.${issue?.path.join('.') ?? ''} ${issue?.message ?? 'is malformed'}`);
-  }
-  return parsed.data;
+  VERIFICATION(value, 'verification');
+  return structuredClone(value) as NonNullable<ClientSessionPolicy['verification']>;
 }
 
 /**

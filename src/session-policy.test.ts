@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { resolveWorkMode } from '@kodax-ai/coding';
 
 import { executionToolPolicyCeiling } from './execution-profile.js';
+import { TaskVerification } from './host-protocol/session.js';
 import type { RuntimeKodaXOptions } from './sdk-runtime.js';
 import { applySessionPolicy, parseRunOptions, parseSessionPolicy, sessionPolicyLimits } from './session-policy.js';
 
@@ -56,6 +57,79 @@ describe('reading a Session policy', () => {
     ['a verification criterion without a threshold', { verification: { criteria: [{ id: 'a', label: 'A', description: 'A', weight: 1 }] } }],
   ])('refuses %s', (_what, value) => {
     expect(() => parseSessionPolicy(value)).toThrow(expect.objectContaining({ code: 'invalid_params' }));
+  });
+});
+
+describe('the hand-written verification check', () => {
+  // The CLI starts without zod, so the Host checks a verification contract by hand.
+  // These cases keep it accepting and refusing what the protocol schema does.
+  const full = {
+    summary: 's',
+    instructions: ['i'],
+    requiredEvidence: ['e'],
+    requiredChecks: ['c'],
+    capabilityHints: [{ kind: 'skill', name: 'n', details: 'd' }],
+    rubricFamily: 'frontend',
+    criteria: [{ id: 'a', label: 'A', description: 'D', threshold: 0.8, weight: 2, requiredEvidence: ['e'] }],
+    runtime: {
+      startupCommand: 'npm run dev', cwd: '/app', env: { PORT: '3000' }, readySignal: 'ready',
+      baseUrl: 'http://localhost:3000', uiFlows: ['u'], apiChecks: ['a'], dbChecks: ['d'], fixtures: ['f'],
+    },
+  };
+
+  it('covers every field the protocol schema has', () => {
+    const shape = TaskVerification.shape;
+    expect(Object.keys(full).sort()).toEqual(Object.keys(shape).sort());
+    expect(Object.keys(full.runtime).sort()).toEqual(Object.keys(shape.runtime.unwrap().shape).sort());
+    expect(Object.keys(full.criteria[0]!).sort()).toEqual(Object.keys(shape.criteria.unwrap().element.shape).sort());
+    expect(Object.keys(full.capabilityHints[0]!).sort())
+      .toEqual(Object.keys(shape.capabilityHints.unwrap().element.shape).sort());
+  });
+
+  const long = (length: number): string => 'x'.repeat(length);
+  it.each([
+    ['every field', full],
+    ['nothing', {}],
+    ['text at its limit', { summary: long(4000) }],
+    ['text past its limit', { summary: long(4001) }],
+    ['a list at its limit', { instructions: Array.from({ length: 64 }, () => 'i') }],
+    ['a list past its limit', { instructions: Array.from({ length: 65 }, () => 'i') }],
+    ['a list entry past its limit', { requiredChecks: [long(4001)] }],
+    ['a list entry that is not text', { requiredEvidence: [1] }],
+    ['a list that is not a list', { requiredEvidence: 'links' }],
+    ['a hint kind it does not know', { capabilityHints: [{ kind: 'agent', name: 'n' }] }],
+    ['a hint without a name', { capabilityHints: [{ kind: 'tool' }] }],
+    ['a hint name past its limit', { capabilityHints: [{ kind: 'tool', name: long(257) }] }],
+    ['a hint field it does not know', { capabilityHints: [{ kind: 'tool', name: 'n', when: 'x' }] }],
+    ['a rubric family it does not know', { rubricFamily: 'vibes' }],
+    ['a criterion id past its limit', { criteria: [{ ...full.criteria[0], id: long(129) }] }],
+    ['a criterion threshold that is text', { criteria: [{ ...full.criteria[0], threshold: '80' }] }],
+    ['a criterion threshold that is not finite', { criteria: [{ ...full.criteria[0], threshold: Infinity }] }],
+    ['a criterion without a weight', { criteria: [{ id: 'a', label: 'A', description: 'D', threshold: 1 }] }],
+    ['a runtime field it does not know', { runtime: { port: 3000 } }],
+    ['a runtime cwd past its limit', { runtime: { cwd: long(4097) } }],
+    ['an env value that is not text', { runtime: { env: { PORT: 3000 } } }],
+    ['an env name past its limit', { runtime: { env: { [long(257)]: 'x' } } }],
+    ['an env that is a list', { runtime: { env: ['PORT=3000'] } }],
+    ['a runtime that is not an object', { runtime: 'npm run dev' }],
+    ['a field left undefined', { summary: undefined }],
+  ])('agrees with the protocol schema on %s', (_what, verification) => {
+    const expected = TaskVerification.safeParse(verification).success;
+    const read = (): unknown => parseSessionPolicy({ verification });
+    if (expected) expect(read).not.toThrow();
+    else expect(read).toThrow(expect.objectContaining({ code: 'invalid_params', message: expect.stringContaining('verification') }));
+  });
+
+  it('names the field it refuses', () => {
+    expect(() => parseSessionPolicy({ verification: { criteria: [{ ...full.criteria[0], weight: 'x' }] } }))
+      .toThrow('verification.criteria.0.weight');
+  });
+
+  it('keeps a copy of the contract it accepts', () => {
+    const verification = { summary: 's', runtime: { env: { PORT: '3000' } } };
+    const read = parseSessionPolicy({ verification })!.verification!;
+    expect(read).toEqual(verification);
+    expect(read.runtime!.env).not.toBe(verification.runtime.env);
   });
 });
 
