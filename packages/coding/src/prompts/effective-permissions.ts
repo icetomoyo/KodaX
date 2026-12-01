@@ -1,11 +1,19 @@
 import { staticText } from './static-text.js';
 import type { KodaXContextOptions, KodaXShellPermissionMode } from '../types.js';
 
+// ADR-092: Full Access asks before a shell command nobody can undo.
+const FULL_ACCESS_GUIDANCE = 'Ordinary local text targets may be outside the workspace. '
+  + 'Shell runs on the host without a sandbox. '
+  + 'Routine commands run without a prompt. '
+  + 'A command nobody can undo, such as recursive deletion of the project, the home directory or paths outside the project, first waits for the user to approve it. '
+  + 'Run such a command when the task calls for it, because the host asks the user for you. '
+  + 'When the user declines such a command, that is their decision about the operation, so do not reach the same result another way.';
+
 const MODE_GUIDANCE: Record<KodaXShellPermissionMode, string> = {
   plan: 'Read-only planning. Do not perform ordinary file mutations.',
   'accept-edits': 'Text edits use host write roots. External operations require explicit host authorization.',
   auto: 'Auto[LLM] reviews operations requiring host authorization. An allow applies only to that exact operation and target; it is not a directory-wide grant.',
-  'full-access': 'Ordinary local text targets may be outside the workspace. Shell runs on the host without sandbox or approval prompts.',
+  'full-access': FULL_ACCESS_GUIDANCE,
 };
 
 /** Request-only live authority: never persist a stale mode into conversation history. */

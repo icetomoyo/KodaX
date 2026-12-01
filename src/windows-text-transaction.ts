@@ -427,7 +427,8 @@ function requireWrittenOutcome(
 
 export function createTrustedTextMutationHost(
   roots: () => readonly string[],
-  authorizeCanonicalTarget: (canonicalTarget: string) => void,
+  /** `approvedRequest` is the requested path when this call carries the user's approval. */
+  authorizeCanonicalTarget: (canonicalTarget: string, approvedRequest?: string) => void,
   hasFullAccess: () => boolean = () => false,
   authorizeApprovedTarget?: (
     call: KodaXTrustedTextToolCall | undefined, target: string, phase: 'snapshot' | 'commit',
@@ -440,7 +441,7 @@ export function createTrustedTextMutationHost(
       const fullAccess = hasFullAccess();
       const approved = authorizeApprovedTarget?.(input.toolCall, input.path, 'snapshot') === true;
       const target = authorizeTarget(input.path, roots(), fullAccess || approved);
-      authorizeCanonicalTarget(target.canonicalTarget);
+      authorizeCanonicalTarget(target.canonicalTarget, approved ? input.path : undefined);
       assertTrustedTextNativeStateNotDirectlyWritable([target.canonicalTarget]);
       try {
         // Cache protection checks this transaction's target; development artifact
@@ -458,7 +459,7 @@ export function createTrustedTextMutationHost(
       const fullAccess = hasFullAccess();
       const approved = authorizeApprovedTarget?.(input.toolCall, input.path, 'commit') === true;
       const target = authorizeTarget(input.path, roots(), fullAccess || approved);
-      authorizeCanonicalTarget(target.canonicalTarget);
+      authorizeCanonicalTarget(target.canonicalTarget, approved ? input.path : undefined);
       assertTrustedTextNativeStateNotDirectlyWritable([target.canonicalTarget]);
       try {
         const binding = loadNativeBinding([target.canonicalTarget], roots());

@@ -140,7 +140,9 @@ if (!doctor.ready) {
   retry), `elevation_timeout`, `elevation_cancelled` (`status` is
   `cancelled`), `elevated_step_failed` (`error` has the step's output),
   `native_artifact_unavailable` (the native helper or runner is missing or
-  was removed by security software) or `setup_failed`.
+  was removed by security software), `launch_probe_failed` (setup finished, but a
+  sandboxed process still could not start; `error` has the launch failure) or
+  `setup_failed`.
 - When doctor reports `[windows_setup_interrupted]`, a previous setup stopped
   part-way. Activating again finishes it.
 - On Linux and macOS, show the guidance for the missing packages. Do not run

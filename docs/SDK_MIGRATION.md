@@ -303,6 +303,7 @@ Markdown Agent / SDK profile 的行为指令通过 `agentProfile.instructions` �
 - 只有声明 `sideEffect: 'readonly'` 的工具不需要批准就能运行，例如 `read`、`grep`、`glob`。另外放行只改会话自身的 `todo_create`、`todo_update`、`create_goal`、`update_goal` 和 `skill`；这样加载的 Skill，其中的 `!`cmd`` 命令和 hooks 被拒绝。其余都被拒绝，包括读网络、MCP 调用、构造工具，以及 KodaX 分辨不出类别的工具。
 - 模型收到的工具结果会说明宿主没有设置批准回调，模型可以停下或向用户说明。进程收到一次 `KODAX_TOOL_APPROVAL_MISSING` 警告。
 - 要保持原来的行为，传 `allowAll`：`events: { beforeToolExecute: allowAll }`（从 `@kodax-ai/kodax` 或 `@kodax-ai/coding` 导入）。
+- 通过 `@kodax-ai/kodax` 的入口运行时，`allowAll` 不问任何人，所以和原来不传回调一样，只有用户能批准的调用仍被拒绝：写 KodaX 自身状态（凭据、配置、Exec Policy、Host 加载的代码、项目 `.kodax`），以及 Full Access 下无法撤销的命令。进程收到一次 `KODAX_ALLOW_ALL_REFUSED` 警告。要放行这些调用，传自己的回调。Runtime 把它们交给用户审批。
 - `auto-mode` 护栏只做限制。要让它放行的调用真正运行，同时传 `allowAll` 或自己的回调。
 - `context.resolveShellPermissionMode` 用来告诉模型和原生文本宿主当前模式，它不批准调用。所以没有回调时，`'full-access'` 也只运行只读工具。
 - 不变的：Runtime（`runs.start`）、daemon、CLI 和 REPL 本来就会批准每次调用。

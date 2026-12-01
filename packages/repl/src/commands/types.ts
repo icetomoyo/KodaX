@@ -86,6 +86,8 @@ export interface RuntimeSurfaceStatus {
   readonly queuedRuns?: number;
   readonly pendingPermissions?: number;
   readonly workflows?: number;
+  /** Host problems the user should act on, such as A2A serving that could not start. */
+  readonly notices?: readonly string[];
 }
 
 export type SessionLoadStatus = 'loaded' | 'missing' | 'blocked';

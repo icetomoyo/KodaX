@@ -14,8 +14,8 @@ before printing and never dispatches management operations. See the
 > daemons are retired. Internal Runtime and independent libraries remain. See
 > [migration and ownership limits](SDK_MIGRATION.md#统一-host-sdk-收口随-v0797-alpha12-发布).
 
-Last updated: 2026-11-29. Current development tree: FEATURE_298/299/301/302/303/304/305/306 on package
-`0.7.97-rc.6`, with `v0.7.96` as the last stable release; publication is separate.
+Last updated: 2026-11-30. Current development tree: FEATURE_298/299/301/302/303/304/305/306 on package
+`0.7.97-rc.7`, with `v0.7.96` as the last stable release; publication is separate.
 
 Product integrations use `KodaXProductClient` through `/client`. Read the
 [Client contract](CLIENT_CONTRACT.md) and [SDK migration guide](SDK_MIGRATION.md)
@@ -1064,6 +1064,14 @@ uses one 30-second default deadline across admitted work and executor disposal;
 obsolete cleanup runs after the serialized registration mutation lane. Daemon
 auto-start retains ownership of startup children until readiness and terminates
 abandoned children on timeout or cancellation.
+
+A2A never decides whether the Host starts (ADR-093). Host-owned serving runs
+under `src/a2a/serving-supervisor.ts`: startup waits at most 3 seconds for the
+first attempt, a failure becomes the `a2a` integration diagnostic
+(`activation-failed`) with the cause and the fix, and serving retries on a
+backoff and at once when `a2a.json` changes. Initial outbound reconciliation
+still completes before readiness; a failure of the whole reconcile is reported and
+the Host starts without it.
 
 ## 10. Note Memory
 

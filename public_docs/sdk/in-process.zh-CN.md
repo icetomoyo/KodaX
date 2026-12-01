@@ -85,6 +85,11 @@ console.log(result.lastText);
 进程收到一次 `process.emitWarning`，代码为 `KODAX_TOOL_APPROVAL_MISSING`。传入 `allowAll`
 可以运行所有调用。
 
+`allowAll` 不问任何人，所以只有用户能批准的调用仍会被拒绝：写 KodaX 自身状态
+（凭据、配置、Exec Policy、Host 加载的代码、项目 `.kodax` 目录），以及 Full Access
+下无法撤销的命令。模型会被告知说明它原本想做什么。进程收到一次 `process.emitWarning`，
+代码为 `KODAX_ALLOW_ALL_REFUSED`。要自己决定这些调用，传入自己的回调。
+
 你的回调给出三种回答之一：
 
 - `true` 运行该调用。

@@ -401,7 +401,7 @@ it('rejects a child execution and attempted writable delegation while root still
     const history = JSON.stringify(input.messages);
     if (meta.kind === 'child') {
       expect(input.system).toContain('Current task scope: read-only');
-      expect(input.system).not.toContain('Shell runs on the host without sandbox or approval prompts');
+      expect(input.system).not.toContain('Shell runs on the host without a sandbox');
       expect(history).not.toContain('Current task scope: read-only');
       childCalls++;
       if (childCalls === 1) return result([tool('restricted-check', 'bash', { command: 'node --test' })]);

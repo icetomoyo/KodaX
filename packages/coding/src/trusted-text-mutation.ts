@@ -1,8 +1,10 @@
 import path from 'node:path';
 
 import {
+  agentHomeWriteRefusal,
   canonicalizeAgentHomePolicyPath,
   isAgentHomeHostLoadedTarget,
+  namesAgentHomeHostLoadedTarget,
 } from './permissions/agent-home-policy.js';
 import type { KodaXTrustedTextFileSnapshot } from './types.js';
 
@@ -89,12 +91,18 @@ export function targetsProtectedPath(target: string, protectedPath: string): boo
   return pathSpellings(protectedPath) === undefined || isSameFilesystemPath(target, protectedPath);
 }
 
-/** Shared lexical/canonical policy for trusted main-process text mutations. */
+/**
+ * Shared lexical/canonical policy for trusted main-process text mutations.
+ * `approvedRequest` is the path the user approved for this one call. It admits
+ * Host-loaded code and protected control files only when that spelling itself
+ * names them, so an approval cannot travel through a link.
+ */
 export function assertTrustedTextMutationPolicy(
   filePath: string,
   executionCwd = process.cwd(),
   protectedPaths: readonly string[] = [],
-  allowGitMetadata = false,
+  fullAccess = false,
+  approvedRequest?: string,
 ): void {
   const windowsPath = filePath.replaceAll('/', '\\');
   if (
@@ -112,20 +120,35 @@ export function assertTrustedTextMutationPolicy(
     });
   }
   // After the UNC/device check: classification touches the filesystem.
-  if (isAgentHomeHostLoadedTarget(filePath, executionCwd)) {
+  const refusal = agentHomeWriteRefusal(filePath, executionCwd);
+  if (refusal !== undefined) {
+    throw new KodaXTrustedTextMutationError({
+      code: 'text_mutation_policy_denied',
+      path: filePath,
+      message: refusal,
+      denialSource: 'runtime_integrity',
+      matchedRule: 'protected_agent_home_state',
+      remediation: 'No approval applies to this path, and Shell or a link to it is refused too.',
+    });
+  }
+  const approvedHostLoaded = approvedRequest !== undefined
+    && namesAgentHomeHostLoadedTarget(approvedRequest, executionCwd);
+  if (!approvedHostLoaded && isAgentHomeHostLoadedTarget(filePath, executionCwd)) {
     throw new KodaXTrustedTextMutationError({
       code: 'text_mutation_policy_denied',
       path: filePath,
       message: `Trusted text mutation targets KodaX extensions or integrations the Host loads as trusted: ${filePath}`,
       denialSource: 'runtime_integrity',
       matchedRule: 'protected_agent_home_state',
-      remediation: 'The Host loads this state as trusted configuration, so only the user can change it. Tell the user what to change instead of rewriting this operation through Shell.',
+      remediation: 'The Host runs this code as trusted, so a write needs the user\'s approval of this exact path. Request it with the file tool directly; Shell or a link to it is refused.',
     });
   }
   const components = path.resolve(filePath).split(/[\\/]+/);
-  const protectedControl = protectedPaths.some((candidate) => targetsProtectedPath(filePath, candidate));
+  const protectedControl = !fullAccess && protectedPaths.some((candidate) => targetsProtectedPath(filePath, candidate)
+    && (approvedRequest === undefined
+      || foldPathCase(path.resolve(executionCwd, approvedRequest)) !== foldPathCase(path.resolve(candidate))));
   if (
-    (!allowGitMetadata && components.some((component) => component.toLowerCase() === '.git'))
+    (!fullAccess && components.some((component) => component.toLowerCase() === '.git'))
     || protectedControl
   ) {
     throw new KodaXTrustedTextMutationError({
@@ -135,7 +158,7 @@ export function assertTrustedTextMutationPolicy(
         : `Current permission mode protects Git metadata: ${filePath}`,
       denialSource: protectedControl ? 'runtime_integrity' : 'builtin_fallback',
       matchedRule: protectedControl ? 'protected_control_path' : 'protected_git_metadata',
-      remediation: protectedControl ? 'Use the owning configuration/control API. Do not rewrite this operation through Shell.'
+      remediation: protectedControl ? 'This file decides which commands run without approval, so a write needs the user\'s approval of this exact path. Shell or a link to it is refused.'
         : 'Ask the user to grant Full Access for the intended Git metadata edit; do not rewrite the command to evade this decision.',
     });
   }

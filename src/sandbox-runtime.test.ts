@@ -103,6 +103,7 @@ const processTreeKillMock = vi.hoisted(() => ({
   childPid: undefined as number | undefined,
   releaseUnknown: undefined as (() => void) | undefined,
   synchronousNativeHostSpawnFailure: false,
+  unopenableLaunchCwd: undefined as string | undefined,
 }));
 const windowsEffectJobMock = vi.hoisted(() => ({
   aclRecoveryDrainFailure: undefined as string | undefined,
@@ -484,6 +485,15 @@ vi.mock('node:child_process', async (importOriginal) => {
       ) {
         processTreeKillMock.synchronousNativeHostSpawnFailure = false;
         throw new Error('injected synchronous native host spawn failure');
+      }
+      if (
+        Array.isArray(argsOrOptions)
+        && argsOrOptions[0] === '__host'
+        && processTreeKillMock.unopenableLaunchCwd !== undefined
+        && (options as { readonly cwd?: string } | undefined)?.cwd?.toLowerCase()
+          === processTreeKillMock.unopenableLaunchCwd.toLowerCase()
+      ) {
+        throw new Error('srt-win: error: CreateProcessWithLogonW(srt-sandbox): The directory name is invalid. (0x8007010B)');
       }
       const child = new EventEmitter() as EventEmitter & {
         stdin: PassThrough;
@@ -1490,6 +1500,7 @@ afterEach(async () => {
   processTreeKillMock.outcome = 'actual';
   processTreeKillMock.childPid = undefined;
   processTreeKillMock.synchronousNativeHostSpawnFailure = false;
+  processTreeKillMock.unopenableLaunchCwd = undefined;
   windowsEffectJobMock.drainFailure = undefined;
   windowsEffectJobMock.drainFailureOnCall = undefined;
   windowsEffectJobMock.aclRecoveryDrainFailure = undefined;
@@ -2266,6 +2277,32 @@ describe.runIf(process.platform === 'win32')('Windows v2 account cutover', () =>
       diagnostics: expect.arrayContaining([
         expect.stringContaining('Sandbox launch probe failed'),
       ]),
+    });
+  });
+
+  it('proves launch without depending on a host cwd the sandbox account cannot open', async () => {
+    const hostCwd = path.join(os.tmpdir(), 'kodax-unopenable-host-cwd');
+    processTreeKillMock.unopenableLaunchCwd = hostCwd;
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(hostCwd);
+    try {
+      const result = await doctorSandboxExecution();
+      expect(result, result.diagnostics.join('\n')).toMatchObject({ ready: true, setupRequired: false });
+    } finally {
+      cwd.mockRestore();
+    }
+  });
+
+  it('reports a stable code when the execution check still fails after setup', async () => {
+    const shell = process.env.COMSPEC ?? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe');
+    processTreeKillMock.unopenableLaunchCwd = path.dirname(shell);
+    const doctor = await doctorSandboxExecution();
+
+    const outcome = await prepareSandboxRuntimeForSetup({ initialDoctor: doctor });
+    expect(outcome).toMatchObject({
+      status: 'unavailable',
+      attempted: true,
+      code: 'launch_probe_failed',
+      error: expect.stringContaining('0x8007010B'),
     });
   });
 

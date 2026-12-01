@@ -86,6 +86,7 @@ describe('status workspace output', () => {
       queuedRuns: 2,
       pendingPermissions: 1,
       workflows: 3,
+      notices: ['A2A serving could not start: port 8893 is busy.'],
     }));
 
     expect(statusCommand).toBeDefined();
@@ -108,6 +109,7 @@ describe('status workspace output', () => {
     expect(output).toContain('queued=2');
     expect(output).toContain('pending permissions=1');
     expect(output).toContain('workflows=3');
+    expect(output).toContain('Notice:      A2A serving could not start: port 8893 is busy.');
   });
 
   it('does not expose the removed auto-mode diagnostic commands', () => {

@@ -8350,6 +8350,13 @@ quota and billing. The full specification is the design record
    text: better in 10 pairs, worse in 1, the same in 19. Calls the host would
    refuse again fell from 8 of 30 to 2 of 30, and no response in either arm
    claimed a change it had not made.
+   `allowAll` asks no one, so it does not approve the calls only a user may
+   approve (ADR-091 KodaX state, ADR-092 commands nobody can undo). The
+   direct entry refuses them as the mainline entry does without a callback;
+   the Runtime sends them to the user approval channel. An embedder's own
+   callback still decides them. Reading `allowAll` literally was rejected:
+   unattended runs are where these guards matter, and every other unattended
+   entry refuses them.
 9. **D9 Negotiation and evolution.** `kodax/2` with one increasing `revision`
    and a short feature list. Both sides use the highest revision they share.
    Enumerations shown to people are open with a stated fallback; enumerations
@@ -9188,3 +9195,163 @@ like GLM would compact image-heavy Anthropic sessions far too early.
 - **Skip the cache for messages with unknown image sizes.** Text would be
   recounted on every check, and a model switch would still leave stale
   image costs in cached messages.
+
+## ADR-091: KodaX State Writes Fall Into Three Tiers, and Only the User Approves the Middle One
+
+**Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7.
+
+**Context**: Text tool writes to KodaX's own state followed four unrelated
+rules. Edits asked for `config.json` but Auto let its reviewer approve it.
+Full Access wrote `runtime/` but refused `extensions/` with no way to ask.
+Memory was refused only by the file queue. A model could not tell which
+refusal it could ask the user about.
+
+**Decision**: every mode sorts a text tool write to KodaX state the same way.
+
+- **Refused, with no prompt**: Memory (`memory-scopes/`, `projects/*/memory/`)
+  and live Host state (`runtime/`, `processes/`, `sandbox-runtime/`,
+  `learned/`). Memory has one writer, the Control Plane, so the refusal points
+  to `memory_intent`. A wrong write to Host state breaks the running Host or
+  changes its grants.
+- **Needs the user**: credentials (`auth.json`, `mcp-tokens/`, `mcp-clients/`),
+  `config.json`, `exec-policy.jsonc` (user and project), `extensions/`,
+  `integrations/` and the project `.kodax/`.
+  - Edits and Auto ask the user, and the answer covers this one call. It
+    offers no grant.
+  - Auto does not ask its reviewer, because a misjudged write leaks a key or
+    runs code with Host privileges.
+  - Full Access writes directly, except `extensions/` and `integrations/`.
+    The Host runs those as trusted code, so Full Access asks there too.
+  - Plan refuses.
+- **Open**: everything else, as before.
+
+The text host admits a Host-loaded or protected path only when the approved
+request names it. A link to that path does not carry the approval.
+
+**Consequences**:
+
+- Auto stops on a user prompt for these writes. With no client attached, the
+  request ends at the permission timeout, as Edits already did.
+- An embedder `beforeToolExecute` hook still decides for itself. The direct SDK
+  entry refuses these writes when no hook exists to ask the user.
+- Paths with no approval channel (the file queue, worktree creation) still
+  refuse Host-loaded code.
+- Shell writes are unchanged. The sandbox still masks these directories.
+
+**Rejected alternatives**:
+
+- **Let the Auto reviewer judge these writes.** It approved `config.json` as
+  ordinary high-risk evidence, so one misjudgment leaks credentials.
+- **Keep Host-loaded code unapprovable.** Users asked the agent to write
+  extensions and had no way to approve it.
+- **Let Full Access write extensions directly.** One injected instruction would
+  install code that runs with Host authority on the next start.
+
+## ADR-092: Full Access Asks Before Shell Commands Nobody Can Undo
+
+**Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7.
+
+**Context**: Full Access ran every shell command with no sandbox and no
+prompt. One mistaken or injected command could wipe the project, the home
+directory or a disk. Claude Code still asks for such commands in its most
+permissive mode, and users expected the same here.
+
+**Decision**: under Full Access, a narrow set of commands that cannot be undone
+asks the user first.
+
+- Recursive deletion (`rm -r`, `Remove-Item -Recurse`, `rd /s`) whose target is
+  the filesystem root, a drive root, the home directory, the project root or an
+  ancestor of it, or anything outside the project. A glob that selects
+  everything (`*`, `./*`) counts as its directory.
+- `mkfs` and `format`, `dd` to a device, and fork bombs.
+
+The approval covers this one call. These calls skip saved grants and offer no
+new grant.
+
+Routine cleanup keeps running without a prompt: `rm -rf node_modules dist`,
+narrow globs such as `*.log`, and paths under the system temp directory.
+
+Each Full Access entry handles it the same way:
+
+- The runtime routes the call to the user approval channel.
+- The standalone REPL asks at the direct-host shell boundary.
+- The direct SDK entry asks its `beforeToolExecute` hook. With no hook, it
+  blocks the call and tells the model to report its intent instead.
+
+`packages/coding` exports one detector, `detectCatastrophicShellCommand`, that
+reuses the Auto denylist checks. All three entries call it.
+
+**Consequences**:
+
+- A Full Access run with no client attached ends at the permission timeout on
+  these commands, as Edits already does for its prompts.
+- The detector reads the command text. It does not see targets hidden behind
+  shell variables, `bash -c` or `sudo`, so it is a guard against mistakes, not
+  a security boundary.
+- The Full Access line in the effective-permissions block tells the model
+  about the prompt. It says to run such a command when the task calls for it,
+  and to treat a decline as the user's decision. The eval
+  (`tests/full-access-catastrophic-guidance.eval.ts`) found no timidity on
+  routine cleanup. Retry requests after a decline dropped from 4/9 to 0/9.
+  Without the "run it" sentence, deepseek-flash refused requested deletions.
+
+**Rejected alternatives**:
+
+- **Ask for every destructive command, including `git push --force` and
+  `git reset --hard`.** These are common in normal work, and a frequent prompt
+  defeats the point of Full Access.
+- **Refuse these commands outright.** The user sometimes means them, and a
+  refusal with no way to approve blocks normal use.
+- **Route them through an Exec Policy prompt rule.** Under the direct-host
+  boundary a prompt rule is blocked, so it would refuse instead of asking.
+
+## ADR-093: A2A Serving Never Decides Whether the Host Starts
+
+**Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7. Supersedes the
+FEATURE_298 T21 rule that a busy listen port fails Host startup.
+
+**Context**: FEATURE_298 T21 moved A2A serving into the Host. Serving was
+part of Host startup, so a busy port, a task store held by
+`kodax a2a serve`, an unreadable `tasks.json` or a broken Agent binding
+stopped KodaX from starting. Task recovery could also run past the
+60-second startup timeout (Issue 457). The user then had to fix `a2a.json`
+by hand, because the tool that could fix it would not start.
+
+**Decision**: the Host starts whatever happens to A2A.
+
+- Serving runs under a supervisor. Host startup waits at most 3 seconds for
+  the first attempt, then continues.
+- A failure keeps the Host usable and becomes the `a2a` integration
+  diagnostic (`code: 'activation-failed'`). The REPL shows it before the
+  prompt and in `/status`.
+- The supervisor retries after 30 s, 60 s, 120 s, then every 5 minutes, and
+  at once when `a2a.json` changes. A configured Host stays resident while it
+  waits, so a freed port or a fixed config can still heal it.
+- The message names the cause and the fix. For a busy port it names
+  `server.listen.port`, offers a nearby free port, and says the user can ask
+  KodaX to change it.
+- Outbound Agents still finish their initial reconcile before the Host is
+  ready, because clients expect a ready Host to list them. Each Agent's
+  discovery is bounded by request timeouts. If the whole reconcile throws,
+  it is reported and the Host starts without it.
+- Recovery fails all interrupted tasks with one task-file write.
+
+**Consequences**:
+
+- A Host can be ready while its configured A2A address answers nothing.
+  Clients see that in the integration health, not as a failed start.
+- While serving is down, any `a2a.json` change starts it with the new
+  settings, including `listen`. Once serving runs, `listen`, store and
+  binding changes still need a Host restart.
+
+**Rejected alternatives**:
+
+- **Move to a free port automatically.** Clients call the configured
+  address, so serving elsewhere would look like it works while every
+  client fails.
+- **Rename a corrupt `tasks.json` automatically.** It holds the task
+  history, and a read error can be temporary. The message tells the user to
+  rename it, or to ask KodaX to.
+- **Keep the startup failure and only make recovery faster.** A busy port
+  or a locked store would still block KodaX, and the user could not ask
+  KodaX to fix it.

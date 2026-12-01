@@ -24,6 +24,7 @@ import {
 import type { BashPrefixExtractor, BashPrefixResult } from '../guardrails/auto-mode/bash-prefix-extractor.js';
 import { isToolPlanModeAllowed } from '../tools/registry.js';
 import { MEMORY_SHELL_DENIAL } from '../tools/memory-mutation-guard.js';
+import { expandHomePath, expandToolPathAliases } from '../runtime-paths.js';
 import type { RunScopedToolDefinition } from '../extensions/runtime-contract.js';
 import {
   BASH_SAFE_READ_COMMANDS,
@@ -33,7 +34,10 @@ import {
 import { isNullDevice, parseBashCommand } from './bash-ast.js';
 import { analyzePowerShellMutation } from './powershell-mutation.js';
 import {
+  agentHomeWriteRefusal,
   canonicalizeAgentHomePolicyPath,
+  isAgentHomeHostLoadedTarget,
+  isProtectedAgentHomeMutationTarget,
   isAutoWritableAgentHomePath,
   isProtectedAgentHomeReadTarget,
   isGovernedMemoryMutationTarget,
@@ -1091,6 +1095,23 @@ export function isAlwaysConfirmPath(targetPath: string, projectRoot: string): bo
 }
 
 /**
+ * KodaX state that only the user may approve writing: credentials, config,
+ * Exec Policy, Host-loaded code and project `.kodax`. Auto asks the user for
+ * these instead of its reviewer, because a misjudged write leaks a key or runs
+ * code with Host privileges. Memory and live Host state are refused instead.
+ */
+export function isUserOwnedKodaXStatePath(targetPath: string, projectRoot: string): boolean {
+  if (agentHomeWriteRefusal(targetPath) !== undefined) return false;
+  if (isProtectedAgentHomeMutationTarget(targetPath) || isAgentHomeHostLoadedTarget(targetPath)) return true;
+  const projectKodax = path.join(path.resolve(projectRoot), '.kodax');
+  if (isPathInsideDirectory(path.resolve(targetPath), projectKodax)) return true;
+  const canonicalTarget = canonicalizeAgentHomePolicyPath(targetPath);
+  const canonicalKodax = canonicalizeAgentHomePolicyPath(projectKodax);
+  return canonicalTarget === undefined || canonicalKodax === undefined
+    || isPathInsideDirectory(canonicalTarget, canonicalKodax);
+}
+
+/**
  * Heuristic: does this argv token look like a file path? Used by
  * `extractPathsFromCommand` to filter post-AST argv tokens. Mirrors the
  * pre-AST regex `pathPattern` plus a "looks-absolute" Windows / POSIX
@@ -1938,7 +1959,7 @@ export function isPathInsideProject(targetPath: string, projectRoot: string): bo
     const resolvedRoot = path.resolve(projectRoot);
     const resolvedTarget = path.resolve(
       resolvedRoot,
-      expandSystemTempAlias(expandHomeDirectory(targetPath)),
+      expandToolPathAliases(targetPath),
     );
     return isPathInsideDirectory(resolvedTarget, resolvedRoot);
   } catch {
@@ -1987,44 +2008,13 @@ function resolveExistingPathPrefix(targetPath: string): string {
   return fullPath;
 }
 
-function expandHomeDirectory(targetPath: string): string {
-  if (targetPath === '~') {
-    return os.homedir();
-  }
-  if (targetPath.startsWith(`~${path.sep}`) || targetPath.startsWith('~/') || targetPath.startsWith('~\\')) {
-    return path.join(os.homedir(), targetPath.slice(2));
-  }
-  return targetPath;
-}
-
-function expandSystemTempAlias(targetPath: string): string {
-  const tempDir = os.tmpdir();
-  const patterns: Array<[RegExp, string]> = [
-    [/^%temp%/i, tempDir],
-    [/^%tmp%/i, tempDir],
-    [/^\$env:temp\b/i, tempDir],
-    [/^\$env:tmp\b/i, tempDir],
-    [/^\$tmpdir\b/i, tempDir],
-    [/^\$temp\b/i, tempDir],
-    [/^\$tmp\b/i, tempDir],
-  ];
-
-  for (const [pattern, replacement] of patterns) {
-    if (pattern.test(targetPath)) {
-      return targetPath.replace(pattern, replacement);
-    }
-  }
-
-  return targetPath;
-}
-
 function resolvePermissionPath(
   targetPath: string,
   projectRoot?: string,
   executionCwd = projectRoot,
 ): string {
   const baseRoot = path.resolve(executionCwd ?? projectRoot ?? process.cwd());
-  const expanded = expandSystemTempAlias(expandHomeDirectory(targetPath));
+  const expanded = expandToolPathAliases(targetPath);
   const resolved = path.isAbsolute(expanded)
     ? path.resolve(expanded)
     : path.resolve(baseRoot, expanded);
@@ -2270,7 +2260,7 @@ function collectBashWriteTargetsAtDepth(
   const tree = parseBashCommand(command);
   let cwd = executionCwd;
   const resolveTarget = (value: string): string => {
-    let expanded = expandHomeDirectory(value).replace(/^(?:\$env:KODAX_(?:CONFIG_)?HOME|\$\{KODAX_(?:CONFIG_)?HOME\}|\$KODAX_(?:CONFIG_)?HOME|%KODAX_(?:CONFIG_)?HOME%)(?=$|[\\/])/iu,
+    let expanded = expandHomePath(value).replace(/^(?:\$env:KODAX_(?:CONFIG_)?HOME|\$\{KODAX_(?:CONFIG_)?HOME\}|\$KODAX_(?:CONFIG_)?HOME|%KODAX_(?:CONFIG_)?HOME%)(?=$|[\\/])/iu,
       () => agentHome ?? getAgentConfigHome());
     if (process.platform === 'win32') expanded = expanded.replace(/^(?:%USERPROFILE%|\$env:USERPROFILE)(?=$|[\\/])/iu, () => process.env.USERPROFILE ?? os.homedir());
     const homePattern = process.platform === 'win32' ? /^(?:\$HOME|\$\{HOME\})(?=$|[\\/])/iu : /^(?:\$HOME|\$\{HOME\})(?=$|[\\/])/u;

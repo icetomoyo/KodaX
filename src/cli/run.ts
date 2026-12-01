@@ -60,7 +60,7 @@ import { loadProviderAuth } from '../cli-lazy-components.js';
 import { findKodaXCommand } from './root.js';
 import { showKodaXHelp } from './help.js';
 import { cleanupInteractiveProcessResources } from './process-cleanup.js';
-import { getReplHostStatus } from './host.js';
+import { getReplHostStatus, readA2AServingNotice } from './host.js';
 import { CliHost, runCliTaskViaClient } from './cli-host.js';
 import { loadResumableSessions, readResumeTarget, runLegacySessionOperation } from './sessions.js';
 import { loadSandboxRuntimeModule, prepareSetupSandboxReport, prepareInteractiveSandboxStartupInChild, prepareInteractiveSandboxStartup, reportInteractiveSandboxStartup, inspectSandboxReport } from './interactive-sandbox.js';
@@ -425,6 +425,8 @@ export async function runKodaXRootCommand(
 
         // The REPL runs on the Host over the connection the -r lookup above may already have opened.
         const { client: hostClient, leases } = await getCliHost();
+        // A2A serving never blocks Host startup, so a failure is shown here instead.
+        const a2aServingNotice = await readA2AServingNotice(hostClient);
 
         const initialClientSettings = {
           ...(program.getOptionValueSource('provider') === 'cli' ? { provider: options.provider, model: options.model ?? null } : {}),
@@ -442,7 +444,12 @@ export async function runKodaXRootCommand(
         // -c and autoResume are resolved by the REPL from the Host's Session
         // list. The Host owns the Sessions, so no local storage is passed.
         const interactiveOptions = {
-          onBeforeRender: () => startupProgress?.stop(),
+          onBeforeRender: () => {
+            startupProgress?.stop();
+            if (a2aServingNotice !== undefined) {
+              process.stderr.write(`\n${chalk.yellow('A2A serving notice:')} ${a2aServingNotice}\n\n`);
+            }
+          },
           initialClientSettings,
           provider: kodaXOptions.provider,
           model: kodaXOptions.model,

@@ -179,6 +179,9 @@ Main 的可信 Runtime 连接可用 `(await runtime.daemon.inspect()).integratio
 只读集成健康时用 `runtime.daemon.integrations()`（`daemon.integrations.get`），它不跑
 daemon preflight，适合状态面板轮询；Host 以 `integrationConfigResilience.healthQuery`
 声明支持，旧 Host 上客户端抛 `daemon_upgrade_required`。
+A2A 服务不决定 Host 能否启动（ADR-093）：端口被占、任务库被锁或不可读等失败时
+Host 照常 ready，`a2a` 域带 `code: 'activation-failed'` 的诊断，`message` 是写给
+用户的原因与修复方法；Host 自动重试，`a2a.json` 改动后立即重试，恢复后诊断消失。
 `restart` 表示 SDK 承诺的重新装配边界；单个读取路径更早看到保存值，不证明整个
 执行进程已完成重配。locale 等消费端选项还需相应 UI/客户端重新读取或重启。
 
@@ -731,6 +734,7 @@ matcher 匹配。它适用于同一 Agent Home 下的所有 Run，包括带授�
 用户为交互工作授予的持久授权，因此也会放行任务中的相同调用。需要逐次判断的策略应放在扩展 `tool:before` 中：它在授权匹配之后运行，
 抛错或超时即阻止。它可以返回 `{ decision: 'ask', reason }`，在任何权限模式下请人批准这一次调用，
 包括 Full Access 和已有授权的调用；无人回答时按权限超时拒绝。进程内宿主的 `beforeToolExecute` 不会看到已被授权匹配的调用。
+**逐次批准的请求。** 以下调用发出带 `reason` 的权限请求，不附授权建议，已有授权不放行，回答只覆盖这一次调用（rc.7 起）：需要用户批准的 KodaX 状态写入（凭据、`config.json`、执行策略、项目 `.kodax/`、`extensions/`、`integrations/`，ADR-091），以及 Full Access 下无法撤销的 Shell 命令（递归删除根目录、主目录、项目根或其上级、项目外路径；`mkfs`/`format`；`dd` 写设备；fork 炸弹，ADR-092）。直接 SDK 入口把它们交给 `beforeToolExecute`，没有钩子时拦截。
 宿主可用 `permissions.listGrants` 和 `revokeGrant` 查看与撤销授权。
 
 **每个交互都要结算。** 无人值守客户端必须回答或拒绝每个 Interaction。

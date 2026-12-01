@@ -161,6 +161,7 @@ await host.call('interaction.respond', {
 
 - 权限请求的 `request` 给出 `toolName`、`reason`、`risk` 和 `inputPreview`。工具要改文件时，`diff` 里有 `path`、`added` 和 `removed` 行数，以及 `unified` 差异块。把它们显示出来。
 - `decision.type` 是 `allow_once`、`reject`（可带给模型看的 `reason`），或 `allow_session` / `allow_always`，后两者要带 `suggestionId`，值为请求的某个 `grantSuggestions` 的 `id`。
+- 有的请求不带 `grantSuggestions`，回答只覆盖这一次调用。Full Access 下无法撤销的命令就这样询问（ADR-092）：递归删除磁盘根目录、主目录、项目根目录或其上级、项目之外的路径；`mkfs`/`format`；`dd` 写设备；fork bomb。已保存的授权不会匹配它。
 - `{ kind: 'skip' }` 让问题保持未回答。`{ kind: 'dismiss' }` 关闭它：问题算作未回答，权限算作拒绝。遇到不认识的 `kind`，不要回答。
 - 回答的 `status` 是 `answered`、`unanswered`、`dismissed`，或者另一个回答先到时的 `already_resolved`。
 

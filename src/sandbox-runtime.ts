@@ -2770,11 +2770,19 @@ export async function prepareSandboxRuntimeForSetup(
     ));
     await runWindowsSandboxSetup(launchFailed ? 'when-launch-fails' : 'never', options.onProgress);
     const doctor = await doctorSandboxExecution({ refresh: true });
+    if (doctor.ready) {
+      return { status: 'ready', attempted: true, doctor, guidance: sandboxSetupGuidance(doctor) };
+    }
+    const launchFailure = doctor.diagnostics.find((diagnostic) => (
+      diagnostic.startsWith('Sandbox launch probe failed:')
+    ));
     return {
-      status: doctor.ready ? 'ready' : 'unavailable',
+      status: 'unavailable',
       attempted: true,
       doctor,
       guidance: sandboxSetupGuidance(doctor),
+      error: launchFailure ?? (doctor.diagnostics.join(' ') || 'Sandbox setup finished without a ready sandbox.'),
+      code: launchFailure === undefined ? 'setup_failed' : 'launch_probe_failed',
     };
   } catch (error: unknown) {
     const doctor = await doctorSandboxRuntime({ refresh: true });
@@ -5157,8 +5165,11 @@ export async function doctorSandboxExecution(
 ): Promise<SandboxRuntimeDoctorResult> {
   const doctor = await doctorSandboxRuntime({ refresh: true });
   if (!doctor.ready && process.platform !== 'win32') return doctor;
-  const cwd = process.cwd();
   const command = workspaceShellExecutable();
+  // The probe proves account, token and process start, not the host's cwd. A per-user
+  // install directory can be closed to the sandbox account (Issue 456), while the
+  // shell's own directory must be reachable for the probe to run at all.
+  const cwd = process.platform === 'win32' ? path.dirname(command) : process.cwd();
   const args = process.platform === 'win32'
     ? ['/d', '/s', '/c', 'whoami']
     : ['-c', 'id -u'];

@@ -213,6 +213,10 @@ await host.call('interaction.respond', {
   hunks. Show them.
 - `decision.type` is `allow_once`, `reject` (with an optional `reason` for the model), or
   `allow_session` / `allow_always` with `suggestionId` set to the `id` of one of its `grantSuggestions`.
+- Some requests offer no `grantSuggestions`, and the answer covers only that call. Under Full Access a
+  command nobody can undo asks this way (ADR-092): recursive deletion of a drive root, the home
+  directory, the project root or an ancestor, or a path outside the project; `mkfs`/`format`; `dd` to
+  a device; a fork bomb. Saved grants never match it.
 - `{ kind: 'skip' }` leaves a question unanswered. `{ kind: 'dismiss' }` closes it: a question goes
   unanswered, a permission is refused. Leave a `kind` you do not know unanswered.
 - The answer's `status` is `answered`, `unanswered`, `dismissed`, or `already_resolved` when another

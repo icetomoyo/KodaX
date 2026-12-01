@@ -36,7 +36,7 @@ import {
   removedHostProfileOption,
 } from '../cli_option_helpers.js';
 import type { KodaXHostClient } from '../host-protocol/host-client.js';
-import { killPidTree, readProcessStartIdentity } from '@kodax-ai/agent';
+import { emitKodaXDiagnostic, killPidTree, readProcessStartIdentity } from '@kodax-ai/agent';
 import { KODAX_DIR } from '@kodax-ai/repl';
 import { configureKodaXDeviceCommands, connectHostOwner } from '../device-cli.js';
 import type { HostResult } from '../host-protocol/methods.js';
@@ -131,6 +131,29 @@ interface CliRuntimeSurfaceStatus {
   readonly queuedRuns?: number;
   readonly pendingPermissions?: number;
   readonly workflows?: number;
+  readonly notices?: readonly string[];
+}
+
+/** Why the Host's A2A serving could not start, if it could not (ADR-093). */
+function a2aServingNotice(result: HostResult<'host.get'>): string | undefined {
+  return result.integrations?.domains
+    .find((domain) => domain.domain === 'a2a' && domain.diagnostic?.code === 'activation-failed')
+    ?.diagnostic?.message;
+}
+
+/** The Host's A2A serving failure, if any; advisory, so an unavailable answer is only logged. */
+export async function readA2AServingNotice(client: KodaXHostClient<'local'>): Promise<string | undefined> {
+  try {
+    return a2aServingNotice(await client.call('host.get'));
+  } catch (error: unknown) {
+    emitKodaXDiagnostic({
+      source: 'cli.integrations',
+      level: 'debug',
+      message: 'A2A serving health was unavailable.',
+      detail: error,
+    });
+    return undefined;
+  }
 }
 
 async function printDaemonStatus(input: {
@@ -219,10 +242,12 @@ export async function getReplHostStatus(
   client: KodaXHostClient<'local'>,
   configHome: string,
 ): Promise<CliRuntimeSurfaceStatus> {
-  const [{ host, counts }, interactions] = await Promise.all([
+  const [hostResult, interactions] = await Promise.all([
     client.call('host.get'),
     client.call('interaction.list', {}),
   ]);
+  const { host, counts } = hostResult;
+  const notice = a2aServingNotice(hostResult);
   const observation = await observeRuntimeDaemonHealth(
     resolveRuntimeDaemonPathsFromConfigHome(configHome, host.profile),
   );
@@ -240,6 +265,7 @@ export async function getReplHostStatus(
     queuedRuns: counts.queuedRuns,
     pendingPermissions: interactions.items.filter((item) => item.kind === 'permission').length,
     workflows: counts.workflows,
+    ...(notice !== undefined ? { notices: [notice] } : {}),
   };
 }
 

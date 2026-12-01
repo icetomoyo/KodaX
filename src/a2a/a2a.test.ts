@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
 
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -725,6 +726,43 @@ describe('FEATURE_267 bidirectional A2A', () => {
       expect(originalRealmBody.result.tasks).toHaveLength(1);
     } finally {
       await server.close();
+    }
+  });
+
+  it('fails every task interrupted by a Host restart with a constant number of task-file writes', async () => {
+    const dataDir = temporaryRoot();
+    const first = createKodaXA2AServer(serverOptions(fakeRuntime(), dataDir));
+    await first.whenReady();
+    await first.handle(directRpcRequest('SendMessage', {
+      message: { messageId: 'restart-template', role: 'ROLE_USER', parts: [{ text: 'template' }] },
+    }));
+    await first.close();
+
+    const taskFile = path.join(dataDir, 'tasks.json');
+    const [template] = JSON.parse(readFileSync(taskFile, 'utf8')) as Array<Record<string, unknown> & {
+      readonly task: { readonly status: Record<string, unknown> } & Record<string, unknown>;
+    }>;
+    const interrupted = Array.from({ length: 30 }, (_, index) => ({
+      ...template,
+      taskId: `interrupted-${index}`,
+      runtimeIdentity: 'previous-host-runtime',
+      task: { ...template!.task, id: `interrupted-${index}`, status: { ...template!.task.status, state: 'TASK_STATE_WORKING' } },
+    }));
+    writeFileSync(taskFile, `${JSON.stringify(interrupted, null, 2)}\n`, 'utf8');
+
+    const renames = vi.spyOn(fs, 'renameSync');
+    const second = createKodaXA2AServer(serverOptions(fakeRuntime(), dataDir));
+    try {
+      await second.whenReady();
+      // One batch write plus one retention prune for the single principal.
+      expect(renames.mock.calls.filter(([, target]) => target === taskFile)).toHaveLength(2);
+      const stored = JSON.parse(readFileSync(taskFile, 'utf8')) as Array<{
+        readonly task: { readonly status: { readonly state: string } };
+      }>;
+      expect(stored).toHaveLength(8);
+      expect(new Set(stored.map((record) => record.task.status.state))).toEqual(new Set(['TASK_STATE_FAILED']));
+    } finally {
+      await second.close();
     }
   });
 

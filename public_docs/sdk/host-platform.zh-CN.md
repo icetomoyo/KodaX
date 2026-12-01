@@ -261,6 +261,7 @@ KodaX 双向支持 [A2A](https://a2a-protocol.org)，都用 `kodax a2a` 命令�
 - 没有 token 或 token 无效，回答 `401`。用 `oauth2-jwt` 时，token 有效但缺少必需的 scope，回答 `403` 和 `insufficient_scope`。
 - `--workspace-mode managed|fixed`、`--workspace-root` 和 `--workspace-access none|read|write` 设置 Agent 在哪里工作。
 - `kodax a2a serve` 在前台运行 Host，并在一个回环端口上提供 A2A，默认是 `127.0.0.1:8765`。
+- A2A 服务不决定 Host 能否启动（ADR-093）。启动最多等它 3 秒。失败（端口被占用、任务存储被占用、`tasks.json` 不可读、Agent 绑定损坏）会成为 `host.get` 的 `integrations` 里 `a2a` 域的诊断，`code: 'activation-failed'`，并写明原因和修复方法。服务在 30 秒、60 秒、120 秒后重试，之后每 5 分钟一次，`a2a.json` 改动时立即重试。显示这条诊断即可，Host 仍然可用。
 - 在代码里，`@kodax-ai/kodax/a2a` 提供 `discoverA2ARegistration`、`createKodaXA2AServer` 和 `safeA2AFetch` 等。
 
 ## ACP

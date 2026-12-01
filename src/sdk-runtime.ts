@@ -298,6 +298,12 @@ import {
   planGoalCreate,
   planGoalTransition,
   proposeFileChange,
+  resolveToolTargetPath,
+  agentHomeWriteRefusal,
+  allowAll,
+  detectCatastrophicShellCommand,
+  isAgentHomeHostLoadedTarget,
+  isUserOwnedKodaXStatePath,
 } from "@kodax-ai/coding";
 import {
   createSessionManager,
@@ -361,7 +367,6 @@ import {
   isPathInsideDirectory,
   normalizeCompactionConfig,
   resolveContextWindow,
-  resolveExecutionPath,
   getAgentConfigPath,
   type WorkflowModule,
   initializeSkillRegistry,
@@ -16110,8 +16115,10 @@ function buildRunOptions(input: {
     sessionManager,
     workspaceRoot,
   });
-  const textApprovals = createTrustedTextApprovals(executionCwd, () =>
-    replApi.normalizePermissionMode(record.permissionMode) === "auto");
+  // Every mode issues receipts: Full Access needs one for Host-loaded code.
+  const textApprovals = createTrustedTextApprovals(executionCwd, () => (
+    replApi.normalizePermissionMode(record.permissionMode) !== undefined
+  ));
   record.trustedTextApprovals = textApprovals;
   const runtimeTrustedTextMutationHost = createTrustedTextMutationHost(
     () => [
@@ -16119,11 +16126,12 @@ function buildRunOptions(input: {
       executionCwd,
       ...workspaceSandboxRoots.list(),
     ],
-    (canonicalTarget) => assertTrustedTextMutationPolicy(
+    (canonicalTarget, approvedRequest) => assertTrustedTextMutationPolicy(
       canonicalTarget,
       executionCwd,
       [trustedProjectExecPolicyPath],
       resolveShellPermissionMode() === "full-access",
+      approvedRequest,
     ),
     () => resolveShellPermissionMode() === "full-access",
     textApprovals.authorize,
@@ -21824,7 +21832,7 @@ function wrapKodaXEvents(input: {
     shellPermission:
       | Pick<RuntimePermissionGrantContext, "shell" | "shellContractFingerprint">
       | undefined,
-    extensionReason?: string,
+    oneCallReason?: string,
   ): Promise<RuntimePermissionToolDecision> => {
     const stoppedBeforePermission = managedStopDecision();
     if (stoppedBeforePermission !== undefined) return stoppedBeforePermission;
@@ -21847,16 +21855,16 @@ function wrapKodaXEvents(input: {
           : {}),
         ...(meta?.toolId ? { toolCallId: meta.toolId } : {}),
         toolName: tool,
-        ...(extensionReason !== undefined ? { reason: extensionReason } : {}),
-        ...(extensionReason !== undefined && meta?.extensionAsks !== undefined ? { extensionAsks: meta.extensionAsks } : {}),
+        ...(oneCallReason !== undefined ? { reason: oneCallReason } : {}),
+        ...(oneCallReason !== undefined && meta?.extensionAsks !== undefined ? { extensionAsks: meta.extensionAsks } : {}),
         inputPreview: previewInput(toolInput),
         ...(diff !== undefined ? { diff } : {}),
         executionCwd,
       },
       undefined,
-      // An extension asked about this one call, so the answer must not
+      // The request is about this one call, so the answer must not
       // become a grant: the request offers no grant suggestions.
-      extensionReason !== undefined ? undefined : {
+      oneCallReason !== undefined ? undefined : {
         toolInput,
         ...(shellPermission ?? {}),
         ...(typeof record.start?.options.context?.gitRoot === "string"
@@ -22584,6 +22592,17 @@ function wrapKodaXEvents(input: {
       const forcedPermission = exactCallKey !== undefined
         && record.forcedPermissionCalls?.delete(exactCallKey) === true;
       const permissionMode = replApi.normalizePermissionMode(record.permissionMode);
+      const kodaxState = classifyRuntimeKodaXStateWrite(record, tool, toolInput);
+      if (kodaxState.refusal !== undefined) return kodaxState.refusal;
+      const catastrophic = permissionMode === "full-access"
+        ? runtimeCatastrophicShellCommand(record, tool, toolInput)
+        : undefined;
+      // Only the user approves these, one call at a time.
+      const oneCallReason = kodaxState.userOwned
+        ? KODAX_STATE_APPROVAL_REASON
+        : catastrophic === undefined
+          ? undefined
+          : `${catastrophic} Full Access still asks before running it, and the approval covers this one call.`;
       if (permissionMode === "full-access" && !forcedPermission) {
         const fullAccessDecision = resolveRuntimePermissionPolicy(
           record,
@@ -22591,13 +22610,16 @@ function wrapKodaXEvents(input: {
           toolInput,
         );
         if (fullAccessDecision !== undefined) return fullAccessDecision;
-        // `undefined` in Full Access is reachable only for an explicit policy
-        // prompt, which deliberately falls through to the user boundary.
+        // `undefined` in Full Access is reachable only for a write to
+        // Host-loaded code or a command nobody can undo; both go to the user.
       }
       const autoGuardrail = getRuntimeAutoModeGuardrail(record);
+      // Auto asks the user, not its reviewer, about KodaX state only the user
+      // may approve: a misjudged write leaks a key or runs code as the Host.
       const runtimeOwnsAutoDecision =
         autoGuardrail !== undefined &&
-        permissionMode === "auto";
+        permissionMode === "auto" &&
+        !kodaxState.userOwned;
       if (runtimeOwnsAutoDecision && !forcedPermission) {
         if (RUNTIME_PERMISSION_BRIDGE_TOOLS.has(tool)) return true;
         if (tool !== "bash") {
@@ -22627,6 +22649,12 @@ function wrapKodaXEvents(input: {
         record.trustedTextApprovals?.grant(exactCall);
         return true;
       }
+      // Whatever admits this exact call (policy, grant, host hook or user
+      // answer) also authorizes its text write outside the Runtime roots.
+      const admit = (decision: RuntimePermissionToolDecision) => {
+        if (decision === true) record.trustedTextApprovals?.grant(exactCall);
+        return decision;
+      };
       // MCP tools carry their own read-only declaration; the policy needs it
       // wherever mcp_call is not otherwise auto-allowed.
       const policyFacts: RuntimePermissionPolicyFacts = tool === "mcp_call"
@@ -22650,7 +22678,9 @@ function wrapKodaXEvents(input: {
           return planDecision;
       }
       const shellPermission = runtimeShellPermissionIdentity(record);
+      // A one-call approval never comes from a standing grant.
       if (
+        oneCallReason === undefined &&
         permissions.isGranted(
           meta?.sessionId ?? record.sessionId,
           tool,
@@ -22660,7 +22690,7 @@ function wrapKodaXEvents(input: {
           shellPermission?.shellContractFingerprint,
         )
       ) {
-        return true;
+        return admit(true);
       }
       // An in-process host hook is authoritative. The runtime policy is the
       // fallback for headless/daemon execution where no executable callback can
@@ -22668,21 +22698,28 @@ function wrapKodaXEvents(input: {
       const policyDecision = original?.beforeToolExecute === undefined
         ? resolveRuntimePermissionPolicy(record, tool, toolInput, policyFacts)
         : undefined;
-      if (policyDecision !== undefined) return policyDecision;
+      if (policyDecision !== undefined) return admit(policyDecision);
       // FEATURE_298 T14: exactly one authority answers each action. An
       // in-process embedder hook owns the decision and no runtime permission
       // request exists for it; headless execution answers through the shared
       // permission registry.
-      if (original?.beforeToolExecute) {
+      // `allowAll` asks no one, so a call only the user may approve goes to
+      // the user approval channel instead.
+      const hookAnswers = original?.beforeToolExecute !== undefined
+        && !(oneCallReason !== undefined && original.beforeToolExecute === allowAll);
+      if (original?.beforeToolExecute && hookAnswers) {
         const hostHook = original.beforeToolExecute;
         return withPermissionPhase(async () => {
           const decision = await hostHook(tool, toolInput, meta);
-          return managedStopDecision() ?? decision;
+          return admit(managedStopDecision() ?? decision);
         });
       }
-      const decision = await authorizeTrackedPermission(tool, toolInput, meta, shellPermission);
+      // A reason makes the request one-call only: it offers no grant.
+      const decision = await authorizeTrackedPermission(
+        tool, toolInput, meta, shellPermission, oneCallReason,
+      );
       if (decision === true && exactCallKey !== undefined) approvedAtAdmission.add(exactCallKey);
-      return decision;
+      return admit(decision);
     },
     // An embedder that owns approvals but cannot answer an extension ask
     // leaves the member out, so the permission gate blocks the call.
@@ -26771,6 +26808,50 @@ function resolveRuntimeExecutionCwd(record: RuntimeRunRecord): string {
   );
 }
 
+/** The resolved target of a path-taking file tool call, when it names one. */
+function runtimeFileToolTarget(
+  record: RuntimeRunRecord,
+  tool: string,
+  input: Readonly<Record<string, unknown>>,
+): string | undefined {
+  if (!replApi.FILE_MODIFICATION_TOOLS.has(tool) || typeof input.path !== "string") return undefined;
+  return resolveToolTargetPath(input.path, { executionCwd: resolveRuntimeExecutionCwd(record) });
+}
+
+const KODAX_STATE_APPROVAL_REASON =
+  "This writes KodaX credentials, configuration, Exec Policy or code the Host loads. Only you can approve it, and the approval covers this one call.";
+
+/**
+ * How a file tool call meets KodaX's own state: `refusal` when no approval
+ * applies (Memory, live Host state), `userOwned` when only the user may
+ * approve it (credentials, config, Exec Policy, Host-loaded code).
+ */
+function classifyRuntimeKodaXStateWrite(
+  record: RuntimeRunRecord,
+  tool: string,
+  input: Readonly<Record<string, unknown>>,
+): { readonly refusal?: string; readonly userOwned: boolean } {
+  const target = runtimeFileToolTarget(record, tool, input);
+  if (target === undefined) return { userOwned: false };
+  const executionCwd = resolveRuntimeExecutionCwd(record);
+  const refusal = agentHomeWriteRefusal(target, executionCwd);
+  if (refusal !== undefined) return { refusal, userOwned: false };
+  const projectRoot = path.resolve(record.start?.options.context?.gitRoot ?? executionCwd);
+  return { userOwned: isUserOwnedKodaXStatePath(target, projectRoot) };
+}
+
+/** Why a bash call can do damage nobody can undo, or undefined. */
+function runtimeCatastrophicShellCommand(
+  record: RuntimeRunRecord,
+  tool: string,
+  input: Readonly<Record<string, unknown>>,
+): string | undefined {
+  if (tool !== "bash" || typeof input.command !== "string") return undefined;
+  const executionCwd = resolveRuntimeExecutionCwd(record);
+  const projectRoot = path.resolve(record.start?.options.context?.gitRoot ?? executionCwd);
+  return detectCatastrophicShellCommand(input.command, projectRoot, executionCwd);
+}
+
 function runtimeShellPermissionIdentity(
   record: RuntimeRunRecord,
 ):
@@ -27092,6 +27173,15 @@ function createRuntimeSessionAutoModeGuardrail(input: {
         }
         return { action: "allow" };
       }
+      const record = input.getRecord();
+      if (record !== undefined) {
+        const bridgeTarget = resolveToolBridgeTarget(call);
+        const concreteCall = bridgeTarget?.ok ? bridgeTarget.call : call;
+        const kodaxState = classifyRuntimeKodaXStateWrite(record, concreteCall.name, concreteCall.input);
+        if (kodaxState.refusal !== undefined) return { action: "block", reason: kodaxState.refusal };
+        // Admission asks the user for this call, so the reviewer never sees it.
+        if (kodaxState.userOwned) return { action: "allow" };
+      }
       const guardrail = await resolveGuardrail();
       if (!guardrail?.beforeTool) {
         if (configurationError) {
@@ -27283,6 +27373,14 @@ function resolveRuntimePermissionPolicy(
   const mode = replApi.normalizePermissionMode(record.permissionMode);
   if (mode === undefined) return undefined;
   if (mode === "full-access") {
+    // The Host runs extensions and integrations with its own privileges, so a
+    // write there still asks the user.
+    const target = runtimeFileToolTarget(record, tool, input);
+    if (target !== undefined && isAgentHomeHostLoadedTarget(target, resolveRuntimeExecutionCwd(record))) {
+      return undefined;
+    }
+    // A command nobody can undo asks the user even here.
+    if (runtimeCatastrophicShellCommand(record, tool, input) !== undefined) return undefined;
     // Bash snapshots Full Access at call entry and routes directly to host
     // policy without invoking the sandbox adapter.
     return true;
@@ -27332,14 +27430,16 @@ function resolveRuntimePermissionPolicy(
     )
       return undefined;
   }
-  if (projectRoot && replApi.FILE_MODIFICATION_TOOLS.has(tool)) {
+  // Admission issues a write receipt, so the path check never skips.
+  if (replApi.FILE_MODIFICATION_TOOLS.has(tool)) {
     const targetPath = typeof input.path === "string" ? input.path : undefined;
+    const resolvedTarget = targetPath === undefined
+      ? undefined
+      : resolveToolTargetPath(targetPath, { executionCwd });
     if (
-      targetPath &&
-      replApi.isAlwaysConfirmPath(
-        resolveExecutionPath(targetPath, executionCwd),
-        projectRoot,
-      )
+      resolvedTarget !== undefined &&
+      (replApi.isAlwaysConfirmPath(resolvedTarget, projectRoot ?? executionCwd)
+        || isUserOwnedKodaXStatePath(resolvedTarget, projectRoot ?? executionCwd))
     ) {
       return undefined;
     }

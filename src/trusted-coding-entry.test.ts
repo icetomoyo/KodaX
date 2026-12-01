@@ -16,6 +16,9 @@ const mocks = vi.hoisted(() => ({
   run: vi.fn(),
   start: vi.fn(),
   substrate: vi.fn(),
+  catastrophic: vi.fn((command: string): string | undefined => (
+    command === 'rm -rf /' ? 'It deletes the filesystem root.' : undefined
+  )),
 }));
 
 vi.mock('@kodax-ai/coding', () => ({
@@ -25,7 +28,15 @@ vi.mock('@kodax-ai/coding', () => ({
       mocks.clientRunners.push(run);
     }
   },
+  agentHomeWriteRefusal: () => undefined,
+  allowAll: async () => true,
   assertTrustedTextMutationPolicy: vi.fn(),
+  detectCatastrophicShellCommand: mocks.catastrophic,
+  isAgentHomeHostLoadedTarget: () => false,
+  isAlwaysConfirmPath: () => false,
+  isPlanModeAllowedPath: () => false,
+  isUserOwnedKodaXStatePath: () => false,
+  resolveToolTargetPath: (path: string) => path,
   createDefaultCodingAgent: mocks.createDefaultAgent,
   createKodaXTaskRunner: mocks.createTaskRunner,
   runKodaX: mocks.run,
@@ -37,6 +48,7 @@ vi.mock('./windows-text-transaction.js', () => ({
   createTrustedTextMutationHost: mocks.createHost,
 }));
 
+import { allowAll } from '@kodax-ai/coding';
 import {
   Client,
   createDefaultCodingAgent,
@@ -99,6 +111,30 @@ describe('KodaX direct coding entries', () => {
     expect(wrapped).not.toBe(beforeToolExecute);
     await expect(wrapped?.('write', { path: 'a.ts' }, { toolId: 't1' })).resolves.toBe('No writes today.');
     expect(beforeToolExecute).toHaveBeenCalledWith('write', { path: 'a.ts' }, { toolId: 't1' });
+  });
+
+  it('lets allowAll run routine commands but refuses a Full Access command nobody can undo', async () => {
+    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    try {
+      await runKodaX({
+        ...options({ gitRoot: 'C:\repo', resolveShellPermissionMode: () => 'full-access' }),
+        events: { beforeToolExecute: allowAll },
+      }, 'clean');
+      const wrapped = mocks.run.mock.calls[0]?.[0].events?.beforeToolExecute;
+      await expect(wrapped?.('bash', { command: 'rm -rf node_modules' }, { toolId: 't1' })).resolves.toBe(true);
+      await expect(wrapped?.('bash', { command: 'rm -rf /' }, { toolId: 't2' }))
+        .resolves.toContain('Full Access still needs the user');
+      expect(warn).toHaveBeenCalledWith(expect.any(String), { code: 'KODAX_ALLOW_ALL_REFUSED' });
+    } finally { warn.mockRestore(); }
+  });
+
+  it('runs a command nobody can undo when the embedder hook itself approves', async () => {
+    await runKodaX({
+      ...options({ gitRoot: 'C:\repo', resolveShellPermissionMode: () => 'full-access' }),
+      events: { beforeToolExecute: async () => true },
+    }, 'clean');
+    const wrapped = mocks.run.mock.calls[0]?.[0].events?.beforeToolExecute;
+    await expect(wrapped?.('bash', { command: 'rm -rf /' }, { toolId: 't1' })).resolves.toBe(true);
   });
 
   it('preserves an explicit embedder host without creating a competing authority', async () => {

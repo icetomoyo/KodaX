@@ -9,6 +9,7 @@
 
 import {
   isAgentHomeHardMutationTarget,
+  isAgentHomeHostLoadedTarget,
 } from '../../permissions/agent-home-policy.js';
 import { withPathMutation } from './file-mutation-primitives.js';
 
@@ -47,7 +48,8 @@ export function withFileMutation<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   return withPathMutation(absolutePath, async () => {
-    if (isAgentHomeHardMutationTarget(absolutePath)) {
+    // No per-call approval reaches this queue, so Host-loaded code stays refused here.
+    if (isAgentHomeHardMutationTarget(absolutePath) || isAgentHomeHostLoadedTarget(absolutePath)) {
       throw new Error(`Mutation targets protected KodaX state: ${absolutePath}`);
     }
     return fn();

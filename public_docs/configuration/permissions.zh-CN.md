@@ -9,7 +9,7 @@ KodaX 通过四个权限配置控制文件系统与 Shell 命令权限。
 | **Plan** | 只读分析。KodaX 检查代码并提议方案，不做任何编辑。 |
 | **Edits** | 受信文本编辑直接应用；合规的 Shell 命令先尝试沙箱，仅在经过验证的宿主边界处询问。 |
 | **Auto[LLM]** | 先在沙箱中执行；仅经过验证的预启动宿主边界由 LLM 审查。 |
-| **Full Access** | 直接在宿主执行，无沙箱、无 Auto 审查、无审批提示。 |
+| **Full Access** | 直接在宿主执行，无沙箱、无 Auto 审查。只在无法撤销的命令前询问。 |
 
 在 REPL 中，**Shift-Tab** 在 Plan → Edits → Auto[LLM] → Full Access 之间循环。旧的 Auto[RULES] 设置自动归一为 Auto[LLM]，且永远不会迁移到 Full Access。
 
@@ -23,7 +23,9 @@ Auto[LLM] 首先在 OS 沙箱内执行操作。沙箱完成是权威且静默的
 
 审查基础设施失败会重试一次（90 秒，然后 180 秒）。显式拒绝不重试，Auto 审查不会弹出自己的审批提示。
 
-Full Access 绕过沙箱、所有审批路径和内置危险命令回退（包括强制删除和 Windows URL 启动模式）。未匹配的命令和显式 `allow` 规则直接执行。显式的用户、管理员和受信项目 `forbidden` 规则仍然拦截；显式 `prompt` 规则被拒绝，因为 Full Access 使用 Never 审批语义。
+Full Access 绕过沙箱、执行策略审批和内置危险命令回退（包括强制删除和 Windows URL 启动模式）。未匹配的命令和显式 `allow` 规则直接执行。显式的用户、管理员和受信项目 `forbidden` 规则仍然拦截；显式 `prompt` 规则被拒绝，因为 Full Access 使用 Never 审批语义。
+
+Full Access 仍会在无法撤销的 Shell 命令前询问用户：递归删除文件系统根或盘符根、主目录、项目根或其上级目录、项目外的任何路径（`*` 这类通配视为整个目录）；`mkfs` 或 `format`；`dd` 写入设备；fork 炸弹。批准只覆盖这一次调用。`rm -rf node_modules dist`、`*.log`、系统临时目录下的路径等日常清理不会询问。检查只读取命令文本，看不到 Shell 变量、`bash -c` 或 `sudo` 背后的目标。直接 SDK 入口询问它的 `beforeToolExecute` 钩子，没有钩子时拦截该命令。
 
 显式 `forbidden` 和 `prompt` 规则也会在识别到的嵌套 Shell 入口形式中检查：`cmd /C`/`/K`、PowerShell 命令选择器和缩写，以及严格解码的 UTF-16LE `EncodedCommand` 负载。若嵌套主体无法可靠降级，KodaX 保持完整外层 argv 不透明。外层/解释器策略仍适用；否则 Edits 或 Auto[LLM] 执行正常的宿主边界决策。
 

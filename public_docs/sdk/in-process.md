@@ -89,6 +89,13 @@ tools also run: `todo_create`, `todo_update`, `create_goal`, `update_goal` and
 no approval callback is set. The process gets one `process.emitWarning` with
 the code `KODAX_TOOL_APPROVAL_MISSING`. Pass `allowAll` to run every call.
 
+`allowAll` asks no one, so it still refuses the calls only a user may approve:
+writes to KodaX state (credentials, configuration, Exec Policy, code the Host
+loads, and the project `.kodax` folder) and, under Full Access, commands nobody
+can undo. The model is told to report what it intended. The process gets one
+`process.emitWarning` with the code `KODAX_ALLOW_ALL_REFUSED`. To decide these
+calls yourself, pass your own callback.
+
 Your callback gives one of three answers:
 
 - `true` runs the call.

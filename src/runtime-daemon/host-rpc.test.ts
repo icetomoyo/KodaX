@@ -1226,8 +1226,8 @@ describe('v2 interactions served by the v1 implementation', () => {
   // Writing a project's own KodaX configuration always needs a person's answer.
   const WRITE = { path: '.kodax/note.txt', content: 'note' };
 
-  async function hostThatWrites() {
-    const host = await makeModelHost(callsToolOnce('write', WRITE));
+  async function hostThatWrites(call: ModelTurn = callsToolOnce('write', WRITE)) {
+    const host = await makeModelHost(call);
     const runtime = await host.start();
     const user = await connect('user', runtime, host.workspace);
     const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
@@ -1313,7 +1313,12 @@ describe('v2 interactions served by the v1 implementation', () => {
   });
 
   it('keeps a wider answer as a grant until it is revoked', async () => {
-    const { user, projectRoot, sessionId, written, write } = await hostThatWrites();
+    // Project `.kodax` is approved one call at a time and offers no grant, and
+    // Accept Edits runs the test project's writes without asking. An MCP call
+    // that does not say it only reads still asks, and its answer can be a grant.
+    const { user, sessionId, write } = await hostThatWrites(
+      callsToolOnce('mcp_call', { id: 'mcp__notes__write', args: { text: 'note' } }),
+    );
     const empty = await user.request('permission.grant.list') as GrantPage;
     expect(empty.items).toEqual([]);
 
@@ -1327,16 +1332,14 @@ describe('v2 interactions served by the v1 implementation', () => {
     expect(await user.request('interaction.respond', permission(pending.id, 'answer-1', { type: 'allow_session', suggestionId: offered.id })))
       .toEqual({ status: 'answered' });
     await user.request('run.wait', { runId: first });
-    expect(written()).toBe(true);
 
     const granted = await user.request('permission.grant.list') as GrantPage;
-    expect(granted.items).toEqual([expect.objectContaining({ id: expect.any(String), sessionId, toolName: 'write', persistence: 'session' })]);
+    expect(granted.items).toEqual([expect.objectContaining({ id: expect.any(String), sessionId, toolName: 'mcp_call', persistence: 'session' })]);
     expect(granted.revision).not.toBe(empty.revision);
 
-    // With the grant, the same call runs without asking.
-    await rm(path.join(projectRoot, WRITE.path));
+    // With the grant, the same call runs without asking: a question would hold the Run open.
     await user.request('run.wait', { runId: await write('input-2') });
-    expect(written()).toBe(true);
+    expect((await user.request('interaction.list', { sessionId }) as { readonly items: readonly unknown[] }).items).toEqual([]);
 
     const revoke = { grantId: granted.items[0]!.id };
     await expect(user.request('permission.grant.revoke', { ...revoke, requestId: 'revoke-0', ifRevision: empty.revision }))

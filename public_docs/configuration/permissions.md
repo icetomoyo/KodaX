@@ -9,7 +9,7 @@ KodaX controls file-system and shell-command permissions through four profiles.
 | **Plan** | Read-only analysis. KodaX inspects code and proposes a plan but makes no edits. |
 | **Edits** | Trusted text edits apply directly; eligible shell commands try the sandbox first and ask only at a proven host boundary. |
 | **Auto[LLM]** | Uses the sandbox first; only a proven pre-start host boundary is reviewed by the LLM. |
-| **Full Access** | Runs directly on the host without a sandbox, Auto reviewer, or approval prompt. |
+| **Full Access** | Runs directly on the host without a sandbox or Auto reviewer. It asks only before a command nobody can undo. |
 
 In the REPL, **Shift-Tab** cycles Plan → Edits → Auto[LLM] → Full Access.
 Legacy Auto[RULES] settings normalize to Auto[LLM] and never migrate to Full
@@ -30,11 +30,21 @@ Reviewer infrastructure failures retry once (90 seconds, then 180 seconds).
 Explicit deny does not retry and Auto review never opens its own approval
 prompt.
 
-Full Access bypasses sandbox, every approval path, and built-in dangerous-command
+Full Access bypasses sandbox, Exec Policy approval, and built-in dangerous-command
 fallbacks (including forced deletion and Windows URL launch patterns). Unmatched
 commands and explicit `allow` rules run directly. Explicit user, administrator,
 and trusted-project `forbidden` rules block; an explicit `prompt` rule is
 rejected because Full Access uses Never approval semantics.
+
+Full Access still asks before a shell command that cannot be undone:
+recursive deletion of the filesystem or drive root, the home directory, the
+project root or an ancestor of it, or anything outside the project (a glob such
+as `*` counts as its directory); `mkfs` or `format`; `dd` to a device; and fork
+bombs. The answer covers that one call. Routine cleanup such as
+`rm -rf node_modules dist`, `*.log` or paths under the system temp directory
+runs without a prompt. The check reads the command text only, so it does not
+see targets behind shell variables, `bash -c` or `sudo`. The direct SDK entry
+asks its `beforeToolExecute` hook and blocks the command when no hook exists.
 
 Explicit forbidden and prompt rules are also checked inside recognized nested shell entry
 forms: `cmd /C`/`/K`, PowerShell command selectors and abbreviations, and

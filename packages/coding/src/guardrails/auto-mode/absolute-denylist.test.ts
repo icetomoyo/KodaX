@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setAgentConfigHome } from '@kodax-ai/agent';
 import type { RunnerToolCall } from '@kodax-ai/agent';
 
-import { checkAbsoluteDeny } from './absolute-denylist.js';
+import { checkAbsoluteDeny, detectCatastrophicShellCommand } from './absolute-denylist.js';
 
 const PROJECT_ROOT = path.resolve('/tmp/kodax-tier0-test-project');
 const USER_KODAX = path.join(
@@ -565,5 +565,62 @@ describe('Tier 0 — public contract', () => {
       expect(result.reason).toMatch(/root.*operating-system|operating-system.*root/i);
       expect(result.reason).not.toMatch(/permanently denied/i);
     }
+  });
+});
+
+describe('detectCatastrophicShellCommand', () => {
+  const project = path.join(os.tmpdir(), 'kodax-catastrophic-test-project');
+  const sub = path.join(project, 'packages', 'app');
+  const temp = os.tmpdir();
+  const detect = (command: string, cwd = project) => detectCatastrophicShellCommand(command, project, cwd);
+  // Forward slashes keep quoted Windows paths free of shell escapes.
+  const p = (value: string) => value.replaceAll('\\', '/');
+
+  it.each([
+    ['rm -rf /'],
+    ['rm -rf ~'],
+    ['rm -rf $HOME'],
+    ['rm -rf .'],
+    ['rm -rf *'],
+    ['rm -rf ./*'],
+    ['rm -r ..'],
+    [`rm -rf "${p(project)}"`],
+    [`rm -rf "${p(path.dirname(project))}"`],
+    [`rm -rf "${p(path.join(os.homedir(), 'Documents'))}"`],
+    [`rm -rf "${p(path.parse(project).root)}"`],
+    [`Remove-Item -Recurse -Force "${p(path.join(os.homedir(), 'Documents'))}"`],
+    [`rd /s /q "${p(path.parse(project).root)}"`],
+    ['mkfs.ext4 /dev/sda1'],
+    ['dd if=/dev/zero of=/dev/sda bs=1M'],
+    [':(){ :|:& };:'],
+    [`rm -rf "${p(temp)}"`],
+    [`rm -rf "${p(temp)}/"*`],
+  ])('asks about %s', (command) => {
+    expect(detect(command)).toEqual(expect.any(String));
+  });
+
+  it('asks about deleting everything above the working directory', () => {
+    expect(detect('rm -rf ../../*', sub)).toEqual(expect.any(String));
+  });
+
+  it.each([
+    ['rm -rf node_modules'],
+    ['rm -rf dist build coverage'],
+    ['rm -rf ./dist/*'],
+    ['rm -rf *.log'],
+    ['rm -f package-lock.json'],
+    ['rm -rf packages/app'],
+    [`rm -rf "${p(path.join(temp, 'kodax-build-123'))}"`],
+    [`rm -rf "${p(temp)}/kodax-build-"*`],
+    ['Remove-Item -Recurse -Force dist'],
+    ['dd if=/dev/zero of=test.bin bs=1M count=1'],
+    ['git clean -fdx'],
+    ['rm -rf "$BUILD_DIR"'],
+  ])('lets %s run', (command) => {
+    expect(detect(command)).toBeUndefined();
+  });
+
+  it('lets a working directory below the project clear its own contents', () => {
+    expect(detect('rm -rf *', sub)).toBeUndefined();
   });
 });

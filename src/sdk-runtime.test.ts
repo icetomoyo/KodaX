@@ -17007,8 +17007,20 @@ describe("createKodaXRuntime", () => {
       const protectedCall = { id: "protected-text", name: "write", input: {
         path: path.join(projectRoot, ".kodax", "exec-policy.jsonc"), content: "{}",
       } };
+      // Exec Policy is the user's to approve: Auto asks them, never its reviewer.
+      const reviews = vi.mocked(fakeGuardrail.beforeTool!).mock.calls.length;
+      const answers: string[] = [];
+      runtime.events.subscribe({ sessionId: session.id, type: "permission.requested" }, (event) => {
+        const id = (event.payload as { readonly id?: unknown }).id;
+        if (typeof id !== "string") return;
+        answers.push(id);
+        void runtime.permissions.respond(id, { type: "reject" });
+      });
       await authorizeRuntimeAutoCall(runOptions, protectedCall);
-      await expect(runOptions.events?.beforeToolExecute?.(protectedCall.name, protectedCall.input, { toolId: protectedCall.id })).resolves.toBe(true);
+      await expect(runOptions.events?.beforeToolExecute?.(protectedCall.name, protectedCall.input, { toolId: protectedCall.id }))
+        .resolves.not.toBe(true);
+      expect(answers).toHaveLength(1);
+      expect(fakeGuardrail.beforeTool).toHaveBeenCalledTimes(reviews);
       await expect(toolWrite(protectedCall.input, { ...ctx, toolCallId: protectedCall.id }))
         .rejects.toMatchObject({ code: "text_mutation_policy_denied", denialSource: "runtime_integrity" });
       await runtime.runs.abort(handle.runId);

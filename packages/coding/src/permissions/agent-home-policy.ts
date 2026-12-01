@@ -19,6 +19,8 @@ const PROTECTED_FILES = new Set([
   '.zshrc', '.zprofile', '.profile', '.bash_history', '.zsh_history',
 ]);
 const ENV_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template']);
+// Readable, but a write changes which commands run without approval.
+const WRITE_PROTECTED_FILES = new Set(['exec-policy.jsonc']);
 
 function expandHome(targetPath: string): string {
   let expanded = targetPath === '~'
@@ -108,7 +110,9 @@ function isProtectedRelativePath(relative: string): boolean {
 export function isAutoWritableAgentHomePath(target: string, agentHome: string): boolean {
   const relative = normalizedRelative(target, agentHome);
   return relative !== undefined && !isProtectedRelativePath(relative)
+    && !WRITE_PROTECTED_FILES.has(relative)
     && !isHardAgentHomeRelativePath(relative)
+    && !isUnderDirectories(relative, HOST_LOADED_AGENT_HOME_DIRECTORIES)
     && !isGovernedMemoryRelativePath(path.relative(agentHome, target).replaceAll('\\', '/'));
 }
 
@@ -213,7 +217,36 @@ export function isAgentHomeHardMutationTarget(
   ));
 }
 
-/** Code and integrations the Host loads as trusted: no approval lets a model write them. */
+/**
+ * Why no approval lets a model write this target. Memory has one writer, the
+ * Control Plane; live Host state is read by the running Host.
+ */
+export function agentHomeWriteRefusal(
+  targetPath: string,
+  executionCwd = process.cwd(),
+): string | undefined {
+  if (activeAgentHomes().some((agentHome) => isGovernedMemoryMutationTarget(targetPath, executionCwd, agentHome))) {
+    return `[Blocked] ${targetPath} is KodaX Memory. The Control Plane is its only writer, so record durable facts with memory_intent instead.`;
+  }
+  if (isAgentHomeHardMutationTarget(targetPath, executionCwd)) {
+    return `[Blocked] ${targetPath} is live KodaX Host state. A direct write can break the running Host or change its grants, so no approval applies. Tell the user what should change instead.`;
+  }
+  return undefined;
+}
+
+/** Lexical only: whether this spelling itself names Host-loaded Agent Home code, not a link to it. */
+export function namesAgentHomeHostLoadedTarget(
+  targetPath: string,
+  executionCwd = process.cwd(),
+): boolean {
+  const resolvedTarget = path.resolve(executionCwd, expandHome(targetPath));
+  return activeAgentHomes().some((agentHome) => {
+    const relative = normalizedRelative(resolvedTarget, path.resolve(agentHome));
+    return relative !== undefined && isUnderDirectories(relative, HOST_LOADED_AGENT_HOME_DIRECTORIES);
+  });
+}
+
+/** Code and integrations the Host loads as trusted: a write needs the user's own approval. */
 export function isAgentHomeHostLoadedTarget(
   targetPath: string,
   executionCwd = process.cwd(),
@@ -246,7 +279,7 @@ function isAgentHomeTargetIn(
 }
 
 const HOST_LOADED_AGENT_HOME_DIRECTORIES = ['extensions', 'integrations'];
-const HARD_AGENT_HOME_DIRECTORIES = ['runtime', 'processes', 'learned', ...HOST_LOADED_AGENT_HOME_DIRECTORIES];
+const HARD_AGENT_HOME_DIRECTORIES = ['runtime', 'processes', 'learned', 'sandbox-runtime'];
 
 function isUnderDirectories(relative: string, directories: readonly string[]): boolean {
   return directories.some((directory) => relative === directory || relative.startsWith(`${directory}/`));

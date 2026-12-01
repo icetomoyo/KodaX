@@ -195,6 +195,26 @@ export class A2AFileTaskStore {
     return clone(next);
   }
 
+  /** Save several records with one durable write; all are rolled back if the write fails. */
+  saveMany(records: readonly A2AServerTaskRecord[]): void {
+    if (records.length === 0) return;
+    const previous = new Map(records.map((record) => [record.taskId, this.#records.get(record.taskId)]));
+    const next = records.map(clone);
+    for (const record of next) this.#records.set(record.taskId, record);
+    try {
+      this.persist();
+    } catch (error: unknown) {
+      for (const [taskId, record] of previous) {
+        if (record) this.#records.set(taskId, record);
+        else this.#records.delete(taskId);
+      }
+      throw error;
+    }
+    for (const record of next) {
+      for (const listener of this.#listeners.get(record.taskId) ?? []) listener(clone(record));
+    }
+  }
+
   pruneTerminal(principalKey: string, maxRecords: number): readonly A2AServerTaskRecord[] {
     const records = [...this.#records.values()]
       .filter((record) => record.principalKey === principalKey)

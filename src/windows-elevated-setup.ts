@@ -22,6 +22,7 @@ export type SandboxSetupErrorCode =
   | 'elevation_cancelled'
   | 'elevated_step_failed'
   | 'native_artifact_unavailable'
+  | 'launch_probe_failed'
   | 'setup_failed';
 
 export class SandboxSetupError extends Error {

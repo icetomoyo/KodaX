@@ -37,7 +37,10 @@ import { isToolMutation } from '../tools/registry.js';
 import type { KodaXEvents } from '../types.js';
 import type { ToolResultRecovery } from '../tool-result-recovery.js';
 
-/** Runs every tool call. Pass it as `events.beforeToolExecute` to opt out of approving calls. */
+/**
+ * Runs every tool call. Pass it as `events.beforeToolExecute` to opt out of approving calls.
+ * It asks no one, so the `@kodax-ai/kodax` entries still refuse calls only a user may approve.
+ */
 export const allowAll: NonNullable<KodaXEvents['beforeToolExecute']> = async () => true;
 
 let warnedApprovalMissing = false;

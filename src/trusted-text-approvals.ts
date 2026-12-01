@@ -1,28 +1,31 @@
-import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { KodaXTrustedTextToolCall } from '@kodax-ai/coding';
+import { resolveToolTargetPath, type KodaXTrustedTextToolCall } from '@kodax-ai/coding';
 
-const TEXT_TARGET_TOOLS = new Set(['write', 'edit', 'multi_edit', 'insert_after_anchor']);
+export const TEXT_TARGET_TOOLS: ReadonlySet<string> = new Set(['write', 'edit', 'multi_edit', 'insert_after_anchor']);
 interface ApprovedTextCall {
   readonly call: KodaXTrustedTextToolCall;
   readonly target: string;
   phase: 'snapshot' | 'commit';
 }
 
-/** Per-Run receipts: one approved call can snapshot and commit exactly its target once. */
-export function createTrustedTextApprovals(executionCwd: string, isAuto: () => boolean) {
+/**
+ * Per-Run receipts: one approved call can snapshot and commit exactly its target once.
+ * The caller grants only calls its permission policy admitted; Plan admits
+ * only its plan doc and system temp.
+ */
+export function createTrustedTextApprovals(executionCwd: string, issuesReceipts: () => boolean) {
   const approvals = new Map<string, ApprovedTextCall>();
   const normalize = (target: string) => {
-    const resolved = path.resolve(executionCwd, target);
+    const resolved = resolveToolTargetPath(target, { executionCwd });
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
   };
   return {
     grant(call: KodaXTrustedTextToolCall) {
-      if (!isAuto() || !TEXT_TARGET_TOOLS.has(call.name) || typeof call.input.path !== 'string') return;
+      if (!issuesReceipts() || !TEXT_TARGET_TOOLS.has(call.name) || typeof call.input.path !== 'string') return;
       approvals.set(call.id, { call: structuredClone(call), target: normalize(call.input.path), phase: 'snapshot' });
     },
     authorize(call: KodaXTrustedTextToolCall | undefined, target: string, phase: 'snapshot' | 'commit'): boolean {
-      if (!isAuto()) { approvals.clear(); return false; }
+      if (!issuesReceipts()) { approvals.clear(); return false; }
       const approval = call === undefined ? undefined : approvals.get(call.id);
       if (!approval || approval.phase !== phase || normalize(target) !== approval.target
         || !isDeepStrictEqual(call, approval.call)) return false;

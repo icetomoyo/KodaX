@@ -370,6 +370,11 @@ Markdown Agent from `~/.kodax/agents`. `--auth` chooses how callers prove who th
   `--workspace-access none|read|write` set where the agent works.
 - `kodax a2a serve` runs the Host in the foreground and serves A2A on a loopback port,
   `127.0.0.1:8765` by default.
+- Serving never decides whether the Host starts (ADR-093). Startup waits at most 3 seconds for
+  it. A failure (a busy port, a task store in use, an unreadable `tasks.json`, a broken Agent
+  binding) becomes the `a2a` integration diagnostic with `code: 'activation-failed'`, the cause and
+  the fix, in `host.get`'s `integrations`. Serving retries after 30 s, 60 s and 120 s, then every 5
+  minutes, and at once when `a2a.json` changes. Show the diagnostic; the Host is usable.
 - In code, `@kodax-ai/kodax/a2a` has `discoverA2ARegistration`, `createKodaXA2AServer`
   and `safeA2AFetch`, among others.
 
