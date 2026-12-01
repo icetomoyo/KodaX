@@ -619,7 +619,7 @@ other();
         let workspace = Workspace::open(dir.path().join("missing"), storage.path().to_owned()).unwrap();
         let status = wait_for_sweeps(&workspace, 1);
         assert_eq!(status["state"], "degraded");
-        assert!(status["error"].as_str().unwrap().contains("git ls-files failed"), "{status}");
+        assert!(status["error"].as_str().unwrap().contains("is not a folder"), "{status}");
         workspace.close().unwrap();
     }
 

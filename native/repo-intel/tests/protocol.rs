@@ -84,7 +84,7 @@ fn stops_when_the_host_closes_its_input() {
 #[test]
 fn opens_a_repository_and_reports_when_it_is_indexed() {
     let repo = tempfile::Builder::new().prefix("kodax-repo-intel-e2e-").tempdir().unwrap();
-    assert!(Command::new("git").arg("-C").arg(repo.path()).args(["init", "-q"]).status().unwrap().success());
+    assert!(Command::new("git").current_dir(repo.path()).args(["init", "-q"]).status().unwrap().success());
     std::fs::write(repo.path().join("a.ts"), "export function run() {}\nrun();\n").unwrap();
     let storage = tempfile::tempdir().unwrap();
     let mut engine = Engine::start();

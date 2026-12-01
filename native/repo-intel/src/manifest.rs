@@ -77,11 +77,16 @@ pub fn read_source(file: &Path) -> Result<Vec<u8>, &'static str> {
 
 /// The repository's files that git tracks or would track: committed, staged,
 /// and new files that are not ignored. Paths are relative and use `/`.
+/// Works with the git 1.8 that CentOS 7 ships: `git -C` needs 1.8.5 and
+/// `--deduplicate` 2.31, so the folder is the working directory and the list
+/// is deduplicated here.
 pub fn list_files(root: &Path) -> Result<Vec<String>, String> {
+    if !root.is_dir() {
+        return Err(format!("{} is not a folder", root.display()));
+    }
     let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"])
+        .current_dir(root)
+        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
         .output()
         .map_err(|error| format!("git could not run: {error}"))?;
     if !output.status.success() {
@@ -107,7 +112,7 @@ pub mod tests {
     /// A new git repository holding the given files.
     pub fn repo(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::Builder::new().prefix("kodax-repo-intel-").tempdir().unwrap();
-        let status = Command::new("git").arg("-C").arg(dir.path()).args(["init", "-q"]).status().unwrap();
+        let status = Command::new("git").current_dir(dir.path()).args(["init", "-q"]).status().unwrap();
         assert!(status.success());
         for (path, text) in files {
             let file = dir.path().join(path);
@@ -127,7 +132,25 @@ pub mod tests {
     fn says_why_when_the_folder_is_not_a_repository() {
         let dir = tempfile::tempdir().unwrap();
         let error = list_files(&dir.path().join("missing")).unwrap_err();
-        assert!(error.starts_with("git ls-files failed"), "{error}");
+        assert!(error.ends_with("is not a folder"), "{error}");
+    }
+
+    #[test]
+    fn lists_a_file_in_a_merge_conflict_once() {
+        let dir = repo(&[("a.ts", "x")]);
+        let git = |args: &[&str]| Command::new("git").current_dir(dir.path())
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success();
+        let commit = |text: &str| {
+            fs::write(dir.path().join("a.ts"), text).unwrap();
+            assert!(git(&["commit", "-q", "-am", text]));
+        };
+        assert!(git(&["add", "a.ts"]) && git(&["commit", "-q", "-m", "x"]) && git(&["branch", "other"]));
+        commit("y");
+        assert!(git(&["checkout", "-q", "other"]));
+        commit("z");
+        assert!(!git(&["merge", "-q", "-"]), "the merge should conflict");
+        // git lists a conflicted file once for each side.
+        assert_eq!(list_files(dir.path()).unwrap(), vec!["a.ts"]);
     }
 
     #[test]
