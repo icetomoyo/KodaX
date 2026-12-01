@@ -1289,7 +1289,12 @@ export interface ClientConfig {
     readonly workerOldSpaceMb?: number;
     readonly storageDir?: string;
   };
-  readonly workflow?: { readonly maxConcurrency?: number };
+  readonly workflow?: {
+    readonly maxConcurrency?: number;
+    readonly maxAgents?: number;
+    /** Output tokens; 0 sets no limit. */
+    readonly tokenBudget?: number;
+  };
 }
 
 export interface ClientEffectiveConfigValue<T> {

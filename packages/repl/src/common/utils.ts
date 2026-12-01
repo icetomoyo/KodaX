@@ -1066,6 +1066,8 @@ export function loadConfig(): {
   };
   workflow?: {
     maxConcurrency?: number;
+    maxAgents?: number;
+    tokenBudget?: number;
   };
 } {
   try {
@@ -1114,6 +1116,8 @@ export function loadConfig(): {
         };
         workflow?: {
           maxConcurrency?: number;
+          maxAgents?: number;
+          tokenBudget?: number;
         };
         sandbox?: unknown;
       };
@@ -1398,6 +1402,8 @@ export function saveConfig(config: {
   };
   workflow?: {
     maxConcurrency?: number;
+    maxAgents?: number;
+    tokenBudget?: number;
   };
 }): void {
   const { extensions, mcpServers, ...coreConfig } = config;

@@ -13080,6 +13080,8 @@ async function createRuntimeRunService(deps: {
       if (typeof concurrency === 'number' && Number.isInteger(concurrency) && concurrency > 0) {
         options.workflow = { maxConcurrency: concurrency };
       }
+      const workflowHostPolicy = withConfiguredWorkflowLimits(options.workflowHostPolicy, config.workflow);
+      if (workflowHostPolicy !== undefined) options.workflowHostPolicy = workflowHostPolicy;
     }
     const actorSession = await deps.actorRegistry.forSession(
       input.sessionId,
@@ -14962,6 +14964,30 @@ async function createRuntimeRunService(deps: {
     },
   };
   return service;
+}
+
+type WorkflowHostLimits = NonNullable<RuntimeKodaXOptions['workflowHostPolicy']>;
+
+/** The lower of each limit the Run brings and the Host config sets. A tokenBudget of 0 sets none. */
+function withConfiguredWorkflowLimits(
+  policy: WorkflowHostLimits | undefined,
+  configured: unknown,
+): WorkflowHostLimits | undefined {
+  if (!isRecord(configured)) return policy;
+  const limit = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+  const lower = (own: number | undefined, config: unknown): number | undefined => {
+    const host = limit(config);
+    return host === undefined ? own : Math.min(host, limit(own) ?? host);
+  };
+  const maxAgents = lower(policy?.maxAgents, configured.maxAgents);
+  const tokenBudget = lower(policy?.tokenBudget, configured.tokenBudget);
+  if (maxAgents === policy?.maxAgents && tokenBudget === policy?.tokenBudget) return policy;
+  return {
+    ...policy,
+    ...(maxAgents === undefined ? {} : { maxAgents }),
+    ...(tokenBudget === undefined ? {} : { tokenBudget }),
+  };
 }
 
 function workflowRunsProjectKey(root: string): string {

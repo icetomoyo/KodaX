@@ -337,7 +337,8 @@ if (generated.kind === 'generated') {
 `createWorkflowLifecycleController({ runManager, runBaseDir })` 控制运行：
 `stopWorkflow`、`pauseWorkflow`、`resumeWorkflow`、`readWorkflowResult`、
 `deleteWorkflowRun` 和 `pruneWorkflowRuns`。`workflow.maxConcurrency` 限制
-并行 agent 数量，默认为 8。
+并行 agent 数量，默认为 8。对 Product Run，保存的 `workflow` 配置还收 `maxAgents` 和
+`tokenBudget`（输出 token，0 表示不限）。每个 Workflow 取这些值与其 Run 自带上限中较小的一个。
 
 ### 路由与成本
 

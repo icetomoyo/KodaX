@@ -2372,7 +2372,7 @@ Space 怎么迁、什么时候切换，由 Space 的线程自己定（§8 "客�
 | `profile.requiredWorkMode` | 不加 | Space 只用 `agent`。工具上限已经限住了能做什么，工作模式不是安全边界。真要按 Session 锁模式时再加 |
 | `profile.taskVerification` | 策略新增 `verification`（2026-12-01） | 原先不加：没有调用方，且以为它是执行授权。Space 现在要用；命令只是给模型的指引，Host 不执行，见"Session 策略的落地细节" |
 | 凭证、Host Tool（连接器） | Session 级租约绑定。换连接器就是登记新租约，再 `policy.update` | M1b 已落地 |
-| `workflowHostPolicy` | 不放进 Session 策略 | Space 的值是全局的，已经用 Host 调用同步（`syncWorkflowConcurrency`）。需要按 Session 区分时再加 |
+| `workflowHostPolicy` | 不放进 Session 策略；`config.workflow` 加 `maxAgents`、`tokenBudget`（2026-12-01） | Space 的值是全局的，已经用 Host 调用同步（`syncWorkflowConcurrency`），所以和 `maxConcurrency` 一起放进 Host 配置，Product Run 启动时捕获，与 Run 自带的取较小值。需要按 Session 区分时再加 |
 | `businessBinding {id, revision, data}`、16 KiB 上限 | 删 | 见问题 3 |
 | 恢复不能换专家（`execution_binding_changed`） | 恢复沿用 Run 开始时的人设、提示词和 `defaultSkill`。当前策略只能再收窄工具、预算和交互方式。租约用当前绑定的那份 | 下面的缺口 1 |
 | 插话要比较完整的授权键 | 删 | 插话不带授权，进入的 Run 保持它开始时的策略，没有东西能被放宽。换专家后对旧 Run 插话，回答的仍是旧专家，也就是用户正看着的那个 Run |

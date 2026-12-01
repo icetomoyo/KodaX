@@ -352,7 +352,9 @@ summary, and again each time it changes or the child ends.
 `createWorkflowLifecycleController({ runManager, runBaseDir })` controls runs:
 `stopWorkflow`, `pauseWorkflow`, `resumeWorkflow`, `readWorkflowResult`,
 `deleteWorkflowRun` and `pruneWorkflowRuns`. `workflow.maxConcurrency` limits
-parallel agents. The default is 8.
+parallel agents. The default is 8. For Product Runs the saved `workflow`
+config also takes `maxAgents` and `tokenBudget` (output tokens; 0 sets no
+limit). Each Workflow takes the lower of these and the limits its Run brings.
 
 ### Routing and cost
 

@@ -60,7 +60,15 @@ const ConfigPatch = z.strictObject({
     /** Where the code index is kept, as a path on the Host. */
     storageDir: z.string().min(1).max(4096),
   }).partial().nullable(),
-  workflow: z.strictObject({ maxConcurrency: z.int().positive() }).partial().nullable(),
+  /**
+   * Limits on each Workflow a Run starts. Where the Run brings a limit of its
+   * own, the lower one holds. `tokenBudget` counts output tokens; 0 sets no limit.
+   */
+  workflow: z.strictObject({
+    maxConcurrency: z.int().positive(),
+    maxAgents: z.int().positive(),
+    tokenBudget: z.int().nonnegative(),
+  }).partial().nullable(),
 }).partial();
 
 /** Where a setting in effect comes from, highest first: `runtime_override`, `environment`, `persisted`, `unset`. */

@@ -283,6 +283,25 @@ it('uses the existing Host concurrency config for declarative Workflows', async 
   expect(peakChildren).toBe(1);
 });
 
+it.each([
+  ['maxAgents', { maxAgents: 1 }, undefined, 'maxAgents lifetime cap (1)'],
+  ['tokenBudget', { tokenBudget: 1 }, undefined, 'tokenBudget cap (1)'],
+  ['the lower of the Host and Main maxAgents', { maxAgents: 1 }, { maxAgents: 3 }, 'maxAgents lifetime cap (1)'],
+  ['the lower of the Host and Main tokenBudget', { tokenBudget: 0 }, { tokenBudget: 1 }, 'tokenBudget cap (1)'],
+] as const)('takes %s from the Host workflow config', async (_what, workflow, mainPolicy, error) => {
+  policy = mainPolicy;
+  await client.config.patch({ workflow });
+  const session = await client.sessions.create({ projectPath: homeDir });
+  await client.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+  const start = await client.workflows.start({ sessionId: session.id, projectRoot: homeDir,
+    source: { kind: 'inline', manifest, source: sequentialSource } });
+  if (start.kind !== 'started') throw new Error(start.reason);
+  expect((await client.runs.await(start.runId)).phase).toBe('failed');
+  expect((await client.workflows.list({ runId: start.runId }))[0]).toMatchObject({
+    status: 'failed', totalSpawned: 1, error: expect.stringContaining(error),
+  });
+});
+
 it('captures queued policy, preserves input identity and prevents different policies from entering the active Run', async () => {
   policy = { maxAgents: 3 };
   const session = await client.sessions.create({ projectPath: homeDir });
