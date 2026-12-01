@@ -11,6 +11,7 @@ import type {
 } from '@kodax-ai/coding/client-contract';
 
 import { createExecutionToolPolicy, intersectExecutionToolCeilings } from './execution-profile.js';
+import { TaskVerification } from './host-protocol/session.js';
 import type { RuntimeKodaXOptions } from './sdk-runtime.js';
 
 const PROFILE_FIELDS = ['surface', 'id', 'version', 'name', 'instructions'] as const;
@@ -98,6 +99,16 @@ function parseLeases(value: unknown): ClientSessionLeases | undefined {
   return leases.credential === undefined && leases.hostTools === undefined ? undefined : leases;
 }
 
+/** Checked here too, because a v1 client and a stored Session reach the Host without the protocol schema. */
+function parseVerification(value: unknown): NonNullable<ClientSessionPolicy['verification']> {
+  const parsed = TaskVerification.safeParse(value);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw invalid(`verification.${issue?.path.join('.') ?? ''} ${issue?.message ?? 'is malformed'}`);
+  }
+  return parsed.data;
+}
+
 /**
  * Reads the policy a client sent or a Session stored. A field this Host does
  * not enforce is refused, so no limit is accepted and then ignored. A policy
@@ -106,7 +117,7 @@ function parseLeases(value: unknown): ClientSessionLeases | undefined {
 export function parseSessionPolicy(value: unknown): ClientSessionPolicy | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) throw invalid('must be an object');
-  assertKnownFields(value, ['tools', 'budget', 'agentProfile', 'prompt', 'interactions', 'leases', 'defaultSkill'], '');
+  assertKnownFields(value, ['tools', 'budget', 'agentProfile', 'prompt', 'interactions', 'leases', 'defaultSkill', 'verification'], '');
   const budget = value.budget === undefined ? undefined : parseBudget(value.budget);
   if (value.prompt !== undefined) assertKodaXPromptSpec(value.prompt);
   const leases = value.leases === undefined ? undefined : parseLeases(value.leases);
@@ -122,6 +133,7 @@ export function parseSessionPolicy(value: unknown): ClientSessionPolicy | undefi
     ...(interactions === undefined ? {} : { interactions }),
     ...(leases === undefined ? {} : { leases }),
     ...(value.defaultSkill === undefined ? {} : { defaultSkill: parseDefaultSkill(value.defaultSkill) }),
+    ...(value.verification === undefined ? {} : { verification: parseVerification(value.verification) }),
   };
   return Object.keys(policy).length > 0 ? policy : undefined;
 }
@@ -167,8 +179,8 @@ function lower(limit: number | undefined, own: number | undefined): number | und
 
 /**
  * What a Run that is continued takes from the policy its Session has now: the
- * limits, which can only get lower. It goes on as the persona it started as and
- * with the prompt it started with, so a policy changed meanwhile does not hand
+ * limits, which can only get lower. It goes on as the persona it started as,
+ * with the prompt and the verification contract it started with, so a policy changed meanwhile does not hand
  * half a task to someone else.
  */
 export function sessionPolicyLimits(policy: ClientSessionPolicy | undefined): ClientSessionPolicy | undefined {
@@ -201,6 +213,7 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
       ...options.context,
       ...(policy.agentProfile === undefined ? {} : { agentProfile: structuredClone(policy.agentProfile) }),
       ...(policy.prompt === undefined ? {} : { prompt: joinPrompts(policy.prompt, options.context?.prompt) }),
+      ...(policy.verification === undefined ? {} : { taskVerification: structuredClone(policy.verification) }),
       ...(keepsWorkMode ? { workModePolicy: 'intersect' as const } : {}),
       ...(ceiling === undefined ? {} : {
         toolVisibilityPolicy: createExecutionToolPolicy(ceiling, options.context?.toolVisibilityPolicy),

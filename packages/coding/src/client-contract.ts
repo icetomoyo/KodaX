@@ -38,7 +38,7 @@ import type {
 } from './client-domains.js';
 export type * from './client-domains.js';
 export type * from './execution-profile-contract.js';
-import type { KodaXAgentProfile, KodaXPromptSpec } from './execution-profile-contract.js';
+import type { KodaXAgentProfile, KodaXPromptSpec, KodaXTaskVerificationContract } from './execution-profile-contract.js';
 
 /** Actual execution Host cache facts; inspection never initializes a project. */
 export interface ClientRepoIntelligenceStatus {
@@ -929,7 +929,7 @@ export interface ClientSessionPolicy {
     /** The longest one Run may work, in milliseconds. The Host stops a Run that reaches it. */
     readonly maxDurationMs?: number;
   };
-  /** Who the model is in this Session. A persona carries no verification contract here. */
+  /** Who the model is in this Session. Its verification contract is `verification` below. */
   readonly agentProfile?: Omit<KodaXAgentProfile, 'verification'>;
   /** Application rules and references every Run starts with. A Run adds its own after them. */
   readonly prompt?: KodaXPromptSpec;
@@ -946,6 +946,12 @@ export interface ClientSessionPolicy {
   readonly defaultSkill?: { readonly name: string };
   /** Leases every Run of the Session uses, held by the client instance that bound them. */
   readonly leases?: ClientSessionLeases;
+  /**
+   * What every Run is checked against before it counts as done. A Run continued
+   * after a restart keeps the one it started with. Not a place for secrets:
+   * anyone who can reach the Session reads it.
+   */
+  readonly verification?: KodaXTaskVerificationContract;
 }
 
 export interface ClientSessionLeases {

@@ -2144,6 +2144,190 @@
                 }
               },
               "additionalProperties": false
+            },
+            "verification": {
+              "type": "object",
+              "properties": {
+                "summary": {
+                  "type": "string",
+                  "maxLength": 4000
+                },
+                "instructions": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "requiredEvidence": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "requiredChecks": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "capabilityHints": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "skill",
+                          "tool",
+                          "command",
+                          "workflow"
+                        ]
+                      },
+                      "name": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "details": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "rubricFamily": {
+                  "type": "string",
+                  "enum": [
+                    "code-review",
+                    "frontend",
+                    "product-completeness",
+                    "functionality",
+                    "code-quality",
+                    "partner-research"
+                  ]
+                },
+                "criteria": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "maxLength": 128
+                      },
+                      "label": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "description": {
+                        "type": "string",
+                        "maxLength": 4000
+                      },
+                      "threshold": {
+                        "type": "number"
+                      },
+                      "weight": {
+                        "type": "number"
+                      },
+                      "requiredEvidence": {
+                        "maxItems": 64,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 4000
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "description",
+                      "threshold",
+                      "weight"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "runtime": {
+                  "type": "object",
+                  "properties": {
+                    "startupCommand": {
+                      "type": "string",
+                      "maxLength": 4000
+                    },
+                    "cwd": {
+                      "type": "string",
+                      "maxLength": 4096
+                    },
+                    "env": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "readySignal": {
+                      "type": "string",
+                      "maxLength": 4000
+                    },
+                    "baseUrl": {
+                      "type": "string",
+                      "maxLength": 4096
+                    },
+                    "uiFlows": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "apiChecks": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "dbChecks": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "fixtures": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false
@@ -2607,6 +2791,190 @@
                 }
               },
               "additionalProperties": false
+            },
+            "verification": {
+              "type": "object",
+              "properties": {
+                "summary": {
+                  "type": "string",
+                  "maxLength": 4000
+                },
+                "instructions": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "requiredEvidence": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "requiredChecks": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "capabilityHints": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "skill",
+                          "tool",
+                          "command",
+                          "workflow"
+                        ]
+                      },
+                      "name": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "details": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "rubricFamily": {
+                  "type": "string",
+                  "enum": [
+                    "code-review",
+                    "frontend",
+                    "product-completeness",
+                    "functionality",
+                    "code-quality",
+                    "partner-research"
+                  ]
+                },
+                "criteria": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "maxLength": 128
+                      },
+                      "label": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "description": {
+                        "type": "string",
+                        "maxLength": 4000
+                      },
+                      "threshold": {
+                        "type": "number"
+                      },
+                      "weight": {
+                        "type": "number"
+                      },
+                      "requiredEvidence": {
+                        "maxItems": 64,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 4000
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "description",
+                      "threshold",
+                      "weight"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "runtime": {
+                  "type": "object",
+                  "properties": {
+                    "startupCommand": {
+                      "type": "string",
+                      "maxLength": 4000
+                    },
+                    "cwd": {
+                      "type": "string",
+                      "maxLength": 4096
+                    },
+                    "env": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "readySignal": {
+                      "type": "string",
+                      "maxLength": 4000
+                    },
+                    "baseUrl": {
+                      "type": "string",
+                      "maxLength": 4096
+                    },
+                    "uiFlows": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "apiChecks": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "dbChecks": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "fixtures": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false
@@ -2788,6 +3156,190 @@
                 }
               },
               "additionalProperties": false
+            },
+            "verification": {
+              "type": "object",
+              "properties": {
+                "summary": {
+                  "type": "string",
+                  "maxLength": 4000
+                },
+                "instructions": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "requiredEvidence": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "requiredChecks": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "capabilityHints": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "skill",
+                          "tool",
+                          "command",
+                          "workflow"
+                        ]
+                      },
+                      "name": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "details": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "rubricFamily": {
+                  "type": "string",
+                  "enum": [
+                    "code-review",
+                    "frontend",
+                    "product-completeness",
+                    "functionality",
+                    "code-quality",
+                    "partner-research"
+                  ]
+                },
+                "criteria": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "maxLength": 128
+                      },
+                      "label": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "description": {
+                        "type": "string",
+                        "maxLength": 4000
+                      },
+                      "threshold": {
+                        "type": "number"
+                      },
+                      "weight": {
+                        "type": "number"
+                      },
+                      "requiredEvidence": {
+                        "maxItems": 64,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 4000
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "description",
+                      "threshold",
+                      "weight"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "runtime": {
+                  "type": "object",
+                  "properties": {
+                    "startupCommand": {
+                      "type": "string",
+                      "maxLength": 4000
+                    },
+                    "cwd": {
+                      "type": "string",
+                      "maxLength": 4096
+                    },
+                    "env": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "readySignal": {
+                      "type": "string",
+                      "maxLength": 4000
+                    },
+                    "baseUrl": {
+                      "type": "string",
+                      "maxLength": 4096
+                    },
+                    "uiFlows": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "apiChecks": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "dbChecks": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "fixtures": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false
@@ -2954,6 +3506,190 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 256
+                }
+              },
+              "additionalProperties": false
+            },
+            "verification": {
+              "type": "object",
+              "properties": {
+                "summary": {
+                  "type": "string",
+                  "maxLength": 4000
+                },
+                "instructions": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "requiredEvidence": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "requiredChecks": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "capabilityHints": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "skill",
+                          "tool",
+                          "command",
+                          "workflow"
+                        ]
+                      },
+                      "name": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "details": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "rubricFamily": {
+                  "type": "string",
+                  "enum": [
+                    "code-review",
+                    "frontend",
+                    "product-completeness",
+                    "functionality",
+                    "code-quality",
+                    "partner-research"
+                  ]
+                },
+                "criteria": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "maxLength": 128
+                      },
+                      "label": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "description": {
+                        "type": "string",
+                        "maxLength": 4000
+                      },
+                      "threshold": {
+                        "type": "number"
+                      },
+                      "weight": {
+                        "type": "number"
+                      },
+                      "requiredEvidence": {
+                        "maxItems": 64,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 4000
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "description",
+                      "threshold",
+                      "weight"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "runtime": {
+                  "type": "object",
+                  "properties": {
+                    "startupCommand": {
+                      "type": "string",
+                      "maxLength": 4000
+                    },
+                    "cwd": {
+                      "type": "string",
+                      "maxLength": 4096
+                    },
+                    "env": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "readySignal": {
+                      "type": "string",
+                      "maxLength": 4000
+                    },
+                    "baseUrl": {
+                      "type": "string",
+                      "maxLength": 4096
+                    },
+                    "uiFlows": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "apiChecks": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "dbChecks": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "fixtures": {
+                      "maxItems": 64,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    }
+                  },
+                  "additionalProperties": false
                 }
               },
               "additionalProperties": false

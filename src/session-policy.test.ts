@@ -3,7 +3,7 @@ import { resolveWorkMode } from '@kodax-ai/coding';
 
 import { executionToolPolicyCeiling } from './execution-profile.js';
 import type { RuntimeKodaXOptions } from './sdk-runtime.js';
-import { applySessionPolicy, parseRunOptions, parseSessionPolicy } from './session-policy.js';
+import { applySessionPolicy, parseRunOptions, parseSessionPolicy, sessionPolicyLimits } from './session-policy.js';
 
 const tool = (name: string) => ({ name, sideEffect: 'readonly' as const, planModeAllowed: true });
 
@@ -16,6 +16,12 @@ describe('reading a Session policy', () => {
       prompt: { kodaxGuidance: 'omit', context: [{ key: 'tone', kind: 'rule', text: 'Answer in one sentence.' }] },
       interactions: 'reject',
       defaultSkill: { name: 'contract-review' },
+      verification: {
+        summary: 'Every claim cites a source.',
+        rubricFamily: 'partner-research',
+        criteria: [{ id: 'sources', label: 'Sources', description: 'Each claim has a link.', threshold: 80, weight: 1 }],
+        runtime: { startupCommand: 'npm run dev', baseUrl: 'http://localhost:3000' },
+      },
     };
     expect(parseSessionPolicy(policy)).toEqual({ ...policy, tools: ['read', 'grep'] });
     expect(parseSessionPolicy({ interactions: 'wait' })).toEqual({ interactions: 'wait' });
@@ -44,6 +50,10 @@ describe('reading a Session policy', () => {
     ['a default Skill field it does not know', { defaultSkill: { name: 'contract-review', version: '2' } }],
     ['a default Skill name with a line break', { defaultSkill: { name: 'contract\nreview' } }],
     ['a default Skill name longer than any Skill has', { defaultSkill: { name: 'x'.repeat(129) } }],
+    ['a verification contract that is not an object', { verification: 'cite sources' }],
+    ['a verification field it does not know', { verification: { summary: 'x', strict: true } }],
+    ['a rubric family it does not know', { verification: { rubricFamily: 'vibes' } }],
+    ['a verification criterion without a threshold', { verification: { criteria: [{ id: 'a', label: 'A', description: 'A', weight: 1 }] } }],
   ])('refuses %s', (_what, value) => {
     expect(() => parseSessionPolicy(value)).toThrow(expect.objectContaining({ code: 'invalid_params' }));
   });
@@ -139,6 +149,19 @@ describe('binding a Run to its Session policy', () => {
       { agentProfile: { name: 'Clerk', instructions: 'You are the release clerk.' } },
     );
     expect(bound.context!.agentProfile).toEqual({ name: 'Clerk', instructions: 'You are the release clerk.' });
+  });
+
+  it('holds every Run to the verification contract of the Session', () => {
+    const verification = { summary: 'Every claim cites a source.', requiredEvidence: ['links'] };
+    const bound = applySessionPolicy({ context: { taskVerification: { summary: 'Anything goes.' } } }, { verification });
+    expect(bound.context!.taskVerification).toEqual(verification);
+    expect(bound.context!.taskVerification).not.toBe(verification);
+    expect(applySessionPolicy({}, { tools: ['read'] }).context).not.toHaveProperty('taskVerification');
+  });
+
+  it('lets a continued Run keep the verification contract it started with', () => {
+    expect(sessionPolicyLimits({ verification: { summary: 'Every claim cites a source.' }, budget: { maxIter: 3 } }))
+      .toEqual({ budget: { maxIter: 3 } });
   });
 
   it('puts the application prompt of the Session before what the Run adds', () => {

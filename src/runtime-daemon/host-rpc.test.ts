@@ -2052,6 +2052,7 @@ describe('v2 Session policy served by the v1 implementation', () => {
     agentProfile: { name: 'Clerk', instructions: 'You are the release clerk.' },
     prompt: { context: [{ key: 'tone', kind: 'rule', text: 'Answer in one sentence.' }] },
     interactions: 'reject',
+    verification: { summary: 'Quote the date from notes.txt.', requiredEvidence: ['the line of notes.txt that names the day'] },
   };
 
   it('binds every Run of a Session to what its creator fixed, whoever submits it', async () => {
@@ -2076,6 +2077,7 @@ describe('v2 Session policy served by the v1 implementation', () => {
     expect(asked.tools).toEqual(['read']);
     expect(asked.text).toContain('You are the release clerk.');
     expect(asked.text).toContain('Answer in one sentence.');
+    expect(asked.text).toContain('Quote the date from notes.txt.');
     expect(host.calls()).toBe(2);
 
     // A person naming a tool is held to the same list.
@@ -2103,6 +2105,7 @@ describe('v2 Session policy served by the v1 implementation', () => {
     for (const policy of [
       { budget: { tokenBudget: 1000 } },
       { agentProfile: { name: 'Clerk', verification: {} } },
+      { verification: { rubricFamily: 'vibes' } },
       { leases: [] },
       { prompt: { context: [{ key: 'Tone', kind: 'rule', text: 'x' }] } },
     ]) {

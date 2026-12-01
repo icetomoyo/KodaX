@@ -93,6 +93,53 @@ export const RunBudget = z.strictObject({
   maxDurationMs: z.int().min(1).max(2 ** 31 - 1).optional(),
 });
 
+const VerificationText = z.string().max(4000);
+const VerificationList = z.array(VerificationText).max(64);
+
+/**
+ * The standard the work of a Run must meet before it counts as done. The model
+ * of the Run and the one that checks its answer both read it. The Host runs
+ * none of it itself: `runtime.startupCommand` and the checks are steps the
+ * model takes with its tools, under the Session's permissions.
+ */
+export const TaskVerification = z.strictObject({
+  summary: VerificationText.optional(),
+  instructions: VerificationList.optional(),
+  requiredEvidence: VerificationList.optional(),
+  requiredChecks: VerificationList.optional(),
+  capabilityHints: z.array(z.strictObject({
+    kind: z.enum(['skill', 'tool', 'command', 'workflow']),
+    name: z.string().max(256),
+    details: VerificationText.optional(),
+  })).max(64).optional(),
+  /** The kind of work, which picks the rules the answer is checked by. */
+  rubricFamily: z.enum([
+    'code-review', 'frontend', 'product-completeness', 'functionality', 'code-quality', 'partner-research',
+  ]).optional(),
+  criteria: z.array(z.strictObject({
+    id: z.string().max(128),
+    label: z.string().max(256),
+    description: VerificationText,
+    /** The score that passes, on the scale the criteria use. Shown to the model as given. */
+    threshold: z.number(),
+    weight: z.number(),
+    requiredEvidence: VerificationList.optional(),
+  })).max(64).optional(),
+  /** The application the work is checked against, when it has to be running. */
+  runtime: z.strictObject({
+    startupCommand: VerificationText.optional(),
+    cwd: z.string().max(4096).optional(),
+    /** Stored and shown to every reader of the Session, so not a place for secrets. */
+    env: z.record(z.string().max(256), VerificationText).optional(),
+    readySignal: VerificationText.optional(),
+    baseUrl: z.string().max(4096).optional(),
+    uiFlows: VerificationList.optional(),
+    apiChecks: VerificationList.optional(),
+    dbChecks: VerificationList.optional(),
+    fixtures: VerificationList.optional(),
+  }).optional(),
+});
+
 /**
  * What the creator of a Session fixes for every Run of it, whoever submits the
  * Run. A Run can narrow each of these and widen none. A Session that fixes
@@ -138,6 +185,12 @@ const SessionPolicy = z.strictObject({
    * After a Host restart it registers again under the same `requestId`.
    */
   leases: RunLeases.optional(),
+  /**
+   * What every Run is checked against before it counts as done. A Run that is
+   * continued after a restart keeps the one it started with. Anyone who can
+   * reach the Session reads it through `session.policy.get`.
+   */
+  verification: TaskVerification.optional(),
 });
 
 /**

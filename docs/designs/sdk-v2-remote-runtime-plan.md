@@ -1061,7 +1061,8 @@ Session 策略的落地细节（2026-11-21，未经用户确认）。这是 D12 
   - `interactions` 是 `wait` 或 `reject`，见"等人还是不等的落地细节"。
 - **只接受 Host 真正会执行的字段**。接受了却不执行的限制比没有更糟，所以下面两项现在发了报 `invalid_params`，等到能执行时再加：
   - `budget.tokenBudget`：现在没有 Run 级的 token 预算可以挂。
-  - `agentProfile.verification`：它带的是启动命令和环境变量，属于执行授权，不是纯数据。
+  - `agentProfile.verification`：它带的是启动命令和环境变量，属于执行授权，不是纯数据。人设上的这一项仍然不收；Session 级的验证契约见下面的 `verification`（2026-12-01 补）。
+- **`verification`（2026-12-01 补，来由 Space）**：策略新增 `verification`，形状就是主线的 `KodaXTaskVerificationContract`，Run 开始时作为 `context.taskVerification` 交给引擎，替换 Run 自带的。重新核对后，"执行授权"的顾虑不成立：`runtime.startupCommand`、`env` 和各项检查只写进模型看到的验证指引（`runtime-execution-guide.ts`），Host 自己不执行；模型照着去跑时，每次工具调用仍走这个 Session 的权限。谁能给和 `policy` 其余部分一样（owner、service；user 报 `forbidden`）。恢复的 Run 沿用开始时的那份，和人设、提示词一样。`session.policy.get` 对能访问 Session 的人都返回它，所以文档写明不放密钥。`threshold` 不限范围，引擎只把它原样给模型看。
 - **谁能给**：owner 和 service。user 发了报 `forbidden`（`param_not_allowed`）。v1 的 `session.create` 也收 `policy`，`policy` 进了 v1 的可信参数名单，所以 v1 上的 user 同样发不了。
 - **存在哪**：Session 的 `runtimeInfo.policy`。`packages/agent` 这一层把它当不透明数据，只有 Host 解析。
   - 之后的保存不会丢掉或改写它：存储层合并快照时保留已有的策略，和创建回执的做法一样。
@@ -2369,7 +2370,7 @@ Space 怎么迁、什么时候切换，由 Space 的线程自己定（§8 "客�
 | 人设、工具上限 | 策略已有的 `agentProfile`、`tools` | 已落地 |
 | `profile.defaultSkill` | 策略新增 `defaultSkill: {name}`，Host 沿用现有的准备逻辑 | Space 有调用方（`partner-host-tools.ts:198`） |
 | `profile.requiredWorkMode` | 不加 | Space 只用 `agent`。工具上限已经限住了能做什么，工作模式不是安全边界。真要按 Session 锁模式时再加 |
-| `profile.taskVerification` | 不加 | 没有调用方。它带命令和环境变量，属于执行授权，理由同 `agentProfile.verification` |
+| `profile.taskVerification` | 策略新增 `verification`（2026-12-01） | 原先不加：没有调用方，且以为它是执行授权。Space 现在要用；命令只是给模型的指引，Host 不执行，见"Session 策略的落地细节" |
 | 凭证、Host Tool（连接器） | Session 级租约绑定。换连接器就是登记新租约，再 `policy.update` | M1b 已落地 |
 | `workflowHostPolicy` | 不放进 Session 策略 | Space 的值是全局的，已经用 Host 调用同步（`syncWorkflowConcurrency`）。需要按 Session 区分时再加 |
 | `businessBinding {id, revision, data}`、16 KiB 上限 | 删 | 见问题 3 |
