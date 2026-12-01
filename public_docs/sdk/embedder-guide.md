@@ -6458,10 +6458,11 @@ Explicit `forbidden` rules still block; unmatched commands and
 explicit `allow` rules run directly. An explicit `prompt` rule is rejected
 under Never approval semantics and creates no Runtime permission event.
 
-A command nobody can undo still asks under Full Access (ADR-092, from
-rc.7): recursive deletion of the filesystem or drive root, the home
-directory, the project root or an ancestor, or a path outside the project;
-`mkfs`/`format`; `dd` to a device; and fork bombs. The Runtime raises a
+Deleting an important folder still asks under Full Access (ADR-092, from
+rc.7, narrowed after it): recursive deletion of the filesystem or drive root,
+a top-level folder of a drive or of the home directory, the home directory, or
+the project root or an ancestor, and a glob such as `rm *` that selects
+everything in one of them. No other command asks. The Runtime raises a
 permission request with a `reason` and no grant suggestions. Saved grants do
 not match it, and the answer covers that one call. The direct SDK entry asks
 `beforeToolExecute` and blocks the call when no hook is set. Routine cleanup

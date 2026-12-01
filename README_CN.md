@@ -212,7 +212,7 @@ Agent 自动调用的内置工具：`repo_overview`、`module_context`、`symbol
 kodax --mode plan          # 仅提议——文件修改需审批
 kodax --mode accept-edits  # 文件编辑自动通过，Shell 命令需审批
 kodax --mode auto          # 通过 LLM 审查自动批准安全命令
-kodax --mode full-access   # 只在无法撤销的命令前询问（CI / 可信环境）
+kodax --mode full-access   # 只在删除重要文件夹前询问（CI / 可信环境）
 ```
 
 可选的 ASRT 沙箱在 Windows 上通过隔离账户、在 macOS/Linux 上通过 Seatbelt/bubblewrap 隔离 Shell 命令：

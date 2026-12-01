@@ -6,6 +6,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Full Access asks only before deleting an important folder (ADR-092,
+  narrowed): recursive deletion of the filesystem or a drive root, a top-level
+  folder of a drive or of the home directory, the home directory, or the
+  project root or an ancestor, and a glob such as `rm *` that selects
+  everything in one of them, with or without `-r`. `mkfs`, `dd` to a device,
+  fork bombs and deeper deletions outside the project no longer ask.
+
 ---
 
 ## [0.7.97-rc.7] - 2026-11-30

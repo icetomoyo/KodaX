@@ -1,11 +1,11 @@
 import { staticText } from './static-text.js';
 import type { KodaXContextOptions, KodaXShellPermissionMode } from '../types.js';
 
-// ADR-092: Full Access asks before a shell command nobody can undo.
+// ADR-092: Full Access asks only before deleting an important folder.
 const FULL_ACCESS_GUIDANCE = 'Ordinary local text targets may be outside the workspace. '
   + 'Shell runs on the host without a sandbox. '
   + 'Routine commands run without a prompt. '
-  + 'A command nobody can undo, such as recursive deletion of the project, the home directory or paths outside the project, first waits for the user to approve it. '
+  + 'Deleting the project, the home directory or a top-level folder of a drive or of the home directory, or everything inside one of them, first waits for the user to approve it. '
   + 'Run such a command when the task calls for it, because the host asks the user for you. '
   + 'When the user declines such a command, that is their decision about the operation, so do not reach the same result another way.';
 

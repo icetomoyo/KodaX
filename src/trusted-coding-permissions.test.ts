@@ -552,9 +552,8 @@ describe('public SDK trusted text permissions', () => {
   });
 
   it('asks once before a Full Access command nobody can undo, and a rejection keeps the files', async () => {
-    // Outside the workspace, so deleting it counts as catastrophic; only rejected here.
-    const victim = path.join(root, 'outside-victim');
-    await fs.mkdir(victim);
+    // The workspace's parent, so deleting it removes the project; only rejected here.
+    const victim = root;
     const result = await runtimeWrite({ mode: 'full-access', target: victim, command: `rm -rf "${victim.replaceAll('\\', '/')}"` });
     expect(result.requests).toBe(1);
     expect(result.reasons[0]).toEqual(expect.stringContaining('the approval covers this one call'));
@@ -567,8 +566,8 @@ describe('public SDK trusted text permissions', () => {
   });
 
   it.each([undefined, false] as const)('blocks a direct Full Access command nobody can undo unless the hook approves (host=%s)', async (decision) => {
-    const victim = path.join(root, 'direct-victim');
-    await fs.mkdir(victim);
+    // The workspace's parent, so deleting it removes the project; only blocked here.
+    const victim = root;
     TextPermissionProvider.responses = [
       { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
         { type: 'tool_use', id: 'direct-catastrophic', name: 'bash', input: { command: `rm -rf "${victim.replaceAll('\\', '/')}"` } } ] },

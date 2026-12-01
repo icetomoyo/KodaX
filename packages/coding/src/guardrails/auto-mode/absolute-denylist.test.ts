@@ -588,13 +588,14 @@ describe('detectCatastrophicShellCommand', () => {
     [`rm -rf "${p(path.dirname(project))}"`],
     [`rm -rf "${p(path.join(os.homedir(), 'Documents'))}"`],
     [`rm -rf "${p(path.parse(project).root)}"`],
+    [`rm -rf "${p(path.join(path.parse(project).root, 'Windows'))}"`],
     [`Remove-Item -Recurse -Force "${p(path.join(os.homedir(), 'Documents'))}"`],
     [`rd /s /q "${p(path.parse(project).root)}"`],
-    ['mkfs.ext4 /dev/sda1'],
-    ['dd if=/dev/zero of=/dev/sda bs=1M'],
-    [':(){ :|:& };:'],
-    [`rm -rf "${p(temp)}"`],
-    [`rm -rf "${p(temp)}/"*`],
+    ['rm *'],
+    ['rm -f ./*'],
+    ['del /q *'],
+    ['rm -rf ~/*'],
+    ['rm -rf */*'],
   ])('asks about %s', (command) => {
     expect(detect(command)).toEqual(expect.any(String));
   });
@@ -612,10 +613,20 @@ describe('detectCatastrophicShellCommand', () => {
     ['rm -rf packages/app'],
     [`rm -rf "${p(path.join(temp, 'kodax-build-123'))}"`],
     [`rm -rf "${p(temp)}/kodax-build-"*`],
+    ['rm *.log'],
+    ['rm -rf */node_modules'],
     ['Remove-Item -Recurse -Force dist'],
     ['dd if=/dev/zero of=test.bin bs=1M count=1'],
     ['git clean -fdx'],
+    ['git push --force'],
     ['rm -rf "$BUILD_DIR"'],
+    // Only deletion asks; other irreversible commands run directly.
+    ['mkfs.ext4 /dev/sda1'],
+    ['dd if=/dev/zero of=/dev/sda bs=1M'],
+    [':(){ :|:& };:'],
+    // A folder outside the project that is not a top-level one runs directly.
+    [`rm -rf "${p(path.join(os.homedir(), 'Documents', 'old-build'))}"`],
+    [`rm -rf "${p(path.join(path.dirname(project), 'other-repo'))}"`],
   ])('lets %s run', (command) => {
     expect(detect(command)).toBeUndefined();
   });
