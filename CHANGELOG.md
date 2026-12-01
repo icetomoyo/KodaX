@@ -272,6 +272,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A client that asked to exit can no longer register a Host Tool lease. It
+  already could not register a credential lease.
 - Over protocol v2, a Run the provider rejects because of the Session's history
   now reports `outcome.failure.historyRejected`, so the REPL offers `/recover`
   as it does over v1 (Issues 449, 450).
