@@ -441,7 +441,7 @@ CLI / REPL / Space / IDE / SDK / binary
           |
           v
 src/sdk-client   - Product Client connection and common launcher
-src/sdk-runtime  - low-level Host facade (inline / daemon)
+src/sdk-runtime  - low-level Host facade (daemon only)
           |
           v
 packages/coding  - KodaX coding preset and tool loop
@@ -463,6 +463,31 @@ Layer rules:
   package facade, not a fifth workspace package and not a second agent engine.
 - Inline capabilities such as skills, MCP, tracing, session-lineage, memory,
   and workflow are subtrees, not separate workspace packages.
+
+**Planned, not built (ADR-094).** The diagram above is the tree as it is: the
+Host exists only as a separate process, and `src/sdk-runtime.ts` accepts only
+`mode: 'daemon'`. The accepted end state of the SDK v2 refactor is:
+
+```text
+packages/llm -> packages/agent -> packages/coding            (unchanged)
+                      |
+              Host library = engine + v2 handlers             (one implementation)
+                      |  one v2 contract, one KodaXHostClient
+      +---------------+------------------+
+   memory           stdio            IPC / WebSocket
+ same process    private child     kodax host serve (the daemon shell)
+```
+
+- FEATURE_321 makes the Host a library with a memory and a stdio transport;
+  `kodax host serve` becomes a shell that adds listeners and process concerns.
+- FEATURE_314 moves v2 handlers onto the engine and deletes v1 as a layer,
+  including capability negotiation in the launcher.
+- FEATURE_322 moves the engine and the Host into `packages/host` and splits
+  the engine file. It waits for the v1 deletion, so the "not a fifth workspace
+  package" rule above holds until then.
+
+Design blocks and tickets: [v0.7.100](features/v0.7.100.md). This section and
+§3 are rewritten as each feature lands.
 
 ## 3. Runtime Shape
 
@@ -492,10 +517,14 @@ its readiness poll and bounded bootstrap-log tail; these display observations
 do not change readiness, ownership or startup deadlines.
 See the [Client contract](CLIENT_CONTRACT.md#连接启动与所有权) for these boundaries.
 
-Inline embedding remains a low-level option for independent callers. The
-Worker-hosted embedded Runtime has been removed; retained handler/semantic
-workers and the AMA Worker role are separate concepts. Products do not select
-inline ownership or silently fall back to it after a failed connection.
+There is no in-process Host today: `createKodaXRuntime()` throws
+`RuntimeHostMigrationRequiredError` unless `mode` is `'daemon'`, and the
+in-process `runKodaX` family has no Host contract (Sessions, recovery,
+approvals, views). ADR-094 plans an in-process Host and a private stdio child
+that speak the same v2 contract (FEATURE_321, not built). The Worker-hosted
+embedded Runtime has been removed; retained handler/semantic workers and the
+AMA Worker role are separate concepts. Products do not silently fall back to
+another owner after a failed connection.
 
 A shared Host is located through home/profile identity, while storage ownership
 also prevents two independent writers to the same actual Session root.

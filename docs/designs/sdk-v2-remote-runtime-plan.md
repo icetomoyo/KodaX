@@ -4,6 +4,12 @@
 
 2026-11-27：FEATURE_309 删除了自动 Skill 学习（ADR-085），v1 和 v2 的 `learning.*`、Host 文档的 `learning` 键和 `RuntimeLearningService` 都已不存在。下文关于 `learning.*` 的条目只作历史记录。
 
+2026-12-01：ADR-094 定了这次改造结束时的形状，还没有实施。三点和下文有出入，以 ADR-094 和 [v0.7.100 的设计块](../features/v0.7.100.md) 为准：
+
+- Host 是库，daemon 是套在它外面的一层壳。同一份 v2 契约增加内存和 stdio 两种传输（FEATURE_321）。§1 的图、形态 (d) 和 §7 的 M4 已按此补充。
+- 删除 v1 删的是整层，不只是线路。v2 handler 现在仍经每条连接上的 v1 分发器调用 178 个 v1 方法里的 127 个，要先按领域改成直接调用引擎（FEATURE_314 扩展）。M3 第 3、4、8 项和 §8 "删除 v1"已按此改写。
+- 搬包和拆分引擎文件排在 v1 删除、分支并回主线之后（FEATURE_322）。
+
 **这一版改了什么**
 
 - 2026-11-20 用户确认的三项（§11 第 11 条）：
@@ -95,6 +101,17 @@
 | (b) 本机 Host + 远程 UI | Host 只绑 loopback，用户用 Tailscale serve 或 cloudflared 反代出去；远程 UI 用设备配对令牌接入 | 配对令牌、隧道指南、systemd 和 Windows 任务计划程序样例 |
 | (c) 企业私有部署 | 和 (a) 相同，IdP 换成企业自己的，每个员工一个 Host | 同 (a) |
 | (d) 服务端嵌入 | 需要持久会话或业务工具时：每个终端租户一个 Host，由客户开通，客户后端以 service 身份连接。只做无状态的一次性调用时：在客户进程里用库，一个进程只服务一个信任域 | Node SDK、service 角色、Host Tool、Session 策略、工具上限 |
+
+2026-12-01 补充（ADR-094，FEATURE_321，未落地）：上图里 Host 只以独立进程存在，最后一行的进程内库没有 Host 的产品契约（会话、恢复、审批、视图）。目标形状是 Host 本身可以作为库使用，传输从两种变成四种，契约和客户端类型不变：
+
+| 传输 | 谁用 | 角色从哪来 | 需要发现和启动器吗 |
+|---|---|---|---|
+| 内存 | 有自己 home 的 Node 嵌入方，在自己进程里建 Host | 传输证明是 owner | 不需要 |
+| stdio | 要隔离或要多个 home 的嵌入方、非 Node 的后端，每个 home 一个私有子进程 | 传输证明是 owner | 不需要 |
+| IPC | 本机共用 `~/.kodax` 的 CLI、Space、ACP | 本机 owner | 需要（ADR-075） |
+| WebSocket / HTTP 回退 | 形态 (a)(b)(c)，以及 (d) 里由平台开通的 Host | JWT 或配对设备 | 由平台路由 |
+
+形态 (d) 因此多出两种落法：一个 home 时在客户进程里建 Host；多个 home 或要隔离时每个 home 起一个 stdio 子进程。一个进程只能有一个 Host。§0 说不做的 launcher 指平台级的调度和开通，和这里无关。
 
 ### 为什么分三层来写
 
@@ -1921,7 +1938,7 @@ Host 发出的宿主请求是通知 `lease.request`。三种租约合成一组�
 
 - M1a 用 zod 定义方法表里的全部方法。标 ★ 的抽成领域 handler；其余方法由 v2 编解码校验之后，转给 `server.ts` 里现有的实现。
 - 这样 REPL（M1a）和 Space（M1c）切到 v2 时，用到的方法都已经有 v2 定义。第 3 版只定义约 35 个核心方法，却要求 REPL 和 Space 整体切到 v2 并且不留 v1 回退，两者用到的方法远超 35 个。
-- 剩余的 handler 在 M3 拆完。
+- 剩余的 handler 在 M3 拆完。（2026-12-01 改：不在 M3，改在 M4 按领域迁移，见 M4。）
 
 ### M0 契约规格与底座（S-M）
 
@@ -2066,7 +2083,7 @@ Host 发出的宿主请求是通知 `lease.request`。三种租约合成一组�
 - **MCP**：`mcp.tool.refresh` 按服务器返回结果，某个服务器读失败时整个读取报错，信息里列出每个失败的服务器。
 - **状态面板**：读 `host.get` 的计数；待审批数用 `interaction.list` 数 `kind === 'permission'` 的项；端点和健康状态仍读本机的 Host 状态文件。
 - **不在 v2 上用的**：`runtimeAutoModeControl`（v2 的 plane 有 `updateSettings`，REPL 不会走到它）；`memory.*`（见前面的决定）。
-- **v1 的 REPL 适配留作测试驱动**：`src/cli-client-plane.ts`、`src/repl-learning-binding.ts` 和 `createReplRuntimeAutoModeControl` 生产代码不再使用。很多 `sdk-client.*` 测试用它们驱动 v1 行为，v1 从 Host 上删掉时一起删。
+- **v1 的 REPL 适配留作测试驱动**：`src/cli-client-plane.ts` 和 `createReplRuntimeAutoModeControl` 生产代码不再使用（原先一起列在这里的 `src/repl-learning-binding.ts` 已随 FEATURE_309 删除）。很多 `sdk-client.*` 测试用它们驱动 v1 行为，v1 从 Host 上删掉时一起删。
 
 ### M1b 网络与浏览器（M-L）
 
@@ -2522,8 +2539,8 @@ Space 怎么迁、什么时候切换，由 Space 的线程自己定（§8 "客�
      - 不做浏览器来源检查：A2A 只认 Bearer 头，不认 cookie，没有 CSRF 面。
      - `host.json` 没有网络监听时 Host 照常启动，日志写一条警告，因为没人连得上。
    - 已验证：`a2a/config.test.ts`（解析和重启分类）、`a2a/product.test.ts`、`a2a/host-mount.test.ts`（只认 Host 交来的身份，失败回 500 并记日志）、`host-server/serve.test.ts`（路由、身份映射、安全事件、没配 A2A 时 404）、`runtime-daemon/host-network-acceptance.test.ts`（经反向代理：Agent Card、没 token 和陌生 token 401、后端 SendMessage 完成、owner 读不到后端的任务、任务的 principal key 是 `service:backend-1`）、`integration-cli.test.ts`（`--auth host`）。另外用打包后的 `kodax host serve` 在临时 home 上实测：Agent Card 端点正确、没 token 401。
-3. `server.ts` 剩余的 case 全部拆成领域 handler，删除 15 个已退役的方法。**状态**：等删除 v1（第 8 项，FEATURE_314）一起做。v1 还在时这些 case 就是 v1 的应答，拆成领域 handler 只会多一层转发；删 v1 时整块去掉。
-4. 合并 `schema.ts`。**状态**：同第 3 项，v1 的 schema 随 v1 删除。
+3. `server.ts` 剩余的 case 全部拆成领域 handler，删除 15 个已退役的方法。**状态**：2026-12-01 改，并入 M4（FEATURE_314）。原先的判断是"删 v1 时整块去掉"，核对后不成立：v2 handler 仍调用 178 个 v1 方法里的 127 个，`server.ts` 里约 1,700 行是 v2 离不开的逻辑。所以要在删除线之前按领域把 v2 handler 改成直接调用引擎，有逻辑的 case 抽成 v1 和 v2 共用的函数；删除线时删掉的是剩下的 v1 分发。
+4. 合并 `schema.ts`。**状态**：v1 的 schema 表随 v1 删除（M4）。删除前要先让落盘的待处理输入不再用 v1 `input.submit` 的 schema 校验。
 5. 记忆域按 FEATURE_309 之后的模型重定。**状态**：FEATURE_309（删除旧记忆）被 Space Issue 411 卡住，旧记忆还在时重定模型没有意义。
 6. 可选：子路径从 19 个减到 6 个。旧入口保留为转发，加弃用警告，配迁移指南，至少保留 2 个版本。**状态**：可选，排在最后；收拢子路径会让每个嵌入方改 import，没有真实需求前不动（未经用户确认）。
 7. 拆分 embedder-guide。**状态**：2026-11-24 落地，下面的取舍（包括不留转发页）用户已确认。
@@ -2534,7 +2551,25 @@ Space 怎么迁、什么时候切换，由 Space 的线程自己定（§8 "客�
    - `kodax_manual` 的 4 个主题（sandbox、a2a、compaction、sdk）的来源路径改成对应的新指南，sdk 主题正文里的一句指向改成"the guides under public_docs/sdk/"。只是换指针，没有改写内容，没有跑 eval。
    - 新指南没有覆盖的旧内容：v1 产品客户端的完整用法（v1 在 v0.7.100 删除，对照表在 SDK_MIGRATION）、`context.workModePolicy: 'intersect'`（v2 用 Session 策略的 `tools` 限定工具）。
    - 另起一个 Agent 对着代码逐条核对了新指南。它查出的事实错误（如问题不会 30 分钟超时、`listProviderModels` 不发请求、渲染要 Chromium、沙箱只在 Windows 上配置）和示例代码问题（缺 import、未定义变量、顶层 `return`）已在英文、中文两份里改掉。
-8. 满足 §8 的条件后删除 v1。**状态**：删除线是 `v0.7.100`，由 FEATURE_314 做；前置项（`daemon` 命令和健康观测迁到 v2、`host.get` 报构建版本）见 FEATURE_314。2026-11-24：`host.get` 已报 `host.build`（`origin`、`fingerprint`）。启动器、健康探测和 `recovering-runtime-client` 还不能直接换成 v2：v2 之前的 Host 只答 v1，替换空闲的旧 Host 要在它上面调 v1 的 `runtime.daemon.inspect` 和停止。2026-11-24 用户确认：只为这类旧 Host 留一条最小的 v1 回退（查询和停止），到 `v0.7.100` 随 v1 一起删。
+8. 满足 §8 的条件后删除 v1。**状态**：删除线是 `v0.7.100`，由 FEATURE_314 做；前置项（`daemon` 命令和健康观测迁到 v2、`host.get` 报构建版本）见 FEATURE_314。2026-11-24：`host.get` 已报 `host.build`（`origin`、`fingerprint`）。启动器、健康探测和 `recovering-runtime-client` 还不能直接换成 v2：v2 之前的 Host 只答 v1，替换空闲的旧 Host 要在它上面调 v1 的 `runtime.daemon.inspect` 和停止。2026-11-24 用户确认：只为这类旧 Host 留一条最小的 v1 回退（查询和停止），到 `v0.7.100` 随 v1 一起删。2026-12-01：范围扩展为删除 v1 整层，拆成 M4 的票。
+
+### M4 Host 库与删除 v1 层（2026-12-01，ADR-094，未开始）
+
+决策在 ADR-094，规格、票和验收标准在 [v0.7.100 的设计块](../features/v0.7.100.md)，这里只写它和前面各里程碑的关系。
+
+- **共同的前置**：`startRuntimeDaemonHost` 拆成"Host 核心"和"监听"。核心持有跨连接共享的协作对象和数据根的锁，提供"接入一条连接"的入口；IPC 和网络监听改为往核心上接连接，token、状态文件和端点归 IPC 监听。行为不变。M1b 做的"连接层与传输方式解耦"到监听为止，这一步把它做到 Host 本身。
+- **FEATURE_321（只增不改）**：`createKodaXHost({ home })` 和内存传输；`kodax host serve --stdio` 和 `spawnKodaXHostClient`；`kodax host serve` 改为调用同一个库；锁记录写明持有者是否接受外部连接。M1a 的场景契约测试增加内存和 stdio 两个驱动，同一批场景在三种传输上通过。
+- **FEATURE_314 的迁移阶段（v1 还能用）**：
+  - 先比对 v1 和 v2 两张访问表。现在生效的是两者的交集，把交集写进 v2 表之后才能去掉 v1 那次检查。
+  - 连接流水线（准入、排空、请求方上下文、两类安全事件、取消）归 v2 对端。
+  - 引擎错误直接映射成 v2 错误。
+  - 按领域迁移：只读域 → 会话、视图、历史 → 输入、Run、交互与授权 → 租约与反向桥 → Actor 与 Workflow → Host 与连接。一个测试数 v2 handler 还引用多少 v1 方法，从 127 降到 0。
+  - 启动器、健康探测改走 v2，按构建身份和协议 revision 决定替换和连接，不再读能力键。
+  - 约 60 个经 v1 驱动的测试文件先归类再迁移。
+- **FEATURE_314 的删除（删除线所在的版本）**：v1 线路、`server.ts` 的分发、`schema.ts`、v1 客户端、能力键、v1 导出、最小回退和到期测试一起删。
+- **不在 M4**：搬包和拆分引擎文件（FEATURE_322），等 v1 删除、`KodaX-next-dev` 并回主线之后做。
+
+顺序：前置 → FEATURE_321 和 FEATURE_314 的迁移阶段并行 → 删除。M4 不改 v2 的方法表和语义，Space 不需要为它适配；删除 v1 对 Space 的影响只有一项待确认，见 §12 第 14 条。
 
 ## 8. 迁移、兼容与回滚
 
@@ -2576,6 +2611,12 @@ v1 只需要在 **Host** 里保留一段时间，原因是一台机器上的 Hos
   - ~~打印模式像 REPL 一样读 v2 会话视图~~：2026-11-23 落地（打印模式的落地细节）。
   - ~~Run 结局补上的字段~~：2026-11-23 落地（`RunOutcome` 一条）。
   - ~~记忆管理方法组（"记忆与技能学习"）~~：2026-11-23 落地。
+- 2026-12-01 补充（ADR-094 第 8、9 条，FEATURE_314 扩展）：上面的清单只管 KodaX 自己的 v1 调用方，漏了 v2 handler 对 v1 的依赖。删除前还要落地的：
+  - v2 handler 不再调用 v1 方法（现在 127 个），连接流水线归 v2 对端。
+  - v2 的访问表单独给出今天生效的结果。v2 平面比 v1 宽的方法，去掉 v1 检查后会放开，要逐项由 owner 决定。
+  - 三处此前没有列出的依赖：v2 的 `revision_mismatch` 等错误原因来自 v1 的错误数据；反向桥发的是 v1 形状的通知，由 `host-rpc.ts` 翻译；落盘的待处理输入用 v1 `input.submit` 的 schema 校验。
+  - 启动器走 v2。保留保护进程和数据的规则（启动锁、单写者、owner 核对、只替换空闲的 Host、不杀进程、并发启动时让出）；去掉能力协商。替换看构建身份，连接看协议 revision：有交集就连，没有交集且 Host 在忙就报可重试的错误。启动失败报具体原因，不再是一句 `unavailable`。
+  - 约 60 个经 v1 分发器或 v1 客户端驱动的测试文件逐个归类，引擎和产品行为的覆盖不随 v1 丢失。
 
 ### 打印模式的落地细节
 
@@ -2651,6 +2692,13 @@ KodaX 在实例契约里给出检查清单，但不实现：
 - 删掉 ACP 的 `infer*` 猜测，以及 REPL 从文本里解析 diff 的逻辑。
 - 子路径从 19 个降到 6 个；embedder-guide（7436 行）拆成不超过 5 篇、每篇不超过 400 行的指南，再加一份生成的参考文档。
 - 不新建网关、launcher、中继、配额或审计子系统。生命周期、停止检查、凭证绑定、工具上限、Run 预算、各领域的回执都复用现有实现。
+
+2026-12-01 按 ADR-094 修订上面两条，并补两条：
+
+- `server.ts` 不是"拆成领域 handler"，而是 v2 handler 直接调用引擎，v1 的分发随 v1 删除。一个请求只解析一次、鉴权一次、错误映射一次。
+- 能力键不是降到"基线 + 不超过 12 个"，而是全部删除（现在 53 个，其中 27 个能触发 Host 替换）。一条连接一个 revision 已经说明双方能说什么（D9），启动器只看构建身份和 revision。
+- 有自己 home 的嵌入方不再需要独立进程、锁文件发现、token 和启动器（FEATURE_321）。
+- 契约测试经内存传输连真实的 Host，不依赖 socket。
 
 ## 11. 已确认的决策
 
@@ -2729,6 +2777,12 @@ KodaX 在实例契约里给出检查清单，但不实现：
     - ~~`initialize.methods` 对 service 列出了它不能调用的 `interaction.respond`（`connection.ts:166-168` 和 `access.ts:263-265` 不一致）。~~ 2026-11-23 落地：两边读同一张表（`access.ts` 的 `runtimeRoleRefusal`），v2 不再给 service 列这个方法，调用时报 `method_not_found`，和 Host 没有的方法一样；v1 仍报 `forbidden`。
     - ~~只写进文档：同一个 `instanceSecret` 被多个浏览器标签页共用时会互相顶掉，浏览器 SDK 本身不存它，所以只影响自己传它又持有租约的调用方；JWT 时钟偏差会让重连失败几次，每次重连都会取新凭证，能自己恢复。~~ 2026-11-23 写进 `public_docs/deployment/host.md`。时钟偏差那条核对后改了说法：Host 只查 `exp` 和 `nbf`，容差 30 秒；偏差超过容差时，同一个提供方新签的 token 偏得一样多，重连解决不了，文档改成要求两边时钟同步。
     - 不改：`learning.*` 不合并成一个 `learning.decide`（闭合的动作枚举加一项就要升 revision）；review 的三个入口不合并（Space 的授权方把它们当成不同的类别）；附件放开到图片以外推迟，v1 本身也不收，以后的做法是把文件复制进工作目录、把路径写进输入。
+14. 2026-12-01（ADR-094）待核实和待定的：
+    - 旧 slot 的重定向和线路上已弃用的 `profile` 字段是为旧版 Space（slot `coder`）留的。它们随不随 v1 删除，取决于最低支持的 Space 版本，由 owner 定。
+    - 访问表比对的结果还没有：哪些方法的 v2 平面比 v1 宽，要等 FEATURE_314 T01 的测试跑出来，再逐项由 owner 决定。
+    - 打包后的 `./runtime` 入口加载时是否会加载终端 UI（Ink、React）没有核实。Host 现在从 `@kodax-ai/repl` 的根入口取配置、Session 存储和命令注册表，这个入口也导出 UI。FEATURE_321 T09 要验证，加载了就给 Host 一条不经 UI 的导入路径。
+    - 进程内 Host 和嵌入方共用的进程级状态不逐个消除，只写进文档：`config.json` 投影的 `KODAX_*` 环境变量、provider 和工具注册表、LSP 服务、Windows 进程助手。不能接受的嵌入方用 stdio 子进程。
+    - 未经用户确认的命名和位置：`createKodaXHost` 放在 `./runtime`；`kodax host serve --stdio`；`spawnKodaXHostClient`。
 
 ## 13. 后续 Feature（不在 v2.0 范围）
 
@@ -2753,3 +2807,4 @@ KodaX 在实例契约里给出检查清单，但不实现：
   - FEATURE_307 到 FEATURE_311；
   - ADR-076 到 ADR-078；
   - Issue 412 到 423。
+- 2026-12-01 在 `KodaX-next-dev` 上登记：FEATURE_321、FEATURE_322、ADR-094。登记时两条分支的最大编号是 FEATURE_320 和 ADR-093（主线已全部并入 next-dev）。

@@ -20,14 +20,14 @@
 | Current Artifact SDK additions | Unified visual evidence SDK and format backends released in `v0.7.97-alpha.5`: nine public operations, PDF/image/SVG/DOCX evidence, local HTML/SMIL capture and same-Host PNG reads; [support and limits](ARTIFACT_SDK.md) |
 | Current development | `v0.7.97-rc.7` permission tiers — text tool writes to KodaX state are refused (Memory, live Host state), need the user one call at a time (credentials, `config.json`, Exec Policy, `extensions/`, `integrations/`, project `.kodax/`) or stay open (ADR-091); Full Access asks before shell commands nobody can undo and the model is told so (ADR-092); Edits and Plan permission decisions authorize the exact text write they admit, and `~` and temp aliases resolve once for the permission check and the file tools; A2A serving never holds Host startup (Issue 457, ADR-093); the Windows sandbox launch probe runs from the shell's folder (Issue 456) |
 | Visual harness implementation | P3/P4/P5/P6 implemented within declared scope and released in `v0.7.97-beta.5` through the next-dev integration; [final ID/receipt contract delivery](designs/visual-harness-id-contract-delivery-2026-10-30.md). P7 task-value evaluation concluded **mixed; net task-quality/token value unproven**, against optimized pre-visual 1826cc22; [final review and limits](designs/visual-harness-current-version-closure-2026-10-30.md). The 2026-10-29 plan's "not executed" state and old r3 single-response results are historical, not the current outcome. Historical default suite 18,094 passed / 0 failed; earlier failures and unlocated causes remain recorded; [mainline integration acceptance](designs/next-dev-integration-execution-2026-11-09.md). No new feature ID/version assigned |
-| Roadmap updated | `2026-11-30` — rc.7 prepared on top of the npm-published rc.6 with KodaX state write tiers (ADR-091), the Full Access ask before commands nobody can undo (ADR-092), Edits and Plan text write receipts and one-time tool path alias resolution, the supervised A2A serving that never holds Host startup (Issue 457, ADR-093), the Windows sandbox launch-probe repair (Issue 456) and 8.3 short-name TEMP paths; rc.6 published with the model-turn work budget, size-based image estimates, per-request oversized-frame errors and hashed Script call records; FEATURE_300 remains Planned; `2026-12-01` — rc.3 to rc.7 merged into `KodaX-next-dev`, which carries the unreleased SDK v2 work (FEATURE_312–316, 318), FEATURE_307 side chat and FEATURE_308 note memory |
+| Roadmap updated | `2026-11-30` — rc.7 prepared on top of the npm-published rc.6 with KodaX state write tiers (ADR-091), the Full Access ask before commands nobody can undo (ADR-092), Edits and Plan text write receipts and one-time tool path alias resolution, the supervised A2A serving that never holds Host startup (Issue 457, ADR-093), the Windows sandbox launch-probe repair (Issue 456) and 8.3 short-name TEMP paths; rc.6 published with the model-turn work budget, size-based image estimates, per-request oversized-frame errors and hashed Script call records; FEATURE_300 remains Planned; `2026-12-01` — rc.3 to rc.7 merged into `KodaX-next-dev`, which carries the unreleased SDK v2 work (FEATURE_312–316, 318), FEATURE_307 side chat and FEATURE_308 note memory; `2026-12-01` — ADR-094 sets the end state of the SDK v2 refactor (the Host is a library, the daemon is one of its shells): FEATURE_321 and FEATURE_322 registered, FEATURE_314 extended from the v1 wire to the v1 layer |
 | Artifact SDK | `2026-10-15` — complete preparation/evidence-read SDK and existing Host bridge shipped in `v0.7.97-alpha.5`; PDF/image/SVG, candidate DOCX, local HTML/SMIL backends; bundle acceptance requires prepared Chromium; [actual contract/support](ARTIFACT_SDK.md), [design](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) |
-| Total tracked features | `104` |
+| Total tracked features | `106` |
 | InProgress | `2` |
-| Planned | `24` |
+| Planned | `26` |
 | Completed | `72` |
 | Reviewed out of active roadmap | `6` (`108, 231, 232, 235, 238, 244`) |
-| Tracked feature IDs | `007, 030, 093, 105, 108, 113, 139, 174, 211, 221, 224, 225, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320` |
+| Tracked feature IDs | `007, 030, 093, 105, 108, 113, 139, 174, 211, 221, 224, 225, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322` |
 | Archive cutoff | Shipped / canceled / absorbed / shelved items through `v0.7.49` are archived. |
 
 ### 一览表
@@ -38,7 +38,8 @@
 | InProgress | 2 | `298, 225` | `298`: cross-platform/manual release verification pending. `225` remains the bounded cleanup. |
 | Planned, SDK v2 | 4 | `312, 313, 316, 319` | `312`, `313` and `316` are implemented on `KodaX-next-dev`, unreleased; they ship with the SDK v2 work. `319` starts after the v2 protocol work settles. `313`, including its stall limit, is built wholly on `KodaX-next-dev`; mainline adds nothing. |
 | Planned, 0.7.99 | 1 | `300` | Consolidate ordinary Git execution in coding; preserve specialized executors and share only the macOS platform check across layers. |
-| Planned, 0.7.100 | 1 | `314` | Remove Host protocol v1 (or in `v0.8.0` if that comes first); KodaX's own v1 callers move to v2 first. `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build. |
+| Planned, 0.7.100 | 2 | `314, 321` | `314`: remove Host protocol v1 as a layer (or in `v0.8.0` if that comes first); v2 handlers move onto the engine domain by domain and the launcher moves to v2 first. `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build. `321`: Host library with memory and stdio transports; additive, so it may ship earlier with the SDK v2 work. Design: [v0.7.100](features/v0.7.100.md), ADR-094. |
+| Planned, after v1 removal | 1 | `322` | Host package and engine file split; starts when v1 is deleted and `KodaX-next-dev` has merged into mainline. |
 | Planned, on demand | 1 | `315` | AG-UI adapter in front of the v2 Host; starts when a real AG-UI client needs it. |
 | Planned, 0.8.x | 11 | `278, 279, 282, 283, 285, 280, 309, 287, 288, 265, 105` | `v0.8.10` -> `v0.8.11` -> `v0.8.13` -> `v0.8.14` -> `v0.8.15` -> `v0.8.20` -> `v0.8.25` |
 | Planned, 0.9.x | 6 | `007, 030, 093, 113, 139, 262` | `v0.9.0` -> `v0.9.5` -> `v0.9.7` -> `v0.9.25` |
@@ -94,7 +95,7 @@
 | `v0.7.97` | `1` |
 | `v0.7.98` | `0` |
 | `v0.7.99` | `1` |
-| `v0.7.100` | `1` |
+| `v0.7.100` | `2` |
 | `v0.7.105` | `0` |
 | `v0.8.10` | `5` |
 | `v0.8.11` | `2` |
@@ -2731,7 +2732,9 @@ fixed GitHub binary archive sidecar omission before tagging.
 |---|---|---|---|---|---|
 | `312` | Stable Product History Identity | SDK / Session History | High | SDK v2 | [Addition](#2026-11-21-feature_312-addition) — Implemented on `KodaX-next-dev` 2026-11-21, unreleased |
 | `313` | Queryable Session Recovery State | SDK / Runtime Recovery | High | SDK v2 | [Addition](#2026-11-21-feature_313-addition) — Implemented on `KodaX-next-dev` 2026-11-21, unreleased; built wholly there |
-| `314` | Host Protocol v1 Removal | SDK / Host Protocol | High | `v0.7.100` | [Addition](#2026-11-22-feature_314-addition) — Planned; `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build |
+| `314` | Host Protocol v1 Removal | SDK / Host Protocol | High | `v0.7.100` | [v0.7.100](features/v0.7.100.md#feature_314-host-protocol-v1-removal) and [Addition](#2026-11-22-feature_314-addition) — Planned; scope extended 2026-12-01 to the v1 layer (ADR-094); `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build |
+| `321` | Host Library with Memory and Stdio Transports | SDK / Host | High | `v0.7.100` at the latest | [v0.7.100](features/v0.7.100.md#feature_321-host-library-with-memory-and-stdio-transports) — Planned; additive, may ship with the SDK v2 work (ADR-094) |
+| `322` | Host Package and Engine File Split | Internal / Refactor | Medium | After v1 removal | [Addition](#2026-12-01-feature_322-addition) — Planned; waits for the v1 deletion and the merge of `KodaX-next-dev` into mainline (ADR-094) |
 | `315` | AG-UI Adapter for the v2 Host | SDK / Host Protocol | Medium | On demand | [Addition](#2026-11-23-feature_315-addition) — Planned; waits for a real AG-UI client |
 | `316` | Prompt Cache Warming | LLM Cost / Runtime | High | SDK v2 | [Addition](#2026-11-23-feature_316-addition) — Implemented on `KodaX-next-dev` 2026-11-23, unreleased |
 | `319` | MCP Tool Call Progress | MCP / Host Protocol | Medium | After SDK v2 | [Addition](#2026-11-25-feature_319-addition) — Planned; starts after the v2 protocol work on `KodaX-next-dev` settles |
@@ -2755,6 +2758,80 @@ fixed GitHub binary archive sidecar omission before tagging.
 | `262` | npm 12 Install-Time Security + Trusted Publishing Migration | Internal / Supply Chain Security | High | `v0.9.0` | [v0.9.0](features/v0.9.0.md#feature_262-npm-12-install-time-security--trusted-publishing-migration) |
 
 ---
+
+## 2026-12-01 FEATURE_322 Addition
+
+- Status: Planned, no version. It starts when both hold: FEATURE_314 has
+  deleted v1, and `KodaX-next-dev` has merged into mainline. Decision:
+  ADR-094 item 10.
+- Why it waits: mainline changed `src/sdk-runtime.ts` 60 times in the last
+  30 days (measured 2026-12-01) and `KodaX-next-dev` merges mainline
+  regularly. Moved or split files would conflict on every merge. After the
+  v1 deletion there is also less to move.
+- Why at all: the engine is one 28,012-line file under root `src/`; the
+  Host imports the root index of `@kodax-ai/repl`, which also exports the
+  Ink UI, to reach config, Session storage, the command registry and
+  history helpers; `src/sdk-runtime.ts` and `src/runtime-daemon/` import
+  each other. None of this is checked by the build today.
+- Scope:
+  - The Host stops importing the `@kodax-ai/repl` root index. The config,
+    Session storage, command registry and history helpers it uses move to
+    where both sides can import them without the UI; `repl` re-exports
+    them.
+  - The engine, its support files, `runtime-daemon`, `host-protocol`,
+    `host-server`, `a2a` and the sandbox files move from root `src/` into
+    `packages/host`. It depends on `coding`, `agent` and `llm`. The
+    protocol contract and the client keep importing nothing from the
+    engine, so the browser entry stays small. Root `src/` keeps the CLI,
+    ACP and the SDK entry files.
+  - `sdk-runtime.ts` is split by service along its existing top-level
+    functions: Run service (4,268 lines), Session service (3,186),
+    assembly (1,686), event wrapper (1,061), persistence (962), event bus,
+    permission registry, actor registry, types. The Session service takes
+    about 30 positional parameters; it gets one `deps` object first, like
+    the Run service has.
+  - Build and test paths follow: `scripts/build-bundle.mjs`,
+    `scripts/sdk-entrypoints.mjs`, `tests/config/vitest.test-tiers.ts`,
+    `tsconfig.test.json`, `.github/workflows/ci.yml`, and
+    `tests/runtime-fixture.ts`, which 160 test files import.
+- Not in scope: any change to published subpaths, to `dist/` file names or
+  to the v2 contract. An embedder sees nothing. Reducing the subpaths from
+  20 is M3 item 6 of the v2 design record and stays separate.
+- Tickets are written when it starts, against the tree as it is after the
+  v1 deletion.
+- Follow-up when it lands: `CLAUDE.md` (Monorepo Structure), HLD §2 and DD
+  §3 name five workspace packages.
+
+## 2026-12-01 FEATURE_321 Addition
+
+- Status: Planned. Target `v0.7.100` at the latest; it is additive and may
+  ship earlier with the SDK v2 work. Decision: ADR-094 items 1–7. Design
+  block, spec and tickets:
+  [v0.7.100](features/v0.7.100.md#feature_321-host-library-with-memory-and-stdio-transports).
+- Source: the owner's 2026-12-01 review of what the daemon costs a third
+  party that embeds KodaX, and the decision to end the v2 refactor at the
+  best architecture instead of adding one small entry on top.
+- Why: the Host can only be had as a separate process. A program that owns
+  its home must still start `kodax host serve`, find it through lock, state
+  and token files and pass a launcher built for machines where clients of
+  several versions share one home.
+- Scope:
+  - `createKodaXHost({ home })` on the `./runtime` subpath builds the Host
+    in the calling process; `host.connect()` returns a `KodaXHostClient`
+    over a memory transport with the `owner` role.
+  - `kodax host serve --stdio` serves one owner connection on stdin and
+    stdout and exits when stdin ends; `spawnKodaXHostClient` on `./client`
+    starts it and returns the same client.
+  - `kodax host serve` becomes a shell over the same library: listeners
+    plus signals, exit, the log mirror and detached start.
+  - The lock record tells a launcher that the holder accepts no outside
+    connection, so it fails at once and names the holder.
+- Not in scope: a callback-style engine API; several Hosts in one process;
+  a listener API for embedders; helper wrappers over leases and
+  interactions.
+- Relation to FEATURE_314: independent after one shared prefactor (the
+  Host core that every transport attaches to). The memory transport does
+  not wait for v2 handlers to leave the v1 dispatcher.
 
 ## 2026-11-26 FEATURE_320 Addition
 
@@ -2934,8 +3011,9 @@ fixed GitHub binary archive sidecar omission before tagging.
     for the step above because v1 `initialize` carries no client version: while
     KodaX itself still opens v1, the warning would fire for current clients.
   - Delete the v1 dispatch and its tests, the v1 REPL adapters
-    (`src/cli-client-plane.ts`, `src/repl-learning-binding.ts`,
-    `tests/repl-v1-auto-mode-control.ts`) and the removal test.
+    (`src/cli-client-plane.ts`, `tests/repl-v1-auto-mode-control.ts`) and
+    the removal test. (`src/repl-learning-binding.ts`, listed here until
+    2026-12-01, no longer exists.)
   - CHANGELOG: the deprecation is announced under [Unreleased] now; the
     release that removes v1 lists it under Breaking.
 - Prerequisites found by the 2026-11-23 protocol review (the owner agreed):
@@ -2989,6 +3067,40 @@ fixed GitHub binary archive sidecar omission before tagging.
 - Risk: the window counts from the release that ships v2. If v2 ships after
   `v0.7.98`, fewer than two versions carry both protocols; recheck the line
   then.
+- Scope extension (2026-12-01, ADR-094 items 8 and 9): the feature removes
+  v1 as a layer, not only as a wire. Design block, spec and tickets:
+  [v0.7.100](features/v0.7.100.md#feature_314-host-protocol-v1-removal).
+  - Found 2026-12-01: v2 handlers still call 127 of the 178 v1 methods
+    through a per-connection v1 dispatcher. About 1,950 lines of
+    `src/runtime-daemon/server.ts` are v1 only, and about 1,700 are logic
+    v2 depends on (trusted Run binding, lease ownership, Session admission,
+    two security events). Deleting the wire alone would keep that layer.
+  - v2 handlers move onto the engine services domain by domain, before the
+    deletion line, while v1 keeps working. This replaces M3 items 3 and 4
+    of the v2 design record, which planned to drop the cases with v1.
+  - Access: each request passes the v2 table and then the v1 table, so the
+    rule in force is their intersection. The two are compared per method
+    and the result is written into the v2 table before the v1 check goes.
+    A method whose v2 plane is wider than its v1 plane would otherwise open
+    up without anyone deciding it.
+  - Three dependencies the earlier list missed: v2 error reasons such as
+    `revision_mismatch` are derived from v1 error data; the reverse bridge
+    emits v1-shaped notifications that `host-rpc.ts` translates; the engine
+    validates persisted pending inputs with the v1 `input.submit` schema.
+  - Launcher: capability keys go (53 keys, 27 can trigger a replacement).
+    The decision uses the build identity and the protocol revision. The
+    rules that protect processes and data stay. The launcher reports the
+    real reason a start failed instead of one generic `unavailable`.
+  - Tests: about 60 `sdk-client.*` and `sdk-runtime*` test files build a v1
+    dispatcher or client. Each is sorted before the deletion: v1 wire
+    behavior goes with v1, engine behavior drives the engine, product
+    behavior drives a v2 client over the memory transport of FEATURE_321.
+  - Leftovers: `acquireKodaXInlineOwner`, `setKodaXRuntimeOwnerMode` and
+    `enableKodaXDaemonOwner` in `src/sdk-runtime.ts` are on no published
+    entry (`tests/runtime-public-entry.test.ts` asserts that) and have no
+    production caller; they go with their tests. The legacy-slot redirect
+    and the deprecated `profile` field exist for older Space builds; the
+    owner names the oldest supported Space before they go.
 
 ## 2026-11-21 FEATURE_313 Addition
 

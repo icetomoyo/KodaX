@@ -697,11 +697,15 @@ Absent observers disable the channel; no new RPC, health probe, timer or owner s
 Client `ready` and REPL `onBeforeRender` are separate connection/display boundaries;
 see the [Client contract](CLIENT_CONTRACT.md#连接启动与所有权).
 
-`createKodaXRuntime()` defaults to an inline embedded runtime in the caller's
-process (the v0.7.96 Worker-hosted isolation form was removed in v0.7.97).
-`mode: 'daemon'` starts or attaches to a detached
-`kodax host serve` owner at the home's endpoint. Custom daemon
-endpoints are attach-only.
+`createKodaXRuntime()` accepts only `mode: 'daemon'`: it starts or attaches to
+a detached `kodax host serve` owner at the home's endpoint, and custom daemon
+endpoints are attach-only. Any other mode throws
+`RuntimeHostMigrationRequiredError`; private Runtime construction and the
+v0.7.96 Worker-hosted form were removed. The Host is assembled only in
+`src/cli/host-serve.ts`, through the internal `createKodaXHostRuntime()`.
+Planned, not built (ADR-094, FEATURE_321): a public `createKodaXHost({ home })`
+with a memory transport and `kodax host serve --stdio`; design in
+[v0.7.100](features/v0.7.100.md).
 
 **Host layout (ADR-075).** One Host serves each agent home (`homeDir` or
 `KODAX_HOME`). It always uses the slot `RUNTIME_HOST_SLOT = 'default'`

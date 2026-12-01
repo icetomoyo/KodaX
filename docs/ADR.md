@@ -9355,3 +9355,173 @@ by hand, because the tool that could fix it would not start.
 - **Keep the startup failure and only make recovery faster.** A busy port
   or a locked store would still block KodaX, and the user could not ask
   KodaX to fix it.
+
+## ADR-094: The Host Is a Library; the Daemon Is One of Its Shells
+
+**Status**: Direction accepted by the owner (2026-12-01) as the end state of
+the SDK v2 refactor. Not built. FEATURE_321 (Host library and private
+transports), FEATURE_314 (v1 layer removal, scope extended here) and
+FEATURE_322 (Host package) carry it. Items marked 未经用户确认 are design
+choices made while writing this record. Amends ADR-079: D1 gains two
+transports, and "v1 is then removed" means the layer, not only the wire.
+ADR-075 (one Host per `KODAX_HOME`) and the ADR-079 boundary (a single-user
+Host, the platform owns tenancy) are unchanged. Reverses one point of the
+2026-10-29 Unified Host SDK ownership cutover (FEATURE_298); see "Relation
+to the 2026-10-29 cutover" below. The owner accepted the direction before
+this relation was written down and has not confirmed it (未经用户确认).
+
+**Context**: the Host exists only as a separate process.
+
+- Its assembly lives in `src/cli/host-serve.ts`. `createKodaXHostRuntime` is
+  internal and `createKodaXRuntime` refuses every mode but `daemon`.
+- A program that wants Sessions, recovery and approvals must start
+  `kodax host serve`, find it through lock, state and token files, and pass
+  the launcher. The launcher has about 19 decision rows. Most came from
+  incidents on machines where clients of different versions share one home.
+  A program that owns its home pays for all of them and needs none.
+- The in-process entries (`runKodaX` and its family) carry none of the
+  Host's product contract, so they are not a substitute.
+
+The v2 work as registered would also leave three burdens in place
+(measured on `KodaX-next-dev` `3d89262d0`, 2026-12-01):
+
+- v2 handlers call the v1 dispatcher. 127 of the 178 v1 methods are still
+  called from `host-rpc.ts` and `host-view.ts`. Each request is parsed
+  twice and access-checked twice, and its error is mapped twice. FEATURE_314
+  as registered deletes the v1 wire and KodaX's v1 callers. About 1,700
+  lines of `server.ts` are logic v2 depends on: trusted Run binding, lease
+  ownership, Session admission and two security events.
+- The launcher decides whether to replace a Host from 53 versioned
+  capability keys. 27 of them can trigger a replacement.
+- The engine is one 28,012-line file under root `src/`. It imports the
+  terminal UI package's root index for config and Session storage. The
+  Host's composition root sits in the CLI directory.
+
+Three facts make a library Host cheap:
+
+- The engine, `runtime-daemon`, `host-protocol` and `host-server` contain no
+  `process.exit`, no signal handler and no `console` call. Those are all in
+  `src/cli/host-serve.ts`.
+- Both ends already have a transport-neutral seam: a server peer that takes
+  `send`, `disconnect` and `congested`, and a client that takes a dial
+  function. Tests pair them in memory today.
+- The v2 contract already has what an embedder needs: leases for
+  credentials and Host Tools, interactions for approvals, and views.
+
+Peers (read 2026-12-01): codex serves one app-server protocol over stdio
+and in-process connections and keeps its daemon in a separate crate; pi
+offers an in-process SDK and an `rpc` mode over stdio. Neither makes a
+shared machine-wide process the only way in.
+
+**Relation to the 2026-10-29 cutover**: FEATURE_298 retired public
+in-process ownership one month earlier. Its record says the public Runtime
+facade "cannot construct an owner in the calling process", and
+`tests/runtime-public-entry.test.ts` holds that line. Item 1 below reverses
+that sentence. It keeps the reasons behind it:
+
+| What the cutover removed, and why | What this decision does |
+|---|---|
+| A second kind of owner with its own lock kind, and a per-profile switch between inline and daemon. An old embedder could skip the ownership files, so a missing lock proved nothing. | One kind of owner. The in-process Host is the same code as the daemon's and takes the same two locks. There is no mode switch and no owner policy to flip. |
+| The embedded Runtime object as a public API, with caller functions injected into it. That had no cross-process equivalent. | The embedder gets a `KodaXHostClient` and nothing else. Credentials and Host Tools go through leases, as they do across a process boundary. |
+| Falling back to an in-memory owner when the shared Host could not be reached. | No fallback. `ensureKodaXHostClient` never builds a Host in the caller. An embedder chooses the in-process Host explicitly, with a home it names. |
+
+What changes is one thing: a caller may be the process that hosts the single
+owner of a home. The leftover inline switches
+(`acquireKodaXInlineOwner`, `setKodaXRuntimeOwnerMode`,
+`enableKodaXDaemonOwner`) are not brought back; FEATURE_314 deletes them.
+
+**Decision**:
+
+1. **The Host is a library.** `createKodaXHost({ home })` builds the engine,
+   the v2 handlers and the shared collaborators in the calling process,
+   takes the home's locks and returns a handle. It installs no signal
+   handler, never ends the process and leaves stdout and stderr alone. It
+   is exported from the existing `./runtime` subpath; no subpath is added
+   (未经用户确认).
+2. **One contract and one client.** Every consumer uses `KodaXHostClient`
+   over protocol v2. Four transports carry the same text frames: memory,
+   stdio, IPC, and WebSocket with its HTTP fallback. Engine services stay
+   internal. There is no second public API with its own callbacks.
+3. **The daemon is a shell.** `kodax host serve` is the library plus the
+   IPC and network listeners plus the process concerns: signals, exit, the
+   log mirror, detached start, the Windows Job, orphan exit, and A2A
+   serving on the network listener.
+4. **A private Host needs no discovery.** Over memory and stdio the
+   transport proves the `owner` role: no token, no endpoint file, no
+   launcher. The Host lives as long as its creator. `kodax host serve
+   --stdio` serves one connection on stdin and stdout and exits when stdin
+   ends (未经用户确认: the flag name and `spawnKodaXHostClient`).
+5. **One Host per process.** The data root is a process-wide value by
+   design, and the provider-key source has one slot. A second
+   `createKodaXHost` in the same process is refused. A program that needs
+   several Hosts starts one stdio child per home, or lets its platform
+   provision them (ADR-079).
+6. **What an in-process Host shares is stated.** It shares the process with
+   its embedder: the `KODAX_*` environment projection of `config.json`, the
+   provider and tool registries, and the LSP service. `close()` undoes what
+   the Host installed. An embedder that cannot share these uses the stdio
+   child.
+7. **The single writer rule holds for private Hosts.** They take the same
+   locks. The lock record says the holder accepts no outside connection, so
+   a launcher on the same home fails at once and names the holder, instead
+   of waiting for an endpoint that will not appear.
+8. **v1 is removed as a layer.** v2 handlers call the engine services
+   directly. The move goes domain by domain while v1 still works, and the
+   v1 dispatcher, schema table and client are deleted at the FEATURE_314
+   line. The access rule in force today is the intersection of the v1 and
+   v2 tables. It is proven per method and written into the v2 table before
+   the v1 check is removed.
+9. **The launcher decides from build identity and protocol revision.**
+   Capability keys go with v1. The rules that protect processes and data
+   stay: startup lock, single writer, owner identity, idle-only
+   replacement, never killing a process. The launcher becomes a v2 client
+   and reports why a start failed.
+10. **Packaging follows the deletion.** After v1 is gone and the two
+    branches are one line, the engine and Host move to `packages/host`,
+    which depends on `coding`, `agent` and `llm` and not on `repl`. The
+    engine file is split by service. This replaces the HLD statement that
+    the Host is "a root package facade, not a fifth workspace package".
+
+**Consequences**:
+
+- An embedder with its own home gets Sessions, recovery, approvals and
+  views with one call and no second process. A program that wants process
+  isolation, or several Hosts, gets them through stdio without lock, token
+  or launcher handling.
+- Space, the CLI and A2A keep sharing `~/.kodax` through the daemon.
+  Nothing changes for them except a simpler launcher.
+- The memory transport is the test seam. The same scenarios run over
+  memory, stdio and IPC.
+- An in-process Host on `~/.kodax` locks the CLI and Space out until it
+  closes. Embedders are told to use a home of their own.
+- Text frames are encoded and parsed even in memory. That cost is small
+  next to a model request, and it keeps one codec and one set of limits.
+- Moving a domain off the v1 dispatcher changes `host-rpc.ts` on
+  `KodaX-next-dev` while mainline still edits `server.ts`. v1 cases are
+  left as they are, or reduced to a call into an extracted function, so
+  merges stay mechanical.
+- `CLAUDE.md`, HLD §2 and DD §3 describe four workspace packages. They
+  change when FEATURE_322 lands, not before.
+
+**Rejected alternatives**:
+
+- **Remove the daemon.** Space, the CLI, ACP and A2A share one home, and
+  remote deployments need a listening Host. A single writer for that home
+  has to live somewhere.
+- **A second public engine API with plain callbacks** (`resolveCredential`,
+  `approveTool`, `customTools`, `onEvent`). It republishes the runtime
+  object that v1 remoted, and every feature would then be built twice. The
+  v2 client already covers each callback: leases, interactions and views.
+- **Several Hosts in one process.** The data root is read at about 100 call
+  sites and frozen into constants at import. ADR-079 already rejected
+  in-process tenancy.
+- **Collapse v2 onto the engine in the commit that deletes v1.** 127
+  methods and the security logic behind them would move at once, with the
+  v1 access check disappearing in the same change.
+- **Move the packages or split the engine file now.** Mainline changed
+  `sdk-runtime.ts` 60 times in the last 30 days. Every merge into
+  `KodaX-next-dev` would conflict on moved files.
+- **Carry capability negotiation into v2.** One `revision` per connection
+  already says what both sides speak (ADR-079 D9).
+- **Pass objects instead of text frames in memory.** It adds a second codec
+  path that only the embedded case would exercise.
