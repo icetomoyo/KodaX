@@ -109,23 +109,19 @@ describe('rendered Worker contract for reduced tool sets', () => {
         ],
         "none": [
           "context-trust:contract",
-          "parallel-work:capability",
           "plan-first:guidance",
           "scope-commitment:guidance",
           "mutation-discipline:guidance",
           "repo-intelligence-tools:capability",
-          "agent-collaboration:capability",
           "execution-guidance:guidance",
           "termination:contract",
         ],
         "readOnly": [
           "context-trust:contract",
-          "parallel-work:capability",
           "plan-first:guidance",
           "scope-commitment:guidance",
           "mutation-discipline:guidance",
           "repo-intelligence-tools:capability",
-          "agent-collaboration:capability",
           "execution-guidance:guidance",
           "termination:contract",
         ],
@@ -171,8 +167,10 @@ describe('rendered Worker with an application prompt spec', () => {
     expect(stable).toContain('Use sub-agents when parallel work would materially improve speed or quality.');
     expect(buildWorkerStableInstructions(['read', 'grep', 'spawn_agent', 'wait_agent'], true)).toContain('PARALLEL-FIRST COLLABORATION');
     const solo = buildWorkerStableInstructions(['read', 'grep'], true);
-    expect(solo).toContain('Delegation is unavailable in this run');
-    expect(solo).not.toContain('PARALLEL-FIRST');
+    // Without spawn_agent the dispatch rules go with the tool; nothing forbids a host's own delegation tools.
+    for (const absent of ['PARALLEL-FIRST', 'Delegation is unavailable', 'AGENT COLLABORATION', 'REPO INTELLIGENCE TOOLS']) {
+      expect(solo).not.toContain(absent);
+    }
   });
 });
 

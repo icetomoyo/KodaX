@@ -153,6 +153,7 @@
     "tests/f311-sdk-default-root.eval.ts",
     "tests/f311-runkodax-root.eval.ts",
     "tests/f311-omit-parallel.eval.ts",
+    "tests/issue-458-host-delegation.eval.ts",
     "tests/skill-creator-trigger.test.ts"
   ],
   "exclude": ["node_modules", "dist"]

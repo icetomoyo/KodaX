@@ -86,7 +86,7 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
           try {
           if(!tools.some(t=>t.name==='todo_update')) { const e=Error('Auxiliary request outside fixture');e.name='AbortError';throw e; }
           if(tools.some(t=>t.name==='spawn_agent')) assert.match(system,/TRUST AND SCOPE/);
-          else assert.match(system,/LOCAL EXECUTION: Delegation is unavailable/);
+          else assert.doesNotMatch(system,/Delegation is unavailable|PARALLEL-FIRST/);
           assert.match(system,/MUTATION DISCIPLINE:/);
           if(workMode!=='script') {
             nativeCalls++;

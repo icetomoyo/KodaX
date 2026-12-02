@@ -34,7 +34,7 @@ describe('buildWorkerInstructions', () => {
   });
   it('teaches direct local lookup without steering back to the retired default search entry', () => {
     const output = buildWorkerInstructions(baseDecision, undefined, false, undefined,
-      ['grep', 'glob', 'read', 'code_search', 'todo_create', 'todo_update', 'todo_list', 'spawn_agent', 'wait_agent']);
+      ['grep', 'glob', 'read', 'code_search', 'module_context', 'todo_create', 'todo_update', 'todo_list', 'spawn_agent', 'wait_agent']);
     expect(output).toContain('Prefer grep/glob for local content/path lookup.');
     expect(output).not.toContain('`code_search`');
     expect(output).toContain('PLAN-FIRST GUIDANCE:');
@@ -266,7 +266,8 @@ describe('buildWorkerInstructions', () => {
       reviewTarget: 'general',
     }, ['read', 'grep']);
 
-    expect(output).toContain('Delegation is unavailable in this run');
+    expect(output).toContain('Review the independent modules or failure axes one after another');
+    expect(output).not.toContain('Delegation is unavailable');
     expect(output).toContain('Stay inside the repository or module scope the user named');
     expect(output).not.toContain('read-only Agents');
   });

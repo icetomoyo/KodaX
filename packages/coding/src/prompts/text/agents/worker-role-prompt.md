@@ -6,7 +6,7 @@ Use `run_workflow` only when the user explicitly requests a Workflow or names a 
 - When a task has more independent tracks than free child slots, say which ones you keep, so the plan you describe matches the Agents that actually run.
 
 <!-- @key worker.review-breadth.local -->
-- Delegation is unavailable in this run, so review the independent modules or failure axes one after another yourself.
+- Review the independent modules or failure axes one after another.
 - Own the cross-cutting synthesis and final verification. When the review needs an independent check you cannot get here, say so in the report.
 
 <!-- @key worker.review-breadth.scope -->
@@ -169,9 +169,6 @@ Answer directly when general knowledge covers the question. Check the workspace 
 
 <!-- @key worker.limited-termination.summary -->
 - End with a brief text-only summary of the completed result, changes, and caveats, or the concrete blocker if you cannot proceed. No tool call is needed to terminate.
-
-<!-- @key worker.local-execution -->
-LOCAL EXECUTION: Delegation is unavailable in this run. Perform the requested work locally, preserve scope, and own synthesis and verification.
 
 <!-- @key worker.parallel-first -->
 PARALLEL-FIRST COLLABORATION:

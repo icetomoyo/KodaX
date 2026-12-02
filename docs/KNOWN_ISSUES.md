@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-11-30_
+_Last Updated: 2026-12-02_
 
 ---
 
@@ -46,6 +46,75 @@ This predates the child contract projection; the eval uses raw per-call usage,
 not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
+
+## Issue 458: An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools
+
+- Priority: High
+- Status: Resolved
+- Introduced: `9055a4c17` (Worker guidance trimmed by capability, `v0.7.97-alpha.11`)
+- Created / Resolved: 2026-12-02 / 2026-12-02
+- Fixed: unreleased (after `v0.7.97-rc.7`)
+- Reported by: an SDK embedder (an Agent-mode team bot on `v0.7.97-rc.7`)
+
+### Original Problem
+
+The app runs `runManagedTask` with `workMode: 'agent'`,
+`workModePolicy: 'intersect'`, `prompt: { kodaxGuidance: 'omit' }` and
+`excludeTools` listing `spawn_agent` and the other child-Agent tools. It
+offers its own tools that hand work to teammate bots. The model refused to
+call them.
+
+Excluding `spawn_agent` moves the Worker to the limited prompt sections.
+Those sections rendered three blocks the tools no longer backed:
+
+- `LOCAL EXECUTION: Delegation is unavailable in this run. Perform the
+  requested work locally...`. It is tagged `capability`, so
+  `kodaxGuidance: 'omit'` keeps it, and it reads as a ban on any delegation.
+- `AGENT COLLABORATION (available capability)` with rules for integrating
+  child Agent summaries, rendered even when no child-Agent tool exists.
+- `REPO INTELLIGENCE TOOLS:` with review-scope lines, rendered even when no
+  repository tool exists.
+
+The embedder guide says excluding a tool removes its rules, so the prompt
+broke the documented contract.
+
+### Resolution
+
+- The parallel-work block renders only when `spawn_agent` is offered.
+  Without it nothing is said about delegation; an app's own tools teach
+  themselves. The `worker.local-execution` text is deleted, and the
+  local review-breadth line no longer says delegation is unavailable.
+- AGENT COLLABORATION renders only when at least one child-Agent tool is
+  offered. The full collaboration block needs all of them.
+- Without a repository tool the review-scope lines stay, under the heading
+  `REVIEW SCOPE:` instead of `REPO INTELLIGENCE TOOLS:`.
+- Full KodaX roots that keep the Agent and repository tools get the same
+  bytes as before.
+- Not changed: `Current permission mode: full-access` stays in the prompt
+  when the host resolves that mode, because the mode really skips the shell
+  sandbox and allows external writes. A host that approves each call itself
+  should report its real mode, or none.
+
+Files changed: `packages/coding/src/agents/worker-role-prompt.ts`,
+`packages/coding/src/prompts/text/agents/worker-role-prompt.md`,
+`packages/coding/src/prompts/static-text.json`.
+
+Tests: `role-prompt-capabilities.test.ts` runs an Agent-mode app Run with
+the child-Agent tools excluded and checks that the first system prompt keeps
+the persona and has none of the three blocks. The reduced-tool snapshots in
+`packages/coding/src/prompts/expected/` show the removed text.
+
+Prompt eval (`tests/issue-458-host-delegation.eval.ts`, 2026-12-02): blind
+A/B on real Runtime captures of the app root, glm-5.3-flash, deepseek-flash
+and kimi-for-coding, 2 samples per arm, 24 calls, $0.014. With a
+`delegate_to_bot` tool and a request to hand README review to a teammate,
+the old prompt made kimi refuse once ("delegation is unavailable in this
+run") and review README itself, and made glm argue with the line in its
+reasoning before delegating. The new prompt never refused. deepseek tied.
+A broad review with no delegation tool tied on every model: each arm
+started with `git diff`, and none claimed helpers. Recommendation: ship.
+
+---
 
 ## Issue 457: Host-owned A2A serving holds KodaX at "Initializing Agent connections" until startup times out
 
@@ -5579,6 +5648,7 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 458 | High | Resolved | An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools | `9055a4c17` (Worker guidance trimmed by capability) | unreleased (after `v0.7.97-rc.7`) | 2026-12-02 | 2026-12-02 |
 | 457 | High | Resolved | Host-owned A2A serving holds KodaX at "Initializing Agent connections" until startup times out | FEATURE_298 T21 (A2A serving inside the Host) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
 | 456 | High | Resolved | The Windows sandbox launch probe fails in the Host's cwd, so a ready sandbox reports setup required and every retry asks for UAC | explicit execution doctor (`doctorSandboxExecution`) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
 | 454 | Medium | Resolved | Inline base64 images in Script tool calls are stored in the session file several times | Script cell records | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
@@ -21381,6 +21451,12 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-02: Issue 458
+
+- A Worker without `spawn_agent` no longer says delegation is unavailable,
+  and the Agent collaboration and repository-tool blocks render only with
+  their tools, so an app's own delegation tools are used.
 
 ### 2026-11-30: Issue 457
 

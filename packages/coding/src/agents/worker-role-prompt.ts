@@ -123,13 +123,21 @@ interface WorkerSectionDefinition {
   readonly render: (tools: WorkerTools) => string | undefined;
 }
 
+// Tools the REPO INTELLIGENCE lines teach; without one of them the block may not claim that heading.
+const REPO_GUIDED_TOOLS = ['relationship_scan', 'module_context', 'symbol_context', 'impact_estimate', 'process_context',
+  'repo_overview', 'changed_scope', 'changed_diff', 'changed_diff_bundle', 'semantic_lookup',
+  'lsp_workspace_symbols', 'lsp_implementation', 'lsp_incoming_calls', 'lsp_outgoing_calls'];
+
+// Tools that start, steer or read child Agents; the integration rules apply only with one of them.
+const AGENT_CONTROL_TOOLS = ['spawn_agent', 'wait_agent', 'send_message', 'followup_task', 'list_agents', 'agent_output', 'interrupt_agent'];
+
 function workerTools(names: readonly string[] | undefined, omitGuidance: boolean): WorkerTools {
   const has = (name: string): boolean => names === undefined || names.includes(name);
   return {
     names,
     has,
     fullTodo: ['todo_create', 'todo_update', 'todo_list', 'wait_agent'].every(has),
-    fullCollaboration: ['spawn_agent', 'wait_agent', 'send_message', 'followup_task', 'list_agents', 'agent_output', 'interrupt_agent'].every(has),
+    fullCollaboration: AGENT_CONTROL_TOOLS.every(has),
     omitGuidance,
   };
 }
@@ -200,7 +208,7 @@ function renderMutationDiscipline(tools: WorkerTools): string {
   ]);
 }
 
-function renderCollaboration(tools: WorkerTools): string {
+function renderCollaboration(tools: WorkerTools): string | undefined {
   if (!tools.fullCollaboration) return renderLimitedCollaboration(tools);
   return block('AGENT COLLABORATION:', [
     staticText("worker.collaboration.rules"),
@@ -218,7 +226,7 @@ function renderCollaboration(tools: WorkerTools): string {
   ]);
 }
 
-function renderRepoIntelligenceTools(tools: WorkerTools): string {
+function renderRepoIntelligenceTools(tools: WorkerTools): string | undefined {
   const hasTool = tools.has;
   const diffTool = hasTool('changed_diff') ? 'changed_diff'
     : hasTool('changed_diff_bundle') ? 'changed_diff_bundle' : undefined;
@@ -229,7 +237,8 @@ function renderRepoIntelligenceTools(tools: WorkerTools): string {
   // Capsule and pull-tool fallback lines only make sense when a pull-tool is on the menu.
   const hasRepoPullTool = ['relationship_scan', 'module_context', 'symbol_context', 'impact_estimate',
     'process_context', 'repo_overview', 'changed_scope'].some(hasTool);
-  return block('REPO INTELLIGENCE TOOLS:', [
+  // Without a repository tool the review-scope lines stay, under a heading that names no tools.
+  return block(REPO_GUIDED_TOOLS.some(hasTool) ? 'REPO INTELLIGENCE TOOLS:' : 'REVIEW SCOPE:', [
     // Stated where the procedures live: weak models followed the changed_scope / `bash git`
     // steps below instead of a matching review or Git Skill named only in the catalog.
     hasTool('skill')
@@ -284,8 +293,9 @@ function renderLimitedPlan(tools: WorkerTools): string {
   ]);
 }
 
-function renderLimitedCollaboration(tools: WorkerTools): string {
+function renderLimitedCollaboration(tools: WorkerTools): string | undefined {
   const hasTool = tools.has;
+  if (!AGENT_CONTROL_TOOLS.some(hasTool)) return undefined;
   return block('AGENT COLLABORATION (available capability):', [
     hasTool('spawn_agent')
       ? staticText("worker.limited-collaboration.spawn") : undefined,
@@ -365,7 +375,8 @@ const FULL_WORKER_SECTIONS: readonly WorkerSectionDefinition[] = [
 // A limited tool set gets these blocks, worded for the tools it actually has.
 const WORKER_SECTIONS: readonly WorkerSectionDefinition[] = [
   { id: 'context-trust', tag: 'contract', render: () => block('MANAGED RUN CONTEXT TRUST:', [staticText("worker.context-trust")]) },
-  { id: 'parallel-work', tag: 'capability', render: tools => tools.has('spawn_agent') ? staticText("worker.parallel-first") : staticText("worker.local-execution") },
+  // Without spawn_agent the block is absent, not a ban: an embedder may offer its own delegation tools.
+  { id: 'parallel-work', tag: 'capability', render: tools => tools.has('spawn_agent') ? staticText("worker.parallel-first") : undefined },
   { id: 'plan-first', tag: 'guidance', render: renderPlanFirst },
   { id: 'plan-list-hygiene', tag: 'guidance', render: renderPlanListHygiene },
   { id: 'scope-commitment', tag: 'guidance', render: renderScopeCommitment },
