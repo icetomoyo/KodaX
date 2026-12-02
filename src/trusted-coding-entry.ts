@@ -4,7 +4,6 @@ import {
   allowAll,
   assertTrustedTextMutationPolicy,
   detectCatastrophicShellCommand,
-  isAgentHomeHostLoadedTarget,
   isAlwaysConfirmPath,
   isUserOwnedKodaXStatePath,
   isPlanModeAllowedPath,
@@ -70,16 +69,16 @@ function withDirectTextApprovals<TOptions extends KodaXOptions>(
     const target = textTarget(name, input);
     return target === undefined ? undefined : agentHomeWriteRefusal(target, executionCwd);
   };
-  // KodaX state only the user may approve. Full Access writes it directly,
-  // except code the Host loads; Plan refuses it through its own policy.
+  // KodaX state only the user may approve. Full Access writes it directly;
+  // Plan refuses it through its own policy.
   const needsUserApproval = (name: string, input: Record<string, unknown>): boolean => {
     const target = textTarget(name, input);
     if (target === undefined) return false;
     const mode = options.context?.resolveShellPermissionMode?.();
-    if (mode === 'full-access') return isAgentHomeHostLoadedTarget(target, executionCwd);
+    if (mode === 'full-access') return false;
     return mode !== 'plan' && isUserOwnedKodaXStatePath(target, workspaceRoot);
   };
-  // Full Access still needs the user for a command nobody can undo.
+  // Full Access still needs the user before deleting an important folder.
   const catastrophicCommand = (name: string, input: Record<string, unknown>): string | undefined => (
     name === 'bash' && typeof input.command === 'string'
       && options.context?.resolveShellPermissionMode?.() === 'full-access'

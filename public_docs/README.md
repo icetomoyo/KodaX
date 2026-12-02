@@ -6,7 +6,7 @@ This development tree implements the unified Product Client contract under
 FEATURE_298/299/301/303/304/305/306. The package version is `0.7.97-rc.7`;
 `v0.7.96` remains the last stable release. `v0.7.97-rc.7` sorts text tool
 writes to KodaX state into refused, user-approved and open tiers (ADR-091),
-asks under Full Access before a shell command nobody can undo (ADR-092),
+asks under Full Access only before deleting an important folder (ADR-092),
 lets Edits and Plan permission decisions authorize the exact text write
 they admit, and resolves `~` and temp aliases once for the permission check
 and the file tools; A2A serving no longer holds Host startup, and its

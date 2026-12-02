@@ -204,6 +204,15 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Full Access asks only before deleting an important folder (ADR-092,
+  narrowed): recursive deletion of the filesystem or a drive root, a top-level
+  folder of a drive or of the home directory, the home directory, or the
+  project root or an ancestor, and a glob such as `rm *` that selects
+  everything in one of them, with or without `-r`. `mkfs`, `dd` to a device,
+  fork bombs and deeper deletions outside the project no longer ask.
+- Full Access writes `extensions/` and `integrations/` directly without
+  asking (ADR-091, amended). Edits and Auto still ask the user, one call at a
+  time.
 - Interactive `kodax` (Ink and classic), print mode (`-p`), the `-r` lookup
   and `-s list` now run on the Host over the v2 protocol, on one connection.
   `kodax acp` runs on the Host over v2 too. Before `kodax a2a` changes the
@@ -328,6 +337,12 @@ All notable changes to this project will be documented in this file.
   error data and its message, and the Host log records the same id with the
   original error, the method, the request id and the connection's subject.
   `view.closed` for an internal failure carries it too.
+- A short provider API key (such as `1` or `a`) no longer splits a streamed
+  reply into one message per token. Credential redaction in the session view
+  rewrote generated ids that happened to contain the key, so every delta
+  started a new item and the uncommitted prefixes stayed in history. The
+  session view now redacts content only and keeps item, output, input, run,
+  request and tool-call ids intact.
 
 ---
 

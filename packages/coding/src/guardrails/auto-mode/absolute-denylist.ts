@@ -594,60 +594,80 @@ function checkUserKodaxBashWrite(
   return MISS;
 }
 
-// ============== Catastrophic commands (Full Access asks first) ==============
+// ============== Destructive deletion (Full Access asks first) ==============
 
 const GLOB_SEGMENT = /[*?[\]{}]/;
 const SELECTS_EVERYTHING = /^[.*]*\*[.*]*$/;
 const HOME_VARIABLE = /^(?:\$HOME|\$\{HOME\}|\$env:USERPROFILE|%USERPROFILE%)(?=$|[\\/])/i;
 
-function strictlyInside(target: string, directory: string): boolean {
-  return isPathInsideDirectory(target, directory) && !isPathInsideDirectory(directory, target);
+function samePath(left: string, right: string): boolean {
+  return isPathInsideDirectory(left, right) && isPathInsideDirectory(right, left);
 }
 
 /**
- * Whether a recursive removal of `target` destroys more than disposable work:
- * the project root, an ancestor, the home or a drive root, everything in the
- * project, or anything outside the project. System temp stays disposable.
+ * A folder whose loss nobody can undo: a drive root or its direct child, the
+ * home directory or its direct child, or the project root or an ancestor.
  */
-function removalIsCatastrophic(target: string, projectRoot: string, executionCwd: string): boolean {
+function isImportantFolder(directory: string, projectRoot: string): boolean {
+  const home = os.homedir();
+  const parent = path.dirname(directory);
+  return samePath(parent, path.parse(directory).root)
+    || samePath(parent, home)
+    || isPathInsideDirectory(home, directory)
+    || isPathInsideDirectory(projectRoot, directory);
+}
+
+/** The deletion target as an absolute path, or undefined when a variable hides it. */
+function resolveDeletionTarget(target: string, executionCwd: string): string | undefined {
   const expanded = target.replace(HOME_VARIABLE, os.homedir());
   // Another variable's value is unknown here; ordinary scripts use them for build dirs.
-  if (expanded.includes('$') || expanded.includes('%')) return false;
-  const resolved = resolveExecutionPath(expanded, executionCwd);
-  const temp = os.tmpdir();
-  // Removing a whole directory, or everything in it.
-  const destroysDirectory = (directory: string): boolean => isPathInsideDirectory(projectRoot, directory)
-    || (!strictlyInside(directory, projectRoot) && !strictlyInside(directory, temp));
+  if (expanded.includes('$') || expanded.includes('%')) return undefined;
+  return resolveExecutionPath(expanded, executionCwd);
+}
+
+/**
+ * The folder a glob empties when it selects everything in it (`*`, `./*`,
+ * `dir/**`), or undefined for a narrower pattern such as `*.log` or
+ * `pkg-*` + `/dist` and for a plain path.
+ */
+function folderEmptiedByGlob(resolved: string): string | undefined {
   const parsed = path.parse(resolved);
   const segments = resolved.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
   const firstGlob = segments.findIndex((segment) => GLOB_SEGMENT.test(segment));
-  if (firstGlob < 0) return destroysDirectory(resolved);
-  const staticRoot = path.join(parsed.root, ...segments.slice(0, firstGlob));
-  const selectsEverything = firstGlob < segments.length - 1 || SELECTS_EVERYTHING.test(segments[firstGlob]!);
-  if (selectsEverything) return destroysDirectory(staticRoot);
-  // A narrower pattern such as `*.log` is routine inside the project or temp.
-  return !isPathInsideDirectory(staticRoot, projectRoot) && !isPathInsideDirectory(staticRoot, temp);
+  if (firstGlob < 0) return undefined;
+  const selectsEverything = segments.slice(firstGlob).every((segment) => SELECTS_EVERYTHING.test(segment));
+  return selectsEverything ? path.join(parsed.root, ...segments.slice(0, firstGlob)) : undefined;
 }
 
 /**
- * The reason a shell command can do damage nobody can undo, or undefined.
- * Full Access asks the user before running one. The list stays narrow so
- * routine cleanup such as `rm -rf node_modules` never asks.
+ * Why a shell command deletes something nobody can undo, or undefined.
+ * Full Access asks the user before running one. Only two deletions count:
+ * removing an important folder recursively, and a glob that empties one
+ * (`rm *` in the project root counts even without `-r`). Routine cleanup such
+ * as `rm -rf node_modules`, `rm -rf ./dist/*` or `rm *.log` never asks.
  */
 export function detectCatastrophicShellCommand(
   command: string,
   projectRoot: string,
   executionCwd = projectRoot,
 ): string | undefined {
-  for (const check of [checkRmRfRoot, checkMkfsOrFormat, checkDdDiskWrite, checkForkBomb]) {
-    const result = check(command);
-    if (result.denied) return result.reason;
+  const rmRoot = checkRmRfRoot(command);
+  if (rmRoot.denied) return rmRoot.reason;
+  for (const target of recursiveRemovalTargets(command)) {
+    const resolved = resolveDeletionTarget(target, executionCwd);
+    if (resolved === undefined || GLOB_SEGMENT.test(target)) continue;
+    if (isImportantFolder(resolved, projectRoot)) {
+      return `Recursive deletion of \`${target}\` removes the project, the home directory or a top-level folder, and cannot be undone.`;
+    }
   }
-  const target = recursiveRemovalTargets(command)
-    .find((candidate) => removalIsCatastrophic(candidate, projectRoot, executionCwd));
-  return target === undefined
-    ? undefined
-    : `Recursive deletion of \`${target}\` reaches the project root, the home directory or files outside the project, and cannot be undone.`;
+  for (const target of [...recursiveRemovalTargets(command), ...powerShellRemovalTargets(command)]) {
+    const resolved = resolveDeletionTarget(target, executionCwd);
+    const emptied = resolved === undefined ? undefined : folderEmptiedByGlob(resolved);
+    if (emptied !== undefined && isImportantFolder(emptied, projectRoot)) {
+      return `Deleting \`${target}\` empties the project, the home directory or a top-level folder, and cannot be undone.`;
+    }
+  }
+  return undefined;
 }
 
 // ============== Public entrypoint ==============

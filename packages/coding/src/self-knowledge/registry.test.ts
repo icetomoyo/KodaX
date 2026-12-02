@@ -291,8 +291,8 @@ describe('FEATURE_218 manual registry', () => {
     const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
 
     expect(topic('permissions')).toContain("A text tool write to KodaX's own state sorts the same way in every mode");
-    expect(topic('permissions')).toContain('Full Access writes directly except `extensions/` and `integrations/`');
-    expect(topic('permissions')).toContain('a shell command nobody can undo asks first');
+    expect(topic('permissions')).toContain('Full Access writes directly, and Plan');
+    expect(topic('permissions')).toContain('only deleting an important folder asks first');
     expect(topic('permissions')).not.toContain('no sandbox or approval prompt');
     expect(topic('config')).toContain('needs the user in Edits and Auto and is refused in Plan');
     expect(topic('memory')).toContain('Text tools cannot write Memory files in any mode');

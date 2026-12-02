@@ -217,7 +217,7 @@ Four permission modes. Switch in the REPL with `/mode` (or Shift-Tab); set the d
 /mode plan          # Propose only — no file changes without approval
 /mode accept-edits  # File edits auto-approved, shell commands need approval
 /mode auto          # Auto-approve safe commands via LLM review
-/mode full-access   # Asks only before commands nobody can undo (CI / trusted environments)
+/mode full-access   # Asks only before deleting important folders (CI / trusted environments)
 ```
 
 The optional ASRT sandbox routes shell commands through an isolated account on Windows or Seatbelt/bubblewrap on macOS/Linux:

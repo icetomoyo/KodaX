@@ -591,25 +591,16 @@ describe('public SDK trusted text permissions', () => {
     else await expect(fs.access(target)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it.each(['allow_once', 'reject'] as const)('asks before a Full Access write to Host-loaded extensions (%s)', async (answer) => {
-    const target = path.join(root, 'home', 'extensions', 'tool.mjs');
-    const result = await runtimeWrite({ mode: 'full-access', target, answer });
-    expect(result.requests).toBe(1);
-    if (answer === 'allow_once') await expect(fs.readFile(target, 'utf8')).resolves.toBe('full-access');
-    else await expect(fs.access(target)).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  it('writes Full Access config directly', async () => {
-    const target = path.join(root, 'home', 'config.json');
+  it.each(['config.json', 'extensions/tool.mjs', 'integrations/mcp.json'])('writes Full Access %s directly', async (relative) => {
+    const target = path.join(root, 'home', relative);
     const result = await runtimeWrite({ mode: 'full-access', target });
     expect(result.requests).toBe(0);
     await expect(fs.readFile(target, 'utf8')).resolves.toBe('full-access');
   });
 
   it('asks once before a Full Access command nobody can undo, and a rejection keeps the files', async () => {
-    // Outside the workspace, so deleting it counts as catastrophic; only rejected here.
-    const victim = path.join(root, 'outside-victim');
-    await fs.mkdir(victim);
+    // The workspace's parent, so deleting it removes the project; only rejected here.
+    const victim = root;
     const result = await runtimeWrite({ mode: 'full-access', target: victim, command: `rm -rf "${victim.replaceAll('\\', '/')}"` });
     expect(result.requests).toBe(1);
     expect(result.reasons[0]).toEqual(expect.stringContaining('the approval covers this one call'));
@@ -622,8 +613,8 @@ describe('public SDK trusted text permissions', () => {
   });
 
   it.each([undefined, false] as const)('blocks a direct Full Access command nobody can undo unless the hook approves (host=%s)', async (decision) => {
-    const victim = path.join(root, 'direct-victim');
-    await fs.mkdir(victim);
+    // The workspace's parent, so deleting it removes the project; only blocked here.
+    const victim = root;
     TextPermissionProvider.responses = [
       { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
         { type: 'tool_use', id: 'direct-catastrophic', name: 'bash', input: { command: `rm -rf "${victim.replaceAll('\\', '/')}"` } } ] },
@@ -678,8 +669,8 @@ describe('public SDK trusted text permissions', () => {
   });
 
   it('refuses a direct Full Access command nobody can undo under allowAll', async () => {
-    const victim = path.join(root, 'allow-all-victim');
-    await fs.mkdir(victim);
+    // The workspace's parent, so deleting it removes the project; only refused here.
+    const victim = root;
     TextPermissionProvider.responses = [
       { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
         { type: 'tool_use', id: 'allow-all-catastrophic', name: 'bash', input: { command: `rm -rf "${victim.replaceAll('\\', '/')}"` } } ] },
