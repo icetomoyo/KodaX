@@ -20,14 +20,14 @@
 | Current Artifact SDK additions | Unified visual evidence SDK and format backends released in `v0.7.97-alpha.5`: nine public operations, PDF/image/SVG/DOCX evidence, local HTML/SMIL capture and same-Host PNG reads; [support and limits](ARTIFACT_SDK.md) |
 | Current development | `v0.7.97-rc.7` permission tiers — text tool writes to KodaX state are refused (Memory, live Host state), need the user one call at a time (credentials, `config.json`, Exec Policy, `extensions/`, `integrations/`, project `.kodax/`) or stay open (ADR-091); Full Access asks before shell commands nobody can undo and the model is told so (ADR-092); Edits and Plan permission decisions authorize the exact text write they admit, and `~` and temp aliases resolve once for the permission check and the file tools; A2A serving never holds Host startup (Issue 457, ADR-093); the Windows sandbox launch probe runs from the shell's folder (Issue 456) |
 | Visual harness implementation | P3/P4/P5/P6 implemented within declared scope and released in `v0.7.97-beta.5` through the next-dev integration; [final ID/receipt contract delivery](designs/visual-harness-id-contract-delivery-2026-10-30.md). P7 task-value evaluation concluded **mixed; net task-quality/token value unproven**, against optimized pre-visual 1826cc22; [final review and limits](designs/visual-harness-current-version-closure-2026-10-30.md). The 2026-10-29 plan's "not executed" state and old r3 single-response results are historical, not the current outcome. Historical default suite 18,094 passed / 0 failed; earlier failures and unlocated causes remain recorded; [mainline integration acceptance](designs/next-dev-integration-execution-2026-11-09.md). No new feature ID/version assigned |
-| Roadmap updated | `2026-11-30` — rc.7 prepared on top of the npm-published rc.6 with KodaX state write tiers (ADR-091), the Full Access ask before commands nobody can undo (ADR-092), Edits and Plan text write receipts and one-time tool path alias resolution, the supervised A2A serving that never holds Host startup (Issue 457, ADR-093), the Windows sandbox launch-probe repair (Issue 456) and 8.3 short-name TEMP paths; rc.6 published with the model-turn work budget, size-based image estimates, per-request oversized-frame errors and hashed Script call records; FEATURE_300 remains Planned; `2026-12-01` — rc.3 to rc.7 merged into `KodaX-next-dev`, which carries the unreleased SDK v2 work (FEATURE_312–316, 318), FEATURE_307 side chat and FEATURE_308 note memory; `2026-12-01` — ADR-094 sets the end state of the SDK v2 refactor (the Host is a library, the daemon is one of its shells): FEATURE_321 and FEATURE_322 registered, FEATURE_314 extended from the v1 wire to the v1 layer |
+| Roadmap updated | `2026-11-30` — rc.7 prepared on top of the npm-published rc.6 with KodaX state write tiers (ADR-091), the Full Access ask before commands nobody can undo (ADR-092), Edits and Plan text write receipts and one-time tool path alias resolution, the supervised A2A serving that never holds Host startup (Issue 457, ADR-093), the Windows sandbox launch-probe repair (Issue 456) and 8.3 short-name TEMP paths; rc.6 published with the model-turn work budget, size-based image estimates, per-request oversized-frame errors and hashed Script call records; FEATURE_300 remains Planned; `2026-12-01` — rc.3 to rc.7 merged into `KodaX-next-dev`, which carries the unreleased SDK v2 work (FEATURE_312–316, 318), FEATURE_307 side chat and FEATURE_308 note memory; `2026-12-01` — ADR-094 sets the end state of the SDK v2 refactor (the Host is a library, the daemon is one of its shells): FEATURE_321 and FEATURE_322 registered, FEATURE_314 extended from the v1 wire to the v1 layer; `2026-12-02` — FEATURE_323 (Session wake, background notifications, Monitor, schedules, cross-Session messages) registered to start after FEATURE_314; it absorbs FEATURE_279 |
 | Artifact SDK | `2026-10-15` — complete preparation/evidence-read SDK and existing Host bridge shipped in `v0.7.97-alpha.5`; PDF/image/SVG, candidate DOCX, local HTML/SMIL backends; bundle acceptance requires prepared Chromium; [actual contract/support](ARTIFACT_SDK.md), [design](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) |
-| Total tracked features | `106` |
+| Total tracked features | `107` |
 | InProgress | `2` |
 | Planned | `26` |
 | Completed | `72` |
-| Reviewed out of active roadmap | `6` (`108, 231, 232, 235, 238, 244`) |
-| Tracked feature IDs | `007, 030, 093, 105, 108, 113, 139, 174, 211, 221, 224, 225, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322` |
+| Reviewed out of active roadmap | `7` (`108, 231, 232, 235, 238, 244`; `279` absorbed into `323`) |
+| Tracked feature IDs | `007, 030, 093, 105, 108, 113, 139, 174, 211, 221, 224, 225, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323` |
 | Archive cutoff | Shipped / canceled / absorbed / shelved items through `v0.7.49` are archived. |
 
 ### 一览表
@@ -39,9 +39,10 @@
 | Planned, SDK v2 | 5 | `312, 313, 316, 319, 321` | `312`, `313` and `316` are implemented on `KodaX-next-dev`, unreleased; they ship with the SDK v2 work. `319` starts after the v2 protocol work settles. `321` (Host library with memory and stdio transports, ADR-094) ships in the release that ships protocol v2, by owner decision 2026-12-01, so that release waits for it; design in [v0.7.100](features/v0.7.100.md). `313`, including its stall limit, is built wholly on `KodaX-next-dev`; mainline adds nothing. |
 | Planned, 0.7.99 | 1 | `300` | Consolidate ordinary Git execution in coding; preserve specialized executors and share only the macOS platform check across layers. |
 | Planned, 0.7.100 | 1 | `314` | Remove Host protocol v1 as a layer (or in `v0.8.0` if that comes first); v2 handlers move onto the engine domain by domain and the launcher moves to v2 first. `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build. Design: [v0.7.100](features/v0.7.100.md), ADR-094. |
+| Planned, after F314 | 1 | `323` | Session wake: one Host wake entry for background shells, child Agents, Monitor, schedules and cross-Session messages (absorbs `279`); starts after F314. |
 | Planned, after v1 removal | 1 | `322` | Host package and engine file split; starts when v1 is deleted and `KodaX-next-dev` has merged into mainline. |
 | Planned, on demand | 1 | `315` | AG-UI adapter in front of the v2 Host; starts when a real AG-UI client needs it. |
-| Planned, 0.8.x | 11 | `278, 279, 282, 283, 285, 280, 309, 287, 288, 265, 105` | `v0.8.10` -> `v0.8.11` -> `v0.8.13` -> `v0.8.14` -> `v0.8.15` -> `v0.8.20` -> `v0.8.25` |
+| Planned, 0.8.x | 10 | `278, 282, 283, 285, 280, 309, 287, 288, 265, 105` | `v0.8.10` -> `v0.8.11` -> `v0.8.13` -> `v0.8.14` -> `v0.8.15` -> `v0.8.20` -> `v0.8.25` |
 | Planned, 0.9.x | 6 | `007, 030, 093, 113, 139, 262` | `v0.9.0` -> `v0.9.5` -> `v0.9.7` -> `v0.9.25` |
 | Reviewed out, 2026-07-12 | 6 | `244, 231, 235, 238, 232, 108` | Shelved, deferred, absorbed, or cancelled after the post-v0.7.70 roadmap review; F105 was restored by the 2026-07-29 MoA redesign. |
 
@@ -97,7 +98,7 @@
 | `v0.7.99` | `1` |
 | `v0.7.100` | `1` |
 | `v0.7.105` | `0` |
-| `v0.8.10` | `5` |
+| `v0.8.10` | `4` |
 | `v0.8.11` | `2` |
 | `v0.8.13` | `1` |
 | `v0.8.14` | `1` |
@@ -2737,12 +2738,13 @@ fixed GitHub binary archive sidecar omission before tagging.
 | `322` | Host Package and Engine File Split | Internal / Refactor | Medium | After v1 removal | [Addition](#2026-12-01-feature_322-addition) — Planned; waits for the v1 deletion and the merge of `KodaX-next-dev` into mainline (ADR-094) |
 | `315` | AG-UI Adapter for the v2 Host | SDK / Host Protocol | Medium | On demand | [Addition](#2026-11-23-feature_315-addition) — Planned; waits for a real AG-UI client |
 | `316` | Prompt Cache Warming | LLM Cost / Runtime | High | SDK v2 | [Addition](#2026-11-23-feature_316-addition) — Implemented on `KodaX-next-dev` 2026-11-23, unreleased |
+| `323` | Session Wake, Background Notifications, Monitor, Schedules and Cross-Session Messages | SDK / Host + Agent Collaboration | High | After F314 | [Addition](#2026-12-02-feature_323-addition) — Planned; starts after FEATURE_314; absorbs FEATURE_279 |
 | `319` | MCP Tool Call Progress | MCP / Host Protocol | Medium | After SDK v2 | [Addition](#2026-11-25-feature_319-addition) — Planned; starts after the v2 protocol work on `KodaX-next-dev` settles |
 | `300` | Git Execution Consolidation with Shared macOS Preflight | Refactor | Medium | `v0.7.99` | [v0.7.99](features/v0.7.99.md#feature_300-git-execution-consolidation-with-shared-macos-preflight) — Planned; design only |
 | `287` | Advisor Mode Virtual Provider | Enhancement / LLM Provider + Session Quality | High | `v0.8.13` | [v0.8.13](features/v0.8.13.md#feature_287-advisor-mode-virtual-provider) |
 | `288` | CLI-Space Daemon Profile Alignment | Enhancement / Runtime + Multi-Client UX | High | `v0.8.14` | [v0.8.14](features/v0.8.14.md#feature_288-cli-space-daemon-profile-alignment) |
 | `278` | Durable AskUser History Projection + Compact SDK/REPL Visualization | Enhancement / SDK + Session UX | High | `v0.8.10` | [v0.8.10](features/v0.8.10.md#feature_278-durable-askuser-history-projection--compact-sdkrepl-visualization) |
-| `279` | Same-Runtime Root Task Messaging + Durable Safe-Boundary Inbox | Enhancement / Runtime + Agent Collaboration | High | `v0.8.10` | [v0.8.10](features/v0.8.10.md#feature_279-same-runtime-root-task-messaging--durable-safe-boundary-inbox) |
+| `279` | Same-Runtime Root Task Messaging + Durable Safe-Boundary Inbox | Enhancement / Runtime + Agent Collaboration | High | Absorbed | [v0.8.10](features/v0.8.10.md#feature_279-same-runtime-root-task-messaging--durable-safe-boundary-inbox) — absorbed into FEATURE_323 as its cross-Session phase (2026-12-02) |
 | `282` | Bounded Active Query Recovery + Durable Physical-Capacity Emergency Compaction | Core / Context Management + Reliability | Critical | `v0.8.10` | [v0.8.10](features/v0.8.10.md#feature_282-bounded-active-query-recovery--durable-physical-capacity-emergency-compaction) |
 | `283` | Local Hybrid Session History Retrieval + Builtin Adaptive LLM Rerank | Enhancement / Session Retrieval + LLM | High | `v0.8.10` | [v0.8.10](features/v0.8.10.md#feature_283-local-hybrid-session-history-retrieval--builtin-adaptive-llm-rerank) |
 | `285` | Capability-Aware Auto Classifier Model Selection | Enhancement / LLM Provider + Auto Permission Reliability | High | `v0.8.10` | [v0.8.10](features/v0.8.10.md#feature_285-capability-aware-auto-classifier-model-selection) |
@@ -2758,6 +2760,103 @@ fixed GitHub binary archive sidecar omission before tagging.
 | `262` | npm 12 Install-Time Security + Trusted Publishing Migration | Internal / Supply Chain Security | High | `v0.9.0` | [v0.9.0](features/v0.9.0.md#feature_262-npm-12-install-time-security--trusted-publishing-migration) |
 
 ---
+
+## 2026-12-02 FEATURE_323 Addition
+
+- Status: Planned, no version. Owner decision (2026-12-02): it starts on
+  `KodaX-next-dev` after FEATURE_314 has moved the v2 handlers off the v1
+  dispatcher, so the engine code is not written twice; it does not hold the
+  v2 release. Its Host methods and events are additive to the v2 contract.
+  Tickets are written when it starts. Place in the next-dev plan: M5 of
+  [the SDK v2 plan](designs/sdk-v2-remote-runtime-plan.md#m5-会话唤醒2026-12-02feature_323未开始),
+  which also lists the constraints it puts on M4 now.
+- Absorbs FEATURE_279 as its cross-Session phase. F279's design in
+  [v0.8.10](features/v0.8.10.md#feature_279-same-runtime-root-task-messaging--durable-safe-boundary-inbox)
+  stays the reference for identity, provenance and acknowledgement; its
+  deferral of "starting an idle target Run" is dropped, because the wake
+  entry below does that.
+- Goal: a Session whose main Agent has nothing to do is idle (input usable),
+  and any of these starts its next turn without user input: a background
+  shell exits, a background child Agent finishes, a monitored output line
+  matches, a schedule fires, another Session sends a message.
+- Today (checked on `KodaX-next-dev` `ea6098b33`):
+  - Child Agent completion wakes the model only inside the same Run.
+    `runWithIdleYield` (`packages/agent/src/orchestration/runner-with-idle-yield.ts`)
+    parks the Run while children are active, capped at 64 iterations; the
+    Host shows it as `waiting_agent`. Once the Run ends, nothing starts an
+    idle Session.
+  - `bash` `run_in_background` writes output and an `[Exit: N]` footer to a
+    file and tells the model to read it later. There is no notification and
+    no tool to list or stop background shells. The background process is
+    stopped when the tool's abort signal fires.
+  - No Monitor, no schedules, no cross-Session messages. The only timer is
+    `src/runtime-daemon/maintenance-scheduler.ts`. A2A inbound opens its own
+    `a2a-<contextKey>` Session.
+  - The Host already has the per-Session product input queue: an
+    `after_turn` input to an idle Session starts a Run at once, to a busy
+    one it is queued; `steer` and `redirect` exist (`src/sdk-runtime.ts`,
+    `src/session-input-queue.ts`).
+- Shape:
+  1. Wake entry. A producer writes a durable, id-stable synthetic input to
+     the Session's existing input queue: idle starts a Run, busy delivers at
+     the next safe boundary or after the turn. This is the only path that
+     starts a turn without a user. Child Agent and workflow completion move
+     onto it; `runWithIdleYield`, the 64-iteration cap and the
+     `waiting_agent` hold are deleted, not kept beside it. Accept: a child
+     finishing after the root Run ended starts a new turn; one event is
+     delivered once; undelivered events are replayed after a Host restart.
+  2. Background shells: a notification after `[Exit]` is written, a registry
+     on `packages/agent/src/runtime/managed-child-processes.ts`, tools to
+     list and stop them; the tool result says the model will be told when
+     the command ends.
+  3. Monitor tool: stream a process's output, one inbox event per matching
+     line, rate-limited so a burst of matches cannot fill the context.
+  4. Schedules: cron and one-shot delay, persisted per Session, owned by
+     the Host that holds the home (ADR-075; daemon, library or stdio shell
+     alike). With no Host running nothing fires; on the next start each
+     missed schedule fires once. A self-paced loop is a one-shot delay. A
+     turn started by a schedule cannot create schedules.
+  5. Cross-Session messages per F279: list Sessions, send to one; an idle
+     target wakes through step 1.
+  6. Optional: A2A inbound delivered into an existing Session.
+- Open for the spec:
+  - Child Agents and background shells must outlive the Run that started
+    them. What Stop does to them (Claude Code keeps background work
+    running), and what the Session's busy state means while they run.
+  - The in-process `runKodaX` family has no Host to wake it. Once idle-yield
+    is gone, decide whether it waits for its children before returning or
+    does not offer background children.
+  - Client-initiated starts stay outside the wake entry: v2
+    `actor.followup` with `resumeCheckpoint` (F314 T14) resumes an Actor
+    turn after the Host died. It never opens a turn: `resumeCheckpointTurn`
+    (`packages/agent/src/actors/controller.ts`) only continues the Actor's
+    current unfinished turn and refuses, in the same `mutate` that launches,
+    when that turn already has an executor. The invariant is one executor
+    per Actor turn (Actor turns run beside the root Run by design), so a
+    wake through the input queue does not intersect it. F314 T14 pins it
+    with a test (agreed with the F314 session 2026-12-02). Spec check: a
+    wake that starts a new root turn while an older root turn still holds a
+    checkpoint.
+  - Loops between producers: two Sessions replying to each other, a Monitor
+    matching its own output. One bound, with the reason the model is told.
+  - Host protocol: a Session-woken event with its source, and schedule
+    create/list/delete. v2 network parity applies: remote users and service
+    callers get the same abilities unless there is a concrete reason.
+- Constraints: new and changed tool descriptions follow ADR-033 and get a
+  prompt eval per `benchmark/EVAL_GUIDELINES.md`, checking that the model
+  ends its turn and waits instead of polling, and that Monitor is not
+  overused; the plan lists SDK changes and client contracts only (Space
+  adapts in its own thread); gates converge; the next-dev bundle ceiling
+  holds (no cron dependency).
+- Peers (read 2026-12-02 by research Agents, not re-verified line by line):
+  opencode writes to a durable inbox then calls `wake(sessionID)`
+  (`packages/core/src/session/run-coordinator.ts`, `automation.ts` with
+  at/every/cron/event triggers and a leased single scheduler); ZCode drains
+  one priority queue of runtime commands and drops notifications made stale
+  by a rewind; codex reserves the next turn in one admission lock
+  (`reserve_pending_work_turn`); pi's `sendCustomMessage(msg, {triggerTurn,
+  deliverAs})` holds a message that arrives between a tool call and its
+  result.
 
 ## 2026-12-01 FEATURE_322 Addition
 
