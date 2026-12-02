@@ -133,7 +133,8 @@ export function assertTrustedTextMutationPolicy(
   }
   const approvedHostLoaded = approvedRequest !== undefined
     && namesAgentHomeHostLoadedTarget(approvedRequest, executionCwd);
-  if (!approvedHostLoaded && isAgentHomeHostLoadedTarget(filePath, executionCwd)) {
+  // Full Access writes Host-loaded code directly; other modes need the user's approval.
+  if (!fullAccess && !approvedHostLoaded && isAgentHomeHostLoadedTarget(filePath, executionCwd)) {
     throw new KodaXTrustedTextMutationError({
       code: 'text_mutation_policy_denied',
       path: filePath,

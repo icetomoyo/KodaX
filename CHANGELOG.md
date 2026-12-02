@@ -14,6 +14,9 @@ All notable changes to this project will be documented in this file.
   project root or an ancestor, and a glob such as `rm *` that selects
   everything in one of them, with or without `-r`. `mkfs`, `dd` to a device,
   fork bombs and deeper deletions outside the project no longer ask.
+- Full Access writes `extensions/` and `integrations/` directly without
+  asking (ADR-091, amended). Edits and Auto still ask the user, one call at a
+  time.
 
 ### Fixed
 

@@ -536,16 +536,8 @@ describe('public SDK trusted text permissions', () => {
     else await expect(fs.access(target)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it.each(['allow_once', 'reject'] as const)('asks before a Full Access write to Host-loaded extensions (%s)', async (answer) => {
-    const target = path.join(root, 'home', 'extensions', 'tool.mjs');
-    const result = await runtimeWrite({ mode: 'full-access', target, answer });
-    expect(result.requests).toBe(1);
-    if (answer === 'allow_once') await expect(fs.readFile(target, 'utf8')).resolves.toBe('full-access');
-    else await expect(fs.access(target)).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  it('writes Full Access config directly', async () => {
-    const target = path.join(root, 'home', 'config.json');
+  it.each(['config.json', 'extensions/tool.mjs', 'integrations/mcp.json'])('writes Full Access %s directly', async (relative) => {
+    const target = path.join(root, 'home', relative);
     const result = await runtimeWrite({ mode: 'full-access', target });
     expect(result.requests).toBe(0);
     await expect(fs.readFile(target, 'utf8')).resolves.toBe('full-access');

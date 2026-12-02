@@ -8553,7 +8553,8 @@ like GLM would compact image-heavy Anthropic sessions far too early.
 
 ## ADR-091: KodaX State Writes Fall Into Three Tiers, and Only the User Approves the Middle One
 
-**Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7.
+**Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7. Amended on
+2026-12-01: Full Access writes `extensions/` and `integrations/` directly.
 
 **Context**: Text tool writes to KodaX's own state followed four unrelated
 rules. Edits asked for `config.json` but Auto let its reviewer approve it.
@@ -8575,8 +8576,8 @@ refusal it could ask the user about.
     offers no grant.
   - Auto does not ask its reviewer, because a misjudged write leaks a key or
     runs code with Host privileges.
-  - Full Access writes directly, except `extensions/` and `integrations/`.
-    The Host runs those as trusted code, so Full Access asks there too.
+  - Full Access writes directly. Under Full Access only deleting an
+    important folder asks the user (ADR-092).
   - Plan refuses.
 - **Open**: everything else, as before.
 
@@ -8599,8 +8600,11 @@ request names it. A link to that path does not carry the approval.
   ordinary high-risk evidence, so one misjudgment leaks credentials.
 - **Keep Host-loaded code unapprovable.** Users asked the agent to write
   extensions and had no way to approve it.
-- **Let Full Access write extensions directly.** One injected instruction would
-  install code that runs with Host authority on the next start.
+- **Make Full Access ask before writing `extensions/` and `integrations/`
+  (rc.7).** One injected instruction could install code that runs with Host
+  authority on the next start. The owner still wants Full Access to ask only
+  before destructive deletion, and a user who picks Full Access accepts that
+  the agent writes with the Host's authority.
 
 ## ADR-092: Full Access Asks Only Before Deleting an Important Folder
 

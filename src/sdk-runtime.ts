@@ -285,7 +285,6 @@ import {
   resolveToolTargetPath,
   agentHomeWriteRefusal,
   detectCatastrophicShellCommand,
-  isAgentHomeHostLoadedTarget,
   isUserOwnedKodaXStatePath,
 } from "@kodax-ai/coding";
 import {
@@ -15427,7 +15426,7 @@ function buildRunOptions(input: {
     sessionManager,
     workspaceRoot,
   });
-  // Every mode issues receipts: Full Access needs one for Host-loaded code.
+  // Every mode issues receipts for the calls its user approves.
   const textApprovals = createTrustedTextApprovals(executionCwd, () => (
     replApi.normalizePermissionMode(record.permissionMode) !== undefined
   ));
@@ -21840,8 +21839,8 @@ function wrapKodaXEvents(input: {
           toolInput,
         );
         if (fullAccessDecision !== undefined) return fullAccessDecision;
-        // `undefined` in Full Access is reachable only for a write to
-        // Host-loaded code or a command nobody can undo; both go to the user.
+        // `undefined` in Full Access is reachable only for deleting an
+        // important folder, which goes to the user.
       }
       const autoGuardrail = getRuntimeAutoModeGuardrail(record);
       // Auto asks the user, not its reviewer, about KodaX state only the user
@@ -26455,13 +26454,7 @@ function resolveRuntimePermissionPolicy(
   const mode = replApi.normalizePermissionMode(record.permissionMode);
   if (mode === undefined) return undefined;
   if (mode === "full-access") {
-    // The Host runs extensions and integrations with its own privileges, so a
-    // write there still asks the user.
-    const target = runtimeFileToolTarget(record, tool, input);
-    if (target !== undefined && isAgentHomeHostLoadedTarget(target, resolveRuntimeExecutionCwd(record))) {
-      return undefined;
-    }
-    // A command nobody can undo asks the user even here.
+    // Deleting an important folder asks the user even here.
     if (runtimeCatastrophicShellCommand(record, tool, input) !== undefined) return undefined;
     // Bash snapshots Full Access at call entry and routes directly to host
     // policy without invoking the sandbox adapter.

@@ -264,7 +264,7 @@ describe('trusted text file mutation boundary', () => {
     expect(snapshot).not.toHaveBeenCalled();
   });
 
-  // Without a host no per-call approval can exist, so even Full Access is refused.
+  // Without a host no per-call approval can exist, so Edits is refused.
   it.for(['extensions/planted.mjs', 'integrations/mcp.json', 'extensions'])(
     'refuses Host-loaded Agent Home state %s without a host to check the approval', async (relative) => {
       const home = path.join(root, 'agent-home');
@@ -273,7 +273,7 @@ describe('trusted text file mutation boundary', () => {
       const ctx: KodaXToolExecutionContext = {
         backups: new Map(),
         executionCwd: root,
-        resolveShellPermissionMode: () => 'full-access',
+        resolveShellPermissionMode: () => 'accept-edits',
       };
 
       await expect(Promise.resolve().then(() => withTextFileMutation(
@@ -331,7 +331,7 @@ describe('trusted text file mutation boundary', () => {
     const ctx: KodaXToolExecutionContext = {
       backups: new Map(),
       executionCwd: root,
-      resolveShellPermissionMode: () => 'full-access',
+      resolveShellPermissionMode: () => 'accept-edits',
       trustedTextMutationHost: {
         snapshot: vi.fn(async () => ({ state: 'missing', content: '', revision: 'missing',
           slot: 'slot:planted', canonicalPath: path.join(home, 'extensions', 'planted.mjs') })),
