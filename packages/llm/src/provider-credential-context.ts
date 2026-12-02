@@ -403,12 +403,34 @@ export function resolveProviderCredential(
 
 /** Remove the active exact credential from DTOs before diagnostics or persistence. */
 export function redactScopedProviderCredential<T>(value: T): T {
-  const scope = providerCredentialStorage.getStore();
-  const credential = scope?.kind === 'exact' && scope.isActive()
-    ? scope.credential
-    : undefined;
+  const credential = activeExactCredential();
   if (!credential) return value;
   return redactCredentialValue(value, redactionPattern(credential), new WeakMap()) as T;
+}
+
+/**
+ * Redact the active exact credential from plain display data. Schema keys and the named
+ * generated identities are kept: a short credential can occur inside them by chance, and
+ * rewriting them breaks every join a consumer makes by identity.
+ */
+export function redactScopedProviderCredentialContent<T>(value: T, identityKeys: ReadonlySet<string>): T {
+  const credential = activeExactCredential();
+  if (!credential) return value;
+  return redactContentValue(value, redactionPattern(credential), identityKeys) as T;
+}
+
+function activeExactCredential(): string | undefined {
+  const scope = providerCredentialStorage.getStore();
+  return scope?.kind === 'exact' && scope.isActive() ? scope.credential : undefined;
+}
+
+function redactContentValue(value: unknown, credential: RegExp, identityKeys: ReadonlySet<string>): unknown {
+  if (typeof value === 'string') return redactText(value, credential);
+  if (Array.isArray(value)) return value.map(item => redactContentValue(item, credential, identityKeys));
+  if (value === null || typeof value !== 'object') return value;
+  if (value instanceof Error) return redactCredentialValue(value, credential, new WeakMap());
+  return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+    [key, identityKeys.has(key) ? item : redactContentValue(item, credential, identityKeys)]));
 }
 
 function redactionPattern(credential: string): RegExp {

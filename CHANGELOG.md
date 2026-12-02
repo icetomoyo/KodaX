@@ -22,6 +22,12 @@ All notable changes to this project will be documented in this file.
 
 - A client that asked to exit can no longer register a Host Tool lease. It
   already could not register a credential lease.
+- A short provider API key (such as `1` or `a`) no longer splits a streamed
+  reply into one message per token. Credential redaction in the session view
+  rewrote generated ids that happened to contain the key, so every delta
+  started a new item and the uncommitted prefixes stayed in history. The
+  session view now redacts content only and keeps item, output, input, run,
+  request and tool-call ids intact.
 
 ---
 

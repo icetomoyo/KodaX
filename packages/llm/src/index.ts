@@ -103,6 +103,7 @@ export {
   hasProviderCredentialContext,
   hasScopedProviderCredentialAuthority,
   redactScopedProviderCredential,
+  redactScopedProviderCredentialContent,
   runWithProviderCredentialLeaseScope,
   runWithProviderCredential,
   runWithoutProviderCredentialScope,

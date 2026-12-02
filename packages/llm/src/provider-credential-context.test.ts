@@ -7,6 +7,7 @@ import {
   getScopedProviderCredential,
   hasScopedProviderCredentialAuthority,
   redactScopedProviderCredential,
+  redactScopedProviderCredentialContent,
   resolveProviderCredential,
   runWithProviderCredentialLeaseScope,
   runWithProviderCredential,
@@ -21,6 +22,17 @@ import {
 import { KodaXRateLimitError } from './errors.js';
 
 describe('provider credential context', () => {
+  it('redacts display content without rewriting schema keys or named identities', () => {
+    const original = { id: 'item-a1', type: 'assistant', text: 'a1 b',
+      tool: { callId: 'call-a1', inputText: '{"path":"a1"}' }, inputIds: ['input-a1'], items: [{ label: 'a1' }] };
+    expect(runWithProviderCredential('openai', 'a1', () =>
+      redactScopedProviderCredentialContent(original, new Set(['id', 'callId', 'inputIds'])))).toEqual({
+      id: 'item-a1', type: 'assistant', text: '[REDACTED_CREDENTIAL] b',
+      tool: { callId: 'call-a1', inputText: '{"path":"[REDACTED_CREDENTIAL]"}' }, inputIds: ['input-a1'],
+      items: [{ label: '[REDACTED_CREDENTIAL]' }] });
+    expect(redactScopedProviderCredentialContent(original, new Set())).toBe(original);
+  });
+
   it('unwraps trusted grants at the legacy exact-scope adapter boundary', async () => {
     const credential = 'kodax-provider-grant-v1:' + Buffer.from(JSON.stringify({ provider: 'openai', credential: 'inner-fixture', identity: 'a'.repeat(64) })).toString('base64url');
     await runWithProviderCredential('openai', credential, async () => {

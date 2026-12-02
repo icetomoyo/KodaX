@@ -640,6 +640,35 @@ it('redacts display content and activity before the exact credential scope expir
   } finally { await owner.close(); }
 });
 
+it('keeps generated identities joinable when a short credential occurs inside them', async () => {
+  const saved: string[] = [];
+  const observed: ClientSessionView[] = [];
+  const owner = new SessionViewOwner(async () => ({
+    session: { id: 'session-1', title: 'Test' }, settings: {}, queue: [], interactions: [], runs: [], items: [],
+  }), async (_sessionId, _runIds, items) => { saved.push(JSON.stringify(items)); });
+  const events = owner.events('session-1', 'run-1');
+  const meta = { providerRequestId: 'request-1' };
+  runWithProviderCredential('test', '1', () => {
+    events.onOutputSegmentStart?.({ responseId: 'response-1', outputId: 'output-1', providerRequestId: 'request-1', mode: 'append' }, meta);
+    for (const text of ['Hi', ' there', ' 1']) events.onTextDelta?.(text, meta);
+    events.onToolUseStart?.({ id: 'call-1', name: 'read', input: { path: 'a1' } }, meta);
+    owner.checkpoint('session-1');
+  });
+  try {
+    const observation = await owner.observe('session-1', view => observed.push(view));
+    await owner.flush('session-1');
+    expect(observed.at(-1)?.items.map(({ id, outputId, text, tool }) =>
+      ({ id, outputId, text, callId: tool?.callId, assistantOutputId: tool?.assistantOutputId, inputText: tool?.inputText }))).toEqual([
+      { id: 'session-1:output:output-1:assistant:0', outputId: 'output-1', text: 'Hi there [REDACTED_CREDENTIAL]',
+        callId: undefined, assistantOutputId: undefined, inputText: undefined },
+      { id: 'session-1:output:output-1:tool:call-1:0', outputId: undefined, text: '', callId: 'call-1',
+        assistantOutputId: 'output-1', inputText: '{"path":"a[REDACTED_CREDENTIAL]"}' },
+    ]);
+    expect(saved.at(-1)).toContain('"sourceRunId":"run-1"');
+    observation.close();
+  } finally { await owner.close(); }
+});
+
 it('finishes an observation against the new branch when its initial read crosses a rewind', async () => {
   const view = (text: string): ClientSessionView => ({
     session: { id: 'session', title: 'Branch' }, settings: {}, queue: [], interactions: [], runs: [],

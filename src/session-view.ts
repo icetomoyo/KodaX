@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { countTokens, emitKodaXDiagnostic, getSessionLineagePath } from '@kodax-ai/agent';
-import { redactScopedProviderCredential } from '@kodax-ai/llm';
+import { redactScopedProviderCredentialContent } from '@kodax-ai/llm';
 import { projectVisualInputContent } from '@kodax-ai/agent/media';
 import type { KodaXMessage, KodaXSessionUiHistoryItem, KodaXSessionData } from '@kodax-ai/agent';
 import { createOutputSegmentProjection, reduceOutputSegmentProjection, effectiveOutputSegmentText } from '@kodax-ai/coding';
@@ -76,6 +76,12 @@ interface SessionViewReadResult extends ClientSessionView {
   readonly committedOutputIds?: readonly string[];
 }
 
+/** Generated identities that view consumers join on; display content around them is still redacted. */
+const VIEW_IDENTITY_KEYS: ReadonlySet<string> = new Set(['id', 'outputId', 'assistantOutputId', 'sourceRunId', 'sourceTurnId',
+  'inputId', 'inputIds', 'afterInputId', 'callId', 'itemId', 'runId', 'providerRequestId', 'contextId', 'workerId',
+  'observationId', 'entryId', 'sourceRevision']);
+const redactViewContent = <T>(value: T): T => redactScopedProviderCredentialContent(value, VIEW_IDENTITY_KEYS);
+
 function outputItemId(sessionId: string, outputId: string, kind: string, ordinal = 0): string {
   return `${sessionId}:output:${outputId}:${kind}:${ordinal}`;
 }
@@ -146,7 +152,7 @@ export class SessionViewOwner {
       // the later coalesced view/checkpoint runs after that scope may expire.
       const index = state.items.findIndex((current) => current.id === item.id);
       const afterInputId = index >= 0 ? state.items[index]!.afterInputId : source ? source.inputId : inputSource?.();
-      item = redactScopedProviderCredential({ sourceRunId: runId, ...item, afterInputId });
+      item = redactViewContent({ sourceRunId: runId, ...item, afterInputId });
       if (index < 0) state.items.push(item);
       else state.items[index] = { ...item,
         ...(item.outputId ? { textRevision: revisesText ? revisedTextVersion(state.items[index], item.text)
@@ -183,7 +189,7 @@ export class SessionViewOwner {
       });
     const activity = (update: Omit<Partial<ClientSessionActivity>, 'runId'>): void => {
       if (state.activityRunId !== runId) return;
-      state.activity = { ...(state.activity?.runId === runId ? state.activity : {}), runId, ...redactScopedProviderCredential(update) };
+      state.activity = { ...(state.activity?.runId === runId ? state.activity : {}), runId, ...redactViewContent(update) };
       this.changed(sessionId);
     };
     const childActivity = createChildActivityUpdater(activity);
@@ -726,7 +732,7 @@ function createChildActivityUpdater(update: (patch: Omit<Partial<ClientSessionAc
     const previous = children.get(id);
     if (!completed && suppressesChurnOverToolAction(previous?.kind, kind)) return;
     if (completed) children.delete(id);
-    else children.set(id, redactScopedProviderCredential({ id, kind, label: childActivityLabel(meta), source: childActivitySource(meta),
+    else children.set(id, redactViewContent({ id, kind, label: childActivityLabel(meta), source: childActivitySource(meta),
       detail: truncateChildActivityDetail(text), startedAt: previous?.startedAt ?? Date.now(), status: 'running' as const }));
     update({ children: [...children.values()] });
   };
