@@ -110,4 +110,33 @@ describe('managed Worker prompt capability wiring', () => {
     expect(capturedSystem).toContain('requested scope');
     expect(capturedSystem).toContain('read/grep');
   });
+
+  // An embedder that removes the KodaX child-Agent tools may offer its own delegation tools.
+  it('drops Agent and Repo blocks without forbidding delegation when an Agent-mode app excludes the Agent tools', async () => {
+    const stop = new Error('captured first provider request');
+    let capturedSystem = '';
+    const options: KodaXOptions = {
+      provider: 'anthropic',
+      workMode: 'agent',
+      context: {
+        executionCwd: workspace,
+        gitRoot: workspace,
+        managedTaskWorkspaceDir: workspace,
+        workModePolicy: 'intersect',
+        agentProfile: { id: 'app-bot', instructions: 'You are App Bot. Hand work to teammates when asked.' },
+        prompt: { kodaxGuidance: 'omit' },
+        excludeTools: ['spawn_agent', 'wait_agent', 'send_message', 'followup_task', 'interrupt_agent', 'list_agents', 'agent_output'],
+      },
+    };
+    const task = 'Ask a teammate to review the release notes.';
+    await expect(runManagedTaskViaRunner(options, task, async (_messages, _tools, system) => {
+      capturedSystem = system;
+      throw stop;
+    }, { effort: 'medium', decision: buildFallbackRoutingDecision(task), promptOverlay: '' })).rejects.toBe(stop);
+
+    expect(capturedSystem).toContain('You are App Bot');
+    for (const absent of ['Delegation is unavailable', 'LOCAL EXECUTION', 'AGENT COLLABORATION', 'REPO INTELLIGENCE TOOLS']) {
+      expect(capturedSystem.includes(absent), absent).toBe(false);
+    }
+  });
 });

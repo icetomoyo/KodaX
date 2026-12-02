@@ -281,6 +281,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- An app that excludes `spawn_agent` is no longer told "Delegation is
+  unavailable in this run", so the model uses the app's own delegation tools
+  (Issue 458). Agent collaboration rules render only with a child-Agent tool,
+  and the review-scope lines no longer sit under a `REPO INTELLIGENCE TOOLS`
+  heading when no repository tool is offered.
 - A client that asked to exit can no longer register a Host Tool lease. It
   already could not register a credential lease.
 - Over protocol v2, a Run the provider rejects because of the Session's history
