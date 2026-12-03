@@ -139,6 +139,27 @@ describe('buildCapabilityContextSections', () => {
     }
   });
 
+  // Removing the memory tools is how a Session leaves Host memory out; the prompt
+  // must not still teach or index the owner's memory.
+  it.each([
+    ['notes', '1', 'hostMemory'],
+    ['notes', '1', 'policy'],
+    ['legacy', '0', 'hostMemory'],
+    ['legacy', '0', 'policy'],
+  ] as const)('omits Host memory sections (%s) when the Run is cut off from it: %s %s', async (_mode, notes, reason) => {
+    vi.stubEnv('KODAX_MEMORY_NOTES', notes);
+    const cwd = await createTempDir('kodax-host-memory-off-');
+    cleanupDirs.push(cwd);
+    setAgentConfigHome(path.join(cwd, 'home'));
+    const memoryIds = ['memory-notes', 'memory-rules', 'project-memory'];
+    const options = makeOptions({ executionCwd: cwd, gitRoot: cwd, rawUserInput: 'Reply briefly.' });
+    expect(ids(await buildCapabilityContextSections(options, false, cwd)).some(id => memoryIds.includes(id))).toBe(true);
+    if (reason === 'hostMemory') options.context!.hostMemory = 'off';
+    else options.context!.toolVisibilityPolicy = ({ name }) => !['memory', 'memory_recall', 'memory_intent'].includes(name);
+    const sectionIds = ids(await buildCapabilityContextSections(options, false, cwd));
+    for (const id of memoryIds) expect(sectionIds).not.toContain(id);
+  });
+
   it('mcp-capability-context, prompt-overlay and skills-addendum are conditional and ordered', async () => {
     const cwd = await createTempDir('kodax-capsec-cond-');
     cleanupDirs.push(cwd);

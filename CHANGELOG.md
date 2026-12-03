@@ -376,6 +376,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A Session whose `policy.tools` leaves out the memory tools no longer uses
+  the Host owner's memory. Its prompt has no memory index, and no reflection
+  or review runs after its Runs. A2A Runs and their child Agents no longer
+  see the owner's note indexes either (Issue 459).
+
 - On Windows, a sandboxed command could read `auth.json` when the KodaX home
   was inside the workspace or another writable folder, for example with
   KodaX started in your home folder (ADR-091). KodaX resets the file's

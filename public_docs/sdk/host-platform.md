@@ -94,6 +94,9 @@ When your app has its own version of one of these, take KodaX's away:
 | Messages between Sessions | `list_sessions`, `send_session_message` |
 | Memory | `memory`, `memory_recall`, `memory_intent` |
 
+Taking the memory tools away runs the Session without the Host owner's memory. The
+model is not shown the memory index, and nothing after a Run writes to the memory.
+
 - `maxDurationMs` counts from when the Run starts working, time spent waiting for a
   person included. A Run that reaches it ends `interrupted` with the code `time_limit`.
 - A Run that used all its turns has `limitReached: true` in its outcome.

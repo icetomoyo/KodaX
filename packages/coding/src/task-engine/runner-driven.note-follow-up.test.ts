@@ -54,6 +54,15 @@ it('does nothing when the note memory is off', async () => {
   expect(scheduled).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['an A2A Run', { hostMemory: 'off' }],
+  ['a Session whose tool policy leaves the memory tool out', { toolVisibilityPolicy: ({ name }: { name: string }) => name !== 'memory' }],
+])('does nothing for %s, which runs without Host memory', async (_label, context) => {
+  vi.stubEnv('KODAX_MEMORY_NOTES', '1');
+  await runAma(context);
+  expect(scheduled).not.toHaveBeenCalled();
+});
+
 it('does nothing for a child agent, whose notes belong to its parent run', async () => {
   vi.stubEnv('KODAX_MEMORY_NOTES', '1');
   await runAma({ parentAgentId: '/root' });

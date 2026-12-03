@@ -71,6 +71,8 @@ const { session } = await host.call('session.create', {
 | Session 之间的消息 | `list_sessions`、`send_session_message` |
 | 记忆 | `memory`、`memory_recall`、`memory_intent` |
 
+去掉记忆工具后，Session 不再使用 Host 所有者的记忆：模型看不到记忆索引，Run 结束后也不会写入记忆。
+
 - `maxDurationMs` 从 Run 开始工作时算起，等人回答的时间也算在内。到时的 Run 以 `interrupted` 结束，code 为 `time_limit`。
 - 用完全部轮次的 Run，结局里有 `limitReached: true`。
 - `service` 创建 Session 时不设 `interactions`，就是 `reject`。人创建的是 `wait`。

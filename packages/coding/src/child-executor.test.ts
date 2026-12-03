@@ -1318,7 +1318,7 @@ describe('executeChildAgents', () => {
     expect(result.cancelledChildren).toEqual([]);
   });
 
-  it('inherits the parent read, tool, Skill, and Skill-script ceilings', async () => {
+  it('inherits the parent read, tool, Host memory, Skill, and Skill-script ceilings', async () => {
     mockRunKodaX.mockResolvedValue({
       success: true,
       lastText: 'done',
@@ -1333,7 +1333,7 @@ describe('executeChildAgents', () => {
     await executeChildAgents(
       [createBundle({ id: 'cb-policy' })],
       {
-        ...createCtx(), assertReadablePath, toolVisibilityPolicy, skillRegistry, skillScriptRunner,
+        ...createCtx(), assertReadablePath, toolVisibilityPolicy, hostMemory: 'off', skillRegistry, skillScriptRunner,
       },
       createOptions(),
     );
@@ -1341,7 +1341,7 @@ describe('executeChildAgents', () => {
     expect(mockRunKodaX).toHaveBeenCalledWith(
       expect.objectContaining({
         context: expect.objectContaining({
-          assertReadablePath, toolVisibilityPolicy, skillRegistry, skillScriptRunner,
+          assertReadablePath, toolVisibilityPolicy, hostMemory: 'off', skillRegistry, skillScriptRunner,
         }),
       }),
       expect.any(String),

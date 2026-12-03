@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-02_
+_Last Updated: 2026-12-03_
 
 ---
 
@@ -46,6 +46,78 @@ This predates the child contract projection; the eval uses raw per-call usage,
 not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
+
+## Issue 459: A Session without the memory tools still gets the Host owner's memory, and A2A Runs read the owner's notes
+
+- Priority: High
+- Status: Resolved
+- Introduced: `b8e16314f` (note memory, FEATURE_308; default-on on `KodaX-next-dev`, unreleased)
+- Created / Resolved: 2026-12-03 / 2026-12-03
+- Fixed: unreleased (`KodaX-next-dev`)
+- Related: Issue 423
+- Reported by: an SDK embedder (a team bot on the `KodaX-next-dev` Host)
+
+### Original Problem
+
+The bot creates Sessions whose `policy.tools` leaves out `memory`,
+`memory_recall` and `memory_intent`. The tools disappeared, but the Session
+still used the Host owner's memory:
+
+- the `memory-notes` prompt section taught the model to use memory and
+  listed the owner's project and user `MEMORY.md` indexes;
+- after each root Run, the note follow-up counted note reads and could start a
+  reflection call on the sidecar model, which may write notes.
+
+The same gap broke Issue 423 under the default note memory: an A2A Run
+(`hostMemory: 'off'`) got the `memory-notes` section with the owner's
+indexes. `capability-sections.ts` checked only `isNoteMemoryEnabled()`. Under
+`KODAX_MEMORY_NOTES=0` the legacy `project-memory` hints were also built for
+A2A Runs and for policy-restricted ones. The test suite pins
+`KODAX_MEMORY_NOTES=0`, so no test ran the default path.
+
+The bot's proposals were a `createKodaXHost({ hostMemory: 'off' })` option
+or a `SessionPolicy.hostMemory` field. Neither is needed: the memory tools
+are the Host memory, so leaving them out is already the switch.
+
+### Resolution
+
+- `hostMemoryVisible` (`packages/coding/src/host-memory.ts`) decides whether
+  a Run sees Host memory. It is false when `hostMemory` is `'off'`, or when
+  the Run's tool policy leaves out the memory tools of the active memory
+  (`memory` under note memory; `memory_intent` and `memory_recall` under the
+  legacy memory). `usesHostMemory` (root Runs only) now builds on it, so the
+  note follow-up, reflection, the note binding, legacy maintenance and the
+  learning review all stop.
+- `buildCapabilityContextSections` emits the memory sections
+  (`memory-notes`, or `memory-rules` and `project-memory`) only when the Run
+  sees Host memory. Runs with Host memory get the same bytes as before.
+- Child Agents inherit `hostMemory` along with the tool policy, so a child
+  of an A2A Run does not read the owner's indexes either.
+- `policy.tools`, an installed Agent's tool list and the side chat's
+  allowed tools all reach the Run as a tool policy, so each of them turns
+  Host memory off when it leaves out the memory tools. No new option.
+- `NOTE_MEMORY_ENV` and `isNoteMemoryEnabled` moved into `host-memory.ts`;
+  `note-memory.ts` re-exports them.
+
+Files changed: `packages/coding/src/host-memory.ts`,
+`packages/coding/src/memory/note-memory.ts`,
+`packages/coding/src/prompts/capability-sections.ts`,
+`packages/coding/src/agent-runtime/tool-execution-context.ts`,
+`packages/coding/src/child-executor.ts`, `packages/coding/src/types.ts`.
+
+Tests: `src/kodax-host.host-memory.test.ts` runs a v2 Host with note memory
+on. An ordinary Session gets the index and the `memory` tool; a Session with
+`policy.tools: ['read', 'grep']` gets neither.
+`capability-sections.test.ts` checks both memories with `hostMemory: 'off'`
+and with a policy that leaves out the memory tools.
+`runner-driven.note-follow-up.test.ts` checks that neither an A2A Run nor a
+policy without `memory` schedules the follow-up. `child-executor.test.ts`
+checks that children inherit `hostMemory`.
+
+No prompt wording changed. The memory section is left out only where its tool
+is unavailable, so no prompt eval was run (ADR-033).
+
+---
 
 ## Issue 458: An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools
 
@@ -5836,6 +5908,7 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 459 | High | Resolved | A Session without the memory tools still gets the Host owner's memory, and A2A Runs read the owner's notes | `b8e16314f` (note memory) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 458 | High | Resolved | An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools | `9055a4c17` (Worker guidance trimmed by capability) | unreleased (after `v0.7.97-rc.7`) | 2026-12-02 | 2026-12-02 |
 | 457 | High | Resolved | Host-owned A2A serving holds KodaX at "Initializing Agent connections" until startup times out | FEATURE_298 T21 (A2A serving inside the Host) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
 | 456 | High | Resolved | The Windows sandbox launch probe fails in the Host's cwd, so a ready sandbox reports setup required and every retry asks for UAC | explicit execution doctor (`doctorSandboxExecution`) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
@@ -21639,12 +21712,18 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 333 (48 Open including 1 needs-info, 1 ready, 282 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 334 (48 Open including 1 needs-info, 1 ready, 283 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-03: Issue 459
+
+- Leaving the memory tools out of a Session's tools now turns Host memory
+  off: no memory prompt section, no note follow-up or reflection. A2A Runs
+  and their child Agents no longer read the owner's note indexes.
 
 ### 2026-12-02: Issue 458
 

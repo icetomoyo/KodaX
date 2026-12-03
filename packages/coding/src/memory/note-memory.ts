@@ -28,25 +28,21 @@ import {
 } from '@kodax-ai/agent';
 import type { KodaXEphemeralSuffix, KodaXToolResultBlock } from '@kodax-ai/llm';
 
-import { usesHostMemory } from '../host-memory.js';
+import { isNoteMemoryEnabled, usesHostMemory } from '../host-memory.js';
 import { resolveExecutionCwd } from '../runtime-paths.js';
 import { deriveCodingMemoryIdentity, isLocalMemoryIdentity } from '../memory-runtime.js';
 import { staticText } from '../prompts/static-text.js';
 import { toolResultText } from '../tools/tool-result-content.js';
 import type { KodaXOptions } from '../types.js';
 
-export const NOTE_MEMORY_ENV = 'KODAX_MEMORY_NOTES';
-
-/** On by default; `KODAX_MEMORY_NOTES=0` falls back to the legacy memory, which stays until it is removed. */
-export function isNoteMemoryEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env[NOTE_MEMORY_ENV] !== '0';
-}
+export { NOTE_MEMORY_ENV, isNoteMemoryEnabled } from '../host-memory.js';
 
 /**
  * The note memory belongs to the top-level run: it reads the index, holds the
  * `memory` tool and gets the follow-up. A child agent's notes would duplicate
- * its parent's, and its messages are the parent's work anyway. A Run marked
- * `hostMemory: 'off'` (an A2A Run) neither reads nor writes the owner's notes.
+ * its parent's, and its messages are the parent's work anyway. A Run without
+ * Host memory (`hostMemory: 'off'`, or a tool policy that leaves out the
+ * `memory` tool) neither reads nor writes the owner's notes.
  */
 export function noteMemoryAppliesTo(options: KodaXOptions): boolean {
   return isNoteMemoryEnabled() && usesHostMemory(options);

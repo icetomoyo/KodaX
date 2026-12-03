@@ -29,6 +29,7 @@ import { getModelSkillCatalog } from '../agent-runtime/tool-resolution.js';
 
 import { buildMemoryRulesSection, buildWorkerMemoryRules } from './memory-rules.js';
 import { convertLegacyMemory, isNoteMemoryEnabled, renderNoteMemorySection, resolveNotePlace } from '../memory/note-memory.js';
+import { hostMemoryVisible } from '../host-memory.js';
 import { createPromptSection, type KodaXPromptSection } from './sections.js';
 import { buildSelfKnowledgeRoutingRule, buildWorkerSelfKnowledgeRoutingRule } from '../self-knowledge/routing-rule.js';
 import {
@@ -157,6 +158,36 @@ export async function buildCapabilityContextSections(
     );
   }
 
+  // A Run cut off from Host memory (A2A, or a tool policy without the memory
+  // tools) must neither be taught to use it nor see its indexes.
+  if (hostMemoryVisible(options)) sections.push(...await buildHostMemorySections(options, executionCwd));
+
+  const skillsCatalog = getModelSkillCatalog(options);
+  if (skillsCatalog) {
+    sections.push(
+      createPromptSection(
+        'skills-addendum',
+        skillsCatalog,
+        'Append skill-specific guidance after project rules as a bounded dynamic addendum.',
+      ),
+    );
+  }
+
+  if (shouldIncludeToolConstructionSection(options.context?.toolConstructionMode)) {
+    sections.push(
+      createPromptSection(
+        'tool-construction',
+        TOOL_CONSTRUCTION_PROMPT,
+        'Append the tool-construction staircase guidance only when self-construction is authorized for this session.',
+      ),
+    );
+  }
+
+  return sections;
+}
+
+async function buildHostMemorySections(options: KodaXOptions, executionCwd: string): Promise<KodaXPromptSection[]> {
+  const sections: KodaXPromptSection[] = [];
   // FEATURE_124 (v0.7.43) Phase C — `memory-rules` LLM teaching text.
   // Sits between AGENTS.md (project-agents, order 100) and the MEMORY.md
   // index (project-memory, order 200) in the project-rules slot so the
@@ -206,28 +237,6 @@ export async function buildCapabilityContextSections(
       ),
     );
   }
-
-  const skillsCatalog = getModelSkillCatalog(options);
-  if (skillsCatalog) {
-    sections.push(
-      createPromptSection(
-        'skills-addendum',
-        skillsCatalog,
-        'Append skill-specific guidance after project rules as a bounded dynamic addendum.',
-      ),
-    );
-  }
-
-  if (shouldIncludeToolConstructionSection(options.context?.toolConstructionMode)) {
-    sections.push(
-      createPromptSection(
-        'tool-construction',
-        TOOL_CONSTRUCTION_PROMPT,
-        'Append the tool-construction staircase guidance only when self-construction is authorized for this session.',
-      ),
-    );
-  }
-
   return sections;
 }
 
