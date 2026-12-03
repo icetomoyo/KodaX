@@ -21,6 +21,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createAgent, type Agent, type AgentMessage } from './agent.js';
 import { Runner } from './runner.js';
+import type { OutputGuardrail } from './guardrail.js';
 import type { StopHookContext, StopHookResult } from './runner.js';
 import type { RunnableTool, RunnerLlmResult } from './runner-tool-loop.js';
 
@@ -488,23 +489,23 @@ describe('Runner stopHook — FEATURE_184 Phase A primitive', () => {
       return undefined;
     };
 
+    const rewriteOutput: OutputGuardrail = {
+      kind: 'output',
+      name: 'rewrite-output',
+      check: async (message: AgentMessage) => ({
+        action: 'rewrite',
+        payload: {
+          ...message,
+          content: 'rewritten by guardrail',
+        },
+      }),
+    };
+
     const result = await Runner.run(agentNoTools, 'hi', {
       llm,
       stopHook: hook,
       tracer: null,
-      guardrails: [
-        {
-          kind: 'output' as const,
-          name: 'rewrite-output',
-          check: async (message: AgentMessage) => ({
-            action: 'rewrite' as const,
-            payload: {
-              ...message,
-              content: 'rewritten by guardrail',
-            },
-          }),
-        },
-      ],
+      guardrails: [rewriteOutput],
     });
 
     expect(capturedText).toBe('rewritten by guardrail');

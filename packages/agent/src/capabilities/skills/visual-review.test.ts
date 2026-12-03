@@ -5,7 +5,7 @@ import { SkillRegistry } from './skill-registry.js';
 describe('built-in visual review', () => {
   it('discovers one shared evidence workflow for static, paginated, interactive and time-based results', async () => {
     const registry = new SkillRegistry(undefined, {
-      builtinDir: fileURLToPath(new URL('./builtin', import.meta.url)),
+      builtinPath: fileURLToPath(new URL('./builtin', import.meta.url)),
     });
     await registry.discover();
     expect(registry.get('visual-review')).toMatchObject({ source: 'builtin' });

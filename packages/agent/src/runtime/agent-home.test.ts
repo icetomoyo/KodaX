@@ -68,7 +68,7 @@ describe('resolveKodaXHome — pure env/default resolution', () => {
     }
   });
 
-  it.each([
+  it.each<[string, { KODAX_HOME?: string }]>([
     ['unset', {}],
     ['empty', { KODAX_HOME: '' }],
     ['absolute', { KODAX_HOME: absolute }],

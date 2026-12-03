@@ -205,7 +205,10 @@ describe('workflow process tracker', () => {
     const snapshot = tracker.getSnapshot();
     expect(snapshot.progress.finishedAgents).toBe(1);
     expect(snapshot.progress.failedAgents).toBe(0);
-    expect(event.message).toBe('agent completed without verification: writer');
+    expect(event).toMatchObject({
+      type: 'workflow_updated',
+      message: 'agent completed without verification: writer',
+    });
     expect(snapshot.items.find((item) => item.id === 'agent:child-1')).toMatchObject({
       status: 'completed',
       summary: 'Finished without observed file mutations.',

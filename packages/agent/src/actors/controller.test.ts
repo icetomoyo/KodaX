@@ -46,6 +46,12 @@ const SECOND_OWNER = {
   startedAt: '2026-07-28T00:01:00.000Z',
 } as const;
 
+/** Durable owner of a schema v2 snapshot; throws on anything else so owner asserts never pass vacuously. */
+function durableOwner(snapshot: AgentActorSnapshot | undefined) {
+  if (snapshot?.schemaVersion !== 2) throw new Error('Expected a schema v2 Actor snapshot.');
+  return snapshot.owner;
+}
+
 function revisionedActorStore(): {
   readonly store: AgentActorStore;
   read(): AgentActorSnapshot | undefined;
@@ -2170,8 +2176,7 @@ describe('F270 actor tree and scheduler', () => {
       owner.shutdown('second close'),
     ])).resolves.toEqual([undefined, undefined]);
     expect(state.read()).toMatchObject({ schemaVersion: 2 });
-    expect(state.read()?.schemaVersion === 2 ? state.read()?.owner : undefined)
-      .toBeUndefined();
+    expect(durableOwner(state.read())).toBeUndefined();
   });
 
   it('takes over a dead durable owner before recovering unmatched local turns', async () => {
@@ -2248,8 +2253,7 @@ describe('F270 actor tree and scheduler', () => {
       'transient recovery write failure',
     );
     expect(state.read()).toMatchObject({ schemaVersion: 2 });
-    expect(state.read()?.schemaVersion === 2 ? state.read()?.owner : undefined)
-      .toBeUndefined();
+    expect(durableOwner(state.read())).toBeUndefined();
 
     await expect(failedRecovery.initialize()).resolves.toBeUndefined();
     expect(failedRecovery.output('/root', turn.actorPath, turn.turnId)).toMatchObject({
@@ -2308,8 +2312,7 @@ describe('F270 actor tree and scheduler', () => {
     expect(state.read()).toMatchObject({ schemaVersion: 2, owner: SECOND_OWNER });
 
     await expect(controller.shutdown('initialization cleanup')).resolves.toBeUndefined();
-    expect(state.read()?.schemaVersion === 2 ? state.read()?.owner : undefined)
-      .toBeUndefined();
+    expect(durableOwner(state.read())).toBeUndefined();
   });
 
   it('fences a stale owner, aborts its physical execution, and refreshes durable state', async () => {
@@ -4780,7 +4783,7 @@ describe('F270 actor tree and scheduler', () => {
     releaseRetry?.();
     await shutdown;
 
-    expect(saved?.owner).toBeUndefined();
+    expect(durableOwner(saved)).toBeUndefined();
     expect(saved?.turns.find((candidate) => candidate.turnId === turn.turnId)).toMatchObject({
       state: 'completed',
       output: 'durable result',

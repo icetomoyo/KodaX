@@ -137,15 +137,16 @@ describe('Runner', () => {
           toolCalls: [{ id: 'call-1', name: 'echo', input: {} }],
         })
         .mockResolvedValueOnce('done');
+      const echo: RunnableTool = {
+        name: 'echo',
+        description: 'echo',
+        input_schema: { type: 'object', properties: {} },
+        execute: async () => ({ content: 'tool output' }),
+      };
       const agent = createAgent({
         name: 'commit-order',
         instructions: 'test',
-        tools: [{
-          name: 'echo',
-          description: 'echo',
-          input_schema: { type: 'object', properties: {} },
-          execute: async () => ({ content: 'tool output' }),
-        }],
+        tools: [echo],
       });
 
       await Runner.run(agent, 'q', {
@@ -781,15 +782,16 @@ describe('Runner', () => {
       const execute = vi.fn(async () => ({ content: 'must not execute' }));
       const executionStart = vi.fn();
       const executionEnd = vi.fn();
+      const bash: RunnableTool = {
+        name: 'bash',
+        description: 'test tool',
+        input_schema: { type: 'object', properties: {} },
+        execute,
+      };
       const agent = createAgent({
         name: 'cancelled-before-tool-agent',
         instructions: 'sys',
-        tools: [{
-          name: 'bash',
-          description: 'test tool',
-          input_schema: { type: 'object', properties: {} },
-          execute,
-        }],
+        tools: [bash],
       });
 
       const run = Runner.run(agent, 'q', {

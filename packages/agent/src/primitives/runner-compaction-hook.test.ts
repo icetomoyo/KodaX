@@ -36,6 +36,10 @@ const noopTool: RunnableTool = {
   execute: async () => ({ content: 'noop ok' }),
 };
 
+function noopWith(execute: RunnableTool['execute']): RunnableTool {
+  return { ...noopTool, execute };
+}
+
 const agentWithTools: Agent = createAgent({
   name: 'compaction-hook-test',
   instructions: 'test',
@@ -60,9 +64,7 @@ describe('Runner compactionHook — FEATURE_179 trigger parity', () => {
       ready = true;
       return true;
     });
-    const agent = createAgent({ name: 'waiting-recovery', instructions: 'sys', tools: [{ ...noopTool,
-      execute: async () => { executions += 1; return { content: 'edit-completed-once' }; },
-    }] });
+    const agent = createAgent({ name: 'waiting-recovery', instructions: 'sys', tools: [noopWith(async () => { executions += 1; return { content: 'edit-completed-once' }; })] });
     const pending = Runner.run(agent, 'Keep the public API', { tracer: null,
       beforeNextTurn: async () => ready ? [{ role: 'user', content: 'New constraint while waiting: preserve the CLI.' }] : [],
       llm: async (messages): Promise<RunnerLlmResult> => {
@@ -108,9 +110,7 @@ describe('Runner compactionHook — FEATURE_179 trigger parity', () => {
   it('continues through successive strictly smaller rejected generations without replaying a committed tool', async () => {
     let executions = 0;
     let calls = 0;
-    const agent = createAgent({ name: 'progressive-recovery', instructions: 'sys', tools: [{
-      ...noopTool, execute: async () => { executions += 1; return { content: 'evidence '.repeat(2000) }; },
-    }] });
+    const agent = createAgent({ name: 'progressive-recovery', instructions: 'sys', tools: [noopWith(async () => { executions += 1; return { content: 'evidence '.repeat(2000) }; })] });
     const result = await Runner.run(agent, 'preserve constraints', { tracer: null,
       llm: async (): Promise<RunnerLlmResult> => {
         calls += 1;
@@ -149,9 +149,7 @@ describe('Runner compactionHook — FEATURE_179 trigger parity', () => {
   it('retries a rejected generation once after replacing history without reexecuting tools', async () => {
     let toolExecutions = 0;
     let calls = 0;
-    const agent = createAgent({ name: 'capacity-recovery', instructions: 'sys', tools: [{
-      ...noopTool, execute: async () => { toolExecutions += 1; return { content: 'evidence '.repeat(1000) }; },
-    }] });
+    const agent = createAgent({ name: 'capacity-recovery', instructions: 'sys', tools: [noopWith(async () => { toolExecutions += 1; return { content: 'evidence '.repeat(1000) }; })] });
     const result = await Runner.run(agent, 'inspect', { tracer: null,
       llm: async (): Promise<RunnerLlmResult> => {
         calls += 1;
