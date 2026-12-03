@@ -8,6 +8,16 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking
 
+- `lease.register` refuses a host tool whose name a built-in or extension
+  tool already has, with `invalid_params`. That tool won every call, so the
+  lent one never ran. A later KodaX that adds a built-in with your tool's
+  name refuses its registration, so give host tools a name of your own, such
+  as one with your app's prefix.
+- `read`, `glob` and `grep` no longer read KodaX's credential stores
+  (`auth.json`, `mcp-tokens/`, `mcp-clients/`) unless the Session runs
+  under Full Access (ADR-091). The shell sandbox already kept them from
+  commands.
+
 - `@kodax-ai/agent` no longer exports `runWithIdleYield` and its types, and
   `activity.managedTask` no longer has `idleWaiting` or `pendingChildren`
   (ADR-096). Without a Host, `spawn_agent` and `run_workflow` now wait in the
@@ -77,6 +87,15 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `createKodaXHost({ extensions })` takes extensions as functions, each the
+  shape an extension file exports as its default, so a hook can use the app's
+  own state. They survive `extension.reload`. Extension `tool:before` is
+  the v2 tool policy that replaces `beforeToolExecute`. Its context now has
+  `sessionId`, the Session the user started, also for calls its child Agents
+  make. See "Your own tool policy" in `public_docs/sdk/host-client.md`.
+- A host tool's `lease.complete` result takes `isError: true`, so the model
+  sees the call as failed.
+
 - A Session can start a turn by itself (ADR-096). A background command that
   ends, a child Agent or Workflow that reports, a monitor that prints lines, a
   schedule that fires, or a message from another Session wakes it. Twenty
@@ -92,7 +111,9 @@ All notable changes to this project will be documented in this file.
 - The `list_sessions` and `send_session_message` tools: one Session can send
   another a message, which starts a turn there or joins the running one.
 - v2 `session.background.stop` stops one background command, or all
-  background work of a Session. The REPL has `/bg`.
+  background work of a Session. The REPL has `/bg`, and `/exit` asks whether
+  to keep background work running in a daemon Host or stop it. Archiving a
+  Session stops its background work.
 - An app can run a Host of its own, serving a data root only that app uses
   (ADR-094). `createKodaXHost({ home })` from `/runtime` runs it in the app's
   process, and `host.connect()` returns the same v2 client as the other
@@ -252,6 +273,15 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- A host tool's description reaches the model whole. It was cut at 200
+  characters. In a three-model eval, a rule placed after character 200 was
+  followed in 1 of 12 runs when cut and 12 of 12 when whole.
+- When the model cannot page a long `web_fetch` result back, because the
+  toolset has no `read` or the Host's read policy refuses the saved copy,
+  the page is cut to 24 KiB and the model is told to fetch a narrower page
+  (ADR-067). Before, the whole page, up to 512 KiB of text, entered the
+  context. Other tools still keep their whole result.
+
 - Stop ends only the turn and its foreground work. Background commands,
   child Agents, monitors and schedules keep running, and what they report
   waits for your next input. Exiting the REPL stops its background work after
@@ -346,6 +376,9 @@ All notable changes to this project will be documented in this file.
   `docs/SDK_MIGRATION.md`. The npm package ships all of `public_docs/sdk`.
 
 ### Fixed
+
+- Stopping an Agent's Run now also stops the Agents it started, and they end
+  `interrupted` with it. Before, they kept running and later ended `failed`.
 
 - An app that excludes `spawn_agent` is no longer told "Delegation is
   unavailable in this run", so the model uses the app's own delegation tools

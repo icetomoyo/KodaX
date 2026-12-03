@@ -5,6 +5,7 @@ import { registerRuntimeAgentHome } from '@kodax-ai/agent';
 import {
   agentHomeWriteRefusal,
   isAgentHomeHardMutationTarget,
+  isAgentHomeCredentialPath,
   isAgentHomeHostLoadedTarget,
   isAutoReadableAgentHomePath,
   isAutoWritableAgentHomePath,
@@ -20,6 +21,17 @@ it.each(['auth.json', 'auth.json.fixture.tmp', 'auth.json.bak', '.auth.json.fixt
   expect(isAutoReadableAgentHomePath(file, home)).toBe(false);
   expect(isProtectedAgentHomeReadTarget(file)).toBe(true);
   expect(isProtectedAgentHomeMutationTarget(file)).toBe(true);
+});
+
+// Text tools read none of these outside Full Access; the rest of Agent Home stays readable.
+it.each([
+  ['auth.json', true], ['auth.json.staging', true], ['.auth.json.fixture.tmp', true],
+  ['mcp-tokens/server.json', true], ['mcp-clients/server.json', true],
+  ['config.json', false], ['custom-providers.json', false], ['memory-scopes/user.md', false], ['wikis/auth.json.md', false],
+] as const)('treats %s as a credential store: %s', (relative, credential) => {
+  const home = path.join(tmpdir(), 'kodax-credential-read-fixture'); vi.stubEnv('KODAX_HOME', home);
+  expect(isAgentHomeCredentialPath(path.join(home, relative))).toBe(credential);
+  expect(isAgentHomeCredentialPath(path.join(tmpdir(), 'kodax-credential-project', relative))).toBe(false);
 });
 
 // The Host loads these directories as trusted code and live integrations, so a

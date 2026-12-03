@@ -6996,6 +6996,18 @@ window, model configuration, how-claude-code-works); the SDK embedder
 report that initiated FEATURE_296; the Issue 158 closure record
 (docs/KNOWN_ISSUES.md) whose defaults this ADR explicitly supersedes.
 
+### ADR-067 amendment (2026-12-03): a fetched page is cut when it cannot be paged
+
+A result the model cannot page back stays whole, because cutting it loses
+work that cannot be redone. This happens when the toolset has no `read`, or
+the Host's read policy refuses the saved copy. `web_fetch` is the exception.
+Its page stays at its URL, so the model can fetch a narrower page, and a
+whole page is up to 512 KiB of text. One arXiv listing took an embedder's
+context from 5k to 188k tokens. In these cases `web_fetch` is cut to its
+usual 24 KiB, and the marker says the rest was not kept. Every other tool
+keeps the whole result. No size setting was added, because the existing
+policy already had the right limit.
+
 ## ADR-068: Runtime Credentials Are Lazy, Scoped, Revocable Capabilities
 
 **Status**: Accepted.
@@ -9201,6 +9213,7 @@ like GLM would compact image-heavy Anthropic sessions far too early.
 
 **Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7. Amended on
 2026-12-01: Full Access writes `extensions/` and `integrations/` directly.
+Amended on 2026-12-03: text tools read credentials only under Full Access.
 
 **Context**: Text tool writes to KodaX's own state followed four unrelated
 rules. Edits asked for `config.json` but Auto let its reviewer approve it.
@@ -9239,6 +9252,16 @@ request names it. A link to that path does not carry the approval.
 - Paths with no approval channel (the file queue, worktree creation) still
   refuse Host-loaded code.
 - Shell writes are unchanged. The sandbox still masks these directories.
+
+**2026-12-03 amendment, reads**: `read`, `glob` and `grep` on a v2 Host
+refuse the credential stores (`auth.json` and its staging copies,
+`mcp-tokens/`, `mcp-clients/`) unless the Session runs under Full Access.
+The shell sandbox already kept these files from commands: POSIX denies the
+read, and on Windows the DACL on `auth.json` grants only the owner and
+SYSTEM. Text tools were the one path that returned a key to the model. A
+read gets no prompt, because nothing a model needs from a key file is worth
+an approval. Redacting tool output was rejected: a command that encodes the
+key first gets past it.
 
 **Rejected alternatives**:
 
@@ -9647,6 +9670,8 @@ user.
   wakes (shell, Agent, Workflow, monitor) wait with reason `stop` until the
   next user input; schedules and messages do not wait. Stopping background
   work is a separate action: one item by id, or all of it.
+- Stopping a child Agent's own Run stops the Agents it started in the same
+  save, and they end `interrupted`. A Run that already ended takes none along.
 - A wake needs an execution: the Session's lease, or Host defaults when the
   same requester's last turn in that Session ran on them. Otherwise it waits
   with reason `client` and the view names what it waits for, "the first
@@ -9688,8 +9713,13 @@ How each producer works:
   showed a model deleting a directory on a peer's word alone without it.
 - **Daemon lifetime**: a daemon Host keeps background work running after its
   clients leave, and its idle exit waits while background shells run. The
-  REPL's own local Host and no-Host runs stop background work on exit; the
-  REPL warns once before it does.
+  REPL's own local Host and no-Host runs stop background work on exit.
+  Before `/exit` the REPL lists the Session's background work and asks:
+  on a daemon Host, keep it running or stop it; on its own Host, stop it
+  or stay. A forgotten dev server is then a choice the user made, not
+  something that keeps the daemon up unseen.
+- **Archive** stops the Session's background work: an archived Session
+  cannot run a turn to hear it end.
 
 **Consequences**:
 
@@ -9702,8 +9732,9 @@ How each producer works:
 - The side chat's letter to its parent keeps its own wake rule
   (`sideWake`, ADR-081); folding it into the inbox would change when a side
   chat may wake its parent, and nobody asked for that.
-- Known gaps: archiving a Session does not stop its shells; a stop-all whose
-  save is late can fail the active Run.
+- A stop-all during a Run interrupts its children in one save; a save that
+  is late fails the Run through the same durability fence as any Actor
+  save, and repair follows.
 
 **Rejected alternatives**:
 

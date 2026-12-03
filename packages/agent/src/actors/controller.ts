@@ -763,8 +763,9 @@ export class AgentActorController {
         () => {
           interruptionApplied = true;
           let changed = false;
+          const inScope = onlyTurnId === undefined ? undefined : this.turnWithDelegatedWork(onlyTurnId);
           for (const turn of this.turns.values()) {
-            if (onlyTurnId !== undefined && turn.turnId !== onlyTurnId) continue;
+            if (inScope !== undefined && !inScope(turn)) continue;
             if (isTerminal(turn.state) || preservedTurnIds?.has(turn.turnId)) continue;
             changed = true;
             const abort = this.abortControllers.get(turn.turnId);
@@ -1877,6 +1878,18 @@ export class AgentActorController {
     return [...this.actors.values()]
       .filter((actor) => actor.path === path || actor.path.startsWith(`${path}/`))
       .sort((left, right) => left.path.length - right.path.length);
+  }
+
+  /**
+   * The named turn and, while it still runs, the work its Actor delegated: a
+   * stopped Actor's children end interrupted with it instead of failing when
+   * their parent goes away. A turn that already ended takes nothing along.
+   */
+  private turnWithDelegatedWork(turnId: string): (turn: AgentTurn) => boolean {
+    const target = this.turns.get(turnId);
+    if (target === undefined || isTerminal(target.state)) return (turn) => turn.turnId === turnId;
+    const below = `${target.actorPath}/`;
+    return (turn) => turn.turnId === turnId || turn.actorPath.startsWith(below);
   }
 
   private createActor(

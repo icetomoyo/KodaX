@@ -2481,6 +2481,7 @@ async function runManagedTaskViaRunnerInner(
         options.context?.executionCwd,
         options.context?.gitRoot ?? undefined,
         baseCtx.toolResultRecovery,
+        baseCtx.contextIdentitySessionId ?? baseCtx.sessionId,
       );
       return override ?? true;
     },

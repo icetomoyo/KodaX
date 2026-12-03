@@ -111,7 +111,7 @@ import {
 } from "./contexts/index.js";
 import { AutocompleteContextProvider, useAutocompleteContext } from "./hooks/index.js";
 import { hostEffortCommand, saveAndApplyHostSetting } from '../commands/host-settings.js';
-import { formatBackgroundItems } from '../commands/background-command.js';
+import { confirmBackgroundExit } from '../commands/background-command.js';
 import { nearestCycleIndex } from './shortcuts/GlobalShortcuts.js';
 import {
   StreamingState,
@@ -1813,7 +1813,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const ensureClientObservationRef = useRef<() => Promise<boolean>>(async () => false);
   const clientViewRef = useRef<ClientSessionView | null>(null);
   /** The Session whose user was told that exiting stops its background work. */
-  const backgroundExitWarnedRef = useRef<string | undefined>(undefined);
   const clientViewItemMemoRef = useRef<ClientViewItemMemo>({ entries: new Map() });
   const pendingClientEchoRef = useRef<PendingClientEcho | undefined>(undefined);
   const clientViewHistory = useCallback((view: ClientSessionView): HistoryItem[] => withPendingClientEcho(
@@ -10299,13 +10298,17 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           exit: requestGracefulExit,
           confirmExit: async () => {
             const plane = options.clientPlane;
-            if (!plane?.hostEndsWithClients?.() || backgroundExitWarnedRef.current === context.sessionId) return true;
-            const work = await listBackgroundWork(plane, context.sessionId, clientViewRef.current);
-            if (work.length === 0) return true;
-            backgroundExitWarnedRef.current = context.sessionId;
-            emitInfoItemToCorrectLayer({ type: 'info', text: [...formatBackgroundItems(work).slice(0, -1),
-              'Exiting stops all of it. Run /exit again to stop it and quit.'].join('\n') }, 'background-exit');
-            return false;
+            if (!plane?.stopBackground) return true;
+            const stopBackground = plane.stopBackground.bind(plane);
+            return confirmBackgroundExit({
+              work: await listBackgroundWork(plane, context.sessionId, clientViewRef.current),
+              hostEndsWithClients: plane.hostEndsWithClients?.() === true,
+              select: async (title, choices) => {
+                const answer = await showSelectDialogWithOptions(title, [...choices]);
+                return Array.isArray(answer) ? answer[0] : answer;
+              },
+              stop: () => stopBackground(context.sessionId),
+            });
           },
           saveSession: async () => {
             // FEATURE_298 T34 — bound mode: the Host owns the canonical

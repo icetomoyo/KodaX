@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 
 import type { CapabilityResult } from '@kodax-ai/agent';
+import { getTool } from '@kodax-ai/coding';
 import type {
   ExtensionRuntimeContract,
   RunScopedToolDefinition,
@@ -40,8 +41,6 @@ const MAX_HOST_TOOLS_PER_LEASE = 64;
 const MAX_HOST_TOOL_TEXT_LENGTH = 4_096;
 const MAX_HOST_TOOL_INVOCATION_STATES = 1_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
-/** Model-visible description budget for a materialized host tool (chars). */
-const HOST_TOOL_DESCRIPTION_PROMPT_BUDGET = 200;
 /** Budget for the cached-catalog host name list (chars). */
 const HOST_TOOL_PROMPT_NAME_BUDGET = 600;
 const HOST_TOOL_LEASE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -688,6 +687,11 @@ export function createRuntimeDaemonReverseBridge(
         throw bridgeError('conflict', 'Host tool lease ID is already registered on this connection.');
       }
       for (const tool of input.tools) validateHostToolDescriptor(tool);
+      // A built-in or extension tool of the same name wins every call, so the lent one would never run.
+      const shadowed = names.find((name) => getTool(name) !== undefined);
+      if (shadowed !== undefined) {
+        throw bridgeError('invalid_params', `Host tool name ${shadowed} is taken by a tool the Host has.`);
+      }
       const lease: HostToolLeaseRecord = {
         id: input.leaseId,
         tools: input.tools.map((tool) => ({ ...tool, inputSchema: { ...tool.inputSchema } })),
@@ -721,6 +725,9 @@ export function createRuntimeDaemonReverseBridge(
       if (input.result !== undefined) {
         if (typeof input.result.content !== 'string') {
           throw bridgeError('invalid_params', 'Host tool result content must be a string.');
+        }
+        if (input.result.isError !== undefined && typeof input.result.isError !== 'boolean') {
+          throw bridgeError('invalid_params', 'Host tool result isError must be a boolean.');
         }
         assertJsonByteLimit(input.result, limits.maxResultBytes, 'Host tool result');
       }
@@ -1159,9 +1166,7 @@ function hostToolToRunScopedDefinition(
 ): RunScopedToolDefinition {
   return {
     name: tool.name,
-    description: tool.description.length > HOST_TOOL_DESCRIPTION_PROMPT_BUDGET
-      ? `${tool.description.slice(0, HOST_TOOL_DESCRIPTION_PROMPT_BUDGET - 1)}\u2026`
-      : tool.description,
+    description: tool.description,
     inputSchema: tool.inputSchema,
     capabilityId: hostToolCapabilityId(leaseId, tool.name),
     sideEffect: hostToolSideEffect(tool.sideEffect),

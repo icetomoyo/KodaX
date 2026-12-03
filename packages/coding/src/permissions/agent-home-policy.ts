@@ -206,6 +206,28 @@ function activeAgentHomes(): string[] {
   }
 }
 
+/**
+ * KodaX's own credential stores: provider keys and their unpublished copies, MCP OAuth tokens
+ * and clients. Text tools read them only under Full Access, as the shell sandbox masks auth.json.
+ */
+export function isAgentHomeCredentialPath(targetPath: string, executionCwd = process.cwd()): boolean {
+  const lexicalTarget = path.resolve(executionCwd, expandHome(targetPath));
+  const canonicalTarget = canonicalizeAgentHomePolicyPath(targetPath, executionCwd);
+  return activeAgentHomes().some((agentHome) => {
+    const lexicalHome = path.resolve(agentHome);
+    const canonicalHome = canonicalizeAgentHomePolicyPath(agentHome) ?? lexicalHome;
+    return isCredentialRelativePath(normalizedRelative(lexicalTarget, lexicalHome))
+      || (canonicalTarget !== undefined && isCredentialRelativePath(normalizedRelative(canonicalTarget, canonicalHome)));
+  });
+}
+
+function isCredentialRelativePath(relative: string | undefined): boolean {
+  if (relative === undefined) return false;
+  const [top = '', ...rest] = relative.split('/');
+  if (top === 'mcp-tokens' || top === 'mcp-clients') return true;
+  return rest.length === 0 && /^\.?auth\.json(?:[.-].*)?$/.test(top);
+}
+
 /** Unauthorizable model-side boundary: Agent Home and host-owned control state. */
 export function isAgentHomeHardMutationTarget(
   targetPath: string,

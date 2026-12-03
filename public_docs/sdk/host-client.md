@@ -131,6 +131,30 @@ await kodax.close();
 - `defaultProvider`, `defaultModel`, `permissionTimeoutMs` and `userInputTimeoutMs` mean what they
   mean for `kodax host serve`.
 
+**Your own tool policy.** v2 has no `beforeToolExecute` callback. Its place is an extension
+`tool:before` hook, which runs on every tool call of every Run, after saved grants and under every
+permission mode, Full Access included. `extensions` takes extensions as functions in your process, so
+a hook can use your app's state:
+
+```ts
+const kodax = await createKodaXHost({ home, extensions: [(api) => {
+  api.hook('tool:before', ({ name, input, sessionId, executionCwd }) => {
+    if (name === 'bash' && !policy.allows(sessionId, input)) return { decision: 'ask', reason: 'Not on the allow list.' };
+    return undefined;
+  });
+}] });
+```
+
+- Return nothing to let the call go on, a string to block it with that text as the tool result, or
+  `false` to block it with a standard message.
+- `{ decision: 'ask', reason }` asks the person: clients see a `permission` interaction with your
+  reason and no `grantSuggestions`, answered with `allow_once` or `reject`. A block from any hook wins.
+- `sessionId` is the Session the user started, also for calls its child Agents make. `executionCwd`
+  is the directory the call runs in.
+- Each function has the shape of an extension file's default export. They run after the home's own
+  extensions and survive `extension.reload`. One that throws fails `createKodaXHost`.
+- `spawnKodaXHostClient` and other Hosts take extensions only as files in their home.
+
 A Host in your process shares these with the rest of the process, and the sharing is not removed:
 
 - **The data root.** While the Host runs, it is the process's: other KodaX library calls in your
@@ -357,16 +381,21 @@ running; see below.
 A Session can start a turn without the user. A background command that ends, a child Agent or
 Workflow that reports, a monitor that prints lines, a schedule that fires, or a message from another
 Session wakes it: an idle Session starts a turn, a running turn takes the notice at its next step.
-In history such a turn starts with a user message marked `_source: 'session-wake'`; show it as an
-event, not as something the user said.
+In the view and history such a turn starts with an item of type `task_completed` whose text says what
+happened; a child Agent's or Workflow's report also carries `task`. Show it as an event, not as
+something the user said.
 
 - `wake` in the Session view says how many notices wait (`pending`) and, in `held`, why none starts
   now: `stop` (the user stopped a turn, so the Session's own background work waits for their next
   input), `limit` (20 turns ran without the user; their next input releases the rest) or `client`
   (`waitingFor` names what a client must lend). Show an unknown reason as held.
-- `backgroundShells` in the view lists the commands still running.
+- `backgroundShells` in the view lists the commands still running. Child Agents still at work are
+  the `actor.tree` entries that have a `parentPath`, `state: 'running'` and a `currentTurnId`;
+  `actor.interrupt` with its `path` as `actorPath` and that `turnId` stops one.
 - A Stop ends only the turn and its foreground work. `session.background.stop` with a `shellId` stops
-  one command; without it, all background work of the Session.
+  one command; without it, all background work of the Session. `session.archive` stops it too.
+- To ask before exiting, as the REPL does: the handshake's `lifecycle` says whether the Host outlives
+  the client (`persistent`); the lists above say what still runs; `session.background.stop` stops it.
 - `schedule.create` takes a `prompt` and either a five-field `cron` (Host local time) or
   `delaySeconds` (at least 60). `schedule.list` and `schedule.delete` manage them. A schedule fires
   only while the Host runs; one missed while it was down fires once when it starts. `schedule.create`
@@ -398,6 +427,10 @@ await host.call('session.settings.update', {
   Read them again, then decide.
 - A locked setting is refused with `forbidden` (reason `locked`).
 - `provider.list` and `provider.reasoning.efforts` fill model and effort pickers.
+- `patch.shellExecution`, sent only by the `owner`, sets the shell and environment the Session's
+  commands get, as `context.shellExecution` does [in process](in-process.md#shell-execution).
+  `environment.inherit: 'none'` gives commands only what the OS needs, and `denyPatterns` removes
+  variables by name, such as keys your app keeps in its environment.
 
 ## Reliability
 

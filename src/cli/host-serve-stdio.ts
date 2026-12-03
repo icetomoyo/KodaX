@@ -18,7 +18,7 @@ import { normalizeCliError } from './util.js';
  */
 export async function serveHostOverStdio(input: {
   readonly configHome: string;
-  readonly host: Omit<CreateKodaXHostOptions, 'home'>;
+  readonly host: Omit<CreateKodaXHostOptions, 'home' | 'extensions'>;
   /** The program the home's lock names as the one this Host serves. */
   readonly holder?: string;
   /** `serve` options given with `--stdio` that it cannot honour. */

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ClientBackgroundItem } from '../ui/client-plane.js';
-import { backgroundCommand, formatBackgroundItems } from './background-command.js';
+import type { SelectOption } from '../ui/utils/ask-user.js';
+import { backgroundCommand, confirmBackgroundExit, formatBackgroundItems } from './background-command.js';
 import type { CommandCallbacks } from './types.js';
 
 const shell: ClientBackgroundItem = { id: 'sh_1', kind: 'shell', label: 'npm run dev', startedAt: 0, outputFile: '/tmp/dev.log' };
@@ -43,5 +44,39 @@ describe('/bg', () => {
   it('says so where no Host keeps background work', async () => {
     await run([]);
     expect(printed()).toContain('this session has none');
+  });
+});
+
+describe('/exit with background work', () => {
+  const ask = (answer: string | undefined) => vi.fn(async (_title: string, _options: readonly SelectOption[]) => answer);
+
+  it('exits without asking when nothing runs', async () => {
+    const select = ask(undefined);
+    await expect(confirmBackgroundExit({ work: [], hostEndsWithClients: false, select, stop: vi.fn() })).resolves.toBe(true);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('lets the user leave work running in a Host that stays, or stop it first', async () => {
+    const stop = vi.fn(async () => 1);
+    const keep = ask('keep');
+    await expect(confirmBackgroundExit({ work: [shell], hostEndsWithClients: false, select: keep, stop })).resolves.toBe(true);
+    expect(keep.mock.calls[0]![0]).toContain('npm run dev');
+    expect(keep.mock.calls[0]![1].map(option => option.value)).toEqual(['keep', 'stop', 'cancel']);
+    expect(stop).not.toHaveBeenCalled();
+    await expect(confirmBackgroundExit({ work: [shell], hostEndsWithClients: false, select: ask('stop'), stop })).resolves.toBe(true);
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers no keep where the Host ends with the REPL', async () => {
+    const select = ask('stop');
+    await expect(confirmBackgroundExit({ work: [agent], hostEndsWithClients: true, select, stop: vi.fn(async () => 1) })).resolves.toBe(true);
+    expect(select.mock.calls[0]![1].map(option => option.value)).toEqual(['stop', 'cancel']);
+  });
+
+  it('stays when the user cancels or dismisses the question', async () => {
+    const stop = vi.fn(async () => 1);
+    await expect(confirmBackgroundExit({ work: [shell], hostEndsWithClients: false, select: ask('cancel'), stop })).resolves.toBe(false);
+    await expect(confirmBackgroundExit({ work: [shell], hostEndsWithClients: true, select: ask(undefined), stop })).resolves.toBe(false);
+    expect(stop).not.toHaveBeenCalled();
   });
 });

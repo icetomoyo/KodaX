@@ -97,6 +97,23 @@ await kodax.close();
 - Host 从不结束你的进程，不安装信号处理器，也不写 stdout 或 stderr。`close()` 时它结束它自己启动的子进程，不碰别的。
 - `defaultProvider`、`defaultModel`、`permissionTimeoutMs` 和 `userInputTimeoutMs` 的含义和 `kodax host serve` 里一样。
 
+**你自己的工具策略。** v2 没有 `beforeToolExecute` 回调，取代它的是扩展的 `tool:before` 钩子。它在每个 Run 的每次工具调用上运行，在已保存的授权之后、所有权限模式下都运行，Full Access 也不例外。`extensions` 接受你进程里以函数形式给出的扩展，所以钩子可以用你应用自己的状态：
+
+```ts
+const kodax = await createKodaXHost({ home, extensions: [(api) => {
+  api.hook('tool:before', ({ name, input, sessionId, executionCwd }) => {
+    if (name === 'bash' && !policy.allows(sessionId, input)) return { decision: 'ask', reason: 'Not on the allow list.' };
+    return undefined;
+  });
+}] });
+```
+
+- 什么都不返回，调用照常进行；返回字符串，调用被拦下，这段文字作为工具结果；返回 `false`，调用被拦下并给出标准提示。
+- 返回 `{ decision: 'ask', reason }` 会去问人：客户端看到一个带你的原因、没有 `grantSuggestions` 的 `permission` 交互，只能用 `allow_once` 或 `reject` 回答。任何一个钩子拦下都优先。
+- `sessionId` 是用户开启的那个 Session，子 Agent 发起的调用也报它。`executionCwd` 是调用运行的目录。
+- 每个函数的形状和扩展文件的默认导出一样。它们在 home 自己的扩展之后运行，`extension.reload` 后依然保留。其中一个抛错，`createKodaXHost` 就失败。
+- `spawnKodaXHostClient` 和其他 Host 只接受放在 home 里的扩展文件。
+
 进程里的 Host 和进程的其余部分共享下面这些，而且这种共享不会去掉：
 
 - **数据根。** Host 运行期间，它就是整个进程的数据根：你进程里其他 KodaX 库调用读写的也是 Host 的 home。
@@ -262,11 +279,12 @@ async function waitForOutcome(runId: string) {
 
 ### 后台工作、唤醒和定时任务
 
-Session 可以在没有用户输入时开始一轮。后台命令结束、子 Agent 或 Workflow 报告、Monitor 输出、定时任务到点、别的 Session 发来消息，都会唤醒它：空闲的 Session 开一轮，正在跑的一轮在下一步收到。历史里，这样的一轮以 `_source: 'session-wake'` 的用户消息开始；把它显示成事件，不要当作用户说的话。
+Session 可以在没有用户输入时开始一轮。后台命令结束、子 Agent 或 Workflow 报告、Monitor 输出、定时任务到点、别的 Session 发来消息，都会唤醒它：空闲的 Session 开一轮，正在跑的一轮在下一步收到。视图和历史里，这样的一轮以 `task_completed` 类型的条目开始，文本说明发生了什么；子 Agent 或 Workflow 的报告还带 `task`。把它显示成事件，不要当作用户说的话。
 
 - 视图的 `wake` 说明有几条在等（`pending`），`held` 说明为什么现在不开一轮：`stop`（用户停过一轮，Session 自己的后台工作等用户下一次输入）、`limit`（连续 20 轮没有用户，用户下一次输入放行）或 `client`（`waitingFor` 说明客户端要借出什么）。不认识的原因按暂停显示。
-- 视图的 `backgroundShells` 列出还在跑的命令。
-- Stop 只结束这一轮和它的前台工作。`session.background.stop` 带 `shellId` 停一条命令，不带则停这个 Session 的全部后台工作。
+- 视图的 `backgroundShells` 列出还在跑的命令。还在干活的子 Agent 是 `actor.tree` 里带 `parentPath`、`state: 'running'` 和 `currentTurnId` 的条目；以它的 `path` 作 `actorPath`、带这个 `turnId` 调 `actor.interrupt` 停一个。
+- Stop 只结束这一轮和它的前台工作。`session.background.stop` 带 `shellId` 停一条命令，不带则停这个 Session 的全部后台工作。`session.archive` 也会停掉它们。
+- 想像 REPL 那样退出前询问：握手的 `lifecycle` 说明 Host 是否比客户端活得久（`persistent`）；上面的列表说明还有什么在跑；`session.background.stop` 停掉它们。
 - `schedule.create` 接收 `prompt`，以及五段 `cron`（Host 本地时间）或 `delaySeconds`（至少 60）之一；用 `schedule.list` 和 `schedule.delete` 管理。Host 运行时才触发；停机期间错过的在启动时补一次。`schedule.create` 不会重发，因为再发一次就是第二个定时任务。
 
 ### 读取历史
@@ -290,6 +308,7 @@ await host.call('session.settings.update', {
 - 带 `ifRevision` 时，如果设置在你读取之后变了，更新会以 `conflict` 失败。重新读取，再做决定。
 - 被锁定的设置会以 `forbidden`（reason 为 `locked`）拒绝。
 - `provider.list` 和 `provider.reasoning.efforts` 用来填充模型和推理强度的选择器。
+- `patch.shellExecution` 只有 `owner` 能发，设置这个 Session 的命令用什么 shell 和环境，和[进程内](in-process.zh-CN.md#shell-执行)的 `context.shellExecution` 一样。`environment.inherit: 'none'` 只给命令留下操作系统需要的变量，`denyPatterns` 按名字去掉变量，比如你的应用放在环境里的密钥。
 
 ## 可靠性
 

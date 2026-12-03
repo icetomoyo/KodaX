@@ -220,7 +220,7 @@ Kind: command · Resend: auto · Who: owner, user
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `requestId` | string | yes | The command runs once per id; send the same id to retry. |
-| `provider` | object | yes |  |
+| `provider` | object | yes | Every field, with examples, is in `public_docs/configuration/custom-providers.md`. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
@@ -830,7 +830,7 @@ Kind: command · Resend: auto · Who: owner, service
 
 ### `session.archive`
 
-Takes the Session out of the list; `session.list` with `includeArchived` still shows it.
+Takes the Session out of the list; `session.list` with `includeArchived` still shows it. Its background work stops first: an archived Session starts no turn to hear it end.
 
 Kind: command · Resend: auto · Who: owner, user, service
 
@@ -3346,7 +3346,7 @@ Empty result.
 
 ### `lease.complete`
 
-Answers one `lease.request`, by its `callId`. A key request is answered with `credential` or `error`, a tool call with `result` or `error`. `already_settled` means the request had ended already: answered before, given up, or its lease revoked. A tool call answered with `error` is reported to the model as a call whose outcome is unknown.
+Answers one `lease.request`, by its `callId`. A key request is answered with `credential` or `error`, a tool call with `result` or `error`. `already_settled` means the request had ended already: answered before, given up, or its lease revoked. A tool call answered with `error` is reported to the model as a call whose outcome is unknown; one that ran and failed is answered with a `result` that sets `isError`.
 
 Kind: command · Resend: auto · Who: owner, service
 

@@ -692,7 +692,8 @@ describe('runtime daemon reverse bridge', () => {
       planModeAllowed: true,
     });
     const verbose = definitions.find((definition) => definition.name === 'space_verbose');
-    expect(verbose !== undefined && verbose.description.length <= 200).toBe(true);
+    // The model reads the whole description the client wrote, as it does for any tool.
+    expect(verbose?.description).toBe('v'.repeat(400));
     expect(runtime.listRunTools?.('github') ?? []).toHaveLength(0);
 
     // Revoking the lease removes the materialized surface fail-closed across

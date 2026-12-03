@@ -104,8 +104,11 @@ export type { HostCredentialRequest, HostLeaseRequest, HostToolCall };
 /** Gives the key a Run asked for under one of this client's leases, or `undefined` when there is none to give. */
 export type HostLeaseHandler = (request: HostCredentialRequest) => Promise<string | undefined>;
 
-/** Runs one call of a tool this client lends. `content` is what the model reads. */
-export type HostToolHandler = (call: HostToolCall) => Promise<{ readonly content: string; readonly structuredContent?: unknown }>;
+/**
+ * Runs one call of a tool this client lends. `content` is what the model reads. Resolve with
+ * `isError` for a call that ran and failed; a throw tells the model the outcome is unknown.
+ */
+export type HostToolHandler = (call: HostToolCall) => Promise<{ readonly content: string; readonly structuredContent?: unknown; readonly isError?: boolean }>;
 
 export interface KodaXHostClient<Scope extends HostAnswerScope = 'shared'> {
   /** What the Host granted the current connection. A reconnect may change it. */

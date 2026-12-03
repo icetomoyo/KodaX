@@ -18,6 +18,8 @@ export interface ToolResultPolicy {
   maxBytes: number;
   direction: 'head' | 'tail' | 'middle';
   spillToFile: boolean;
+  /** The source stays where it came from (a web page), so a result the model cannot page back is cut, not kept whole. */
+  refetchable?: boolean;
 }
 
 const TRUNCATORS = { head: truncateHead, tail: truncateTail, middle: truncateMiddle };
@@ -81,6 +83,7 @@ const TOOL_RESULT_POLICIES: Record<string, ToolResultPolicy> = {
     maxBytes: 24 * 1024,
     direction: 'head',
     spillToFile: true,
+    refetchable: true,
   },
   code_search: {
     maxLines: 320,
@@ -179,6 +182,8 @@ function exceedsToolResultPolicy(content: string, policy: ToolResultPolicy): boo
   if (Buffer.byteLength(content, 'utf8') > policy.maxBytes) return true;
   return exceedsLineLimit(content, policy.maxLines);
 }
+
+const REFETCH_HINT = 'The rest is not kept; fetch a narrower page to see more of it.';
 
 function buildToolResultHint(toolName: string): string {
   switch (toolName) {
@@ -316,7 +321,12 @@ export async function applyToolResultGuardrail(
   }
   const policy = getToolResultPolicy(toolName);
   if (ctx.canReadPagedContent === false || ctx.isPagedContentRecoveryAllowed?.() === false) {
-    return { content, truncated: false, policy };
+    // Kept whole so nothing is lost, unless the source can be fetched again.
+    if (!policy.refetchable || splitGuardedContent(content) || !exceedsToolResultPolicy(content, policy)) {
+      return { content, truncated: false, policy };
+    }
+    const truncation = TRUNCATORS[policy.direction](content, policy);
+    return { content: formatGuardedContent(toolName, policy, truncation, undefined, true, REFETCH_HINT), truncated: true, policy };
   }
   const maxInlineTokens = options?.maxInlineTokens
     ?? options?.toolResultBudget?.aggregateInlineTokens;
@@ -429,6 +439,10 @@ export async function applyToolResultGuardrail(
         `inlining ${Buffer.byteLength(content, 'utf-8')} bytes to preserve data.`,
       detail: spillError,
     });
+    if (policy.refetchable) {
+      return { content: formatGuardedContent(toolName, policy, truncation, undefined, true, REFETCH_HINT),
+        truncated: true, policy, spillFailed: true };
+    }
     return {
       content,
       truncated: false,
@@ -739,6 +753,7 @@ function formatGuardedContent(
   truncation: ReturnType<typeof truncateHead>,
   outputPath: string | undefined,
   explainMissingFirstLine: boolean,
+  hint = buildToolResultHint(toolName),
 ): string {
   const preview = explainMissingFirstLine && truncation.firstLineExceedsLimit && !truncation.content
     ? '[Output preview omitted because the first line alone exceeded the tool-output byte limit.]'
@@ -753,7 +768,6 @@ function formatGuardedContent(
       : `${prefix} Showing ${truncation.outputLines} of ${truncation.totalLines} lines `
         + `(${formatSize(truncation.outputBytes)} of ${formatSize(truncation.totalBytes)}).`;
   const saved = outputPath ? ` Full output saved to: ${outputPath}.` : '';
-  const hint = ` ${buildToolResultHint(toolName)}`;
-  const marker = `[${TOOL_RESULT_INCOMPLETE_MARKER}. ${summary}${saved}${hint}]`;
+  const marker = `[${TOOL_RESULT_INCOMPLETE_MARKER}. ${summary}${saved} ${hint}]`;
   return preview ? `${preview}\n\n${marker}` : marker;
 }

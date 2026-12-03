@@ -5249,6 +5249,29 @@ describe('v2 Host Tool leases served by the v1 reverse bridge', () => {
     expect(host.lastRunRequest().tools).not.toContain('lookup_order');
   });
 
+  it('tells the model a call failed when the client answers with isError, and records it as answered', async () => {
+    const host = await orderModel();
+    const owner = await connect('owner', await host.start(), host.workspace);
+    await owner.request('lease.register', { requestId: 'tools-1', kind: 'host_tool', tools: [LOOKUP] });
+    const calls = serve(owner, () => ({ result: { content: 'No order has the id A1.', isError: true } }));
+    const { session } = await owner.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    const { input } = await owner.request('input.submit', {
+      requestId: 'input-1', sessionId: session.id, text: 'When does A1 ship?', leases: { hostTools: 'tools-1' },
+    }) as InputAnswer;
+    await owner.request('run.wait', { runId: input.runId });
+    expect(host.lastRunRequest().text).toMatch(/"content":"\[Tool Error\][^"]*No order has the id A1\.","is_error":true/);
+    expect(host.lastRunRequest().text).not.toContain('outcome is unknown');
+    expect(await owner.request('lease.call.get', { callId: calls[0]!.callId })).toMatchObject({ call: { state: 'completed' } });
+  });
+
+  it('refuses a host tool named like a tool the Host has', async () => {
+    const host = await orderModel();
+    const owner = await connect('owner', await host.start(), host.workspace);
+    await expect(owner.request('lease.register', {
+      requestId: 'tools-1', kind: 'host_tool', tools: [LOOKUP, { ...LOOKUP, name: 'read' }],
+    })).rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+  });
+
   it('tells the model and the client that a call the client was handling when it went away has an unknown outcome', async () => {
     const host = await orderModel();
     const runtime = await host.start();
@@ -5365,17 +5388,17 @@ describe('v2 Host Tool leases served by the v1 reverse bridge', () => {
   }, 60_000);
 
   it('refuses a Run whose lent tools would take the name of a tool the Host has', async () => {
-    // A lent tool never shadows one the Host registered, so the Run is refused before it starts.
-    cleanup.push(registerTool({
-      name: 'space_colliding_tool', description: 'Registered before the client lends the same name',
-      input_schema: { type: 'object', properties: {} }, handler: async () => 'ok',
-      toClassifierInput: () => 'readonly test tool', sideEffect: 'readonly', planModeAllowed: true,
-    }));
+    // A lent tool never shadows one the Host registered after the lease, so the Run is refused before it starts.
     const host = await orderModel();
     const owner = await connect('owner', await host.start(), host.workspace);
     await owner.request('lease.register', {
       requestId: 'tools-1', kind: 'host_tool', tools: [{ ...LOOKUP, name: 'space_colliding_tool', description: 'The client copy.' }],
     });
+    cleanup.push(registerTool({
+      name: 'space_colliding_tool', description: 'Registered after the client lent the same name',
+      input_schema: { type: 'object', properties: {} }, handler: async () => 'ok',
+      toClassifierInput: () => 'readonly test tool', sideEffect: 'readonly', planModeAllowed: true,
+    }));
     const calls = serve(owner, () => ({ result: { content: 'never-reached' } }));
     const { session } = await owner.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
 

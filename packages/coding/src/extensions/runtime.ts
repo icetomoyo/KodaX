@@ -70,6 +70,7 @@ import type {
   ExtensionRuntimeController,
   ExtensionToolBeforeAsk,
   KodaXExtensionAPI,
+  KodaXExtensionActivationResult,
   KodaXExtensionModule,
   ModelProviderRegistration,
 } from './types.js';
@@ -100,7 +101,11 @@ interface LoadedExtensionRecord {
   loadSource: ExtensionLoadSource;
   disposeAll: () => Promise<void>;
   deactivate: () => Promise<void>;
+  /** Kept for an extension given as a function, so a reload can activate it again. */
+  activate?: ExtensionActivate;
 }
+
+type ExtensionActivate = (api: KodaXExtensionAPI) => KodaXExtensionActivationResult;
 
 function formatExtensionLogArgs(args: readonly unknown[]): string {
   return args.map((arg) => {
@@ -435,47 +440,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
         );
       }
 
-      try {
-        const disposables: Disposable[] = [];
-        const registrations: Disposable[] = [];
-        const deactivate = async () => {
-          for (const unregister of registrations.splice(0).reverse()) await unregister();
-        };
-        const api = this.createExtensionApi(resolvedPath, disposables, loadSource, registrations);
-        const nextRecord: LoadedExtensionRecord = {
-          path: resolvedPath,
-          label: getExtensionLabel(resolvedPath),
-          loadSource,
-          deactivate,
-          disposeAll: () => executionFrames.exit(async () => {
-            await deactivate();
-            await drainDisposables(disposables.splice(0).reverse());
-          }),
-        };
-
-        try {
-          const cleanup = await executionFrames.exit(() => activate(api));
-          if (typeof cleanup === 'function') {
-            disposables.push(cleanup);
-          }
-        } catch (error) {
-          await nextRecord.disposeAll();
-          throw error;
-        }
-
-        if (existing) {
-          try {
-            await this.retireExtension(existing);
-          } catch (error) {
-            await nextRecord.disposeAll();
-            throw error;
-          }
-        }
-
-        this.loadedExtensions.set(resolvedPath, nextRecord);
-      } catch (error) {
-        throw error;
-      }
+      await this.activateRecord(resolvedPath, activate as ExtensionActivate, loadSource, existing);
     } catch (error) {
       this.recordFailure(
         options.stage ?? (this.loadedExtensions.has(resolvedPath) ? 'reload' : 'load'),
@@ -490,14 +455,73 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
     }
   }
 
+  /**
+   * Activates an extension the caller gives as a function rather than a file,
+   * as `inline:<name>`. It has the same API as an extension file, and a reload
+   * activates it again. Throws what the function throws.
+   */
+  async activateExtension(name: string, activate: ExtensionActivate): Promise<void> {
+    const key = `inline:${name}`;
+    try {
+      await this.activateRecord(key, activate, 'api', this.loadedExtensions.get(key), true);
+    } catch (error) {
+      this.recordFailure('load', key, this.createExtensionSource(key), error);
+      throw error;
+    }
+  }
+
+  private async activateRecord(
+    key: string,
+    activate: ExtensionActivate,
+    loadSource: ExtensionLoadSource,
+    existing: LoadedExtensionRecord | undefined,
+    inline = false,
+  ): Promise<void> {
+    const disposables: Disposable[] = [];
+    const registrations: Disposable[] = [];
+    const deactivate = async () => {
+      for (const unregister of registrations.splice(0).reverse()) await unregister();
+    };
+    const api = this.createExtensionApi(key, disposables, loadSource, registrations);
+    const nextRecord: LoadedExtensionRecord = {
+      path: key,
+      label: inline ? key : getExtensionLabel(key),
+      loadSource,
+      deactivate,
+      disposeAll: () => executionFrames.exit(async () => {
+        await deactivate();
+        await drainDisposables(disposables.splice(0).reverse());
+      }),
+      ...(inline ? { activate } : {}),
+    };
+
+    try {
+      const cleanup = await executionFrames.exit(() => activate(api));
+      if (typeof cleanup === 'function') {
+        disposables.push(cleanup);
+      }
+      if (existing) await this.retireExtension(existing);
+    } catch (error) {
+      await nextRecord.disposeAll();
+      throw error;
+    }
+
+    this.loadedExtensions.set(key, nextRecord);
+  }
+
   async reloadExtensions(
     options: Pick<ExtensionLoadOptions, 'continueOnError'> = { continueOnError: true },
   ): Promise<void> {
     const extensionPaths = Array.from(this.loadedExtensions.keys());
     for (const extensionPath of extensionPaths) {
       try {
+        const record = this.loadedExtensions.get(extensionPath);
+        if (record?.activate) {
+          await this.activateExtension(extensionPath.slice('inline:'.length), record.activate);
+          continue;
+        }
         await this.loadExtension(extensionPath, {
-          loadSource: this.loadedExtensions.get(extensionPath)?.loadSource,
+          loadSource: record?.loadSource,
           stage: 'reload',
         });
       } catch (error) {

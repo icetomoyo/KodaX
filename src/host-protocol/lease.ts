@@ -147,7 +147,8 @@ export const LEASE_METHODS = {
    * with `credential` or `error`, a tool call with `result` or `error`.
    * `already_settled` means the request had ended already: answered before,
    * given up, or its lease revoked. A tool call answered with `error` is
-   * reported to the model as a call whose outcome is unknown.
+   * reported to the model as a call whose outcome is unknown; one that ran and
+   * failed is answered with a `result` that sets `isError`.
    */
   'lease.complete': {
     primitive: 'command',
@@ -169,6 +170,8 @@ export const LEASE_METHODS = {
           content: z.string(),
           /** Data for the application, shaped by the tool's `outputSchema`. */
           structuredContent: z.unknown().optional(),
+          /** The tool ran and failed: the model reads `content` as the error. */
+          isError: z.boolean().optional(),
         }).optional(),
         error: z.string().min(1).max(512).optional(),
       }),

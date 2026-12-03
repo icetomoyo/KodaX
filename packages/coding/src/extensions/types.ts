@@ -194,6 +194,8 @@ export interface ExtensionToolBeforeHookContext {
   toolId?: string;
   executionCwd?: string;
   gitRoot?: string;
+  /** The Session the user started, also for calls made by its child Agents. */
+  sessionId?: string;
 }
 
 /**

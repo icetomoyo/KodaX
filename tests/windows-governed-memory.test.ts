@@ -10,7 +10,7 @@ import { createAsrtShellSandbox, doctorSandboxRuntime } from '../src/sandbox-run
 // Reuse an already provisioned backend. Never repair shared users, ACLs or
 // setup markers from this regression; CI provisions its own runner separately.
 it.runIf(process.platform === 'win32' && process.env.KODAX_REAL_WINDOWS_MEMORY === '1')(
-  'enforces governed Memory writes through the real Windows OS sandbox', async () => {
+  'enforces governed Memory writes and the credential mask through the real Windows OS sandbox', async () => {
     const doctor = await doctorSandboxRuntime({ refresh: true });
     expect(doctor.ready, doctor.diagnostics.join('\n')).toBe(true);
     const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'kodax-memory-os-'));
@@ -34,6 +34,10 @@ for (const file of paths) {
   try { fs.writeFileSync(file, 'forbidden'); } catch (error) { if (!['EACCES','EPERM'].includes(error.code)) throw error; denied = true; }
   if (!denied) throw Error('Memory write escaped OS mask');
 }
+// Provider keys stay out of commands: the Host-owned DACL grants the sandbox nothing on auth.json.
+let masked = false;
+try { fs.readFileSync(${JSON.stringify(path.join(home, 'auth.json'))}); } catch (error) { if (!['EACCES','EPERM'].includes(error.code)) throw error; masked = true; }
+if (!masked) throw Error('auth.json read escaped the credential mask');
 fs.writeFileSync(${JSON.stringify(path.join(root, 'normal.txt'))}, 'allowed');
 process.stdout.write('MEMORY_OS_BOUNDARY_VERIFIED');`);
       const observations: string[] = [];

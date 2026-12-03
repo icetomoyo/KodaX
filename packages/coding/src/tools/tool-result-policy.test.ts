@@ -94,6 +94,33 @@ describe('tool result guardrail', () => {
     expect(await fs.readdir(tempDir)).toEqual([]);
   });
 
+  it('bounds a fetched page when no read tool is available, as the page stays at its URL', async () => {
+    const content = 'arXiv listing entry\n'.repeat(20_000);
+    const ctx = { backups: new Map<string, string>(), canReadPagedContent: false };
+    const single = await applyToolResultGuardrail('web_fetch', content, ctx);
+    const batch = await applyToolResultBatchGuardrail([
+      { id: 'page', toolName: 'web_fetch', content },
+    ], ctx, { aggregateInlineTokens: 200_000 });
+    for (const guarded of [single, batch.entries[0]!]) {
+      expect(Buffer.byteLength(guarded.content as string, 'utf8')).toBeLessThan(26 * 1024);
+      expect(guarded.content).toContain('KODAX_RESULT_INCOMPLETE');
+      expect(guarded.content).toContain('narrower');
+      expect(guarded.content).not.toContain('saved');
+      expect(guarded.outputPath).toBeUndefined();
+    }
+    expect(batch.capacityDebt).toBeUndefined();
+    expect(await fs.readdir(tempDir)).toEqual([]);
+  });
+
+  it('bounds a fetched page whose saved copy the Host read policy denies', async () => {
+    const content = 'arXiv listing entry\n'.repeat(20_000);
+    const result = await applyToolResultGuardrail('web_fetch', content, { backups: new Map(), executionCwd: tempDir,
+      assertReadablePath: () => { throw new Error('Denied by Host read policy'); } });
+    expect(Buffer.byteLength(result.content, 'utf8')).toBeLessThan(26 * 1024);
+    expect(result.content).toContain('narrower');
+    expect(result.outputPath).toBeUndefined();
+  });
+
   it('previews both ends of a long single-line MCP JSON result without breaking UTF-8', async () => {
     const content = JSON.stringify({ payload: '中😀'.repeat(10_000), tail: 'MCP_TAIL_EVIDENCE' });
     const result = await applyToolResultGuardrail('mcp_call', content, { backups: new Map() });

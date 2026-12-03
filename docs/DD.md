@@ -1648,7 +1648,9 @@ Code: `src/side-chat.ts` (bindings, letters, tool runtime), `src/sdk-runtime.ts`
   keeps a `SessionBackgroundShells` per Session: register, list, stop,
   stop all, monitor batching (one second, 30 lines a minute) and the end
   notice. `runService.runningBackgroundShells()` feeds the daemon's
-  `pendingBackgroundWork`, so idle exit waits.
+  `pendingBackgroundWork`, so idle exit waits. `archive` calls
+  `stopBackground` first. The REPL's `/exit` asks through
+  `confirmBackgroundExit` (`packages/repl/src/commands/background-command.ts`).
 - **Schedules.** `src/session-schedules.ts` parses five-field cron, stores
   each Session's schedules as JSON under `runtime/schedules/`, arms one
   unref'd timer for the nearest firing and fires missed ones once on start.

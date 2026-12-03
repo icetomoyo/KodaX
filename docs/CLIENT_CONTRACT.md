@@ -274,14 +274,15 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
 
 ### 会话唤醒、后台工作与定时任务（FEATURE_323，ADR-096）
 
-没有用户输入时，Session 只经唤醒收件箱开始一轮：后台命令结束、后台子 Agent 或 Workflow 报告、Monitor 输出、定时任务到点、别的 Session 发来消息。Session 空闲就开一轮；正在跑就在下一步并进这一轮；用户的一轮会带上所有放行的唤醒。这样开的一轮在历史里是 `_synthetic: true`、`_source: 'session-wake'` 的用户消息，`inputIds` 记下送达的唤醒；客户端把它显示成事件，不当作用户说的话。
+没有用户输入时，Session 只经唤醒收件箱开始一轮：后台命令结束、后台子 Agent 或 Workflow 报告、Monitor 输出、定时任务到点、别的 Session 发来消息。Session 空闲就开一轮；正在跑就在下一步并进这一轮；用户的一轮会带上所有放行的唤醒。这样开的一轮在 Session 文件里是 `_synthetic: true`、`_source: 'session-wake'` 的用户消息，`inputIds` 记下送达的唤醒；v2 视图和历史里它是 `task_completed` 类型的条目，文本说明发生了什么，子 Agent 或 Workflow 的报告还带 `task`。客户端把它显示成事件，不当作用户说的话。
 
 - 视图的 `wake`（可选）：`pending` 是还没送达的条数，`held` 说明为什么现在不开一轮。`reason` 是 `stop`（用户停过这一轮，Session 自己的后台完成等用户下一次输入）、`limit`（连续 20 轮没有用户输入，用户下一次输入放行）或 `client`（这一轮需要客户端借出的东西，`waitingFor` 说明是什么）。不认识的原因按“暂停”显示。
-- 视图的 `backgroundShells`（可选）：还在跑的后台命令，`id`、`command`、`startedAt`，Monitor 带 `monitor: true`。
+- 视图的 `backgroundShells`（可选）：还在跑的后台命令，`id`、`command`、`startedAt`，Monitor 带 `monitor: true`。后台子 Agent 不在视图里：`actor.tree` 中带 `parentPath`、`state: 'running'` 和 `currentTurnId` 的条目就是，`actor.interrupt`（`actorPath` + `turnId`）停一个。
 - Stop（`run.stop`、`session.cancel`）只停这一轮和它的前台工作，后台命令、子 Agent、Monitor 和定时任务继续。`session.background.stop` 带 `shellId` 停一条后台命令，不带则停这个 Session 的全部后台工作（命令和子 Agent），并让之后的报告等用户下一次输入。重发安全；回答 `stopped` 是这次真正停下的数量。
 - `schedule.create`（`prompt`，`cron` 或 `delaySeconds` 二选一，最少 60 秒）、`schedule.list`、`schedule.delete`。到点时以创建者的身份开一轮。Host 不运行就不触发；停机期间错过的在启动时补一次。参数不合法返回 `invalid_params`，`data.reason: schedule_invalid`，消息说明原因。`schedule.create` 不自动重发（再发一次就是第二个定时任务）；`schedule.delete` 重发安全，已删除时回答 `deleted: false`。
 - 权限和 `input.submit` 相同，v2 网络对等：remote user 和 service 调用方有同样的能力。v1 客户端调用这些方法会收到指向 v2 的错误。
-- 退出：REPL 自带的本地 Host 退出前提示一次，再次 `/exit` 才停掉后台工作；daemon Host 不随客户端退出，后台命令在跑时不会空闲退出。
+- 归档：`session.archive` 先停掉这个 Session 的全部后台工作，归档后的 Session 不会再开一轮。
+- 退出：有后台工作时 REPL 的 `/exit` 列出它们并询问。daemon Host（握手 `lifecycle: 'persistent'`）可选“留在 Host 里继续跑并退出”“停掉并退出”“不退出”；REPL 自带的 Host 随它结束，只有后两项。daemon Host 后台命令在跑时不会空闲退出。其他客户端用握手 `lifecycle`、上面两个列表和 `session.background.stop` 就能做同样的询问。
 
 ## 身份、状态与事实权威
 
@@ -756,7 +757,7 @@ matcher 匹配。它适用于同一 Agent Home 下的所有 Run，包括带授�
 查询授权；Auto 与 Full Access 先由各自策略决定，沙箱边界升级总是重新询问。
 用户为交互工作授予的持久授权，因此也会放行任务中的相同调用。需要逐次判断的策略应放在扩展 `tool:before` 中：它在授权匹配之后运行，
 抛错或超时即阻止。它可以返回 `{ decision: 'ask', reason }`，在任何权限模式下请人批准这一次调用，
-包括 Full Access 和已有授权的调用；无人回答时按权限超时拒绝。进程内宿主的 `beforeToolExecute` 不会看到已被授权匹配的调用。
+包括 Full Access 和已有授权的调用；无人回答时按权限超时拒绝。进程内宿主的 `beforeToolExecute` 不会看到已被授权匹配的调用。钩子上下文的 `sessionId` 是用户发起的 Session，子 Agent 的调用也给出这个 Session。`createKodaXHost({ extensions })` 以函数形式传入扩展，钩子可用应用自身的状态。
 **逐次批准的请求。** 以下调用发出带 `reason` 的权限请求，不附授权建议，已有授权不放行，回答只覆盖这一次调用（rc.7 起）：需要用户批准的 KodaX 状态写入（凭据、`config.json`、执行策略、项目 `.kodax/`、`extensions/`、`integrations/`，ADR-091），以及 Full Access 下删除重要文件夹的 Shell 命令（递归删除根目录、盘符或主目录下的顶层文件夹、主目录、项目根或其上级，以及选中其中一个文件夹全部内容的通配如 `rm *`，ADR-092）。Full Access 下写 `extensions/`、`integrations/` 不再询问。直接 SDK 入口把它们交给 `beforeToolExecute`，没有钩子时拦截。
 宿主可用 `permissions.listGrants` 和 `revokeGrant` 查看与撤销授权。
 

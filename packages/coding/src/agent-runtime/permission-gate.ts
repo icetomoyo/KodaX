@@ -84,6 +84,7 @@ export async function getToolExecutionOverride(
   executionCwd?: string,
   gitRoot?: string,
   recovery?: ToolResultRecovery,
+  sessionId?: string,
 ): Promise<string | undefined> {
   const approve = events.beforeToolExecute ?? readOnlyWithoutApproval;
   const allowed = await approve(name, input, { toolId });
@@ -103,6 +104,7 @@ export async function getToolExecutionOverride(
     toolId,
     executionCwd,
     gitRoot,
+    ...(sessionId !== undefined ? { sessionId } : {}),
   });
   if (extensionOverride === false) {
     recovery?.denyRead(name, input);

@@ -23,6 +23,7 @@ export type {
 /** A Host in this process, serving its own home to in-memory clients. */
 export { createKodaXHost } from './kodax-host.js';
 export type { CreateKodaXHostOptions, KodaXHost, KodaXHostConnectOptions } from './kodax-host.js';
+export type { KodaXHostExtension } from './host-assembly.js';
 /** Public connections to the single product Host. Owner assembly stays internal. */
 export { bindOAuthCredentials } from './oauth-credential-binding.js';
 export type { RuntimeOAuthCredentialBinding } from './oauth-credential-binding.js';

@@ -6,7 +6,7 @@ import { awaitLatestCodingMemoryReviewDrain, shutdownDefaultLspService } from '@
 
 import { connectHostRpc } from './host-protocol/client.js';
 import { createKodaXHostClient, type KodaXHostClient, type KodaXHostClientOptions } from './host-protocol/host-client.js';
-import { assembleHost } from './host-assembly.js';
+import { assembleHost, type KodaXHostExtension } from './host-assembly.js';
 import { createRuntimeHostCore, type RuntimeHostCore } from './runtime-daemon/host-core.js';
 import { createHostMemoryTransport } from './runtime-daemon/host-memory.js';
 import { claimRuntimePrivateHostHome } from './runtime-daemon/manager.js';
@@ -25,6 +25,13 @@ export interface CreateKodaXHostOptions {
   readonly permissionTimeoutMs?: number;
   /** How long a question to the person waits; 0 (default) waits indefinitely. */
   readonly userInputTimeoutMs?: number;
+  /**
+   * Extensions in this process, each the function an extension file exports as
+   * its default, so a hook can use the application's own state. They run after
+   * the home's extensions and survive their reloads. One that throws fails the
+   * Host's start.
+   */
+  readonly extensions?: readonly KodaXHostExtension[];
 }
 
 export interface KodaXHostConnectOptions {
@@ -101,6 +108,7 @@ export async function openKodaXHost(options: CreateKodaXHostOptions, internals: 
     const assembly = await assembleHost({
       configHome: home,
       runtimeId: lock.owner.runtimeId,
+      ...(options.extensions !== undefined ? { extensions: options.extensions } : {}),
       engine: {
         configHome: home,
         ...(options.defaultProvider !== undefined ? { defaultProvider: options.defaultProvider } : {}),

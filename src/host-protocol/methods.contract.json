@@ -27788,7 +27788,10 @@
                 "content": {
                   "type": "string"
                 },
-                "structuredContent": {}
+                "structuredContent": {},
+                "isError": {
+                  "type": "boolean"
+                }
               },
               "required": [
                 "content"

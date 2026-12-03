@@ -7,6 +7,7 @@
 import chalk from 'chalk';
 
 import type { ClientBackgroundItem } from '../ui/client-plane.js';
+import type { SelectOption } from '../ui/utils/ask-user.js';
 import type { Command } from './types.js';
 
 function elapsed(startedAt: number | undefined, now: number): string {
@@ -26,6 +27,29 @@ export function formatBackgroundItems(items: readonly ClientBackgroundItem[], no
     ]),
     'Stop one with /bg stop <id>, or everything with /bg stop all.',
   ];
+}
+
+/**
+ * Before /exit: what becomes of the Session's background work. A Host that
+ * stays can keep it running; one that ends with the REPL takes it along.
+ * Resolves true when the REPL may exit.
+ */
+export async function confirmBackgroundExit(input: {
+  readonly work: readonly ClientBackgroundItem[];
+  readonly hostEndsWithClients: boolean;
+  readonly select: (title: string, options: readonly SelectOption[]) => Promise<string | undefined>;
+  readonly stop: () => Promise<unknown>;
+}): Promise<boolean> {
+  if (input.work.length === 0) return true;
+  const options: SelectOption[] = [
+    ...(input.hostEndsWithClients ? [] : [{ label: 'Keep it running in the Host and exit', value: 'keep' }]),
+    { label: 'Stop it and exit', value: 'stop' },
+    { label: 'Do not exit', value: 'cancel' },
+  ];
+  const listed = formatBackgroundItems(input.work).slice(0, -1).join('\n');
+  const answer = await input.select(`${listed}\nWhat should happen to it?`, options);
+  if (answer === 'stop') await input.stop();
+  return answer === 'stop' || answer === 'keep';
 }
 
 function printHelp(): void {

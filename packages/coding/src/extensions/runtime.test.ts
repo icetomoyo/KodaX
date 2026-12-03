@@ -1332,3 +1332,22 @@ describe('KodaXExtensionRuntime — tool:before is a fail-closed policy hook', (
     await runtime.dispose();
   });
 });
+
+describe('extension given as a function', () => {
+  it('activates it again on reload and cleans up the previous instance', async () => {
+    const runtime = createExtensionRuntime();
+    const cleaned: number[] = [];
+    let activations = 0;
+    await runtime.activateExtension('app', (api) => {
+      const instance = ++activations;
+      api.hook('tool:before', () => undefined);
+      return () => { cleaned.push(instance); };
+    });
+    await runtime.reloadExtensions({ continueOnError: false });
+    expect(activations).toBe(2);
+    expect(cleaned).toEqual([1]);
+    expect(runtime.getDiagnostics().hooks.filter((hook) => hook.hook === 'tool:before')).toHaveLength(1);
+    await runtime.dispose();
+    expect(cleaned).toEqual([1, 2]);
+  });
+});

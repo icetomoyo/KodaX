@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
+import type { KodaXExtensionAPI, KodaXExtensionActivationResult } from '@kodax-ai/coding';
 import { applyConfigEnvironment } from '@kodax-ai/repl/headless';
 
 import { createConfiguredA2ARuntimeIntegration, type ConfiguredA2ARuntimeHandle } from './a2a/runtime-config.js';
@@ -14,6 +15,9 @@ import {
   type RuntimeIntegrationDomainStatus,
 } from './sdk-runtime.js';
 
+/** What an extension file exports as its default: it receives the extension API and may return a cleanup. */
+export type KodaXHostExtension = (api: KodaXExtensionAPI) => KodaXExtensionActivationResult;
+
 export interface HostAssemblyOptions {
   /** The data root the Host's keys, extensions, MCP servers and A2A Agents come from. */
   readonly configHome: string;
@@ -23,6 +27,8 @@ export interface HostAssemblyOptions {
   readonly engine: Omit<CreateKodaXHostRuntimeOptions, 'sharedDaemonHost' | 'daemonHostRuntimeId' | 'externalAgents'>;
   /** Where messages for the person running the Host go. Without it they become diagnostics. */
   readonly notice?: (message: string, level: 'info' | 'warn') => void;
+  /** Extensions given as functions, activated after the home's own; see `CreateKodaXHostOptions.extensions`. */
+  readonly extensions?: readonly KodaXHostExtension[];
 }
 
 /** Everything a Host is made of on its home, before any connection reaches it. */
@@ -66,10 +72,13 @@ export async function assembleHost(options: HostAssemblyOptions): Promise<HostAs
     const extensions = await createHostOwnedExtensionRuntime(
       configHome, config, message => notice(message, 'info'), engine.onStartupProgress,
     );
-    // Active, so the engine serves these instead of loading a second set.
-    extensions.runtime.activate();
     undo.push(() => extensions.runtime.dispose());
     undo.push(() => extensions.hotReload.close());
+    for (const [index, activate] of (options.extensions ?? []).entries()) {
+      await extensions.runtime.activateExtension(`host-${index + 1}`, activate);
+    }
+    // Active, so the engine serves these instead of loading a second set.
+    extensions.runtime.activate();
 
     const a2a = createConfiguredA2ARuntimeIntegration({ configHome, onEvent: message => notice(message, 'info') });
     const runtime = await createKodaXHostRuntime({

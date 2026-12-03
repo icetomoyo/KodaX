@@ -272,6 +272,7 @@ function buildManagedToolCallBridge(
         ctx.executionCwd,
         ctx.gitRoot,
         ctx.toolResultRecovery,
+        ctx.contextIdentitySessionId ?? ctx.sessionId,
       );
       throwIfManagedToolAborted(runnerCtx.abortSignal);
       if (permissionOverride !== undefined) {

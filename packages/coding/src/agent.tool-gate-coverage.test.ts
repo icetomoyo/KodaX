@@ -29,14 +29,16 @@ it.for(['direct', 'ama'].flatMap(mode => ['plain', 'combined'].flatMap(runtimeKi
     cleanups.push(() => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
     const executed = vi.fn(async () => 'probe ran');
     const hookCalls: string[] = [];
+    const hookSessions: Array<string | undefined> = [];
     const transcripts: string[] = [];
     const sessionRuntime = createExtensionRuntime();
     const globalRuntime = createExtensionRuntime();
     cleanups.push(() => sessionRuntime.dispose(), () => globalRuntime.dispose());
     sessionRuntime.registerTool({ name: 'gate_probe', description: 'Gate probe',
       input_schema: { type: 'object', properties: {} }, sideEffect: 'readonly', toClassifierInput: () => '', handler: executed });
-    sessionRuntime.registerHook('tool:before', ({ name }) => {
+    sessionRuntime.registerHook('tool:before', ({ name, sessionId }) => {
       hookCalls.push(name);
+      hookSessions.push(sessionId);
       return name === 'gate_probe' ? POLICY_MESSAGE : undefined;
     });
     vi.stubEnv('KODAX_TOOL_GATE_KEY', 'offline-fixture');
@@ -71,6 +73,8 @@ it.for(['direct', 'ama'].flatMap(mode => ['plain', 'combined'].flatMap(runtimeKi
     expect(result.success).toBe(true);
     expect(issued).toBe(true);
     expect(hookCalls).toEqual(['gate_probe']);
+    expect(hookSessions).toEqual([expect.any(String)]);
+    expect(hookSessions).toEqual([result.sessionId]);
     expect(executed).not.toHaveBeenCalled();
     expect(transcripts.some(text => text.includes(POLICY_MESSAGE))).toBe(true);
   },

@@ -26,6 +26,8 @@ What they cover:
   a turn; Stop leaves the child running, even mid-request, and hands its result to the next input.
 - `actor-runtime.test.ts`: a child's Provider requests follow its own turn, not the Run that
   spawned it; a child aborted from elsewhere fails rather than completing empty.
+- `controller.test.ts`, `sdk-runtime.actor-stop.test.ts`: stopping a child Agent's Run ends the
+  Agents it started as `interrupted`; a late Stop for an ended turn leaves them running.
 - `agent-collaboration.test.ts`, `run-workflow.test.ts`: without a Host, `spawn_agent` and
   `run_workflow` wait for the result in the tool call.
 - `session-wake.shells.test.ts`: a background command outlives its turn and its end starts one; Stop
@@ -70,14 +72,14 @@ Use a scratch project and a configured provider.
    with the message and does not treat it as the user's instruction.
 8. **Wake limit.** Ask for a monitor that prints a line every 2 seconds for 2 minutes. After 20
    automatic turns the view shows the wakes held with reason `limit`; typing releases them.
-9. **Exit.** With a background command running, `/exit` in the REPL on its own local Host warns
-   and lists the work; a second `/exit` stops it and quits. On a daemon Host the command keeps running
-   and the Host does not idle-exit until it ends.
+9. **Exit.** With a background command running, `/exit` lists the work and asks. On the REPL's own
+   local Host the choices are "Stop it and exit" and "Do not exit". On a daemon Host there is also
+   "Keep it running in the Host and exit": the command keeps running and the Host does not idle-exit
+   until it ends. "Do not exit" or Esc keeps the REPL open. Archiving the Session stops its command.
 10. **No Host.** `kodax -p "spawn a child agent to list the files here, then summarize"` (in-process)
     returns after the child's result is in the answer, with no child left running.
 
 ## Known gaps
 
-- Archiving a Session does not stop its background commands.
-- A stop-all whose save is late can fail the active Run.
+- A stop-all during a Run whose save is late fails that Run through the Actor durability fence.
 - Background commands and monitors do not survive a Host restart; their undelivered end notices do.

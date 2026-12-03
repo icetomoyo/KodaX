@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -221,3 +221,27 @@ it('stopping the run during a pending permission invalidates it without restarti
 
 // 'keeps allowed work out of the reviewer and revokes grants by their own identity' moved to v2 as
 // src/runtime-daemon/host-rpc.test.ts 'keeps a wider answer as a grant until it is revoked'.
+
+it('turns an in-process extension ask into a permission request on the Session it names', async () => {
+  const seen: Array<string | undefined> = [];
+  await host!.close();
+  host = await createKodaXHost({ home: path.join(root, 'home'), defaultProvider: 'product-permissions-test', extensions: [(api) => {
+    api.hook('tool:before', ({ name, sessionId }) => {
+      if (name !== 'read') return undefined;
+      seen.push(sessionId);
+      return { decision: 'ask', reason: 'The application checks reads first.' };
+    });
+  }] });
+  first = await host.connect({ client: { name: 'permissions-first', version: '1.0.0' } });
+  second = await host.connect({ client: { name: 'permissions-second', version: '1.0.0' } });
+  await writeFile(path.join(projectRoot, 'notes.txt'), 'inline extension marker');
+  scriptedToolCall = () => [{ type: 'tool_use', id: 'ext-ask-1', name: 'read', input: { path: path.join(projectRoot, 'notes.txt') } }];
+  const sessionId = await editsSession();
+  const context = await submitAndView(sessionId, 'read', 'notes.txt');
+  try {
+    expect(seen).toEqual([sessionId]);
+    await respond(first, pendingPermission(context.views)!.id, { kind: 'permission', decision: { type: 'allow_once' } });
+    await waitRun(context.runId);
+    expect(JSON.stringify(requests.at(-1))).toContain('inline extension marker');
+  } finally { context.close(); }
+}, 90_000);

@@ -143,6 +143,15 @@ it('stops a background command on request without starting a turn for it', async
   expect((await view(sessionId))?.wake).toBeUndefined();
 }, 90_000);
 
+it('stops the background commands of a Session it archives', async () => {
+  const sessionId = await session();
+  await ask(sessionId, 'build', 'Start the build');
+  const pending = async () => (await runtime.status.preflight()).pendingBackgroundWork;
+  await expect.poll(pending, { timeout: 30_000 }).toBe(1);
+  await runtime.sessions.archive(sessionId);
+  await expect.poll(pending, { timeout: 30_000 }).toBe(0);
+}, 90_000);
+
 it('starts a turn with the lines a monitor printed, then tells the Session it ended', async () => {
   const sessionId = await session();
   expect((await ask(sessionId, 'watch', 'Watch the build')).phase).toBe('completed');

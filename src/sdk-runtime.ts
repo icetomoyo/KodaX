@@ -69,7 +69,7 @@ export type { RuntimeExecutionAuthorization } from './client-host-authorization.
 export type { RuntimeBuildIdentity } from './runtime-build-identity.js';
 import { createHash, randomUUID } from "node:crypto";
 import { prepareRuntimeVisualInput, materializeRuntimeVisualArtifacts, readRuntimeVisualInputReceipt, runtimeVisualDeliveryRecords, runtimeVisualWithdrawalRecords, runtimeVisualRebindingRecords } from './runtime-visual-input.js';
-import { createSessionVisualObservationOwner } from '@kodax-ai/coding';
+import { createSessionVisualObservationOwner, isAgentHomeCredentialPath } from '@kodax-ai/coding';
 import { SessionBackgroundShells, backgroundShellEndNotice, monitorLinesNotice, type BackgroundShell } from '@kodax-ai/coding';
 import type { KodaXSessionMessages, KodaXSessionPeer, KodaXSessionScheduleInfo, KodaXSessionSchedules } from '@kodax-ai/coding';
 import { sessionVisualMediaDirectory } from '@kodax-ai/agent/media';
@@ -10538,6 +10538,8 @@ function createRuntimeSessionService(
         // Archiving names a state, so a repeat finds it reached and changes nothing.
         if (await manager.storage.isArchived(sessionId)) return;
         assertSessionMutationAllowed(sessionId, sessionMutationOwner);
+        // An archived Session cannot run a turn, so nothing would hear its background work end.
+        await stopBackground({ sessionId });
         await withActorSessionFileMutation(
           sessionId,
           "archive",
@@ -16606,6 +16608,15 @@ function buildRunOptions(input: {
         record.sessionId, sessionVisualMediaDirectory(sessionManager.storage.getSessionsDir(), record.sessionId)),
       ...(!isForkInvocation && record.goalRuntime ? { goalRuntime: record.goalRuntime } : {}),
       ...(input.repoIntelEngine ? { repoIntel: repoIntelQueryFor(input.repoIntelEngine, workspaceRoot) } : {}),
+      // KodaX's own credentials stay out of read/glob/grep unless the user chose Full Access, as
+      // the shell sandbox keeps them out of commands.
+      assertReadablePath: (candidate: string) => {
+        ownerSafeContext.assertReadablePath?.(candidate);
+        if (replApi.normalizePermissionMode(record.permissionMode) !== 'full-access'
+          && isAgentHomeCredentialPath(candidate, executionCwd)) {
+          throw new Error('KodaX credentials are readable by tools only under Full Access.');
+        }
+      },
       runtimeRunId: record.runId,
       configHome: input.defaultConfigHome,
       shellSandbox: restrictedModeShellSandbox,

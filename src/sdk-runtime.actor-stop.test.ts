@@ -227,6 +227,56 @@ it('lets Stop win a pending independent Actor without interrupting its unrelated
   }
 }, 30_000);
 
+it('ends the Agents a stopped independent Actor started as interrupted, not failed', async ({ signal, onTestFailed }) => {
+  const temporaryRoot = resolve(tmpdir());
+  const homeDir = await mkdtemp(join(temporaryRoot, 'kodax-actor-stop-subtree-'));
+  const helperEntered = deferred();
+  const gate = deferred();
+  signal.addEventListener('abort', () => { helperEntered.resolve(); gate.resolve(); }, { once: true });
+  let lastEvidence = '';
+  onTestFailed(() => { process.stderr.write(`[Independent Actor subtree Stop] ${lastEvidence}\n`); });
+  const runtime = await createKodaXRuntime({ homeDir, defaultProvider: 'deepseek' });
+  try {
+    let helper: { actorPath: string; turnId: string } | undefined;
+    vi.mocked(executeChildAgents).mockImplementation(async (bundles, _context, options) => {
+      const control = options.actorControl!;
+      if (control.callerPath === '/root/target') {
+        helper = await control.spawn({ taskName: 'helper', objective: 'Work for the target.' });
+      } else helperEntered.resolve();
+      await waitForReleaseOrAbort(gate.promise, options.abortSignal);
+      return {
+        results: [{ childId: bundles[0]!.id, fanoutClass: 'evidence-scan', status: 'completed', disposition: 'valid',
+          summary: 'Fixture evidence complete.', evidenceRefs: [], contradictions: [] }],
+        mergedFindings: [], mergedArtifacts: [], totalTokensUsed: 0, cancelledChildren: [],
+      };
+    });
+    const session = await runtime.sessions.create({ title: 'Independent Actor subtree Stop' });
+    const authority = {
+      origin: { principalId: 'stop-client', clientName: 'test' },
+      providerCredentialAccessFactory: () => ({ allowedProviders: ['deepseek'], acquire: async () => 'fixture-only' }),
+      tools: ['read'], authorization: undefined,
+    };
+    const target = await runtime.agents.spawn(session.id, { taskName: 'target', objective: 'Delegate, then wait.' }, authority);
+    await helperEntered.promise;
+    signal.throwIfAborted();
+    const run = (await runtime.runs.list({ sessionId: session.id })).find(value => value.turnId === target.turnId);
+    if (!run || !helper) throw new Error('Subtree Stop fixture has no independent Run or helper.');
+    await runtime.runs.abort(run.runId);
+    const result = await runtime.runs.await(run.runId);
+    const helperOutput = await runtime.agents.output(session.id, helper.actorPath, helper.turnId);
+    lastEvidence = JSON.stringify({ result, helperOutput });
+    expect(result.phase, lastEvidence).toBe('cancelled');
+    expect(helperOutput.state, lastEvidence).toBe('interrupted');
+  } finally {
+    gate.resolve();
+    await runtime.close();
+    vi.restoreAllMocks();
+    vi.mocked(executeChildAgents).mockReset();
+    if (dirname(homeDir) !== temporaryRoot) throw new Error('Refusing to remove a fixture outside its temporary root.');
+    await rm(homeDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
 for (const failure of ['write-rejected', 'write-ack-lost', 'readback-unavailable', 'event-notification-lost'] as const) {
 it(`retains the canonical Actor outcome when the Run terminal persistence has ${failure}`, async ({ signal, onTestFailed }) => {
   const temporaryRoot = resolve(tmpdir());

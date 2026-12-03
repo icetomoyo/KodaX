@@ -361,7 +361,10 @@ export const SESSION_METHODS = {
     result: hostResult({ policy: SessionPolicy }),
   },
   // Each of these names a state, so sending one again changes nothing.
-  /** Takes the Session out of the list; `session.list` with `includeArchived` still shows it. */
+  /**
+   * Takes the Session out of the list; `session.list` with `includeArchived` still shows it.
+   * Its background work stops first: an archived Session starts no turn to hear it end.
+   */
   'session.archive': { primitive: 'command', resend: 'auto', plane: 'data', params: SessionCommand, result: Done },
   /** Puts an archived Session back in the list. */
   'session.unarchive': { primitive: 'command', resend: 'auto', plane: 'data', params: SessionCommand, result: Done },

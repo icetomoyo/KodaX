@@ -138,7 +138,10 @@ export const CONFIG_METHODS = {
     primitive: 'command',
     resend: 'auto',
     plane: 'settings',
-    params: hostCommandParams({ provider: CustomProvider }),
+    params: hostCommandParams({
+      /** Every field, with examples, is in `public_docs/configuration/custom-providers.md`. */
+      provider: CustomProvider,
+    }),
     result: hostResult({ provider: CustomProvider }),
   },
   /** Answers the same whether or not the provider was there, so it is safe to send again. */

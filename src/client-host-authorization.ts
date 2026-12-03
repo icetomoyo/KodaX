@@ -191,6 +191,8 @@ export interface RuntimeHostToolInvocation {
 export interface RuntimeHostToolResult {
   readonly content: string;
   readonly structuredContent?: unknown;
+  /** The tool ran and failed: the model reads `content` as the error. */
+  readonly isError?: boolean;
 }
 
 export type RuntimeHostToolHandler = (

@@ -49,8 +49,9 @@ export const FEATURE_308_BUDGET = {
    * Derived by `deriveTokenBudget` in runner.ts from the `prepare` estimate:
    * 1.25 x (sum of estimated input tokens + plannedCalls x 4096 expected output),
    * rounded up to 50k. r2 estimate: 640k input + 328k output over 80 cells =
-   * 968k x 1.25 = 1.21M, rounded to 1.25M. A changed production prompt can push the
-   * estimate above this; the runner test then fails, forcing a new revision.
+   * 968k x 1.25 = 1.21M, rounded to 1.25M. FEATURE_308 is complete, so a grown
+   * production prompt no longer fails a test; `prepare` reports `frozenCoversDerived`
+   * and the run ledger still refuses any call past this cap.
    */
   maxTotalTokens: 1_250_000,
   /** Lead-specified. The catalog rates for both aliases are coding-plan figures

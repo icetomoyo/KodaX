@@ -569,6 +569,37 @@ describe('F270 actor tree and scheduler', () => {
     expect(executor.pending[1]?.input.signal.aborted).toBe(true);
   });
 
+  it('quiesces one turn together with the work its Actor delegated, and nothing else', async () => {
+    const executor = new DeferredExecutor();
+    const controller = await createAgentActorController({ executor, maxConcurrentThreadsPerSession: 8 });
+    const worker = await controller.spawn('/root', { taskName: 'worker', objective: 'Delegate.' });
+    const helper = await controller.spawn('/root/worker', { taskName: 'helper', objective: 'Help.' });
+    const deep = await controller.spawn('/root/worker/helper', { taskName: 'deep', objective: 'Dig.' });
+    const sibling = await controller.spawn('/root', { taskName: 'worker-2', objective: 'Stay.' });
+
+    await controller.quiesce('Run stopped', undefined, worker.turnId);
+
+    for (const turn of [worker, helper, deep]) {
+      expect(controller.output('/root', turn.actorPath, turn.turnId))
+        .toMatchObject({ state: 'interrupted', error: 'Run stopped' });
+    }
+    expect(controller.output('/root', sibling.actorPath, sibling.turnId)).toMatchObject({ state: 'running' });
+    expect(executor.pending.map(pending => pending.input.signal.aborted)).toEqual([true, true, true, false]);
+  });
+
+  it('leaves delegated work alone when the named turn already ended', async () => {
+    const executor = new DeferredExecutor();
+    const controller = await createAgentActorController({ executor });
+    const worker = await controller.spawn('/root', { taskName: 'worker', objective: 'Delegate.' });
+    const helper = await controller.spawn('/root/worker', { taskName: 'helper', objective: 'Help.' });
+    executor.pending[0]?.resolve({ output: 'done' });
+    await vi.waitFor(() => expect(controller.output('/root', worker.actorPath, worker.turnId).state).toBe('completed'));
+
+    await controller.quiesce('Late Stop', undefined, worker.turnId);
+
+    expect(controller.output('/root', helper.actorPath, helper.turnId)).toMatchObject({ state: 'running' });
+  });
+
   it('does not rewrite the durable snapshot when quiesce has no eligible turn', async () => {
     const durable = revisionedActorStore();
     const controller = await createAgentActorController({

@@ -14,7 +14,8 @@ import {
 } from './runtime-daemon/process.js';
 import { resolveDaemonCliEntry } from './runtime-build-identity.js';
 
-export interface SpawnKodaXHostClientOptions extends CreateKodaXHostOptions {
+/** A child Host runs in another process, so it takes only the extensions in its home. */
+export interface SpawnKodaXHostClientOptions extends Omit<CreateKodaXHostOptions, 'extensions'> {
   readonly client: {
     readonly name: string;
     readonly version: string;

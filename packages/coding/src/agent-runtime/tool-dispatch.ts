@@ -230,6 +230,7 @@ export async function executeToolCall(
       ctx.executionCwd,
       ctx.gitRoot,
       ctx.toolResultRecovery,
+      ctx.contextIdentitySessionId ?? ctx.sessionId,
     );
     if (override !== undefined) {
       return override;
@@ -519,6 +520,7 @@ async function executeBridgeToolCall(input: {
     input.ctx.executionCwd,
     input.ctx.gitRoot,
     input.ctx.toolResultRecovery,
+    input.ctx.contextIdentitySessionId ?? input.ctx.sessionId,
   );
   if (override !== undefined) {
     return override;
