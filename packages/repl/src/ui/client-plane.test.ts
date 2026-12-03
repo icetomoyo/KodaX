@@ -32,7 +32,7 @@ function viewItem(overrides: Partial<ClientViewItem> & Pick<ClientViewItem, 'id'
 }
 
 describe('clientViewToHistoryItems (T17)', () => {
-  it('scrolls to the last distinct tool row rather than the header of a long merged section', () => {
+  it('scrolls a search hit inside folded reads to their Explored line', () => {
     const items = clientViewToHistoryItems([
       ...Array.from({ length: 20 }, (_, index) => viewItem({
         id: `tool-${index}`, type: 'tool', text: `unique-result-${index}`,
@@ -45,14 +45,13 @@ describe('clientViewToHistoryItems (T17)', () => {
     const renderModel = buildTranscriptRenderModel({ items, viewportWidth: 100, windowed: true });
     const options = { items, renderModel, terminalWidth: 100, transcriptMaxLines: 1000,
       viewportRows: 8, itemId: match!.itemId };
-    const headerWindow = renderModel.sections[0]!.rows.slice(0, 8);
-    expect(isTranscriptItemVisible({ ...options, visibleRows: headerWindow })).toBe(false);
+    expect(renderModel.sections[0]!.rows[0]).toMatchObject({ text: 'Explored read 20 files' });
     const offset = resolveTranscriptSelectionOffset(options);
     const visibleRows = getVisibleTranscriptRows(renderModel.rows, 8, offset);
-    expect(visibleRows.some(row => row.key.startsWith('tool-19-tool-'))).toBe(true);
+    expect(visibleRows.find(row => row.itemIds?.includes('tool-19'))?.text).toBe('Explored read 20 files');
     expect(isTranscriptItemVisible({ ...options, visibleRows })).toBe(true);
   });
-  it('locates, expands, and copies the middle original item in an x3 tool summary', () => {
+  it('locates, expands, and copies the middle original item in a Ran 3 commands digest', () => {
     const tools = clientViewToHistoryItems(['first', 'middle', 'last'].map(id => viewItem({
       id, type: 'tool', text: `needle-${id}`,
       tool: { callId: `call-${id}`, name: 'bash', status: 'success', inputText: '{"command":"git status"}' },
@@ -63,23 +62,23 @@ describe('clientViewToHistoryItems (T17)', () => {
     const [match] = searchTranscriptItems(items, 'needle-middle');
     expect(match?.itemId).toBe('middle');
     const renderModel = buildTranscriptRenderModel({ items, viewportWidth: 100, windowed: true });
-    expect(renderModel.rows.map(row => row.text).join('\n')).toContain('x3');
+    expect(renderModel.rows.map(row => row.text).join('\n')).toContain('Ran 3 commands');
     const options = { items, renderModel, terminalWidth: 100, transcriptMaxLines: 1000,
       viewportRows: 8, itemId: match!.itemId };
     const offset = resolveTranscriptSelectionOffset(options);
     expect(offset).toBeGreaterThan(0);
     const visibleRows = getVisibleTranscriptRows(renderModel.rows, 8, offset);
     expect(isTranscriptItemVisible({ ...options, visibleRows })).toBe(true);
-    expect(visibleRows.find(row => row.text.includes('x3'))?.itemIds).toContain('middle');
+    expect(visibleRows.find(row => row.text.includes('Ran 3 commands'))?.itemIds).toContain('middle');
     const selected = items.find(item => item.id === match!.itemId);
     expect(buildTranscriptCopyText(selected)).toContain('Output: needle-middle');
     expect(buildTranscriptCopyText(selected)).not.toContain('needle-last');
     expect(buildTranscriptToolInputCopyText(selected)).toBe('Tool: bash\n{"command":"git status"}');
     const expanded = buildHistoryItemTranscriptSections(items, 100, 1000, false, new Set([match!.itemId]));
-    expect(expanded.find(section => section.key === 'middle')?.rows.map(row => row.text).join('\n'))
+    expect(expanded.find(section => section.itemIds?.includes('middle'))?.rows.map(row => row.text).join('\n'))
       .toContain('needle-middle');
   });
-  it('renders adjacent Host tool items with the existing collapsed summary while keeping item reads separate', async () => {
+  it('folds adjacent Host tool items into one digest while keeping item reads separate', async () => {
     const source = ['first', 'second'].map(id => viewItem({
       id, type: 'tool', text: 'same output', totalTextLength: 16,
       tool: { callId: `call-${id}`, name: 'bash', status: 'success',
@@ -88,18 +87,16 @@ describe('clientViewToHistoryItems (T17)', () => {
     const items = clientViewToHistoryItems(source);
     expect(items.map(item => item.id)).toEqual(['first', 'second']);
     const rows = buildHistoryItemTranscriptSections(items, 100).flatMap(section => section.rows);
-    expect(rows.filter(row => row.text.startsWith('Tools [')).length).toBe(1);
-    expect(rows.map(row => row.text).join('\n')).toContain('x2');
-    expect(rows.find(row => row.text.includes('x2'))?.itemId).toBe('second');
-    expect(buildTranscriptToolInputCopyText(items.find(item => item.id === rows.find(row => row.text.includes('x2'))?.itemId)))
+    expect(rows.filter(row => row.text === 'Ran 2 commands')).toHaveLength(1);
+    const digestRow = rows.find(row => row.text === 'Ran 2 commands');
+    expect(digestRow).toMatchObject({ itemId: 'first', itemIds: ['first', 'second'] });
+    expect(buildTranscriptToolInputCopyText(items.find(item => item.id === digestRow?.itemId)))
       .toBe('Tool: bash\n{"command":"git status"}');
-    const expandedRows = buildHistoryItemTranscriptSections(items, 100, 1000, false, new Set(['first']))
-      .flatMap(section => section.rows);
-    expect(expandedRows.some(row => row.key.startsWith('first-tool-'))).toBe(true);
-    expect(expandedRows.some(row => row.key.startsWith('second-tool-'))).toBe(true);
-    expect(expandedRows.some(row => row.text.includes('x2'))).toBe(false);
+    const expandedText = buildHistoryItemTranscriptSections(items, 100, 1000, false, new Set(['second']))
+      .flatMap(section => section.rows).map(row => row.text);
+    expect(expandedText.filter(text => text === 'Ran git status')).toHaveLength(2);
     const separated = buildHistoryItemTranscriptSections([items[0]!, { id: 'answer', type: 'assistant', text: 'Between tools', timestamp: 0 }, items[1]!], 100);
-    expect(separated.flatMap(section => section.rows).filter(row => row.text.startsWith('Tools [')).length).toBe(2);
+    expect(separated.flatMap(section => section.rows).filter(row => row.text === 'Ran git status')).toHaveLength(2);
     const readIds: string[] = [];
     const expanded = await readFrozenClientPlaneItems({ readItem: async (_session, id) => {
       readIds.push(id);
@@ -185,7 +182,7 @@ describe('clientViewToHistoryItems (T17)', () => {
     await expect(readFrozenClientPlaneItems(reader, 'session', frozen)).rejects.toThrow('Transcript content changed');
     await expect(readFrozenClientPlaneItems(reader, 'session', current)).resolves.toMatchObject([{ text: 'NEW tail' }]);
   });
-  it('renders Host tool arguments and result details in the transcript', () => {
+  it('renders a Host command and, expanded, its result', () => {
     const items = clientViewToHistoryItems([viewItem({
       id: 'bash-details', type: 'tool', text: 'Command: git status\nExit: 0\nworking tree clean',
       tool: { callId: 'bash-call', name: 'bash', status: 'success',
@@ -194,12 +191,11 @@ describe('clientViewToHistoryItems (T17)', () => {
     })]);
     const text = buildTranscriptRows({ items, viewportWidth: 100 })
       .map((row) => row.text).join('\n');
-    expect(text).toContain('git status');
-    expect(text).toContain('2.8s');
+    expect(text).toContain('Ran git status');
+    expect(text).not.toContain('working tree clean');
     const expanded = buildTranscriptRows({ items, viewportWidth: 100, showDetailedTools: true })
       .map((row) => row.text).join('\n');
     expect(expanded).toContain('working tree clean');
-    expect(expanded).toContain('Inspect working tree');
   });
   it('loads older pages and full bounded text for transcript search', async () => {
     const plane = {

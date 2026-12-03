@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Isolate the runtime agent import that `tool-display.ts` (transitive dep of
@@ -889,7 +890,7 @@ describe("transcript-layout", () => {
     expect(text).not.toContain("more lines");
   });
 
-  it("renders a colored inline diff for edit results by default (no show-all)", () => {
+  it("renders a colored diff when an Edited digest is expanded", () => {
     const output = [
       "Active file changed on disk: /repo/src/foo.ts",
       "File edited: /repo/src/foo.ts (1 replacements)",
@@ -923,7 +924,7 @@ describe("transcript-layout", () => {
         },
       ],
       viewportWidth: 80,
-      // Crucially NOT showDetailedTools — diff must show by default.
+      showDetailedTools: true,
     });
 
     const added = rows.find((r) => r.text.includes("return input.trim();"));
@@ -1206,8 +1207,9 @@ describe("transcript-layout", () => {
     });
 
     const text = rows.map((row) => row.text).join("\n");
-    expect(text).toContain("write_file (running - 50%)");
+    expect(text).toContain("write_file");
     expect(text).toContain("Progress: 50% complete");
+    expect(rows[0]?.marker?.text).toBe("● ");
   });
 
   it("adds a compact waiting explanation for approval-blocked tools", () => {
@@ -1231,11 +1233,11 @@ describe("transcript-layout", () => {
     });
 
     const text = rows.map((row) => row.text).join("\n");
-    expect(text).toContain("write_file (awaiting approval)");
+    expect(text).toContain("write_file");
     expect(text).toContain("Waiting: approval required before execution");
   });
 
-  it("adds compact last-output context for failed tools without opening detailed review", () => {
+  it("marks a failed command and shows its last output lines without expanding", () => {
     const rows = buildTranscriptRows({
       items: [
         {
@@ -1248,8 +1250,9 @@ describe("transcript-layout", () => {
               name: "bash",
               status: ToolCallStatus.Error,
               startTime: Date.now(),
+              input: { command: "npm test" },
               error: "permission denied",
-              output: "fatal: permission denied\nstack trace line 2",
+              output: "line 1\nline 2\nfatal: permission denied\nstack trace line 2",
             },
           ],
         },
@@ -1257,10 +1260,8 @@ describe("transcript-layout", () => {
       viewportWidth: 80,
     });
 
-    const text = rows.map((row) => row.text).join("\n");
-    expect(text).toContain("bash (failed)");
-    expect(text).toContain("Error: permission denied");
-    expect(text).toContain("Last output: fatal: permission denied");
+    expect(rows[0]).toMatchObject({ text: "Ran npm test", marker: { text: "✗ ", style: { color: "error", bold: true } } });
+    expect(rows.slice(1, 4).map(row => row.text)).toEqual(["line 2", "fatal: permission denied", "stack trace line 2"]);
   });
 
   it("formats tool summaries from structured preview text in tool groups", () => {
@@ -1285,135 +1286,63 @@ describe("transcript-layout", () => {
         },
       ],
       viewportWidth: 100,
+      showDetailedTools: true,
     });
 
     const text = rows.map((row) => row.text).join("\n");
+    expect(text).toContain("Explored 1 lookup");
     expect(text).toContain("[Planner] changed_diff_bundle");
     expect(text).toContain("packages/coding/src/task-engine.ts");
     expect(text).toContain("limit=120");
-    expect(text).toContain("(10ms)");
   });
 
-  it("shows detailed tool output only when transcript mode is enabled", () => {
-    const baseTool = {
-      id: "tool-3",
-      name: "[Lead] changed_diff",
-      status: ToolCallStatus.Success,
-      startTime: 1_000,
-      endTime: 1_010,
-      input: {
-        preview: "{\"path\":\"packages/coding/src/task-engine.ts\",\"offset\":1171,\"limit\":120}",
-      },
-      output: "Changed diff for packages/coding/src/task-engine.ts\nShowing diff lines 1171-1320 of 3096\n+ const example = true;",
-    };
-
-    const normalRows = buildTranscriptRows({
-      items: [
-        {
-          id: "tool-group-3",
-          type: "tool_group",
-          timestamp: Date.now(),
-          tools: [baseTool],
-        },
-      ],
-      viewportWidth: 100,
+  it("folds reads into an Explored line that names each file when expanded", () => {
+    const read = (id: string, file: string) => ({
+      id, name: "read", status: ToolCallStatus.Success, startTime: 1, input: { path: file }, output: `body of ${file}`,
     });
-
-    const reviewRows = buildTranscriptRows({
-      items: [
-        {
-          id: "tool-group-4",
-          type: "tool_group",
-          timestamp: Date.now(),
-          tools: [baseTool],
-        },
-      ],
-      viewportWidth: 100,
-      showDetailedTools: true,
-    });
-
-    const normalText = normalRows.map((row) => row.text).join("\n");
-    expect(normalText).toContain("Diff range: 1171-1320 of 3096");
-    expect(normalText).toContain("Preview: + const example = true;");
-    expect(normalText).not.toContain("Showing diff lines 1171-1320 of 3096");
-    expect(reviewRows.map((row) => row.text).join("\n")).toContain("Showing diff lines 1171-1320 of 3096");
+    const items: HistoryItem[] = [{
+      id: "reads", type: "tool_group", timestamp: 1,
+      tools: [read("r1", "a.ts"), { id: "g1", name: "grep", status: ToolCallStatus.Success, startTime: 1, input: { pattern: "vite" } }, read("r2", "b.ts")],
+    }];
+    const collapsed = buildTranscriptRows({ items, viewportWidth: 100 });
+    expect(collapsed.map(row => row.text)).toEqual(["Explored 1 search, read 2 files", " "]);
+    expect(collapsed[0]?.marker?.text).toBe("◆ ");
+    const expanded = buildTranscriptRows({ items, viewportWidth: 100, showDetailedTools: true })
+      .map(row => row.text).join("\n");
+    expect(expanded).toContain("Read a.ts · Read b.ts");
+    expect(expanded).toContain('Search "vite"');
+    expect(expanded).not.toContain("body of");
   });
 
-  it("shows compact bundle explanations for successful diff bundles", () => {
-    const rows = buildTranscriptRows({
-      items: [
-        {
-          id: "tool-group-bundle",
-          type: "tool_group",
-          timestamp: Date.now(),
-          tools: [
-            {
-              id: "tool-bundle-1",
-              name: "[Planner] changed_diff_bundle",
-              status: ToolCallStatus.Success,
-              startTime: 1_000,
-              endTime: 1_010,
-              input: {
-                preview: "{\"paths\":[\"packages/a.ts\",\"packages/b.ts\"],\"limit_per_path\":120}",
-              },
-              output: [
-                "Changed diff bundle for 2 file(s)",
-                "=== packages/a.ts ===",
-                "+ const a = 1;",
-              ].join("\n"),
-            },
-          ],
-        },
+  it("folds edits and commands into an Edited line and keeps the diff for expansion", () => {
+    const items: HistoryItem[] = [{
+      id: "edits", type: "tool_group", timestamp: 1,
+      tools: [
+        { id: "e1", name: "edit", status: ToolCallStatus.Success, startTime: 1, input: { path: "src/a.ts" },
+          output: "File edited: src/a.ts\n  (+1 lines, -1 lines)\n\n@@ -1,1 +1,1 @@\n-old\n+new" },
+        { id: "b1", name: "bash", status: ToolCallStatus.Success, startTime: 1, input: { command: "npm test" }, output: "ok" },
+        { id: "t1", name: "todo_update", status: ToolCallStatus.Success, startTime: 1, input: {} },
       ],
-      viewportWidth: 100,
-    });
-
-    const text = rows.map((row) => row.text).join("\n");
-    expect(text).toContain("Bundle: 2 files");
-    expect(text).toContain("First file: packages/a.ts");
+    }];
+    const collapsed = buildTranscriptRows({ items, viewportWidth: 100 });
+    expect(collapsed.map(row => row.text)).toEqual(["Edited 1 file, ran 1 command +1 -1", " "]);
+    const expanded = buildTranscriptRows({ items, viewportWidth: 100, showDetailedTools: true });
+    const text = expanded.map(row => row.text);
+    expect(text).toContain(`${path.join("src", "a.ts")} +1 -1`);
+    expect(text).toContain("Ran npm test");
+    expect(expanded.find(row => row.bg === "diffAdd")?.text).toContain("new");
+    expect(text).toContain("ok");
   });
 
-  it("shows detailed tool input previews when the transcript is expanded", () => {
-    const rows = buildTranscriptRows({
-      items: [
-        {
-          id: "tool-group-input",
-          type: "tool_group",
-          timestamp: Date.now(),
-          tools: [
-            {
-              id: "tool-input-1",
-              name: "changed_diff",
-              status: ToolCallStatus.Success,
-              startTime: 1_000,
-              endTime: 1_010,
-              input: {
-                path: "packages/repl/src/ui/InkREPL.tsx",
-                offset: 42,
-                limit: 80,
-              },
-            },
-          ],
-        },
-      ],
-      viewportWidth: 100,
-      showDetailedTools: true,
-    });
-
-    const text = rows.map((row) => row.text).join("\n");
-    expect(text).toContain("input:");
-    expect(text).toContain("\"path\": \"packages/repl/src/ui/InkREPL.tsx\"");
-  });
-
-  it("renders all raw Host argument lines when an entry is expanded", () => {
+  it("never prints a known tool's raw arguments, even expanded", () => {
     const rows = buildTranscriptRows({
       items: [{ id: 'raw-tool', type: 'tool_group', timestamp: 1, tools: [{
-        id: 'raw-call', name: 'write', status: ToolCallStatus.Success, startTime: 1,
-        inputText: 'line1\nline2\nline3\nline4\nline5\nline6\nlast argument',
+        id: 'raw-call', name: 'read', status: ToolCallStatus.Success, startTime: 1,
+        inputText: '{"path":"x.ts","offset":42}',
       }] }],
       viewportWidth: 100, showDetailedTools: true, showAllContent: true,
     });
-    expect(rows.map((row) => row.text).join('\n')).toContain('last argument');
+    expect(rows.map((row) => row.text).join('\n')).not.toContain('offset');
   });
 
   it("shows compact live tool summaries when tool input preview is available", () => {

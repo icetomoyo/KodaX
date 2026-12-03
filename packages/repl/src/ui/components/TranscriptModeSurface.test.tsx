@@ -57,7 +57,7 @@ describe("TranscriptModeSurface", () => {
     expect(frame).not.toContain("Older transcript answer");
   });
 
-  it("renders detailed tool output when show-all is active", () => {
+  it("renders a command's output, never its raw arguments, when show-all is active", () => {
     const { lastFrame } = render(
       <TranscriptModeSurface
         items={[
@@ -68,14 +68,12 @@ describe("TranscriptModeSurface", () => {
             tools: [
               {
                 id: "tool-1",
-                name: "changed_diff",
+                name: "bash",
                 status: ToolCallStatus.Success,
                 startTime: 1,
                 endTime: 2,
-                input: {
-                  path: "packages/repl/src/ui/InkREPL.tsx",
-                },
-                output: "Showing diff lines 1-10",
+                input: { command: "git status" },
+                output: "working tree clean",
               },
             ],
           },
@@ -87,7 +85,8 @@ describe("TranscriptModeSurface", () => {
     );
 
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("input:");
-    expect(frame).toContain("Showing diff lines 1-10");
+    expect(frame).toContain("Ran git status");
+    expect(frame).toContain("working tree clean");
+    expect(frame).not.toContain("input:");
   });
 });

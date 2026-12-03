@@ -247,6 +247,13 @@ function resolveInputRecord(input: ToolInputValue): {
   };
 }
 
+/** The first non-empty string among `fields` in a tool's input, or in its serialized preview. */
+export function readToolInputField(input: ToolInputValue, ...fields: string[]): string | undefined {
+  const { record, preview } = resolveInputRecord(input);
+  return readFirstString(record, ...fields)
+    ?? fields.map(field => extractFieldFromPreview(preview, field)).find(Boolean);
+}
+
 function pushPathSummary(
   parts: string[],
   record: Record<string, unknown> | undefined,

@@ -38,8 +38,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > multi-
   [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "Read packages/repl/src/index.ts"
   [key=u-1-blank itemId=u-1] " "
 # section: t-1
-  [key=t-1-header-0 itemId=t-1 color=accent bold] "Tools [<ts>]"
-  [key=t-1-tool-t-1-call-main-0 itemId=t-1 color=success indent=2] "✓ Read (50ms)"
+  [key=t-1-digest-0-summary-0 itemId=t-1 indent=2 marker="◆ " spans=8:textb|12:dim] "Explored read 1 file"
   [key=t-1-blank itemId=t-1] " "
 # section: a-1
   [key=a-1-body-0 itemId=a-1 color=hi indent=2 aside] "The file exports the InkREPL entry point."
@@ -50,8 +49,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > multi-
   [key=u-2-body-0 itemId=u-2 color=hi indent=2 bg=band marker="❯ " aside] "Now read packages/agent/src/index.ts"
   [key=u-2-blank itemId=u-2] " "
 # section: t-2
-  [key=t-2-header-0 itemId=t-2 color=accent bold] "Tools [<ts>]"
-  [key=t-2-tool-t-2-call-main-0 itemId=t-2 color=success indent=2] "✓ Read (50ms)"
+  [key=t-2-digest-0-summary-0 itemId=t-2 indent=2 marker="◆ " spans=8:textb|12:dim] "Explored read 1 file"
   [key=t-2-blank itemId=t-2] " "
 # section: a-2
   [key=a-2-body-0 itemId=a-2 color=hi indent=2 aside] "This is the agent framework public API."
@@ -60,9 +58,9 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > multi-
 === PREVIEW SECTIONS (0) ===
 
 === FLATTENED ROW COUNT ===
-active rows: 7
+active rows: 6
 preview rows: 0
-flattened total: 14"
+flattened total: 12"
 `;
 
 exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > narrow viewport — wrap behavior with 60-column width 1`] = `

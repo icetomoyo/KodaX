@@ -41,3 +41,18 @@ Session view. `results.json` holds the pass or failure of each mode.
 What to review in the images: the welcome banner and footer, live tool rows and todo list while the
 reply is held, the draft typed during a Run, both question pages, the streaming final answer and
 the settled transcript, in both modes.
+
+## Tool digests
+
+In the settled transcript, the reads read `◆ Explored 1 search, read 2 files`, the write and edit
+read `◆ Edited 2 files +10 -1`, and no todo tool has a line of its own.
+
+By hand, in a real session that reads, edits and runs a failing command:
+
+1. A failing command shows `✗ Ran <command>` in red with its last three output lines under it,
+   without expanding.
+2. Ctrl+O, select a digest, press V: an Explored digest lists `Read <path>` and `Search "<pattern>"`;
+   an Edited digest lists each file with its line counts, then the diff and each command's output.
+3. Paths inside the working directory show relative to it; clicking one in a terminal with OSC 8
+   (Windows Terminal, iTerm2, WezTerm) opens the file.
+4. Ctrl+O show-all expands every digest with full diffs and output.

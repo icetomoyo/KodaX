@@ -468,6 +468,7 @@ import {
   type TranscriptRow,
   type TranscriptSection,
 } from "./utils/transcript-layout.js";
+import { setTranscriptPathRoot } from "./utils/tool-digest.js";
 import { EMPTY_INLINE_SCROLLBACK_STATE } from "../tui/substrate/ink/inline-scrollback-ledger.js";
 import { renderFinalizedSectionsToScrollbackText } from "./utils/render-finalized-sections.js";
 import {
@@ -3887,15 +3888,17 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     }
     return lines;
   }, [isTranscriptMode, isLoading, todoPlanViewModel, workflowLiveViewModel]);
+  const workingDir = options.context?.executionCwd
+    || options.context?.gitRoot
+    || context.runtimeInfo?.executionCwd
+    || context.gitRoot
+    || process.cwd();
+  // Transcript paths show relative to the directory the banner names.
+  setTranscriptPathRoot(workingDir);
   const bannerProps = useMemo<BannerProps>(() => ({
     config: displayedConfig,
     sessionId: context.sessionId,
-    workingDir:
-      options.context?.executionCwd
-      || options.context?.gitRoot
-      || context.runtimeInfo?.executionCwd
-      || context.gitRoot
-      || process.cwd(),
+    workingDir,
     terminalWidth,
     // Live banners (non-Static) get the per-model resolved value so
     // `/model` swaps update the displayed context window. The Static
@@ -3907,9 +3910,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     effectiveCompactionInfo,
     context.sessionId,
     displayedConfig,
-    context.runtimeInfo?.executionCwd,
-    options.context?.gitRoot,
-    options.context?.executionCwd,
+    workingDir,
     terminalWidth,
   ]);
   const fullscreenBannerSection = useMemo(

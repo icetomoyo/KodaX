@@ -3,13 +3,21 @@ import type { IterationRecord } from "../contexts/StreamingContext.js";
 import { buildDiffRows, type DiffRowKind } from "./diff-rows.js";
 import { calculateVisualLayout } from "./textUtils.js";
 import {
-  collapseToolCalls,
   formatCollapsedToolInlineText,
   formatToolResultExplanation,
   formatLiveToolLabel,
   resolveToolExplanationTone,
-  stripRolePrefix,
 } from "./tool-display.js";
+import {
+  classifyTool,
+  digestDetails,
+  digestSummary,
+  failureLines,
+  groupToolDigests,
+  toolLabel,
+  transcriptPathRoot,
+  type ToolDigest,
+} from "./tool-digest.js";
 import { truncateUserMessageForDisplay } from "./user-message-display.js";
 import { stripOuterBlankLines } from "./strip-outer-blank-lines.js";
 import { stripAnsi } from "./strip-ansi.js";
@@ -30,24 +38,13 @@ import { renderMarkdown } from "./transcript-markdown.js";
  * transcript renders through the flat `TranscriptRow[]` model (FEATURE_172/214
  * windowing), not the React component tree — so that path was never reached and
  * file edits showed no diff. The dead DiffHunk/parse-unified-diff components
- * were removed; mutation-tool diffs now flow through `buildDiffRows`
- * (diff-rows.ts): line-number gutter, add/remove background bars, and
- * changed-lines-first folding, rendered as colored rows inline in the
- * transcript without leaving the row model.
+ * were removed; edit diffs now flow through `buildDiffRows` (diff-rows.ts):
+ * line-number gutter, add/remove background bars, and changed-lines-first
+ * folding, rendered as colored rows when an Edited digest is expanded.
  */
-const MUTATION_TOOL_NAMES = new Set([
-  "edit",
-  "write",
-  "multi_edit",
-  "insert_after_anchor",
-]);
 
 /** Default fold cap for an inline diff body when not in show-all mode. */
 const DIFF_PREVIEW_MAX_LINES = 20;
-
-function isMutationTool(tool: ToolCall): boolean {
-  return MUTATION_TOOL_NAMES.has(stripRolePrefix(tool.name).trim().toLowerCase());
-}
 
 function colorForDiffRow(kind: DiffRowKind): TranscriptColorToken {
   switch (kind) {
@@ -478,115 +475,89 @@ function getBodyWidth(viewportWidth: number, indent = 0): number {
   return Math.max(20, viewportWidth - indent);
 }
 
-function buildToolInputPreview(tool: ToolCall): string[] {
-  if (!tool.input && tool.inputText === undefined) {
-    return [];
-  }
+const DIGEST_MARKER: TranscriptSpan = { text: "◆ ", style: { color: "faint" } };
+const RUNNING_MARKER: TranscriptSpan = { text: "● ", style: { color: "primary" } };
+const FAILED_MARKER: TranscriptSpan = { text: "✗ ", style: { color: "error", bold: true } };
+/** Output lines an expanded command or tool shows before show-all. */
+const DETAIL_OUTPUT_MAX_LINES = 8;
 
-  const serializedInput = (tool.inputText ?? JSON.stringify(tool.input, null, 2))?.trim();
-  if (!serializedInput) {
-    return [];
-  }
-
-  return serializedInput
-    .split(/\r?\n/)
-    .map((line: string, index: number) => (index === 0 ? `input: ${line}` : line));
+function digestMarker(tools: readonly ToolCall[]): TranscriptSpan {
+  if (tools.some(tool => tool.status === ToolCallStatus.Error)) return FAILED_MARKER;
+  if (tools.some(tool => tool.status === ToolCallStatus.Executing)) return RUNNING_MARKER;
+  return DIGEST_MARKER;
 }
 
-function buildToolRows(
+function pushSpanRows(
   rows: TranscriptRow[],
-  itemKey: string,
-  tool: ToolCall,
-  count: number,
-  viewportWidth: number,
-  showDetailedTools = false,
-  showAllContent = false,
+  keyPrefix: string,
+  spans: readonly TranscriptSpan[],
+  width: number,
+  style: Omit<TranscriptRow, "key" | "text" | "spans">,
 ): void {
-  pushWrappedRows(
-    rows,
-    `${itemKey}-tool-${tool.id}-main`,
-    `${getToolStatusIcon(tool.status)} ${formatCollapsedToolInlineText({ tool, count })}`,
-    getBodyWidth(viewportWidth, 2),
-    {
-      color: getToolStatusColor(tool.status),
-      indent: 2,
-      bold: tool.status === ToolCallStatus.Executing,
-    }
-  );
+  pushWrappedRows(rows, keyPrefix, joinSpans(spans), width, { ...style, spans });
+}
 
-  const compactExplanation = formatToolResultExplanation(tool);
-  compactExplanation.forEach((line, index) => {
-    const tone = resolveToolExplanationTone(line);
-    pushWrappedRows(
-      rows,
-      `${itemKey}-tool-${tool.id}-explanation-${index}`,
-      line,
-      getBodyWidth(viewportWidth, 4),
-      {
-        color: tone,
-        indent: 4,
-      }
-    );
+function pushDimLines(rows: TranscriptRow[], keyPrefix: string, lines: readonly string[], viewportWidth: number): void {
+  lines.forEach((line, index) => {
+    pushWrappedRows(rows, `${keyPrefix}-${index}`, line, getBodyWidth(viewportWidth, 4), { color: "dim", indent: 4 });
   });
+}
 
-  // Default-on colored diff for file mutations: edit / write / multi_edit /
-  // insert_after_anchor embed unified-diff text in their result string. Render
-  // it inline (green added / red removed) regardless of `showDetailedTools` so
-  // edits are visible at a glance; folded unless show-all is active.
-  const renderedDiff =
-    tool.status === ToolCallStatus.Success &&
-    typeof tool.output === "string" &&
-    tool.output.trim().length > 0 &&
-    isMutationTool(tool) &&
-    pushDiffRows(rows, `${itemKey}-tool-${tool.id}`, tool.output, viewportWidth, showAllContent);
+/** A tool's output when expanded: a command's last lines, another tool's first ones. */
+function pushOutputPreview(
+  rows: TranscriptRow[],
+  keyPrefix: string,
+  tool: ToolCall,
+  viewportWidth: number,
+  showAllContent: boolean,
+): void {
+  const lines = String(tool.output).trim().split(/\r?\n/);
+  const hidden = showAllContent ? 0 : Math.max(0, lines.length - DETAIL_OUTPUT_MAX_LINES);
+  const fromEnd = classifyTool(tool.name) === "run";
+  const shown = hidden === 0 ? lines : fromEnd ? lines.slice(-DETAIL_OUTPUT_MAX_LINES) : lines.slice(0, DETAIL_OUTPUT_MAX_LINES);
+  const more = hidden > 0 ? [`... (${hidden} ${fromEnd ? "earlier" : "more"} lines)`] : [];
+  pushDimLines(rows, `${keyPrefix}-output`, fromEnd ? [...more, ...shown] : [...shown, ...more], viewportWidth);
+}
 
-  if (showDetailedTools) {
-    const inputLines = buildToolInputPreview(tool);
-    const visibleInputLines = showAllContent ? inputLines : inputLines.slice(0, 6);
-    visibleInputLines.forEach((line, index) => {
-      pushWrappedRows(
-        rows,
-        `${itemKey}-tool-${tool.id}-input-${index}`,
-        line,
-        getBodyWidth(viewportWidth, 4),
-        { color: "dim", indent: 4 }
-      );
-    });
-    if (!showAllContent && inputLines.length > visibleInputLines.length) {
-      pushWrappedRows(
-        rows,
-        `${itemKey}-tool-${tool.id}-input-more`,
-        `... (${inputLines.length - visibleInputLines.length} more lines)`,
-        getBodyWidth(viewportWidth, 4),
-        { color: "dim", indent: 4 }
-      );
+/**
+ * One digest: its summary line, what failed, and when expanded what each tool
+ * touched — file line counts, diffs, command output.
+ */
+function buildDigestRows(
+  rows: TranscriptRow[],
+  keyPrefix: string,
+  digest: ToolDigest,
+  viewportWidth: number,
+  expanded: boolean,
+  showAllContent: boolean,
+): void {
+  const width = getBodyWidth(viewportWidth, 2);
+  pushSpanRows(rows, `${keyPrefix}-summary`, digestSummary(digest), width, { indent: 2, marker: digestMarker(digest.tools) });
+  for (const tool of digest.tools) {
+    if (tool.status !== ToolCallStatus.Error) continue;
+    if (digest.tools.length > 1) {
+      const label = toolLabel(tool).map(span => ({ text: span.text, style: { ...span.style, color: "error" as const } }));
+      pushSpanRows(rows, `${keyPrefix}-${tool.id}-failed`, label, width, { indent: 2 });
     }
+    pushDimLines(rows, `${keyPrefix}-${tool.id}-failure`, failureLines(tool), viewportWidth);
   }
-
-  if (showDetailedTools && !renderedDiff && typeof tool.output === "string" && tool.output.trim()) {
-    const allOutputLines = tool.output.trim().split(/\r?\n/);
-    const outputLines = showAllContent
-      ? allOutputLines
-      : allOutputLines.slice(0, 8);
-    outputLines.forEach((line, index) => {
-      pushWrappedRows(
-        rows,
-        `${itemKey}-tool-${tool.id}-output-${index}`,
-        line,
-        getBodyWidth(viewportWidth, 4),
-        { color: "dim", indent: 4 }
-      );
+  if (digest.kind === "other" && digest.tools[0]!.status !== ToolCallStatus.Error) {
+    formatToolResultExplanation(digest.tools[0]!).forEach((line, index) => {
+      pushWrappedRows(rows, `${keyPrefix}-explanation-${index}`, line, getBodyWidth(viewportWidth, 4), {
+        color: resolveToolExplanationTone(line),
+        indent: 4,
+      });
     });
-    const totalLineCount = allOutputLines.length;
-    if (!showAllContent && totalLineCount > outputLines.length) {
-      pushWrappedRows(
-        rows,
-        `${itemKey}-tool-${tool.id}-output-more`,
-        `... (${totalLineCount - outputLines.length} more lines)`,
-        getBodyWidth(viewportWidth, 4),
-        { color: "dim", indent: 4 }
-      );
-    }
+  }
+  if (!expanded) return;
+  digestDetails(digest).forEach((line, index) => {
+    pushSpanRows(rows, `${keyPrefix}-detail-${index}`, line, width, { indent: 2 });
+  });
+  for (const tool of digest.tools) {
+    if (tool.status !== ToolCallStatus.Success || typeof tool.output !== "string" || !tool.output.trim()) continue;
+    const kind = classifyTool(tool.name);
+    if (kind === "edit") pushDiffRows(rows, `${keyPrefix}-${tool.id}`, tool.output, viewportWidth, showAllContent);
+    else if (kind !== "explore" || showAllContent) pushOutputPreview(rows, `${keyPrefix}-${tool.id}`, tool, viewportWidth, showAllContent);
   }
 }
 
@@ -736,22 +707,17 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
             toolSources.set(tool, next.id);
           }
         }
-        pushWrappedRows(
-          rows,
-          `${item.id}-header`,
-          `Tools [${formatTimestamp(item.timestamp)}]`,
-          viewportWidth,
-          { color: "accent", bold: true, itemId: item.id }
-        );
-        for (const group of collapseToolCalls(tools)) {
-          const sourceId = toolSources.get(group.tool)!;
-          const memberIds = [...new Set(group.members.map(tool => toolSources.get(tool)!))];
+        const digests = groupToolDigests(tools);
+        if (digests.length === 0) break;
+        digests.forEach((digest, digestIndex) => {
+          const sourceId = toolSources.get(digest.tools[0]!)!;
+          const memberIds = [...new Set(digest.tools.map(tool => toolSources.get(tool)!))];
           const startRow = rows.length;
-          buildToolRows(rows, sourceId, group.tool, group.count, viewportWidth, showDetailedTools, showAllContent);
+          buildDigestRows(rows, `${item.id}-digest-${digestIndex}`, digest, viewportWidth, showDetailedTools, showAllContent);
           for (let rowIndex = startRow; rowIndex < rows.length; rowIndex += 1) {
             rows[rowIndex] = { ...rows[rowIndex]!, itemId: sourceId, itemIds: memberIds };
           }
-        }
+        });
         rows.push({ key: `${item.id}-blank`, text: " ", itemId: item.id });
         break;
       }
@@ -1214,19 +1180,19 @@ export function buildHistoryItemTranscriptSections(
   const segments: HistoryItem[][] = [];
   for (const item of items) {
     const previous = segments.at(-1);
-    if (!showDetailedTools && item.type === 'tool_group' && !expandedItemKeys?.has(item.id)
-      && previous?.[0]?.type === 'tool_group' && !expandedItemKeys?.has(previous[0].id)) {
+    // Adjacent tool items share one digest; expanding any of them expands it.
+    if (item.type === 'tool_group' && previous?.[0]?.type === 'tool_group') {
       previous.push(item);
     } else segments.push([item]);
   }
   const sections = segments.map((segment) => {
     const item = segment[0]!;
-    const expanded = showDetailedTools || Boolean(expandedItemKeys?.has(item.id));
+    const expanded = showDetailedTools || segment.some(member => expandedItemKeys?.has(member.id));
     // FEATURE_220: the thinking-collapse mode (KODAX_THINKING_COLLAPSE) and the
     // showFullThinking expand both change a thinking item's rendered rows, so
     // they MUST be part of the cache key — else a toggle would serve stale
     // sections for a reused item reference.
-    const sig = `${viewportWidth}|${maxLines}|${showAllContent ? 1 : 0}|${expanded ? 1 : 0}|${isThinkingCollapseEnabled() ? 1 : 0}|${showFullThinking ? 1 : 0}`;
+    const sig = `${viewportWidth}|${maxLines}|${showAllContent ? 1 : 0}|${expanded ? 1 : 0}|${isThinkingCollapseEnabled() ? 1 : 0}|${showFullThinking ? 1 : 0}|${transcriptPathRoot()}`;
     const cached = segment.length === 1 ? _itemSectionCache.get(item) : undefined;
     if (cached !== undefined && cached.sig === sig) {
       return cached.section;
