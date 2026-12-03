@@ -27,4 +27,13 @@ describe('the published v2 method reference', () => {
     expect(list).toMatch(/\| `path` \| string \| no \| The workspace itself when absent\. \|/);
     expect(list).toMatch(/\| `entries\[\]\.kind` \| "file" or "directory" or "link" or "other" \| yes \| A link is not followed/);
   });
+
+  it('lists each form of a param that takes one of several shapes', () => {
+    const register = page.slice(page.indexOf('### `lease.register`'), page.indexOf('### `lease.resume`'));
+    expect(register).not.toContain('No params.');
+    expect(register).toMatch(/\| `kind` \| "credential" or "host_tool" \| yes \|/);
+    expect(register).toMatch(/\| `providers` \| string\[\] \| yes \| With `kind: "credential"`\./);
+    const respond = page.slice(page.indexOf('### `interaction.respond`'), page.indexOf('### `permission.grant.list`'));
+    expect(respond).toMatch(/\| `response\.text` \| string \| yes \| With `kind: "question_input"`\. \|/);
+  });
 });

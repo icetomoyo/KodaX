@@ -129,22 +129,79 @@ function fieldRows(
   schema: JsonSchema, docs: ReadonlyMap<string, string>, prefix: string, depth: number,
   restricted?: Readonly<Record<string, RuntimeMethodPlane>>,
 ): string[] {
+  const variants = objectVariants(schema);
+  if (variants) return variantRows(variants, docs, prefix, depth, restricted);
   const object = objectSchema(schema);
   if (!object?.properties) return [];
   const rows: string[] = [];
   for (const [key, field] of Object.entries(object.properties)) {
     if (key === '_meta') continue;
-    const name = `${prefix}${key}`;
-    const plane = restricted?.[name];
-    const notes = [docs.get(name) ?? (name === 'requestId' ? 'The command runs once per id; send the same id to retry.' : ''),
-      ...(plane ? [`Only ${ROLES.filter(role => runtimeRoleHasPlane(role, plane)).join(' and ')} may send it.`] : [])].filter(Boolean).join(' ');
-    rows.push(`| \`${name}\` | ${cell(typeOf(field))} | ${object.required?.includes(key) ? 'yes' : 'no'} | ${cell(notes)} |`);
-    if (depth < MAX_DEPTH) {
-      const element = arrayElement(field);
-      rows.push(...fieldRows(element ?? field, docs, `${name}${element ? '[]' : ''}.`, depth + 1, restricted));
+    rows.push(...propertyRows(key, field, object.required?.includes(key) ?? false, '', docs, prefix, depth, restricted));
+  }
+  return rows;
+}
+
+function propertyRows(
+  key: string, field: JsonSchema, required: boolean, condition: string, docs: ReadonlyMap<string, string>,
+  prefix: string, depth: number, restricted?: Readonly<Record<string, RuntimeMethodPlane>>,
+): string[] {
+  const name = `${prefix}${key}`;
+  const plane = restricted?.[name];
+  const notes = [condition, docs.get(name) ?? (name === 'requestId' ? 'The command runs once per id; send the same id to retry.' : ''),
+    ...(objectVariants(arrayElement(field) ?? field) ? ['One of the forms in the rows below.'] : []),
+    ...(plane ? [`Only ${ROLES.filter(role => runtimeRoleHasPlane(role, plane)).join(' and ')} may send it.`] : [])].filter(Boolean).join(' ');
+  const rows = [`| \`${name}\` | ${cell(typeOf(field))} | ${required ? 'yes' : 'no'} | ${cell(notes)} |`];
+  if (depth < MAX_DEPTH) {
+    const element = arrayElement(field);
+    rows.push(...fieldRows(element ?? field, docs, `${name}${element ? '[]' : ''}.`, depth + 1, restricted));
+  }
+  return rows;
+}
+
+/**
+ * The forms of a union of objects, such as `lease.register`'s params, as rows. The field
+ * every form fixes to a constant names the form; a field the forms share with the same
+ * type is one row, and any other row says which form it belongs to.
+ */
+function variantRows(
+  variants: readonly JsonSchema[], docs: ReadonlyMap<string, string>, prefix: string, depth: number,
+  restricted?: Readonly<Record<string, RuntimeMethodPlane>>,
+): string[] {
+  const tag = Object.keys(variants[0]!.properties!)
+    .find(key => variants.every(variant => variant.properties?.[key]?.const !== undefined));
+  const formOf = (variant: JsonSchema): string => tag ? `\`${tag}: ${JSON.stringify(variant.properties![tag]!.const)}\`` : 'this form';
+  const rows: string[] = [];
+  if (tag) {
+    rows.push(`| \`${prefix}${tag}\` | ${cell(variants.map(variant => JSON.stringify(variant.properties![tag]!.const)).join(' or '))} | yes | ${cell(docs.get(`${prefix}${tag}`) ?? 'Names the form; the other fields depend on it.')} |`);
+  }
+  const keys = [...new Set(variants.flatMap(variant => Object.keys(variant.properties!)))].filter(key => key !== tag && key !== '_meta');
+  for (const key of keys) {
+    const holders = variants.filter(variant => variant.properties![key] !== undefined);
+    const required = new Set(holders.map(variant => variant.required?.includes(key) ?? false));
+    const shared = holders.length === variants.length && required.size === 1
+      && new Set(holders.map(variant => JSON.stringify(variant.properties![key]))).size === 1;
+    if (shared) {
+      rows.push(...propertyRows(key, holders[0]!.properties![key]!, holders[0]!.required?.includes(key) ?? false, '', docs, prefix, depth, restricted));
+      continue;
+    }
+    if (!tag) {
+      // Nothing names the forms, so one row says the field differs and the client types carry each shape.
+      const types = [...new Set(holders.map(variant => typeOf(variant.properties![key]!)))].join(' or ');
+      const notes = [docs.get(`${prefix}${key}`) ?? '', 'Its shape differs between the forms; the client types have each.'].filter(Boolean).join(' ');
+      rows.push(`| \`${prefix}${key}\` | ${cell(types)} | ${holders.length === variants.length && required.has(true) && required.size === 1 ? 'yes' : 'no'} | ${cell(notes)} |`);
+      continue;
+    }
+    for (const variant of holders) {
+      rows.push(...propertyRows(key, variant.properties![key]!, variant.required?.includes(key) ?? false, `With ${formOf(variant)}.`, docs, prefix, depth, restricted));
     }
   }
   return rows;
+}
+
+function objectVariants(schema: JsonSchema): readonly JsonSchema[] | undefined {
+  const alternatives = (schema.anyOf ?? schema.oneOf ?? []).filter(alt => alt.type !== 'null');
+  const objects = alternatives.map(objectSchema);
+  return objects.length > 1 && objects.every(object => object?.properties) ? objects as JsonSchema[] : undefined;
 }
 
 function objectSchema(schema: JsonSchema): JsonSchema | undefined {
@@ -230,6 +287,11 @@ function specLiteral(expression: ts.Expression, consts: ReadonlyMap<string, ts.E
 
 function shapeDocs(expression: ts.Expression, consts: ReadonlyMap<string, ts.Expression>, prefix = '', depth = 1): Map<string, string> {
   const docs = new Map<string, string>();
+  const forms = unionForms(expression, consts);
+  if (forms) {
+    for (const form of forms) for (const [key, value] of shapeDocs(form, consts, prefix, depth)) if (!docs.has(key)) docs.set(key, value);
+    return docs;
+  }
   const shape = shapeOf(expression, consts);
   if (!shape) return docs;
   for (const member of shape.literal.properties) {
@@ -240,10 +302,25 @@ function shapeDocs(expression: ts.Expression, consts: ReadonlyMap<string, ts.Exp
     if (doc) docs.set(`${prefix}${name}`, doc);
     if (depth < MAX_DEPTH) {
       const nested = shapeOf(member.initializer, consts);
-      if (nested) for (const [key, value] of shapeDocs(member.initializer, consts, `${prefix}${name}${nested.array ? '[]' : ''}.`, depth + 1)) docs.set(key, value);
+      const union = nested ? undefined : unionForms(member.initializer, consts);
+      if (nested || union) for (const [key, value] of shapeDocs(member.initializer, consts, `${prefix}${name}${nested?.array ? '[]' : ''}.`, depth + 1)) docs.set(key, value);
     }
   }
   return docs;
+}
+
+/** The forms of a `z.discriminatedUnion` or `z.union`, seeing through wrappers and named consts. */
+function unionForms(expression: ts.Expression, consts: ReadonlyMap<string, ts.Expression>, seen = new Set<string>()): readonly ts.Expression[] | undefined {
+  if (ts.isIdentifier(expression)) {
+    const init = seen.has(expression.text) ? undefined : consts.get(expression.text);
+    return init ? unionForms(init, consts, new Set([...seen, expression.text])) : undefined;
+  }
+  if (!ts.isCallExpression(expression)) return undefined;
+  const callee = expression.expression;
+  const list = callee.getText() === 'z.discriminatedUnion' ? expression.arguments[1] : callee.getText() === 'z.union' ? expression.arguments[0] : undefined;
+  if (list && ts.isArrayLiteralExpression(list)) return list.elements.filter(ts.isExpression);
+  if (ts.isPropertyAccessExpression(callee) && WRAPPERS.has(callee.name.text)) return unionForms(callee.expression, consts, seen);
+  return undefined;
 }
 
 /** The object literal a zod expression is built from, seeing through wrappers, arrays and named consts. */

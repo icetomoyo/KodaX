@@ -295,7 +295,7 @@ export const SESSION_METHODS = {
     result: hostResult({ session: Session, phase: z.string(), runId: z.string().optional() }),
     localResult: hostResult({ session: LocalSession, phase: z.string(), runId: z.string().optional() }),
   },
-  /** Creates a Session. Its `policy` is fixed for the Session's life. */
+  /** Creates a Session. Its `policy` binds every Run, and only `session.policy.update` changes it. */
   'session.create': {
     primitive: 'command',
     resend: 'auto',
@@ -306,7 +306,7 @@ export const SESSION_METHODS = {
       tag: z.string().min(1).max(128).optional(),
       surface: z.string().min(1).max(64).optional(),
       profileId: z.string().min(1).max(128).optional(),
-      /** Fixed for the life of the Session and kept by a fork of it. */
+      /** Binds every Run of the Session, and a fork of it keeps it. Only `session.policy.update` changes it. */
       policy: SessionPolicy.optional(),
       /**
        * The name of an Agent from `agent.list`. The Session is created as that

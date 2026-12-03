@@ -170,9 +170,10 @@ export const INTERACTION_METHODS = {
     localResult: hostList(LocalInteraction),
   },
   /**
-   * `status` says what became of this answer:
-   *   answered, unanswered, dismissed — it settled the interaction
-   *   already_resolved                — another answer settled it first, it timed out, or it never existed
+   * `status` says what became of this answer. `answered`, `unanswered` and
+   * `dismissed` mean it settled the interaction. `already_resolved` means another
+   * answer settled it first, it timed out, or it never existed.
+   *
    * The same answer sent again under the same `requestId` gets the status it got the first time.
    * A different answer under that `requestId` fails with `conflict`.
    */

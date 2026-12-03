@@ -726,7 +726,7 @@ The owner on the Host's own machine also receives paths on that machine.
 
 ### `session.create`
 
-Creates a Session. Its `policy` is fixed for the Session's life.
+Creates a Session. Its `policy` binds every Run, and only `session.policy.update` changes it.
 
 Kind: command · Resend: auto · Who: owner, user, service
 
@@ -739,7 +739,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `tag` | string | no |  |
 | `surface` | string | no |  |
 | `profileId` | string | no |  |
-| `policy` | object | no | Fixed for the life of the Session and kept by a fork of it. Only owner and service may send it. |
+| `policy` | object | no | Binds every Run of the Session, and a fork of it keeps it. Only `session.policy.update` changes it. Only owner and service may send it. |
 | `policy.tools` | string[] | no | The only tools a Run may use, by name. Absent leaves the Host's own limit. |
 | `policy.budget` | object | no |  |
 | `policy.agentProfile` | object | no | Who the model is in this Session. |
@@ -1441,9 +1441,16 @@ Kind: subscription · Who: owner, user, service
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `subscriptionId` | string | yes | Chosen by the client, so it can end a subscription whose answer it never received. |
-| `target` | object | yes |  |
+| `target` | object | yes | One of the forms in the rows below. |
+| `target.kind` | "session" or "host" | yes | Names the form; the other fields depend on it. |
+| `target.sessionId` | string | yes | With `kind: "session"`. |
 
-Empty result.
+| Result field | Type | Always | Notes |
+| --- | --- | --- | --- |
+| `subscriptionId` | string | yes |  |
+| `epoch` | string | yes |  |
+| `seq` | integer | yes |  |
+| `snapshot` | object | yes | Its shape differs between the forms; the client types have each. |
 
 The owner on the Host's own machine also receives paths on that machine.
 
@@ -1552,7 +1559,10 @@ Kind: query · Who: owner, user, service
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `sessionId` | string | yes |  |
-| `turn` | object | no |  |
+| `turn` | object | no | One of the forms in the rows below. |
+| `turn.kind` | "latest" or "previous" or "index" or "item" | yes | Names the form; the other fields depend on it. |
+| `turn.index` | integer | yes | With `kind: "index"`. |
+| `turn.itemId` | string | yes | With `kind: "item"`. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
@@ -1988,14 +1998,26 @@ Kind: query · Who: owner, user, service
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
-| `items` | object[] | yes |  |
+| `items` | object[] | yes | One of the forms in the rows below. |
+| `items[].kind` | "question" or "question_multi" or "question_input" or "permission" | yes | Names the form; the other fields depend on it. |
+| `items[].id` | string | yes |  |
+| `items[].sessionId` | string | yes |  |
+| `items[].runId` | string | yes |  |
+| `items[].createdAt` | integer | yes |  |
+| `items[].expiresAt` | integer | no |  |
+| `items[].request` | object | yes | With `kind: "question"`. |
+| `items[].request` | object | yes | With `kind: "question_multi"`. |
+| `items[].request` | object | yes | With `kind: "question_input"`. |
+| `items[].request` | object | yes | With `kind: "permission"`. |
 | `nextCursor` | string | no |  |
 
 The owner on the Host's own machine also receives paths on that machine.
 
 ### `interaction.respond`
 
-`status` says what became of this answer: answered, unanswered, dismissed — it settled the interaction already_resolved                — another answer settled it first, it timed out, or it never existed The same answer sent again under the same `requestId` gets the status it got the first time. A different answer under that `requestId` fails with `conflict`.
+`status` says what became of this answer. `answered`, `unanswered` and `dismissed` mean it settled the interaction. `already_resolved` means another answer settled it first, it timed out, or it never existed.
+
+The same answer sent again under the same `requestId` gets the status it got the first time. A different answer under that `requestId` fails with `conflict`.
 
 Kind: command · Resend: auto · Who: owner, user
 
@@ -2003,7 +2025,14 @@ Kind: command · Resend: auto · Who: owner, user
 | --- | --- | --- | --- |
 | `requestId` | string | yes | The command runs once per id; send the same id to retry. |
 | `interactionId` | string | yes |  |
-| `response` | object | yes |  |
+| `response` | object | yes | One of the forms in the rows below. |
+| `response.kind` | "question" or "question_multi" or "question_input" or "permission" or "skip" or "dismiss" | yes | Names the form; the other fields depend on it. |
+| `response.answer` | string or object or (string or object)[] | yes | With `kind: "question"`. |
+| `response.answers` | object | yes | With `kind: "question_multi"`. |
+| `response.text` | string | yes | With `kind: "question_input"`. |
+| `response.decision` | object | yes | With `kind: "permission"`. One of the forms in the rows below. |
+| `response.reason` | "non_interactive" | no | With `kind: "skip"`. |
+| `response.reason` | string | no | With `kind: "dismiss"`. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
@@ -3309,11 +3338,27 @@ Registers a lease. Its id is the `requestId`, so a register sent again answers w
 
 Kind: command · Resend: auto · Who: owner, service
 
-No params.
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `kind` | "credential" or "host_tool" | yes | Names the form; the other fields depend on it. |
+| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `providers` | string[] | yes | With `kind: "credential"`. The providers whose keys the client lends. |
+| `expiresAt` | integer | no | With `kind: "credential"`. |
+| `tools` | object[] | yes | With `kind: "host_tool"`. Names must be unique in the lease and must not be the name of a tool the Host has. |
+| `tools[].name` | string | yes |  |
+| `tools[].description` | string | yes |  |
+| `tools[].inputSchema` | object | yes | A JSON Schema of an object. |
+| `tools[].outputSchema` | object | no | The shape of `structuredContent` in the result, which the model may look up. |
+| `tools[].sideEffect` | "none" or "idempotent" or "non_idempotent" | yes |  |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
-| `lease` | object | yes |  |
+| `lease` | object | yes | One of the forms in the rows below. |
+| `lease.kind` | "credential" or "host_tool" | yes | Names the form; the other fields depend on it. |
+| `lease.id` | string | yes |  |
+| `lease.providers` | string[] | yes | With `kind: "credential"`. The providers whose keys the client lends. |
+| `lease.expiresAt` | integer | no | With `kind: "credential"`. When the lease ends, in UTC milliseconds. Absent when it lasts until it is revoked. |
+| `lease.tools` | object[] | yes | With `kind: "host_tool"`. |
 
 ### `lease.resume`
 
@@ -3328,7 +3373,12 @@ Kind: query · Who: owner, service
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
-| `lease` | object | yes |  |
+| `lease` | object | yes | One of the forms in the rows below. |
+| `lease.kind` | "credential" or "host_tool" | yes | Names the form; the other fields depend on it. |
+| `lease.id` | string | yes |  |
+| `lease.providers` | string[] | yes | With `kind: "credential"`. The providers whose keys the client lends. |
+| `lease.expiresAt` | integer | no | With `kind: "credential"`. When the lease ends, in UTC milliseconds. Absent when it lasts until it is revoked. |
+| `lease.tools` | object[] | yes | With `kind: "host_tool"`. |
 
 ### `lease.revoke`
 
@@ -3350,7 +3400,17 @@ Answers one `lease.request`, by its `callId`. A key request is answered with `cr
 
 Kind: command · Resend: auto · Who: owner, service
 
-No params.
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `kind` | "credential" or "host_tool" | yes | Names the form; the other fields depend on it. |
+| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `callId` | string | yes |  |
+| `credential` | string | no | With `kind: "credential"`. |
+| `error` | string | no | Shown in the Host's diagnostics. Never put the key here. |
+| `result` | object | no | With `kind: "host_tool"`. |
+| `result.content` | string | yes | What the model reads. |
+| `result.structuredContent` | any | no | Data for the application, shaped by the tool's `outputSchema`. |
+| `result.isError` | boolean | no | The tool ran and failed: the model reads `content` as the error. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
