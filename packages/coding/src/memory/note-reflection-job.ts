@@ -7,9 +7,9 @@
  *      on what other sessions of the project left pending,
  *   3. when reflection ran, tidy the stores and drop revisions past retention.
  *
- * The reflection call uses the session's own provider and model: the run just
- * finished with it, so its credentials are known to work. Passes run one at a
- * time so two finishing runs never write the same store together.
+ * The reflection call uses the session's provider and model with the Host's
+ * own credentials, as a credential lent to the run ends with it. Passes run one
+ * at a time so two finishing runs never write the same store together.
  */
 import {
   addMemoryStats,
@@ -23,7 +23,7 @@ import {
   type ReflectionJudge,
   type ReflectSessionResult,
 } from '@kodax-ai/agent';
-import { withProviderRequestCredential, type KodaXBaseProvider, type KodaXMessage } from '@kodax-ai/llm';
+import { hasProviderCredentialContext, withProviderRequestCredential, type KodaXBaseProvider, type KodaXMessage } from '@kodax-ai/llm';
 
 import { noteStoresFor, projectKeyOf, type NotePlace } from './note-memory.js';
 import { buildReflectionRequest, parseReflectionCall, REFLECT_TOOL_NAME } from './note-reflection.js';
@@ -117,7 +117,11 @@ async function recordOutcome(stores: ReturnType<typeof noteStoresFor>, outcome: 
 
 /** Queues a finish behind the earlier ones. The returned promise never rejects; failures go to diagnostics. */
 export function scheduleNoteRunFinish(run: NoteRunFinish, judge?: ReflectionJudge): Promise<void> {
-  return enqueueNoteWork(() => finishNoteRun(run, judge).catch((error: unknown) => {
+  // A credential the Run was given (a client's lease) ends with the Run, and
+  // reflection comes after it. The session stays pending for a Run whose
+  // credential outlives it, instead of failing a request in the ended Run's name.
+  const finish = hasProviderCredentialContext() ? { ...run, reflect: false } : run;
+  return enqueueNoteWork(() => finishNoteRun(finish, judge).catch((error: unknown) => {
     emitKodaXDiagnostic({
       source: 'coding:note-reflection',
       level: 'warn',

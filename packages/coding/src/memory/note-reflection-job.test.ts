@@ -9,7 +9,7 @@ import {
   setAgentConfigHome,
   type ReflectionJudge,
 } from '@kodax-ai/agent';
-import type { KodaXBaseProvider, KodaXMessage } from '@kodax-ai/llm';
+import { runWithProviderCredential, type KodaXBaseProvider, type KodaXMessage } from '@kodax-ai/llm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createProviderJudge, finishNoteRun, scheduleNoteRunFinish, type NoteRunFinish } from './note-reflection-job.js';
@@ -175,5 +175,24 @@ describe('scheduleNoteRunFinish', () => {
     const fake = provider([{ name: REFLECT_TOOL_NAME, input: { operation: 'write', id: 'tests', type: 'feedback', description: 'Run tests with make check-fast', body: 'x', quote: CORRECTION } }]);
     await scheduleNoteRunFinish(finish({ provider: fake }));
     expect(await createNoteStore(resolveNoteRoot(cwd, 'project'), 'project').list()).toHaveLength(1);
+  });
+
+  it('does not reflect with a credential that ends with the Run, but still counts reads', async () => {
+    const project = createNoteStore(resolveNoteRoot(cwd, 'project'), 'project');
+    await project.write({ id: 'tests', type: 'feedback', description: 'Run make check-fast', body: 'x' });
+    const opened: KodaXMessage[] = [
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'r1', name: 'read', input: { path: path.join(project.root, 'tests.md') } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r1', content: 'ok' }] },
+    ];
+    const fake = provider([]);
+    let scheduled: Promise<void> | undefined;
+    await runWithProviderCredential('fake', 'run-key', async () => {
+      scheduled = scheduleNoteRunFinish(finish({ provider: fake, messages: [...messages(), ...opened] }));
+    });
+    await scheduled;
+    expect(fake.stream).not.toHaveBeenCalled();
+    // No pass was tried: the session stays pending for a Run that can pay for it.
+    expect(fs.existsSync(path.join(resolveNoteRoot(cwd, 'user'), '.reflection-budget.json'))).toBe(false);
+    expect((await project.list())[0]!.used).toBe(1);
   });
 });
