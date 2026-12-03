@@ -48,6 +48,7 @@ import { createHostProviderKeys } from './host-provider-keys.js';
 import { createRuntimeDaemonReverseBridgeHub } from './reverse-bridge.js';
 import { sessionWakeExecution } from './server.js';
 import { createHostWorkspace, type HostWorkspace } from './workspace.js';
+import { isNoteReflectionRequest } from '../../tests/note-reflection-request.js';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 
 const HOME = '/home/someone/.kodax';
@@ -650,6 +651,11 @@ type InputAnswer = { readonly input: { readonly id: string; readonly state: stri
 /** What the model sends for the conversation so far. Without one it answers `done`. */
 type ModelTurn = (messages: readonly KodaXMessage[]) => KodaXStreamResult | undefined;
 
+/** Whether a request belongs to a Run rather than to the background memory work of a finished Run. */
+function isRunRequest(request: { readonly tools: readonly string[] }): boolean {
+  return !request.tools.includes('commit_episode_learning_review') && !isNoteReflectionRequest(request.tools);
+}
+
 /** A Host whose model answers `done`, at once or, after `hold()`, only when released. */
 async function makeModelHost(turn?: ModelTurn) {
   const host = await makeHost();
@@ -702,8 +708,10 @@ async function makeModelHost(turn?: ModelTurn) {
     calls: () => calls,
     /** What the model was last asked: the tools it was offered, and its instructions and conversation as one text. */
     lastRequest: () => requests.at(-1)!,
-    /** The last request of a Run: the memory review a finished Run starts asks the model too. */
-    lastRunRequest: () => [...requests].reverse().find(request => !request.tools.includes('commit_episode_learning_review'))!,
+    /** How many requests Runs made: the memory review or note reflection a finished Run starts asks the model too. */
+    runCalls: () => requests.filter(isRunRequest).length,
+    /** The last request of a Run, leaving out the background memory work of finished Runs. */
+    lastRunRequest: () => [...requests].reverse().find(isRunRequest)!,
     /** Makes the model wait. Resolves `called` when the model is next asked. */
     hold(): { readonly called: Promise<void>; readonly release: () => void } {
       gate = new Promise<void>((resolve) => { release = resolve; });
@@ -2584,10 +2592,10 @@ describe('v2 limits and options of one Run served by the v1 implementation', () 
     }) as SessionAnswer;
 
     const modelTurns = async (requestId: string, options: Record<string, unknown>): Promise<number> => {
-      const before = host.calls();
+      const before = host.runCalls();
       const { input } = await service.request('input.submit', { requestId, sessionId: session.id, text: 'When is the release?', ...options }) as InputAnswer;
       await service.request('run.wait', { runId: input.runId });
-      return host.calls() - before;
+      return host.runCalls() - before;
     };
     expect(await modelTurns('input-1', { budget: { maxIter: 1 } })).toBe(1);
     expect(await modelTurns('input-2', {})).toBe(2);
@@ -2595,13 +2603,13 @@ describe('v2 limits and options of one Run served by the v1 implementation', () 
 
     // What the Run adds is read after what the Session fixed.
     await modelTurns('input-4', { budget: { maxIter: 1 }, prompt: { context: [format, order] } });
-    const asked = host.lastRequest().text;
+    const asked = host.lastRunRequest().text;
     expect(asked.indexOf(tone.text)).toBeGreaterThan(-1);
     expect(asked.indexOf(format.text)).toBeGreaterThan(asked.indexOf(tone.text));
     expect(asked).toContain(order.text);
     // The next Run is not given them again: it is told that they no longer hold. What the Session fixed is said once.
     await modelTurns('input-5', { budget: { maxIter: 1 } });
-    const next = host.lastRequest().text;
+    const next = host.lastRunRequest().text;
     const times = (text: string, part: string): number => text.split(part).length - 1;
     expect(times(next, format.text)).toBe(times(asked, format.text));
     expect(times(next, order.text)).toBe(times(asked, order.text));
@@ -2612,7 +2620,7 @@ describe('v2 limits and options of one Run served by the v1 implementation', () 
 
     // Sent again it is the same input; with other options it is another intent under the same id.
     const again = { requestId: 'input-1', sessionId: session.id, text: 'When is the release?' };
-    const calls = host.calls();
+    const calls = host.runCalls();
     expect(await service.request('input.submit', { ...again, budget: { maxIter: 1 } }))
       .toMatchObject({ input: { id: 'input-1', state: 'submitted' } });
     await expect(service.request('input.submit', { ...again, budget: { maxIter: 2 } })).rejects.toMatchObject({ kodaxCode: 'conflict' });
@@ -2630,7 +2638,7 @@ describe('v2 limits and options of one Run served by the v1 implementation', () 
     await expect(service.request('input.submit', {
       requestId: 'input-8', sessionId: session.id, text: 'Hurry.', delivery: 'steer', targetRunId: 'some-run', budget: { maxIter: 1 },
     })).rejects.toMatchObject({ kodaxCode: 'invalid_params', reason: 'run_options_not_allowed' });
-    expect(host.calls()).toBe(calls);
+    expect(host.runCalls()).toBe(calls);
   }, 60_000);
 
   it('gives a waiting input with options a Run of its own', async () => {

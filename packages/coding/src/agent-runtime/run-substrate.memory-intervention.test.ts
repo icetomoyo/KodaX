@@ -83,6 +83,7 @@ describe('runSubstrate memory intervention ordering', { timeout: 30_000 }, () =>
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     delete process.env[API_KEY_ENV];
     clearRuntimeModelProviders();
   });
@@ -102,6 +103,8 @@ describe('runSubstrate memory intervention ordering', { timeout: 30_000 }, () =>
   });
 
   it('injects one failed-tool reminder into the next Action request without a selector runner', async () => {
+    // Covers the legacy memory path, kept until FEATURE_309 deletes it.
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const snapshots: RuntimeContextBudgetSnapshot[] = [];
     await runSubstrate({
       provider: PROVIDER_NAME,
@@ -127,6 +130,8 @@ describe('runSubstrate memory intervention ordering', { timeout: 30_000 }, () =>
   });
 
   it('cancels a foreground selector before a second Action request is sent', async () => {
+    // Covers the legacy memory path, kept until FEATURE_309 deletes it.
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const abort = new AbortController();
     let selectorStarted: (() => void) | undefined;
     const started = new Promise<void>((resolve) => {

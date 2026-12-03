@@ -197,6 +197,10 @@ function buildMemoryPlane(
   };
 }
 
+// This suite covers the legacy /memory subcommands, kept until FEATURE_309 deletes them.
+beforeEach(() => { vi.stubEnv('KODAX_MEMORY_NOTES', '0'); });
+afterEach(() => { vi.unstubAllEnvs(); });
+
 describe('FEATURE_124 Phase D — /memory command', () => {
   let tempHome: string;
   let cwd: string;

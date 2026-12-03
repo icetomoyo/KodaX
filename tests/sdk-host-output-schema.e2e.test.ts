@@ -80,8 +80,9 @@ it('describes a leased Host output schema on demand through an independent Host 
       text: 'Inspect the selected Host contract without executing it.', leases: { credential: credential.id, hostTools: lease.id } });
     expect((await client.call('run.wait', { runId: input.runId! })).run.outcome?.status).toBe('completed');
     expect(deliveredMenu).toContain('geometry.read-grid');
+    // The menu lists the Host tool with its full description; only the output schema waits for mcp_describe.
+    expect(deliveredMenu).toContain('Full contract tail.');
     expect(deliveredMenu).not.toContain(marker);
-    expect(deliveredMenu).not.toContain('Full contract tail.');
     expect(modelReceipt).toContain(marker);
     expect(modelReceipt).toContain('Output Schema:');
     expect(modelReceipt).toContain('Full contract tail.');

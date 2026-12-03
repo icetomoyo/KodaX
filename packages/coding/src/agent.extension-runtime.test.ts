@@ -15,7 +15,7 @@ import { KodaXBaseProvider } from '@kodax-ai/llm';
 import { clearRuntimeModelProviders } from '@kodax-ai/llm';
 import { runTestLeaf as runLeafAgent } from './agent-runtime/test-leaf.js';
 import { createExtensionRuntime, getActiveExtensionRuntime } from './extensions/index.js';
-import { LEARNING_REVIEW_TOOL } from './learning-reviewer.js';
+import { REFLECT_TOOL_NAME } from './memory/note-reflection.js';
 import { awaitLatestCodingMemoryReviewDrain } from './memory-runtime.js';
 import { allowAll } from './agent-runtime/permission-gate.js';
 
@@ -49,15 +49,13 @@ class Feature034TestProvider extends KodaXBaseProvider {
     streamOptions?: KodaXProviderStreamOptions,
     _signal?: AbortSignal,
   ): Promise<KodaXStreamResult> {
-    if (tools.some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) {
+    // The background note reflection a finished persisted Session starts; it finds nothing to note.
+    if (tools.some(tool => tool.name === REFLECT_TOOL_NAME)) {
       Feature034TestProvider.reviewsInFlight += 1;
       try {
         await Feature034TestProvider.beforeReview?.();
         Feature034TestProvider.completedReviews += 1;
-        return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
-          type: 'tool_use', id: 'learning-review', name: LEARNING_REVIEW_TOOL.name,
-          input: { memoryPlan: { actions: [], warnings: [] } },
-        }] };
+        return { textBlocks: [], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
       } finally { Feature034TestProvider.reviewsInFlight -= 1; }
     }
     Feature034TestProvider.calls.push({
@@ -380,24 +378,14 @@ describe('runLeafAgent extension runtime integration', () => {
     const runtime = createExtensionRuntime();
     await runtime.loadExtension(extensionPath);
 
-    // Own each persisted review before replacing the shared provider snapshot.
+    // Settle each Run's background memory work before replacing the shared provider snapshot.
     const context = { executionCwd: tempDir, configHome: path.join(tempDir, '.kodax') };
-    let firstReviewKey: string | undefined;
-    let firstReviewDone: () => void = () => {};
-    const firstReviewed = new Promise<void>(resolve => { firstReviewDone = resolve; });
     Feature034TestProvider.calls = [];
     await runLeafAgent(
       {
         provider: TEST_PROVIDER_NAME,
         extensionRuntime: runtime,
         context,
-        events: {
-          onMemoryOutcomeDigest: digest => { firstReviewKey = digest.reviewKey; },
-          onMemoryReviewReceipt: receipt => {
-            if (receipt.sessionId === 'feature-034-persisted-session'
-              && receipt.reviewKey === firstReviewKey) firstReviewDone();
-          },
-        },
         session: {
           id: 'feature-034-persisted-session',
           storage,
@@ -405,8 +393,9 @@ describe('runLeafAgent extension runtime integration', () => {
       },
       'first persisted run',
     );
-    await firstReviewed;
     await awaitLatestCodingMemoryReviewDrain(5_000);
+    // One user turn gives note memory nothing to reflect on.
+    expect(Feature034TestProvider.completedReviews).toBe(0);
 
     const extensionId = `api:extension:${extensionPath}`;
     const firstSaved = storage.snapshots.get('feature-034-persisted-session') as {
@@ -429,22 +418,12 @@ describe('runLeafAgent extension runtime integration', () => {
       ]),
     );
 
-    let secondReviewKey: string | undefined;
-    let secondReviewDone: () => void = () => {};
-    const secondReviewed = new Promise<void>(resolve => { secondReviewDone = resolve; });
     Feature034TestProvider.calls = [];
     await runLeafAgent(
       {
         provider: TEST_PROVIDER_NAME,
         extensionRuntime: runtime,
         context,
-        events: {
-          onMemoryOutcomeDigest: digest => { secondReviewKey = digest.reviewKey; },
-          onMemoryReviewReceipt: receipt => {
-            if (receipt.sessionId === 'feature-034-persisted-session'
-              && receipt.reviewKey === secondReviewKey) secondReviewDone();
-          },
-        },
         session: {
           id: 'feature-034-persisted-session',
           storage,
@@ -453,7 +432,6 @@ describe('runLeafAgent extension runtime integration', () => {
       },
       'second persisted run',
     );
-    await secondReviewed;
     await awaitLatestCodingMemoryReviewDrain(5_000);
 
     const secondSaved = storage.snapshots.get('feature-034-persisted-session') as {
@@ -478,7 +456,8 @@ describe('runLeafAgent extension runtime integration', () => {
     expect(Feature034TestProvider.calls).toHaveLength(1);
     expect(Feature034TestProvider.calls[0]?.streamOptions?.modelOverride).toBe('resumed-model');
 
-    expect(Feature034TestProvider.completedReviews).toBe(2);
+    // The resumed Session has two user turns, so note memory reflects on it once, outside the Run's calls.
+    expect(Feature034TestProvider.completedReviews).toBe(1);
 
     await runtime.dispose();
   }, 30_000);
@@ -643,12 +622,15 @@ describe('runLeafAgent extension runtime integration', () => {
     const runtime = createExtensionRuntime();
     await runtime.loadExtension(extensionPath);
     try {
-      // The Map isolates Session data; the review inbox also needs its own home.
-      await runLeafAgent({ provider: TEST_PROVIDER_NAME, extensionRuntime: runtime,
+      // The Map isolates Session data; the notes also need their own home.
+      const run = (prompt: string, resume: boolean) => runLeafAgent({ provider: TEST_PROVIDER_NAME, extensionRuntime: runtime,
         context: { executionCwd: tempDir, configHome: path.join(tempDir, '.kodax') },
-        session: { id: path.basename(tempDir), storage } }, 'A persisted foreground request');
+        session: { id: path.basename(tempDir), storage, resume } }, prompt);
+      // Note memory reflects only on a Session of two or more user turns.
+      await run('A persisted foreground request', false);
+      await run('A second persisted request', true);
       await started;
-      expect(Feature034TestProvider.calls).toHaveLength(1);
+      expect(Feature034TestProvider.calls).toHaveLength(2);
       // Reproduce the next beforeEach reset while the previous review is late.
       Feature034TestProvider.calls = [];
       let drained = false;

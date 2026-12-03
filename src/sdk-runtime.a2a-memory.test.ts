@@ -65,6 +65,8 @@ async function runTwice(surface: string): Promise<number> {
 }
 
 it('keeps memory intent and learning review for an ordinary Session', async () => {
+  // Covers the legacy memory path, kept until FEATURE_309 deletes it.
+  vi.stubEnv('KODAX_MEMORY_NOTES', '0');
   const inboxFiles = await runTwice('cli');
   expect(turnTools[0]).toEqual(expect.arrayContaining(['memory_recall', 'memory_intent']));
   expect(inboxFiles).toBeGreaterThan(0);

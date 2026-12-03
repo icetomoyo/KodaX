@@ -5,6 +5,7 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createRequestId } from './host-protocol/host-client.js';
 import { createKodaXHost } from './kodax-host.js';
+import { isNoteReflectionRequest } from '../tests/note-reflection-request.js';
 
 // The default Skill itself is covered by host-rpc "runs each input of a Session through its default Skill".
 // This keeps what a client sees around it: the persona, the original question, and a dynamic command the Host runs.
@@ -16,8 +17,8 @@ it('applies a Session default Skill in the Host while preserving the original qu
   const wire = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += String(chunk);
-    // A completed root episode may also start a background Memory review on the same provider.
-    if (!body.includes('learning-review')) requests.push(JSON.parse(body));
+    // A finished Run may also start a background note reflection on the same provider.
+    if (!isNoteReflectionRequest(body)) requests.push(JSON.parse(body));
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     response.end(`data: ${JSON.stringify({ id: 'fixture', model: 'fixture', choices: [{ index: 0,
       delta: { content: 'Fixture answer.' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } })}\n\ndata: [DONE]\n\n`);

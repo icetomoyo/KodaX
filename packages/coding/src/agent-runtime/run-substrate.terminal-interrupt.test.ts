@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   _resetMessageQueueForTests,
   actorQueueId,
@@ -45,6 +45,7 @@ describe('runLeafAgent Runtime terminal interrupt continuation', { timeout: 30_0
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     delete process.env[API_KEY_ENV];
     clearRuntimeModelProviders();
     _resetMessageQueueForTests();
@@ -487,6 +488,8 @@ describe('runLeafAgent Runtime terminal interrupt continuation', { timeout: 30_0
   });
 
   it('binds memory_intent to a queued user turn instead of the initial prompt', async () => {
+    // Covers the legacy memory path, kept until FEATURE_309 deletes it.
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const home = await mkdtemp(path.join(os.tmpdir(), 'kodax-sa-memory-follow-up-'));
     const sessionId = 'ordinary-memory-follow-up';
     const queueAgentId = actorQueueId(sessionId, '/root');
@@ -603,6 +606,8 @@ describe('runLeafAgent Runtime terminal interrupt continuation', { timeout: 30_0
   });
 
   it('keeps immediately applied Memory after a later AbortError interrupts the episode', async () => {
+    // Covers the legacy memory path, kept until FEATURE_309 deletes it.
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const home = await mkdtemp(path.join(os.tmpdir(), 'kodax-sa-memory-cancelled-'));
     const sessionId = 'ordinary-memory-cancelled';
     const userRequest = 'Going forward, remember to run focused tests before reporting success.';

@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders, getRunScopedConfig,
   type KodaXStreamResult, type KodaXProviderConfig } from '@kodax-ai/llm';
-import { awaitLatestCodingMemoryReviewDrain, LEARNING_REVIEW_TOOL } from '@kodax-ai/coding';
+import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
+import { isNoteReflectionRequest } from '../tests/note-reflection-request.js';
 import { KodaXExtensionRuntime } from '../packages/coding/src/extensions/runtime.js';
 import { dispatchManagedTask } from '../packages/coding/src/task-engine.js';
 import { applyConfigEnvironment } from '../packages/repl/src/common/utils.js';
@@ -77,10 +78,9 @@ it.each(['permissionMode', 'planModeEffort'] as const)('audit: live %s change sh
     readonly name = 'audit-plan-effort'; readonly supportsThinking = true;
     protected readonly config: KodaXProviderConfig = { apiKeyEnv: 'KODAX_AUDIT_KEY', model: 'fixture', supportsThinking: true };
     async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-      if (args[1].some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) return {
-        textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{ type: 'tool_use', id: 'review', name: LEARNING_REVIEW_TOOL.name,
-          input: { memoryPlan: { actions: [], warnings: [] } } }],
-      };
+      if (isNoteReflectionRequest(args[1].map(tool => tool.name))) {
+        return { textBlocks: [], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+      }
       requests.push(typeof args[3] === 'object' ? { enabled: args[3].enabled, effort: args[3].effort } : args[3]);
       if (requests.length === 1) {
         entered.resolve(); await release.promise;
@@ -121,7 +121,8 @@ it('applies saved execution defaults only to subsequent Runs without changing am
     readonly name = 'audit-defaults'; readonly supportsThinking = false;
     protected readonly config = { apiKeyEnv: 'KODAX_AUDIT_KEY', model: 'fixture', maxOutputTokens: 7777, supportsThinking: false };
     async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-      if (!args[1].some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) {
+      // The previous Run's note reflection runs in the background; only the Runs' own requests count.
+      if (!isNoteReflectionRequest(args[1].map(tool => tool.name))) {
         snapshots.push({ max: this.getEffectiveMaxOutputTokens(), scoped: structuredClone(getRunScopedConfig()) });
       }
       return { textBlocks: [{ type: 'text', text: 'Done' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
@@ -181,7 +182,7 @@ it('audit: effective tool scope should match the active extension tool ceiling',
       readonly name = 'audit-scope'; readonly supportsThinking = false;
       protected readonly config = { apiKeyEnv: 'KODAX_AUDIT_KEY', model: 'fixture', supportsThinking: false };
       async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-        if (!args[1].some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) schemas.push(args[1].map(tool => tool.name));
+        if (!isNoteReflectionRequest(args[1].map(tool => tool.name))) schemas.push(args[1].map(tool => tool.name));
         return { textBlocks: [{ type: 'text', text: 'Done' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
       }
     }

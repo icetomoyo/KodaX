@@ -308,6 +308,8 @@ describe('buildCapabilityContextSections', () => {
   });
 
   it('appends bounded task-relevant memory hints without injecting topic bodies', async () => {
+    // Covers the legacy memory path, kept until FEATURE_309 deletes it.
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const cwd = await createTempDir('kodax-capsec-memory-pack-');
     const home = await createTempDir('kodax-capsec-memory-home-');
     cleanupDirs.push(cwd, home);

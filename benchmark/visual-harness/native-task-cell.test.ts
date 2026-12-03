@@ -79,6 +79,8 @@ it('continues an interrupted persisted session without replaying its real histor
 }, 60_000);
 
 it('records an accounted truncated optional review after history and still completes the remaining real history and main task', async () => {
+  // Covers the legacy learning-review path until FEATURE_309.
+  vi.stubEnv('KODAX_MEMORY_NOTES', '0');
   vi.stubEnv('KIMI_CODE_API_KEY', 'offline-test-key');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'kodax-native-history-review-integration-'));
   const workspace = path.join(directory, 'workspace');
@@ -258,6 +260,8 @@ it('continues the real Runtime after its production stall sidequery times out wi
 }, 60_000);
 
 it('preserves successful foreground output and timing when default background work fails', async () => {
+  // Covers the legacy learning-review path until FEATURE_309.
+  vi.stubEnv('KODAX_MEMORY_NOTES', '0');
   vi.stubEnv('KIMI_CODE_API_KEY', 'offline-test-key');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'kodax-native-background-failure-'));
   let primaryCalls = 0;

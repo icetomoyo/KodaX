@@ -6,6 +6,7 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
 import { connectTestHost } from '../tests/repl-v2-host.js';
+import { isNoteReflectionRequest } from '../tests/note-reflection-request.js';
 import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
 import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
@@ -29,8 +30,8 @@ async function controlsFixture() {
   const releases = [firstRequest.release];
   const wire = createServer(async (request, response) => {
     let body = ''; for await (const chunk of request) body += String(chunk);
-    // The in-process engine reviews each finished Run for memory; only the Runs' own requests count.
-    if (!body.includes('commit_episode_learning_review')) {
+    // Host memory reflects on a finished Run in the background; only the Runs' own requests count.
+    if (!isNoteReflectionRequest(body)) {
       const index = requests.push(body) - 1;
       await responseGates[index]?.promise;
     }

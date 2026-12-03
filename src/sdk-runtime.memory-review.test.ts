@@ -3,7 +3,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { inspectEpisodeReviewJob, listPendingEpisodeReviews, resolveMemoryRoot,
   type UnifiedLearningReviewRunner } from '@kodax-ai/agent';
 import { deriveCodingMemoryIdentity } from '@kodax-ai/coding';
@@ -13,6 +13,8 @@ import { createKodaXRuntime, type KodaXEvents, type RuntimeRunMode } from "../te
 import { createRuntimeDaemonManagementController } from './runtime-daemon/management.js';
 import { resolveRuntimeDaemonPathsFromConfigHome } from './runtime-daemon/state.js';
 
+// This suite covers the legacy memory path, kept until FEATURE_309 deletes it.
+beforeEach(() => { vi.stubEnv('KODAX_MEMORY_NOTES', '0'); });
 afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); vi.unstubAllEnvs(); });
 
 function deferred<T>() {

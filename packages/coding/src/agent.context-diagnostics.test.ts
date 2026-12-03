@@ -94,7 +94,8 @@ describe('runLeafAgent context diagnostics', () => {
     );
 
     expect(budgets).toHaveLength(1);
-    expect(budgets[0]?.compactionBudget).toMatchObject({ reservedMemoryTokens: 3200 });
+    // Note memory runs no in-Run memory session, so nothing is held back for memory evidence.
+    expect(budgets[0]?.compactionBudget).toMatchObject({ reservedMemoryTokens: 0 });
     expect(exposures).toEqual([]);
   });
 

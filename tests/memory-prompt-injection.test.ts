@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resolveMemoryRoot, setAgentConfigHome, type MemoryPack } from '@kodax-ai/agent';
 import { buildCapabilityContextSections, type KodaXOptions } from '@kodax-ai/coding';
@@ -24,12 +24,15 @@ describe('FEATURE_260 governed system-prompt memory', () => {
   let cwd: string;
 
   beforeEach(() => {
+    // This suite covers the legacy memory path, kept until FEATURE_309 deletes it.
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-mem-prompt-home-'));
     setAgentConfigHome(tempHome);
     cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-mem-prompt-cwd-'));
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     setAgentConfigHome(undefined);
     fs.rmSync(tempHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

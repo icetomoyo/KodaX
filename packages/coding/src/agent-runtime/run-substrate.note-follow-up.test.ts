@@ -89,6 +89,7 @@ describe('runSubstrate note memory follow-up', { timeout: 30_000 }, () => {
   });
 
   it('does nothing when the note memory is off', async () => {
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     await run();
     expect(scheduled).not.toHaveBeenCalled();
   });

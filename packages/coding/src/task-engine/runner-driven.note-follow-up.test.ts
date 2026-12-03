@@ -50,6 +50,7 @@ it('only counts reads when the host supplied its own learning reviewer', async (
 });
 
 it('does nothing when the note memory is off', async () => {
+  vi.stubEnv('KODAX_MEMORY_NOTES', '0');
   await runAma();
   expect(scheduled).not.toHaveBeenCalled();
 });

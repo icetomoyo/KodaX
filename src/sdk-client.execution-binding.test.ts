@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
+import { isNoteReflectionRequest } from '../tests/note-reflection-request.js';
 
 it('merges a plain after-turn input into the busy Run and holds a queued explicit Skill removed before consumption', async () => {
   const homeDir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'kodax-binding-'));
@@ -17,8 +18,8 @@ it('merges a plain after-turn input into the busy Run and holds a queued explici
   const wire = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += String(chunk);
-    // A completed root episode may also start a background Memory review on the same provider.
-    if (!body.includes('learning-review')) {
+    // A finished Run may also start a background note reflection on the same provider.
+    if (!isNoteReflectionRequest(body)) {
       const index = turns.push(body) - 1;
       if (gates[index]) await gates[index]!.promise;
     }

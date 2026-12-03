@@ -154,7 +154,8 @@ it('continues the next Run from the previous model view inside one Runtime and r
   const update = contexts(second.messages)[1]!;
   expect(snapshot(contexts(first.messages)[0])).toMatch(/README\.md/);
   expect(snapshot(update)).toBe(snapshot(contexts(first.messages)[0]));
-  expect(update.indexOf('Project: ')).toBeLessThan(update.indexOf('Task-relevant memory hints'));
+  // Note memory indexes the owner's notes in the system prompt, so the update carries no legacy memory hints.
+  expect(update).not.toContain('Task-relevant memory hints');
   expect(second.system).toBe(first.system);
   expect(contexts(reopened.messages)).toEqual([expect.not.stringContaining('Context update for this task.')]);
   expect(reopened.messages.at(-1)).toMatchObject({ role: 'user', content: '重新打开后请再确认一次。' });

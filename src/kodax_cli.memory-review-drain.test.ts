@@ -6,7 +6,7 @@
  */
 
 import { Command } from 'commander';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { configureKodaXMemoryCommand } from './kodax_cli.js';
 
@@ -30,7 +30,11 @@ vi.mock('@kodax-ai/repl', async (importOriginal) => ({
 }));
 
 describe('FEATURE_289 §3.4 — kodax memory review-drain', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
   it('passes a resolved session ID to the review drain', async () => {
+    // Covers the legacy memory path, kept until FEATURE_309 deletes it.
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const program = new Command().name('kodax').exitOverride();
     configureKodaXMemoryCommand(program);
     const output = vi.spyOn(console, 'log').mockImplementation(() => undefined);

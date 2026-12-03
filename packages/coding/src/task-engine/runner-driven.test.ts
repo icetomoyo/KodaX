@@ -103,6 +103,7 @@ afterAll(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(testActorControllers.splice(0).map((controller) =>
     controller.shutdown('test complete')));
 });
@@ -3049,6 +3050,8 @@ describe('runManagedTaskViaRunner — end-to-end', () => {
   // FEATURE_193 v0.7.43: Scout H0_DIRECT emit_scout_verdict flow it deleted (V1 chain retired — Scout role + emit_scout_verdict tool retired)
 
   it('applies an explicit user preference immediately through the AMA Memory control plane', async () => {
+    // Covers the legacy memory path, kept until FEATURE_309 deletes it.
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const home = await mkdtemp(path.join(os.tmpdir(), 'kodax-runner-memory-loop-'));
     const sessionId = 'runner-explicit-memory-intent';
     const identity: MemoryContextIdentity = {
@@ -3219,6 +3222,8 @@ describe('runManagedTaskViaRunner — end-to-end', () => {
   }, 40_000);
 
   it('binds AMA memory_intent to a queued user turn', async () => {
+    // Covers the legacy memory path, kept until FEATURE_309 deletes it.
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const home = await mkdtemp(path.join(os.tmpdir(), 'kodax-runner-memory-follow-up-'));
     const sessionId = 'runner-memory-follow-up';
     const queueAgentId = `actor:${sessionId}:/root`;
@@ -3302,6 +3307,8 @@ describe('runManagedTaskViaRunner — end-to-end', () => {
   }, 20_000);
 
   it('keeps an immediately applied AMA Memory when the episode is later aborted', async () => {
+    // Covers the legacy memory path, kept until FEATURE_309 deletes it.
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const home = await mkdtemp(path.join(os.tmpdir(), 'kodax-runner-memory-cancelled-'));
     const sessionId = 'runner-memory-cancelled';
     const userRequest = 'Going forward, remember to run focused tests before reporting success.';
@@ -3379,6 +3386,8 @@ describe('runManagedTaskViaRunner — end-to-end', () => {
   }, 20_000);
 
   it('reviews a completed AMA episode even when the LLM does not call memory_intent', async () => {
+    // Covers the legacy memory path, kept until FEATURE_309 deletes it.
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const home = await mkdtemp(path.join(os.tmpdir(), 'kodax-runner-memory-fallback-'));
     const sessionId = 'runner-memory-fallback';
     const identity: MemoryContextIdentity = {

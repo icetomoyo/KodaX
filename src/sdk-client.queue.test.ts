@@ -8,8 +8,9 @@ import {
   type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
-import { LEARNING_REVIEW_TOOL, awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
+import { isNoteReflectionRequest } from '../tests/note-reflection-request.js';
 import { connectTestHost } from '../tests/repl-v2-host.js';
 import { createRequestId, type HostSessionView, type KodaXHostClient } from './host-protocol/host-client.js';
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
@@ -23,13 +24,10 @@ class QueueProvider extends KodaXBaseProvider {
   };
   constructor(private readonly request: (messages: KodaXMessage[]) => Promise<void>) { super(); }
   async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-    // Background Memory review is a separate request, not a queued input.
-    if (args[1].some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) return {
-      textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
-        type: 'tool_use', id: 'review', name: LEARNING_REVIEW_TOOL.name,
-        input: { memoryPlan: { actions: [], warnings: [] } },
-      }],
-    };
+    // Background note reflection is a separate request, not a queued input.
+    if (isNoteReflectionRequest(args[1].map(tool => tool.name))) {
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+    }
     requestModels.push(args[4]?.modelOverride);
     // AMA may carry prepared Skill context in messages instead of the system prompt.
     requestSystems.push(`${args[2]}\n${JSON.stringify(args[0])}`);
