@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-03_
+_Last Updated: 2026-12-04_
 
 ---
 
@@ -46,6 +46,42 @@ This predates the child contract projection; the eval uses raw per-call usage,
 not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
+
+## Issue 470: Child agents of a hosted tenant use the machine's note store
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `4cd78c1da` (one note store across AMA, SA, child agents and worktrees)
+- Created / Resolved: 2026-12-04 / 2026-12-04
+- Fixed: unreleased (`KodaX-next-dev`)
+
+### Original Problem
+
+An embedder of the coding package can name a tenant's memory identity
+(`context.memoryIdentity`), so each tenant gets its own note stores. The
+root Run used them. Its child agents (dispatched children, Actors, workflow
+children) were built without the identity, so they derived the machine's
+own project and user stores in the config home. Within one task the root
+read and wrote the tenant's notes, and its children read and wrote a store
+that every tenant of that config home and project shares.
+
+KodaX's own CLI, REPL and Host are not affected: the Runtime never passes a
+caller's identity on, so a root Run and its children derive the same local
+stores.
+
+### Resolution
+
+The tool execution context carries the Run's memory identity. A child agent
+keeps it when a host named it for a tenant. An identity the runner derived on
+this machine is not passed on; the child still derives the same stores itself.
+
+Files changed: `packages/coding/src/child-executor.ts`,
+`packages/coding/src/agent-runtime/tool-execution-context.ts`,
+`packages/coding/src/types.ts`.
+
+Tests: `child-executor.test.ts` "gives a read-only / write child the tenant
+identity its host named" and "lets a child derive its own identity when the
+parent identity was derived on this machine".
 
 ## Issue 469: The Auto reviewer model in config.json never reaches the Host
 
@@ -6211,6 +6247,7 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 470 | Medium | Resolved | Child agents of a hosted tenant use the machine's note store | `4cd78c1da` (one note store across child agents) | unreleased (`KodaX-next-dev`) | 2026-12-04 | 2026-12-04 |
 | 469 | Medium | Resolved | The Auto reviewer model in config.json never reaches the Host | `5f48c380d` (REPL reads Session settings from the Host) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 468 | Low | Resolved | A Script executor that cannot run is an internal failure on v2 | `a349eabb9` (work modes) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 467 | Medium | Resolved | A provider refusal of a compaction on a lent key is an internal failure | `9587ab29e` (credential leases) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |

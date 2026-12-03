@@ -45,6 +45,7 @@ import {
 import type { AgentArtifact } from './construction/types.js';
 import { createWorkflowWorktree, removeWorkflowWorktree } from './tools/worktree.js';
 import { TOOL_OUTPUT_DIR_ENV } from './tools/truncate.js';
+import { deriveCodingMemoryIdentityFromRoot } from './memory-runtime.js';
 import { hasGenerationWorktree } from './worktree-generation.js';
 import { createExtensionRuntime } from './extensions/runtime.js';
 import type { ExtensionRuntimeContract } from './extensions/runtime-contract.js';
@@ -1346,6 +1347,28 @@ describe('executeChildAgents', () => {
       }),
       expect.any(String),
     );
+  });
+
+  it.each([['read-only', true], ['write', false]] as const)('gives a %s child the tenant identity its host named, so both use one note store', async (_kind, readOnly) => {
+    mockRunKodaX.mockResolvedValue({
+      success: true, lastText: 'done', messages: [{ role: 'assistant', content: 'done' }], sessionId: 's-child-tenant',
+    });
+    const memoryIdentity = { tenantId: 'tenant-a', userId: 'u1', agentId: 'space', projectId: 'p1', sessionId: 's' };
+    await executeChildAgents([createBundle({ readOnly })], { ...createCtx(), memoryIdentity }, createOptions());
+    expect(mockRunKodaX).toHaveBeenCalledWith(
+      expect.objectContaining({ context: expect.objectContaining({ memoryIdentity }) }),
+      expect.any(String),
+    );
+  });
+
+  it('lets a child derive its own identity when the parent identity was derived on this machine', async () => {
+    mockRunKodaX.mockResolvedValue({
+      success: true, lastText: 'done', messages: [{ role: 'assistant', content: 'done' }], sessionId: 's-child-local',
+    });
+    const memoryIdentity = deriveCodingMemoryIdentityFromRoot('/test/home', '/test/repo');
+    await executeChildAgents([createBundle()], { ...createCtx(), memoryIdentity }, createOptions());
+    const context = (mockRunKodaX.mock.calls[0]![0] as KodaXOptions).context;
+    expect(context?.memoryIdentity).toBeUndefined();
   });
 
   it('spills child evidence only when the complete initial request cannot fit', async () => {

@@ -34,6 +34,7 @@ import type {
   KodaXWireReasoningEffort,
 } from './types.js';
 import { resolveExecutionCwd, resolveExecutionPath } from './runtime-paths.js';
+import { isLocalMemoryIdentity } from './memory-runtime.js';
 import { actorQueueId } from './agent-runtime/actor-queue.js';
 import { countTokens } from './tokenizer.js';
 import { CHILD_AGENT_SYSTEM_PROMPT } from './prompts/child-system-contract.js';
@@ -307,6 +308,17 @@ function buildChildRunSession(
  * The parent's repository intelligence settings, and its repository index when the child works
  * in the same repository: a child in its own worktree would get answers about other files.
  */
+/**
+ * A host that names a tenant's memory identity scopes that tenant's notes; its
+ * child agents keep it so they read and write the same store. An identity the
+ * runner derived on this machine is not passed on: each child derives the same
+ * stores from its own config home and project.
+ */
+function inheritHostedMemoryIdentity(ctx: KodaXToolExecutionContext): Pick<KodaXContextOptions, 'memoryIdentity'> {
+  return ctx.memoryIdentity !== undefined && !isLocalMemoryIdentity(ctx.memoryIdentity)
+    ? { memoryIdentity: ctx.memoryIdentity } : {};
+}
+
 function inheritRepoIntelligenceContext(
   options: ChildExecutorOptions,
   ctx: KodaXToolExecutionContext,
@@ -960,6 +972,7 @@ async function createWorkflowChildDigest(
           assertReadablePath: input.scopeCtx.assertReadablePath,
           toolVisibilityPolicy: input.scopeCtx.toolVisibilityPolicy,
           hostMemory: input.scopeCtx.hostMemory,
+          ...inheritHostedMemoryIdentity(input.scopeCtx),
           skillRegistry: input.scopeCtx.skillRegistry,
           skillScriptRunner: input.scopeCtx.skillScriptRunner,
           ...inheritRepoIntelligenceContext(input.options, input.scopeCtx),
@@ -1119,6 +1132,7 @@ async function resolveChildStructuredOutput(input: {
           assertReadablePath: input.scopeCtx.assertReadablePath,
           toolVisibilityPolicy: input.scopeCtx.toolVisibilityPolicy,
           hostMemory: input.scopeCtx.hostMemory,
+          ...inheritHostedMemoryIdentity(input.scopeCtx),
           skillRegistry: input.scopeCtx.skillRegistry,
           skillScriptRunner: input.scopeCtx.skillScriptRunner,
           ...inheritRepoIntelligenceContext(input.options, input.scopeCtx),
@@ -1473,6 +1487,7 @@ async function runReadChildBody(
           projectRulesRoot: scope.ctx.projectRulesRoot,
           toolVisibilityPolicy: scope.ctx.toolVisibilityPolicy,
           hostMemory: scope.ctx.hostMemory,
+          ...inheritHostedMemoryIdentity(scope.ctx),
           skillRegistry: scope.ctx.skillRegistry,
           skillScriptRunner: scope.ctx.skillScriptRunner,
           ...inheritRepoIntelligenceContext(options, scope.ctx),
@@ -1790,6 +1805,7 @@ async function runWriteChildBody(
           projectRulesRoot: childCtx.projectRulesRoot,
           toolVisibilityPolicy: childCtx.toolVisibilityPolicy,
           hostMemory: childCtx.hostMemory,
+          ...inheritHostedMemoryIdentity(childCtx),
           skillRegistry: childCtx.skillRegistry,
           skillScriptRunner: childCtx.skillScriptRunner,
           ...inheritRepoIntelligenceContext(options, childCtx),

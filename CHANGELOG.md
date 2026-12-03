@@ -457,6 +457,10 @@ All notable changes to this project will be documented in this file.
   main model. `KODAX_AUTO_MODE_CLASSIFIER_MODEL` counts only in the Host's
   own environment (Issue 469).
 
+- When an embedder names a tenant's memory identity, the Run's child agents
+  now read and write that tenant's notes. Before, they used the machine's
+  shared note store (Issue 470).
+
 - On Windows, a sandboxed command could read `auth.json` when the KodaX home
   was inside the workspace or another writable folder, for example with
   KodaX started in your home folder (ADR-091). KodaX resets the file's

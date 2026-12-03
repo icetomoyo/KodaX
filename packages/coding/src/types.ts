@@ -2909,6 +2909,8 @@ export interface KodaXToolExecutionContext {
   toolVisibilityPolicy?: KodaXToolVisibilityPolicy;
   /** A Run without Host memory passes that on to its child agents. */
   hostMemory?: 'off';
+  /** The Run's memory identity; a child agent keeps one its host named for a tenant. */
+  memoryIdentity?: MemoryContextIdentity;
   /** Static caller exclusions applied before constructing a model-visible tool schema. */
   excludeTools?: readonly string[];
   /** Maximum physical input capacity of the active model request. */

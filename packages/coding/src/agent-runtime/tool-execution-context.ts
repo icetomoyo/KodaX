@@ -174,6 +174,7 @@ export function buildToolExecutionContext(
     projectRulesRoot: options.context?.projectRulesRoot,
     toolVisibilityPolicy: options.context?.toolVisibilityPolicy,
     hostMemory: options.context?.hostMemory,
+    memoryIdentity: options.context?.memoryIdentity,
     excludeTools: options.context?.excludeTools,
     // FEATURE_132 v0.7.47 — LSP service for edit-time diagnostics reflux.
     // Host-injected when present, else the process-wide default (which is
