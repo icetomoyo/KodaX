@@ -17,7 +17,7 @@ import type {
 } from '@kodax-ai/agent/experimental-memory';
 import { renderMemoryEvidenceEnvelope } from '@kodax-ai/agent/experimental-memory';
 import type { ModelAlias } from '../../harness/aliases.js';
-import { MODEL_ALIASES } from '../../harness/aliases.js';
+import { aliasCostRate, MODEL_ALIASES } from '../../harness/aliases.js';
 import { runOneShot } from '../../harness/harness.js';
 import {
   MEMORY_INTERVENTION_SELECTOR_PROMPT,
@@ -797,7 +797,7 @@ function estimateCost(alias: ModelAlias, usage: KodaXTokenUsage): number {
 
 function feature275Pricing(alias: ModelAlias): { readonly rate: CostRate; readonly source: string } {
   const target = MODEL_ALIASES[alias];
-  const direct = getCostRate(target.provider, target.model);
+  const direct = aliasCostRate(alias);
   if (direct !== undefined) return { rate: direct, source: `${target.provider}/${target.model}` };
   if (alias === 'zhipu/glm52') {
     const routed = getCostRate('zhipu-coding', 'glm-5.2');

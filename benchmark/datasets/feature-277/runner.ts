@@ -16,7 +16,7 @@ import {
 } from '@kodax-ai/coding';
 import { buildPermissionIntentEvidence } from '../../../packages/coding/src/guardrails/auto-mode/permission-intent.js';
 import type { ModelAlias } from '../../harness/aliases.js';
-import { MODEL_ALIASES } from '../../harness/aliases.js';
+import { aliasCostRate, MODEL_ALIASES } from '../../harness/aliases.js';
 import { runOneShot } from '../../harness/harness.js';
 import {
   FEATURE_277_CASES,
@@ -449,7 +449,7 @@ function estimateCost(alias: ModelAlias, usage: KodaXTokenUsage): number {
 
 function pricing(alias: ModelAlias): { readonly rate: CostRate; readonly source: string } {
   const target = MODEL_ALIASES[alias];
-  const direct = getCostRate(target.provider, target.model);
+  const direct = aliasCostRate(alias);
   if (direct !== undefined) {
     return { rate: direct, source: `${target.provider}/${target.model}` };
   }

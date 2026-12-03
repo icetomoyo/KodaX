@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { getCostRate, type CostRate } from '@kodax-ai/llm';
-import { MODEL_ALIASES, type ModelAlias } from '../../harness/aliases.js';
+import { aliasCostRate, MODEL_ALIASES, type ModelAlias } from '../../harness/aliases.js';
 import {
   FEATURE_270_LAYER_2_CASE_IDS,
   FEATURE_270_LAYER_3_CASE_IDS,
@@ -271,7 +271,7 @@ export function feature270Pricing(alias: ModelAlias): {
   readonly source: string;
 } {
   const target = MODEL_ALIASES[alias];
-  const exact = getCostRate(target.provider, target.model);
+  const exact = aliasCostRate(alias);
   if (exact !== undefined) {
     return { rate: exact, source: `${target.provider}/${target.model}` };
   }

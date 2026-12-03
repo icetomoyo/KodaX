@@ -39,6 +39,8 @@
  * historical experiments can be replayed without rewriting their provenance.
  */
 
+import { getCostRate, type CostRate } from '@kodax-ai/llm';
+
 export type ModelAlias =
   | 'zhipu/glm51'
   | 'zhipu/glm52'
@@ -89,6 +91,17 @@ export const MODEL_ALIASES: Readonly<Record<ModelAlias, ModelAliasTarget>> = Obj
   'ds/v4flash':   { provider: 'deepseek',       model: 'deepseek-v4-flash', apiKeyEnv: 'DEEPSEEK_API_KEY' },
   'ds/flash':     { provider: 'deepseek',       model: 'deepseek-flash',    apiKeyEnv: 'DEEPSEEK_API_KEY' },
 });
+
+/** Nominal rates of models their plan no longer lists; frozen experiments still price them. */
+const RETIRED_MODEL_COST_RATES: Readonly<Partial<Record<ModelAlias, CostRate>>> = Object.freeze({
+  'mmx/m3': { inputPer1M: 0.01, outputPer1M: 0.03 },
+});
+
+/** The catalog rate of an alias's model, or the rate it had when its plan retired it. */
+export function aliasCostRate(alias: ModelAlias): CostRate | undefined {
+  const target = MODEL_ALIASES[alias];
+  return getCostRate(target.provider, target.model) ?? RETIRED_MODEL_COST_RATES[alias];
+}
 
 export const ALL_MODEL_ALIASES: readonly ModelAlias[] = Object.freeze(
   Object.keys(MODEL_ALIASES) as ModelAlias[],
