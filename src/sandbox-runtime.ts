@@ -4630,9 +4630,12 @@ function workspaceShellSandboxConfig(
   );
   const credentialFile = path.join(agentHome, 'auth.json');
   const credentialRoots = [credentialFile, `${credentialFile}.staging`];
-  // Windows plaintext files remove inherited sandbox grants before their first byte is written.
+  // Windows plaintext files remove inherited sandbox grants before their first byte is written,
+  // and MCP OAuth directories carry an owner-only DACL.
   // POSIX sandboxes run as the same user, so explicit namespace masks are also required.
-  const denyRead: string[] = process.platform === 'win32' ? [] : credentialRoots;
+  const denyRead: string[] = process.platform === 'win32' ? [] : [
+    ...credentialRoots, path.join(agentHome, 'mcp-tokens'), path.join(agentHome, 'mcp-clients'),
+  ];
   const scopedAgentHomeAccess = process.platform === 'win32'
     ? windowsAgentHomeAccessRoots(agentHome, agentHomeAccess)
     : { read: [], write: [] };

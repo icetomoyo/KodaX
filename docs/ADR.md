@@ -9270,8 +9270,14 @@ same ACEs, including a grant to the sandbox group, and the sandbox token
 restricts only writes, so that grant let it read. On Windows the credential
 files are no longer deny-write roots; their own DACL keeps the sandbox out of
 both reads and writes. KodaX resets that DACL when it next opens the file,
-which removes a grant an earlier run left. `mcp-tokens/` and `mcp-clients/`
-are still readable by sandboxed commands on both platforms.
+which removes a grant an earlier run left.
+
+The same run showed that commands could read the MCP OAuth tokens and client
+secrets in `mcp-tokens/` and `mcp-clients/`. They now get the treatment
+`auth.json` has: on POSIX both directories are deny-read for the shell
+sandbox, and on Windows each directory gets an owner-only DACL when KodaX
+writes to it and before the first sandboxed command, which also covers
+directories older versions left with their parent's permissions.
 
 **Rejected alternatives**:
 

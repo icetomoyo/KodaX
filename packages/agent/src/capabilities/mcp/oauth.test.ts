@@ -1,5 +1,7 @@
 import { describe, expect, it, beforeEach, vi, afterEach } from 'vitest';
-import { mkdtemp, readFile, rm } from 'fs/promises';
+import { execFile } from 'child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { promisify } from 'util';
 import path from 'path';
 import os from 'os';
 import type { OAuthConfig, OAuthToken } from './oauth.js';
@@ -10,8 +12,10 @@ import {
   isTokenExpired,
   loadToken,
   refreshToken,
+  protectMcpCredentialDirectories,
   saveToken,
 } from './oauth.js';
+import { saveClientInfo } from './oauth-login.js';
 
 describe('OAuth', () => {
   let tempDir: string;
@@ -178,6 +182,48 @@ describe('OAuth', () => {
       const loaded = await loadToken('nonexistent-server-abc123');
       expect(loaded).toBeNull();
     });
+  });
+
+  describe.runIf(process.platform === 'win32')('Windows credential directories', () => {
+    const systemDirectory = path.join(process.env.SystemRoot ?? 'C:\Windows', 'System32');
+    const run = promisify(execFile);
+    async function ownerSids(): Promise<string[]> {
+      const { stdout } = await run(path.join(systemDirectory, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { windowsHide: true });
+      const sid = stdout.match(/"(S-[0-9-]+)"/)?.[1];
+      if (sid === undefined) throw new Error(`whoami printed no SID: ${stdout}`);
+      return [sid, 'S-1-5-18'].sort();
+    }
+    async function acl(target: string): Promise<{ readonly protected: boolean; readonly sids: string[] }> {
+      const script = '$a=Get-Acl -LiteralPath $env:KODAX_ACL_TARGET;'
+        + '[pscustomobject]@{p=$a.AreAccessRulesProtected;s=@($a.Access|%{$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value})}|ConvertTo-Json -Compress';
+      const { stdout } = await run(path.join(systemDirectory, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
+        { windowsHide: true, env: { ...process.env, KODAX_ACL_TARGET: target } });
+      const parsed = JSON.parse(stdout) as { readonly p: boolean; readonly s: string | string[] };
+      return { protected: parsed.p, sids: [...new Set([parsed.s].flat())].sort() };
+    }
+
+    it('grants only this user and SYSTEM on saved tokens and client secrets', async () => {
+      await saveToken('server', { accessToken: 'secret' });
+      await saveClientInfo('server', { clientId: 'client', clientSecret: 'secret' });
+      const owner = await ownerSids();
+      for (const directory of ['mcp-tokens', 'mcp-clients']) {
+        const root = path.join(tempDir, '.kodax', directory);
+        expect(await acl(root)).toEqual({ protected: true, sids: owner });
+        expect((await acl(path.join(root, 'server.json'))).sids).toEqual(owner);
+      }
+    }, 30_000);
+
+    it('restricts directories an older version left with inherited permissions', async () => {
+      const root = path.join(tempDir, '.kodax', 'mcp-tokens');
+      await mkdir(root, { recursive: true });
+      await writeFile(path.join(root, 'server.json'), '{"accessToken":"secret"}');
+      expect((await acl(root)).protected).toBe(false);
+      await protectMcpCredentialDirectories(path.join(tempDir, '.kodax'));
+      const owner = await ownerSids();
+      expect(await acl(root)).toEqual({ protected: true, sids: owner });
+      expect((await acl(path.join(root, 'server.json'))).sids).toEqual(owner);
+    }, 30_000);
   });
 
   describe('exchangeCodeForToken', () => {

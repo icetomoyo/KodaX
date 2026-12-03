@@ -9,6 +9,7 @@ import { randomBytes, createHash } from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
 
+import { restrictPathToOwner } from '@kodax-ai/llm';
 import { emitKodaXDiagnostic } from '../../diagnostics.js';
 import { getAgentConfigPath } from '../../runtime/agent-home.js';
 
@@ -61,11 +62,44 @@ export async function loadToken(serverId: string): Promise<OAuthToken | null> {
   }
 }
 
+/** Agent-home directories holding MCP OAuth tokens and client secrets. */
+const MCP_CREDENTIAL_DIRECTORIES = ['mcp-tokens', 'mcp-clients'] as const;
+
+/**
+ * Creates a directory for MCP OAuth secrets, readable only by this user. On
+ * Windows a sandboxed command runs as another account, and the directory's
+ * owner-only DACL keeps it out; POSIX sandboxes mask the directory instead.
+ */
+export async function preparePrivateMcpDirectory(directory: string): Promise<void> {
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  await restrictPathToOwner(directory, true);
+}
+
+/**
+ * Restricts the MCP credential directories a home already has. Run it before
+ * sandboxed commands start: versions before the owner-only DACL left these
+ * directories with the permissions of the folder around them.
+ */
+export async function protectMcpCredentialDirectories(home: string): Promise<void> {
+  if (process.platform !== 'win32') return;
+  await Promise.all(MCP_CREDENTIAL_DIRECTORIES.map(async (name) => {
+    const directory = path.join(home, name);
+    try {
+      // A link would point the DACL change at a folder outside the home.
+      if (!(await fs.lstat(directory)).isDirectory()) return;
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    await restrictPathToOwner(directory, true);
+  }));
+}
+
 /**
  * Save token to disk.
  */
 export async function saveToken(serverId: string, token: OAuthToken): Promise<void> {
-  await fs.mkdir(getTokenDir(), { recursive: true, mode: 0o700 });
+  await preparePrivateMcpDirectory(getTokenDir());
   const tokenPath = getTokenPath(serverId);
   await fs.writeFile(tokenPath, JSON.stringify(token, null, 2), 'utf-8');
   // SECURITY: Restrict file permissions to owner-only so other users on a

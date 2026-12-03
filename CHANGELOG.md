@@ -381,6 +381,11 @@ All notable changes to this project will be documented in this file.
   KodaX started in your home folder (ADR-091). KodaX resets the file's
   permissions when it next opens it.
 
+- Sandboxed commands could read MCP OAuth tokens and client secrets in
+  `mcp-tokens/` and `mcp-clients/` (ADR-091). The sandbox now masks both
+  directories, and on Windows KodaX restricts them to your account when it
+  starts.
+
 - Stopping an Agent's Run now also stops the Agents it started, and they end
   `interrupted` with it. Before, they kept running and later ended `failed`.
 

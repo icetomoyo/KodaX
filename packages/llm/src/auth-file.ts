@@ -97,7 +97,13 @@ export function createStoredProviderApiKeyReader(filePath: string): (binding: Pr
   };
 }
 let windowsSid: string | undefined;
-async function protectFile(file: string, directory = false): Promise<void> {
+/**
+ * On Windows, replaces the DACL of a file or directory with one that grants only
+ * this user and SYSTEM; a directory's grant is inherited by what it holds. A
+ * sandboxed command runs as another account, so it can read none of it. No-op
+ * on other platforms, where the sandbox masks such paths instead.
+ */
+export async function restrictPathToOwner(file: string, directory = false): Promise<void> {
   if (process.platform !== 'win32') return;
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot || !path.isAbsolute(systemRoot)) throw failure();
@@ -131,7 +137,7 @@ async function prepareStaging(file: string): Promise<string> {
   const staging = `${file}.staging`;
   await mkdir(staging, { recursive: true, mode: 0o700 });
   const directory = await lstat(staging); if (!directory.isDirectory() || directory.isSymbolicLink()) throw failure();
-  if (process.platform === 'win32') await protectFile(staging, true); else await chmod(staging, 0o700);
+  if (process.platform === 'win32') await restrictPathToOwner(staging, true); else await chmod(staging, 0o700);
   return staging;
 }
 async function writeDocument(file: string, next: AuthDocument, valid: () => boolean): Promise<void> {
@@ -140,7 +146,7 @@ async function writeDocument(file: string, next: AuthDocument, valid: () => bool
   const temporary = path.join(staging, `${randomUUID()}.tmp`);
   try {
     const handle = await open(temporary, 'wx', 0o600);
-    try { await protectFile(temporary); if (!valid()) throw failure(); await handle.writeFile(bytes); await handle.sync(); }
+    try { await restrictPathToOwner(temporary); if (!valid()) throw failure(); await handle.writeFile(bytes); await handle.sync(); }
     finally { await handle.close(); }
     if (!valid()) throw failure(); await rename(temporary, file);
     if (process.platform !== 'win32') { const directory = await open(path.dirname(file), 'r'); try { await directory.sync(); } finally { await directory.close(); } }
@@ -211,7 +217,7 @@ export function createFileProviderCredentialStore(filePath: string): AtomicFileP
         });
       });
     },
-    async initialize() { const file = await canonical(); await prepareStaging(file); await transaction(file, async () => undefined, true); if (process.platform === 'win32') await protectFile(file); else await chmod(file, 0o600); }, readApiKey, describeApiKey: async binding => {
+    async initialize() { const file = await canonical(); await prepareStaging(file); await transaction(file, async () => undefined, true); if (process.platform === 'win32') await restrictPathToOwner(file); else await chmod(file, 0o600); }, readApiKey, describeApiKey: async binding => {
     const entry = own((await readDocument(await canonical())).apiKeys, bindingId(binding));
     return entry?.key ? status({ key: entry.key, revision: entry.revision }) : { configured: false, ...(entry ? { revision: entry.revision } : {}) };
   },
