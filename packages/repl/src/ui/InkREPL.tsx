@@ -42,7 +42,7 @@ import {
 } from "./tui.js";
 import { homedir } from "node:os";
 import { AlternateScreen, type ScrollBoxWindow } from "../tui/index.js";
-import { CompactionNote, HintLine, TopBar } from "./components/ShellChrome.js";
+import { ActivityLine, CompactionNote, HintLine, TopBar } from "./components/ShellChrome.js";
 import { FullscreenTranscriptLayout } from "./components/FullscreenTranscriptLayout.js";
 import { TranscriptModeFooter } from "./components/TranscriptModeFooter.js";
 import { PromptTranscriptSurface } from "./components/PromptTranscriptSurface.js";
@@ -59,9 +59,8 @@ import { DialogSurface } from "./components/DialogSurface.js";
 import { ClipboardToastSurface } from "./components/ClipboardToastSurface.js";
 import { QueuedCommandsSurface } from "./components/QueuedCommandsSurface.js";
 import { NotificationsSurface } from "./components/NotificationsSurface.js";
-import { StatusNoticesSurface } from "./components/StatusNoticesSurface.js";
 import { StashNotice } from "./components/StashNotice.js";
-import { Spinner, SpinnerStatsTail, useSharedSpinnerTick } from "./components/LoadingIndicator.js";
+import { useSharedSpinnerTick } from "./components/LoadingIndicator.js";
 import { BackgroundTaskBar } from "./components/BackgroundTaskBar.js";
 import { TodoListSurface } from "./components/TodoListSurface.js";
 import {
@@ -537,7 +536,8 @@ import {
 } from "./view-models/shell-chrome.js";
 import {
   buildPromptActivityViewModel,
-  formatStreamingActivity,
+  hostActivityStep,
+  hostRunningOutput,
   buildPromptPlaceholderText,
   shouldRenderPromptActivityInFooter,
 } from "./view-models/surface-liveness.js";
@@ -546,9 +546,7 @@ import { buildShellStatus } from "./view-models/surface-status.js";
 import { buildTranscriptSearchChrome } from "./view-models/transcript-search.js";
 
 import {
-  buildBaseFooterNotices,
   buildFooterNotifications,
-  buildPromptFooterNotices,
   buildStashNoticeText,
   buildTranscriptFooterViewModel,
   nextSandboxFooterNotice,
@@ -592,10 +590,12 @@ import {
   mintInkInputId,
   runClientPlaneRound,
   followClientPlaneRun,
+  formatRunSummary,
   viewCarriesInput,
   viewRunsActive,
   withPendingClientEcho,
   type ClientPlaneDialogSurface,
+  type ClientRoundOutcome,
   type ClientViewItemMemo,
   type InkClientPlane,
   type PendingClientEcho,
@@ -1812,11 +1812,22 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   /** The Session whose user was told that exiting stops its background work. */
   const clientViewItemMemoRef = useRef<ClientViewItemMemo>({ entries: new Map() });
   const pendingClientEchoRef = useRef<PendingClientEcho | undefined>(undefined);
+  /** The `Worked for …` line of each Run this REPL followed to its end. */
+  const runSummariesRef = useRef(new Map<string, HistoryItem>());
   const clientViewHistory = useCallback((view: ClientSessionView): HistoryItem[] => withPendingClientEcho(
-    clientViewToHistoryItems(view.items, { activeRunId: viewRunsActive(view), memo: clientViewItemMemoRef.current }),
+    clientViewToHistoryItems(view.items, { activeRunId: viewRunsActive(view), memo: clientViewItemMemoRef.current,
+      runSummaries: runSummariesRef.current }),
     view,
     pendingClientEchoRef.current,
   ), []);
+  const noteRunSettled = useCallback((runId: string, outcome: ClientRoundOutcome): void => {
+    const text = formatRunSummary(outcome);
+    if (!text) return;
+    runSummariesRef.current.set(runId, { id: `${runId}:summary`, type: 'info', text,
+      timestamp: outcome.summary?.endedAt ?? Date.now(), isSessionUiOnly: true });
+    const view = clientViewRef.current;
+    if (view !== null && view.session.id === context.sessionId) replaceHistoryItems(clientViewHistory(view));
+  }, [clientViewHistory, context.sessionId, replaceHistoryItems]);
   // Show (or drop) the submitted input at once instead of waiting for the
   // Host view, which adds the user item only after its Run starts.
   const setPendingClientEcho = useCallback((echo: PendingClientEcho | undefined): void => {
@@ -3838,10 +3849,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const currentSurfaceStreamingState = isTranscriptMode
     ? transcriptStreamingState
     : effectivePromptStreamingState;
-  const promptNeedsFallbackLiveStatus = effectivePromptIsLoading
-    && !effectivePromptStreamingState.currentResponse
-    && !effectivePromptStreamingState.thinkingContent
-    && effectivePromptStreamingState.activeToolCalls.length === 0;
   const workflowLiveTick = useSharedSpinnerTick(workflowLiveStatus?.status === "running");
   const workflowLiveViewModel = useMemo(
     () => buildWorkflowLiveViewModel(workflowLiveStatus, Date.now()),
@@ -3980,7 +3987,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         showFullThinking: false,
         showDetailedTools: false,
         showAllContent: false,
-        showLiveProgressRows: promptNeedsFallbackLiveStatus,
+        showLiveProgressRows: false,
       });
       // FEATURE_214 Phase 2b: the inline prompt does NOT materialize. materialize
       // merges staticSections(finalized)+sections(dynamic) into one rows array, so the
@@ -4024,7 +4031,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       managedTaskStatus?.harnessProfile,
       managedTaskStatus?.maxRounds,
       managedTaskStatus?.phase,
-      promptNeedsFallbackLiveStatus,
       promptStaticPortion,
       fullscreenBannerSection,
       terminalWidth,
@@ -4599,23 +4605,23 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       isTranscriptMode,
       isLoading: surfaceIsLoading,
       streamingState: promptControlStreamingState,
-      managedState: surfaceIsLoading
-        ? {
-          phase: managedTaskStatus?.phase,
-          harnessProfile: managedTaskStatus?.harnessProfile,
-          workerTitle: managedTaskStatus?.activeWorkerTitle,
-      }
-        : undefined,
+      managedState: surfaceIsLoading ? { phase: managedTaskStatus?.phase } : undefined,
       waitingReason: promptWaitingReason,
       workflowBuilderMessage: workflowBuilderMessage ?? undefined,
       backgroundWorkflowMessage: workflowActivityText,
       });
-      if (activity?.kind !== 'busy' || !hostStreamingActivity || isLivePaused || workflowBuilderMessage
-        || (sessionView?.activity?.compacting ?? promptControlStreamingState.isCompacting)) return activity;
-      return { ...activity, text: formatStreamingActivity(hostStreamingActivity) };
+      if (activity?.kind !== 'busy' || !hostActiveRunId || isLivePaused || workflowBuilderMessage) return activity;
+      const step = hostActivityStep({
+        compacting: sessionView?.activity?.compacting,
+        items: sessionView?.items,
+        streaming: hostStreamingActivity,
+      });
+      return step ? { ...activity, text: step } : activity;
     },
     [
+      hostActiveRunId,
       hostStreamingActivity,
+      sessionView?.items,
       isLivePaused,
       sessionView?.activity?.compacting,
       promptControlStreamingState.activeToolCalls,
@@ -4626,8 +4632,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       promptControlStreamingState.toolInputCharCount,
       promptControlStreamingState.toolInputContent,
       isTranscriptMode,
-      managedTaskStatus?.activeWorkerTitle,
-      managedTaskStatus?.harnessProfile,
       managedTaskStatus?.phase,
       promptWaitingReason,
       surfaceIsLoading,
@@ -4643,6 +4647,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     : undefined;
   const footerActivityText = footerActivityViewModel?.text;
   const promptActivityBarVisible = Boolean(footerActivityViewModel);
+  // Fullscreen and inline redraw the footer in place; the all-main-screen fallback keeps live rows to the spinner.
+  const activityOutput = useMemo(
+    () => (fullscreenPolicy.enabled && hostActiveRunId && footerActivityViewModel?.kind === 'busy' && !isLivePaused
+      ? hostRunningOutput(sessionView?.items) : []),
+    [fullscreenPolicy.enabled, hostActiveRunId, footerActivityViewModel?.kind, isLivePaused, sessionView?.items],
+  );
 
   // v0.7.38 hotfix (2026-05-11) — FEATURE_151 Slice C correction.
   // Clear `todoItems` when the loading lifecycle transitions
@@ -4678,7 +4688,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     () => buildFooterHeaderViewModel({
       isHistorySearchActive,
       isTranscriptMode,
-      pendingInputCount: displayPendingInputs.length,
       buffering: transcriptDisplayState.buffering,
       pendingLiveUpdates: pendingTranscriptUpdateCount,
     }),
@@ -4686,19 +4695,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       isHistorySearchActive,
       isTranscriptMode,
       pendingTranscriptUpdateCount,
-      displayPendingInputs.length,
       transcriptDisplayState.buffering,
     ],
   );
   const footerLeftItems = footerHeaderViewModel.leftItems;
   const footerRightItems = footerHeaderViewModel.rightItems;
   const footerHeaderSummary = footerHeaderViewModel.summary;
-  const baseFooterNotices = useMemo(() => {
-    return buildBaseFooterNotices({
-      historySearchQuery,
-      pendingInputCount: displayPendingInputs.length,
-    });
-  }, [historySearchQuery, displayPendingInputs.length]);
   const clientSandbox = sessionView?.sandbox;
   const shownSandboxNotice = useMemo(() => options.clientPlane
     ? clientSandbox && nextSandboxFooterNotice(undefined, clientSandbox)
@@ -4720,15 +4722,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         ? 'Host observation unavailable; displayed state may be outdated.' : undefined;
     return [...base, ...clientPlaneNotices,
       ...(sideNotice && !sideFocus ? [{ id: 'side-chat', text: sideNotice }] : []),
-      ...(observationNotice ? [{ id: 'host-observation', text: observationNotice }] : []),
-      ...(shownSandboxNotice ? [{ id: 'sandbox', text: shownSandboxNotice }] : [])];
+      ...(observationNotice ? [{ id: 'host-observation', text: observationNotice }] : [])];
   }, [
     historySearchMatches.length,
     historySearchQuery,
     isHistorySearchActive,
     clientPlaneNotices,
     clientObservationStatus,
-    shownSandboxNotice,
     displayPendingInputs.length,
     sideNotice,
     sideFocus,
@@ -4758,9 +4758,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       transcriptSelectionRuntime,
     ],
   );
-  const promptFooterNotices = useMemo(() => {
-    return buildPromptFooterNotices(baseFooterNotices);
-  }, [baseFooterNotices]);
   const transcriptFooterViewModel = useMemo(
     () =>
       buildTranscriptFooterViewModel({
@@ -4770,11 +4767,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         historySearchDetailText: effectiveHistorySearchDetailText,
         historySearchHasMatches: Boolean(historySearchStatusText) && historySearchMatches.length > 0,
         showAllActive: showAllInTranscript,
-        baseFooterNotices,
       }),
     [
       activeTextSelection,
-      baseFooterNotices,
       effectiveHistorySearchDetailText,
       historySearchMatches.length,
       historySearchStatusText,
@@ -4785,9 +4780,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   );
   const transcriptFooterSecondaryText = transcriptFooterViewModel.secondaryText;
   const transcriptFooterBudgetNotices = transcriptFooterViewModel.budgetNotices;
-  const activeFooterNotices = isTranscriptMode
-    ? transcriptFooterBudgetNotices
-    : promptFooterNotices;
   const budgetedTerminalRows = terminalRows;
   const footerBudgetInputText = isTranscriptMode ? "" : inputText;
   const footerBudgetPendingInputSummary = isTranscriptMode ? undefined : pendingInputSummary;
@@ -4818,6 +4810,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       activityBarVisible: isTranscriptMode
         ? false
         : promptActivityBarVisible,
+      activityOutputLines: activityOutput.length,
       workflowSurfaceRows: isTranscriptMode ? 0 : workflowFooterRows,
       childActivitySurfaceRows: isTranscriptMode ? 0 : childActivityFooterRows,
       // FEATURE_114 v0.7.36 Slice 4 (UX bugfix v0.7.38) — TodoListSurface
@@ -4837,7 +4830,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       pendingInputSummary: footerBudgetPendingInputSummary,
       stashNoticeSummary: stashNoticeText,
       notificationSummary: footerNotificationSummary,
-      statusNoticeSummary: activeFooterNotices.join(" | "),
+      statusNoticeSummary: isTranscriptMode ? transcriptFooterBudgetNotices.join(" | ") : undefined,
       workStripText: footerBudgetWorkStripText,
       suggestionsReserved: suggestionsReservedForLayout,
       suggestionsMode: "inline",
@@ -4878,6 +4871,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       footerHeaderSummary,
       footerActivityText,
       promptActivityBarVisible,
+      activityOutput.length,
       isTranscriptMode,
       workflowFooterRows,
       childActivityFooterRows,
@@ -4885,7 +4879,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       footerBudgetPendingInputSummary,
       stashNoticeText,
       footerNotificationSummary,
-      activeFooterNotices,
+      transcriptFooterBudgetNotices,
       footerBudgetWorkStripText,
       suggestionsReservedForLayout,
       useOverlaySurface,
@@ -8558,7 +8552,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         const started = await plane.executeTool({ sessionId: context.sessionId,
           inputId: mintInkInputId(), ...opts.toolInvocation, rawInput: originalPrompt });
         return followClientPlaneRun({ plane, sessionId: context.sessionId, runId: started.runId,
-          abortSignal: getSignal(), ...runtimeStopCallbacks,
+          abortSignal: getSignal(), ...runtimeStopCallbacks, onRunSettled: noteRunSettled,
           getDisplayedRunId: () => clientViewRef.current?.session.id === context.sessionId
             ? viewRunsActive(clientViewRef.current) : undefined });
       }
@@ -8573,6 +8567,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           abortSignal: getSignal(),
           getDisplayedRunId: () => clientViewRef.current?.session.id === context.sessionId
             ? viewRunsActive(clientViewRef.current) : undefined,
+          onRunSettled: noteRunSettled,
           onSubmitting: (input) => {
             echoedInputId = input.inputId;
             setPendingClientEcho({ sessionId: context.sessionId, ...input });
@@ -10976,7 +10971,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           setCanQueueFollowUps(true);
           try {
             await followClientPlaneRun({ ...runtimeStopCallbacks, plane: options.clientPlane, sessionId: context.sessionId,
-              runId: startedRunId, abortSignal: getSignal(),
+              runId: startedRunId, abortSignal: getSignal(), onRunSettled: noteRunSettled,
               getDisplayedRunId: () => clientViewRef.current?.session.id === context.sessionId
                 ? viewRunsActive(clientViewRef.current) : undefined });
           } catch (error: unknown) {
@@ -11467,66 +11462,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       queued={<QueuedCommandsSurface pendingInputs={displayPendingInputs} />}
       stashNotice={<StashNotice text={stashNoticeText} />}
       notifications={<NotificationsSurface notifications={footerNotifications} />}
-      inlineNotices={promptFooterNotices.length > 0 ? (
-        <StatusNoticesSurface notices={promptFooterNotices} />
-      ) : undefined}
       activityBar={footerActivityViewModel ? (
-        // The spinner row is the user's liveness heartbeat. Keep it
-        // mounted whenever an agent/workflow is active, even when a richer
-        // progress panel is also visible below it.
-        <Box paddingX={1} flexDirection="row">
-          <Box flexGrow={1}>
-            {footerActivityViewModel?.showSpinner ? (
-              <Spinner color={theme.colors.accent} />
-            ) : null}
-            {footerActivityViewModel ? (
-              <Text
-                color={
-                  footerActivityViewModel.kind === "waiting"
-                    ? theme.colors.warning
-                    : theme.colors.accent
-                }
-                wrap="truncate"
-              >
-                {footerActivityViewModel.showSpinner ? " " : ""}
-                {footerActivityViewModel.text}
-              </Text>
-            ) : null}
-            {/*
-              v0.7.41 — query-total stats tail.
-              Rendered when the activity-bar is showing the busy spinner
-              (i.e. the round is actively running). Reads roundStartedAt
-              + currentResponse straight from streamingState rather than
-              the promptStreamingState projection — the projection zeroes
-              currentResponse during foregroundManagedOwnsLivePreview but
-              the streaming context still accumulates real bytes, so the
-              tokens-since-round-start figure should reflect them. Format:
-              `(MmSs · ↓ N tokens)`; for queries crossing 1h the elapsed
-              rolls to `HhMmSs`.
-            */}
-            {footerActivityViewModel?.showSpinner
-              && streamingState.roundStartedAt != null ? (
-              <SpinnerStatsTail
-                roundStartedAt={streamingState.roundStartedAt}
-                charCount={streamingState.currentResponse.length}
-                theme={theme}
-              />
-            ) : null}
-          </Box>
-          {workflowFooterCounterText ? (
-            <Text dimColor wrap="truncate">
-              {workflowFooterCounterText}
-            </Text>
-          ) : (isLoading && todoPlanViewModel.shouldRender) ? (
-            <Text dimColor wrap="truncate">
-              {formatTodoPlanProgressText(todoPlanViewModel)}
-            </Text>
-          ) : runMeterText ? (
-            <Text dimColor wrap="truncate">
-              {runMeterText}
-            </Text>
-          ) : null}
-        </Box>
+        <ActivityLine
+          waiting={footerActivityViewModel.kind === "waiting"}
+          text={footerActivityViewModel.text}
+          startedAt={streamingState.roundStartedAt ?? undefined}
+          meter={workflowFooterCounterText
+            ?? (isLoading && todoPlanViewModel.shouldRender ? formatTodoPlanProgressText(todoPlanViewModel) : runMeterText)}
+          receivedTokens={isLoading ? shellStatus.receivedTokens : undefined}
+          output={activityOutput}
+        />
       ) : undefined}
       todoSurface={
         // FEATURE_097 (v0.7.34) — surface mount.
@@ -11596,7 +11541,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         />
       )}
       hintLine={shellChromeVisible ? (
-        <HintLine keys={hintKeys} usage={showTopBar ? undefined : contextUsageView} />
+        <HintLine keys={hintKeys} notice={shownSandboxNotice} usage={showTopBar ? undefined : contextUsageView} />
       ) : undefined}
       inlineSuggestions={suggestionsSurface}
       helpSurface={showHelp ? (

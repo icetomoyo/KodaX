@@ -300,6 +300,15 @@ All notable changes to this project will be documented in this file.
     line. From 80% of the auto-compaction trigger, a note above the composer
     counts down to it. The `?` page names the provider and Session id, and
     `/status` shows the rest.
+  - During a Run, one line above the composer shows the current step and
+    how long it has taken. At its right are the Run's time and received
+    tokens, after the round and work budget for a managed Run. It replaces
+    the `[AMA Worker]` row and the `[Tools]` header. A running command
+    shows its last lines under that line. Queued follow-ups list one per
+    line above the composer. Notices such as compaction and retries are a
+    dim `◆` line in the transcript, and a sandbox notice leads the key
+    line. A Run ends with `Worked for 4m 02s · model · ↓41k`, plus
+    `interrupted` when it was stopped.
   - The colours follow the terminal: a light background gets the light
     palette, 16-colour terminals get greys that stay visible, and
     `NO_COLOR` turns colour off while keeping bold.

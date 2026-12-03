@@ -9,8 +9,6 @@ import React, { useState, useEffect } from "react";
 import { Box, Text } from "../tui.js";
 import { useTheme } from "../themes/index.js";
 import type { Theme } from "../types.js";
-import { formatTokenCount } from "../../common/token-format.js";
-import { estimateOutputTokens } from '../../common/streaming-token-estimate.js';
 export { estimateOutputTokens } from '../../common/streaming-token-estimate.js';
 
 // === Types ===
@@ -48,24 +46,6 @@ export interface SpinnerProps {
   theme?: Theme;
 }
 
-export interface SpinnerStatsTailProps {
-  /**
-   * Wall-clock timestamp (`Date.now()`) when the active streaming round
-   * started. Null when no round is in flight — the tail renders nothing.
-   */
-  roundStartedAt: number | null;
-  /**
-   * Character count of the streamed assistant response so far. Used to
-   * estimate output tokens via the claudecode chars/4 heuristic (see
-   * `c:/Works/claudecode/src/utils/tokens.ts:172-199`). Live during stream
-   * — read freshly on every tick (StreamingContext flushes 80ms-batched
-   * deltas into `currentResponse`).
-   */
-  charCount: number;
-  /** Theme — optional, falls back to dark theme. */
-  theme?: Theme;
-}
-
 export interface DotsIndicatorProps {
   /** Label - 标签 */
   label?: string;
@@ -92,7 +72,7 @@ const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
 
 /**
  * v0.7.41 — module-level shared 80ms clock for every spinner-related
- * React component (`<Spinner>`, `<SpinnerStatsTail>`, any future
+ * React component (`<Spinner>`, `<ActivityLine>`'s clocks, any future
  * spinner-row child that needs to re-render at the spinner cadence).
  *
  * Why shared, not per-component setInterval:
@@ -171,8 +151,8 @@ function subscribeToSharedSpinnerClock(listener: () => void): () => void {
  * stdout write.
  *
  * When `active === false` the hook subscribes nothing (no work) and
- * returns a stable 0 — used by `<SpinnerStatsTail>` to short-circuit
- * when there is no active round.
+ * returns a stable 0 — used by `<ActivityLine>` to stop its clocks
+ * while it waits on the user.
  */
 export function useSharedSpinnerTick(active: boolean = true): number {
   const [tick, setTick] = useState(0);
@@ -220,85 +200,6 @@ export const Spinner: React.FC<SpinnerProps> = ({ color, theme: themeProp }) => 
     <Text color={spinnerColor}>{SPINNER_FRAMES[frame]}</Text>
   );
 };
-
-/**
- * Format milliseconds as a compact elapsed-duration string with
- * magnitude-aware rollover. Stat-tail wants a glanceable number that
- * stays readable as a query runs from a few seconds through long
- * multi-step AMA sessions.
- *
- *   < 60s         → `Ns`        (e.g. `45s`)
- *   < 60m         → `MmSs`      (e.g. `1m12s`)
- *   ≥ 60m         → `HhMmSs`    (e.g. `1h2m3s`)
- *
- * Sub-second clamps to `0s` so very-short rounds don't show distracting
- * jitter. Negative input (clock skew defence) clamps to `0s` too.
- */
-export function formatElapsedDuration(elapsedMs: number): string {
-  const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1000));
-  if (totalSeconds < 60) {
-    return `${totalSeconds}s`;
-  }
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  if (hours === 0) {
-    return `${minutes}m${seconds}s`;
-  }
-  return `${hours}h${minutes}m${seconds}s`;
-}
-
-/**
- * SpinnerStatsTail — appends "(Ns · ↓ T tokens)" after the spinner-row
- * loading text. v0.7.41, claudecode parity (single shared tick driving
- * glyph + stats together — see
- * `c:/Works/claudecode/src/components/Spinner/SpinnerAnimationRow.tsx:80-214`
- * `useAnimationFrame(50)`).
- *
- * Shares the module-level 80ms clock with `<Spinner>` via
- * `useSharedSpinnerTick(active)`. When `roundStartedAt === null` the
- * hook short-circuits (no subscription, no work) and the component
- * renders nothing. Otherwise glyph rotation and stats display update
- * in the same React batch → one Ink reconcile + one stdout write per
- * tick across the whole spinner row.
- *
- * `charCount` is read from props (refreshed by StreamingContext.notify
- * each 80ms flush); elapsed = `Date.now() - roundStartedAt`, recomputed
- * each tick so it keeps advancing even during silent thinking phases
- * when no text deltas arrive.
- */
-export const SpinnerStatsTail: React.FC<SpinnerStatsTailProps> = ({
-  roundStartedAt,
-  charCount,
-  theme: themeProp,
-}) => {
-  // useTheme() runs unconditionally so hook order never depends on themeProp.
-  const activeTheme = useTheme();
-  const theme = themeProp ?? activeTheme;
-  useSharedSpinnerTick(roundStartedAt !== null);
-
-  if (roundStartedAt === null) return null;
-
-  const statsText = buildSpinnerStatsText(Date.now() - roundStartedAt, charCount);
-  return (
-    <Text color={theme.colors.dim} wrap="truncate">
-      {statsText}
-    </Text>
-  );
-};
-
-/**
- * Pure formatter for the stats-tail string. Exported for unit testing
- * — `<SpinnerStatsTail>` itself is a self-ticking component which is
- * awkward to test in pure-JS environments.
- */
-export function buildSpinnerStatsText(elapsedMs: number, charCount: number): string {
-  const elapsed = formatElapsedDuration(elapsedMs);
-  const tokens = estimateOutputTokens(charCount);
-  return tokens > 0
-    ? ` (${elapsed} · ↓ ~${formatTokenCount(tokens)} tokens)`
-    : ` (${elapsed})`;
-}
 
 /**
  * Dots indicator component - 点指示器组件

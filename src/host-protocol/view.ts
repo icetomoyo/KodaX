@@ -211,6 +211,8 @@ const Activity = z.object({
     cacheWriteTokens: z.number().optional(),
     thoughtTokens: z.number().optional(),
   }).optional(),
+  /** Output tokens the Run's model requests have returned so far, its workers' included. `usage` is the latest request's. */
+  receivedTokens: z.number().optional(),
   todos: z.array(z.object({
     id: z.string(),
     subject: z.string(),

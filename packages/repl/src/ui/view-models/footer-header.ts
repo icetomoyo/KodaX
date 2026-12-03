@@ -15,7 +15,6 @@ export interface FooterHeaderViewModel {
 export interface FooterHeaderViewModelInput {
   isHistorySearchActive: boolean;
   isTranscriptMode: boolean;
-  pendingInputCount: number;
   buffering: TranscriptBufferingMode;
   pendingLiveUpdates: number;
 }
@@ -29,13 +28,6 @@ export function buildFooterHeaderViewModel(
     leftItems.push({ id: "search", label: "Search", accent: true });
   } else if (input.isTranscriptMode) {
     leftItems.push({ id: "transcript", label: "Transcript" });
-  }
-
-  if (input.pendingInputCount > 0) {
-    leftItems.push({
-      id: "queue",
-      label: `Queue ${input.pendingInputCount}`,
-    });
   }
 
   if (

@@ -88,6 +88,8 @@ export interface ViewportBudgetOptions {
    * `activitySummary` is empty but `activityBarVisible` is still true.
    */
   activityBarVisible?: boolean;
+  /** Lines of running-command output shown under the activity line. */
+  activityOutputLines?: number;
 }
 
 export type ViewportBudgetSlotName =
@@ -189,6 +191,7 @@ export function calculateViewportBudget(options: ViewportBudgetOptions): Viewpor
     workflowSurfaceRows: workflowSurfaceRowsRaw = 0,
     childActivitySurfaceRows: childActivitySurfaceRowsRaw = 0,
     activityBarVisible = false,
+    activityOutputLines = 0,
   } = options;
   const todoSurfaceRows = Math.max(0, Math.floor(todoSurfaceRowsRaw));
   const workflowSurfaceRows = Math.max(0, Math.floor(workflowSurfaceRowsRaw));
@@ -214,7 +217,10 @@ export function calculateViewportBudget(options: ViewportBudgetOptions): Viewpor
   const activityVerbRows = activitySummary
     ? wrapLineCount(activitySummary, Math.max(1, terminalWidth - 2))
     : 0;
-  const activityRows = activityBarVisible ? 1 : activityVerbRows;
+  // A running command's output sits under the line: `…`, then its lines.
+  const activityRows = activityBarVisible
+    ? 1 + (activityOutputLines > 0 ? 1 + activityOutputLines : 0)
+    : activityVerbRows;
   const pendingInputRows = pendingInputSummary
     ? wrapLineCount(pendingInputSummary, Math.max(1, terminalWidth - 2))
     : 0;

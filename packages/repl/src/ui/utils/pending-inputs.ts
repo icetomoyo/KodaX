@@ -67,9 +67,9 @@ export function formatPendingInputsBudgetText(
   if (lines.length === 0) {
     return undefined;
   }
-  const itemLines = lines.map(
-    (line) => `⏳ [${line.index}/${line.total}] ${line.preview}`,
-  );
-  const hintLine = "  ↑ pull all into editor · Esc drops latest";
-  return [...itemLines, hintLine].join("\n");
+  return [...lines.map((line) => `${QUEUED_INPUT_MARK} ${line.preview}`), QUEUED_INPUT_HINT].join("\n");
 }
+
+/** Queued inputs read as the user turns they will become. */
+export const QUEUED_INPUT_MARK = "❯";
+export const QUEUED_INPUT_HINT = "  ↑ pull all into editor · Esc drops latest";

@@ -3,6 +3,7 @@ import {
   calculateInputPromptRows,
   calculateViewportBudget,
 } from "./viewport-budget.js";
+import { formatPendingInputsBudgetText } from "./pending-inputs.js";
 
 describe("viewport-budget", () => {
   it("grows the input area for wrapped multiline input", () => {
@@ -62,7 +63,7 @@ describe("viewport-budget", () => {
       terminalRows: 24,
       terminalWidth: 120,
       inputText: "",
-      pendingInputSummary: ["⏳ [1/1] alpha", "  ↑ pull all into editor · Esc drops latest"].join("\n"),
+      pendingInputSummary: formatPendingInputsBudgetText(["alpha"]),
       suggestionsReserved: false,
       showHelp: false,
       statusRows: 1,
@@ -71,12 +72,7 @@ describe("viewport-budget", () => {
       terminalRows: 24,
       terminalWidth: 120,
       inputText: "",
-      pendingInputSummary: [
-        "⏳ [1/3] alpha",
-        "⏳ [2/3] beta",
-        "⏳ [3/3] gamma",
-        "  ↑ pull all into editor · Esc drops latest",
-      ].join("\n"),
+      pendingInputSummary: formatPendingInputsBudgetText(["alpha", "beta", "gamma"]),
       suggestionsReserved: false,
       showHelp: false,
       statusRows: 1,
@@ -288,6 +284,14 @@ describe("viewport-budget", () => {
     expect(withPlanList.footerRows).toBeGreaterThanOrEqual(
       withoutPlan.footerRows + 6,
     );
+  });
+
+  it("reserves the running command's output under the activity line", () => {
+    const base = { terminalRows: 24, terminalWidth: 80, inputText: "", suggestionsReserved: false, showHelp: false, statusRows: 1, activityBarVisible: true };
+    const withOutput = calculateViewportBudget({ ...base, activityOutputLines: 3 });
+    // The `…` mark plus three lines.
+    expect(withOutput.activityRows).toBe(5);
+    expect(withOutput.messageRows).toBe(calculateViewportBudget(base).messageRows - 4);
   });
 
   it("reserves rows for WorkflowRunSurface so composer + status-bar stay visible", () => {

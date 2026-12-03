@@ -215,6 +215,22 @@ export function toolLabel(tool: ToolCall): TranscriptSpan[] {
   return [detail(formatToolSummary(tool.name, tool.input))];
 }
 
+/** What a running tool is doing, for the activity line: `Writing src/a.ts`, `Running npm test`. */
+export function toolActivity(name: string, input: ToolCall["input"] | string | undefined): string {
+  const tool: ToolCall = { id: "", name, status: ToolCallStatus.Executing, startTime: 0, input: typeof input === "string" ? undefined : input,
+    ...(typeof input === "string" ? { inputText: input } : {}) };
+  const base = baseName(tool);
+  const target = inputField(tool, "path", "file_path");
+  const shown = target ? displayPath(target).text : undefined;
+  if (base === "read" && shown) return `Reading ${shown}`;
+  if (classifyTool(name) === "edit" && shown) return `${base === "write" ? "Writing" : "Editing"} ${shown}`;
+  if (classifyTool(name) === "run") return `Running ${commandLabel(tool)}`;
+  const pattern = SEARCH_TOOLS.has(base) ? inputField(tool, "pattern", "query") : undefined;
+  if (pattern) return `Searching "${pattern}"`;
+  const url = base === "web_fetch" ? inputField(tool, "url") : undefined;
+  return url ? `Fetching ${url}` : formatToolSummary(name, tool.input);
+}
+
 const SEPARATOR: TranscriptSpan = { text: " · ", style: { color: "faint" } };
 
 function joinWithSeparator(items: readonly TranscriptSpan[][]): TranscriptSpan[] {

@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildBaseFooterNotices,
   buildFooterNotifications,
-  buildPromptFooterNotices,
   buildStashNoticeText,
   buildTranscriptFooterBudgetNotices,
   buildTranscriptFooterSecondaryText,
@@ -11,15 +9,7 @@ import {
 } from "./surface-chrome.js";
 
 describe("surface-chrome", () => {
-  it("builds prompt footer notices and notifications", () => {
-    expect(buildBaseFooterNotices({
-      historySearchQuery: "tool",
-      pendingInputCount: 2,
-    })).toEqual([
-      "Search: tool",
-      "Queued follow-ups: 2",
-    ]);
-
+  it("builds prompt footer notifications", () => {
     expect(buildFooterNotifications({
       historySearchQuery: "tool",
       isHistorySearchActive: true,
@@ -30,20 +20,15 @@ describe("surface-chrome", () => {
       { id: "search-empty", text: "No transcript matches yet", tone: "info" },
       { id: "queue-full", text: "Queued follow-up limit reached (8)", tone: "warning" },
     ]);
-
-    expect(buildPromptFooterNotices(["Queued follow-ups: 1"])).toEqual([
-      "Queued follow-ups: 1",
-    ]);
   });
 
-  it("builds transcript footer text without leaking prompt-only search notices", () => {
+  it("builds transcript footer text from the selection", () => {
     expect(buildTranscriptFooterSecondaryText({
       isHistorySearchActive: false,
       historySearchDetailText: "should not show",
       selectionSummary: "1 line selected",
       actionSummary: "C copy | V details",
       showAllActive: false,
-      baseFooterNotices: ["Search: abc", "Queued follow-ups: 1"],
     })).toBe("1 line selected | C copy | V details");
 
     expect(buildTranscriptFooterBudgetNotices("1 line selected | C copy")).toEqual([
@@ -56,7 +41,6 @@ describe("surface-chrome", () => {
       selectionSummary: undefined,
       actionSummary: undefined,
       showAllActive: false,
-      baseFooterNotices: [],
     })).toBe("\u2190/\u2192 enter select mode | Ctrl+E show all | Mouse drag selects text");
 
     expect(buildTranscriptFooterSecondaryText({
@@ -65,7 +49,6 @@ describe("surface-chrome", () => {
       selectionSummary: undefined,
       actionSummary: undefined,
       showAllActive: false,
-      baseFooterNotices: [],
     })).toBe("\u2190/\u2192 enter select mode | Ctrl+E show all | Mouse drag selects text");
   });
 
@@ -91,7 +74,6 @@ describe("surface-chrome", () => {
       historySearchDetailText: undefined,
       historySearchHasMatches: true,
       showAllActive: false,
-      baseFooterNotices: ["Queued follow-ups: 1"],
     })).toEqual({
       selectionSummary: undefined,
       actionSummary: "\u2190/\u2192 browse | C copy | Mouse select copies | V details | Esc clear",
@@ -110,7 +92,6 @@ describe("surface-chrome", () => {
       historySearchDetailText: undefined,
       historySearchHasMatches: true,
       showAllActive: false,
-      baseFooterNotices: ["Queued follow-ups: 1"],
     })).toEqual({
       selectionSummary: undefined,
       actionSummary: undefined,
@@ -129,7 +110,6 @@ describe("surface-chrome", () => {
       historySearchDetailText: undefined,
       historySearchHasMatches: true,
       showAllActive: true,
-      baseFooterNotices: [],
     })).toEqual({
       selectionSummary: undefined,
       actionSummary: undefined,

@@ -904,6 +904,8 @@ export interface ClientSessionActivity {
     readonly inputTokens: number; readonly outputTokens: number; readonly totalTokens: number;
     readonly cacheReadTokens?: number; readonly cacheWriteTokens?: number; readonly thoughtTokens?: number;
   };
+  /** Output tokens the Run's model requests have returned so far, its workers' included. `usage` is the latest request's. */
+  readonly receivedTokens?: number;
   readonly todos?: readonly {
     readonly id: string; readonly subject: string; readonly status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'skipped' | 'cancelled';
     readonly description?: string; readonly owner?: string; readonly note?: string; readonly activeForm?: string;

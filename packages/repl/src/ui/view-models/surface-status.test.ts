@@ -6,7 +6,7 @@ const workerActivity = {
   runId: "run", parentContextTokens: 12000,
   context: { tokenCount: 900, tokenSource: "api" as const, scope: "worker" as const },
   iteration: { current: 3, maximum: 7 }, compacting: true,
-  usage: { inputTokens: 11000, outputTokens: 1000, totalTokens: 12000 },
+  usage: { inputTokens: 11000, outputTokens: 1000, totalTokens: 12000 }, receivedTokens: 4200,
   managedTask: { phase: "worker", workerTitle: "Scout", round: 2, maximumRounds: 4 },
 };
 
@@ -61,7 +61,8 @@ describe("buildShellStatus", () => {
     } } }));
     expect(budget).toMatchObject({ managedPhase: "worker", managedRound: 2, managedMaxRounds: 4,
       managedHarnessProfile: "H0_DIRECT", managedGlobalWorkBudget: 12, managedBudgetUsage: 4 });
-    expect(buildRunMeter(budget)).toBe("Round 2/4 · Work 4/12 · ↑11k ↓1.0k");
+    expect(buildRunMeter(budget)).toBe("Round 2/4 · Work 4/12");
+    expect(budget.receivedTokens).toBe(4200);
     const finished = buildShellStatus(running({ isLoading: false }));
     expect(finished.managedPhase).toBeUndefined();
     expect(finished.contextUsage?.currentTokens).toBe(700);
@@ -95,7 +96,6 @@ describe("idle context", () => {
     expect(status.contextUsage?.currentTokens).toBe(40867);
     // Nothing is running at idle, so the cell carries no scope label.
     expect(status.contextUsage?.scope).toBeUndefined();
-    expect(status.tokenUsage).toEqual({ input: 39530, output: 1337, total: 40867 });
   });
 
   it("prefers usage-only truth over the dialog estimate", () => {

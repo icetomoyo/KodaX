@@ -41,6 +41,7 @@ import type { ConfirmResult } from '../permission/types.js';
 import type { HistoryItem, ToolCall, ToolCallStatus } from './types.js';
 import { ToolCallStatus as RenderToolStatus } from './types.js';
 import type { RuntimeStopCallbacks } from '../interactive/runtime-stop.js';
+import { formatActivityDuration, formatShellTokens } from './view-models/shell-chrome.js';
 
 /** Terminal projection of one client round; `result` is the legacy shape Ink's loop expects. */
 export interface ClientRoundOutcome {
@@ -48,6 +49,28 @@ export interface ClientRoundOutcome {
   readonly result?: KodaXResult;
   readonly error?: string;
   readonly failureDetail?: { readonly historyRejected?: boolean };
+  /** What the Run took, from its record. */
+  readonly summary?: ClientRunSummary;
+}
+
+export interface ClientRunSummary {
+  /** UTC milliseconds. */
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+  readonly model?: string;
+  readonly outputTokens?: number;
+}
+
+/** `Worked for 4m 02s · model · ↓41k`, with `interrupted` when the Run was stopped. */
+export function formatRunSummary(outcome: ClientRoundOutcome): string | undefined {
+  const { startedAt, endedAt, model, outputTokens } = outcome.summary ?? {};
+  if (startedAt === undefined || endedAt === undefined) return undefined;
+  return [
+    `Worked for ${formatActivityDuration(endedAt - startedAt)}`,
+    model,
+    outputTokens ? `↓${formatShellTokens(outputTokens)}` : undefined,
+    INTERRUPTED_RUN_PHASES.has(outcome.phase) ? 'interrupted' : undefined,
+  ].filter(Boolean).join(' · ');
 }
 
 /** Keeps the Host's history-rejection fact on the error, where the recovery offer reads it. */
@@ -368,6 +391,8 @@ export async function followClientPlaneRun(input: {
   readonly abortSignal?: AbortSignal;
   /** Read the Run already displayed to the user synchronously at interruption. */
   readonly getDisplayedRunId?: () => string | undefined;
+  /** Each Run this follows, once it ends. */
+  readonly onRunSettled?: (runId: string, outcome: ClientRoundOutcome) => void;
 } & RuntimeStopCallbacks): Promise<KodaXResult> {
   let currentRunId = input.runId;
   const sessionStop = bindClientPlaneSessionStop(input, () => input.getDisplayedRunId?.() ?? currentRunId);
@@ -394,6 +419,7 @@ export async function followClientPlaneRun(input: {
       const awaitedRunId = currentRunId;
       outcome = await input.plane.awaitRun(input.sessionId, awaitedRunId);
       sessionStop.settled(outcome, awaitedRunId);
+      input.onRunSettled?.(awaitedRunId, outcome);
       const continuation = await pollActiveRun(input.plane, input.sessionId,
         (runId) => runId !== currentRunId, CONTINUATION_WINDOW_MS, aborted);
       if (aborted()) {
@@ -426,6 +452,8 @@ export async function runClientPlaneRound(input: {
   readonly inputArtifacts?: readonly KodaXInputArtifact[];
   /** Called just before the submission leaves, so the caller can echo the input at once. */
   readonly onSubmitting?: (input: PendingClientEchoInput) => void;
+  /** Each Run this follows, once it ends. */
+  readonly onRunSettled?: (runId: string, outcome: ClientRoundOutcome) => void;
 } & RuntimeStopCallbacks): Promise<KodaXResult> {
   const inputId = mintInkInputId();
   input.onSubmitting?.({ inputId, text: input.prompt });
@@ -529,6 +557,7 @@ export async function runClientPlaneRound(input: {
       const awaitedRunId = currentRunId;
       lastOutcome = await input.plane.awaitRun(input.sessionId, awaitedRunId);
       sessionStop.settled(lastOutcome, awaitedRunId);
+      input.onRunSettled?.(awaitedRunId, lastOutcome);
       const continuation = await pollActiveRun(
         input.plane,
         input.sessionId,
@@ -652,7 +681,23 @@ export function clientViewToHistoryItems(
   options: {
     readonly activeRunId?: string;
     readonly memo?: ClientViewItemMemo;
+    /** A line per ended Run, placed after the Run's last item. */
+    readonly runSummaries?: ReadonlyMap<string, HistoryItem>;
   } = {},
+): HistoryItem[] {
+  const mapped = mapClientViewItems(items, options);
+  const summaries = options.runSummaries;
+  if (!summaries || summaries.size === 0) return mapped;
+  const lastIndex = new Map<string, number>();
+  items.forEach((item, index) => { if (item.sourceRunId && summaries.has(item.sourceRunId)) lastIndex.set(item.sourceRunId, index); });
+  if (lastIndex.size === 0) return mapped;
+  const after = new Map([...lastIndex].map(([runId, index]) => [index, summaries.get(runId)!]));
+  return mapped.flatMap((item, index) => (after.has(index) ? [item, after.get(index)!] : [item]));
+}
+
+function mapClientViewItems(
+  items: readonly ClientViewItem[],
+  options: { readonly activeRunId?: string; readonly memo?: ClientViewItemMemo },
 ): HistoryItem[] {
   const trailingAssistantIndex = options.activeRunId === undefined
     ? -1

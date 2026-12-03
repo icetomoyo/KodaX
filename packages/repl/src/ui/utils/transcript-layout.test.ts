@@ -391,15 +391,14 @@ describe("transcript-layout", () => {
     expect(text).not.toContain("tail line");
   });
 
-  it("renders info items in a compact single-line-first format", () => {
+  it("renders a notice as one dim ◆ line in place of its icon", () => {
     const rows = buildTranscriptRows({
       items: [info("info-1", "Stream stalled · retry 1/3 in 2s")],
       viewportWidth: 80,
     });
 
-    const text = rows.map((row) => row.text).join("\n");
-    expect(text).toContain("\u23F3 Stream stalled · retry 1/3 in 2s");
-    expect(text).not.toContain("Info");
+    expect(rows[0]).toMatchObject({ text: "Stream stalled · retry 1/3 in 2s", color: "dim", marker: { text: "◆ " } });
+    expect(rows.map((row) => row.text).join("\n")).not.toContain("\u23F3");
   });
 
   it("keeps compact info text by default but expands full info content in transcript show-all mode", () => {
@@ -417,7 +416,7 @@ describe("transcript-layout", () => {
       viewportWidth: 80,
     });
     const compactText = compactRows.map((row) => row.text).join("\n");
-    expect(compactText).toContain("> AMA Planner - Planner completed: compact summary");
+    expect(compactText).toContain("AMA Planner - Planner completed: compact summary");
     expect(compactText).not.toContain("Full planner detail line 2");
 
     const expandedRows = buildTranscriptRows({
@@ -430,9 +429,9 @@ describe("transcript-layout", () => {
     expect(expandedText).toContain("Full planner detail line 2");
   });
 
-  it("keeps the icon on the same row as the message when an info item has a leading blank line", () => {
+  it("keeps the marker on the same row as the message when an info item has a leading blank line", () => {
     // Slash-command output captured into an info item keeps its leading
-    // newline (e.g. console.log(chalk.cyan("\n[Switched ...]"))). The icon
+    // newline (e.g. console.log(chalk.cyan("\n[Switched ...]"))). The marker
     // must not end up alone on its own row.
     const esc = String.fromCharCode(27);
     const item: HistoryItem = {
@@ -447,9 +446,9 @@ describe("transcript-layout", () => {
       (row) => row.itemId === "info-leading-blank" && row.text.trim() !== "",
     );
 
-    // Exactly one content row, and it carries BOTH the icon and the message.
+    // Exactly one content row, and it carries BOTH the marker and the message.
     expect(bodyRows).toHaveLength(1);
-    expect(bodyRows[0].text).toContain("ℹ");
+    expect(bodyRows[0].marker?.text).toBe("◆ ");
     expect(bodyRows[0].text).toContain("[Switched to minimax-coding/MiniMax-M3] (saved)");
   });
 
@@ -1830,7 +1829,6 @@ describe("transcript-layout/transcript-hidden-divider", () => {
     expect(divider.timestamp).toBe(1_699_999_999_999);
     expect(divider.text).toContain("142 earlier messages hidden");
     expect(divider.text).toContain("Ctrl+E");
-    expect(divider.icon).toBe("↑");
   });
 
   it("uses singular noun when exactly one message is hidden", () => {
@@ -1865,7 +1863,6 @@ describe("transcript-layout/transcript-hidden-divider", () => {
     const flat = rows.map((row) => row.text).join("\n");
     expect(flat).toContain("7 earlier messages hidden");
     expect(flat).toContain("Ctrl+E");
-    expect(flat).toContain("↑");
   });
 });
 

@@ -1,8 +1,9 @@
 import { ToolCallStatus } from "../types.js";
-import type { ClientSessionActivity } from "@kodax-ai/coding/client-contract";
+import type { ClientSessionActivity, ClientViewItem } from "@kodax-ai/coding/client-contract";
 import { t } from "../../common/i18n.js";
 import { estimateOutputTokens } from "../../common/streaming-token-estimate.js";
 import { formatTokenCount } from "../../common/token-format.js";
+import { classifyTool, toolActivity } from "../utils/tool-digest.js";
 
 export interface SurfaceLivenessStreamingState {
   isThinking: boolean;
@@ -16,8 +17,6 @@ export interface SurfaceLivenessStreamingState {
 
 export interface SurfaceLivenessManagedState {
   phase?: "starting" | "routing" | "preflight" | "round" | "worker" | "upgrade" | "verifying" | "completed";
-  harnessProfile?: string;
-  workerTitle?: string;
 }
 
 export interface BusyStatusInput {
@@ -29,8 +28,6 @@ export interface BusyStatusInput {
   toolInputCharCount?: number;
   toolInputContent?: string;
   managedPhase?: SurfaceLivenessManagedState["phase"];
-  managedHarnessProfile?: string;
-  managedWorkerTitle?: string;
 }
 
 /** Display Host estimates consistently; old Hosts may omit the estimate. */
@@ -38,6 +35,36 @@ export function formatStreamingActivity(streaming: NonNullable<ClientSessionActi
   const label = streaming.kind === 'thinking' ? 'Thinking' : `Receiving ${streaming.toolName}`;
   return streaming.estimatedTokenCount === undefined
     ? label : `${label} (~${formatTokenCount(streaming.estimatedTokenCount)} tokens)`;
+}
+
+export interface HostActivityStepInput {
+  compacting?: boolean;
+  items?: readonly ClientViewItem[];
+  streaming?: ClientSessionActivity['streaming'];
+}
+
+function latestRunningTool(items: readonly ClientViewItem[] = []): ClientViewItem["tool"] {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const tool = items[index]?.tool;
+    if (tool?.status === "running") return tool;
+  }
+  return undefined;
+}
+
+/** What a Host Run is doing now: compaction, then its latest running tool, then what the model streams. */
+export function hostActivityStep(input: HostActivityStepInput): string | undefined {
+  if (input.compacting) return "Compacting";
+  const tool = latestRunningTool(input.items);
+  if (tool) return toolActivity(tool.name, tool.inputText);
+  return input.streaming ? formatStreamingActivity(input.streaming) : undefined;
+}
+
+/** The last lines a running command printed, when the latest running tool is a command. */
+export function hostRunningOutput(items?: readonly ClientViewItem[]): string[] {
+  const tool = latestRunningTool(items);
+  if (!tool?.progress || classifyTool(tool.name) !== "run") return [];
+  // The command's tail arrives as its last lines joined by " | ", cut from the front.
+  return tool.progress.replace(/^…/, "").split(" | ").filter(line => line.trim());
 }
 
 function formatToolAction(currentTool: string): string {
@@ -108,8 +135,6 @@ export function buildBusyStatusText({
   toolInputCharCount,
   toolInputContent,
   managedPhase,
-  managedHarnessProfile,
-  managedWorkerTitle,
 }: BusyStatusInput): string | undefined {
   const runningToolsLabel = activeToolCount && activeToolCount > 0
     ? `${activeToolCount} tool${activeToolCount === 1 ? "" : "s"} running`
@@ -119,56 +144,9 @@ export function buildBusyStatusText({
     return "Compacting";
   }
 
-  if (managedPhase === "routing") {
-    if (runningToolsLabel) {
-      return `Routing - ${runningToolsLabel}`;
-    }
-    if (currentTool) {
-      return `Routing - ${formatToolStatus(currentTool, toolInputCharCount, toolInputContent)}`;
-    }
-    if (isThinkingActive) {
-      return formatThinkingStatus("Routing", thinkingCharCount);
-    }
-    return "Routing";
-  }
-
-  if (managedPhase === "preflight") {
-    // f23a7cb1 follow-up — V1 set workerTitle="Scout"; V2 (FEATURE_114
-    // Slice 7) sets workerTitle="Worker". Original code wrapped the
-    // title in `Scout - {title}` which stamped a stale "Scout -" prefix
-    // onto V2 sessions where workerTitle already IS the entry role.
-    // managedWorkerTitle is the authoritative entry-agent label for the
-    // current chain — use it directly; fall back to "Scout" only when
-    // the preflight ran without setting a title.
-    const phaseLabel = managedWorkerTitle ?? "Scout";
-    if (runningToolsLabel) {
-      return `${phaseLabel} - ${runningToolsLabel}`;
-    }
-    if (currentTool) {
-      return `${phaseLabel} - ${formatToolStatus(currentTool, toolInputCharCount, toolInputContent)}`;
-    }
-    if (isThinkingActive) {
-      return formatThinkingStatus(phaseLabel, thinkingCharCount);
-    }
-    return phaseLabel;
-  }
-
+  // The sidecar verifier runs outside the main loop, so no tool or thinking signal says it is working.
   if (managedPhase === "verifying") {
     return "Verifying";
-  }
-
-  if (managedHarnessProfile) {
-    const roleLabel = managedWorkerTitle ?? "Worker";
-    if (runningToolsLabel) {
-      return `${roleLabel} - ${runningToolsLabel}`;
-    }
-    if (currentTool) {
-      return `${roleLabel} - ${formatToolStatus(currentTool, toolInputCharCount, toolInputContent)}`;
-    }
-    if (isThinkingActive) {
-      return formatThinkingStatus(roleLabel, thinkingCharCount);
-    }
-    return roleLabel;
   }
 
   if (runningToolsLabel) {
@@ -294,8 +272,6 @@ export function buildPromptActivityViewModel(
     toolInputCharCount: options.streamingState.toolInputCharCount,
     toolInputContent: options.streamingState.toolInputContent,
     managedPhase: options.managedState?.phase,
-    managedHarnessProfile: options.managedState?.harnessProfile,
-    managedWorkerTitle: options.managedState?.workerTitle,
   });
 
   return {

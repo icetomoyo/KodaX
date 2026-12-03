@@ -11,6 +11,7 @@ import {
   failureLines,
   groupToolDigests,
   setTranscriptPathRoot,
+  toolActivity,
   transcriptPathRoot,
 } from "./tool-digest.js";
 import { joinSpans } from "./transcript-spans.js";
@@ -138,6 +139,17 @@ describe("displayPath", () => {
     expect(displayPath("src/a.ts").url).toMatch(/^file:\/\/.*\/work\/tank\/src\/a\.ts$/);
     const outside = path.resolve("/elsewhere/b.ts");
     expect(displayPath(outside).text).toBe(outside);
+  });
+});
+
+describe("toolActivity", () => {
+  it("names what a running tool does, from parsed or serialized input", () => {
+    setTranscriptPathRoot(ROOT);
+    expect(toolActivity("write", { path: at("src/enemy.ts") })).toBe(`Writing ${path.join("src", "enemy.ts")}`);
+    expect(toolActivity("edit", JSON.stringify({ path: at("a.ts") }))).toBe("Editing a.ts");
+    expect(toolActivity("read", { path: at("a.ts") })).toBe("Reading a.ts");
+    expect(toolActivity("bash", { command: "npm test" })).toBe("Running npm test");
+    expect(toolActivity("grep", { pattern: "astar" })).toBe('Searching "astar"');
   });
 });
 

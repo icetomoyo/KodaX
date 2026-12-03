@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { ShellStatus } from "../types.js";
 import {
+  activityStepKey,
   buildCompactionNote,
   buildComposerLabel,
   buildContextUsageView,
   buildHintKeys,
   buildRunMeter,
+  formatActivityDuration,
   formatShellTokens,
   tildePath,
 } from "./shell-chrome.js";
@@ -90,11 +92,31 @@ describe("buildComposerLabel", () => {
   });
 });
 
-describe("buildRunMeter", () => {
-  it("shows tokens sent and received", () => {
-    expect(buildRunMeter(status({ tokenUsage: { input: 39_530, output: 1_337, total: 40_867 } }))).toBe("↑40k ↓1.3k");
+describe("formatActivityDuration", () => {
+  it("shows tenths under ten seconds, then whole seconds", () => {
+    expect(formatActivityDuration(-5)).toBe("0.0s");
+    expect(formatActivityDuration(949)).toBe("0.9s");
+    expect(formatActivityDuration(9_999)).toBe("9.9s");
+    expect(formatActivityDuration(10_000)).toBe("10s");
+    expect(formatActivityDuration(59_999)).toBe("59s");
   });
 
+  it("pads the smaller unit from a minute on", () => {
+    expect(formatActivityDuration(125_000)).toBe("2m 05s");
+    expect(formatActivityDuration(3_599_999)).toBe("59m 59s");
+    expect(formatActivityDuration(3_840_000)).toBe("1h 04m");
+  });
+});
+
+describe("activityStepKey", () => {
+  it("keeps the step when only its trailing count changes", () => {
+    expect(activityStepKey("Thinking (~2.0k tokens)")).toBe("Thinking");
+    expect(activityStepKey("Running npm test")).toBe("Running npm test");
+    expect(activityStepKey("Writing src/a (1).ts")).toBe("Writing src/a (1).ts");
+  });
+});
+
+describe("buildRunMeter", () => {
   it("shows managed round and work budget", () => {
     expect(buildRunMeter(status({
       managedPhase: "worker", managedHarnessProfile: "H1", managedRound: 2, managedMaxRounds: 4,

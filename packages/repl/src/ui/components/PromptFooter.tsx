@@ -70,7 +70,6 @@ export interface PromptFooterProps {
   queued?: React.ReactNode;
   stashNotice?: React.ReactNode;
   notifications?: React.ReactNode;
-  inlineNotices?: React.ReactNode;
   activityBar?: React.ReactNode;
   /**
    * FEATURE_097 (v0.7.34) — todo list slot. Mounted between the
@@ -97,7 +96,6 @@ export const PromptFooter: React.FC<PromptFooterProps> = ({
   queued,
   stashNotice,
   notifications,
-  inlineNotices,
   activityBar,
   todoSurface,
   compactionNote,
@@ -116,12 +114,11 @@ export const PromptFooter: React.FC<PromptFooterProps> = ({
           {right}
         </Box>
       ) : null}
-      {queued}
       {stashNotice}
       {notifications}
-      {inlineNotices}
       {activityBar}
       {todoSurface}
+      {queued}
       {compactionNote}
       {composer}
       {hintLine}

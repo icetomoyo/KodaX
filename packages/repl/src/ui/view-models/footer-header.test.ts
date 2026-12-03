@@ -6,7 +6,6 @@ describe("buildFooterHeaderViewModel", () => {
     const model = buildFooterHeaderViewModel({
       isHistorySearchActive: false,
       isTranscriptMode: false,
-      pendingInputCount: 0,
       buffering: "buffered-fallback",
       pendingLiveUpdates: 0,
     });
@@ -20,7 +19,6 @@ describe("buildFooterHeaderViewModel", () => {
     const model = buildFooterHeaderViewModel({
       isHistorySearchActive: false,
       isTranscriptMode: true,
-      pendingInputCount: 0,
       buffering: "buffered-fallback",
       pendingLiveUpdates: 0,
     });
@@ -34,13 +32,12 @@ describe("buildFooterHeaderViewModel", () => {
     const model = buildFooterHeaderViewModel({
       isHistorySearchActive: true,
       isTranscriptMode: true,
-      pendingInputCount: 2,
       buffering: "live",
       pendingLiveUpdates: 3,
     });
 
-    expect(model.leftItems.map((item) => item.label)).toEqual(["Search", "Queue 2", "3 updates"]);
+    expect(model.leftItems.map((item) => item.label)).toEqual(["Search", "3 updates"]);
     expect(model.rightItems).toEqual([]);
-    expect(model.summary).toBe("Search | Queue 2 | 3 updates");
+    expect(model.summary).toBe("Search | 3 updates");
   });
 });

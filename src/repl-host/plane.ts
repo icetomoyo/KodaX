@@ -61,20 +61,22 @@ function toLocalAttachments(artifacts: readonly KodaXInputArtifact[] | undefined
 /** What became of a Run, in the shape the REPL's round loop reads. */
 export function toRoundOutcome(run: HostRun): ClientRoundOutcome {
   const status = run.outcome?.status;
+  const summary = { startedAt: run.startedAt, endedAt: run.endedAt, model: run.model, outputTokens: run.outcome?.usage?.outputTokens };
   if (status === 'completed') {
     // The Host keeps the conversation; the REPL redraws it from the view, so the result carries no messages.
-    return { phase: run.phase, result: { success: true, lastText: '', messages: [], sessionId: run.sessionId } };
+    return { phase: run.phase, summary, result: { success: true, lastText: '', messages: [], sessionId: run.sessionId } };
   }
   if (status === 'failed' || status === 'unknown') {
     const why = run.outcome?.failure?.safeMessage ?? run.outcome?.message;
     return {
       phase: run.phase,
+      summary,
       error: why ?? `Run ${run.id} ended without a known outcome.`,
       // The REPL offers /recover when the Session's history is the likely cause.
       ...(run.outcome?.failure?.historyRejected ? { failureDetail: { historyRejected: true } } : {}),
     };
   }
-  return { phase: run.phase };
+  return { phase: run.phase, summary };
 }
 
 /** A Stop the Host recorded; whether the Run has ended yet is read from the Run. */

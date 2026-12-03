@@ -89,3 +89,26 @@ By hand:
 1. Press `?`: the last section names `provider/model` and `session <id>`, then `/status for the rest`.
 2. In a long Session, once the context passes 80% of the auto-compaction trigger, a dim
    `N% until auto-compact` note sits right-aligned above the composer; at 0% it turns yellow.
+
+## Activity line, queued inputs and Run summary
+
+In the capture, from `run` on, one line sits above the composer during the Run: a spinner, the
+current step with its own clock (`Reading src/a.ts… 3.2s`), and at the right the Run's clock and
+received tokens (`2m 15s · ↓41k`). A managed Run puts its round and work budget before the clock
+(`Round 2/4 · …`). No `[AMA Worker]` row or `[Tools]` header is left. A long step, such as a whole
+command line, ends in one `…` and keeps both clocks. In `done`, the last line of the Run reads
+`◆ Worked for <time> · <model> · ↓<tokens>`.
+
+By hand:
+
+1. Ask for a command that prints a line every half second for ten seconds. While it runs, fullscreen
+   and inline both show its last three lines under the activity line, after a `…` row, behind a
+   blue `│`. The lines go away when the command ends and leave nothing in the inline scrollback.
+2. Type a follow-up and press Enter during the Run. It shows as a dim `❯ <text>` line above the
+   composer with `↑ pull all into editor · Esc drops latest` under it. No `Queue N` label shows.
+3. Press `Ctrl+C` during a Run. Its summary line ends in `interrupted`.
+4. Compaction, retries and command results show as a dim `◆` line in the transcript.
+5. When the Host reports a sandbox problem, the key line starts with that notice, then `│` and
+   the keys. No separate notice row shows above the composer.
+6. Attach a second client to the Session, or page back through history: Runs it did not follow
+   have no summary line.

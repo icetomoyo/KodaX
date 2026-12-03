@@ -223,8 +223,8 @@ export interface ShellStatus {
   effort?: string;
   /** Resolved `configured->effective` effort label for a local session. */
   reasoningEffortLabel?: string;
-  /** Tokens the latest Run sent and received. */
-  tokenUsage?: { input: number; output: number; total: number };
+  /** Output tokens the current Run has received so far. */
+  receivedTokens?: number;
   /** Context against a known window and compaction trigger. */
   contextUsage?: {
     /** Host configuration cannot supply a physical trigger before execution resolves its envelope. */

@@ -589,6 +589,25 @@ it('publishes API usage and rebases parent tokens after root compaction without 
   } finally { await owner.close(); }
 });
 
+it('adds up the output tokens of every request in the Run, workers included', async () => {
+  const owner = new SessionViewOwner(async () => ({
+    session: { id: 'session', title: 'Test' }, settings: {}, queue: [], interactions: [], runs: [], items: [],
+  }), async () => {});
+  const observed: ClientSessionView[] = [];
+  const events = owner.events('session', 'run');
+  const observation = await owner.observe('session', view => observed.push(view));
+  try {
+    events.onIterationEnd?.({ iter: 1, maxIter: 20, tokenCount: 6000, tokenSource: 'api', contextKind: 'root',
+      usage: { inputTokens: 5800, outputTokens: 200, totalTokens: 6000 } });
+    events.onIterationEnd?.({ iter: 1, maxIter: 4, tokenCount: 900, tokenSource: 'api', contextKind: 'child',
+      usage: { inputTokens: 850, outputTokens: 50, totalTokens: 900 } });
+    events.onIterationEnd?.({ iter: 2, maxIter: 20, tokenCount: 6400, tokenSource: 'estimate', contextKind: 'root' });
+    await owner.flush('session');
+    await expect.poll(() => observed.at(-1)?.activity?.receivedTokens).toBe(250);
+    expect(observed.at(-1)?.activity?.usage?.outputTokens).toBe(50);
+  } finally { observation.close(); await owner.close(); }
+});
+
 it('keeps transient AMA worker breadcrumbs in activity and only retains explicit history events', async () => {
   const owner = new SessionViewOwner(async () => ({
     session: { id: 'session', title: 'Test' }, settings: {}, queue: [], interactions: [], runs: [], items: [],

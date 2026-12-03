@@ -724,28 +724,14 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
         rows.push({ key: `${item.id}-blank`, text: " ", itemId: item.id });
         break;
       case "info":
-        pushWrappedRows(
-          rows,
-          `${item.id}-body`,
-          `${item.icon ?? "\u2139"} ${stripOuterBlankLines(showAllContent ? item.text : item.compactText ?? item.text)}`,
-          viewportWidth,
-          {
-          color: "info",
-          itemId: item.id,
-          }
-        );
-        rows.push({ key: `${item.id}-blank`, text: " ", itemId: item.id });
-        break;
       case "event":
+        // Notices (retries, compaction, command results) are a dim `◆` line beside the conversation.
         pushWrappedRows(
           rows,
           `${item.id}-body`,
-          `${item.icon ?? ">"} ${showAllContent ? item.text : item.compactText ?? item.text}`,
-          viewportWidth,
-          {
-            color: "text",
-            itemId: item.id,
-          }
+          stripOuterBlankLines(showAllContent ? item.text : item.compactText ?? item.text),
+          getBodyWidth(viewportWidth, 2),
+          { color: "dim", indent: 2, marker: DIGEST_MARKER, itemId: item.id },
         );
         rows.push({ key: `${item.id}-blank`, text: " ", itemId: item.id });
         break;
@@ -1778,7 +1764,6 @@ export function buildTranscriptHiddenDivider(
     type: "info",
     timestamp: anchorTimestamp ? Math.max(0, anchorTimestamp - 1) : 0,
     text: `${hiddenCount} earlier ${noun} hidden — press Ctrl+E to show all`,
-    icon: "↑",
   };
 }
 

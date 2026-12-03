@@ -6,6 +6,8 @@ import {
   buildPromptActivityViewModel,
   buildPromptPlaceholderText,
   formatStreamingActivity,
+  hostActivityStep,
+  hostRunningOutput,
   shouldRenderPromptActivityInFooter,
 } from "./surface-liveness.js";
 import { setLocale } from "../../common/i18n.js";
@@ -73,7 +75,7 @@ describe("surface-liveness", () => {
     })).toContain("Thinking");
   });
 
-  it("keeps foreground worker activity text visible", () => {
+  it("names the work, not the managed role doing it", () => {
     expect(buildPromptActivityViewModel({
       isTranscriptMode: false,
       isLoading: true,
@@ -86,15 +88,11 @@ describe("surface-liveness", () => {
         toolInputContent: "",
         isCompacting: false,
       },
-      managedState: {
-        phase: "worker",
-        harnessProfile: "ama",
-        workerTitle: "Worker",
-      },
+      managedState: { phase: "worker" },
     })).toMatchObject({
       kind: "busy",
       showSpinner: true,
-      text: expect.stringContaining("Worker"),
+      text: "Thinking (~11 tokens)",
     });
   });
 
@@ -277,5 +275,41 @@ describe("streaming progress units", () => {
   it("uses the same compact token format for thinking and arguments", () => {
     expect(formatStreamingActivity({ kind: "thinking", providerRequestId: "request",
       itemId: "thought", charCount: 8000, estimatedTokenCount: 2000 })).toBe("Thinking (~2.0k tokens)");
+  });
+});
+
+describe("hostActivityStep", () => {
+  const tool = (id: string, status: "running" | "success", name: string, inputText: string) => ({
+    id, type: "tool" as const, text: "", tool: { callId: id, name, status, inputText },
+  });
+
+  it("prefers compaction, then the latest running tool, then streaming", () => {
+    const items = [
+      tool("a", "running", "read", JSON.stringify({ path: "src/a.ts" })),
+      tool("b", "running", "bash", JSON.stringify({ command: "npm test" })),
+      tool("c", "success", "write", JSON.stringify({ path: "src/c.ts" })),
+    ];
+    const streaming = { kind: "thinking" as const, providerRequestId: "r", itemId: "t", charCount: 8 };
+    expect(hostActivityStep({ compacting: true, items, streaming })).toBe("Compacting");
+    expect(hostActivityStep({ items, streaming })).toBe("Running npm test");
+    expect(hostActivityStep({ items: items.slice(2), streaming })).toBe("Thinking");
+    expect(hostActivityStep({ items: items.slice(2) })).toBeUndefined();
+  });
+});
+
+describe("hostRunningOutput", () => {
+  const running = (name: string, progress?: string) => ({
+    id: "t", type: "tool" as const, text: "", tool: { callId: "t", name, status: "running" as const, inputText: "{}", progress },
+  });
+
+  it("splits a running command's tail into its lines", () => {
+    expect(hostRunningOutput([running("bash", "…ing 3 | PASS a.test.ts | PASS b.test.ts")]))
+      .toEqual(["ing 3", "PASS a.test.ts", "PASS b.test.ts"]);
+  });
+
+  it("shows nothing for other tools or a command with no output yet", () => {
+    expect(hostRunningOutput([running("write", "50%")])).toEqual([]);
+    expect(hostRunningOutput([running("bash")])).toEqual([]);
+    expect(hostRunningOutput(undefined)).toEqual([]);
   });
 });

@@ -69,8 +69,8 @@ describe("pending-inputs", () => {
       expect(text).toBeDefined();
       const rows = (text ?? "").split("\n");
       expect(rows).toHaveLength(3);
-      expect(rows[0]).toBe("⏳ [1/2] alpha");
-      expect(rows[1]).toBe("⏳ [2/2] beta");
+      expect(rows[0]).toBe("❯ alpha");
+      expect(rows[1]).toBe("❯ beta");
       // Verbatim match — any drift here vs. QueuedCommandsSurface hint row
       // re-opens the v0.7.42 layout bug (budget under-reserves by 1 row).
       expect(rows[2]).toBe("  ↑ pull all into editor · Esc drops latest");

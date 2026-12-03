@@ -2,6 +2,8 @@ import React from "react";
 import { Box, Text } from "../tui.js";
 import { useTheme } from "../themes/index.js";
 import {
+  QUEUED_INPUT_HINT,
+  QUEUED_INPUT_MARK,
   formatPendingInputsLines,
 } from "../utils/pending-inputs.js";
 
@@ -9,34 +11,28 @@ export interface QueuedCommandsSurfaceProps {
   pendingInputs: readonly string[];
 }
 
+/**
+ * Inputs waiting for the next turn, just above the composer: one dim line each
+ * in the order they will run, then the keys that take them back.
+ * `formatPendingInputsBudgetText` mirrors these rows for the viewport budget.
+ */
 export const QueuedCommandsSurface: React.FC<QueuedCommandsSurfaceProps> = ({
   pendingInputs,
 }) => {
   const theme = useTheme();
-  // FEATURE_149 Phase 2.2 (v0.7.38) — render each queued item on its own line
-  // so the user can see the order they will run in, plus a footer hint about
-  // the editing keys (↑ pulls all back, Esc drops the latest).
   const lines = formatPendingInputsLines(pendingInputs);
   if (lines.length === 0) {
     return null;
   }
 
   return (
-    <Box flexDirection="column">
+    <Box flexDirection="column" paddingX={1}>
       {lines.map((line) => (
-        <Box key={line.index}>
-          <Text color={theme.colors.hint}>{"⏳"} </Text>
-          <Text color={theme.colors.dim}>
-            [{line.index}/{line.total}] {line.preview}
-          </Text>
-        </Box>
-      ))}
-      <Box>
-        <Text color={theme.colors.dim}>
-          {"  "}↑ pull all into editor · Esc drops latest
+        <Text key={line.index} color={theme.colors.dim} wrap="truncate">
+          {QUEUED_INPUT_MARK} {line.preview}
         </Text>
-      </Box>
+      ))}
+      <Text color={theme.colors.dim}>{QUEUED_INPUT_HINT}</Text>
     </Box>
   );
 };
-

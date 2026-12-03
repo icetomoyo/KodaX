@@ -19,6 +19,7 @@ import {
   readFrozenClientPlaneItems,
   runClientPlaneRound,
   followClientPlaneRun,
+  formatRunSummary,
   viewCarriesInput,
   viewRunsActive,
   withPendingClientEcho,
@@ -30,6 +31,25 @@ import {
 function viewItem(overrides: Partial<ClientViewItem> & Pick<ClientViewItem, 'id' | 'type' | 'text'>): ClientViewItem {
   return { timestamp: 1_700_000_000_000, ...overrides };
 }
+
+describe('Run summary line', () => {
+  it('says how long the Run worked, on which model and how much it wrote, and when it was stopped', () => {
+    const summary = { startedAt: 0, endedAt: 242_000, model: 'glm-5.3', outputTokens: 41_200 };
+    expect(formatRunSummary({ phase: 'completed', summary })).toBe('Worked for 4m 02s · glm-5.3 · ↓41k');
+    expect(formatRunSummary({ phase: 'cancelled', summary: { startedAt: 0, endedAt: 9_000 } })).toBe('Worked for 9.0s · interrupted');
+    expect(formatRunSummary({ phase: 'completed' })).toBeUndefined();
+  });
+
+  it('follows the last item of its Run', () => {
+    const line = { id: 'r1:summary', type: 'info' as const, text: 'Worked for 2s', timestamp: 0 };
+    const items = clientViewToHistoryItems([
+      viewItem({ id: 'u1', type: 'user', text: 'a', sourceRunId: 'r1' }),
+      viewItem({ id: 'a1', type: 'assistant', text: 'b', sourceRunId: 'r1' }),
+      viewItem({ id: 'u2', type: 'user', text: 'c', sourceRunId: 'r2' }),
+    ], { runSummaries: new Map([['r1', line]]) });
+    expect(items.map(item => item.id)).toEqual(['u1', 'a1', 'r1:summary', 'u2']);
+  });
+});
 
 describe('clientViewToHistoryItems (T17)', () => {
   it('scrolls a search hit inside folded reads to their Explored line', () => {
@@ -787,6 +807,15 @@ describe('runClientPlaneRound queue chain (T17)', () => {
     const result = await runClientPlaneRound({ plane, sessionId: 's1', prompt: 'Later.' });
     expect(plane.submissions[0]).toMatchObject({ inputId: expect.stringMatching(/^ink-/) });
     expect(result.lastText).toBe('queued answer');
+  });
+
+  it('reports each Run it follows once that Run ends', async () => {
+    const summary = { startedAt: 0, endedAt: 1_000, model: 'm' };
+    const plane = scriptedPlane({ firstAcceptance: { runId: 'r1' }, activeRun: [undefined],
+      outcomes: { r1: { phase: 'completed', summary, result: { success: true, lastText: 'ok', messages: [], sessionId: 's1' } } } });
+    const settled: [string, ClientRoundOutcome][] = [];
+    await runClientPlaneRound({ plane, sessionId: 's1', prompt: 'Go.', onRunSettled: (runId, outcome) => settled.push([runId, outcome]) });
+    expect(settled).toEqual([['r1', expect.objectContaining({ summary })]]);
   });
 
   it('announces the input identity and text before the submission reaches the Host', async () => {

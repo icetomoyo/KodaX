@@ -869,6 +869,7 @@ function sessionActivityEvents(
   notices: KodaXEvents,
 ): KodaXEvents {
   let contextBudget: ClientContextBudget | undefined;
+  let receivedTokens = 0;
   return {
     onContextBudgetSnapshot: (info) => {
       if (!info.compactionBudget || !info.provider || !info.model) return;
@@ -886,8 +887,10 @@ function sessionActivityEvents(
     onIterationEnd: (info) => {
       const scope = info.contextKind === 'child' || info.scope === 'worker' ? 'worker' : 'parent';
       if (contextBudget?.scope !== scope || (info.contextId !== undefined && contextBudget.contextId !== info.contextId)) contextBudget = undefined;
+      receivedTokens += info.usage?.outputTokens ?? 0;
       update({
         contextBudget,
+        ...(info.usage ? { receivedTokens } : {}),
         ...(info.contextKind !== 'child' ? { iteration: { current: info.iter, maximum: info.maxIter } } : {}),
         context: { tokenCount: info.tokenCount, tokenSource: info.tokenSource, scope },
         ...(scope === 'parent' ? { parentContextTokens: info.tokenCount } : {}),

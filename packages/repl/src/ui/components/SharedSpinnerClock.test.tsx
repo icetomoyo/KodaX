@@ -1,8 +1,8 @@
 /**
  * v0.7.41 — SharedSpinnerClock ref-counted lifecycle.
  *
- * Verifies that `<Spinner>` and `<SpinnerStatsTail>` (the two consumers
- * of `useSharedSpinnerTick`) share a SINGLE module-level setInterval:
+ * Verifies that `<Spinner>` and `<ActivityLine>`'s clocks (consumers of
+ * `useSharedSpinnerTick`) share a SINGLE module-level setInterval:
  *
  *   - N mounted consumers → 1 timer running
  *   - 0 mounted consumers → timer stopped (no idle work)
@@ -19,10 +19,10 @@ import { render } from "ink-testing-library";
 
 import {
   Spinner,
-  SpinnerStatsTail,
   _peekSharedSpinnerListenerCount,
   _peekSharedSpinnerTimerActive,
 } from "./LoadingIndicator.js";
+import { ActivityLine } from "./ShellChrome.js";
 
 afterEach(() => {
   // Reset to a known-good baseline between tests — render() unmount
@@ -58,15 +58,9 @@ describe("SharedSpinnerClock (v0.7.41) — ref-counted lifecycle", () => {
     handle.unmount();
   });
 
-  it("<Spinner> + <SpinnerStatsTail> share the same timer (the whole point #2)", () => {
-    const startedAt = Date.now();
-    const handle = render(
-      <>
-        <Spinner />
-        <SpinnerStatsTail roundStartedAt={startedAt} charCount={100} />
-      </>,
-    );
-    // 2 consumers, 1 timer.
+  it("the activity line's spinner and clocks share the same timer (the whole point #2)", () => {
+    const handle = render(<ActivityLine waiting={false} text="Thinking" startedAt={Date.now()} />);
+    // 2 consumers (glyph + clocks), 1 timer.
     expect(_peekSharedSpinnerListenerCount()).toBe(2);
     expect(_peekSharedSpinnerTimerActive()).toBe(true);
     handle.unmount();
@@ -80,21 +74,19 @@ describe("SharedSpinnerClock (v0.7.41) — ref-counted lifecycle", () => {
     expect(_peekSharedSpinnerTimerActive()).toBe(false);
   });
 
-  it("<SpinnerStatsTail> with roundStartedAt=null does NOT subscribe (short-circuit)", () => {
-    const handle = render(
-      <SpinnerStatsTail roundStartedAt={null} charCount={0} />,
-    );
+  it("a waiting activity line does NOT subscribe (no clocks, no glyph)", () => {
+    const handle = render(<ActivityLine waiting text="Waiting for confirmation" />);
     // Inactive prop → useSharedSpinnerTick(false) → no subscribe call.
     expect(_peekSharedSpinnerListenerCount()).toBe(0);
     expect(_peekSharedSpinnerTimerActive()).toBe(false);
     handle.unmount();
   });
 
-  it("<SpinnerStatsTail> with roundStartedAt=null + sibling <Spinner> only counts the Spinner", () => {
+  it("a waiting activity line + sibling <Spinner> only counts the Spinner", () => {
     const handle = render(
       <>
         <Spinner />
-        <SpinnerStatsTail roundStartedAt={null} charCount={0} />
+        <ActivityLine waiting text="Waiting for confirmation" />
       </>,
     );
     expect(_peekSharedSpinnerListenerCount()).toBe(1);

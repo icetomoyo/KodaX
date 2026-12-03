@@ -81,7 +81,7 @@ export function buildComposerLabel(status: ShellStatus): string {
   ].filter((part): part is string => Boolean(part)).join(" · ");
 }
 
-/** Right end of the activity line: managed round and work budget, then tokens sent and received. */
+/** Managed round and work budget, for the right end of the activity line. */
 export function buildRunMeter(status: ShellStatus): string | undefined {
   const parts: string[] = [];
   const managed = status.managedHarnessProfile
@@ -92,10 +92,23 @@ export function buildRunMeter(status: ShellStatus): string | undefined {
   if (managed && status.managedGlobalWorkBudget && typeof status.managedBudgetUsage === "number") {
     parts.push(`Work ${status.managedBudgetUsage}/${status.managedGlobalWorkBudget}`);
   }
-  if (status.tokenUsage) {
-    parts.push(`↑${formatShellTokens(status.tokenUsage.input)} ↓${formatShellTokens(status.tokenUsage.output)}`);
-  }
   return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
+/** `0.9s`, `45s`, `2m 05s`, `1h 04m`; tenths only while they still change the reading. */
+export function formatActivityDuration(ms: number): string {
+  const elapsed = Math.max(0, ms);
+  if (elapsed < 10_000) return `${(Math.floor(elapsed / 100) / 10).toFixed(1)}s`;
+  const seconds = Math.floor(elapsed / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${pad(seconds % 60)}s`;
+  return `${Math.floor(seconds / 3600)}h ${pad(Math.floor(seconds / 60) % 60)}m`;
+}
+
+/** The step a status text names; a trailing count such as `(~2k tokens)` does not start a new step. */
+export function activityStepKey(text: string): string {
+  return text.replace(/\s*\([^()]*\)\s*$/, "");
 }
 
 export interface HintKey {

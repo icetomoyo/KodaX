@@ -53,8 +53,8 @@ export function buildFooterNotifications(
 }
 
 /**
- * The footer reflects the latest sandbox state instead of logging each command,
- * so a session stuck on host fallback shows one line rather than one per call.
+ * The hint line reflects the latest sandbox state instead of logging each command,
+ * so a session stuck on host fallback shows one notice rather than one per call.
  * `not_selected` carries no sandbox health, so it keeps the current notice.
  */
 export function nextSandboxFooterNotice(
@@ -71,27 +71,6 @@ export function nextSandboxFooterNotice(
   const first = firstRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? firstRoot;
   const more = degraded.length > 1 ? ` (+${degraded.length - 1} more)` : "";
   return `Sandbox cannot read ${first}${more}; run kodax sandbox setup`;
-}
-
-export interface BuildBaseFooterNoticesOptions {
-  historySearchQuery: string;
-  pendingInputCount: number;
-}
-
-export function buildBaseFooterNotices(
-  options: BuildBaseFooterNoticesOptions,
-): string[] {
-  const notices: string[] = [];
-
-  if (options.historySearchQuery.trim()) {
-    notices.push(`Search: ${options.historySearchQuery.trim()}`);
-  }
-
-  if (options.pendingInputCount > 0) {
-    notices.push(`Queued follow-ups: ${options.pendingInputCount}`);
-  }
-
-  return notices;
 }
 
 export interface BuildStashNoticeTextOptions {
@@ -114,19 +93,12 @@ export function buildStashNoticeText(
   return undefined;
 }
 
-export function buildPromptFooterNotices(
-  baseFooterNotices: readonly string[],
-): string[] {
-  return [...baseFooterNotices];
-}
-
 export interface BuildTranscriptFooterSecondaryTextOptions {
   isHistorySearchActive: boolean;
   historySearchDetailText?: string;
   selectionSummary?: string;
   actionSummary?: string;
   showAllActive?: boolean;
-  baseFooterNotices: readonly string[];
 }
 
 export function buildTranscriptFooterSecondaryText(
@@ -169,7 +141,6 @@ export interface BuildTranscriptFooterViewModelOptions {
   historySearchDetailText?: string;
   historySearchHasMatches: boolean;
   showAllActive?: boolean;
-  baseFooterNotices: readonly string[];
 }
 
 export interface TranscriptFooterViewModel {
@@ -213,7 +184,6 @@ export function buildTranscriptFooterViewModel(
     selectionSummary,
     actionSummary,
     showAllActive: options.showAllActive,
-    baseFooterNotices: options.baseFooterNotices,
   });
 
   return {

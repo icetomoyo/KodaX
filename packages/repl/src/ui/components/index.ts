@@ -83,8 +83,6 @@ export type { ChildActivitySurfaceProps } from "./ChildActivitySurface.js";
 export { QueuedCommandsSurface } from "./QueuedCommandsSurface.js";
 export type { QueuedCommandsSurfaceProps } from "./QueuedCommandsSurface.js";
 
-export { StatusNoticesSurface } from "./StatusNoticesSurface.js";
-export type { StatusNoticesSurfaceProps } from "./StatusNoticesSurface.js";
 
 export { NotificationsSurface } from "./NotificationsSurface.js";
 export type {
