@@ -21,7 +21,7 @@ describe("viewport-budget", () => {
       suggestionsReserved: true,
       showHelp: true,
       statusNoticeSummary: "Search: planner",
-      statusBarText: "KodaX | PLAN | auto/B | session123 * Read | openai/gpt | 10.0k/200.0k #####----- 5%",
+      statusRows: 2,
       confirmPrompt: "Apply changes?",
       confirmInstruction: "Press (y) yes, (n) no",
     });
@@ -45,7 +45,7 @@ describe("viewport-budget", () => {
       pendingInputSummary: "Queued 2 follow-ups. Latest: check tests too (Esc removes latest)",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
     });
 
     expect(budget.pendingInputRows).toBeGreaterThan(0);
@@ -65,7 +65,7 @@ describe("viewport-budget", () => {
       pendingInputSummary: ["⏳ [1/1] alpha", "  ↑ pull all into editor · Esc drops latest"].join("\n"),
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
     });
     const threeItems = calculateViewportBudget({
       terminalRows: 24,
@@ -79,7 +79,7 @@ describe("viewport-budget", () => {
       ].join("\n"),
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
     });
 
     expect(oneItem.pendingInputRows).toBe(2);
@@ -94,7 +94,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
     });
     const withSurfaces = calculateViewportBudget({
       terminalRows: 24,
@@ -104,7 +104,7 @@ describe("viewport-budget", () => {
       statusNoticeSummary: "Search: planner",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
     });
 
     expect(withSurfaces.headerRows).toBeGreaterThan(0);
@@ -120,7 +120,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
     });
     const withActivity = calculateViewportBudget({
       terminalRows: 24,
@@ -129,7 +129,7 @@ describe("viewport-budget", () => {
       activitySummary: "Thinking (128 chars)",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
     });
 
     expect(withActivity.activityRows).toBeGreaterThan(0);
@@ -144,7 +144,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status bar content that wraps on narrow terminals",
+      statusRows: 1,
       uiRequest: {
         kind: "select",
         title: "Choose an option",
@@ -168,7 +168,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
       reviewHint: "Transcript Mode | PgUp/PgDn/j/k scroll | q/Esc/Ctrl+O back to live",
     });
 
@@ -184,7 +184,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
     });
     const withStrip = calculateViewportBudget({
       terminalRows: 24,
@@ -193,7 +193,7 @@ describe("viewport-budget", () => {
       workStripText: "Validating 3 findings",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
     });
 
     expect(withStrip.workStripRows).toBeGreaterThan(0);
@@ -211,7 +211,7 @@ describe("viewport-budget", () => {
       suggestionsMode: "overlay",
       dialogMode: "overlay",
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
       confirmPrompt: "Apply changes?",
       confirmInstruction: "Press y to confirm",
       historySearch: {
@@ -237,7 +237,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
     });
     const windowedBudget = calculateViewportBudget({
       terminalRows: 24,
@@ -246,7 +246,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
     });
 
     expect(windowedBudget.messageRows).toBe(inlineBudget.messageRows);
@@ -265,7 +265,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
     });
     const withPlanList = calculateViewportBudget({
       terminalRows: 24,
@@ -273,7 +273,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
       // 5 rows = Scout header + 4 items, the exact case the user hit.
       todoSurfaceRows: 5,
       activityBarVisible: true,
@@ -297,7 +297,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
     });
     const withWorkflow = calculateViewportBudget({
       terminalRows: 24,
@@ -305,7 +305,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
       workflowSurfaceRows: 6,
       activityBarVisible: true,
     });
@@ -329,7 +329,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
       activitySummary: undefined,
       activityBarVisible: true,
       todoSurfaceRows: 3,
@@ -345,7 +345,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
       activitySummary:
         "Workflow feature-217-workflow-footer-layout-regression-audit - collecting-renderer-budget-and-completion-state-evidence",
       activityBarVisible: true,
@@ -363,7 +363,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
       todoSurfaceRows: 3,
       activityBarVisible: false,
     });
@@ -373,7 +373,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
       todoSurfaceRows: 3,
       childActivitySurfaceRows: 2,
       activityBarVisible: false,
@@ -391,7 +391,7 @@ describe("viewport-budget", () => {
       inputText: "",
       suggestionsReserved: false,
       showHelp: false,
-      statusBarText: "status",
+      statusRows: 1,
       todoSurfaceRows: 0,
       activityBarVisible: false,
     });

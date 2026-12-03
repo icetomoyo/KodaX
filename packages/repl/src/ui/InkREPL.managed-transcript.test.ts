@@ -31,7 +31,6 @@ import {
   hasSubstantiveManagedAssistantText,
   restoreHistoryItemsFromSession,
   shouldAppendManagedAssistantTextDelta,
-  shouldShowStatusBarBusyStatus,
 } from "./InkREPL.js";
 
 describe("buildManagedTaskTranscriptItems", () => {
@@ -1351,24 +1350,6 @@ describe("managed foreground assistant text guards", () => {
     expect(shouldAppendManagedAssistantTextDelta(" \n\t", false)).toBe(false);
     expect(shouldAppendManagedAssistantTextDelta(" \n\t", true)).toBe(true);
     expect(shouldAppendManagedAssistantTextDelta("hello", false)).toBe(true);
-  });
-});
-
-describe("shouldShowStatusBarBusyStatus", () => {
-  it("keeps busy text visible while the prompt surface is loading", () => {
-    expect(shouldShowStatusBarBusyStatus({
-      isLivePaused: false,
-      isLoading: true,
-      hasSpinnerLiveness: true,
-    })).toBe(true);
-  });
-
-  it("hides busy text when live transcript updates are paused", () => {
-    expect(shouldShowStatusBarBusyStatus({
-      isLivePaused: true,
-      isLoading: true,
-      hasSpinnerLiveness: false,
-    })).toBe(false);
   });
 });
 

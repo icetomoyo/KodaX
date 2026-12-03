@@ -41,6 +41,7 @@ export const InputPrompt: React.FC<InputPromptAutocompleteProps> = ({
   autocompleteEnabled = true,
   onInputChange,
   onPasteFallback,
+  label,
 }) => {
   const { exit } = useApp();
   const {
@@ -84,6 +85,7 @@ export const InputPrompt: React.FC<InputPromptAutocompleteProps> = ({
         isPasting={isPasting}
         editingMode={editingMode}
         theme="dark"
+        label={label}
       />
     </Box>
   );

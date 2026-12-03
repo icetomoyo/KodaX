@@ -78,7 +78,9 @@ it('renders current Host activity and accepts follow-ups when attaching Ink to a
   vi.stubEnv('KODAX_PREWARM_REPO_INTELLIGENCE', '0');
   const stdin = new TerminalInput();
   const stdout = new TerminalOutput();
+  // The composer's lines sit between the box's side borders.
   const promptText = () => stripVTControlCharacters(stdout.frame).split('\n')
+    .map(line => line.replace(/^│\s?/, '').replace(/\s*│\s*$/, ''))
     .filter(line => line.startsWith('>')).join('').replace(/\s/g, '');
   const ttyDescriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
   const rawDescriptor = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');

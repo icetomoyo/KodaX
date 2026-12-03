@@ -1,14 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { buildHelpBarSegments, buildHelpBarText, buildHelpMenuSections } from "./layout.js";
+import { buildHelpMenuSections, resolveShortcutBindingLabel } from "./layout.js";
 
-describe("help bar layout", () => {
-  it("omits the retired mode toggle while retaining editing help", () => {
-    const helpText = buildHelpBarText();
-    const helpSegments = buildHelpBarSegments();
-    expect(helpText).not.toContain("Alt+M");
-    expect(helpSegments.some((segment) => segment.text.includes("AMA/SA"))).toBe(false);
-    expect(helpText).not.toContain("AMAW");
-    expect(helpText).toContain("Ctrl+W/K/U edit");
+describe("help menu layout", () => {
+  it("names the provider and Session on the ? page", () => {
+    const sections = buildHelpMenuSections({ provider: "deepseek", model: "deepseek-flash", sessionId: "s-1" });
+    expect(sections.at(-1)).toEqual({ id: "session", title: "Session", items: [
+      { id: "provider", label: "deepseek/deepseek-flash" },
+      { id: "session-id", label: "session s-1" },
+      { id: "status", label: "/status for the rest" },
+    ] });
+    expect(buildHelpMenuSections().some((section) => section.id === "session")).toBe(false);
+  });
+
+  it("resolves the default bindings the hint line shows", () => {
+    expect(resolveShortcutBindingLabel("toggleTranscriptMode")).toBe("Ctrl+O");
+    expect(resolveShortcutBindingLabel("showHelp")).toBe("?");
   });
 
   it("keeps the help menu focused on high-signal shortcuts", () => {

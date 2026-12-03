@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+import type { ShellStatus } from "../types.js";
+import {
+  buildCompactionNote,
+  buildComposerLabel,
+  buildContextUsageView,
+  buildHintKeys,
+  buildRunMeter,
+  formatShellTokens,
+  tildePath,
+} from "./shell-chrome.js";
+
+const status = (overrides: Partial<ShellStatus> = {}): ShellStatus => ({
+  permissionMode: "accept-edits",
+  model: "deepseek-flash",
+  ...overrides,
+});
+
+const usage = (currentTokens: number, extra: Partial<NonNullable<ShellStatus["contextUsage"]>> = {}) => ({
+  contextUsage: { currentTokens, contextWindow: 1_000_000, triggerPercent: 75, effectiveTriggerTokens: 750_000, ...extra },
+});
+
+describe("formatShellTokens", () => {
+  it("drops the decimal once a count reaches tens of thousands", () => {
+    expect(formatShellTokens(950)).toBe("950");
+    expect(formatShellTokens(9_540)).toBe("9.5k");
+    expect(formatShellTokens(41_300)).toBe("41k");
+    expect(formatShellTokens(1_000_000)).toBe("1.0M");
+  });
+});
+
+describe("buildContextUsageView", () => {
+  it("shows the window when a budget is known", () => {
+    expect(buildContextUsageView(status(usage(41_000)))).toEqual({ current: "41k", window: "1.0M", worker: false });
+  });
+
+  it("marks a live worker's own window", () => {
+    expect(buildContextUsageView(status(usage(9_000, { scope: "worker", contextWindow: 32_000 }))))
+      .toEqual({ current: "9.0k", window: "32k", worker: true });
+  });
+
+  it("shows only the count when no budget matches", () => {
+    expect(buildContextUsageView(status({ contextTokens: { currentTokens: 900, scope: "worker" } })))
+      .toEqual({ current: "900", worker: true });
+    expect(buildContextUsageView(status())).toBeUndefined();
+  });
+});
+
+describe("buildCompactionNote", () => {
+  it("stays hidden below 80% of the trigger", () => {
+    expect(buildCompactionNote(status(usage(599_000)))).toBeUndefined();
+  });
+
+  it("counts down to the trigger from 80% of it", () => {
+    expect(buildCompactionNote(status(usage(600_000)))).toBe("20% until auto-compact");
+    expect(buildCompactionNote(status(usage(735_000)))).toBe("2% until auto-compact");
+    expect(buildCompactionNote(status(usage(800_000)))).toBe("0% until auto-compact");
+  });
+
+  it("derives the trigger from the window when execution has not resolved it", () => {
+    const note = buildCompactionNote(status(usage(700_000, { effectiveTriggerTokens: undefined, hostBudget: true })));
+    expect(note).toMatch(/^\d+% until auto-compact$/);
+  });
+
+  it("needs a window to measure against", () => {
+    expect(buildCompactionNote(status({ contextTokens: { currentTokens: 900_000, scope: "parent" } }))).toBeUndefined();
+  });
+});
+
+describe("buildComposerLabel", () => {
+  it("joins model, effort and permission mode", () => {
+    expect(buildComposerLabel(status({ reasoningEffortLabel: "high" }))).toBe("deepseek-flash · high · accept-edits");
+  });
+
+  it("omits an effort that is off", () => {
+    expect(buildComposerLabel(status({ reasoningEffortLabel: "off" }))).toBe("deepseek-flash · accept-edits");
+    expect(buildComposerLabel(status({ effort: "none" }))).toBe("deepseek-flash · accept-edits");
+    expect(buildComposerLabel(status({ reasoningMode: "off" }))).toBe("deepseek-flash · accept-edits");
+  });
+
+  it("shows a configured effort that folds to off on the wire", () => {
+    expect(buildComposerLabel(status({ reasoningEffortLabel: "minimal->off" })))
+      .toBe("deepseek-flash · minimal→off · accept-edits");
+  });
+
+  it("reads Host settings and leaves out what the Host defaults", () => {
+    expect(buildComposerLabel(status({ hostSettings: { effort: "medium", permissionMode: "plan" } })))
+      .toBe("deepseek-flash · medium · plan");
+    expect(buildComposerLabel(status({ model: "—", hostSettings: {} }))).toBe("");
+  });
+});
+
+describe("buildRunMeter", () => {
+  it("shows tokens sent and received", () => {
+    expect(buildRunMeter(status({ tokenUsage: { input: 39_530, output: 1_337, total: 40_867 } }))).toBe("↑40k ↓1.3k");
+  });
+
+  it("shows managed round and work budget", () => {
+    expect(buildRunMeter(status({
+      managedPhase: "worker", managedHarnessProfile: "H1", managedRound: 2, managedMaxRounds: 4,
+      managedGlobalWorkBudget: 12, managedBudgetUsage: 4,
+    }))).toBe("Round 2/4 · Work 4/12");
+  });
+
+  it("hides the first round and routing phases", () => {
+    expect(buildRunMeter(status({ managedHarnessProfile: "H1", managedRound: 1, managedMaxRounds: 4 }))).toBeUndefined();
+    expect(buildRunMeter(status({
+      managedPhase: "routing", managedHarnessProfile: "H1", managedGlobalWorkBudget: 12, managedBudgetUsage: 4,
+    }))).toBeUndefined();
+  });
+});
+
+describe("buildHintKeys", () => {
+  const bindings: Record<string, string> = {
+    submitInput: "enter", toggleTranscriptMode: "Ctrl+O", showHelp: "?",
+    togglePermissionMode: "Shift+tab", interrupt: "Ctrl+C or escape",
+  };
+  const binding = (id: string) => bindings[id];
+
+  it("offers send, transcript and shortcuts when idle", () => {
+    expect(buildHintKeys({ running: false, binding })).toEqual([
+      { key: "Enter", label: "send" },
+      { key: "Ctrl+O", label: "transcript" },
+      { key: "?", label: "shortcuts" },
+    ]);
+  });
+
+  it("offers queue, mode, stop and transcript while running", () => {
+    expect(buildHintKeys({ running: true, binding })).toEqual([
+      { key: "Enter", label: "queue" },
+      { key: "Shift+Tab", label: "mode" },
+      { key: "Ctrl+C", label: "stop" },
+      { key: "Ctrl+O", label: "transcript" },
+    ]);
+  });
+
+  it("leaves out a key the user unbound", () => {
+    expect(buildHintKeys({ running: false, binding: (id) => id === "showHelp" ? undefined : bindings[id] }))
+      .not.toContainEqual(expect.objectContaining({ label: "shortcuts" }));
+  });
+});
+
+describe("tildePath", () => {
+  it("shortens paths under home", () => {
+    expect(tildePath("/home/me/x/tank", "/home/me")).toBe("~/x/tank");
+    expect(tildePath("C:\\Users\\me\\x", "C:\\Users\\me")).toBe("~\\x");
+    expect(tildePath("/home/me", "/home/me")).toBe("~");
+  });
+
+  it("matches a Windows home across separators and case", () => {
+    expect(tildePath("C:/Users/Me/x/tank", "C:\\Users\\me")).toBe("~/x/tank");
+    expect(tildePath("C:\\Users\\me\\x", "C:\\Users\\me\\")).toBe("~\\x");
+  });
+
+  it("keeps other paths and look-alike prefixes", () => {
+    expect(tildePath("/srv/app", "/home/me")).toBe("/srv/app");
+    expect(tildePath("/home/meadow", "/home/me")).toBe("/home/meadow");
+  });
+});

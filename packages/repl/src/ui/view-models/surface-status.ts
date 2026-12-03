@@ -1,17 +1,5 @@
-import { ToolCallStatus } from "../types.js";
-import type { StatusBarProps } from "../types.js";
+import type { ShellStatus } from "../types.js";
 import type { ClientSessionActivity } from "@kodax-ai/coding/client-contract";
-
-export interface SurfaceStatusStreamingState {
-  isThinking: boolean;
-  thinkingCharCount: number;
-  currentTool?: string;
-  activeToolCalls: Array<{ status: ToolCallStatus }>;
-  toolInputCharCount: number;
-  toolInputContent: string;
-  currentIteration?: number;
-  isCompacting: boolean;
-}
 
 export interface SurfaceStatusContextUsage {
   currentTokens: number;
@@ -26,32 +14,23 @@ export interface SurfaceStatusContextUsage {
 }
 
 export interface SurfaceStatusManagedState {
-  phase?: StatusBarProps["managedPhase"];
+  phase?: ShellStatus["managedPhase"];
   harnessProfile?: string;
-  workerTitle?: string;
   round?: number;
   maxRounds?: number;
   globalWorkBudget?: number;
   budgetUsage?: number;
-  budgetApprovalRequired?: boolean;
 }
 
-export interface BuildSurfaceStatusBarPropsOptions {
-  hostSettings?: StatusBarProps['hostSettings'];
-  sessionId: string;
-  permissionMode: StatusBarProps["permissionMode"];
-  agentMode: StatusBarProps["agentMode"];
-  workMode?: StatusBarProps['workMode'];
-  provider: string;
+export interface BuildShellStatusOptions {
+  hostSettings?: ShellStatus['hostSettings'];
+  permissionMode: ShellStatus["permissionMode"];
   model: string;
   thinking?: boolean;
-  reasoningMode?: StatusBarProps["reasoningMode"];
+  reasoningMode?: ShellStatus["reasoningMode"];
   effort?: string;
   reasoningEffortLabel?: string;
-  reasoningCapability?: string;
   isTranscriptMode: boolean;
-  streamingState: SurfaceStatusStreamingState;
-  maxIter?: number;
   contextUsage?: SurfaceStatusContextUsage;
   isLoading: boolean;
   managedState?: SurfaceStatusManagedState;
@@ -59,9 +38,9 @@ export interface BuildSurfaceStatusBarPropsOptions {
   parentContextTokens?: number;
 }
 
-export function buildSurfaceStatusBarProps(
-  options: BuildSurfaceStatusBarPropsOptions,
-): StatusBarProps {
+export function buildShellStatus(
+  options: BuildShellStatusOptions,
+): ShellStatus {
   const activity = options.clientActivity;
   const parentTokens = activity?.parentContextTokens
     ?? (activity?.context?.scope === 'parent' ? activity.context.tokenCount : undefined)
@@ -92,52 +71,27 @@ export function buildSurfaceStatusBarProps(
   const managedState: SurfaceStatusManagedState | undefined = managed ? {
     phase: phase === 'starting' || phase === 'routing' || phase === 'preflight' || phase === 'round'
       || phase === 'worker' || phase === 'upgrade' || phase === 'verifying' || phase === 'completed' ? phase : undefined,
-    workerTitle: managed.workerTitle, round: managed.round, maxRounds: managed.maximumRounds,
-    harnessProfile: managed.harnessProfile, globalWorkBudget: managed.globalWorkBudget,
-    budgetUsage: managed.budgetUsage, budgetApprovalRequired: managed.budgetApprovalRequired,
+    round: managed.round, maxRounds: managed.maximumRounds, harnessProfile: managed.harnessProfile,
+    globalWorkBudget: managed.globalWorkBudget, budgetUsage: managed.budgetUsage,
   } : options.managedState;
+  const live = options.isLoading ? managedState : undefined;
   return {
-    sessionId: options.sessionId,
     hostSettings: options.hostSettings,
     permissionMode: options.permissionMode,
-    agentMode: options.agentMode,
-    workMode: options.workMode,
-    provider: options.provider,
     model: options.model,
-    currentTool: options.streamingState.currentTool,
-    activeToolCount: options.streamingState.activeToolCalls.filter(
-      (tool) => tool.status === ToolCallStatus.Executing,
-    ).length,
     thinking: options.thinking,
     reasoningMode: options.reasoningMode,
     effort: options.effort,
     reasoningEffortLabel: options.reasoningEffortLabel,
-    reasoningCapability: options.reasoningCapability,
-    isThinkingActive: options.streamingState.isThinking,
-    thinkingCharCount: options.streamingState.thinkingCharCount,
-    toolInputCharCount: options.isTranscriptMode
-      ? options.streamingState.toolInputCharCount
-      : 0,
-    toolInputContent: options.isTranscriptMode
-      ? options.streamingState.toolInputContent
-      : "",
-    currentIteration: liveActivity?.iteration?.current ?? options.streamingState.currentIteration,
-    maxIter: liveActivity?.iteration?.maximum ?? options.maxIter,
     contextUsage: contextUsage && currentTokens !== undefined ? { ...contextUsage, currentTokens } : contextUsage,
     contextTokens: !hasMatchingBudget && currentTokens !== undefined ? { currentTokens, scope } : undefined,
     tokenUsage: activity?.usage ? { input: activity.usage.inputTokens,
       output: activity.usage.outputTokens, total: activity.usage.totalTokens } : undefined,
-    isCompacting: liveActivity?.compacting ?? options.streamingState.isCompacting,
-    showBusyStatus: false,
-    managedPhase: options.isLoading ? managedState?.phase : undefined,
-    managedHarnessProfile: options.isLoading ? managedState?.harnessProfile : undefined,
-    managedWorkerTitle: options.isLoading ? managedState?.workerTitle : undefined,
-    managedRound: options.isLoading ? managedState?.round : undefined,
-    managedMaxRounds: options.isLoading ? managedState?.maxRounds : undefined,
-    managedGlobalWorkBudget: options.isLoading ? managedState?.globalWorkBudget : undefined,
-    managedBudgetUsage: options.isLoading ? managedState?.budgetUsage : undefined,
-    managedBudgetApprovalRequired: options.isLoading
-      ? managedState?.budgetApprovalRequired
-      : undefined,
+    managedPhase: live?.phase,
+    managedHarnessProfile: live?.harnessProfile,
+    managedRound: live?.round,
+    managedMaxRounds: live?.maxRounds,
+    managedGlobalWorkBudget: live?.globalWorkBudget,
+    managedBudgetUsage: live?.budgetUsage,
   };
 }

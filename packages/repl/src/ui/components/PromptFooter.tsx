@@ -80,11 +80,14 @@ export interface PromptFooterProps {
    * §"挂载点".
    */
   todoSurface?: React.ReactNode;
+  /** Right-aligned note just above the composer, e.g. how close auto-compaction is. */
+  compactionNote?: React.ReactNode;
   composer: React.ReactNode;
+  /** Key hints directly under the composer. */
+  hintLine?: React.ReactNode;
   inlineSuggestions?: React.ReactNode;
   helpSurface?: React.ReactNode;
   taskBar?: React.ReactNode;
-  statusLine?: React.ReactNode;
   inlineDialogs?: React.ReactNode;
 }
 
@@ -97,11 +100,12 @@ export const PromptFooter: React.FC<PromptFooterProps> = ({
   inlineNotices,
   activityBar,
   todoSurface,
+  compactionNote,
   composer,
+  hintLine,
   inlineSuggestions,
   helpSurface,
   taskBar,
-  statusLine,
   inlineDialogs,
 }) => {
   return (
@@ -118,12 +122,13 @@ export const PromptFooter: React.FC<PromptFooterProps> = ({
       {inlineNotices}
       {activityBar}
       {todoSurface}
+      {compactionNote}
       {composer}
+      {hintLine}
       {inlineSuggestions}
       {inlineDialogs}
       {helpSurface}
       {taskBar}
-      {statusLine}
     </Box>
   );
 };

@@ -1,12 +1,8 @@
 /**
  * KodaX UI - Ink-based Terminal UI Component Library - Ink-based 终端 UI 组件库
  *
- * Provides multiline input, message list, status bar and other components - 提供多行输入、消息列表、状态栏等组件
+ * Provides the Ink REPL, multiline input and other components - 提供 Ink REPL、多行输入等组件
  */
-
-// Root component - 根组件
-export { App, SimpleApp } from "./App.js";
-export type { AppHandle } from "./App.js";
 
 // Ink REPL adapter - Ink REPL 适配器
 export { runInkInteractiveMode } from "./InkREPL.js";

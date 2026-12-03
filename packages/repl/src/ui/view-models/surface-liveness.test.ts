@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ToolCallStatus } from "../types.js";
 import {
+  buildBusyStatusText,
   buildPromptActivityText,
   buildPromptActivityViewModel,
   buildPromptPlaceholderText,
+  formatStreamingActivity,
   shouldRenderPromptActivityInFooter,
 } from "./surface-liveness.js";
 import { setLocale } from "../../common/i18n.js";
@@ -256,5 +258,24 @@ describe("surface-liveness", () => {
       isLoading: false,
       canQueueFollowUps: false,
     })).toBe("Type a message...");
+  });
+});
+
+describe("streaming progress units", () => {
+  it("marks legacy character-only progress as an approximate token estimate", () => {
+    expect(buildBusyStatusText({ isThinkingActive: true, thinkingCharCount: 8 })).toBe("Thinking (~2 tokens)");
+  });
+  it("uses the Host token estimate rather than relabeling characters", () => {
+    expect(formatStreamingActivity({ kind: "tool-input", providerRequestId: "request",
+      toolName: "spawn_agent", callId: "call", charCount: 2169, estimatedTokenCount: 731 }))
+      .toBe("Receiving spawn_agent (~731 tokens)");
+  });
+  it("does not invent tokens from an older Host or an anonymous call", () => {
+    expect(formatStreamingActivity({ kind: "tool-input", providerRequestId: "request",
+      toolName: "spawn_agent", callId: "call", charCount: 2169 })).toBe("Receiving spawn_agent");
+  });
+  it("uses the same compact token format for thinking and arguments", () => {
+    expect(formatStreamingActivity({ kind: "thinking", providerRequestId: "request",
+      itemId: "thought", charCount: 8000, estimatedTokenCount: 2000 })).toBe("Thinking (~2.0k tokens)");
   });
 });

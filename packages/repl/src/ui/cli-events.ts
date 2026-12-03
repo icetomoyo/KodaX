@@ -10,7 +10,7 @@ import type { KodaXEvents, KodaXActivityEventMeta } from '@kodax-ai/coding';
 import { buildToolConfirmationDisplay } from '../common/tool-confirmation.js';
 import type { ConfirmResult } from '../permission/types.js';
 import { estimateOutputTokens } from '../common/streaming-token-estimate.js';
-import { formatTokenCount } from './view-models/status-bar.js';
+import { formatTokenCount } from '../common/token-format.js';
 
 // ============== Spinner Animation - Spinner 动画 ==============
 

@@ -77,9 +77,8 @@ export function canonicalizePermissionMode(mode: PermissionMode): CanonicalPermi
  *   - `full-access`      → `Full Access`
  *   - `auto-in-project`  → `Auto` (compatibility input only)
  *
- * Single source of truth for command output, startup summaries, and the live
- * Ink status-bar view-model. The former write-only readline StatusBar was
- * removed; Classic continues to use the same display helper in text surfaces.
+ * Single source of truth for command output and startup summaries; Classic
+ * uses the same helper in its text surfaces.
  */
 export function permissionModeDisplayName(mode: PermissionMode): string {
   switch (mode) {

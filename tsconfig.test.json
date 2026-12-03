@@ -117,7 +117,6 @@
     "packages/repl/src/ui/utils/restore-history.test.ts",
     "packages/repl/src/ui/utils/transcript-layout.test.ts",
     "packages/repl/src/ui/utils/transcript-window-geometry.test.ts",
-    "packages/repl/src/ui/view-models/surface-status.test.ts",
     "tests/ui/KeypressContext.test.ts",
     "tests/ui/MessageList.test.tsx",
     "tests/ui/StreamingContext.test.ts"

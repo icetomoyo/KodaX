@@ -7,7 +7,7 @@
  * lifecycle lines per stage. The first (baseline) view only primes the
  * tracking so restored history does not reprint.
  */
-import { formatStreamingActivity } from '../ui/view-models/status-bar.js';
+import { formatStreamingActivity } from '../ui/view-models/surface-liveness.js';
 import type {
   ClientSessionView,
   ClientViewItem,

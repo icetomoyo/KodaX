@@ -99,7 +99,7 @@ function TestApp({
     inputText: "",
     suggestionsReserved: false,
     showHelp: false,
-    statusBarText: STATUS,
+    statusRows: 1,
     activitySummary: running ? activityText : undefined,
     activityBarVisible: running,
     workflowSurfaceRows: workflowRows,
@@ -133,7 +133,7 @@ function TestApp({
           width={columns}
         />
       )}
-      statusLine={<Box><Text>{STATUS}</Text></Box>}
+      hintLine={<Box><Text>{STATUS}</Text></Box>}
     />
   );
 

@@ -69,3 +69,23 @@ By hand, with a model that thinks:
 2. Ctrl+O, select the line, press V: the reasoning shows under it in dim italics. Show-all expands
    every thinking line.
 3. After the Host restarts, earlier thinking reads `› Thought` without a time.
+
+## Shell chrome
+
+In the capture, `welcome` has no top bar and no key line. From `run` on:
+
+- Fullscreen's first row reads the Session title (when the Host has one), `│`, the working directory
+  with `~` for home, and the context used out of the window at the right, such as `41k / 1.0M`.
+  A live worker's count reads `worker 9.0k / 32k`.
+- The composer is a rounded box. Its bottom border ends in `model · effort · mode`, with an effort of
+  off left out.
+- The line under it reads `Enter:send │ Ctrl+O:transcript │ ?:shortcuts` when idle and
+  `Enter:queue │ Shift+Tab:mode │ Ctrl+C:stop │ Ctrl+O:transcript` during the Run. Inline has no
+  top bar, so the context count sits at the right end of this line.
+- No status bar row is left below the composer.
+
+By hand:
+
+1. Press `?`: the last section names `provider/model` and `session <id>`, then `/status for the rest`.
+2. In a long Session, once the context passes 80% of the auto-compaction trigger, a dim
+   `N% until auto-compact` note sits right-aligned above the composer; at 0% it turns yellow.

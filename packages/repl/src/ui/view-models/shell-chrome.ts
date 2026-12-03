@@ -1,0 +1,146 @@
+/**
+ * Shell chrome view-models (FEATURE_324 U06): what the top bar, the hint line
+ * under the composer, the composer's corner label and the compaction note show.
+ * Pure functions over `ShellStatus`; the components in `ShellChrome.tsx` draw them.
+ */
+import type { ShellStatus } from "../types.js";
+import { resolveCompactionThresholdTokens } from "../../common/compaction-display.js";
+
+/** The compaction note appears once usage reaches this share of the trigger. */
+const COMPACTION_NOTE_FROM = 0.8;
+
+/** `950`, `9.5k`, `41k`, `1.0M` — whole thousands once the decimal stops mattering. */
+export function formatShellTokens(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 10_000) return `${Math.round(count / 1000)}k`;
+  if (count >= 1000) return `${(count / 1000).toFixed(1)}k`;
+  return String(count);
+}
+
+export interface ContextUsageView {
+  current: string;
+  /** Absent when no budget matches the scope the tokens belong to. */
+  window?: string;
+  /** The tokens are a live worker's, in its own window. */
+  worker: boolean;
+}
+
+export function buildContextUsageView(
+  status: Pick<ShellStatus, "contextUsage" | "contextTokens">,
+): ContextUsageView | undefined {
+  const usage = status.contextUsage;
+  if (usage && usage.contextWindow > 0) {
+    return {
+      current: formatShellTokens(usage.currentTokens),
+      window: formatShellTokens(usage.contextWindow),
+      worker: usage.scope === "worker",
+    };
+  }
+  const tokens = status.contextTokens;
+  return tokens ? { current: formatShellTokens(tokens.currentTokens), worker: tokens.scope === "worker" } : undefined;
+}
+
+/** "N% until auto-compact", from 80% of the trigger on; the trigger is a share of the window. */
+export function buildCompactionNote(status: Pick<ShellStatus, "contextUsage">): string | undefined {
+  const usage = status.contextUsage;
+  if (!usage || usage.contextWindow <= 0) return undefined;
+  const trigger = usage.effectiveTriggerTokens ?? resolveCompactionThresholdTokens(
+    usage.contextWindow, usage.triggerPercent, usage.reservedResponseTokens, usage.triggerTokens);
+  if (trigger <= 0 || usage.currentTokens < trigger * COMPACTION_NOTE_FROM) return undefined;
+  const left = Math.max(0, Math.round(((trigger - usage.currentTokens) / trigger) * 100));
+  return `${left}% until auto-compact`;
+}
+
+const LEGACY_REASONING_EFFORT: Record<string, string> = {
+  auto: "auto", balanced: "medium", quick: "low", deep: "high", off: "off",
+};
+
+function hostEffort(settings: NonNullable<ShellStatus["hostSettings"]>): string | undefined {
+  if (settings.effort) return settings.effort === "none" ? "off" : settings.effort;
+  if (settings.reasoningMode !== undefined) return LEGACY_REASONING_EFFORT[settings.reasoningMode] ?? settings.reasoningMode;
+  if (settings.thinking === undefined) return undefined;
+  return settings.thinking ? "on" : "off";
+}
+
+function localEffort(status: ShellStatus): string {
+  if (status.reasoningEffortLabel) return status.reasoningEffortLabel;
+  if (status.effort) return status.effort === "none" ? "off" : status.effort;
+  const mode = status.reasoningMode ?? (status.thinking ? "auto" : "off");
+  return LEGACY_REASONING_EFFORT[mode] ?? mode;
+}
+
+/** `model · effort · permission mode` for the composer's bottom border; Host defaults are left out. */
+export function buildComposerLabel(status: ShellStatus): string {
+  const settings = status.hostSettings;
+  const effort = settings ? hostEffort(settings) : localEffort(status);
+  const mode = settings ? settings.permissionMode : status.permissionMode;
+  return [
+    status.model === "—" ? undefined : status.model,
+    effort === "off" ? undefined : effort?.replace("->", "→"),
+    mode,
+  ].filter((part): part is string => Boolean(part)).join(" · ");
+}
+
+/** Right end of the activity line: managed round and work budget, then tokens sent and received. */
+export function buildRunMeter(status: ShellStatus): string | undefined {
+  const parts: string[] = [];
+  const managed = status.managedHarnessProfile
+    && status.managedPhase !== "routing" && status.managedPhase !== "preflight";
+  if (managed && status.managedRound && status.managedMaxRounds && status.managedRound > 1) {
+    parts.push(`Round ${status.managedRound}/${status.managedMaxRounds}`);
+  }
+  if (managed && status.managedGlobalWorkBudget && typeof status.managedBudgetUsage === "number") {
+    parts.push(`Work ${status.managedBudgetUsage}/${status.managedGlobalWorkBudget}`);
+  }
+  if (status.tokenUsage) {
+    parts.push(`↑${formatShellTokens(status.tokenUsage.input)} ↓${formatShellTokens(status.tokenUsage.output)}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
+export interface HintKey {
+  key: string;
+  label: string;
+}
+
+const IDLE_HINTS = [["submitInput", "send"], ["toggleTranscriptMode", "transcript"], ["showHelp", "shortcuts"]] as const;
+const RUNNING_HINTS = [
+  ["submitInput", "queue"], ["togglePermissionMode", "mode"], ["interrupt", "stop"], ["toggleTranscriptMode", "transcript"],
+] as const;
+
+/** `enter` → `Enter`, `Shift+tab` → `Shift+Tab`; only the first of several bindings. */
+function displayKey(binding: string): string {
+  const first = binding.split(" or ")[0] ?? binding;
+  return first.split("+").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join("+");
+}
+
+/**
+ * Keys the hint line offers. `binding` resolves an action to the user's current
+ * binding, so a rebound key shows as rebound and an unbound one is left out.
+ */
+export function buildHintKeys(options: {
+  running: boolean;
+  binding: (id: (typeof RUNNING_HINTS)[number][0] | (typeof IDLE_HINTS)[number][0]) => string | undefined;
+}): HintKey[] {
+  return (options.running ? RUNNING_HINTS : IDLE_HINTS).flatMap(([id, label]) => {
+    const binding = options.binding(id);
+    return binding ? [{ key: displayKey(binding), label }] : [];
+  });
+}
+
+/**
+ * `~/x/tank` for a path under home; other paths unchanged. Separators may
+ * differ between the two (`C:/Users/me` vs `C:\Users\me`), and a Windows
+ * drive path compares without case.
+ */
+export function tildePath(path: string, home: string): string {
+  const slash = (value: string) => value.replace(/\\/g, "/");
+  const root = slash(home).replace(/\/+$/, "");
+  if (!root) return path;
+  const windows = /^[a-z]:/i.test(root);
+  const head = slash(path).slice(0, root.length);
+  if (windows ? head.toLowerCase() !== root.toLowerCase() : head !== root) return path;
+  const rest = path.slice(root.length);
+  if (rest === "") return "~";
+  return rest.startsWith("/") || rest.startsWith("\\") ? `~${rest}` : path;
+}

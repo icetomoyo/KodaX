@@ -1,94 +1,78 @@
 import { describe, expect, it } from "vitest";
-import { ToolCallStatus } from "../types.js";
-import { getStatusBarText } from "./status-bar.js";
-import {
-  buildSurfaceStatusBarProps,
-} from "./surface-status.js";
+import { buildShellStatus, type BuildShellStatusOptions } from "./surface-status.js";
+import { buildContextUsageView, buildRunMeter } from "./shell-chrome.js";
 
-describe("surface-status", () => {
-  it("renders Host parent context, usage and iteration instead of disconnected local counters", () => {
-    const options = {
-      sessionId: "s1", permissionMode: "accept-edits" as const, agentMode: "ama" as const,
-      provider: "zhipu-coding", model: "glm-5.3-flash", isTranscriptMode: false, isLoading: true,
-      streamingState: { isThinking: false, thinkingCharCount: 0, activeToolCalls: [],
-        toolInputCharCount: 0, toolInputContent: "", currentIteration: 0, isCompacting: false },
-      maxIter: 20, parentContextTokens: 700, contextUsage: { currentTokens: 0, contextWindow: 1_000_000, triggerPercent: 75 },
-      clientActivity: { runId: "run", parentContextTokens: 12000,
-        context: { tokenCount: 900, tokenSource: "api" as const, scope: "worker" as const },
-        iteration: { current: 3, maximum: 7 }, compacting: true,
-        usage: { inputTokens: 11000, outputTokens: 1000, totalTokens: 12000 },
-        managedTask: { phase: "worker", workerTitle: "Scout", round: 2, maximumRounds: 4 } },
-    };
-    const props = buildSurfaceStatusBarProps(options);
-    expect(props.contextUsage).toBeUndefined();
-    expect(props.contextTokens).toEqual({ currentTokens: 900, scope: 'worker' });
-    expect(props).toMatchObject({ currentIteration: 3, maxIter: 7, isCompacting: true,
-      managedPhase: "worker", managedWorkerTitle: "Scout", managedRound: 2, managedMaxRounds: 4 });
-    const text = getStatusBarText(props);
-    expect(text).toContain("worker ctx 900");
-    expect(text).not.toContain("900/1.0M");
-    const workerBudget = buildSurfaceStatusBarProps({ ...options, clientActivity: {
-      ...options.clientActivity, contextBudget: { scope: 'worker', provider: 'worker-provider', model: 'worker-model',
-        contextWindow: 32_000, reservedResponseTokens: 4000, reservedMemoryTokens: 0,
-        compaction: { enabled: true, triggerPercent: 75, triggerTokens: 24_000, physicalCapacityTokens: 27_000 } },
-    } });
-    expect(workerBudget.contextUsage).toMatchObject({ currentTokens: 900, contextWindow: 32_000, effectiveTriggerTokens: 24_000 });
-    expect(text).toContain("11000→1000 (12000)");
-    const frozen = buildSurfaceStatusBarProps({ ...options, isTranscriptMode: true });
-    expect(frozen.currentIteration).toBe(0);
-    expect(frozen.isCompacting).toBe(false);
-    const childOnly = buildSurfaceStatusBarProps({ ...options,
-      clientActivity: { runId: "run", context: options.clientActivity.context } });
-    expect(childOnly.contextUsage).toBeUndefined();
-    const parentOnly = buildSurfaceStatusBarProps({ ...options,
-      clientActivity: { runId: "run", context: { tokenCount: 600, tokenSource: "estimate", scope: "parent" } } });
-    expect(parentOnly.contextUsage?.currentTokens).toBe(600);
-    expect(parentOnly.maxIter).toBe(20);
-    const finished = buildSurfaceStatusBarProps({ ...options, agentMode: 'ama', isLoading: false });
-    expect(finished.contextUsage?.currentTokens).toBe(700);
-    expect(finished.managedPhase).toBeUndefined();
-    const fresh = buildSurfaceStatusBarProps({ ...options, clientActivity: undefined });
-    expect(fresh.contextUsage?.currentTokens).toBe(700);
-    const budget = buildSurfaceStatusBarProps({ ...options, agentMode: 'ama',
-      clientActivity: { ...options.clientActivity, managedTask: { ...options.clientActivity.managedTask,
-        harnessProfile: 'H0_DIRECT', globalWorkBudget: 12, budgetUsage: 4, budgetApprovalRequired: true } } });
-    expect(budget).toMatchObject({ managedHarnessProfile: 'H0_DIRECT', managedGlobalWorkBudget: 12,
-      managedBudgetUsage: 4, managedBudgetApprovalRequired: true });
-    expect(getStatusBarText(budget)).toContain('Work 4/12');
+const workerActivity = {
+  runId: "run", parentContextTokens: 12000,
+  context: { tokenCount: 900, tokenSource: "api" as const, scope: "worker" as const },
+  iteration: { current: 3, maximum: 7 }, compacting: true,
+  usage: { inputTokens: 11000, outputTokens: 1000, totalTokens: 12000 },
+  managedTask: { phase: "worker", workerTitle: "Scout", round: 2, maximumRounds: 4 },
+};
+
+const workerBudget = {
+  scope: "worker" as const, provider: "worker-provider", model: "worker-model",
+  contextWindow: 32_000, reservedResponseTokens: 4000, reservedMemoryTokens: 0,
+  compaction: { enabled: true as const, triggerPercent: 75, triggerTokens: 24_000, physicalCapacityTokens: 27_000 },
+};
+
+const running = (overrides: Partial<BuildShellStatusOptions> = {}): BuildShellStatusOptions => ({
+  permissionMode: "accept-edits", model: "glm-5.3-flash", isTranscriptMode: false, isLoading: true,
+  parentContextTokens: 700, contextUsage: { currentTokens: 0, contextWindow: 1_000_000, triggerPercent: 75 },
+  clientActivity: workerActivity,
+  ...overrides,
+});
+
+describe("buildShellStatus", () => {
+  it("shows a live worker's tokens without the parent window", () => {
+    const status = buildShellStatus(running());
+    expect(status.contextUsage).toBeUndefined();
+    expect(status.contextTokens).toEqual({ currentTokens: 900, scope: "worker" });
+    expect(buildContextUsageView(status)).toEqual({ current: "900", worker: true });
   });
-  it("builds status bar props without prompt-only busy duplication", () => {
-    const props = buildSurfaceStatusBarProps({
-      sessionId: "s1",
-      permissionMode: "plan",
-      agentMode: "ama",
-      provider: "openai",
-      model: "gpt-5.4",
-      thinking: true,
-      reasoningMode: "auto",
-      reasoningCapability: "B",
-      isTranscriptMode: false,
-      streamingState: {
-        isThinking: true,
-        thinkingCharCount: 18,
-        currentTool: "read_file",
-        activeToolCalls: [{ status: ToolCallStatus.Executing }],
-        toolInputCharCount: 20,
-        toolInputContent: "path",
-        currentIteration: 2,
-        isCompacting: false,
-      },
-      maxIter: 8,
-      isLoading: true,
-      managedState: {
-        phase: "worker",
-        workerTitle: "Scout",
-      },
-    });
 
-    expect(props.activeToolCount).toBe(1);
-    expect(props.toolInputCharCount).toBe(0);
-    expect(props.showBusyStatus).toBe(false);
-    expect(props.managedWorkerTitle).toBe("Scout");
+  it("measures a live worker against its own budget", () => {
+    const status = buildShellStatus(running({ clientActivity: { ...workerActivity, contextBudget: workerBudget } }));
+    expect(status.contextUsage).toMatchObject({
+      scope: "worker", currentTokens: 900, contextWindow: 32_000, effectiveTriggerTokens: 24_000,
+    });
+  });
+
+  it("measures parent tokens against a parent budget", () => {
+    const status = buildShellStatus(running({ clientActivity: {
+      ...workerActivity, context: { tokenCount: 600, tokenSource: "estimate", scope: "parent" },
+      contextBudget: { ...workerBudget, scope: "parent" },
+    } }));
+    expect(status.contextUsage).toMatchObject({ scope: "parent", currentTokens: 600 });
+  });
+
+  it("falls back to the local parent window when the worker sent no context", () => {
+    expect(buildShellStatus(running({ clientActivity: { runId: "run", context: workerActivity.context } })).contextUsage)
+      .toBeUndefined();
+    const parentOnly = buildShellStatus(running({ clientActivity: {
+      runId: "run", context: { tokenCount: 600, tokenSource: "estimate", scope: "parent" },
+    } }));
+    expect(parentOnly.contextUsage?.currentTokens).toBe(600);
+  });
+
+  it("carries managed round and work budget only while running", () => {
+    const budget = buildShellStatus(running({ clientActivity: { ...workerActivity, managedTask: {
+      ...workerActivity.managedTask, harnessProfile: "H0_DIRECT", globalWorkBudget: 12, budgetUsage: 4,
+    } } }));
+    expect(budget).toMatchObject({ managedPhase: "worker", managedRound: 2, managedMaxRounds: 4,
+      managedHarnessProfile: "H0_DIRECT", managedGlobalWorkBudget: 12, managedBudgetUsage: 4 });
+    expect(buildRunMeter(budget)).toBe("Round 2/4 · Work 4/12 · ↑11k ↓1.0k");
+    const finished = buildShellStatus(running({ isLoading: false }));
+    expect(finished.managedPhase).toBeUndefined();
+    expect(finished.contextUsage?.currentTokens).toBe(700);
+  });
+
+  it("leaves managed progress out of the transcript view", () => {
+    expect(buildShellStatus(running({ isTranscriptMode: true })).managedRound).toBeUndefined();
+  });
+
+  it("keeps the dialog estimate for a fresh session", () => {
+    expect(buildShellStatus(running({ clientActivity: undefined })).contextUsage?.currentTokens).toBe(700);
   });
 });
 
@@ -96,51 +80,33 @@ describe("surface-status", () => {
 // parentContextTokens (worker-scoped iteration ends), so the idle cell used
 // to fall through to the dialog-only estimate and understate the real
 // LLM-facing context. The last API-known reading must win at idle.
-it("shows the last API-known context at idle when the parent dialog has no token truth", () => {
-  const base = {
-    sessionId: "s1", permissionMode: "accept-edits" as const, agentMode: "ama" as const,
-    provider: "deepseek", model: "deepseek-flash", isTranscriptMode: false, isLoading: false,
-    streamingState: { isThinking: false, thinkingCharCount: 0, activeToolCalls: [],
-      toolInputCharCount: 0, toolInputContent: "", currentIteration: 0, isCompacting: false },
+describe("idle context", () => {
+  const idle = (overrides: Partial<BuildShellStatusOptions> = {}): BuildShellStatusOptions => ({
+    permissionMode: "accept-edits", model: "deepseek-flash", isTranscriptMode: false, isLoading: false,
     contextUsage: { currentTokens: 10200, contextWindow: 1_000_000, triggerPercent: 75 },
     clientActivity: { runId: "run",
-      context: { tokenCount: 40867, tokenSource: "api" as const, scope: "worker" as const },
+      context: { tokenCount: 40867, tokenSource: "api", scope: "worker" },
       usage: { inputTokens: 39530, outputTokens: 1337, totalTokens: 40867 } },
-  };
-  const props = buildSurfaceStatusBarProps(base);
-  expect(props.contextUsage?.currentTokens).toBe(40867);
-  // Nothing is running at idle, so the cell carries no scope label.
-  expect(props.contextUsage?.scope).toBeUndefined();
-  expect(props.tokenUsage).toEqual({ input: 39530, output: 1337, total: 40867 });
-  // usage-only truth also beats the dialog estimate
-  const usageOnly = buildSurfaceStatusBarProps({ ...base,
-    clientActivity: { runId: "run", usage: { inputTokens: 39530, outputTokens: 1337, totalTokens: 40867 } } });
-  expect(usageOnly.contextUsage?.currentTokens).toBe(40867);
-  // parent truth keeps precedence over a later worker reading
-  const parentWins = buildSurfaceStatusBarProps({ ...base,
-    clientActivity: { ...base.clientActivity, parentContextTokens: 50000 } });
-  expect(parentWins.contextUsage?.currentTokens).toBe(50000);
-  // fresh session without any truth keeps the dialog estimate
-  const fresh = buildSurfaceStatusBarProps({ ...base, clientActivity: undefined });
-  expect(fresh.contextUsage?.currentTokens).toBe(10200);
-});
+    ...overrides,
+  });
 
-it("carries the execution scope on host-budget context usage", () => {  const options = {
-    sessionId: "session", permissionMode: "accept-edits" as const, agentMode: "ama" as const,
-    provider: "p", model: "m", isTranscriptMode: false,
-    streamingState: { currentTool: undefined, activeToolCalls: [], isThinking: false,
-      thinkingCharCount: 0, toolInputCharCount: 0, toolInputContent: "", currentIteration: 1,
-      isCompacting: false, maxIter: 20 },
-    isLoading: true,
-    clientActivity: { runId: "run", context: { tokenCount: 900, tokenSource: "api" as const, scope: "worker" as const },
-      contextBudget: { scope: "worker", provider: "worker-provider", model: "worker-model",
-        contextWindow: 32_000, reservedResponseTokens: 4000, reservedMemoryTokens: 0,
-        compaction: { enabled: true, triggerPercent: 75, triggerTokens: 24_000, physicalCapacityTokens: 27_000 } } },
-  };
-  const workerBudget = buildSurfaceStatusBarProps(options);
-  expect(workerBudget.contextUsage).toMatchObject({ scope: "worker", currentTokens: 900 });
-  const parentLive = buildSurfaceStatusBarProps({ ...options, clientActivity: {
-    ...options.clientActivity, context: { tokenCount: 600, tokenSource: "estimate" as const, scope: "parent" as const },
-    contextBudget: { ...options.clientActivity.contextBudget, scope: "parent" } } });
-  expect(parentLive.contextUsage).toMatchObject({ scope: "parent", currentTokens: 600 });
+  it("shows the last API-known context when the parent dialog has no token truth", () => {
+    const status = buildShellStatus(idle());
+    expect(status.contextUsage?.currentTokens).toBe(40867);
+    // Nothing is running at idle, so the cell carries no scope label.
+    expect(status.contextUsage?.scope).toBeUndefined();
+    expect(status.tokenUsage).toEqual({ input: 39530, output: 1337, total: 40867 });
+  });
+
+  it("prefers usage-only truth over the dialog estimate", () => {
+    const status = buildShellStatus(idle({ clientActivity: { runId: "run",
+      usage: { inputTokens: 39530, outputTokens: 1337, totalTokens: 40867 } } }));
+    expect(status.contextUsage?.currentTokens).toBe(40867);
+  });
+
+  it("keeps parent truth ahead of a later worker reading", () => {
+    const status = buildShellStatus(idle({ clientActivity: { runId: "run", parentContextTokens: 50000,
+      context: { tokenCount: 40867, tokenSource: "api", scope: "worker" } } }));
+    expect(status.contextUsage?.currentTokens).toBe(50000);
+  });
 });

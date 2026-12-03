@@ -4,6 +4,8 @@ import {
   HELP_MENU_CHROME_ROWS,
   HELP_BAR_SPACER_ROWS,
   buildHelpMenuSections,
+  TEXT_INPUT_CHROME_COLUMNS,
+  type HelpMenuSection,
 } from "../constants/layout.js";
 
 export interface ViewportBudgetSelectRequest {
@@ -50,7 +52,10 @@ export interface ViewportBudgetOptions {
   suggestionsReserved: boolean;
   suggestionsMode?: ViewportBudgetSurfaceMode;
   showHelp: boolean;
-  statusBarText: string;
+  /** Sections the `?` page shows; the shortcut sections alone by default. */
+  helpSections?: readonly HelpMenuSection[];
+  /** Rows of the hint line and the compaction note around the composer. */
+  statusRows: number;
   confirmPrompt?: string;
   confirmInstruction?: string;
   uiRequest?: ViewportBudgetUIRequest | null;
@@ -141,7 +146,7 @@ export function calculateInputPromptRows(
   prompt = ">"
 ): number {
   const promptWidth = prompt.length + 1;
-  const availableWidth = Math.max(20, terminalWidth - promptWidth);
+  const availableWidth = Math.max(20, terminalWidth - TEXT_INPUT_CHROME_COLUMNS - promptWidth);
   const layout = calculateVisualLayout(
     inputText.length > 0 ? inputText.split("\n") : [""],
     availableWidth,
@@ -150,9 +155,7 @@ export function calculateInputPromptRows(
   );
 
   const contentRows = Math.max(1, layout.visualLines.length);
-  // TextInput renders a top divider, the content block, and a bottom divider.
-  // Prompt-specific outer padding is intentionally omitted so fullscreen bottom
-  // slots stay closer to Claude's fixed footer/input stack.
+  // TextInput renders a top border, the content block and a labelled bottom border.
   return contentRows + 2;
 }
 
@@ -173,7 +176,8 @@ export function calculateViewportBudget(options: ViewportBudgetOptions): Viewpor
     suggestionsReserved,
     suggestionsMode = "inline",
     showHelp,
-    statusBarText,
+    helpSections = buildHelpMenuSections(),
+    statusRows: statusRowsRaw,
     confirmPrompt,
     confirmInstruction,
     uiRequest,
@@ -233,7 +237,7 @@ export function calculateViewportBudget(options: ViewportBudgetOptions): Viewpor
     ? (
         HELP_BAR_SPACER_ROWS +
         HELP_MENU_CHROME_ROWS +
-        buildHelpMenuSections().reduce((sum, section) => (
+        helpSections.reduce((sum, section) => (
           sum +
           wrapLineCount(
             section.title,
@@ -247,7 +251,7 @@ export function calculateViewportBudget(options: ViewportBudgetOptions): Viewpor
       )
     : 0;
 
-  const statusRows = wrapLineCount(statusBarText, Math.max(1, terminalWidth - 2));
+  const statusRows = Math.max(0, Math.floor(statusRowsRaw));
 
   let confirmRows = 0;
   if (confirmPrompt && confirmInstruction) {

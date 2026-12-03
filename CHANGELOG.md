@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking
 
+- `@kodax-ai/kodax/repl` no longer exports `App`, `SimpleApp`, `AppHandle`,
+  `AppProps`, `AppState`, `StatusBar`, `SimpleStatusBar` and
+  `StatusBarProps`. Nothing in KodaX rendered them; build a terminal UI on
+  `runInkInteractiveMode` or on the v2 Host client instead.
 - `lease.register` refuses a host tool whose name a built-in or extension
   tool already has, with `invalid_params`. That tool won every call, so the
   lent one never ran. A later KodaX that adds a built-in with your tool's
@@ -287,6 +291,15 @@ All notable changes to this project will be documented in this file.
     output. Paths show relative to the working directory, and raw tool
     arguments are no longer printed.
   - Thinking shows as one `Thought for 2.1s` line.
+  - The status bar is gone. The composer is a rounded box whose bottom
+    border shows the model, effort and permission mode. A line under it
+    lists the keys that work now: send, transcript and shortcuts when idle;
+    queue, mode, stop and transcript during a Run. Fullscreen has a top bar
+    with the Session title, the working directory and the context used out
+    of the window; the inline screen shows that count at the end of the key
+    line. From 80% of the auto-compaction trigger, a note above the composer
+    counts down to it. The `?` page names the provider and Session id, and
+    `/status` shows the rest.
   - The colours follow the terminal: a light background gets the light
     palette, 16-colour terminals get greys that stay visible, and
     `NO_COLOR` turns colour off while keeping bold.

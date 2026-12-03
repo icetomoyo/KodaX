@@ -144,40 +144,6 @@ describe("Banner Utilities", () => {
   });
 });
 
-describe("Status Bar Display", () => {
-  /**
-   * Formats the status bar string
-   */
-  function formatStatusBar(
-    sessionId: string,
-    mode: string,
-    provider: string,
-    options?: { thinking?: boolean; auto?: boolean; plan?: boolean }
-  ): string {
-    let result = `Session: ${sessionId} | Mode: ${mode} | Provider: ${provider}`;
-    if (options?.thinking) result += " | Thinking";
-    if (options?.auto) result += " | Auto";
-    if (options?.plan) result += " | Plan";
-    return result;
-  }
-
-  it("should display full session ID in status bar", () => {
-    const sessionId = "20260220_143203";
-    const result = formatStatusBar(sessionId, "code", "minimax");
-    expect(result).toContain(sessionId);
-    expect(result).toBe("Session: 20260220_143203 | Mode: code | Provider: minimax");
-  });
-
-  it("should include mode flags in status bar", () => {
-    const result = formatStatusBar("session1", "ask", "anthropic", {
-      thinking: true,
-      auto: true,
-    });
-    expect(result).toContain("Thinking");
-    expect(result).toContain("Auto");
-  });
-});
-
 /**
  * Banner Stability Tests
  *

@@ -6,11 +6,8 @@ import type {
   ShortcutDefinition,
 } from "../shortcuts/types.js";
 
-export interface HelpBarSegment {
-  text: string;
-  color?: string;
-  bold?: boolean;
-}
+/** Columns the composer box takes around its text: two borders and one column of padding each side. */
+export const TEXT_INPUT_CHROME_COLUMNS = 4;
 
 export interface HelpMenuItem {
   id: string;
@@ -22,18 +19,6 @@ export interface HelpMenuSection {
   title: string;
   items: HelpMenuItem[];
 }
-
-const HELP_BAR_PINNED_SHORTCUTS: Array<{
-  id: ShortcutActionId;
-  label: string;
-  bold?: boolean;
-}> = [
-  { id: "showHelp", label: "toggle help", bold: true },
-  { id: "toggleThinking", label: "reasoning" },
-  { id: "toggleTranscriptMode", label: "transcript" },
-  { id: "togglePermissionMode", label: "mode" },
-  { id: "interrupt", label: "interrupt" },
-];
 
 const HELP_MENU_CATEGORY_ORDER: ShortcutCategory[] = [
   "global",
@@ -86,7 +71,8 @@ const TRANSCRIPT_HELP_SECTION: HelpMenuSection = {
   ],
 };
 
-function resolveShortcutBindingLabel(id: ShortcutActionId): string | undefined {
+/** The user's current binding for an action, e.g. `Ctrl+O`; several join with ` or `. */
+export function resolveShortcutBindingLabel(id: ShortcutActionId): string | undefined {
   const registry = getShortcutsRegistry();
   const registered = registry.getAllShortcuts().find((shortcut) => shortcut.definition.id === id);
   if (registered?.effectiveBindings?.length) {
@@ -112,7 +98,14 @@ function resolveShortcutDefinition(id: ShortcutActionId): ShortcutDefinition | u
   return registered?.definition ?? DEFAULT_SHORTCUTS.find((shortcut) => shortcut.id === id);
 }
 
-export function buildHelpMenuSections(): HelpMenuSection[] {
+/** Which provider and Session the `?` page names; `/status` shows the rest. */
+export interface HelpMenuSession {
+  provider: string;
+  model?: string;
+  sessionId: string;
+}
+
+export function buildHelpMenuSections(session?: HelpMenuSession): HelpMenuSection[] {
   const shortcutSections = HELP_MENU_CATEGORY_ORDER.map((category) => {
     const items = HELP_MENU_SHORTCUT_IDS_BY_CATEGORY[category]
       .map((id) => resolveShortcutDefinition(id))
@@ -129,44 +122,16 @@ export function buildHelpMenuSections(): HelpMenuSection[] {
     } satisfies HelpMenuSection;
   }).filter((section) => section.items.length > 0);
 
-  return [...shortcutSections, TRANSCRIPT_HELP_SECTION];
-}
-
-export function buildHelpBarSegments(): HelpBarSegment[] {
-  const shortcutSegments = HELP_BAR_PINNED_SHORTCUTS.flatMap((shortcut, index) => {
-    const binding = resolveShortcutBindingLabel(shortcut.id) ?? shortcut.id;
-    const segments: HelpBarSegment[] = [
-      { text: `${binding} ${shortcut.label}`, bold: shortcut.bold },
-    ];
-    if (index < HELP_BAR_PINNED_SHORTCUTS.length - 1) {
-      segments.push({ text: "  " });
-    }
-    return segments;
-  });
-
-  return [
-    ...shortcutSegments,
-    { text: "  " },
-    { text: "Ctrl+O transcript" },
-    { text: "  " },
-    { text: "Ctrl+W/K/U edit" },
-    { text: "  " },
-    { text: "Round=outer Iter=worker" },
-    { text: "  " },
-    { text: "/", color: "cyan" },
-    { text: " commands" },
-    { text: "  " },
-    { text: "@", color: "cyan" },
-    { text: " files" },
-  ];
-}
-
-export function buildHelpBarText(): string {
-  const shortcutStrip = buildHelpBarSegments().map((segment) => segment.text).join("");
-  const sectionStrip = buildHelpMenuSections()
-    .map((section) => `${section.title}: ${section.items.map((item) => item.label).join(" | ")}`)
-    .join("  ");
-  return `${shortcutStrip}  ${sectionStrip}`.trim();
+  const sessionSection: HelpMenuSection[] = session ? [{
+    id: "session",
+    title: "Session",
+    items: [
+      { id: "provider", label: session.model ? `${session.provider}/${session.model}` : session.provider },
+      { id: "session-id", label: `session ${session.sessionId}` },
+      { id: "status", label: "/status for the rest" },
+    ],
+  }] : [];
+  return [...shortcutSections, TRANSCRIPT_HELP_SECTION, ...sessionSection];
 }
 
 export const HELP_BAR_HORIZONTAL_PADDING = 2;

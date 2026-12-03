@@ -7,7 +7,6 @@ export type { TextInputProps } from "./TextInput.js";
 
 export { InputPrompt, SimpleInputPrompt } from "./InputPrompt.js";
 
-export { StatusBar, SimpleStatusBar } from "./StatusBar.js";
 
 export { MessageList, SimpleMessageDisplay, HistoryItemRenderer } from "./MessageList.js";
 export type { MessageListProps, HistoryItemRendererProps } from "./MessageList.js";

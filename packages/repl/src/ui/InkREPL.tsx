@@ -40,8 +40,9 @@ import {
   useStdin,
   useTerminalWrite,
 } from "./tui.js";
+import { homedir } from "node:os";
 import { AlternateScreen, type ScrollBoxWindow } from "../tui/index.js";
-import { StatusBar } from "./components/StatusBar.js";
+import { CompactionNote, HintLine, TopBar } from "./components/ShellChrome.js";
 import { FullscreenTranscriptLayout } from "./components/FullscreenTranscriptLayout.js";
 import { TranscriptModeFooter } from "./components/TranscriptModeFooter.js";
 import { PromptTranscriptSurface } from "./components/PromptTranscriptSurface.js";
@@ -525,17 +526,23 @@ import {
   toSelectOptions,
   type SelectOption,
 } from "./utils/ask-user.js";
-import { buildHelpMenuSections } from "./constants/layout.js";
-import { buildStatusBarViewModel, formatStreamingActivity } from "./view-models/status-bar.js";
+import { buildHelpMenuSections, resolveShortcutBindingLabel } from "./constants/layout.js";
+import {
+  buildCompactionNote,
+  buildComposerLabel,
+  buildContextUsageView,
+  buildHintKeys,
+  buildRunMeter,
+  tildePath,
+} from "./view-models/shell-chrome.js";
 import {
   buildPromptActivityViewModel,
+  formatStreamingActivity,
   buildPromptPlaceholderText,
   shouldRenderPromptActivityInFooter,
 } from "./view-models/surface-liveness.js";
 import { resolveEffectiveCompactionInfo } from "./view-models/compaction-info.js";
-import {
-  buildSurfaceStatusBarProps,
-} from "./view-models/surface-status.js";
+import { buildShellStatus } from "./view-models/surface-status.js";
 import { buildTranscriptSearchChrome } from "./view-models/transcript-search.js";
 
 import {
@@ -1371,18 +1378,6 @@ export function buildRoundHistoryItems({
   }
 
   return items;
-}
-
-export function shouldShowStatusBarBusyStatus({
-  isLivePaused,
-  isLoading,
-  hasSpinnerLiveness: _hasSpinnerLiveness,
-}: {
-  isLivePaused: boolean;
-  isLoading: boolean;
-  hasSpinnerLiveness: boolean;
-}): boolean {
-  return isLoading && !isLivePaused;
 }
 
 export function buildAmaWorkStripFromStatus(
@@ -4487,19 +4482,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     transcriptSearchIndex,
   ]);
   const promptControlStreamingState = promptBrowse.display ? promptStreamingState : effectivePromptStreamingState;
-  const statusBarStreamingState = isTranscriptMode
-    ? transcriptStreamingState
-    : {
-      isThinking: promptControlStreamingState.isThinking,
-      thinkingCharCount: promptControlStreamingState.thinkingCharCount,
-      currentTool: promptControlStreamingState.currentTool,
-      activeToolCalls: promptControlStreamingState.activeToolCalls,
-      toolInputCharCount: promptControlStreamingState.toolInputCharCount,
-      toolInputContent: promptControlStreamingState.toolInputContent,
-      currentIteration: promptControlStreamingState.currentIteration,
-      isCompacting: promptControlStreamingState.isCompacting,
-    };
-  const statusBarIsLoading = isTranscriptMode ? transcriptDisplayIsLoading : (promptBrowse.display ? isLoading : effectivePromptIsLoading);
+  const surfaceIsLoading = isTranscriptMode ? transcriptDisplayIsLoading : (promptBrowse.display ? isLoading : effectivePromptIsLoading);
   const settingsWriteRef = useRef<Promise<unknown>>(Promise.resolve());
   const settingsSelectionRef = useRef({ sessionId: context.sessionId,
     patch: clientSessionSettings(currentConfig, options.maxIter) });
@@ -4527,15 +4510,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     currentConfig.effort, currentConfig.effortOverride, currentConfig.planModeEffort,
     currentConfig.thinking, currentConfig.reasoningMode, currentConfig.agentMode,
     currentConfig.permissionMode, options.clientPlane, options.maxIter, options.runtimeAutoModeControl]);
-  const statusBarProps = useMemo(
+  const shellStatus = useMemo(
     () =>
-      buildSurfaceStatusBarProps({
-        sessionId: context.sessionId,
+      buildShellStatus({
         hostSettings: currentConfig.hostSettings,
         permissionMode: currentConfig.permissionMode,
-        agentMode: currentConfig.agentMode,
-        workMode: currentConfig.workMode,
-        provider: currentConfig.provider,
         model: currentConfig.model ?? (options.clientPlane ? '—' : getProviderModel(currentConfig.provider) ?? currentConfig.provider),
         thinking: currentConfig.thinking,
         reasoningMode: currentConfig.reasoningMode,
@@ -4549,29 +4528,23 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           reasoningMode: currentConfig.reasoningMode,
         }),
         isTranscriptMode,
-        streamingState: statusBarStreamingState,
         clientActivity: clientView?.session.id === context.sessionId ? clientView.activity : undefined,
         parentContextTokens: clientView?.session.id === context.sessionId ? clientView.parentContextTokens : undefined,
-        maxIter: displaySnapshot?.maxIter ?? clientView?.settings.maxIter ?? options.maxIter ?? streamingState.maxIter,
         contextUsage,
-        isLoading: statusBarIsLoading,
+        isLoading: surfaceIsLoading,
         managedState: {
           phase: managedTaskStatus?.phase,
           harnessProfile: managedTaskStatus?.harnessProfile,
-          workerTitle: managedTaskStatus?.activeWorkerTitle,
           round: managedTaskStatus?.currentRound,
           maxRounds: managedTaskStatus?.maxRounds,
           globalWorkBudget: managedTaskStatus?.globalWorkBudget,
           budgetUsage: managedTaskStatus?.budgetUsage,
-          budgetApprovalRequired: managedTaskStatus?.budgetApprovalRequired,
         },
       }),
     [
       context.sessionId,
       currentConfig.hostSettings,
       currentConfig.permissionMode,
-      currentConfig.agentMode,
-      currentConfig.workMode,
       currentConfig.provider,
       currentConfig.model,
       currentConfig.thinking,
@@ -4579,23 +4552,41 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       currentConfig.effortOverride,
       configuredEffort,
       isTranscriptMode,
-      statusBarStreamingState,
-      displaySnapshot?.maxIter,
       clientView,
-      options.maxIter,
-      streamingState.maxIter,
+      options.clientPlane,
       contextUsage,
-      statusBarIsLoading,
+      surfaceIsLoading,
       managedTaskStatus?.phase,
       managedTaskStatus?.harnessProfile,
-      managedTaskStatus?.activeWorkerTitle,
       managedTaskStatus?.currentRound,
       managedTaskStatus?.maxRounds,
       managedTaskStatus?.globalWorkBudget,
       managedTaskStatus?.budgetUsage,
-      managedTaskStatus?.budgetApprovalRequired,
     ],
   );
+  const contextUsageView = useMemo(() => buildContextUsageView(shellStatus), [shellStatus]);
+  const compactionNoteText = useMemo(() => buildCompactionNote(shellStatus), [shellStatus]);
+  const composerLabel = useMemo(() => buildComposerLabel(shellStatus), [shellStatus]);
+  const runMeterText = useMemo(() => buildRunMeter(shellStatus), [shellStatus]);
+  const hintKeys = useMemo(
+    () => buildHintKeys({ running: isLoading, binding: resolveShortcutBindingLabel }),
+    [isLoading],
+  );
+  const helpSections = useMemo(
+    () => buildHelpMenuSections({
+      provider: currentConfig.provider,
+      model: currentConfig.model,
+      sessionId: context.sessionId,
+    }),
+    [currentConfig.provider, currentConfig.model, context.sessionId],
+  );
+  // The welcome screen stays bare; the chrome appears with the first turn.
+  const shellChromeVisible = effectivePromptDisplayItems.length > 0 || isLoading;
+  // Only the renderer viewport shell has a top slot; elsewhere the count joins the key line.
+  const showTopBar = useRendererViewportShell && fullscreenPolicy.enabled && shellChromeVisible;
+  const shellStatusRows = isTranscriptMode
+    ? 0
+    : (shellChromeVisible ? 1 : 0) + (compactionNoteText ? 1 : 0);
 
   const promptWaitingReason = confirmRequest
     ? "confirm"
@@ -4606,9 +4597,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     () => {
       const activity = buildPromptActivityViewModel({
       isTranscriptMode,
-      isLoading: statusBarIsLoading,
+      isLoading: surfaceIsLoading,
       streamingState: promptControlStreamingState,
-      managedState: statusBarIsLoading
+      managedState: surfaceIsLoading
         ? {
           phase: managedTaskStatus?.phase,
           harnessProfile: managedTaskStatus?.harnessProfile,
@@ -4639,7 +4630,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       managedTaskStatus?.harnessProfile,
       managedTaskStatus?.phase,
       promptWaitingReason,
-      statusBarIsLoading,
+      surfaceIsLoading,
       workflowBuilderMessage,
       workflowActivityText,
     ],
@@ -4674,15 +4665,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     wasLoadingRef.current = isLoading;
   }, [isLoading]);
 
-  const statusBarViewModel = useMemo(
-    () => buildStatusBarViewModel(statusBarProps),
-    [statusBarProps],
-  );
-  const visibleStatusBarViewModel = useMemo(
-    () => statusBarViewModel,
-    [statusBarViewModel],
-  );
-  const statusBarText = visibleStatusBarViewModel.text;
   // v0.7.42 layout bugfix — budget must see the same row count as the
   // `QueuedCommandsSurface` renders (N items + 1 hint row). Passing the
   // single-line summary (the old `formatPendingInputsSummary`) under-reserved
@@ -4860,7 +4842,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       suggestionsReserved: suggestionsReservedForLayout,
       suggestionsMode: "inline",
       showHelp: footerBudgetShowHelp,
-      statusBarText,
+      helpSections,
+      statusRows: shellStatusRows,
       confirmPrompt: confirmRequest?.prompt,
       confirmInstruction,
       dialogMode: "inline",
@@ -4907,7 +4890,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       suggestionsReservedForLayout,
       useOverlaySurface,
       footerBudgetShowHelp,
-      statusBarText,
+      helpSections,
+      shellStatusRows,
       confirmRequest,
       confirmInstruction,
       fullscreenPolicy.enabled,
@@ -11537,6 +11521,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             <Text dimColor wrap="truncate">
               {formatTodoPlanProgressText(todoPlanViewModel)}
             </Text>
+          ) : runMeterText ? (
+            <Text dimColor wrap="truncate">
+              {runMeterText}
+            </Text>
           ) : null}
         </Box>
       ) : undefined}
@@ -11574,6 +11562,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         // the loading state.
         promptEmbeddedStatusSurface
       }
+      compactionNote={compactionNoteText ? <CompactionNote text={compactionNoteText} /> : undefined}
       composer={(
         <PromptComposer
           key={sideDraftRestore}
@@ -11603,11 +11592,15 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           gitRoot={options.context?.gitRoot || context.gitRoot}
           onInputChange={handleInputChange}
           onPasteFallback={showPasteFallbackNotice}
+          label={composerLabel}
         />
       )}
+      hintLine={shellChromeVisible ? (
+        <HintLine keys={hintKeys} usage={showTopBar ? undefined : contextUsageView} />
+      ) : undefined}
       inlineSuggestions={suggestionsSurface}
       helpSurface={showHelp ? (
-        <PromptHelpMenu sections={buildHelpMenuSections()} />
+        <PromptHelpMenu sections={helpSections} />
       ) : undefined}
       taskBar={displayWorkStripText ? (
         <BackgroundTaskBar
@@ -11617,7 +11610,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           showSpinner={isLoading}
         />
       ) : undefined}
-      statusLine={<Box><StatusBar {...statusBarProps} viewModel={visibleStatusBarViewModel} /></Box>}
       inlineDialogs={dialogSurface}
     />
   );
@@ -11648,7 +11640,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           showSpinner={transcriptDisplayIsLoading}
         />
       ) : undefined}
-      statusLine={<Box><StatusBar {...statusBarProps} viewModel={statusBarViewModel} /></Box>}
     />
   );
   const renderPromptSurfaceTranscript = useCallback((options?: {
@@ -11850,6 +11841,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       {useRendererViewportShell ? (
         <FullscreenTranscriptLayout
           width={terminalWidth}
+          top={showTopBar ? (
+            <TopBar
+              title={clientView?.session.title}
+              cwd={tildePath(workingDir, homedir())}
+              usage={contextUsageView}
+            />
+          ) : undefined}
+          topRows={showTopBar ? 1 : 0}
           stickyHeader={transcriptChrome.stickyHeader}
           jumpToLatest={transcriptChrome.jumpToLatest}
           transcript={!fullscreenPolicy.enabled || !transcriptOwnsViewport ? (

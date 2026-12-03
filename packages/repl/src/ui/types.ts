@@ -7,7 +7,7 @@
 import type { CursorPosition } from "./utils/text-buffer.js";
 import type { PastedContent, PasteStore } from "./utils/paste-store.js";
 import type { PermissionMode } from "../permission/types.js";
-import type { KodaXAgentMode, KodaXReasoningMode, KodaXWorkMode } from "@kodax-ai/coding";
+import type { KodaXReasoningMode } from "@kodax-ai/coding";
 
 // === Keyboard Events - 键盘事件 ===
 
@@ -209,54 +209,32 @@ export interface InputPromptProps {
    * empty.
    */
   onPopPendingInputs?: () => string | undefined | Promise<string | undefined>;
+  /** Shown at the right of the composer's bottom border. */
+  label?: string;
 }
 
-export interface StatusBarProps {
+/** Session facts the shell chrome shows: top bar, composer corner, compaction note, activity tail. */
+export interface ShellStatus {
   hostSettings?: import('@kodax-ai/coding/client-contract').ClientSessionSettings;
-  sessionId: string;
   permissionMode: PermissionMode;
-  agentMode: KodaXAgentMode;
-  workMode?: KodaXWorkMode;
-  provider: string;
   model: string;
-  tokenUsage?: {
-    input: number;
-    output: number;
-    total: number;
-  };
-  currentTool?: string;
-  activeToolCount?: number;
   thinking?: boolean;
   reasoningMode?: KodaXReasoningMode;
   effort?: string;
+  /** Resolved `configured->effective` effort label for a local session. */
   reasoningEffortLabel?: string;
-  reasoningCapability?: string;
-  /** Is context currently compacting - 是否正在压缩上下文 */
-  isCompacting?: boolean;
-  /** Thinking character count - Issue 068: 显示 thinking 进度 */
-  thinkingCharCount?: number;
-  /** Whether a thinking stream is currently active */
-  isThinkingActive?: boolean;
-  /** Tool input character count - Issue 068: 显示 tool 输入进度 */
-  toolInputCharCount?: number;
-  /** Tool input content (truncated) - Issue 068 Phase 4: 显示参数摘要 */
-  toolInputContent?: string;
-  /** Current iteration number - Issue 068: 显示迭代进度 */
-  currentIteration?: number;
-  /** Maximum iterations - Issue 068: 显示迭代进度 */
-  maxIter?: number;
-  /** Context usage info - Issue 070: 显示上下文使用情况 */
+  /** Tokens the latest Run sent and received. */
+  tokenUsage?: { input: number; output: number; total: number };
+  /** Context against a known window and compaction trigger. */
   contextUsage?: {
     /** Host configuration cannot supply a physical trigger before execution resolves its envelope. */
     hostBudget?: boolean;
     effectiveTriggerTokens?: number;
     /** Live execution scope the tokens belong to; workers run their own window. */
     scope?: 'parent' | 'worker';
-    /** Current token count in context */
     currentTokens: number;
-    /** Context window size (effective contextWindow) */
     contextWindow: number;
-    /** Compaction trigger percentage (0-100) */
+    /** Compaction trigger percentage (0-100). */
     triggerPercent: number;
     /** Optional absolute threshold; zero/undefined is inactive. */
     triggerTokens?: number;
@@ -265,16 +243,12 @@ export interface StatusBarProps {
   };
   /** Scope-specific quantity when no matching budget is known. */
   contextTokens?: { currentTokens: number; scope: 'parent' | 'worker' };
-  /** Whether current busy/thinking status should be visible in the bar */
-  showBusyStatus?: boolean;
   managedPhase?: "starting" | "routing" | "preflight" | "round" | "worker" | "upgrade" | "verifying" | "completed";
   managedHarnessProfile?: string;
-  managedWorkerTitle?: string;
   managedRound?: number;
   managedMaxRounds?: number;
   managedGlobalWorkBudget?: number;
   managedBudgetUsage?: number;
-  managedBudgetApprovalRequired?: boolean;
 }
 
 /**
@@ -290,23 +264,6 @@ export interface Message {
   role: "user" | "assistant" | "system";
   content: string;
   timestamp: number;
-}
-
-// === Application State - 应用状态 ===
-
-export interface AppState {
-  messages: Message[];
-  isLoading: boolean;
-  error?: string;
-  sessionId: string;
-}
-
-export interface AppProps {
-  model: string;
-  provider: string;
-  onSubmit: (input: string) => Promise<void>;
-  permissionMode?: PermissionMode;
-  agentMode?: KodaXAgentMode;
 }
 
 // ============================================================================
