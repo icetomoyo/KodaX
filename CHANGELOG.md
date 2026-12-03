@@ -452,6 +452,11 @@ All notable changes to this project will be documented in this file.
   answers `unavailable` with reason `compaction_failed`, as it does on the
   Host's own key. Before, it was an internal failure (Issue 467).
 
+- The Auto reviewer model set in `config.json` (`autoMode.classifierModel`)
+  now takes effect. Before, the Host ignored it and the reviewer ran on the
+  main model. `KODAX_AUTO_MODE_CLASSIFIER_MODEL` counts only in the Host's
+  own environment (Issue 469).
+
 - On Windows, a sandboxed command could read `auth.json` when the KodaX home
   was inside the workspace or another writable folder, for example with
   KodaX started in your home folder (ADR-091). KodaX resets the file's

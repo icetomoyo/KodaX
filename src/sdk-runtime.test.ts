@@ -16246,6 +16246,32 @@ describe("createKodaXRuntime", () => {
     }
   }, 60_000);
 
+  it("takes the Auto reviewer default from the Host config and Host env, below a Session's own choice", async () => {
+    const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
+    await fs.mkdir(path.join(tempRoot, '.kodax'), { recursive: true });
+    await fs.writeFile(path.join(tempRoot, '.kodax', 'config.json'), JSON.stringify({
+      permissionMode: 'auto', autoMode: { classifierModel: 'mock-provider:config-reviewer' },
+    }));
+    const runtime = await createKodaXRuntime({
+      homeDir: tempRoot, sessionsDir: path.join(tempRoot, "sessions"),
+      defaultProvider: "mock-provider", defaultModel: "mock-model", sharedDaemonHost: false,
+    });
+    try {
+      const fromConfig = await runtime.sessions.create({ title: "Config reviewer", projectPath: tempRoot });
+      expect(await runtime.sessions.getAutoModeStats(fromConfig.id)).toMatchObject({ classifierModel: 'mock-provider:config-reviewer' });
+
+      vi.stubEnv('KODAX_AUTO_MODE_CLASSIFIER_MODEL', 'mock-provider:env-reviewer');
+      const fromEnv = await runtime.sessions.create({ title: "Env reviewer", projectPath: tempRoot });
+      expect(await runtime.sessions.getAutoModeStats(fromEnv.id)).toMatchObject({ classifierModel: 'mock-provider:env-reviewer' });
+
+      await runtime.sessions.updateSettings(fromEnv.id, { autoModeClassifierModel: 'mock-provider:session-reviewer' });
+      expect(await runtime.sessions.getAutoModeStats(fromEnv.id)).toMatchObject({ classifierModel: 'mock-provider:session-reviewer' });
+    } finally {
+      vi.unstubAllEnvs();
+      await runtime.close();
+    }
+  });
+
   it("reuses and bounds Auto reviewer cache entries within one Session", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
     const projectRoot = path.join(tempRoot, "auto-review-cache");

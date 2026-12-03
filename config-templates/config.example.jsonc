@@ -35,6 +35,8 @@
   // User-level Bash allow patterns. Project additions belong in
   // <project>/.kodax/config.local.json. Broad Bash(*) is rejected.
   // "alwaysAllowTools": ["Bash(npm test)", "Bash(git status:*)"],
+  // Auto reviewer model; omit it to use the main model. The Host's own
+  // KODAX_AUTO_MODE_CLASSIFIER_MODEL wins over it; a Session's choice wins over both.
   // "autoMode": {
   //   "classifierModel": "provider:model"
   // },
