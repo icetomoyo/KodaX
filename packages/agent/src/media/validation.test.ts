@@ -109,7 +109,7 @@ describe('validateInputArtifactsForModel', () => {
         },
       ], {
         provider: 'minimax-coding',
-        model: 'MiniMax-M3',
+        model: 'MiniMax-M4',
       });
     } catch (error) {
       expect(error).toBeInstanceOf(KodaXMediaError);
@@ -130,7 +130,7 @@ describe('validateInputArtifactsForModel', () => {
         } as KodaXInputArtifact,
       ], {
         provider: 'minimax-coding',
-        model: 'minimax-m3',
+        model: 'minimax-m4',
       });
     } catch (error) {
       expect(error).toBeInstanceOf(KodaXMediaError);

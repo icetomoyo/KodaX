@@ -111,7 +111,7 @@ describe('getModelInputCapabilities', () => {
   it('supports documented non-official image models and their current defaults', () => {
     const supported = getModelInputCapabilities({
       provider: 'minimax-coding',
-      model: 'minimax-m3',
+      model: 'minimax-m4',
     });
     expect(supported.image.status).toBe('supported');
     expect(supported.video.status).toBe('provider-native-unwired');
@@ -135,8 +135,8 @@ describe('getModelInputCapabilities', () => {
     }
   });
 
-  it('supports documented MiniMax M3.1 Flash images and keeps native video unwired', () => {
-    const caps = getModelInputCapabilities({ provider: 'minimax-coding', model: 'MiniMax-M3.1-Flash' });
+  it.each(['MiniMax-M4', 'MiniMax-M3.1-Flash'])('supports documented %s images and keeps native video unwired', (model) => {
+    const caps = getModelInputCapabilities({ provider: 'minimax-coding', model });
     expect(caps.image.status).toBe('supported');
     expect(caps.video.status).toBe('provider-native-unwired');
     expect(caps.video.sdkSupported).toBe(false);

@@ -217,7 +217,7 @@ requests; live availability and account entitlement remain unverified.
 | --- | --- | ---: | ---: |
 | `mimo-coding` | `mimo-v2.6-pro` / `mimo-v2.6-flash` | 1,048,576 | 131,072 |
 | `mimo` | `mimo-v2.6-pro` / `mimo-v2.6-flash` | 1,048,576 | 131,072 |
-| `minimax-coding` | `MiniMax-M3.1-Flash` | 1,000,000 | 524,288 |
+| `minimax-coding` | `MiniMax-M3.1-Flash` / `MiniMax-M4` (2026-12-03) | 1,000,000 | 524,288 / 262,144 |
 
 MiMo Token Plan explicitly lists both V2.6 models. Its OpenCode configuration
 documents their exact context/output limits and image input. Both use the
@@ -269,15 +269,35 @@ MiMo document native video, but SDK video remains unwired. MiMo Token Plan
 video entitlement is unverified, so its route is not advertised as video
 capable. MiniMax and public MiMo retain Messages thinking/signature replay;
 MiMo Coding projects readable historical thinking into Chat Completions
-`reasoning_content`, without forwarding Messages signatures. Historical MiniMax M3/M2.7 selections retain their
-previous profiles and budgets; this does not guarantee current M Plan
-entitlement. Existing nominal accounting rates remain placeholders, not
+`reasoning_content`, without forwarding Messages signatures. Existing nominal accounting rates remain placeholders, not
 published subscription Credit prices or cash rates.
 
 Offline acceptance covers every UI effort (including auto/off), stream and
 complete request bodies, both MiMo endpoints, explicit-off rejection before
 dispatch, exact capacities, historical MiniMax budgets, image/video gates,
 and thinking/signature/tool-result replay. No online success is claimed.
+
+## MiniMax M Plan refresh (2026-12-03)
+
+M Plan now lists two text models on every paid tier (Go, Explore, Build,
+Scale): `MiniMax-M4` and `MiniMax-M3.1-Flash`. `minimax-coding` keeps
+M3.1 Flash as the default and adds M4 as a selectable model. It removes
+`MiniMax-M3`, `MiniMax-M2.7` and `MiniMax-M2.7-highspeed` from its
+catalog. A saved config that names one of the removed models must select M4
+or M3.1 Flash. See the [M Plan overview](https://platform.minimax.cn/docs/m-plan/intro)
+and the [Anthropic compatibility contract](https://platform.minimax.cn/docs/api-reference/text-anthropic-api).
+
+M4 has a 1,000,000-token context and always-on thinking. It uses the same
+reasoning contract as M3.1 Flash: native `output_config.effort`
+low/medium/high/xhigh/max, server default max, and local rejection of off.
+Its output hard limit is 262,144 tokens, half of M3.1 Flash's. KodaX keeps
+the 131,072 default request budget and caps larger requests at 262,144.
+M4 accepts image input; SDK video stays unwired.
+
+A live check on 2026-12-03 used an M Plan subscription key against
+`https://api.minimax.cn/anthropic`. M4 answered text, adaptive-thinking and
+image requests. `max_tokens` 262,144 was accepted and 262,145 was rejected.
+`thinking.type: disabled` returned 400 (error 2013).
 
 ## Output budgets and quota recovery (FEATURE_302, shipped in v0.7.97-alpha.12)
 

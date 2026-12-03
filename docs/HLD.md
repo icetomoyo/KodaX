@@ -734,7 +734,7 @@ retaining thinking. See the
 
 MiMo Coding and its public mirror now select V2.6 Pro/Flash; retired V2.5
 names leave the catalog. MiniMax Coding selects M3.1 Flash with native
-five-level effort and always-on thinking. Provider metadata owns exact
+five-level effort and always-on thinking; M4 is the other M Plan model. Provider metadata owns exact
 capacities, the documented M Plan endpoint, and off rejection. These
 updates have offline verification only; see the
 [MiMo/MiniMax contract and sources](../public_docs/configuration/providers.md#mimo-and-minimax-coding-refresh-2026-10-28).

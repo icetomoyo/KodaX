@@ -127,7 +127,7 @@ kodax setup --custom
 | `zhipu` | `ZHIPU_API_KEY` | glm-5 |
 | `zhipu-coding` | `ZHIPU_CODING_API_KEY` | glm-5.3（1M ctx，128K 输出） |
 | `zai-coding` | `ZAI_CODING_API_KEY` | glm-5.3 |
-| `minimax-coding` | `MINIMAX_CODING_API_KEY` | MiniMax-M3.1-Flash（1M ctx，常驻思考模式） |
+| `minimax-coding` | `MINIMAX_CODING_API_KEY` | MiniMax-M3.1-Flash（1M ctx，常驻思考模式）；可选 MiniMax-M4 |
 | `mimo` | `MIMO_API_KEY` | mimo-v2.6-pro |
 | `mimo-coding` | `MIMO_CODING_API_KEY` | mimo-v2.6-pro（图像输入，思考开/关） |
 | `ark-coding` | `ARK_CODING_API_KEY` | glm-5.3（也支持 deepseek-v4.1-flash、kimi-k3.1-pro……） |

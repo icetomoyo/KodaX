@@ -86,6 +86,7 @@ const SOURCE_BACKED_IMAGE_ROUTES = new Set([
   'qwen-token-plan/qwen3.6-flash',
 ]);
 const SOURCE_BACKED_NATIVE_MEDIA_ROUTES = new Set([
+  'minimax-coding/minimax-m4',
   'minimax-coding/minimax-m3.1-flash',
   'mimo/mimo-v2.6-pro',
   'mimo/mimo-v2.6-flash',
@@ -97,7 +98,6 @@ const SOURCE_BACKED_NATIVE_MEDIA_ROUTES = new Set([
   'kimi/kimi-k2.6',
   'kimi/kimi-k2.7-code',
   'kimi/kimi-k2.7-code-highspeed',
-  'minimax-coding/minimax-m3',
   'minimax/minimax-m3',
   // GLM-5.3 Flash (2026-08-26): first natively multimodal GLM (image,
   // video, file input per docs.bigmodel.cn). Same route on the public

@@ -67,7 +67,6 @@ describe('provider registry', () => {
     ['deepseek', 'deepseek-v4-pro'],
     ['kimi-code', 'k3'],
     ['kimi-code', 'k3-256k'],
-    ['minimax-coding', 'MiniMax-M3'],
     ['mimo-coding', 'mimo-v2.6-pro'],
     ['mimo', 'mimo-v2.6-pro'],
     ['ark-coding', 'glm-5.2'],
@@ -90,8 +89,7 @@ describe('provider registry', () => {
   it.each([
     ['kimi-code', 'kimi-for-coding'],
     ['kimi-code', 'kimi-for-coding-highspeed'],
-    ['minimax-coding', 'MiniMax-M2.7'],
-    ['minimax-coding', 'MiniMax-M2.7-highspeed'],
+    ['minimax-coding', 'MiniMax-M4'],
     ['minimax-coding', 'MiniMax-M3.1-Flash'],
     ['ark-coding', 'kimi-k2.7-code'],
     ['ark-coding', 'MiniMax-M2.7'],
@@ -121,23 +119,17 @@ describe('provider registry', () => {
   });
 
   it('registers MiniMax Coding Plan as minimax-coding (Anthropic-compat, MINIMAX_CODING_API_KEY)', () => {
-    // Pin the load-bearing pieces of the multi-model gateway: the provider
-    // default (M3.1 Flash at the 1M provider window) and the legacy explicit M2.7
-    // override (204K). Guard both so a default change cannot silently drop
-    // backwards-compatible explicit model selection.
+    // M Plan lists M4 and M3.1 Flash; both run at the 1M provider window with
+    // native effort, and M3.1 Flash stays the default.
     vi.stubEnv('MINIMAX_CODING_API_KEY', 'mm-test-key');
     const minimax = getProvider('minimax-coding');
     expect(minimax.name).toBe('minimax-coding');
     expect(getProviderList().find((provider) => provider.name === 'minimax-coding')?.model)
       .toBe('MiniMax-M3.1-Flash');
-    expect(minimax.getEffectiveContextWindow('MiniMax-M2.7')).toBe(204_800);
-    expect(minimax.getEffectiveContextWindow('MiniMax-M2.7-highspeed')).toBe(204_800);
-    expect(minimax.getEffectiveContextWindow('MiniMax-M3')).toBe(1_000_000);
-    expect(getProviderConfiguredReasoningCapability('minimax-coding', 'MiniMax-M3')).toBe('native-adaptive');
-    expect(getProviderConfiguredReasoningCapability('minimax-coding', 'MiniMax-M2.7-highspeed'))
-      .toBe('native-toggle');
-    expectReasoningPreset('minimax-coding', 'MiniMax-M3', 'minimax-m3');
-    expectReasoningPreset('minimax-coding', 'MiniMax-M2.7', 'minimax-m2-always');
+    for (const model of ['MiniMax-M3.1-Flash', 'MiniMax-M4']) {
+      expect(minimax.getEffectiveContextWindow(model)).toBe(1_000_000);
+      expect(getProviderConfiguredReasoningCapability('minimax-coding', model)).toBe('native-effort');
+    }
   });
 
   it('registers Xiaomi MiMo Token Plan as mimo-coding (Anthropic-compat, MIMO_CODING_API_KEY)', () => {

@@ -3047,7 +3047,7 @@ needed.
 ```ts
 const caps = getModelInputCapabilities({
   provider: 'minimax-coding',
-  model: 'MiniMax-M3',
+  model: 'MiniMax-M4',
 });
 
 if (caps.image.sdkSupported) {
