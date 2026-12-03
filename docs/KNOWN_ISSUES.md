@@ -47,6 +47,112 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 462: Under the default note memory, the legacy memory curator still runs
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `b8e16314f` (note memory, FEATURE_308; default-on on `KodaX-next-dev`, unreleased)
+- Created / Resolved: 2026-12-03 / 2026-12-03
+- Fixed: unreleased (`KodaX-next-dev`)
+- Related: Issue 459
+
+### Original Problem
+
+The test suite pinned `KODAX_MEMORY_NOTES=0`, so the default note memory had
+almost no test coverage. Removing the pin showed that
+`maybeRunMemoryMaintenanceWindow` still curated the legacy memory store after
+Runs, though nothing reads that store while notes are on.
+
+### Resolution
+
+- `maybeRunMemoryMaintenanceWindow` returns early when note memory is on;
+  note memory tidies its own stores after reflection.
+- `vitest.config.ts` no longer pins `KODAX_MEMORY_NOTES=0`. Tests of the
+  legacy path stub it per test, marked "until FEATURE_309".
+
+Child Agents keep the root Run's note index: one note store per project
+across root and child Runs is the FEATURE_308 design, pinned by
+`runner-driven.note-follow-up.test.ts`.
+
+Files changed: `packages/coding/src/memory-runtime.ts`, `vitest.config.ts`.
+
+Tests: `memory-runtime.test.ts` "leaves the legacy memory store alone when
+note memory is on".
+
+## Issue 461: Note reflection after a Run on a lent credential fails and is billed to the ended Run
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `c8d76236f` (background note reflection, FEATURE_308)
+- Created / Resolved: 2026-12-03 / 2026-12-03
+- Fixed: unreleased (`KodaX-next-dev`)
+
+### Original Problem
+
+When a client lends the credential for a Run (`lease.register` plus
+`leases.credential` on `input.submit`, as Space does), the lease scope ends
+with the Run. Note reflection is queued from inside that scope and runs
+after the Run, so its sidecar request found the lease closed
+("lease scope is no longer active"). Each Run left a failed sidecar request
+row in `stats.requests` under the ended Run, and nothing was learned.
+
+### Resolution
+
+`scheduleNoteRunFinish` checks for a provider credential scope when it is
+queued. A scope at that point belongs to the Run and ends with it, so the
+pass counts note reads but does not reflect. The session stays pending, and
+a later Run whose credential outlives it (the Host's own key) reflects on it.
+
+Known limit: a Host whose Runs all use lent credentials gets no note
+reflection. Lending a credential for the Host's follow-up work would need a
+protocol change; it is not designed yet.
+
+Files changed: `packages/coding/src/memory/note-reflection-job.ts`.
+
+Tests: `note-reflection-job.test.ts` "does not reflect with a credential that
+ends with the Run, but still counts reads";
+`src/sdk-client.host-authorization.test.ts` (3 request rows, all succeeded).
+
+## Issue 460: `kodax -p` can print an empty or cut reply when the Host deletes the temporary Session first
+
+- Priority: High
+- Status: Resolved
+- Introduced: `570081697` (one-shot task on the Host over v2)
+- Created / Resolved: 2026-12-03 / 2026-12-03
+- Fixed: unreleased (`KodaX-next-dev`)
+
+### Original Problem
+
+A one-shot run without a Session uses a temporary Session, which the Host
+deleted as soon as the Run ended. The client prints the reply from Session
+views, and a view carries only the end of a long text, so the client reads
+the rest with `item.read`. Two races lost output:
+
+- `run.wait` could answer before the view showing the Run's end arrived, and
+  the client stopped there, so the last part of the reply was never printed.
+  This also hits a one-shot run in a kept Session.
+- When that view arrived, the Session was often gone, and `item.read`
+  failed with "Session not found". The reply printed as `''`.
+
+Legacy memory work at the end of a Run delayed the deletion, which hid the
+race. Note memory removed that delay.
+
+### Resolution
+
+- The Host deletes a temporary Session once its Run has ended and no client
+  observes it (`SessionViewOwner.unobserved`). With no observer, the Run's
+  result still waits for the deletion and carries its failure. With one,
+  the result comes at once and a failed deletion is a diagnostic.
+- The one-shot client waits for a view that shows its Run ended
+  (`OneShotProgress.ended`), or for the observation to close, before it
+  prints the result.
+
+Files changed: `src/session-view.ts`, `src/sdk-runtime.ts`,
+`src/one-shot-progress.ts`, `src/one-shot-task.ts`.
+
+Tests: `src/one-shot-task.test.ts` "runs a prompt in a temporary Session,
+streams the whole reply and leaves nothing behind".
+
 ## Issue 459: A Session without the memory tools still gets the Host owner's memory, and A2A Runs read the owner's notes
 
 - Priority: High
@@ -5908,6 +6014,9 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 462 | Medium | Resolved | Under the default note memory, the legacy memory curator still runs | `b8e16314f` (note memory) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
+| 461 | Medium | Resolved | Note reflection after a Run on a lent credential fails and is billed to the ended Run | `c8d76236f` (background note reflection) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
+| 460 | High | Resolved | `kodax -p` can print an empty or cut reply when the Host deletes the temporary Session first | `570081697` (one-shot over v2) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 459 | High | Resolved | A Session without the memory tools still gets the Host owner's memory, and A2A Runs read the owner's notes | `b8e16314f` (note memory) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 458 | High | Resolved | An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools | `9055a4c17` (Worker guidance trimmed by capability) | unreleased (after `v0.7.97-rc.7`) | 2026-12-02 | 2026-12-02 |
 | 457 | High | Resolved | Host-owned A2A serving holds KodaX at "Initializing Agent connections" until startup times out | FEATURE_298 T21 (A2A serving inside the Host) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
@@ -21712,12 +21821,22 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 334 (48 Open including 1 needs-info, 1 ready, 283 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 337 (48 Open including 1 needs-info, 1 ready, 286 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-03: Issues 460, 461 and 462
+
+- 460: `kodax -p` waits for the view that shows its Run ended, and the Host
+  keeps a temporary Session until no client observes it, so long replies
+  print whole.
+- 461: a Run on a lent credential no longer starts a note reflection that
+  fails after the lease ends; the session waits for a Run that can pay.
+- 462: the legacy memory curator stays off while notes are on. Tests run
+  the default note memory.
 
 ### 2026-12-03: Issue 459
 

@@ -403,6 +403,18 @@ All notable changes to this project will be documented in this file.
   or review runs after its Runs. A2A Runs and their child Agents no longer
   see the owner's note indexes either (Issue 459).
 
+- `kodax -p` without a Session no longer prints an empty or cut reply when
+  the reply is long. The Host keeps a temporary Session until no client
+  watches it, and print mode waits for the view that shows its Run ended
+  (Issue 460).
+
+- A Run on a credential lent by a client no longer leaves a failed sidecar
+  request behind it. Note reflection used the lease after the Run ended; it
+  now waits for a Run on the Host's own credential (Issue 461).
+
+- The old memory curator no longer runs while note memory is on
+  (Issue 462).
+
 - On Windows, a sandboxed command could read `auth.json` when the KodaX home
   was inside the workspace or another writable folder, for example with
   KodaX started in your home folder (ADR-091). KodaX resets the file's
