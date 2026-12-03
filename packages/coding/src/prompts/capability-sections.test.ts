@@ -64,6 +64,8 @@ interface PartialContextOptions {
   skillsPrompt?: string;
   rawUserInput?: string;
   agentScope?: KodaXAgentScope;
+  actorControl?: NonNullable<KodaXOptions['context']>['actorControl'];
+  excludeTools?: NonNullable<KodaXOptions['context']>['excludeTools'];
 }
 
 interface MakeOptionsExtras {
@@ -105,7 +107,8 @@ describe('buildCapabilityContextSections', () => {
     if (reason === 'excluded') options.context!.excludeTools = ['skill'];
     if (reason === 'policy') options.context!.toolVisibilityPolicy = ({ name }) => name !== 'skill';
     if (reason === 'runtime') options.extensionRuntime = { getDefaults: () => ({ activeTools: ['read'] }),
-      getCapabilityPromptContext: async () => undefined } as KodaXOptions['extensionRuntime'];
+      // Only the two members prompt assembly reads.
+      getCapabilityPromptContext: async () => undefined } as unknown as KodaXOptions['extensionRuntime'];
     const sections = await buildCapabilityContextSections(options, false);
     expect(ids(sections)).not.toContain('skills-addendum');
     expect(sections.map(section => section.content).join('\n')).not.toContain('Load audit-skill');
