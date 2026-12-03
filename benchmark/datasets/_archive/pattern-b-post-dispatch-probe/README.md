@@ -5,8 +5,8 @@
 > 'await_child_task'`, but Slice C1 deleted that tool entirely. The
 > anti-immediate-await failure mode this dataset measured can no
 > longer happen (the LLM has no callable target). Its only consumer,
-> `tests/feature-148-post-dispatch-probe.eval.ts`, also archived to
-> `tests/_archive/`. Preserved here as a historical reference for
+> `tests/feature-148-post-dispatch-probe.eval.ts`, was deleted on
+> 2026-12-03 (git keeps it). Preserved here as a historical reference for
 > Layer 2 single-turn probe methodology.
 >
 > Replacement: `benchmark/datasets/feature-155-idle-yield-adoption/`

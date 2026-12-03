@@ -127,9 +127,9 @@ npx vitest run \
   packages/coding/src/task-engine/runner-driven.test.ts \
   packages/agent/src/messaging/drain.test.ts
 
-# Layer 2 idle-yield adoption eval（5 alias × 3 case × 5 rep）
-KODAX_EVAL=1 npx vitest run tests/feature-155-idle-yield-adoption.eval.ts
 ```
+
+Layer 2 idle-yield adoption eval 已于 2026-12-03 删除（导入早已失效），历史见 git。
 
 ### 期望结果
 
