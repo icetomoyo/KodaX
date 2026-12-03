@@ -53,7 +53,7 @@ afterEach(async () => {
 
 async function session(title: string): Promise<string> {
   const created = await runtime.sessions.create({ title, projectPath: homeDir });
-  await runtime.sessions.updateSettings(created.id, { agentMode: 'sa', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(created.id, { permissionMode: 'full-access' });
   return created.id;
 }
 

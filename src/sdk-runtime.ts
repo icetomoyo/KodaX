@@ -10008,7 +10008,8 @@ function createRuntimeSessionService(
         try {
           side.boundary = await manager.storage.saveSideSnapshot(parent, side.id, source);
           const settings = await settingsOwner.read(parent);
-          persistence.saveSessionSettingsVersioned(side.id, { ...settings, value: { ...settings.value, agentMode: "sa", workMode: "coding" } });
+          const { agentMode: _parentMode, ...sideSettings } = settings.value;
+          persistence.saveSessionSettingsVersioned(side.id, { ...settings, value: { ...sideSettings, workMode: "coding" } });
           persistence.sideChats.save(side);
         } catch (error) {
           await discardSide(side);
@@ -13046,7 +13047,9 @@ async function createRuntimeRunService(deps: {
           return { ...receipt, reason: normalizeError(error).message };
         }
       }), options.extensionRuntime);
-      options = { ...options, extensionRuntime, agentMode: 'sa', workMode: 'coding', context: { ...options.context,
+      // A side chat runs without Actors: actor control and the workflow host attach only to 'ama' Run options.
+      const { agentMode: _parentMode, ...sideOptions } = options;
+      options = { ...sideOptions, extensionRuntime, workMode: 'coding', context: { ...options.context,
         systemPromptOverride: SIDE_INSTRUCTIONS,
         toolVisibilityPolicy: createExecutionToolPolicy({ tools: allowed }, options.context?.toolVisibilityPolicy),
         excludeTools: [...new Set([...(options.context?.excludeTools ?? []), ...excluded])],

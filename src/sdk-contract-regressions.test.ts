@@ -57,7 +57,7 @@ it('audit: Script selected with a retired SA setting executes via the managed en
   const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'audit-script-sa' });
   try {
     const session = await runtime.sessions.create({ title: 'SA Script audit', projectPath: homeDir });
-    await runtime.sessions.updateSettings(session.id, { agentMode: 'sa', workMode: 'script', permissionMode: 'full-access' });
+    await runtime.sessions.updateSettings(session.id, { workMode: 'script', permissionMode: 'full-access' });
     const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'script-sa-audit', text: 'Reply briefly.' });
     if (!accepted.runId) throw new Error('Expected an admitted Run');
     expect(await runtime.runs.get(accepted.runId)).toMatchObject({ mode: 'managed_task', workMode: 'script' });

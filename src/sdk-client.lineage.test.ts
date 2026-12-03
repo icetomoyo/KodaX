@@ -72,7 +72,7 @@ function firstUserEntryId(lineage: ClientLineageSummary): string {
 
 it('relays only the selected conclusion while a real parent tool remains in flight', async () => {
   const parent = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(parent.id, { agentMode: 'sa', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(parent.id, { permissionMode: 'full-access' });
   const probe = path.join(homeDir, 'parent-only.txt');
   await fs.writeFile(probe, 'parent tool finished');
   let release!: () => void;
@@ -131,7 +131,7 @@ it('relays only the selected conclusion while a real parent tool remains in flig
 
 it('keeps an idle parent asleep until an explicitly requested wake delivers both reports', async () => {
   const parent = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(parent.id, { agentMode: 'sa', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(parent.id, { permissionMode: 'full-access' });
   await runRound(parent.id, 1);
   const side = await runtime.sessions.openSide(parent.id);
   sideScript = async (messages, _tools, system) => {
@@ -162,14 +162,23 @@ it('keeps an idle parent asleep until an explicitly requested wake delivers both
 
 it('opens one independent side conversation and retains its own follow-up history', async () => {
   const parent = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(parent.id, { agentMode: 'sa' });
   await runRound(parent.id, 1);
   const [side, reopened] = await Promise.all([
     runtime.sessions.openSide(parent.id), runtime.sessions.openSide(parent.id),
   ]);
   expect(reopened.id).toBe(side.id);
   expect(side.id).not.toBe(parent.id);
+  const sideRunModes: unknown[] = [];
+  const watch = runtime.events.subscribe({ sessionId: side.id }, event => {
+    const payload = event.payload as { agentMode?: unknown; toolScope?: unknown };
+    // The engine's own snapshot carries toolScope and a fixed label; the Run options are the other one.
+    if (event.type === 'config.effective' && payload.toolScope === undefined) sideRunModes.push(payload.agentMode);
+  });
   await runRound(side.id, 2);
+  watch.close();
+  // Actor control and the workflow host attach only to 'ama' Run options; a side chat runs without them.
+  expect(sideRunModes).toHaveLength(1);
+  expect(sideRunModes[0]).not.toBe('ama');
   await runRound(side.id, 3);
   const thirdFrame = requests.find(messages => messages.at(-1)?.content === 'Ask round 3');
   expect(JSON.stringify(thirdFrame)).toContain('Ask round 1');
@@ -181,7 +190,7 @@ it('opens one independent side conversation and retains its own follow-up histor
 
 it('reconciles a missing delivery acknowledgement after a cold runtime restart', async () => {
   const parent = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(parent.id, { agentMode: 'sa', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(parent.id, { permissionMode: 'full-access' });
   const side = await runtime.sessions.openSide(parent.id);
   sideScript = async (messages) => {
     if (messages.at(-1)?.content === 'Send only B') return { textBlocks: [], thinkingBlocks: [],
@@ -425,7 +434,7 @@ it('rewinds the head without dropping entries', async () => {
 
 it('tells the woken parent the side agent asked to resume instead of claiming the user did', async () => {
   const parent = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(parent.id, { agentMode: 'sa', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(parent.id, { permissionMode: 'full-access' });
   await runRound(parent.id, 1);
   const side = await runtime.sessions.openSide(parent.id);
   sideScript = async (messages, _tools, system) => {
@@ -446,7 +455,7 @@ it('tells the woken parent the side agent asked to resume instead of claiming th
 
 it('does not start a parent Run for a wake when the parent has no Run record of its own', async () => {
   const source = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(source.id, { agentMode: 'sa', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(source.id, { permissionMode: 'full-access' });
   await runRound(source.id, 1);
   const parent = (await runtime.sessions.fork({ sessionId: source.id }))!;
   const side = await runtime.sessions.openSide(parent.id);
@@ -469,7 +478,7 @@ it('does not start a parent Run for a wake when the parent has no Run record of 
 
 it('deletes a parent whose side binding file is unreadable and removes the orphaned side Session', async () => {
   const parent = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(parent.id, { agentMode: 'sa', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(parent.id, { permissionMode: 'full-access' });
   await runRound(parent.id, 1);
   const side = await runtime.sessions.openSide(parent.id);
   const bindings = (await fs.readdir(homeDir, { recursive: true })).find(entry => entry.includes('side-chats') && entry.endsWith('.json'));
@@ -486,7 +495,7 @@ it('deletes a parent whose side binding file is unreadable and removes the orpha
 
 it('tells the side agent when a report is too long and keeps it out of the parent', async () => {
   const parent = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(parent.id, { agentMode: 'sa', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(parent.id, { permissionMode: 'full-access' });
   await runRound(parent.id, 1);
   const side = await runtime.sessions.openSide(parent.id);
   sideScript = async (messages, _tools, system) => {
@@ -506,7 +515,6 @@ it('tells the side agent when a report is too long and keeps it out of the paren
 
 it('reports the original failure when cleaning up a half-opened side chat also fails, and opens cleanly afterwards', async () => {
   const parent = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(parent.id, { agentMode: 'sa' });
   await runRound(parent.id, 1);
   const snapshot = vi.spyOn(FileSessionStorage.prototype, 'saveSideSnapshot').mockRejectedValue(new Error('snapshot failed'));
   const cleanup = vi.spyOn(FileSessionStorage.prototype, 'delete').mockRejectedValue(new Error('cleanup failed'));
@@ -522,7 +530,6 @@ it('reports the original failure when cleaning up a half-opened side chat also f
 
 it('discards a preparing binding left by a crashed open even when it belongs to another owner or branch', async () => {
   const parent = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(parent.id, { agentMode: 'sa' });
   await runRound(parent.id, 1);
   const side = await runtime.sessions.openSide(parent.id);
   const relative = (await fs.readdir(homeDir, { recursive: true })).find(entry => entry.includes('side-chats') && entry.endsWith('.json'))!;
@@ -540,7 +547,6 @@ it('discards a preparing binding left by a crashed open even when it belongs to 
 
 it('refuses to open a side chat on an archived parent or on another side chat', async () => {
   const parent = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(parent.id, { agentMode: 'sa' });
   await runRound(parent.id, 1);
   const side = await runtime.sessions.openSide(parent.id);
   await expect(runtime.sessions.openSide(side.id)).rejects.toThrow('cannot open another side chat');
@@ -550,7 +556,7 @@ it('refuses to open a side chat on an archived parent or on another side chat', 
 
 it('does not deliver a report once the parent was rewound before the side snapshot', async () => {
   const parent = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(parent.id, { agentMode: 'sa', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(parent.id, { permissionMode: 'full-access' });
   await runRound(parent.id, 1);
   await runRound(parent.id, 2);
   const side = await runtime.sessions.openSide(parent.id);

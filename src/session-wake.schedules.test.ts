@@ -64,7 +64,7 @@ const toolResults = () => requests.flatMap(frame => frame.flatMap(message => Arr
 
 it('keeps a schedule the model made, fires it once after a restart, and refuses a schedule from that turn', async () => {
   const created = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(created.id, { agentMode: 'sa', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(created.id, { permissionMode: 'full-access' });
   const accepted = await runtime.runs.acceptInput({ sessionId: created.id, inputId: 'ask', text: 'Remind me to check the deploy' });
   expect((await runtime.runs.await(accepted.runId!)).phase).toBe('completed');
   const [schedule] = await runtime.sessions.schedules.list(created.id);
