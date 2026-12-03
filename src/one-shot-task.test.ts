@@ -44,8 +44,11 @@ it('runs a prompt in a temporary Session, streams the whole reply and leaves not
   // The view carries only the end of the reply; the rest is read before it.
   expect(output.text()).toBe(LONG_REPLY);
   expect(output.seen).toEqual(['session', 'stream-end', 'complete']);
-  await expect(client.call('session.get', { sessionId: result.sessionId }))
-    .rejects.toSatisfy(error => error instanceof HostProtocolError && error.kodaxCode === 'not_found');
+  // The Session stays while the client reads it, and goes once it stops watching.
+  await expect.poll(() => client.call('session.get', { sessionId: result.sessionId }).then(
+    () => 'kept',
+    (error: unknown) => error instanceof HostProtocolError && error.kodaxCode === 'not_found' ? 'deleted' : String(error),
+  )).toBe('deleted');
 }, 60_000);
 
 it('gives a kept Session back its settings, and -c continues it', async () => {

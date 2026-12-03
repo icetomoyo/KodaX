@@ -10968,16 +10968,22 @@ async function createRuntimeRunService(deps: {
       releaseActiveRun(record);
     });
     if (temporary) {
-      const completion = deps.deleteTemporarySession(record.sessionId).then(() => result);
+      // A client still watching the Session may still read its items, so it
+      // goes when the last one stops watching. Without one, the Run's result
+      // waits for the deletion and carries its failure.
+      const watched = deps.sessionViews.isObserved(record.sessionId);
+      const completion = deps.sessionViews.unobserved(record.sessionId)
+        .then(() => deps.deleteTemporarySession(record.sessionId))
+        .then(() => result);
       // Keep a failed deletion visible even when the submitting client detached.
-      const observed = record.start === undefined ? completion : record.result;
+      const observed = record.start === undefined || watched ? completion : record.result;
       void observed.catch((error: unknown) => emitKodaXDiagnostic({
         source: "runtime.temporary-session",
         level: "error",
         message: `Temporary Session cleanup failed: ${record.sessionId}`,
         detail: normalizeError(error),
       }));
-      resolveRunStart(record, completion);
+      resolveRunStart(record, watched ? result : completion);
     } else {
       resolveRunStart(record, result);
     }

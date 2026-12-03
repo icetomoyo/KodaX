@@ -212,6 +212,7 @@ export async function runOneShotClientTask(input: OneShotClientTaskInput): Promi
   try {
     observation = await client.observeSession(plan.sessionId, {
       onView: (view) => { progress.view(view); unattended.view(view); },
+      onClosed: () => progress.closed(),
     });
     const inputId = createRequestId();
     const leased = await input.leases({ kind: 'input', input: { sessionId: plan.sessionId, inputId, text: prompt, delivery: 'immediate' } });
@@ -234,7 +235,7 @@ export async function runOneShotClientTask(input: OneShotClientTaskInput): Promi
     if (input.abortSignal?.aborted === true) requestStop();
     try {
       const run = await awaitHostRun(client, runId);
-      await progress.settled();
+      await progress.ended(runId);
       const result = projectOneShotOutcome(run);
       if (result.success) options.events?.onComplete?.();
       return result;

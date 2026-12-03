@@ -160,6 +160,7 @@ export function committedSessionOutputIds(data: KodaXSessionData, conversation: 
 export class SessionViewOwner {
   private readonly sessions = new Map<string, ObservedSession>();
   private readonly pendingReads = new Set<Promise<unknown>>();
+  private readonly unobservedWaiters = new Map<string, Array<() => void>>();
   private closing = false;
   private closeAttempt?: Promise<void>;
   private readonly itemBounded = new WeakSet<(view: ClientSessionView) => void>();
@@ -537,8 +538,30 @@ export class SessionViewOwner {
     report({ state: 'live' });
     if (state.dirty) this.changed(sessionId);
     return { close: () => {
-      if (state.listeners.delete(listener)) report({ state: 'closed', reason: 'client' });
+      if (!state.listeners.delete(listener)) return;
+      report({ state: 'closed', reason: 'client' });
+      if (state.listeners.size === 0) this.notifyUnobserved(sessionId);
     } };
+  }
+
+  isObserved(sessionId: string): boolean {
+    return (this.sessions.get(sessionId)?.listeners.size ?? 0) > 0;
+  }
+
+  /** Resolves once no client observes the Session, at once when none does. */
+  unobserved(sessionId: string): Promise<void> {
+    if (!this.isObserved(sessionId)) return Promise.resolve();
+    return new Promise((resolve) => {
+      const waiters = this.unobservedWaiters.get(sessionId) ?? [];
+      waiters.push(resolve);
+      this.unobservedWaiters.set(sessionId, waiters);
+    });
+  }
+
+  private notifyUnobserved(sessionId: string): void {
+    const waiters = this.unobservedWaiters.get(sessionId);
+    this.unobservedWaiters.delete(sessionId);
+    for (const resolve of waiters ?? []) resolve();
   }
 
   async readItem(sessionId: string, itemId: string, options: ClientItemReadOptions = {}): Promise<ClientItemContent | null> {
@@ -674,6 +697,7 @@ export class SessionViewOwner {
     if (state) for (const report of state.listeners.values()) report({ state: 'closed', reason: 'unavailable' });
     state?.listeners.clear();
     this.sessions.delete(sessionId);
+    this.notifyUnobserved(sessionId);
   }
 
   private refresh(sessionId: string, state: ObservedSession): Promise<void> {

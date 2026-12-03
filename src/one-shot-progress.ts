@@ -29,9 +29,16 @@ interface Reported {
 export interface OneShotProgress {
   /** Takes the newest view. Views that come while one is being reported replace each other. */
   view(view: LocalSessionView): void;
-  /** Waits until the newest view is reported. */
-  settled(): Promise<void>;
+  /**
+   * Waits until a view showing the Run ended is reported, as `run.wait` may
+   * answer before the Host sends that view. The observation ending stops the wait.
+   */
+  ended(runId: string): Promise<void>;
+  /** The observation ended: no view will come. */
+  closed(): void;
 }
+
+const ENDED_PHASES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
 
 /** The whole input of a tool call, when the view carries all of it and it is an object. */
 function toolInput(item: LocalViewItem): Record<string, unknown> | undefined {
@@ -58,6 +65,18 @@ export function createOneShotProgress(
   let announced = false;
   let pending = false;
   let drain = Promise.resolve();
+  let observing = true;
+  const endedRuns = new Set<string>();
+  const endWaiters = new Map<string, Array<() => void>>();
+
+  function noteEnded(view: LocalSessionView): void {
+    for (const run of view.runs) {
+      if (!ENDED_PHASES.has(run.phase)) continue;
+      endedRuns.add(run.id);
+      for (const resolve of endWaiters.get(run.id) ?? []) resolve();
+      endWaiters.delete(run.id);
+    }
+  }
 
   /** The item's text from `from` on, reading from the Host what the view left out. */
   async function textFrom(item: LocalViewItem, from: number): Promise<string> {
@@ -136,6 +155,7 @@ export function createOneShotProgress(
           message: 'Part of the live output could not be shown.', detail: error });
         events?.onError?.(error instanceof Error ? error : new Error(String(error)));
       }
+      noteEnded(view);
     }
   }
 
@@ -151,6 +171,16 @@ export function createOneShotProgress(
       latest = view;
       schedule();
     },
-    settled: () => drain,
+    ended(runId) {
+      if (!observing || endedRuns.has(runId)) return drain;
+      return new Promise<void>((resolve) => {
+        endWaiters.set(runId, [...endWaiters.get(runId) ?? [], resolve]);
+      }).then(() => drain);
+    },
+    closed() {
+      observing = false;
+      for (const resolve of [...endWaiters.values()].flat()) resolve();
+      endWaiters.clear();
+    },
   };
 }

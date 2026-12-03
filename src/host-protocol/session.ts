@@ -324,9 +324,9 @@ export const SESSION_METHODS = {
        */
       draft: z.boolean().optional(),
       /**
-       * Deleted by the Host when its Run ends, also when no client is
-       * attached any more, so a one-off task leaves nothing behind. Queued
-       * inputs do not start another Run.
+       * Deleted by the Host once its Run has ended and no client observes
+       * it, so a one-off task leaves nothing behind and its observer can
+       * still read the reply. Queued inputs do not start another Run.
        */
       temporary: z.boolean().optional(),
       /**
