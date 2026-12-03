@@ -43,7 +43,6 @@ describe('config.json environment bindings', () => {
     applyConfigEnvironment({
       provider: 'config-provider',
       effort: 'high',
-      verifierLog: false,
       sessionRetentionDays: 14,
       lspAutoDownload: true,
       cacheWarming: 'run',
@@ -54,7 +53,6 @@ describe('config.json environment bindings', () => {
 
     expect(process.env.KODAX_PROVIDER).toBe('shell-provider');
     expect(process.env.KODAX_EFFORT).toBe('high');
-    expect(process.env.KODAX_VERIFIER_LOG).toBeUndefined();
     expect(process.env.KODAX_SESSION_RETENTION_DAYS).toBe('14');
     expect(process.env.KODAX_LSP_DOWNLOAD).toBe('1');
     expect(process.env.KODAX_CACHE_WARMING).toBe('run');

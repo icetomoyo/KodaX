@@ -16,8 +16,9 @@ it('never fabricates an empty signed thinking block for native Anthropic OAuth t
   const history: KodaXMessage[] = [{ role: 'user', content: 'fixture' },
     { role: 'assistant', content: [{ type: 'tool_use', id: 'tool', name: 'read', input: {} }] },
     { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool', content: 'fixture' }] }];
-  await runWithProviderCredential(config.name, 'selected-oauth-fixture', () => createCustomProvider(config).complete(history, [], '', undefined,
-    { effort: 'high', maxOutputTokensOverride: 2048 }));
+  await runWithProviderCredential(config.name, 'selected-oauth-fixture', () => createCustomProvider(config).complete(history, [], '', { effort: 'high' },
+    { maxOutputTokensOverride: 2048 }));
+  expect(body).toContain('"thinking":{"type":"enabled"');
   expect(body).not.toContain('"signature":""');
   expect(body).toContain('"tool_use"');
   expect(body).toContain('"tool_result"');

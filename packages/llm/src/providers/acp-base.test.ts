@@ -519,8 +519,6 @@ describe('KodaXAcpProvider', () => {
       'system',
       {
         enabled: true,
-        mode: 'deep',
-        depth: 'high',
         effort: 'high',
       },
       { sessionId: 'thread-effort' },
@@ -540,8 +538,6 @@ describe('KodaXAcpProvider', () => {
       'system',
       {
         enabled: false,
-        mode: 'off',
-        depth: 'off',
         effort: 'none',
       },
       { sessionId: 'thread-none' },

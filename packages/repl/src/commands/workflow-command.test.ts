@@ -177,10 +177,11 @@ function bindHostWorkflowsFixture(runsBaseDirOverride?: string): WorkflowHostCon
         if (builtin !== undefined) {
           source = { kind: 'saved', module: builtin };
         } else {
+          const { name } = input.source;
           const ref = (await discoverSavedWorkflows({
             project: join(input.projectRoot, '.kodax', 'workflows'),
             personal: getAgentConfigPath('workflows'),
-          })).find((r) => r.name === input.source.name);
+          })).find((r) => r.name === name);
           if (ref === undefined) {
             return { kind: 'declined', reason: `Workflow not found: ${input.source.name}` };
           }
