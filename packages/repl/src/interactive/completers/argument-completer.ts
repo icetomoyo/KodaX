@@ -148,6 +148,10 @@ export class ArgumentCompleter implements Completer {
         // branches below would no-op and reorder by length, pushing entries like
         // `rerun` out of a predictable position). Stable sort keeps input order.
         if (!normalizedPartial) return 0;
+        // provider/model entries keep catalog order so the provider default
+        // stays first and preselected; a length sort would put the shortest
+        // model name there instead.
+        if (a.display.includes('/') && b.display.includes('/')) return 0;
         // Prefix matches first - 前缀匹配优先
         const aIsPrefix = a.display.toLowerCase().startsWith(normalizedPartial);
         const bIsPrefix = b.display.toLowerCase().startsWith(normalizedPartial);

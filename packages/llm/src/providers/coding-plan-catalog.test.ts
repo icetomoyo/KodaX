@@ -163,16 +163,29 @@ describe('MiniMax M3.1 Flash documented M Plan route (2026-10-28)', () => {
     expect(getCostRate('minimax-coding', 'MiniMax-M3.1-Flash')).toBeDefined();
   });
 
-  it('preserves historical MiniMax profiles and output budgets independently of the new default', () => {
-    for (const [model, contextWindow, preset] of [
-      ['MiniMax-M3', 1_000_000, 'minimax-m3'],
-      ['MiniMax-M2.7', 204_800, 'minimax-m2-always'],
-      ['MiniMax-M2.7-highspeed', 204_800, 'minimax-m2-always'],
-    ] as const) {
-      expect(getProviderModels('minimax-coding')).toContain(model);
-      expect(getModelCapabilities('minimax-coding', model)).toMatchObject({
-        contextWindow, maxOutputTokens: 32_000, reasoningProfile: { reasoningPreset: preset },
-      });
+  it('lists only the M Plan models, with M4 capped at its 262,144-token output limit', () => {
+    expect(getProviderModels('minimax-coding')).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M4']);
+    expect(getModelCapabilities('minimax-coding', 'MiniMax-M4')).toMatchObject({
+      contextWindow: 1_000_000, maxOutputTokens: 131_072, outputTokenLimit: 262_144, reasoningCapability: 'native-effort',
+      reasoningProfile: { effortStrategy: 'anthropic-output-effort', defaultEffort: 'max',
+        supportsDisabledThinking: false, localRejectEfforts: ['none'] },
+    });
+    expect(getCostRate('minimax-coding', 'MiniMax-M4')).toBeDefined();
+    const provider = getProvider('minimax-coding');
+    expect(provider.getEffectiveMaxOutputTokens('MiniMax-M4', 400_000)).toBe(262_144);
+    expect(provider.getEffectiveMaxOutputTokens('MiniMax-M3.1-Flash', 400_000)).toBe(400_000);
+  });
+
+  it('sends M4 with adaptive thinking and native effort on the M Plan route', async () => {
+    vi.stubEnv('MINIMAX_CODING_API_KEY', 'test-key');
+    const requests = captureRequests();
+    for (const method of ['stream', 'complete'] as const) {
+      await getProvider('minimax-coding')[method]([{ role: 'user', content: 'hello' }], [], '', { effort: 'high' },
+        { modelOverride: 'MiniMax-M4', maxOutputTokensOverride: 1_024 });
+      const request = requests.at(-1)!;
+      expect(request.url).toBe('https://api.minimax.cn/anthropic/v1/messages');
+      expect(request.body).toMatchObject({ model: 'MiniMax-M4', max_tokens: 1_024,
+        thinking: { type: 'adaptive' }, output_config: { effort: 'high' } });
     }
   });
 

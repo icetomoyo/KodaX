@@ -111,7 +111,7 @@ describe('validateInputArtifactsForModel', () => {
         },
       ], {
         provider: 'minimax-coding',
-        model: 'MiniMax-M3',
+        model: 'MiniMax-M4',
       });
     } catch (error) {
       expect(error).toBeInstanceOf(KodaXMediaError);
@@ -128,7 +128,7 @@ describe('validateInputArtifactsForModel', () => {
         undeclaredMediaTypeArtifact('video', '/tmp/movie.mkv', 'video/x-matroska'),
       ], {
         provider: 'minimax-coding',
-        model: 'minimax-m3',
+        model: 'minimax-m4',
       });
     } catch (error) {
       expect(error).toBeInstanceOf(KodaXMediaError);

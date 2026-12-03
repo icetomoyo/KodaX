@@ -336,6 +336,11 @@ All notable changes to this project will be documented in this file.
 - Full Access writes `extensions/` and `integrations/` directly without
   asking (ADR-091, amended). Edits and Auto still ask the user, one call at a
   time.
+- `minimax-coding` adds `MiniMax-M4` (1M context, always-on thinking,
+  262,144-token output ceiling, image input). The default stays
+  `MiniMax-M3.1-Flash`. `MiniMax-M3`, `MiniMax-M2.7` and
+  `MiniMax-M2.7-highspeed` leave the catalog because M Plan no longer lists
+  them; a config that names one must select M4 or M3.1 Flash.
 - Interactive `kodax` (Ink and classic), print mode (`-p`), the `-r` lookup
   and `-s list` now run on the Host over the v2 protocol, on one connection.
   `kodax acp` runs on the Host over v2 too. Before `kodax a2a` changes the
@@ -473,6 +478,11 @@ All notable changes to this project will be documented in this file.
 
 - Stopping an Agent's Run now also stops the Agents it started, and they end
   `interrupted` with it. Before, they kept running and later ended `failed`.
+
+- `/model provider/` completion lists models in catalog order with the
+  provider default first and preselected. Before, it sorted them by name
+  length, so the shortest name was preselected and the default could sit
+  further down the list.
 
 - An app that excludes `spawn_agent` is no longer told "Delegation is
   unavailable in this run", so the model uses the app's own delegation tools

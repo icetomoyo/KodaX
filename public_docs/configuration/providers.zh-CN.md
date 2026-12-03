@@ -62,11 +62,19 @@ KodaX 逐字发送两个上游模型 ID：`glm-5.3` 和 `glm-5.2`。不要附加
 |---|---|---:|---:|
 | `mimo-coding` | `mimo-v2.6-pro` / `mimo-v2.6-flash` | 1,048,576 | 131,072 |
 | `mimo` | `mimo-v2.6-pro` / `mimo-v2.6-flash` | 1,048,576 | 131,072 |
-| `minimax-coding` | `MiniMax-M3.1-Flash` | 1,000,000 | 524,288 |
+| `minimax-coding` | `MiniMax-M3.1-Flash` / `MiniMax-M4`（2026-12-03） | 1,000,000 | 524,288 / 262,144 |
 
 旧的 MiMo V2.5 名称已于 2026-10-21 10:00（UTC+8）全局退役；保存的配置中显式指定 `mimo-v2.5-pro` 或 `mimo-v2.5` 的，需要选择对应的 V2.6 模型。
 
 MiniMax M3.1 Flash 支持原生 `output_config.effort`，思考无法关闭。KodaX `auto` 省略 effort，让服务器应用默认值 max；`off`/`none` 在派发前被本地拒绝。
+
+## MiniMax M Plan 更新（2026-12-03）
+
+M Plan 各付费档（Go、Explore、Build、Scale）现在只列出两个文本模型：`MiniMax-M4` 和 `MiniMax-M3.1-Flash`。`minimax-coding` 仍默认 M3.1 Flash，新增 M4 作为可选模型，并从目录中移除 `MiniMax-M3`、`MiniMax-M2.7` 和 `MiniMax-M2.7-highspeed`。保存的配置中显式指定这些旧模型的，需要改选 M4 或 M3.1 Flash。
+
+M4 为 1,000,000 token 上下文，思考始终开启，推理参数与 M3.1 Flash 相同：原生 `output_config.effort` low/medium/high/xhigh/max，服务器默认 max，`off` 在本地被拒绝。它的输出硬上限是 262,144 token（M3.1 Flash 的一半）；KodaX 默认请求预算仍为 131,072，更大的请求会被截到 262,144。M4 支持图片输入，SDK 视频输入仍未接通。
+
+2026-12-03 用 M Plan 订阅 Key 对 `https://api.minimax.cn/anthropic` 做过实测：M4 的文本、自适应思考和图片请求均成功；`max_tokens` 262,144 可用、262,145 被拒；`thinking.type: disabled` 返回 400（错误码 2013）。
 
 ## 设置 API Key
 

@@ -38,7 +38,7 @@ Capability 数据的单一来源是 `src/providers/provider-capabilities.json`�
 | `zhipu` | `ZHIPU_API_KEY` | Yes | `glm-5` |
 | `zhipu-coding` | `ZHIPU_CODING_API_KEY` | Yes | `glm-5.3` |
 | `zai-coding` | `ZAI_CODING_API_KEY` | Yes | `glm-5.3` |
-| `minimax-coding` | `MINIMAX_CODING_API_KEY` | Yes | `MiniMax-M3` |
+| `minimax-coding` | `MINIMAX_CODING_API_KEY` | Yes | `MiniMax-M3.1-Flash` |
 | `mimo-coding` | `MIMO_CODING_API_KEY` | Yes | `mimo-v2.5-pro` |
 | `mimo` | `MIMO_API_KEY` | Yes | `mimo-v2.5-pro` |
 | `ark-coding` | `ARK_CODING_API_KEY` | Yes | `glm-5.3` |
@@ -55,7 +55,7 @@ Capability 数据的单一来源是 `src/providers/provider-capabilities.json`�
 - `kimi` 使用开放平台 `KIMI_API_KEY`；`kimi-code` 是独立的 Kimi For Coding 订阅端点和 `KIMI_CODE_API_KEY`，两类密钥不可互换。
 - DeepSeek 走官方 Anthropic 兼容端点 `https://api.deepseek.com/anthropic`（2026-09-10 切换并实测），默认 `deepseek-flash`（DeepSeek-V4.1-Flash，1M context、384K max output、原生图片理解），并保留官方在售的纯文本兼容名 `deepseek-v4-pro`（已下线的 `deepseek-v4-flash` / `deepseek-v4-flash-vision-exp` 不再声明）。effort 经 `output_config.effort` 下发（官方为类型化枚举，已实测），两个 id 共享 `deepseek-v4-anthropic` 档位映射；凭证校验用 `count_tokens`。cost tracker 使用官方空闲时段价（人民币按 ¥1 ≈ $0.14 换算）与 cache-read 价格；OpenAI 兼容网关仍可经自定义 provider 搭配 `deepseek-v4-*-openai` preset 使用。
 - Zhipu 开放平台保留可调用的 `glm-5` 默认路由，并预登记 `glm-5.3`（1M context, 131072 max output）；官方仍标注普通 API 即将上线。`zhipu-coding` 默认 `glm-5.3` 并保留 `glm-5.2` 回退；海外 `zai-coding` 也默认 `glm-5.3`（2026-08-15 从 `glm-5.2` 切换）。两个 Zhipu Coding Plan 路由另提供 `glm-5.3-highspeed`（GLM-5.3 的高速版，能力与 GLM-5.3 相同，纯文本，按 GLM-5.3 名义价格记账，未实测）。三个 Coding Plan alias（含 `ark-coding`，同样默认 `glm-5.3`、128K 上限、保留 `glm-5.2` 别名 `glm-latest`）都原样发送 `glm-5.3` / `glm-5.2`，不附加 `[1m]`。GLM-5.3 默认 `max` effort，`none/minimal/light/low → low`、`medium/high → high`、`xhigh/max/ultra → max`；其 thinking 不可关闭，`off` / `none` 会降级为 `low`。（Ark 线上 2026-08-15 live probe：`glm-5.3` 直连 200；`glm-latest` / `glm-5.2` 请求当前也被上游解析为 GLM-5.3。）
-- MiniMax Coding 默认 `MiniMax-M3`（Frontier Coding, native multimodal, 1M context），并保留 `MiniMax-M2.7` / `MiniMax-M2.7-highspeed` 供显式兼容选择；旧 M2.5/M2.1/M2 路由已移除。
+- MiniMax Coding 默认 `MiniMax-M3.1-Flash`，可选 `MiniMax-M4`（2026-12-03 起，1M context、输出上限 262,144，思考始终开启）；两者都是 M Plan 当前列出的模型。M3 / M2.7 / M2.7-highspeed 已从该 provider 移除。
 - Ark Coding 默认 `glm-5.3`（1M context、128K max output，2026-08-15 live probe 确认直连可用）；保留 `glm-5.2`（wire alias `glm-latest`）。同一 gateway 暴露 Kimi K2.7 Code/K2.6、MiniMax M3/M2.7、DeepSeek V4 Pro/Flash、Doubao Seed 2.0 Code/Pro/Lite 与 Doubao Seed Code。
 
 OpenAI-compatible 自定义 provider 可设置

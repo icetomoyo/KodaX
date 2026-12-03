@@ -346,11 +346,9 @@ describe('built-in provider model capabilities (no API key required)', () => {
     expect(anthropicDefault?.isDefault).toBe(true);
     const haiku = list.find((c) => c.provider === 'anthropic' && c.model === 'claude-haiku-4-5');
     expect(haiku?.isDefault).toBe(false);
-    // Spot-check the current default and preserved historical explicit IDs.
+    // Spot-check the current MiniMax M Plan lineup.
     const minimaxModels = list.filter((c) => c.provider === 'minimax-coding').map((c) => c.model);
-    expect(minimaxModels).toContain('MiniMax-M3.1-Flash');
-    expect(minimaxModels).toContain('MiniMax-M2.7');
-    expect(minimaxModels).toContain('MiniMax-M3');
+    expect(minimaxModels).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M4']);
   });
 
   it('NO API key needed — env vars stay unset throughout (refuted Space hypothesis)', () => {

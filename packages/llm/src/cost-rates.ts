@@ -187,12 +187,10 @@ export const DEFAULT_COST_RATES: Readonly<Record<string, Readonly<Record<string,
     'glm-4.7': { inputPer1M: 0.01, outputPer1M: 0.03 },
   },
   'minimax-coding': {
-    // Nominal subscription accounting; historical entries do not guarantee
-    // current M Plan entitlement or model availability.
+    // Nominal subscription accounting for the M Plan models; not published
+    // per-model prices.
+    'MiniMax-M4': { inputPer1M: 0.01, outputPer1M: 0.03 },
     'MiniMax-M3.1-Flash': { inputPer1M: 0.01, outputPer1M: 0.03 },
-    'MiniMax-M3': { inputPer1M: 0.01, outputPer1M: 0.03 },
-    'MiniMax-M2.7': { inputPer1M: 0.01, outputPer1M: 0.03 },
-    'MiniMax-M2.7-highspeed': { inputPer1M: 0.01, outputPer1M: 0.03 },
   },
   'mimo-coding': {
     // MiMo Token Plan is a flat-rate subscription — per-token rates here are

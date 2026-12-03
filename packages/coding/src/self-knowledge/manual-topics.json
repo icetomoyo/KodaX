@@ -250,6 +250,8 @@
       "Anthropic endpoint. It has 1M context and a 524,288 output ceiling",
       "(131,072 recommended). Native efforts are low/medium/high/xhigh/max;",
       "auto preserves the server default max, and explicit off is rejected.",
+      "`MiniMax-M4` is selectable with the same efforts, 1M context and a",
+      "262,144 output ceiling. M Plan lists only M4 and M3.1 Flash.",
       "These 2026-10-28 MiMo/MiniMax updates are document-backed, not live-tested.",
       "",
       "DeepSeek uses DEEPSEEK_API_KEY and defaults to the 1M-context",

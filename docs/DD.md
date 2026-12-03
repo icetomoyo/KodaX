@@ -1099,7 +1099,9 @@ toggle. MiniMax Coding defaults to M3.1 Flash at the documented `.cn`
 Anthropic endpoint: native five-level output effort, always-on adaptive
 thinking, server-default max for auto, and local rejection of explicit off.
 Its 524,288 output ceiling is distinct from the recommended 131,072 budget.
-Historical MiniMax descriptors pin their previous profiles and output caps.
+On 2026-12-03 MiniMax Coding added M4 (same profile, 262,144 output
+ceiling, live-verified) and dropped M3/M2.7/M2.7-highspeed, which M Plan no
+longer lists.
 The [provider contract](../public_docs/configuration/providers.md#mimo-and-minimax-coding-refresh-2026-10-28)
 records official sources and offline verification; no credential or model
 request was made for these changes.

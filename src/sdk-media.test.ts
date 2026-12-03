@@ -15,7 +15,7 @@ describe('@kodax-ai/kodax/media SDK subpath', () => {
 
     expect(getModelInputCapabilities({
       provider: 'minimax-coding',
-      model: 'MiniMax-M3',
+      model: 'MiniMax-M4',
     }).image.status).toBe('supported');
   });
 });

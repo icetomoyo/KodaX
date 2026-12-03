@@ -25,6 +25,7 @@ import {
   beforeEach,
   afterEach,
 } from 'vitest';
+import { getProviderAvailableModels } from '../../common/utils.js';
 import { ArgumentCompleter } from '../completers/argument-completer.js';
 import { deriveProjectKeyFromRoot } from '../project-key.js';
 
@@ -238,11 +239,16 @@ describe('ArgumentCompleter', () => {
         expect(completions.every(c => c.display.startsWith('minimax-coding/'))).toBe(true);
 
         const modelNames = completions.map(c => c.display.replace('minimax-coding/', ''));
-        expect(modelNames).toContain('MiniMax-M2.7');
-        expect(modelNames).toContain('MiniMax-M2.7-highspeed');
-        // 2026-06: M2.5 family retired upstream; M3 Frontier Coding
-        // promoted into the completer surface in its place.
-        expect(modelNames).toContain('MiniMax-M3');
+        expect(modelNames).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M4']);
+      });
+
+      it('should keep catalog order with the provider default first, not sort by name length', async () => {
+        for (const provider of ['minimax-coding', 'anthropic', 'kimi-code']) {
+          const input = `/model ${provider}/`;
+          const completions = await completer.getCompletions(input, input.length);
+          expect(completions.map(c => c.display.slice(provider.length + 1)))
+            .toEqual(getProviderAvailableModels(provider));
+        }
       });
 
       it('should list each provider default model once in two-stage completion', async () => {
@@ -277,12 +283,9 @@ describe('ArgumentCompleter', () => {
       });
 
       it('should filter MiniMax models by provider/model partial', async () => {
-        const completions = await completer.getCompletions('/model minimax-coding/M2.7', 27);
+        const completions = await completer.getCompletions('/model minimax-coding/M4', 24);
 
-        expect(completions.map(c => c.display)).toEqual([
-          'minimax-coding/MiniMax-M2.7',
-          'minimax-coding/MiniMax-M2.7-highspeed',
-        ]);
+        expect(completions.map(c => c.display)).toEqual(['minimax-coding/MiniMax-M4']);
       });
 
       it('should filter models by partial text after provider/', async () => {
