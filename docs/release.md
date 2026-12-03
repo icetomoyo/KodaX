@@ -57,10 +57,115 @@ on one commit.
   checks its sha256 and audits the sidecars. The tree must be clean, untracked
   files included, and unknown arguments are refused.
 
+## v0.7.97-rc.10 release preparation
+
+Release state: `v0.7.97-rc.10` is a candidate awaiting the publishing
+dispatch. npm publication has not occurred. The candidate carries the
+rc.7 follow-ups of the v0.7.97 line. Full Access asks only before
+deleting an important folder (ADR-092, narrowed): recursive deletion of
+the filesystem or a drive root, a top-level folder of a drive or of the
+home directory, the home directory, or the project root or an ancestor,
+and a glob such as `rm *` that selects everything in one of them, with
+or without `-r`. `mkfs`, `dd` to a device, fork bombs and deeper
+deletions outside the project no longer ask, and routine cleanup still
+runs without a prompt. Full Access writes `extensions/` and
+`integrations/` directly (ADR-091, amended); Edits and Auto still ask the
+user for them, one call at a time. `minimax-coding` adds `MiniMax-M4`
+(1M context, always-on thinking, 262,144-token output ceiling, image
+input) beside the default `MiniMax-M3.1-Flash`, and `MiniMax-M3`,
+`MiniMax-M2.7` and `MiniMax-M2.7-highspeed` leave the catalog because M
+Plan no longer lists them. An app that excludes `spawn_agent` is no
+longer told that delegation is unavailable (Issue 458). A short provider
+API key no longer splits a streamed reply into one message per token. An
+approved `undo` of a change outside the workspace runs (Issue 463). The
+Auto reviewer model in `config.json` reaches the reviewer, and
+`KODAX_AUTO_MODE_CLASSIFIER_MODEL` counts only in the Host's environment
+(Issue 469). `/model provider/` lists models in catalog order with the
+provider default first, and a client that asked to exit can no longer
+register a Host Tool lease. Every v0.7.96 stable and v0.7.97-alpha.1
+through rc.7 client contract is retained; under Full Access the Runtime
+and the direct SDK entry no longer route writes to `extensions/` and
+`integrations/` to the user.
+
+The CI/Release in-place upgrade gates now pin the published
+`0.7.97-rc.7` tarball (published 2026-11-30T13:45:04.946Z; registry
+dist.integrity sha512-tOAQ…tHxQ== packs to the same bytes as the
+kodax-ai-kodax-0.7.97-rc.7.tgz asset of the v0.7.97-rc.7 GitHub
+Release, sha256 1f18bdff…5926). Run that fixture locally with Windows
+`tar.exe` ahead of Git's GNU `tar` on `PATH`.
+
+Local candidate validation on Windows. With Node 22.23.1, on `69a3bb1ea`
+with the description, manual and document changes of the dispatched
+commit: full build (`dist` carries 0.7.97-rc.10; the CLI bundle is 5,206,903
+bytes, 45,193 bytes under the ADR-086 tripwire), source and test
+typechecks, the fast tier (3,868 passed, 60 skipped), `test:bundle` (110
+passed under Node 22 and under Node 20), the node half of `test:windows`
+(4 passed), `test:host-cutover` (3 passed), the real published rc.7 Host
+in-place upgrade against the integrity-pinned public tarball (1 passed),
+the Windows portable tier (3,313 passed, 35 skipped across both shards),
+the two Windows system shards (949 passed, 29 skipped) and the Windows
+real-terminal streaming history gate (`--streaming-scroll-only`: startup,
+streaming-prompt-saved-history-scroll and exit passed in 33 s). With Node
+20.20.2, on the same tree plus the benchmark pricing repair: the contract
+tier (1,058 passed), the system tier (121 files, 1,797 passed, 29 skipped)
+and the unit tier (14,357 passed, 9 skipped). The unit run exited 1 only
+because the `afterAll` teardown of one test file met `ENOTEMPTY` while a
+detached repo-intelligence cache writer was still creating its directory
+under the test home. That file passes alone, the previous run met the same
+race in another file, and none of the failed CI runs on record contains it.
+
+Three descriptions still promised the rc.7 ask: the client contract's
+one-call approval paragraph, the `config.example.jsonc` permission note
+and the `/mode` and ACP mode descriptions. They now name the rc.10
+scope. `kodax_manual` already described the narrowed ask and the direct
+`extensions/` and `integrations/` writes; its providers topic still
+called MiniMax-M4 document-backed, so it now records the 2026-12-03 live
+check, and it gains the `/model provider/` order and the Host-side Auto
+reviewer default, each with a registry test.
+
+Tests in three places were stale on the ten commits since rc.7, which no
+CI run had covered, and were repaired before the dispatch.
+`tests/first-turn-compact-contract.ts` looked only for the
+`REPO INTELLIGENCE TOOLS:` heading, which Issue 458 renames to
+`REVIEW SCOPE:` when no repository tool is offered, so four fast-tier
+tests threw "Missing capability guidance". The `KNOWN_ISSUES.md` summary
+still counted 326 issues and 277 resolved after Issues 458, 463 and 469
+joined the index, which fails `tracker-consistency.test.ts`; it now
+reads 329 and 280. The frozen benchmark experiment contracts of
+features 263, 270, 275 and 277 read their pre-call prices from the
+product cost table, which no longer prices `minimax-coding/MiniMax-M3`,
+so ten unit- and system-tier tests threw "pricing unavailable". The
+benchmark alias map now records the nominal rate that route was last
+listed with, and the four contracts keep its label and fall back to it.
+
+The win-x64 build job's archive gates were reproduced locally with the
+pinned bun 1.4.4: `kodax.exe --version` prints 0.7.97-rc.10, the archive
+carries every required sidecar, and the offline work-mode gate passed on
+that archive (17.3 s). The gate extracts the zip with `tar`, so on this
+workstation Windows `tar.exe` must precede Git's GNU `tar` on `PATH`. The
+local binary is a single-manifest host build; the five-manifest universal
+build in Release CI is authoritative.
+
+This release follows the single publishing dispatch described under
+[Current release execution](#current-release-execution): `target=all`
+with `release_tag=v0.7.97-rc.10` runs Full CI, all five archive builds
+and the npm package gates, then creates the tag at the dispatched
+commit and the GitHub pre-release from that run's artifacts. Ordinary
+branch pushes do not run CI. Cross-platform manual acceptance, installed
+Space/SDK acceptance, the Space dependency bump and npm publication remain
+separate maintainer steps.
+
 ## v0.7.97-rc.7 release preparation
 
-Release state: `v0.7.97-rc.7` is a candidate awaiting the publishing
-dispatch. npm publication has not occurred. The candidate is the seventh
+Release state: `v0.7.97-rc.7` was published on 2026-11-30 as a GitHub
+prerelease from run 46417656832 at `d0ee8b0cd` (13 assets). The first
+attempt failed `Windows source (system 2/2)` on `src/sdk-runtime.test.ts`
+"bounds observation transcripts and pages oversized entries explicitly"
+with `actor_shutdown_not_persisted`, an Actor settlement persistence
+timeout on the loaded runner; the re-run of the failed job passed and
+published. npm publication followed on 2026-11-30T13:45:04Z (dist-tag
+`rc`). The universal npm tarball asset is
+`kodax-ai-kodax-0.7.97-rc.7.tgz`, sha256 `1f18bdff…5926`. The candidate was the seventh
 release candidate of the v0.7.97 line: permission tiers for KodaX state
 writes and the Full Access ask before commands nobody can undo (ADR-091,
 ADR-092), A2A serving that never holds Host startup (Issue 457, ADR-093) and

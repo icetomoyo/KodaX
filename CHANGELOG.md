@@ -6,6 +6,31 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.97-rc.10] - 2026-12-04
+
+Release candidate 10 of the v0.7.97 line: Full Access asks only before
+deleting an important folder (ADR-092, narrowed) and writes `extensions/`
+and `integrations/` directly (ADR-091, amended), `minimax-coding` adds
+`MiniMax-M4`, and the prompt, undo, redaction, Host config and REPL
+completion repairs of Issues 458, 463 and 469. Full Access asks before
+recursive deletion of the filesystem or a drive root, a top-level folder of
+a drive or of the home directory, the home directory, or the project root or
+an ancestor, and before a glob such as `rm *` that selects everything in one
+of them, with or without `-r`. `mkfs`, `dd` to a device, fork bombs and
+deeper deletions outside the project no longer ask. Under Full Access a text
+tool write to `extensions/` or `integrations/` runs without a prompt; Edits
+and Auto still ask the user, one call at a time. An app that excludes
+`spawn_agent` is no longer told that delegation is unavailable, so it uses
+its own delegation tools (Issue 458). A short provider API key no longer
+splits a streamed reply into one message per token. After the user approves
+a change outside the workspace, an approved `undo` of it runs (Issue 463).
+The Auto reviewer model set in `config.json` now takes effect (Issue 469),
+and `/model provider/` lists models in catalog order with the provider
+default first. Every v0.7.96 stable and v0.7.97-alpha.1 through rc.7 client
+contract is retained; under Full Access the Runtime and the direct SDK entry
+no longer route writes to `extensions/` and `integrations/` to the user. npm
+publication remains a manual maintainer action.
+
 ### Changed
 
 - Full Access asks only before deleting an important folder (ADR-092,
@@ -29,6 +54,9 @@ All notable changes to this project will be documented in this file.
   provider default first and preselected. Before, it sorted them by name
   length, so the shortest name was preselected and the default could sit
   further down the list.
+- The `/mode` completion entry, the ACP mode description and the permission
+  note in `config.example.jsonc` now say Full Access asks only before
+  deleting an important folder. They still described the rc.7 ask.
 - An app that excludes `spawn_agent` is no longer told "Delegation is
   unavailable in this run", so the model uses the app's own delegation tools
   (Issue 458). Agent collaboration rules render only with a child-Agent tool,

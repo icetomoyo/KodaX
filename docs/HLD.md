@@ -14,8 +14,8 @@ before printing and never dispatches management operations. See the
 > daemons are retired. Internal Runtime and independent libraries remain. See
 > [migration and ownership limits](SDK_MIGRATION.md#统一-host-sdk-收口随-v0797-alpha12-发布).
 
-Last updated: 2026-11-30. Current development tree: FEATURE_298/299/301/302/303/304/305/306 on package
-`0.7.97-rc.7`, with `v0.7.96` as the last stable release; publication is separate.
+Last updated: 2026-12-04. Current development tree: FEATURE_298/299/301/302/303/304/305/306 on package
+`0.7.97-rc.10`, with `v0.7.96` as the last stable release; publication is separate.
 
 Product integrations use `KodaXProductClient` through `/client`. Read the
 [Client contract](CLIENT_CONTRACT.md) and [SDK migration guide](SDK_MIGRATION.md)
@@ -579,8 +579,9 @@ inside the OS sandbox. A completed invocation is authoritative and creates no
 review. Only a proven pre-start denial/unavailability reaches Exec Policy and
 then the user or LLM reviewer; a target-started/uncertain call is never replayed.
 Full Access samples the profile once per Bash call, then skips sandbox and every
-approval path. Explicit forbidden rules and Codex dangerous-command policy can
-still block. Auto reviewer state is per turn;
+approval path, and asks only before deleting an important folder (ADR-092).
+Explicit forbidden rules and Codex dangerous-command policy can still block.
+Auto reviewer state is per turn;
 infrastructure failure retries once (90s then 180s) and then blocks with a safer
 route rather than widening authority.
 

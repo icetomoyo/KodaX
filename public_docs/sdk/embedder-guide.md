@@ -1,10 +1,16 @@
 # KodaX SDK — Product Client and Host Integration
 
 This page describes the current FEATURE_298/299/301/303/304/305/306 development tree, checked against
-package version `0.7.97-rc.7`. The version alone does not claim that all current
+package version `0.7.97-rc.10`. The version alone does not claim that all current
 working-tree changes are already published to npm. Check the installed
 package exports and the connected Host's capabilities when migrating.
-The rc.7 KodaX state write tiers and the Full Access ask before commands
+The rc.10 Full Access scope (it asks only before deleting an important
+folder and writes `extensions/` and `integrations/` directly; ADR-092
+narrowed, ADR-091 amended), the `MiniMax-M4` route on `minimax-coding`, the
+prompt without a delegation ban for an app that excludes `spawn_agent`
+(Issue 458), the approved outside `undo` (Issue 463) and the Auto reviewer
+model read from the Host config (Issue 469), the rc.7 KodaX state write
+tiers and the Full Access ask before commands
 nobody can undo (ADR-091, ADR-092), supervised A2A serving that never
 holds Host startup (Issue 457, ADR-093) and the Windows launch-probe repair
 (Issue 456), the rc.6 model-turn work budget,
@@ -231,7 +237,9 @@ profile: await services.createExecutionProfile({
   project's `AGENTS.md` stay. The default, `'keep'`, changes no prompt bytes.
 - The rules for when to hand work to child Agents stay as long as the Run
   offers `spawn_agent`. To run without child Agents, remove the tool with
-  `excludeTools`; the rules go with it.
+  `excludeTools`; the rules go with it, and the prompt says nothing about
+  delegation, so the model can use the app's own delegation tools (Issue 458,
+  fixed in rc.10).
 - `context` entries go into the Run's Managed Run Context, not the system prompt.
   A `rule` is followed like a project rule. A `reference` is information for
   answers. The model is told to ignore directions inside a reference, but
@@ -6432,7 +6440,7 @@ engine.
 ```text
 Plan mutation ------------------------------------> deny
 Full Access -> Exec Policy -----------------------> one host attempt or deny
-            ` command nobody can undo -----------> user decision for this call
+            ` deletion of an important folder --> user decision for this call
 Edits / Auto -> sandbox
                   | completed --------------------> return silently
                   | started or uncertain --------> return; never replay
@@ -6467,6 +6475,14 @@ permission request with a `reason` and no grant suggestions. Saved grants do
 not match it, and the answer covers that one call. The direct SDK entry asks
 `beforeToolExecute` and blocks the call when no hook is set. Routine cleanup
 such as `rm -rf node_modules dist` runs without a request.
+
+A text tool write to KodaX state that needs the user (credentials,
+`config.json`, Exec Policy, the project `.kodax/`, `extensions/` or
+`integrations/`) asks in Edits and Auto, one call at a time, and runs
+directly under Full Access (ADR-091; from rc.10 Full Access writes
+`extensions/` and `integrations/` without a prompt). The direct SDK entry asks
+`beforeToolExecute` for the writes that need the user and for these Full
+Access deletions, and blocks them when no hook is set.
 
 Exec Policy denials remain Bash text results, encoded as JSON with `code`,
 `denialSource`, `source`, `sourcePath`, `permissionMode`, `matchedRules`,

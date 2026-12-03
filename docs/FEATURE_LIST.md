@@ -11,16 +11,16 @@
 
 | Item | Value |
 |---|---|
-| Current released version | `v0.7.97-rc.7` (Git tag); `v0.7.96` remains the last stable release |
-| Current package version | `@kodax-ai/kodax@0.7.97-rc.7`; npm `rc` is `0.7.97-rc.6` (published 2026-11-29T01:20:35Z); rc.7 npm publication remains a manual maintainer step |
+| Current released version | `v0.7.97-rc.10` (Git tag); `v0.7.96` remains the last stable release |
+| Current package version | `@kodax-ai/kodax@0.7.97-rc.10`; npm `rc` is `0.7.97-rc.7` (published 2026-11-30T13:45:04Z); rc.10 npm publication remains a manual maintainer step |
 | Workspace baseline | `llm / agent / coding / repl` 4 core packages + private optional `artifacts` source workspace; one public npm package |
 | Released implementation | [FEATURE_301 v0.7.97](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) — managed Artifact SDK and PPT review loop, released in `v0.7.97-alpha.4` and extended with the unified Artifact SDK in `v0.7.97-alpha.5`; [FEATURE_298 v0.7.97](features/v0.7.97.md#feature_298-product-host-and-client-contract-simplification) — unified product Host and client contract, T01–T56 implemented, released through `v0.7.97-alpha.3` and extended with startup streamlining, Session recency ordering, draft admission, concurrent-launch recovery and shared-Session Host ownership resolution through `v0.7.97-alpha.7`; [FEATURE_299 v0.7.96](features/v0.7.96.md#feature_299-unified-stop-full-access-and-extension-execution-contracts) remains stable through `v0.7.96` |
 | Result review | Main-agent evidence checks + universal visual-review skill; verifier retirement released in alpha.4; missing visual capabilities remain unverified; [design](ADR.md#verification-responsibility-and-tradeoffs) |
 | Artifact distribution revision | `2026-10-18` — one `@kodax-ai/kodax` npm package; four `/artifacts` subpaths and resources staged in the main tarball; local implementation, not yet published |
 | Current Artifact SDK additions | Unified visual evidence SDK and format backends released in `v0.7.97-alpha.5`: nine public operations, PDF/image/SVG/DOCX evidence, local HTML/SMIL capture and same-Host PNG reads; [support and limits](ARTIFACT_SDK.md) |
-| Current development | `v0.7.97-rc.7` permission tiers — text tool writes to KodaX state are refused (Memory, live Host state), need the user one call at a time (credentials, `config.json`, Exec Policy, `extensions/`, `integrations/`, project `.kodax/`) or stay open (ADR-091); Full Access asks before shell commands nobody can undo and the model is told so (ADR-092); Edits and Plan permission decisions authorize the exact text write they admit, and `~` and temp aliases resolve once for the permission check and the file tools; A2A serving never holds Host startup (Issue 457, ADR-093); the Windows sandbox launch probe runs from the shell's folder (Issue 456) |
+| Current development | `v0.7.97-rc.10` Full Access scope — Full Access asks only before deleting an important folder (ADR-092, narrowed: a drive root or its top-level folder, the home directory or its top-level folder, the project root or an ancestor, and a glob that selects everything in one of them) and writes `extensions/` and `integrations/` directly (ADR-091, amended); `minimax-coding` adds `MiniMax-M4`; an app that excludes `spawn_agent` is no longer told that delegation is unavailable (Issue 458); an approved `undo` of a change outside the workspace runs (Issue 463); the Auto reviewer model in `config.json` reaches the Host (Issue 469) |
 | Visual harness implementation | P3/P4/P5/P6 implemented within declared scope and released in `v0.7.97-beta.5` through the next-dev integration; [final ID/receipt contract delivery](designs/visual-harness-id-contract-delivery-2026-10-30.md). P7 task-value evaluation concluded **mixed; net task-quality/token value unproven**, against optimized pre-visual 1826cc22; [final review and limits](designs/visual-harness-current-version-closure-2026-10-30.md). The 2026-10-29 plan's "not executed" state and old r3 single-response results are historical, not the current outcome. Historical default suite 18,094 passed / 0 failed; earlier failures and unlocated causes remain recorded; [mainline integration acceptance](designs/next-dev-integration-execution-2026-11-09.md). No new feature ID/version assigned |
-| Roadmap updated | `2026-11-30` — rc.7 prepared on top of the npm-published rc.6 with KodaX state write tiers (ADR-091), the Full Access ask before commands nobody can undo (ADR-092), Edits and Plan text write receipts and one-time tool path alias resolution, the supervised A2A serving that never holds Host startup (Issue 457, ADR-093), the Windows sandbox launch-probe repair (Issue 456) and 8.3 short-name TEMP paths; rc.6 published with the model-turn work budget, size-based image estimates, per-request oversized-frame errors and hashed Script call records; FEATURE_300 remains Planned |
+| Roadmap updated | `2026-12-04` — rc.10 prepared on top of the npm-published rc.7 with the Full Access ask narrowed to important-folder deletions (ADR-092), direct Full Access `extensions/` and `integrations/` writes (ADR-091 amended), the `MiniMax-M4` route and the Issue 458, 463 and 469 repairs; rc.7 published with KodaX state write tiers, the Full Access ask, supervised A2A serving (Issue 457, ADR-093) and the Windows launch-probe repair (Issue 456); FEATURE_300 remains Planned |
 | Artifact SDK | `2026-10-15` — complete preparation/evidence-read SDK and existing Host bridge shipped in `v0.7.97-alpha.5`; PDF/image/SVG, candidate DOCX, local HTML/SMIL backends; bundle acceptance requires prepared Chromium; [actual contract/support](ARTIFACT_SDK.md), [design](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) |
 | Total tracked features | `96` |
 | InProgress | `3` |
@@ -555,6 +555,37 @@ Final frozen package **80** and historical/real-alpha.11 Host gates **4** passed
 and build fingerprints remained unchanged throughout. See the J guide for exact checkpoints.
 Space stays independently at `da531f0a`; its historical I counts do not certify a newly paired
 Space build. No push/publication.
+
+## v0.7.97-rc.10 Release Record
+
+`v0.7.97-rc.10` narrows the Full Access ask to the deletion of an important
+folder (ADR-092) and lets Full Access write `extensions/` and
+`integrations/` directly (ADR-091, amended). Full Access asks before
+recursive deletion of the filesystem or a drive root, a top-level folder of a
+drive or of the home directory, the home directory, or the project root or an
+ancestor, and before a glob such as `rm *` that selects everything in one of
+them; `mkfs`, `dd` to a device, fork bombs and deeper deletions outside the
+project no longer ask, and routine cleanup still runs without a prompt.
+Edits and Auto still ask the user for these state writes, one call at a time.
+`minimax-coding` adds `MiniMax-M4` (1M context, always-on thinking, a
+262,144-token output ceiling, image input) and drops `MiniMax-M3`,
+`MiniMax-M2.7` and `MiniMax-M2.7-highspeed`, which M Plan no longer lists.
+An app that excludes `spawn_agent` is no longer told that delegation is
+unavailable, so it uses its own delegation tools (Issue 458). A short
+provider API key no longer splits a streamed reply into one message per
+token. After the user approves a change outside the workspace, an approved
+`undo` of it runs (Issue 463). The Auto reviewer model set in
+`config.json` takes effect, and `KODAX_AUTO_MODE_CLASSIFIER_MODEL` counts
+only in the Host's own environment (Issue 469). `/model provider/` lists
+models in catalog order with the provider default first, and a client that
+asked to exit can no longer register a Host Tool lease. The CI/Release
+in-place upgrade gate now pins the published rc.7 tarball. Every v0.7.96
+stable and v0.7.97-alpha.1 through rc.7 client contract is retained; under
+Full Access the Runtime and the direct SDK entry no longer route writes to
+`extensions/` and `integrations/` to the user. The changes are listed in the
+[CHANGELOG](../CHANGELOG.md). Cross-platform manual acceptance, installed
+Space/SDK acceptance, the Space dependency bump and npm publication remain
+manual maintainer steps.
 
 ## v0.7.97-rc.7 Release Record
 

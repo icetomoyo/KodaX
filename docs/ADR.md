@@ -8554,7 +8554,8 @@ like GLM would compact image-heavy Anthropic sessions far too early.
 ## ADR-091: KodaX State Writes Fall Into Three Tiers, and Only the User Approves the Middle One
 
 **Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7. Amended on
-2026-12-01: Full Access writes `extensions/` and `integrations/` directly.
+2026-12-01: Full Access writes `extensions/` and `integrations/` directly. The
+amendment ships in v0.7.97-rc.10.
 
 **Context**: Text tool writes to KodaX's own state followed four unrelated
 rules. Edits asked for `config.json` but Auto let its reviewer approve it.
@@ -8609,7 +8610,7 @@ request names it. A link to that path does not carry the approval.
 ## ADR-092: Full Access Asks Only Before Deleting an Important Folder
 
 **Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7. Narrowed on
-2026-12-01 to deletion only.
+2026-12-01 to deletion only. The narrowing ships in v0.7.97-rc.10.
 
 **Context**: Full Access ran every shell command with no sandbox and no
 prompt. One mistaken or injected command could wipe the project or the home
