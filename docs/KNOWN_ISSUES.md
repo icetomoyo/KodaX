@@ -47,6 +47,107 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 468: A Script executor that cannot run is an internal failure on v2
+
+- Priority: Low
+- Status: Resolved
+- Introduced: `a349eabb9` (work modes), v0.7.97-alpha.11
+- Created / Resolved: 2026-12-03 / 2026-12-03
+- Fixed: unreleased (`KodaX-next-dev`)
+
+### Original Problem
+
+When a client selects Script mode and the Host cannot run scripts, for example
+because the script worker is missing, `assertWorkModeAvailable()` threw a
+plain `Error`. The v2 Host answered `internal` with an error incident, and the
+cause reached only the Host log.
+
+### Resolution
+
+The error carries the code `script_executor_unavailable`, which the v2 Host
+maps to `unavailable`. The engine code travels on as the `reason`.
+
+Files changed: `packages/coding/src/work-mode.ts`,
+`src/runtime-daemon/host-errors.ts`.
+
+Tests: `work-mode.test.ts` "names a script executor that cannot run so the
+Host can answer unavailable"; `host-errors.test.ts` "passes the engine name of
+a failure on as the reason".
+
+## Issue 467: A provider refusal of a compaction on a lent key is an internal failure
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `9587ab29e` (scoped credential lease contracts), v0.7.96
+- Created / Resolved: 2026-12-03 / 2026-12-03
+- Fixed: unreleased (`KodaX-next-dev`)
+
+### Original Problem
+
+On the Host's own key, a compaction the provider refuses answers
+`unavailable` with reason `compaction_failed`. On a key a client lent, the
+engine rethrows the provider error so that lease failures keep their codes.
+`session.compact` passed the uncoded provider error on, and v2 answered
+`internal` with an error incident.
+
+### Resolution
+
+`session.compact` rethrows only errors that map to a v2 code. An uncoded
+refusal becomes a failed summary, as on the Host's own key.
+
+Files changed: `src/runtime-daemon/host-rpc.ts`.
+
+Tests: `host-rpc.test.ts` "summarises with the key a client lends…" (a
+refused request answers `unavailable` / `compaction_failed`).
+
+## Issue 466: An input image no codec can read is an internal failure on v2
+
+- Priority: Low
+- Status: Resolved
+- Introduced: `58bca775a` (durable visual recall), v0.7.97-beta.10
+- Created / Resolved: 2026-12-03 / 2026-12-03
+- Fixed: unreleased (`KodaX-next-dev`)
+
+### Original Problem
+
+A client that sent an image no codec could decode got `internal` with an
+error incident, and the user saw "The Host could not complete this request".
+The fault is in the request, not the Host.
+
+### Resolution
+
+The error carries the code `invalid_params`.
+
+Files changed: `src/runtime-visual-input.ts`.
+
+Tests: `sdk-client.steer.test.ts` (an undecodable image rejects with
+`invalid_params`).
+
+## Issue 465: A CLI launch makes the Host write startup progress nobody watches
+
+- Priority: Low
+- Status: Resolved
+- Introduced: `3c00658c4` (Host library, FEATURE_321 / FEATURE_314)
+- Created / Resolved: 2026-12-03 / 2026-12-03
+- Fixed: unreleased (`KodaX-next-dev`)
+
+### Original Problem
+
+The launcher always passed a startup progress handler to the Host it started.
+So every CLI launch made the Host write `[kodax-startup]` records to
+`bootstrap.log`, and the launcher polled them, though no caller observed the
+progress.
+
+### Resolution
+
+The launcher passes the handler only when its caller set
+`onStartupProgress`.
+
+Files changed: `src/host-launcher.ts`.
+
+Tests: `host-launcher.test.ts` "leaves Host startup progress off when the
+caller does not observe it".
+
 ## Issue 464: The SDK type build fails on `KodaX-next-dev`
 
 - Priority: High
@@ -6080,6 +6181,10 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 468 | Low | Resolved | A Script executor that cannot run is an internal failure on v2 | `a349eabb9` (work modes) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
+| 467 | Medium | Resolved | A provider refusal of a compaction on a lent key is an internal failure | `9587ab29e` (credential leases) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
+| 466 | Low | Resolved | An input image no codec can read is an internal failure on v2 | `58bca775a` (durable visual recall) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
+| 465 | Low | Resolved | A CLI launch makes the Host write startup progress nobody watches | `3c00658c4` (Host library) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 464 | High | Resolved | The SDK type build fails on `KodaX-next-dev` | `3c00658c4` (Host library) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 463 | Medium | Resolved | Undo of an approved change outside the workspace is refused | `e957d1c2c` (approved outside writes) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 462 | Medium | Resolved | Under the default note memory, the legacy memory curator still runs | `b8e16314f` (note memory) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |

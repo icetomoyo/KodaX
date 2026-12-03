@@ -432,6 +432,17 @@ All notable changes to this project will be documented in this file.
   approved `undo` of that change now runs. Before, the text transaction
   layer refused it (Issue 463).
 
+- A CLI launch no longer makes the Host write startup progress records to
+  `bootstrap.log` when no caller watches them (Issue 465).
+
+- A v2 client now gets `invalid_params` for an input image no codec can
+  read, and `unavailable` when Script mode is selected but the Host cannot
+  run scripts. Before, both were internal failures (Issues 466, 468).
+
+- When the provider refuses a compaction on a key a client lent, v2 now
+  answers `unavailable` with reason `compaction_failed`, as it does on the
+  Host's own key. Before, it was an internal failure (Issue 467).
+
 - On Windows, a sandboxed command could read `auth.json` when the KodaX home
   was inside the workspace or another writable folder, for example with
   KodaX started in your home folder (ADR-091). KodaX resets the file's
