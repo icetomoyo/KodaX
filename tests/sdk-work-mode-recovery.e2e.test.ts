@@ -12,6 +12,9 @@ import { connectKodaXClient } from '../src/sdk-client.js';
 import { runtimeClientPrincipal } from '../src/runtime-daemon/client-lifecycle.js';
 import type { RuntimeExecutionAuthorization } from '../src/client-host-authorization.js';
 
+// Only a v1 client can require a work mode (`requiredWorkMode`, `execution_mode_mismatch`); v2 retired it. Once v1
+// goes, a record that still carries one is read and the field ignored; T15 replaces these with that legacy-read test.
+// V1_WIRE: deleted with v1 at T15 (FEATURE_314).
 it.each(['agent', 'coding'] as const)('retains the original Agent constraint on cold recovery into %s', async workMode => {
   const homeDir = await mkdtemp(join(tmpdir(), 'kodax-mode-recovery-'));
   const configHome = join(homeDir, '.kodax');
@@ -101,6 +104,7 @@ it.each(['agent', 'coding'] as const)('retains the original Agent constraint on 
   }
 }, 120_000);
 
+// V1_WIRE: deleted with v1 at T15 (FEATURE_314).
 it('keeps a cold mixed pending queue separated after both inputs bind to the same fresh static lease', async () => {
   const homeDir = await mkdtemp(join(tmpdir(), 'kodax-mixed-mode-recovery-'));
   const configHome = join(homeDir, '.kodax');

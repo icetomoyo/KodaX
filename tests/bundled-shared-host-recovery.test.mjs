@@ -27,13 +27,15 @@ test('ordinary CLI Host exits after 30 idle seconds and releases ownership', { t
     const state = JSON.parse(await fs.readFile(path.join(ownerDir, 'daemon.json'), 'utf8'));
     ownerPid = state.pid;
     supervisorPid = JSON.parse(await fs.readFile(path.join(ownerDir, 'daemon.lock'), 'utf8')).supervisorPid;
-    const sdk = await import('../dist/sdk-runtime.js');
-    // The CLI used a KODAX_HOME override, whose endpoint scope is the config
-    // directory. Attach to its descriptor instead of deriving a canonical Home scope.
-    const client = await sdk.connectKodaXRuntime({ homeDir, endpoint: state.endpoint });
-    assert.equal(client.identity.runtimeId, state.runtimeId);
-    assert.equal(client.capabilities.daemonOrphanExit.version, 1);
-    await client.close();
+    const { ensureKodaXHostClient } = await import('../dist/sdk-client.js');
+    // A later CLI launch reaches the same Host through the launcher, as the REPL does.
+    const client = await ensureKodaXHostClient({
+      client: { name: 'bundled-shared-host-recovery', version: '1.0.0' }, homeDir, exitWhenIdle: true,
+    });
+    assert.equal(client.handshake.host.id, state.runtimeId);
+    assert.equal(client.handshake.lifecycle, 'interactive', 'The CLI Host must exit once its clients have gone');
+    client.close();
+    await client.closed;
     const detachedAt = performance.now();
     await delay(27_500);
     assert.equal(JSON.parse(await fs.readFile(path.join(ownerDir, 'daemon.json'), 'utf8')).runtimeId, state.runtimeId);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +10,8 @@ import { getDefaultSkillPaths, initializeSkillRegistry, SkillRegistry } from '..
 import { KodaXBaseProvider, registerModelProvider } from '../dist/sdk-llm.js';
 import { allowAll, createDefaultCodingAgent, runKodaX, resolveSkillModelOverride } from '../dist/sdk-coding.js';
 import { Runner } from '../dist/sdk-agent.js';
-import { ensureKodaXRuntime, waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
+import { waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
+import { ensureKodaXHostClient } from '../dist/sdk-client.js';
 import { createServer } from 'node:http';
 
 test('split SDK preserves fixed model IDs while resolving current generic Skill aliases', () => {
@@ -33,9 +35,10 @@ test('split SDK discovers packaged built-in skills from the installed distributi
   assert.match((await registry.loadFull('visual-review')).content, /Temporal/);
 });
 
-// runs.start without a mode is the direct engine in both legs; only the ama label differs.
-for (const agentMode of [undefined, 'ama']) for (const kind of ['default', 'profile']) {
-  test(`shared Host retains a bounded Skill catalog: ${agentMode ?? 'unlabeled'}/${kind}`, async t => {
+// A v2 client drives the shared Host as the CLI does. The v1 `agentMode` label leg
+// is gone on purpose: v2 Session settings no longer carry it.
+for (const kind of ['default', 'profile']) {
+  test(`shared Host retains a bounded Skill catalog: ${kind}`, async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-shared-skill-catalog-'));
     const configHome = path.join(root, '.kodax');
     const workspace = path.join(root, 'workspace');
@@ -71,12 +74,11 @@ for (const agentMode of [undefined, 'ama']) for (const kind of ['default', 'prof
         requestErrors.push(error); response.writeHead(500); response.end(String(error));
       }
     });
-    let runtime, owner;
-    const connection = { homeDir: root, daemonOrphanExitMs: 1000 };
+    let client, owner;
     t.after(async () => {
       try {
-        try { await runtime?.daemon.shutdown(); }
-        finally { await runtime?.close(); }
+        try { if (client) await client.call('host.stop', { requestId: randomUUID() }); }
+        finally { client?.close(); }
         if (owner) assert.equal((await waitForRuntimeDaemonShutdown({ configHome, owner })).status, 'succeeded');
       } finally {
         server.closeAllConnections();
@@ -90,24 +92,29 @@ for (const agentMode of [undefined, 'ama']) for (const kind of ['default', 'prof
     await writeFile(path.join(configHome, 'config.json'), JSON.stringify({ customProviders: [{ name: provider,
       protocol: 'openai', model: 'fixture', contextWindow: 262144, maxOutputTokens: 1024,
       baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKeyEnv: 'KODAX_SHARED_CATALOG_UNUSED_KEY' }] }));
-    runtime = await ensureKodaXRuntime(connection);
-    owner = (await runtime.daemon.inspect()).owner;
-    assert.ok(owner); assert.notEqual(owner.pid, process.pid);
-    const lease = await runtime.credentials.registerScoped({ providers: [provider] }, async () => 'offline-fixture');
-    const session = await runtime.sessions.create({ projectPath: workspace });
-    await runtime.sessions.updateSettings(session.id, { provider, model: 'fixture', ...(agentMode ? { agentMode } : {}), permissionMode: 'full-access', reasoningMode: 'off' });
-    const run = await runtime.runs.start({ sessionId: session.id, prompt: 'Inspect evidence.',
-      authorization: { credential: { leaseId: lease.id, mode: 'scoped', providers: [provider] },
-        ...(kind === 'profile' ? { profile: { agentProfile: { instructions: 'PROFILE_SHARED' } } } : {}) } });
-    assert.equal((await run.result).phase, 'completed');
+    client = await ensureKodaXHostClient({ client: { name: 'shared-skill-catalog', version: '1.0.0' }, homeDir: root, daemonStartupTimeoutMs: 30_000 });
+    owner = JSON.parse(await readFile(path.join(configHome, 'runtime/daemon/default/daemon.lock'), 'utf8'));
+    assert.equal(owner.runtimeId, client.handshake.host.id); assert.notEqual(owner.pid, process.pid);
+    const { lease } = await client.call('lease.register', { requestId: randomUUID(), kind: 'credential', providers: [provider] });
+    client.answerLeaseRequests(async request => request.leaseId === lease.id ? 'offline-fixture' : undefined);
+    const { session } = await client.call('session.create', { requestId: randomUUID(), projectRoot: workspace });
+    await client.call('session.settings.update', { requestId: randomUUID(), sessionId: session.id,
+      patch: { provider, model: 'fixture', permissionMode: 'full-access', effort: 'off' } });
+    if (kind === 'profile') await client.call('session.policy.update', { requestId: randomUUID(), sessionId: session.id,
+      policy: { agentProfile: { id: 'shared-profile', name: 'Shared profile', version: '1', surface: 'fixture', instructions: 'PROFILE_SHARED' } } });
+    const { input } = await client.call('input.submit', { requestId: randomUUID(), sessionId: session.id, text: 'Inspect evidence.',
+      leases: { credential: lease.id } });
+    const { run } = await client.call('run.wait', { runId: input.runId, timeoutMs: 60_000 });
+    assert.equal(run.outcome.status, 'completed', JSON.stringify(run.outcome));
     assert.deepEqual(requestErrors, []);
     const context = requests[0].messages.map(message => typeof message.content === 'string' ? message.content : '').join('\n');
     const catalog = /## Available Skills\n[\s\S]*?\[Skill catalog shortened:[^\n]*\]/.exec(context)?.[0];
     assert.ok(catalog); assert.ok(catalog.length <= 8000); assert.ok(!catalog.includes('- audit-39:'));
     if (kind === 'profile') assert.equal(context.split('PROFILE_SHARED').length, 2);
     assert.ok(JSON.stringify(requests[1]?.messages).includes('BODY_audit-00'));
-    const omitted = await runtime.invocations.prepareSkill({ projectRoot: workspace, name: 'audit-39', sessionId: session.id });
-    assert.equal(omitted.kind, 'prepared', 'Catalog omission must retain explicit access to an admitted Skill');
+    // Catalog omission must retain explicit access to an admitted Skill: the CLI expands `/audit-39` from what the Host gives.
+    const { skill: omitted } = await client.call('skill.get', { name: 'audit-39', projectRoot: workspace });
+    assert.match(omitted?.content ?? '', /BODY_audit-39/, 'Catalog omission must retain explicit access to an admitted Skill');
   });
 }
 // The managed Worker carries the Skill catalog and activated bodies in context messages, not only in system.

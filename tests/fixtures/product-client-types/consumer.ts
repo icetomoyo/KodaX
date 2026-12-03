@@ -26,6 +26,80 @@ import {
 } from '@kodax-ai/kodax/client';
 // @ts-expect-error Host adaptation is internal, not a product SDK export.
 import { toKodaXProductClient } from '@kodax-ai/kodax/client';
+// Protocol v2, which the CLI and new clients use. The v1 names above go in T15.
+import {
+  connectKodaXHost,
+  createRequestId,
+  ensureKodaXHostClient,
+  HostProtocolError,
+  type ConnectKodaXHostOptions,
+  type EnsureKodaXHostClientOptions,
+  type HostConnectionState,
+  type HostErrorCode,
+  type HostSessionObservation,
+  type HostSessionView,
+  type HostViewChange,
+  type KodaXHostClient,
+} from '@kodax-ai/kodax/client';
+
+const localHostOptions: EnsureKodaXHostClientOptions = {
+  client: { name: 'consumer', version: '1.0.0', instanceId: 'consumer-instance', instanceSecret: 'consumer-secret' },
+  homeDir: 'home', daemonStartupTimeoutMs: 30_000, userInputTimeoutMs: 0, exitWhenIdle: true,
+  onStartupProgress(progress) {
+    if (progress.stage === 'initializing') {
+      const phase: ClientHostStartupPhase = progress.phase;
+      void phase;
+    }
+  },
+};
+const host: KodaXHostClient<'local'> = await ensureKodaXHostClient(localHostOptions);
+const remoteOptions: ConnectKodaXHostOptions = { url: 'https://host.example',
+  client: { name: 'consumer', version: '1.0.0', instanceId: 'consumer-instance' }, credential: async () => 'jwt' };
+const remoteHost: KodaXHostClient = await connectKodaXHost(remoteOptions);
+const stopListening = host.onConnectionChange((state: HostConnectionState) => { void state.state; });
+stopListening();
+const methods: readonly string[] = host.handshake.methods;
+void methods;
+const { session: hostSession } = await host.call('session.create', { requestId: createRequestId(), title: 'v2 consumer' });
+const settings = await host.call('session.settings.update', { requestId: createRequestId(), sessionId: hostSession.id,
+  patch: { workMode: 'script', permissionMode: 'full-access' }, ifRevision: 'revision' });
+const workModeLocked: boolean = settings.workModeLocked;
+void workModeLocked;
+const { input } = await host.call('input.submit', { requestId: createRequestId(), sessionId: hostSession.id, text: 'Hello' });
+if (input.runId !== undefined) {
+  await host.call('run.stop', { requestId: createRequestId(), runId: input.runId });
+  const { run: waited } = await host.call('run.wait', { runId: input.runId, timeoutMs: 60_000 });
+  const status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'unknown' | undefined = waited.outcome?.status;
+  void status;
+}
+const found = await host.call('history.search', { sessionId: hostSession.id, query: 'Hello' });
+const page = await host.call('history.read', { sessionId: hostSession.id, limit: 20, around: { itemId: found.items[0]!.itemId } });
+const fullText: string = (await host.call('item.read', { sessionId: hostSession.id, itemId: page.items[0]!.id })).text;
+void fullText;
+const resolved = await host.call('history.resolveTurn', { sessionId: hostSession.id, turn: { kind: 'index', index: 0 } });
+if (resolved.turn) {
+  await host.call('session.fork', { requestId: createRequestId(), sessionId: hostSession.id, turn: resolved.turn.ref });
+  await host.call('session.rewind', { requestId: createRequestId(), sessionId: hostSession.id, turn: resolved.turn.ref });
+}
+const hostObservation: HostSessionObservation = await host.observeSession(hostSession.id, {
+  onView(view: HostSessionView<'local'>, change: HostViewChange) { void [view.items.length, change.reset]; },
+});
+hostObservation.close();
+// @ts-expect-error Commands carry the requestId that makes a resend safe.
+await host.call('session.create', { title: 'No request id' });
+// @ts-expect-error Only methods of the protocol can be called.
+await host.call('session.unknown', {});
+try {
+  await remoteHost.call('host.stop', { requestId: createRequestId() });
+} catch (error) {
+  if (error instanceof HostProtocolError) {
+    const code: HostErrorCode = error.kodaxCode;
+    void code;
+  }
+}
+remoteHost.close();
+host.close();
+await host.closed;
 
 declare const client: KodaXProductClient;
 const clientInfo: RuntimeClientInfo = { name: 'consumer', clientType: 'app' };

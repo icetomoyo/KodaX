@@ -18,7 +18,13 @@ const integrity = 'QAUc9sphngixdZbIc630nPOK7leGXM5f5vXQczAVpEHBI6O9HfzbOAkEWwVjY
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const execute = promisify(execFile);
 
-test('real rc.6 Host keeps busy work and upgrades in place without losing its Session', {
+// Both launchers meet a Host from before v2 until Space leaves v1. The v1 launcher
+// (V1_WIRE: deleted with v1 at T15, FEATURE_314) attaches to the busy Host; the v2
+// launcher cannot speak to it, so it refuses while it is busy and replaces it once idle.
+// Cleanup stays on v1 for both: only v1 reaches the rc.6 Host if the upgrade never ran.
+for (const launcher of ['v1', 'v2']) test(launcher === 'v1'
+  ? 'real rc.6 Host keeps busy work and upgrades in place without losing its Session'
+  : 'real rc.6 Host refuses a busy v2 launcher and is replaced by it without losing its Session', {
   timeout: 180_000,
 }, async t => {
   assert.ok(archive, 'Provide the integrity-pinned rc.6 npm tarball through KODAX_RC6_TARBALL.');
@@ -79,7 +85,7 @@ test('real rc.6 Host keeps busy work and upgrades in place without losing its Se
   let passed = false;
   const driver = path.join(root, 'driver.mjs');
   const runDriver = async action => {
-    const result = await execute(process.execPath, [driver, action, installation, homeDir], {
+    const result = await execute(process.execPath, [driver, action, installation, homeDir, launcher], {
       env, windowsHide: true, timeout: 80_000, maxBuffer: 1024 * 1024,
       signal: action === 'cleanup' ? undefined : t.signal,
     });
@@ -171,11 +177,18 @@ test('real rc.6 Host keeps busy work and upgrades in place without losing its Se
     await cp(path.join(repository, 'package.json'), path.join(installation, 'package.json'));
     currentFilesInstalled = true;
     const busy = await runDriver('busy');
-    // A busy older Host stays usable: the updated installation attaches without replacing it (Issue 405).
-    assert.equal(busy.accepted, true, JSON.stringify(busy));
-    assert.equal(busy.identity.runtimeId, oldIdentity.runtimeId);
-    assert.equal(busy.compatibleHost?.reason, 'runtimeVersion', JSON.stringify(busy));
-    assert.ok(busy.compatibleHost.blockers.includes('active_runs') || busy.compatibleHost.blockers.includes('active_agent_turns'), JSON.stringify(busy));
+    if (launcher === 'v1') {
+      // A busy older Host stays usable: the updated installation attaches without replacing it (Issue 405).
+      assert.equal(busy.accepted, true, JSON.stringify(busy));
+      assert.equal(busy.identity.runtimeId, oldIdentity.runtimeId);
+      assert.equal(busy.compatibleHost?.reason, 'runtimeVersion', JSON.stringify(busy));
+      assert.ok(busy.compatibleHost.blockers.includes('active_runs') || busy.compatibleHost.blockers.includes('active_agent_turns'), JSON.stringify(busy));
+    } else {
+      // A v2 client cannot use a Host from before v2, and stopping it would lose its Run.
+      assert.equal(busy.accepted, false, JSON.stringify(busy));
+      assert.deepEqual({ kodaxCode: busy.kodaxCode, reason: busy.reason, retryable: busy.retryable },
+        { kodaxCode: 'unavailable', reason: 'host_busy', retryable: true }, JSON.stringify(busy));
+    }
     const descriptorPath = path.join(configHome, 'runtime/daemon/default/daemon.json');
     assert.equal(JSON.parse(await readFile(descriptorPath, 'utf8')).runtimeId, oldIdentity.runtimeId);
     assert.doesNotThrow(() => process.kill(oldOwner.pid, 0));
@@ -196,8 +209,14 @@ test('real rc.6 Host keeps busy work and upgrades in place without losing its Se
     assert.notEqual(upgraded.identity.build.fingerprint, oldIdentity.build.fingerprint);
     assert.equal(upgraded.session.title, sessionBefore.title);
     assert.equal(upgraded.settings.workMode, 'agent');
-    assert.deepEqual(upgraded.transcript.activeMessages, before.activeMessages);
-    assert.equal(upgraded.run.phase, 'completed');
+    if (launcher === 'v1') {
+      assert.deepEqual(upgraded.transcript.activeMessages, before.activeMessages);
+      assert.equal(upgraded.run.phase, 'completed');
+    } else {
+      // v2 reads the same conversation as history items, under ids of its own.
+      assert.match(JSON.stringify(upgraded.history), /H05_RETAINED_INPUT[\s\S]*H05_TOOL_RECEIPT[\s\S]*H05_RETAINED_ANSWER/);
+      assert.equal(upgraded.run.outcome?.status, 'completed', JSON.stringify(upgraded.run));
+    }
     assert.equal(upgraded.peerRuntimeId, upgraded.identity.runtimeId);
     assert.ok(upgraded.progress.includes('upgrading'));
     assert.throws(() => process.kill(oldOwner.pid, 0), { code: 'ESRCH' });
@@ -237,14 +256,35 @@ async function waitForFixtureRequest(requestReceived, runResult, signal) {
 const DRIVER = `import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-const [action, installation, homeDir] = process.argv.slice(2);
+const [action, installation, homeDir, launcher] = process.argv.slice(2);
 const sdk = await import(pathToFileURL(path.join(installation, 'dist/sdk-runtime.js')).href);
+const hostSdk = await import(pathToFileURL(path.join(installation, 'dist/sdk-client.js')).href);
 const ids = JSON.parse(await readFile(path.join(path.dirname(installation), 'ids.json'), 'utf8'));
 let runtime;
+let client;
 const progress = [];
 let result;
 try {
-  if (action === 'busy') {
+  if (action === 'busy' && launcher === 'v2') {
+    try {
+      client = await hostSdk.ensureKodaXHostClient({ client: { name: 'h05-busy', version: '1.0.0' }, homeDir, daemonStartupTimeoutMs: 10000 });
+      result = { accepted: true, hostId: client.handshake.host.id };
+    }
+    catch (error) { result = { accepted: false, kodaxCode: error.kodaxCode, reason: error.reason, retryable: error.retryable, message: error.message }; }
+  } else if (action === 'upgrade' && launcher === 'v2') {
+    client = await hostSdk.ensureKodaXHostClient({ client: { name: 'h05-upgrade', version: '1.0.0' }, homeDir,
+      daemonStartupTimeoutMs: 60000, onStartupProgress: event => progress.push(event.stage) });
+    const peer = await hostSdk.ensureKodaXHostClient({ client: { name: 'h05-peer', version: '1.0.0' }, homeDir, daemonStartupTimeoutMs: 10000 });
+    try {
+      const { host } = await client.call('host.get');
+      const sessionId = ids.sessionId;
+      result = { identity: { runtimeId: client.handshake.host.id, build: host.build },
+        session: (await client.call('session.get', { sessionId })).session,
+        settings: (await client.call('session.settings.get', { sessionId })).settings,
+        history: await client.call('history.read', { sessionId }),
+        run: (await client.call('run.get', { runId: ids.runId })).run, peerRuntimeId: peer.handshake.host.id, progress };
+    } finally { await peer.close(); }
+  } else if (action === 'busy') {
     const diagnostics = [];
     const agent = await import(pathToFileURL(path.join(installation, 'dist/sdk-agent.js')).href);
     agent.setKodaXDiagnosticSink(diagnostic => diagnostics.push(diagnostic));
@@ -271,6 +311,6 @@ try {
       run: await runtime.runs.get(ids.runId), peerRuntimeId: peer.identity.runtimeId, progress }; }
     finally { await peer.close(); }
   }
-} finally { await runtime?.close(); }
+} finally { await runtime?.close(); await client?.close(); }
 process.stdout.write('H05_RESULT ' + JSON.stringify(result) + '\\n');
 `;

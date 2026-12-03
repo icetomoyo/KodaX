@@ -1,62 +1,7 @@
-import { firstActiveRunId, type CommandCallbacks, type InkClientPlane, type SessionCommandBinding } from '@kodax-ai/repl';
+import { firstActiveRunId, type InkClientPlane } from '@kodax-ai/repl';
 import type { KodaXProductClient } from '@kodax-ai/coding/client-contract';
 
-/** CLI command adapters use the same product contract as external clients. */
-export function createCliSessionCommands(client: KodaXProductClient): SessionCommandBinding {
-  return {
-    list: filter => client.sessions.list(filter),
-    read: id => client.sessions.read(id),
-    getSettings: id => client.sessions.getSettings(id),
-    readLineage: id => client.sessions.readLineage(id),
-    delete: sessionId => client.sessions.delete(sessionId),
-    deleteAll: async ({ gitRoot }) => {
-      const sessions = await client.sessions.list({
-        ...(gitRoot !== undefined ? { projectRoot: gitRoot } : {}), limit: Number.MAX_SAFE_INTEGER,
-      });
-      for (const session of sessions) await client.sessions.delete(session.id);
-    },
-    setActiveEntry: async input => {
-      await client.sessions.selectBranch(input.sessionId, input.selector,
-        input.summarizeCurrentBranch === undefined ? undefined : { summarizeCurrentBranch: input.summarizeCurrentBranch });
-      return true;
-    },
-    setLabel: async ({ sessionId, ...input }) => {
-      await client.sessions.labelEntry(sessionId, input);
-      return true;
-    },
-    fork: ({ sessionId, ...input }) => client.sessions.forkSession(sessionId, input).then(result => result.id),
-    rewind: async ({ sessionId, ...input }) => {
-      const expectedHead = input.expectedHead !== undefined ? input.expectedHead
-        : (await client.sessions.readLineage(sessionId))?.activeEntryId ?? null;
-      await client.sessions.rewindSession(sessionId, { ...input, expectedHead });
-      return true;
-    },
-    recover: ({ sessionId, ...input }) => client.sessions.recoverSession(sessionId, input).then(result => result.id),
-    create: input => client.sessions.create({ ...input, draft: true }).then(session => session.id),
-  };
-}
-
-/** Keep the REPL's existing workflow presentation shape without executing anything locally. */
-export function createCliWorkflowControl(client: KodaXProductClient): NonNullable<CommandCallbacks['workflows']> {
-  return {
-    start: input => client.workflows.start(input),
-    list: async () => (await client.workflows.list()).map(run => ({
-      runId: run.runId, workflow: run.workflowName, status: run.status,
-      totalSpawned: run.totalSpawned, eventCount: run.eventCount, runDir: run.runDir,
-      startedAt: Date.parse(run.startedAt),
-      ...(run.endedAt !== undefined ? { endedAt: Date.parse(run.endedAt) } : {}),
-      ...(run.resultSummary !== undefined ? { resultText: run.resultSummary } : {}),
-      ...(run.error !== undefined ? { error: run.error } : {}),
-    })),
-    get: runId => client.workflows.get(runId),
-    subscribe: (filter, listener, onError) => client.workflows.subscribe(filter, listener, onError),
-    pause: runId => client.workflows.pause(runId),
-    resume: runId => client.workflows.resume(runId),
-    stop: (runId, options) => client.workflows.stop(runId, options),
-  };
-}
-
-/** The production binding shared by Ink and its product integration tests. */
+/** The REPL plane over the v1 product client. The REPL runs on v2 (src/repl-host/plane.ts); this goes with v1 at T15 (FEATURE_314). */
 export function createCliClientPlane(client: KodaXProductClient): InkClientPlane {
   return {
     updateSettings: (sessionId, patch) => client.sessions.updateSettings(sessionId, patch).then(() => undefined),

@@ -125,13 +125,31 @@ try{
  try{await runtime.daemon.shutdown();}finally{await runtime.close();}
  assert.equal((await waitForRuntimeDaemonShutdown({configHome:path.join(home,'.kodax'),owner})).status,'succeeded');
 }
+// The same remote render over protocol v2, the path the CLI and new clients use. The v1 part above goes in T15.
+const {getKodaXRuntimeOwnerState}=await import('@kodax-ai/kodax/runtime');
+const {ensureKodaXHostClient,createRequestId}=await import('@kodax-ai/kodax/client');
+const {createKodaXArtifactHostPort}=await import('@kodax-ai/kodax/artifacts/client');
+const host=await ensureKodaXHostClient({homeDir:home,daemonStartupTimeoutMs:30000,client:{name:'packed-artifacts',version:'1.0.0'}});
+const hostOwner=getKodaXRuntimeOwnerState({homeDir:home}).owner;
+try{
+ const {session}=await host.call('session.create',{requestId:createRequestId(),projectRoot:process.cwd()});
+ // A v2 local Host has no default provider of its own; the Session names the one the v1 Host was given.
+ await host.call('session.settings.update',{requestId:createRequestId(),sessionId:session.id,patch:{permissionMode:'full-access',provider:'openai'}});
+ const remote=createArtifactSdk(createKodaXArtifactHostPort(host,session.id));
+ const rendered=await remote.render({path:'source.png'});assert.equal(rendered.status,'ready');
+ const read=await remote.readEvidence({source:rendered.evidence.source,raster:rendered.evidence.evidence[0]});
+ assert.equal(read.status,'ready');assert.deepEqual(Buffer.from(read.image.dataBase64,'base64'),await fs.readFile('source.png'));
+}finally{
+ try{await host.call('host.stop',{requestId:createRequestId()});}finally{host.close();}
+ assert.equal((await waitForRuntimeDaemonShutdown({configHome:path.join(home,'.kodax'),owner:hostOwner})).status,'succeeded');
+}
 `);
   await run(process.execPath, [path.join(root, 'consumer.mjs')], { cwd: root, timeout: 60_000 });
   await fs.writeFile(path.join(root, 'consumer.ts'), `
 import type {ArtifactRef,ArtifactResults,ArtifactExecutionPort} from '@kodax-ai/kodax/artifacts';
 import {createArtifactSdk} from '@kodax-ai/kodax/artifacts';
-import {createKodaXArtifactPort} from '@kodax-ai/kodax/artifacts/client';
-import type {KodaXProductClient} from '@kodax-ai/kodax/client';
+import {createKodaXArtifactHostPort,createKodaXArtifactPort} from '@kodax-ai/kodax/artifacts/client';
+import type {KodaXHostClient,KodaXProductClient} from '@kodax-ai/kodax/client';
 // @ts-expect-error ready evidence must contain actual image data
 const missing:ArtifactResults['readEvidence']={status:'ready',diagnostics:[]};
 // @ts-expect-error DOCX has no intrinsic page count
@@ -139,6 +157,8 @@ const invented:ArtifactRef={format:'docx',path:'a.docx',sourceHash:'a'.repeat(64
 declare const port:ArtifactExecutionPort;
 declare const client:KodaXProductClient;
 createKodaXArtifactPort(client,'existing-session');
+declare const host:KodaXHostClient<'local'>;
+createKodaXArtifactHostPort(host,'existing-session');
 const sdk=createArtifactSdk(port);
 async function consumer(){const opened=await sdk.open({path:'a.pdf'});if(opened.status==='ready')opened.artifact.sourceHash;const prepared=await sdk.prepare();if(prepared.status==='ready')prepared.engine.name;}
 `);

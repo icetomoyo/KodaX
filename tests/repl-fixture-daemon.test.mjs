@@ -12,6 +12,7 @@ import { stopReplFixtureDaemon } from './repl-fixture-daemon.mjs';
 
 const execute = promisify(execFile);
 const repo = fileURLToPath(new URL('../', import.meta.url));
+const sdkClient = pathToFileURL(path.join(repo, 'dist/sdk-client.js')).href;
 
 async function startFixture(t, extraEnv = {}, baseUrl = 'http://127.0.0.1:1/v1') {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-repl-cleanup-test-'));
@@ -63,15 +64,15 @@ test('teardown aborts an unfinished fixture run before shutting down', { timeout
   t.after(() => { server.closeAllConnections(); server.close(); });
   const { homeDir, owner, env } = await startFixture(t, {}, `http://127.0.0.1:${server.address().port}/v1`);
   const code = `
-    const { connectKodaXRuntime } = await import(process.argv[1]);
-    const runtime = await connectKodaXRuntime({ homeDir: process.argv[2], autoStart: false });
+    const { createRequestId, ensureKodaXHostClient } = await import(process.argv[1]);
+    const client = await ensureKodaXHostClient({ client: { name: 'repl-fixture-test', version: '1.0.0' }, homeDir: process.argv[2] });
     try {
-      const session = await runtime.sessions.create({ projectPath: process.argv[2] });
-      await runtime.runs.start({ sessionId: session.id, prompt: 'Wait for the fixture response', options: {} });
-    } finally { await runtime.close(); }
+      const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: process.argv[2] });
+      await client.call('input.submit', { requestId: createRequestId(), sessionId: session.id, text: 'Wait for the fixture response' });
+    } finally { client.close(); }
   `;
-  await execute(process.execPath, ['--input-type=module', '-e', code,
-    pathToFileURL(path.join(repo, 'dist/sdk-runtime.js')).href, homeDir], { cwd: repo, env, windowsHide: true, timeout: 15_000 });
+  await execute(process.execPath, ['--input-type=module', '-e', code, sdkClient, homeDir],
+    { cwd: repo, env, windowsHide: true, timeout: 15_000 });
   let timer;
   try {
     await Promise.race([received, new Promise((_, reject) => {
@@ -92,13 +93,13 @@ test('teardown verifies a captured owner even after daemon state has been remove
   const { homeDir, configHome, owner, env } = await startFixture(t, {
     KODAX_INTERNAL_DAEMON_TEST_FINAL_CLEANUP_DELAY_MS: '4000',
   });
+  // Closed right after the stop, so the client does not start a new Host when this one goes away.
   const code = `
-    const { connectKodaXRuntime } = await import(process.argv[1]);
-    const runtime = await connectKodaXRuntime({ homeDir: process.argv[2], autoStart: false });
-    try { await runtime.daemon.shutdown(); } finally { await runtime.close(); }
+    const { createRequestId, ensureKodaXHostClient } = await import(process.argv[1]);
+    const client = await ensureKodaXHostClient({ client: { name: 'repl-fixture-test', version: '1.0.0' }, homeDir: process.argv[2] });
+    try { await client.call('host.stop', { requestId: createRequestId() }); } finally { client.close(); }
   `;
-  await execute(process.execPath, ['--input-type=module', '-e', code,
-    pathToFileURL(path.join(repo, 'dist/sdk-runtime.js')).href, homeDir], { cwd: repo, env, windowsHide: true });
+  await execute(process.execPath, ['--input-type=module', '-e', code, sdkClient, homeDir], { cwd: repo, env, windowsHide: true });
   const stateFile = path.join(configHome, 'runtime/daemon/default/daemon.json');
   const deadline = Date.now() + 5000;
   while (await access(stateFile).then(() => true, error => {

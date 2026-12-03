@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readFile, writeFile, rm, readdir } from 'node:fs/promises';
@@ -10,8 +10,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
-import { connectKodaXRuntime, getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
-import { ensureKodaXClient } from '../dist/sdk-client.js';
+import { getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
+import { ensureKodaXClient, ensureKodaXHostClient } from '../dist/sdk-client.js';
 import { FileSessionStorage } from '../dist/sdk-repl.js';
 
 const cli = fileURLToPath(new URL('../dist/kodax_cli.js', import.meta.url));
@@ -27,9 +27,34 @@ function finish(response, delta, reason = 'stop') {
     choices: [{ index: 0, delta, finish_reason: reason }] })}\n\ndata: [DONE]\n\n`);
 }
 
+// The observer reads the Host as a v2 client. It attaches only to a ready Host
+// and is closed before the kill, so it never races the product to relaunch one.
+function observe(homeDir) {
+  return ensureKodaXHostClient({ client: { name: 'recovery-observer', version: '1.0.0' }, homeDir, daemonStartupTimeoutMs: 30_000 });
+}
+async function allRuns(observer) {
+  const runs = [];
+  for (const session of (await observer.call('session.list', {})).items) {
+    runs.push(...(await observer.call('run.list', { sessionId: session.id })).items);
+  }
+  return runs;
+}
+// v2 names a Run's context wait but not the checkpoint binding it; the Host keeps that in the Run's status file.
+// A Host the CLI launched (KODAX_HOME=configHome) keeps its state one `.kodax` deeper than one a client launched.
+async function checkpointOf(configHome, runId) {
+  for (const root of [configHome, path.join(configHome, '.kodax')]) {
+    try { return JSON.parse(await readFile(path.join(root, 'runtime/profiles/default/runs', runId, 'status.json'), 'utf8')).contextRecovery?.checkpoint; }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+}
+async function userTexts(observer, sessionId) {
+  return (await observer.call('history.read', { sessionId, limit: 200 })).items.filter(item => item.type === 'user').map(item => item.text);
+}
+
 // PTY variants run explicitly on developer/acceptance machines with the same
-// external terminal dependencies as repl-pty-acceptance.mjs.
-const modes = process.env.KODAX_RECOVERY_PTY === '1' ? ['print', 'scoped', 'ink', 'classic'] : ['print', 'scoped'];
+// external terminal dependencies as repl-pty-acceptance.mjs. `scoped` is Space's
+// v1 client form; `scoped-v2` is the same lending through a v2 client.
+const modes = process.env.KODAX_RECOVERY_PTY === '1' ? ['print', 'scoped', 'scoped-v2', 'ink', 'classic'] : ['print', 'scoped', 'scoped-v2'];
 for (const mode of modes) test(`bundled ${mode} automatically continues its original Run after Host death`, { timeout: 120_000 }, async t => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-cli-generation-'));
   const configHome = path.join(homeDir, '.kodax');
@@ -37,7 +62,7 @@ for (const mode of modes) test(`bundled ${mode} automatically continues its orig
   let providerReady = false;
   let toolIssued = false;
   const resumedRequests = [];
-  let child, terminal, observer, product;
+  let child, terminal, observer, product, productView;
   let childExited = false;
   const authorities = [];
   const observedKeys = [];
@@ -79,10 +104,30 @@ for (const mode of modes) test(`bundled ${mode} automatically continues its orig
     await writeFile(path.join(homeDir, 'protected.txt'), 'KEEP_EXACTLY');
     await writeFile(path.join(configHome, 'config.json'), JSON.stringify({ provider: 'recovery-local', model: 'fixture',
       permissionMode: 'full-access', agentMode: 'ama', customProviders: [{ name: 'recovery-local', protocol: 'openai',
-        baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKeyEnv: mode === 'scoped' ? 'KODAX_RECOVERY_UNSET_KEY' : 'KODAX_RECOVERY_TEST_KEY', model: 'fixture',
+        baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKeyEnv: mode.startsWith('scoped') ? 'KODAX_RECOVERY_UNSET_KEY' : 'KODAX_RECOVERY_TEST_KEY', model: 'fixture',
         contextWindow: 32768, maxOutputTokens: 1024 }] }));
     const args = [cli, '--provider', 'recovery-local', '--agent-mode', 'ama', '--effort', 'off'];
-    if (mode === 'scoped') {
+    if (mode === 'scoped-v2') {
+      // Each Host gets its own lease: the input's on the first, the recovery's on the replacement.
+      const keys = new Map();
+      const lend = async kind => {
+        const { lease } = await product.call('lease.register', { requestId: randomUUID(), kind: 'credential', providers: ['recovery-local'] });
+        keys.set(lease.id, `fixture-lease-${authorities.length + 1}`);
+        authorities.push({ kind, lease: lease.id, runtime: product.handshake.host.id });
+        return { credential: lease.id };
+      };
+      product = await ensureKodaXHostClient({ client: { name: 'recovery-scoped', version: '1.0.0' }, homeDir,
+        daemonStartupTimeoutMs: 30_000, recoveryLeases: () => lend('recovery') });
+      product.answerLeaseRequests(async request => keys.get(request.leaseId));
+      const { session } = await product.call('session.create', { requestId: randomUUID(), projectRoot: homeDir });
+      await product.call('session.settings.update', { requestId: randomUUID(), sessionId: session.id,
+        patch: { permissionMode: 'full-access', provider: 'recovery-local' } });
+      // Recovery starts from what the client follows: a Run of a Session it observes.
+      productView = await product.observeSession(session.id, { onView: () => {} });
+      const { input } = await product.call('input.submit', { requestId: randomUUID(), sessionId: session.id, text: prompt, leases: await lend('input') });
+      exit = input.runId;
+    } else if (mode === 'scoped') {
+      // V1_WIRE: deleted with v1 at T15 (FEATURE_314). Space lends credentials through this v1 form until then.
       product = await ensureKodaXClient({ homeDir, authorizeExecution: async (request, host) => {
         const key = `fixture-lease-${authorities.length + 1}`;
         const lease = await host.credentials.registerScoped({ providers: ['recovery-local'] }, async () => key);
@@ -115,63 +160,70 @@ for (const mode of modes) test(`bundled ${mode} automatically continues its orig
       try { const value = JSON.parse(await readFile(daemonFile, 'utf8')); return value.status === 'ready' && value; }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
     });
-    observer = await connectKodaXRuntime({ homeDir, endpoint: descriptor.endpoint });
+    observer = await observe(homeDir);
+    assert.equal(observer.handshake.host.id, descriptor.runtimeId);
     if (mode === 'ink' || mode === 'classic') {
       await until('REPL ready', promptReady);
       child.write(prompt); await delay(200); child.write('\r');
     }
-    const run = await until('durable checkpoint', async () => {
-      const runs = await observer.runs.list({});
-      for (const item of runs) {
-        const status = await observer.runs.get(item.runId);
-        if (status.phase === 'failed') throw new Error(JSON.stringify({ status, session: await observer.sessions.transcript(status.sessionId) }));
-        if (status.phase === 'recovering' && status.contextRecovery?.checkpoint) return status;
+    const { run, checkpoint } = await until('durable checkpoint', async () => {
+      for (const item of await allRuns(observer)) {
+        if (item.outcome?.status === 'failed') {
+          throw new Error(JSON.stringify({ run: item, history: await observer.call('history.read', { sessionId: item.sessionId }) }));
+        }
+        const found = item.phase === 'recovering' && item.waiting?.kind === 'context' && await checkpointOf(configHome, item.id);
+        if (found) return { run: item, checkpoint: found };
       }
     });
-    const before = await observer.sessions.transcript(run.sessionId);
-    assert.match(JSON.stringify(before), /RECOVERY_CONSTRAINT_322/);
+    assert.ok((await userTexts(observer, run.sessionId)).some(text => text.includes('RECOVERY_CONSTRAINT_322')));
     // The live AMA view includes request-only context; checkpoint identity binds
     // the committed lineage, including its exact input/output/turn metadata.
     const storage = new FileSessionStorage({ sessionsDir: path.join(configHome, 'sessions'), configHome });
     const committedBefore = await storage.load(run.sessionId);
     assert.ok(committedBefore?.lineage);
-    assert.equal(run.contextRecovery.checkpoint.sessionId, run.sessionId);
+    assert.equal(checkpoint.sessionId, run.sessionId);
     const originalInputs = committedBefore.messages.filter(message => message.content === prompt);
     assert.equal(originalInputs.length, 1);
-    assert.ok(run.contextRecovery.checkpoint.turnId);
+    assert.ok(checkpoint.turnId);
     const committedCall = committedBefore.messages.find(message => message.role === 'assistant'
       && Array.isArray(message.content) && message.content.some(block => block.type === 'tool_use' && block.id === 'append-once'));
-    assert.equal(committedCall?.turnId, run.contextRecovery.checkpoint.turnId);
+    assert.equal(committedCall?.turnId, checkpoint.turnId);
     assert.ok(committedBefore.messages.every(message => message._source !== 'managed-run-context'
       && message._source !== 'managed-runtime-context'));
-    assert.equal(committedBefore.lineage.activeEntryId, run.contextRecovery.checkpoint.activeEntryId);
+    assert.equal(committedBefore.lineage.activeEntryId, checkpoint.activeEntryId);
     assert.equal(createHash('sha256').update(JSON.stringify(committedBefore.messages)).digest('hex'),
-      run.contextRecovery.checkpoint.messagesDigest);
+      checkpoint.messagesDigest);
     assert.equal((await readFile(path.join(homeDir, 'marker.txt'), 'utf8')).trim(), 'RECEIPT_322');
-    await observer.close(); observer = undefined;
+    observer.close(); observer = undefined;
     providerReady = true;
     process.kill(descriptor.pid, 'SIGKILL');
-    const replacement = await until('automatic Host replacement', async () => {
+    await until('automatic Host replacement', async () => {
       try { const value = JSON.parse(await readFile(daemonFile, 'utf8')); return value.status === 'ready' && value.runtimeId !== descriptor.runtimeId && value; }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
     });
-    observer = await connectKodaXRuntime({ homeDir, endpoint: replacement.endpoint });
+    observer = await observe(homeDir);
+    assert.notEqual(observer.handshake.host.id, descriptor.runtimeId);
     const completed = await until('original Run completion', async () => {
-      const status = await observer.runs.get(run.runId); return status.phase === 'completed' && status;
+      const { run: current } = await observer.call('run.get', { runId: run.id }); return current.outcome && current;
     });
-    assert.equal(completed.runId, run.runId);
+    assert.equal(completed.outcome.status, 'completed', JSON.stringify(completed));
     assert.equal(resumedRequests.length, 1);
     assert.match(JSON.stringify(resumedRequests[0]), /RECOVERY_CONSTRAINT_322/);
     assert.ok(resumedRequests[0].messages.some(message => message.role === 'tool' && JSON.stringify(message).includes('RECEIPT_322')));
     assert.equal((await readFile(path.join(homeDir, 'marker.txt'), 'utf8')).trim(), 'RECEIPT_322');
     assert.equal(await readFile(path.join(homeDir, 'protected.txt'), 'utf8'), 'KEEP_EXACTLY');
-    const after = await observer.sessions.transcript(run.sessionId);
     const committedAfter = await storage.load(run.sessionId);
     assert.deepEqual(committedAfter.messages.slice(0, committedBefore.messages.length), committedBefore.messages);
     assert.equal(committedAfter.messages.filter(message => message.content === prompt).length, 1);
-    assert.equal(after.activeMessages.filter(message => message.content === prompt).length, 1);
-    assert.equal((await observer.runs.list({ sessionId: run.sessionId })).length, 1);
-    if (mode === 'scoped') {
+    assert.equal((await userTexts(observer, run.sessionId)).filter(text => text === prompt).length, 1);
+    assert.equal((await observer.call('run.list', { sessionId: run.sessionId })).items.length, 1);
+    if (mode === 'scoped-v2') {
+      assert.equal(exit, run.id);
+      assert.deepEqual(authorities.map(value => value.kind), ['input', 'recovery']);
+      assert.notEqual(authorities[0].runtime, authorities[1].runtime);
+      assert.notEqual(authorities[0].lease, authorities[1].lease);
+      assert.equal(observedKeys.at(-1), 'Bearer fixture-lease-2');
+    } else if (mode === 'scoped') {
       assert.equal((await exit).phase, 'completed');
       assert.deepEqual(authorities.map(value => value.kind), ['input', 'recovery']);
       assert.notEqual(authorities[0].runtime, authorities[1].runtime);
@@ -201,11 +253,13 @@ for (const mode of modes) test(`bundled ${mode} automatically continues its orig
     }
     terminal?.dispose();
     if (observer) {
-      for (const run of await observer.runs.list({})) {
-        if (!['completed', 'failed', 'cancelled'].includes(run.phase)) await observer.runs.abort(run.runId);
+      for (const run of await allRuns(observer)) {
+        if (!run.outcome) await observer.call('run.stop', { requestId: randomUUID(), runId: run.id });
       }
     }
-    await product?.disconnect(); await observer?.close();
+    productView?.close();
+    if (mode === 'scoped-v2') product?.close(); else await product?.disconnect();
+    observer?.close();
     assert.equal(path.dirname(homeDir), path.resolve(os.tmpdir()));
     const owner = getKodaXRuntimeOwnerState({ homeDir }).owner;
     // This isolated fixture may still have governed background work. Stop its

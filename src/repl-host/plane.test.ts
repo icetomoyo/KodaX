@@ -1,9 +1,14 @@
 /**
  * The REPL's client plane over v2, against a real Host with a scripted model.
  */
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
 import { afterEach, describe, expect, it } from 'vitest';
 import { readClientItemRange } from '@kodax-ai/coding';
 
+import { preparePromptInputArtifacts } from '../../packages/repl/src/common/input-artifacts.js';
+import { createClientInputQueue } from '../../packages/repl/src/ui/client-input-queue.js';
 import { listBackgroundWork, readClientPlaneHistory } from '../../packages/repl/src/ui/client-plane.js';
 import { disposeReplHosts, LONG_REPLY, MODEL, replHost, viewWhere } from '../../tests/repl-v2-host.js';
 import { createRequestId } from '../host-protocol/host-client.js';
@@ -109,6 +114,40 @@ describe('the REPL client plane over v2', () => {
     const side = await plane.openSide!(sessionId);
     expect(side.id).not.toBe(sessionId);
     await expect(plane.delete!(side.id)).resolves.toBeUndefined();
+  });
+
+  // The type the client gave wins over the file name: `capture` has none, `capture.jpg` a different one.
+  it.each([
+    { filename: 'capture', mode: 'prompt', relative: false },
+    { filename: 'capture.jpg', mode: 'prompt', relative: false },
+    { filename: 'capture', mode: 'prepared', relative: false },
+    { filename: 'capture.jpg', mode: 'prepared', relative: false },
+    { filename: 'capture', mode: 'prepared', relative: true },
+  ] as const)('takes back another client\'s queued image $filename and sends it again with its type ($mode, relative=$relative)', async ({ filename, mode, relative }) => {
+    const { plane, sessionId, homeDir } = await replHost('hold');
+    const active = await plane.submit({ sessionId, text: 'wait', inputId: createRequestId() });
+    await viewWhere(plane, sessionId, current => current.runs.some(run => run.phase === 'running'));
+    const imagePath = path.join(homeDir, filename);
+    // The Host decodes an image when it accepts the input.
+    await writeFile(imagePath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
+    const artifact = { kind: 'image' as const, path: imagePath, mediaType: 'image/png' as const, source: 'clipboard' as const };
+    // Another client queued it, so this REPL holds no draft that could stand in for what the Host gives back.
+    const delivery = 'after_turn' as const;
+    expect(await plane.submit({ sessionId, inputId: 'remote', text: 'Inspect', delivery, inputArtifacts: [artifact] }))
+      .toMatchObject({ state: 'queued' });
+    const queue = createClientInputQueue(plane);
+    const restored = await queue.pull(sessionId, ['remote'], homeDir);
+    expect(restored).toBe(`Inspect @"${imagePath}"`);
+    const recalled = relative ? `Inspect @"${filename}"` : restored!;
+    if (mode === 'prompt') await queue.submitPrompt({ sessionId, inputId: 'recalled', text: recalled, delivery }, homeDir);
+    else {
+      const prepared = preparePromptInputArtifacts(recalled, homeDir);
+      await queue.submit({ sessionId, inputId: 'recalled', text: prepared.promptText, delivery,
+        inputArtifacts: prepared.inputArtifacts }, recalled);
+    }
+    // What the Host holds now, read back by taking it again.
+    expect(await plane.withdraw(sessionId, 'recalled')).toEqual({ text: expect.any(String), inputArtifacts: [artifact] });
+    await plane.cancelSession({ sessionId, expectedRunId: active.runId!, requestId: createRequestId() });
   });
 });
 

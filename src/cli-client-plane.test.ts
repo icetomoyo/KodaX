@@ -2,8 +2,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-import type { KodaXProductClient } from '@kodax-ai/coding/client-contract';
-import { createCliClientPlane } from './cli-client-plane.js';
+// These test the REPL's input queue, not the v1 plane: they outlive cli-client-plane.ts at T15 (FEATURE_314)
+// and belong next to packages/repl/src/ui/client-input-queue.ts.
 import { createClientInputQueue } from '../packages/repl/src/ui/client-input-queue.js';
 import { preparePromptInputArtifacts } from '../packages/repl/src/common/input-artifacts.js';
 
@@ -30,50 +30,19 @@ it.skipIf(process.platform !== 'win32').each(['prompt', 'prepared'] as const)('m
   }
 });
 
-it.each([
-  { filename: 'capture', mode: 'prompt', relative: false },
-  { filename: 'capture.jpg', mode: 'prompt', relative: false },
-  { filename: 'capture', mode: 'prepared', relative: false },
-  { filename: 'capture.jpg', mode: 'prepared', relative: false },
-  { filename: 'capture', mode: 'prepared', relative: true },
-])('preserves explicit image type for recalled $filename in the $mode submission path (relative=$relative)', async ({ filename, mode, relative }) => {
-  const cwd = await mkdtemp(path.join(os.tmpdir(), 'kodax-client-recall-type-'));
-  try {
-    const imagePath = path.join(cwd, filename);
-    await writeFile(imagePath, 'image-fixture');
-    const artifact = { kind: 'image' as const, path: imagePath, mediaType: 'image/png' as const, source: 'clipboard' as const };
-    const submit = vi.fn(async () => ({ state: 'queued' as const, sessionId: 's', inputId: 'recalled' }));
-    const client = { inputs: { submit, withdraw: async () => ({ sessionId: 's', inputId: 'remote', text: 'Inspect',
-      inputArtifacts: [artifact] }) } } as unknown as KodaXProductClient;
-    const queue = createClientInputQueue(createCliClientPlane(client));
-    const restored = (await queue.pull('s', ['remote'], cwd))!;
-    const recalled = relative ? `Inspect @"${filename}"` : restored;
-    if (mode === 'prompt') await queue.submitPrompt({ sessionId: 's', inputId: 'recalled', text: recalled }, cwd);
-    else {
-      const prepared = preparePromptInputArtifacts(recalled, cwd);
-      await queue.submit({ sessionId: 's', inputId: 'recalled', text: prepared.promptText,
-        inputArtifacts: prepared.inputArtifacts }, recalled);
-    }
-    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ inputArtifacts: [artifact] }));
-  } finally {
-    await rm(cwd, { recursive: true, force: true });
-  }
-});
-
-it.each(['detached', 'absolute', 'relative'] as const)('recalls another client image input with %s references and resubmits its attachment', async reference => {
+// Another client's text may already name the image; a detached one is in src/repl-host/plane.test.ts, over v2.
+it.each(['absolute', 'relative'] as const)('recalls another client image input with %s references and resubmits its attachment', async reference => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'kodax-client-recall-'));
   try {
     const imagePath = path.join(cwd, 'screen shot.png');
     await writeFile(imagePath, 'image-fixture');
-    const text = reference === 'detached' ? 'Inspect this image.'
-      : `Inspect @"${reference === 'absolute' ? imagePath : 'screen shot.png'}"`;
-    const submit = vi.fn(async () => ({ state: 'queued' as const, sessionId: 's', inputId: 'recalled' }));
-    const client = { inputs: { submit, withdraw: async () => ({ sessionId: 's', inputId: 'remote', text,
-      inputArtifacts: [{ kind: 'image', path: imagePath, mediaType: 'image/png' }] }) } } as unknown as KodaXProductClient;
+    const text = `Inspect @"${reference === 'absolute' ? imagePath : 'screen shot.png'}"`;
+    const submit = vi.fn(async () => ({ state: 'queued' as const }));
     // A new queue has no original local composer draft to mask a lost attachment.
-    const queue = createClientInputQueue(createCliClientPlane(client));
+    const queue = createClientInputQueue({ submit,
+      withdraw: async () => ({ text, inputArtifacts: [{ kind: 'image' as const, path: imagePath, mediaType: 'image/png' }] }) });
     const recalled = await queue.pull('s', ['remote'], cwd);
-    expect(recalled).toBe(reference === 'detached' ? `${text} @"${imagePath}"` : text);
+    expect(recalled).toBe(text);
     await queue.submitPrompt({ sessionId: 's', inputId: 'recalled', text: `${recalled} Please explain.` }, cwd);
     expect(submit).toHaveBeenCalledWith(expect.objectContaining({
       text: expect.stringContaining('Please explain.'),

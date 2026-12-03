@@ -529,6 +529,11 @@ async function importInstalledRuntimeSdk() {
   return import(pathToFileURL(entry).href);
 }
 
+// V1_WIRE: deleted with v1 at T15 (FEATURE_314). The packaged app
+// (tests/fixtures/electron-daemon-smoke/main.cjs) embeds KodaX the way Space does
+// today, through the v1 ensureKodaXRuntime; these attach, client-count and
+// shutdown checks speak to its Host the same way. At T15 both move to the v2
+// client: host.preflight `clients` for the count, host.stop for the shutdown.
 async function verifyAttachDetachAndOwnerFence(
   sdk,
   executable,

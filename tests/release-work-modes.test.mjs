@@ -10,9 +10,12 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
-import { connectKodaXRuntime } from '../dist/sdk-runtime.js';
+import { createRequestId, ensureKodaXHostClient } from '../dist/sdk-client.js';
 import { FileSessionStorage } from '../dist/sdk-repl.js';
 
+// The archive is the CLI binary, and the CLI speaks protocol v2 only, so this
+// gate drives the packaged Host over v2. Space ships the npm package, whose
+// v1 client is gated by the package tests until T15.
 const exec = promisify(execFile);
 function finish(response, delta, reason = 'stop') {
   response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -24,6 +27,15 @@ async function until(read) {
   while (Date.now() < deadline) { if (await read()) return; await delay(50); }
   throw new Error('Timed out waiting for a durable Script read receipt');
 }
+async function awaitRun(client, runId) {
+  for (;;) {
+    try { return (await client.call('run.wait', { runId, timeoutMs: 60_000 })).run; } catch (error) {
+      if (error.kodaxCode !== 'timeout') throw error;
+    }
+  }
+}
+const updateSettings = (client, sessionId, patch, ifRevision) => client.call('session.settings.update', {
+  requestId: createRequestId(), sessionId, patch, ...(ifRevision === undefined ? {} : { ifRevision }) });
 
 async function verifyArchiveHistory(client, storage, workspace, previouslyAdmitted) {
   const id = previouslyAdmitted ? 'archive-history-active' : 'archive-history-cold';
@@ -33,40 +45,32 @@ async function verifyArchiveHistory(client, storage, workspace, previouslyAdmitt
     { role: 'user', content: first }, { role: 'assistant', content: 'First answer' },
     { role: 'user', content: second }, { role: 'assistant', content: 'Second answer' },
   ] });
-  if (previouslyAdmitted) await client.sessions.updateSettings(id, { permissionMode: 'full-access' });
-  // The packaged Host advertises history contract v2 (8f1644c77); the
-  // runtime fork/rewind calls below still pass a resolved turn boundary.
-  assert.equal(client.capabilities.productHistoryLocation?.version, 2);
-  assert.equal(client.capabilities.productHistoryTurnResolution?.version, 2);
-  const search = await client.sessions.searchHistory(id, { query: 'ARCHIVEHISTORYANCHOR7' });
-  assert.equal(search.hits.length, 1);
-  const page = await client.sessions.readHistory(id, { limit: 1, around: { searchItemId: search.hits[0].itemId } });
+  if (previouslyAdmitted) await updateSettings(client, id, { permissionMode: 'full-access' });
+  const search = await client.call('history.search', { sessionId: id, query: 'ARCHIVEHISTORYANCHOR7' });
+  assert.equal(search.items.length, 1);
+  const page = await client.call('history.read', { sessionId: id, limit: 1, around: { itemId: search.items[0].itemId } });
   const selected = page.items.find(item => item.text === first);
-  assert.ok(selected);
-  assert.equal(page.locatedBoundaryId, selected.historyBoundary.entryId);
+  assert.ok(selected, JSON.stringify(page));
+  assert.equal(page.locatedItemId, selected.id);
   assert.ok(page.newerCursor);
-  assert.equal((await client.sessions.readHistory(id, { limit: 1, cursor: page.newerCursor })).items[0].text, 'First answer');
-  // Original text routes through the daemon's own lazily loaded history reader.
-  assert.equal((await client.sessions.readHistoryEntry(id, selected.id, { part: 'original' })).text, first);
-  const selector = { kind: 'item', source: 'history', itemId: selected.id, revision: page.revision };
-  const target = await client.sessions.resolveHistoryTurn(id, selector);
-  assert.equal(target.status, 'ready');
-  assert.equal(target.excerpt, first);
-  assert.equal(target.hasLaterTurn, true);
-  const child = await client.sessions.fork({ sessionId: id, newSessionId: `${id}-fork`, historyBoundary: target.historyBoundary });
-  assert.ok(child);
-  const contents = async session => (await client.sessions.readHistory(session)).items.map(item => item.text);
+  assert.equal((await client.call('history.read', { sessionId: id, limit: 1, cursor: page.newerCursor })).items[0].text, 'First answer');
+  // Full text routes through the daemon's own lazily loaded history reader.
+  assert.equal((await client.call('item.read', { sessionId: id, itemId: selected.id })).text, first);
+  const target = await client.call('history.resolveTurn', { sessionId: id, turn: { kind: 'item', itemId: selected.id } });
+  assert.equal(target.turn?.excerpt, first, JSON.stringify(target));
+  assert.equal(target.turn.hasLaterTurn, true);
+  const { session: child } = await client.call('session.fork', { requestId: createRequestId(), sessionId: id, turn: target.turn.ref });
+  const contents = async sessionId => (await client.call('history.read', { sessionId })).items.map(item => item.text);
   assert.deepEqual(await contents(child.id), [first, 'First answer']);
   assert.deepEqual(await contents(id), [first, 'First answer', second, 'Second answer']);
   const rewind = async () => {
-    const confirmation = await client.sessions.resolveHistoryTurn(id, { kind: 'index', index: 0 });
-    assert.equal(confirmation.status, 'ready');
-    assert.ok(await client.sessions.rewind({ sessionId: id, historyBoundary: confirmation.historyBoundary,
-      expectedHead: confirmation.expectedHead }));
+    const confirmation = await client.call('history.resolveTurn', { sessionId: id, turn: { kind: 'index', index: 0 } });
+    assert.ok(confirmation.turn, JSON.stringify(confirmation));
+    await client.call('session.rewind', { requestId: createRequestId(), sessionId: id, turn: confirmation.turn.ref });
   };
   let refreshedColdBoundary = false;
   try { await rewind(); } catch (error) {
-    if (previouslyAdmitted || error.code !== 'resync_required') throw error;
+    if (previouslyAdmitted || error.kodaxCode !== 'resync_required') throw error;
     // A first write can acquire a durable Actor claim on a cold legacy session.
     assert.deepEqual(await contents(id), [first, 'First answer', second, 'Second answer']);
     refreshedColdBoundary = true;
@@ -186,14 +190,18 @@ test('release archive preserves work modes, partial effects, cancellation and re
     // default readiness budget; ask for the same 60s ceiling used elsewhere.
     await cli(['host', 'start', '--home', homeDir, '--timeout-ms', '60000', '--json']); hostStarted = true;
     const descriptor = JSON.parse(await readFile(path.join(configHome, 'runtime/daemon/default/daemon.json'), 'utf8'));
-    client = await connectKodaXRuntime({ homeDir, endpoint: descriptor.endpoint, daemonStartupSignal: t.signal });
-    assert.ok(client.capabilities.sharedSessionSettings.keys.includes('workMode'));
+    client = await wait(ensureKodaXHostClient({ homeDir, daemonStartupTimeoutMs: 60_000,
+      client: { name: 'release-work-modes', version: '1.0.0' } }));
+    // A Host this SDK started in place of the packaged one would prove nothing about the archive.
+    assert.equal(client.handshake.host.id, descriptor.runtimeId);
     return descriptor.runtimeId;
   };
   const stop = async () => {
     phase('stopping packaged daemon');
     try {
-      await wait(client?.close(), AbortSignal.timeout(10_000));
+      // Close first: the client would otherwise start a Host again once the packaged one stops.
+      client?.close();
+      if (client) await wait(client.closed, AbortSignal.timeout(10_000));
     } finally {
       client = undefined;
       if (hostStarted) {
@@ -203,34 +211,37 @@ test('release archive preserves work modes, partial effects, cancellation and re
       }
     }
   };
+  const readSettings = () => client.call('session.settings.get', { sessionId });
+  const update = (patch, ifRevision) => updateSettings(client, sessionId, patch, ifRevision);
   const run = async (name, mode, code, gated = false) => {
     phase(`running ${name} (${mode})`);
     let enter = () => {};
     const entered = new Promise(resolve => { enter = resolve; });
     active = { name, mode, code, requests: [], enter,
       ...(gated ? { gate: new Promise(resolve => { release = resolve; }) } : {}) };
-    const handle = await client.runs.start({ sessionId, mode: 'managed_task', prompt: `Release check: ${name}.`,
-      options: { lsp: false, reasoningMode: 'off', context: { repoIntelligenceMode: 'off' } } });
+    const { input } = await client.call('input.submit', { requestId: createRequestId(), sessionId, text: `Release check: ${name}.` });
+    assert.ok(input.runId, JSON.stringify(input));
+    const handle = { runId: input.runId, result: awaitRun(client, input.runId) };
     if (gated) {
       await wait(Promise.race([entered, handle.result.then(result => { throw new Error(`Run ended before gate: ${JSON.stringify(result)}`); })]));
-      const snapshot = await client.sessions.getSettingsVersioned(sessionId);
-      await assert.rejects(client.sessions.updateSettings(sessionId, { workMode: 'coding' }), { code: 'conflict' });
-      await assert.rejects(client.sessions.updateSettingsVersioned(sessionId, { workMode: 'coding' }, { expectedRevision: snapshot.revision }), { code: 'conflict' });
+      const snapshot = await readSettings();
+      await assert.rejects(update({ workMode: 'coding' }), { kodaxCode: 'conflict' });
+      await assert.rejects(update({ workMode: 'coding' }, snapshot.revision), { kodaxCode: 'conflict' });
       release();
     }
     return handle;
   };
   const complete = async handle => {
     const result = await wait(handle.result);
-    assert.equal(result.phase, 'completed', JSON.stringify(result));
+    assert.equal(result.outcome?.status, 'completed', JSON.stringify(result));
     assert.equal(active.requests.length, active.code ? 2 : 1);
-    cases.push({ name: active.name, mode: active.mode, primaryRequests: active.requests.length, phase: result.phase });
+    cases.push({ name: active.name, mode: active.mode, primaryRequests: active.requests.length, outcome: result.outcome.status });
     phase(`completed ${active.name}`);
   };
   const newSession = async (title, workMode) => {
-    const session = await client.sessions.create({ projectPath: workspace, title });
+    const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: workspace, title });
     sessionId = session.id;
-    await client.sessions.updateSettings(sessionId, { permissionMode: 'full-access', agentMode: 'ama',
+    await update({ permissionMode: 'full-access', effort: 'off', repoIntelligenceMode: 'off',
       ...(workMode === undefined ? {} : { workMode }) });
   };
   try {
@@ -258,22 +269,22 @@ test('release archive preserves work modes, partial effects, cancellation and re
       assert.match((await cli(['--help'])).stdout, /--work-mode/);
       const firstHost = await connect();
       await newSession('Default Coding mode');
-      assert.equal((await client.sessions.getSettings(sessionId)).workMode ?? 'coding', 'coding');
+      assert.equal((await readSettings()).settings.workMode ?? 'coding', 'coding');
       await complete(await run('default', 'coding'));
       await newSession('First Agent selection', 'agent');
       await complete(await run('agent', 'agent', undefined, true));
-      const locked = await client.sessions.getSettingsVersioned(sessionId);
+      const locked = await readSettings();
       assert.equal(locked.workModeLocked, true);
       const beforeLockedRequests = primaryRequests.length;
-      await assert.rejects(client.sessions.updateSettings(sessionId, { workMode: 'coding' }), { code: 'conflict' });
-      await assert.rejects(client.sessions.updateSettings(sessionId, { workMode: null }), { code: 'conflict' });
-      await assert.rejects(client.sessions.updateSettingsVersioned(sessionId, { workMode: null }, { expectedRevision: locked.revision }), { code: 'conflict' });
+      await assert.rejects(update({ workMode: 'coding' }), { kodaxCode: 'conflict' });
+      await assert.rejects(update({ workMode: null }), { kodaxCode: 'conflict' });
+      await assert.rejects(update({ workMode: null }, locked.revision), { kodaxCode: 'conflict' });
       active = { name: 'locked-cli-override', mode: 'coding', requests: [] };
       await assert.rejects(cli(['-p', 'Do not change the locked Agent mode.', '--session', sessionId,
         '--work-mode', 'coding', '--effort', 'off']), error => /Work mode is fixed/.test(String(error.stderr || error.message)));
       assert.equal(primaryRequests.length, beforeLockedRequests);
       assert.equal(active.requests.length, 0);
-      assert.equal((await client.sessions.getSettings(sessionId)).workMode, 'agent');
+      assert.equal((await readSettings()).settings.workMode, 'agent');
       cases.push({ name: active.name, mode: 'agent', primaryRequests: 0, outcome: 'rejected' });
       await newSession('First Script selection', 'script');
       await complete(await run('partial', 'script', "await tools.read({path:'fixture.txt'}); await tools.edit({path:'fixture.txt',edits:[{old_string:'RELEASE_VALUE=1',new_string:'RELEASE_VALUE=2'}]}); throw Error('intentional partial stop');"));
@@ -281,11 +292,11 @@ test('release archive preserves work modes, partial effects, cancellation and re
       const storage = new FileSessionStorage({ sessionsDir: path.join(configHome, 'sessions'), configHome });
       const before = (await storage.load(sessionId)).extensionRecords.filter(record => record.extensionId === 'kodax.script');
       assert.ok(before.some(record => record.type === 'call.settled'));
-      await client.sessions.updateSettings(sessionId, { model: 'fixture-next' });
-      assert.equal((await client.sessions.getSettings(sessionId)).workMode, 'script');
+      await update({ model: 'fixture-next' });
+      assert.equal((await readSettings()).settings.workMode, 'script');
       await stop();
       assert.notEqual(await connect(), firstHost);
-      assert.equal((await client.sessions.getSettings(sessionId)).workMode, 'script');
+      assert.equal((await readSettings()).settings.workMode, 'script');
       const after = (await storage.load(sessionId)).extensionRecords;
       for (const record of before) assert.ok(after.some(saved => JSON.stringify(saved) === JSON.stringify(record)));
       await complete(await run('restored', 'script', "await tools.read({path:'fixture.txt'});"));
@@ -295,11 +306,11 @@ test('release archive preserves work modes, partial effects, cancellation and re
       const cancellationCode = "await tools.read({path:'fixture.txt'}); const end=Date.now()+5000; while(Date.now()<end) {} await tools.write({path:'cancel-probe.txt',content:'reachable'});";
       const cancelled = await run('cancelled', 'script', cancellationCode);
       await until(async () => (await storage.load(sessionId)).extensionRecords.some(record => record.type === 'call.settled' && record.data?.runId === cancelled.runId));
-      assert.equal((await client.runs.abort(cancelled.runId)).accepted, true);
-      assert.equal((await wait(cancelled.result)).phase, 'interrupted');
+      await client.call('run.stop', { requestId: createRequestId(), runId: cancelled.runId });
+      assert.equal((await wait(cancelled.result)).outcome?.status, 'interrupted');
       assert.equal(active.requests.length, 1);
       await assert.rejects(readFile(path.join(workspace, 'cancel-probe.txt')), { code: 'ENOENT' });
-      cases.push({ name: 'cancelled', mode: 'script', primaryRequests: 1, phase: 'interrupted' });
+      cases.push({ name: 'cancelled', mode: 'script', primaryRequests: 1, outcome: 'interrupted' });
       // Identical code without cancellation reaches the write; absence above is not an unreachable-code tautology.
       await complete(await run('cancel-control', 'script', cancellationCode));
       assert.equal(await readFile(path.join(workspace, 'cancel-probe.txt'), 'utf8'), 'reachable');
@@ -308,12 +319,13 @@ test('release archive preserves work modes, partial effects, cancellation and re
       active = { name: 'cli-first-selection', mode: 'agent', requests: [] };
       await cli(['-p', 'Check first Agent selection.', '--session', sessionId, '--work-mode', 'agent', '--effort', 'off']);
       assert.equal(active.requests.length, 1);
-      assert.equal((await client.sessions.getSettings(sessionId)).workMode, 'agent');
-      assert.equal((await client.sessions.getSettingsVersioned(sessionId)).workModeLocked, true);
+      const selected = await readSettings();
+      assert.equal(selected.settings.workMode, 'agent');
+      assert.equal(selected.workModeLocked, true);
       cases.push({ name: active.name, mode: active.mode, primaryRequests: 1 });
       await newSession('Clear before first Run', 'agent');
-      assert.equal((await client.sessions.getSettingsVersioned(sessionId)).workModeLocked, false);
-      await client.sessions.updateSettings(sessionId, { workMode: null });
+      assert.equal((await readSettings()).workModeLocked, false);
+      await update({ workMode: null });
       await complete(await run('cleared-default', 'coding'));
       await newSession('Missing Script worker preflight');
       const worker = path.join(packageDir, 'script-worker.cjs');
@@ -322,8 +334,8 @@ test('release archive preserves work modes, partial effects, cancellation and re
         // Completed Runs can still have owned Memory review requests in flight.
         // Missing-worker preflight must not start a new primary generation.
         const requestCount = primaryRequests.length;
-        await assert.rejects(client.sessions.updateSettings(sessionId, { workMode: 'script' }), /Script executor unavailable/);
-        assert.equal((await client.sessions.getSettings(sessionId)).workMode ?? 'coding', 'coding');
+        await assert.rejects(update({ workMode: 'script' }), { kodaxCode: 'unavailable', reason: 'script_executor_unavailable' });
+        assert.equal((await readSettings()).settings.workMode ?? 'coding', 'coding');
         assert.equal(primaryRequests.length, requestCount);
       } finally { await rename(`${worker}.missing`, worker); }
       phase('verifying saved history and exact mutations on the packaged host');
@@ -343,9 +355,10 @@ test('release archive preserves work modes, partial effects, cancellation and re
     try {
       const cleanupSignal = AbortSignal.timeout(20_000);
       try {
-        if (client) for (const item of await wait(client.runs.list({}), cleanupSignal)) {
-          if (!['completed', 'failed', 'interrupted'].includes(item.phase)) {
-            await wait(client.runs.abort(item.runId), cleanupSignal);
+        if (client) {
+          const { activeRunIds, queuedRunIds } = await wait(client.call('host.preflight', {}), cleanupSignal);
+          for (const runId of [...activeRunIds, ...queuedRunIds]) {
+            await wait(client.call('run.stop', { requestId: createRequestId(), runId }), cleanupSignal);
           }
         }
       } finally {

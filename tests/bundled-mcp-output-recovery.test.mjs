@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { connectKodaXClient } from '../dist/sdk-client.js';
+import { connectKodaXClient, ensureKodaXHostClient } from '../dist/sdk-client.js';
 import { ensureKodaXRuntime, waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
 
 const body = JSON.stringify({ prefix: '你😀'.repeat(12_000), middle: 'MCP_MIDDLE_EVIDENCE',
@@ -30,10 +31,15 @@ async function readAll(read) {
   }
 }
 
-for (const scenario of ['recoverable', 'without-read', 'storage-failure',
+// `v1` is Space's runtime form until T15.
+// V1_WIRE: deleted with v1 at T15 (FEATURE_314).
+// `v2` is the CLI's. v2 settings carry no `agentMode`, so the ama leg stays v1 only.
+// There `excludeTools` is the Session's tool policy, and an explicit Skill is the `/name` the Host expands.
+for (const protocol of ['v1', 'v2']) for (const scenario of ['recoverable', 'without-read', 'storage-failure',
   'skill-model-denied-read', 'skill-explicit-denied-read', 'skill-model-unrelated-hook',
   'host-denied-unlabeled', 'host-denied-ama']) {
-  test(`bundled SDK preserves MCP output end to end: ${scenario}`, { timeout: 120_000 }, async (t) => {
+  if (protocol === 'v2' && scenario === 'host-denied-ama') continue;
+  test(`bundled SDK preserves MCP output end to end over ${protocol}: ${scenario}`, { timeout: 120_000 }, async (t) => {
     const homeDir = await mkdtemp(path.join(tmpdir(), 'kodax-bundle-mcp-output-'));
     const configHome = path.join(homeDir, '.kodax');
     const outputDir = path.join(homeDir, 'tool-results');
@@ -53,6 +59,7 @@ for (const scenario of ['recoverable', 'without-read', 'storage-failure',
     process.env.KODAX_TOOL_OUTPUT_DIR = outputDir;
     let runtime;
     let client;
+    let host;
     let owner;
     let observedMcp = false;
     let recoveredMiddle = false;
@@ -142,6 +149,10 @@ for (const scenario of ['recoverable', 'without-read', 'storage-failure',
     const connection = { homeDir, daemonOrphanExitMs: 1000,
       daemonStartupTimeoutMs: 60_000 };
     const stopHost = async () => {
+      if (host) {
+        try { await host.call('host.stop', { requestId: randomUUID() }); }
+        finally { host.close(); host = undefined; }
+      }
       await client?.disconnect();
       client = undefined;
       try { await runtime?.daemon.shutdown(); }
@@ -211,28 +222,52 @@ for (const scenario of ['recoverable', 'without-read', 'storage-failure',
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\\n');
       });
     `);
-    runtime = await ensureKodaXRuntime(connection);
-    owner = (await runtime.daemon.inspect()).owner;
+    const startHost = async () => {
+      if (protocol === 'v2') {
+        host = await ensureKodaXHostClient({ homeDir, daemonStartupTimeoutMs: 60_000,
+          client: { name: 'mcp-output-product', version: '1.0.0' } });
+        owner = JSON.parse(await readFile(path.join(configHome, 'runtime/daemon/default/daemon.lock'), 'utf8'));
+        host.answerLeaseRequests(async () => 'synthetic-mcp-test-key');
+        return host.handshake.host.id;
+      }
+      runtime = await ensureKodaXRuntime(connection);
+      owner = (await runtime.daemon.inspect()).owner;
+      return runtime.identity.runtimeId;
+    };
+    const firstHostId = await startHost();
     assert.ok(owner);
     assert.notEqual(owner.pid, process.pid, 'The published SDK must use a separate daemon process');
-    const lease = await runtime.credentials.registerScoped({ providers: [provider] }, async () => 'synthetic-mcp-test-key');
-    const session = await runtime.sessions.create({ projectPath: homeDir, mcpServers: {
-      demo: { type: 'stdio', command: process.execPath, args: [serverPath] },
-    } });
-    await runtime.sessions.updateSettings(session.id, { provider, model: 'fixture', ...(agentMode ? { agentMode } : {}),
-      permissionMode: hostRecovery ? 'accept-edits' : 'full-access' });
-    const prepared = usesSkill && !modelSkill
-      ? await runtime.invocations.prepareSkill({ projectRoot: homeDir, name: 'report-only', sessionId: session.id }) : undefined;
-    if (prepared) assert.equal(prepared.kind, 'prepared');
-    const run = await runtime.runs.start({ sessionId: session.id, prompt: prepared?.invocation.prompt ?? `MCP-E2E ${scenario}`,
-      options: { ...(agentMode ? { agentMode } : {}), context: { repoIntelligenceMode: 'off',
-        ...(prepared ? { skillInvocation: prepared.invocation.skillInvocation } : {}),
-        ...(scenario === 'without-read' ? { excludeTools: ['read'] } : {}) } },
-      ...(lease ? { credential: { leaseId: lease.id, mode: 'scoped', providers: [provider] } } : {}),
-    });
-    const outcome = await run.result;
-    assert.deepEqual(requestErrors, []);
-    assert.equal(outcome.phase, 'completed', JSON.stringify(outcome));
+    const mcpServers = { demo: { type: 'stdio', command: process.execPath, args: [serverPath] } };
+    const permissionMode = hostRecovery ? 'accept-edits' : 'full-access';
+    let sessionId;
+    if (protocol === 'v2') {
+      sessionId = (await host.call('session.create', { requestId: randomUUID(), projectRoot: homeDir, mcpServers,
+        ...(scenario === 'without-read' ? { policy: { tools: ['mcp_call'] } } : {}) })).session.id;
+      await host.call('session.settings.update', { requestId: randomUUID(), sessionId,
+        patch: { provider, model: 'fixture', permissionMode, repoIntelligenceMode: 'off' } });
+      const { lease } = await host.call('lease.register', { requestId: randomUUID(), kind: 'credential', providers: [provider] });
+      const text = usesSkill && !modelSkill ? `/report-only MCP-E2E ${scenario}` : `MCP-E2E ${scenario}`;
+      const { input } = await host.call('input.submit', { requestId: randomUUID(), sessionId, text, leases: { credential: lease.id } });
+      const { outcome } = (await host.call('run.wait', { runId: input.runId, timeoutMs: 60_000 })).run;
+      assert.deepEqual(requestErrors, []);
+      assert.equal(outcome?.status, 'completed', JSON.stringify(outcome));
+    } else {
+      const lease = await runtime.credentials.registerScoped({ providers: [provider] }, async () => 'synthetic-mcp-test-key');
+      sessionId = (await runtime.sessions.create({ projectPath: homeDir, mcpServers })).id;
+      await runtime.sessions.updateSettings(sessionId, { provider, model: 'fixture', ...(agentMode ? { agentMode } : {}), permissionMode });
+      const prepared = usesSkill && !modelSkill
+        ? await runtime.invocations.prepareSkill({ projectRoot: homeDir, name: 'report-only', sessionId }) : undefined;
+      if (prepared) assert.equal(prepared.kind, 'prepared');
+      const run = await runtime.runs.start({ sessionId, prompt: prepared?.invocation.prompt ?? `MCP-E2E ${scenario}`,
+        options: { ...(agentMode ? { agentMode } : {}), context: { repoIntelligenceMode: 'off',
+          ...(prepared ? { skillInvocation: prepared.invocation.skillInvocation } : {}),
+          ...(scenario === 'without-read' ? { excludeTools: ['read'] } : {}) } },
+        ...(lease ? { credential: { leaseId: lease.id, mode: 'scoped', providers: [provider] } } : {}),
+      });
+      const outcome = await run.result;
+      assert.deepEqual(requestErrors, []);
+      assert.equal(outcome.phase, 'completed', JSON.stringify(outcome));
+    }
     assert.equal(observedMcp, true);
     assert.equal(primaryRequests, (recoverable || deniedRead ? 3 : 2) + (modelSkill ? 1 : 0));
     assert.equal(recoveredMiddle, recoverable && !hostRecovery);
@@ -250,36 +285,65 @@ for (const scenario of ['recoverable', 'without-read', 'storage-failure',
     const incarnations = scenario === 'recoverable' ? [false, true] : [false];
     for (const restart of incarnations) {
       if (restart) {
-        const originalRuntimeId = runtime.identity.runtimeId;
         await stopHost();
-        runtime = await ensureKodaXRuntime(connection);
-        owner = (await runtime.daemon.inspect()).owner;
-        assert.notEqual(runtime.identity.runtimeId, originalRuntimeId);
+        assert.notEqual(await startHost(), firstHostId);
       }
-      client = await connectKodaXClient({ homeDir });
-      const sessionApi = client?.sessions ?? runtime.sessions;
-      const history = await sessionApi.readHistory(session.id);
-      const item = history.items.find(entry => entry.tool?.callId === 'mcp-output-call');
-      assert.ok(item);
-      const full = await readAll(offset => sessionApi.readHistoryEntry(session.id, item.id, { offset, part: 'original' }));
+      const { full, preview, saved } = protocol === 'v2' ? await readV2(host, sessionId) : await readV1();
       assert.ok(full.includes(body));
       assert.ok(full.includes('STRUCTURED_EVIDENCE'));
       assert.doesNotMatch(full, /KODAX_RESULT_INCOMPLETE/);
       if (original !== undefined) assert.equal(full, original);
       original = full;
-      const preview = await readAll(offset => sessionApi.readHistoryEntry(session.id, item.id, { offset }));
       if (recoverable) {
         assert.match(preview, /KODAX_RESULT_INCOMPLETE/);
         assert.ok(!preview.includes('MCP_MIDDLE_EVIDENCE'));
-        assert.equal(typeof item.tool.outputPath, 'string');
       } else {
         assert.equal(preview, full);
-        assert.equal(item.tool.outputPath, undefined);
       }
+      assert.equal(saved, recoverable);
       assert.equal(await readFile(callLog, 'utf8'), 'called\n', 'Reading originals must never replay the MCP operation');
       assert.equal(primaryRequests, requestsBeforeReading, 'Reading or restarting must not invoke the model');
-      await client?.disconnect();
-      client = undefined;
+    }
+
+    async function readV1() {
+      client = await connectKodaXClient({ homeDir });
+      try {
+        const sessionApi = client?.sessions ?? runtime.sessions;
+        const item = (await sessionApi.readHistory(sessionId)).items.find(entry => entry.tool?.callId === 'mcp-output-call');
+        assert.ok(item);
+        return {
+          full: await readAll(offset => sessionApi.readHistoryEntry(sessionId, item.id, { offset, part: 'original' })),
+          preview: await readAll(offset => sessionApi.readHistoryEntry(sessionId, item.id, { offset })),
+          saved: typeof item.tool.outputPath === 'string',
+        };
+      } finally {
+        await client?.disconnect();
+        client = undefined;
+      }
     }
   });
+}
+
+// The v2 reading: the view item says whether the Host kept a complete output,
+// and `item.read` pages through the shown text or that output.
+async function readV2(host, sessionId) {
+  const item = (await host.call('history.read', { sessionId, limit: 200 })).items
+    .find(entry => entry.tool?.callId === 'mcp-output-call');
+  assert.ok(item);
+  const read = async part => {
+    let text = '';
+    let cursor;
+    for (;;) {
+      const page = await host.call('item.read', { sessionId, itemId: item.id, part, ...(cursor ? { cursor } : {}) });
+      text += page.text;
+      if (page.nextCursor === undefined) {
+        assert.equal(text.length, page.total);
+        return text;
+      }
+      cursor = page.nextCursor;
+    }
+  };
+  const saved = item.tool.outputSaved === true;
+  const preview = await read('text');
+  return { full: saved ? await read('output') : preview, preview, saved };
 }

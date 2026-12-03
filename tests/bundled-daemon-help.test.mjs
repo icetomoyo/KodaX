@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +8,8 @@ import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { ensureKodaXRuntime, waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
+import { ensureKodaXHostClient } from '../dist/sdk-client.js';
+import { waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
 
 const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../dist/kodax_cli.js', import.meta.url));
@@ -105,7 +106,7 @@ test('daemon group and every leaf help leave an absent Host and its files untouc
 test('daemon help leaves an existing independent Host and its ownership intact', { timeout: 60_000 }, async t => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-bundle-help-live-'));
   const configHome = path.join(homeDir, '.kodax');
-  let runtime;
+  let client;
   let owner;
   let passed = false;
   const started = performance.now();
@@ -113,22 +114,25 @@ test('daemon help leaves an existing independent Host and its ownership intact',
   try {
     // Host creation is fixture setup here. Startup performance retains its
     // separate 10-second gate; this test's 60-second and CLI budgets stay fixed.
-    runtime = await ensureKodaXRuntime({ homeDir, daemonStartupTimeoutMs: 30_000,
+    client = await ensureKodaXHostClient({ client: { name: 'bundle-help-fixture', version: '1.0.0' },
+      homeDir, daemonStartupTimeoutMs: 30_000,
       onStartupProgress: progress => {
         if (stages.length < 24) stages.push({ ms: Math.round(performance.now() - started), stage: progress.stage,
           phase: progress.stage === 'initializing' ? progress.phase : undefined,
           reason: progress.stage === 'waiting' ? progress.reason : undefined });
       },
     });
-    owner = (await runtime.daemon.inspect()).owner;
-    assert.notEqual(owner.pid, process.pid);
     const directory = path.join(configHome, 'runtime/daemon/default');
+    owner = JSON.parse(await readFile(path.join(directory, 'daemon.lock'), 'utf8'));
+    assert.equal(owner.runtimeId, client.handshake.host.id);
+    assert.equal((await client.call('host.preflight')).owner.pid, owner.pid);
+    assert.notEqual(owner.pid, process.pid);
     const critical = ['daemon.lock', 'daemon.json', 'daemon.token'];
     const hashes = await Promise.all(critical.map(async file => createHash('sha256').update(await readFile(path.join(directory, file))).digest('hex')));
     for (const name of names) for (const flag of ['--help', '-h']) {
       const { stdout } = await run(homeDir, ['host', name, '--home', homeDir, flag]);
       assert.match(stdout, new RegExp(`Usage: kodax host ${name}`));
-      assert.equal((await runtime.daemon.inspect()).runtimeId, owner.runtimeId);
+      assert.equal((await client.call('host.get')).host.id, owner.runtimeId);
       const after = await Promise.all(critical.map(async file => createHash('sha256').update(await readFile(path.join(directory, file))).digest('hex')));
       assert.deepEqual(after, hashes, `${name} ${flag} must not stop, restart or replace the fixture Host`);
     }
@@ -136,9 +140,9 @@ test('daemon help leaves an existing independent Host and its ownership intact',
   } finally {
     if (!passed) t.diagnostic(`Help fixture Host startup stages: ${JSON.stringify(stages)}`);
     const failures = [];
-    if (runtime) {
-      try { await runtime.daemon.shutdown(); } catch (error) { failures.push(error); }
-      try { await runtime.close(); } catch (error) { failures.push(error); }
+    if (client) {
+      try { await client.call('host.stop', { requestId: randomUUID() }); } catch (error) { failures.push(error); }
+      client.close();
       if (owner) {
         try { assert.equal((await waitForRuntimeDaemonShutdown({ configHome, owner })).status, 'succeeded'); }
         catch (error) { failures.push(error); }

@@ -5,9 +5,40 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
-import { ensureKodaXClient } from '../dist/sdk-client.js';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createRequestId, ensureKodaXClient, ensureKodaXHostClient } from '../dist/sdk-client.js';
 import { FileSessionStorage } from '../dist/sdk-repl.js';
 import { waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
+
+// The CLI and REPL start the Host through the v2 launcher, so its timing is the one users see.
+const LAUNCHERS = {
+  v2: async options => {
+    const client = await ensureKodaXHostClient({ client: { name: 'bundled-startup-recovery', version: '1.0.0' }, ...options });
+    return {
+      messageCount: async sessionId => (await client.call('session.get', { sessionId })).session.messageCount,
+      historyTexts: async sessionId => (await client.call('history.read', { sessionId, limit: 10 })).items.map(item => item.text),
+      disconnect: async () => client.close(),
+      shutdown: async () => {
+        // A peer that just closed may not have left the Host yet.
+        const deadline = Date.now() + 5_000;
+        while (!(await client.call('host.preflight')).canStop && Date.now() < deadline) await delay(50);
+        await client.call('host.stop', { requestId: createRequestId() });
+        // Closed at once, so the client does not start a new Host when this one goes away.
+        client.close();
+      },
+    };
+  },
+  // V1_WIRE: deleted with v1 at T15 (FEATURE_314). Space starts its Host through ensureKodaXClient until then.
+  v1: async options => {
+    const client = await ensureKodaXClient(options);
+    return {
+      messageCount: async sessionId => (await client.sessions.read(sessionId)).msgCount,
+      historyTexts: async sessionId => (await client.sessions.readHistory(sessionId, { limit: 10 })).items.map(item => item.text),
+      disconnect: () => client.disconnect(),
+      shutdown: () => client.host.shutdown(),
+    };
+  },
+};
 
 async function closeFixtureHost(clients, configHome) {
   const closing = clients.splice(0);
@@ -16,7 +47,7 @@ async function closeFixtureHost(clients, configHome) {
   try {
     owner = JSON.parse(await readFile(path.join(configHome, 'runtime/daemon/default/daemon.lock'), 'utf8'));
     await Promise.all(closing.slice(1).map(client => client.disconnect()));
-    await closing[0].host.shutdown();
+    await closing[0].shutdown();
   } finally {
     await Promise.all(closing.map(client => client.disconnect()));
   }
@@ -25,9 +56,7 @@ async function closeFixtureHost(clients, configHome) {
   return owner.runtimeId;
 }
 
-test('resume remains bounded with missing identities, reused PIDs and incomplete historical trees', {
-  skip: process.platform !== 'win32', timeout: 30_000,
-}, async t => {
+async function resumeWithHistoricalRecords(t, launch) {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-startup-reused-pids-'));
   const configHome = path.join(homeDir, '.kodax');
   const registry = path.join(configHome, 'runtime/processes/children');
@@ -64,7 +93,7 @@ test('resume remains bounded with missing identities, reused PIDs and incomplete
     for (let generation = 0; generation < 2; generation++) {
       const started = performance.now();
       const stages = [];
-      const client = await ensureKodaXClient({ homeDir, daemonStartupTimeoutMs: 12_000,
+      const client = await launch({ homeDir, daemonStartupTimeoutMs: 12_000,
         onStartupProgress: progress => {
           if (stages.length < 24) stages.push({ ms: Math.round(performance.now() - started), stage: progress.stage,
             phase: progress.stage === 'initializing' ? progress.phase : undefined,
@@ -75,9 +104,8 @@ test('resume remains bounded with missing identities, reused PIDs and incomplete
       const readyMs = Math.round(performance.now() - started);
       t.diagnostic(`512 mixed historical records: generation ${generation + 1} ready ${readyMs} ms; stages ${JSON.stringify(stages)}`);
       assert.ok(readyMs < 10_000, `Historical registry recovery took ${readyMs} ms`);
-      assert.equal((await client.sessions.read(sessionId)).msgCount, messages.length);
-      const history = await client.sessions.readHistory(sessionId, { limit: 10 });
-      assert.ok(history.items.some(item => item.text.includes(messages[0].content)));
+      assert.equal(await client.messageCount(sessionId), messages.length);
+      assert.ok((await client.historyTexts(sessionId)).some(text => text.includes(messages[0].content)));
       for (const record of records) {
         const file = path.join(registry, ...(record.hasIdentity ? ['.unresolved'] : []), record.file);
         assert.equal(await readFile(file, 'utf8'), record.bytes, 'Recovery must retain the original evidence');
@@ -94,11 +122,9 @@ test('resume remains bounded with missing identities, reused PIDs and incomplete
       await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     } else t.diagnostic(`Retained isolated fixture: ${homeDir}`);
   }
-});
+}
 
-test('concurrent resume clients recover exited Windows trees without per-record helper startup', {
-  skip: process.platform !== 'win32', timeout: 30_000,
-}, async t => {
+async function concurrentResume(t, launch) {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-startup-recovery-'));
   const configHome = path.join(homeDir, '.kodax');
   const registry = path.join(configHome, 'runtime/processes/children');
@@ -145,11 +171,11 @@ test('concurrent resume clients recover exited Windows trees without per-record 
 
     const started = performance.now();
     const launches = await Promise.allSettled([0, 1].map(async () => {
-      const client = await ensureKodaXClient({ homeDir, daemonStartupTimeoutMs: 12_000 });
+      const client = await launch({ homeDir, daemonStartupTimeoutMs: 12_000 });
       clients.push(client);
       return client;
     }));
-    for (const launch of launches) if (launch.status === 'rejected') throw launch.reason;
+    for (const outcome of launches) if (outcome.status === 'rejected') throw outcome.reason;
     const readyMs = Math.round(performance.now() - started);
     t.diagnostic(`220 exited trees: ready ${readyMs} ms`);
     assert.ok(readyMs < 10_000, `Cold recovery took ${readyMs} ms for 220 exited trees`);
@@ -158,23 +184,19 @@ test('concurrent resume clients recover exited Windows trees without per-record 
 
     const readStarted = performance.now();
     await Promise.all(clients.map(async client => {
-      const session = await client.sessions.read(sessionId);
-      assert.equal(session.id, sessionId);
-      assert.equal(session.msgCount, messages.length);
-      const history = await client.sessions.readHistory(sessionId, { limit: 10 });
-      assert.ok(history.items.some(item => item.text.includes('resume fixture 399')));
+      assert.equal(await client.messageCount(sessionId), messages.length);
+      assert.ok((await client.historyTexts(sessionId)).some(text => text.includes('resume fixture 399')));
     }));
     const readMs = Math.round(performance.now() - readStarted);
     assert.ok(readMs < 2_000, `First concurrent Session/history reads took ${readMs} ms`);
     const originalRuntimeId = await closeFixtureHost(clients, configHome);
     const restartedAt = performance.now();
-    const restarted = await ensureKodaXClient({ homeDir, daemonStartupTimeoutMs: 12_000 });
+    const restarted = await launch({ homeDir, daemonStartupTimeoutMs: 12_000 });
     clients.push(restarted);
     const replacement = JSON.parse(await readFile(path.join(configHome, 'runtime/daemon/default/daemon.lock'), 'utf8'));
     assert.notEqual(replacement.runtimeId, originalRuntimeId, 'Resume must start a new generation after verified shutdown');
-    assert.equal((await restarted.sessions.read(sessionId)).msgCount, messages.length);
-    const history = await restarted.sessions.readHistory(sessionId, { limit: 10 });
-    assert.ok(history.items.some(item => item.text.includes('resume fixture 399')));
+    assert.equal(await restarted.messageCount(sessionId), messages.length);
+    assert.ok((await restarted.historyTexts(sessionId)).some(text => text.includes('resume fixture 399')));
     assert.equal(await readFile(isolatedPendingFile, 'utf8'), pendingContents);
     const restartMs = Math.round(performance.now() - restartedAt);
     assert.ok(restartMs < 10_000, `Resume after verified shutdown took ${restartMs} ms`);
@@ -191,4 +213,12 @@ test('concurrent resume clients recover exited Windows trees without per-record 
       await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     } else t.diagnostic(`Retained isolated fixture: ${homeDir}`);
   }
-});
+}
+
+for (const [name, launch] of Object.entries(LAUNCHERS)) {
+  const options = { skip: process.platform !== 'win32', timeout: 30_000 };
+  test(`resume remains bounded with missing identities, reused PIDs and incomplete historical trees (${name} launcher)`,
+    options, t => resumeWithHistoricalRecords(t, launch));
+  test(`concurrent resume clients recover exited Windows trees without per-record helper startup (${name} launcher)`,
+    options, t => concurrentResume(t, launch));
+}

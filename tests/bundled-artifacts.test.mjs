@@ -7,10 +7,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { ensureKodaXRuntime, waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
-import { connectKodaXClient } from '../dist/sdk-client.js';
+import { ensureKodaXRuntime, getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
+import { connectKodaXClient, ensureKodaXHostClient } from '../dist/sdk-client.js';
 import { createArtifactSdk } from '@kodax-ai/kodax/artifacts';
-import { createKodaXArtifactPort } from '@kodax-ai/kodax/artifacts/client';
+import { createKodaXArtifactHostPort, createKodaXArtifactPort } from '@kodax-ai/kodax/artifacts/client';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const artifactEntry = fileURLToPath(new URL('./runtime-entry.js', import.meta.resolve('@kodax-ai/kodax/artifacts/runtime')));
@@ -25,7 +25,16 @@ test('built worker rejects a changed manifest before executing or writing artifa
  } finally { await fs.rm(directory, { recursive: true, force: true }); }
 });
 
-test('built Product Client reads exact evidence bytes from the shared Host without a model', { timeout: 120_000 }, async () => {
+// `v1` is Space's runtime form until T15.
+// V1_WIRE: deleted with v1 at T15 (FEATURE_314).
+// `v2` is the CLI's: the artifact Host port starts named tool Runs on a v2 Host client.
+const v2Host = home => ensureKodaXHostClient({ homeDir: home, daemonStartupTimeoutMs: 30_000,
+ client: { name: 'artifact-host-smoke', version: '1.0.0' } });
+const stopV2Host = async host => {
+ try { await host.call('host.stop', { requestId: randomUUID() }); } finally { host.close(); }
+};
+
+for (const protocol of ['v1', 'v2']) test(`built Product Client reads exact evidence bytes from the shared Host without a model over ${protocol}`, { timeout: 120_000 }, async () => {
  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'artifact Product Host '));
  const home = path.join(directory, 'home'), work = path.join(directory, 'work');
  await fs.mkdir(path.join(home, '.kodax', 'extensions'), { recursive: true }); await fs.mkdir(work);
@@ -34,29 +43,47 @@ test('built Product Client reads exact evidence bytes from the shared Host witho
   'import {registerArtifactTools} from ' + JSON.stringify(import.meta.resolve('@kodax-ai/kodax/artifacts/kodax')) + ';\n' +
   'import {executeManagedProcess} from ' + JSON.stringify(pathToFileURL(path.join(root, 'dist/sdk-coding.js')).href) + ';\n' +
   'export default api=>registerArtifactTools(api,{execute:executeManagedProcess,nodeExecutable:' + JSON.stringify(process.execPath) + '});');
- const runtime = await ensureKodaXRuntime({ homeDir: home, defaultProvider: 'openai', daemonStartupTimeoutMs: 30_000 });
- let client;
- const owner = (await runtime.daemon.inspect()).owner;
+ let runtime, client, host, owner;
  try {
-  client = await connectKodaXClient({ homeDir: home });
-  const session = await client.sessions.create({ projectPath: work }); await client.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-  const sdk = createArtifactSdk(createKodaXArtifactPort(client, session.id));
+  let sdk, readHistory;
+  if (protocol === 'v2') {
+   host = await v2Host(home);
+   owner = getKodaXRuntimeOwnerState({ homeDir: home }).owner;
+   const sessionId = (await host.call('session.create', { requestId: randomUUID(), projectRoot: work })).session.id;
+   // A v2 local Host has no default provider of its own; the Session names the one the v1 Host is given.
+   await host.call('session.settings.update', { requestId: randomUUID(), sessionId, patch: { permissionMode: 'full-access', provider: 'openai' } });
+   sdk = createArtifactSdk(createKodaXArtifactHostPort(host, sessionId));
+   readHistory = () => host.call('history.read', { sessionId, limit: 200 });
+  } else {
+   runtime = await ensureKodaXRuntime({ homeDir: home, defaultProvider: 'openai', daemonStartupTimeoutMs: 30_000 });
+   owner = (await runtime.daemon.inspect()).owner;
+   client = await connectKodaXClient({ homeDir: home });
+   const session = await client.sessions.create({ projectPath: work }); await client.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+   sdk = createArtifactSdk(createKodaXArtifactPort(client, session.id));
+   readHistory = () => client.sessions.readHistory(session.id);
+  }
   const opened = await sdk.open({ path: 'a.png' }); assert.equal(opened.status, 'ready');
   const rendered = await sdk.render({ path: 'a.png', expectedSourceHash: opened.artifact.sourceHash }); assert.equal(rendered.status, 'ready');
   const image = await sdk.readEvidence({ source: rendered.evidence.source, raster: rendered.evidence.evidence[0] });
   assert.equal(image.status, 'ready'); assert.deepEqual(Buffer.from(image.image.dataBase64, 'base64'), bytes);
-  const history = await client.sessions.readHistory(session.id); assert.ok(history.items.some(item => item.attachments?.length));
+  const history = await readHistory(); assert.ok(history.items.some(item => item.attachments?.length));
   assert.ok(!JSON.stringify(history).includes(image.image.dataBase64));
  } finally {
+  if (host) await stopV2Host(host);
   await client?.disconnect();
-  try { await runtime.daemon.shutdown(); } finally { await runtime.close(); }
-  const stopped = await waitForRuntimeDaemonShutdown({ configHome: path.join(home, '.kodax'), owner });
-  assert.equal(stopped.status, 'succeeded', JSON.stringify(stopped));
+  if (runtime) {
+   try { await runtime.daemon.shutdown(); } finally { await runtime.close(); }
+  }
+  if (owner) {
+   const stopped = await waitForRuntimeDaemonShutdown({ configHome: path.join(home, '.kodax'), owner });
+   assert.equal(stopped.status, 'succeeded', JSON.stringify(stopped));
+  }
   await fs.rm(directory, { recursive: true, force: true, maxRetries: 3 });
  }
 });
 
-test('built KodaX Host owns PPT tool Runs and returns current pixels through the managed bridge', { timeout: 120_000 }, async () => {
+// v2 has no `ama` mode or per-Run reasoning switch, so its model Run is a plain input of the Session.
+for (const protocol of ['v1', 'v2']) test(`built KodaX Host owns PPT tool Runs and returns current pixels through the managed bridge over ${protocol}`, { timeout: 120_000 }, async () => {
  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'artifact Host 中文 '));
  const home = path.join(directory, 'home'), workspace = path.join(directory, 'work');
  await fs.mkdir(path.join(home, '.kodax', 'extensions'), { recursive: true }); await fs.mkdir(workspace);
@@ -87,21 +114,46 @@ test('built KodaX Host owns PPT tool Runs and returns current pixels through the
  };`);
  const previousKey = process.env.KODAX_ARTIFACT_TEST_KEY;
  process.env.KODAX_ARTIFACT_TEST_KEY = 'offline-fixture';
- let runtime, owner;
+ const modelPrompt = 'Render deck.pptx with artifact_render once and return evidence readiness only.';
+ let runtime, host, owner;
  try {
-  runtime = await ensureKodaXRuntime({ homeDir: home, defaultProvider: 'artifact-no-model' });
-  owner = (await runtime.daemon.inspect()).owner;
-  assert.notEqual(owner.pid, process.pid, 'PPT execution must live in the shared Host');
-  assert.equal((await runtime.catalog.extensions()).extensions.length, 1);
-  const session = await runtime.sessions.create({ projectPath: workspace, title: 'Artifact Host smoke' });
-  await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', agentMode: 'ama' });
-  const invoke = async (name, input) => {
-   const handle = await runtime.runs.start({ sessionId: session.id, prompt: 'Artifact smoke ' + name, options: { lsp: false,
-    toolInvocation: { name, input }, context: { executionCwd: workspace, gitRoot: workspace, repoIntelligenceMode: 'off' } } });
-   const terminal = await handle.result;
-   assert.equal(terminal.phase, 'completed', JSON.stringify(terminal)); assert.equal(terminal.result.success, true, terminal.result.lastText);
-   return JSON.parse(terminal.result.lastText.split('\n')[0]);
-  };
+  let invoke, runModel;
+  if (protocol === 'v2') {
+   host = await v2Host(home);
+   owner = getKodaXRuntimeOwnerState({ homeDir: home }).owner;
+   assert.notEqual(owner.pid, process.pid, 'PPT execution must live in the shared Host');
+   assert.equal((await host.call('extension.list', {})).extensions.length, 1);
+   const sessionId = (await host.call('session.create', { requestId: randomUUID(), projectRoot: workspace, title: 'Artifact Host smoke' })).session.id;
+   await host.call('session.settings.update', { requestId: randomUUID(), sessionId,
+    patch: { permissionMode: 'full-access', provider: 'artifact-no-model', model: 'offline', repoIntelligenceMode: 'off' } });
+   const sdk = createArtifactSdk(createKodaXArtifactHostPort(host, sessionId));
+   invoke = (name, input) => sdk[name.slice('artifact_'.length)](input);
+   runModel = async () => {
+    const { input } = await host.call('input.submit', { requestId: randomUUID(), sessionId, text: modelPrompt, budget: { maxIter: 3 } });
+    const { outcome } = (await host.call('run.wait', { runId: input.runId, timeoutMs: 60_000 })).run;
+    assert.equal(outcome?.status, 'completed', JSON.stringify(outcome));
+   };
+  } else {
+   runtime = await ensureKodaXRuntime({ homeDir: home, defaultProvider: 'artifact-no-model' });
+   owner = (await runtime.daemon.inspect()).owner;
+   assert.notEqual(owner.pid, process.pid, 'PPT execution must live in the shared Host');
+   assert.equal((await runtime.catalog.extensions()).extensions.length, 1);
+   const session = await runtime.sessions.create({ projectPath: workspace, title: 'Artifact Host smoke' });
+   await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', agentMode: 'ama' });
+   invoke = async (name, input) => {
+    const handle = await runtime.runs.start({ sessionId: session.id, prompt: 'Artifact smoke ' + name, options: { lsp: false,
+     toolInvocation: { name, input }, context: { executionCwd: workspace, gitRoot: workspace, repoIntelligenceMode: 'off' } } });
+    const terminal = await handle.result;
+    assert.equal(terminal.phase, 'completed', JSON.stringify(terminal)); assert.equal(terminal.result.success, true, terminal.result.lastText);
+    return JSON.parse(terminal.result.lastText.split('\n')[0]);
+   };
+   runModel = async () => {
+    const handle = await runtime.runs.start({ sessionId: session.id, mode: 'managed_task', prompt: modelPrompt, options: { lsp: false, maxIter: 3, reasoningMode: 'off',
+     context: { executionCwd: workspace, gitRoot: workspace, repoIntelligenceMode: 'off' } } });
+    const terminal = await handle.result;
+    assert.equal(terminal.phase, 'completed', JSON.stringify(terminal));
+   };
+  }
   const created = await invoke('artifact_create', { output: 'deck.pptx', slides: [{ elements: [{ type: 'text', text: 'Current pixels', x: 1, y: 1, width: 8, height: 1 }] }] });
   const opened = await invoke('artifact_open', { path: 'deck.pptx' });
   assert.equal(opened.artifact.sourceHash, created.artifact.sourceHash);
@@ -116,10 +168,7 @@ test('built KodaX Host owns PPT tool Runs and returns current pixels through the
   assert.equal(raster.locator.page, 1);
   await assert.rejects(fs.access(modelRecord), { code: 'ENOENT' });
   await fs.writeFile(modelScenario, 'AMA render');
-  const handle = await runtime.runs.start({ sessionId: session.id, mode: 'managed_task', prompt: 'Render deck.pptx with artifact_render once and return evidence readiness only.', options: { lsp: false, maxIter: 3, reasoningMode: 'off',
-   context: { executionCwd: workspace, gitRoot: workspace, repoIntelligenceMode: 'off' } } });
-  const terminal = await handle.result;
-  assert.equal(terminal.phase, 'completed', JSON.stringify(terminal));
+  await runModel();
   const observations = JSON.parse(await fs.readFile(modelRecord, 'utf8'));
   const result = observations.messages.flatMap(message => Array.isArray(message.content) ? message.content : []).find(item => item.type === 'tool_result' && item.tool_use_id === 'scripted-render');
   assert.ok(result && Array.isArray(result.content), JSON.stringify(result));
@@ -128,6 +177,7 @@ test('built KodaX Host owns PPT tool Runs and returns current pixels through the
  } finally {
   if (previousKey === undefined) delete process.env.KODAX_ARTIFACT_TEST_KEY;
   else process.env.KODAX_ARTIFACT_TEST_KEY = previousKey;
+  if (host) await stopV2Host(host);
   if (runtime) {
    try { await runtime.daemon.shutdown(); } finally { await runtime.close(); }
   }

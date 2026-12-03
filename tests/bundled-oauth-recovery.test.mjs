@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { startRuntimeFixtureProcess } from './fixtures/runtime-fixture-process.mjs';
 import { createCustomProvider, createFileProviderCredentialStore, createOAuthProviderConfig, openOAuthSession } from '../dist/sdk-llm.js';
 import { FileSessionStorage, linkProviderOAuthRegistration } from '../dist/sdk-repl.js';
-import { connectKodaXClient } from '../dist/sdk-client.js';
+import { connectKodaXClient, ensureKodaXHostClient } from '../dist/sdk-client.js';
 import { createProviderCredentialAuthorizer, createWindowsOAuthSessionStore, ensureKodaXRuntime,
   migrateProviderOAuthRegistration, providerOAuthStore, waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
 
@@ -45,8 +45,32 @@ if (process.argv[2] === '--interrupt-migration') {
     retainedCredentialUsable: retainedToken === (retained.service === 'github-copilot' ? 'resource-account-a-1' : 'grant-account-a-1') });
   process.disconnect();
 } else {
-  for (const service of ['openai-chatgpt', 'openai-codex', 'github-copilot']) {
-    test(`${service}: interrupted legacy migration, account selection, refresh, revocation and cold Host recovery`, {
+  // The credential service the CLI binds its authorizers to over a v2 client
+  // (src/host-credentials.ts, which the SDK does not export): each lease request
+  // goes to the broker of the lease it names.
+  const hostCredentials = client => {
+    const brokers = new Map();
+    client.answerLeaseRequests(async ({ callId, kind: _kind, _meta, ...request }) => {
+      const broker = brokers.get(request.leaseId);
+      return broker === undefined ? undefined : broker({ ...request, requestId: callId });
+    });
+    const lend = (lease, broker) => { brokers.set(lease.id, broker); return { id: lease.id, providers: lease.providers, brokerVersion: 2 }; };
+    return {
+      async registerScoped({ providers }, broker) {
+        return lend((await client.call('lease.register', { requestId: randomUUID(), kind: 'credential', providers: [...providers] })).lease, broker);
+      },
+      async resumeScoped(leaseId, broker) { return lend((await client.call('lease.resume', { kind: 'credential', leaseId })).lease, broker); },
+      async revoke(leaseId) {
+        brokers.delete(leaseId);
+        await client.call('lease.revoke', { requestId: randomUUID(), kind: 'credential', leaseId });
+        return true;
+      },
+    };
+  };
+  // `v1` is Space's `authorizeExecution` form. V1_WIRE: deleted with v1 at T15 (FEATURE_314).
+  // `v2` is the CLI's: the client authorizes and sends the lease with `session.compact`.
+  for (const protocol of ['v1', 'v2']) for (const service of ['openai-chatgpt', 'openai-codex', 'github-copilot']) {
+    test(`${service} over ${protocol}: interrupted legacy migration, account selection, refresh, revocation and cold Host recovery`, {
       skip: process.platform !== 'win32', timeout: 60_000,
     }, async t => {
       const folder = await mkdtemp(path.join(await realpath(os.tmpdir()), 'kodax-bundle-oauth-recovery-'));
@@ -56,7 +80,7 @@ if (process.argv[2] === '--interrupt-migration') {
       const legacy = createWindowsOAuthSessionStore(legacyDirectory);
       const previousAmbient = process.env.KODAX_OAUTH_RECOVERY_UNSET;
       process.env.KODAX_OAUTH_RECOVERY_UNSET = 'must-not-use-ambient-key';
-      let runtime, client, owner, child, releaseRefresh, currentAuthorizer, lastAuthorization;
+      let runtime, client, hostClient, owner, child, releaseRefresh, currentAuthorizer, lastAuthorization;
       const authorizers = [], wires = [], errors = [];
       let passed = false, rejectNext = false;
       const server = createServer((request, response) => {
@@ -76,6 +100,15 @@ if (process.argv[2] === '--interrupt-migration') {
         })().catch(error => { errors.push(error); response.destroy(error); });
       });
       async function stopHost() {
+        if (hostClient) {
+          const failures = [];
+          try { await hostClient.call('host.stop', { requestId: randomUUID() }); } catch (error) { failures.push(error); }
+          hostClient.close(); hostClient = undefined;
+          try { assert.equal((await waitForRuntimeDaemonShutdown({ configHome, owner })).status, 'succeeded'); }
+          catch (error) { failures.push(error); }
+          if (failures.length) throw new AggregateError(failures, 'Fixture Host cleanup failed');
+          return;
+        }
         if (!runtime) return;
         const closing = runtime;
         const failures = [];
@@ -160,7 +193,18 @@ if (process.argv[2] === '--interrupt-migration') {
           connectionFingerprint: fingerprint, service, profile: 'default', session }] });
         authorizers.push(authorizer); return authorizer;
       };
+      let credentials;
+      const hostId = () => hostClient?.handshake.host.id ?? runtime.identity.runtimeId;
       const startHost = async () => {
+        if (protocol === 'v2') {
+          hostClient = await ensureKodaXHostClient({ homeDir: folder, daemonStartupTimeoutMs: 30_000,
+            client: { name: 'oauth-recovery-product', version: '1.0.0', instanceId: randomUUID(), instanceSecret: randomUUID() } });
+          owner = JSON.parse(await readFile(path.join(configHome, 'runtime/daemon/default/daemon.lock'), 'utf8'));
+          assert.equal(owner.runtimeId, hostId());
+          assert.notEqual(owner.pid, process.pid);
+          credentials = hostCredentials(hostClient);
+          return;
+        }
         runtime = await ensureKodaXRuntime({ homeDir: folder, sessionsDir, daemonOrphanExitMs: 1000,
           clientInfo: { name: 'oauth-recovery-test', clientType: 'cli', instanceId: randomUUID(), instanceSecret: randomUUID() },
           requirements: { providerCredentialBroker: 2, daemonManagement: 1 } });
@@ -182,6 +226,14 @@ if (process.argv[2] === '--interrupt-migration') {
       }
       const compact = async (authorizer, id) => {
         currentAuthorizer = authorizer;
+        if (protocol === 'v2') {
+          await hostClient.call('session.settings.update', { requestId: randomUUID(), sessionId: id,
+            patch: { provider: wireProvider.name, model: 'fixture', compactionTriggerTokens: 2000 } });
+          lastAuthorization = await authorizer.authorizeExecution({ kind: 'compaction', input: { sessionId: id } },
+            { identity: { runtimeId: hostId() }, credentials });
+          return hostClient.call('session.compact', { requestId: randomUUID(), sessionId: id,
+            leases: { credential: lastAuthorization.credential.leaseId } });
+        }
         await runtime.sessions.updateSettings(id, { provider: wireProvider.name, model: 'fixture', compactionTriggerTokens: 2000 });
         return client.sessions.compact(id);
       };
@@ -205,11 +257,13 @@ if (process.argv[2] === '--interrupt-migration') {
       assert.equal(bSession.accountId, 'account-b');
       assert.equal((await compact(b, 'selected-b')).compacted, true);
       const stale = lastAuthorization;
-      const firstRuntimeId = runtime.identity.runtimeId;
+      const firstRuntimeId = hostId();
       await b.close();
       await stopHost(); await startHost();
-      assert.notEqual(runtime.identity.runtimeId, firstRuntimeId);
-      await assert.rejects(runtime.credentials.resumeScoped(stale.credential.leaseId, async () => 'forbidden'));
+      assert.notEqual(hostId(), firstRuntimeId);
+      await assert.rejects(protocol === 'v2'
+        ? hostClient.call('lease.resume', { kind: 'credential', leaseId: stale.credential.leaseId })
+        : runtime.credentials.resumeScoped(stale.credential.leaseId, async () => 'forbidden'));
       const restoredSession = await selectedSession();
       assert.equal(restoredSession.replayIdentity, replayIdentity);
       b = authorize(restoredSession);

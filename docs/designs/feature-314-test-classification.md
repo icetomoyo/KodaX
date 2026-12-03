@@ -78,11 +78,35 @@
 - 引擎 `observeView` 回调类型没有 `epoch`，`host-rpc.ts` 靠强转读。
 - 已有风险（主线同样）：输入启动的 Run id 有 68 个字符，Workflow worktree 放在 Run 目录下，Windows 上很深的 home 会超出 Git 的路径长度。
 
+## T14 扩展：bundled 测试、发布门禁、daemon 模式（2026-12-03）
+
+原清单漏了跑在 `dist/` 上的测试、发布门禁和 daemon 模式的夹具，补做如下。CLI 和 REPL 走的产品路径改为 v2，或加了 v2 的同名测试；Space 今天仍走的 v1 路径保留原测试，标 `// V1_WIRE: deleted with v1 at T15 (FEATURE_314).`。
+
+- bundled：`daemon-maintenance`、`daemon-help`、`shared-host-recovery` 改为 v2；`daemon-compaction`、`memory-review-shutdown`、`historical-host-upgrade`、`shared-profile-recovery`、`startup-recovery`、`cli-host-recovery`、`oauth-recovery`、`session-crash-recovery`、`product-exit`、`mcp-output-recovery`、`artifacts` 保留 v1 一份并加 v2 一份；`skills` 的共享 Host 目录测试改为 v2（v2 没有 agentMode，ama 一支去掉）。
+- 发布门禁：`release-work-modes` 改为 v2；`packed-artifacts`、`host-build-acceptance` 加 v2 检查；`tests/fixtures/product-client-types/consumer.ts` 加 v2 导出的类型检查，v1 部分 T15 删。
+- daemon 模式夹具：`repl-fixture-daemon`、`windows-daemon-handoff`、`scripts/test-electron-daemon-smoke.mjs` 的 v1 部分标 V1_WIRE；electron 夹具 `main.cjs` 像 Space 一样经 v1 `ensureKodaXRuntime` 嵌入，T15 改为 v2（`host.preflight` 的 `clients` 计数、`host.stop`）。
+- `src/kodax_cli.run-options.test.ts` 删除（测的是已不存在的 v1 CLI 选项）；`src/cli-client-plane.ts` 删掉无人调用的 `createCliSessionCommands` / `createCliWorkflowControl`；队列图片回收的测试移到 `src/repl-host/plane.test.ts`，对真 Host 跑。
+
+迁移中发现并修复的生产问题：Issue 464（next-dev 的 `build:dts` 失败）、465（CLI 启动的 Host 无人观察也写启动进度）、466（解不开的图片答 `internal`）、467（借出的 key 上压缩被拒答 `internal`）、468（Script 执行器不可用答 `internal`）。
+
+T15 随 v1 删除的测试（追加）：上面各文件里标 V1_WIRE 的测试；`tests/sdk-work-mode-recovery.e2e` 的 3 个（见逐文件清单，改为一个旧记录照读、忽略 `requiredWorkMode` 的测试）；`tests/runtime-public-entry` 的 "exposes the v1 connections"。
+
+还开着的缺口（不阻塞 T15）：
+
+- v2 没有公开的凭据绑定：`createProviderCredentialAuthorizer` 接不到 v2 租约上，`src/host-credentials.ts` 的 `createHostCredentialService` 没有导出。oauth 测试内联了一份。Space 在 T15 要用。
+- 显式 Skill 没有 v2 的 prepare 步骤（v1 `invocations.prepareSkill`）。v2 由 `input.submit` 文本里的 `/name` 展开加 `skill.get` 覆盖，暂不加方法。
+- 没有公开的"只连接、不启动"本地 v2 客户端；v2 没有单次压缩请求的耗时。
+- `config.json` 的 `autoMode.classifierModel` 到不了 v2 Host（T39 之后 REPL 不再推送，Host 的 Session 默认值只认平铺键）。待 owner 决定。
+- SDK 启动的 Host 没有 provider 时答 `internal`（`ensureKodaXHostClient` 没有 `defaultProvider`）。
+- REPL 权限模式的串行写入没有 v2 测试（TUI v2 的范围）。
+- `host-build-acceptance` 的 `alive()` 在 Windows 上可能因 PID 复用误判。
+- `KODAX_HOME` 不是规范 home 时，daemon 文件在 `<home>/runtime/daemon`，Run 状态在 `<home>/.kodax/runtime/profiles`（`host-serve.ts` "keeps its runtime state where it always has"）。旧 profile 状态合并跟着 Run 状态的根，读得到；home 保留（`createHomeRetention(paths.configHome)`）看的是 `<home>/runtime/profiles`，所以这类 home 的 profile 状态不会按保留期清理。只是不清理，不会删错。
+
 ## 删除时的其他注意
 
 - `host-rpc.ts`（v2）从 v1 的 `src/runtime-daemon/server.ts` 导入 `stopHost` 等函数，T15 删除 server.ts 前要先搬走。
 - `host serve` 的 `acquireRuntimeDaemonLease` 返回 v1 transport。`manager.test` 只剩 1 个测试依赖它，见上节。
-- `tests/fixtures/product-client-types/consumer.ts` 是 `scripts/build-dts.mjs` 的打包类型检查（client 入口不依赖 Node 类型）。要改写成 v2 导出，不能随 v1 删掉。
+- `tests/fixtures/product-client-types/consumer.ts` 是 `scripts/build-dts.mjs` 的打包类型检查（client 入口不依赖 Node 类型）。v2 导出的检查已加上，T15 只删 v1 部分，文件不能随 v1 删掉。
 - `host-rpc.test.ts` 的 describe 名称还写着 "served by the v1 implementation"，T15 时改名。
 - v2 还没测到、不需要新方法的边界（PRODUCT S）：side-chat 准入名单缺 `view.subscribe`；`request.cancel` 用在 `run.wait`、`actor.wait`、`host.preflight` 上；`actor.followup` 带过期的 `ifRevision`；Run 结局 `blocked`；service 连接没有 token subject；host_tool 租约冲突。
 
@@ -1056,7 +1080,7 @@ Notes that apply to the whole group:
 | workMode lock conflict on settings update | PRODUCT | expressible in v2: settings `workMode` + `workModeLocked` | M |
 | `productExecutionModeConstraint` capability probe | V1_WIRE | delete | — |
 
-### tests/sdk-work-mode-recovery.e2e.test.ts (3 tests: it.each×2 + 1) — persisted requiredWorkMode survives cold recovery; ENGINE
+### tests/sdk-work-mode-recovery.e2e.test.ts (3 tests: it.each×2 + 1) — persisted requiredWorkMode survives cold recovery; V1_WIRE (2026-12-03: `requiredWorkMode` is retired with v1, gap 7; T15 replaces the file with one legacy-read test)
 | test or group | class | target / evidence | effort |
 |---|---|---|---|
 | it.each×2 "retains the original Agent constraint on cold recovery into %s" | ENGINE | engine fixture with seeded status.json / generation-recovery.json / pending inputs | M |
