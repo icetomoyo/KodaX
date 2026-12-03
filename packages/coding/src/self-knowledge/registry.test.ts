@@ -306,6 +306,19 @@ describe('FEATURE_218 manual registry', () => {
     expect(topic('troubleshooting')).toContain('A2A serving could not start: KodaX still works and retries by itself');
   });
 
+  it('documents the rc.10 MiniMax-M4 line, /model order and the Auto reviewer default', () => {
+    const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
+
+    expect(topic('providers')).toContain('`MiniMax-M4` is selectable with the same efforts, 1M context and a');
+    expect(topic('providers')).toContain('262,144 output ceiling. M Plan lists only M4 and M3.1 Flash.');
+    expect(topic('providers')).toContain('MiniMax-M4 was live-verified on that endpoint on 2026-12-03');
+    expect(topic('providers')).not.toContain('MiMo/MiniMax updates are document-backed');
+    expect(topic('providers')).toContain("`/model provider/` lists that provider's models in catalog order, so the default comes first");
+    expect(topic('config')).toContain('`autoMode.classifierModel` may select its reviewer model. The Host reads it as the');
+    expect(topic('config')).toContain("`KODAX_AUTO_MODE_CLASSIFIER_MODEL` counts only in the Host's own");
+    expect(topic('config')).toContain("environment and wins over it, and a Session's own choice wins over both");
+  });
+
   it('documents per-fix writer lanes and temporal artifact evidence', () => {
     const agents = resolveKodaXManual({ topic: 'agents' }).content;
     const tools = resolveKodaXManual({ topic: 'tools' }).content;
