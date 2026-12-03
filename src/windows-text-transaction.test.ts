@@ -26,6 +26,7 @@ import {
   createWindowsTrustedTextMutationHost,
 } from './windows-text-transaction.js';
 import { trustedTextNativeArtifactStateRoots } from './windows-native-artifacts.js';
+import { createTrustedTextApprovals } from './trusted-text-approvals.js';
 
 const windowsIt = process.platform === 'win32' ? it : it.skip;
 const posixIt = process.platform === 'win32' ? it.skip : it;
@@ -319,6 +320,29 @@ describe('Windows trusted text transaction integration', () => {
       .rejects.toMatchObject({ code: 'text_mutation_policy_denied' });
     await expect(fs.stat(path.join(realParent, 'workspace', '.kodax'))).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(toolWrite({ path: protectedPath, content: '{}' }, ctx(approved))).resolves.toContain('File created');
+  });
+
+  portableIt('lets the user undo an approved change outside the workspace', async () => {
+    const workspace = path.join(root, 'workspace');
+    const target = path.join(root, 'external', 'notes.txt');
+    await fs.mkdir(workspace);
+    await fs.mkdir(path.dirname(target));
+    await fs.writeFile(target, 'before');
+    const approvals = createTrustedTextApprovals(workspace, () => true);
+    const host = createWindowsTrustedTextMutationHost(() => [workspace],
+      (canonical, request) => assertTrustedTextMutationPolicy(canonical, workspace, [], false, request),
+      () => false, approvals.authorize);
+    const backups = new Map<string, string>();
+    const ctx = (toolCallId: string): KodaXToolExecutionContext => ({ backups, executionCwd: workspace,
+      gitRoot: workspace, trustedTextMutationHost: host, resolveShellPermissionMode: () => 'accept-edits', toolCallId });
+
+    const write = { path: target, content: 'after' };
+    approvals.grant({ id: 'write-1', name: 'write', input: write });
+    await expect(toolWrite(write, ctx('write-1'))).resolves.toContain('File updated');
+    await expect(toolUndo({}, ctx('undo-unapproved'))).rejects.toMatchObject({ code: 'text_mutation_policy_denied' });
+    approvals.grant({ id: 'undo-1', name: 'undo', input: {} });
+    await expect(toolUndo({}, ctx('undo-1'))).resolves.toContain('Restored');
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('before');
   });
 
   portableIt('fails closed when a protected path cannot be resolved', async () => {
