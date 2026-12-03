@@ -39,6 +39,8 @@
  * historical experiments can be replayed without rewriting their provenance.
  */
 
+import type { CostRate } from '@kodax-ai/llm';
+
 export type ModelAlias =
   | 'zhipu/glm51'
   | 'zhipu/glm52'
@@ -88,6 +90,16 @@ export const MODEL_ALIASES: Readonly<Record<ModelAlias, ModelAliasTarget>> = Obj
   'ds/v4pro':     { provider: 'deepseek',       model: 'deepseek-v4-pro',   apiKeyEnv: 'DEEPSEEK_API_KEY' },
   'ds/v4flash':   { provider: 'deepseek',       model: 'deepseek-v4-flash', apiKeyEnv: 'DEEPSEEK_API_KEY' },
   'ds/flash':     { provider: 'deepseek',       model: 'deepseek-flash',    apiKeyEnv: 'DEEPSEEK_API_KEY' },
+});
+
+/**
+ * Nominal pre-call prices of alias routes that later left the product cost
+ * table (minimax-coding dropped MiniMax-M3 in v0.7.97-rc.10). Frozen
+ * experiments priced these routes while they were listed, so their revisions
+ * keep the route label and the rate they were frozen with.
+ */
+export const RETIRED_ROUTE_COST_RATES: Readonly<Partial<Record<ModelAlias, CostRate>>> = Object.freeze({
+  'mmx/m3': { inputPer1M: 0.01, outputPer1M: 0.03 },
 });
 
 export const ALL_MODEL_ALIASES: readonly ModelAlias[] = Object.freeze(

@@ -32,7 +32,7 @@ import {
   type KodaXToolDefinition,
 } from '@kodax-ai/llm';
 import type { ModelAlias } from '../../harness/aliases.js';
-import { MODEL_ALIASES } from '../../harness/aliases.js';
+import { MODEL_ALIASES, RETIRED_ROUTE_COST_RATES } from '../../harness/aliases.js';
 import { runOneShot } from '../../harness/harness.js';
 import { buildWorkerSystemPrompt } from '../../harness/worker-system-prompt.js';
 import {
@@ -879,6 +879,8 @@ function pricing(alias: ModelAlias): { readonly rate: CostRate; readonly source:
   if (direct !== undefined) {
     return { rate: direct, source: `${target.provider}/${target.model}` };
   }
+  const retired = RETIRED_ROUTE_COST_RATES[alias];
+  if (retired !== undefined) return { rate: retired, source: `${target.provider}/${target.model}` };
   if (alias === 'zhipu/glm52') {
     const routed = getCostRate('zhipu-coding', 'glm-5.2');
     if (routed !== undefined) return { rate: routed, source: 'zhipu-coding/glm-5.2' };

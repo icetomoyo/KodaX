@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { getCostRate, type CostRate } from '@kodax-ai/llm';
-import { MODEL_ALIASES, type ModelAlias } from '../../harness/aliases.js';
+import { MODEL_ALIASES, RETIRED_ROUTE_COST_RATES, type ModelAlias } from '../../harness/aliases.js';
 import {
   FEATURE_270_LAYER_2_CASE_IDS,
   FEATURE_270_LAYER_3_CASE_IDS,
@@ -275,6 +275,8 @@ export function feature270Pricing(alias: ModelAlias): {
   if (exact !== undefined) {
     return { rate: exact, source: `${target.provider}/${target.model}` };
   }
+  const retired = RETIRED_ROUTE_COST_RATES[alias];
+  if (retired !== undefined) return { rate: retired, source: `${target.provider}/${target.model}` };
   if (alias === 'zhipu/glm52') {
     const routed = getCostRate('zhipu-coding', 'glm-5.2');
     if (routed !== undefined) {
