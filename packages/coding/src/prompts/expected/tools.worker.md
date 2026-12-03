@@ -177,6 +177,10 @@ Shell: tests/build/lint, packages, Git/processes, queries without dedicated tool
     "run_in_background": {
       "type": "boolean",
       "description": "Return immediately with output path; read it later."
+    },
+    "monitor": {
+      "type": "boolean",
+      "description": "Run in the background and hand you each line the command prints to stdout as an event, also after this turn ends. Use it to react to a log, a server or a polling loop. Print only the lines you need to react to, because each one reaches you. With timeout, it is stopped after that many seconds."
     }
   },
   "required": [

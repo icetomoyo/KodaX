@@ -1,14 +1,8 @@
-import { createHostOwnedExtensionRuntime } from "../host-integrations.js";
+import { assembleHost, type HostAssembly } from '../host-assembly.js';
 import { reportDaemonStartupPhase } from '../runtime-daemon/startup-progress.js';
 import chalk from 'chalk';
 import path from 'path';
-import {
-  createKodaXHostRuntime,
-  resolveHostRuntimeConfigFile,
-  type KodaXRuntime,
-  type RuntimeIntegrationDomainStatus,
-} from '../sdk-runtime.js';
-import { createHostProviderKeys, hostProviderKeyFile, useHostStoredProviderKeys } from '../runtime-daemon/host-provider-keys.js';
+import type { KodaXRuntime, RuntimeIntegrationDomainStatus } from '../sdk-runtime.js';
 import { isRuntimeDaemonPidAlive, observeRuntimeDaemonHealth } from '../runtime-daemon/lifecycle.js';
 import {
   appendRuntimeDaemonLog,
@@ -24,14 +18,8 @@ import {
   detachRuntimeDaemonBootstrapOutput,
   RUNTIME_DAEMON_BOOTSTRAP_LOG_MAX_BYTES,
 } from '../runtime-daemon/process.js';
-import { createExtensionRuntime } from '@kodax-ai/coding';
 import { emitKodaXDiagnostic, getAgentConfigHome, tryAcquireStorageFileLock } from '@kodax-ai/agent';
 import { KODAX_DIR, prepareRuntimeConfig, IntegrationConfigController } from '@kodax-ai/repl';
-import { type IntegrationHotReloadHandle } from '../integration-hot-reload.js';
-import {
-  createConfiguredA2ARuntimeIntegration,
-  type ConfiguredA2ARuntimeHandle,
-} from '../a2a/runtime-config.js';
 import {
   classifyA2AServerChange,
   type A2AIntegrationDocument,
@@ -60,15 +48,20 @@ import { cleanupDaemonServeProcessResources } from './process-cleanup.js';
 const HOSTED_A2A_STARTUP_WAIT_MS = 3_000;
 
 /**
- * The a2a domain as status surfaces see it. A configuration diagnostic
- * outranks a serving failure, which shows only when the config is fine.
+ * The Host's integration statuses with the a2a domain as status surfaces see
+ * it: the outbound config's status, else the serving watcher's. A
+ * configuration diagnostic outranks a serving failure, which shows only when
+ * the config is fine.
  */
-function a2aIntegrationStatus(
-  status: RuntimeIntegrationDomainStatus | undefined,
+function withA2AServingStatus(
+  statuses: readonly RuntimeIntegrationDomainStatus[],
+  servingConfig: RuntimeIntegrationDomainStatus | undefined,
   serving: RuntimeIntegrationDomainStatus['diagnostic'],
 ): RuntimeIntegrationDomainStatus[] {
-  if (!status) return [];
-  return [status.diagnostic || !serving ? status : { ...status, diagnostic: serving }];
+  const others = statuses.filter(status => status.domain !== 'a2a');
+  const status = statuses.find(candidate => candidate.domain === 'a2a') ?? servingConfig;
+  if (!status) return others;
+  return [...others, status.diagnostic || !serving ? status : { ...status, diagnostic: serving }];
 }
 
 export async function serveDaemonCommand(input: {
@@ -117,14 +110,9 @@ export async function serveDaemonCommand(input: {
   const stopLogMirror = process.env.KODAX_DAEMON_SERVE === '1'
     ? undefined
     : mirrorRuntimeDaemonLog(daemonPaths, process.stdout);
-  reportDaemonStartupPhase('extensions');
-  const extensions = await createDaemonOwnedExtensionRuntime(daemonConfigHome);
-  const a2aIntegration = createConfiguredA2ARuntimeIntegration({
-    configHome: daemonConfigHome,
-    onEvent: (message) => console.error(chalk.dim(`[integrations] ${message}`)),
-  });
-  let ownedRuntime: KodaXRuntime | undefined;
-  let a2aHandle: ConfiguredA2ARuntimeHandle | undefined;
+  // The login shell's environment and the configured locale belong to this process, which the Host owns.
+  prepareRuntimeConfig();
+  let assembly: HostAssembly | undefined;
   let hostedA2AServer: Awaited<ReturnType<typeof prepareKodaXA2AServer>> | undefined;
   let hostedA2AConfigController: IntegrationConfigController<A2AIntegrationDocument> | undefined;
   /** Set while A2A is served on the Host's network port rather than a listener of its own. */
@@ -248,7 +236,7 @@ export async function serveDaemonCommand(input: {
     }
   };
   // Shared teardown for the hosted A2A serving pair; watcher close is best
-  // effort so a failing close cannot skip the server and outbound cleanup.
+  // effort so a failing close cannot skip the server cleanup.
   const closeHostedA2AServing = async (): Promise<void> => {
     hostedA2AStopped = true;
     hostedA2AServing?.close();
@@ -261,23 +249,16 @@ export async function serveDaemonCommand(input: {
     hostedA2AMount = undefined;
     await hostedA2AServer?.close().catch(() => undefined);
     hostedA2AServer = undefined;
-    a2aHandle?.close();
-    a2aHandle = undefined;
   };
   let completedNormally = false;
   let ownedRuntimeId: string | undefined;
   let primaryError: Error | undefined;
+  // A served Host keeps its runtime state where it always has: in its home's
+  // `.kodax` under the canonical home, next to its sessions otherwise.
   const usesCanonicalHome = isSameRuntimeDaemonPath(
     daemonConfigHome,
     path.join(input.homeDir, '.kodax'),
   );
-  // The Host's Runs use the keys saved in its own config home, after the environment's. Two Hosts
-  // whose runtimes read one shared config still keep their keys apart.
-  const hostKeyFiles = {
-    configPath: resolveHostRuntimeConfigFile(usesCanonicalHome ? input.homeDir : undefined),
-    keyFile: hostProviderKeyFile(daemonConfigHome),
-  };
-  const stopStoredProviderKeys = useHostStoredProviderKeys(hostKeyFiles.keyFile);
   try {
     const lease = await acquireRuntimeDaemonLease({
       profile: input.profile,
@@ -293,56 +274,40 @@ export async function serveDaemonCommand(input: {
       // `host.json` in the same config home may ask this Host to serve v2 over the network.
       networkConfigHome: daemonConfigHome,
       a2a: () => hostedA2AMount,
-      providerKeys: createHostProviderKeys(hostKeyFiles),
+      providerKeys: () => assembly?.providerKeys,
       commitStartup,
-      integrationStatuses: () => [
-        ...extensions.hotReload.statuses(),
-        ...a2aIntegrationStatus(
-          a2aHandle?.status() ?? hostedA2AConfigController?.status(),
-          hostedA2AServing?.diagnostic(),
-        ),
-      ],
+      integrationStatuses: () => withA2AServingStatus(
+        assembly?.integrationStatuses() ?? [],
+        hostedA2AConfigController?.status(),
+        hostedA2AServing?.diagnostic(),
+      ),
       ...(input.orphanExitMs !== undefined ? { orphanExitMs: input.orphanExitMs } : {}),
       createRuntime: async (runtimeId, host) => {
-        const runtime = await createKodaXHostRuntime({
-          profile: input.profile,
-          ...(usesCanonicalHome ? { homeDir: input.homeDir } : {}),
-          sessionsDir:
-            input.sessionsDir ?? path.join(daemonConfigHome, 'sessions'),
-          defaultProvider: input.provider,
-          defaultModel: input.model,
-          permissionTimeoutMs: input.permissionTimeoutMs,
-          userInputTimeoutMs: input.userInputTimeoutMs,
-          sharedDaemonHost: true,
-          daemonHostRuntimeId: runtimeId,
-          onStartupProgress: progress => {
-            if (progress.stage === 'initializing') reportDaemonStartupPhase(progress.phase);
+        assembly = await assembleHost({
+          configHome: daemonConfigHome,
+          runtimeId,
+          engine: {
+            profile: input.profile,
+            ...(usesCanonicalHome ? { homeDir: input.homeDir } : {}),
+            sessionsDir:
+              input.sessionsDir ?? path.join(daemonConfigHome, 'sessions'),
+            defaultProvider: input.provider,
+            defaultModel: input.model,
+            permissionTimeoutMs: input.permissionTimeoutMs,
+            userInputTimeoutMs: input.userInputTimeoutMs,
+            onStartupProgress: progress => {
+              if (progress.stage === 'initializing') reportDaemonStartupPhase(progress.phase);
+            },
+            execPolicy: ownerBootstrap?.execPolicy,
+            autoReview: ownerBootstrap?.autoReview,
+            ...host,
           },
-          externalAgents: a2aIntegration.runtimeOptions,
-          execPolicy: ownerBootstrap?.execPolicy,
-          autoReview: ownerBootstrap?.autoReview,
-          ...host,
+          notice: (message, level) => console.error(
+            level === 'warn' ? chalk.yellow(`[integrations] ${message}`) : chalk.dim(`[integrations] ${message}`),
+          ),
         });
-        ownedRuntime = runtime;
+        const { runtime } = assembly;
         try {
-          reportDaemonStartupPhase('a2a');
-          // Readiness still means the initial outbound reconcile finished, so
-          // clients see the configured Agents. Each Agent's discovery is
-          // bounded by request timeouts and fails on its own; a failure of the
-          // whole reconcile is reported and the Host starts without it.
-          try {
-            a2aHandle = await a2aIntegration.start(runtime);
-          } catch (error: unknown) {
-            emitKodaXDiagnostic({
-              source: 'a2a.runtime-config',
-              level: 'warn',
-              message: 'Configured A2A outbound Agents could not start.',
-              detail: error,
-            });
-            console.error(chalk.yellow(
-              `[integrations] A2A outbound Agents could not start: ${error instanceof Error ? error.message : String(error)}. KodaX keeps working; restart KodaX to retry.`,
-            ));
-          }
           // FEATURE_298 T21 — restricted local-Agent preparation, workspace
           // binding, and A2A serving execute in this Host process when the
           // config names a listen address or the Host's own port. Serving
@@ -374,15 +339,16 @@ export async function serveDaemonCommand(input: {
           return runtime;
         } catch (error: unknown) {
           await closeHostedA2AServing();
+          const built = assembly;
+          assembly = undefined;
           try {
             await runtime.close();
+            await built.close();
           } catch (cleanupError: unknown) {
             throw new AggregateError(
               [error, cleanupError],
               'Runtime daemon A2A initialization failed and Runtime cleanup also failed.',
             );
-          } finally {
-            ownedRuntime = undefined;
           }
           throw error;
         }
@@ -410,8 +376,8 @@ export async function serveDaemonCommand(input: {
       completedNormally = true;
       return;
     }
-    if (!ownedRuntime) throw new Error('Runtime daemon owner was not created.');
-    ownedRuntimeId = ownedRuntime.identity.runtimeId;
+    if (!assembly) throw new Error('Runtime daemon owner was not created.');
+    ownedRuntimeId = assembly.runtime.identity.runtimeId;
     const hostClosed = lease.hostClosed;
     if (!hostClosed) {
       await lease.shutdown();
@@ -457,8 +423,7 @@ export async function serveDaemonCommand(input: {
       closeA2A: () => {
         void closeHostedA2AServing();
       },
-      closeHotReload: () => extensions.hotReload.close(),
-      disposeExtensions: () => extensions.runtime.dispose(),
+      closeHostIntegrations: async () => { await assembly?.close(); },
     });
   } catch (error: unknown) {
     cleanupError = normalizeCliError(error);
@@ -504,7 +469,6 @@ export async function serveDaemonCommand(input: {
       // The durable outcome is the stop success fence; logging is best-effort here.
     }
   }
-  stopStoredProviderKeys();
   stopLogMirror?.();
 
   const ownsDaemonServeProcess =
@@ -559,7 +523,7 @@ function combineDaemonShutdownErrors(
 const DAEMON_HOST_CLOSE_TIMEOUT_MS = 90_000;
 
 /** Bounds every Host-close step by one deadline, taken when the first step starts. */
-function createDaemonHostCloseDeadline(): <T>(step: Promise<T>) => Promise<T> {
+export function createDaemonHostCloseDeadline(): <T>(step: Promise<T>) => Promise<T> {
   let deadline: number | undefined;
   return async <T>(step: Promise<T>): Promise<T> => {
     deadline ??= Date.now() + DAEMON_HOST_CLOSE_TIMEOUT_MS;
@@ -581,21 +545,7 @@ function createDaemonHostCloseDeadline(): <T>(step: Promise<T>) => Promise<T> {
   };
 }
 
-async function createDaemonOwnedExtensionRuntime(configHome: string): Promise<{
-  readonly runtime: ReturnType<typeof createExtensionRuntime>;
-  readonly hotReload: IntegrationHotReloadHandle;
-}> {
-  const owned = await createHostOwnedExtensionRuntime(
-    configHome,
-    prepareRuntimeConfig(),
-    (message) => console.error(chalk.dim(`[integrations] ${message}`)),
-    progress => { if (progress.stage === 'initializing') reportDaemonStartupPhase(progress.phase); },
-  );
-  owned.runtime.activate();
-  return owned;
-}
-
-function waitForShutdownSignal(
+export function waitForShutdownSignal(
   onShutdown: () => Promise<void>,
   hostClosed?: Promise<void>,
 ): Promise<void> {

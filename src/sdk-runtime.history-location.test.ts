@@ -2,7 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-import * as repl from '@kodax-ai/repl';
+// The Runtime imports these from the UI-free entry, so that is the module to spy on.
+import * as repl from '@kodax-ai/repl/headless';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
 

@@ -4,7 +4,7 @@ import * as root from '../src/index.js';
 
 describe('published Runtime ownership boundary', () => {
   it.each([['runtime', runtime], ['root', root]] as const)(
-    '%s exposes connections without an in-process owner constructor or mode switches',
+    '%s exposes connections without an engine constructor or mode switches',
     (_name, entry) => {
       for (const name of ['createKodaXHostRuntime', 'acquireKodaXInlineOwner',
         'setKodaXRuntimeOwnerMode', 'enableKodaXDaemonOwner']) {
@@ -14,4 +14,8 @@ describe('published Runtime ownership boundary', () => {
       expect(entry.connectKodaXRuntime).toBeTypeOf('function');
     },
   );
+
+  it('offers a Host in this process, which owns a home of its own', () => {
+    expect(runtime.createKodaXHost).toBeTypeOf('function');
+  });
 });

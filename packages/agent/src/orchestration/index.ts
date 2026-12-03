@@ -1,6 +1,6 @@
 /**
- * Orchestration primitives for the agent runtime — generic fan-out,
- * idle-yield, and steering surfaces.
+ * Orchestration primitives for the agent runtime — generic fan-out
+ * and steering surfaces.
  *
  * FEATURE_120 v0.7.39 Step 0 lifts the previously coding-private
  * orchestration utilities here so the `@kodax-ai/agent` package can be
@@ -9,36 +9,14 @@
  *
  * Module set (each module owns one concern):
  *   - `task-registry.ts` — in-flight child-task tracking + cleanup
- *   - `idle-yield.ts` — async wait-and-resume mechanic (FEATURE_155)
- *
- * Phase 1c/1d add the `Runner.runWithIdleYield` API and the common
- * `child-executor.ts` fan-out helper.
+ *   - `envelope-aggregate.ts` — size budget for drained Agent mail
+ *   - `fan-out.ts` — generic fan-out helper
  */
 
 export type {
   EnvelopeAggregateEnforcer,
   EnvelopeAggregateCapacityContext,
-  IdleYieldSnapshot,
-  WaitForWakeEventOptions,
-  WakeEvent,
-} from './idle-yield.js';
-export {
-  composeIdleYieldUserMessage,
-  countLastAssistantToolCalls,
-  detectIdleYield,
-  isIdleYieldEnabled,
-  QueuedInputArtifactError,
-  waitForWakeEvent,
-} from './idle-yield.js';
-
-export type {
-  RunWithIdleYieldOptions,
-  RunWithIdleYieldRunResult,
-} from './runner-with-idle-yield.js';
-export {
-  DEFAULT_IDLE_YIELD_MAX_ITERATIONS,
-  runWithIdleYield,
-} from './runner-with-idle-yield.js';
+} from './envelope-aggregate.js';
 
 export type {
   FanOutOutcome,

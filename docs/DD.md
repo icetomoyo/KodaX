@@ -701,11 +701,38 @@ see the [Client contract](CLIENT_CONTRACT.md#连接启动与所有权).
 a detached `kodax host serve` owner at the home's endpoint, and custom daemon
 endpoints are attach-only. Any other mode throws
 `RuntimeHostMigrationRequiredError`; private Runtime construction and the
-v0.7.96 Worker-hosted form were removed. The Host is assembled only in
-`src/cli/host-serve.ts`, through the internal `createKodaXHostRuntime()`.
-Planned, not built (ADR-094, FEATURE_321): a public `createKodaXHost({ home })`
-with a memory transport and `kodax host serve --stdio`; design in
-[v0.7.100](features/v0.7.100.md).
+v0.7.96 Worker-hosted form were removed.
+
+**Host library (ADR-094, FEATURE_321).** One Host, three ways to serve it:
+
+| Module | Role |
+|---|---|
+| `src/host-assembly.ts` `assembleHost` | Runtime (`createKodaXHostRuntime`), integrations, blob store and provider keys for one home; one `close()`. |
+| `src/runtime-daemon/host-core.ts` `createRuntimeHostCore` | Per-connection v1/v2 peers, management, client lifecycle, the bounded close, daemon.log through a stacked diagnostic sink. Transports attach as `RuntimeHostListener`s. |
+| `src/runtime-daemon/host.ts` | The daemon shell for `kodax host serve`: endpoint, token, network listener, A2A, orphan/idle exit. |
+| `src/kodax-host.ts` `createKodaXHost` / `openKodaXHost` | The library Host: claims the home, assembles, starts the core, adds the memory transport (`host-memory.ts`). `openKodaXHost(options, { holder, serve })` is the internal form `--stdio` uses. |
+| `src/runtime-daemon/host-stdio.ts` | `attachHostStdio` (Host side) and `dialHostStdio` (client side): one frame per line, owner by `transportProvesOwner`, a malformed message → one failure with `id: null`, link stays; a line over the frame limit → one `limit_exceeded`/`invalid_frame` and end. |
+| `src/cli/host-serve-stdio.ts` | `kodax host serve --stdio`: stdout carries only frames (other writes go to stderr), end of stdin closes the Host within the daemon close deadline, then exits. Refuses `--orphan-exit-ms` and `--sessions-dir`. |
+| `src/stdio-host-client.ts` `spawnKodaXHostClient` | Spawns `host serve --stdio --config-home <home> --held-for <client name>` with the loading Node and KodaX; 60 s first handshake; respawns on the same home only after a child once served; `detached` off on Windows so the child keeps the console. |
+
+Rules the library Host keeps:
+
+- `home` is an absolute data root. `claimRuntimePrivateHostHome` takes the
+  daemon lock with `privateTo` = holder (the client name for `--held-for`,
+  else this process). Launchers, `kodax host serve` and other private Hosts
+  read it and fail with `home_private` (`privateHostHoldsHomeMessage`).
+- One Host per process (`runningHome`). `setAgentConfigHome(home)` while it
+  runs; close restores the previous value.
+- Close order (`undo`, reversed): core close (bounded Run quiesce), assembly
+  close, release the lock, `endHostWork` (memory-review drain up to 15 s, LSP
+  shutdown, managed children under this home with `requireCurrentOwnerCleanup`),
+  restore the data root, clear `runningHome`. A step that fails still lets the
+  rest run and fails `closed`.
+- No `process.exit`, signal handler or stdout write in the library path.
+- Host code imports `@kodax-ai/repl/headless` (config, integrations, sessions,
+  permissions, commands, history projections), never the `@kodax-ai/repl`
+  root, which loads Ink/React. `tests/bundled-runtime-host.test.mjs` runs a Host
+  from `dist/sdk-runtime.js` with a resolve hook and fails on any UI import.
 
 **Host layout (ADR-075).** One Host serves each agent home (`homeDir` or
 `KODAX_HOME`). It always uses the slot `RUNTIME_HOST_SLOT = 'default'`
@@ -883,9 +910,8 @@ closes admission before any asynchronous finalization, drains every input
 accepted before that line, and continues the same Run when the batch is
 non-empty. If that batch arrives at the configured iteration ceiling, the loop
 reserves exactly one additional generation turn so delivery cannot be recorded
-without model consumption. Admission reopens only after the batch is committed,
-or while idle-yield is waiting on a wake path that guarantees another model
-turn. Both the managed Runner and ordinary coding substrate permit only a fixed
+without model consumption. Admission reopens only after the batch is committed.
+Both the managed Runner and ordinary coding substrate permit only a fixed
 internal number of lifecycle-reserved iterations beyond the configured ceiling
 and close admission before the final absolute generation starts. An admitted
 manifest's `maxIterations` remains a non-expandable governance cap. Failure,
@@ -951,13 +977,10 @@ inline sticky. Partner compatibility depends on the embedder retaining its
 existing distinct inline data/sessions root; Partner does not acquire or write
 the Coder owner fence.
 
-`enableKodaXDaemonOwner()` is the atomic convergence command for returning an
-inline profile to daemon policy. While holding `owner-policy.lock`, it rereads
-the policy and owner fence, removes only an exact `kind: inline` owner whose OS
-process identity is proven gone, and then commits the policy revision. Unknown
-liveness, malformed/legacy fences, and daemon-kind fences are not repaired by
-this synchronous path. New owner records include an optional process-start
-identity so PID reuse cannot be mistaken for the original owner.
+The SDK no longer writes an inline owner or changes the owner policy. A live
+inline owner left by a KodaX from before `0.7.97-beta.6` fences daemon start
+until it exits. Owner records include an optional process-start identity so PID
+reuse cannot be mistaken for the original owner.
 
 Actor Session snapshots separately persist one exclusive Runtime owner.
 Current owners expose a Runtime-scoped loopback liveness challenge, so a
@@ -1351,8 +1374,9 @@ Actor identity outlives an individual Turn. Capability ceilings are inherited,
 concurrency and budget admission are atomic, and stale mutations conflict on
 the Actor revision instead of silently joining newer work. The main Worker uses
 children for bounded parallel investigation or specialist work. Children do
-not own final response. When pending children remain and the
-main Worker has no useful work, idle-yield is the wait mechanism.
+not own final response. With a Host, a child's report reaches the running
+turn at its next step or starts a turn through the Session wake inbox;
+without a Host, `spawn_agent` waits in the tool call.
 
 The full Actor revision remains the persistence and general mutation fence.
 Strategy admission uses a separate admission revision that advances only for
@@ -1373,7 +1397,7 @@ Root-only work creates no synthetic stage; old or unsupported paths carry no
 fabricated trace.
 
 The queue routing key for user follow-ups is derived from the session and root
-Actor. MessageQueue, idle-yield wake subscriptions, StreamingContext, and the
+Actor. MessageQueue, StreamingContext, and the
 Ink queued-input view all filter by that same key; a process-global
 `agentId: undefined` bucket is not a REPL session contract.
 
@@ -1593,6 +1617,48 @@ Code: `src/side-chat.ts` (bindings, letters, tool runtime), `src/sdk-runtime.ts`
   Session; with unread letters to the parent the first `/side end` only reports
   the count and a second one with the same count discards them.
 
+### Session wake (FEATURE_323, ADR-096)
+
+- **Inbox.** `src/session-wake.ts` keeps one `SessionWakeState` per Session
+  (pending wakes, delivered ids, the automatic-turn count and the hold) and
+  persists it under `runtime/pending-wakes/`, apart from pending user input.
+  `add` drops a known id and keeps the newest 50. `hold` records `stop`,
+  `limit` or `client` with `waitingFor`. User input clears the count and
+  the hold.
+- **Delivery.** `sdk-runtime.ts` starts a wake Run when the Session has no
+  active Run and no queued user input; its id derives from the Session and
+  the first wake. A running Run takes its requester's wakes through the side
+  message hook. History messages with `_source: 'session-wake'` carry
+  `inputIds`; on load those ids count as delivered.
+- **Child reports.** `moveRootMailToWakes` turns `/root` mailbox reports
+  into wakes once no Run is active, keeping each report's `taskResult`;
+  `wakeTaskResultFields` puts them on the message as `_taskResult(s)`.
+  A Workflow started by `workflow.start` (its Run is known to the Host) is
+  acknowledged without a wake.
+- **Outliving the Run.** A Run binds its Provider requests to its abort
+  signal through async context, which a spawned child would inherit. The
+  coding Actor executor rebinds each turn's requests to the turn's own
+  signal, so Stop does not cut a background child's request. A child
+  interrupted by any other abort fails instead of completing empty.
+- **Execution.** `resolveWakeExecution` (registered by the Host core) picks
+  the Session's lease or Host defaults when the requester's last Run there
+  ran on them (`sameRequester`: subject when both have one, otherwise
+  principal). Otherwise the wake waits with `client`.
+- **Background shells.** `packages/coding/src/tools/background-shells.ts`
+  keeps a `SessionBackgroundShells` per Session: register, list, stop,
+  stop all, monitor batching (one second, 30 lines a minute) and the end
+  notice. `runService.runningBackgroundShells()` feeds the daemon's
+  `pendingBackgroundWork`, so idle exit waits.
+- **Schedules.** `src/session-schedules.ts` parses five-field cron, stores
+  each Session's schedules as JSON under `runtime/schedules/`, arms one
+  unref'd timer for the nearest firing and fires missed ones once on start.
+  A turn whose first input is a schedule wake gets `schedules` that refuse
+  `create`.
+- **Messages.** `sessionMessagesFor(record)` lists admitted, non-side
+  Sessions (at most 50) and adds a `session_message` wake to the target with
+  the sender's requester. Errors name the reason: the Session itself, a side
+  chat, empty, over 10,000 characters, closing Host, unknown target.
+
 ## 11. Skills
 
 Skills live under `packages/agent/src/capabilities/skills`.
@@ -1606,8 +1672,8 @@ Invocation has two distinct trust paths:
   after the token as `$ARGUMENTS`, then inject the expanded Skill for that turn.
 
 Busy Ink follow-ups that resolve to a known Skill remain raw, user-authored
-queue entries with `delivery: host`. Worker mid-turn drain, leaf-executor interrupt drain,
-and idle-yield resume never splice those entries directly into model context;
+queue entries with `delivery: host`. Worker mid-turn drain and leaf-executor interrupt drain
+never splice those entries directly into model context;
 the next host round performs the same resolve, expand, policy, hook, and
 finalize pipeline as an immediate invocation. Built-in and extension slash
 commands keep their existing mid-task guard. Both the managed Worker and the leaf executor inject the active

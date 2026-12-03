@@ -31,7 +31,12 @@ import type { TodoStore } from './todo-store.js';
 
 const NON_WORK_TOOL_NAMES: ReadonlySet<string> = new Set([
   'ask_user_question',
+  'background_shells',
   'create_goal',
+  'schedule',
+  'schedules',
+  'list_sessions',
+  'send_session_message',
   'exit_plan_mode',
   'get_goal',
   'send_message',

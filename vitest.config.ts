@@ -59,6 +59,7 @@ export function createVitestConfig(options: TestSuiteOptions = {}) {
         '@kodax-ai/llm': resolveFromRoot('packages', 'llm', 'src', 'index.ts'),
         '@kodax-ai/coding': resolveFromRoot('packages', 'coding', 'src', 'index.ts'),
         '@kodax-ai/repl/cli-resume': resolveFromRoot('packages', 'repl', 'src', 'cli-resume.ts'),
+        '@kodax-ai/repl/headless': resolveFromRoot('packages', 'repl', 'src', 'headless.ts'),
         '@kodax-ai/repl': resolveFromRoot('packages', 'repl', 'src', 'index.ts'),
       },
     },

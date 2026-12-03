@@ -34,7 +34,8 @@ vi.mock('@kodax-ai/agent', async (importOriginal) => ({
   },
 }));
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { connectKodaXClient } from './sdk-client.js';
+import { connectTestHost } from '../tests/repl-v2-host.js';
+import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
 import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
@@ -83,7 +84,7 @@ it.each(['direct', 'managed', 'managed-retry', 'stopped', 'product'] as const)('
   let runResult: Promise<unknown> | undefined;
   let closing = false;
   let host: Awaited<ReturnType<typeof startRuntimeDaemonHost>> | undefined;
-  let client: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
+  let client: KodaXHostClient<'local'> | undefined;
   try {
     if (mode === 'product') {
       const paths = resolveRuntimeDaemonPaths(root);
@@ -93,12 +94,12 @@ it.each(['direct', 'managed', 'managed-retry', 'stopped', 'product'] as const)('
         ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-shell-product-${randomUUID()}` }
         : { kind: 'unix' as const, path: path.join(root, 'shell-host.sock') };
       host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-      client = await connectKodaXClient({ homeDir: root, endpoint: endpoint.path });
+      client = await connectTestHost(host, paths);
     }
     const session = await runtime.sessions.create({ projectPath: root });
     await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', ...(client ? { agentMode: 'ama' as const } : {}) });
     const run = client ? await (async () => {
-      const accepted = await client.inputs.submit({ sessionId: session.id, inputId: 'timeout', text: 'timeout' });
+      const { input: accepted } = await client.call('input.submit', { requestId: createRequestId(), sessionId: session.id, text: 'timeout' });
       return { runId: accepted.runId!, result: runtime.runs.await(accepted.runId!) };
     })() : await runtime.runs.start({ sessionId: session.id, prompt: 'timeout', options: {
       lsp: false, ...(mode !== 'direct' ? { agentMode: 'ama' as const } : {
@@ -145,10 +146,11 @@ it.each(['direct', 'managed', 'managed-retry', 'stopped', 'product'] as const)('
       expect.objectContaining({ deferred: true }),
     ]);
     if (client) {
-      expect(await client.runs.await(run.runId)).toMatchObject({ phase: 'completed', terminal: { effectOutcome: 'unknown' } });
-      expect(await client.runs.read(run.runId)).toMatchObject({ terminal: { effectOutcome: 'unknown' } });
-      const accepted = await client.inputs.submit({ sessionId: session.id, inputId: 'product-successor', text: 'Continue after the unknown Shell cleanup.' });
-      expect(await client.runs.await(accepted.runId!)).toMatchObject({ phase: 'completed' });
+      expect((await client.call('run.wait', { runId: run.runId })).run.outcome).toMatchObject({ status: 'completed', effects: 'unknown' });
+      expect((await client.call('run.get', { runId: run.runId })).run.outcome).toMatchObject({ effects: 'unknown' });
+      const { input: accepted } = await client.call('input.submit', { requestId: createRequestId(), sessionId: session.id,
+        text: 'Continue after the unknown Shell cleanup.' });
+      expect((await client.call('run.wait', { runId: accepted.runId! })).run.outcome).toMatchObject({ status: 'completed' });
     }
     const later = await runtime.runs.start({ sessionId: session.id, prompt: 'later', options: {
       lsp: false, toolInvocation: { name: 'read', input: { path: path.join(root, 'later.txt') } },
@@ -157,13 +159,13 @@ it.each(['direct', 'managed', 'managed-retry', 'stopped', 'product'] as const)('
     if (queuedRunId) await expect(runtime.runs.await(queuedRunId)).resolves.toMatchObject({ phase: 'completed' });
     // Even close must not turn this deferred OS cleanup into a session lock.
     closing = true;
-    await client?.disconnect(); await host?.close();
+    client?.close(); await host?.close();
     await runtime.close();
   } finally {
     cleanup.verified = true;
     if (runId && !closing) await runtime.runs.abort(runId);
     await runResult;
-    await client?.disconnect(); await host?.close();
+    client?.close(); await host?.close();
     await runtime.close();
     for (const child of cleanup.children) if (child.exitCode === null) child.kill();
     cleanup.children = [];

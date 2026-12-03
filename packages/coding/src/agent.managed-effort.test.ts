@@ -34,8 +34,12 @@ it.for([
         const budget = ctx.managedWorkBudget;
         if (!budget || !ctx.actorControl) throw new Error('Expected the root Actor budget binding.');
         const before = budget.spentBudget;
-        await ctx.actorControl.spawn({ taskName: 'budget-child', objective: 'Reply briefly.' });
+        const turn = await ctx.actorControl.spawn({ taskName: 'budget-child', objective: 'Reply briefly.' });
         budgetCharges.push(budget.spentBudget - before);
+        // Without a Host the root Run does not outlive its child, so wait for it here as spawn_agent does.
+        const control = ctx.actorControl;
+        await vi.waitFor(() => expect(['completed', 'failed', 'interrupted'])
+          .toContain(control.output(turn.actorPath, turn.turnId).state), { timeout: 20_000, interval: 20 });
       }
       return 'Read selection.';
     } });

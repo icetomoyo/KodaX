@@ -24,8 +24,11 @@ export const MODEL = 'repl-v2-model';
 /** Longer than a view sends of one item, so the rest must be read. */
 export const LONG_REPLY = `${'a long reply '.repeat(1_200)}END`;
 
-/** `reject`: answers the first input, then the provider rejects every request with HTTP 400. */
-type ModelMode = 'answer' | 'ask' | 'hold' | 'reject';
+/**
+ * `reject`: answers the first input, then the provider rejects every request with HTTP 400.
+ * `background`: starts a shell command in the background that runs until it is stopped.
+ */
+type ModelMode = 'answer' | 'ask' | 'hold' | 'reject' | 'background';
 
 const cleanup: Array<() => Promise<void> | void> = [];
 
@@ -66,6 +69,12 @@ function scriptedModel(mode: ModelMode): ScriptedModel {
       }
       const last = messages.at(-1)?.content;
       const answered = Array.isArray(last) && last.some(block => block.type === 'tool_result');
+      if (mode === 'background' && !answered) {
+        return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
+          type: 'tool_use', id: 'serve-1', name: 'bash',
+          input: { command: 'node -e "setInterval(() => undefined, 1000)"', run_in_background: true },
+        }] };
+      }
       if (mode === 'ask' && !answered) {
         return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
           type: 'tool_use', id: 'ask-1', name: 'ask_user_question',

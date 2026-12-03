@@ -6,7 +6,7 @@
  * process manager without introducing a daemon or a fifth workspace package.
  */
 
-import { sameRequester } from './requester-identity.js';
+import { sameRequester, type RuntimeRequester } from './requester-identity.js';
 import { SIDE_INSTRUCTIONS, SideChats, type SideBinding, isSideId, sideRequester, sideBranch, sideCanDeliver, sideLetterRejection, sideMessage, sideToolRuntime } from './side-chat.js';
 import { createClientStartupProgressReporter } from './client-startup-progress.js';
 import { sessionMetadataRevision, promoteSessionMetadata } from '@kodax-ai/agent';
@@ -56,7 +56,7 @@ export type {
 
 import { LOCAL_RUNTIME_BUILD, readRuntimeBuildIdentity, type RuntimeBuildIdentity } from './runtime-build-identity.js';
 import { createRuntimeProductCommandService, type RuntimeProductCommandService, type RuntimeCommandInvocation } from './runtime-product-commands.js';
-import { currentProductExecution, withProductExecution, productExecutionIntentKey, resolveProductExecution } from './product-execution-authorization.js';
+import { currentProductExecution, withProductExecution, productExecutionIntentKey, resolveProductExecution, type ProductExecutionContext } from './product-execution-authorization.js';
 import { runtimeConfigRevision } from './runtime-config-revision.js';
 import type { RuntimeExecutionAuthorization, RuntimeExecutionProfile } from './client-host-authorization.js';
 import { assertExecutionWorkMode, createExecutionToolPolicy, intersectExecutionToolCeilings } from './execution-profile.js';
@@ -70,6 +70,8 @@ export type { RuntimeBuildIdentity } from './runtime-build-identity.js';
 import { createHash, randomUUID } from "node:crypto";
 import { prepareRuntimeVisualInput, materializeRuntimeVisualArtifacts, readRuntimeVisualInputReceipt, runtimeVisualDeliveryRecords, runtimeVisualWithdrawalRecords, runtimeVisualRebindingRecords } from './runtime-visual-input.js';
 import { createSessionVisualObservationOwner } from '@kodax-ai/coding';
+import { SessionBackgroundShells, backgroundShellEndNotice, monitorLinesNotice, type BackgroundShell } from '@kodax-ai/coding';
+import type { KodaXSessionMessages, KodaXSessionPeer, KodaXSessionScheduleInfo, KodaXSessionSchedules } from '@kodax-ai/coding';
 import { sessionVisualMediaDirectory } from '@kodax-ai/agent/media';
 import { captureGenerationResume, parseGenerationCheckpoint, rebindGenerationOptions, resolveGenerationRecoveryWorkMode, type RuntimeGenerationResume } from './runtime-generation-recovery.js';
 import { clearRemovedExecutionConfig, resolveExecutionConfig, RUN_CONFIG_KEYS } from './execution-config.js';
@@ -116,7 +118,12 @@ import {
   committedSessionOutputIds,
   type SessionViewObserveOptions,
 } from "./session-view.js";
-import { SessionInputQueue, inputIntentDigest } from "./session-input-queue.js";
+import { SessionInputQueue, inputIntentDigest, isStoredSubmitInput } from "./session-input-queue.js";
+import {
+  MAX_SESSION_MESSAGE_CHARS, parseSessionWakeState, SESSION_WAKE_SOURCE, SessionWakeInbox, sessionMessageText, sessionWakeText, wakeTaskResultFields,
+  type SessionWake, type SessionWakeState,
+} from "./session-wake.js";
+import { ScheduleRequestError, SessionSchedules, parseSessionSchedules, scheduleFiredText, type SessionSchedule } from './session-schedules.js';
 import { createClientInteractionService } from "./client-interactions.js";
 import { assembleConversationHistoryEntry, readFollowingMessage } from './conversation-entry-reader.js';
 import { CLIENT_CONFIG_APPLICATION, toClientConfig, toClientSessionSettings } from "./client-settings.js";
@@ -230,9 +237,10 @@ import {
 import type {
   ProviderCredentialLeaseAccess,
   KodaXContextOverflowFacts,
+  KodaXTaskResultMetadata,
   ProviderCredentialLeaseScope,
 } from "@kodax-ai/llm";
-import * as replApi from "@kodax-ai/repl";
+import * as replApi from "@kodax-ai/repl/headless";
 import { resolveWindowsSandboxV2Executable } from "./windows-sandbox-v2.js";
 import type { KodaXExtensionSessionRecord } from "@kodax-ai/agent";
 import type {
@@ -323,7 +331,7 @@ import {
   upsertCustomProvider,
   upsertMcpServer,
   validateMcpServerConfig,
-} from "@kodax-ai/repl";
+} from "@kodax-ai/repl/headless";
 import {
   createRuntimePermissionMatcher,
   hasDynamicExpansionForPermissionShell,
@@ -354,7 +362,7 @@ import type {
   SessionReadOptions,
   SessionSummary,
   SessionTranscriptEntry,
-} from "@kodax-ai/repl";
+} from "@kodax-ai/repl/headless";
 import {
   McpCapabilityProvider,
   cleanupManagedRunChildProcess,
@@ -510,9 +518,7 @@ import {
   type RuntimeDaemonEndpoint,
 } from "./runtime-daemon/transport.js";
 import {
-  acquireRuntimeInlineOwner,
   acquireRuntimeSessionStorageOwner,
-  enableRuntimeDaemonOwner,
   findRuntimeSessionStorageHost,
   prepareRuntimeDaemonOwner,
   readRuntimeDaemonLockOwner,
@@ -525,10 +531,10 @@ import {
   resolveRuntimeDaemonPathsFromConfigHome,
   resolveRuntimeHostSlot,
   RUNTIME_HOST_SLOT,
-  updateRuntimeOwnerPolicy,
 } from "./runtime-daemon/state.js";
 import { mergeLegacyRuntimeProfileState } from "./runtime-daemon/profile-state-merge.js";
 import { rememberRuntimeDaemonHostLink } from "./runtime-daemon/host-link.js";
+import { compareSemanticVersions } from "./semantic-version.js";
 export {
   RuntimePermissionScopeUpgradeRequiredError,
   RuntimeTransportBoundaryError,
@@ -627,7 +633,6 @@ export type {
   RuntimeDaemonNotificationMethod,
   RuntimeDaemonRequest,
 } from "./runtime-daemon/protocol.js";
-import { RUNTIME_DAEMON_METHOD_SCHEMAS, validateRuntimeDaemonJsonSchema } from './runtime-daemon/schema.js';
 export {
   RUNTIME_DAEMON_METHOD_SCHEMAS,
   RUNTIME_DAEMON_NOTIFICATION_SCHEMAS,
@@ -653,13 +658,6 @@ export type {
 
 export type KodaXRuntimeMode = "embedded" | "daemon";
 export type KodaXRuntimeIsolation = "inline" | "process";
-
-export interface RuntimeInlineOwnerHandle {
-  readonly profile: string;
-  readonly ownerId: string;
-  readonly ownerPolicy: RuntimeOwnerPolicyState;
-  close(): void;
-}
 
 export interface RuntimeOwnerPolicyState {
   readonly mode: "daemon" | "inline";
@@ -717,51 +715,6 @@ function resolveRuntimeDaemonClientPaths(
   };
 }
 
-/**
- * Reserve the Coder profile for inline rollback. Partner runtimes must not use
- * this fence; they remain in their independent embedded namespace.
- */
-export function acquireKodaXInlineOwner(
-  input: {
-    readonly homeDir?: string;
-    readonly profile?: string;
-    readonly enableRollback?: boolean;
-  } = {},
-): RuntimeInlineOwnerHandle {
-  const { paths } = resolveRuntimeDaemonClientPaths(
-    input.homeDir,
-    input.profile,
-  );
-  const ownerId = `inline_${randomUUID().replace(/-/g, "")}`;
-  const processStartIdentity = readRuntimeOwnerProcessStartIdentity(process.pid);
-  const lock = acquireRuntimeInlineOwner(
-    paths,
-    {
-      runtimeId: ownerId,
-      pid: process.pid,
-      createdAt: new Date().toISOString(),
-      kind: "inline",
-      ...(processStartIdentity === undefined ? {} : { processStartIdentity }),
-    },
-    input.enableRollback === true,
-  );
-  let closed = false;
-  return {
-    profile: paths.profile,
-    ownerId,
-    ownerPolicy: readRuntimeOwnerPolicy(paths),
-    close() {
-      if (closed) return;
-      if (!releaseRuntimeDaemonLock(lock)) {
-        throw new Error(
-          `Failed to release inline owner "${ownerId}"; retry close before changing owner mode.`,
-        );
-      }
-      closed = true;
-    },
-  };
-}
-
 export function getKodaXRuntimeOwnerState(
   input: {
     readonly homeDir?: string;
@@ -801,43 +754,6 @@ export function getKodaXRuntimeOwnerState(
           ...(owner.windowsBootIdentity === undefined ? {} : { windowsBootIdentity: owner.windowsBootIdentity }),
         },
   };
-}
-
-/**
- * Enable daemon auto-start, atomically reclaiming an inline fence only when
- * the SDK can prove that its owner process is gone.
- */
-export function enableKodaXDaemonOwner(
-  input: {
-    readonly homeDir?: string;
-    readonly profile?: string;
-  } = {},
-): RuntimeOwnerPolicyState {
-  return enableRuntimeDaemonOwner(
-    resolveRuntimeDaemonClientPaths(input.homeDir, input.profile).paths,
-  );
-}
-
-export function setKodaXRuntimeOwnerMode(input: {
-  readonly mode: "daemon" | "inline";
-  readonly expectedRevision: number;
-  readonly homeDir?: string;
-  readonly profile?: string;
-}): {
-  readonly mode: "daemon" | "inline";
-  readonly revision: number;
-  readonly updatedAt: string;
-} {
-  const { paths } = resolveRuntimeDaemonClientPaths(
-    input.homeDir,
-    input.profile,
-  );
-  if (readRuntimeDaemonLockOwner(paths.lockFile) !== undefined) {
-    throw new Error(
-      "Cannot change Runtime owner mode while an owner lock exists.",
-    );
-  }
-  return updateRuntimeOwnerPolicy(paths, input.mode, input.expectedRevision);
 }
 
 type ReplRuntimeConfigPatch = Parameters<typeof saveConfig>[0];
@@ -1005,6 +921,8 @@ export interface CreateKodaXHostRuntimeOptions extends Omit<CreateKodaXRuntimeOp
   readonly profile?: string;
   readonly sharedDaemonHost?: boolean;
   readonly daemonHostRuntimeId?: string;
+  /** The KodaX data root this runtime keeps its state in. Takes precedence over the `.kodax` of `homeDir`. */
+  readonly configHome?: string;
   readonly externalAgents?: RuntimeExternalAgentsOptions;
   /** The only tools any Run on this Host may use, asked again for each Run. Undefined leaves them unlimited. */
   readonly hostToolCeiling?: () => readonly string[] | undefined;
@@ -1796,8 +1714,6 @@ export interface RuntimeAgentOperationOptions {
 
 export interface RuntimeAgentFollowupOptions extends RuntimeAgentOperationOptions {
   readonly expectedRevision?: number;
-  /** Continue the original dormant turn at its verified generation boundary. */
-  readonly resumeCheckpoint?: boolean;
 }
 
 interface RuntimeTrustedAgentOperationOptions extends RuntimeAgentOperationOptions {
@@ -1939,6 +1855,16 @@ export interface RuntimeSessionService {
     readonly label?: string;
   }): Promise<ClientLineageSummary>;
   cancel(input: RuntimeSessionCancelInput): Promise<RuntimeSessionCancelReceipt>;
+  /**
+   * Stops the Session's background work. With `shellId`, only that background
+   * shell command; without, every background shell command and every child
+   * Agent still at work. Stopping the Session's turn leaves this work running.
+   * Notices from the stopped child Agents wait for the user's next input.
+   * `stopped` counts what was asked to stop; work that already ended is not counted.
+   */
+  stopBackground(input: { readonly sessionId: string; readonly shellId?: string }): Promise<{ readonly stopped: number }>;
+  /** Schedules that start a turn of a Session when they come due. */
+  readonly schedules: RuntimeSessionSchedules;
   create(input?: RuntimeCreateSessionInput): Promise<RuntimeSession>;
   promote(input: RuntimePromoteSessionInput): Promise<RuntimeSessionPromotionResult>;
   /** Replaces the whole policy, for the Runs that start from then on. Absent fields are gone afterwards. */
@@ -2144,6 +2070,8 @@ interface RuntimeTrustedStartRunInput extends RuntimeStartRunInput {
   };
   readonly productInput?: ClientSubmitInput;
   readonly productBatch?: readonly string[];
+  /** The Session wakes this Run delivers; its own input is their notice. */
+  readonly wake?: { readonly ids: readonly string[]; readonly fields?: ReturnType<typeof wakeTaskResultFields> };
   readonly providerCredential?: string;
   readonly providerCredentialProvider?: string;
   readonly providerCredentialAccess?: ProviderCredentialLeaseAccess;
@@ -2656,6 +2584,46 @@ export interface RuntimeRunService {
     runId: string,
     reasoning: KodaXReasoningMode | undefined,
   ): Promise<void>;
+  /** Present on the runtime a Host runs, never on a client's facade. */
+  readonly wakes?: RuntimeSessionWakeService;
+}
+
+/**
+ * A Session's schedules (FEATURE_323). Each starts a turn of the Session when
+ * it comes due: on a five-field cron in the Host's local time, or once after
+ * `delaySeconds` (at least 60). They fire only while a Host runs; one that was
+ * due while no Host ran fires once when a Host starts. The turn acts for
+ * `requester`. `create` rejects with the reason a request cannot be kept.
+ */
+export interface RuntimeSessionSchedules {
+  create(input: {
+    readonly sessionId: string;
+    readonly prompt: string;
+    readonly cron?: string;
+    readonly delaySeconds?: number;
+    readonly requester?: RuntimeRequester;
+  }): Promise<KodaXSessionScheduleInfo>;
+  list(sessionId: string): Promise<readonly KodaXSessionScheduleInfo[]>;
+  delete(input: { readonly sessionId: string; readonly scheduleId: string }): Promise<{ readonly deleted: boolean }>;
+}
+
+/**
+ * Starts a Session's turn when something it waits on happens and no user is
+ * talking (FEATURE_323). A wake starts a turn when the Session is idle, joins a
+ * running turn at its next step, and otherwise waits; a Stop holds the
+ * Session's own work until the user speaks again.
+ */
+export interface RuntimeSessionWakeService {
+  /** False when this event id is already pending or was delivered. */
+  add(sessionId: string, wake: SessionWake): boolean;
+  /**
+   * How a Host runs a wake whose Session binds a client's leases. Undefined
+   * means the Session binds none. Throwing `execution_binding_unavailable`
+   * keeps the wake pending and the view says what it waits for.
+   */
+  useExecution(resolve: (sessionId: string, requester: RuntimeRequester | undefined) => Promise<ProductExecutionContext | undefined>): void;
+  /** Tries every pending wake again: after the Host starts and when a client lends it leases. */
+  retry(): void;
 }
 
 export type RuntimeRecoverRunInput = Pick<RuntimeStartRunInput, 'options' | 'credential' | 'hostTools' | 'authorization'> & {
@@ -3831,6 +3799,8 @@ interface RuntimeAdmittedSessionContext {
 }
 
 interface RuntimeRunRecord {
+  /** A schedule started this turn, so it may not create schedules. */
+  readonly startedBySchedule?: true;
   readonly requiredWorkMode?: RuntimeExecutionProfile['requiredWorkMode'];
   readonly executionBinding?: RuntimeExecutionBindingSnapshot;
   effectiveConfig?: import('@kodax-ai/coding').KodaXEffectiveTaskConfig;
@@ -4008,7 +3978,15 @@ interface RuntimeRunServiceInternal extends RuntimeRunService {
   /** The Run the Session started for this input, when `text` is what was typed for it; a conflict when it was something else. */
   acceptedRun(input: { readonly sessionId: string; readonly inputId: string; readonly text: string }): Promise<string | undefined>;
   queuedInputs(sessionId: string): ClientSessionView['queue'];
+  wakeSummary(sessionId: string): ClientSessionView['wake'];
+  readonly wakes: RuntimeSessionWakeService;
+  /** The background shell commands this Host keeps for the Session. */
+  backgroundShells(sessionId: string): SessionBackgroundShells;
+  /** Background shell commands running in all Sessions; an idle Host waits for them before it exits. */
+  runningBackgroundShells(): number;
   cancelSession(input: RuntimeSessionCancelInput): Promise<RuntimeSessionCancelReceipt>;
+  stopBackground: RuntimeSessionService['stopBackground'];
+  readonly schedules: RuntimeSessionSchedules;
   inspect(
     filter?: RuntimeRunFilter,
   ): Promise<readonly RuntimeRunStatus[]>;
@@ -4030,7 +4008,6 @@ interface PendingRunStart {
 }
 
 interface RuntimeGenerationRecovery {
-  readonly parentRunId?: string;
   readonly version: 1 | 2 | 3;
   readonly checkpoint: import('@kodax-ai/coding').KodaXGenerationCheckpoint;
   readonly start: RuntimeGenerationResume;
@@ -4039,7 +4016,6 @@ interface RuntimeGenerationRecovery {
   readonly actorTurnBaseline: readonly string[];
   readonly interruptInputs?: readonly RuntimeInterruptInputRecord[];
   readonly pendingInputs?: readonly import('./session-input-queue.js').PendingSessionInput[];
-  readonly actor?: { readonly actorPath: string; readonly turnId: string; readonly tools?: readonly string[] };
 }
 
 function actorGenerationRunId(sessionId: string, turnId: string): string {
@@ -4052,20 +4028,6 @@ function persistGenerationRecovery(record: RuntimeRunRecord, persistence: Runtim
     || record.start?.options.context?.skillInvocation?.runtimePolicy?.admission !== undefined
     || record.start?.options.context?.commandInvocation?.runtimePolicy?.admission !== undefined ? 2 : 1;
   const guardrails = record.start?.options.guardrails?.filter(guardrail => guardrail.name !== 'auto-mode');
-  for (const child of record.contextRecovery?.children ?? []) {
-    if (!child.checkpoint || !child.agentId || !child.turnId || !record.start) continue;
-    const actor = record.actorSession?.rootControl().get(child.agentId).actor;
-    const turn = record.actorSession?.rootControl().get(child.agentId).turns.find(value => value.turnId === child.turnId);
-    persistence.saveDetachedGenerationRecovery(actorGenerationRunId(record.sessionId, child.turnId), record.runId, {
-      version, parentRunId: record.runId, checkpoint: child.checkpoint,
-      start: captureGenerationResume({ prompt: turn?.objective ?? record.start.prompt, options: {
-        ...record.start.options, executionWorkMode: undefined, guardrails: guardrails?.length ? guardrails : undefined,
-        extensionRuntime: record.recoveryRequiresExtensionRuntime ? record.start.options.extensionRuntime : undefined,
-      } }), requiresCredential: record.hadProviderCredential,
-      requiresHostTools: record.recoveryRequiresExtensionRuntime === true, actorTurnBaseline: [],
-      actor: { actorPath: child.agentId, turnId: child.turnId, tools: actor?.capabilities.tools ?? record.recoveryToolCeiling },
-    });
-  }
   const checkpoint = record.contextRecovery?.checkpoint;
   if (!checkpoint || !record.start) return;
   persistence.saveGenerationRecovery(record.runId, { version: record.requiredWorkMode === undefined ? version : 3, checkpoint,
@@ -4077,8 +4039,6 @@ function persistGenerationRecovery(record: RuntimeRunRecord, persistence: Runtim
     actorTurnBaseline: [...(record.actorTurnBaseline ?? [])],
     interruptInputs: record.interruptInputs,
     ...(pendingInputs ? { pendingInputs } : {}),
-    ...(record.independentActorRef ? { actor: { ...record.independentActorRef,
-      tools: record.recoveryToolCeiling } } : {}),
   });
 }
 
@@ -4146,13 +4106,18 @@ interface RuntimePersistence {
   loadInputState(): import('./session-input-queue.js').SessionInputState;
   hasPendingInputs(sessionId: string): boolean;
   assertPendingInputsReadable(sessionId: string): void;
+  /** Undefined removes the Session's wake file. */
+  saveWakes(sessionId: string, state: SessionWakeState | undefined): void;
+  loadWakes(): ReadonlyMap<string, SessionWakeState>;
+  /** An empty list removes the Session's schedule file. */
+  saveSchedules(sessionId: string, schedules: readonly SessionSchedule[]): void;
+  loadSchedules(): ReadonlyMap<string, readonly SessionSchedule[]>;
   removeDeletedSessionState(sessionId: string): void;
   close(): void;
   nextSessionOrder(sessionId: string): number;
   saveRunStatus(status: RuntimeRunStatus, actor?: RuntimeIndependentActorRef,
     expected?: PersistedRuntimeRunStatus): RuntimeRunStatus;
   saveGenerationRecovery(runId: string, recovery: RuntimeGenerationRecovery): void;
-  saveDetachedGenerationRecovery(runId: string, parentRunId: string, recovery: RuntimeGenerationRecovery): void;
   loadGenerationRecovery(runId: string): RuntimeGenerationRecovery | undefined;
   claimGenerationRecovery(runId: string, expectedRevision: number, prepare?: () => void): void;
   saveRunShellCleanups(runId: string, references: readonly ManagedRunChildProcessReference[], expectedRevision: number): void;
@@ -4419,7 +4384,7 @@ export async function createKodaXHostRuntime(
     return createKodaXRuntimeInternal(options);
   }
   const runtimeId = options.daemonHostRuntimeId ?? `rt_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
-  const sessionsDir = resolveRuntimeSessionsDir(options) ?? path.join(replApi.KODAX_DIR, "sessions");
+  const sessionsDir = resolveRuntimeSessionsDir(options) ?? path.join(getAgentConfigPath(), "sessions");
   const owner = acquireRuntimeSessionStorageOwner(sessionsDir, runtimeId);
   let released = false;
   const releaseOwner = (): void => {
@@ -4435,7 +4400,7 @@ export async function createKodaXHostRuntime(
       mergeLegacyRuntimeProfileState(resolveRuntimeStateHome(options), parseRuntimePermissionGrant);
     }
     await cleanupRegisteredManagedChildren({
-      configHome: options.homeDir ? path.join(path.resolve(options.homeDir), '.kodax') : replApi.KODAX_DIR,
+      configHome: resolveRuntimeConfigHome(options) ?? getAgentConfigPath(),
     });
     const runtime = await createKodaXRuntimeInternal({ ...options, daemonHostRuntimeId: runtimeId });
     return {
@@ -4515,7 +4480,6 @@ async function createKodaXRuntimeInternal(
     productExecutionAuthorization: { version: 2 },
     productExecutionProfile: { version: 2 },
     repoIntelligenceDiagnostics: { version: 1 },
-    actorCheckpointRecovery: { version: 1 },
     productExitControl: { version: 1 },
     productExecutionFacts: { version: 1 },
     productActorAuthorization: { version: 1 },
@@ -4621,9 +4585,7 @@ async function createKodaXRuntimeInternal(
     build: LOCAL_RUNTIME_BUILD,
     isolation: "inline",
   };
-  const configHome = options.homeDir
-    ? path.join(path.resolve(options.homeDir), ".kodax")
-    : replApi.KODAX_DIR;
+  const configHome = resolveRuntimeConfigHome(options) ?? getAgentConfigPath();
   // Learned Skills no longer load at runtime; every Host entry copies the approved
   // ones into user Skills once, before any Session discovers Skills. Never throws.
   await importApprovedLearnedSkills(configHome);
@@ -4847,6 +4809,8 @@ async function createKodaXRuntimeInternal(
       ...(data ? { committedOutputIds: [...committedSessionOutputIds(data, conversation?.messages ?? [])] } : {}),
       parentContextTokens: data ? estimateTokens(data.messages) : previous?.parentContextTokens,
       queue: runService.queuedInputs(sessionId),
+      ...(runService.wakeSummary(sessionId) === undefined ? {} : { wake: runService.wakeSummary(sessionId) }),
+      ...backgroundShellsView(runService.backgroundShells(sessionId).list()),
       interactions: await interactions.list({ sessionId }),
       runs: currentRuns.filter((run) => !isTerminalRunPhase(run.phase) || run.runId === latest?.runId)
         .map(({ runId, phase, provider, model, error, stop, contextRecovery }) => ({ runId, phase, provider, model, error,
@@ -5176,6 +5140,11 @@ async function createKodaXRuntimeInternal(
       const turn = root.get(event.actorPath).turns.find(value => value.turnId === event.turnId);
       if (turn) runService.settleIndependentActor(record, turn);
     },
+    // Only a Run that run.recover can restart resumes the turns it checkpointed.
+    ownerRunId => {
+      const saved = persistence.loadRunStatus(ownerRunId);
+      return saved !== undefined && saved.actor === undefined && !isTerminalRunPhase(saved.status.phase);
+    },
   );
   reportStartupProgress({ stage: 'initializing', phase: 'recovery' });
   const recoveredSessionOrders = new Map<string, number>();
@@ -5250,8 +5219,10 @@ async function createKodaXRuntimeInternal(
         continue;
       }
     }
+    // A Run waits at its checkpoint for run.recover. An independent Actor's Run has nothing to resume it, so it ends here.
     if (!isTerminalRunPhase(status.phase) && (ownerState !== "dead"
-      || (status.phase === 'recovering' && status.contextRecovery?.checkpoint !== undefined && status.stop === undefined))) {
+      || (status.phase === 'recovering' && status.contextRecovery?.checkpoint !== undefined && status.stop === undefined
+        && persisted.actor === undefined))) {
       runs.set(
         status.runId,
         recordFromPersistedStatus(
@@ -5684,6 +5655,8 @@ async function createKodaXRuntimeInternal(
     sessionMcpStore,
     activeCompactions,
     (input) => runService.cancelSession(input),
+    (input) => runService.stopBackground(input),
+    runService.schedules,
     executionFacts, compactionControls,
     { provider: options.defaultProvider, model: options.defaultModel },
     sessionRecoveries,
@@ -5963,7 +5936,7 @@ async function createKodaXRuntimeInternal(
       sessionAdmission,
       workflows,
       actors: actorRegistry,
-      pendingBackgroundWork: () => pendingMemoryWork.size + pendingManagedTaskMaintenance.size,
+      pendingBackgroundWork: () => pendingMemoryWork.size + pendingManagedTaskMaintenance.size + runService.runningBackgroundShells(),
     }),
     admin: createRuntimeAdminService(agentPlane),
     agents: createRuntimeAgentService(
@@ -5978,25 +5951,23 @@ async function createKodaXRuntimeInternal(
         const settings = resolveEffectiveRuntimeSessionSettings(readRuntimeConfig(configFile),
           (await settingsOwner.read(sessionId)).value, true);
         const runId = actorGenerationRunId(sessionId, execution.turn.turnId);
-        const recovery = execution.turn.checkpoint ? persistence.loadGenerationRecovery(runId) : undefined;
-        const previous = recovery ? persistence.loadRunStatus(runId) : undefined;
         // A turn a client starts is bound as a Run of the Session is: by its policy, then by the Host's tools.
         const hostTools = options.hostToolCeiling?.();
         const effective = applySessionPolicy(applySessionPolicy(buildEffectiveRuntimeOptions({
-          ...resolveExecutionConfig(toClientConfig(readRuntimeConfig(configFile))), ...recovery?.start.options,
+          ...resolveExecutionConfig(toClientConfig(readRuntimeConfig(configFile))),
           extensionRuntime: trusted.actorExtensionRuntime?.(runId, integrations.forSession(sessionId))
           ?? integrations.forSession(sessionId) }, settings, [], session),
-        recovery === undefined ? parseSessionPolicy(session.runtimeInfo?.policy) : sessionPolicyLimits(parseSessionPolicy(session.runtimeInfo?.policy))),
+        parseSessionPolicy(session.runtimeInfo?.policy)),
         hostTools === undefined ? undefined : { tools: hostTools });
         await protectRuntimeWorkflowProject(effective.context?.executionCwd);
         const provider = effective.provider ?? options.defaultProvider ?? KODAX_DEFAULT_PROVIDER;
-        const startedAt = previous?.status.startedAt ?? new Date().toISOString();
+        const startedAt = new Date().toISOString();
         const record = recordFromPersistedStatus({ runId, sessionId, phase: 'running', startedAt, provider,
-          sessionOrder: previous?.status.sessionOrder ?? persistence.nextSessionOrder(sessionId), origin: trusted.origin }, true);
+          sessionOrder: persistence.nextSessionOrder(sessionId), origin: trusted.origin }, true);
         Object.assign(record, { actorSession: await actorRegistry.forSession(sessionId) });
         Object.assign(record, { hadProviderCredential: trusted.providerCredentialAccessFactory !== undefined });
         record.recoveryRequiresExtensionRuntime = trusted.actorExtensionRuntime !== undefined;
-        record.recoveryToolCeiling = [trusted.tools, recovery?.actor?.tools, effective.executionToolCeiling?.tools]
+        record.recoveryToolCeiling = [trusted.tools, effective.executionToolCeiling?.tools]
           .reduce<readonly string[] | undefined>((allowed, tools) => tools === undefined ? allowed
             : allowed === undefined ? tools : allowed.filter(tool => tools.includes(tool)), undefined);
         record.turnId = execution.turn.turnId;
@@ -6027,7 +5998,8 @@ async function createKodaXRuntimeInternal(
           executionTarget: { kind: 'actor_turn', actorPath: execution.actor.path, turnId: execution.turn.turnId }, display: {}, permissions, userInputs,
           enableSharedInteractions: true, onPlanApproved: async () => false, onTurnStarted: () => {},
           onPhase: phase => { if (!record.generationSuspended) record.phase = phase; },
-          onContextRecoveryPrepared: () => persistGenerationRecovery(record, persistence),
+          // An independent Actor turn does not outlive its Host, so it saves no recovery instructions.
+          onContextRecoveryPrepared: () => {},
           onContextRecoveryChanged: () => { saveRunStatusSafely(bus, persistence, record, statusFromRecord(record)); },
           onEffectiveConfigChanged: () => { saveRunStatusSafely(bus, persistence, record, statusFromRecord(record)); },
           onStage: () => {}, onMidTurnUserMessages: () => {} });
@@ -6067,7 +6039,6 @@ async function createKodaXRuntimeInternal(
         record.start = { prompt: execution.turn.objective, inputArtifacts: [], options: effective, resolve: resolveResult };
         const allowed = record.recoveryToolCeiling;
         trusted.assertAdmission?.();
-        if (previous) persistence.claimGenerationRecovery(runId, previous.revision);
         runs.set(runId, record);
         if (!saveRunStatusSafely(bus, persistence, record, statusFromRecord(record))) {
           runs.delete(runId); throw new Error('Independent Actor execution could not be persisted.');
@@ -6098,28 +6069,6 @@ async function createKodaXRuntimeInternal(
           }
           if (record.actorSession?.health().state === 'unknown') runService.settleIndependentActor(record);
         } };
-      },
-      async (sessionId, actorPath, turnId, trusted) => {
-        const runId = actorGenerationRunId(sessionId, turnId);
-        const recovery = persistence.loadGenerationRecovery(runId);
-        const saved = persistence.loadRunStatus(runId) ?? (recovery?.parentRunId ? persistence.loadRunStatus(recovery.parentRunId) : undefined);
-        const boundary = recovery?.parentRunId
-          ? saved?.status.contextRecovery?.children?.find(child => child.agentId === actorPath && child.turnId === turnId)?.checkpoint
-          : saved?.status.contextRecovery?.checkpoint;
-        if (!saved || saved.status.sessionId !== sessionId || (!recovery?.parentRunId && saved.status.phase !== 'recovering') || saved.status.stop
-          || !recovery || recovery.actor?.actorPath !== actorPath || recovery.actor.turnId !== turnId
-          || !isDeepStrictEqual(boundary, recovery.checkpoint)
-          || hasPersistedBlockingShellCleanups(saved) || !saved.owner
-          || (await inspectRuntimeActorOwner(saved.owner) !== 'dead' && !(recovery.parentRunId && saved.status.phase === 'interrupted'))) {
-          throw createRuntimeConflictError(`Actor has no available generation recovery boundary (phase=${saved?.status.phase}, checkpoint=${Boolean(recovery)}, owner=${saved?.owner ? await inspectRuntimeActorOwner(saved.owner) : 'missing'}).`, saved?.revision ?? 0);
-        }
-        if (!sameRequester(saved.status.origin, trusted.origin)) throw new Error('Actor recovery requires the original principal.');
-        assertGenerationOutsideSessionStops(persistence.runtimeDir, sessionId,
-          [runId, ...(recovery.parentRunId ? [recovery.parentRunId] : [])]);
-        if (recovery.requiresCredential && !trusted.providerCredentialAccessFactory) throw createRuntimeCredentialUnavailableError('Actor recovery requires a fresh credential binding.');
-        if (recovery.requiresHostTools && !trusted.actorExtensionRuntime) throw new Error('Actor recovery requires newly bound Host tools.');
-        rebindGenerationOptions(recovery.start, trusted.actorExtensionRuntime ? { extensionRuntime: integrations.forSession(sessionId) } : {});
-        trusted.assertAdmission?.();
       },
       options.externalAgents?.defaultContext,
     ),
@@ -6600,49 +6549,6 @@ function assertCurrentLauncherBuild(): void {
     'This launcher loaded an earlier build. Restart the calling process before starting or updating a Host.',
     undefined, undefined, 'launcherBuild',
   );
-}
-
-function compareSemanticVersions(left: string, right: string): -1 | 0 | 1 | undefined {
-  const parse = (value: string): {
-    readonly core: readonly bigint[];
-    readonly prerelease: readonly (bigint | string)[];
-  } | undefined => {
-    const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(value);
-    if (match === null) return undefined;
-    const prerelease: (bigint | string)[] = [];
-    for (const part of (match[4] ?? '').split('.').filter(Boolean)) {
-      if (/^\d+$/.test(part)) {
-        if (!/^(0|[1-9]\d*)$/.test(part)) return undefined;
-        prerelease.push(BigInt(part));
-      } else {
-        prerelease.push(part);
-      }
-    }
-    return {
-      core: [BigInt(match[1]!), BigInt(match[2]!), BigInt(match[3]!)],
-      prerelease,
-    };
-  };
-  const a = parse(left);
-  const b = parse(right);
-  if (a === undefined || b === undefined) return undefined;
-  for (let index = 0; index < 3; index += 1) {
-    if (a.core[index] !== b.core[index]) return a.core[index]! < b.core[index]! ? -1 : 1;
-  }
-  if (a.prerelease.length === 0 || b.prerelease.length === 0) {
-    return a.prerelease.length === b.prerelease.length ? 0 : a.prerelease.length === 0 ? 1 : -1;
-  }
-  for (let index = 0; index < Math.max(a.prerelease.length, b.prerelease.length); index += 1) {
-    const leftPart = a.prerelease[index];
-    const rightPart = b.prerelease[index];
-    if (leftPart === rightPart) continue;
-    if (leftPart === undefined) return -1;
-    if (rightPart === undefined) return 1;
-    if (typeof leftPart === 'bigint' && typeof rightPart === 'string') return -1;
-    if (typeof leftPart === 'string' && typeof rightPart === 'bigint') return 1;
-    return leftPart < rightPart ? -1 : 1;
-  }
-  return 0;
 }
 
 function parseProbedDaemon(
@@ -7554,6 +7460,8 @@ function createRuntimeSessionService(
   /** FEATURE_298 T31 — shared manual-compaction occupancy (see factory). */
   activeCompactions: Set<string>,
   cancel: RuntimeSessionService["cancel"],
+  stopBackground: RuntimeSessionService["stopBackground"],
+  schedules: RuntimeSessionSchedules,
   executionFacts: ExecutionFactsStore,
   compactionControls: Map<string, RuntimeCompactionControl>,
   /** What a Session that chose no provider runs on. */
@@ -9278,6 +9186,8 @@ function createRuntimeSessionService(
   const service: RuntimeSessionService
     & { deleteTemporary(sessionId: string): Promise<void> } = {
     cancel,
+    stopBackground,
+    schedules,
     async create(input = {}) {
       ensureOpen();
       admission.assertCreate(input);
@@ -10799,6 +10709,37 @@ async function createRuntimeRunService(deps: {
     productQueue.restore(pending, true);
   }
   productQueue.restoreWithdrawn(persistedInputState.withdrawn);
+  const wakeInbox = new SessionWakeInbox((sessionId, state) => deps.persistence.saveWakes(sessionId, state),
+    sessionId => deps.sessionViews.changed(sessionId));
+  for (const [sessionId, state] of deps.persistence.loadWakes()) {
+    const saved = await deps.sessionManager.storage.load(sessionId);
+    wakeInbox.restore(sessionId, state);
+    if (!saved) { wakeInbox.release(sessionId); continue; }
+    // A turn saved its notice before the Host stopped and could record the delivery.
+    const consumed = state.wakes.filter(wake => saved.messages.some(message => messageConsumesInput(message, wake.id)));
+    if (consumed.length > 0) wakeInbox.delivered(sessionId, consumed.map(wake => wake.id), false);
+  }
+  // A schedule that comes due wakes its Session; a firing's id names its due time, so it is delivered once.
+  const sessionSchedules = new SessionSchedules({
+    persist: (sessionId, schedules) => deps.persistence.saveSchedules(sessionId, schedules),
+    fire: (sessionId, schedule) => {
+      if (deps.isClosed()) return;
+      wakeInbox.add(sessionId, { id: `schedule:${schedule.id}:${schedule.next}`, source: 'schedule',
+        text: scheduleFiredText(schedule), createdAt: Date.now(), ...(schedule.requester ? { requester: schedule.requester } : {}) });
+      wakeSessionSoon(sessionId);
+    },
+  });
+  for (const [sessionId, schedules] of deps.persistence.loadSchedules()) {
+    if (await deps.sessionManager.storage.load(sessionId)) sessionSchedules.restore(sessionId, schedules);
+    else deps.persistence.saveSchedules(sessionId, []);
+  }
+  let wakeExecution: Parameters<RuntimeSessionWakeService['useExecution']>[0] | undefined;
+  const releaseRootMailWatch = getMessageQueue().subscribe(event => {
+    const agentId = event.kind === 'enqueued' ? event.message.agentId : undefined;
+    if (agentId === undefined || !agentId.startsWith('actor:') || !agentId.endsWith(':/root')) return;
+    // After the producer's tick: a Run starting in the same tick reads the mail itself.
+    queueMicrotask(() => moveRootMailToWakes(agentId.slice('actor:'.length, -':/root'.length)));
+  });
   const activeQueueRouteReleaseByRun = new Map<string, () => void>();
   const autoModeGuardrails = new Map<
     string,
@@ -10861,7 +10802,8 @@ async function createRuntimeRunService(deps: {
       deps.runs.set(reconciled.status.runId, recordFromPersistedStatus(reconciled.status, false, reconciled.owner, reconciled.actor));
       return reconciled.status;
     }
-    if (persisted.status.phase === 'recovering' && persisted.status.contextRecovery?.checkpoint && !persisted.status.stop) {
+    if (persisted.status.phase === 'recovering' && persisted.status.contextRecovery?.checkpoint && !persisted.status.stop
+      && persisted.actor === undefined) {
       return persisted.status;
     }
     const recovered = await interruptPersistedNonTerminalRun(
@@ -11044,6 +10986,11 @@ async function createRuntimeRunService(deps: {
       if (record.independentActorRef === undefined) drainNext(record.sessionId);
     });
     if (!temporary) maybeDrainProductQueue(record);
+    // After the user's queued input, which takes the Session first when it may continue.
+    if (!temporary && record.independentActorRef === undefined && executorPromiseSettled(record)) {
+      runSettlementCleanupStep(record, "child mail hand-off", () => moveRootMailToWakes(record.sessionId));
+      wakeSessionSoon(record.sessionId);
+    }
     return result;
   };
 
@@ -11232,6 +11179,24 @@ async function createRuntimeRunService(deps: {
     );
   };
 
+  /**
+   * A Workflow Run and an Actor-turn Run own the child Agents they start. A
+   * Session's other children are background work: the Run that spawned them
+   * neither waits for them nor stops them, and their results arrive as wakes.
+   */
+  const runOwnsChildren = (record: RuntimeRunRecord): boolean =>
+    record.workflowOwned === true || record.independentActorRef !== undefined;
+
+  /** Active children the Run still has to settle before it ends. */
+  const ownedActiveChildren = (record: RuntimeRunRecord, tree: AgentTreeSnapshot): number =>
+    !runOwnsChildren(record) ? 0
+      : record.stop !== undefined && record.actorTurnBaseline !== undefined
+        ? activeManagedActorTurnIds(record).length
+        : tree.activeNonRootTurns;
+
+  const stopOwnedChildren = (record: RuntimeRunRecord, reason: string): Promise<{ readonly error?: Error }> =>
+    runOwnsChildren(record) ? requestManagedActorCancellation(record, reason) : Promise.resolve({});
+
   const requestManagedActorCancellation = (
     record: RuntimeRunRecord,
     reason: string,
@@ -11244,13 +11209,25 @@ async function createRuntimeRunService(deps: {
     ) {
       return Promise.resolve({});
     }
+    return chainActorCancellation(record, () => record.independentActorRef
+      ? actorSession.health().state === 'unknown'
+        ? actorSession.quiesce(reason)
+        : actorSession.quiesceTurn(record.independentActorRef.turnId, reason)
+      : actorSession.quiesce(reason, new Set([...baseline!, ...actorSession.independentTurnIds()])));
+  };
+
+  /**
+   * Runs one cancellation of the Run's Actor descendants after the ones before
+   * it. A save that misses its deadline is reported here; the Run's settlement
+   * then repairs or fences the Actor tree.
+   */
+  const chainActorCancellation = (
+    record: RuntimeRunRecord,
+    cancel: () => Promise<void>,
+  ): Promise<{ readonly error?: Error }> => {
     const previous = record.actorCancellation ?? Promise.resolve();
     const cancellation = previous
-      .then(() => record.independentActorRef
-        ? actorSession.health().state === 'unknown'
-          ? actorSession.quiesce(reason)
-          : actorSession.quiesceTurn(record.independentActorRef.turnId, reason)
-        : actorSession.quiesce(reason, new Set([...baseline!, ...actorSession.independentTurnIds()])))
+      .then(cancel)
       .then(() => ({}))
       .catch((error: unknown) => {
         const normalized = normalizeError(error);
@@ -11264,6 +11241,21 @@ async function createRuntimeRunService(deps: {
       });
     record.actorCancellation = cancellation.then(() => undefined);
     return cancellation;
+  };
+
+  /**
+   * Interrupts every child Agent at work under the Run in one save and keeps
+   * the Run's own turn. Resolves with how many children were asked to stop.
+   */
+  const stopChildrenOfRun = async (record: RuntimeRunRecord): Promise<number> => {
+    const actorSession = record.actorSession!;
+    const { actors } = actorSession.rootControl().list();
+    const children = actors.filter(actor => actor.path !== '/root' && actor.currentTurnId !== undefined);
+    if (children.length === 0) return 0;
+    const rootTurns = new Set(actors.flatMap(actor => actor.path === '/root' && actor.currentTurnId !== undefined
+      ? [actor.currentTurnId] : []));
+    await chainActorCancellation(record, () => actorSession.quiesce('The user stopped the background work.', rootTurns));
+    return children.length;
   };
 
   const actorDurabilityFailureApplies = (
@@ -11526,7 +11518,7 @@ async function createRuntimeRunService(deps: {
         const actorSession = record.actorSession;
         if (actorSession === undefined) return { state: "healthy" };
         if (record.stop !== undefined && record.actorTurnBaseline !== undefined) {
-          await requestManagedActorCancellation(record, record.stop.reason);
+          await stopOwnedChildren(record, record.stop.reason);
           if (finalizationAbort.signal.aborted) return finalizationTimedOut();
         }
         const observed = actorSession.health();
@@ -11567,10 +11559,7 @@ async function createRuntimeRunService(deps: {
         if (observed.state === "unknown") return observed;
         const root = actorSession.rootControl();
         const tree = root.list();
-        const activeSubtaskCount =
-          record.stop !== undefined && record.actorTurnBaseline !== undefined
-            ? activeManagedActorTurnIds(record).length
-            : tree.activeNonRootTurns;
+        const activeSubtaskCount = ownedActiveChildren(record, tree);
         if (activeSubtaskCount > 0) {
           if (record.stop?.state !== "unknown") {
             const phaseChanged = record.phase !== "waiting_agent";
@@ -11585,11 +11574,7 @@ async function createRuntimeRunService(deps: {
             if (phaseChanged || countChanged) publishRunUpdate(record);
           }
           const cursor = root.eventSnapshot().at(-1)?.sequence ?? 0;
-          if (
-            record.stop !== undefined && record.actorTurnBaseline !== undefined
-              ? activeManagedActorTurnIds(record).length === 0
-              : root.list().activeNonRootTurns === 0
-          ) continue;
+          if (ownedActiveChildren(record, root.list()) === 0) continue;
           const healthChange = deps.waitForActorHealthChange(record.sessionId);
           let resolveCancellation: (() => void) | undefined;
           const cancellationRequested = new Promise<void>((resolve) => {
@@ -11626,10 +11611,7 @@ async function createRuntimeRunService(deps: {
         const confirmed = actorSession.health();
         if (confirmed.state === "recovering") continue;
         const confirmedTree = root.list();
-        const confirmedActiveSubtaskCount =
-          record.stop !== undefined && record.actorTurnBaseline !== undefined
-            ? activeManagedActorTurnIds(record).length
-            : confirmedTree.activeNonRootTurns;
+        const confirmedActiveSubtaskCount = ownedActiveChildren(record, confirmedTree);
         if (confirmedActiveSubtaskCount > 0) continue;
         if (
           admissionRevision !== undefined
@@ -11886,11 +11868,7 @@ async function createRuntimeRunService(deps: {
       actorSession === undefined
       || (
         actorSession.health().state === "healthy"
-        && (
-          record.stop !== undefined && record.actorTurnBaseline !== undefined
-            ? activeManagedActorTurnIds(record).length === 0
-            : actorSession.rootControl().list().activeNonRootTurns === 0
-        )
+        && ownedActiveChildren(record, actorSession.rootControl().list()) === 0
       )
     );
   };
@@ -11964,7 +11942,7 @@ async function createRuntimeRunService(deps: {
     const abortError = new DOMException(reason, "AbortError");
     if (!record.independentActorRef) record.abortController?.abort(abortError);
     record.resumeContextCapacity?.();
-    const actorCancellation = requestManagedActorCancellation(record, reason);
+    const actorCancellation = stopOwnedChildren(record, reason);
     if (record.independentActorRef) void actorCancellation.then(() => record.abortController?.abort(abortError));
     record.actorFinalizationAbortController?.abort(abortError);
     deps.permissions.rejectForRun(record.runId, reason);
@@ -12289,6 +12267,9 @@ async function createRuntimeRunService(deps: {
         const createRunOptions = () => buildRunOptions({
       agentPlane: deps.agentPlane,
       repoIntelEngine: deps.repoIntelEngine,
+      backgroundShells: backgroundShellsOf(record.sessionId),
+      schedules: schedulesFor(record),
+      sessionMessages: sessionMessagesFor(record),
       authorizeForcedPermission,
       defaultConfigHome: deps.defaultConfigHome,
       events,
@@ -12299,12 +12280,13 @@ async function createRuntimeRunService(deps: {
       sessionManager: deps.sessionManager,
       hasPendingInputs: () => record.pendingSideReport === true || productQueue.list(record.sessionId).length > 0,
       consumeSideMessages: async (history, persist) => {
+        const woken = await joinSessionWakes(record, persist);
         const groups = deps.persistence.sideChats;
         const pending = () => groups.forParent(record.sessionId).filter(b => b.letters.some(l =>
           !l.deliveredRunId && sameRequester(l, record.origin)));
-        if (!pending().length) return false;
+        if (!pending().length) return woken;
         return deps.sessionOperations.run(record.sessionId, async () => {
-          if (activeRunBySession.get(record.sessionId) !== record.runId || record.stop || record.abortController?.signal.aborted) return false;
+          if (activeRunBySession.get(record.sessionId) !== record.runId || record.stop || record.abortController?.signal.aborted) return woken;
           const parent = await deps.sessionAdmission.loadExecutable(record.sessionId);
           const lineage = await fullSideLineage(deps.sessionManager, record.sessionId, parent.lineage);
           groups.reconcile(pending(), lineage);
@@ -12322,7 +12304,7 @@ async function createRuntimeRunService(deps: {
           }
           record.pendingSideReport = false;
           if (received) deps.sessionViews.changed(record.sessionId, true);
-          return received;
+          return received || woken;
         });
       },
       consumePendingInputs: persist => deps.sessionOperations.run(record.sessionId, async () => {
@@ -12881,6 +12863,8 @@ async function createRuntimeRunService(deps: {
   ): Promise<RuntimeRunHandle> => {
     deps.ensureOpen();
     let trustedInput = input as RuntimeTrustedStartRunInput;
+    // Read before an execution binding rebuilds the input from the fields it knows.
+    const wake = trustedInput.wake;
     const execution = currentProductExecution();
     if (input.inputId !== undefined && (!input.inputId.trim() || input.options?.toolInvocation === undefined || typeof input.prompt !== 'string' || !input.prompt.trim())) {
       throw new Error('A tool inputId requires a tool invocation and nonempty raw prompt.');
@@ -13243,6 +13227,7 @@ async function createRuntimeRunService(deps: {
       requiredAfterRun !== undefined || activeRunBySession.has(input.sessionId)
       || stoppingSessions.has(input.sessionId);
     const record: RuntimeRunRecord = {
+      ...(wake?.ids.some(id => id.startsWith('schedule:')) ? { startedBySchedule: true as const } : {}),
       ...(input.options?.executionWorkMode === undefined ? {} : { requiredWorkMode: input.options.executionWorkMode }),
       ...(input.options?.executionBinding === undefined ? {} : { executionBinding: structuredClone(input.options.executionBinding) }),
       recoveryRequiresExtensionRuntime: input.options?.extensionRuntime !== undefined,
@@ -13339,7 +13324,7 @@ async function createRuntimeRunService(deps: {
       ownedByRuntime: true,
     };
     const canonicalInputId = productInput?.inputId
-      ?? (sideWake || deps.sessionManager.storage.isDraft(input.sessionId) ? runId : undefined);
+      ?? (sideWake || wake || deps.sessionManager.storage.isDraft(input.sessionId) ? runId : undefined);
     if (canonicalInputId !== undefined && !recovery) {
       const session = await deps.sessionAdmission.loadExecutable(input.sessionId);
       const originalContent = buildPromptMessageContent(normalizedInput.prompt, effectiveOptions.context?.inputArtifacts);
@@ -13358,6 +13343,7 @@ async function createRuntimeRunService(deps: {
         content,
         inputId: canonicalInputId,
         ...(sideWake ? { _synthetic: true, _source: 'side-wake' } : {}),
+        ...(wake ? { _synthetic: true, _source: SESSION_WAKE_SOURCE, inputIds: wake.ids, ...wake.fields } : {}),
         ...(trustedInput.productBatch ? { inputIds: trustedInput.productBatch } : {}),
         timestamp: startedAt,
       }];
@@ -13421,6 +13407,9 @@ async function createRuntimeRunService(deps: {
       if (!found) throw new Error(`Session not found while locking work mode: ${input.sessionId}`);
     }
     if (trustedInput.productBatch) productQueue.submitBatch(input.sessionId, trustedInput.productBatch, runId);
+    if (wake) wakeInbox.delivered(input.sessionId, wake.ids, true);
+    // The user spoke: what a Stop or the limit held joins this turn at its first step.
+    else if (productInput !== undefined && !recovery) wakeInbox.userInput(input.sessionId);
     if (recovery) {
       const saved = await deps.sessionAdmission.loadExecutable(input.sessionId);
       const pendingInputs = (deps.persistence.hasPendingInputs(input.sessionId)
@@ -13733,6 +13722,215 @@ async function createRuntimeRunService(deps: {
     } as RuntimeTrustedStartRunInput, "runtime.runs.start"));
   });
 
+  /** The newest Run a requester started in a Session, the evidence of how their turns there run. */
+  /** The Session's newest Run for this requester, or for anyone when requester is 'any'. */
+  const lastSessionRunStatus = (sessionId: string, requester: RuntimeRequester | undefined | 'any'): RuntimeRunStatus | undefined => {
+    const matches = (origin: RuntimeRequester | undefined) => requester === 'any' || sameRequester(origin, requester);
+    const newest = [...deps.runs.values()].filter(run => run.sessionId === sessionId && matches(run.origin))
+      .sort((a, b) => b.sessionOrder - a.sessionOrder)[0];
+    return newest ? (deps.persistence.loadRunStatus(newest.runId)?.status ?? statusFromRecord(newest)) : deps.persistence.loadRunStatuses()
+      .map(run => run.status).filter(run => run.sessionId === sessionId && matches(run.origin))
+      .sort((a, b) => (b.sessionOrder ?? 0) - (a.sessionOrder ?? 0))[0];
+  };
+
+  /**
+   * How a wake's turn runs: on the leases the Session binds, or on the Host's
+   * defaults when its turns ran on them. A Session whose turns ran on a key a
+   * client lent per input waits for that client's next input.
+   */
+  const resolveWakeExecution = async (sessionId: string, requester: RuntimeRequester | undefined): Promise<ProductExecutionContext | undefined> => {
+    const leased = await wakeExecution?.(sessionId, requester);
+    if (leased !== undefined) return leased;
+    const last = lastSessionRunStatus(sessionId, requester);
+    if (last?.sideWakeWithHostDefaults === true) return undefined;
+    throw Object.assign(new Error(last === undefined ? 'the first input in this Session'
+      : 'the next input from the client that lends this Session its key'), { code: 'execution_binding_unavailable' });
+  };
+
+  /** Starts a turn for the wakes a Session may take now. Queued user input goes first and carries them. */
+  const drainSessionWakes = (sessionId: string): Promise<void> => deps.sessionOperations.run(sessionId, async () => {
+    if (deps.isClosed() || activeRunBySession.has(sessionId) || productQueue.list(sessionId).length > 0) return;
+    const ready = wakeInbox.ready(sessionId);
+    const first = ready[0];
+    if (!first) return;
+    if (!await deps.sessionManager.storage.load(sessionId)) { wakeInbox.release(sessionId); return; }
+    // One requester per turn: the turn acts for whoever caused its wakes.
+    const wakes = ready.filter(wake => sameRequester(wake.requester, first.requester));
+    const ids = wakes.map(wake => wake.id);
+    const runId = 'run_' + createHash('sha256').update(`session-wake:${sessionId}:${first.id}`).digest('hex');
+    if (deps.persistence.loadRunStatus(runId)) { wakeInbox.delivered(sessionId, ids, true); return; }
+    let execution: ProductExecutionContext | undefined;
+    try { execution = await resolveWakeExecution(sessionId, first.requester); }
+    catch (error: unknown) {
+      if (!isRecord(error) || error.code !== 'execution_binding_unavailable') throw error;
+      wakeInbox.hold(sessionId, { reason: 'client', waitingFor: normalizeError(error).message });
+      return;
+    }
+    const principalId = first.requester?.principalId;
+    await withProductExecution(execution, () => startRun({
+      sessionId, trustedRunId: runId, productSession: true, wake: { ids, fields: wakeTaskResultFields(wakes) },
+      prompt: sessionWakeText(wakes, wakeInbox.dropped(sessionId)),
+      ...(principalId === undefined ? {} : { origin: { principalId,
+        ...(first.requester?.subject === undefined ? {} : { subject: first.requester.subject }) } }),
+    } as RuntimeTrustedStartRunInput, 'runtime.runs.start'));
+  });
+
+  const wakeSessionSoon = (sessionId: string): void => {
+    void drainSessionWakes(sessionId).catch((error: unknown) => emitKodaXDiagnostic({
+      source: 'runtime.session-wake', level: 'error',
+      message: `Session wake could not start a turn: ${sessionId}`, detail: normalizeError(error),
+    }));
+  };
+
+  /**
+   * Child Agent mail to the Session root that no Run will read: it arrived
+   * while the Session was idle, or the Run that could read it has ended. The
+   * wake inbox owns its delivery from here, so a completion is acknowledged
+   * now and a restart does not publish it again. The turn it starts acts for
+   * whoever ran the Session last.
+   */
+  const moveRootMailToWakes = (sessionId: string): void => {
+    if (deps.isClosed() || activeRunBySession.has(sessionId) || !deps.actorRegistry.ownsAdmittedSession(sessionId)) return;
+    const mail = getMessageQueue().dequeue({ agentId: actorQueueId(sessionId, '/root'), maxPriority: 'background',
+      predicate: message => message.mode === 'task-notification' || message.mode === 'agent-message' });
+    if (mail.length === 0) return;
+    const requester = lastRequester(sessionId);
+    const completed: string[] = [];
+    for (const message of mail) {
+      const turnId = message.taskResult?.source === 'child_task' ? message.taskResult.taskId : undefined;
+      if (turnId !== undefined) completed.push(turnId);
+      if (isClientWorkflowEnd(message.taskResult)) continue;
+      // Queue ids restart with the process, so a message is named by when it came and what it says.
+      const id = turnId === undefined
+        ? `agent-message:${message.enqueuedAt}:${createHash('sha256').update(message.content).digest('hex').slice(0, 16)}`
+        : `agent:${turnId}`;
+      wakeInbox.add(sessionId, { id, source: 'agent', text: message.content, createdAt: message.enqueuedAt,
+        ...(message.taskResult === undefined ? {} : { taskResult: message.taskResult }),
+        ...(requester === undefined ? {} : { requester }) });
+    }
+    if (completed.length > 0) {
+      void deps.actorRegistry.root(sessionId).then(root => root.acknowledgeCompletions(completed)).catch((error: unknown) =>
+        emitKodaXDiagnostic({ source: 'runtime.session-wake', level: 'warn',
+          message: `Child results moved to the wake inbox of ${sessionId} but were not acknowledged; a restart publishes them again and the inbox drops the repeats.`,
+          detail: normalizeError(error) }));
+    }
+    wakeSessionSoon(sessionId);
+  };
+
+  /**
+   * The end of a Workflow a client started is the end of its own Run, whose
+   * result history already shows, so it starts no turn. A Workflow the model
+   * started with `run_workflow` has no Run of its own, and its end does.
+   */
+  const isClientWorkflowEnd = (result: KodaXTaskResultMetadata | undefined): boolean => {
+    const runId = result?.source === 'child_task' ? /^\/root\/workflow:(.+)$/.exec(result.title ?? '')?.[1] : undefined;
+    return runId !== undefined && (deps.runs.has(runId) || deps.persistence.loadRunStatus(runId) !== undefined);
+  };
+
+  /** Who ran the Session last; a turn a wake starts acts for them. */
+  const lastRequester = (sessionId: string): RuntimeRequester | undefined => {
+    const origin = lastSessionRunStatus(sessionId, 'any')?.origin;
+    return origin === undefined ? undefined : {
+      ...(origin.principalId === undefined ? {} : { principalId: origin.principalId }),
+      ...(origin.subject === undefined ? {} : { subject: origin.subject }),
+    };
+  };
+
+  /**
+   * The background shell commands of each Session. A command outlives the Run
+   * that started it; when it ends on its own the Session hears how. A command
+   * someone stopped is not announced: whoever stopped it already knows.
+   */
+  const backgroundShells = new Map<string, SessionBackgroundShells>();
+  const backgroundShellsOf = (sessionId: string): SessionBackgroundShells => {
+    const existing = backgroundShells.get(sessionId);
+    if (existing !== undefined) return existing;
+    const wake = (id: string, source: 'background_shell' | 'monitor', text: string): void => {
+      if (deps.isClosed()) return;
+      const requester = lastRequester(sessionId);
+      wakeInbox.add(sessionId, { id, source, text, createdAt: Date.now(), ...(requester === undefined ? {} : { requester }) });
+      wakeSessionSoon(sessionId);
+    };
+    let monitorBatches = 0;
+    const shells = new SessionBackgroundShells({
+      onChange: () => deps.sessionViews.changed(sessionId, true),
+      onMonitorLines: (batch) => {
+        monitorBatches += 1;
+        wake(`monitor:${batch.shell.id}:${monitorBatches}`, 'monitor', monitorLinesNotice(batch));
+      },
+      onEnd: (end) => {
+        if (end.stopped || deps.isClosed()) return;
+        const source = end.shell.monitor ? 'monitor' : 'background_shell';
+        void backgroundShellEndNotice(end).then(text => wake(`${source}:${end.shell.id}`, source, text));
+      },
+    });
+    backgroundShells.set(sessionId, shells);
+    return shells;
+  };
+
+  /** The Session's schedules as the turn's tools see them: they act for the turn's requester. */
+  const schedulesFor = (record: RuntimeRunRecord): KodaXSessionSchedules => ({
+    create: (input) => {
+      if (record.startedBySchedule) {
+        throw new ScheduleRequestError('A turn a schedule started cannot create schedules, so schedules cannot multiply without the user. Tell the user instead.');
+      }
+      return scheduleInfo(sessionSchedules.create(record.sessionId, { ...input, ...requesterOf(record.origin) }));
+    },
+    list: () => sessionSchedules.list(record.sessionId).map(scheduleInfo),
+    delete: id => sessionSchedules.delete(record.sessionId, id),
+  });
+
+  /**
+   * Messages from this turn to the other Sessions of the Host. A message waits
+   * in the target's wake inbox, which keeps it across a restart until a turn
+   * there has it in its history, and the turn it starts acts for this turn's
+   * requester. Two Sessions answering each other stop at the wake limit.
+   */
+  const sessionMessagesFor = (record: RuntimeRunRecord): KodaXSessionMessages => ({
+    list: async () => {
+      const summaries = await deps.sessionManager.listSessions({ limit: Number.MAX_SAFE_INTEGER });
+      return summaries
+        .filter(summary => summary.id !== record.sessionId && !isSideId(summary.id) && deps.sessionAdmission.admitsSummary(summary))
+        .slice(0, MAX_LISTED_PEERS)
+        .map(summary => sessionPeer(summary, activeRunBySession.has(summary.id)));
+    },
+    send: async ({ sessionId, message }) => {
+      const text = message.trim();
+      if (sessionId === record.sessionId) throw new Error('This is the Session itself; a message goes to another Session.');
+      if (isSideId(sessionId)) throw new Error('A side chat takes no messages from other Sessions.');
+      if (text === '') throw new Error('The message is empty.');
+      if (text.length > MAX_SESSION_MESSAGE_CHARS) throw new Error(`A message is at most ${MAX_SESSION_MESSAGE_CHARS} characters.`);
+      if (deps.isClosed()) throw new Error('The Host is closing.');
+      try { await deps.sessionAdmission.loadRequired(sessionId); }
+      catch (error: unknown) {
+        throw new Error(`There is no Session ${JSON.stringify(sessionId)} this Session can send to. Call list_sessions to find one.`, { cause: error });
+      }
+      const messageId = `msg_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      wakeInbox.add(sessionId, { id: `session_message:${messageId}`, source: 'session_message', createdAt: Date.now(),
+        text: sessionMessageText({ messageId, fromSessionId: record.sessionId, text }), ...requesterOf(record.origin) });
+      wakeSessionSoon(sessionId);
+      return { messageId };
+    },
+  });
+
+  /** A running turn takes the wakes of its requester at its next step. */
+  const joinSessionWakes = (record: RuntimeRunRecord, persist: (messages: readonly KodaXMessage[]) => Promise<void>): Promise<boolean> => {
+    const mine = () => record.independentActorRef === undefined
+      ? wakeInbox.ready(record.sessionId, true).filter(wake => sameRequester(wake.requester, record.origin)) : [];
+    if (mine().length === 0) return Promise.resolve(false);
+    return deps.sessionOperations.run(record.sessionId, async () => {
+      if (activeRunBySession.get(record.sessionId) !== record.runId || record.stop || record.abortController?.signal.aborted) return false;
+      const wakes = mine();
+      if (wakes.length === 0) return false;
+      const ids = wakes.map(wake => wake.id);
+      await persist([{ role: 'user', content: sessionWakeText(wakes, wakeInbox.dropped(record.sessionId)),
+        _synthetic: true, _source: SESSION_WAKE_SOURCE, inputIds: ids, ...wakeTaskResultFields(wakes), timestamp: new Date().toISOString() }]);
+      wakeInbox.delivered(record.sessionId, ids, false);
+      deps.sessionViews.changed(record.sessionId, true);
+      return true;
+    });
+  };
+
   const submitInterruptInput = (
     input: RuntimeTrustedSubmitInput,
     afterRun: RuntimeRunRecord,
@@ -14016,10 +14214,7 @@ async function createRuntimeRunService(deps: {
       }
       releaseAbortSignalSubscription(run);
       if (!run.independentActorRef) run.abortController?.abort(new DOMException(reason, "AbortError"));
-      const actorCancellation = requestManagedActorCancellation(
-        run,
-        reason,
-      );
+      const actorCancellation = stopOwnedChildren(run, reason);
       void actorCancellation.then((attempt) => {
         if (run.independentActorRef) run.abortController?.abort(new DOMException(reason, "AbortError"));
         if (attempt.error !== undefined) return;
@@ -14151,7 +14346,29 @@ async function createRuntimeRunService(deps: {
     });
   };
 
+  const schedules: RuntimeSessionSchedules = {
+    async create({ sessionId, requester, ...request }) {
+      deps.ensureOpen();
+      await deps.sessionAdmission.assertRunAccess(sessionId);
+      if (!await deps.sessionManager.storage.load(sessionId)) throw new Error(`Session not found: ${sessionId}`);
+      return scheduleInfo(sessionSchedules.create(sessionId, { ...request, ...(requester === undefined ? {} : { requester }) }));
+    },
+    async list(sessionId) {
+      deps.ensureOpen();
+      await deps.sessionAdmission.assertRunAccess(sessionId);
+      return sessionSchedules.list(sessionId).map(scheduleInfo);
+    },
+    async delete({ sessionId, scheduleId }) {
+      deps.ensureOpen();
+      await deps.sessionAdmission.assertRunAccess(sessionId);
+      return { deleted: sessionSchedules.delete(sessionId, scheduleId) };
+    },
+  };
+  // Due schedules fire now: those missed while no Host ran fire once.
+  sessionSchedules.start();
+
   const service: RuntimeRunServiceInternal = {
+    schedules,
     stopAtTimeLimit,
     settleIndependentActor(record, turn) {
       if (!record.ownedByRuntime || !record.independentActorRef || record.generationSuspended || record.terminalEmitted) return;
@@ -14199,7 +14416,7 @@ async function createRuntimeRunService(deps: {
         await deps.sessionAdmission.assertRunAccess(record.sessionId);
         const persisted = deps.persistence.loadRunStatus(input.runId);
         const checkpoint = persisted?.status.contextRecovery?.checkpoint;
-        if (!persisted || persisted.status.phase !== 'recovering' || !checkpoint || persisted.status.stop
+        if (!persisted || persisted.status.phase !== 'recovering' || !checkpoint || persisted.status.stop || persisted.actor !== undefined
           || activeRunBySession.has(record.sessionId) || hasPersistedBlockingShellCleanups(persisted)) {
           throw createRuntimeConflictError('Run is not at an available generation recovery boundary.', persisted?.revision ?? 0);
         }
@@ -14696,7 +14913,7 @@ async function createRuntimeRunService(deps: {
         const ownerState = await inspectRuntimeActorOwner(persisted.owner);
         if (persisted.status.phase === 'recovering' && persisted.status.contextRecovery?.checkpoint
           && !persisted.status.stop && !hasPersistedBlockingShellCleanups(persisted)
-          && ownerState === 'dead') {
+          && ownerState === 'dead' && persisted.actor === undefined) {
           return deps.sessionOperations.run(sessionId, async () => {
             await deps.sessionAdmission.assertRunAccess(sessionId);
             const reconciled = await reconcileIndependentActorRun(persisted, deps.sessionManager, deps.persistence, deps.bus);
@@ -14714,11 +14931,8 @@ async function createRuntimeRunService(deps: {
             deps.runs.set(runId, owned);
             const stop = deps.persistence.requestRunStop(runId, 'runtime run aborted', deps.runOwner.ownerId);
             applyAuthoritativeRunStatus(owned, stop.status);
-            if (recovery.actor) await actorSession.rootControl().interrupt(recovery.actor.actorPath, 'runtime run aborted');
-            else {
-              const cancellation = await requestManagedActorCancellation(owned, 'runtime run aborted');
-              if (cancellation.error) throw cancellation.error;
-            }
+            const cancellation = await requestManagedActorCancellation(owned, 'runtime run aborted');
+            if (cancellation.error) throw cancellation.error;
             markRunTerminal(deps.bus, deps.persistence, owned, 'cancelled', { code: 'cancelled', effectOutcome: 'known', message: 'runtime run aborted' });
             const final = deps.persistence.loadRunStatus(runId)!;
             return runtimeRunStopReceipt({ accepted: true, effectDeliveryAllowed: false, status: final.status, revision: final.revision });
@@ -14743,7 +14957,15 @@ async function createRuntimeRunService(deps: {
           ), { retryable: true });
         }
       }
-      const stopOperation = deps.sessionOperations.run(sessionId, () => abortRun(runId));
+      const stopOperation = deps.sessionOperations.run(sessionId, async () => {
+        const receipt = await abortRun(runId);
+        // The user stopped this Session's turn: its own background work keeps
+        // running but starts no turn until the user speaks again.
+        const run = deps.runs.get(runId);
+        if (receipt.accepted && run?.independentActorRef === undefined
+          && run?.admittedSessionContext?.runtimeInfo?.temporary !== true) wakeInbox.hold(sessionId, { reason: 'stop' });
+        return receipt;
+      });
       if (!pendingRunStops.has(runId)) {
         pendingRunStops.set(runId, stopOperation);
         void stopOperation.finally(() => {
@@ -14792,8 +15014,48 @@ async function createRuntimeRunService(deps: {
       if (changed) { run.contextRecoveryRevision = (run.contextRecoveryRevision ?? 0) + 1; run.resumeContextCapacity?.(); }
     },
 
+    wakes: {
+      add(sessionId, wake) {
+        deps.ensureOpen();
+        if (!wakeInbox.add(sessionId, wake)) return false;
+        wakeSessionSoon(sessionId);
+        return true;
+      },
+      useExecution(resolve) { wakeExecution = resolve; },
+      retry() { for (const sessionId of wakeInbox.sessions()) wakeSessionSoon(sessionId); },
+    },
+    wakeSummary: sessionId => wakeInbox.summary(sessionId),
+    backgroundShells: backgroundShellsOf,
+    runningBackgroundShells: () => [...backgroundShells.values()].reduce((count, shells) => count + shells.list().length, 0),
+
+    async stopBackground({ sessionId, shellId }) {
+      deps.ensureOpen();
+      await deps.sessionAdmission.assertRunAccess(sessionId);
+      const shells = backgroundShellsOf(sessionId);
+      if (shellId !== undefined) return { stopped: shells.stop(shellId) ? 1 : 0 };
+      // The user stopped this work, so what the stopped Agents report waits for them.
+      wakeInbox.hold(sessionId, { reason: 'stop' });
+      let stopped = shells.stopAll();
+      const activeId = activeRunBySession.get(sessionId);
+      const active = activeId === undefined ? undefined : deps.runs.get(activeId);
+      if (active?.actorSession !== undefined) return { stopped: stopped + await stopChildrenOfRun(active) };
+      if (!deps.actorRegistry.ownsAdmittedSession(sessionId)) return { stopped };
+      const root = await deps.actorRegistry.root(sessionId);
+      const { actors, rootPath } = await root.list();
+      for (const actor of actors) {
+        if (actor.path === rootPath || actor.state !== 'running' || actor.currentTurnId === undefined) continue;
+        await root.interrupt(actor.path, 'The user stopped the background work.', undefined, actor.currentTurnId);
+        stopped += 1;
+      }
+      return { stopped };
+    },
+
     async closeAll(reason) {
       settingsSubscription.close();
+      // Nothing is left to hear how a background command ends once this Host closes.
+      for (const shells of backgroundShells.values()) shells.stopAll();
+      sessionSchedules.close();
+      releaseRootMailWatch();
       cancelPromptCacheWarming();
       productQueue.close();
       const waitingForCheckpoint = [...deps.runs.values()].filter(run => run.ownedByRuntime
@@ -14946,6 +15208,9 @@ async function createRuntimeRunService(deps: {
     },
     releaseSession(sessionId) {
       cancelPromptCacheWarming(sessionId);
+      backgroundShells.get(sessionId)?.stopAll();
+      backgroundShells.delete(sessionId);
+      sessionSchedules.release(sessionId);
       productQueue.releaseSession(sessionId);
       autoModeGuardrails.delete(sessionId);
       for (const run of deps.runs.values()) {
@@ -15448,8 +15713,8 @@ function createRuntimeMcpService(
       ensureOpen();
       const servers = listRuntimeMcpServers(configFile);
       const provider = await replaceConfiguredMcpCapabilityProvider(runtime, servers, {
-        configHome: configFile === undefined ? replApi.KODAX_DIR : path.dirname(configFile),
-        cacheDir: path.join(configFile === undefined ? replApi.KODAX_DIR : path.dirname(configFile), "mcp-cache"),
+        configHome: configFile === undefined ? getAgentConfigPath() : path.dirname(configFile),
+        cacheDir: path.join(configFile === undefined ? getAgentConfigPath() : path.dirname(configFile), "mcp-cache"),
         reverse: buildMcpReverseCapabilities({ cwd: process.cwd(), enableElicitation: true }),
       });
       return { ok: true, servers: runtimeMcpServerStatuses(provider, servers) };
@@ -16098,12 +16363,25 @@ function managedContextRetentionFor(sessionManager: SessionManager, sessionId: s
   return slot;
 }
 
+/** The view's list of running background commands; absent when none runs. */
+function backgroundShellsView(shells: readonly BackgroundShell[]): Pick<ClientSessionView, 'backgroundShells'> {
+  return shells.length === 0 ? {} : { backgroundShells: shells.map(({ id, command, outputFile, startedAt, monitor }) => ({
+    id, command, outputFile, startedAt, ...(monitor ? { monitor } : {}),
+  })) };
+}
+
 function buildRunOptions(input: {
   readonly hasPendingInputs: () => boolean;
   readonly consumeSideMessages?: NonNullable<NonNullable<KodaXOptions['context']>['interruptInput']>['consumeSideMessages'];
   readonly consumePendingInputs: NonNullable<NonNullable<KodaXOptions['context']>['interruptInput']>['consumePendingInputs'];
   readonly agentPlane?: AgentExecutorPlane;
   readonly repoIntelEngine?: RepoIntelSupervisor;
+  /** The Session's background shell commands, kept past the Run by this Host. */
+  readonly backgroundShells?: SessionBackgroundShells;
+  /** The Session's schedules, as this Run's tools see them. */
+  readonly schedules?: KodaXSessionSchedules;
+  /** Messages to the other Sessions of the Host, as this Run's tools send them. */
+  readonly sessionMessages?: KodaXSessionMessages;
   readonly authorizeForcedPermission: (
     call: RunnerToolCall,
   ) => Promise<RuntimePermissionToolDecision>;
@@ -16351,6 +16629,9 @@ function buildRunOptions(input: {
           }
         : {}),
       ...(record.actorSession ? { actorSession: record.actorSession } : {}),
+      ...(record.actorSession && input.backgroundShells ? { backgroundShells: input.backgroundShells } : {}),
+      ...(record.actorSession && input.schedules ? { schedules: input.schedules } : {}),
+      ...(record.actorSession && input.sessionMessages ? { sessionMessages: input.sessionMessages } : {}),
       ...(record.actorSession || !isForkInvocation ? { interruptInput: {
         ...(!isForkInvocation ? {
           consumeSideMessages: input.consumeSideMessages,
@@ -16474,6 +16755,7 @@ function createRuntimeAgentActorRegistry(
     health: AgentControllerHealth,
   ) => void,
   onEventCommitted?: (sessionId: string, root: AgentActorClient, event: AgentEvent) => void,
+  canResumeCheckpointOwner?: (ownerRunId: string) => boolean,
 ): RuntimeAgentActorRegistry {
   const sessions = new Map<string, Promise<CodingActorSession>>();
   const ready = new Map<string, CodingActorSession>();
@@ -16509,6 +16791,7 @@ function createRuntimeAgentActorRegistry(
       historyStorage: sessionManager.storage,
       sessionId,
       store,
+      childrenOutliveRun: true,
       maxConcurrentThreadsPerSession: maxConcurrentThreads,
       owner: {
         ownerId: `actor_${randomUUID().replace(/-/g, "")}`,
@@ -16528,6 +16811,7 @@ function createRuntimeAgentActorRegistry(
         if (registered === undefined || registered === session) onHealthChanged?.(sessionId, health);
       },
       onEventCommitted: (event): void => onEventCommitted?.(sessionId, session.rootControl(), event),
+      canResumeCheckpointOwner,
       ...(plane
         ? {
             executor: createExternalActorTurnExecutor({
@@ -16795,7 +17079,6 @@ function createRuntimeAgentService(
   sessionOperations: RuntimeSessionOperationGate,
   ensureOpen: () => void,
   environment: (sessionId: string, options: RuntimeTrustedAgentOperationOptions) => CodingActorEnvironmentFactory,
-  admitRecovery: (sessionId: string, actorPath: string, turnId: string, options: RuntimeTrustedAgentOperationOptions) => Promise<void>,
   defaultContext: AgentDispatchContext | undefined,
 ): RuntimeAgentService {
   const withActorSession = <T>(
@@ -16906,17 +17189,6 @@ function createRuntimeAgentService(
       const credentialFactory = trustedCredentialFactory(options);
       const trusted = options as RuntimeTrustedAgentFollowupOptions | undefined;
       return withActorSession(sessionId, async (session) => {
-        if (trusted?.resumeCheckpoint) {
-          const actor = session.rootControl().get(actorPath).actor;
-          if (!actor.currentTurnId || (trusted.expectedRevision !== undefined && trusted.expectedRevision !== actor.revision)) {
-            throw createRuntimeConflictError('Actor recovery target changed.', actor.revision);
-          }
-          if (objective.trim()) throw new Error('Checkpoint recovery continues the original objective; send new instructions separately.');
-          await admitRecovery(sessionId, actorPath, actor.currentTurnId, trusted);
-          const turn = await session.resumeCheckpointTurn(actorPath, actor.currentTurnId, credentialFactory,
-            environment(sessionId, trusted), trusted.origin?.principalId);
-          return { delivery: 'current_turn' as const, turn };
-        }
         const external = session.rootControl().list().actors.find(actor => actor.path === actorPath)?.kind === 'external';
         // An external Agent runs on its own credentialRef: what its Session lends is not for it.
         const lentToExternal = external && trusted?.credentialLent === true;
@@ -18127,6 +18399,7 @@ function isTerminalRuntimeEvent(type: RuntimeEventType): boolean {
 
 /** The `.kodax` directory that holds this Runtime's `runtime/` state. */
 function resolveRuntimeStateHome(options: CreateKodaXHostRuntimeOptions): string {
+  if (options.configHome !== undefined) return path.resolve(options.configHome);
   const baseDir = options.homeDir
     ? path.resolve(options.homeDir)
     : options.sessionsDir
@@ -18152,6 +18425,11 @@ function createRuntimePersistence(
   const sessionSettingsDir = path.join(runtimeDir, "session-settings");
   const sessionOrdersDir = path.join(runtimeDir, "session-orders");
   const pendingInputsDir = path.join(runtimeDir, 'pending-inputs');
+  // Apart from pending-inputs, whose strict reader an older Host would trip on.
+  const pendingWakesDir = path.join(runtimeDir, 'pending-wakes');
+  const wakeFile = (sessionId: string) => path.join(pendingWakesDir, `${encodeURIComponent(sessionId)}.json`);
+  const schedulesDir = path.join(runtimeDir, 'schedules');
+  const scheduleFile = (sessionId: string) => path.join(schedulesDir, `${encodeURIComponent(sessionId)}.json`);
   const pendingInputDigests = new Map<string, string>();
   const unreadablePendingInputFiles = new Set<string>();
   const assertPendingInputsReadable = (sessionId: string): void => {
@@ -18603,7 +18881,7 @@ function createRuntimePersistence(
   return {
     runtimeDir,
     sideChats: new SideChats(path.join(runtimeDir, "side-chats"), writeRuntimeJsonAtomic),
-    configHome: options.homeDir ? path.join(path.resolve(options.homeDir), '.kodax') : replApi.KODAX_DIR,
+    configHome: resolveRuntimeConfigHome(options) ?? getAgentConfigPath(),
     close() {
       fs.mkdirSync(runtimeDir, { recursive: true });
       withRuntimeStatusFileLock(runStatusIndexFile, () => {
@@ -18632,11 +18910,49 @@ function createRuntimePersistence(
     },
     hasPendingInputs(sessionId) { return fs.existsSync(path.join(pendingInputsDir, `${encodeURIComponent(sessionId)}.json`)); },
     assertPendingInputsReadable,
+    saveWakes(sessionId, state) {
+      if (state === undefined) { fs.rmSync(wakeFile(sessionId), { force: true }); return; }
+      fs.mkdirSync(pendingWakesDir, { recursive: true });
+      writeRuntimeJsonAtomic(wakeFile(sessionId), state);
+    },
+    loadWakes() {
+      const states = new Map<string, SessionWakeState>();
+      if (!fs.existsSync(pendingWakesDir)) return states;
+      for (const name of fs.readdirSync(pendingWakesDir).filter(name => name.endsWith('.json'))) {
+        let state: SessionWakeState | undefined;
+        try { state = parseSessionWakeState(JSON.parse(fs.readFileSync(path.join(pendingWakesDir, name), 'utf8'))); }
+        catch (error: unknown) { emitKodaXDiagnostic({ source: 'runtime-persistence', level: 'warn', message: 'Pending wakes are unreadable.', detail: { file: name, error: normalizeError(error) } }); }
+        // Wakes are notices, not user input: an unreadable file is reported and replaced by the next wake.
+        if (state === undefined) continue;
+        states.set(decodeURIComponent(name.slice(0, -5)), state);
+      }
+      return states;
+    },
+    saveSchedules(sessionId, schedules) {
+      if (schedules.length === 0) { fs.rmSync(scheduleFile(sessionId), { force: true }); return; }
+      fs.mkdirSync(schedulesDir, { recursive: true });
+      writeRuntimeJsonAtomic(scheduleFile(sessionId), schedules);
+    },
+    loadSchedules() {
+      const all = new Map<string, readonly SessionSchedule[]>();
+      if (!fs.existsSync(schedulesDir)) return all;
+      for (const name of fs.readdirSync(schedulesDir).filter(name => name.endsWith('.json'))) {
+        let schedules: readonly SessionSchedule[] | undefined;
+        try { schedules = parseSessionSchedules(JSON.parse(fs.readFileSync(path.join(schedulesDir, name), 'utf8'))); }
+        catch (error: unknown) { emitKodaXDiagnostic({ source: 'runtime-persistence', level: 'warn', message: 'Session schedules are unreadable.', detail: { file: name, error: normalizeError(error) } }); }
+        // Kept as it is: the next change to the Session's schedules replaces it.
+        if (schedules === undefined) continue;
+        all.set(decodeURIComponent(name.slice(0, -5)), schedules);
+      }
+      return all;
+    },
     removeDeletedSessionState(sessionId) {
       // Run records stay: they are addressable by runId and anchor the order
       // fallback scan, so a recreated Session id keeps numbering monotonic.
       fs.rmSync(sessionSettingsFile(sessionId), { force: true });
       fs.rmSync(sessionOrderFile(sessionId), { force: true });
+      fs.rmSync(wakeFile(sessionId), { force: true });
+      fs.rmSync(scheduleFile(sessionId), { force: true });
       const name = `${encodeURIComponent(sessionId)}.json`;
       const file = path.join(pendingInputsDir, name);
       if (unreadablePendingInputFiles.has(name) || !fs.existsSync(file)) return;
@@ -18662,8 +18978,7 @@ function createRuntimePersistence(
           && (value.principalId === undefined || typeof value.principalId === 'string')
           && (value.subject === undefined || typeof value.subject === 'string') && isRecord(value.input)
           && typeof value.input.sessionId === 'string' && `${encodeURIComponent(value.input.sessionId)}.json` === name
-          && !Object.hasOwn(value.input, 'authorization')
-          && validateRuntimeDaemonJsonSchema(RUNTIME_DAEMON_METHOD_SCHEMAS['input.submit'].params, value.input).length === 0;
+          && isStoredSubmitInput(value.input);
         if (!Array.isArray(values) || !values.every(value => isRecord(value) && typeof value.skill === 'boolean'
           && validIdentity(value)) || !Array.isArray(receipts) || !receipts.every(validIdentity)) {
           throw new Error('Malformed pending Session input recovery.');
@@ -18765,16 +19080,6 @@ function createRuntimePersistence(
         if (!current || current.owner?.ownerId !== runOwner.ownerId || current.status.stop || isTerminalRunPhase(current.status.phase)) {
           throw createRuntimeConflictError('Generation checkpoint owner changed.', current?.revision ?? 0);
         }
-        writeRuntimeJsonAtomic(path.join(runDir(runId), 'generation-recovery.json'), recovery);
-      });
-    },
-    saveDetachedGenerationRecovery(runId, parentRunId, recovery) {
-      withRuntimeStatusFileLock(statusFile(parentRunId), () => {
-        const parent = readPersistedRuntimeRunStatus(statusFile(parentRunId));
-        if (!parent || parent.owner?.ownerId !== runOwner.ownerId || parent.status.stop || isTerminalRunPhase(parent.status.phase)) {
-          throw createRuntimeConflictError('Child generation checkpoint owner changed.', parent?.revision ?? 0);
-        }
-        fs.mkdirSync(runDir(runId), { recursive: true });
         writeRuntimeJsonAtomic(path.join(runDir(runId), 'generation-recovery.json'), recovery);
       });
     },
@@ -19926,14 +20231,21 @@ function readPersistedRuntimeRunStatus(
 }
 
 function resolveRuntimeSessionsDir(
-  options: Pick<CreateKodaXRuntimeOptions, "homeDir" | "sessionsDir">,
+  options: Pick<CreateKodaXHostRuntimeOptions, "homeDir" | "configHome" | "sessionsDir">,
 ): string | undefined {
   if (options.sessionsDir !== undefined) {
     return path.resolve(options.sessionsDir);
   }
-  if (options.homeDir !== undefined) {
-    return path.join(path.resolve(options.homeDir), ".kodax", "sessions");
-  }
+  const configHome = resolveRuntimeConfigHome(options);
+  return configHome === undefined ? undefined : path.join(configHome, "sessions");
+}
+
+/** The data root a Host runtime was given, else the `.kodax` of its `homeDir`. */
+function resolveRuntimeConfigHome(
+  options: Pick<CreateKodaXHostRuntimeOptions, "homeDir" | "configHome">,
+): string | undefined {
+  if (options.configHome !== undefined) return path.resolve(options.configHome);
+  if (options.homeDir !== undefined) return path.join(path.resolve(options.homeDir), ".kodax");
   return undefined;
 }
 
@@ -22600,15 +22912,8 @@ function wrapKodaXEvents(input: {
         onPhase("running");
         onStage("finalizing", 0);
       } else if (record.mode === "managed_task" && phase !== "completed") {
-        onPhase(status.idleWaiting === true ? "waiting_agent" : "running");
-        const activeSubtaskCount =
-          status.idleWaitingPendingCount
-          ?? (status.phase === "verifying" ? 0 : undefined);
-        onStage(
-          phase
-            ?? (status.idleWaiting === true ? "waiting_agent" : "executing"),
-          activeSubtaskCount,
-        );
+        onPhase("running");
+        onStage(phase ?? "executing", status.phase === "verifying" ? 0 : undefined);
       }
       emit("run.progress", { kind: "managed_task_status", status }, status);
       externalCallbacks()?.onManagedTaskStatus?.(status);
@@ -24634,15 +24939,15 @@ function sanitizeRuntimeConfigPatch(
 }
 
 function resolveRuntimeConfigFile(
-  options: Pick<CreateKodaXHostRuntimeOptions, 'homeDir'>,
+  options: Pick<CreateKodaXHostRuntimeOptions, 'homeDir' | 'configHome'>,
 ): string | undefined {
-  if (options.homeDir === undefined) return undefined;
-  return path.join(path.resolve(options.homeDir), ".kodax", "config.json");
+  const configHome = resolveRuntimeConfigHome(options);
+  return configHome === undefined ? undefined : path.join(configHome, "config.json");
 }
 
-/** The config file a Host runtime created with this `homeDir` reads. Its `auth.json` sits beside it. */
-export function resolveHostRuntimeConfigFile(homeDir: string | undefined): string {
-  return resolveRuntimeConfigFile({ homeDir }) ?? replApi.KODAX_CONFIG_FILE;
+/** The saved configuration of a Host's data root. Throws when the file is unreadable or invalid. */
+export function readHostRuntimeConfig(configHome: string): Record<string, unknown> {
+  return readRuntimeConfig(path.join(configHome, "config.json"));
 }
 
 function readRuntimeConfig(
@@ -24650,14 +24955,14 @@ function readRuntimeConfig(
 ): Record<string, unknown> {
   const document = readRuntimeConfigDocument(configFile);
   if (document.state === 'invalid') {
-    throw new CoreConfigReadError(configFile ?? replApi.KODAX_CONFIG_FILE);
+    throw new CoreConfigReadError(configFile ?? getAgentConfigPath("config.json"));
   }
   return document.config;
 }
 
 /** integrations/extensions.json, while it exists: the Host then loads extensions from it and ignores config.json's. */
 function managedExtensionsFile(configFile: string | undefined): string | undefined {
-  const file = replApi.resolveIntegrationConfigPath('extensions', path.dirname(configFile ?? replApi.KODAX_CONFIG_FILE));
+  const file = replApi.resolveIntegrationConfigPath('extensions', path.dirname(configFile ?? getAgentConfigPath("config.json")));
   return fs.existsSync(file) ? file : undefined;
 }
 
@@ -24666,7 +24971,7 @@ function withManagedExtensions(config: Record<string, unknown>, configFile: stri
   if (managedExtensionsFile(configFile) === undefined) return config;
   const { extensions: _ignored, ...rest } = config;
   try {
-    const { paths } = replApi.readExtensionsIntegration(path.dirname(configFile ?? replApi.KODAX_CONFIG_FILE)).document;
+    const { paths } = replApi.readExtensionsIntegration(path.dirname(configFile ?? getAgentConfigPath("config.json"))).document;
     return { ...rest, extensions: [...paths] };
   } catch (error: unknown) {
     // A broken file must not hide every other setting; the extension watcher reports it in its own status.
@@ -24687,7 +24992,7 @@ function writeManagedExtensions(
   if (!Object.hasOwn(patch, 'extensions') || managedExtensionsFile(configFile) === undefined) return false;
   replApi.writeIntegrationDocument({
     domain: 'extensions',
-    configHome: path.dirname(configFile ?? replApi.KODAX_CONFIG_FILE),
+    configHome: path.dirname(configFile ?? getAgentConfigPath("config.json")),
     // Cleared, the file stays and lists none: removing it would bring config.json's copy back.
     document: { version: 1, paths: patch.extensions ?? [] },
     validate: replApi.parseExtensionsIntegrationDocument,
@@ -24834,7 +25139,7 @@ function buildRuntimeEffectiveConfigSnapshot(options: {
   readonly defaultModel?: string;
 }): RuntimeEffectiveConfigSnapshot {
   const persisted = readRuntimeConfigDocument(
-    options.configFile ?? replApi.KODAX_CONFIG_FILE,
+    options.configFile ?? getAgentConfigPath("config.json"),
   );
   const bindings = new Map(
     replApi.KODAX_CONFIG_ENV_BINDINGS.map((binding) => [
@@ -25182,15 +25487,7 @@ function listRuntimeCommands(
 }
 
 function listReplCommands(projectRoot?: string): readonly ReplCommandInfo[] {
-  const commandCatalogApi = replApi as typeof replApi & {
-    readonly listRegisteredCommands?: (
-      projectRoot?: string,
-    ) => readonly ReplCommandInfo[];
-  };
-  if (typeof commandCatalogApi.listRegisteredCommands === "function") {
-    return commandCatalogApi.listRegisteredCommands(projectRoot);
-  }
-  return replApi.getCommandRegistry().getAll();
+  return replApi.listRegisteredCommands(projectRoot);
 }
 
 function replCommandToRuntimeCommandInfo(
@@ -28003,3 +28300,27 @@ export type {
   KodaXEvents,
   SessionTranscriptEntry,
 };
+
+/** A schedule as tools and clients see it. */
+function scheduleInfo({ id, prompt, cron, next }: SessionSchedule): KodaXSessionScheduleInfo {
+  return { id, prompt, next, ...(cron === undefined ? {} : { cron }) };
+}
+
+/** The identity a Run acts for, without the client details its origin carries. */
+/** Sessions `list_sessions` shows; the most recent first. */
+const MAX_LISTED_PEERS = 50;
+
+function sessionPeer(summary: SessionSummary, running: boolean): KodaXSessionPeer {
+  const projectRoot = summary.runtimeInfo?.workspaceRoot ?? summary.runtimeInfo?.gitRoot;
+  return { id: summary.id, title: summary.title, running,
+    ...(projectRoot === undefined ? {} : { projectRoot }),
+    ...(summary.lastMessageAt === undefined ? {} : { lastMessageAt: summary.lastMessageAt }) };
+}
+
+function requesterOf(origin: RuntimeRunStatus['origin']): { readonly requester?: RuntimeRequester } {
+  if (origin === undefined) return {};
+  return { requester: {
+    ...(origin.principalId === undefined ? {} : { principalId: origin.principalId }),
+    ...(origin.subject === undefined ? {} : { subject: origin.subject }),
+  } };
+}

@@ -167,7 +167,8 @@ describe('recursive Runtime Actor integration', { timeout: 30_000 }, () => {
     const budgets: Array<
       RuntimeContextBudgetSnapshot & Partial<KodaXLiveEventMeta>
     > = [];
-    actorSession = new CodingActorSession({ sessionId });
+    // As under a Host: spawn_agent returns at once and the parent collects the result with wait_agent.
+    actorSession = new CodingActorSession({ sessionId, childrenOutliveRun: true });
     const ctx: KodaXToolExecutionContext = {
       backups: new Map(),
       sessionId,

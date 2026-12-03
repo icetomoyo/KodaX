@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { ClientViewItem } from '@kodax-ai/coding/client-contract';
+import type { ClientObservationStatus, ClientViewItem } from '@kodax-ai/coding/client-contract';
 import { createRetryHistoryItem } from '@kodax-ai/repl';
 
 import type { HostIncident } from '../host-protocol/codec.js';
@@ -11,9 +11,8 @@ import type { ItemBoundedSessionView } from '../session-view.js';
 import { createSessionNoticeEvents } from '../session-view-notices.js';
 import { persistSessionViewItems, restoreSessionViewItems } from '../session-view.js';
 import {
-  attachmentBlobId, createHostViewStreams, parseAttachmentBlobId, toSessionView, type HostViewStreams,
+  attachmentBlobId, createHostViewStreams, parseAttachmentBlobId, toSessionView, type HostViewStreams, type ObserveView, type SessionWorkflowFeed,
 } from './host-view.js';
-import { createRuntimeDaemonNotification } from './protocol.js';
 
 const HOME = '/home/someone/.kodax';
 
@@ -39,26 +38,28 @@ interface Frame {
 interface Rig {
   readonly streams: HostViewStreams;
   readonly frames: Frame[];
-  /** What v1 was asked about the view, in order. */
+  /** What the engine was asked about the view, in order. */
   readonly calls: string[];
-  /** What v1 was asked about the Session's workflows, in order. */
+  /** What the feed was asked about the Session's workflows, in order. */
   readonly workflowCalls: string[];
-  /** What v1 lists as the Session's workflows. A test replaces it to hold the answer back. */
+  /** What the feed lists as the Session's workflows. A test replaces it to hold the answer back. */
   listWorkflows: () => Promise<readonly RuntimeWorkflowSummary[]>;
-  /** A change v1 reports to the workflow subscription `id`. */
+  /** A change the engine reports to the follower `id`, closed or not. */
   workflowChanged(id?: string): void;
   workflowFailed(id?: string): void;
   readonly errors: unknown[];
   readonly incidents: HostIncident[];
   congested: boolean;
-  /** What v1 answers an observe with. A test replaces it to hold the answer back. */
-  observe: () => Promise<{ readonly view: unknown }>;
-  /** A view v1 sends after its answer. */
+  /** How the engine answers an observe: `show` sends a view. A test replaces it to hold the answer back. */
+  observe: (show: (view: ItemBoundedSessionView) => void) => Promise<void>;
+  /** A view the engine sends to the newest observation under an id. */
   push(view: unknown, subscriptionId?: string): void;
-  status(status: { readonly state: string; readonly reason?: string }, subscriptionId?: string): void;
+  status(status: ClientObservationStatus, subscriptionId?: string): void;
+  /** Subscribes without putting the answer on the wire. */
+  open(subscriptionId?: string): ReturnType<HostViewStreams['subscribe']>;
   /** Subscribes and puts the answer on the wire. */
   subscribe(first: ItemBoundedSessionView, subscriptionId?: string): Promise<Frame['params']>;
-  readonly v1: (method: string, params?: Readonly<Record<string, unknown>>) => Promise<unknown>;
+  readonly feed: SessionWorkflowFeed;
 }
 
 const workflow = (status: string): RuntimeWorkflowSummary => ({
@@ -66,6 +67,14 @@ const workflow = (status: string): RuntimeWorkflowSummary => ({
 } as RuntimeWorkflowSummary);
 
 function rig(local = false): Rig {
+  const listeners = new Map<string, Parameters<ObserveView>[1]>();
+  const followers = new Map<string, { changed: () => void; failed: (error: unknown) => void }>();
+  const observer = (subscriptionId: string): ObserveView => async (_sessionId, listener) => {
+    self.calls.push('session.view.observe');
+    listeners.set(subscriptionId, listener);
+    await self.observe(listener.view);
+    return { close: () => { self.calls.push(`close ${subscriptionId}`); } };
+  };
   const self: Rig = {
     frames: [],
     calls: [],
@@ -73,47 +82,34 @@ function rig(local = false): Rig {
     errors: [],
     incidents: [],
     listWorkflows: async () => [],
-    workflowChanged: (id = 'wf-1') => self.streams.receive(
-      createRuntimeDaemonNotification('event', { subscriptionId: id, event: { type: 'agent_started' } }),
-    ),
-    workflowFailed: (id = 'wf-1') => self.streams.receive(
-      createRuntimeDaemonNotification('subscription.error', { subscriptionId: id, message: 'lost' }),
-    ),
+    workflowChanged: (id = 'wf-1') => followers.get(id)?.changed(),
+    workflowFailed: (id = 'wf-1') => followers.get(id)?.failed(new Error('lost')),
     congested: false,
-    observe: async () => ({ view: undefined }),
+    observe: async () => undefined,
     streams: createHostViewStreams({
       contract: local ? LocalSessionView : SessionView,
       send: frame => self.frames.push(JSON.parse(frame) as Frame),
       congested: () => self.congested,
-      closeObservation: async (subscriptionId) => { self.calls.push(`close ${subscriptionId}`); },
       onInternalError: (_method, error, incident) => { self.errors.push(error); self.incidents.push(incident); },
     }),
-    v1: async (method, params) => {
-      if (method === 'workflow.subscribe') {
-        const id = `wf-${self.workflowCalls.filter(call => call.startsWith('subscribe')).length + 1}`;
-        self.workflowCalls.push(`subscribe ${id} ${JSON.stringify(params)}`);
-        return { subscriptionId: id };
-      }
-      if (method === 'workflow.unsubscribe') {
-        self.workflowCalls.push(`unsubscribe ${String(params?.subscriptionId)}`);
-        return { ok: true };
-      }
-      if (method === 'workflow.list') {
-        self.workflowCalls.push(`list ${JSON.stringify(params)}`);
+    feed: {
+      list: () => {
+        self.workflowCalls.push('list');
         return self.listWorkflows();
-      }
-      self.calls.push(method);
-      return self.observe();
+      },
+      follow: async (changed, failed) => {
+        const id = `wf-${followers.size + 1}`;
+        followers.set(id, { changed, failed });
+        self.workflowCalls.push(`follow ${id}`);
+        return { close: () => { self.workflowCalls.push(`close ${id}`); } };
+      },
     },
-    push: (view, subscriptionId = 'sub-1') => self.streams.receive(
-      createRuntimeDaemonNotification('session.view', { subscriptionId, view }),
-    ),
-    status: (status, subscriptionId = 'sub-1') => self.streams.receive(
-      createRuntimeDaemonNotification('session.view', { subscriptionId, status }),
-    ),
+    push: (view, subscriptionId = 'sub-1') => listeners.get(subscriptionId)?.view(view as ItemBoundedSessionView),
+    status: (status, subscriptionId = 'sub-1') => listeners.get(subscriptionId)?.status(status),
+    open: (subscriptionId = 'sub-1') => self.streams.subscribe(subscriptionId, 'session-1', self.feed, observer(subscriptionId)),
     subscribe: async (first, subscriptionId = 'sub-1') => {
-      self.observe = async () => ({ view: first });
-      const subscription = await self.streams.subscribe(subscriptionId, 'session-1', self.v1);
+      self.observe = async show => show(first);
+      const subscription = await self.open(subscriptionId);
       subscription.answered();
       return subscription.answer as Frame['params'];
     },
@@ -130,7 +126,7 @@ describe('a view subscription', () => {
     const answer = await host.subscribe(v1View([hello, reply('Wor')]));
     expect(answer).toMatchObject({ subscriptionId: 'sub-1', epoch: 'epoch-1', seq: 0 });
     expect(answer.snapshot!.items.map(item => item.id)).toEqual(['a', 'b']);
-    expect(host.calls).toEqual(['close sub-1', 'session.view.observe']);
+    expect(host.calls).toEqual(['session.view.observe']);
 
     host.push(v1View([hello, reply('Working')]));
     host.push(v1View([hello, reply('Working'), { id: 'c', type: 'info', text: 'done' }]));
@@ -156,8 +152,8 @@ describe('a view subscription', () => {
 
   it('holds a change back until the answer is on the wire', async () => {
     const host = rig();
-    host.observe = async () => ({ view: v1View([hello]) });
-    const subscription = await host.streams.subscribe('sub-1', 'session-1', host.v1);
+    host.observe = async show => show(v1View([hello]));
+    const subscription = await host.open();
     host.push(v1View([hello, reply('one')]));
     host.push(v1View([hello, reply('one two')]));
     expect(host.frames).toEqual([]);
@@ -168,13 +164,13 @@ describe('a view subscription', () => {
     expect(host.frames[0]!.params.ops).toEqual([{ op: 'item.put', item: expect.objectContaining({ id: 'b', text: 'one two' }) }]);
   });
 
-  it('answers with a view that arrived while v1 was still answering', async () => {
+  it('answers with a view that arrived while the engine was still answering', async () => {
     const host = rig();
-    host.observe = async () => {
+    host.observe = async (show) => {
+      show(v1View([hello]));
       host.push(v1View([hello, reply('newer')]));
-      return { view: v1View([hello]) };
     };
-    const subscription = await host.streams.subscribe('sub-1', 'session-1', host.v1);
+    const subscription = await host.open();
     subscription.answered();
     expect((subscription.answer as Frame['params']).snapshot!.items.map(item => item.id)).toEqual(['a', 'b']);
     expect(host.frames).toEqual([]);
@@ -220,11 +216,11 @@ describe('a view subscription', () => {
 
   it('refuses a subscription the Host ended before answering it', async () => {
     const host = rig();
-    host.observe = async () => {
+    host.observe = async (show) => {
+      show(v1View([hello]));
       host.status({ state: 'closed', reason: 'unavailable' });
-      return { view: v1View([hello]) };
     };
-    await expect(host.streams.subscribe('sub-1', 'session-1', host.v1)).rejects.toMatchObject({
+    await expect(host.open()).rejects.toMatchObject({
       kodaxCode: 'unavailable', reason: 'unavailable',
     });
     expect(host.frames).toEqual([]);
@@ -245,21 +241,26 @@ describe('a view subscription', () => {
 
   it('replaces a subscription made again under the same id, one after the other', async () => {
     const host = rig();
-    let answerFirst: (answer: { readonly view: unknown }) => void = () => undefined;
-    host.observe = () => new Promise((resolve) => { answerFirst = resolve; });
-    const first = host.streams.subscribe('sub-1', 'session-1', host.v1);
-    await expect.poll(() => host.calls).toEqual(['close sub-1', 'session.view.observe']);
+    let answerFirst: () => void = () => undefined;
+    host.observe = show => new Promise((resolve) => {
+      answerFirst = () => {
+        show(v1View([hello]));
+        resolve();
+      };
+    });
+    const first = host.open();
+    await expect.poll(() => host.calls).toEqual(['session.view.observe']);
 
-    const second = host.streams.subscribe('sub-1', 'session-1', host.v1);
+    const second = host.open();
     await Promise.resolve();
-    expect(host.calls).toHaveLength(2);
+    expect(host.calls).toHaveLength(1);
 
-    host.observe = async () => ({ view: v1View([hello, reply('second')]) });
-    answerFirst({ view: v1View([hello]) });
+    host.observe = async show => show(v1View([hello, reply('second')]));
+    answerFirst();
     (await first).answered();
     const replaced = await second;
     replaced.answered();
-    expect(host.calls).toEqual(['close sub-1', 'session.view.observe', 'close sub-1', 'session.view.observe']);
+    expect(host.calls).toEqual(['session.view.observe', 'close sub-1', 'session.view.observe']);
 
     host.push(v1View([hello, reply('second more')]));
     expect(host.frames).toHaveLength(1);
@@ -274,7 +275,7 @@ describe('a view subscription', () => {
     await host.streams.unsubscribe('never');
     host.push(v1View([hello, reply('late')]));
     expect(host.frames).toEqual([]);
-    expect(host.calls.slice(2)).toEqual(['close sub-1', 'close sub-1', 'close never']);
+    expect(host.calls).toEqual(['session.view.observe', 'close sub-1']);
   });
 
   it('keeps subscriptions apart', async () => {
@@ -283,6 +284,14 @@ describe('a view subscription', () => {
     await host.subscribe(v1View([hello]), 'sub-2');
     host.push(v1View([hello, reply('two')]), 'sub-2');
     expect(host.frames.map(frame => frame.params.subscriptionId)).toEqual(['sub-2']);
+  });
+
+  it('stops observing every view when the connection closes', async () => {
+    const host = rig();
+    await host.subscribe(v1View([hello]), 'sub-1');
+    await host.subscribe(v1View([hello]), 'sub-2');
+    host.streams.close();
+    expect(host.calls.filter(call => call.startsWith('close'))).toEqual(['close sub-1', 'close sub-2']);
   });
 
   it('sends Host paths to the owner only', async () => {
@@ -323,7 +332,7 @@ describe("a view of the Session's workflows", () => {
       workflows: [{ id: 'run-1', name: 'review', status: 'running', spawnedAgents: 2, startedAt: 1 }],
     });
     // Followed before it is read, so no change falls between the two.
-    expect(host.workflowCalls).toEqual(['subscribe wf-1 {"filter":{"sessionId":"session-1"},"reportErrors":true}', 'list {"sessionId":"session-1"}']);
+    expect(host.workflowCalls).toEqual(['follow wf-1', 'list']);
     expect(JSON.stringify(answer)).not.toContain('workflow-runs');
 
     host.listWorkflows = async () => [workflow('completed')];
@@ -358,11 +367,24 @@ describe("a view of the Session's workflows", () => {
     await host.streams.unsubscribe('sub-1');
     await host.subscribe(v1View([hello]));
     host.status({ state: 'closed', reason: 'unavailable' });
-    await expect.poll(() => host.workflowCalls.filter(call => call.startsWith('unsubscribe')))
-      .toEqual(['unsubscribe wf-1', 'unsubscribe wf-2', 'unsubscribe wf-3']);
+    await expect.poll(() => host.workflowCalls.filter(call => call.startsWith('close')))
+      .toEqual(['close wf-1', 'close wf-2', 'close wf-3']);
     // A change reported to a subscription already let go of reads nothing.
     host.workflowChanged('wf-3');
     expect(host.workflowCalls.filter(call => call.startsWith('list'))).toHaveLength(3);
+  });
+
+  it('lets go of what it follows when the connection closes while the engine starts following', async () => {
+    const host = rig();
+    const follow = host.feed.follow;
+    let resume: (() => void) | undefined;
+    host.feed.follow = (changed, failed) => new Promise((resolve) => { resume = () => resolve(follow(changed, failed)); });
+    const opening = host.open();
+    await expect.poll(() => resume).toBeDefined();
+    host.streams.close();
+    resume!();
+    await opening.catch(() => undefined);
+    expect(host.workflowCalls).toContain('close wf-1');
   });
 
   it('ends the view when they can no longer be followed, so the client is not left stale', async () => {
@@ -502,6 +524,20 @@ describe('a v1 view in v2 terms', () => {
     const saved = restoreSessionViewItems('session-1',
       { title: 'View', gitRoot: '', messages: [], uiHistory: persistSessionViewItems(notices) }, []);
     expect(SessionView.parse(toSessionView(v1View(saved))).items.map(item => item.notice)).toEqual(live);
+  });
+
+  it('says which task a report is about and how it ended', () => {
+    const reports: ClientViewItem[] = [
+      { id: 'r1', type: 'event', text: '# Report', taskResult: {
+        type: 'task_result', source: 'workflow', taskId: 'wf-1', runId: 'wf-1', status: 'failed', title: 'Review',
+        reportFormat: 'markdown', artifactRefs: [path.join(HOME, 'workflow-runs', 'wf-1', 'result.json')] } },
+      { id: 'r2', type: 'event', text: 'Old report', taskResult: { type: 'task_result', source: 'child_task', status: 'unknown', reportFormat: 'markdown' } },
+    ];
+    const shared = SessionView.parse(toSessionView(v1View(reports))).items.map(item => item.task);
+    expect(shared).toEqual([
+      { source: 'workflow', taskId: 'wf-1', runId: 'wf-1', status: 'failed', title: 'Review' },
+      { source: 'child_task', status: 'unknown' },
+    ]);
   });
 
   it('shows a verdict of the retired Verifier, kept in old history, as a plain note', () => {

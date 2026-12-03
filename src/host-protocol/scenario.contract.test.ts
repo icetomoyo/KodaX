@@ -1,25 +1,30 @@
 /**
- * One set of scenarios, driven over v1 and over v2 against the same real Host.
- * A scenario speaks only the driver below, so a difference between the two
- * protocols in what the Host does shows up as one of them failing.
+ * One set of scenarios, driven against a real Host over every way of reaching
+ * it: v1 and v2 over IPC, and v2 over memory and over the stdio binding. A
+ * scenario speaks only the driver below, so a difference in what the Host does
+ * on one of them shows up as that one failing.
  */
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
 import { KodaXBaseProvider, registerModelProvider, type KodaXProviderConfig, type KodaXStreamResult } from '@kodax-ai/llm';
 
 import { createKodaXRuntime } from '../../tests/runtime-fixture.js';
-import { startRuntimeDaemonHost, type RuntimeDaemonHost } from '../runtime-daemon/host.js';
+import { createKodaXHost, openKodaXHost } from '../kodax-host.js';
+import { startRuntimeDaemonHost } from '../runtime-daemon/host.js';
+import type { RuntimeHostCore } from '../runtime-daemon/host-core.js';
+import { attachHostStdio, dialHostStdio } from '../runtime-daemon/host-stdio.js';
 import {
   createRuntimeDaemonSocketClientTransport, dialRuntimeDaemonHostRpc, RuntimeDaemonTransportError, type RuntimeDaemonEndpoint,
 } from '../runtime-daemon/transport.js';
 import type { RuntimeDaemonMethod } from '../runtime-daemon/protocol.js';
 import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '../runtime-daemon/state.js';
-import { connectHostRpc } from './client.js';
+import { connectHostRpc, type HostRpcClient } from './client.js';
 import { HostProtocolError } from './codec.js';
 import { createKodaXHostClient, createRequestId, type KodaXHostClient } from './host-client.js';
 
@@ -40,7 +45,16 @@ interface ScenarioDriver {
   interactions(sessionId: string): Promise<ReadonlyArray<{ readonly id: string; readonly kind: string }>>;
   answer(interactionId: string, answer: string): Promise<string>;
   conversation(sessionId: string): Promise<ReadonlyArray<{ readonly type: string; readonly text: string }>>;
+  /** Schedules and background work of a Session; v2 only. */
+  readonly background?: BackgroundDriver;
   close(): void;
+}
+
+interface BackgroundDriver {
+  schedule(sessionId: string, prompt: string, delaySeconds: number): Promise<string>;
+  schedules(sessionId: string): Promise<readonly string[]>;
+  unschedule(sessionId: string, scheduleId: string, requestId: string): Promise<boolean>;
+  stop(sessionId: string, requestId: string): Promise<number>;
 }
 
 interface RunFacts {
@@ -135,13 +149,7 @@ async function v1Driver(endpoint: RuntimeDaemonEndpoint, token: string, projectR
   };
 }
 
-async function v2Driver(endpoint: RuntimeDaemonEndpoint, token: string, projectRoot: string): Promise<ScenarioDriver> {
-  const client: KodaXHostClient<'local'> = await createKodaXHostClient<'local'>({
-    open: () => connectHostRpc(dialRuntimeDaemonHostRpc(endpoint), {
-      client: { name: 'scenario-v2', version: '1.0.0', instanceId: `scenario-v2-${randomUUID()}` },
-      auth: { scheme: 'ipc', token },
-    }),
-  });
+function v2Driver(client: KodaXHostClient<'local'>, projectRoot: string): ScenarioDriver {
   const runFacts = (run: { phase: string; outcome?: { status: string }; stop?: { confirmed: boolean } }): RunFacts => ({
     phase: run.phase,
     ...(run.outcome !== undefined ? { ended: run.outcome.status } : {}),
@@ -176,6 +184,16 @@ async function v2Driver(endpoint: RuntimeDaemonEndpoint, token: string, projectR
       observation.close();
       return spoken(first);
     },
+    background: {
+      schedule: async (sessionId, prompt, delaySeconds) => (await client.call('schedule.create', {
+        requestId: createRequestId(), sessionId, prompt, delaySeconds,
+      })).schedule.id,
+      schedules: async sessionId => (await client.call('schedule.list', { sessionId })).items.map(item => item.id),
+      unschedule: async (sessionId, scheduleId, requestId) => (await client.call('schedule.delete', {
+        requestId, sessionId, scheduleId,
+      })).deleted,
+      stop: async (sessionId, requestId) => (await client.call('session.background.stop', { requestId, sessionId })).stopped,
+    },
     close: () => client.close(),
   };
 }
@@ -186,7 +204,87 @@ function spoken(items: ReadonlyArray<{ readonly type: string; readonly text?: st
     .map(item => ({ type: item.type, text: item.text ?? '' }));
 }
 
-const DRIVERS = { v1: v1Driver, v2: v2Driver } as const;
+interface RunningHost {
+  connect(): Promise<ScenarioDriver>;
+  close(): Promise<void>;
+}
+
+/** A daemon Host, reached on its IPC endpoint with the token it wrote. */
+async function ipcHost(homeDir: string, protocol: 'v1' | 'v2'): Promise<RunningHost> {
+  const paths = resolveRuntimeDaemonPaths(homeDir);
+  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: MODEL });
+  const lock = tryAcquireRuntimeDaemonLock(paths, {
+    runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
+  });
+  if (!lock) throw new Error('The scenario Host could not take its home.');
+  const endpoint: RuntimeDaemonEndpoint = process.platform === 'win32'
+    ? { kind: 'pipe', path: `\\\\.\\pipe\\kodax-scenario-${randomUUID()}` }
+    : { kind: 'unix', path: path.join(homeDir, `host-${randomUUID().slice(0, 8)}.sock`) };
+  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
+  return {
+    connect: async () => {
+      const token = readRuntimeDaemonToken(paths);
+      if (token === undefined) throw new Error('The scenario Host wrote no token.');
+      if (protocol === 'v1') return v1Driver(host.endpoint, token, homeDir);
+      const client = await createKodaXHostClient<'local'>({
+        open: () => connectHostRpc(dialRuntimeDaemonHostRpc(host.endpoint), {
+          client: { name: 'scenario-v2', version: '1.0.0', instanceId: `scenario-v2-${randomUUID()}` },
+          auth: { scheme: 'ipc', token },
+        }),
+      });
+      return v2Driver(client, homeDir);
+    },
+    close: () => host.close(),
+  };
+}
+
+/** A Host in this process, reached over memory with no token. */
+async function memoryHost(homeDir: string): Promise<RunningHost> {
+  const host = await createKodaXHost({ home: path.join(homeDir, '.kodax'), defaultProvider: MODEL });
+  return {
+    connect: async () => v2Driver(await host.connect({ client: { name: 'scenario-memory', version: '1.0.0' } }), homeDir),
+    close: () => host.close(),
+  };
+}
+
+/**
+ * A Host serving the stdio binding, reached over a stream pair as a parent
+ * reaches `kodax host serve --stdio`. Each connection gets a pair of its own,
+ * as each child process would.
+ */
+async function stdioHost(homeDir: string): Promise<RunningHost> {
+  let core: RuntimeHostCore | undefined;
+  const host = await openKodaXHost(
+    { home: path.join(homeDir, '.kodax'), defaultProvider: MODEL },
+    { serve: (served) => { core = served; } },
+  );
+  let closed = false;
+  const open = async (): Promise<HostRpcClient> => {
+    if (closed || core === undefined) {
+      throw new HostProtocolError('unavailable', 'This Host has closed.', { reason: 'host_closed', retryable: false });
+    }
+    const toHost = new PassThrough();
+    const fromHost = new PassThrough();
+    core.addListener(attachHostStdio(core, toHost, fromHost).listener);
+    return connectHostRpc(dialHostStdio(fromHost, toHost), {
+      client: { name: 'scenario-stdio', version: '1.0.0', instanceId: `scenario-stdio-${randomUUID()}` },
+    });
+  };
+  return {
+    connect: async () => v2Driver(await createKodaXHostClient<'local'>({ open }), homeDir),
+    close: async () => {
+      closed = true;
+      await host.close();
+    },
+  };
+}
+
+const TRANSPORTS = {
+  'v1 over IPC': (homeDir: string) => ipcHost(homeDir, 'v1'),
+  'v2 over IPC': (homeDir: string) => ipcHost(homeDir, 'v2'),
+  'v2 over memory': memoryHost,
+  'v2 over stdio': stdioHost,
+} as const;
 
 /** How the scripted model answers a request: at once, by asking a question, or not until it is stopped. */
 type ModelMode = 'answer' | 'ask' | 'hold';
@@ -196,11 +294,10 @@ afterEach(async () => {
   for (const task of cleanup.splice(0).reverse()) await task();
 }, 60_000);
 
-/** A real Host on a temporary home, with a scripted model and either protocol's driver. */
-async function scenarioHost(protocol: keyof typeof DRIVERS, mode: ModelMode) {
+/** A real Host on a temporary home, with a scripted model, reached over one transport. */
+async function scenarioHost(transport: keyof typeof TRANSPORTS, mode: ModelMode) {
   const homeDir = await realpath(await mkdtemp(path.join(tmpdir(), 'kodax-scenario-')));
   cleanup.push(() => rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-  const paths = resolveRuntimeDaemonPaths(homeDir);
   const model = scriptedModel(mode);
   vi.stubEnv('KODAX_SCENARIO_KEY', 'offline-test');
   vi.stubEnv('KODAX_HOME', path.join(homeDir, '.kodax'));
@@ -212,17 +309,9 @@ async function scenarioHost(protocol: keyof typeof DRIVERS, mode: ModelMode) {
     vi.unstubAllEnvs();
   });
 
-  let host: RuntimeDaemonHost | undefined;
+  let host: RunningHost | undefined;
   const start = async (): Promise<void> => {
-    const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: MODEL });
-    const lock = tryAcquireRuntimeDaemonLock(paths, {
-      runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-    });
-    if (!lock) throw new Error('The scenario Host could not take its home.');
-    const endpoint: RuntimeDaemonEndpoint = process.platform === 'win32'
-      ? { kind: 'pipe', path: `\\\\.\\pipe\\kodax-scenario-${randomUUID()}` }
-      : { kind: 'unix', path: path.join(homeDir, `host-${randomUUID().slice(0, 8)}.sock`) };
-    host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
+    host = await TRANSPORTS[transport](homeDir);
   };
   const stop = async (): Promise<void> => {
     const running = host;
@@ -237,9 +326,8 @@ async function scenarioHost(protocol: keyof typeof DRIVERS, mode: ModelMode) {
     model,
     /** A new client of the running Host. */
     connect: async (): Promise<ScenarioDriver> => {
-      const token = readRuntimeDaemonToken(paths);
-      if (token === undefined || host === undefined) throw new Error('The scenario Host is not running.');
-      const driver = await DRIVERS[protocol](host.endpoint, token, homeDir);
+      if (host === undefined) throw new Error('The scenario Host is not running.');
+      const driver = await host.connect();
       cleanup.push(() => driver.close());
       return driver;
     },
@@ -295,7 +383,7 @@ function scriptedModel(mode: ModelMode) {
   };
 }
 
-describe.each(Object.keys(DRIVERS) as Array<keyof typeof DRIVERS>)('Host scenarios over %s', (protocol) => {
+describe.each(Object.keys(TRANSPORTS) as Array<keyof typeof TRANSPORTS>)('Host scenarios, %s', (protocol) => {
   it('creates a Session once per requestId, and archives, restores and deletes it', async () => {
     const host = await scenarioHost(protocol, 'answer');
     const client = await host.connect();
@@ -377,5 +465,24 @@ describe.each(Object.keys(DRIVERS) as Array<keyof typeof DRIVERS>)('Host scenari
     // Asking again changes nothing.
     await client.stopRun(runId);
     expect(await client.run(runId)).toEqual({ phase: 'interrupted', ended: 'interrupted', stopConfirmed: true });
+  });
+
+  it.skipIf(protocol === 'v1 over IPC')('keeps a schedule across clients and deletes it once', async () => {
+    const host = await scenarioHost(protocol, 'answer');
+    const first = await host.connect();
+    const second = await host.connect();
+    const sessionId = await first.createSession(createRequestId(), 'Schedule');
+    const scheduleId = await first.background!.schedule(sessionId, 'Check CI.', 3_600);
+    expect(await second.background!.schedules(sessionId)).toEqual([scheduleId]);
+
+    const requestId = createRequestId();
+    expect(await second.background!.unschedule(sessionId, scheduleId, requestId)).toBe(true);
+    // Sent again, it finds nothing left to delete.
+    expect(await second.background!.unschedule(sessionId, scheduleId, requestId)).toBe(false);
+    expect(await first.background!.schedules(sessionId)).toEqual([]);
+    // Nothing runs in the background, so stopping it all stops nothing, however often it is asked.
+    const stopId = createRequestId();
+    expect(await first.background!.stop(sessionId, stopId)).toBe(0);
+    expect(await first.background!.stop(sessionId, stopId)).toBe(0);
   });
 });

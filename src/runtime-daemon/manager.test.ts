@@ -6,14 +6,14 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { connectHostRpc, type HostRpcClient, type HostRpcDial } from '../host-protocol/client.js';
 import type {
   KodaXRuntime,
   RuntimeCompactSessionResult,
   RuntimeRunResult,
   RuntimeStartRunInput,
 } from '../sdk-runtime.js';
-import { createRuntimeDaemonClient } from './client.js';
-import { acquireRuntimeDaemonLease } from './manager.js';
+import { acquireRuntimeDaemonLease, type RuntimeDaemonLease } from './manager.js';
 import {
   readRuntimeDaemonLockOwner,
   readRuntimeDaemonState,
@@ -25,7 +25,7 @@ import {
   updateRuntimeOwnerPolicy,
   writeRuntimeDaemonState,
 } from './state.js';
-import type { RuntimeDaemonEndpoint } from './transport.js';
+import { dialRuntimeDaemonHostRpc, type RuntimeDaemonEndpoint } from './transport.js';
 
 const tempRoots: string[] = [];
 const cleanupTasks: Array<() => Promise<void>> = [];
@@ -51,11 +51,7 @@ describe('runtime daemon lease manager', () => {
     });
     cleanupTasks.push(() => lease.shutdown());
     expect(lease.ownsHost).toBe(true);
-    expect(readRuntimeOwnerPolicy(paths)).toMatchObject({ mode: 'daemon', unified: true });
-    await lease.transport.request('initialize', { profile: 'default', token: readRuntimeDaemonToken(paths) });
-    await expect(lease.transport.request('daemon.management.get')).resolves.toMatchObject({
-      ownerPolicy: { mode: 'daemon', revision: 2 },
-    });
+    expect(readRuntimeOwnerPolicy(paths)).toMatchObject({ mode: 'daemon', revision: 2, unified: true });
     await lease.shutdown();
     expect(readRuntimeDaemonLockOwner(paths.lockFile)).toBeUndefined();
     expect(JSON.parse(fs.readFileSync(paths.ownerPolicyFile, 'utf8')).mode).toBe('host');
@@ -182,11 +178,8 @@ describe('runtime daemon lease manager', () => {
     expect(owner?.runtimeId).toMatch(/^rt_/);
     expect(createdRuntimes).toHaveLength(1);
 
-    const token = readRuntimeDaemonToken(paths);
-    await expect(firstLease.transport.request('initialize', { profile: 'default', token }))
-      .resolves.toMatchObject({ identity: { runtimeId: owner?.runtimeId } });
-    await expect(secondLease.transport.request('initialize', { profile: 'default', token }))
-      .resolves.toMatchObject({ identity: { runtimeId: owner?.runtimeId } });
+    expect(await servedHostId(firstLease)).toBe(owner?.runtimeId);
+    expect(await servedHostId(secondLease)).toBe(owner?.runtimeId);
   });
 
   it('isolates default endpoints by home directory for the same profile', async () => {
@@ -237,14 +230,8 @@ describe('runtime daemon lease manager', () => {
       runtimeId: secondRuntime.identity.runtimeId,
     });
 
-    await expect(firstLease.transport.request('initialize', {
-      profile: 'shared',
-      token: readRuntimeDaemonToken(firstPaths),
-    })).resolves.toMatchObject({ identity: { runtimeId: firstRuntime.identity.runtimeId } });
-    await expect(secondLease.transport.request('initialize', {
-      profile: 'shared',
-      token: readRuntimeDaemonToken(secondPaths),
-    })).resolves.toMatchObject({ identity: { runtimeId: secondRuntime.identity.runtimeId } });
+    expect(await servedHostId(firstLease)).toBe(firstRuntime.identity.runtimeId);
+    expect(await servedHostId(secondLease)).toBe(secondRuntime.identity.runtimeId);
   });
 
   it('claims a startup lock after the waiting owner disappears', async () => {
@@ -299,63 +286,24 @@ describe('runtime daemon lease manager', () => {
         return makeRuntime(ownerId);
       },
     });
-    const token = readRuntimeDaemonToken(firstLease.paths);
-    await firstLease.transport.request('initialize', { profile: 'default', token });
+    const original = await connectLease(firstLease);
     const secondLease = await acquireRuntimeDaemonLease({
       homeDir,
       endpoint,
       createRuntime: async (ownerId) => makeRuntime(ownerId),
     });
-    await secondLease.transport.request('initialize', { profile: 'default', token });
+    const remaining = await connectLease(secondLease);
     cleanupTasks.push(async () => {
+      remaining.close();
       await secondLease.close();
       await firstLease.shutdown();
     });
 
+    original.close();
     await firstLease.close();
 
-    await expect(secondLease.transport.request('ping')).resolves.toEqual({
-      ok: true,
-      runtimeId,
-    });
-  });
-
-  it('round-trips failed run Errors through a real daemon socket', async () => {
-    const homeDir = tempHome();
-    const endpoint = await makeTestEndpoint();
-    const lease = await acquireRuntimeDaemonLease({
-      homeDir,
-      endpoint,
-      createRuntime: async (runtimeId) => makeRuntime(
-        runtimeId,
-        'default',
-        new TypeError('provider unavailable'),
-      ),
-    });
-    cleanupTasks.push(async () => {
-      await lease.close();
-      await lease.shutdown();
-    });
-    const token = readRuntimeDaemonToken(lease.paths);
-    await lease.transport.request('initialize', { profile: 'default', token });
-    const client = createRuntimeDaemonClient({
-      identity: {
-        ...makeRuntime('runtime-errors').identity,
-        mode: 'daemon',
-      },
-      transport: lease.transport,
-    });
-
-    const handle = await client.runs.start({
-      sessionId: 'session-1',
-      prompt: 'fail over the wire',
-    });
-    const result = await handle.result;
-
-    expect(result).toMatchObject({ phase: 'failed' });
-    expect(result.error).toBeInstanceOf(Error);
-    expect(result.error?.name).toBe('TypeError');
-    expect(result.error?.message).toBe('provider unavailable');
+    await expect(remaining.request('ping')).resolves.toEqual({});
+    await expect(remaining.request('host.get')).resolves.toMatchObject({ host: { id: runtimeId } });
   });
 
   it('releases daemon ownership only through explicit shutdown', async () => {
@@ -366,8 +314,7 @@ describe('runtime daemon lease manager', () => {
       createRuntime: async (runtimeId) => makeRuntime(runtimeId),
     });
     cleanupTasks.push(() => lease.shutdown());
-    const token = readRuntimeDaemonToken(lease.paths);
-    await lease.transport.request('initialize', { profile: 'default', token });
+    (await connectLease(lease)).close();
 
     await lease.close();
     expect(readRuntimeDaemonState(lease.paths)).toMatchObject({ status: 'ready' });
@@ -464,7 +411,7 @@ describe('runtime daemon lease manager', () => {
     try {
       const lease = await acquireRuntimeDaemonLease({
         homeDir, endpoint,
-        healthCheck: { createTransport: async () => { throw new Error('Endpoint unavailable'); } },
+        healthCheck: { dial: () => unreachable },
         createRuntime: async runtimeId => {
           // Ownership is decided; the Host itself runs on the real platform.
           Object.defineProperty(process, 'platform', platform);
@@ -476,11 +423,16 @@ describe('runtime daemon lease manager', () => {
       const owner = readRuntimeDaemonLockOwner(paths.lockFile);
       expect(owner).toMatchObject({ pid: process.pid, kind: 'daemon', pidNamespace: 'pid:[4026532999]' });
       expect(owner?.runtimeId).not.toBe(previous.runtimeId);
-      await lease.transport.request('initialize', { profile: 'default', token: readRuntimeDaemonToken(paths) });
-      // The Host validates this result against the closed v1 owner schema before sending it.
-      const management = await lease.transport.request('daemon.management.get');
-      expect(management).toMatchObject({ owner: { runtimeId: owner?.runtimeId, pid: process.pid, kind: 'daemon' } });
-      expect(management).not.toHaveProperty('owner.pidNamespace');
+      const client = await connectLease(lease);
+      try {
+        expect(client.handshake.host.id).toBe(owner?.runtimeId);
+        // The Host checks this result against the contract before sending it.
+        const preflight = await client.request('host.preflight');
+        expect(preflight).toMatchObject({ owner: { pid: process.pid } });
+        expect(preflight).not.toHaveProperty('owner.pidNamespace');
+      } finally {
+        client.close();
+      }
       await lease.shutdown();
     } finally {
       Object.defineProperty(process, 'platform', platform);
@@ -495,6 +447,29 @@ function tempHome(): string {
   tempRoots.push(dir);
   return dir;
 }
+
+/** A v2 client of the Host a lease reached, as the owner on this machine. */
+async function connectLease(lease: RuntimeDaemonLease): Promise<HostRpcClient> {
+  const token = readRuntimeDaemonToken(lease.paths);
+  if (token === undefined) throw new Error('The Host published no token.');
+  return connectHostRpc(dialRuntimeDaemonHostRpc(lease.endpoint), {
+    client: { name: 'manager-test', version: '1.0.0', instanceId: `manager-${randomUUID()}` },
+    auth: { scheme: 'ipc', token },
+  });
+}
+
+/** The id of the Host a lease reached, as that Host tells a client. */
+async function servedHostId(lease: RuntimeDaemonLease): Promise<string> {
+  const client = await connectLease(lease);
+  try {
+    return client.handshake.host.id;
+  } finally {
+    client.close();
+  }
+}
+
+/** A Host whose endpoint does not answer. */
+const unreachable: HostRpcDial = async () => { throw new Error('Endpoint unavailable'); };
 
 async function makeTestEndpoint(): Promise<RuntimeDaemonEndpoint> {
   if (process.platform === 'win32') {
@@ -514,7 +489,6 @@ async function makeTestEndpoint(): Promise<RuntimeDaemonEndpoint> {
 function makeRuntime(
   runtimeId = 'runtime-manager-test',
   profile = 'default',
-  runError?: Error,
 ): KodaXRuntime & { closed: boolean } {
   const runtime: KodaXRuntime & { closed: boolean } = {
     closed: false,
@@ -530,6 +504,12 @@ function makeRuntime(
       async updatePolicy(input) { return { id: input.sessionId, title: 'Policy', policy: input.policy }; },
       async readPromotion() { return null; },
       async cancel(input) { return { ...input, frontier: 0, receipts: [] }; },
+      async stopBackground() { return { stopped: 0 }; },
+      schedules: {
+        async create() { throw new Error('unexpected schedule'); },
+        async list() { return []; },
+        async delete() { return { deleted: false }; },
+      },
       async status(sessionId) {
         return { sessionId, runtimeId: "runtime-test", phase: "idle",
           observedAt: new Date(0).toISOString() };
@@ -635,12 +615,7 @@ function makeRuntime(
       async getInput() { return null; },
       async withdrawInput() { throw new Error('No queued input exists in this fixture.'); },
       async start(input: RuntimeStartRunInput) {
-        const result: RuntimeRunResult = {
-          runId: 'run-1',
-          sessionId: input.sessionId,
-          phase: runError === undefined ? 'completed' : 'failed',
-          ...(runError !== undefined ? { error: runError } : {}),
-        };
+        const result: RuntimeRunResult = { runId: 'run-1', sessionId: input.sessionId, phase: 'completed' };
         return {
           runId: result.runId,
           sessionId: result.sessionId,
@@ -657,12 +632,7 @@ function makeRuntime(
         };
       },
       async await(runId) {
-        return {
-          runId,
-          sessionId: 'session-1',
-          phase: runError === undefined ? 'completed' : 'failed',
-          ...(runError !== undefined ? { error: runError } : {}),
-        };
+        return { runId, sessionId: 'session-1', phase: 'completed' };
       },
       async get(runId) {
         return {

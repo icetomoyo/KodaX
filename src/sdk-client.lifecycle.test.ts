@@ -9,11 +9,11 @@ import {
   KodaXBaseProvider, clearRuntimeModelProviders, registerModelProvider,
   type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
-import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
-import type { AgentExecutorFactory, ExternalAgentRegistration } from '@kodax-ai/agent';
+import { readProcessStartIdentity, type AgentExecutorFactory, type ExternalAgentRegistration } from '@kodax-ai/agent';
 
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
+import { connectTestHost } from '../tests/repl-v2-host.js';
+import { createRequestId, type HostSessionView } from './host-protocol/host-client.js';
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
 import {
   readRuntimeOwnerPolicy,
@@ -35,14 +35,14 @@ it('accepts an idle Host shutdown without changing its owner mode', async () => 
       : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
     const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
     try {
-      const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
+      const client = await connectTestHost(host, paths);
       try {
-        await expect(client.host.shutdown()).resolves.toEqual({ accepted: true });
+        await expect(client.call('host.stop', { requestId: createRequestId() })).resolves.toEqual({});
         await host.closed;
         await expect(runtime.sessions.list()).rejects.toThrow('closed');
         expect(readRuntimeOwnerPolicy(paths).mode).toBe('daemon');
       } finally {
-        await client.disconnect();
+        client.close();
       }
     } finally {
       await host.close();
@@ -62,8 +62,10 @@ it('reports a busy Host and lets another client observe work after the submittin
   const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'lifecycle-test' });
   try {
     const paths = resolveRuntimeDaemonPaths(homeDir);
+    // A daemon-kind lock, as a served Host holds, so `host.preflight` can name the owner.
     const lock = tryAcquireRuntimeDaemonLock(paths, {
       runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
+      kind: 'daemon', processStartIdentity: readProcessStartIdentity(process.pid),
     });
     if (!lock) throw new Error('Could not acquire the isolated detach Host.');
     const endpoint = process.platform === 'win32'
@@ -71,24 +73,29 @@ it('reports a busy Host and lets another client observe work after the submittin
       : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
     const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
     try {
-      const options = { homeDir, endpoint: endpoint.path };
-      const first = await connectKodaXClient(options);
-      const second = await connectKodaXClient(options);
+      const first = await connectTestHost(host, paths);
+      const second = await connectTestHost(host, paths);
       try {
-        const session = await first.sessions.create({ title: 'Background work', projectPath: homeDir });
+        const { session } = await first.call('session.create', {
+          requestId: createRequestId(), title: 'Background work', projectRoot: homeDir,
+        });
         await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-        const views: ClientSessionView[] = [];
-        const observation = await second.sessions.observe(session.id, (view) => views.push(view));
+        const views: Array<HostSessionView<'local'>> = [];
+        const observation = await second.observeSession(session.id, { onView: view => views.push(view) });
         try {
-          await first.inputs.submit({ sessionId: session.id, inputId: 'keep-working', text: 'Continue until finished.' });
+          const { input } = await first.call('input.submit', {
+            requestId: 'keep-working', sessionId: session.id, text: 'Continue until finished.',
+          });
           await working.promise;
-          await expect(first.host.shutdown()).rejects.toMatchObject({ code: 'busy' });
-          await first.disconnect();
-          await expect(second.sessions.read(session.id)).resolves.toMatchObject({ title: 'Background work' });
-          await expect(second.host.shutdown()).rejects.toMatchObject({ code: 'busy' });
+          await expect(first.call('host.stop', { requestId: createRequestId() })).rejects.toMatchObject({ kodaxCode: 'conflict' });
+          expect(await first.call('host.preflight')).toMatchObject({ canStop: false, activeRunIds: [input.runId] });
+          first.close();
+          await expect(second.call('session.get', { sessionId: session.id }))
+            .resolves.toMatchObject({ session: { title: 'Background work' } });
+          await expect(second.call('host.stop', { requestId: createRequestId() })).rejects.toMatchObject({ kodaxCode: 'conflict' });
           finished.resolve();
-          await expect.poll(() => views.at(-1)?.runs[0]?.phase).toBe('completed');
-          await expect(second.host.shutdown()).resolves.toEqual({ accepted: true });
+          await expect.poll(() => views.at(-1)?.runs.find(run => run.id === input.runId)?.phase).toBe('completed');
+          await expect(second.call('host.stop', { requestId: createRequestId() })).resolves.toEqual({});
           await host.closed;
           expect(readRuntimeOwnerPolicy(paths).mode).toBe('daemon');
         } finally {
@@ -96,7 +103,8 @@ it('reports a busy Host and lets another client observe work after the submittin
         }
       } finally {
         finished.resolve();
-        await Promise.all([first.disconnect(), second.disconnect()]);
+        first.close();
+        second.close();
       }
     } finally {
       finished.resolve();
@@ -192,9 +200,9 @@ it('acknowledges shutdown while the Host still owns cleanup of its actual execut
       : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
     const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
     try {
-      const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
+      const client = await connectTestHost(host, paths);
       try {
-        await expect(client.host.shutdown()).resolves.toEqual({ accepted: true });
+        await expect(client.call('host.stop', { requestId: createRequestId() })).resolves.toEqual({});
         await disposing.promise;
         expect(child?.exitCode).toBeNull();
         if (child?.pid === undefined) throw new Error('Executor helper never started.');
@@ -204,7 +212,7 @@ it('acknowledges shutdown while the Host still owns cleanup of its actual execut
         expect(child.exitCode).toBe(0);
       } finally {
         cleanup.resolve();
-        await client.disconnect();
+        client.close();
       }
     } finally {
       cleanup.resolve();

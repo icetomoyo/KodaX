@@ -7,22 +7,62 @@ import { StringDecoder } from 'node:string_decoder';
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { PASTE_TMP_TTL_MS, persistImageAsBlock } from '@kodax-ai/agent';
-import { connectKodaXClient } from '../src/sdk-client.js';
-import { connectKodaXRuntime } from '../src/sdk-runtime.js';
-import type { KodaXClientHostAuthorization } from '../src/client-host-authorization.js';
+import { registerCustomProviders } from '@kodax-ai/llm';
+import { connectHostRpc, type HostRpcClient } from '../src/host-protocol/client.js';
+import { createKodaXHostClient, createRequestId, type HostCallParams, type KodaXHostClient } from '../src/host-protocol/host-client.js';
+import { runtimeDaemonEndpointFromState } from '../src/runtime-daemon/lifecycle.js';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '../src/runtime-daemon/state.js';
+import { dialRuntimeDaemonHostRpc } from '../src/runtime-daemon/transport.js';
+import { createKodaXRuntime } from './runtime-fixture.js';
 
 // Visual inputs are pinned when queued, so queued image paths must exist on disk.
 const ONE_PIXEL_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+const FIXTURE_KEY_ENV = 'KODAX_UNUSED_INPUT_FIXTURE_KEY';
 
-const ownerIdentity = { name: 'Input owner', instanceId: 'input-owner', instanceSecret: 'owner'.repeat(16) };
+interface Identity { readonly name: string; readonly instanceId: string; readonly instanceSecret: string }
+const ownerIdentity: Identity = { name: 'Input owner', instanceId: 'input-owner', instanceSecret: 'owner'.repeat(16) };
+const peerIdentity: Identity = { name: 'Other input owner', instanceId: 'input-peer', instanceSecret: 'peer'.repeat(16) };
+
+/** An input as a client sends it; its id is the requestId. Leases are added per client. */
+type TestInput = Omit<HostCallParams<'input.submit'>, 'leases'> & { readonly requestId: string };
+
+/** What a local client gets back when it withdraws the input. */
+function withdrawn(input: TestInput) {
+  return { id: input.requestId, text: input.text, delivery: input.delivery, localAttachments: input.localAttachments };
+}
 
 async function bounded<T>(promise: Promise<T>, message: string, timeoutMs = 30_000): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try { return await Promise.race([promise, new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error(message)), timeoutMs);
   })]); } finally { clearTimeout(timer); }
+}
+
+function openLink(homeDir: string, endpoint: string, identity: Identity): Promise<HostRpcClient> {
+  const token = readRuntimeDaemonToken(resolveRuntimeDaemonPaths(homeDir));
+  if (token === undefined) throw new Error('The fixture Host published no token.');
+  return connectHostRpc(dialRuntimeDaemonHostRpc(runtimeDaemonEndpointFromState({ endpoint })), {
+    client: { ...identity, version: '1.0.0' }, auth: { scheme: 'ipc', token },
+  });
+}
+
+async function connectClient(homeDir: string, endpoint: string, identity: Identity): Promise<KodaXHostClient<'local'>> {
+  const client = await createKodaXHostClient<'local'>({ open: () => openLink(homeDir, endpoint, identity) });
+  client.answerLeaseRequests(async () => 'fixture-only');
+  return client;
+}
+
+/** A lease of the fixture provider's key held by this client's instance; a fresh one is fresh authority. */
+async function credentialLease(client: KodaXHostClient<'local'>): Promise<string> {
+  const { lease } = await client.call('lease.register', { requestId: createRequestId(), kind: 'credential', providers: ['input-fixture'] });
+  return lease.id;
+}
+
+async function disconnect(client: KodaXHostClient<'local'>): Promise<void> {
+  client.close();
+  await bounded(client.closed, 'Client close timed out', 10_000);
 }
 
 async function startHost(homeDir: string) {
@@ -57,7 +97,7 @@ async function startMain(homeDir: string, endpoint: string) {
   child.stderr!.on('data', chunk => { errors = (errors + String(chunk)).slice(-16_000); });
   await bounded(Promise.race([once(child, 'message'), once(child, 'exit').then(() => { throw new Error(errors); })]), 'Main readiness timed out');
   return { child,
-    async submit(input: Parameters<Awaited<ReturnType<typeof connectKodaXClient>>['inputs']['submit']>[0]) {
+    async submit(input: TestInput) {
       const response = once(child, 'message');
       child.send({ input });
       const [value] = await bounded(response, 'Main submit timed out');
@@ -72,6 +112,7 @@ async function startMain(homeDir: string, endpoint: string) {
   };
 }
 
+/** Forwards JSON-RPC lines to the Host and loses the answer to the first `input.withdraw`, closing the link. */
 async function dropWithdrawalResponse(target: string, homeDir: string) {
   const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\kodax-input-drop-${randomUUID()}` : join(homeDir, 'drop.sock');
   const sockets = new Set<Socket>();
@@ -80,14 +121,14 @@ async function dropWithdrawalResponse(target: string, homeDir: string) {
     const upstream = createConnection(target);
     sockets.add(downstream); sockets.add(upstream);
     const inputDecoder = new StringDecoder('utf8'), outputDecoder = new StringDecoder('utf8');
-    let input = '', output = '', withdrawalId: string | undefined;
+    let input = '', output = '', withdrawalId: string | number | undefined;
     downstream.on('data', chunk => {
       input += inputDecoder.write(chunk);
       let newline: number;
       while ((newline = input.indexOf('\n')) >= 0) {
         const line = input.slice(0, newline); input = input.slice(newline + 1);
         if (!line.trim()) continue;
-        const frame = JSON.parse(line) as { id?: string; method?: string };
+        const frame = JSON.parse(line) as { id?: string | number; method?: string };
         if (frame.method === 'input.withdraw') withdrawalId = frame.id;
       }
       upstream.write(chunk);
@@ -98,8 +139,8 @@ async function dropWithdrawalResponse(target: string, homeDir: string) {
       while ((newline = output.indexOf('\n')) >= 0) {
         const line = output.slice(0, newline); output = output.slice(newline + 1);
         if (!line.trim()) continue;
-        const frame = JSON.parse(line) as { id?: string; result?: unknown };
-        if (frame.id === withdrawalId && frame.result !== undefined) {
+        const frame = JSON.parse(line) as { id?: string | number; result?: unknown };
+        if (withdrawalId !== undefined && frame.id === withdrawalId && frame.result !== undefined) {
           dropped = true; downstream.destroy(); upstream.destroy(); return;
         }
         downstream.write(line + '\n');
@@ -116,20 +157,9 @@ async function dropWithdrawalResponse(target: string, homeDir: string) {
   } };
 }
 
-function authorizer(): KodaXClientHostAuthorization {
-  let bindingId: string | undefined;
-  return async (_request, services) => {
-    bindingId ??= (await services.executionBindings.register(async (_input, scoped) => {
-      const credential = await scoped.credentials.registerScoped({ providers: ['input-fixture'] }, async () => 'fixture-only');
-      return { credential: { mode: 'scoped', leaseId: credential.id, providers: ['input-fixture'] },
-        businessBinding: { id: 'input-expert', revision: '1' }, profile: {} };
-    })).id;
-    return { binding: { leaseId: bindingId } };
-  };
-}
-
-async function fixture() {
-  const homeDir = await mkdtemp(join(tmpdir(), 'kodax-input-recovery-'));
+/** A home whose provider answers only after `release`, recording each request body. */
+async function providerHome(prefix: string) {
+  const homeDir = await mkdtemp(join(tmpdir(), prefix));
   let release = () => {};
   const gate = new Promise<void>(resolveGate => { release = resolveGate; });
   const requests: string[] = [];
@@ -147,36 +177,86 @@ async function fixture() {
   await mkdir(join(homeDir, '.kodax'), { recursive: true });
   await writeFile(join(homeDir, '.kodax', 'config.json'), JSON.stringify({ provider: 'input-fixture', model: 'fixture',
     customProviders: [{ name: 'input-fixture', protocol: 'openai', model: 'fixture',
-      baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKeyEnv: 'KODAX_UNUSED_INPUT_FIXTURE_KEY', imageInput: true }] }));
+      baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKeyEnv: FIXTURE_KEY_ENV, imageInput: true }] }));
+  return { homeDir, requests, release: () => release(), async close() {
+    release();
+    wire.closeAllConnections();
+    await new Promise<void>((resolveClose, reject) => wire.close(error => error ? reject(error) : resolveClose()));
+    const target = resolve(homeDir);
+    if (!target.startsWith(resolve(tmpdir()) + '\\') && !target.startsWith(resolve(tmpdir()) + '/')) throw new Error('Unsafe fixture cleanup path.');
+    await rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } };
+}
+
+/** An independent Host, its owner client with a key lease, and a peer, with a first input held by the provider. */
+async function fixture() {
+  const home = await providerHome('kodax-input-recovery-');
+  const { homeDir, requests } = home;
   let host = await startHost(homeDir);
-  let authorize = authorizer();
-  const connect = () => connectKodaXClient({ homeDir, endpoint: host.endpoint, clientInfo: ownerIdentity,
-    authorizeExecution: (...args) => authorize(...args) });
-  let client = await connect();
-  const peer = await connectKodaXClient({ homeDir, endpoint: host.endpoint, clientInfo: {
-    name: 'Other input owner', instanceId: 'input-peer', instanceSecret: 'peer'.repeat(16),
-  } });
-  const session = await client.sessions.create({ projectPath: homeDir });
-  await client.sessions.updateSettings(session.id, { workMode: 'agent', permissionMode: 'full-access' });
-  const active = await client.inputs.submit({ sessionId: session.id, inputId: 'initial', text: 'Hold the first request.' });
+  let client = await connectClient(homeDir, host.endpoint, ownerIdentity);
+  let peer = await connectClient(homeDir, host.endpoint, peerIdentity);
+  let lease = await credentialLease(client);
+  const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
+  await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id,
+    patch: { workMode: 'agent', permissionMode: 'full-access' } });
+  const { input: active } = await client.call('input.submit', { requestId: 'initial', sessionId: session.id,
+    text: 'Hold the first request.', leases: { credential: lease } });
   await expect.poll(() => requests.length, { timeout: 15_000 }).toBe(1);
-  return { homeDir, requests, peer, session, active, release, get client() { return client; }, get host() { return host; },
-    rotateAuthorization() { authorize = authorizer(); },
-    async restartMain() { await client.disconnect(); authorize = authorizer(); client = await connect(); },
+  const reconnect = async () => {
+    client = await connectClient(homeDir, host.endpoint, ownerIdentity);
+    lease = await credentialLease(client);
+  };
+  return { homeDir, requests, session, active, release: home.release,
+    get client() { return client; }, get peer() { return peer; }, get host() { return host; },
+    /** Submits as the owner under its current lease, or as another client under that client's lease. */
+    async submit(input: TestInput, from = client, credential = lease) {
+      return (await from.call('input.submit', { ...input, leases: { credential } })).input;
+    },
+    async withdraw(input: TestInput, from = client) {
+      return (await from.call('input.withdraw', { requestId: createRequestId(), sessionId: input.sessionId, inputId: input.requestId })).input;
+    },
+    async awaitRun(runId: string) {
+      return (await client.call('run.wait', { runId, timeoutMs: 60_000 })).run.outcome?.status;
+    },
+    async rotateLease() { lease = await credentialLease(client); },
+    async restartMain() { await disconnect(client); await reconnect(); },
     async restartHost(crash = false) {
       if (crash) { const exited = once(host.child, 'exit'); host.child.kill('SIGKILL'); await bounded(exited, 'Host crash timed out'); }
-      await client.disconnect(); await peer.disconnect(); await host.close();
+      await disconnect(client); await disconnect(peer); await host.close();
       host = await startHost(homeDir);
-      client = await connectKodaXClient({ homeDir, endpoint: host.endpoint, clientInfo: ownerIdentity, authorizeExecution: authorizer() });
+      await reconnect();
+      peer = await connectClient(homeDir, host.endpoint, peerIdentity);
     },
     async close() {
-      release();
-      await client.disconnect(); await peer.disconnect(); await host.close();
-      wire.closeAllConnections();
-      await new Promise<void>((resolveClose, reject) => wire.close(error => error ? reject(error) : resolveClose()));
-      const target = resolve(homeDir);
-      if (!target.startsWith(resolve(tmpdir()) + '\\') && !target.startsWith(resolve(tmpdir()) + '/')) throw new Error('Unsafe fixture cleanup path.');
-      await rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      home.release();
+      client.close(); peer.close(); await host.close();
+      await home.close();
+    },
+  };
+}
+
+/** The engine alone, for what the Host keeps on disk; the provider holds the first input. */
+async function engineFixture() {
+  const home = await providerHome('kodax-input-engine-');
+  const { homeDir, requests } = home;
+  vi.stubEnv(FIXTURE_KEY_ENV, 'fixture-only');
+  let runtime = await createKodaXRuntime({ homeDir });
+  const session = await runtime.sessions.create({ projectPath: homeDir });
+  await runtime.sessions.updateSettings(session.id, { workMode: 'agent', permissionMode: 'full-access' });
+  const active = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'initial', text: 'Hold the first request.' });
+  await expect.poll(() => requests.length, { timeout: 15_000 }).toBe(1);
+  return { homeDir, requests, session, active, release: home.release, get runtime() { return runtime; },
+    // An engine of its own keeps its state outside the shared Host's profile directory.
+    pendingFile: join(homeDir, '.kodax', 'runtime', 'pending-inputs', `${encodeURIComponent(session.id)}.json`),
+    async stop() { await runtime.close(); },
+    async start() { runtime = await createKodaXRuntime({ homeDir }); },
+    async close() {
+      home.release();
+      try { await runtime.close(); } finally {
+        registerCustomProviders([]);
+        vi.unstubAllEnvs();
+        await home.close();
+      }
     },
   };
 }
@@ -184,24 +264,22 @@ async function fixture() {
 it('returns the original owner a durable idempotent withdrawal with full text, attachments and delivery', async () => {
   const state = await fixture();
   try {
-    const probe = await connectKodaXRuntime({ homeDir: state.homeDir, endpoint: state.host.endpoint, autoStart: false });
-    try { expect(probe.capabilities?.productInputRecovery).toEqual({ version: 1 }); }
-    finally { await probe.close(); }
-    const original = { sessionId: state.session.id, inputId: 'withdraw-original', delivery: 'after_turn' as const,
-      text: 'Preserve this exact input.\n'.repeat(100), inputArtifacts: [{ kind: 'image' as const,
-        path: join(state.homeDir, 'original.png'), mediaType: 'image/png' as const }] };
-    await writeFile(original.inputArtifacts[0]!.path, ONE_PIXEL_PNG);
-    expect(await state.client.inputs.submit(original)).toMatchObject({ state: 'queued' });
-    expect(await state.client.inputs.withdraw(original.sessionId, original.inputId)).toEqual(original);
-    expect(await state.client.inputs.withdraw(original.sessionId, original.inputId)).toEqual(original);
+    const original: TestInput = { sessionId: state.session.id, requestId: 'withdraw-original', delivery: 'after_turn',
+      text: 'Preserve this exact input.\n'.repeat(100), localAttachments: [{ kind: 'image',
+        path: join(state.homeDir, 'original.png'), mediaType: 'image/png' }] };
+    await writeFile(original.localAttachments![0]!.path, ONE_PIXEL_PNG);
+    expect(await state.submit(original)).toMatchObject({ state: 'queued' });
+    expect(await state.withdraw(original)).toEqual(withdrawn(original));
+    expect(await state.withdraw(original)).toEqual(withdrawn(original));
     // Another client of the same person acts for the same subject, so it gets the same withdrawal (ADR-079 D4).
-    expect(await state.peer.inputs.withdraw(original.sessionId, original.inputId)).toEqual(original);
+    expect(await state.withdraw(original, state.peer)).toEqual(withdrawn(original));
     state.release();
-    await state.client.runs.await(state.active.runId!);
+    expect(await state.awaitRun(state.active.runId!)).toBe('completed');
     await state.restartHost();
-    expect(await state.client.inputs.read(original.sessionId, original.inputId)).toMatchObject({ state: 'withdrawn' });
-    expect(await state.client.inputs.withdraw(original.sessionId, original.inputId)).toEqual(original);
-    expect(await state.client.inputs.submit(original)).toMatchObject({ state: 'withdrawn' });
+    expect((await state.client.call('input.get', { sessionId: original.sessionId, inputId: original.requestId })).input)
+      .toMatchObject({ state: 'withdrawn' });
+    expect(await state.withdraw(original)).toEqual(withdrawn(original));
+    expect(await state.submit(original)).toMatchObject({ state: 'withdrawn' });
     expect(state.requests).toHaveLength(1);
   } finally { await state.close(); }
 }, 120_000);
@@ -210,47 +288,47 @@ it('recovers an unconsumed original input after the actual Main process crashes 
   const state = await fixture();
   let main: Awaited<ReturnType<typeof startMain>> | undefined;
   try {
-    await state.client.disconnect();
+    await disconnect(state.client);
     main = await startMain(state.homeDir, state.host.endpoint);
-    const original = { sessionId: state.session.id, inputId: 'main-crash', text: 'Original body\n'.repeat(100), delivery: 'after_turn' as const };
+    const original: TestInput = { sessionId: state.session.id, requestId: 'main-crash', text: 'Original body\n'.repeat(100), delivery: 'after_turn' };
     expect(await main.submit(original)).toMatchObject({ state: 'queued' });
     const hostPid = state.host.child.pid;
     await main.crash();
+    // The same Main instance comes back with a lease of its own; its input is rebound to it.
     await state.restartMain();
     expect(state.host.child.pid).toBe(hostPid);
     expect(state.host.child.exitCode).toBeNull();
-    expect(await state.client.inputs.submit(original)).toMatchObject({ state: 'queued' });
-    expect(await state.client.inputs.withdraw(original.sessionId, original.inputId)).toEqual(original);
+    expect(await state.submit(original)).toMatchObject({ state: 'queued' });
+    expect(await state.withdraw(original)).toEqual(withdrawn(original));
     state.release();
-    await state.client.runs.await(state.active.runId!);
+    expect(await state.awaitRun(state.active.runId!)).toBe('completed');
     expect(state.requests).toHaveLength(1);
   } finally { await main?.crash(); await state.close(); }
 }, 120_000);
 
 it('retains a corrupt withdrawal record and blocks only its Session instead of returning malformed original input', async () => {
-  const state = await fixture();
+  const state = await engineFixture();
   try {
     const original = { sessionId: state.session.id, inputId: 'corrupt-receipt', text: 'Original retained input.', delivery: 'after_turn' as const };
-    await state.client.inputs.submit(original);
-    await state.client.inputs.withdraw(original.sessionId, original.inputId);
-    state.release(); await state.client.runs.await(state.active.runId!);
-    await state.host.close();
-    const file = join(state.homeDir, '.kodax', 'runtime', 'profiles', 'default', 'pending-inputs', `${encodeURIComponent(state.session.id)}.json`);
-    const stored = JSON.parse(await readFile(file, 'utf8')) as { withdrawn: { input: { inputArtifacts?: unknown } }[] };
+    await state.runtime.runs.acceptInput(original);
+    await state.runtime.runs.withdrawInput(original.sessionId, original.inputId);
+    state.release(); await state.runtime.runs.await(state.active.runId!);
+    await state.stop();
+    const stored = JSON.parse(await readFile(state.pendingFile, 'utf8')) as { withdrawn: { input: { inputArtifacts?: unknown } }[] };
     stored.withdrawn[0]!.input.inputArtifacts = [{ kind: 'image', path: 123 }];
     const corrupt = JSON.stringify(stored);
-    await writeFile(file, corrupt);
-    await state.restartHost();
-    await expect(state.client.inputs.withdraw(original.sessionId, original.inputId)).rejects.toBeDefined();
-    expect(await readFile(file, 'utf8')).toBe(corrupt);
-    expect(await state.client.sessions.create({ projectPath: state.homeDir })).toHaveProperty('id');
+    await writeFile(state.pendingFile, corrupt);
+    await state.start();
+    await expect(state.runtime.runs.withdrawInput(original.sessionId, original.inputId)).rejects.toBeDefined();
+    expect(await readFile(state.pendingFile, 'utf8')).toBe(corrupt);
+    expect(await state.runtime.sessions.create({ projectPath: state.homeDir })).toHaveProperty('id');
   } finally { await state.close(); }
 }, 120_000);
 
 it('recovers the committed withdrawal after its success frame is lost and the Host crashes', async () => {
   const state = await fixture();
   const proxy = await dropWithdrawalResponse(state.host.endpoint, state.homeDir);
-  let lossy: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
+  let lossy: HostRpcClient | undefined;
   try {
     const bytes = await readFile(resolve('tests/fixtures/images/valid-png.png'));
     const image = await persistImageAsBlock({ buffer: bytes, mediaType: 'image/png' },
@@ -258,91 +336,105 @@ it('recovers the committed withdrawal after its success frame is lost and the Ho
     if (!image.path) throw new Error('Missing persisted fixture image.');
     const olderThanPasteTtl = new Date(Date.now() - PASTE_TMP_TTL_MS * 2);
     await utimes(image.path, olderThanPasteTtl, olderThanPasteTtl);
-    const original = { sessionId: state.session.id, inputId: 'lost-withdrawal', text: 'Never lose this body\n'.repeat(100),
-      delivery: 'after_turn' as const, inputArtifacts: [{ kind: 'image' as const, path: image.path, mediaType: 'image/png' as const, source: 'clipboard' as const }] };
-    await state.client.inputs.submit(original);
-    const retained = { ...original, inputId: 'retained-legacy', text: 'This later input stays pending.' };
-    await state.client.inputs.submit(retained);
-    await state.client.disconnect();
-    lossy = await connectKodaXClient({ homeDir: state.homeDir, endpoint: proxy.endpoint, clientInfo: ownerIdentity });
-    await expect(lossy.inputs.withdraw(original.sessionId, original.inputId)).rejects.toThrow();
+    const original: TestInput = { sessionId: state.session.id, requestId: 'lost-withdrawal', text: 'Never lose this body\n'.repeat(100),
+      delivery: 'after_turn', localAttachments: [{ kind: 'image', path: image.path, mediaType: 'image/png', source: 'clipboard' }] };
+    await state.submit(original);
+    const retained: TestInput = { ...original, requestId: 'retained-legacy', text: 'This later input stays pending.' };
+    await state.submit(retained);
+    await disconnect(state.client);
+    // A bare link: the SDK client would send the withdrawal again on its next connection.
+    lossy = await openLink(state.homeDir, proxy.endpoint, ownerIdentity);
+    await expect(lossy.request('input.withdraw', { requestId: createRequestId(), sessionId: original.sessionId,
+      inputId: original.requestId })).rejects.toThrow();
     expect(proxy.dropped()).toBe(true);
     await state.restartHost(true);
-    expect(await state.client.inputs.withdraw(original.sessionId, original.inputId)).toEqual(original);
-    expect(await state.client.inputs.read(retained.sessionId, retained.inputId)).toMatchObject({ state: 'queued' });
-    expect(await state.client.inputs.withdraw(retained.sessionId, retained.inputId)).toEqual(retained);
+    expect(await state.withdraw(original)).toEqual(withdrawn(original));
+    expect((await state.client.call('input.get', { sessionId: retained.sessionId, inputId: retained.requestId })).input)
+      .toMatchObject({ state: 'queued' });
+    expect(await state.withdraw(retained)).toEqual(withdrawn(retained));
     await state.restartHost();
-    expect(await state.client.inputs.withdraw(original.sessionId, original.inputId)).toEqual(original);
-    expect(await state.client.inputs.withdraw(retained.sessionId, retained.inputId)).toEqual(retained);
+    expect(await state.withdraw(original)).toEqual(withdrawn(original));
+    expect(await state.withdraw(retained)).toEqual(withdrawn(retained));
     expect(state.requests).toHaveLength(1);
-    const recalled = await state.client.inputs.withdraw(original.sessionId, original.inputId);
-    expect(await readFile(recalled.inputArtifacts![0]!.path)).toEqual(bytes);
+    const recalled = await state.withdraw(original);
+    expect(await readFile(recalled.localAttachments![0]!.path)).toEqual(bytes);
     // The existing attachment contract is a retained local file reference. Exercise
     // the recalled bytes on the actual provider wire, without inventing an archive.
     state.release();
-    const recalledSession = await state.client.sessions.create({ projectPath: state.homeDir });
-    await state.client.sessions.updateSettings(recalledSession.id, { workMode: 'agent', permissionMode: 'full-access' });
-    const submitted = await state.client.inputs.submit({ ...recalled, sessionId: recalledSession.id, inputId: 'recalled-image', delivery: 'immediate' });
-    expect((await state.client.runs.await(submitted.runId!)).phase).toBe('completed');
+    const { session: recalledSession } = await state.client.call('session.create', { requestId: createRequestId(), projectRoot: state.homeDir });
+    await state.client.call('session.settings.update', { requestId: createRequestId(), sessionId: recalledSession.id,
+      patch: { workMode: 'agent', permissionMode: 'full-access' } });
+    const submitted = await state.submit({ sessionId: recalledSession.id, requestId: 'recalled-image', text: recalled.text,
+      delivery: 'immediate', localAttachments: recalled.localAttachments });
+    expect(await state.awaitRun(submitted.runId!)).toBe('completed');
     expect(state.requests).toHaveLength(2);
     expect(state.requests[1]).toContain(bytes.toString('base64'));
-  } finally { await lossy?.disconnect(); await proxy.close(); await state.close(); }
+  } finally { lossy?.close(); await proxy.close(); await state.close(); }
 }, 120_000);
 
 it('rebinds only the original pending intent after its Main connection ends while the Host remains live', async () => {
   const state = await fixture();
   try {
-    const original = { sessionId: state.session.id, inputId: 'rebind-original', delivery: 'after_turn' as const,
+    const original: TestInput = { sessionId: state.session.id, requestId: 'rebind-original', delivery: 'after_turn',
       text: 'Keep every original requirement.\n'.repeat(80) };
-    const later = { ...original, inputId: 'rebind-later', text: 'This must remain the later input.' };
-    await state.client.inputs.submit(original);
-    await state.client.inputs.submit(later);
-    state.rotateAuthorization();
-    await expect(state.client.inputs.submit(original)).rejects.toMatchObject({ code: 'conflict' });
+    const later: TestInput = { ...original, requestId: 'rebind-later', text: 'This must remain the later input.' };
+    await state.submit(original);
+    await state.submit(later);
+    // While the lease it was queued under is still answered, another lease is another intent.
+    await state.rotateLease();
+    await expect(state.submit(original)).rejects.toMatchObject({ kodaxCode: 'conflict' });
     const hostPid = state.host.child.pid;
     await state.restartMain();
     expect(state.host.child.pid).toBe(hostPid);
     expect(state.host.child.exitCode).toBeNull();
-    await expect(state.peer.inputs.submit(original)).rejects.toMatchObject({ code: 'conflict' });
-    await expect(state.client.inputs.submit({ ...original, text: 'Changed intent' })).rejects.toMatchObject({ code: 'conflict' });
-    expect(await state.client.inputs.submit(original)).toMatchObject({ state: 'queued' });
-    expect(await state.client.inputs.submit(later)).toMatchObject({ state: 'queued' });
+    const peerLease = await credentialLease(state.peer);
+    await expect(state.submit(original, state.peer, peerLease)).rejects.toMatchObject({ kodaxCode: 'conflict' });
+    await expect(state.submit({ ...original, text: 'Changed intent' })).rejects.toMatchObject({ kodaxCode: 'conflict' });
+    expect(await state.submit(original)).toMatchObject({ state: 'queued' });
+    expect(await state.submit(later)).toMatchObject({ state: 'queued' });
     const observed: string[][] = [];
-    const observation = await state.peer.sessions.observe(state.session.id, view => observed.push(view.queue.map(item => item.inputId)));
-    expect(observed.at(-1)).toEqual([original.inputId, later.inputId]);
-    observation.close();
+    const observation = await state.peer.observeSession(state.session.id, { onView: view => observed.push(view.queue.map(item => item.id)) });
+    try { expect(observed.at(-1)).toEqual([original.requestId, later.requestId]); }
+    finally { observation.close(); }
     expect(state.requests).toHaveLength(1);
     state.release();
-    await state.client.runs.await(state.active.runId!);
-    await expect.poll(async () => (await state.client.inputs.read(later.sessionId, later.inputId))?.runId, { timeout: 20_000 }).toBeTruthy();
-    const accepted = await state.client.inputs.read(later.sessionId, later.inputId);
-    await state.client.runs.await(accepted!.runId!);
-    const history = await state.client.sessions.readHistory(state.session.id);
-    expect(history.items.filter(item => item.type === 'user').map(item => item.text))
-      .toEqual(['Hold the first request.', original.text, later.text]);
+    expect(await state.awaitRun(state.active.runId!)).toBe('completed');
+    const readLater = async () => (await state.client.call('input.get', { sessionId: later.sessionId, inputId: later.requestId })).input;
+    await expect.poll(async () => (await readLater()).runId, { timeout: 20_000 }).toBeTruthy();
+    await state.awaitRun((await readLater()).runId!);
+    const history = await state.client.call('history.read', { sessionId: state.session.id, limit: 200 });
+    const texts = history.items.filter(item => item.type === 'user').map(item => item.text);
+    // Under one lease the two waiting inputs go to the next Run together, joined in queue order.
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toBe('Hold the first request.');
+    expect(texts[1]!.startsWith(original.text)).toBe(true);
+    expect(texts[1]!.endsWith(later.text)).toBe(true);
   } finally { await state.close(); }
 }, 120_000);
 
 it('preserves an old array queue through cold recovery and serializes rebind with idempotent withdrawals', async () => {
-  const state = await fixture();
+  const state = await engineFixture();
   try {
     const original = { sessionId: state.session.id, inputId: 'old-array', delivery: 'after_turn' as const,
       text: 'Legacy full input\n'.repeat(100), inputArtifacts: [{ kind: 'image' as const, path: join(state.homeDir, 'legacy.png'), mediaType: 'image/png' as const }] };
     await writeFile(original.inputArtifacts[0]!.path, ONE_PIXEL_PNG);
+    await state.runtime.runs.acceptInput(original);
+    await state.stop();
     // Until its first withdrawal, the persisted pending format is the pre-receipt array.
-    await state.client.inputs.submit(original);
-    await state.restartHost(true);
+    expect(Array.isArray(JSON.parse(await readFile(state.pendingFile, 'utf8')))).toBe(true);
+    await state.start();
     const results = await Promise.all([
-      state.client.inputs.submit(original),
-      state.client.inputs.withdraw(original.sessionId, original.inputId),
-      state.client.inputs.withdraw(original.sessionId, original.inputId),
+      state.runtime.runs.acceptInput(original),
+      state.runtime.runs.withdrawInput(original.sessionId, original.inputId),
+      state.runtime.runs.withdrawInput(original.sessionId, original.inputId),
     ]);
     expect(results[0]).toMatchObject({ inputId: original.inputId });
     expect(results[1]).toEqual(original);
     expect(results[2]).toEqual(original);
-    expect(await state.client.inputs.read(original.sessionId, original.inputId)).toMatchObject({ state: 'withdrawn' });
-    await state.restartHost();
-    expect(await state.client.inputs.withdraw(original.sessionId, original.inputId)).toEqual(original);
+    expect(await state.runtime.runs.getInput(original.sessionId, original.inputId)).toMatchObject({ state: 'withdrawn' });
+    await state.stop();
+    await state.start();
+    expect(await state.runtime.runs.withdrawInput(original.sessionId, original.inputId)).toEqual(original);
     expect(state.requests).toHaveLength(1);
   } finally { await state.close(); }
 }, 120_000);

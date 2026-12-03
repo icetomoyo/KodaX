@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
-import { resolveIntegrationConfigPath, type IntegrationConfigSnapshot } from '@kodax-ai/repl';
+import { resolveIntegrationConfigPath, type IntegrationConfigSnapshot } from '@kodax-ai/repl/headless';
 import { z } from 'zod/v4';
 
 import { parseOAuthEndpointUrl, parseOAuthIssuerIdentifier } from '../a2a/security.js';

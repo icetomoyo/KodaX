@@ -6,7 +6,6 @@ import * as fs from 'node:fs';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import { createMcpTestServerFixture } from '@kodax-ai/agent';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { toKodaXProductClient } from './client-runtime-adapter.js';
 
 vi.mock('node:fs', async importOriginal => ({ ...await importOriginal<typeof import('node:fs')>() }));
 
@@ -16,16 +15,15 @@ it('releases the private MCP child when Session sidecar persistence fails', asyn
   const marker = path.join(homeDir, 'pid.txt');
   await writeFile(fixture.scriptPath, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid));\n${await readFile(fixture.scriptPath, 'utf8')}`);
   const runtime = await createKodaXRuntime({ homeDir, mode: 'embedded' });
-  const client = toKodaXProductClient(runtime);
   let pid = 0;
   try {
     const runtimeDir = path.join(homeDir, '.kodax', 'runtime');
     await mkdir(runtimeDir, { recursive: true });
     await writeFile(path.join(runtimeDir, 'session-mcp'), 'blocked directory');
-    await expect(client.sessions.create({ sessionId: 'audit-mcp-leak', projectPath: homeDir, mcpServers: fixture.servers })).rejects.toMatchObject({ code: 'EEXIST' });
+    await expect(runtime.sessions.create({ sessionId: 'audit-mcp-leak', projectPath: homeDir, mcpServers: fixture.servers })).rejects.toMatchObject({ code: 'EEXIST' });
     pid = Number(await readFile(marker, 'utf8'));
     expect(pid).toBeGreaterThan(0);
-    await expect(client.sessions.read('audit-mcp-leak')).rejects.toThrow();
+    await expect(runtime.sessions.load('audit-mcp-leak')).rejects.toThrow();
     await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 1000 }).toBe(false);
   } finally {
     await runtime.close();
@@ -40,7 +38,6 @@ it.each(['save-failure', 'existing-sidecar', 'cleanup-failure', 'post-rename-cle
   const marker = path.join(homeDir, 'pid.txt');
   await writeFile(fixture.scriptPath, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid));\n${await readFile(fixture.scriptPath, 'utf8')}`);
   const runtime = await createKodaXRuntime({ homeDir, mode: 'embedded' });
-  const client = toKodaXProductClient(runtime);
   const sidecar = path.join(homeDir, '.kodax', 'runtime', 'session-mcp', 'rollback.json');
   let pid = 0;
   try {
@@ -55,7 +52,7 @@ it.each(['save-failure', 'existing-sidecar', 'cleanup-failure', 'post-rename-cle
         remove(target, options);
       });
     }
-    const creating = client.sessions.create({ sessionId: 'rollback', projectPath: homeDir, mcpServers: fixture.servers });
+    const creating = runtime.sessions.create({ sessionId: 'rollback', projectPath: homeDir, mcpServers: fixture.servers });
     if (failure === 'cleanup-failure') await expect(creating).rejects.toMatchObject({
       errors: [expect.objectContaining({ message: 'injected Session save failure' }), expect.objectContaining({ message: 'injected sidecar cleanup failure' })],
     });

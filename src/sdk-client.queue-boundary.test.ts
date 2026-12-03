@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,10 +9,7 @@ import {
   type KodaXProviderStreamOptions, type KodaXReasoningRequest,
 } from '@kodax-ai/llm';
 import { LEARNING_REVIEW_TOOL, awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 
 it.each((['deliver', 'skill-barrier', 'withdraw-race', 'stop', 'failure'] as const).map(behavior => ({ behavior })))
@@ -63,64 +59,54 @@ it.each((['deliver', 'skill-barrier', 'withdraw-race', 'stop', 'failure'] as con
   }
   vi.stubEnv('KODAX_NEXT_REQUEST_TEST_KEY', 'test-only');
   registerModelProvider(providerName, () => new BoundaryProvider());
-  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: providerName });
-  const paths = resolveRuntimeDaemonPaths(homeDir);
-  const lock = tryAcquireRuntimeDaemonLock(paths, {
-    runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-  });
-  if (!lock) throw new Error('Could not acquire isolated queue Host.');
-  const endpoint = process.platform === 'win32'
-    ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-next-request-${randomUUID()}` }
-    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-  const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
+  const runtime = await createKodaXRuntime({ homeDir, defaultProvider: providerName });
   registerCustomProviders([{ name: providerName, protocol: 'openai', baseUrl: 'http://127.0.0.1:1',
     apiKeyEnv: 'KODAX_NEXT_REQUEST_TEST_KEY', model: providerName, imageInput: true }]);
   try {
     const imagePath = path.join(homeDir, 'queued.png');
     const imageBytes = await new Jimp({ width: 1, height: 1, color: 0x00ff00ff }).getBuffer('image/png');
     await writeFile(imagePath, imageBytes);
-    const session = await client.sessions.create({ projectPath: homeDir });
-    const observation = await client.sessions.observe(session.id, view => views.push(view));
+    const session = await runtime.sessions.create({ projectPath: homeDir });
+    const observation = await runtime.sessions.observeView(session.id, view => views.push(view));
     closeObservation = () => observation.close();
-    await client.sessions.updateSettings(session.id, { agentMode: 'ama', permissionMode: 'full-access' });
-    const active = await client.inputs.submit({ sessionId: session.id, inputId: 'initial', text: 'List the image, then report.' });
+    await runtime.sessions.updateSettings(session.id, { agentMode: 'ama', permissionMode: 'full-access' });
+    const active = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'initial', text: 'List the image, then report.' });
     await expect.poll(() => requests.length, { timeout: 15_000 }).toBe(1);
     const followup = { sessionId: session.id, inputId: 'withdraw-me', text: 'Use this image in your next response.',
       delivery: 'after_turn' as const, inputArtifacts: [{ kind: 'image' as const, path: imagePath, mediaType: 'image/png' as const }] };
-    expect(await client.inputs.submit(followup)).toMatchObject({ state: 'queued' });
-    expect(await client.inputs.withdraw(session.id, followup.inputId)).toMatchObject(followup);
-    expect(await client.inputs.read(session.id, followup.inputId)).toMatchObject({ state: 'withdrawn' });
-    await client.inputs.submit({ ...followup, inputId: 'followup' });
+    expect(await runtime.runs.acceptInput(followup)).toMatchObject({ state: 'queued' });
+    expect(await runtime.runs.withdrawInput(session.id, followup.inputId)).toMatchObject(followup);
+    expect(await runtime.runs.getInput(session.id, followup.inputId)).toMatchObject({ state: 'withdrawn' });
+    await runtime.runs.acceptInput({ ...followup, inputId: 'followup' });
     await writeFile(imagePath, await new Jimp({ width: 1, height: 1, color: 0xff0000ff }).getBuffer('image/png'));
     if (behavior === 'skill-barrier') {
-      await client.inputs.withdraw(session.id, 'followup');
-      await client.inputs.submit({ ...followup, inputId: 'skill', text: '/inspect' });
-      await client.inputs.submit({ ...followup, inputId: 'after-skill' });
+      await runtime.runs.withdrawInput(session.id, 'followup');
+      await runtime.runs.acceptInput({ ...followup, inputId: 'skill', text: '/inspect' });
+      await runtime.runs.acceptInput({ ...followup, inputId: 'after-skill' });
     }
     const withdrawal = behavior === 'withdraw-race'
-      ? client.inputs.withdraw(session.id, 'followup').then(() => true, () => false) : undefined;
-    if (behavior === 'stop') await client.runs.stop(active.runId!);
+      ? runtime.runs.withdrawInput(session.id, 'followup').then(() => true, () => false) : undefined;
+    if (behavior === 'stop') await runtime.runs.abort(active.runId!);
     releaseFirst();
     if (behavior === 'stop' || behavior === 'failure') {
       await runtime.runs.await(active.runId!);
-      expect(await client.inputs.read(session.id, 'followup')).toMatchObject({ state: 'queued' });
+      expect(await runtime.runs.getInput(session.id, 'followup')).toMatchObject({ state: 'queued' });
       expect(requests).toHaveLength(1);
-      await client.inputs.withdraw(session.id, 'followup');
+      await runtime.runs.withdrawInput(session.id, 'followup');
       return;
     }
     await expect.poll(() => requests.length, { timeout: 15_000 }).toBe(2);
     if (behavior === 'skill-barrier') {
       expect(requests[1]!.some(message => message.inputId === 'skill' || message.inputId === 'after-skill')).toBe(false);
-      expect(await client.inputs.read(session.id, 'skill')).toMatchObject({ state: 'queued' });
-      expect(await client.inputs.read(session.id, 'after-skill')).toMatchObject({ state: 'queued' });
-      await client.inputs.withdraw(session.id, 'skill');
-      await client.inputs.withdraw(session.id, 'after-skill');
+      expect(await runtime.runs.getInput(session.id, 'skill')).toMatchObject({ state: 'queued' });
+      expect(await runtime.runs.getInput(session.id, 'after-skill')).toMatchObject({ state: 'queued' });
+      await runtime.runs.withdrawInput(session.id, 'skill');
+      await runtime.runs.withdrawInput(session.id, 'after-skill');
       return;
     }
     if (withdrawal && await withdrawal) {
       expect(requests[1]!.some(message => message.inputId === 'followup')).toBe(false);
-      expect(await client.inputs.read(session.id, 'followup')).toMatchObject({ state: 'withdrawn' });
+      expect(await runtime.runs.getInput(session.id, 'followup')).toMatchObject({ state: 'withdrawn' });
       return;
     }
     // The second request is still running: waiting for the whole Run would be too late.
@@ -131,7 +117,7 @@ it.each((['deliver', 'skill-barrier', 'withdraw-race', 'stop', 'failure'] as con
     expect(retained?.type).toBe('image');
     if (retained?.type !== 'image') throw new Error('Expected the admitted queued image.');
     expect(retained.path).not.toBe(imagePath); expect(await readFile(retained.path)).toEqual(imageBytes);
-    expect(await client.inputs.read(session.id, 'followup')).toMatchObject({ state: 'submitted', runId: active.runId });
+    expect(await runtime.runs.getInput(session.id, 'followup')).toMatchObject({ state: 'submitted', runId: active.runId });
     await expect.poll(() => views.at(-1)?.items.find(item => item.text === 'Partial after boundary')?.afterInputId).toBe('followup');
     // Live deltas may arrive while a canonical history reload is in flight.
     // Observe convergence without a read or another input stimulating refresh.
@@ -146,7 +132,7 @@ it.each((['deliver', 'skill-barrier', 'withdraw-race', 'stop', 'failure'] as con
     expect(inputIndex).toBeGreaterThanOrEqual(0);
     expect(items[inputIndex]?.text).toContain(followup.text);
     expect(inputIndex).toBeLessThan(items.findIndex(item => item.text === 'Partial after boundary'));
-    await expect(client.inputs.withdraw(session.id, 'followup')).rejects.toMatchObject({ code: 'conflict' });
+    await expect(runtime.runs.withdrawInput(session.id, 'followup')).rejects.toMatchObject({ code: 'conflict' });
     const transcript = await runtime.sessions.transcript(session.id);
     expect(transcript?.messages.filter(message => message.inputId === 'followup')).toHaveLength(1);
     expect(transcript?.messages.some(message => message.inputId === 'withdraw-me')).toBe(false);
@@ -154,8 +140,6 @@ it.each((['deliver', 'skill-barrier', 'withdraw-race', 'stop', 'failure'] as con
     closeObservation();
     releaseFirst();
     releaseSecond();
-    await client.disconnect();
-    await host.close();
     await runtime.close();
     await awaitLatestCodingMemoryReviewDrain(5_000);
     clearRuntimeModelProviders();

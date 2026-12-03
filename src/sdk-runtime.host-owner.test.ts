@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 
 import { afterEach, describe, expect, it } from 'vitest';
-import { connectKodaXRuntime, createKodaXRuntime, type KodaXRuntime } from "../tests/runtime-fixture.js";
+import { createKodaXRuntime, type KodaXRuntime } from "../tests/runtime-fixture.js";
 
 const roots: string[] = [];
 const runtimes: KodaXRuntime[] = [];
@@ -80,12 +80,6 @@ describe('product Host Session storage ownership', () => {
     }
   });
 
-  it('does not let a passive connection request start or replace a Host', async () => {
-    await expect(connectKodaXRuntime({ autoStart: true, transport: {
-      async request() { throw new Error('A passive connection must reject startup before connecting'); },
-      subscribe() { return { close() {} }; },
-    } })).rejects.toThrow('ensureKodaXRuntime');
-  });
   it('rejects another profile writing the same actual Session root and releases it on close', async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-host-owner-'));
     roots.push(homeDir);

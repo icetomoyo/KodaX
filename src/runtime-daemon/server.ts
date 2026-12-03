@@ -3,10 +3,12 @@ import { RUNTIME_AUTO_MODE_GUARDRAIL_CAPABILITY } from '../runtime-capability-fa
 import { randomUUID, timingSafeEqual, createHash } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
 import { runtimeClientPrincipal, type RuntimeClientLifecycleController } from './client-lifecycle.js';
-import { isSideId, sideRequester } from '../side-chat.js';
-import { runtimeAccessDenial, runtimeAuthorizationSubject, runtimeTrustedUse, type RuntimeConnectionRole } from './access.js';
+import { isSideId } from '../side-chat.js';
+import { runtimeAccessDenial, runtimeAuthorizationSubject, type RuntimeConnectionRole } from './access.js';
+import { agentRegistrationAdmin } from './agent-registration-admin.js';
+import { attachHostClient, raceCancellation, runHostCall, type HostCallContext } from './connection-steps.js';
 import { reportHostSecurityEvent, type HostSecurityActor } from './security-log.js';
-import { sameRequester } from '../requester-identity.js';
+import { sameRequester, type RuntimeRequester } from '../requester-identity.js';
 import { withProductExecution, currentProductExecution, type ProductExecutionContext } from '../product-execution-authorization.js';
 import { parseExecutionBindingSnapshot } from '../execution-binding-snapshot.js';
 import type { RuntimeExecutionProfile } from '../client-host-authorization.js';
@@ -101,6 +103,8 @@ import {
   type RuntimeDaemonReverseBridge,
   type RuntimeDaemonReverseBridgeHub,
   type RuntimeDaemonReverseBridgeHubAttachment,
+  type RuntimeDaemonReverseCall,
+  type RuntimeDaemonReverseCallSink,
 } from "./reverse-bridge.js";
 
 const RUNTIME_DAEMON_CLIENT_DISPLAY_LIMITS = {
@@ -155,6 +159,11 @@ export interface RuntimeDaemonDispatcherOptions {
   readonly reverseBridgeHub?: RuntimeDaemonReverseBridgeHub;
   /** False for a connection that cannot carry calls from the Host, so no lease bridge is attached to it. */
   readonly reverseCalls?: boolean;
+  /**
+   * Takes the Host's calls to this client in protocol v2's shape. Without it
+   * they go out on `notify` as v1 notifications.
+   */
+  readonly reverseCallSink?: RuntimeDaemonReverseCallSink;
   readonly durableHostToolInvocations?: boolean;
   readonly management?: RuntimeDaemonManagementController;
   /**
@@ -185,6 +194,44 @@ export interface RuntimeDaemonDispatcher {
     request: RuntimeDaemonRequest<RuntimeDaemonWireMethod>,
   ): Promise<RuntimeDaemonSuccessResponse | RuntimeDaemonErrorResponse>;
   close(): void;
+}
+
+/** The v1 dispatcher a v2 connection still holds while v1 remains (FEATURE_314). */
+/** What a connection knows of its client once it is initialized, for the calls that start work as that client. */
+export interface RuntimeDaemonConnectionState extends HostCallContext {
+  readonly clientName?: string;
+  readonly clientVersion?: string;
+  /** How the Host reaches the leases this client lends. */
+  readonly reverseBridge: RuntimeDaemonReverseBridge;
+  /** The client instance its leases stay with across reconnects; undefined when it cannot come back for them. */
+  readonly leaseHolder?: string;
+  /** The ends of the Runs this connection started, for a client waiting on one. */
+  readonly runResults: RuntimeDaemonRunResultStore;
+}
+
+/** What a v2 connection the Host admitted tells of its client. */
+export interface RuntimeDaemonConnectionOpening {
+  readonly clientInfo: unknown;
+  readonly purpose: 'client' | 'probe' | 'startup';
+  /** The client asks the Host to keep running after it leaves. */
+  readonly persistent: boolean;
+}
+
+/** How a Host a launcher manages lives, as one connection sees it. */
+export interface RuntimeDaemonManagedLifecycle {
+  readonly daemonLifecycle?: 'persistent' | 'interactive';
+  readonly daemonRetention?: 'explicit' | 'service';
+}
+
+export interface RuntimeDaemonConnectionDispatcher extends RuntimeDaemonDispatcher {
+  /** Whom the connection's calls act for, once it is initialized. A v2 handler that calls the engine directly runs under it. */
+  callContext(): RuntimeDaemonConnectionState;
+  /**
+   * Initializes the connection for a client the v2 peer admitted, as a v1
+   * `initialize` does: its calls act for the instance it names, and it counts
+   * toward the Host's lifetime unless it only probes.
+   */
+  open(opening: RuntimeDaemonConnectionOpening): RuntimeDaemonManagedLifecycle;
 }
 
 const MAX_DAEMON_RUN_RESULT_RECORDS = 1_000;
@@ -496,20 +543,9 @@ function isInitializeMethod(method: RuntimeDaemonMethod): boolean {
   return method === "initialize" || method === "runtime.initialize";
 }
 
-/**
- * The methods that start work owned by the calling client, or lend the Host a
- * lease for it. A client that asked to exit may call none of them. Typed, so a
- * misspelt method cannot slip past the check.
- */
-const CLIENT_WORK: ReadonlySet<RuntimeDaemonMethod> = new Set<RuntimeDaemonMethod>([
-  'input.submit', 'run.start', 'run.recover', 'run.input.submit', 'workflow.start', 'agents.spawn', 'agents.followup',
-  'session.compact', 'invocations.executeCommand', 'invocations.startReview', 'invocations.startAgentsLean',
-  'credential.register', 'host_tool.register',
-]);
-
 export function createRuntimeDaemonDispatcher(
   options: RuntimeDaemonDispatcherOptions,
-): RuntimeDaemonDispatcher {
+): RuntimeDaemonConnectionDispatcher {
   const subscriptions = new Map<string, RuntimeSubscription>();
   const inFlightRequests = new Map<
     string,
@@ -537,7 +573,9 @@ export function createRuntimeDaemonDispatcher(
   }>();
   const runResults = options.runResults ?? createRuntimeDaemonRunResultStore();
   const connectionId = `connection_${randomUUID().replace(/-/g, "")}`;
-  const privateReverseBridge = createRuntimeDaemonReverseBridge(options.notify);
+  const reverseCallSink = options.reverseCallSink
+    ?? (options.notify === undefined ? undefined : v1ReverseCalls(options.notify, () => reverseBridge));
+  const privateReverseBridge = createRuntimeDaemonReverseBridge(reverseCallSink);
   let reverseBridge = privateReverseBridge;
   let reverseBridgeAttachment:
     RuntimeDaemonReverseBridgeHubAttachment | undefined;
@@ -580,6 +618,69 @@ export function createRuntimeDaemonDispatcher(
     subscription: RuntimeSubscription,
   ): void => {
     subscriptions.set(subscriptionId, subscription);
+  };
+
+  const callContext = (): RuntimeDaemonConnectionState => ({
+    principalId, subject, management: options.management, clientLifecycle: options.clientLifecycle,
+    ...(clientName !== undefined ? { clientName } : {}),
+    ...(clientVersion !== undefined ? { clientVersion } : {}),
+    reverseBridge,
+    ...(reverseBridgeAttachment?.holder !== undefined ? { leaseHolder: reverseBridgeAttachment.holder } : {}),
+    runResults,
+  });
+
+  /** Names the client instance the connection's calls act for. */
+  const identify = (clientInfo: unknown): void => {
+    principalId = parseRuntimeClientPrincipal(clientInfo, principalId);
+    noticeIdentity = parseRuntimeClientNoticeIdentity(clientInfo, principalId);
+    clientName = parseRuntimeClientName(clientInfo);
+    clientVersion = parseRuntimeClientVersion(clientInfo);
+  };
+
+  /** Takes over the leases the instance holds and counts it toward the Host's lifetime; then the connection is initialized. */
+  const attach = (clientInfo: unknown, purpose: 'client' | 'probe' | 'startup', persistent: boolean): void => {
+    if (closed) throw daemonError("read_cancelled", "Runtime daemon connection closed during initialization.");
+    const instanceSecret = parseRuntimeClientInstanceSecret(clientInfo);
+    if (
+      purpose === "client" &&
+      options.reverseCalls !== false &&
+      options.reverseBridgeHub !== undefined &&
+      reverseCallSink !== undefined
+    ) {
+      reverseBridgeAttachment = options.reverseBridgeHub.attach({
+        principalId,
+        connectionId,
+        ...(instanceSecret !== undefined ? { instanceSecret } : {}),
+        notify: reverseCallSink,
+        onReplaced() {
+          close();
+          options.disconnect?.();
+        },
+      });
+      reverseBridge = reverseBridgeAttachment.bridge;
+      privateReverseBridge.close();
+    }
+    try {
+      logicalClientAttached = attachHostClient(
+        options.management,
+        runtimeDaemonClientSnapshot(connectionId, principalId, clientInfo),
+        purpose,
+        persistent ? 'persistent' : undefined,
+      );
+    } catch (error: unknown) {
+      reverseBridgeAttachment?.close();
+      reverseBridgeAttachment = undefined;
+      throw error;
+    }
+    initialized = true;
+  };
+
+  const open = (opening: RuntimeDaemonConnectionOpening): RuntimeDaemonManagedLifecycle => {
+    if (initialized) throw daemonError("conflict", "Runtime daemon connection is already initialized.");
+    connectionPurpose = opening.purpose;
+    identify(opening.clientInfo);
+    attach(opening.clientInfo, opening.purpose, opening.persistent);
+    return managedLifecycle(options.management, opening.persistent);
   };
 
   const notify = (subscriptionId: string, event: unknown): void => {
@@ -682,20 +783,11 @@ export function createRuntimeDaemonDispatcher(
           && (connectionPurpose !== 'client' || !grantedScopes.has('daemon:admin'))) {
           throw daemonError('unauthorized', 'Retaining a daemon requires a logical client with daemon:admin scope.');
         }
-        principalId = parseRuntimeClientPrincipal(
-          initializeParams?.clientInfo,
-          principalId,
-        );
-        noticeIdentity = parseRuntimeClientNoticeIdentity(initializeParams?.clientInfo, principalId);
-        clientName = parseRuntimeClientName(initializeParams?.clientInfo);
-        clientVersion = parseRuntimeClientVersion(initializeParams?.clientInfo);
+        identify(initializeParams?.clientInfo);
       }
       if (!isInitializeMethod(request.method)) {
         requireRuntimeMethodScope(request.method, grantedScopes, request);
         requirePersistentGrantScope(request, grantedScopes);
-        // The owner holds every power on its own machine and sends a credential with each turn, so only a backend's use is recorded.
-        const trusted = options.role === 'service' ? runtimeTrustedUse(request.method, request.params) : undefined;
-        if (trusted !== undefined) reportHostSecurityEvent({ event: 'trusted_use', actor: securityActor(options, clientName), method: request.method, params: trusted });
         if (!legacyUseReported && connectionPurpose === 'client' && isLegacyProductMethod(request.method)) {
           legacyUseReported = true;
           options.onLegacyProductUse?.({ id: noticeIdentity, ...(clientName !== undefined ? { name: clientName } : {}),
@@ -790,15 +882,10 @@ export function createRuntimeDaemonDispatcher(
         );
       let dispatched: unknown;
       try {
-        const execute = () => sideRequester.run({ principalId, subject }, () => dispatchMutation(request, options, dispatch));
-        const mutation = options.clientLifecycle && CLIENT_WORK.has(request.method)
-          ? options.clientLifecycle.admit(principalId, execute) : execute();
+        const mutation = runHostCall(callContext(), request.method, dispatch);
         dispatched = isRuntimeDaemonDrainingSensitiveMethod(request.method)
           ? await mutation
-          : await raceRuntimeDaemonRequestCancellation(
-              mutation,
-              requestController.signal,
-            );
+          : await raceCancellation(mutation, requestController.signal);
       } catch (error: unknown) {
         for (const subscriptionId of [...inFlight.subscriptionIds]) {
           closeSubscription(subscriptionId);
@@ -817,58 +904,10 @@ export function createRuntimeDaemonDispatcher(
         "internal_error",
       );
       if (isInitializeMethod(request.method)) {
-        if (closed) throw daemonError("read_cancelled", "Runtime daemon connection closed during initialization.");
+        attach(initializeParams?.clientInfo, connectionPurpose, initializeParams?.daemonLifecycle === 'persistent');
         clientCapabilities = parseRuntimeClientCapabilities(
           initializeParams?.capabilities,
         );
-        if (
-          connectionPurpose === "client" &&
-          options.reverseCalls !== false &&
-          options.reverseBridgeHub !== undefined &&
-          options.notify !== undefined
-        ) {
-          reverseBridgeAttachment = options.reverseBridgeHub.attach({
-            principalId,
-            connectionId,
-            ...(parseRuntimeClientInstanceSecret(
-              initializeParams?.clientInfo,
-            ) !== undefined
-              ? {
-                  instanceSecret: parseRuntimeClientInstanceSecret(
-                    initializeParams?.clientInfo,
-                  ),
-                }
-              : {}),
-            notify: options.notify,
-            onReplaced() {
-              close();
-              options.disconnect?.();
-            },
-          });
-          reverseBridge = reverseBridgeAttachment.bridge;
-          privateReverseBridge.close();
-        }
-        if (
-          connectionPurpose !== "probe" &&
-          options.management !== undefined
-        ) {
-          try {
-            options.management.attachClient(
-              runtimeDaemonClientSnapshot(
-                connectionId,
-                principalId,
-                initializeParams?.clientInfo,
-              ),
-              { persistent: initializeParams?.daemonLifecycle === 'persistent', startup: connectionPurpose === 'startup' },
-            );
-            logicalClientAttached = true;
-          } catch (error: unknown) {
-            reverseBridgeAttachment?.close();
-            reverseBridgeAttachment = undefined;
-            throw error;
-          }
-        }
-        initialized = true;
       }
       inFlight.completed = true;
       if (inFlight.subscriptionIds.size === 0) {
@@ -909,49 +948,17 @@ export function createRuntimeDaemonDispatcher(
       logicalClientAttached = false;
     }
   };
-  return { handle, close };
+  return { handle, close, callContext, open };
 }
 
-function raceRuntimeDaemonRequestCancellation<T>(
-  operation: Promise<T>,
-  signal: AbortSignal,
-): Promise<T> {
-  if (signal.aborted) {
-    return Promise.reject(
-      signal.reason ?? daemonError("read_cancelled", "Runtime daemon request cancelled."),
-    );
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => {
-      reject(
-        signal.reason ?? daemonError("read_cancelled", "Runtime daemon request cancelled."),
-      );
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    void operation.then(resolve, reject).finally(() => {
-      signal.removeEventListener("abort", onAbort);
-    });
-  });
-}
-
-async function dispatchMutation(
-  request: RuntimeDaemonRequest,
-  options: RuntimeDaemonDispatcherOptions,
-  dispatch: () => Promise<unknown>,
-): Promise<unknown> {
-  // FEATURE_298 T25 — mutations dispatch directly under their domain rules;
-  // the generic operation envelope and control journal are retired.
-  return options.management !== undefined && isManagedRuntimeMutation(request.method)
-    ? options.management.runMutation(request.method, dispatch)
-    : dispatch();
-}
-
-function isManagedRuntimeMutation(method: RuntimeDaemonMethod): boolean {
-  return (
-    isRuntimeDaemonDrainingSensitiveMethod(method) &&
-    method !== "daemon.stop" &&
-    method !== "runtime.shutdown"
-  );
+/** How a managed Host lives: kept running when it retains itself or a client asked it to. */
+function managedLifecycle(
+  management: RuntimeDaemonDispatcherOptions['management'],
+  persistent: boolean,
+): RuntimeDaemonManagedLifecycle {
+  if (management === undefined) return {};
+  const retention = persistent ? 'explicit' : management.retention;
+  return { daemonLifecycle: retention !== undefined || management.lifecycle === 'persistent' ? 'persistent' : 'interactive', daemonRetention: retention };
 }
 
 function requireRuntimeMethodScope(
@@ -1140,11 +1147,7 @@ async function dispatchRuntimeDaemonRequest(
       );
     case "daemon.stop":
     case "runtime.shutdown":
-      return options.management
-        ? options.management.stop()
-        : options.stop
-          ? options.stop()
-          : runtime.close().then(() => ({ ok: true }));
+      return stopHost(options);
     case "daemon.logs":
       return options.logs ? options.logs() : { entries: [] };
     case "daemon.preflight":
@@ -1208,18 +1211,8 @@ async function dispatchRuntimeDaemonRequest(
         provider: requireStringParam(request.params, "provider"),
         model: optionalStringField(requireRecord(request.params), "model"),
       });
-    case "provider.reasoning.probe": {
-      const params = requireRecord(request.params), binding = optionalRecord(params.credential);
-      const provider = requireStringField(params, 'provider');
-      const operationId = `probe_${randomUUID().replace(/-/g, '')}`;
-      if (binding && binding.mode !== 'scoped') throw daemonError('client_upgrade_required', 'Provider probing requires a scoped v2 credential binding.');
-      const access = binding ? bindTrustedScopedCredentialAccess({ binding,
-        // A catalog maintenance request has an operation-owned scope, not a persisted Session.
-        sessionId: operationId, target: { kind: 'operation', operation: 'provider.reasoning.probe', operationId }, reverseBridge }) : undefined;
-      if (access && !access.allowedProviders.includes(provider)) throw daemonError('credential_unavailable', 'Probe provider is outside the credential binding.');
-      return runtime.catalog.probeReasoningEfforts({ provider, model: optionalStringField(params, 'model'), efforts: requireStringArrayField(params, 'efforts'),
-        ...(binding ? { credential: binding } : {}), ...(access ? { providerCredentialAccess: access } : {}) } as Parameters<KodaXRuntime['catalog']['probeReasoningEfforts']>[0]);
-    }
+    case "provider.reasoning.probe":
+      return probeReasoningEfforts(runtime, reverseBridge, requireRecord(request.params));
     case "provider.capabilities.forget":
       await runtime.catalog.forgetCapabilities({
         provider: optionalStringField(requireRecord(request.params), "provider"),
@@ -1439,14 +1432,11 @@ async function dispatchRuntimeDaemonRequest(
       );
 
     case "agentRegistrations.list":
-      requireAgentRegistrationAdmin(options);
-      requireExternalAgentsEnabled(runtime);
-      return runtime.admin.agentRegistrations.list();
+      return agentRegistrationAdmin(options).list();
     case "agentRegistrations.upsert": {
-      requireAgentRegistrationAdmin(options);
-      requireExternalAgentsEnabled(runtime);
+      const registrations = agentRegistrationAdmin(options);
       const params = requireRecord(request.params);
-      return runtime.admin.agentRegistrations.upsert(
+      return registrations.upsert(
         requireRecord(params.registration) as unknown as Parameters<
           KodaXRuntime["admin"]["agentRegistrations"]["upsert"]
         >[0],
@@ -1458,8 +1448,7 @@ async function dispatchRuntimeDaemonRequest(
       );
     }
     case "agentRegistrations.setEnabled": {
-      requireAgentRegistrationAdmin(options);
-      requireExternalAgentsEnabled(runtime);
+      const registrations = agentRegistrationAdmin(options);
       const params = requireRecord(request.params);
       const claimOwner = optionalStringField(params, "claimOwner");
       if (claimOwner !== undefined && claimOwner.length === 0) {
@@ -1468,7 +1457,7 @@ async function dispatchRuntimeDaemonRequest(
           "Expected non-empty optional string param: claimOwner",
         );
       }
-      return runtime.admin.agentRegistrations.setEnabled(
+      return registrations.setEnabled(
         requireStringField(params, "agentId"),
         requireBooleanField(params, "enabled"),
         {
@@ -1480,11 +1469,10 @@ async function dispatchRuntimeDaemonRequest(
       );
     }
     case "agentRegistrations.remove":
-      requireAgentRegistrationAdmin(options);
-      requireExternalAgentsEnabled(runtime);
       {
+        const registrations = agentRegistrationAdmin(options);
         const params = requireRecord(request.params);
-        return runtime.admin.agentRegistrations.remove(
+        return registrations.remove(
           requireStringField(params, "agentId"),
           {
             expectedConfigurationRevision:
@@ -1528,43 +1516,10 @@ async function dispatchRuntimeDaemonRequest(
         requireStringField(params, "actorPath"),
       );
     }
-    case "agents.spawn": {
-      const params = requireRecord(request.params);
-      const sessionId = requireStringField(params, "sessionId");
-      const actorInput = requireRecord(params.input);
-      const actorKind = optionalStringField(actorInput, "kind") ?? "native";
-      if (actorKind !== 'native' && (optionalRecord(params.authorization)?.tools !== undefined
-        || optionalRecord(params.authorization)?.hostTools !== undefined)) {
-        throw daemonError('invalid_params', 'External Actors cannot bind native tools or a Host Tool runtime.');
-      }
-      // A Session lends its leases to native children only: the others bind no Host tools, and an external one runs on its own credentialRef.
-      const { authorization: actorAuthorization, bridge } = actorKind === 'native'
-        ? await actorLeases(runtime, sessionId, params, options.reverseBridgeHub, reverseBridge)
-        : { authorization: optionalRecord(params.authorization), bridge: reverseBridge };
-      const credentialBinding = optionalRecord(actorAuthorization?.credential ?? params.credential);
-      assertDaemonAgentCredentialBinding(actorKind, credentialBinding);
-      const credentialAccessFactory = bindTrustedAgentCredentialAccessFactory({
-        binding: credentialBinding,
-        sessionId,
-        reverseBridge: bridge,
-      });
-      return runtime.agents.spawn(
-        sessionId,
-        actorInput as unknown as Parameters<
-          KodaXRuntime["agents"]["spawn"]
-        >[1],
-          {
-              ...(credentialAccessFactory === undefined ? {} : { providerCredentialAccessFactory: credentialAccessFactory }),
-              assertAdmission: () => options.clientLifecycle?.assertAdmission(principalId),
-              origin: { principalId, subject, clientName, clientVersion },
-              tools: actorAuthorization?.tools,
-              actorExtensionRuntime: actorToolRuntimeFactory(actorAuthorization, sessionId, bridge),
-              requestId: optionalStringField(params, "requestId"),
-            } as RuntimeAgentOperationOptions & {
-              readonly providerCredentialAccessFactory?: CodingActorCredentialAccessFactory;
-            },
-      );
-    }
+    case "agents.spawn":
+      return spawnActor(options, { principalId, subject, clientName, clientVersion, reverseBridge }, requireRecord(request.params));
+    case "agents.followup":
+      return followupActor(options, { principalId, subject, clientName, clientVersion, reverseBridge }, requireRecord(request.params));
     case "agents.send": {
       const params = requireRecord(request.params);
       const classification = optionalStringField(params, "classification");
@@ -1586,40 +1541,6 @@ async function dispatchRuntimeDaemonRequest(
         optionalStringField(params, "requestId"),
       );
       return { ok: true };
-    }
-    case "agents.followup": {
-      const params = requireRecord(request.params);
-      const expectedRevision = optionalIntegerField(params, "expectedRevision");
-      const sessionId = requireStringField(params, "sessionId");
-      const actorPath = requireStringField(params, "actorPath");
-      const { authorization: actorAuthorization, bridge, lent } = await actorLeases(
-        runtime, sessionId, params, options.reverseBridgeHub, reverseBridge);
-      const credentialBinding = optionalRecord(actorAuthorization?.credential ?? params.credential);
-      const credentialAccessFactory = bindTrustedAgentCredentialAccessFactory({
-        binding: credentialBinding,
-        sessionId,
-        reverseBridge: bridge,
-      });
-      return runtime.agents.followup(
-        sessionId,
-        actorPath,
-        params.resumeCheckpoint === true && params.objective === '' ? '' : requireStringField(params, "objective"),
-        {
-          ...(params.resumeCheckpoint === true ? { resumeCheckpoint: true } : {}),
-          ...(expectedRevision === undefined ? {} : { expectedRevision }),
-          ...(credentialAccessFactory === undefined
-            ? {}
-            : { providerCredentialAccessFactory: credentialAccessFactory }),
-          ...(lent ? { credentialLent: true } : {}),
-          assertAdmission: () => options.clientLifecycle?.assertAdmission(principalId),
-          origin: { principalId, subject, clientName, clientVersion },
-          tools: actorAuthorization?.tools,
-          actorExtensionRuntime: actorToolRuntimeFactory(actorAuthorization, sessionId, bridge),
-          requestId: optionalStringField(params, "requestId"),
-        } as RuntimeAgentFollowupOptions & {
-          readonly providerCredentialAccessFactory?: CodingActorCredentialAccessFactory;
-        },
-      );
     }
     case "agents.interrupt": {
       const params = requireRecord(request.params);
@@ -1949,52 +1870,8 @@ async function dispatchRuntimeDaemonRequest(
       return runtime.sessions.setActiveEntry(
         requireRecord(request.params) as unknown as RuntimeSetActiveEntryInput,
       );
-    case "session.compact": {
-      options.clientLifecycle?.assertAdmission(principalId);
-      const params = requireRecord(request.params);
-      const sessionId = requireStringField(params, 'sessionId');
-      const operationId = `compact_${randomUUID().replace(/-/g, '')}`;
-      const credentialBinding = optionalRecord(params.credential);
-      if (credentialBinding === undefined) {
-        return runtime.sessions.compact(
-          { ...params, operationId, origin: { principalId, subject, clientName, clientVersion } } as unknown as RuntimeCompactSessionInput,
-        );
-      }
-      if (credentialBinding.mode !== "scoped") {
-        throw daemonError(
-          "client_upgrade_required",
-          "Manual compaction requires a scoped v2 credential binding.",
-        );
-      }
-      const compactProvider = optionalStringField(params, "provider");
-      const boundProviders = requireStringArrayField(credentialBinding, "providers");
-      if (compactProvider !== undefined && !boundProviders.includes(compactProvider)) {
-        throw daemonError(
-          "credential_unavailable",
-          "Manual compaction Provider is outside the scoped credential binding.",
-        );
-      }
-      // FEATURE_298 T31 — the credential identity for manual compaction is a
-      // Host-minted short-lived maintenance id, not a client-supplied identity.
-      // Mirrors the daemon-minted trustedRunId precedent on the run path.
-      const providerCredentialAccess = bindTrustedScopedCredentialAccess({
-        binding: credentialBinding,
-        sessionId,
-        target: {
-          kind: "operation",
-          operation: "session.compact",
-          operationId,
-        },
-        reverseBridge,
-      });
-      return runtime.sessions.compact({
-        ...params,
-        sessionId,
-        providerCredentialAccess,
-        operationId,
-        origin: { principalId, subject, clientName, clientVersion },
-      } as unknown as RuntimeCompactSessionInput);
-    }
+    case "session.compact":
+      return compactSession(options, { principalId, subject, clientName, clientVersion, reverseBridge }, requireRecord(request.params));
     case "session.archive":
       await runtime.sessions.archive(
         requireStringParam(request.params, "sessionId"),
@@ -2070,45 +1947,10 @@ async function dispatchRuntimeDaemonRequest(
         requireStringField(params, "inputId"),
       );
     }
-    case "run.recover": {
-      options.clientLifecycle?.assertAdmission(principalId);
-      const params = requireRecord(request.params);
-      const runId = requireStringField(params, 'runId');
-      const status = await runtime.runs.get(runId);
-      if (!sameRequester(status.origin, { principalId, subject })) throw daemonError('permission_denied', 'Generation recovery requires the original principal.');
-      const execution = currentProductExecution();
-      const authorization = execution?.authorization ?? optionalRecord(params.authorization);
-      const bound = await bindTrustedRunInput({ params: { ...params, ...authorization }, profile: execution?.profile,
-        sessionId: status.sessionId, trustedRunId: runId,
-        principalId, subject, clientName, clientVersion, reverseBridge });
-      const handle = await runtime.runs.recover({ ...bound, runId } as Parameters<typeof runtime.runs.recover>[0]);
-      runResults.remember(handle.runId, handle.result);
-      return { runId: handle.runId, sessionId: handle.sessionId, ...(handle.turnId ? { turnId: handle.turnId } : {}) };
-    }
-    case "run.start": {
-      options.clientLifecycle?.assertAdmission(principalId);
-      const params = requireRecord(request.params);
-      const sessionId = requireStringField(params, "sessionId");
-      const trustedRunId = `run_${Date.now().toString(36)}_${randomUUID().replace(/-/g, "").slice(0, 8)}`;
-      const trustedInput = (await bindTrustedRunInput({
-        params,
-        sessionId,
-        trustedRunId,
-        principalId,
-        subject,
-        clientName,
-        clientVersion,
-        reverseBridge,
-      })) as unknown as RuntimeStartRunInput;
-      const handle = await runtime.runs.start(trustedInput);
-      runResults.remember(handle.runId, handle.result);
-      return {
-        runId: handle.runId,
-        sessionId: handle.sessionId,
-        ...(handle.turnId !== undefined ? { turnId: handle.turnId } : {}),
-        ...(handle.warnings !== undefined ? { warnings: handle.warnings } : {}),
-      };
-    }
+    case "run.recover":
+      return recoverRun(options, { principalId, subject, clientName, clientVersion, reverseBridge, runResults }, requireRecord(request.params));
+    case "run.start":
+      return startRun(options, { principalId, subject, clientName, clientVersion, reverseBridge, runResults }, requireRecord(request.params));
     case "run.input.submit": {
       options.clientLifecycle?.assertAdmission(principalId);
       const params = requireRecord(request.params);
@@ -2419,6 +2261,8 @@ async function dispatchRuntimeDaemonRequest(
           requireStringParam(request.params, "subscriptionId"),
         ),
       };
+    case "workflow.start":
+      return startWorkflow(runtime, { principalId, subject, clientName, clientVersion, reverseBridge }, requireRecord(request.params));
     case "workflow.pause":
       return runtime.workflows.pause(
         requireStringParam(request.params, "runId"),
@@ -2433,40 +2277,6 @@ async function dispatchRuntimeDaemonRequest(
         optionalStringField(requireRecord(request.params), "sessionId") === undefined ? undefined
           : { sessionId: requireStringParam(request.params, "sessionId") },
       );
-    case "workflow.start": {
-      // FEATURE_298 T22 — trusted Host-side start: the source is declarative
-      // and resolved/validated inside the runtime, never a prepared module.
-      const params = requireRecord(request.params);
-      const workflowInput: RuntimeWorkflowStartInput = {
-        ...(params.settingsDefaults === 'product' ? { settingsDefaults: 'product' as const } : {}),
-        ...(optionalStringField(params, "sessionId") !== undefined ? { sessionId: optionalStringField(params, "sessionId")! } : {}),
-        ...(optionalStringField(params, "inputId") !== undefined ? { inputId: optionalStringField(params, "inputId")! } : {}),
-        projectRoot: requireStringField(params, "projectRoot"),
-        source: params.source as RuntimeWorkflowStartInput["source"],
-        ...(params.args !== undefined ? { args: params.args } : {}),
-        ...(optionalStringField(params, "provider") !== undefined
-          ? { provider: optionalStringField(params, "provider")! }
-          : {}),
-        ...(optionalStringField(params, "model") !== undefined
-          ? { model: optionalStringField(params, "model")! }
-          : {}),
-        ...(params.metadata !== undefined
-          ? { metadata: params.metadata as RuntimeWorkflowStartInput["metadata"] }
-          : {}),
-      };
-      if (workflowInput.sessionId === undefined) {
-        if (params.credential !== undefined) throw daemonError('invalid_params', 'Workflow credential binding requires an explicit sessionId.');
-        if (workflowInput.inputId !== undefined) throw daemonError('invalid_params', 'A workflow inputId names an input of the explicit sessionId.');
-        return runtime.workflows.start(workflowInput);
-      }
-      const trusted = await bindTrustedRunInput({
-        params: { ...workflowInput, ...(params.credential !== undefined ? { credential: params.credential } : {}) },
-        sessionId: workflowInput.sessionId,
-        trustedRunId: `run_${Date.now().toString(36)}_${randomUUID().replace(/-/g, '').slice(0, 8)}`,
-        principalId, subject, clientName, clientVersion, reverseBridge,
-      });
-      return runtime.workflows.start(trusted as unknown as RuntimeWorkflowStartInput);
-    }
 
     default:
       throw daemonError(
@@ -2475,37 +2285,57 @@ async function dispatchRuntimeDaemonRequest(
       );
   }
   };
-  const authorization = isRecord(request.params) ? optionalRecord(request.params.authorization) : undefined;
-  if (request.method === 'agents.spawn' || request.method === 'agents.followup') {
+  return runProductExecution(options, { principalId, subject, clientName, clientVersion, reverseBridge }, request.method, request.params, dispatch);
+}
+
+/** The Host-wide parts a Product execution needs. */
+export type ProductExecutionHost = Pick<RuntimeDaemonDispatcherOptions, 'runtime' | 'clientLifecycle' | 'reverseBridgeHub'>;
+/** The client a Product execution acts for. */
+export type ProductExecutionClient = Pick<RuntimeDaemonConnectionState,
+  'principalId' | 'subject' | 'clientName' | 'clientVersion' | 'reverseBridge'>;
+
+/**
+ * Runs a request as the Product execution it asks for: a client that asked to
+ * exit starts none, the leases it brings or its Session binds are checked, and
+ * `dispatch` runs with the execution context its Runs bind to. A request that
+ * starts no Product execution and brings no authorization just runs.
+ */
+export async function runProductExecution<T>(
+  host: ProductExecutionHost, client: ProductExecutionClient, method: RuntimeDaemonMethod, rawParams: unknown, dispatch: () => Promise<T>,
+): Promise<T> {
+  const { runtime } = host;
+  const { principalId, subject, clientName, clientVersion, reverseBridge } = client;
+  const authorization = isRecord(rawParams) ? optionalRecord(rawParams.authorization) : undefined;
+  if (method === 'agents.spawn' || method === 'agents.followup') {
     if (authorization?.binding !== undefined || authorization?.businessBinding !== undefined) throw daemonError('invalid_params', 'Independent Actors require their own declarations.');
     if (authorization?.profile !== undefined) throw daemonError('invalid_params', 'Root profiles do not replace independent Actor declarations.');
     if (authorization?.workflowHostPolicy !== undefined) throw daemonError('invalid_params', 'Workflow ceilings bind to Product Runs, not independent Actor admissions.');
-    options.clientLifecycle?.assertAdmission(principalId);
-    const params = requireRecord(request.params);
+    host.clientLifecycle?.assertAdmission(principalId);
+    const params = requireRecord(rawParams);
     if (authorization !== undefined && params.credential !== undefined) throw daemonError('invalid_params', 'Use one Actor authorization binding.');
     return dispatch();
   }
   const productExecution = ['input.submit', 'input.withdraw', 'invocations.executeCommand', 'invocations.startReview',
-    'invocations.startAgentsLean', 'workflow.start', 'run.recover'].includes(request.method);
+    'invocations.startAgentsLean', 'workflow.start', 'run.recover'].includes(method);
   if (authorization === undefined && !productExecution) return dispatch();
-  options.clientLifecycle?.assertAdmission(principalId);
-  const params = requireRecord(request.params);
+  host.clientLifecycle?.assertAdmission(principalId);
+  const params = requireRecord(rawParams);
   if (authorization !== undefined && (params.credential !== undefined || params.hostTools !== undefined)) {
     throw daemonError('invalid_params', 'Use one execution authorization binding.');
   }
-  const requestSessionId = request.method === 'run.recover' ? (await runtime.runs.get(requireStringField(params, 'runId'))).sessionId
+  const requestSessionId = method === 'run.recover' ? (await runtime.runs.get(requireStringField(params, 'runId'))).sessionId
     : optionalStringField(params, 'sessionId');
-  const assertAdmission = () => options.clientLifecycle?.assertAdmission(principalId);
+  const assertAdmission = () => host.clientLifecycle?.assertAdmission(principalId);
   const ownLeases = params.credential !== undefined || params.hostTools !== undefined
     || authorization?.credential !== undefined || authorization?.hostTools !== undefined || authorization?.binding !== undefined;
-  const sessionBinding = request.method === 'input.withdraw' || !requestSessionId ? undefined
-    : await sessionExecution(runtime, requestSessionId, options.reverseBridgeHub, ownLeases);
+  const sessionBinding = method === 'input.withdraw' || !requestSessionId ? undefined
+    : await sessionExecution(runtime, requestSessionId, host.reverseBridgeHub, ownLeases);
   const createContext = (approved: Record<string, unknown> | undefined, intentKey?: string, sessionId = requestSessionId,
     bound = sessionBinding): ProductExecutionContext => {
     const boundLeases = bound?.leases;
     const deferred = optionalRecord(approved?.binding);
     if (deferred !== undefined) {
-      if (!sessionId || !['input.submit', 'run.recover'].includes(request.method)
+      if (!sessionId || !['input.submit', 'run.recover'].includes(method)
         || Object.keys(approved!).some(key => key !== 'binding')) throw daemonError('invalid_params', 'Use a standalone binding reference for Product input or recovery.');
       const leaseId = requireStringField(deferred, 'leaseId');
       const key = JSON.stringify([principalId, sessionId, 'binding', leaseId]);
@@ -2522,8 +2352,8 @@ async function dispatchRuntimeDaemonRequest(
         async bindRun() { throw daemonError('execution_binding_unavailable', 'Execution binding has not been resolved.'); },
       };
     }
-    const credential = optionalRecord(approved?.credential ?? (request.method === 'run.recover' ? params.credential : undefined));
-    const hostTools = optionalRecord(approved?.hostTools ?? (request.method === 'run.recover' ? params.hostTools : undefined));
+    const credential = optionalRecord(approved?.credential ?? (method === 'run.recover' ? params.credential : undefined));
+    const hostTools = optionalRecord(approved?.hostTools ?? (method === 'run.recover' ? params.hostTools : undefined));
     const workflowHostPolicy = optionalRecord(approved?.workflowHostPolicy);
     const requestedProfile = approved?.profile as RuntimeExecutionProfile | undefined;
     const explicitTools = approved?.tools === undefined ? undefined : requireStringArrayField(approved, 'tools');
@@ -2549,9 +2379,9 @@ async function dispatchRuntimeDaemonRequest(
       bindingAvailable: reverseBridge.executionBindings.captureAvailability(),
       authorization: approved as import('../client-host-authorization.js').RuntimeExecutionAuthorization | undefined,
       ...(!approved && !credential && !hostTools ? { defaultForSession: (target: string) => createContext(undefined, undefined, target, {}) } : {}),
-      ...(ownLeases || !sessionId || request.method !== 'input.submit' ? {} : { async refresh() {
+      ...(ownLeases || !sessionId || method !== 'input.submit' ? {} : { async refresh() {
         // A queued input reports any lender that is away the same way, so it stays queued and says why.
-        const now = await sessionExecution(runtime, sessionId, options.reverseBridgeHub, false).catch((error: unknown) => {
+        const now = await sessionExecution(runtime, sessionId, host.reverseBridgeHub, false).catch((error: unknown) => {
           if (isRecord(error) && error.code === 'host_tool_unavailable') {
             throw daemonError('execution_binding_unavailable', String(error.message), { reason: 'lease_holder_away' });
           }
@@ -2574,7 +2404,7 @@ async function dispatchRuntimeDaemonRequest(
     };
   };
   let context = createContext(sessionBinding?.leases === undefined ? authorization : { ...authorization, ...sessionBinding.leases.approved });
-  if (request.method === 'run.recover' && context.resolve !== undefined) {
+  if (method === 'run.recover' && context.resolve !== undefined) {
     const status = await runtime.runs.get(requireStringField(params, 'runId'));
     const original = status.executionBinding;
     context = await context.resolve({ phase: 'recovery', sessionId: status.sessionId, recovery: {
@@ -2591,12 +2421,129 @@ async function dispatchRuntimeDaemonRequest(
   return withProductExecution(context, dispatch);
 }
 
+/** A Run started as this client, its end kept for the client to wait on. */
+export async function startRun(
+  host: ProductExecutionHost, client: ProductExecutionClient & Pick<RuntimeDaemonConnectionState, 'runResults'>, params: Record<string, unknown>,
+): Promise<{ readonly runId: string; readonly sessionId: string; readonly turnId?: string; readonly warnings?: readonly string[] }> {
+  const { runtime } = host;
+  const { principalId, subject, clientName, clientVersion, reverseBridge, runResults } = client;
+  host.clientLifecycle?.assertAdmission(principalId);
+  const sessionId = requireStringField(params, "sessionId");
+  const trustedRunId = `run_${Date.now().toString(36)}_${randomUUID().replace(/-/g, "").slice(0, 8)}`;
+  const trustedInput = (await bindTrustedRunInput({
+    params,
+    sessionId,
+    trustedRunId,
+    principalId,
+    subject,
+    clientName,
+    clientVersion,
+    reverseBridge,
+  })) as unknown as RuntimeStartRunInput;
+  const handle = await runtime.runs.start(trustedInput);
+  runResults.remember(handle.runId, handle.result);
+  return {
+    runId: handle.runId,
+    sessionId: handle.sessionId,
+    ...(handle.turnId !== undefined ? { turnId: handle.turnId } : {}),
+    ...(handle.warnings !== undefined ? { warnings: handle.warnings } : {}),
+  };
+}
+
+/** Takes up a Run that stopped, for the client that started it. */
+export async function recoverRun(
+  host: ProductExecutionHost, client: ProductExecutionClient & Pick<RuntimeDaemonConnectionState, 'runResults'>, params: Record<string, unknown>,
+): Promise<{ readonly runId: string; readonly sessionId: string; readonly turnId?: string }> {
+  const { runtime } = host;
+  const { principalId, subject, clientName, clientVersion, reverseBridge, runResults } = client;
+  host.clientLifecycle?.assertAdmission(principalId);
+  const runId = requireStringField(params, 'runId');
+  const status = await runtime.runs.get(runId);
+  if (!sameRequester(status.origin, { principalId, subject })) throw daemonError('permission_denied', 'Generation recovery requires the original principal.');
+  const execution = currentProductExecution();
+  const authorization = execution?.authorization ?? optionalRecord(params.authorization);
+  const bound = await bindTrustedRunInput({ params: { ...params, ...authorization }, profile: execution?.profile,
+    sessionId: status.sessionId, trustedRunId: runId,
+    principalId, subject, clientName, clientVersion, reverseBridge });
+  const handle = await runtime.runs.recover({ ...bound, runId } as Parameters<typeof runtime.runs.recover>[0]);
+  runResults.remember(handle.runId, handle.result);
+  return { runId: handle.runId, sessionId: handle.sessionId, ...(handle.turnId ? { turnId: handle.turnId } : {}) };
+}
+
+/** Sends the bridge's calls, which have protocol v2's shape, as the v1 notifications a v1 client takes. */
+function v1ReverseCalls(
+  notify: RuntimeDaemonNotificationSink, bridge: () => RuntimeDaemonReverseBridge,
+): RuntimeDaemonReverseCallSink {
+  return call => notify(v1ReverseNotification(call, bridge()));
+}
+
+function v1ReverseNotification(call: RuntimeDaemonReverseCall, bridge: RuntimeDaemonReverseBridge): RuntimeDaemonNotification {
+  if (call.method === 'execution.resolve') return createRuntimeDaemonNotification(call.method, call.params);
+  const { params } = call;
+  if (params.kind === 'host_tool') {
+    const { callId, leaseId, tool, sessionId, runId, input, sideEffect } = params;
+    return createRuntimeDaemonNotification('host_tool.invoke', { invocationId: callId, leaseId, toolName: tool, sessionId, runId, input, sideEffect });
+  }
+  const { callId, leaseId, provider, sessionId, target, purpose } = params;
+  // A version-1 lease takes a request that names only its Run.
+  if (bridge.getCredential(leaseId)?.brokerVersion !== 2) {
+    return createRuntimeDaemonNotification('credential.request', { requestId: callId, leaseId, provider, sessionId, runId: target.runId });
+  }
+  const { credentialContextVersion, rejectedCredentialFingerprint, connectionFingerprint } = params;
+  return createRuntimeDaemonNotification('credential.request', {
+    requestId: callId, leaseId, provider, sessionId, brokerVersion: 2,
+    ...(credentialContextVersion !== undefined ? { credentialContextVersion } : {}),
+    ...(rejectedCredentialFingerprint !== undefined ? { rejectedCredentialFingerprint } : {}),
+    ...(connectionFingerprint !== undefined ? { connectionFingerprint } : {}),
+    target, purpose,
+  });
+}
+
+/** Summarises a Session's conversation for this client, with the key a lease it holds lends when it names one. */
+export async function compactSession(
+  host: Pick<ProductExecutionHost, 'runtime' | 'clientLifecycle'>, client: ProductExecutionClient, params: Record<string, unknown>,
+): Promise<Awaited<ReturnType<KodaXRuntime['sessions']['compact']>>> {
+  const { principalId, subject, clientName, clientVersion, reverseBridge } = client;
+  host.clientLifecycle?.assertAdmission(principalId);
+  const sessionId = requireStringField(params, 'sessionId');
+  // The credential identity of a compaction is a short-lived id the Host mints, as a Run's id is, never one a client names.
+  const operationId = `compact_${randomUUID().replace(/-/g, '')}`;
+  const origin = { principalId, subject, clientName, clientVersion };
+  const binding = optionalRecord(params.credential);
+  if (binding === undefined) return host.runtime.sessions.compact({ ...params, operationId, origin } as unknown as RuntimeCompactSessionInput);
+  if (binding.mode !== 'scoped') throw daemonError('client_upgrade_required', 'Manual compaction requires a scoped v2 credential binding.');
+  const provider = optionalStringField(params, 'provider');
+  if (provider !== undefined && !requireStringArrayField(binding, 'providers').includes(provider)) {
+    throw daemonError('credential_unavailable', 'Manual compaction Provider is outside the scoped credential binding.');
+  }
+  const providerCredentialAccess = bindTrustedScopedCredentialAccess({
+    binding, sessionId, target: { kind: 'operation', operation: 'session.compact', operationId }, reverseBridge,
+  });
+  return host.runtime.sessions.compact({ ...params, sessionId, providerCredentialAccess, operationId, origin } as unknown as RuntimeCompactSessionInput);
+}
+
+/** Asks a provider which reasoning efforts a model takes, with the key a lease of this client lends when it names one. */
+export function probeReasoningEfforts(
+  runtime: KodaXRuntime, reverseBridge: RuntimeDaemonReverseBridge, params: Record<string, unknown>,
+): ReturnType<KodaXRuntime['catalog']['probeReasoningEfforts']> {
+  const binding = optionalRecord(params.credential);
+  const provider = requireStringField(params, 'provider');
+  const operationId = `probe_${randomUUID().replace(/-/g, '')}`;
+  if (binding && binding.mode !== 'scoped') throw daemonError('client_upgrade_required', 'Provider probing requires a scoped v2 credential binding.');
+  const access = binding ? bindTrustedScopedCredentialAccess({ binding,
+    // A catalog maintenance request has an operation-owned scope, not a persisted Session.
+    sessionId: operationId, target: { kind: 'operation', operation: 'provider.reasoning.probe', operationId }, reverseBridge }) : undefined;
+  if (access && !access.allowedProviders.includes(provider)) throw daemonError('credential_unavailable', 'Probe provider is outside the credential binding.');
+  return runtime.catalog.probeReasoningEfforts({ provider, model: optionalStringField(params, 'model'), efforts: requireStringArrayField(params, 'efforts'),
+    ...(binding ? { credential: binding } : {}), ...(access ? { providerCredentialAccess: access } : {}) } as Parameters<KodaXRuntime['catalog']['probeReasoningEfforts']>[0]);
+}
+
 /**
  * Checks that this connection holds the leases a policy binds, and records
  * which client instance that is. Only an instance that can come back may bind,
  * since the binding outlives the connection.
  */
-function bindSessionLeases(policy: unknown, bridge: RuntimeDaemonReverseBridge, holder: string | undefined): unknown {
+export function bindSessionLeases(policy: unknown, bridge: RuntimeDaemonReverseBridge, holder: string | undefined): unknown {
   const leases = isRecord(policy) ? optionalRecord(policy.leases) : undefined;
   if (leases === undefined) return policy;
   if (leases.holder !== undefined) throw daemonError('invalid_params', 'The Host records who holds the leases of a Session.');
@@ -2632,6 +2579,26 @@ async function sessionExecution(
 }
 
 /**
+ * How a Session wake's turn runs on this Host (FEATURE_323): on the leases the
+ * Session binds, through the instance that holds them, as its requester; undefined
+ * when the Session binds none. A holder that is away makes the wake wait for it.
+ */
+export async function sessionWakeExecution(
+  host: ProductExecutionHost, sessionId: string, requester: RuntimeRequester | undefined,
+): Promise<ProductExecutionContext | undefined> {
+  const bound = await sessionExecution(host.runtime, sessionId, host.reverseBridgeHub, false).catch((error: unknown) => {
+    if (isRecord(error) && error.code === 'host_tool_unavailable') {
+      throw daemonError('execution_binding_unavailable', String(error.message), { reason: 'lease_holder_away' });
+    }
+    throw error;
+  });
+  if (bound.leases === undefined) return undefined;
+  // Every wake a Host produces names the turn it came from; one that names nobody acts for the Session.
+  return runProductExecution(host, { principalId: requester?.principalId ?? 'session-wake', subject: requester?.subject,
+    reverseBridge: bound.leases.bridge }, 'input.submit', { sessionId }, async () => currentProductExecution());
+}
+
+/**
  * The leases a Session binds, as the execution authorization of a Run there,
  * and the bridge of the instance that holds them. A Run there brings none of
  * its own. One that needs the key is refused while the holder is away; a tool
@@ -2657,8 +2624,129 @@ function sessionLeaseAuthorization(
   } };
 }
 
+/** Starts a child the client asks for, on the leases it sends or its Session binds. */
+export async function spawnActor(
+  host: ProductExecutionHost, client: ProductExecutionClient, params: Record<string, unknown>,
+): Promise<Awaited<ReturnType<KodaXRuntime['agents']['spawn']>>> {
+  const { runtime } = host;
+  const { principalId, subject, clientName, clientVersion, reverseBridge } = client;
+  const sessionId = requireStringField(params, "sessionId");
+  const actorInput = requireRecord(params.input);
+  const actorKind = optionalStringField(actorInput, "kind") ?? "native";
+  if (actorKind !== 'native' && (optionalRecord(params.authorization)?.tools !== undefined
+    || optionalRecord(params.authorization)?.hostTools !== undefined)) {
+    throw daemonError('invalid_params', 'External Actors cannot bind native tools or a Host Tool runtime.');
+  }
+  // A Session lends its leases to native children only: the others bind no Host tools, and an external one runs on its own credentialRef.
+  const { authorization: actorAuthorization, bridge } = actorKind === 'native'
+    ? await actorLeases(runtime, sessionId, params, host.reverseBridgeHub, reverseBridge)
+    : { authorization: optionalRecord(params.authorization), bridge: reverseBridge };
+  const credentialBinding = optionalRecord(actorAuthorization?.credential ?? params.credential);
+  assertDaemonAgentCredentialBinding(actorKind, credentialBinding);
+  const credentialAccessFactory = bindTrustedAgentCredentialAccessFactory({
+    binding: credentialBinding,
+    sessionId,
+    reverseBridge: bridge,
+  });
+  return runtime.agents.spawn(
+    sessionId,
+    actorInput as unknown as Parameters<KodaXRuntime["agents"]["spawn"]>[1],
+    {
+      ...(credentialAccessFactory === undefined ? {} : { providerCredentialAccessFactory: credentialAccessFactory }),
+      assertAdmission: () => host.clientLifecycle?.assertAdmission(principalId),
+      origin: { principalId, subject, clientName, clientVersion },
+      tools: actorAuthorization?.tools,
+      actorExtensionRuntime: actorToolRuntimeFactory(actorAuthorization, sessionId, bridge),
+      requestId: optionalStringField(params, "requestId"),
+    } as RuntimeAgentOperationOptions & {
+      readonly providerCredentialAccessFactory?: CodingActorCredentialAccessFactory;
+    },
+  );
+}
+
+/** Gives a child a new objective, on the leases the client sends or its Session binds. */
+export async function followupActor(
+  host: ProductExecutionHost, client: ProductExecutionClient, params: Record<string, unknown>,
+): Promise<Awaited<ReturnType<KodaXRuntime['agents']['followup']>>> {
+  const { runtime } = host;
+  const { principalId, subject, clientName, clientVersion, reverseBridge } = client;
+  const expectedRevision = optionalIntegerField(params, "expectedRevision");
+  const sessionId = requireStringField(params, "sessionId");
+  const actorPath = requireStringField(params, "actorPath");
+  const { authorization: actorAuthorization, bridge, lent } = await actorLeases(
+    runtime, sessionId, params, host.reverseBridgeHub, reverseBridge);
+  const credentialBinding = optionalRecord(actorAuthorization?.credential ?? params.credential);
+  const credentialAccessFactory = bindTrustedAgentCredentialAccessFactory({
+    binding: credentialBinding,
+    sessionId,
+    reverseBridge: bridge,
+  });
+  return runtime.agents.followup(
+    sessionId,
+    actorPath,
+    requireStringField(params, "objective"),
+    {
+      ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      ...(credentialAccessFactory === undefined
+        ? {}
+        : { providerCredentialAccessFactory: credentialAccessFactory }),
+      ...(lent ? { credentialLent: true } : {}),
+      assertAdmission: () => host.clientLifecycle?.assertAdmission(principalId),
+      origin: { principalId, subject, clientName, clientVersion },
+      tools: actorAuthorization?.tools,
+      actorExtensionRuntime: actorToolRuntimeFactory(actorAuthorization, sessionId, bridge),
+      requestId: optionalStringField(params, "requestId"),
+    } as RuntimeAgentFollowupOptions & {
+      readonly providerCredentialAccessFactory?: CodingActorCredentialAccessFactory;
+    },
+  );
+}
+
+/** Starts a workflow the client asks for, inside the Session it names. The source is declarative; the runtime resolves and checks it. */
+export async function startWorkflow(
+  runtime: KodaXRuntime, client: ProductExecutionClient, params: Record<string, unknown>,
+): Promise<Awaited<ReturnType<KodaXRuntime['workflows']['start']>>> {
+  const { principalId, subject, clientName, clientVersion, reverseBridge } = client;
+  const workflowInput: RuntimeWorkflowStartInput = {
+    ...(params.settingsDefaults === 'product' ? { settingsDefaults: 'product' as const } : {}),
+    ...(optionalStringField(params, "sessionId") !== undefined ? { sessionId: optionalStringField(params, "sessionId")! } : {}),
+    ...(optionalStringField(params, "inputId") !== undefined ? { inputId: optionalStringField(params, "inputId")! } : {}),
+    projectRoot: requireStringField(params, "projectRoot"),
+    source: params.source as RuntimeWorkflowStartInput["source"],
+    ...(params.args !== undefined ? { args: params.args } : {}),
+    ...(optionalStringField(params, "provider") !== undefined
+      ? { provider: optionalStringField(params, "provider")! }
+      : {}),
+    ...(optionalStringField(params, "model") !== undefined
+      ? { model: optionalStringField(params, "model")! }
+      : {}),
+    ...(params.metadata !== undefined
+      ? { metadata: params.metadata as RuntimeWorkflowStartInput["metadata"] }
+      : {}),
+  };
+  if (workflowInput.sessionId === undefined) {
+    if (params.credential !== undefined) throw daemonError('invalid_params', 'Workflow credential binding requires an explicit sessionId.');
+    if (workflowInput.inputId !== undefined) throw daemonError('invalid_params', 'A workflow inputId names an input of the explicit sessionId.');
+    return runtime.workflows.start(workflowInput);
+  }
+  const trusted = await bindTrustedRunInput({
+    params: { ...workflowInput, ...(params.credential !== undefined ? { credential: params.credential } : {}) },
+    sessionId: workflowInput.sessionId,
+    trustedRunId: `run_${Date.now().toString(36)}_${randomUUID().replace(/-/g, '').slice(0, 8)}`,
+    principalId, subject, clientName, clientVersion, reverseBridge,
+  });
+  return runtime.workflows.start(trusted as unknown as RuntimeWorkflowStartInput);
+}
+
+/** Stops the Host: a managed one once no work would be lost, an embedded one by closing its runtime. */
+export function stopHost(host: Pick<RuntimeDaemonDispatcherOptions, 'management' | 'stop' | 'runtime'>): Promise<unknown> {
+  if (host.management) return host.management.stop();
+  if (host.stop) return Promise.resolve(host.stop());
+  return host.runtime.close().then(() => ({ ok: true }));
+}
+
 /** With a `sessionId`, an Agent query is asked as that Session's children are checked when they start. */
-function sessionAgentContext(runtime: KodaXRuntime, sessionId: unknown): Partial<AgentDispatchContext> {
+export function sessionAgentContext(runtime: KodaXRuntime, sessionId: unknown): Partial<AgentDispatchContext> {
   if (sessionId === undefined) return {};
   if (typeof sessionId !== 'string' || sessionId.length === 0) throw daemonError('invalid_params', 'sessionId must be a non-empty string.');
   return runtime.agents.sessionContext?.(sessionId) ?? { actorId: `runtime:${sessionId}` };
@@ -2909,7 +2997,6 @@ function runtimeDaemonCapabilities(
   delete safeOverrides.productClient;
   delete safeOverrides.productExecutionProfile;
   delete safeOverrides.repoIntelligenceDiagnostics;
-  delete safeOverrides.actorCheckpointRecovery;
   delete safeOverrides.sessionDrafts;
   delete safeOverrides.sessionPromotion;
   delete safeOverrides.productExecutionBinding;
@@ -2936,7 +3023,6 @@ function runtimeDaemonCapabilities(
     productExecutionProfile: { version: 2 },
     ...(isRecord(ownerCapabilities.repoIntelligenceDiagnostics) && ownerCapabilities.repoIntelligenceDiagnostics.version === 1
       ? { repoIntelligenceDiagnostics: { version: 1 } } : {}),
-    actorCheckpointRecovery: { version: 1 },
     permissions: true,
     workflows: true,
     configAdmin: true,
@@ -3213,25 +3299,6 @@ function runtimeImplementsEventCoalescing(runtime: KodaXRuntime): boolean {
     && typeof capability.version === "number"
     && capability.version >= 1
   );
-}
-
-function requireExternalAgentsEnabled(runtime: KodaXRuntime): void {
-  if (runtime.agents.enabled) return;
-  throw daemonError(
-    "method_not_found",
-    "Runtime external agent executor plane is not enabled.",
-  );
-}
-
-function requireAgentRegistrationAdmin(
-  options: RuntimeDaemonDispatcherOptions,
-): void {
-  if (options.allowAgentRegistrationAdmin !== true) {
-    throw daemonError(
-      "permission_denied",
-      "Runtime daemon host denied Agent registration administration.",
-    );
-  }
 }
 
 
@@ -4046,7 +4113,7 @@ function requireIntegerField(
 }
 
 /** Compares in time that does not depend on where the two values differ. */
-function sameSecret(presented: string | undefined, expected: string): boolean {
+export function sameSecret(presented: string | undefined, expected: string): boolean {
   if (presented === undefined) return false;
   const digest = (value: string): Buffer => createHash("sha256").update(value).digest();
   return timingSafeEqual(digest(presented), digest(expected));
@@ -4116,7 +4183,8 @@ function serializeRuntimeDaemonMethodResult(
  * Failures the Runtime names with codes of its own, as the code a client can act on.
  * The Runtime's code travels on in the data: under `conflict` for a conflict, under `reason` for the rest.
  */
-const RUNTIME_FAILURE_CODES: Readonly<Record<
+// Exported for the FEATURE_314 test that the v2 mapping equals mapping through v1.
+export const RUNTIME_FAILURE_CODES: Readonly<Record<
   | Exclude<AgentControlErrorCode, 'permission_denied'> | 'actor_owner_conflict' | 'actor_owner_unknown' | 'session_archived'
   | RuntimeRunLifecycleError['code'] | 'recovery_stalled',
   RuntimeDaemonErrorCode
@@ -4145,7 +4213,8 @@ const RUNTIME_FAILURE_CODES: Readonly<Record<
   message_cycle_detected: 'invalid_params',
 };
 
-function normalizeRuntimeDaemonError(error: unknown): {
+/** Exported for the FEATURE_314 test that the v2 mapping equals mapping through v1. */
+export function normalizeRuntimeDaemonError(error: unknown): {
   readonly code: RuntimeDaemonErrorCode;
   readonly message: string;
   readonly data?: unknown;

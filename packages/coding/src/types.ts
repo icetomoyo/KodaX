@@ -1411,37 +1411,6 @@ export interface KodaXManagedTaskStatusEvent {
   globalWorkBudget?: number;
   budgetUsage?: number;
   budgetApprovalRequired?: boolean;
-  /**
-   * v0.7.38 FEATURE_156 — true while the runner-driven outer loop is
-   * parked in `waitForWakeEvent` (idle-yield from FEATURE_155). The
-   * agent is alive but suspended pending an external wake — typically
-   * a dispatched child task completing, or a user message arriving via
-   * the FEATURE_115 MessageQueue (chat-while-waiting).
-   *
-   * Default (`undefined` / `false`) means "not idle-waiting" — every
-   * pre-FEATURE_156 emit site implicitly sets this. Consumers MUST
-   * branch on `=== true` (not truthy / not undefined) so that
-   * subsequent role-emits with `idleWaiting` unset naturally transition
-   * the UI out of the waiting state.
-   *
-   * Agent-agnostic: today only the Worker can reach an idle-yield
-   * state (the dispatch tool is restricted to Scout/Generator/Worker,
-   * and the `hasEmittedHandoff` gate blocks idle-yield post-handoff so
-   * Evaluator can never park here), but the field carries no
-   * role-specific semantics — `activeWorkerTitle` carries the role
-   * identity for display.
-   */
-  idleWaiting?: boolean;
-  /**
-   * v0.7.38 FEATURE_156 — count of children the agent is actively
-   * waiting on at the idle-yield boundary (`registry.size` snapshot).
-   * Status-bar renders this as "waiting for N children" so the user
-   * can tell how many outstanding pieces of work are pending. 0 with
-   * `idleWaiting=true` is the transitional "background banner queued,
-   * registry already drained" state (fast-child race recovery path,
-   * see FEATURE_155 hotfix follow-up #2) and renders as "idle —   * resuming".
-   */
-  idleWaitingPendingCount?: number;
 }
 
 export interface KodaXVerificationScorecardCriterion {
@@ -1571,6 +1540,12 @@ export interface KodaXSkillScriptRunner {
 
 /** Trusted coding host bridge; lifecycle state remains owned by the Agent controller. */
 export interface KodaXActorHost {
+  /**
+   * Whether a child Agent keeps working after the Run that spawned it ends.
+   * A Host keeps it and delivers its result as a Session wake; without a
+   * Host nothing would deliver it, so spawn_agent waits for the child.
+   */
+  readonly childrenOutliveRun: boolean;
   createWorkflowOwner(parentPath: string, runId: string): Promise<AgentActorClient>;
   workflowOwnerSignal(ownerPath: string): AbortSignal;
   settleWorkflowOwner(
@@ -2161,6 +2136,15 @@ export interface KodaXContextOptions {
    * same repository inherit it.
    */
   repoIntel?: import('./repo-intelligence/engine/supervisor.js').RepoIntelQuery;
+  /**
+   * The Session's background shell commands, owned by a Host that keeps them past this Run.
+   * Child agents of the Session inherit it.
+   */
+  backgroundShells?: import('./tools/background-shells.js').SessionBackgroundShells;
+  /** The Session's schedules, kept by its Host; without it `schedule` and `schedules` are not offered. */
+  schedules?: import('./tools/schedules.js').KodaXSessionSchedules;
+  /** Messages to the other Sessions of its Host; without it `list_sessions` and `send_session_message` are not offered. */
+  sessionMessages?: import('./tools/sessions.js').KodaXSessionMessages;
 }
 
 /**
@@ -3122,6 +3106,15 @@ export interface KodaXToolExecutionContext {
 
   /** The repository index behind `find_symbol` and `file_outline`; without it they are not offered. */
   repoIntel?: import('./repo-intelligence/engine/supervisor.js').RepoIntelQuery;
+
+  /** The Session's background shell commands; without it `background_shells` is not offered and they end with the Run. */
+  backgroundShells?: import('./tools/background-shells.js').SessionBackgroundShells;
+
+  /** The Session's schedules; without them `schedule` and `schedules` are not offered. */
+  schedules?: import('./tools/schedules.js').KodaXSessionSchedules;
+
+  /** Messages to the other Sessions of the Host; without them `list_sessions` and `send_session_message` are not offered. */
+  sessionMessages?: import('./tools/sessions.js').KodaXSessionMessages;
 
   /**
    * FEATURE_177 v0.7.42 — per-task read-file-state cache (anti-loop).

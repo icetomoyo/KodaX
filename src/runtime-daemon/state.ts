@@ -71,6 +71,12 @@ export interface RuntimeDaemonLockOwner {
   readonly pid: number;
   readonly createdAt: string;
   readonly kind?: 'daemon' | 'inline';
+  /**
+   * The program a Host serving only its own process runs in. Such a Host takes
+   * no outside connection, so no one waits for it or attaches to it. Older
+   * launchers ignore the field and wait, as for any live owner.
+   */
+  readonly privateTo?: string;
   /** OS-issued identity used to distinguish a live owner from PID reuse. */
   readonly processStartIdentity?: string;
   /** Linux PID namespace the owner ran in; its PID means nothing in another one. */
@@ -160,9 +166,24 @@ export type RuntimeDaemonHealth =
   | 'unhealthy'
   | 'mismatch';
 
+/** Who answered the authenticated probe, and in which protocol. */
+export interface RuntimeDaemonProbedHost {
+  /** `v1`: a Host from before the v2 protocol, which a v2 client can stop but not use. */
+  readonly protocol: 'v1' | 'v2';
+  /** The v2 revision the probe connection settled on. */
+  readonly revision?: number;
+  readonly id: string;
+  readonly profile: string;
+  readonly version: string;
+  readonly build?: { readonly origin: string; readonly fingerprint: string };
+  /** `explicit` when a client asked the Host to keep running, `service` when it serves others such as A2A. */
+  readonly retention?: 'explicit' | 'service';
+}
+
 export interface RuntimeDaemonHealthObservation {
   readonly state?: RuntimeDaemonState;
-  /** Authenticated probe handshake; lets the SDK gate capabilities before a client attach. */
+  readonly host?: RuntimeDaemonProbedHost;
+  /** The v1 probe handshake, which the v1 launcher reads capabilities from. Removed with v1. */
   readonly initialization?: unknown;
   readonly pidAlive: boolean;
   readonly endpointReachable: boolean;
@@ -298,48 +319,6 @@ export function updateRuntimeOwnerPolicy(
   }
 }
 
-/** Enable daemon ownership, reclaiming only a provably abandoned inline fence. */
-export function enableRuntimeDaemonOwner(paths: RuntimeDaemonPaths): RuntimeOwnerPolicy {
-  ensureRuntimeDaemonDirectories(paths);
-  const coordination = tryAcquireRuntimeOwnerCoordination(paths);
-  if (!coordination) throw new Error('Runtime owner transition is already in progress.');
-  try {
-    const current = readRuntimeOwnerPolicy(paths);
-    if (current.mode === 'daemon') return current;
-    const owner = readRuntimeDaemonLockOwner(paths.lockFile);
-    if (owner === undefined && fs.existsSync(paths.lockFile)) {
-      throw new Error('Cannot enable Runtime daemon ownership because the owner lock is unreadable.');
-    }
-    if (owner !== undefined) {
-      if (owner.kind !== 'inline') {
-        throw new Error(
-          `Cannot enable Runtime daemon ownership while a ${owner.kind ?? 'legacy'} owner lock exists.`,
-        );
-      }
-      const ownerProcessState = runtimeOwnerProcessState(owner);
-      if (ownerProcessState === 'alive') {
-        throw new Error('Cannot enable Runtime daemon ownership while the inline owner is active.');
-      }
-      if (ownerProcessState === 'unknown') {
-        throw new Error(
-          'Cannot enable Runtime daemon ownership because inline owner liveness could not be verified.',
-        );
-      }
-      if (!unlinkRuntimeDaemonLockIfOwned({ file: paths.lockFile, owner })) {
-        throw new Error('Cannot enable Runtime daemon ownership because the inline owner changed.');
-      }
-    }
-    return writeRuntimeOwnerPolicy(
-      paths,
-      'daemon',
-      current.revision,
-      coordination.nonce,
-    );
-  } finally {
-    releaseRuntimeOwnerCoordination(paths, coordination);
-  }
-}
-
 /** One-way product cutover. This cannot discover old private writers without an owner fence. */
 export function prepareRuntimeDaemonOwner(
   paths: RuntimeDaemonPaths,
@@ -410,37 +389,6 @@ export function prepareRuntimeDaemonOwner(
     }
   } finally {
     releaseRuntimeOwnerCoordination(storagePaths, storageCoordination);
-  }
-}
-
-export function acquireRuntimeInlineOwner(
-  paths: RuntimeDaemonPaths,
-  owner: RuntimeDaemonLockOwner,
-  enableRollback = false,
-): RuntimeDaemonLockHandle {
-  ensureRuntimeDaemonDirectories(paths);
-  const coordination = tryAcquireRuntimeOwnerCoordination(paths);
-  if (!coordination) throw new Error('Runtime owner transition is already in progress.');
-  try {
-    const current = readRuntimeOwnerPolicy(paths);
-    if (current.unified) throw new Error('Inline Runtime ownership is retired for this profile.');
-    if (current.mode !== 'inline') {
-      if (!enableRollback) {
-        throw new Error('Coder inline ownership requires explicit enableRollback: true.');
-      }
-      if (fs.existsSync(paths.lockFile)) {
-        throw new Error('Cannot enable inline rollback while a Coder owner lock exists.');
-      }
-      writeRuntimeOwnerPolicy(paths, 'inline', current.revision, coordination.nonce);
-    }
-    if (fs.existsSync(paths.lockFile)) {
-      throw new Error(`Coder profile "${paths.profile}" already has an owner.`);
-    }
-    const lock = tryAcquireRuntimeDaemonLock(paths, owner);
-    if (!lock) throw new Error(`Coder profile "${paths.profile}" already has an owner.`);
-    return lock;
-  } finally {
-    releaseRuntimeOwnerCoordination(paths, coordination);
   }
 }
 
@@ -1554,6 +1502,7 @@ function isRuntimeDaemonLockOwner(value: unknown): value is RuntimeDaemonLockOwn
     && owner.pid > 0
     && typeof owner.createdAt === 'string'
     && (owner.kind === undefined || owner.kind === 'daemon' || owner.kind === 'inline')
+    && (owner.privateTo === undefined || (typeof owner.privateTo === 'string' && owner.privateTo.length > 0))
     && (
       owner.processStartIdentity === undefined
       || (typeof owner.processStartIdentity === 'string' && owner.processStartIdentity.length > 0)

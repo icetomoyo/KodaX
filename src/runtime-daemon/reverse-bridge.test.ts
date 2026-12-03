@@ -4,16 +4,16 @@ import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import type { RuntimeDaemonNotification } from './protocol.js';
 import {
   createRuntimeDaemonReverseBridge,
   createRuntimeDaemonReverseBridgeHub,
+  type RuntimeDaemonReverseCall,
 } from './reverse-bridge.js';
 
 describe('runtime daemon reverse bridge', () => {
   it.each(['revoke', 'detach', 'replace', 'cancel'] as const)('fences stale execution resolutions after %s without borrowing another principal', async action => {
     const hub = createRuntimeDaemonReverseBridgeHub();
-    const notifications: RuntimeDaemonNotification[] = [];
+    const notifications: RuntimeDaemonReverseCall[] = [];
     const identity = { principalId: 'expert-main', instanceSecret: 's'.repeat(32) };
     const first = hub.attach({ ...identity, connectionId: 'first', notify: event => notifications.push(event) });
     const other = hub.attach({ principalId: 'other', instanceSecret: 'o'.repeat(32), connectionId: 'other', notify: () => {} });
@@ -36,8 +36,8 @@ describe('runtime daemon reverse bridge', () => {
   it.each(['operation', 'run'] as const)('rejects stale %s credential replies without detaching the successor', async (kind) => {
     const hub = createRuntimeDaemonReverseBridgeHub();
     const identity = { principalId: 'space', instanceSecret: 's'.repeat(32) };
-    const oldNotifications: RuntimeDaemonNotification[] = [];
-    const newNotifications: RuntimeDaemonNotification[] = [];
+    const oldNotifications: RuntimeDaemonReverseCall[] = [];
+    const newNotifications: RuntimeDaemonReverseCall[] = [];
     const onReplaced = vi.fn();
     const first = hub.attach({ ...identity, connectionId: 'a', onReplaced,
       notify: (notification) => oldNotifications.push(notification) });
@@ -56,11 +56,11 @@ describe('runtime daemon reverse bridge', () => {
       expect(onReplaced).toHaveBeenCalledTimes(1);
       first.close();
       expect(second.bridge.supplyCredential({
-        requestId: readString(oldNotifications[0]?.params, 'requestId'), credential: 'stale',
+        requestId: readString(oldNotifications[0]?.params, 'callId'), credential: 'stale',
       })).toBe(false);
       const acquired = second.bridge.acquireScopedCredential(input);
       expect(second.bridge.supplyCredential({
-        requestId: readString(newNotifications[0]?.params, 'requestId'), credential: 'fresh',
+        requestId: readString(newNotifications[0]?.params, 'callId'), credential: 'fresh',
       })).toBe(true);
       await expect(acquired).resolves.toBe('fresh');
       expect(oldNotifications).toHaveLength(1);
@@ -76,7 +76,7 @@ describe('runtime daemon reverse bridge', () => {
     const stateFile = path.join(root, 'invocations.json');
     try {
       const firstHub = createRuntimeDaemonReverseBridgeHub({ invocationStateFile: stateFile });
-      const notifications: RuntimeDaemonNotification[] = [];
+      const notifications: RuntimeDaemonReverseCall[] = [];
       const first = firstHub.attach({
         principalId: 'space-client',
         connectionId: 'connection-1',
@@ -102,11 +102,11 @@ describe('runtime daemon reverse bridge', () => {
       }) as Array<{ readonly id: string }>;
       if (!descriptor) throw new Error('expected host tool descriptor');
       const execution = runtime.executeCapability('mcp', descriptor.id, {});
-      const invocationId = readString(notifications[0]?.params, 'invocationId');
+      const invocationId = readString(notifications[0]?.params, 'callId');
       expect(first.bridge.getHostToolInvocation(invocationId)).toMatchObject({ state: 'dispatched' });
 
       const recoveredHub = createRuntimeDaemonReverseBridgeHub({ invocationStateFile: stateFile });
-      const recoveredNotifications: RuntimeDaemonNotification[] = [];
+      const recoveredNotifications: RuntimeDaemonReverseCall[] = [];
       const recovered = recoveredHub.attach({
         principalId: 'space-client',
         connectionId: 'connection-2',
@@ -127,7 +127,7 @@ describe('runtime daemon reverse bridge', () => {
 
   it('resumes a prepared host call for the same authenticated stable client', async () => {
     const hub = createRuntimeDaemonReverseBridgeHub();
-    const firstNotifications: RuntimeDaemonNotification[] = [];
+    const firstNotifications: RuntimeDaemonReverseCall[] = [];
     const first = hub.attach({
       principalId: 'space-client',
       connectionId: 'connection-1',
@@ -175,7 +175,7 @@ describe('runtime daemon reverse bridge', () => {
 
     const execution = runtime.executeCapability('mcp', descriptor.id, { title: 'Report' });
     expect(firstNotifications).toEqual([]);
-    const resumedNotifications: RuntimeDaemonNotification[] = [];
+    const resumedNotifications: RuntimeDaemonReverseCall[] = [];
     const resumed = hub.attach({
       principalId: 'space-client',
       connectionId: 'connection-2',
@@ -186,7 +186,7 @@ describe('runtime daemon reverse bridge', () => {
     expect(hub.getRunRequirements('run-space')).toMatchObject({
       hostTools: { leaseId: 'space-tools', state: 'ready' },
     });
-    const invocationId = readString(resumedNotifications[0]?.params, 'invocationId');
+    const invocationId = readString(resumedNotifications[0]?.params, 'callId');
     expect(resumed.bridge.completeHostTool({
       invocationId,
       result: { content: 'artifact-created' },
@@ -211,7 +211,7 @@ describe('runtime daemon reverse bridge', () => {
 
   it('never replays a host call whose dispatch outcome became unknown', async () => {
     const hub = createRuntimeDaemonReverseBridgeHub();
-    const notifications: RuntimeDaemonNotification[] = [];
+    const notifications: RuntimeDaemonReverseCall[] = [];
     const first = hub.attach({
       principalId: 'space-client',
       connectionId: 'connection-1',
@@ -241,7 +241,7 @@ describe('runtime daemon reverse bridge', () => {
 
     first.close();
     await expect(execution).rejects.toMatchObject({ code: 'host_tool_unknown' });
-    const resumedNotifications: RuntimeDaemonNotification[] = [];
+    const resumedNotifications: RuntimeDaemonReverseCall[] = [];
     const resumed = hub.attach({
       principalId: 'space-client',
       connectionId: 'connection-2',
@@ -254,7 +254,7 @@ describe('runtime daemon reverse bridge', () => {
   });
 
   it('delivers scoped credentials in memory and never exposes them in the lease', async () => {
-    const notifications: RuntimeDaemonNotification[] = [];
+    const notifications: RuntimeDaemonReverseCall[] = [];
     const bridge = createRuntimeDaemonReverseBridge((notification) => notifications.push(notification));
     const lease = bridge.registerCredential({
       leaseId: 'credential-space',
@@ -268,8 +268,8 @@ describe('runtime daemon reverse bridge', () => {
       runId: 'run-1',
     });
     const request = notifications[0];
-    expect(request?.method).toBe('credential.request');
-    const requestId = readString(request?.params, 'requestId');
+    expect(request?.method).toBe('lease.request');
+    const requestId = readString(request?.params, 'callId');
     expect(JSON.stringify(lease)).not.toContain('secret-value');
     expect(bridge.supplyCredential({ requestId, credential: 'secret-value' })).toBe(true);
     await expect(acquired).resolves.toBe('secret-value');
@@ -289,7 +289,7 @@ describe('runtime daemon reverse bridge', () => {
   it('does not accept a credential after its lease expires in flight', async () => {
     vi.useFakeTimers();
     try {
-      const notifications: RuntimeDaemonNotification[] = [];
+      const notifications: RuntimeDaemonReverseCall[] = [];
       const bridge = createRuntimeDaemonReverseBridge((notification) => notifications.push(notification));
       bridge.registerCredential({
         leaseId: 'credential-expiring',
@@ -306,7 +306,7 @@ describe('runtime daemon reverse bridge', () => {
         () => undefined,
         (error: unknown) => error,
       );
-      const requestId = readString(notifications[0]?.params, 'requestId');
+      const requestId = readString(notifications[0]?.params, 'callId');
 
       await vi.advanceTimersByTimeAsync(101);
 
@@ -363,7 +363,7 @@ describe('runtime daemon reverse bridge', () => {
   });
 
   it('dispatches v2 credential requests with an operation target and no synthetic run', async () => {
-    const notifications: RuntimeDaemonNotification[] = [];
+    const notifications: RuntimeDaemonReverseCall[] = [];
     const bridge = createRuntimeDaemonReverseBridge((notification) => notifications.push(notification));
     const lease = bridge.registerCredential({
       leaseId: 'credential-operation',
@@ -386,7 +386,7 @@ describe('runtime daemon reverse bridge', () => {
     });
     const request = notifications[0];
     expect(request?.params).toMatchObject({
-      brokerVersion: 2,
+      kind: 'credential',
       leaseId: lease.id,
       provider: 'anthropic',
       sessionId: 'session-1',
@@ -400,7 +400,7 @@ describe('runtime daemon reverse bridge', () => {
     });
     expect(request?.params).not.toHaveProperty('runId');
     expect(bridge.supplyCredential({
-      requestId: readString(request?.params, 'requestId'),
+      requestId: readString(request?.params, 'callId'),
       credential: 'operation-secret',
     })).toBe(true);
     await expect(acquired).resolves.toBe('operation-secret');
@@ -414,7 +414,7 @@ describe('runtime daemon reverse bridge', () => {
   });
 
   it('does not dispatch a credential request for an already-cancelled operation', async () => {
-    const notifications: RuntimeDaemonNotification[] = [];
+    const notifications: RuntimeDaemonReverseCall[] = [];
     const bridge = createRuntimeDaemonReverseBridge((notification) => notifications.push(notification));
     bridge.registerCredential({
       leaseId: 'credential-cancelled-before-acquire',
@@ -441,7 +441,7 @@ describe('runtime daemon reverse bridge', () => {
   });
 
   it('linearizes revocation before a late credential supply', async () => {
-    const notifications: RuntimeDaemonNotification[] = [];
+    const notifications: RuntimeDaemonReverseCall[] = [];
     const bridge = createRuntimeDaemonReverseBridge((notification) => notifications.push(notification));
     bridge.registerCredential({
       leaseId: 'credential-revoked-in-flight',
@@ -457,7 +457,7 @@ describe('runtime daemon reverse bridge', () => {
       () => undefined,
       (error: unknown) => error,
     );
-    const requestId = readString(notifications[0]?.params, 'requestId');
+    const requestId = readString(notifications[0]?.params, 'callId');
 
     expect(bridge.revokeCredential('credential-revoked-in-flight')).toBe(true);
     expect(bridge.supplyCredential({ requestId, credential: 'too-late' })).toBe(false);
@@ -511,7 +511,7 @@ describe('runtime daemon reverse bridge', () => {
   });
 
   it('binds host tools to one run and marks disconnect outcomes unknown', async () => {
-    const notifications: RuntimeDaemonNotification[] = [];
+    const notifications: RuntimeDaemonReverseCall[] = [];
     const bridge = createRuntimeDaemonReverseBridge((notification) => notifications.push(notification));
     bridge.registerHostTools({
       leaseId: 'space-tools',
@@ -533,8 +533,8 @@ describe('runtime daemon reverse bridge', () => {
     if (!descriptor) throw new Error('expected host tool descriptor');
 
     const executed = runtime.executeCapability('mcp', descriptor.id, { title: 'Report' });
-    const invocation = notifications.find((item) => item.method === 'host_tool.invoke');
-    const invocationId = readString(invocation?.params, 'invocationId');
+    const invocation = notifications.find((item) => item.method === 'lease.request');
+    const invocationId = readString(invocation?.params, 'callId');
     expect(() => bridge.completeHostTool({
       invocationId,
       result: {} as never,
@@ -602,7 +602,7 @@ describe('runtime daemon reverse bridge', () => {
   });
 
   it('revokes host tools from runs that already captured the lease binding', async () => {
-    const notifications: RuntimeDaemonNotification[] = [];
+    const notifications: RuntimeDaemonReverseCall[] = [];
     const bridge = createRuntimeDaemonReverseBridge((notification) => notifications.push(notification));
     bridge.registerHostTools({
       leaseId: 'space-tools',

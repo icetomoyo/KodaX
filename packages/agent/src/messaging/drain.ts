@@ -38,8 +38,8 @@ export interface MaybeDrainMidTurnInput {
  * tools the agent invoked in the most recent iteration.
  *
  * FEATURE_273 widens to `'background'` only after `wait_agent`.
- * Otherwise background messages remain for idle-yield or a later
- * explicit wait boundary.
+ * Otherwise background messages remain for a later explicit wait
+ * boundary, or for the Host to deliver once the Run ends.
  */
 export function midTurnDrainPriority(
   lastTurnToolNames: readonly string[],
@@ -107,14 +107,9 @@ export function maybeDrainMidTurn(
  * Enqueue a `task-notification` message destined for the parent / main
  * thread when a backgrounded child task finishes (FEATURE_119 Pattern B).
  *
- * Goes in at `priority: 'background'`. Under FEATURE_155 idle-yield
- * (v0.7.39+), the runner's outer loop drains background priority at
- * the no-tool-calls exit (`waitForWakeEvent` →
- * `composeIdleYieldUserMessage`), so the notification surfaces in
- * the agent's next-turn user message as a `<task-completed
- * task_id="…">…</task-completed>` block. Pre-v0.7.39 a `yield tool`
- * (`await_child_task`) gated mid-turn drain to background priority —
- * that path is gone with the tool.
+ * Goes in at `priority: 'background'`: a running turn reads it after
+ * `wait_agent`; otherwise the Host moves it into the Session's wake inbox
+ * when no Run is active, and a wake turn delivers it.
  *
  * Returns the enqueued message id (matches `MessageQueue.enqueue` contract).
  */

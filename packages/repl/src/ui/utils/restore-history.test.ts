@@ -816,6 +816,19 @@ describe("restore-history / task-completed recovery (GOAL 1)", () => {
     });
     expect(result.map((i) => i.type)).toEqual(["user"]);
   });
+
+  it("headless: shows a Session wake notice as an event, not a user bubble", () => {
+    const notice = '<agent-completed id="w1" path="/root/qa" state="completed">\nchild result\n</agent-completed>';
+    const result = restoreHistoryItemsFromSession({
+      messages: [
+        { role: "user", content: "start a worker" },
+        { role: "assistant", content: "started" },
+        { role: "user", _synthetic: true, _source: "session-wake", content: notice },
+      ],
+    });
+    expect(result.map((i) => i.type)).toEqual(["user", "assistant", "event"]);
+    expect(result.at(-1)).toMatchObject({ type: "event", text: notice });
+  });
 });
 
 describe("trimPersistedUiHistorySnapshot / sidecar items are retained in trim window", () => {

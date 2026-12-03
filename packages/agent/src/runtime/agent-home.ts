@@ -67,10 +67,13 @@ let _programmaticOverride: string | undefined;
  *
  * Substrate consumers (e.g. an agent built on top of `@kodax-ai/agent`)
  * should call this once at process boot, before any subsystem reads
- * the path. Pass `undefined` to reset (used in tests).
+ * the path. Pass `undefined` to reset (used in tests). Returns the override
+ * it replaced, so a caller that sets one for a while can put it back.
  */
-export function setAgentConfigHome(path: string | undefined): void {
+export function setAgentConfigHome(path: string | undefined): string | undefined {
+  const previous = _programmaticOverride;
   _programmaticOverride = path;
+  return previous;
 }
 
 /**

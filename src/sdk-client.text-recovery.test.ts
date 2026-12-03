@@ -1,16 +1,12 @@
-import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { clearRuntimeModelProviders, createCustomProvider, registerCustomProviders, registerModelProvider } from '@kodax-ai/llm';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
 it.each(['current', 'other'] as const)
-('recovery respects %s Session Product input arriving during diagnosis', async queueScope => {
+('recovery respects %s Session input arriving during diagnosis', async queueScope => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-client-text-recovery-'));
   registerCustomProviders([]);
   vi.stubEnv('KODAX_TEXT_RECOVERY_TEST_KEY', 'test-only');
@@ -18,17 +14,7 @@ it.each(['current', 'other'] as const)
     baseUrl: 'https://unused.invalid', apiKeyEnv: 'KODAX_TEXT_RECOVERY_TEST_KEY', imageInput: true };
   const provider = createCustomProvider(providerConfig);
   registerModelProvider(providerConfig.name, () => provider);
-  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: providerConfig.name });
-  const paths = resolveRuntimeDaemonPaths(homeDir);
-  const lock = tryAcquireRuntimeDaemonLock(paths, {
-    runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-  });
-  if (!lock) throw new Error('Could not acquire isolated text recovery Host.');
-  const endpoint = process.platform === 'win32'
-    ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-text-recovery-${randomUUID()}` }
-    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-  const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
+  const runtime = await createKodaXRuntime({ homeDir, defaultProvider: providerConfig.name });
   registerCustomProviders([providerConfig]);
   let releaseOther = () => {};
   const otherGate = new Promise<void>(resolve => { releaseOther = resolve; });
@@ -38,11 +24,11 @@ it.each(['current', 'other'] as const)
   try {
     const imagePath = path.join(homeDir, 'input.png');
     await writeFile(imagePath, await readFile('tests/fixtures/images/valid-png.png'));
-    const session = await client.sessions.create({ projectPath: homeDir });
-    await client.sessions.updateSettings(session.id, { agentMode: 'ama', permissionMode: 'full-access', reasoningMode: 'quick' });
-    const queueSession = queueScope === 'current' ? session : await client.sessions.create({ projectPath: homeDir });
+    const session = await runtime.sessions.create({ projectPath: homeDir });
+    await runtime.sessions.updateSettings(session.id, { agentMode: 'ama', permissionMode: 'full-access', reasoningMode: 'quick' });
+    const queueSession = queueScope === 'current' ? session : await runtime.sessions.create({ projectPath: homeDir });
     if (queueScope === 'other') {
-      await client.sessions.updateSettings(queueSession.id, { permissionMode: 'full-access' });
+      await runtime.sessions.updateSettings(queueSession.id, { permissionMode: 'full-access' });
     }
     let diagnostics = 0;
     let streams = 0;
@@ -61,7 +47,7 @@ it.each(['current', 'other'] as const)
         expect(text).not.toContain('data:image/');
         const attachmentId = text.match(/m\d+\/b\d+(?:\/i\d+)?/)?.[0];
         expect(attachmentId).toBeDefined();
-        expect(await client.inputs.submit({ sessionId: queueSession.id, inputId: 'followup',
+        expect(await runtime.runs.acceptInput({ sessionId: queueSession.id, inputId: 'followup',
           text: 'New intent supersedes the recovery plan.', delivery: 'after_turn' })).toMatchObject({ state: 'queued' });
         return { choices: [{ message: { content: JSON.stringify({ action: 'omit_attachment', attachmentId,
           reason: 'Provider identified the rejected attachment.' }) }, finish_reason: 'stop' }] };
@@ -88,17 +74,17 @@ it.each(['current', 'other'] as const)
       })();
     });
     Reflect.set(provider, '_client', { chat: { completions: { create } } });
-    const seen = await client.inputs.submit({ sessionId: session.id, inputId: 'warmup', text: 'Describe this image.',
+    const seen = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'warmup', text: 'Describe this image.',
       inputArtifacts: [{ kind: 'image', path: imagePath, mediaType: 'image/png' }] });
-    expect((await client.runs.await(seen.runId!)).phase).toBe('completed');
+    expect((await runtime.runs.await(seen.runId!)).phase).toBe('completed');
     if (queueScope === 'other') {
-      await client.inputs.submit({ sessionId: queueSession.id, inputId: 'other-initial', text: 'Hold the unrelated Session.' });
+      await runtime.runs.acceptInput({ sessionId: queueSession.id, inputId: 'other-initial', text: 'Hold the unrelated Session.' });
       await otherEntered;
       expect(otherStarted).toBe(true);
     }
-    const accepted = await client.inputs.submit({ sessionId: session.id, inputId: 'initial', text: 'Look at it again.' });
+    const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'initial', text: 'Look at it again.' });
     expect(accepted.runId).toBeDefined();
-    const settled = await client.runs.await(accepted.runId!);
+    const settled = await runtime.runs.await(accepted.runId!);
     expect(diagnostics).toBe(1);
     if (queueScope === 'current') {
       expect(streams).toBe(1);
@@ -107,8 +93,8 @@ it.each(['current', 'other'] as const)
       expect(streams).toBeGreaterThanOrEqual(2);
       expect(settled.phase).toBe('completed');
     }
-    expect(await client.inputs.read(queueSession.id, 'followup')).toMatchObject({ state: 'queued' });
-    await client.inputs.withdraw(queueSession.id, 'followup');
+    expect(await runtime.runs.getInput(queueSession.id, 'followup')).toMatchObject({ state: 'queued' });
+    await runtime.runs.withdrawInput(queueSession.id, 'followup');
     const transcript = await runtime.sessions.transcript(session.id);
     if (!transcript) throw new Error('Expected retained canonical transcript.');
     const retained = transcript.messages.flatMap(message => Array.isArray(message.content)
@@ -118,8 +104,6 @@ it.each(['current', 'other'] as const)
     expect(await readFile(retained[0]!.path)).toEqual(await readFile(imagePath));
   } finally {
     releaseOther();
-    await client.disconnect();
-    await host.close();
     await runtime.close();
     clearRuntimeModelProviders();
     registerCustomProviders([]);

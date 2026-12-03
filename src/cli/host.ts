@@ -4,11 +4,12 @@ import { randomUUID } from 'node:crypto';
 import fsSync from 'fs';
 import os from 'node:os';
 import path from 'path';
-import { ensureKodaXRuntime } from '../sdk-runtime.js';
+import { launchLocalHost } from '../host-launcher.js';
 import {
   isRuntimeDaemonOwnerPidAlive,
   isRuntimeDaemonPidAlive,
   observeRuntimeDaemonHealth,
+  readLivePrivateHostOwner,
 } from '../runtime-daemon/lifecycle.js';
 import {
   classifyRuntimeDaemonHealth,
@@ -44,6 +45,7 @@ import { version } from '../cli-version.js';
 import { delay, normalizeCliError } from './util.js';
 import { HELP_DAEMON_HOME } from './root.js';
 import { serveDaemonCommand } from './host-serve.js';
+import { serveHostOverStdio } from './host-serve-stdio.js';
 
 function resolveDefaultRuntimeDaemonHomeDir(): string {
   return os.homedir();
@@ -162,24 +164,11 @@ async function printDaemonStatus(input: {
   readonly configHome: string;
   readonly json: boolean;
 }): Promise<void> {
-  const paths = resolveRuntimeDaemonPathsFromConfigHome(
+  const snapshot = await readDaemonStatusSnapshot(resolveRuntimeDaemonPathsFromConfigHome(
     input.configHome,
     input.profile,
-  );
-  const observation = await observeRuntimeDaemonHealth(paths);
-  const health = hostHealthState(classifyRuntimeDaemonHealth(observation), observation.state);
-  const runtimeStatus = await readHostStatusSummary(paths, observation.state, health);
-  const snapshot = {
-    profile: paths.profile,
-    health,
-    state: observation.state ?? null,
-    pidAlive: observation.pidAlive,
-    endpointReachable: observation.endpointReachable,
-    identityMatches: observation.identityMatches,
-    stateFile: paths.stateFile,
-    lockFile: paths.lockFile,
-    ...(runtimeStatus !== null ? { runtime: runtimeStatus } : {}),
-  };
+  ));
+  const { health, runtime: runtimeStatus } = snapshot;
   process.exitCode = HOST_STATUS_EXIT_CODES[health];
   if (input.json) {
     console.log(JSON.stringify(snapshot, null, 2));
@@ -187,6 +176,9 @@ async function printDaemonStatus(input: {
   }
   console.log(chalk.cyan('\nKodaX Host\n'));
   console.log(`Health: ${formatHostHealth(health)}`);
+  if (snapshot.privateHost) {
+    console.log(`Held by a Host that serves only ${snapshot.privateHost.program} (PID ${snapshot.privateHost.pid}).`);
+  }
   if (snapshot.state) {
     console.log(`Host: ${snapshot.state.runtimeId}`);
     console.log(
@@ -208,6 +200,31 @@ async function printDaemonStatus(input: {
   }
   if (HOST_STATUS_EXIT_CODES[health] === 3) console.log('Start it with `kodax host start`.');
   console.log(chalk.dim(`State file: ${snapshot.stateFile}`));
+}
+
+/**
+ * What `kodax host status` reports for one home. A Host serving only its own
+ * program runs but takes no one else, so it reads as unreachable, not stopped.
+ */
+export async function readDaemonStatusSnapshot(paths: RuntimeDaemonPaths) {
+  const observation = await observeRuntimeDaemonHealth(paths);
+  const privateOwner = observation.state === undefined ? readLivePrivateHostOwner(paths) : undefined;
+  const health: HostHealthState = privateOwner !== undefined
+    ? 'unreachable'
+    : hostHealthState(classifyRuntimeDaemonHealth(observation), observation.state);
+  const runtimeStatus = await readHostStatusSummary(paths, observation.state, health);
+  return {
+    profile: paths.profile,
+    health,
+    state: observation.state ?? null,
+    ...(privateOwner !== undefined ? { privateHost: { pid: privateOwner.pid, program: privateOwner.privateTo } } : {}),
+    pidAlive: observation.pidAlive,
+    endpointReachable: observation.endpointReachable,
+    identityMatches: observation.identityMatches,
+    stateFile: paths.stateFile,
+    lockFile: paths.lockFile,
+    ...(runtimeStatus !== null ? { runtime: runtimeStatus } : {}),
+  };
 }
 
 /** The Host's counts over a v2 probe, which neither counts as a client nor keeps an idle Host running. */
@@ -318,29 +335,29 @@ async function getDaemonStartResult(input: {
     : undefined;
   const cancellation = createDaemonStartupCancellation();
   try {
-    const runtime = await ensureKodaXRuntime({
+    const { rpc, profile } = await launchLocalHost({
+      client: { name: 'kodax-daemon-start', version, instanceId: `daemon_start_${randomUUID().replace(/-/g, '')}` },
       // Omitted Home retains the existing KODAX_HOME override for the default location.
-      homeDir: isSameRuntimeDaemonPath(input.configHome, path.join(input.homeDir, '.kodax')) ? input.homeDir : undefined,
+      ...(isSameRuntimeDaemonPath(input.configHome, path.join(input.homeDir, '.kodax')) ? { homeDir: input.homeDir } : {}),
       defaultProvider: input.provider,
       defaultModel: input.model,
-      daemonStartupTimeoutMs: input.timeoutMs,
-      daemonStartupSignal: cancellation.signal,
-      daemonLifecycle: 'persistent',
-      clientInfo: { name: 'kodax-daemon-start', clientType: 'automation' },
+      startupTimeoutMs: input.timeoutMs,
+      signal: cancellation.signal,
+      persistent: true,
     });
+    const runtimeId = rpc.handshake.host.id;
     try {
-      const observation = await observeRuntimeDaemonHealth(
-        resolveRuntimeDaemonPathsFromConfigHome(input.configHome, runtime.identity.profile));
-      if (!observation.state || observation.state.runtimeId !== runtime.identity.runtimeId
+      const observation = await observeRuntimeDaemonHealth(resolveRuntimeDaemonPathsFromConfigHome(input.configHome, profile));
+      if (!observation.state || observation.state.runtimeId !== runtimeId
         || observation.state.status !== 'ready' || !observation.identityMatches) {
         throw new Error('The Host owner changed while startup was being verified. Retry startup.');
       }
       const existingOwner = before.state ?? (beforeOwner?.kind === 'daemon' ? beforeOwner : undefined);
-      return existingOwner?.runtimeId === runtime.identity.runtimeId
+      return existingOwner?.runtimeId === runtimeId
         && existingOwner.pid === observation.state.pid
         ? { started: false, reason: 'already_running', state: observation.state }
         : { started: true, pid: observation.state?.pid ?? null, health: 'ready', state: observation.state };
-    } finally { await runtime.close(); }
+    } finally { rpc.close(); }
   } finally {
     cancellation.close();
   }
@@ -1000,6 +1017,8 @@ function configureHostCommandGroup(daemonCommand: Command, name: string): Comman
         .argParser(parseOptionalNonNegativeInt)
         .hideHelp(),
     )
+    .option('--stdio', 'Serve one client on stdin/stdout, one JSON frame per line, and exit when stdin ends')
+    .addOption(new Option('--held-for <name>').hideHelp())
     .action(
       async (
         localOptions: {
@@ -1011,10 +1030,29 @@ function configureHostCommandGroup(daemonCommand: Command, name: string): Comman
           permissionTimeoutMs?: number;
           userInputTimeoutMs?: number;
           orphanExitMs?: number;
+          stdio?: boolean;
+          heldFor?: string;
         },
         command: Command,
       ) => {
         const options = mergeCommandOptionsWithGlobals(localOptions, command);
+        if (options.stdio === true) {
+          await serveHostOverStdio({
+            configHome: resolveCliRuntimeDaemonLocation(options.home, options.configHome).configHome,
+            ...(options.heldFor !== undefined ? { holder: options.heldFor } : {}),
+            host: {
+              ...(options.provider !== undefined ? { defaultProvider: options.provider } : {}),
+              ...(options.model !== undefined ? { defaultModel: options.model } : {}),
+              ...(options.permissionTimeoutMs !== undefined ? { permissionTimeoutMs: options.permissionTimeoutMs } : {}),
+              ...(options.userInputTimeoutMs !== undefined ? { userInputTimeoutMs: options.userInputTimeoutMs } : {}),
+            },
+            unsupported: [
+              ...(options.sessionsDir !== undefined ? ['--sessions-dir'] : []),
+              ...(options.orphanExitMs !== undefined ? ['--orphan-exit-ms'] : []),
+            ],
+          });
+          return;
+        }
         await serveDaemonCommand({
           profile: RUNTIME_HOST_SLOT,
           ...resolveCliRuntimeDaemonLocation(options.home, options.configHome),

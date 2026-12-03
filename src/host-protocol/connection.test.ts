@@ -11,7 +11,7 @@ import {
   type HostRpcSuccess,
 } from './codec.js';
 import type { HostIncident } from './codec.js';
-import { createHostConnection, type HostAdmission, type HostAdmissionRequest } from './connection.js';
+import { createHostConnection, trustedUse, type HostAdmission, type HostAdmissionRequest } from './connection.js';
 import { HOST_METHODS, hostParams, hostResult, type HostMethodRegistry } from './methods.js';
 
 const METHODS: HostMethodRegistry = {
@@ -453,5 +453,24 @@ describe('host connection requests', () => {
     expect(aborted).toBe(true);
     expect(h.closeAdmission).toHaveBeenCalledTimes(1);
     expect(h.frames).toHaveLength(1);
+  });
+});
+
+describe('trustedUse', () => {
+  it('names the trusted-only params a call sent, never their values', () => {
+    expect(trustedUse(HOST_METHODS['input.submit'], { sessionId: 's', text: 'hi', prompt: { context: [] }, leases: { credential: 'lease-secret' } }))
+      .toEqual(['prompt', 'leases']);
+    expect(trustedUse(HOST_METHODS['session.create'], { requestId: 'r', policy: { tools: ['read'] } })).toEqual(['policy']);
+  });
+
+  it('counts a trusted method sent with no trusted param', () => {
+    expect(trustedUse(HOST_METHODS['lease.register'], { requestId: 'r', kind: 'credential', providers: ['m'] })).toEqual([]);
+  });
+
+  it('finds no trusted use in a call that sent none', () => {
+    expect(trustedUse(HOST_METHODS['session.create'], { requestId: 'r', project: 'app' })).toBeUndefined();
+    expect(trustedUse(HOST_METHODS['input.submit'], { sessionId: 's', text: 'hi' })).toBeUndefined();
+    // A param kept to another plane is not trusted authority.
+    expect(trustedUse(HOST_METHODS['session.list'], { projectRoot: '/repo' })).toBeUndefined();
   });
 });

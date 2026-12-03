@@ -7,7 +7,7 @@ import {
   resolveIntegrationConfigPath,
   writeIntegrationDocument,
   type IntegrationConfigSnapshot,
-} from '@kodax-ai/repl';
+} from '@kodax-ai/repl/headless';
 
 import {
   assertOAuthScopeToken,

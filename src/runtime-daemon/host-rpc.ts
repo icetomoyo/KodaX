@@ -1,35 +1,37 @@
 /**
  * Serves the v2 protocol on the local IPC endpoint and on the network listener.
- * A v2 connection is admitted through the same dispatcher a v1 connection uses,
- * so both protocols share one set of access, admission and lifecycle rules
- * while methods move over.
+ * Each handler calls the Host's engine as its connection. The connection's
+ * state still lives in the dispatcher a v1 connection uses, so both protocols
+ * share one set of admission and lifecycle rules until v1 goes.
  */
 import { isDeepStrictEqual } from 'node:util';
 
 import {
-  emitKodaXDiagnostic, externalAgentControl, type AgentActor, type AgentDetail, type AgentEvent, type AgentFollowupResult, type AgentMailboxMessage,
-  type AgentOutput, type AgentProgressItem, type AgentTreeSnapshot, type AgentTurn, type AgentTurnRef,
+  emitKodaXDiagnostic, externalAgentControl, type AgentActor, type AgentMailboxMessage, type AgentProgressItem, type AgentTurn,
   type AgentPreflightResult, type DispatchableAgentDescriptor, type DispatchableAgentListing,
 } from '@kodax-ai/agent';
 
 import type { HostCloseReason } from '../host-protocol/close.js';
 import type { HostIncident } from '../host-protocol/codec.js';
-import { HostProtocolError, hostRpcNotification, newHostIncident, type HostErrorCode } from '../host-protocol/codec.js';
+import { HostProtocolError, hostRpcNotification, newHostIncident } from '../host-protocol/codec.js';
+import type { HostLeaseRequest } from '../host-protocol/lease.js';
 import type { HostInitializeParams, HostLimits, HostMethodName, HostParams } from '../host-protocol/methods.js';
 import type {
   ClientCommandResult, ClientExecutionFactsPage, ClientExitReceipt, ClientHistoryTurnResolution, ClientHistoryTurnSelector,
-  ClientHistoryTurnTarget, ClientInputAcceptance, ClientInteraction, ClientInteractionResult, ClientItemContent,
+  ClientHistoryTurnTarget, ClientInputAcceptance, ClientInteractionResult, ClientItemContent, ClientItemReadOptions,
   ClientLineageEntry, ClientLineageSummary, ClientProviderRequestFact, ClientSessionGoal, ClientStatisticsService,
-  ClientSubmitInput, ClientToolExecutionFact,
+  ClientInteractionResponse, ClientSessionPolicy, ClientSubmitInput, ClientToolExecutionFact,
 } from '@kodax-ai/coding/client-contract';
 
 import type { McpServerStatus, McpServerToolList } from '@kodax-ai/coding';
 import type {
-  RuntimeCommandInfo, RuntimeCompactSessionResult, RuntimeConfigReloadResult, RuntimeDaemonManagementState, RuntimeEffectiveConfigSnapshot, RuntimeExtensionListResult, RuntimeIdentity, RuntimeIntegrationHealth, RuntimeStatusSnapshot,
-  RuntimeConversationHistoryEntryChunk, RuntimeConversationHistorySlice, RuntimePermissionGrant, RuntimeRunAnswer, RuntimeRunStatus,
+  RuntimeCommandInfo, RuntimeConfigReloadResult, RuntimeEffectiveConfigSnapshot, RuntimeExtensionListResult, RuntimeStatusSnapshot,
+  RuntimeConversationHistoryEntryChunk, RuntimeConversationHistorySlice, RuntimeRunAnswer, RuntimeRunStatus,
   RuntimeSession, RuntimeSessionPromotionResult, RuntimeSessionSettings, RuntimeSessionStatus, RuntimeSessionSummary, RuntimeTranscriptSearchResult,
-  RuntimeMcpValidateResult, RuntimeVersionedValue, RuntimeWorkflowSnapshot, RuntimeWorkflowStartResult, RuntimeWorkflowSummary,
-  KodaXRuntime, RuntimeRunPhase,
+  RuntimeMcpValidateResult, RuntimeVersionedValue,
+  KodaXRuntime, RuntimeRunPhase, RuntimeAppendNoticeInput, RuntimeConversationHistoryPageInput, RuntimeForkSessionInput,
+  RuntimeCreateSessionInput, RuntimeRecoverSessionInput, RuntimeRewindSessionInput, RuntimeSessionFilter, RuntimeSessionSettingsPatch, RuntimeSetActiveEntryInput,
+  RuntimeTranscriptSearchInput, RuntimeRunResult,
 } from '../sdk-runtime.js';
 import type {
   RuntimeCredentialLease, RuntimeHostToolInvocationStatus, RuntimeHostToolLease,
@@ -40,73 +42,30 @@ import type { HostProviderKeys } from './host-provider-keys.js';
 import { contextWaiting } from '../run-waiting.js';
 import { createHostDocumentStreams, type HostDocumentStreams } from './host-document.js';
 import { createNote, forgetNote, getNote, listNotes, updateNote, type HostNoteStores } from './host-notes.js';
-import { boundViewItem } from '../session-view.js';
+import { boundViewItem, type ItemBoundedSessionView } from '../session-view.js';
 import { runtimeAuthorizationSubject, runtimeRoleHasPlane, type RuntimeConnectionRole } from './access.js';
 import {
   createHostViewStreams, parseAttachmentBlobId, toInteraction, toRunWaiting, toSessionResource, toViewItem, toWorkflow, utcMilliseconds,
-  type HostViewStreams,
+  type HostViewStreams, type ObserveView, type SessionWorkflowFeed,
 } from './host-view.js';
+import { isRuntimeDaemonDrainingSensitiveMethod, type RuntimeDaemonMethod } from './protocol.js';
+import type { RuntimeDaemonReverseBridge } from './reverse-bridge.js';
 import {
-  createRuntimeDaemonRequest,
-  type RuntimeDaemonError,
-  type RuntimeDaemonErrorCode,
-  type RuntimeDaemonMethod,
-  type RuntimeDaemonNotification,
-} from './protocol.js';
-import { createRuntimeDaemonDispatcher, type RuntimeDaemonDispatcherOptions } from './server.js';
+  bindSessionLeases, compactSession, createRuntimeDaemonDispatcher, followupActor, probeReasoningEfforts, recoverRun, runProductExecution,
+  sameSecret, sessionAgentContext, spawnActor, startRun, startWorkflow, stopHost,
+  type RuntimeDaemonConnectionState, type RuntimeDaemonDispatcherOptions, type RuntimeDaemonManagedLifecycle, type RuntimeDaemonRunResultStore,
+} from './server.js';
+import { isSideId } from '../side-chat.js';
 import { runtimeConfigRevision } from '../runtime-config-revision.js';
-import { reportHostSecurityEvent } from './security-log.js';
+import { agentRegistrationAdmin } from './agent-registration-admin.js';
+import { raceCancellation, runHostCall } from './connection-steps.js';
+import { hostErrorFromEngine } from './host-errors.js';
+import { reportHostSecurityEvent, type HostSecurityActor } from './security-log.js';
 import type { RuntimeDaemonLogEntry } from './state.js';
 import type { RuntimeDaemonFramePeer } from './transport.js';
 import type { HostWorkspace } from './workspace.js';
 import { listWorkspace, readWorkspaceFile, workspaceGitDiff } from './workspace-files.js';
 import { redactUserMcpConfig, userSettingsRefusal, type HostUserLock } from './user-settings.js';
-
-/** What a v2 client should do about each v1 failure. The v1 code travels on as the `reason`. */
-const V1_ERROR_CODES: Readonly<Record<RuntimeDaemonErrorCode, HostErrorCode>> = {
-  invalid_frame: 'invalid_params',
-  invalid_request: 'invalid_params',
-  invalid_params: 'invalid_params',
-  not_initialized: 'invalid_state',
-  method_not_found: 'method_not_found',
-  client_upgrade_required: 'method_not_found',
-  unauthorized: 'unauthorized',
-  permission_denied: 'forbidden',
-  execution_binding_rejected: 'forbidden',
-  not_found: 'not_found',
-  host_tool_unknown: 'not_found',
-  default_skill_unavailable: 'not_found',
-  conflict: 'conflict',
-  execution_binding_changed: 'conflict',
-  execution_mode_mismatch: 'conflict',
-  session_not_admitted: 'invalid_state',
-  resync_required: 'resync_required',
-  data_changed: 'resync_required',
-  observation_invalidated: 'resync_required',
-  runtime_changed: 'resync_required',
-  overloaded: 'overloaded',
-  credential_unavailable: 'unavailable',
-  host_tool_unavailable: 'unavailable',
-  execution_binding_unavailable: 'unavailable',
-  read_timeout: 'timeout',
-  cancelled: 'cancelled',
-  read_cancelled: 'cancelled',
-  data_corrupt: 'internal',
-  version_incompatible: 'internal',
-  internal_error: 'internal',
-  // Only the v1 transport writes it; v2 answers are not size-checked there.
-  response_too_large: 'internal',
-};
-
-/**
- * Calls the v1 implementation as this connection. Cancelling the v2 request
- * cancels the call; a handler that gives up sooner passes its own `signal`.
- */
-type V1Call = (
-  method: RuntimeDaemonMethod,
-  params?: Readonly<Record<string, unknown>>,
-  signal?: AbortSignal,
-) => Promise<unknown>;
 
 type DeviceMethod = 'device.pair' | 'device.list' | 'device.revoke';
 type ForwardedMethod = Exclude<HostMethodName, 'initialize' | 'ping' | 'request.cancel' | 'auth.renew' | DeviceMethod>;
@@ -132,6 +91,8 @@ interface HostCaller {
   readonly local: boolean;
   /** Whether the connection is an application's backend and not a person at a client. */
   readonly service: boolean;
+  /** Whom the Host's security events name for this connection. */
+  readonly actor: HostSecurityActor;
   readonly workspace?: HostWorkspace;
   readonly blobs?: HostBlobStore;
   /** The note stores the Host's Runs in a project read. */
@@ -143,8 +104,30 @@ interface HostCaller {
   readonly documents: HostDocumentStreams;
   /** Aborted when the client cancels this call or the connection ends. */
   readonly signal: AbortSignal;
+  /**
+   * Calls the Host's engine as this connection's call: as its requester, held
+   * open while it changes state so a stopping Host waits for it, and refused
+   * once the Host drains. A read fails with `cancelled` when the client gives
+   * it up, or once `sooner` aborts. Engine failures arrive as v2 errors. The
+   * effect also gets the connection's client, for the calls that act as it.
+   */
+  readonly engine: <T>(
+    method: RuntimeDaemonMethod,
+    effect: (host: HostEngine, connection: RuntimeDaemonConnectionState) => Promise<T> | T,
+    sooner?: AbortSignal,
+  ) => Promise<T>;
   /** Runs once the answer to this call is on the wire. */
   readonly afterAnswer: (run: () => void) => void;
+}
+
+/** A failure the engine names by a daemon code, mapped to v2 as any engine failure is. */
+function engineFailure(code: string, message: string): Error {
+  return Object.assign(new Error(message), { code });
+}
+
+function statistics(runtime: KodaXRuntime): ClientStatisticsService {
+  if (!runtime.statistics) throw engineFailure('client_upgrade_required', 'Execution facts are unavailable.');
+  return runtime.statistics;
 }
 
 function keptProviderKeys(caller: HostCaller): HostProviderKeys {
@@ -152,48 +135,55 @@ function keptProviderKeys(caller: HostCaller): HostProviderKeys {
   return caller.providerKeys;
 }
 
-/** Answers with what v1 returned. The connection cuts it to the v2 contract, so a handler only reshapes. */
-type V1Handler<Method extends ForwardedMethod> = (
+/** Answers with what the engine returned. The connection cuts it to the v2 contract, so a handler only reshapes. */
+type HostHandler<Method extends ForwardedMethod> = (
   params: HostParams<Method>,
-  v1: V1Call,
   caller: HostCaller,
 ) => Promise<unknown>;
 
 /**
- * How the v1 implementation serves each v2 method. The mapped type makes a new
+ * How the Host serves each v2 method. The mapped type makes a new
  * method a compile error until it is served. The connection itself answers
  * `initialize`, `ping` and `request.cancel`; the peer answers `auth.renew` from
  * the credential it admitted.
  */
-const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } = {
-  'lease.register': async (params, v1) => (
-    { lease: params.kind === 'credential' ? await registerCredential(params, v1) : await registerHostTools(params, v1) }
-  ),
-  'lease.resume': async ({ kind, leaseId }, v1) => {
-    const held = kind === 'credential' ? await heldLease(v1, leaseId) : await heldHostTools(v1, leaseId);
-    if (held === undefined) throw leaseNotFound();
-    return { lease: 'providers' in held ? toLease(held) : toToolLease(held) };
+const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method> } = {
+  'lease.register': async (params, { engine }) => ({
+    lease: params.kind === 'credential'
+      ? await engine('credential.register', (_host, { reverseBridge }) => registerCredential(params, reverseBridge))
+      : await engine('host_tool.register', (_host, { reverseBridge }) => registerHostTools(params, reverseBridge)),
+  }),
+  'lease.resume': async ({ kind, leaseId }, { engine }) => {
+    const lease = kind === 'credential'
+      ? await engine('credential.get', (_host, { reverseBridge }) => mapDefined(heldLease(reverseBridge, leaseId), toLease))
+      // Asking for a tool lease also sends the calls that waited for the client, which is what a client that asks is back for.
+      : await engine('host_tool.get', (_host, { reverseBridge }) => mapDefined(reverseBridge.getHostTools(leaseId), toToolLease));
+    if (lease === undefined) throw leaseNotFound();
+    return { lease };
   },
-  'lease.revoke': async ({ kind, leaseId }, v1) => {
-    await v1(kind === 'credential' ? 'credential.revoke' : 'host_tool.revoke', { leaseId });
+  'lease.revoke': async ({ kind, leaseId }, { engine }) => {
+    await (kind === 'credential'
+      ? engine('credential.revoke', (_host, { reverseBridge }) => reverseBridge.revokeCredential(leaseId))
+      : engine('host_tool.revoke', (_host, { reverseBridge }) => reverseBridge.revokeHostTools(leaseId)));
     return {};
   },
-  'lease.complete': async (params, v1) => {
+  'lease.complete': async (params, { engine }) => {
     const answer = params.kind === 'credential' ? params.credential : params.result;
     if ((answer === undefined) === (params.error === undefined)) {
       throw new HostProtocolError('invalid_params', 'An answer carries the error or what was asked for, and not both.', {
         reason: 'answer_required',
       });
     }
-    const { ok } = await (params.kind === 'credential'
-      ? v1('credential.supply', defined({ requestId: params.callId, credential: params.credential, error: params.error }))
-      : v1('host_tool.complete', defined({ invocationId: params.callId, result: params.result, error: params.error }))) as
-      { readonly ok: boolean };
+    const ok = params.kind === 'credential'
+      ? await engine('credential.supply', (_host, { reverseBridge }) => reverseBridge.supplyCredential(
+        defined({ requestId: params.callId, credential: params.credential, error: params.error })))
+      : await engine('host_tool.complete', (_host, { reverseBridge }) => reverseBridge.completeHostTool(
+        defined({ invocationId: params.callId, result: params.result, error: params.error })));
     return { status: ok ? 'accepted' : 'already_settled' };
   },
-  'lease.call.get': async ({ callId }, v1) => {
-    const call = await v1('host_tool.invocation.get', { invocationId: callId }) as RuntimeHostToolInvocationStatus | null | undefined;
-    if (call == null) {
+  'lease.call.get': async ({ callId }, { engine }) => {
+    const call = await engine('host_tool.invocation.get', (_host, { reverseBridge }) => reverseBridge.getHostToolInvocation(callId));
+    if (call === undefined) {
       throw new HostProtocolError('not_found', 'This client instance has no such tool call.', { reason: 'call_not_found' });
     }
     return { call: {
@@ -202,74 +192,88 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
     } };
   },
 
-  'provider.list': async (_params, v1) => ({ items: await v1('provider.list') }),
-  'provider.reasoning.efforts': async ({ provider, model }, v1) => (
-    { items: await v1('provider.reasoning.efforts', defined({ provider, model })) }
+  'provider.list': async (_params, { engine }) => (
+    { items: await engine('provider.list', ({ runtime }) => runtime.catalog.providers()) }
   ),
-  'command.list': async ({ project, projectRoot }, v1, caller) => {
-    const commands = await v1('command.list', defined({ projectRoot: await catalogProject(caller, project, projectRoot) })) as readonly RuntimeCommandInfo[];
+  'provider.reasoning.efforts': async ({ provider, model }, { engine }) => (
+    { items: await engine('provider.reasoning.efforts', ({ runtime }) => runtime.catalog.reasoningEfforts({ provider, model })) }
+  ),
+  'command.list': async ({ project, projectRoot }, caller) => {
+    const root = await catalogProject(caller, project, projectRoot);
+    const commands = await caller.engine('command.list', ({ runtime }) => runtime.catalog.commands(root));
     return { items: commands.filter(runsThroughHost) };
   },
-  'command.readPrompt': async ({ sessionId, name, args }, v1) => (
-    { prompt: await v1('invocations.readCommandPrompt', defined({ sessionId, name, args })) ?? undefined }
-  ),
-  'skill.list': async ({ project, projectRoot }, v1, caller) => (
-    { items: await v1('skill.list', defined({ projectRoot: await catalogProject(caller, project, projectRoot) })) }
-  ),
-  'skill.get': async ({ name, project, projectRoot }, v1, caller) => ({
-    skill: await v1('skill.describe', defined({ name, projectRoot: await catalogProject(caller, project, projectRoot) }))
-      ?? undefined,
+  'command.readPrompt': async ({ sessionId, name, args }, { engine }) => ({
+    prompt: await engine('invocations.readCommandPrompt', ({ runtime }) => runtime.invocations.readCommandPrompt(
+      { sessionId, name, ...(args !== undefined ? { args } : {}) })) ?? undefined,
   }),
-  'tool.list': async ({ sessionId }, v1) => ({ items: await v1('tool.catalog', { sessionId }) }),
-  'agent.list': async (_params, v1) => ({ items: await v1('agent.list') }),
+  'skill.list': async ({ project, projectRoot }, caller) => {
+    const root = await catalogProject(caller, project, projectRoot);
+    return { items: await caller.engine('skill.list', ({ runtime }) => runtime.catalog.skills(root !== undefined ? { projectRoot: root } : {})) };
+  },
+  'skill.get': async ({ name, project, projectRoot }, caller) => {
+    const root = await catalogProject(caller, project, projectRoot);
+    const skill = await caller.engine('skill.describe', ({ runtime }) => runtime.catalog.describeSkill(
+      { name, ...(root !== undefined ? { projectRoot: root } : {}) }));
+    return { skill: skill ?? undefined };
+  },
+  'tool.list': async ({ sessionId }, { engine }) => ({
+    items: await engine('tool.catalog', ({ runtime }) => {
+      if (!runtime.catalog.executionTools) throw engineFailure('method_not_found', 'Host tool catalog is unavailable.');
+      return runtime.catalog.executionTools(sessionId);
+    }),
+  }),
+  'agent.list': async (_params, { engine }) => ({ items: await engine('agent.list', ({ runtime }) => runtime.catalog.agents()) }),
 
-  'session.list': async ({ project, projectRoot, limit = 50, _meta, ...filter }, v1, caller) => {
+  'session.list': async ({ project, projectRoot, limit = 50, _meta, ...filter }, caller) => {
     const directory = await namedProject(caller, project, projectRoot);
     // One more than asked for tells whether another page follows.
-    const found = await v1('session.list', defined({ ...filter, projectRoot: directory, limit: limit + 1 })) as
-      readonly RuntimeSessionSummary[];
+    const found = await caller.engine('session.list', ({ runtime }) => runtime.sessions.list(
+      defined({ ...filter, projectRoot: directory, limit: limit + 1 }),
+    ));
     const page = found.slice(0, limit);
     return {
       items: await Promise.all(page.map(session => toSession(session, caller))),
       nextCursor: found.length > limit ? page.at(-1)?.cursor : undefined,
     };
   },
-  'session.get': async ({ sessionId }, v1, caller) => {
+  'session.get': async ({ sessionId }, caller) => {
     const [session, status] = await Promise.all([
-      v1('session.load', { sessionId }) as Promise<RuntimeSession>,
-      v1('session.status', { sessionId }) as Promise<RuntimeSessionStatus>,
+      loadSession(caller, sessionId),
+      caller.engine('session.status', ({ runtime }) => runtime.sessions.status(sessionId)),
     ]);
     return { session: await toSession(session, caller), phase: status.phase, runId: status.runId };
   },
-  'session.create': async ({ requestId, project, projectRoot, policy, _meta, ...facts }, v1, caller) => {
+  'session.create': async ({ requestId, project, projectRoot, policy, _meta, ...facts }, caller) => {
     const projectPath = await namedProject(caller, project, projectRoot) ?? await defaultProject(caller);
-    const session = await v1('session.create', defined({
+    // Nobody is assumed to be watching a Session a backend creates, so its Runs do not wait for a person unless it says so.
+    const wanted = caller.service ? { interactions: 'reject', ...policy } : policy;
+    const session = await caller.engine('session.create', ({ runtime }, { reverseBridge, leaseHolder }) => runtime.sessions.create(defined({
       ...facts, projectPath, requestId: `${caller.subject}:${requestId}`,
-      // Nobody is assumed to be watching a Session a backend creates, so its Runs do not wait for a person unless it says so.
-      policy: caller.service ? { interactions: 'reject', ...policy } : policy,
-    })) as RuntimeSession;
+      policy: wanted === undefined ? undefined : bindSessionLeases(wanted, reverseBridge, leaseHolder),
+    }) as RuntimeCreateSessionInput));
     return { session: await toSession(session, caller) };
   },
-  'session.policy.get': async ({ sessionId }, v1) => (
-    { policy: toPolicy((await v1('session.load', { sessionId }) as RuntimeSession).policy) }
-  ),
-  'session.policy.update': async ({ sessionId, policy }, v1, caller) => {
-    const session = await v1('session.policy.update', {
-      sessionId, policy: caller.service ? { interactions: 'reject', ...policy } : policy,
-    }) as RuntimeSession;
+  'session.policy.get': async ({ sessionId }, caller) => ({ policy: toPolicy((await loadSession(caller, sessionId)).policy) }),
+  'session.policy.update': async ({ sessionId, policy }, caller) => {
+    const wanted = caller.service ? { interactions: 'reject', ...policy } : policy;
+    const session = await caller.engine('session.policy.update', async ({ runtime }, { reverseBridge, leaseHolder }) => {
+      await admittedSide(runtime, sessionId);
+      return runtime.sessions.updatePolicy({ sessionId, policy: bindSessionLeases(wanted, reverseBridge, leaseHolder) as ClientSessionPolicy });
+    });
     return { policy: toPolicy(session.policy) };
   },
-  'session.archive': async ({ sessionId }, v1) => {
-    await v1('session.archive', { sessionId });
+  'session.archive': async ({ sessionId }, { engine }) => {
+    await engine('session.archive', ({ runtime }) => runtime.sessions.archive(sessionId));
     return {};
   },
-  'session.unarchive': async ({ sessionId }, v1) => {
-    await v1('session.unarchive', { sessionId });
+  'session.unarchive': async ({ sessionId }, { engine }) => {
+    await engine('session.unarchive', ({ runtime }) => runtime.sessions.unarchive(sessionId));
     return {};
   },
-  'session.delete': async ({ sessionId }, v1) => {
+  'session.delete': async ({ sessionId }, { engine }) => {
     try {
-      await v1('session.delete', { sessionId });
+      await engine('session.delete', ({ runtime }) => runtime.sessions.delete(sessionId));
     } catch (error: unknown) {
       // A repeat of a delete that worked finds nothing left, which is what it asked for.
       if (!(error instanceof HostProtocolError) || error.kodaxCode !== 'not_found') throw error;
@@ -277,23 +281,27 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
     return {};
   },
   // The requestId is not prefixed with the caller: a Session is promoted once, and whoever reaches it may read the result.
-  'session.promote': async ({ requestId, sessionId, ifRevision, tag }, v1, caller) => {
-    const { session } = await v1('session.promote', { sessionId, requestId, expectedRevision: ifRevision, tag }) as
-      RuntimeSessionPromotionResult;
+  'session.promote': async ({ requestId, sessionId, ifRevision, tag }, caller) => {
+    const { session } = await caller.engine('session.promote', ({ runtime }) => runtime.sessions.promote({
+      sessionId, requestId, expectedRevision: ifRevision, tag,
+    }));
     return { session: await toSession(session, caller) };
   },
-  'session.promotion.get': async ({ sessionId, promotionId }, v1, caller) => {
-    const promoted = await v1('session.promotion.read', { sessionId, requestId: promotionId }) as RuntimeSessionPromotionResult | null;
+  'session.promotion.get': async ({ sessionId, promotionId }, caller) => {
+    const promoted = await caller.engine('session.promotion.read', ({ runtime }) => runtime.sessions.readPromotion(sessionId, promotionId));
     if (promoted === null) {
       throw new HostProtocolError('not_found', 'That request did not promote the Session.', { reason: 'promotion_not_found' });
     }
     return { session: await toSession(promoted.session, caller) };
   },
-  'session.compact': async ({ requestId, sessionId, instructions, leases }, v1, caller) => {
-    const result = await v1('session.compact', defined({
-      sessionId, customInstructions: instructions, requestId: `${caller.subject}:${requestId}`,
-      credential: await credentialBinding(v1, leases),
-    })) as RuntimeCompactSessionResult;
+  'session.compact': async ({ requestId, sessionId, instructions, leases }, caller) => {
+    const credential = await credentialBinding(caller, leases);
+    const result = await caller.engine('session.compact', async (host, connection) => {
+      await admittedSide(host.runtime, sessionId);
+      return compactSession(host, connection, defined({
+        sessionId, customInstructions: instructions, requestId: `${caller.subject}:${requestId}`, credential,
+      }));
+    });
     if (result.failed === true) {
       throw new HostProtocolError('unavailable', result.reason ?? 'The conversation could not be summarised.', {
         reason: 'compaction_failed',
@@ -302,8 +310,8 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
     return result;
   },
 
-  'session.lineage.get': async ({ sessionId, limit = 200, cursor }, v1) => {
-    const tree = await v1('session.lineage.get', { sessionId }) as ClientLineageSummary | null;
+  'session.lineage.get': async ({ sessionId, limit = 200, cursor }, { engine }) => {
+    const tree = await readLineage(engine, sessionId);
     const entries = tree?.entries ?? [];
     const start = cursor === undefined ? 0 : entries.findIndex(entry => entry.id === cursor) + 1;
     if (cursor !== undefined && start === 0) {
@@ -318,46 +326,56 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
       activeEntryId: tree?.activeEntryId ?? undefined,
     });
   },
-  'session.lineage.label': async ({ sessionId, entry, label }, v1) => {
-    const before = await v1('session.lineage.get', { sessionId }) as ClientLineageSummary | null;
+  'session.lineage.label': async ({ sessionId, entry, label }, { engine }) => {
+    const before = await readLineage(engine, sessionId);
     const recorded = before === null ? undefined : newestLabelRecord(before.entries, entry);
     // Sent again after it worked: the entry already carries what was asked, so nothing more is recorded.
     if (recorded !== undefined && recorded.label === label?.trim()) return { entry: toTreeEntry(recorded) };
-    const tree = await v1('session.lineage.label', defined({ sessionId, selector: entry, label })) as ClientLineageSummary;
-    // v1 answers with the whole tree. The entry that records the label is its newest.
+    const tree = await engine('session.lineage.label', async ({ runtime }) => {
+      await admitted(runtime, sessionId);
+      return runtime.sessions.labelEntry({ sessionId, selector: entry, ...(label !== undefined ? { label } : {}) });
+    });
+    // The engine answers with the whole tree. The entry that records the label is its newest.
     return { entry: toTreeEntry(tree.entries.at(-1)!) };
   },
-  'session.branch.select': async ({ sessionId, entry, summarize, ifActiveEntryId }, v1, caller) => ({
-    session: await toSession(await v1('session.activeEntry.set', defined({
+  'session.branch.select': async ({ sessionId, entry, summarize, ifActiveEntryId }, caller) => ({
+    // The engine refuses an entry it does not have rather than answering null.
+    session: await toSession(await caller.engine('session.activeEntry.set', async ({ runtime }) => await runtime.sessions.setActiveEntry(defined({
       sessionId, entryId: entry, summarizeCurrentBranch: summarize, expectedHead: ifActiveEntryId,
-    })) as RuntimeSession, caller),
+    })) as RuntimeSession), caller),
   }),
-  'session.notice.append': async ({ requestId, sessionId, text, source }, v1, caller) => {
-    const notice = await v1('session.notice.append', defined({
+  'session.notice.append': async ({ requestId, sessionId, text, source }, caller) => {
+    const notice = await caller.engine('session.notice.append', ({ runtime }) => runtime.sessions.appendNotice(defined({
       sessionId, content: text, source, requestId: `${caller.subject}:${requestId}`,
-    })) as { readonly entryId: string } | null;
-    // v1 answers `null` when the notice did not reach the Session's file.
+    })));
+    // The engine answers `null` when the notice did not reach the Session's file.
     if (notice === null) {
       throw new HostProtocolError('unavailable', 'The notice could not be saved.', { reason: 'notice_not_saved' });
     }
     return { itemId: notice.entryId };
   },
 
-  'session.fork': async ({ requestId, sessionId, turn, before, entry, title }, v1, caller) => {
-    const fork = await v1('session.fork', defined({
-      sessionId, before, title, selector: entry, requestId: `${caller.subject}:${requestId}`,
-      turn: turn === undefined ? undefined : turnTarget(sessionId, turn),
-    })) as RuntimeSession | null;
-    // v1 answers `null` when the turn is no longer where the conversation says it ends.
+  'session.fork': async ({ requestId, sessionId, turn, before, entry, title }, caller) => {
+    const fork = await caller.engine('session.fork', async ({ runtime }) => {
+      await admitted(runtime, sessionId);
+      return runtime.sessions.fork(defined({
+        sessionId, before, title, selector: entry, requestId: `${caller.subject}:${requestId}`,
+        turn: turn === undefined ? undefined : turnTarget(sessionId, turn),
+      }));
+    });
+    // The engine answers `null` when the turn is no longer where the conversation says it ends.
     if (fork === null) throw turnGone();
     return { session: await toSession(fork, caller) };
   },
-  'session.recover': async ({ requestId, sessionId, title, reason }, v1, caller) => ({
-    session: await toSession(await v1('session.recover', defined({
-      sessionId, title, reason, requestId: `${caller.subject}:${requestId}`,
-    })) as RuntimeSession, caller),
+  'session.recover': async ({ requestId, sessionId, title, reason }, caller) => ({
+    session: await toSession(await caller.engine('session.recover', async ({ runtime }) => {
+      await admitted(runtime, sessionId);
+      return runtime.sessions.recover(defined({
+        sessionId, title, reason, requestId: `${caller.subject}:${requestId}`,
+      }));
+    }), caller),
   }),
-  'session.rewind': async ({ sessionId, turn, entry, ifActiveEntryId }, v1, caller) => {
+  'session.rewind': async ({ sessionId, turn, entry, ifActiveEntryId }, caller) => {
     // A rewind without a place to go back to would go back further each time it is sent again, so v2 has none.
     if ((turn === undefined) === (entry === undefined)) {
       throw new HostProtocolError('invalid_params', 'Send the turn or the entry to go back to, and only one of them.');
@@ -366,28 +384,30 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
       throw new HostProtocolError('invalid_params', 'An entry is sent with ifActiveEntryId, and a turn without it.');
     }
     const target = turn === undefined ? undefined : turnTarget(sessionId, turn);
-    const tree = await v1('session.lineage.get', { sessionId }) as ClientLineageSummary | null;
+    const tree = await readLineage(caller.engine, sessionId);
     // The conversation already ends there: this is a repeat, or there was nothing to take back.
     if (tree?.activeEntryId != null && tree.activeEntryId === (target?.historyBoundary.entryId ?? entry)) {
-      return { session: await toSession(await v1('session.load', { sessionId }) as RuntimeSession, caller) };
+      return { session: await toSession(await loadSession(caller, sessionId), caller) };
     }
-    const session = await v1('session.rewind', defined({
-      sessionId, contractVersion: 2, turn: target, selector: entry, expectedHead: ifActiveEntryId,
-    })) as RuntimeSession | null;
+    const session = await caller.engine('session.rewind', ({ runtime }) => runtime.sessions.rewind(defined({
+      sessionId, turn: target, selector: entry, expectedHead: ifActiveEntryId,
+    })));
     if (session === null) {
       if (target !== undefined) throw turnGone();
       throw new HostProtocolError('conflict', 'No entry of the tree matches.', { reason: 'entry_not_found' });
     }
     return { session: await toSession(session, caller) };
   },
-  'session.side.open': async ({ sessionId }, v1, caller) => (
-    // v1 keeps one side chat for each branch and each requester, so it needs no `requestId` to answer a repeat.
-    { session: await toSession(await v1('session.side.open', { sessionId }) as RuntimeSession, caller) }
-  ),
+  'session.side.open': async ({ sessionId }, caller) => ({
+    // The engine keeps one side chat for each branch and each requester, so it needs no `requestId` to answer a repeat.
+    session: await toSession(await caller.engine('session.side.open', async ({ runtime }) => {
+      await admitted(runtime, sessionId);
+      return runtime.sessions.openSide(sessionId);
+    }), caller),
+  }),
 
-  'stats.get': async ({ sessionId }, v1) => {
-    const { contexts, ...stats } = await v1('session.facts.read', { sessionId }) as
-      Awaited<ReturnType<ClientStatisticsService['read']>>;
+  'stats.get': async ({ sessionId }, { engine }) => {
+    const { contexts, ...stats } = await engine('session.facts.read', ({ runtime }) => statistics(runtime).read(sessionId));
     return {
       stats: {
         ...stats,
@@ -395,19 +415,18 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
       },
     };
   },
-  'stats.requests': async ({ sessionId, limit, cursor }, v1) => {
-    const page = await v1('session.facts.requests', defined({ sessionId, limit, cursor })) as
-      ClientExecutionFactsPage<ClientProviderRequestFact>;
+  'stats.requests': async ({ sessionId, limit, cursor }, { engine }) => {
+    const page = await engine('session.facts.requests', ({ runtime }) => statistics(runtime).readRequests(sessionId, { cursor, limit }));
     return { ...page, items: page.items.map(toRequestStats) };
   },
-  'stats.tools': async ({ sessionId, limit, cursor }, v1) => {
-    const page = await v1('session.facts.tools', defined({ sessionId, limit, cursor })) as
-      ClientExecutionFactsPage<ClientToolExecutionFact>;
+  'stats.tools': async ({ sessionId, limit, cursor }, { engine }) => {
+    const page = await engine('session.facts.tools', ({ runtime }) => statistics(runtime).readTools(sessionId, { cursor, limit }));
     return { ...page, items: page.items.map(({ updatedAt, ...tool }) => ({ ...tool, updatedAt: utcMilliseconds(updatedAt) })) };
   },
 
-  'actor.tree': async ({ sessionId }, v1) => {
-    const { actors, rootPath: _root, admissionRevision: _admission, ...tree } = await v1('agents.tree', { sessionId }) as AgentTreeSnapshot;
+  'actor.tree': async ({ sessionId }, { engine }) => {
+    const { actors, rootPath: _root, admissionRevision: _admission, ...tree } = await sessionAgents(engine, 'agents.tree', sessionId,
+      agents => agents.tree(sessionId));
     return {
       ...tree,
       items: actors.map(({ latestTurn, ...actor }) => ({
@@ -416,60 +435,64 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
       })),
     };
   },
-  'actor.get': async ({ sessionId, actorPath }, v1) => {
-    const { actor, turns, mailbox } = await v1('agents.detail', { sessionId, actorPath }) as AgentDetail;
+  'actor.get': async ({ sessionId, actorPath }, { engine }) => {
+    const { actor, turns, mailbox } = await sessionAgents(engine, 'agents.detail', sessionId, agents => agents.detail(sessionId, actorPath));
     return { actor: toActor(actor), turns: turns.map(toTurn), mailbox: mailbox.map(toMessage) };
   },
-  'actor.output': async ({ sessionId, actorPath, turnId }, v1) => {
-    const output = await v1('agents.output', defined({ sessionId, actorPath, turnId })) as AgentOutput;
+  'actor.output': async ({ sessionId, actorPath, turnId }, { engine }) => {
+    const output = await sessionAgents(engine, 'agents.output', sessionId, agents => agents.output(sessionId, actorPath, turnId));
     return { ...output, progress: output.progress.map(toProgress) };
   },
-  'actor.wait': async ({ sessionId, afterSequence, timeoutMs = RUN_WAIT_MS }, v1, caller) => {
-    const event = await v1('agents.wait', defined({ sessionId, afterSequence, timeoutMs })) as AgentEvent | null | undefined;
-    // v1 answers empty when the wait is given up, the same as when nothing happened.
-    if (caller.signal.aborted) throw new HostProtocolError('cancelled', 'The request was cancelled.');
+  'actor.wait': async ({ sessionId, afterSequence, timeoutMs = RUN_WAIT_MS }, { engine, signal }) => {
+    const event = await sessionAgents(engine, 'agents.wait', sessionId, agents => agents.wait(sessionId, afterSequence, timeoutMs, { signal }));
+    // The engine answers empty when the wait is given up, the same as when nothing happened.
+    if (signal.aborted) throw new HostProtocolError('cancelled', 'The request was cancelled.');
     if (!event) return {};
     return { event: { ...event, createdAt: utcMilliseconds(event.createdAt), progress: event.progress && toProgress(event.progress) } };
   },
-  'actor.send': async ({ requestId, sessionId, actorPath, text, classification }, v1, caller) => {
+  'actor.send': async ({ requestId, sessionId, actorPath, text, classification }, { engine, subject }) => {
     // The actor keeps the request's name with the message, so a repeat finds the delivery it made.
-    await v1('agents.send', defined({
-      sessionId, actorPath, content: text, classification, requestId: `${caller.subject}:${requestId}`,
-    }));
+    await sessionAgents(engine, 'agents.send', sessionId, agents => agents.send(sessionId, actorPath, text, classification, `${subject}:${requestId}`));
     return {};
   },
-  'actor.agents': async ({ sessionId, readOnly = true }, v1) => {
-    // Loading the Session refuses one the caller may not reach.
-    await v1('session.load', { sessionId });
-    const listings = await v1('agents.listDispatchable', { sessionId, readOnly, includeUnavailable: true }) as
-      readonly DispatchableAgentListing[];
+  'actor.agents': async ({ sessionId, readOnly = true }, { engine }) => {
+    const listings = await engine('agents.listDispatchable', async ({ runtime }) => {
+      // Loading the Session refuses one the caller may not reach.
+      await runtime.sessions.load(sessionId);
+      return runtime.agents.listDispatchable({ readOnly, ...sessionAgentContext(runtime, sessionId) } as
+        Parameters<KodaXRuntime['agents']['listDispatchable']>[0], { includeUnavailable: true });
+    });
     return { items: listings.filter(({ descriptor }) => descriptor.origin === 'external').map(toExternalAgent) };
   },
-  'actor.spawn': async (params, v1, caller) => {
-    if (params.agent !== undefined) return spawnExternalActor({ ...params, agent: params.agent }, v1, caller);
+  'actor.spawn': async (params, caller) => {
+    if (params.agent !== undefined) return spawnExternalActor({ ...params, agent: params.agent }, caller);
     const { requestId, sessionId, taskName, objective, forkTurns, capabilities, leases } = params;
     // The turn keeps the request's name, so a repeat finds the child the first one started.
-    const { actorPath, turnId } = await v1('agents.spawn', defined({
+    const { actorPath, turnId } = await startActor(caller, defined({
       sessionId, input: defined({ taskName, objective, forkTurns, capabilities }),
-      requestId: `${caller.subject}:${requestId}`, authorization: await leaseAuthorization(v1, leases),
-    })) as AgentTurnRef;
+      requestId: `${caller.subject}:${requestId}`, authorization: await leaseAuthorization(caller, leases),
+    }));
     return { actorPath, turnId };
   },
-  'actor.followup': async ({ requestId, sessionId, actorPath, objective, ifRevision, leases }, v1, caller) => {
-    const { delivery, turn } = await v1('agents.followup', defined({
+  'actor.followup': async ({ requestId, sessionId, actorPath, objective, ifRevision, leases }, caller) => {
+    const followup = defined({
       sessionId, actorPath, objective, expectedRevision: ifRevision,
-      requestId: `${caller.subject}:${requestId}`, authorization: await leaseAuthorization(v1, leases),
-    })) as AgentFollowupResult;
+      requestId: `${caller.subject}:${requestId}`, authorization: await leaseAuthorization(caller, leases),
+    });
+    const { delivery, turn } = await productExecution(caller, 'agents.followup', followup, async (host, connection) => {
+      await admittedSide(host.runtime, sessionId);
+      return followupActor(host, connection, followup);
+    });
     return { delivery, turnId: turn.turnId };
   },
-  'actor.interrupt': async ({ sessionId, actorPath, turnId, reason }, v1) => {
+  'actor.interrupt': async ({ sessionId, actorPath, turnId, reason }, { engine }) => {
     // Naming the turn makes a repeat harmless: once that turn ended, the actor is left as it is.
-    await v1('agents.interrupt', defined({ sessionId, actorPath, turnId, reason }));
+    await sessionAgents(engine, 'agents.interrupt', sessionId, agents => agents.interrupt(sessionId, actorPath, reason, turnId));
     return {};
   },
 
-  'workflow.list': async ({ sessionId, activeOnly, limit = 50, cursor }, v1) => {
-    const workflows = [...await v1('workflow.list', defined({ sessionId, activeOnly })) as readonly RuntimeWorkflowSummary[]]
+  'workflow.list': async ({ sessionId, activeOnly, limit = 50, cursor }, { engine }) => {
+    const workflows = [...await sessionWorkflows(engine, 'workflow.list', sessionId, flows => flows.list(defined({ sessionId, activeOnly })))]
       .sort((left, right) => right.startedAt - left.startedAt);
     const from = cursor === undefined ? 0 : workflows.findIndex(workflow => workflow.runId === cursor) + 1;
     if (cursor !== undefined && from === 0) {
@@ -478,10 +501,10 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
     const page = workflows.slice(from, from + limit);
     return { items: page.map(toWorkflow), nextCursor: from + limit < workflows.length ? page.at(-1)?.runId : undefined };
   },
-  'workflow.get': async ({ sessionId, workflowId }, v1) => ({ workflow: await sessionWorkflow(v1, sessionId, workflowId) }),
-  'workflow.start': async ({ requestId, sessionId, name, request, script, args, provider, model, leases }, v1) => {
+  'workflow.get': async ({ sessionId, workflowId }, { engine }) => ({ workflow: await sessionWorkflow(engine, sessionId, workflowId) }),
+  'workflow.start': async ({ requestId, sessionId, name, request, script, args, provider, model, leases }, caller) => {
     const source = workflowSource(name, request, script);
-    const session = await v1('session.load', { sessionId }) as RuntimeSession;
+    const session = await loadSession(caller, sessionId);
     const projectRoot = session.workspaceRoot ?? session.gitRoot;
     if (projectRoot === undefined) {
       throw new HostProtocolError('invalid_state', 'The Session works in no project, so a workflow has nowhere to run.', {
@@ -489,84 +512,93 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
       });
     }
     // The request names the start as an input of the Session, so a repeat finds the Run the first one began.
-    const started = await v1('workflow.start', defined({
+    const start = defined({
       sessionId, inputId: requestId, projectRoot, source, args, provider, model, settingsDefaults: 'product',
-      authorization: await leaseAuthorization(v1, leases),
-    })) as RuntimeWorkflowStartResult;
+      authorization: await leaseAuthorization(caller, leases),
+    });
+    const started = await productExecution(caller, 'workflow.start', start, (host, connection) => startWorkflow(host.runtime, connection, start));
     if (started.kind === 'declined') {
       throw new HostProtocolError('invalid_params', started.reason, { reason: 'workflow_declined' });
     }
     return { workflowId: started.runId, runId: started.runId };
   },
-  'workflow.pause': async ({ sessionId, workflowId }, v1) => {
-    await sessionWorkflow(v1, sessionId, workflowId);
-    if (await v1('workflow.pause', { runId: workflowId }) !== true) await settledAs(v1, sessionId, workflowId, 'paused');
+  'workflow.pause': async ({ sessionId, workflowId }, { engine }) => {
+    await sessionWorkflow(engine, sessionId, workflowId);
+    if (!await engine('workflow.pause', ({ runtime }) => runtime.workflows.pause(workflowId))) {
+      await settledAs(engine, sessionId, workflowId, 'paused');
+    }
     return {};
   },
-  'workflow.resume': async ({ sessionId, workflowId }, v1) => {
-    await sessionWorkflow(v1, sessionId, workflowId);
-    if (await v1('workflow.resume', { runId: workflowId }) !== true) await settledAs(v1, sessionId, workflowId, 'running');
+  'workflow.resume': async ({ sessionId, workflowId }, { engine }) => {
+    await sessionWorkflow(engine, sessionId, workflowId);
+    if (!await engine('workflow.resume', ({ runtime }) => runtime.workflows.resume(workflowId))) {
+      await settledAs(engine, sessionId, workflowId, 'running');
+    }
     return {};
   },
-  'workflow.stop': async ({ sessionId, workflowId }, v1) => {
-    await sessionWorkflow(v1, sessionId, workflowId);
-    // v1 answers false for a workflow that ended or was already asked to stop: either way there is nothing more to do.
-    await v1('workflow.stop', { runId: workflowId, sessionId });
+  'workflow.stop': async ({ sessionId, workflowId }, { engine }) => {
+    await sessionWorkflow(engine, sessionId, workflowId);
+    // The engine answers false for a workflow that ended or was already asked to stop: either way there is nothing more to do.
+    await engine('workflow.stop', ({ runtime }) => runtime.workflows.stop(workflowId, { sessionId }));
     return {};
   },
 
-  'session.goal.get': async ({ sessionId }, v1) => toGoalAnswer(await v1('session.goal.get', { sessionId })),
-  'session.goal.create': async ({ sessionId, objective, tokenBudget }, v1) => holdsAlready(
-    v1('session.goal.create', defined({ sessionId, objective, tokenBudget })).then(toGoalAnswer), v1, sessionId,
+  'session.goal.get': async ({ sessionId }, { engine }) => toGoalAnswer(await readGoal(engine, sessionId)),
+  'session.goal.create': async ({ sessionId, objective, tokenBudget }, { engine }) => holdsAlready(
+    goalChange(engine, 'session.goal.create', sessionId, sessions => sessions.createGoal({
+      sessionId, objective, ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+    })).then(toGoalAnswer), engine, sessionId,
     goal => goal !== null && goal.status !== 'complete'
       && goal.objective === objective.trim() && goal.tokenBudget === (tokenBudget ?? null),
   ),
-  'session.goal.pause': async ({ sessionId }, v1) => holdsAlready(
-    v1('session.goal.pause', { sessionId }).then(toGoalAnswer), v1, sessionId, goal => goal?.status === 'paused',
+  'session.goal.pause': async ({ sessionId }, { engine }) => holdsAlready(
+    goalChange(engine, 'session.goal.pause', sessionId, sessions => sessions.pauseGoal(sessionId)).then(toGoalAnswer),
+    engine, sessionId, goal => goal?.status === 'paused',
   ),
-  'session.goal.resume': async ({ sessionId }, v1) => holdsAlready(
-    v1('session.goal.resume', { sessionId }).then(toGoalAnswer), v1, sessionId, goal => goal?.status === 'active',
+  'session.goal.resume': async ({ sessionId }, { engine }) => holdsAlready(
+    goalChange(engine, 'session.goal.resume', sessionId, sessions => sessions.resumeGoal(sessionId)).then(toGoalAnswer),
+    engine, sessionId, goal => goal?.status === 'active',
   ),
-  'session.goal.clear': async ({ sessionId }, v1) => holdsAlready(
-    v1('session.goal.clear', { sessionId }).then(() => ({})), v1, sessionId, goal => goal === null,
+  'session.goal.clear': async ({ sessionId }, { engine }) => holdsAlready(
+    goalChange(engine, 'session.goal.clear', sessionId, sessions => sessions.clearGoal(sessionId)).then(() => ({})),
+    engine, sessionId, goal => goal === null,
   ),
 
-  'session.settings.get': async ({ sessionId }, v1) => (
-    toSettingsState(await v1('session.settings.getVersioned', { sessionId }) as VersionedSettings)
-  ),
-  'session.settings.update': async ({ sessionId, patch, ifRevision }, v1) => {
+  'session.settings.get': async ({ sessionId }, { engine }) => toSettingsState(await readSettings(engine, sessionId)),
+  'session.settings.update': async ({ sessionId, patch, ifRevision }, { engine }) => {
+    const change = patch as RuntimeSessionSettingsPatch;
     if (ifRevision !== undefined) {
-      return toSettingsState(await v1('session.settings.updateVersioned', {
-        sessionId, patch, expectedRevision: revisionNumber(ifRevision),
-      }) as VersionedSettings);
+      return toSettingsState(await engine('session.settings.updateVersioned', ({ runtime }) => runtime.sessions.updateSettingsVersioned(
+        sessionId, change, { expectedRevision: revisionNumber(ifRevision) },
+      )));
     }
-    await v1('session.settings.update', { sessionId, patch });
-    return toSettingsState(await v1('session.settings.getVersioned', { sessionId }) as VersionedSettings);
+    await engine('session.settings.update', ({ runtime }) => runtime.sessions.updateSettings(sessionId, change));
+    return toSettingsState(await readSettings(engine, sessionId));
   },
 
-  'view.subscribe': async ({ subscriptionId, target }, v1, caller) => {
+  'view.subscribe': async ({ subscriptionId, target }, caller) => {
     // An id names one subscription, of whichever document was subscribed under it last.
     let subscription;
     if (target.kind === 'host') {
       await caller.views.unsubscribe(subscriptionId);
-      subscription = await caller.documents.subscribe(subscriptionId, () => readHostDocument(v1, caller));
+      subscription = await caller.documents.subscribe(subscriptionId, () => readHostDocument(caller));
     } else {
       caller.documents.unsubscribe(subscriptionId);
-      subscription = await caller.views.subscribe(subscriptionId, target.sessionId, v1);
+      subscription = await caller.views.subscribe(subscriptionId, target.sessionId, workflowFeed(caller, target.sessionId), viewObserver(caller));
     }
     caller.afterAnswer(subscription.answered);
     return subscription.answer;
   },
-  'view.unsubscribe': async ({ subscriptionId }, _v1, caller) => {
+  'view.unsubscribe': async ({ subscriptionId }, caller) => {
     caller.documents.unsubscribe(subscriptionId);
     await caller.views.unsubscribe(subscriptionId);
     return {};
   },
-  'item.read': async ({ sessionId, itemId, part = 'text', cursor }, v1) => {
+  'item.read': async ({ sessionId, itemId, part = 'text', cursor }, { engine }) => {
     const from = cursor === undefined ? undefined : readItemCursor(cursor);
-    const content = await v1('session.view.item', defined({
-      sessionId, itemId, part: part === 'output' ? 'original' : part, offset: from?.offset,
-    })) as ClientItemContent | null;
+    const content = await engine('session.view.item', ({ runtime }) => runtime.sessions.readViewItem(sessionId, itemId, defined({
+      part: part === 'output' ? 'original' as const : part, offset: from?.offset,
+    })));
     if (content === null) {
       throw new HostProtocolError('not_found', 'The Session has no such item.', { reason: 'item_not_found' });
     }
@@ -583,12 +615,13 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
     };
   },
 
-  'history.read': async ({ sessionId, limit, cursor, around }, v1, caller) => {
+  'history.read': async ({ sessionId, limit, cursor, around }, caller) => {
+    const { engine, signal } = caller;
     const { projectConversationHistoryPage, readHistoryPageWithBoundaryRetry } = await import('../client-history.js');
     const saved = await readHistoryPageWithBoundaryRetry(
-      () => v1('session.conversation.page', defined({
+      () => engine('session.conversation.page', ({ runtime }) => runtime.sessions.conversationPage(defined({
         sessionId, limit, cursor, around: around === undefined ? undefined : { searchItemId: around.itemId },
-      })) as Promise<RuntimeConversationHistorySlice | null>,
+      }), { signal })),
       { cursor, around },
       error => error instanceof HostProtocolError && error.kodaxCode === 'resync_required',
     );
@@ -598,7 +631,7 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
     // Long items are cut the way a view cuts them, so one item reads the same in both.
     const page = await projectConversationHistoryPage(
       sessionId, saved,
-      chunk => v1('session.conversation.entryChunk', { ...chunk }) as Promise<RuntimeConversationHistoryEntryChunk | null>,
+      chunk => engine('session.conversation.entryChunk', ({ runtime }) => runtime.sessions.conversationEntryChunk(chunk, { signal })),
       emitKodaXDiagnostic, boundViewItem,
     );
     const workspaceRoot = await caller.workspace?.root();
@@ -616,19 +649,21 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
       locatedItemId: located < 0 ? undefined : ids[located],
     };
   },
-  'history.resolveTurn': async ({ sessionId, turn = { kind: 'latest' } }, v1) => {
+  'history.resolveTurn': async ({ sessionId, turn = { kind: 'latest' } }, { engine, signal }) => {
     const selector = turn.kind === 'item' ? await itemTurnSelector(sessionId, turn.itemId) : turn;
-    const found = await v1('session.history.resolveTurn', { sessionId, contractVersion: 2, selector }) as
-      ClientHistoryTurnResolution;
+    const found = await engine('session.history.resolveTurn', ({ runtime }) => runtime.sessions.resolveHistoryTurn(
+      sessionId, selector, { signal },
+    ));
     if (found.status !== 'ready') return { unavailable: found.reason };
     return {
       turn: { ref: turnRef(found), index: found.turnIndex, excerpt: found.excerpt, hasLaterTurn: found.hasLaterTurn },
     };
   },
-  'history.search': async ({ sessionId, query, limit, role }, v1) => {
-    // v1 searches only what was summarised away unless it is told otherwise.
-    const found = await v1('session.transcript.search', defined({ sessionId, query, limit, role, scope: 'all' })) as
-      RuntimeTranscriptSearchResult | null;
+  'history.search': async ({ sessionId, query, limit, role }, { engine, signal }) => {
+    // The engine searches only what was summarised away unless it is told otherwise.
+    const found = await engine('session.transcript.search', ({ runtime }) => runtime.sessions.transcriptSearch(defined({
+      sessionId, query, limit, role, scope: 'all' as const,
+    }), { signal }));
     if (found === null) {
       throw new HostProtocolError('resync_required', 'The conversation changed during the search; search again.', {
         reason: 'search_boundary_lost',
@@ -647,7 +682,7 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
 
   'input.submit': async ({
     requestId, sessionId, text, delivery, targetRunId, localAttachments, attachments, budget, prompt, leases,
-  }, v1, caller) => {
+  }, caller) => {
     if ((delivery === 'steer' || delivery === 'redirect') && targetRunId === undefined) {
       throw new HostProtocolError('invalid_params', 'A steer or redirect input names the Run it acts on.', {
         reason: 'target_run_required',
@@ -662,44 +697,54 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
     const uploaded = attachments === undefined ? []
       : await Promise.all(attachments.map(attachment => uploadedImage(requireBlobs(caller), sessionId, attachment)));
     const inputArtifacts = [...localAttachments ?? [], ...uploaded];
-    // The input's id is the requestId: v1 already starts one Run per input id and refuses another intent under it.
-    const accepted = await v1('input.submit', defined({
-      sessionId, inputId: requestId, text, delivery, targetRunId, runOptions,
-      inputArtifacts: inputArtifacts.length > 0 ? inputArtifacts : undefined,
-      authorization: await leaseAuthorization(v1, leases),
-    })) as ClientInputAcceptance;
+    const authorization = await leaseAuthorization(caller, leases);
+    // The input's id is the requestId: the engine starts one Run per input id and refuses another intent under it.
+    const accepted = await productExecution(caller, 'input.submit', defined({ sessionId, authorization }), async ({ runtime }) => {
+      await admittedSide(runtime, sessionId);
+      return runtime.runs.acceptInput(defined({
+        sessionId, inputId: requestId, text, delivery, targetRunId, runOptions,
+        // An attachment keeps the name the client gave it, which the engine's type leaves out.
+        inputArtifacts: inputArtifacts.length > 0 ? inputArtifacts as ClientSubmitInput['inputArtifacts'] : undefined,
+      }));
+    });
     return { input: toInput(accepted) };
   },
-  'input.get': async ({ sessionId, inputId }, v1) => {
-    const accepted = await v1('input.read', { sessionId, inputId }) as ClientInputAcceptance | null;
+  'input.get': async ({ sessionId, inputId }, { engine }) => {
+    const accepted = await engine('input.read', async ({ runtime }) => {
+      await admittedSide(runtime, sessionId);
+      return runtime.runs.getInput(sessionId, inputId);
+    });
     if (accepted === null) {
       throw new HostProtocolError('not_found', 'The Session accepted no such input.', { reason: 'input_not_found' });
     }
     return { input: toInput(accepted) };
   },
-  'input.withdraw': async ({ sessionId, inputId }, v1, caller) => {
-    const { inputArtifacts, ...input } = await v1('input.withdraw', { sessionId, inputId }) as ClientSubmitInput;
+  'input.withdraw': async ({ sessionId, inputId }, caller) => {
+    const { inputArtifacts, ...input } = await productExecution(caller, 'input.withdraw', { sessionId }, async ({ runtime }) => {
+      await admittedSide(runtime, sessionId);
+      return runtime.runs.withdrawInput(sessionId, inputId);
+    });
     // Attachments are Host paths, uploaded images among them; a client elsewhere gets none.
     return { input: { ...input, id: input.inputId, localAttachments: caller.local ? inputArtifacts : undefined } };
   },
 
-  'blob.begin': async ({ sessionId, mediaType, byteLength, sha256 }, v1, caller) => {
+  'blob.begin': async ({ sessionId, mediaType, byteLength, sha256 }, caller) => {
     const blobs = requireBlobs(caller);
-    if (await v1('session.load', { sessionId }) === null) {
+    if (await loadSession(caller, sessionId) === null) {
       throw new HostProtocolError('not_found', 'The Host has no such Session.', { reason: 'session_not_found' });
     }
     return blobs.begin(sessionId, { mediaType, byteLength, sha256 });
   },
-  'blob.write': async ({ sessionId, blobId, offset, data }, _v1, caller) =>
+  'blob.write': async ({ sessionId, blobId, offset, data }, caller) =>
     requireBlobs(caller).write(sessionId, blobId, offset, Buffer.from(data, 'base64')),
-  'blob.commit': async ({ sessionId, blobId }, _v1, caller) => ({ blob: await requireBlobs(caller).commit(sessionId, blobId) }),
-  'blob.read': async ({ sessionId, blobId, cursor }, v1, caller) => {
+  'blob.commit': async ({ sessionId, blobId }, caller) => ({ blob: await requireBlobs(caller).commit(sessionId, blobId) }),
+  'blob.read': async ({ sessionId, blobId, cursor }, caller) => {
     const from = cursor === undefined ? undefined : readBlobCursor(cursor);
     const offset = from?.offset ?? 0;
     const attachment = parseAttachmentBlobId(blobId);
     const chunk = attachment === undefined
       ? await readUploadedBlob(requireBlobs(caller), sessionId, blobId, offset)
-      : await readAttachment(v1, sessionId, attachment, offset);
+      : await readAttachment(caller.engine, sessionId, attachment, offset);
     if (from !== undefined && from.sha256 !== chunk.sha256) {
       throw new HostProtocolError('resync_required', 'The blob changed; read it again from the start.', { reason: 'blob_changed' });
     }
@@ -710,17 +755,17 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
     };
   },
 
-  'workspace.list': async ({ path: at = '.', limit, cursor }, _v1, caller) => (
+  'workspace.list': async ({ path: at = '.', limit, cursor }, caller) => (
     listWorkspace(await requireWorkspace(caller).root(), at, { limit, cursor })
   ),
-  'workspace.read': async ({ path: at, cursor }, _v1, caller) => readWorkspaceFile(await requireWorkspace(caller).root(), at, cursor),
-  'workspace.gitDiff': async ({ path: at = '.', staged = false }, _v1, caller) => (
+  'workspace.read': async ({ path: at, cursor }, caller) => readWorkspaceFile(await requireWorkspace(caller).root(), at, cursor),
+  'workspace.gitDiff': async ({ path: at = '.', staged = false }, caller) => (
     workspaceGitDiff(await requireWorkspace(caller).root(), at, staged)
   ),
 
-  'run.get': async ({ runId }, v1) => ({ run: toRun(await v1('run.get', { runId }) as RuntimeRunStatus) }),
-  'run.list': async ({ sessionId, limit = 50, cursor }, v1) => {
-    const runs = [...await v1('run.list', { sessionId }) as readonly RuntimeRunStatus[]].sort(newestRunFirst);
+  'run.get': async ({ runId }, { engine }) => ({ run: toRun(await readRun(engine, runId)) }),
+  'run.list': async ({ sessionId, limit = 50, cursor }, { engine }) => {
+    const runs = [...await engine('run.list', ({ runtime }) => runtime.runs.list({ sessionId }))].sort(newestRunFirst);
     const from = cursor === undefined ? 0 : runs.findIndex(run => run.runId === cursor) + 1;
     if (cursor !== undefined && from === 0) {
       throw new HostProtocolError('resync_required', 'cursor names no Run of this Session.', { reason: 'cursor_expired' });
@@ -730,61 +775,80 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
     const items = page.map(status => toRun(status.answer === undefined ? status : { ...status, answer: listedAnswer(status.answer) }));
     return { items, nextCursor: from + limit < runs.length ? page.at(-1)?.runId : undefined };
   },
-  'run.wait': async ({ runId, timeoutMs = RUN_WAIT_MS }, v1, caller) => {
+  'run.wait': async ({ runId, timeoutMs = RUN_WAIT_MS }, caller) => {
     const waited = AbortSignal.timeout(timeoutMs);
     const stopWaiting = AbortSignal.any([caller.signal, waited]);
     try {
-      await v1('run.await', { runId }, stopWaiting);
+      await caller.engine('run.await', ({ runtime }, { runResults }) => awaitRun(runtime, runResults, runId), stopWaiting);
     } catch (error: unknown) {
       if (!waited.aborted || caller.signal.aborted) throw error;
     }
-    // v1 also answers at once for a Run this Host cannot follow. Reading the Run
+    // The engine also answers at once for a Run this Host cannot follow. Reading the Run
     // decides, so a Run that ended while the wait was being given up is still answered.
-    const run = toRun(await v1('run.get', { runId }) as RuntimeRunStatus);
+    const run = toRun(await readRun(caller.engine, runId));
     if (run.outcome !== undefined) return { run };
     // Keep the promise that a wait lasts until its limit, or a client asking again would spin.
     if (!stopWaiting.aborted) await new Promise(resolve => stopWaiting.addEventListener('abort', resolve, { once: true }));
     if (caller.signal.aborted) throw new HostProtocolError('cancelled', 'The request was cancelled.');
     throw new HostProtocolError('timeout', 'The Run has not ended yet.', { reason: 'run_in_progress' });
   },
-  'run.stop': async ({ runId }, v1) => {
-    await v1('run.abort', { runId });
+  'run.stop': async ({ runId }, { engine }) => {
+    await engine('run.abort', ({ runtime }) => runtime.runs.abort(runId));
     return {};
   },
-  'run.startTool': async ({ requestId, sessionId, tool, input, text, leases }, v1) => {
-    // As for an input, the requestId is the input's id: v1 starts one Run per id and refuses another intent under it.
-    const { runId } = await v1('run.start', defined({
+  'run.startTool': async ({ requestId, sessionId, tool, input, text, leases }, caller) => {
+    // As for an input, the requestId is the input's id: the engine starts one Run per id and refuses another intent under it.
+    const params = defined({
       sessionId, inputId: requestId, prompt: text, options: { toolInvocation: { name: tool, input } },
-      authorization: await leaseAuthorization(v1, leases),
-    })) as { readonly runId: string };
-    return { run: toRun(await v1('run.get', { runId }) as RuntimeRunStatus) };
+      authorization: await leaseAuthorization(caller, leases),
+    });
+    const { runId } = await productExecution(caller, 'run.start', params, async (host, connection) => {
+      await admittedSide(host.runtime, sessionId);
+      return startRun(host, connection, params);
+    });
+    return { run: toRun(await readRun(caller.engine, runId)) };
   },
-  'command.execute': async ({ requestId, sessionId, name, args, leases }, v1) => {
-    // As for an input, the requestId is the input's id: v1 answers a command sent again with what it did the first time.
-    return toCommandAnswer(v1, await v1('invocations.executeCommand', defined({
-      sessionId, inputId: requestId, name, args, authorization: await leaseAuthorization(v1, leases),
-    })) as ClientCommandResult);
+  'command.execute': async ({ requestId, sessionId, name, args, leases }, caller) => {
+    const authorization = await leaseAuthorization(caller, leases);
+    // As for an input, the requestId is the input's id: the engine answers a command sent again with what it did the first time.
+    return toCommandAnswer(caller.engine, await productExecution(caller, 'invocations.executeCommand', defined({ sessionId, authorization }),
+      async ({ runtime }) => {
+        await admittedSide(runtime, sessionId);
+        return runtime.invocations.executeCommand(defined({ sessionId, inputId: requestId, name, args }));
+      }));
   },
   // As for a command, the requestId is the input's id: a review sent again is answered with the Run it started.
-  'review.start': async ({ requestId, sessionId, args, leases }, v1) =>
-    toCommandAnswer(v1, await v1('invocations.startReview', defined({
-      sessionId, inputId: requestId, args, authorization: await leaseAuthorization(v1, leases),
-    })) as ClientCommandResult),
-  'agent.reviewLean': async ({ requestId, sessionId, leases }, v1) =>
-    toCommandAnswer(v1, await v1('invocations.startAgentsLean', defined({
-      sessionId, inputId: requestId, authorization: await leaseAuthorization(v1, leases),
-    })) as ClientCommandResult),
-  'run.recover': async ({ runId, leases }, v1) => {
-    const read = async (): Promise<RuntimeRunStatus> => await v1('run.get', { runId }) as RuntimeRunStatus;
+  'review.start': async ({ requestId, sessionId, args, leases }, caller) => {
+    const authorization = await leaseAuthorization(caller, leases);
+    return toCommandAnswer(caller.engine, await productExecution(caller, 'invocations.startReview', defined({ sessionId, authorization }),
+      async ({ runtime }) => {
+        await admittedSide(runtime, sessionId);
+        return runtime.invocations.startReview(defined({ sessionId, inputId: requestId, args }));
+      }));
+  },
+  'agent.reviewLean': async ({ requestId, sessionId, leases }, caller) => {
+    const authorization = await leaseAuthorization(caller, leases);
+    return toCommandAnswer(caller.engine, await productExecution(caller, 'invocations.startAgentsLean', defined({ sessionId, authorization }),
+      async ({ runtime }) => {
+        await admittedSide(runtime, sessionId);
+        return runtime.invocations.startAgentsLean({ sessionId, inputId: requestId });
+      }));
+  },
+  'run.recover': async ({ runId, leases }, caller) => {
+    const read = (): Promise<RuntimeRunStatus> => readRun(caller.engine, runId);
     const status = await read();
     if (waitsToGoOn(status)) {
       // A Run that stopped for want of room goes on with what the Session runs on now.
-      const chosen = await v1('session.settings.get', { sessionId: status.sessionId }) as RuntimeSessionSettings;
+      const chosen = await caller.engine('session.settings.get', async ({ runtime }) => {
+        await admittedSide(runtime, status.sessionId);
+        return runtime.sessions.getSettings(status.sessionId);
+      });
       try {
-        await v1('run.recover', defined({
+        const params = defined({
           runId, options: defined({ provider: chosen.provider, model: chosen.model, reasoningMode: chosen.reasoningMode }),
-          authorization: await leaseAuthorization(v1, leases),
-        }));
+          authorization: await leaseAuthorization(caller, leases),
+        });
+        await productExecution(caller, 'run.recover', params, (host, connection) => recoverRun(host, connection, params));
       } catch (error: unknown) {
         // Refused because another client of the same person continued it first: that is what was asked for.
         const overtaken = error instanceof HostProtocolError && error.kodaxCode === 'conflict' && !waitsToGoOn(await read());
@@ -793,26 +857,53 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
     }
     return { run: toRun(await read()) };
   },
-  'session.cancel': async ({ requestId, sessionId, ifRunId }, v1, caller) => {
-    await v1('session.cancel', { sessionId, expectedRunId: ifRunId, requestId: `${caller.subject}:${requestId}` });
+  'session.cancel': async ({ requestId, sessionId, ifRunId }, { engine, subject }) => {
+    await engine('session.cancel', async ({ runtime }) => {
+      await admittedSide(runtime, sessionId);
+      return runtime.sessions.cancel({ sessionId, expectedRunId: ifRunId, requestId: `${subject}:${requestId}` });
+    });
     return {};
   },
+  // Admitted as a Stop is: same plane, same callers.
+  'session.background.stop': async ({ sessionId, shellId }, { engine }) => engine('session.cancel', async ({ runtime }) => {
+    await admittedSide(runtime, sessionId);
+    return runtime.sessions.stopBackground(defined({ sessionId, shellId }));
+  }),
+  // A schedule starts turns of the Session later, so it is admitted as an input is, and those turns act for its creator.
+  'schedule.create': async ({ sessionId, prompt, cron, delaySeconds }, { engine }) => ({
+    schedule: await engine('input.submit', async ({ runtime }, { principalId, subject }) => {
+      await admittedSide(runtime, sessionId);
+      return runtime.sessions.schedules.create(defined({
+        sessionId, prompt, cron, delaySeconds, requester: defined({ principalId, subject }),
+      }));
+    }),
+  }),
+  'schedule.list': async ({ sessionId }, { engine }) => ({
+    items: await engine('input.read', async ({ runtime }) => {
+      await admittedSide(runtime, sessionId);
+      return runtime.sessions.schedules.list(sessionId);
+    }),
+  }),
+  'schedule.delete': async ({ sessionId, scheduleId }, { engine }) => engine('session.cancel', async ({ runtime }) => {
+    await admittedSide(runtime, sessionId);
+    return runtime.sessions.schedules.delete({ sessionId, scheduleId });
+  }),
 
-  'interaction.list': async ({ sessionId }, v1, caller) => {
+  'interaction.list': async ({ sessionId }, caller) => {
     const workspaceRoot = await caller.workspace?.root();
-    const items = await v1('interaction.list', defined({ sessionId })) as readonly ClientInteraction[];
+    const items = await caller.engine('interaction.list', async ({ runtime }) => {
+      if (sessionId !== undefined) await admitted(runtime, sessionId);
+      return runtime.interactions.list(defined({ sessionId }));
+    });
     return { items: items.map(interaction => toInteraction(interaction, workspaceRoot)) };
   },
-  'interaction.respond': async ({ requestId, interactionId, response }, v1) => {
-    const { status } = await v1('interaction.respond', {
-      requestId: interactionId,
-      answerId: requestId,
-      response: response.kind === 'dismiss' ? { ...response, kind: 'cancel' } : response,
-    }) as ClientInteractionResult;
+  'interaction.respond': async ({ requestId, interactionId, response }, { engine, actor }) => {
+    const answer = (response.kind === 'dismiss' ? { ...response, kind: 'cancel' } : response) as ClientInteractionResponse;
+    const { status } = await engine('interaction.respond', ({ runtime }) => respond(runtime, actor, interactionId, answer, requestId));
     return { status };
   },
-  'permission.grant.list': async (_params, v1) => {
-    const { revision, value } = await v1('permission.grants.list') as RuntimeVersionedValue<readonly RuntimePermissionGrant[]>;
+  'permission.grant.list': async (_params, { engine }) => {
+    const { revision, value } = await engine('permission.grants.list', ({ runtime }) => runtime.permissions.listGrants());
     return {
       revision: String(revision),
       items: value.map(grant => ({
@@ -825,17 +916,17 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
       })),
     };
   },
-  'permission.grant.revoke': async ({ grantId, ifRevision }, v1) => {
-    await v1('permission.grants.revoke', defined({
-      grantId, expectedRevision: ifRevision === undefined ? undefined : revisionNumber(ifRevision),
-    }));
+  'permission.grant.revoke': async ({ grantId, ifRevision }, { engine }) => {
+    await engine('permission.grants.revoke', ({ runtime }) => runtime.permissions.revokeGrant(
+      grantId, ifRevision === undefined ? undefined : revisionNumber(ifRevision),
+    ));
     return {};
   },
-  'host.get': async (_params, v1) => {
+  'host.get': async (_params, { engine }) => {
     const [identity, status, integrations] = await Promise.all([
-      v1('runtime.identity') as Promise<RuntimeIdentity>,
-      v1('daemon.status') as Promise<RuntimeStatusSnapshot>,
-      (v1('daemon.integrations.get') as Promise<RuntimeIntegrationHealth>).catch(unlessUnmanaged),
+      engine('runtime.identity', ({ runtime }) => runtime.identity),
+      engine('daemon.status', async host => await (host.status ? host.status() : host.runtime.status.snapshot()) as RuntimeStatusSnapshot),
+      engine('daemon.integrations.get', ({ management }) => management?.integrations()),
     ]);
     const unfinished = status.runs.filter(run => runOutcome(run) === undefined);
     const queued = unfinished.filter(run => run.phase === 'queued').length;
@@ -858,11 +949,11 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
       },
     };
   },
-  'host.preflight': async (_params, v1) => {
-    const { owner, preflight } = await v1('daemon.management.get') as RuntimeDaemonManagementState;
+  'host.preflight': async (_params, { engine }) => {
+    const { owner, preflight } = await engine('daemon.management.get', ({ management }) => managed(management).inspect());
     return {
       canStop: preflight.canStop,
-      // v1 names active child Agent turns twice; the older name is left out.
+      // The engine names active child Agent turns twice; the older name is left out.
       blockers: preflight.blockers.filter(blocker => blocker !== 'active_agent_tasks'),
       clients: (preflight.clients ?? []).map(({ name, title, version, clientType, connectedAt }) => ({
         name, title, version, type: clientType, connectedAt: utcMilliseconds(connectedAt),
@@ -876,36 +967,52 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
       owner: { pid: owner.pid, createdAt: utcMilliseconds(owner.createdAt), processStartIdentity: owner.processStartIdentity },
     };
   },
-  'host.stop': async (_params, v1) => {
-    await v1('daemon.stop');
+  'host.stop': async (_params, { engine }) => {
+    await engine('daemon.stop', host => stopHost(host));
     return {};
   },
-  'host.logs': async (_params, v1) => {
-    const { logFile, entries } = await v1('daemon.logs') as { readonly logFile?: string; readonly entries: readonly RuntimeDaemonLogEntry[] };
+  'host.logs': async (_params, { engine }) => {
+    const { logFile, entries } = await engine('daemon.logs', async ({ logs }) => (logs ? await logs() : { entries: [] }) as {
+      readonly logFile?: string; readonly entries: readonly RuntimeDaemonLogEntry[];
+    });
     return { logFile, entries: entries.map(({ time, ...entry }) => ({ ...entry, at: utcMilliseconds(time) })) };
   },
-  'client.exit.request': async ({ requestId, shutdownHost }, v1) => ({
-    exit: toClientExit(await v1('client.exit.request', defined({ requestId, shutdownHost })) as ClientExitReceipt),
+  'client.exit.request': async ({ requestId, shutdownHost }, { engine }) => ({
+    exit: toClientExit(await engine('client.exit.request', (host, { principalId }) => (
+      exits(host).request(principalId, defined({ requestId, shutdownHost }))
+    ))),
   }),
-  'client.exit.get': async ({ exitId }, v1) => {
-    const receipt = await v1('client.exit.read', { requestId: exitId }) as ClientExitReceipt | null;
+  'client.exit.get': async ({ exitId }, { engine }) => {
+    const receipt = await engine('client.exit.read', (host, { principalId }) => exits(host).read(principalId, exitId));
     if (receipt === null) {
       throw new HostProtocolError('not_found', 'This client asked for no such exit.', { reason: 'exit_not_found' });
     }
     return { exit: toClientExit(receipt) };
   },
-  'client.exit.list': async (_params, v1) => ({
-    items: (await v1('client.exit.pending') as readonly ClientExitReceipt[]).map(toClientExit),
+  'client.exit.list': async (_params, { engine }) => ({
+    items: (await engine('client.exit.pending', (host, { principalId }) => exits(host).pending(principalId))).map(toClientExit),
   }),
-  'session.diagnostics': async ({ sessionId, runId }, v1) => ({
-    diagnostics: await v1('session.diagnostics', defined({ sessionId, runId })),
+  'session.diagnostics': async ({ sessionId, runId }, { engine }) => ({
+    diagnostics: await engine('session.diagnostics', async ({ runtime }) => {
+      await admittedSide(runtime, sessionId);
+      return runtime.sessions.diagnostics(defined({ sessionId, runId }));
+    }),
   }),
-  'repo.intelligence.inspect': async ({ sessionId }, v1) => v1('repo.intelligence.inspect', { sessionId }),
-  'repo.intelligence.prewarm': async ({ sessionId }, v1) => v1('repo.intelligence.prewarm', { sessionId }),
+  'repo.intelligence.inspect': async ({ sessionId }, { engine }) => engine('repo.intelligence.inspect', async ({ runtime }) => {
+    await admittedSide(runtime, sessionId);
+    if (!runtime.catalog.inspectRepoIntelligence) throw engineFailure('method_not_found', 'Host repository diagnostics are unavailable.');
+    return runtime.catalog.inspectRepoIntelligence(sessionId);
+  }),
+  'repo.intelligence.prewarm': async ({ sessionId }, { engine }) => engine('repo.intelligence.prewarm', async ({ runtime }) => {
+    await admittedSide(runtime, sessionId);
+    if (!runtime.catalog.prewarmRepoIntelligence) throw engineFailure('method_not_found', 'Host repository prewarm is unavailable.');
+    return runtime.catalog.prewarmRepoIntelligence(sessionId);
+  }),
 
-  'config.get': async (_params, v1, caller) => {
+  'config.get': async (_params, caller) => {
     const [config, effective] = await Promise.all([
-      v1('config.read'), v1('config.effective') as Promise<RuntimeEffectiveConfigSnapshot>,
+      caller.engine('config.read', ({ runtime }) => runtime.config.read()),
+      caller.engine('config.effective', ({ runtime }) => runtime.config.readEffective()),
     ]);
     return {
       ...savedFor(caller, toSavedConfig(config)),
@@ -918,98 +1025,111 @@ const V1_HANDLERS: { readonly [Method in ForwardedMethod]: V1Handler<Method> } =
     };
   },
   // Setting the same fields again changes nothing more, so a repeated update is safe without remembering it.
-  'config.update': async ({ patch, ifRevision }, v1, caller) =>
-    savedFor(caller, toSavedConfig(await v1('config.patch', defined({ patch, expectedRevision: ifRevision })))),
-  'config.reload': async (_params, v1, caller) =>
-    savedFor(caller, toSavedConfig((await v1('config.reload') as RuntimeConfigReloadResult).config)),
-  'provider.custom.list': async (_params, v1) => ({ items: await v1('provider.custom.list') }),
-  'provider.custom.upsert': async ({ provider }, v1) => ({ provider: await v1('provider.custom.upsert', { config: provider }) }),
-  'provider.custom.remove': async ({ name }, v1) => {
-    await v1('provider.custom.remove', { name });
+  'config.update': async ({ patch, ifRevision }, caller) => savedFor(caller, toSavedConfig(await caller.engine('config.patch',
+    ({ runtime }) => runtime.config.patch(patch, ifRevision === undefined ? undefined : { expectedRevision: ifRevision })))),
+  'config.reload': async (_params, caller) =>
+    savedFor(caller, toSavedConfig((await caller.engine('config.reload', ({ runtime }) => runtime.config.reload())).config)),
+  'provider.custom.list': async (_params, { engine }) => ({ items: await engine('provider.custom.list', ({ runtime }) => runtime.catalog.customProviders()) }),
+  'provider.custom.upsert': async ({ provider }, { engine }) => ({
+    provider: await engine('provider.custom.upsert', ({ runtime }) => runtime.catalog.upsertCustomProvider(
+      // The engine checks the fields, as it does for any caller.
+      provider as unknown as Parameters<KodaXRuntime['catalog']['upsertCustomProvider']>[0])),
+  }),
+  'provider.custom.remove': async ({ name }, { engine }) => {
+    await engine('provider.custom.remove', ({ runtime }) => runtime.catalog.deleteCustomProvider(name));
     return {};
   },
-  'provider.reasoning.probe': async ({ provider, model, efforts, leases }, v1) => ({
-    items: await v1('provider.reasoning.probe', defined({ provider, model, efforts, credential: await credentialBinding(v1, leases) })),
-  }),
-  'provider.key.get': async ({ provider }, _v1, caller) => keptProviderKeys(caller).get(provider),
-  'provider.key.set': async ({ provider, key, ifRevision }, _v1, caller) => keptProviderKeys(caller).set(provider, key, ifRevision),
-  'provider.key.remove': async ({ provider, ifRevision }, _v1, caller) => keptProviderKeys(caller).remove(provider, ifRevision),
-  'provider.reasoning.forget': async ({ provider, model }, v1) => {
-    await v1('provider.capabilities.forget', defined({ provider, model }));
+  'provider.reasoning.probe': async ({ provider, model, efforts, leases }, caller) => {
+    const credential = await credentialBinding(caller, leases);
+    return { items: await caller.engine('provider.reasoning.probe', ({ runtime }, { reverseBridge }) =>
+      probeReasoningEfforts(runtime, reverseBridge, defined({ provider, model, efforts, credential }))) };
+  },
+  'provider.key.get': async ({ provider }, caller) => keptProviderKeys(caller).get(provider),
+  'provider.key.set': async ({ provider, key, ifRevision }, caller) => keptProviderKeys(caller).set(provider, key, ifRevision),
+  'provider.key.remove': async ({ provider, ifRevision }, caller) => keptProviderKeys(caller).remove(provider, ifRevision),
+  'provider.reasoning.forget': async ({ provider, model }, { engine }) => {
+    await engine('provider.capabilities.forget', ({ runtime }) => runtime.catalog.forgetCapabilities({ provider, model }));
     return {};
   },
 
-  'mcp.server.list': async (_params, v1, caller) => ({
-    items: (await v1('mcp.server.status') as McpServerStatus[]).map(status => toMcpServer(status, caller)),
+  'mcp.server.list': async (_params, caller) => ({
+    items: (await caller.engine('mcp.server.status', ({ runtime }) => runtime.mcp.status())).map(status => toMcpServer(status, caller)),
   }),
-  'mcp.server.get': async ({ name }, v1, caller) => {
-    const config = await v1('mcp.server.get', { name }) as Readonly<Record<string, unknown>> | null | undefined;
+  'mcp.server.get': async ({ name }, caller) => {
+    const config = await caller.engine('mcp.server.get', ({ runtime }) => runtime.mcp.getServer(name));
     if (config === undefined || config === null) {
       throw new HostProtocolError('not_found', 'The Host has no MCP server of that name.', { reason: 'mcp_server_not_found' });
     }
-    return { config: mcpConfigFor(caller, config) };
+    return { config: mcpConfigFor(caller, { ...config }) };
   },
-  'mcp.server.validate': async ({ name, config }, v1) => v1('mcp.server.validate', { name, config }) as Promise<RuntimeMcpValidateResult>,
-  'mcp.server.upsert': async ({ name, config }, v1, caller) => ({
-    config: mcpConfigFor(caller, await v1('mcp.server.upsert', { name, config }) as Readonly<Record<string, unknown>>),
-  }),
-  'mcp.server.remove': async ({ name }, v1) => {
-    await v1('mcp.server.remove', { name });
+  'mcp.server.validate': async ({ name, config }, { engine }) => engine('mcp.server.validate', ({ runtime }) => runtime.mcp.validateServer(name, config)),
+  'mcp.server.upsert': async ({ name, config }, caller) => {
+    // The engine checks the fields, as it does for any caller.
+    const saved = await caller.engine('mcp.server.upsert',
+      ({ runtime }) => runtime.mcp.upsertServer(name, config as Parameters<KodaXRuntime['mcp']['upsertServer']>[1]));
+    return { config: mcpConfigFor(caller, { ...saved }) };
+  },
+  'mcp.server.remove': async ({ name }, { engine }) => {
+    await engine('mcp.server.remove', ({ runtime }) => runtime.mcp.deleteServer(name));
     return {};
   },
-  'mcp.server.reload': async (_params, v1, caller) => ({
-    items: (await v1('mcp.server.reload') as { readonly servers: McpServerStatus[] }).servers.map(status => toMcpServer(status, caller)),
+  'mcp.server.reload': async (_params, caller) => ({
+    items: (await caller.engine('mcp.server.reload', ({ runtime }) => runtime.mcp.reloadServers())).servers.map(status => toMcpServer(status, caller)),
   }),
-  'mcp.tool.list': async ({ server }, v1) => ({ items: await mcpServerTools(v1, server, false) }),
-  'mcp.tool.refresh': async ({ server }, v1) => ({ items: await mcpServerTools(v1, server, true) }),
+  'mcp.tool.list': async ({ server }, { engine }) => ({ items: await mcpServerTools(engine, server, false) }),
+  'mcp.tool.refresh': async ({ server }, { engine }) => ({ items: await mcpServerTools(engine, server, true) }),
 
-  'extension.list': async (_params, v1) => toExtensions(await v1('extension.list') as RuntimeExtensionListResult),
+  'extension.list': async (_params, { engine }) => toExtensions(await engine('extension.list', ({ runtime }) => runtime.catalog.extensions())),
   // The reload answers with diagnostics only, so the list is read after it.
-  'extension.reload': async (_params, v1) => {
-    await v1('extension.reload');
-    return toExtensions(await v1('extension.list') as RuntimeExtensionListResult);
+  'extension.reload': async (_params, { engine }) => {
+    await engine('extension.reload', ({ runtime }) => runtime.catalog.reloadExtensions());
+    return toExtensions(await engine('extension.list', ({ runtime }) => runtime.catalog.extensions()));
   },
-  'agent.registration.list': async (_params, v1) => ({ items: await v1('agentRegistrations.list') }),
-  'agent.registration.upsert': async ({ registration, ifRevision, ifOwner }, v1) => ({
-    registration: await v1('agentRegistrations.upsert', defined({
-      registration, expectedConfigurationRevision: ifRevision, expectedManagementOwner: ifOwner,
-    })),
+  'agent.registration.list': async (_params, { engine }) => ({
+    items: await engine('agentRegistrations.list', host => agentRegistrationAdmin(host).list()),
   }),
-  'agent.registration.setEnabled': async ({ agentId, enabled, claimOwner, ifRevision, ifOwner }, v1) => {
-    const registration = await v1('agentRegistrations.setEnabled', defined({
-      agentId, enabled, claimOwner, expectedConfigurationRevision: ifRevision, expectedManagementOwner: ifOwner,
+  'agent.registration.upsert': async ({ registration, ifRevision, ifOwner }, { engine }) => ({
+    registration: await engine('agentRegistrations.upsert', host => agentRegistrationAdmin(host).upsert(
+      // The engine checks the fields, as it does for any caller.
+      registration as unknown as Parameters<KodaXRuntime['admin']['agentRegistrations']['upsert']>[0],
+      { expectedConfigurationRevision: ifRevision, expectedManagementOwner: ifOwner },
+    )),
+  }),
+  'agent.registration.setEnabled': async ({ agentId, enabled, claimOwner, ifRevision, ifOwner }, { engine }) => {
+    const registration = await engine('agentRegistrations.setEnabled', host => agentRegistrationAdmin(host).setEnabled(agentId, enabled, {
+      expectedConfigurationRevision: ifRevision, expectedManagementOwner: ifOwner, ...(claimOwner !== undefined ? { claimOwner } : {}),
     }));
-    if (registration !== undefined && registration !== null) return { registration };
-    // v1 answers nothing both when the Agent is gone and when a condition failed; only the second is a conflict.
-    if (await registeredAgent(v1, agentId)) throw registrationConflict();
+    if (registration !== undefined) return { registration };
+    // The engine answers nothing both when the Agent is gone and when a condition failed; only the second is a conflict.
+    if (await registeredAgent(engine, agentId)) throw registrationConflict();
     throw new HostProtocolError('not_found', 'The Host has no external Agent of that id.', { reason: 'agent_not_found' });
   },
-  'agent.registration.remove': async ({ agentId, ifRevision, ifOwner }, v1) => {
-    const removed = await v1('agentRegistrations.remove', defined({
-      agentId, expectedConfigurationRevision: ifRevision, expectedManagementOwner: ifOwner,
-    })) as boolean;
-    // v1 answers `false` both when the Agent is gone and when a condition failed; only the second is a refusal.
-    if (!removed && (ifRevision !== undefined || ifOwner !== undefined) && await registeredAgent(v1, agentId)) {
+  'agent.registration.remove': async ({ agentId, ifRevision, ifOwner }, { engine }) => {
+    const removed = await engine('agentRegistrations.remove', host => agentRegistrationAdmin(host).remove(agentId, {
+      expectedConfigurationRevision: ifRevision, expectedManagementOwner: ifOwner,
+    }));
+    // The engine answers `false` both when the Agent is gone and when a condition failed; only the second is a refusal.
+    if (!removed && (ifRevision !== undefined || ifOwner !== undefined) && await registeredAgent(engine, agentId)) {
       throw registrationConflict();
     }
     return {};
   },
 
-  'memory.list': async ({ project, projectRoot }, _v1, caller) => listNotes(await notesOf(caller, project, projectRoot)),
-  'memory.get': async ({ project, projectRoot, scope, id }, _v1, caller) => (
+  'memory.list': async ({ project, projectRoot }, caller) => listNotes(await notesOf(caller, project, projectRoot)),
+  'memory.get': async ({ project, projectRoot, scope, id }, caller) => (
     getNote(await notesOf(caller, project, projectRoot), scope, id)
   ),
-  'memory.create': async ({ project, projectRoot, scope, id, type, description, body, why, check }, _v1, caller) => (
+  'memory.create': async ({ project, projectRoot, scope, id, type, description, body, why, check }, caller) => (
     createNote(await notesOf(caller, project, projectRoot), scope, id, { type, description, body, why, check })
   ),
   // Whoever edits a note through a client is the person, so the note becomes theirs.
-  'memory.update': async ({ project, projectRoot, scope, id, ifRevision, type, description, body, why, check }, _v1, caller) => (
+  'memory.update': async ({ project, projectRoot, scope, id, ifRevision, type, description, body, why, check }, caller) => (
     updateNote(await notesOf(caller, project, projectRoot), scope, id, { type, description, body, why, check, source: 'user' }, ifRevision)
   ),
-  'memory.approve': async ({ project, projectRoot, scope, id, ifRevision }, _v1, caller) => (
+  'memory.approve': async ({ project, projectRoot, scope, id, ifRevision }, caller) => (
     updateNote(await notesOf(caller, project, projectRoot), scope, id, { status: 'active', source: 'user' }, ifRevision)
   ),
-  'memory.forget': async ({ project, projectRoot, scope, id, ifRevision }, _v1, caller) => (
+  'memory.forget': async ({ project, projectRoot, scope, id, ifRevision }, caller) => (
     forgetNote(await notesOf(caller, project, projectRoot), scope, id, ifRevision)
   ),
 };
@@ -1031,14 +1151,14 @@ function mcpConfigFor(caller: HostCaller, config: Readonly<Record<string, unknow
 }
 
 /** Reads each server on its own, so one that cannot be reached does not hide the tools of the rest. */
-async function mcpServerTools(v1: V1Call, server: string | undefined, forceRefresh: boolean): Promise<readonly unknown[]> {
-  const names = Object.keys(await v1('mcp.server.list') as Record<string, unknown>);
+async function mcpServerTools(engine: HostCaller['engine'], server: string | undefined, forceRefresh: boolean): Promise<readonly unknown[]> {
+  const names = Object.keys(await engine('mcp.server.list', ({ runtime }) => runtime.mcp.listServers()));
   if (server !== undefined && !names.includes(server)) {
     throw new HostProtocolError('not_found', 'The Host has no MCP server of that name.', { reason: 'mcp_server_not_found' });
   }
   return Promise.all((server === undefined ? names : [server]).map(async (name) => {
     try {
-      const [list] = await v1('mcp.tool.list', { server: name, forceRefresh }) as McpServerToolList[];
+      const [list] = await engine('mcp.tool.list', ({ runtime }) => runtime.mcp.listTools({ server: name, forceRefresh }));
       return defined({ server: name, tools: list?.tools ?? [], cachedAt: list?.cachedAt });
     } catch (error) {
       if (!(error instanceof HostProtocolError) || error.kodaxCode !== 'internal') throw error;
@@ -1067,15 +1187,75 @@ function savedFor(caller: HostCaller, saved: ReturnType<typeof toSavedConfig>): 
 }
 
 /** A command's answer as v2 names it: the Run it started, or what the Host did itself. */
-async function toCommandAnswer(v1: V1Call, answer: ClientCommandResult): Promise<Readonly<Record<string, unknown>>> {
+async function toCommandAnswer(engine: HostCaller['engine'], answer: ClientCommandResult): Promise<Readonly<Record<string, unknown>>> {
   if (answer.kind === 'completed') return defined({ success: answer.success, message: answer.message });
-  return defined({ run: toRun(await v1('run.get', { runId: answer.runId }) as RuntimeRunStatus), message: answer.message });
+  return defined({ run: toRun(await readRun(engine, answer.runId)), message: answer.message });
+}
+
+/**
+ * Starts Product work as this client through the engine, as a v1 client's
+ * request would: refused once the client asked to exit, with the leases it
+ * names or its Session binds checked, and the effect run in that execution.
+ */
+function productExecution<T>(
+  caller: HostCaller, method: RuntimeDaemonMethod, params: Readonly<Record<string, unknown>>,
+  effect: (host: HostEngine, connection: RuntimeDaemonConnectionState) => Promise<T>,
+): Promise<T> {
+  return caller.engine(method, (host, connection) => runProductExecution(host, connection, method, params, () => effect(host, connection)));
+}
+
+function readRun(engine: HostCaller['engine'], runId: string): Promise<RuntimeRunStatus> {
+  return engine('run.get', ({ runtime }) => runtime.runs.get(runId));
+}
+
+/** Waits for a Run to end. A Run this connection started ends as the Host told it, which a Run of a side chat needs. */
+async function awaitRun(runtime: KodaXRuntime, runResults: RuntimeDaemonRunResultStore, runId: string): Promise<RuntimeRunResult> {
+  const result = runResults.get(runId);
+  if (result === undefined) return runtime.runs.await(runId);
+  const settled = await result;
+  // How a side chat's Run ended is only for whoever opened the chat.
+  if (isSideId(settled.sessionId)) await runtime.sessions.load(settled.sessionId);
+  return settled;
+}
+
+/**
+ * Answers an interaction. An answered approval is a security event: who
+ * decided, on which tool, and how. A question decides nothing, so it is not looked up.
+ */
+async function respond(
+  runtime: KodaXRuntime, actor: HostSecurityActor, interactionId: string, response: ClientInteractionResponse, answerId: string,
+): Promise<ClientInteractionResult> {
+  const asked = response.kind.startsWith('question') ? undefined
+    : (await runtime.interactions.list()).find(item => item.requestId === interactionId);
+  try {
+    const result = await runtime.interactions.respond(interactionId, response, answerId);
+    if (result.accepted && asked?.kind === 'permission') {
+      reportHostSecurityEvent({
+        event: 'permission_decided', actor, sessionId: asked.sessionId, runId: asked.runId, tool: asked.options.toolName,
+        // Cancelling or skipping an approval refuses the operation.
+        decision: response.kind === 'permission' ? response.decision.type : 'reject',
+      });
+    }
+    return result;
+  } catch (error: unknown) {
+    // The engine names a malformed or mismatched answer by its own code; to a client it is a bad param.
+    const code = (error as { readonly code?: unknown } | null)?.code;
+    if (code === 'invalid_input') throw engineFailure('invalid_params', error instanceof Error ? error.message : String(error));
+    throw error;
+  }
 }
 
 /** A Host without daemon management watches no integrations, so it has none to report. */
-function unlessUnmanaged(error: unknown): undefined {
-  if (error instanceof HostProtocolError && error.reason === 'client_upgrade_required') return undefined;
-  throw error;
+/** The launcher's management of the Host; a Host nothing manages has none to give. */
+function managed(management: HostEngine['management']): NonNullable<HostEngine['management']> {
+  if (!management) throw engineFailure('client_upgrade_required', 'Runtime daemon management is unavailable.');
+  return management;
+}
+
+/** The exits clients ask of the Host; a Host nothing manages keeps none. */
+function exits({ clientLifecycle }: HostEngine): NonNullable<HostEngine['clientLifecycle']> {
+  if (!clientLifecycle) throw engineFailure('client_upgrade_required', 'Client exit control is unavailable.');
+  return clientLifecycle;
 }
 
 /**
@@ -1215,7 +1395,6 @@ type ExternalSpawnParams = HostParams<'actor.spawn'> & { readonly agent: NonNull
  */
 async function spawnExternalActor(
   { requestId, sessionId, taskName, objective, forkTurns, capabilities, leases, agent }: ExternalSpawnParams,
-  v1: V1Call,
   caller: HostCaller,
 ): Promise<{ readonly actorPath: string; readonly turnId: string }> {
   if (forkTurns !== undefined || capabilities !== undefined || leases !== undefined) {
@@ -1223,19 +1402,23 @@ async function spawnExternalActor(
       'An external Agent takes the objective alone and runs on its own credentials; send no forkTurns, capabilities or leases with agent.',
       { reason: 'agent_params' });
   }
+  const { engine } = caller;
   const readOnly = agent.readOnly ?? true;
   const request = `${caller.subject}:${requestId}`;
-  const checked = await v1('agents.preflight', defined({
-    sessionId, agentId: agent.id, query: { readOnly }, expectedConfigurationRevision: agent.ifRevision,
-  })) as AgentPreflightResult;
+  const checked = await engine('agents.preflight', async ({ runtime }) => {
+    await admittedSide(runtime, sessionId);
+    return runtime.agents.preflight(defined({
+      agentId: agent.id, query: { readOnly, ...sessionAgentContext(runtime, sessionId) }, expectedConfigurationRevision: agent.ifRevision,
+    }) as Parameters<KodaXRuntime['agents']['preflight']>[0]);
+  });
   const descriptor = checked.descriptor?.origin === 'external' ? checked.descriptor : undefined;
   if (descriptor === undefined || !checked.ok) {
     // A repeat of a spawn that started may now find the Agent busy or changed; it gets the child it started.
-    const repeated = await repeatedSpawn(v1, sessionId, taskName, request);
+    const repeated = await repeatedSpawn(engine, sessionId, taskName, request);
     if (repeated !== undefined) return repeated;
     throw externalAgentRefusal(agent, descriptor, checked);
   }
-  const { actorPath, turnId } = await v1('agents.spawn', {
+  const { actorPath, turnId } = await startActor(caller, {
     sessionId,
     requestId: request,
     input: {
@@ -1250,8 +1433,36 @@ async function spawnExternalActor(
         expectedConfigurationRevision: descriptor.configurationRevision,
       },
     },
-  }) as AgentTurnRef;
+  });
   return { actorPath, turnId };
+}
+
+/** Starts a child as the client, checked as a Product execution of its Session. */
+function startActor(caller: HostCaller, spawn: Readonly<Record<string, unknown>> & { readonly sessionId: string }) {
+  return productExecution(caller, 'agents.spawn', spawn, async (host, connection) => {
+    await admittedSide(host.runtime, spawn.sessionId);
+    return spawnActor(host, connection, { ...spawn });
+  });
+}
+
+/** Asks the engine about a Session's Agents, refusing a side chat the caller did not open. */
+function sessionAgents<T>(
+  engine: HostCaller['engine'], method: RuntimeDaemonMethod, sessionId: string, ask: (agents: KodaXRuntime['agents']) => Promise<T>,
+): Promise<T> {
+  return engine(method, async ({ runtime }) => {
+    await admittedSide(runtime, sessionId);
+    return ask(runtime.agents);
+  });
+}
+
+/** Asks the engine about a Session's workflows, refusing a side chat the caller did not open. */
+function sessionWorkflows<T>(
+  engine: HostCaller['engine'], method: RuntimeDaemonMethod, sessionId: string, ask: (workflows: KodaXRuntime['workflows']) => Promise<T>,
+): Promise<T> {
+  return engine(method, async ({ runtime }) => {
+    await admittedSide(runtime, sessionId);
+    return ask(runtime.workflows);
+  });
 }
 
 function externalAgentRefusal(
@@ -1279,12 +1490,12 @@ function externalAgentRefusal(
 
 /** The child an earlier spawn under this request started, if it did. */
 async function repeatedSpawn(
-  v1: V1Call, sessionId: string, taskName: string, request: string,
+  engine: HostCaller['engine'], sessionId: string, taskName: string, request: string,
 ): Promise<{ readonly actorPath: string; readonly turnId: string } | undefined> {
-  const { rootPath, actors } = await v1('agents.tree', { sessionId }) as AgentTreeSnapshot;
+  const { rootPath, actors } = await sessionAgents(engine, 'agents.tree', sessionId, agents => agents.tree(sessionId));
   const actorPath = `${rootPath}/${taskName}`;
   if (!actors.some(actor => actor.path === actorPath)) return undefined;
-  const first = (await v1('agents.detail', { sessionId, actorPath }) as AgentDetail).turns[0];
+  const first = (await sessionAgents(engine, 'agents.detail', sessionId, agents => agents.detail(sessionId, actorPath))).turns[0];
   return first?.requestId === request ? { actorPath, turnId: first.turnId } : undefined;
 }
 
@@ -1294,9 +1505,13 @@ function toMessage({ content, createdAt, requestId: _request, ...message }: Agen
 }
 
 /** A workflow of the Session, read in full. Another Session's workflow is not found, as if it did not exist. */
-async function sessionWorkflow(v1: V1Call, sessionId: string, workflowId: string): Promise<Readonly<Record<string, unknown>>> {
-  const [summary] = await v1('workflow.list', { runId: workflowId, sessionId }) as readonly RuntimeWorkflowSummary[];
-  const process = summary && await v1('workflow.get', { runId: workflowId }) as RuntimeWorkflowSnapshot | null;
+async function sessionWorkflow(
+  engine: HostCaller['engine'], sessionId: string, workflowId: string,
+): Promise<Readonly<Record<string, unknown>>> {
+  const { summary, process } = await sessionWorkflows(engine, 'workflow.get', sessionId, async (workflows) => {
+    const [found] = await workflows.list({ runId: workflowId, sessionId });
+    return { summary: found, process: found && await workflows.get(workflowId) };
+  });
   if (!summary || !process) {
     throw new HostProtocolError('not_found', 'The Session has no such workflow.', { reason: 'workflow_not_found' });
   }
@@ -1324,9 +1539,11 @@ async function sessionWorkflow(v1: V1Call, sessionId: string, workflowId: string
   };
 }
 
-/** A pause or resume v1 refused is done all the same when the workflow is already as asked; otherwise it cannot be. */
-async function settledAs(v1: V1Call, sessionId: string, workflowId: string, wanted: 'paused' | 'running'): Promise<void> {
-  const { status, stop } = await sessionWorkflow(v1, sessionId, workflowId);
+/** A pause or resume the engine refused is done all the same when the workflow is already as asked; otherwise it cannot be. */
+async function settledAs(
+  engine: HostCaller['engine'], sessionId: string, workflowId: string, wanted: 'paused' | 'running',
+): Promise<void> {
+  const { status, stop } = await sessionWorkflow(engine, sessionId, workflowId);
   if (status === wanted && stop === undefined) return;
   const ended = status !== 'running' && status !== 'paused';
   throw new HostProtocolError('invalid_state', ended ? 'The workflow has ended.' : 'The workflow is stopping.', {
@@ -1385,7 +1602,7 @@ function toGoalAnswer(state: unknown): Readonly<Record<string, unknown>> {
  */
 async function holdsAlready(
   answer: Promise<Readonly<Record<string, unknown>>>,
-  v1: V1Call,
+  engine: HostCaller['engine'],
   sessionId: string,
   holds: (goal: ClientSessionGoal | null) => boolean,
 ): Promise<Readonly<Record<string, unknown>>> {
@@ -1393,14 +1610,92 @@ async function holdsAlready(
     return await answer;
   } catch (error: unknown) {
     if (!(error instanceof HostProtocolError) || error.kodaxCode !== 'conflict') throw error;
-    const goal = await v1('session.goal.get', { sessionId }) as ClientSessionGoal | null;
+    const goal = await readGoal(engine, sessionId);
     if (!holds(goal)) throw error;
     return toGoalAnswer(goal);
   }
 }
 
-async function registeredAgent(v1: V1Call, agentId: string): Promise<boolean> {
-  const listed = await v1('agentRegistrations.list') as readonly { readonly agentId: string }[];
+/** Loads the Session, which refuses one the caller may not reach. */
+async function admitted(runtime: KodaXRuntime, sessionId: string): Promise<void> {
+  await runtime.sessions.load(sessionId);
+}
+
+/**
+ * Refuses a side chat the caller did not open. For an engine call that does not
+ * admit the Session itself; any other Session it answers for as before.
+ */
+async function admittedSide(runtime: KodaXRuntime, sessionId: string): Promise<void> {
+  if (isSideId(sessionId)) await admitted(runtime, sessionId);
+}
+
+function loadSession({ engine, signal }: HostCaller, sessionId: string): Promise<RuntimeSession> {
+  return engine('session.load', ({ runtime }) => runtime.sessions.load(sessionId, { signal }));
+}
+
+function readLineage(engine: HostCaller['engine'], sessionId: string): Promise<ClientLineageSummary | null> {
+  return engine('session.lineage.get', async ({ runtime }) => {
+    await admitted(runtime, sessionId);
+    return runtime.sessions.readLineage(sessionId);
+  });
+}
+
+function readGoal(engine: HostCaller['engine'], sessionId: string): Promise<ClientSessionGoal | null> {
+  return engine('session.goal.get', async ({ runtime }) => {
+    await admitted(runtime, sessionId);
+    return runtime.sessions.readGoal(sessionId);
+  });
+}
+
+/** A change to the Session's goal, made once the Session is known to be reachable. */
+function goalChange<T>(
+  engine: HostCaller['engine'],
+  method: 'session.goal.create' | 'session.goal.pause' | 'session.goal.resume' | 'session.goal.clear',
+  sessionId: string,
+  change: (sessions: KodaXRuntime['sessions']) => Promise<T>,
+): Promise<T> {
+  return engine(method, async ({ runtime }) => {
+    await admitted(runtime, sessionId);
+    return change(runtime.sessions);
+  });
+}
+
+function readSettings(engine: HostCaller['engine'], sessionId: string): Promise<VersionedSettings> {
+  return engine('session.settings.getVersioned', ({ runtime }) => runtime.sessions.getSettingsVersioned(sessionId));
+}
+
+/** Observes a Session's view through the engine, as the caller. */
+function viewObserver({ engine, signal }: HostCaller): ObserveView {
+  return (sessionId, listener) => engine('session.view.observe', async ({ runtime }) => {
+    const observation = await runtime.sessions.observeView(sessionId, view => listener.view(view as ItemBoundedSessionView), {
+      onStatus: listener.status, bounds: 'item',
+    });
+    // The client gave the subscription up while the engine answered, so nobody else will close it.
+    if (signal.aborted) observation.close();
+    return observation;
+  });
+}
+
+/** A Session's workflows through the engine, as the caller reads them. */
+function workflowFeed({ engine }: HostCaller, sessionId: string): SessionWorkflowFeed {
+  return {
+    list: () => engine('workflow.list', ({ runtime }) => runtime.workflows.list({ sessionId })),
+    follow: (changed, failed) => engine('workflow.subscribe', async ({ runtime }) => {
+      // Told on a later turn, so whoever follows holds the subscription to close by then.
+      const subscription = runtime.workflows.subscribe({ sessionId }, () => changed(), error => queueMicrotask(() => failed(error)));
+      try {
+        await subscription.ready;
+      } catch (error: unknown) {
+        subscription.close();
+        throw error;
+      }
+      return subscription;
+    }),
+  };
+}
+
+async function registeredAgent(engine: HostCaller['engine'], agentId: string): Promise<boolean> {
+  const listed = await engine('agentRegistrations.list', host => agentRegistrationAdmin(host).list());
   return listed.some(item => item.agentId === agentId);
 }
 
@@ -1540,14 +1835,14 @@ async function readUploadedBlob(blobs: HostBlobStore, sessionId: string, blobId:
 
 /** Reads an item's attachment the way v1 does, in its 512 KiB chunks. */
 async function readAttachment(
-  v1: V1Call,
+  engine: HostCaller['engine'],
   sessionId: string,
   attachment: { readonly itemId: string; readonly index: number },
   offset: number,
 ): Promise<BlobChunk> {
-  const content = await v1('session.view.item', {
-    sessionId, itemId: attachment.itemId, part: 'attachment', attachmentIndex: attachment.index, attachmentOffset: offset,
-  }) as ClientItemContent | null;
+  const content = await engine('session.view.item', ({ runtime }) => runtime.sessions.readViewItem(sessionId, attachment.itemId, {
+    part: 'attachment', attachmentIndex: attachment.index, attachmentOffset: offset,
+  }));
   if (content?.image === undefined) throw new HostProtocolError('not_found', 'The Session holds no such blob.', { reason: 'blob_not_found' });
   const { image } = content;
   return {
@@ -1639,14 +1934,17 @@ function requireWorkspace(caller: HostCaller): HostWorkspace {
   throw new HostProtocolError('forbidden', 'This Host has no workspace for projects.', { reason: 'workspace_not_configured' });
 }
 
-/** The credential lease a Run uses, as v1 binds it to the Run. Fails when this client holds no such lease. */
+/** The credential lease an operation uses, as the engine binds it. Fails when this client holds no such lease. */
 async function credentialBinding(
-  v1: V1Call,
+  { engine }: HostCaller,
   leases: { readonly credential?: string } | undefined,
 ): Promise<Readonly<Record<string, unknown>> | undefined> {
   const leaseId = leases?.credential;
-  if (leaseId === undefined) return undefined;
-  const held = await heldLease(v1, leaseId);
+  return leaseId === undefined ? undefined : engine('credential.get', (_host, { reverseBridge }) => boundCredential(reverseBridge, leaseId));
+}
+
+function boundCredential(bridge: RuntimeDaemonReverseBridge, leaseId: string): Readonly<Record<string, unknown>> {
+  const held = heldLease(bridge, leaseId);
   if (held === undefined) throw leaseNotFound();
   return { leaseId, mode: 'scoped', providers: held.providers };
 }
@@ -1658,58 +1956,67 @@ function toPolicy(policy: RuntimeSession['policy']): Readonly<Record<string, unk
   return { ...policy, leases };
 }
 
-/** The leases a Run uses, as v1 takes them in an execution authorization. Fails when this client holds one of them not. */
+/**
+ * The leases a Run uses, as an execution authorization names them. Fails when
+ * this client holds one of them not. Looking a tool lease up also sends the
+ * calls that waited for the client.
+ */
 async function leaseAuthorization(
-  v1: V1Call,
+  { engine }: HostCaller,
   leases: { readonly credential?: string; readonly hostTools?: string } | undefined,
 ): Promise<Readonly<Record<string, unknown>> | undefined> {
-  const credential = await credentialBinding(v1, leases);
-  const leaseId = leases?.hostTools;
-  if (leaseId !== undefined && await heldHostTools(v1, leaseId) === undefined) throw leaseNotFound();
-  const hostTools = leaseId === undefined ? undefined : { leaseId };
-  return credential === undefined && hostTools === undefined ? undefined : defined({ credential, hostTools });
+  const { credential: keyLease, hostTools: toolLease } = leases ?? {};
+  if (keyLease === undefined && toolLease === undefined) return undefined;
+  return engine('credential.get', (_host, { reverseBridge }) => {
+    if (toolLease !== undefined && reverseBridge.getHostTools(toolLease) === undefined) throw leaseNotFound();
+    return defined({
+      credential: keyLease === undefined ? undefined : boundCredential(reverseBridge, keyLease),
+      hostTools: toolLease === undefined ? undefined : { leaseId: toolLease },
+    });
+  });
 }
 
-async function registerCredential(
+function registerCredential(
   { requestId, providers, expiresAt }: { readonly requestId: string; readonly providers: readonly string[]; readonly expiresAt?: number },
-  v1: V1Call,
-): Promise<Readonly<Record<string, unknown>>> {
-  const wanted = { leaseId: requestId, providers, brokerVersion: 2, ...(expiresAt !== undefined ? { expiresAt: new Date(expiresAt).toISOString() } : {}) };
+  bridge: RuntimeDaemonReverseBridge,
+): Readonly<Record<string, unknown>> {
+  const wanted = { leaseId: requestId, providers, brokerVersion: 2 as const, ...(expiresAt !== undefined ? { expiresAt: new Date(expiresAt).toISOString() } : {}) };
   try {
-    return toLease(await v1('credential.register', wanted) as RuntimeCredentialLease);
+    return toLease(bridge.registerCredential(wanted));
   } catch (error: unknown) {
-    if (!(error instanceof HostProtocolError) || error.kodaxCode !== 'conflict') throw error;
+    if (!isConflict(error)) throw error;
     // Sent again, the lease the first one registered answers. Another intent under the same id does not.
-    const held = await heldLease(v1, requestId);
+    const held = heldLease(bridge, requestId);
     if (held === undefined || !sameLease(held, wanted)) throw requestIdReused();
     return toLease(held);
   }
 }
 
-async function registerHostTools(
+function registerHostTools(
   { requestId, tools }: { readonly requestId: string; readonly tools: RuntimeHostToolLease['tools'] },
-  v1: V1Call,
-): Promise<Readonly<Record<string, unknown>>> {
+  bridge: RuntimeDaemonReverseBridge,
+): Readonly<Record<string, unknown>> {
   try {
-    return toToolLease(await v1('host_tool.register', { leaseId: requestId, tools }) as RuntimeHostToolLease);
+    return toToolLease(bridge.registerHostTools({ leaseId: requestId, tools }));
   } catch (error: unknown) {
-    if (!(error instanceof HostProtocolError) || error.kodaxCode !== 'conflict') throw error;
-    const held = await heldHostTools(v1, requestId);
+    if (!isConflict(error)) throw error;
+    // As a resume does, this also sends the calls that waited for the client.
+    const held = bridge.getHostTools(requestId);
     if (held === undefined || !isDeepStrictEqual(held.tools, tools)) throw requestIdReused();
     return toToolLease(held);
   }
 }
 
-function requestIdReused(): HostProtocolError {
-  return new HostProtocolError('conflict', 'Another lease is registered under this requestId.', { reason: 'request_id_reused' });
+function isConflict(error: unknown): boolean {
+  return error instanceof Error && (error as { readonly code?: unknown }).code === 'conflict';
 }
 
-/**
- * A tool lease of this client instance. Asking v1 also sends the calls that
- * waited for the client, which is what a client that asks is back for.
- */
-async function heldHostTools(v1: V1Call, leaseId: string): Promise<RuntimeHostToolLease | undefined> {
-  return await v1('host_tool.get', { leaseId }) as RuntimeHostToolLease | null ?? undefined;
+function mapDefined<T, R>(value: T | undefined, map: (value: T) => R): R | undefined {
+  return value === undefined ? undefined : map(value);
+}
+
+function requestIdReused(): HostProtocolError {
+  return new HostProtocolError('conflict', 'Another lease is registered under this requestId.', { reason: 'request_id_reused' });
 }
 
 function toToolLease({ id, tools }: RuntimeHostToolLease): Readonly<Record<string, unknown>> {
@@ -1730,8 +2037,8 @@ const CALL_STATES = {
 } as const satisfies Record<RuntimeHostToolInvocationStatus['state'], string>;
 
 /** A lease of this client instance that v2 can use. A lease registered over v1 does not count. */
-async function heldLease(v1: V1Call, leaseId: string): Promise<RuntimeCredentialLease | undefined> {
-  const held = await v1('credential.get', { leaseId }) as RuntimeCredentialLease | null | undefined;
+function heldLease(bridge: RuntimeDaemonReverseBridge, leaseId: string): RuntimeCredentialLease | undefined {
+  const held = bridge.getCredential(leaseId);
   return held?.brokerVersion === 2 ? held : undefined;
 }
 
@@ -1749,23 +2056,13 @@ function leaseNotFound(): HostProtocolError {
   return new HostProtocolError('not_found', 'This client instance holds no such lease.', { reason: 'lease_not_found' });
 }
 
-/** Passes the Host's request for a provider key on as `lease.request`, cut to the contract. */
-function askForCredential(
-  notification: RuntimeDaemonNotification, send: (frame: string) => void, protocol: HostRpcProtocol,
-): void {
-  const { requestId, brokerVersion: _brokerVersion, ...request } = notification.params as Readonly<Record<string, unknown>>;
-  const params = protocol.LEASE_NOTIFICATIONS['lease.request'].params.parse({ ...request, callId: requestId, kind: 'credential' });
-  // A frame that cannot go out throws, and v1 then fails the model call at once instead of at its time limit.
-  send(JSON.stringify(hostRpcNotification('lease.request', params)));
-}
-
-/** Passes the Host's call of a client tool on as `lease.request`, cut to the contract. */
-function askToRunTool(
-  notification: RuntimeDaemonNotification, send: (frame: string) => void, protocol: HostRpcProtocol,
-): void {
-  const { invocationId, toolName, ...call } = notification.params as Readonly<Record<string, unknown>>;
-  const params = protocol.LEASE_NOTIFICATIONS['lease.request'].params.parse({ ...call, callId: invocationId, tool: toolName, kind: 'host_tool' });
-  // A frame that cannot go out throws, and v1 then records the call's outcome as unknown.
+/**
+ * Asks the client for a provider key or a tool call, cut to the contract. A
+ * frame that cannot go out throws: the bridge then fails a key request at once
+ * instead of at its time limit, and records a tool call's outcome as unknown.
+ */
+function askClient(request: HostLeaseRequest, send: (frame: string) => void, protocol: HostRpcProtocol): void {
+  const params = protocol.LEASE_NOTIFICATIONS['lease.request'].params.parse(request);
   send(JSON.stringify(hostRpcNotification('lease.request', params)));
 }
 
@@ -1775,9 +2072,27 @@ async function toSession(session: RuntimeSession, caller: HostCaller): Promise<R
     session.workspaceRoot !== undefined ? await caller.workspace?.relative(session.workspaceRoot) : undefined);
 }
 
-/** Leaves out what the client did not send, so v1 sees an absent param as absent. */
-function defined(params: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-  return Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined));
+/** Leaves out what the client did not send, so the engine sees an absent param as absent. */
+/** The fields of `T`, with those that may be undefined left out when they are. */
+type Defined<T> = { [K in keyof T as undefined extends T[K] ? never : K]: T[K] }
+  & { [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<T[K], undefined> };
+
+function defined<T extends Readonly<Record<string, unknown>>>(params: T): Defined<T> {
+  return Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined)) as Defined<T>;
+}
+
+/** The Host's engine services and what the Host process adds to them. */
+type HostEngine = RuntimeDaemonHostRpcPeerOptions['dispatcher'];
+
+/**
+ * Records a service's use of trusted authority by the method and the names of
+ * the params it sent, never their values. What the Host does on its behalf,
+ * such as the policy it gives every Session of a service or the leases it looks
+ * up, is the Host's choice and not recorded. The owner holds every power on its
+ * own machine, so recording its use would bury the events that matter.
+ */
+function reportTrustedUse(actor: HostSecurityActor, method: string, used: readonly string[] | undefined): void {
+  if (used !== undefined) reportHostSecurityEvent({ event: 'trusted_use', actor, method, params: used });
 }
 
 /** The protocol definitions a v2 peer checks frames against. Load them with {@link loadHostRpcProtocol}. */
@@ -1802,6 +2117,11 @@ export interface RuntimeDaemonHostRpcPeerOptions {
    * `dispatcher.role`. Without it the peer accepts the local IPC credential only.
    */
   readonly authenticate?: (auth: HostInitializeParams['auth']) => Promise<HostCredential>;
+  /**
+   * Only the Host's creator can reach this connection (in memory, or a child's
+   * stdio), so it is the owner and carries no credential.
+   */
+  readonly transportProvesOwner?: boolean;
   readonly limits: HostLimits;
   /** Where clients that are not on the Host's machine may name projects. Without it they can name none. */
   readonly workspace?: HostWorkspace;
@@ -1846,10 +2166,14 @@ export function createRuntimeDaemonHostRpcPeer(
     send: options.send,
     disconnect: options.disconnect,
     onInternalError,
-    admit: async ({ client, auth, purpose }) => {
+    admit: async ({ client, auth, purpose, lifecycle }) => {
       const access = await admitCredential(auth);
       let credential = access.credential;
       const { role } = access;
+      // Keeping the Host running is a choice about the owner's machine, and a probe never keeps anything.
+      if (lifecycle === 'persistent' && (purpose !== undefined || !runtimeRoleHasPlane(role, 'local'))) {
+        throw new HostProtocolError('forbidden', 'Only an owner client may keep the Host running.', { reason: 'lifecycle_refused' });
+      }
       const subject = runtimeAuthorizationSubject(role, access.tokenSubject);
       if (subject === undefined) {
         throw new HostProtocolError('unauthorized', 'This credential does not name whom the connection speaks for.', {
@@ -1892,7 +2216,6 @@ export function createRuntimeDaemonHostRpcPeer(
         ...(options.workspace !== undefined ? { workspace: options.workspace } : {}),
         send: options.send,
         congested: options.congested,
-        closeObservation: async (subscriptionId) => { await v1('session.view.close', { subscriptionId }); },
         onInternalError,
       });
       const documents = createHostDocumentStreams({
@@ -1911,48 +2234,26 @@ export function createRuntimeDaemonHostRpcPeer(
         // v1 hangs up on a connection when a newer one of the same client instance takes over.
         disconnect: () => options.disconnect('replaced'),
         // The Host's calls to this client go out on this connection. A reconnect of the same instance takes its leases over.
-        notify: (notification) => {
-          if (notification.method === 'credential.request') askForCredential(notification, options.send, options.protocol);
-          else if (notification.method === 'host_tool.invoke') askToRunTool(notification, options.send, options.protocol);
-          else streams.receive(notification);
+        reverseCallSink: (call) => {
+          // v2 has no execution bindings; a call this connection cannot carry fails at the Host.
+          if (call.method !== 'lease.request') throw new Error('A v2 connection holds no execution binding.');
+          askClient(call.params, options.send, options.protocol);
         },
       });
-      let sequence = 0;
-      const v1 = async (
-        method: RuntimeDaemonMethod,
-        params?: Readonly<Record<string, unknown>>,
-        signal?: AbortSignal,
-      ): Promise<unknown> => {
-        // An abort that already happened would never be heard below.
-        if (signal?.aborted === true) throw new HostProtocolError('cancelled', 'The request was cancelled.');
-        const id = `v2_${++sequence}`;
-        const cancel = (): void => {
-          void dispatcher.handle(createRuntimeDaemonRequest(`v2_${++sequence}`, 'request.cancel', { requestId: id }));
-        };
-        signal?.addEventListener('abort', cancel, { once: true });
-        try {
-          const response = await dispatcher.handle(createRuntimeDaemonRequest(id, method, params));
-          if (response.kind === 'error') throw hostErrorFromV1(response.error);
-          return response.result;
-        } finally {
-          signal?.removeEventListener('abort', cancel);
-        }
-      };
+      let managed: RuntimeDaemonManagedLifecycle;
       try {
-        // A network credential was checked above; only the local one is the shared secret v1 compares.
-        await v1('initialize', {
-          ...(credential === undefined && auth !== undefined ? { token: auth.token } : {}), clientInfo: client, connectionPurpose: purpose ?? 'client',
-        });
+        managed = dispatcher.open({ clientInfo: client, purpose: purpose ?? 'client', persistent: lifecycle === 'persistent' });
       } catch (error: unknown) {
         dispatcher.close();
-        throw error;
+        throw hostErrorFromEngine(error);
       }
       const { identity, memory } = options.dispatcher.runtime;
       const notes = memory?.notes?.bind(memory);
-      const caller: Omit<HostCaller, 'afterAnswer' | 'signal'> = {
+      const caller: Omit<HostCaller, 'afterAnswer' | 'signal' | 'engine'> = {
         subject,
         local: runtimeRoleHasPlane(role, 'local'),
         service: role === 'service',
+        actor: { role, ...(access.tokenSubject !== undefined ? { subject: access.tokenSubject } : {}), client: client.name },
         ...(options.workspace !== undefined ? { workspace: options.workspace } : {}),
         ...(options.blobs !== undefined ? { blobs: options.blobs } : {}),
         ...(notes !== undefined ? { notes } : {}),
@@ -1971,7 +2272,10 @@ export function createRuntimeDaemonHostRpcPeer(
         locks: role === 'user' ? [...(options.userLocks?.() ?? [])] : [],
         limits: options.limits,
         ...(credential?.expiresAt !== undefined ? { expiresAt: credential.expiresAt } : {}),
+        ...(managed.daemonLifecycle !== undefined ? { lifecycle: managed.daemonLifecycle } : {}),
+        ...(managed.daemonRetention !== undefined ? { retention: managed.daemonRetention } : {}),
         call: async (method, params, signal, afterAnswer) => {
+          if (role === 'service') reportTrustedUse(caller.actor, method, options.protocol.trustedUse(options.protocol.HOST_METHODS[method as HostMethodName], params));
           if (method === 'auth.renew') return renew(String(params.token), afterAnswer);
           if (Object.hasOwn(DEVICE_HANDLERS, method)) return serveDevices(method as DeviceMethod, params);
           if (role === 'user') {
@@ -1979,11 +2283,20 @@ export function createRuntimeDaemonHostRpcPeer(
             if (refusal !== undefined) throw refusal;
           }
           // The connection passes only methods of the table, with params that passed that method's schema.
-          const handlers = V1_HANDLERS as Readonly<Record<string,
-            (params: unknown, v1: V1Call, caller: HostCaller) => Promise<unknown>>>;
+          const handlers = HOST_HANDLERS as Readonly<Record<string,
+            (params: unknown, caller: HostCaller) => Promise<unknown>>>;
           if (!Object.hasOwn(handlers, method)) throw new Error(`No handler serves the v2 method ${method}.`);
-          return handlers[method]!(params, (v1Method, v1Params, sooner) => v1(v1Method, v1Params, sooner ?? signal),
-            { ...caller, signal, afterAnswer });
+          const engine: HostCaller['engine'] = async (engineMethod, effect, sooner) => {
+            try {
+              const connection = dispatcher.callContext();
+              const call = runHostCall(connection, engineMethod, async () => effect(options.dispatcher, connection));
+              return await (isRuntimeDaemonDrainingSensitiveMethod(engineMethod) ? call : raceCancellation(call, sooner ?? signal));
+            } catch (error: unknown) {
+              // A cancelled read rejects with the connection's own reason.
+              throw error instanceof HostProtocolError ? error : hostErrorFromEngine(error);
+            }
+          };
+          return handlers[method]!(params, { ...caller, signal, afterAnswer, engine });
         },
         close: () => {
           clearTimeout(expiry);
@@ -2006,7 +2319,7 @@ export function createRuntimeDaemonHostRpcPeer(
     return handler(params, devices);
   }
 
-  /** Whom the connection speaks for: the network credential when there is an authenticator, else the endpoint's role. */
+  /** Whom the connection speaks for: its transport, the network credential when there is an authenticator, else the endpoint's role. */
   async function admitCredential(auth: HostInitializeParams['auth']): Promise<{
     readonly role: RuntimeConnectionRole;
     readonly tokenSubject?: string;
@@ -2014,8 +2327,17 @@ export function createRuntimeDaemonHostRpcPeer(
   }> {
     const unsupported = (message: string): HostProtocolError =>
       new HostProtocolError('unauthorized', message, { reason: 'unsupported_auth_scheme' });
+    if (options.transportProvesOwner === true) {
+      // A credential here means the client thinks it dialled some other endpoint; checking it would prove nothing.
+      if (auth !== undefined) throw unsupported('This connection is proved by its transport and takes no credential.');
+      return { role: 'owner' };
+    }
     if (options.authenticate === undefined) {
       if (auth?.scheme !== 'ipc') throw unsupported('This endpoint accepts the local IPC credential only.');
+      const { authToken } = options.dispatcher;
+      if (authToken !== undefined && !sameSecret(auth.token, authToken)) {
+        throw new HostProtocolError('unauthorized', 'The local IPC credential is not this Host\'s.', { reason: 'unauthorized' });
+      }
       return { role: options.dispatcher.role, tokenSubject: options.dispatcher.tokenSubject };
     }
     if (auth?.scheme === 'ipc') throw unsupported('A network connection cannot use the local IPC credential.');
@@ -2041,12 +2363,6 @@ export function createRuntimeDaemonHostRpcPeer(
   };
 }
 
-/** v1 names the quarantine by its cause; v2 by the state `session.recovery` reports. */
-const QUARANTINE_REASONS: Readonly<Record<string, string>> = {
-  actor_settlement_not_persisted: 'session_recovering',
-  recovery_stalled: 'recovery_stalled',
-};
-
 /** As many Sessions as the Host document carries; `session.list` reads the rest. */
 const HOST_DOCUMENT_SESSIONS = 50;
 const UNSETTLED_RUN_PHASES: readonly RuntimeRunPhase[] = [
@@ -2054,11 +2370,11 @@ const UNSETTLED_RUN_PHASES: readonly RuntimeRunPhase[] = [
 ];
 
 /** The Host document as the caller may see it, each part read as the caller's own query would read it. */
-async function readHostDocument(v1: V1Call, caller: HostCaller): Promise<Readonly<Record<string, unknown>>> {
+async function readHostDocument(caller: HostCaller): Promise<Readonly<Record<string, unknown>>> {
   const [sessions, runs, interactions] = await Promise.all([
-    V1_HANDLERS['session.list']({ limit: HOST_DOCUMENT_SESSIONS }, v1, caller) as Promise<{ readonly items: unknown }>,
-    v1('run.list', { phase: UNSETTLED_RUN_PHASES }) as Promise<readonly RuntimeRunStatus[]>,
-    V1_HANDLERS['interaction.list']({}, v1, caller) as Promise<{ readonly items: unknown }>,
+    HOST_HANDLERS['session.list']({ limit: HOST_DOCUMENT_SESSIONS }, caller) as Promise<{ readonly items: unknown }>,
+    caller.engine('run.list', ({ runtime }) => runtime.runs.list({ phase: UNSETTLED_RUN_PHASES })),
+    HOST_HANDLERS['interaction.list']({}, caller) as Promise<{ readonly items: unknown }>,
   ]);
   return {
     items: [],
@@ -2075,26 +2391,3 @@ async function followHost(runtime: KodaXRuntime, changed: () => void): Promise<(
   return () => sessions.close();
 }
 
-/** Exported for tests. */
-export function hostErrorFromV1(error: RuntimeDaemonError): HostProtocolError {
-  const { data } = error;
-  // v1 uses `conflict` for many things; its data tells a stale revision from the rest.
-  const conflict = error.code === 'conflict' && typeof data === 'object' && data !== null
-    ? (data as { readonly conflict?: unknown }).conflict : undefined;
-  // The pages a cursor belonged to are gone, so the client reads again from the first.
-  if (conflict === 'cursor_expired') return new HostProtocolError('resync_required', error.message, { reason: 'cursor_expired' });
-  // A quarantined Session: `session.recovery` in the view says when it takes Runs again.
-  const quarantine = QUARANTINE_REASONS[String(conflict)];
-  if (quarantine !== undefined) return new HostProtocolError('invalid_state', error.message, { reason: quarantine });
-  const staleRevision = conflict === 'revision_conflict';
-  // Where v1 says more than its code, such as what changed or which conflict, the client is told that.
-  const facts = typeof data === 'object' && data !== null
-    ? data as { readonly reason?: unknown; readonly denialSource?: unknown } : {};
-  // A Stop whose Run already ended: the client refreshes rather than retries. Other
-  // refusals of a Stop are the Host's own bookkeeping and stay a plain conflict.
-  const said = facts.denialSource === 'stale_run' ? 'stale_run' : facts.reason;
-  const detail = typeof conflict === 'string' ? conflict : typeof said === 'string' ? said : undefined;
-  return new HostProtocolError(V1_ERROR_CODES[error.code] ?? 'internal', error.message, {
-    reason: staleRevision ? 'revision_mismatch' : detail ?? error.code,
-  });
-}

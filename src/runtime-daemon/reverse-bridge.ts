@@ -19,11 +19,20 @@ import type {
   RuntimeScopedCredentialTarget,
   RuntimeSubscription,
 } from '../sdk-runtime.js';
-import {
-  createRuntimeDaemonNotification,
-  type RuntimeDaemonErrorCode,
-  type RuntimeDaemonNotification,
-} from './protocol.js';
+import type { HostLeaseRequest } from '../host-protocol/lease.js';
+import type { ExecutionResolveCall } from './execution-bindings.js';
+import type { RuntimeDaemonErrorCode } from './protocol.js';
+
+/**
+ * What the Host asks of the client that holds a lease or an execution binding.
+ * A lease request has the shape of protocol v2's `lease.request`; a v1
+ * connection translates it. Execution bindings exist only in v1.
+ */
+export type RuntimeDaemonReverseCall =
+  | { readonly method: 'lease.request'; readonly params: HostLeaseRequest }
+  | ExecutionResolveCall;
+
+export type RuntimeDaemonReverseCallSink = (call: RuntimeDaemonReverseCall) => void;
 
 const DEFAULT_REVERSE_CALL_TIMEOUT_MS = 60_000;
 const DEFAULT_HOST_TOOL_MAX_RESULT_BYTES = 1_048_576;
@@ -59,7 +68,7 @@ interface PendingHostTool {
   readonly resolve: (result: RuntimeHostToolResult) => void;
   readonly reject: (error: Error) => void;
   readonly timer: ReturnType<typeof setTimeout>;
-  readonly notification: RuntimeDaemonNotification;
+  readonly call: RuntimeDaemonReverseCall;
   readonly leaseId: string;
   dispatched: boolean;
 }
@@ -85,7 +94,7 @@ export function runtimeDaemonReverseBridgeLimits(): RuntimeDaemonReverseBridgeLi
 export interface RuntimeDaemonReverseBridge {
   readonly executionBindings: ReturnType<typeof createExecutionBindingChannel>;
   attachTransport(
-    notify: (notification: RuntimeDaemonNotification) => void,
+    notify: RuntimeDaemonReverseCallSink,
   ): RuntimeSubscription;
   /** Whether a connection of the client is attached to send requests to. */
   isConnected(): boolean;
@@ -163,7 +172,7 @@ export interface RuntimeDaemonReverseBridgeHub {
     readonly principalId: string;
     readonly connectionId: string;
     readonly instanceSecret?: string;
-    readonly notify: (notification: RuntimeDaemonNotification) => void;
+    readonly notify: RuntimeDaemonReverseCallSink;
     /** Retire the previous RPC connection as well as its reverse transport. */
     readonly onReplaced?: () => void;
   }): RuntimeDaemonReverseBridgeHubAttachment;
@@ -176,6 +185,8 @@ export interface RuntimeDaemonReverseBridgeHub {
 export interface RuntimeDaemonReverseBridgeHubOptions {
   /** Daemon-owned metadata only; arguments, results, and credentials are never stored. */
   readonly invocationStateFile?: string;
+  /** A client attached or registered a lease, so work that waited for its leases may go on. */
+  readonly onLeasesAvailable?: () => void;
 }
 
 interface RuntimeDaemonReverseBridgeOptions {
@@ -183,6 +194,8 @@ interface RuntimeDaemonReverseBridgeOptions {
   readonly onInvocationsChanged?: (
     invocations: readonly RuntimeHostToolInvocationStatus[],
   ) => void;
+  /** The client attached or registered a lease, so work that waited for it may go on. */
+  readonly onLeasesAvailable?: () => void;
 }
 
 type CredentialRequestTarget =
@@ -198,7 +211,7 @@ type CredentialRequestTarget =
     };
 
 export function createRuntimeDaemonReverseBridge(
-  initialNotify: ((notification: RuntimeDaemonNotification) => void) | undefined,
+  initialNotify: RuntimeDaemonReverseCallSink | undefined,
   options: RuntimeDaemonReverseBridgeOptions = {},
 ): RuntimeDaemonReverseBridge {
   const limits = runtimeDaemonReverseBridgeLimits();
@@ -215,7 +228,7 @@ export function createRuntimeDaemonReverseBridge(
   const hostToolRuns = new Map<string, string>();
   let activeTransport: {
     readonly id: string;
-    readonly notify: (notification: RuntimeDaemonNotification) => void;
+    readonly notify: RuntimeDaemonReverseCallSink;
   } | undefined;
   let closed = false;
   const executionBindings = createExecutionBindingChannel(() => closed ? undefined : activeTransport?.notify, limits.callTimeoutMs);
@@ -341,7 +354,7 @@ export function createRuntimeDaemonReverseBridge(
     try {
       updateHostToolInvocation(invocationId, 'dispatched');
       pending.dispatched = true;
-      transport.notify(pending.notification);
+      transport.notify(pending.call);
     } catch {
       pendingHostTools.delete(invocationId);
       clearTimeout(pending.timer);
@@ -365,15 +378,16 @@ export function createRuntimeDaemonReverseBridge(
       throw bridgeError('host_tool_unavailable', 'Host tool lease was revoked.');
     }
     const invocationId = `hostcall_${randomUUID().replace(/-/g, '')}`;
-    const notification = createRuntimeDaemonNotification('host_tool.invoke', {
-      invocationId,
+    const call: RuntimeDaemonReverseCall = { method: 'lease.request', params: {
+      callId: invocationId,
+      kind: 'host_tool',
       leaseId: input.lease.id,
-      toolName: input.descriptor.name,
+      tool: input.descriptor.name,
       sessionId: input.sessionId,
       runId: input.runId,
       input: input.toolInput,
       sideEffect: input.descriptor.sideEffect,
-    });
+    } };
     const invocation: RuntimeHostToolInvocationStatus = {
       invocationId,
       leaseId: input.lease.id,
@@ -415,7 +429,7 @@ export function createRuntimeDaemonReverseBridge(
         resolve,
         reject,
         timer,
-        notification,
+        call,
         leaseId: input.lease.id,
         dispatched: false,
       });
@@ -485,22 +499,23 @@ export function createRuntimeDaemonReverseBridge(
     });
     try {
       if (!pendingCredentials.has(requestId)) return await result;
-      transport.notify(createRuntimeDaemonNotification('credential.request', {
-        requestId,
+      transport.notify({ method: 'lease.request', params: {
+        callId: requestId,
+        kind: 'credential',
         leaseId: lease.id,
         provider: input.provider,
         sessionId: input.sessionId,
+        // A version-1 lease is v1's: its connection sends v1's request, which names only the Run.
         ...(input.request.version === 1
-          ? { runId: input.request.runId }
+          ? { target: { kind: 'run', runId: input.request.runId }, purpose: 'primary' }
           : {
-              brokerVersion: 2,
               ...(input.request.credentialContextVersion ? { credentialContextVersion: input.request.credentialContextVersion } : {}),
               ...(input.request.rejectedCredentialFingerprint ? { rejectedCredentialFingerprint: input.request.rejectedCredentialFingerprint } : {}),
               ...(input.request.connectionFingerprint ? { connectionFingerprint: input.request.connectionFingerprint } : {}),
               target: input.request.target,
               purpose: input.request.purpose,
             }),
-      }));
+      } });
     } catch {
       const pending = pendingCredentials.get(requestId);
       if (pending) {
@@ -537,6 +552,7 @@ export function createRuntimeDaemonReverseBridge(
       const id = `bridge_${randomUUID().replace(/-/g, '')}`;
       activeTransport = { id, notify };
       activeHostLeases.clear();
+      options.onLeasesAvailable?.();
       return {
         close() {
           if (activeTransport?.id !== id) return;
@@ -583,6 +599,7 @@ export function createRuntimeDaemonReverseBridge(
       if (!credentials.has(input.leaseId)) {
         throw bridgeError('credential_unavailable', 'Credential lease expired during registration.');
       }
+      options.onLeasesAvailable?.();
       return publicCredentialLease(lease);
     },
     getCredential(leaseId) {
@@ -678,6 +695,7 @@ export function createRuntimeDaemonReverseBridge(
       };
       hostTools.set(input.leaseId, lease);
       activeHostLeases.add(input.leaseId);
+      options.onLeasesAvailable?.();
       return { id: lease.id, tools: lease.tools };
     },
     getHostTools(leaseId) {
@@ -902,6 +920,7 @@ export function createRuntimeDaemonReverseBridgeHub(
         : [];
       const bridge = bridges.get(key) ?? createRuntimeDaemonReverseBridge(undefined, {
         initialInvocations: recovered,
+        ...(options.onLeasesAvailable === undefined ? {} : { onLeasesAvailable: options.onLeasesAvailable }),
         ...(key.startsWith('stable:')
           ? {
               onInvocationsChanged(invocations) {

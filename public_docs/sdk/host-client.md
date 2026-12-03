@@ -16,9 +16,11 @@ Related guides: [Overview](overview.md) for choosing an entry, the
 | Use the Host on this machine, and start it when none runs | `ensureKodaXHostClient` | `@kodax-ai/kodax/client` |
 | Reach a Host over the network from Node | `connectKodaXHost` | `@kodax-ai/kodax/client` |
 | Reach a Host from a web page | `connectKodaXHost` | `@kodax-ai/kodax/browser` |
+| Run a Host of your own in this process | `createKodaXHost`, then `host.connect` | `@kodax-ai/kodax/runtime` |
+| Run a Host of your own in a child process | `spawnKodaXHostClient` | `@kodax-ai/kodax/client` |
 
 Each returns a `KodaXHostClient` whose first connection is open. If it cannot be opened, the promise
-rejects with a `HostProtocolError`. Both are built on `createKodaXHostClient({ open })`, but the
+rejects with a `HostProtocolError`. All are built on `createKodaXHostClient({ open })`, but the
 package exports nothing that opens such a connection, so use the entries above.
 
 ### The Host on this machine
@@ -37,11 +39,26 @@ const host = await ensureKodaXHostClient({
   away later, the client starts it again.
 - `homeDir` is the directory that contains `.kodax`, as with the CLI's `--home`.
   `daemonStartupTimeoutMs` limits how long the start may take.
+- `userInputTimeoutMs` sets how long a question to the person waits on a Host this call starts. `0`, the
+  default, waits indefinitely. A Host that already runs keeps its own setting.
 - `instanceId` and `instanceSecret` let the Host recognise your app after a restart, so its work is
   still its own. Store them once per installation.
 - `exitWhenIdle: true` makes a Host this client started stop about 30 seconds after its last client
   leaves, unless it still has work.
 - `onError` receives what no call tells you, such as a failed reconnect.
+- If it cannot start or use the Host, it rejects with `unavailable`, and `reason` says why. `retryable`
+  says whether trying again can help. A cancelled start rejects with `cancelled`.
+
+| `reason` | Meaning |
+|---|---|
+| `startup_timeout` | The Host did not become ready within `daemonStartupTimeoutMs`. |
+| `host_busy` | An older Host has work, and it speaks only the older protocol, so it can be neither used nor replaced yet. |
+| `host_too_old` | Another installation runs a Host from before protocol v2. Stop it from that installation (the error names the command), or update that installation. |
+| `client_too_old` | This process loaded an earlier KodaX than the one installed. Restart it. |
+| `home_private` | A program runs a Host of its own on this home. Close that program, or use another home. |
+| `host_unhealthy` | A Host holds this home but does not answer as itself. |
+| `startup_failed` | The Host process failed to start. The message says why. |
+| `connect_failed` | The Host runs but could not be reached. |
 
 The local connection has the `owner` role and its answers carry paths on this machine, so the client
 is typed `KodaXHostClient<'local'>`. It names a project with `projectRoot`, an absolute path. It can
@@ -80,6 +97,79 @@ const host = await connectKodaXHost({
 
 Tokens, roles, origins and pairing are set up on the Host side: see
 [Run a KodaX Host](../deployment/host.md) and [Remote access](../deployment/remote-access.md).
+
+### A Host of your own
+
+When your app owns the agent and nobody else should reach its Sessions, run a Host that serves only
+your app. It is the same Host as `kodax host serve`, so everything below in this guide applies.
+
+**Give it a home of its own.** `home` is the data root itself (what `KODAX_HOME` names), as an
+absolute path. While your Host runs, no other Host, CLI or app can serve that home: they fail at once
+and name your app. Pointed at `~/.kodax`, it locks the person's CLI and KodaX Space out until it
+closes. The Host does not open a socket, write a token or serve A2A or the network.
+
+In this process:
+
+```ts
+import { createKodaXHost } from '@kodax-ai/kodax/runtime';
+
+const kodax = await createKodaXHost({ home: path.join(app.getPath('userData'), 'kodax') });
+const host = await kodax.connect({ client: { name: 'my-app', version: '1.0.0', instanceId: savedId } });
+// ... use host as in the rest of this guide ...
+await kodax.close();
+```
+
+- `connect` returns a `KodaXHostClient<'local'>` with the `owner` role, without a token. Connect as
+  many clients as you like; each `instanceId` is one client.
+- `close()` lets Runs settle for a bounded time, ends the clients and gives up the home. `closed`
+  settles when the Host ends, also when a client stopped it with `host.stop`. After it, the process
+  can create a Host again.
+- One Host per process. A second `createKodaXHost` while one runs is refused and names the home in
+  use; to run several, use child processes.
+- The Host never ends your process, installs no signal handler and does not write to stdout or
+  stderr. On `close()` it ends the child processes it started, and no others.
+- `defaultProvider`, `defaultModel`, `permissionTimeoutMs` and `userInputTimeoutMs` mean what they
+  mean for `kodax host serve`.
+
+A Host in your process shares these with the rest of the process, and the sharing is not removed:
+
+- **The data root.** While the Host runs, it is the process's: other KodaX library calls in your
+  process read and write the Host's home too.
+- **Environment variables.** The `KODAX_*` variables that the home's `config.json` sets go into
+  `process.env`.
+- **Registries and services.** The provider and tool registries, the language servers and, on
+  Windows, the process helper.
+
+A sink you set with `setKodaXDiagnosticSink` keeps working: it receives every diagnostic in the
+process, and the Host also writes them to the log in its home. If the sharing does not suit you, use
+a child process.
+
+In a child process:
+
+```ts
+import { spawnKodaXHostClient } from '@kodax-ai/kodax/client';
+
+const host = await spawnKodaXHostClient({
+  home: '/var/lib/my-app/kodax',
+  client: { name: 'my-app', version: '1.0.0', instanceId: savedId },
+});
+// ... use host ...
+host.close(); // ends the child
+```
+
+- It takes the options of `createKodaXHost` plus `client`, `onError` and `recoveryLeases`, and
+  starts `kodax host serve --stdio` with the same Node (in Electron, as Node) and the KodaX it was
+  loaded from.
+- The child serves only this client and shares nothing with your process. Closing the client ends
+  the child. If the child dies, the client starts another on the same home and recovers, as it does
+  after any lost connection. `onError` hears why it died.
+- The first start may take up to 60 seconds before it fails with `unavailable`; the error quotes
+  what the child wrote to stderr.
+- On Windows the child shares your console, so a Ctrl+C there stops it too, and the client then
+  starts another. Elsewhere it runs in its own process group.
+
+Apps not written in Node can run `kodax host serve --stdio --home <dir>` themselves, which serves
+`<dir>/.kodax`; the binding is in the [protocol reference](host-protocol-reference.md#the-stdio-binding).
 
 ## What the handshake tells you
 
@@ -258,8 +348,29 @@ async function waitForOutcome(runId: string) {
 
 `run.stop` with a `requestId` and the `runId` asks a Run to stop. The answer only says the request
 was recorded; the `outcome` says how the Run ended.
-`session.cancel` with `ifRunId` stops everything a Session is doing, but only while that Run is
-still its current one, so a late Stop does not end work that started after it.
+`session.cancel` with `ifRunId` stops every Run of the Session, but only while that Run is still
+its current one, so a late Stop does not end work that started after it. Background work keeps
+running; see below.
+
+### Background work, wakes and schedules
+
+A Session can start a turn without the user. A background command that ends, a child Agent or
+Workflow that reports, a monitor that prints lines, a schedule that fires, or a message from another
+Session wakes it: an idle Session starts a turn, a running turn takes the notice at its next step.
+In history such a turn starts with a user message marked `_source: 'session-wake'`; show it as an
+event, not as something the user said.
+
+- `wake` in the Session view says how many notices wait (`pending`) and, in `held`, why none starts
+  now: `stop` (the user stopped a turn, so the Session's own background work waits for their next
+  input), `limit` (20 turns ran without the user; their next input releases the rest) or `client`
+  (`waitingFor` names what a client must lend). Show an unknown reason as held.
+- `backgroundShells` in the view lists the commands still running.
+- A Stop ends only the turn and its foreground work. `session.background.stop` with a `shellId` stops
+  one command; without it, all background work of the Session.
+- `schedule.create` takes a `prompt` and either a five-field `cron` (Host local time) or
+  `delaySeconds` (at least 60). `schedule.list` and `schedule.delete` manage them. A schedule fires
+  only while the Host runs; one missed while it was down fires once when it starts. `schedule.create`
+  is never resent, because a second create is a second schedule.
 
 ### Read history
 

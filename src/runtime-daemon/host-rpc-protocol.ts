@@ -7,7 +7,7 @@
  * network listener comes with it, so its WebSocket and JWT code load only in a
  * Host as well.
  */
-export { createHostConnection } from '../host-protocol/connection.js';
+export { createHostConnection, trustedUse } from '../host-protocol/connection.js';
 export { LEASE_NOTIFICATIONS } from '../host-protocol/lease.js';
 export { HOST_NOTIFICATIONS } from '../host-protocol/host.js';
 export { HOST_METHODS } from '../host-protocol/methods.js';

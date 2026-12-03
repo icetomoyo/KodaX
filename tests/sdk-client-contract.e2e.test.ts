@@ -4,13 +4,14 @@ import { createServer, type ServerResponse } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { expect, it } from 'vitest';
-import { connectKodaXClient } from '../src/sdk-client.js';
-import type { RuntimeCredentialLease, RuntimeHostToolLease } from '../src/client-host-authorization.js';
-import type { KodaXProductClient } from '@kodax-ai/coding/client-contract';
+import { expect, it, vi } from 'vitest';
 import { LEARNING_REVIEW_TOOL } from '@kodax-ai/coding';
 import { executeArtifactRequest } from '@kodax-ai/artifacts/runtime';
-import { connectKodaXRuntime } from '../src/sdk-runtime.js';
+import { connectHostRpc } from '../src/host-protocol/client.js';
+import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '../src/host-protocol/host-client.js';
+import { dialRuntimeDaemonHostRpc } from '../src/runtime-daemon/transport.js';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '../src/runtime-daemon/state.js';
+import { createKodaXRuntime } from './runtime-fixture.js';
 
 async function bounded<T>(promise: Promise<T>, milliseconds: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -31,7 +32,8 @@ function finish(response: ServerResponse, delta: Record<string, unknown>, reason
   response.end(`data: ${JSON.stringify({ id: 'sdk-contract', object: 'chat.completion.chunk',
     choices: [{ index: 0, delta, finish_reason: reason }] })}\n\ndata: [DONE]\n\n`);
 }
-async function startHost(homeDir: string, searchEndpoint?: string): Promise<{ child: ChildProcess; endpoint: string; close(): Promise<void> }> {
+type FixtureHost = { child: ChildProcess; endpoint: string; close(): Promise<void> };
+async function startHost(homeDir: string, searchEndpoint?: string): Promise<FixtureHost> {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/(API_KEY|TOKEN|SECRET|PASSWORD)$/.test(key)));
   const child = spawn(process.execPath, ['--import', 'tsx', resolve('tests/sdk-contract-host.fixture.ts'), homeDir], {
     cwd: process.cwd(), env: { ...env, ...(searchEndpoint ? { KODAX_WEB_SEARCH_ENDPOINT: searchEndpoint } : {}) }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true,
@@ -61,6 +63,24 @@ async function startHost(homeDir: string, searchEndpoint?: string): Promise<{ ch
     try { await bounded(exited, 15_000, 'Fixture Host close timed out'); }
     catch { child.kill('SIGKILL'); await bounded(exited, 5_000, 'Fixture Host could not be stopped'); }
   } };
+}
+
+interface Identity { readonly name: string; readonly instanceId: string; readonly instanceSecret: string }
+/** A v2 client of the fixture Host, as the owner on this machine. Binding leases to a Session needs an instanceSecret. */
+async function connectV2(homeDir: string, host: FixtureHost, identity: Identity): Promise<KodaXHostClient<'local'>> {
+  const token = readRuntimeDaemonToken(resolveRuntimeDaemonPaths(homeDir));
+  if (token === undefined) throw new Error('The fixture Host published no token.');
+  const endpoint = { kind: process.platform === 'win32' ? 'pipe' as const : 'unix' as const, path: host.endpoint };
+  return createKodaXHostClient<'local'>({
+    open: () => connectHostRpc(dialRuntimeDaemonHostRpc(endpoint), { client: { ...identity, version: '1.0.0' }, auth: { scheme: 'ipc', token } }),
+  });
+}
+
+async function runStatus(client: KodaXHostClient<'local'>, runId: string): Promise<string> {
+  for (;;) {
+    const { run } = await client.call('run.wait', { runId, timeoutMs: 30_000 });
+    if (run.outcome) return run.outcome.status;
+  }
 }
 
 it('preserves Partner ceilings and Coder work modes across an independent Host process', async () => {
@@ -117,44 +137,46 @@ it('preserves Partner ceilings and Coder work modes across an independent Host p
     customProviders: [{ name: 'sdk-loopback', protocol: 'openai', model: 'fixture',
       baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKeyEnv: 'KODAX_UNUSED_CROSS_PROCESS_KEY' }],
   }));
-  let host: Awaited<ReturnType<typeof startHost>> | undefined;
-  let client: KodaXProductClient | undefined;
-  let credential: RuntimeCredentialLease | undefined;
-  let hostTools: RuntimeHostToolLease | undefined;
+  let host: FixtureHost | undefined;
+  let client: KodaXHostClient<'local'> | undefined;
   const calls: string[] = [];
   const denied = ['bash', 'write', 'edit', 'spawn_agent', 'send_message', 'followup_task', 'wait_agent', 'list_agents', 'interrupt_agent', 'agent_output'];
-  try {
+  const spaceTools = ['space_artifact', 'space_connector_search', 'space_expert_verify'];
+  const coderRuns: Array<{ workMode: 'agent' | 'coding' | 'script'; runId: string; names: string[] }> = [];
+  let partnerRunId = '';
+  let partnerTools: string[] = [];
+  try { try {
     host = await startHost(homeDir, `http://127.0.0.1:${address.port}/search`);
-    client = await connectKodaXClient({ homeDir, endpoint: host.endpoint, async authorizeExecution(request, services) {
-      credential ??= await services.credentials.registerScoped({ providers: ['sdk-loopback'] }, async () => 'fixture-only');
-      if (request.kind === 'agent_spawn' || request.kind === 'agent_followup') {
-        return { credential: { leaseId: credential.id, mode: 'scoped', providers: ['sdk-loopback'] }, tools: ['read', 'lsp_definition'] };
-      }
-      hostTools ??= await services.hostTools.register(['space_artifact', 'space_connector_search', 'space_expert_verify'].map(name => ({
-        name, description: name, inputSchema: { type: 'object', properties: {} }, sideEffect: name === 'space_artifact' ? 'non_idempotent' as const : 'none' as const,
-      })), Object.fromEntries(['space_artifact', 'space_connector_search', 'space_expert_verify'].map(name => [name,
-        async () => {
-          calls.push(name);
-          if (name !== 'space_artifact') return { content: `Completed ${name}` };
-          const result = await executeArtifactRequest({ operation: 'create', input: { output: 'partner-report.pptx',
-            slides: [{ elements: [{ type: 'text', text: 'Partner evidence', x: 1, y: 1, width: 6, height: 1 }] }] } }, { workspaceRoot: homeDir });
-          return { content: JSON.stringify(result) };
-        }])));
-      return { credential: { leaseId: credential.id, mode: 'scoped', providers: ['sdk-loopback'] }, hostTools: { leaseId: hostTools.id },
-        ...(partner ? { profile: await services.createExecutionProfile({ agentProfile: { id: 'space-partner', instructions: 'PARTNER_IDENTITY',
-          verification: { requiredChecks: ['EXPERT_VERIFICATION_REQUIRED'] } },
-          toolVisibilityPolicy: tool => !denied.includes(tool.name) && !['mutates-shell', 'mutates-fs'].includes(tool.sideEffect),
-        }, hostTools.tools) } : {}),
-      };
-    } });
-    const session = await client.sessions.create({ surface: 'partner', profileId: 'space-partner', projectPath: homeDir });
-    await client.sessions.updateSettings(session.id, { workMode: 'agent', agentMode: 'ama', permissionMode: 'full-access', reasoningMode: 'off' });
+    client = await connectV2(homeDir, host, { name: 'sdk-contract-test', instanceId: 'sdk-cross-process', instanceSecret: 'fixture-only-cross-process-secret-1234567890' });
+    client.answerLeaseRequests(async () => 'fixture-only');
+    client.answerToolCalls(async call => {
+      calls.push(call.tool);
+      if (call.tool !== 'space_artifact') return { content: `Completed ${call.tool}` };
+      const result = await executeArtifactRequest({ operation: 'create', input: { output: 'partner-report.pptx',
+        slides: [{ elements: [{ type: 'text', text: 'Partner evidence', x: 1, y: 1, width: 6, height: 1 }] }] } }, { workspaceRoot: homeDir });
+      return { content: JSON.stringify(result) };
+    });
+    const { lease: credential } = await client.call('lease.register', { requestId: createRequestId(), kind: 'credential', providers: ['sdk-loopback'] });
+    const { lease: hostTools } = await client.call('lease.register', { requestId: createRequestId(), kind: 'host_tool',
+      tools: spaceTools.map(name => ({ name, description: name, inputSchema: { type: 'object', properties: {} },
+        sideEffect: name === 'space_artifact' ? 'non_idempotent' as const : 'none' as const })) });
+    const leases = { credential: credential.id, hostTools: hostTools.id };
+
+    // The Partner Session allows the Host tools that neither write nor run commands, plus the lent tools.
+    const { session: probe } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir, surface: 'partner' });
+    const allowed = (await client.call('tool.list', { sessionId: probe.id })).items
+      .filter(tool => !denied.includes(tool.name) && !['mutates-shell', 'mutates-fs'].includes(tool.sideEffect)).map(tool => tool.name);
+    await client.call('session.delete', { requestId: createRequestId(), sessionId: probe.id });
+    const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir, surface: 'partner', profileId: 'space-partner',
+      policy: { tools: [...allowed, ...spaceTools], leases, agentProfile: { id: 'space-partner', instructions: 'PARTNER_IDENTITY' },
+        verification: { requiredChecks: ['EXPERT_VERIFICATION_REQUIRED'] } } });
+    await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id, patch: { workMode: 'agent', permissionMode: 'full-access' } });
     partner = true;
-    const accepted = await client.inputs.submit({ sessionId: session.id, inputId: 'partner', text: 'PARTNER_CONTRACT: research and produce an artifact.' });
-    expect((await client.runs.await(accepted.runId!)).phase).toBe('completed');
-    expect((await client.runs.read(accepted.runId!)).workMode).toBe('agent');
+    const { input: accepted } = await client.call('input.submit', { requestId: createRequestId(), sessionId: session.id, text: 'PARTNER_CONTRACT: research and produce an artifact.' });
+    partnerRunId = accepted.runId!;
+    expect(await runStatus(client, partnerRunId)).toBe('completed');
     const tools = requests[0]!.tools!.map(tool => tool.function.name);
-    expect((await client.runs.read(accepted.runId!)).effectiveConfig).toMatchObject({ workMode: 'agent', modelToolScope: tools, agentProfile: { id: 'space-partner' }, verification: { requiredChecks: ['EXPERT_VERIFICATION_REQUIRED'] } });
+    partnerTools = tools;
     for (const name of [...denied, 'repo_overview', 'lsp_definition', 'semantic_lookup']) expect(tools).not.toContain(name);
     expect(tools).toEqual(expect.arrayContaining(['skill', 'web_search', 'space_artifact', 'space_expert_verify']));
     const transcript = JSON.stringify(requests.at(-1)!.messages);
@@ -174,22 +196,21 @@ it('preserves Partner ceilings and Coder work modes across an independent Host p
     const schemas = [...String(discovery!.content).matchAll(/<function>(.*?)<\/function>/gs)].map(match => JSON.parse(match[1]!) as { name: string });
     expect(schemas.map(schema => schema.name)).toEqual(['skill', 'space_artifact']);
     await expect(readFile(join(homeDir, 'forbidden.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
-    expect((await client.agents.tree(session.id)).actors).toHaveLength(1);
-    expect(calls).toEqual(['space_artifact', 'space_connector_search', 'space_expert_verify']);
+    expect((await client.call('actor.tree', { sessionId: session.id })).items).toHaveLength(1);
+    expect(calls).toEqual(spaceTools);
     expect((await readFile(join(homeDir, 'partner-report.pptx'))).subarray(0, 2).toString()).toBe('PK');
-    expect(await client.config.read()).toMatchObject({ maxOutputTokens: 1234 });
-    expect(await client.config.readEffective()).toMatchObject({ maxOutputTokens: { value: 1234, applied: true }, application: { maxOutputTokens: 'next_run', extensions: 'extension_reload' } });
+    expect(await client.call('config.get', {})).toMatchObject({ config: { maxOutputTokens: 1234 }, effective: {
+      entries: { maxOutputTokens: { value: 1234, applied: true } }, application: { maxOutputTokens: 'next_run', extensions: 'extension_reload' } } });
     expect(requests[0]!.max_tokens ?? requests[0]!.max_completion_tokens).toBe(1234);
     partner = false;
     for (const workMode of ['agent', 'coding', 'script'] as const) {
-      const coder = await client.sessions.create({ surface: 'code', projectPath: homeDir });
-      await client.sessions.updateSettings(coder.id, { agentMode: 'ama', workMode, permissionMode: 'full-access', reasoningMode: 'off' });
+      const { session: coder } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir, surface: 'code', policy: { leases } });
+      await client.call('session.settings.update', { requestId: createRequestId(), sessionId: coder.id, patch: { workMode, permissionMode: 'full-access' } });
       const before = requests.length;
-      const input = await client.inputs.submit({ sessionId: coder.id, inputId: `coder-${workMode}`, text: 'Reply briefly.' });
-      expect((await client.runs.await(input.runId!)).phase).toBe('completed');
-      expect((await client.runs.read(input.runId!)).workMode).toBe(workMode);
+      const { input } = await client.call('input.submit', { requestId: createRequestId(), sessionId: coder.id, text: 'Reply briefly.' });
+      expect(await runStatus(client, input.runId!)).toBe('completed');
       const names = requests[before]!.tools!.map(tool => tool.function.name);
-      expect((await client.runs.read(input.runId!)).effectiveConfig).toMatchObject({ workMode, modelToolScope: names });
+      coderRuns.push({ workMode, runId: input.runId!, names });
       expect(names.includes('script_exec'), JSON.stringify({ workMode, names })).toBe(workMode === 'script');
       expect(names.includes('repo_overview')).toBe(workMode === 'coding');
       expect(names).toContain('spawn_agent');
@@ -201,24 +222,42 @@ it('preserves Partner ceilings and Coder work modes across an independent Host p
         expect(JSON.parse(String(cellResult!.content))).toMatchObject({ status: 'completed', hadToolErrors: false });
       }
     }
-    const coder = await client.sessions.create({ surface: 'code', projectPath: homeDir });
-    await client.sessions.updateSettings(coder.id, { workMode: 'agent', permissionMode: 'full-access', reasoningMode: 'off' });
+    const { session: coder } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir, surface: 'code' });
+    await client.call('session.settings.update', { requestId: createRequestId(), sessionId: coder.id, patch: { workMode: 'agent', permissionMode: 'full-access' } });
     const before = requests.length;
-    const spawned = await client.agents.spawn(coder.id, { taskName: 'expert', objective: 'Verify the supplied document.' });
+    const spawned = await client.call('actor.spawn', { requestId: createRequestId(), sessionId: coder.id, taskName: 'expert',
+      objective: 'Verify the supplied document.', capabilities: { tools: ['read', 'lsp_definition'] }, leases: { credential: credential.id } });
     await waitUntil(async () => {
-      const output = await client!.agents.output(coder.id, spawned.actorPath, spawned.turnId);
+      const output = await client!.call('actor.output', { sessionId: coder.id, actorPath: spawned.actorPath, turnId: spawned.turnId });
       if (['failed', 'cancelled', 'unknown'].includes(output.state)) throw new Error(`Actor failed: ${output.state}`);
       return output.state === 'completed' ? output : undefined;
     });
     expect(requests[before]!.tools!.map(tool => tool.function.name)).toContain('lsp_definition');
   } finally {
-    await client?.disconnect(); await host?.close();
+    client?.close(); await host?.close();
+  }
+  // A v2 Run carries no work mode or assembled configuration; the engine keeps both.
+  vi.stubEnv('KODAX_UNUSED_CROSS_PROCESS_KEY', 'fixture-only');
+  const engine = await createKodaXRuntime({ homeDir, sharedDaemonHost: true });
+  try {
+    const partnerRun = await engine.runs.get(partnerRunId);
+    expect(partnerRun.workMode).toBe('agent');
+    expect(partnerRun.effectiveConfig).toMatchObject({ workMode: 'agent', modelToolScope: partnerTools,
+      agentProfile: { id: 'space-partner' }, verification: { requiredChecks: ['EXPERT_VERIFICATION_REQUIRED'] } });
+    for (const { workMode, runId, names } of coderRuns) {
+      const run = await engine.runs.get(runId);
+      expect(run.workMode).toBe(workMode);
+      expect(run.effectiveConfig).toMatchObject({ workMode, modelToolScope: names });
+    }
+  } finally { await engine.close(); }
+  } finally {
+    vi.unstubAllEnvs();
     await new Promise<void>(done => server.close(() => done()));
     await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }, 120_000);
 
-it('resumes the same dedicated Actor turn after Host process death with fresh scoped authority', async () => {
+it('ends a dedicated Actor turn paused at a checkpoint as interrupted after Host process death', async () => {
   const homeDir = await mkdtemp(join(tmpdir(), 'kodax-cross-process-actor-recovery-'));
   let providerReady = false;
   let resumed = 0;
@@ -241,53 +280,31 @@ it('resumes the same dedicated Actor turn after Host process death with fresh sc
     contextWindow: 32768, maxOutputTokens: 1024, baseUrl: `http://127.0.0.1:${address.port}/v1`,
   }] }));
   const identity = { name: 'sdk-contract-test', instanceId: 'sdk-actor-recovery', instanceSecret: 'fixture-only-stable-client-secret-1234567890' };
-  let host: Awaited<ReturnType<typeof startHost>> | undefined;
-  let client: KodaXProductClient | undefined;
-  let leases = 0;
-  const connect = () => connectKodaXClient({ homeDir, endpoint: host!.endpoint, clientInfo: identity,
-    async authorizeExecution(_request, services) {
-      const lease = await services.credentials.registerScoped({ providers: ['actor-loopback'] }, async () => 'fixture-only');
-      leases += 1;
-      return { credential: { leaseId: lease.id, mode: 'scoped', providers: ['actor-loopback'] }, tools: ['read'] };
-    },
-  });
+  let host: FixtureHost | undefined;
+  let client: KodaXHostClient<'local'> | undefined;
   try {
     host = await startHost(homeDir);
-    client = await connect();
-    const session = await client.sessions.create({ surface: 'code', projectPath: homeDir });
-    await client.sessions.updateSettings(session.id, { permissionMode: 'full-access', reasoningMode: 'off', workMode: 'agent' });
-    const turn = await client.agents.spawn(session.id, { taskName: 'expert', objective: 'Preserve this exact objective and continue after recovery.' });
-    await waitUntil(async () => {
-      const detail = await client!.agents.detail(session.id, turn.actorPath);
-      return detail.turns.find(value => value.turnId === turn.turnId && value.checkpoint !== undefined);
-    });
-    const observer = await connectKodaXRuntime({ homeDir, endpoint: host.endpoint });
-    try {
-      await waitUntil(async () => (await observer.runs.list({ sessionId: session.id }))
-        .find(run => run.phase === 'recovering' && run.contextRecovery?.checkpoint !== undefined));
-    } finally { await observer.close(); }
+    client = await connectV2(homeDir, host, identity);
+    client.answerLeaseRequests(async () => 'fixture-only');
+    const { lease } = await client.call('lease.register', { requestId: createRequestId(), kind: 'credential', providers: ['actor-loopback'] });
+    const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir, surface: 'code' });
+    await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id, patch: { permissionMode: 'full-access', workMode: 'agent' } });
+    const turn = await client.call('actor.spawn', { requestId: createRequestId(), sessionId: session.id, taskName: 'expert',
+      objective: 'Preserve this exact objective and continue after recovery.', capabilities: { tools: ['read'] }, leases: { credential: lease.id } });
+    const paused = await waitUntil(async () => (await client!.call('run.list', { sessionId: session.id })).items
+      .find(run => run.phase === 'recovering' && run.waiting !== undefined));
     const exited = once(host.child, 'exit'); host.child.kill('SIGKILL'); await exited;
-    await client.disconnect(); client = undefined;
+    client.close(); client = undefined;
     providerReady = true;
     host = await startHost(homeDir);
-    client = await connect();
-    const before = (await client.agents.tree(session.id)).actors.find(actor => actor.path === turn.actorPath)!;
-    const recovery = await client.agents.followup(session.id, turn.actorPath, '', { resumeCheckpoint: true, expectedRevision: before.revision });
-    expect(recovery.delivery).toBe('current_turn');
-    const result = await waitUntil(async () => {
-      const output = await client!.agents.output(session.id, turn.actorPath, turn.turnId);
-      if (['failed', 'cancelled', 'unknown'].includes(output.state)) throw new Error(`Actor recovery failed: ${output.state}`);
-      return output.state === 'completed' ? output : undefined;
-    });
-    expect(result).toBeDefined();
-    expect(recovery.turn.turnId).toBe(turn.turnId);
-    const detail = await client.agents.detail(session.id, turn.actorPath);
+    client = await connectV2(homeDir, host, identity);
+    const detail = await client.call('actor.get', { sessionId: session.id, actorPath: turn.actorPath });
     expect(detail.turns).toHaveLength(1);
-    expect(detail.turns[0]).toMatchObject({ turnId: turn.turnId, state: 'completed' });
-    expect(leases).toBe(2);
-    expect(resumed).toBeGreaterThan(0);
+    expect(detail.turns[0]).toMatchObject({ turnId: turn.turnId, state: 'interrupted' });
+    expect((await client.call('run.get', { runId: paused.id })).run).toMatchObject({ phase: 'interrupted', outcome: { status: 'interrupted' } });
+    expect(resumed).toBe(0);
   } finally {
-    await client?.disconnect(); await host?.close();
+    client?.close(); await host?.close();
     await new Promise<void>(done => server.close(() => done()));
     await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }

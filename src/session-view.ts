@@ -5,10 +5,10 @@ import { projectVisualInputContent } from '@kodax-ai/agent/media';
 import type { KodaXMessage, KodaXSessionUiHistoryItem, KodaXSessionData } from '@kodax-ai/agent';
 import { createOutputSegmentProjection, reduceOutputSegmentProjection, effectiveOutputSegmentText } from '@kodax-ai/coding';
 import type { KodaXEvents, KodaXOutputSegmentProjection, KodaXActivityEventMeta, KodaXShellSandboxObservation } from '@kodax-ai/coding';
-import type { CreatableHistoryItem } from '@kodax-ai/repl';
+import type { CreatableHistoryItem } from '@kodax-ai/repl/headless';
 import { createRetryHistoryItem, buildManagedLiveEventDrafts, restoreHistoryItemsFromSession,
   childActivityId, childActivityLabel, childActivitySource, truncateChildActivityDetail, suppressesChurnOverToolAction,
-  toolActivityDetail, formatManagedTaskBreadcrumb, formatWorkflowAgentDigest, inferWorkflowLocaleFromParts } from '@kodax-ai/repl';
+  toolActivityDetail, formatManagedTaskBreadcrumb, formatWorkflowAgentDigest, inferWorkflowLocaleFromParts } from '@kodax-ai/repl/headless';
 import type {
   ClientObservation,
   ClientObserveOptions,
@@ -385,8 +385,8 @@ export class SessionViewOwner {
           harnessProfile: status.harnessProfile, globalWorkBudget: status.globalWorkBudget,
           budgetUsage: status.budgetUsage, budgetApprovalRequired: status.budgetApprovalRequired,
           breadcrumb: formatManagedTaskBreadcrumb(status), expandedBreadcrumb: formatManagedTaskBreadcrumb(status, { expanded: true }),
-          round: status.currentRound, maximumRounds: status.maxRounds, idleWaiting: status.idleWaiting === true,
-          pendingChildren: status.idleWaitingPendingCount, fanoutCount: status.childFanoutCount,
+          round: status.currentRound, maximumRounds: status.maxRounds,
+          fanoutCount: status.childFanoutCount,
           childFanoutClass: status.childFanoutClass } });
         for (const draft of buildManagedLiveEventDrafts(status)) {
           // Temporary managed progress belongs to activity, as in the original

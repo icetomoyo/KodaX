@@ -1,24 +1,46 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createConnection, createServer, type Socket } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { StringDecoder } from 'node:string_decoder';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import {
+  KodaXBaseProvider, registerModelProvider,
+  type KodaXProviderConfig, type KodaXStreamResult, type KodaXToolDefinition,
+} from '@kodax-ai/llm';
+import { LEARNING_REVIEW_TOOL, awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import type { KodaXSessionData } from '@kodax-ai/agent';
-import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
-import { ensureKodaXClient, connectKodaXClient } from './sdk-client.js';
-import { getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from './sdk-runtime.js';
-import { readRuntimeDaemonState, resolveRuntimeDaemonPaths } from './runtime-daemon/state.js';
+import { createKodaXRuntime } from '../tests/runtime-fixture.js';
+import { connectTestHost } from '../tests/repl-v2-host.js';
+import type { HostSessionView } from './host-protocol/host-client.js';
+import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+
+type Runtime = Awaited<ReturnType<typeof createKodaXRuntime>>;
+
+/** Serves `runtime` from a Host, for the test about what v2 observers see of a promotion. */
+async function serveRuntime(runtime: Runtime, homeDir: string) {
+  const paths = resolveRuntimeDaemonPaths(homeDir);
+  const lock = tryAcquireRuntimeDaemonLock(paths, {
+    runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
+  });
+  if (!lock) throw new Error('Could not acquire isolated promotion Host.');
+  const endpoint = process.platform === 'win32'
+    ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-promotion-${randomUUID()}` }
+    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
+  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
+  return { host, paths };
+}
 
 it('refreshes existing, peer and new observers after promotion without replacing history', async () => {
   const homeDir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'kodax-promotion-view-'));
-  const client = await ensureKodaXClient({ homeDir });
-  const peer = await connectKodaXClient({ homeDir });
+  const runtime = await createKodaXRuntime({ homeDir });
+  const { host, paths } = await serveRuntime(runtime, homeDir);
+  const client = await connectTestHost(host, paths);
+  const peer = await connectTestHost(host, paths);
   const observations: { close(): void }[] = [];
   try {
-    const session = await client.sessions.create({ title: 'Original question', tag: 'quick-ask', projectPath: homeDir });
+    const session = await runtime.sessions.create({ title: 'Original question', tag: 'quick-ask', projectPath: homeDir });
     const storage = new FileSessionStorage({ sessionsDir: path.join(homeDir, '.kodax', 'sessions'),
       configHome: path.join(homeDir, '.kodax') });
     const original = (await storage.load(session.id))!;
@@ -26,218 +48,154 @@ it('refreshes existing, peer and new observers after promotion without replacing
       { role: 'assistant', outputId: 'original-output', content: 'Original retained answer' }];
     delete original.lineage;
     await storage.save(session.id, original);
-    const current = await client.sessions.read(session.id);
-    const history = await client.sessions.readHistory(session.id, { limit: 1 });
+    const { session: current } = await client.call('session.get', { sessionId: session.id });
+    const history = await client.call('history.read', { sessionId: session.id, limit: 1 });
     expect(history.nextCursor).toBeDefined();
-    const localViews: ClientSessionView[] = [];
-    const peerViews: ClientSessionView[] = [];
-    observations.push(await client.sessions.observe(session.id, view => { localViews.push(view); }));
-    observations.push(await peer.sessions.observe(session.id, view => { peerViews.push(view); }));
+    const localViews: HostSessionView<'local'>[] = [];
+    const peerViews: HostSessionView<'local'>[] = [];
+    observations.push(await client.observeSession(session.id, { onView: view => { localViews.push(view); } }));
+    observations.push(await peer.observeSession(session.id, { onView: view => { peerViews.push(view); } }));
     expect(localViews.at(-1)?.session.tag).toBe('quick-ask');
-    const promoted = await client.sessions.promote({ sessionId: session.id, requestId: 'observed-promotion',
-      expectedRevision: current.metadataRevision!, tag: 'coder' });
-    await expect.poll(() => localViews.at(-1)?.session.metadataRevision).toBe(promoted.session.metadataRevision);
-    await expect.poll(() => peerViews.at(-1)?.session.metadataRevision).toBe(promoted.session.metadataRevision);
-    const fresh: ClientSessionView[] = [];
-    observations.push(await peer.sessions.observe(session.id, view => { fresh.push(view); }));
+    const { session: promoted } = await client.call('session.promote', { requestId: 'observed-promotion',
+      sessionId: session.id, ifRevision: current.revision!, tag: 'coder' });
+    await expect.poll(() => localViews.at(-1)?.session.revision).toBe(promoted.revision);
+    await expect.poll(() => peerViews.at(-1)?.session.revision).toBe(promoted.revision);
+    const fresh: HostSessionView<'local'>[] = [];
+    observations.push(await peer.observeSession(session.id, { onView: view => { fresh.push(view); } }));
     for (const view of [localViews.at(-1)!, peerViews.at(-1)!, fresh.at(-1)!]) {
       expect(view.session).toMatchObject({ id: session.id, title: 'Original question', tag: 'coder',
-        metadataRevision: promoted.session.metadataRevision });
+        revision: promoted.revision });
       expect(view.items.map(item => item.text)).toEqual(['Original retained question', 'Original retained answer']);
     }
-    expect(await peer.sessions.read(session.id)).toEqual(promoted.session);
-    expect((await peer.sessions.readHistory(session.id)).items.map(item => item.text))
+    expect((await peer.call('session.get', { sessionId: session.id })).session).toEqual(promoted);
+    expect((await peer.call('history.read', { sessionId: session.id })).items.map(item => item.text))
       .toEqual(['Original retained question', 'Original retained answer']);
     // Promotion keeps the entries, so an older cursor still reads its page.
-    expect((await peer.sessions.readHistory(session.id, { cursor: history.nextCursor })).items
+    expect((await peer.call('history.read', { sessionId: session.id, cursor: history.nextCursor })).items
       .map(item => item.text)).toEqual(['Original retained question']);
   } finally {
     for (const observation of observations) observation.close();
-    await peer.disconnect();
-    const owner = getKodaXRuntimeOwnerState({ homeDir }).owner;
-    await client.host.shutdown(); await client.disconnect();
-    if (owner) expect(await waitForRuntimeDaemonShutdown({ configHome: path.join(homeDir, '.kodax'), owner })).toMatchObject({ status: 'succeeded' });
+    peer.close();
+    client.close();
+    await host.close();
+    await runtime.close();
     await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 120_000);
 
-it('promotes a Quick Ask through its independent Host and preserves the Session identity', async () => {
+it('promotes a Quick Ask and keeps its receipt and Session identity across a restart', async () => {
   const homeDir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'kodax-promotion-'));
-  let client = await ensureKodaXClient({ homeDir });
+  let runtime = await createKodaXRuntime({ homeDir });
   try {
-    const session = await client.sessions.create({ title: 'Quick question', tag: 'quick-ask', projectPath: homeDir });
-    await expect(client.sessions.promote({ sessionId: session.id, requestId: 'invalid',
+    const session = await runtime.sessions.create({ title: 'Quick question', tag: 'quick-ask', projectPath: homeDir });
+    await expect(runtime.sessions.promote({ sessionId: session.id, requestId: 'invalid',
       expectedRevision: 'not-a-revision', tag: 'coder' })).rejects.toMatchObject({ code: 'invalid_params' });
-    const promoted = await client.sessions.promote({ sessionId: session.id, requestId: 'promote-first',
+    const promoted = await runtime.sessions.promote({ sessionId: session.id, requestId: 'promote-first',
       expectedRevision: session.metadataRevision!, tag: 'coder' });
     expect(promoted).toMatchObject({ requestId: 'promote-first', session: {
       id: session.id, title: 'Quick question', tag: 'coder', msgCount: 0,
     } });
     expect(promoted.session.metadataRevision).not.toBe(session.metadataRevision);
-    const peer = await connectKodaXClient({ homeDir });
-    try {
-      expect(await peer.sessions.readPromotion(session.id, 'promote-first')).toEqual(promoted);
-      expect(await peer.sessions.read(session.id)).toMatchObject(promoted.session);
-      expect(await peer.sessions.promote({ sessionId: session.id, requestId: 'promote-first',
-        expectedRevision: session.metadataRevision!, tag: 'coder' })).toEqual(promoted);
-      await expect(peer.sessions.promote({ sessionId: session.id, requestId: 'promote-other',
-        expectedRevision: session.metadataRevision!, tag: 'partner' })).rejects.toMatchObject({ code: 'conflict' });
-      expect(await peer.sessions.readPromotion(session.id, 'promote-other')).toBeNull();
-    } finally { await peer.disconnect(); }
-    const originalOwner = getKodaXRuntimeOwnerState({ homeDir }).owner;
-    if (!originalOwner) throw new Error('Missing isolated Host owner.');
-    await client.host.shutdown();
-    await client.disconnect();
-    expect(await waitForRuntimeDaemonShutdown({ configHome: path.join(homeDir, '.kodax'),
-      owner: originalOwner })).toMatchObject({ status: 'succeeded' });
-    client = await ensureKodaXClient({ homeDir });
-    expect(await client.sessions.readPromotion(session.id, 'promote-first')).toEqual(promoted);
-    expect(await client.sessions.list({ tag: 'coder' })).toMatchObject([{ id: session.id, tag: 'coder' }]);
+    expect(await runtime.sessions.readPromotion(session.id, 'promote-first')).toEqual(promoted);
+    expect(await runtime.sessions.load(session.id)).toMatchObject(promoted.session);
+    expect(await runtime.sessions.promote({ sessionId: session.id, requestId: 'promote-first',
+      expectedRevision: session.metadataRevision!, tag: 'coder' })).toEqual(promoted);
+    await expect(runtime.sessions.promote({ sessionId: session.id, requestId: 'promote-other',
+      expectedRevision: session.metadataRevision!, tag: 'partner' })).rejects.toMatchObject({ code: 'conflict' });
+    expect(await runtime.sessions.readPromotion(session.id, 'promote-other')).toBeNull();
+    await runtime.close();
+    runtime = await createKodaXRuntime({ homeDir });
+    expect(await runtime.sessions.readPromotion(session.id, 'promote-first')).toEqual(promoted);
+    expect(await runtime.sessions.list({ tag: 'coder' })).toMatchObject([{ id: session.id, tag: 'coder' }]);
   } finally {
-    const owner = (await getKodaXRuntimeOwnerState({ homeDir })).owner;
-    await client.host.shutdown();
-    await client.disconnect();
-    if (owner) expect(await waitForRuntimeDaemonShutdown({ configHome: path.join(homeDir, '.kodax'),
-      owner, timeoutMs: 30_000 })).toMatchObject({ status: 'succeeded' });
+    await runtime.close();
     await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 120_000);
 
-it('serializes peer promotion CAS and recovers a committed operation whose success response was lost', async () => {
-  const homeDir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'kodax-promotion-response-'));
-  const client = await ensureKodaXClient({ homeDir });
-  const peer = await connectKodaXClient({ homeDir });
+it('serializes concurrent promotion CAS so exactly one request commits', async () => {
+  const homeDir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'kodax-promotion-race-'));
+  const runtime = await createKodaXRuntime({ homeDir });
   try {
-    const race = await client.sessions.create({ tag: 'quick-ask', projectPath: homeDir });
-    const results = await Promise.allSettled([client.sessions.promote({ sessionId: race.id, requestId: 'race-a',
-      expectedRevision: race.metadataRevision!, tag: 'coder' }), peer.sessions.promote({ sessionId: race.id, requestId: 'race-b',
+    const race = await runtime.sessions.create({ tag: 'quick-ask', projectPath: homeDir });
+    const results = await Promise.allSettled([runtime.sessions.promote({ sessionId: race.id, requestId: 'race-a',
+      expectedRevision: race.metadataRevision!, tag: 'coder' }), runtime.sessions.promote({ sessionId: race.id, requestId: 'race-b',
       expectedRevision: race.metadataRevision!, tag: 'partner' })]);
     expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter(result => result.status === 'rejected')).toMatchObject([{ reason: { code: 'conflict' } }]);
     for (const requestId of ['race-a', 'race-b']) {
       const committed = results.find(result => result.status === 'fulfilled' && result.value.requestId === requestId);
-      expect(await client.sessions.readPromotion(race.id, requestId)).toEqual(committed?.status === 'fulfilled' ? committed.value : null);
+      expect(await runtime.sessions.readPromotion(race.id, requestId)).toEqual(committed?.status === 'fulfilled' ? committed.value : null);
     }
-    const question = await client.sessions.create({ title: 'Unacknowledged question', tag: 'quick-ask', projectPath: homeDir });
-    const state = readRuntimeDaemonState(resolveRuntimeDaemonPaths(homeDir));
-    if (!state) throw new Error('Missing isolated Host endpoint.');
-    const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\kodax-promotion-drop-${randomUUID()}` : path.join(homeDir, 'drop.sock');
-    const proxy = await dropPromotionResponse(state.endpoint, endpoint);
-    const lossy = await connectKodaXClient({ homeDir, endpoint });
-    try {
-      const request = { sessionId: question.id, requestId: 'lost-success', expectedRevision: question.metadataRevision!, tag: 'coder' };
-      await expect(lossy.sessions.promote(request)).rejects.toThrow();
-      expect(proxy.dropped()).toBe(true);
-      const receipt = await client.sessions.readPromotion(question.id, request.requestId);
-      expect(receipt).toMatchObject({ requestId: request.requestId, session: { id: question.id, title: question.title, tag: 'coder' } });
-      expect(await client.sessions.promote(request)).toEqual(receipt);
-    } finally { await lossy.disconnect(); await proxy.close(); }
   } finally {
-    await peer.disconnect();
-    const owner = getKodaXRuntimeOwnerState({ homeDir }).owner;
-    await client.host.shutdown(); await client.disconnect();
-    if (owner) expect(await waitForRuntimeDaemonShutdown({ configHome: path.join(homeDir, '.kodax'), owner })).toMatchObject({ status: 'succeeded' });
+    await runtime.close();
     await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 120_000);
 
-/** Drop the actual successful frame, after the independent Host has committed it. */
-async function dropPromotionResponse(target: string, endpoint: string) {
-  const sockets = new Set<Socket>();
-  let dropped = false;
-  const server = createServer(downstream => {
-    const upstream = createConnection(target);
-    sockets.add(downstream); sockets.add(upstream);
-    const inputDecoder = new StringDecoder('utf8');
-    const outputDecoder = new StringDecoder('utf8');
-    let input = '', output = '';
-    let requestId: unknown;
-    downstream.on('data', (chunk: Buffer) => {
-      input += inputDecoder.write(chunk);
-      let end: number;
-      while ((end = input.indexOf('\n')) >= 0) {
-        const line = input.slice(0, end); input = input.slice(end + 1);
-        if (!line.trim()) continue;
-        const frame = JSON.parse(line) as Record<string, unknown>;
-        if (frame.method === 'session.promote') requestId = frame.id;
-      }
-      upstream.write(chunk);
-    });
-    upstream.on('data', (chunk: Buffer) => {
-      output += outputDecoder.write(chunk);
-      let end: number;
-      while ((end = output.indexOf('\n')) >= 0) {
-        const line = output.slice(0, end); output = output.slice(end + 1);
-        if (!line.trim()) continue;
-        const frame = JSON.parse(line) as Record<string, unknown>;
-        if (requestId !== undefined && frame.id === requestId && frame.result !== undefined) {
-          dropped = true; downstream.destroy(); upstream.destroy(); return;
-        }
-        downstream.write(`${line}\n`);
-      }
-    });
-    downstream.on('close', () => { sockets.delete(downstream); upstream.destroy(); });
-    upstream.on('close', () => { sockets.delete(upstream); downstream.destroy(); });
-  });
-  await new Promise<void>(resolve => server.listen(endpoint, resolve));
-  return { dropped: () => dropped, async close() {
-    for (const socket of sockets) socket.destroy();
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  } };
+class HoldingProvider extends KodaXBaseProvider {
+  readonly name = 'promotion-hold-test';
+  readonly supportsThinking = false;
+  protected readonly config: KodaXProviderConfig = {
+    apiKeyEnv: 'KODAX_PROMOTION_HOLD_TEST_KEY', model: 'fixture', supportsThinking: false,
+  };
+  constructor(private readonly hold: () => Promise<void>) { super(); }
+  async stream(_messages: unknown, tools: KodaXToolDefinition[]): Promise<KodaXStreamResult> {
+    // Episode reviews are background requests after a Run, not the Run being held.
+    if (tools.some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) return {
+      textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
+        type: 'tool_use', id: 'review', name: LEARNING_REVIEW_TOOL.name,
+        input: { memoryPlan: { actions: [], warnings: [] } },
+      }],
+    };
+    await this.hold();
+    return { textBlocks: [{ type: 'text', text: 'Fixture released.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+  }
 }
 
 it('rejects a new promotion while busy but returns an already committed receipt without another write', async () => {
   const homeDir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'kodax-promotion-busy-'));
-  await mkdir(path.join(homeDir, '.kodax'), { recursive: true });
-  await writeFile(path.join(homeDir, '.kodax', 'config.json'), JSON.stringify({ customProviders: [{
-    name: 'promotion-fixture', protocol: 'openai', baseUrl: 'http://127.0.0.1:9/v1',
-    apiKeyEnv: 'KODAX_PROMOTION_UNUSED_KEY', model: 'fixture',
-  }] }));
   let holding = false;
   let release = () => {};
-  let leaseId: string | undefined;
-  let credentialId: string | undefined;
+  const unregister = registerModelProvider('promotion-hold-test', () => new HoldingProvider(async () => {
+    holding = true;
+    await new Promise<void>(resolve => { release = resolve; });
+    holding = false;
+  }));
+  vi.stubEnv('KODAX_PROMOTION_HOLD_TEST_KEY', 'test-only');
+  const runtime = await createKodaXRuntime({ homeDir, defaultProvider: 'promotion-hold-test' });
+  const session = await runtime.sessions.create({ title: 'Busy question', tag: 'quick-ask', projectPath: homeDir });
   const runIds: string[] = [];
-  const client = await ensureKodaXClient({ homeDir, async authorizeExecution(_request, services) {
-    credentialId ??= (await services.credentials.registerScoped({ providers: ['promotion-fixture'] }, async () => 'fixture-only')).id;
-    leaseId ??= (await services.hostTools.register([{ name: 'hold_promotion', description: 'Hold a fixture operation.',
-      inputSchema: { type: 'object', properties: {} }, sideEffect: 'none' }], {
-      async hold_promotion() {
-        holding = true;
-        await new Promise<void>(resolve => { release = resolve; });
-        holding = false;
-        return { content: 'Fixture released.' };
-      },
-    })).id;
-    return { credential: { mode: 'scoped', leaseId: credentialId, providers: ['promotion-fixture'] }, hostTools: { leaseId } };
-  } });
+  const hold = async (inputId: string) => {
+    const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId, text: 'Hold.' });
+    if (!accepted.runId) throw new Error('Expected an immediate Run.');
+    runIds.push(accepted.runId);
+    await expect.poll(() => holding, { timeout: 10_000 }).toBe(true);
+    return accepted.runId;
+  };
   try {
-    const session = await client.sessions.create({ title: 'Busy question', tag: 'quick-ask', projectPath: homeDir });
-    await client.sessions.updateSettings(session.id, { permissionMode: 'full-access', provider: 'promotion-fixture', model: 'fixture' });
+    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
     const request = { sessionId: session.id, requestId: 'promote-busy', expectedRevision: session.metadataRevision!, tag: 'coder' };
-    const first = await client.runs.startTool({ sessionId: session.id, inputId: 'hold-first', rawInput: 'Hold first.', name: 'hold_promotion', input: {} });
-    runIds.push(first.runId);
-    await expect.poll(() => holding, { timeout: 10_000 }).toBe(true);
-    await expect(client.sessions.promote(request)).rejects.toMatchObject({ code: 'conflict' });
-    expect(await client.sessions.readPromotion(session.id, request.requestId)).toBeNull();
-    expect(await client.sessions.read(session.id)).toMatchObject({ tag: 'quick-ask' });
+    const first = await hold('hold-first');
+    await expect(runtime.sessions.promote(request)).rejects.toMatchObject({ code: 'conflict' });
+    expect(await runtime.sessions.readPromotion(session.id, request.requestId)).toBeNull();
+    expect(await runtime.sessions.load(session.id)).toMatchObject({ tag: 'quick-ask' });
     release();
-    expect((await client.runs.await(first.runId)).phase).toBe('completed');
-    const committed = await client.sessions.promote(request);
-    const second = await client.runs.startTool({ sessionId: session.id, inputId: 'hold-second', rawInput: 'Hold second.', name: 'hold_promotion', input: {} });
-    runIds.push(second.runId);
-    await expect.poll(() => holding, { timeout: 10_000 }).toBe(true);
-    expect(await client.sessions.promote(request)).toMatchObject({ requestId: request.requestId, session: {
+    expect((await runtime.runs.await(first)).phase).toBe('completed');
+    const committed = await runtime.sessions.promote(request);
+    const second = await hold('hold-second');
+    expect(await runtime.sessions.promote(request)).toMatchObject({ requestId: request.requestId, session: {
       id: session.id, tag: 'coder', metadataRevision: committed.session.metadataRevision,
     } });
     release();
-    expect((await client.runs.await(second.runId)).phase).toBe('completed');
+    expect((await runtime.runs.await(second)).phase).toBe('completed');
   } finally {
     release();
-    for (const runId of runIds) await client.runs.await(runId);
-    const owner = getKodaXRuntimeOwnerState({ homeDir }).owner;
-    await client.host.shutdown(); await client.disconnect();
-    if (owner) expect(await waitForRuntimeDaemonShutdown({ configHome: path.join(homeDir, '.kodax'), owner })).toMatchObject({ status: 'succeeded' });
+    for (const runId of runIds) await runtime.runs.await(runId);
+    await runtime.close();
+    await awaitLatestCodingMemoryReviewDrain(5_000);
+    unregister();
+    vi.unstubAllEnvs();
     await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 120_000);
@@ -258,26 +216,29 @@ it('keeps crashed canonical/native history and attachments intact and gives fork
     artifactLedger: [{ id: 'attachment', kind: 'image_input', target: path.join(homeDir, 'original.png'), timestamp: '2026-11-02T00:00:00Z' }],
     errorMetadata: { consecutiveErrors: 1, lastError: 'Interrupted fixture' } };
   await storage.save(id, data);
-  const client = await ensureKodaXClient({ homeDir });
+  const runtime = await createKodaXRuntime({ homeDir });
+  const statistics = () => {
+    if (!runtime.statistics) throw new Error('The runtime exposes no execution facts.');
+    return runtime.statistics;
+  };
   try {
     const before = await storage.read(id);
     expect(before?.messages[1]?.nativeHistory).toEqual(data.messages[1]!.nativeHistory);
-    const session = await client.sessions.read(id);
-    const statistics = await client.statistics.read(id);
-    await client.sessions.promote({ sessionId: id, requestId: 'original-promotion', expectedRevision: session.metadataRevision!, tag: 'coder' });
+    const session = await runtime.sessions.load(id);
+    const facts = await statistics().read(id);
+    await runtime.sessions.promote({ sessionId: id, requestId: 'original-promotion', expectedRevision: session.metadataRevision!, tag: 'coder' });
     const after = await storage.read(id);
     for (const key of ['messages', 'lineage', 'artifactLedger', 'errorMetadata', 'lastMessageAt'] as const) {
       expect(after?.[key], key).toEqual(before?.[key]);
     }
-    expect(await client.statistics.read(id)).toEqual(statistics);
-    const fork = await client.sessions.forkSession(id);
-    expect(await client.sessions.readPromotion(fork.id, 'original-promotion')).toBeNull();
-    await expect(client.sessions.promote({ sessionId: fork.id, requestId: 'fork-promotion',
+    expect(await statistics().read(id)).toEqual(facts);
+    const fork = await runtime.sessions.fork({ sessionId: id });
+    if (!fork) throw new Error('Expected the fork to resolve.');
+    expect(await runtime.sessions.readPromotion(fork.id, 'original-promotion')).toBeNull();
+    await expect(runtime.sessions.promote({ sessionId: fork.id, requestId: 'fork-promotion',
       expectedRevision: fork.metadataRevision!, tag: 'partner' })).resolves.toMatchObject({ session: { id: fork.id, tag: 'partner' } });
   } finally {
-    const owner = getKodaXRuntimeOwnerState({ homeDir }).owner;
-    await client.host.shutdown(); await client.disconnect();
-    if (owner) expect(await waitForRuntimeDaemonShutdown({ configHome, owner })).toMatchObject({ status: 'succeeded' });
+    await runtime.close();
     await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 120_000);

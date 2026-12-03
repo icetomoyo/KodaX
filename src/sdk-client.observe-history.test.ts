@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,17 +7,14 @@ import {
   type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 import { FileSessionStorage } from '@kodax-ai/repl';
 
 const REPLY_TEXT = 'A sufficiently detailed recorded summary of the exchange that carries usable semantic content for later turns.';
 
 it.each([true, false])('retains the previous saved turn across new input (checkpoint: %s)', async keepCheckpoint => {
-  const session = await client.sessions.create({ projectPath: homeDir });
-  await client.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+  const session = await runtime.sessions.create({ projectPath: homeDir });
+  await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
   const storage = new FileSessionStorage({ sessionsDir: path.join(homeDir, '.kodax', 'sessions'), configHome: path.join(homeDir, '.kodax') });
   const data = (await storage.load(session.id))!;
   data.messages = [{ role: 'user', inputId: 'old-query', content: 'Review the existing changes' }];
@@ -45,10 +41,10 @@ it.each([true, false])('retains the previous saved turn across new input (checkp
     return originalStream.call(this);
   });
   const views: ClientSessionView[] = [];
-  const observation = await client.sessions.observe(session.id, view => { views.push(view); });
+  const observation = await runtime.sessions.observeView(session.id, view => { views.push(view); });
   try {
     expect(views.at(-1)!.items.some(item => item.text === 'Saved answer 54')).toBe(true);
-    const accepted = await client.inputs.submit({ sessionId: session.id, inputId: 'new-query', text: 'Review the existing changes' });
+    const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'new-query', text: 'Review the existing changes' });
     await expect.poll(() => views.at(-1)!.items.some(item => item.inputId === 'new-query')).toBe(true);
     expect(views.at(-1)!.items.some(item => item.text === 'Saved answer 54')).toBe(true);
     expect(views.at(-1)!.items.filter(item => item.inputId === 'new-query')).toHaveLength(1);
@@ -56,12 +52,12 @@ it.each([true, false])('retains the previous saved turn across new input (checkp
     release();
     await runtime.runs.await(accepted.runId!);
     expect(held).toHaveBeenCalledTimes(1);
-    expect((await client.statistics.readTools(session.id)).items).toEqual([]);
+    expect((await runtime.statistics!.readTools(session.id)).items).toEqual([]);
   } finally { release(); held.mockRestore(); observation.close(); }
 });
 
 it('pages back to the original query when the saved tail is a tool call without a result', async () => {
-  const session = await client.sessions.create({ projectPath: homeDir });
+  const session = await runtime.sessions.create({ projectPath: homeDir });
   const storage = new FileSessionStorage({ sessionsDir: path.join(homeDir, '.kodax', 'sessions'), configHome: path.join(homeDir, '.kodax') });
   const data = (await storage.load(session.id))!;
   data.messages = [
@@ -75,17 +71,17 @@ it('pages back to the original query when the saved tail is a tool call without 
   await storage.save(session.id, data);
   // Exercise the durable page cache as well as its first preparation.
   for (let read = 0; read < 2; read += 1) {
-    const newest = await client.sessions.readHistory(session.id, { limit: 1 });
+    const newest = await runtime.sessions.readHistory(session.id, { limit: 1 });
     expect(newest.items.find(item => item.tool?.callId === 'pending-call')?.tool?.status).toBe('cancelled');
     expect(newest.nextCursor).toBeDefined();
-    const oldest = await client.sessions.readHistory(session.id, { cursor: newest.nextCursor, limit: 1 });
+    const oldest = await runtime.sessions.readHistory(session.id, { cursor: newest.nextCursor, limit: 1 });
     expect(oldest.items).toMatchObject([{ type: 'user', inputId: 'original-query', text: 'Review the changes' }]);
     expect(oldest.nextCursor).toBeUndefined();
   }
 });
 
 it.each(['history', 'observe'] as const)('preserves dated canonical tool facts and distinct repeated queries through %s', async surface => {
-  const session = await client.sessions.create({ projectPath: homeDir });
+  const session = await runtime.sessions.create({ projectPath: homeDir });
   const storage = new FileSessionStorage({ sessionsDir: path.join(homeDir, '.kodax', 'sessions'), configHome: path.join(homeDir, '.kodax') });
   const data = (await storage.load(session.id))!;
   data.messages = [
@@ -109,9 +105,9 @@ it.each(['history', 'observe'] as const)('preserves dated canonical tool facts a
   await storage.save(session.id, data);
   let view: ClientSessionView | undefined;
   const observation = surface === 'observe'
-    ? await client.sessions.observe(session.id, next => { view = next; }) : undefined;
+    ? await runtime.sessions.observeView(session.id, next => { view = next; }) : undefined;
   try {
-    const items = surface === 'history' ? (await client.sessions.readHistory(session.id)).items : view!.items;
+    const items = surface === 'history' ? (await runtime.sessions.readHistory(session.id)).items : view!.items;
     expect(items.filter(item => item.type === 'user').map(item => [item.inputId, item.inputIds]))
       .toEqual([['first-input', undefined], ['later-input', ['later-input', 'merged-input']]]);
     expect(items.map(item => item.type)).toEqual(['user', 'tool', 'user', 'tool']);
@@ -125,7 +121,7 @@ it.each(['history', 'observe'] as const)('preserves dated canonical tool facts a
 });
 
 it('keeps an interrupted draft inside its aliased input round when that input is outside the byte-budget page', async () => {
-  const session = await client.sessions.create({ projectPath: homeDir });
+  const session = await runtime.sessions.create({ projectPath: homeDir });
   const storage = new FileSessionStorage({ sessionsDir: path.join(homeDir, '.kodax', 'sessions'), configHome: path.join(homeDir, '.kodax') });
   const data = (await storage.load(session.id))!;
   data.messages = [{ role: 'user', inputId: 'original', inputIds: ['original', 'alias-original'], content: 'Q'.repeat(30_000) }];
@@ -140,7 +136,7 @@ it('keeps an interrupted draft inside its aliased input round when that input is
   expect(page?.hasMore).toBe(true);
   expect(page?.entries[0]?.index).toBeGreaterThan(0);
   let view: ClientSessionView | undefined;
-  const observation = await client.sessions.observe(session.id, next => { view = next; });
+  const observation = await runtime.sessions.observeView(session.id, next => { view = next; });
   try {
     expect(view!.items.map(item => item.inputId ?? item.outputId))
       .toEqual(['original', 'interrupted', 'later-0', 'answer-0', 'later-1', 'answer-1', 'later-2', 'answer-2', 'later-3', 'answer-3']);
@@ -148,7 +144,7 @@ it('keeps an interrupted draft inside its aliased input round when that input is
 });
 
 it('keeps checkpointed tools before continuations when the real byte-budget page has no shared anchor', async () => {
-  const session = await client.sessions.create({ projectPath: homeDir });
+  const session = await runtime.sessions.create({ projectPath: homeDir });
   const storage = new FileSessionStorage({ sessionsDir: path.join(homeDir, '.kodax', 'sessions'), configHome: path.join(homeDir, '.kodax') });
   const data = (await storage.load(session.id))!;
   data.messages = [
@@ -168,7 +164,7 @@ it('keeps checkpointed tools before continuations when the real byte-budget page
   expect(page?.entries[0]?.index).toBe(3);
   expect(page?.entries.every(entry => !entry.oversized)).toBe(true);
   let view: ClientSessionView | undefined;
-  const observation = await client.sessions.observe(session.id, next => { view = next; });
+  const observation = await runtime.sessions.observeView(session.id, next => { view = next; });
   try {
     expect(view!.items.filter(item => item.tool || item.outputId).map(item => item.tool?.callId ?? item.outputId))
       .toEqual(['early', 'continuation-0', 'continuation-1', 'continuation-2', 'continuation-3']);
@@ -180,7 +176,7 @@ it('keeps checkpointed tools before continuations when the real byte-budget page
       && message.content.some(block => block.type === 'tool_use' && block.id === 'early'))).toBe(false);
     const after = await runtime.sessions.conversationPage({ sessionId: session.id, limit: 80 });
     expect(after?.revision).not.toBe(page?.revision);
-    const refreshed = await client.sessions.observe(session.id, next => { view = next; });
+    const refreshed = await runtime.sessions.observeView(session.id, next => { view = next; });
     try {
       expect(view!.items.filter(item => item.tool || item.outputId).map(item => item.tool?.callId ?? item.outputId))
         .toEqual(['early', 'continuation-0', 'continuation-1', 'continuation-2', 'continuation-3']);
@@ -189,15 +185,15 @@ it('keeps checkpointed tools before continuations when the real byte-budget page
 }, 60_000);
 
 it('preserves accepted user identity when the literal text mentions internal worker prompts', async () => {
-  const session = await client.sessions.create({ projectPath: homeDir });
-  await client.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+  const session = await runtime.sessions.create({ projectPath: homeDir });
+  await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
   const text = 'Explain the string "You are the Generator role" in this source.';
-  const accepted = await client.inputs.submit({ sessionId: session.id, inputId: 'quoted-role', text });
+  const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'quoted-role', text });
   await runtime.runs.await(accepted.runId!);
-  const history = await client.sessions.readHistory(session.id);
+  const history = await runtime.sessions.readHistory(session.id);
   expect(history.items.filter(item => item.type === 'user')).toMatchObject([{ inputId: 'quoted-role', text }]);
   let view: ClientSessionView | undefined;
-  const observation = await client.sessions.observe(session.id, next => { view = next; });
+  const observation = await runtime.sessions.observeView(session.id, next => { view = next; });
   try {
     expect(view!.items.filter(item => item.type === 'user')).toMatchObject([{ inputId: 'quoted-role', text }]);
   } finally { observation.close(); }
@@ -207,7 +203,7 @@ it.each([
   { is_error: false, content: '[Error] is a documented literal', metadata: {}, status: 'success' },
   { is_error: true, content: 'Stopped by the user', metadata: { cancelled: true }, status: 'cancelled' },
 ])('shares the explicit $status tool outcome between view and history', async result => {
-  const session = await client.sessions.create({ projectPath: homeDir });
+  const session = await runtime.sessions.create({ projectPath: homeDir });
   const storage = new FileSessionStorage({ sessionsDir: path.join(homeDir, '.kodax', 'sessions'), configHome: path.join(homeDir, '.kodax') });
   const data = (await storage.load(session.id))!;
   data.messages = [
@@ -217,16 +213,16 @@ it.each([
   delete data.lineage;
   await storage.save(session.id, data);
   let view: ClientSessionView | undefined;
-  const observation = await client.sessions.observe(session.id, next => { view = next; });
+  const observation = await runtime.sessions.observeView(session.id, next => { view = next; });
   try {
     expect(view!.items.find(item => item.tool?.callId === 'call')?.tool?.status).toBe(result.status);
-    const page = await client.sessions.readHistory(session.id);
+    const page = await runtime.sessions.readHistory(session.id);
     expect(page.items.find(item => item.tool?.callId === 'call')?.tool?.status).toBe(result.status);
   } finally { observation.close(); }
 });
 
 it('keeps canonical tool bodies and parameters complete across view and history without a display checkpoint', async () => {
-  const session = await client.sessions.create({ projectPath: homeDir });
+  const session = await runtime.sessions.create({ projectPath: homeDir });
   const storage = new FileSessionStorage({ sessionsDir: path.join(homeDir, '.kodax', 'sessions'), configHome: path.join(homeDir, '.kodax') });
   const data = (await storage.load(session.id))!;
   const input = { content: `参数🧪${'x'.repeat(10_000)}` };
@@ -241,23 +237,23 @@ it('keeps canonical tool bodies and parameters complete across view and history 
   delete data.uiHistory;
   await storage.save(session.id, data);
   let view: ClientSessionView | undefined;
-  const observation = await client.sessions.observe(session.id, next => { view = next; });
+  const observation = await runtime.sessions.observeView(session.id, next => { view = next; });
   try {
     const tool = view!.items.find(item => item.tool?.callId === 'raw-tool')!;
     expect(tool.tool?.startedAt).toBeUndefined();
     let full = '';
     do {
-      const chunk = await client.sessions.readItem(session.id, tool.id, { offset: full.length });
+      const chunk = await runtime.sessions.readViewItem(session.id, tool.id, { offset: full.length });
       expect(chunk).not.toBeNull();
       expect(chunk!.totalLength).toBe(body.length);
       full += chunk!.text;
       if (chunk!.nextOffset === undefined) break;
     } while (full.length < body.length);
     expect(full).toBe(body);
-    expect((await client.sessions.readItem(session.id, tool.id, { part: 'input' }))?.text).toBe(JSON.stringify(input));
-    const history = await client.sessions.readHistory(session.id);
+    expect((await runtime.sessions.readViewItem(session.id, tool.id, { part: 'input' }))?.text).toBe(JSON.stringify(input));
+    const history = await runtime.sessions.readHistory(session.id);
     const historical = history.items.find(item => item.tool?.callId === 'raw-tool')!;
-    expect((await client.sessions.readHistoryEntry(session.id, historical.id, { part: 'input' }))?.text).toBe(JSON.stringify(input));
+    expect((await runtime.sessions.readHistoryEntry(session.id, historical.id, { part: 'input' }))?.text).toBe(JSON.stringify(input));
     expect(historical.totalTextLength).toBe(body.length);
   } finally { observation.close(); }
 });
@@ -278,38 +274,24 @@ class HistoryProvider extends KodaXBaseProvider {
 
 let homeDir: string;
 let runtime: Awaited<ReturnType<typeof createKodaXRuntime>>;
-let host: Awaited<ReturnType<typeof startRuntimeDaemonHost>>;
-let client: Awaited<ReturnType<typeof connectKodaXClient>>;
 
 beforeEach(async () => {
   homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-product-history-'));
   registerModelProvider('product-history-test', () => new HistoryProvider());
   vi.stubEnv('KODAX_PRODUCT_HISTORY_TEST_KEY', 'test-only');
-  runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'product-history-test' });
-  const paths = resolveRuntimeDaemonPaths(homeDir);
-  const lock = tryAcquireRuntimeDaemonLock(paths, {
-    runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-  });
-  if (!lock) throw new Error('Could not acquire isolated history Host.');
-  const endpoint = process.platform === 'win32'
-    ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-history-${randomUUID()}` }
-    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-  host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-  client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
+  runtime = await createKodaXRuntime({ homeDir, defaultProvider: 'product-history-test' });
 });
 
 afterEach(async () => {
-  await client?.disconnect().catch(() => undefined);
-  await host?.close().catch(() => undefined);
-  await runtime?.close().catch(() => undefined);
+  await runtime.close();
   clearRuntimeModelProviders();
   vi.unstubAllEnvs();
   await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 it.each(['assistant', 'tool'] as const)('reads a frozen oversized %s by its original identity after it leaves the view and is archived', async kind => {
-  const session = await client.sessions.create({ projectPath: homeDir });
-  await client.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+  const session = await runtime.sessions.create({ projectPath: homeDir });
+  await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
   const storage = new FileSessionStorage({ sessionsDir: path.join(homeDir, '.kodax', 'sessions'), configHome: path.join(homeDir, '.kodax') });
   const data = await storage.load(session.id);
   if (!data) throw new Error('Fixture session missing');
@@ -322,7 +304,7 @@ it.each(['assistant', 'tool'] as const)('reads a frozen oversized %s by its orig
   delete data.lineage;
   await storage.save(session.id, data);
   const views: ClientSessionView[] = [];
-  const observation = await client.sessions.observe(session.id, view => views.push(view));
+  const observation = await runtime.sessions.observeView(session.id, view => views.push(view));
   try {
     const frozen = views.at(-1)!.items.find(item => kind === 'assistant'
       ? item.outputId === 'archived-output' : item.tool?.callId === 'archived-tool');
@@ -342,7 +324,7 @@ it.each(['assistant', 'tool'] as const)('reads a frozen oversized %s by its orig
     let offset = 0;
     let full = '';
     do {
-      const chunk = await client.sessions.readItem(session.id, frozen!.id, { offset });
+      const chunk = await runtime.sessions.readViewItem(session.id, frozen!.id, { offset });
       expect(chunk).not.toBeNull();
       if (kind === 'assistant') expect(chunk?.outputState).toBe('committed');
       full += chunk!.text;
@@ -350,13 +332,13 @@ it.each(['assistant', 'tool'] as const)('reads a frozen oversized %s by its orig
       offset = chunk!.nextOffset;
     } while (offset < body.length);
     expect(full).toBe(body);
-    if (kind === 'tool') expect((await client.sessions.readItem(session.id, frozen!.id, { part: 'input' }))?.text)
+    if (kind === 'tool') expect((await runtime.sessions.readViewItem(session.id, frozen!.id, { part: 'input' }))?.text)
       .toBe(JSON.stringify(input));
   } finally { observation.close(); }
 }, 60_000);
 
 it('invalidates frozen tool and output locators after switching the canonical branch', async () => {
-  const session = await client.sessions.create({ projectPath: homeDir });
+  const session = await runtime.sessions.create({ projectPath: homeDir });
   const storage = new FileSessionStorage({ sessionsDir: path.join(homeDir, '.kodax', 'sessions'), configHome: path.join(homeDir, '.kodax') });
   const data = (await storage.load(session.id))!;
   data.messages = [
@@ -368,22 +350,22 @@ it('invalidates frozen tool and output locators after switching the canonical br
   delete data.lineage;
   await storage.save(session.id, data);
   let view: ClientSessionView | undefined;
-  const observation = await client.sessions.observe(session.id, next => { view = next; });
+  const observation = await runtime.sessions.observeView(session.id, next => { view = next; });
   try {
     const ids = view!.items.filter(item => item.tool || item.outputId).map(item => item.id);
     expect(ids).toHaveLength(2);
-    const lineage = await client.sessions.readLineage(session.id);
+    const lineage = await runtime.sessions.readLineage(session.id);
     const rootEntry = lineage?.entries.find(entry => entry.type === 'message' && entry.parentId === null);
     expect(rootEntry).toBeDefined();
     await runtime.sessions.setActiveEntry({ sessionId: session.id, entryId: rootEntry!.id });
-    for (const id of ids) expect(await client.sessions.readItem(session.id, id)).toBeNull();
+    for (const id of ids) expect(await runtime.sessions.readViewItem(session.id, id)).toBeNull();
   } finally { observation.close(); }
 });
 
 it('shows pre-compaction conversation history in the current view after compaction', async () => {
-  const session = await client.sessions.create({ projectPath: homeDir });
+  const session = await runtime.sessions.create({ projectPath: homeDir });
   await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-  const ancient = await client.inputs.submit({
+  const ancient = await runtime.runs.acceptInput({
     sessionId: session.id, inputId: 'ancient', text: 'Ancient pre-compaction fact worth keeping.',
   });
   await runtime.runs.await(ancient.runId!);
@@ -395,13 +377,13 @@ it('shows pre-compaction conversation history in the current view after compacti
   });
   expect(compacted.compacted, String((compacted as { reason?: string }).reason)).toBe(true);
 
-  const recent = await client.inputs.submit({
+  const recent = await runtime.runs.acceptInput({
     sessionId: session.id, inputId: 'recent', text: 'Post compaction note.',
   });
   await runtime.runs.await(recent.runId!);
 
   const first: ClientSessionView[] = [];
-  const observation = await client.sessions.observe(session.id, (view) => first.push(view));
+  const observation = await runtime.sessions.observeView(session.id, (view) => first.push(view));
   try {
     const items = first[0]!.items;
     expect(items.some((item) => item.type === 'user' && item.text === 'Post compaction note.')).toBe(true);
@@ -413,7 +395,7 @@ it('shows pre-compaction conversation history in the current view after compacti
 
     // Stable identity: a fresh observation resolves the same item id.
     const second: ClientSessionView[] = [];
-    const reopened = await client.sessions.observe(session.id, (view) => second.push(view));
+    const reopened = await runtime.sessions.observeView(session.id, (view) => second.push(view));
     try {
       expect(second[0]!.items.some((item) => item.id === ancientItem.id)).toBe(true);
     } finally { reopened.close(); }
@@ -421,12 +403,12 @@ it('shows pre-compaction conversation history in the current view after compacti
 }, 60_000);
 
 it('keeps settled output single between live items and conversation history', async () => {
-  const session = await client.sessions.create({ projectPath: homeDir });
+  const session = await runtime.sessions.create({ projectPath: homeDir });
   await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
   const views: ClientSessionView[] = [];
-  const observation = await client.sessions.observe(session.id, (view) => views.push(view));
+  const observation = await runtime.sessions.observeView(session.id, (view) => views.push(view));
   try {
-    const active = await client.inputs.submit({
+    const active = await runtime.runs.acceptInput({
       sessionId: session.id, inputId: 'settling', text: 'Produce one settled answer.',
     });
     // Capture the live streaming item's id before settlement.

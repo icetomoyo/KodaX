@@ -2,17 +2,10 @@ import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { stripVTControlCharacters } from 'node:util';
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { KodaXResult } from '@kodax-ai/coding';
-import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { connectKodaXClient } from './sdk-client.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
-import { createCliClientPlane, createCliSessionCommands } from './cli-client-plane.js';
+import { disposeReplHosts, replHost } from '../tests/repl-v2-host.js';
+import { createReplSessionBindings } from './repl-host/sessions.js';
 import { runInteractiveMode } from '../packages/repl/src/interactive/repl.js';
 import { runInkInteractiveMode } from '../packages/repl/src/ui/InkREPL.js';
 
@@ -30,6 +23,8 @@ vi.mock('../packages/repl/src/ui/tui.js', async original => {
   const module = await original<typeof import('../packages/repl/src/ui/tui.js')>();
   return { ...module, render: (...args: Parameters<typeof module.render>) => fixture.render(module.render, ...args) };
 });
+afterEach(disposeReplHosts, 60_000);
+
 class TerminalInput extends EventEmitter {
   isTTY = true;
   isRaw = false;
@@ -50,25 +45,14 @@ class TerminalOutput extends EventEmitter {
 }
 
 it.each(['classic', 'ink'] as const)('keeps an unsent %s draft available when observation fails, then submits only after observation recovers', async mode => {
-  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-observation-'));
-  vi.stubEnv('KODAX_HOME', path.join(homeDir, '.kodax'));
   vi.stubEnv('TERM', 'xterm-256color');
   vi.stubEnv('KODAX_TUI_RENDERER', 'owned');
   // Repo cache prewarming has its own tests and outlives this synthetic UI fixture.
   vi.stubEnv('KODAX_PREWARM_REPO_INTELLIGENCE', '0');
-  const runtime = await createKodaXRuntime({ homeDir, defaultProvider: 'anthropic' });
-  const paths = resolveRuntimeDaemonPaths(homeDir);
-  const lock = tryAcquireRuntimeDaemonLock(paths, { runtimeId: runtime.identity.runtimeId,
-    pid: process.pid, createdAt: runtime.identity.startedAt });
-  if (!lock) throw new Error('Isolated Host lock unavailable');
-  const endpoint = process.platform === 'win32'
-    ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-observe-${randomUUID()}` }
-    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-  const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
-  const session = await client.sessions.create({ title: 'Observation', projectPath: homeDir });
-  await client.sessions.updateSettings(session.id, {});
-  const plane = createCliClientPlane(client);
+  // The REPL's own v2 plane over a real Host; the model never runs, because the managed task is the fixture's.
+  const { client, plane, sessionId } = await replHost('answer');
+  const session = { id: sessionId };
+  const sessionCommands = createReplSessionBindings(client, async () => undefined).sessions;
   const observe = plane.observe;
   let available = false;
   plane.observe = async (...args) => {
@@ -110,7 +94,7 @@ it.each(['classic', 'ink'] as const)('keeps an unsent %s draft available when ob
   try {
     if (mode === 'classic') {
       await runInteractiveMode({ provider: 'anthropic', session: { id: session.id, resume: true },
-        clientPlane: plane, sessionCommands: createCliSessionCommands(client) });
+        clientPlane: plane, sessionCommands });
     } else {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
       Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: () => {} });
@@ -125,7 +109,7 @@ it.each(['classic', 'ink'] as const)('keeps an unsent %s draft available when ob
       });
       const outputText = () => stripVTControlCharacters(stdout.text).replace(/\s/g, '');
       repl = runInkInteractiveMode({ provider: 'anthropic', session: { id: session.id, resume: true },
-        clientPlane: plane, sessionCommands: createCliSessionCommands(client), hardExitOnClose: false });
+        clientPlane: plane, sessionCommands, hardExitOnClose: false });
       await expect.poll(outputText, { timeout: 10_000 }).toContain('observationunavailable');
       stdin.emit('data', Buffer.from(draft));
       await expect.poll(outputText).toContain('existing-attachment.txt');
@@ -151,8 +135,6 @@ it.each(['classic', 'ink'] as const)('keeps an unsent %s draft available when ob
     mounted?.unmount(); mounted?.cleanup();
     if (repl) await repl;
     logs.mockRestore(); input.destroy(); output.destroy();
-    await client.disconnect(); await host.close(); await runtime.close();
-    vi.unstubAllEnvs(); await rm(homeDir, { recursive: true, force: true });
     if (ttyDescriptor) Object.defineProperty(process.stdin, 'isTTY', ttyDescriptor); else Reflect.deleteProperty(process.stdin, 'isTTY');
     if (rawDescriptor) Object.defineProperty(process.stdin, 'setRawMode', rawDescriptor); else Reflect.deleteProperty(process.stdin, 'setRawMode');
   }

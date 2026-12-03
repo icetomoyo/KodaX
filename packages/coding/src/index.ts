@@ -1546,6 +1546,10 @@ export {
   createLocalCodingActorControl,
 } from './agent-runtime/actor-runtime.js';
 export type { CodingActorSessionOptions, CodingActorCredentialAccessFactory, CodingActorEnvironmentFactory } from './agent-runtime/actor-runtime.js';
+export { SessionBackgroundShells, backgroundShellEndNotice, monitorLinesNotice } from './tools/background-shells.js';
+export type { BackgroundShell, BackgroundShellEnd, MonitorLines } from './tools/background-shells.js';
+export type { KodaXSessionScheduleInfo, KodaXSessionSchedules } from './tools/schedules.js';
+export type { KodaXSessionMessages, KodaXSessionPeer } from './tools/sessions.js';
 export { resolveSkillModelOverride } from './skill-invocation-policy.js';
 export { KodaXSkillInvocationError, type KodaXSkillInvocationErrorCode } from './skill-invocation-error.js';
 export { createSessionVisualObservationOwner } from './media/visual-owner.js';

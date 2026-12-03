@@ -5,11 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { registerCustomProviders } from '@kodax-ai/llm';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
 import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { createRequestId } from './host-protocol/host-client.js';
+import { createReplClientPlane } from './repl-host/plane.js';
+import { createReplCatalog, createReplConfig } from './repl-host/settings.js';
+import { connectTestHost } from '../tests/repl-v2-host.js';
 import { BUILTIN_COMMANDS, type CommandCallbacks, type CurrentConfig } from '../packages/repl/src/interactive/commands.js';
 import { createInteractiveContext } from '../packages/repl/src/interactive/context.js';
 
@@ -55,24 +58,34 @@ it('probes and forgets capabilities in the actual Host used by subsequent direct
       : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
     const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
     try {
-      const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
+      const client = await connectTestHost(host, paths);
+      // The REPL's faces over v2; the provider key comes from the Host's environment, so nothing is lent.
+      const catalog = createReplCatalog(client, async () => undefined);
+      const config = createReplConfig(client);
+      const plane = createReplClientPlane(client, async () => undefined);
+      const createSession = async () =>
+        (await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir })).session;
+      const updateSettings = (sessionId: string, patch: { provider: string; model: string; effort: string; permissionMode: 'full-access' }) =>
+        client.call('session.settings.update', { requestId: createRequestId(), sessionId, patch });
+      const submit = async (sessionId: string, inputId: string, text: string) =>
+        (await client.call('input.submit', { requestId: inputId, sessionId, text })).input;
       try {
         const selection = { provider: 'product-capability-test', model: 'test-model' };
-        expect(await client.catalog.providers()).toEqual(expect.arrayContaining([
+        expect(await catalog.providers()).toEqual(expect.arrayContaining([
           expect.objectContaining({ name: selection.provider, model: selection.model, source: 'config', configured: true }),
         ]));
-        expect(await client.catalog.models({ provider: selection.provider })).toEqual([
+        expect(await catalog.models({ provider: selection.provider })).toEqual([
           { provider: selection.provider, models: [selection.model] },
         ]);
-        expect(await client.catalog.reasoningEfforts(selection)).toContain('high');
-        expect(await client.catalog.probeReasoningEfforts({ ...selection, efforts: ['high'] }), JSON.stringify(requests))
+        expect(await catalog.reasoningEfforts(selection)).toContain('high');
+        expect(await catalog.probeReasoningEfforts({ ...selection, efforts: ['high'] }), JSON.stringify(requests))
           .toEqual([{ effort: 'high', status: 'rejected', error: expect.stringContaining("Unsupported value: reasoning_effort 'high'") }]);
         // Catalog reads have no acquired identity; only physical requests narrow scoped efforts.
-        expect(await client.catalog.reasoningEfforts(selection)).toContain('high');
+        expect(await catalog.reasoningEfforts(selection)).toContain('high');
         const providerCommand = BUILTIN_COMMANDS.find(command => command.name === 'provider')!;
         const context = await createInteractiveContext({ gitRoot: homeDir });
         const callbacks: CommandCallbacks = {
-          providerCapabilities: client.catalog,
+          providerCapabilities: catalog,
           exit() {}, async saveSession() {}, async loadSession() { return 'missing'; },
           async listSessions() {}, clearHistory() {}, printHistory() {},
           ui: {
@@ -81,24 +94,22 @@ it('probes and forgets capabilities in the actual Host used by subsequent direct
             async input() { throw new Error('Unexpected input'); },
           },
         };
-        const config: CurrentConfig = {
+        const current: CurrentConfig = {
           ...selection, agentMode: 'ama', thinking: true, reasoningMode: 'auto', permissionMode: 'accept-edits',
         };
         const beforeProbe = requests.length;
-        await providerCommand.handler(['probe'], context, callbacks, config);
+        await providerCommand.handler(['probe'], context, callbacks, current);
         expect(requests.slice(beforeProbe)).toEqual(expect.arrayContaining([
           expect.objectContaining({ reasoning_effort: 'high' }),
         ]));
         expect(requests.length).toBeGreaterThan(beforeProbe);
         for (const entry of ['runs.start', 'inputs.submit'] as const) {
-          const session = await client.sessions.create({ projectPath: homeDir });
-          await client.sessions.updateSettings(session.id, {
-            ...selection, agentMode: 'ama', permissionMode: 'full-access', effort: 'high',
-          });
+          const session = await createSession();
+          await updateSettings(session.id, { ...selection, permissionMode: 'full-access', effort: 'high' });
           requestedEfforts.length = 0;
           const runId = entry === 'runs.start'
             ? (await runtime.runs.start({ sessionId: session.id, prompt: 'Reply briefly.' })).runId
-            : (await client.inputs.submit({ sessionId: session.id, inputId: 'narrow-ama', text: 'Reply briefly.' })).runId;
+            : (await submit(session.id, 'narrow-ama', 'Reply briefly.')).runId;
           if (!runId) throw new Error('Expected an immediate Run.');
           expect((await runtime.runs.get(runId)).mode).toBe('managed_task');
           await runtime.runs.await(runId);
@@ -116,7 +127,7 @@ it('probes and forgets capabilities in the actual Host used by subsequent direct
           await forget(input);
         };
         let forgetSettled = false;
-        const forgetting = providerCommand.handler(['forget-capability', `${selection.provider}/${selection.model}`], context, callbacks, config)
+        const forgetting = providerCommand.handler(['forget-capability', `${selection.provider}/${selection.model}`], context, callbacks, current)
           .then(result => { forgetSettled = true; return result; });
         try {
           await expect.poll(() => forgetEntered).toBe(true);
@@ -124,11 +135,11 @@ it('probes and forgets capabilities in the actual Host used by subsequent direct
         } finally { releaseForget(); }
         expect(await forgetting).toMatchObject({ success: true });
         runtime.catalog.forgetCapabilities = forget;
-        expect(await client.catalog.reasoningEfforts(selection)).toContain('high');
-        const restored = await client.sessions.create({ projectPath: homeDir });
-        await client.sessions.updateSettings(restored.id, { ...selection, effort: 'high', permissionMode: 'full-access' });
+        expect(await catalog.reasoningEfforts(selection)).toContain('high');
+        const restored = await createSession();
+        await updateSettings(restored.id, { ...selection, effort: 'high', permissionMode: 'full-access' });
         requestedEfforts.length = 0;
-        const accepted = await client.inputs.submit({ sessionId: restored.id, inputId: 'restored', text: 'Reply briefly.' });
+        const accepted = await submit(restored.id, 'restored', 'Reply briefly.');
         if (!accepted.runId) throw new Error('Expected an immediate Run.');
         await runtime.runs.await(accepted.runId);
         await awaitLatestCodingMemoryReviewDrain(5_000);
@@ -137,42 +148,44 @@ it('probes and forgets capabilities in the actual Host used by subsequent direct
         rejectActualEffort = 'high';
         const sentEffort = 'medium';
         await awaitLatestCodingMemoryReviewDrain(5_000);
-        await client.catalog.forgetCapabilities(selection);
-        const session = await client.sessions.create({ projectPath: homeDir });
-        await client.sessions.updateSettings(session.id, { ...selection, agentMode: 'ama', effort: 'high', permissionMode: 'full-access' });
-        const saved = await client.sessions.getSettings(session.id);
-        const defaults = await client.config.read();
+        await catalog.forgetCapabilities(selection);
+        const session = await createSession();
+        await updateSettings(session.id, { ...selection, effort: 'high', permissionMode: 'full-access' });
+        const saved = await client.call('session.settings.get', { sessionId: session.id });
+        const defaults = await config.read();
         const notices: string[] = [];
         const noticeIds = new Set<string>(), completedRuns = new Set<string>();
         let actualReasoning: import('@kodax-ai/coding/client-contract').ClientSessionActivity['reasoning'];
-        const observation = await client.sessions.observe(session.id, view => {
+        const closeObservation = await plane.observe(session.id, view => {
           notices.push(...view.items.filter(item => item.type === 'info').map(item => item.text));
           for (const item of view.items) if (item.type === 'info' && item.text.startsWith('[Reasoning]')) noticeIds.add(item.id);
           for (const run of view.runs) if (run.phase === 'completed') completedRuns.add(run.runId);
           actualReasoning = view.activity?.reasoning;
         });
         try {
-          const run = await client.inputs.submit({ sessionId: session.id, inputId: 'rejected', text: 'Reply briefly.' });
-          expect(await client.runs.await(run.runId!)).toMatchObject({ phase: 'completed' });
+          const run = await submit(session.id, 'rejected', 'Reply briefly.');
+          expect((await client.call('run.wait', { runId: run.runId! })).run).toMatchObject({ phase: 'completed' });
           await expect.poll(() => notices.join('\n')).toContain(`rejected effort '${rejectActualEffort}'`);
           await expect.poll(() => notices.join('\n')).toContain(`sent effort '${sentEffort}' (requested '${rejectActualEffort}'; unverified)`);
           expect(actualReasoning).toMatchObject({ requestedEffort: 'high', sentEffort: 'medium', verified: false });
-          expect(await client.sessions.getSettings(session.id)).toEqual(saved);
-          expect(await client.config.read()).toEqual(defaults);
+          // A rejected effort changes what is sent, never the saved settings. (`workModeLocked` follows history, not settings.)
+          expect(await client.call('session.settings.get', { sessionId: session.id }))
+            .toMatchObject({ settings: saved.settings, revision: saved.revision });
+          expect(await config.read()).toEqual(defaults);
           const beforeNext = requests.length, noticeCount = noticeIds.size;
-          const next = await client.inputs.submit({ sessionId: session.id, inputId: 'learned', text: 'Reply briefly again.' });
-          expect(await client.runs.await(next.runId!)).toMatchObject({ phase: 'completed' });
+          const next = await submit(session.id, 'learned', 'Reply briefly again.');
+          expect((await client.call('run.wait', { runId: next.runId! })).run).toMatchObject({ phase: 'completed' });
           await expect.poll(() => completedRuns.has(next.runId!)).toBe(true);
           expect(requests.slice(beforeNext)).not.toContainEqual(expect.objectContaining({ reasoning_effort: 'high' }));
           expect(noticeIds.size).toBe(noticeCount);
           expect(actualReasoning).toMatchObject({ requestedEffort: 'high', sentEffort: 'medium', verified: false });
-        } finally { observation.close(); }
-        await client.disconnect();
+        } finally { closeObservation(); }
+        await client.close();
         const beforeDisconnectedCommands = requests.length;
-        expect(await providerCommand.handler(['probe'], context, callbacks, config)).toMatchObject({ success: false });
-        expect(await providerCommand.handler(['forget-capability'], context, callbacks, config)).toMatchObject({ success: false });
+        expect(await providerCommand.handler(['probe'], context, callbacks, current)).toMatchObject({ success: false });
+        expect(await providerCommand.handler(['forget-capability'], context, callbacks, current)).toMatchObject({ success: false });
         expect(requests.length).toBe(beforeDisconnectedCommands);
-      } finally { await client.disconnect(); }
+      } finally { await client.close(); }
     } finally { await host.close(); }
   } finally {
     await runtime.close();

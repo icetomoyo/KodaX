@@ -4,10 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createMcpTestServerFixture } from '@kodax-ai/agent';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders } from '@kodax-ai/llm';
 import type { KodaXProviderConfig, KodaXProviderStreamOptions, KodaXReasoningRequest, KodaXStreamResult, KodaXMessage, KodaXToolDefinition } from '@kodax-ai/llm';
-import { createKodaXRuntime, connectKodaXRuntime } from "../tests/runtime-fixture.js";
+import { createKodaXRuntime } from "../tests/runtime-fixture.js";
+import { connectTestHost } from '../tests/repl-v2-host.js';
+import { createRequestId, type HostCredentialRequest, type KodaXHostClient } from './host-protocol/host-client.js';
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
 import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
@@ -42,52 +43,55 @@ it('inherits Session model, MCP, credential scope and Plan policy in real Workfl
   vi.stubEnv('KODAX_WORKFLOW_SETTINGS_TEST', 'test-only');
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-workflow-settings-'));
   const fixture = await createMcpTestServerFixture(homeDir);
+  // The engine runs the Workflows; the v2 Host over it is only how a client lends a key.
   const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'workflow-default' });
-  const paths = resolveRuntimeDaemonPaths(homeDir);
-  const lock = tryAcquireRuntimeDaemonLock(paths, { runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt });
-  if (!lock) throw new Error('Missing Workflow Host lock.');
-  const endpointPath = process.platform === 'win32' ? `\\\\.\\pipe\\kodax-workflow-settings-${randomUUID()}` : path.join(homeDir, 'host.sock');
-  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint: { kind: process.platform === 'win32' ? 'pipe' : 'unix', path: endpointPath } });
-  const client = await connectKodaXClient({ homeDir, endpoint: endpointPath });
+  let host: Awaited<ReturnType<typeof startRuntimeDaemonHost>> | undefined;
+  let client: KodaXHostClient<'local'> | undefined;
   try {
-    const session = await client.sessions.create({ projectPath: homeDir, mcpServers: { private: fixture.servers[fixture.serverId]! } });
-    await client.sessions.updateSettings(session.id, { provider: 'workflow-session', model: 'session-model', effort: 'high', permissionMode: 'full-access' });
-    const started = await client.workflows.start({ sessionId: session.id, projectRoot: homeDir, source: {
+    const session = await runtime.sessions.create({ projectPath: homeDir, mcpServers: { private: fixture.servers[fixture.serverId]! } });
+    await runtime.sessions.updateSettings(session.id, { provider: 'workflow-session', model: 'session-model', effort: 'high', permissionMode: 'full-access' });
+    const started = await runtime.workflows.start({ sessionId: session.id, projectRoot: homeDir, settingsDefaults: 'product', source: {
       kind: 'inline',
       manifest: { name: 'session-settings', description: 'Verify inherited settings.', readOnly: true, phases: ['investigate'], maxAgents: 2, maxConcurrency: 1, patterns: ['fan-out-and-synthesize'] },
       source: 'async function run(wf) { const result = await wf.runAgent({ name: "reader", prompt: "MCP-CHILD: Inspect the request with the private MCP tool.", readOnly: true }); return { synthesis: result.finalText }; }',
     } });
     expect(started.kind).toBe('started');
     if (started.kind !== 'started') throw new Error(started.reason);
-    await expect.poll(async () => (await client.workflows.get(started.runId))?.status, { timeout: 20_000 }).toBe('completed');
+    await expect.poll(async () => (await runtime.workflows.get(started.runId))?.status, { timeout: 20_000 }).toBe('completed');
     expect(requests.length).toBeGreaterThan(0);
     expect(requests.every((request) => request.provider === 'workflow-session' && request.model === 'session-model')).toBe(true);
     expect(requests[0]?.effort).toBe('high');
     expect(toolResults.join('\n')).toContain('echo:workflow inheritance');
-    const lowLevelClient = await connectKodaXRuntime({ homeDir, endpoint: endpointPath, autoStart: false });
-    try {
-      const credentialRequests: unknown[] = [];
-      const lease = await lowLevelClient.credentials.registerScoped({ providers: ['workflow-session'] }, async (request) => {
-        credentialRequests.push(request);
-        return 'workflow-fixture-credential';
-      });
-      const before = requests.length;
-      const bound = await lowLevelClient.workflows.start({ sessionId: session.id, projectRoot: homeDir,
-        credential: { leaseId: lease.id, mode: 'scoped', providers: ['workflow-session'] },
-        source: { kind: 'inline', manifest: { name: 'credential-workflow', description: 'Verify credential scope.', readOnly: true, maxAgents: 2, maxConcurrency: 1, phases: ['investigate'], patterns: ['fan-out-and-synthesize'] },
-          source: 'async function run(wf) { const result = await wf.runAgent({ name: "reader", prompt: "CREDENTIAL-CHILD: Inspect the request.", readOnly: true }); return { synthesis: result.finalText }; }' },
-      });
-      if (bound.kind !== 'started') throw new Error(bound.reason);
-      const outcome = await lowLevelClient.runs.await(bound.runId);
-      expect(outcome.phase, JSON.stringify(outcome)).toBe('completed');
-      const childRequests = requests.slice(before).filter((request) => request.credentialChild);
-      expect(childRequests.length).toBeGreaterThan(0);
-      expect(childRequests.every((request) => request.credential === 'workflow-fixture-credential')).toBe(true);
-      expect(credentialRequests).toEqual(expect.arrayContaining([expect.objectContaining({ sessionId: session.id, target: expect.objectContaining({ kind: 'actor_turn', parentRunId: bound.runId }) })]));
-      await lowLevelClient.credentials.revoke(lease.id);
-    } finally { await lowLevelClient.close(); }
-    await client.sessions.updateSettings(session.id, { permissionMode: 'plan' });
-    const plan = await client.workflows.start({ sessionId: session.id, projectRoot: homeDir,
+
+    // A key a v2 client lends to a Workflow reaches its children.
+    const paths = resolveRuntimeDaemonPaths(homeDir);
+    const lock = tryAcquireRuntimeDaemonLock(paths, { runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt });
+    if (!lock) throw new Error('Missing Workflow Host lock.');
+    const endpointPath = process.platform === 'win32' ? `\\\\.\\pipe\\kodax-workflow-settings-${randomUUID()}` : path.join(homeDir, 'host.sock');
+    host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint: { kind: process.platform === 'win32' ? 'pipe' : 'unix', path: endpointPath } });
+    client = await connectTestHost(host, paths);
+    const credentialRequests: HostCredentialRequest[] = [];
+    client.answerLeaseRequests(async (request) => {
+      credentialRequests.push(request);
+      return 'workflow-fixture-credential';
+    });
+    const { lease } = await client.call('lease.register', { requestId: createRequestId(), kind: 'credential', providers: ['workflow-session'] });
+    const before = requests.length;
+    const bound = await client.call('workflow.start', { requestId: createRequestId(), sessionId: session.id,
+      leases: { credential: lease.id },
+      script: { manifest: { name: 'credential-workflow', description: 'Verify credential scope.', readOnly: true, maxAgents: 2, maxConcurrency: 1, phases: ['investigate'], patterns: ['fan-out-and-synthesize'] },
+        source: 'async function run(wf) { const result = await wf.runAgent({ name: "reader", prompt: "CREDENTIAL-CHILD: Inspect the request.", readOnly: true }); return { synthesis: result.finalText }; }' },
+    });
+    const { run } = await client.call('run.wait', { runId: bound.runId });
+    expect(run.outcome?.status, JSON.stringify(run)).toBe('completed');
+    const childRequests = requests.slice(before).filter((request) => request.credentialChild);
+    expect(childRequests.length).toBeGreaterThan(0);
+    expect(childRequests.every((request) => request.credential === 'workflow-fixture-credential')).toBe(true);
+    expect(credentialRequests).toEqual(expect.arrayContaining([expect.objectContaining({ sessionId: session.id, target: expect.objectContaining({ kind: 'actor_turn', parentRunId: bound.runId }) })]));
+    await client.call('lease.revoke', { requestId: createRequestId(), kind: 'credential', leaseId: lease.id });
+
+    await runtime.sessions.updateSettings(session.id, { permissionMode: 'plan' });
+    const plan = await runtime.workflows.start({ sessionId: session.id, projectRoot: homeDir, settingsDefaults: 'product',
       source: { kind: 'inline', manifest: { name: 'plan-workflow', description: 'Verify Plan policy.', readOnly: false, maxAgents: 2, maxConcurrency: 1, phases: ['implement'], patterns: ['fan-out-and-synthesize'] },
         source: 'async function run(wf) { const result = await wf.runAgent({ name: "writer", prompt: "PLAN-WRITE: write the requested file.", readOnly: false }); return { synthesis: result.finalText }; }' },
     });
@@ -97,8 +101,8 @@ it('inherits Session model, MCP, credential scope and Plan policy in real Workfl
     expect(toolResults.join('\n')).toContain('Plan mode');
     await expect(readFile(forbiddenWritePath)).rejects.toMatchObject({ code: 'ENOENT' });
   } finally {
-    await client.disconnect();
-    await host.close();
+    client?.close();
+    await host?.close();
     await runtime.close();
     clearRuntimeModelProviders();
     vi.unstubAllEnvs();

@@ -1,134 +1,77 @@
-import { toKodaXProductClient } from './client-runtime-adapter.js';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { expect, it, vi } from 'vitest';
-import {
-  KodaXBaseProvider,
-  clearRuntimeModelProviders,
-  registerModelProvider,
-  type KodaXMessage,
-  type KodaXProviderConfig,
-  type KodaXProviderStreamOptions,
-  type KodaXStreamResult,
-} from '@kodax-ai/llm';
-import {
-  runClientPlaneRound,
-} from '@kodax-ai/repl';
-import { attachClassicPlaneDisplay } from '@kodax-ai/repl';
+/**
+ * The classic console display over the REPL's v2 plane, against a real Host
+ * with a scripted model. The classic REPL reaches the Host only through this plane.
+ */
+import { afterEach, expect, it, vi } from 'vitest';
+import { attachClassicPlaneDisplay, runClientPlaneRound } from '@kodax-ai/repl';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
-import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { createCliClientPlane } from './cli-client-plane.js';
+import { disposeReplHosts, LONG_REPLY, replHost, viewWhere } from '../tests/repl-v2-host.js';
+import { createRequestId } from './host-protocol/host-client.js';
 
-class ProbeProvider extends KodaXBaseProvider {
-  readonly name = 't18-probe';
-  readonly supportsThinking = false;
-  protected readonly config: KodaXProviderConfig = {
-    apiKeyEnv: 'KODAX_T18_KEY', model: 't18-probe', supportsThinking: false,
-  };
-  constructor(private readonly finish: (resolve: (result: KodaXStreamResult) => void) => void) {
-    super();
-  }
-  async stream(
-    messages: KodaXMessage[],
-    _tools: never[],
-    _system: string,
-    _reasoning?: boolean,
-    streamOptions?: KodaXProviderStreamOptions,
-  ): Promise<KodaXStreamResult> {
-    void messages;
-    return new Promise<KodaXStreamResult>((resolve) => this.finish((result) => {
-      for (const block of result.textBlocks) {
-        if (block.type === 'text') streamOptions?.onTextDelta?.(block.text);
-      }
-      resolve(result);
-    }));
-  }
+afterEach(disposeReplHosts, 60_000);
+
+function assistantText(lines: readonly string[]): string {
+  return lines.filter(line => line.startsWith('assistant:')).map(line => line.slice('assistant:'.length)).join('');
 }
 
-/**
- * FEATURE_298 T18 — the classic console display rides a real Host round:
- * the baseline view primes the differ (no history reprint) and streamed
- * assistant text reaches the console writer.
- */
-it('prints a plane-bound classic round from the live session view', async () => {
-  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-t18-plane-'));
-  let releaseStream: ((result: KodaXStreamResult) => void) | undefined;
-  registerModelProvider('t18-probe', () => new ProbeProvider((resolve) => {
-    releaseStream = resolve;
-  }));
-  vi.stubEnv('KODAX_T18_KEY', 'test-key');
-  const runtime = await createKodaXRuntime({
-    homeDir, sharedDaemonHost: true, defaultProvider: 't18-probe',
-  });
-  const plane = createCliClientPlane(toKodaXProductClient(runtime));
+it('prints a reply longer than the view carries by reading the rest from the Host', async () => {
+  const { plane: base, sessionId } = await replHost('answer');
+  const plane = { ...base, readItem: vi.fn(base.readItem) };
+  const lines: string[] = [];
+  const detach = await attachClassicPlaneDisplay(plane, sessionId, { write: line => lines.push(line) });
   try {
-    // The Host reads project settings and performs repo maintenance; keep the fixture off the checkout.
-    const session = await runtime.sessions.create({ title: 'T18 classic', surface: 'repl', projectPath: homeDir });
-    await runtime.sessions.updateSettings(session.id, {
-      permissionMode: 'full-access',
-    });
-
-    const lines: string[] = [];
-    const detach = await attachClassicPlaneDisplay(plane, session.id, {
-      write: (line) => lines.push(line),
-    });
-
-    const roundOutcome = runClientPlaneRound({
-      plane, sessionId: session.id, prompt: 'Summarize for the console.',
-    }).then(result => ({ result }), (error: unknown) => ({ error }));
-    await expect.poll(() => releaseStream !== undefined, { timeout: 30_000 }).toBe(true);
-    const expectedText = `Classic summary. ${'x'.repeat(9_000)} END`;
-    releaseStream!({
-      textBlocks: [{ type: 'text', text: expectedText }],
-      thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn',
-    });
-    const outcome = await roundOutcome;
-    if ('error' in outcome) throw outcome.error;
-    const result = outcome.result;
+    const result = await runClientPlaneRound({ plane, sessionId, prompt: 'Summarize for the console.' });
     expect(result.success).toBe(true);
-    expect(result.lastText).toContain('Classic summary.');
-    await expect.poll(() => lines.filter((line) => line.startsWith('assistant:'))
-      .map((line) => line.slice('assistant:'.length)).join(''),
-    { timeout: 15_000 }).toBe(expectedText);
-    const history = await plane.readHistory!(session.id);
-    const answer = history.items.find(item => item.type === 'assistant' && item.text.startsWith('Classic summary.'))!;
-    expect(answer).toBeDefined();
-    expect(answer.totalTextLength).toBe(expectedText.length);
-    expect((await plane.readHistoryEntry!(session.id, answer.id))?.text).toBe(expectedText);
-    // The baseline view (user echo etc.) never reprints history.
-    expect(lines.every((line) => !line.startsWith('user:'))).toBe(true);
-    detach();
+    await expect.poll(() => assistantText(lines), { timeout: 15_000 }).toBe(LONG_REPLY);
+    // The view sends only the end of the reply; the console read the start by its id.
+    expect(plane.readItem).toHaveBeenCalled();
+    const history = await plane.readHistory!(sessionId);
+    const answer = history.items.find(item => item.type === 'assistant')!;
+    expect(answer.totalTextLength).toBe(LONG_REPLY.length);
+    expect((await plane.readHistoryEntry!(sessionId, answer.id))?.text).toBe(LONG_REPLY);
+    // The readline echo shows the user's input; the display never prints it again.
+    expect(lines.every(line => !line.startsWith('user:'))).toBe(true);
   } finally {
-    vi.unstubAllEnvs();
-    clearRuntimeModelProviders();
-    await runtime.close();
-    await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    detach();
   }
 }, 60_000);
 
-it('keeps the classic display view-only when no dialogs are provided', async () => {
-  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-t18-plain-'));
-  registerModelProvider('t18-probe', () => new ProbeProvider(() => undefined));
-  vi.stubEnv('KODAX_T18_KEY', 'test-key');
-  const runtime = await createKodaXRuntime({
-    homeDir, sharedDaemonHost: true, defaultProvider: 't18-probe',
+it('does not reprint the conversation a display attaches to, and prints only what comes after', async () => {
+  const { plane, sessionId } = await replHost('answer');
+  const first = await plane.submit({ sessionId, text: 'earlier', inputId: createRequestId() });
+  await plane.awaitRun(sessionId, first.runId!);
+  await viewWhere(plane, sessionId, view => view.items.some(item => item.type === 'assistant'));
+
+  const lines: string[] = [];
+  const views: ClientSessionView[] = [];
+  const detach = await attachClassicPlaneDisplay(plane, sessionId, {
+    write: line => lines.push(line), onView: view => views.push(view),
   });
-  const plane = createCliClientPlane(toKodaXProductClient(runtime));
   try {
-    const session = await runtime.sessions.create({ title: 'T18 plain', surface: 'repl', projectPath: homeDir });
-    const views: ClientSessionView[] = [];
-    const detach = await attachClassicPlaneDisplay(plane, session.id, {
-      write: () => undefined,
-    });
-    const observation = await plane.observe(session.id, (view) => views.push(view));
-    expect(views.length).toBeGreaterThan(0);
-    observation();
-    detach();
+    await expect.poll(() => views.length).toBeGreaterThan(0);
+    expect(lines).toEqual([]);
+    const result = await runClientPlaneRound({ plane, sessionId, prompt: 'later' });
+    expect(result.success).toBe(true);
+    await expect.poll(() => assistantText(lines), { timeout: 15_000 }).toBe(LONG_REPLY);
+    expect(lines.filter(line => line.startsWith('assistant:'))).toHaveLength(1);
   } finally {
-    vi.unstubAllEnvs();
-    clearRuntimeModelProviders();
-    await runtime.close();
-    await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    detach();
+  }
+}, 60_000);
+
+it('leaves a question to other clients when no dialogs are given', async () => {
+  const { plane: base, sessionId } = await replHost('ask');
+  const plane = { ...base, respondInteraction: vi.fn(base.respondInteraction) };
+  const detach = await attachClassicPlaneDisplay(plane, sessionId, { write: () => undefined });
+  try {
+    const accepted = await plane.submit({ sessionId, text: 'pick', inputId: createRequestId() });
+    const view = await viewWhere(plane, sessionId, current => current.interactions.length > 0);
+    // Give the display the same view, then check it answered nothing.
+    await new Promise<void>(resolve => setTimeout(resolve, 200));
+    expect(plane.respondInteraction).not.toHaveBeenCalled();
+    expect(await base.respondInteraction(view.interactions[0]!.requestId, { kind: 'question', answer: 'red' })).toBe(true);
+    expect(await plane.awaitRun(sessionId, accepted.runId!)).toMatchObject({ phase: 'completed' });
+  } finally {
+    detach();
   }
 }, 60_000);

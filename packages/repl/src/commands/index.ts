@@ -35,6 +35,7 @@ export { CommandRegistry, globalCommandRegistry } from './registry.js';
 export { registerBuiltinCommands, getBuiltinCommandCount } from './builtin.js';
 
 export { copyCommand } from './copy-command.js';
+export { backgroundCommand } from './background-command.js';
 export { memoryCommand } from './memory-command.js';
 export { newCommand } from './new-command.js';
 export { recoverCommand } from './recover-command.js';

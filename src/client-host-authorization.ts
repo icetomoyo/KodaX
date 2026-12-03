@@ -259,7 +259,7 @@ export type KodaXClientExecutionRequest =
   | { readonly kind: 'tool'; readonly input: ClientToolInvocationInput }
   | { readonly kind: 'workflow'; readonly input: ClientWorkflowStartInput }
   | { readonly kind: 'agent_spawn'; readonly input: { readonly sessionId: string; readonly agent: AgentSpawnInput } }
-  | { readonly kind: 'agent_followup'; readonly input: { readonly sessionId: string; readonly actorPath: string; readonly objective: string; readonly expectedRevision?: number; readonly resumeCheckpoint?: boolean } }
+  | { readonly kind: 'agent_followup'; readonly input: { readonly sessionId: string; readonly actorPath: string; readonly objective: string; readonly expectedRevision?: number } }
   | { readonly kind: 'compaction'; readonly input: { readonly sessionId: string; readonly customInstructions?: string } };
 
 export interface KodaXClientHostServices {

@@ -122,59 +122,71 @@ afterEach(async () => {
   await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
+// The engine tests below bound Workflows with the Host-wide `config.workflow`
+// ceilings. The tests that send a per-Run `workflowHostPolicy` through the v1
+// `authorizeExecution` callback (malformed policy, the lower of Host and Main,
+// queued policy capture, Renderer forgery, ceilings kept through preparation)
+// retire with that callback in T15 and are left as they are.
+
+async function engineSession(settings: Parameters<typeof runtime.sessions.updateSettings>[1] = {}): Promise<string> {
+  const session = await runtime.sessions.create({ projectPath: homeDir });
+  await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', ...settings });
+  return session.id;
+}
+
+async function startWorkflow(sessionId: string | undefined, source = sequentialSource, args?: Record<string, unknown>): Promise<string> {
+  const start = await runtime.workflows.start({ ...(sessionId === undefined ? {} : { sessionId }), projectRoot: homeDir,
+    settingsDefaults: 'product', ...(args === undefined ? {} : { args }), source: { kind: 'inline', manifest, source } });
+  if (start.kind !== 'started') throw new Error(start.reason);
+  return start.runId;
+}
+
+async function workflowOf(runId: string) {
+  return (await runtime.workflows.list({ runId }))[0];
+}
+
 it('makes explicitly requested Workflow available on the Product AMA path with a Host-owned run directory', async () => {
-  const session = await client.sessions.create({ projectPath: homeDir });
-  await client.sessions.updateSettings(session.id, { agentMode: 'ama', permissionMode: 'full-access' });
-  const input = { sessionId: session.id, inputId: 'workflow-intent', text: 'ROOT-WORKFLOW-PROBE: run a Workflow to inspect evidence.' };
-  const accepted = await client.inputs.submit(input);
-  const outcome = await client.runs.await(accepted.runId!);
+  const sessionId = await engineSession({ agentMode: 'ama' });
+  const input = { sessionId, inputId: 'workflow-intent', text: 'ROOT-WORKFLOW-PROBE: run a Workflow to inspect evidence.' };
+  const accepted = await runtime.runs.acceptInput(input);
+  const outcome = await runtime.runs.await(accepted.runId!);
   expect(outcome.phase, JSON.stringify(outcome)).toBe('completed');
-  expect((await client.statistics.readTools(session.id)).items).toContainEqual(expect.objectContaining({ name: 'run_workflow', state: 'completed' }));
-  const runs = await client.workflows.list();
+  expect((await runtime.statistics!.readTools(sessionId)).items).toContainEqual(expect.objectContaining({ name: 'run_workflow', state: 'completed' }));
+  // The Workflow outlives the turn that started it.
+  await expect.poll(async () => (await runtime.workflows.list())[0]?.status, { timeout: 30_000 }).toBe('completed');
+  const runs = await runtime.workflows.list();
   expect(runs).toHaveLength(1);
   expect(runs[0]).toMatchObject({ status: 'completed', totalSpawned: 2 });
   expect(runs[0]!.runDir.startsWith(path.join(homeDir, '.kodax', 'workflow-runs') + path.sep)).toBe(true);
-  const history = await client.sessions.readHistory(session.id);
+  const history = await runtime.sessions.readHistory(sessionId);
   expect(history.items.filter(item => item.type === 'user').map(item => item.text)).toEqual([input.text]);
 });
 
-it('enforces the trusted Main maxAgents ceiling on a declarative Product Workflow', async () => {
-  policy = { maxAgents: 1 };
-  const session = await client.sessions.create({ projectPath: homeDir });
-  await client.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-  const start = await client.workflows.start({ sessionId: session.id, projectRoot: homeDir,
-    source: { kind: 'inline', manifest, source: sequentialSource } });
-  if (start.kind !== 'started') throw new Error(start.reason);
-  const result = await client.runs.await(start.runId);
+it('enforces the Host maxAgents ceiling on a declarative Product Workflow', async () => {
+  await runtime.config.patch({ workflow: { maxAgents: 1 } });
+  const runId = await startWorkflow(await engineSession());
+  const result = await runtime.runs.await(runId);
   expect(result.phase, JSON.stringify(result)).toBe('failed');
-  expect((await client.workflows.list({ runId: start.runId }))[0]).toMatchObject({
+  expect(await workflowOf(runId)).toMatchObject({
     status: 'failed', totalSpawned: 1, error: expect.stringContaining('maxAgents lifetime cap (1)'),
   });
   expect(childRequests).toBeGreaterThan(0);
 });
 
 it('reserves maxAgents capacity before parallel child admissions can race', async () => {
-  policy = { maxAgents: 1 };
-  const session = await client.sessions.create({ projectPath: homeDir });
-  await client.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-  const start = await client.workflows.start({ sessionId: session.id, projectRoot: homeDir, args: { names: ['one', 'two'] },
-    source: { kind: 'inline', manifest, source: parallelSource } });
-  if (start.kind !== 'started') throw new Error(start.reason);
-  await client.runs.await(start.runId);
-  expect((await client.workflows.list({ runId: start.runId }))[0]?.totalSpawned).toBe(1);
+  await runtime.config.patch({ workflow: { maxAgents: 1 } });
+  const runId = await startWorkflow(await engineSession(), parallelSource, { names: ['one', 'two'] });
+  await runtime.runs.await(runId);
+  expect((await workflowOf(runId))?.totalSpawned).toBe(1);
   expect(childRequests).toBe(1);
 });
 
-it('stops new Workflow work when the trusted output-token budget is exhausted', async () => {
-  policy = { tokenBudget: 1 };
-  const session = await client.sessions.create({ projectPath: homeDir });
-  await client.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-  const start = await client.workflows.start({ sessionId: session.id, projectRoot: homeDir,
-    source: { kind: 'inline', manifest, source: sequentialSource } });
-  if (start.kind !== 'started') throw new Error(start.reason);
-  const result = await client.runs.await(start.runId);
+it('stops new Workflow work when the Host output-token budget is exhausted', async () => {
+  await runtime.config.patch({ workflow: { tokenBudget: 1 } });
+  const runId = await startWorkflow(await engineSession());
+  const result = await runtime.runs.await(runId);
   expect(result.phase, JSON.stringify(result)).toBe('failed');
-  expect((await client.workflows.list({ runId: start.runId }))[0]).toMatchObject({
+  expect(await workflowOf(runId)).toMatchObject({
     status: 'failed', totalSpawned: 1, error: expect.stringContaining('tokenBudget cap (1)'),
   });
 });
@@ -182,7 +194,7 @@ it('stops new Workflow work when the trusted output-token budget is exhausted', 
 it.each(['known', 'unknown', 'throw', 'charged-throw', 'truncated-throw'] as const)('charges failed Provider rounds with fallback result=%s', async (mode) => {
   failAfterToolRound = true;
   const budget = mode === 'charged-throw' || mode === 'truncated-throw' ? 40 : 10;
-  policy = { tokenBudget: budget };
+  await runtime.config.patch({ workflow: { tokenBudget: budget } });
   class FallbackProvider extends KodaXBaseProvider {
     readonly name = 'workflow-fallback-fixture';
     readonly supportsThinking = false;
@@ -215,19 +227,16 @@ it.each(['known', 'unknown', 'throw', 'charged-throw', 'truncated-throw'] as con
   registerModelProvider('workflow-fallback-fixture', () => new FallbackProvider());
   vi.stubEnv('KODAX_FALLBACK_PROVIDERS', 'workflow-fallback-fixture');
   await writeFile(path.join(homeDir, 'fixture.txt'), 'evidence');
-  const session = await client.sessions.create({ projectPath: homeDir });
-  await client.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-  const start = await client.workflows.start({ sessionId: session.id, projectRoot: homeDir,
-    source: { kind: 'inline', manifest, source: sequentialSource } });
-  if (start.kind !== 'started') throw new Error(start.reason);
+  const sessionId = await engineSession();
+  const runId = await startWorkflow(sessionId);
 
-  const result = await client.runs.await(start.runId);
+  const result = await runtime.runs.await(runId);
 
   expect(result.phase).toBe('failed');
-  expect((await client.workflows.list({ runId: start.runId }))[0]).toMatchObject({
+  expect(await workflowOf(runId)).toMatchObject({
     status: 'failed', totalSpawned: 1, error: expect.stringContaining(`tokenBudget cap (${budget})`),
   });
-  const requests = (await client.statistics.readRequests(session.id)).items;
+  const requests = (await runtime.statistics!.readRequests(sessionId)).items;
   expect(requests).toEqual(expect.arrayContaining([
     expect.objectContaining({ usage: expect.objectContaining({ outputTokens: 20 }) }),
   ]));
@@ -240,25 +249,49 @@ it.each(['known', 'unknown', 'throw', 'charged-throw', 'truncated-throw'] as con
 });
 
 it('preserves known zero output usage instead of spending input tokens against the output budget', async () => {
-  policy = { tokenBudget: 1 }; outputTokens = 0;
-  const session = await client.sessions.create({ projectPath: homeDir });
-  await client.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-  const start = await client.workflows.start({ sessionId: session.id, projectRoot: homeDir,
-    source: { kind: 'inline', manifest, source: sequentialSource } });
-  if (start.kind !== 'started') throw new Error(start.reason);
-  const result = await client.runs.await(start.runId);
-  expect(result.phase, JSON.stringify({ result, workflows: await client.workflows.list({ runId: start.runId }),
-    requests: (await client.statistics.readRequests(session.id)).items.map(request => ({ target: request.target, usage: request.usage })) })).toBe('completed');
-  expect((await client.workflows.list({ runId: start.runId }))[0]?.totalSpawned).toBe(2);
+  await runtime.config.patch({ workflow: { tokenBudget: 1 } });
+  outputTokens = 0;
+  const sessionId = await engineSession();
+  const runId = await startWorkflow(sessionId);
+  const result = await runtime.runs.await(runId);
+  expect(result.phase, JSON.stringify({ result, workflows: await workflowOf(runId),
+    requests: (await runtime.statistics!.readRequests(sessionId)).items.map(request => ({ target: request.target, usage: request.usage })) })).toBe('completed');
+  expect((await workflowOf(runId))?.totalSpawned).toBe(2);
 });
 
-it('supports a policy-only Workflow start when the Host creates the temporary Session', async () => {
-  policy = { maxAgents: 1 };
-  const start = await client.workflows.start({ projectRoot: homeDir,
-    source: { kind: 'inline', manifest, source: sequentialSource } });
-  if (start.kind !== 'started') throw new Error(start.reason);
-  await client.runs.await(start.runId);
-  expect((await client.workflows.list({ runId: start.runId }))[0]).toMatchObject({ status: 'failed', totalSpawned: 1 });
+it('bounds a Workflow start when the Host creates the temporary Session', async () => {
+  await runtime.config.patch({ workflow: { maxAgents: 1 } });
+  const runId = await startWorkflow(undefined);
+  await runtime.runs.await(runId);
+  expect(await workflowOf(runId)).toMatchObject({ status: 'failed', totalSpawned: 1 });
+});
+
+it('uses the existing Host concurrency config for declarative Workflows', async () => {
+  await runtime.config.patch({ workflow: { maxConcurrency: 1 } });
+  const runId = await startWorkflow(await engineSession({ provider: 'workflow-policy-fixture' }), parallelSource, { names: ['one', 'two'] });
+  const result = await runtime.runs.await(runId);
+  expect(result.phase, JSON.stringify(result)).toBe('completed');
+  expect(await workflowOf(runId)).toMatchObject({ totalSpawned: 2 });
+  expect(peakChildren).toBe(1);
+});
+
+it('keeps the identity of an after-turn input queued into the active Run', async () => {
+  const sessionId = await engineSession({ agentMode: 'ama' });
+  const active = await runtime.runs.acceptInput({ sessionId, inputId: 'holding', text: 'HOST-HOLD-PROBE: inspect later.' });
+  await holdEntered;
+  const input = { sessionId, inputId: 'workflow-queued', text: 'Run a Workflow next.', delivery: 'after_turn' as const };
+  expect(await runtime.runs.acceptInput(input)).toMatchObject({ state: 'queued' });
+  // A retry reconciles the accepted input; the same id with other text is a different intent.
+  expect(await runtime.runs.acceptInput(input)).toMatchObject({ state: 'queued' });
+  await expect(runtime.runs.acceptInput({ ...input, text: 'Run something else.' })).rejects.toMatchObject({ code: 'conflict' });
+  releaseHold();
+  expect((await runtime.runs.await(active.runId!)).phase).toBe('completed');
+  await expect.poll(async () => (await runtime.runs.getInput(sessionId, input.inputId))?.runId).toBeTruthy();
+  // With one Host-wide policy the after-turn input joins the active Run at its turn end, once.
+  expect((await runtime.runs.getInput(sessionId, input.inputId))!.runId).toBe(active.runId);
+  const history = await runtime.sessions.readHistory(sessionId);
+  expect(history.items.filter(item => item.type === 'user').map(item => [item.inputId, item.text]))
+    .toEqual([['holding', 'HOST-HOLD-PROBE: inspect later.'], [input.inputId, input.text]]);
 });
 
 it.each([{ maxAgents: 0 }, { tokenBudget: -1 }, { tokenBudget: 1.5 }, { maxConcurrency: 1 }, { promptOverlay: 'extra' }])
@@ -270,22 +303,7 @@ it.each([{ maxAgents: 0 }, { tokenBudget: -1 }, { tokenBudget: 1.5 }, { maxConcu
     expect(childRequests).toBe(0);
   });
 
-it('uses the existing Host concurrency config for declarative Workflows', async () => {
-  await client.config.patch({ workflow: { maxConcurrency: 1 } });
-  const session = await client.sessions.create({ projectPath: homeDir });
-  await client.sessions.updateSettings(session.id, { provider: 'workflow-policy-fixture', permissionMode: 'full-access' });
-  const start = await client.workflows.start({ sessionId: session.id, projectRoot: homeDir, args: { names: ['one', 'two'] },
-    source: { kind: 'inline', manifest, source: parallelSource } });
-  if (start.kind !== 'started') throw new Error(start.reason);
-  const result = await client.runs.await(start.runId);
-  expect(result.phase, JSON.stringify(result)).toBe('completed');
-  expect((await client.workflows.list({ runId: start.runId }))[0]).toMatchObject({ totalSpawned: 2 });
-  expect(peakChildren).toBe(1);
-});
-
 it.each([
-  ['maxAgents', { maxAgents: 1 }, undefined, 'maxAgents lifetime cap (1)'],
-  ['tokenBudget', { tokenBudget: 1 }, undefined, 'tokenBudget cap (1)'],
   ['the lower of the Host and Main maxAgents', { maxAgents: 1 }, { maxAgents: 3 }, 'maxAgents lifetime cap (1)'],
   ['the lower of the Host and Main tokenBudget', { tokenBudget: 0 }, { tokenBudget: 1 }, 'tokenBudget cap (1)'],
 ] as const)('takes %s from the Host workflow config', async (_what, workflow, mainPolicy, error) => {
@@ -323,8 +341,10 @@ it('captures queued policy, preserves input identity and prevents different poli
   const queued = (await client.inputs.read(session.id, input.inputId))!;
   expect(queued.runId).not.toBe(active.runId);
   await client.runs.await(queued.runId!);
-  const own = (await client.workflows.list()).filter(run => run.runDir.startsWith(path.join(homeDir, '.kodax') + path.sep));
-  expect(own).toMatchObject([{ status: 'failed', totalSpawned: 1, error: expect.stringContaining('maxAgents lifetime cap (1)') }]);
+  // The Workflow outlives the Run that started it.
+  const own = async () => (await client.workflows.list()).filter(run => run.runDir.startsWith(path.join(homeDir, '.kodax') + path.sep));
+  await expect.poll(async () => (await own())[0]?.status, { timeout: 20_000 }).toBe('failed');
+  expect(await own()).toMatchObject([{ status: 'failed', totalSpawned: 1, error: expect.stringContaining('maxAgents lifetime cap (1)') }]);
   const history = await client.sessions.readHistory(session.id);
   expect(history.items.filter(item => item.type === 'user').map(item => [item.inputId, item.text]))
     .toEqual([['holding', 'HOST-HOLD-PROBE: inspect later.'], [input.inputId, input.text]]);
@@ -374,7 +394,10 @@ it.each(['skill', 'command', 'review'] as const)('retains Workflow ceilings thro
     : await client.review.start({ sessionId: session.id, inputId, args: ['--lean', 'Workflow'] });
   if (!('runId' in started) || !started.runId) throw new Error(JSON.stringify(started));
   await client.runs.await(started.runId);
-  const own = (await client.workflows.list()).filter(run => run.runDir.startsWith(path.join(homeDir, '.kodax') + path.sep));
+  const ownRuns = async () => (await client.workflows.list()).filter(run => run.runDir.startsWith(path.join(homeDir, '.kodax') + path.sep));
+  // The Workflow outlives the turn that started it.
+  await expect.poll(async () => (await ownRuns())[0]?.status, { timeout: 30_000 }).toBe('failed');
+  const own = await ownRuns();
   expect(own).toMatchObject([{ status: 'failed', totalSpawned: 1, error: expect.stringContaining('maxAgents lifetime cap (1)') }]);
   expect((await client.sessions.readHistory(session.id)).items.filter(item => item.type === 'user'))
     .toMatchObject([{ inputId }]);

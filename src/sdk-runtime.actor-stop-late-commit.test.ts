@@ -76,6 +76,8 @@ interface StoppedRun {
   readonly stage: (value: string) => void;
 }
 interface LateCommitOptions {
+  /** Runs while both children are at work, before the user stops them. */
+  readonly beforeStop?: (stopped: StoppedRun) => Promise<void>;
   /** Runs after the Stop save has timed out and before it commits late. */
   readonly beforeLateCommit?: (stopped: StoppedRun) => Promise<void>;
   readonly onDiagnostic?: (diagnostic: KodaXDiagnostic) => void;
@@ -88,9 +90,10 @@ interface TestContext {
 }
 
 /**
- * Two parallel child Actors are running when Stop arrives. The single save
- * that interrupts both of them misses its deadline and commits late; `verify`
- * then observes how the Runtime settles the Run.
+ * Two parallel child Actors are running when the user stops all background
+ * work. The single save that interrupts both children misses its deadline,
+ * which fences the Session and ends its Run, and commits late; `verify` then
+ * observes how the Runtime settles the Run and repairs the Actor tree.
  */
 async function stopWithLateSiblingCommit(
   { signal, onTestFailed }: TestContext,
@@ -163,8 +166,9 @@ async function stopWithLateSiblingCommit(
     await Promise.all([childrenEntered.a.promise, childrenEntered.b.promise]);
     signal.throwIfAborted();
 
-    stage = 'stopping while the sibling interruption save is slow';
-    await runtime.runs.abort(run.runId);
+    await options.beforeStop?.(stopped);
+    stage = 'stopping all background work while the sibling interruption save is slow';
+    await expect(runtime.sessions.stopBackground({ sessionId: session.id })).resolves.toEqual({ stopped: 2 });
     await cancellationFailed.promise;
     await options.beforeLateCommit?.(stopped);
     stage = 'committing the timed-out save late';
@@ -188,28 +192,26 @@ async function stopWithLateSiblingCommit(
   }
 }
 
-it('gives Stop a definite outcome when the sibling interruption save commits after its deadline', async (context) => {
+it('gives the Run a definite outcome when the save that stops its children commits after its deadline', async (context) => {
   await stopWithLateSiblingCommit(context, {}, async ({ runtime, sessionId, runId, stage }) => {
-    stage('awaiting a definite Stop outcome');
+    stage('awaiting a definite outcome');
     let status = await runtime.runs.get(runId);
     await vi.waitFor(async () => {
       status = await runtime.runs.get(runId);
-      stage(`awaiting a definite Stop outcome: ${JSON.stringify(status).slice(0, 3000)}`);
+      stage(`awaiting a definite outcome: ${JSON.stringify(status).slice(0, 3000)}`);
       expect(status.phase).not.toBe('unknown');
     }, { timeout: 15_000, interval: 100 });
     const evidence = JSON.stringify(status);
     expect(['cancelled', 'failed', 'interrupted'], evidence).toContain(status.phase);
-    expect(status.stop?.state, evidence).toBe('confirmed');
-    const events = await runtime.agents.events(sessionId);
+    // Each child's turn ends once, as interrupted.
     for (const actorPath of ['/root/gen-S1-A', '/root/gen-S1-B']) {
-      const terminal = events.filter(event => event.actorPath === actorPath
-        && ['turn_completed', 'turn_failed', 'turn_interrupted'].includes(event.kind));
-      expect(terminal.map(event => event.kind), evidence).toEqual(['turn_interrupted']);
+      const turns = (await runtime.agents.detail(sessionId, actorPath)).turns;
+      expect(turns.map(turn => turn.state), evidence).toEqual(['interrupted']);
     }
   });
 }, 30_000);
 
-it('keeps the Runtime alive when the repaired Stop cannot persist its terminal status', async (context) => {
+it('keeps the Runtime alive when the fenced Run cannot persist its terminal status', async (context) => {
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
   process.on('unhandledRejection', onUnhandled);
@@ -221,7 +223,7 @@ it('keeps the Runtime alive when the repaired Stop cannot persist its terminal s
       onDiagnostic: (diagnostic) => {
         if (diagnostic.source === 'runtime.run-settlement') settlementLost.resolve();
       },
-      beforeLateCommit: async ({ statusFile }) => {
+      beforeStop: async ({ statusFile }) => {
         // Every later status write fails because the durable record is malformed.
         durableStatus = await readFile(statusFile, 'utf8');
         await writeFile(statusFile, '{}');
@@ -241,7 +243,7 @@ it('keeps the Runtime alive when the repaired Stop cannot persist its terminal s
       await runtime.runs.abort(runId);
       await vi.waitFor(async () => {
         const settled = await runtime.runs.get(runId);
-        expect(settled.phase, JSON.stringify(settled)).toBe('interrupted');
+        expect(['failed', 'interrupted'], JSON.stringify(settled)).toContain(settled.phase);
         expect(settled.stop?.state, JSON.stringify(settled)).toBe('confirmed');
       }, { timeout: 10_000, interval: 100 });
     });
@@ -275,7 +277,7 @@ it('gives a Stop whose Actor repair fails deterministically a final outcome and 
       try {
         const recovered = await restarted.runs.get(finalStatus!.runId);
         expect(recovered, JSON.stringify(recovered)).toMatchObject({
-          phase: 'failed', terminal: finalStatus!.terminal, stop: { state: 'confirmed' },
+          phase: 'failed', terminal: finalStatus!.terminal,
         });
         const successor = await restarted.runs.start({ sessionId: finalStatus!.sessionId, prompt: 'after restart',
           mode: 'managed_task' }).then(() => undefined, (rejection: unknown) => rejection);
@@ -322,7 +324,6 @@ it('gives a Stop whose Actor repair fails deterministically a final outcome and 
     expect(status.terminal, evidence).toMatchObject({
       kind: 'failed', code: 'actor_settlement_not_persisted', effectOutcome: 'unknown',
     });
-    expect(status.stop?.state, evidence).toBe('confirmed');
     const durable: unknown = JSON.parse(await readFile(statusFile, 'utf8'));
     expect(durable, evidence).toMatchObject({ phase: 'failed', terminal: { effectOutcome: 'unknown' } });
     await expect(runtime.runs.await(runId)).resolves.toMatchObject({ phase: expect.any(String) });

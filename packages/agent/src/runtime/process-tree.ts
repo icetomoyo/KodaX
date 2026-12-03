@@ -1019,6 +1019,17 @@ export function trackChildProcessTreeContainment(
   void drained.then(() => { containment.verified = true; }, () => undefined);
 }
 
+/**
+ * Records that whoever contains a child's process tree proved the whole tree
+ * ended, such as a native sandbox reporting its Job drained. Its registration
+ * may then be dropped without a process snapshot of its own.
+ */
+export function markChildProcessTreeCleanupVerified(child: ChildProcess): void {
+  const containment = childContainments.get(child);
+  if (containment !== undefined) containment.verified = true;
+  else childContainments.set(child, { verified: true, terminate: async () => undefined });
+}
+
 export function isChildProcessTreeCleanupVerified(child: ChildProcess): boolean {
   return childContainments.get(child)?.verified === true;
 }

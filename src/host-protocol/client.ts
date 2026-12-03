@@ -42,6 +42,9 @@ export interface HostRpcClientOptions {
   /** Leave it out when the transport carries the credential, such as a browser's device cookie. */
   readonly auth?: HostInitializeParams['auth'];
   readonly purpose?: HostInitializeParams['purpose'];
+  readonly lifecycle?: HostInitializeParams['lifecycle'];
+  /** How long the Host may take to answer the handshake. A Host started for this link needs its startup time. Defaults to ten seconds. */
+  readonly handshakeTimeoutMs?: number;
   /** Receives what no caller is otherwise told: a listener that threw, a frame that could not be read or sent. */
   readonly onError?: (error: unknown) => void;
 }
@@ -218,6 +221,8 @@ export async function connectHostRpc(dial: HostRpcDial, options: HostRpcClientOp
     link = await dial({ frame: receive, end });
   } catch (cause: unknown) {
     end();
+    // A dial that answers in the protocol's own terms, such as a Host that will not come back, is taken at its word.
+    if (cause instanceof HostProtocolError) throw cause;
     throw new HostProtocolError('unavailable', 'The Host could not be reached.', { reason: 'connect_failed', cause });
   }
   let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -229,12 +234,13 @@ export async function connectHostRpc(dial: HostRpcDial, options: HostRpcClientOp
         client: options.client,
         ...(options.auth !== undefined ? { auth: options.auth } : {}),
         ...(options.purpose !== undefined ? { purpose: options.purpose } : {}),
+        ...(options.lifecycle !== undefined ? { lifecycle: options.lifecycle } : {}),
       }),
       new Promise<never>((_resolve, reject) => {
         refuseHandshake = reject;
         deadline = setTimeout(() => {
           reject(new HostProtocolError('timeout', 'The Host did not answer the handshake in time.'));
-        }, INITIALIZE_TIMEOUT_MS);
+        }, options.handshakeTimeoutMs ?? INITIALIZE_TIMEOUT_MS);
       }),
     ]);
     const handshake = readHandshake(answer);

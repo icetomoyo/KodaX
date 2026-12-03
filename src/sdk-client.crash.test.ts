@@ -5,13 +5,14 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { connectKodaXClient, readKodaXClientExits } from '@kodax-ai/kodax/client';
-import type { ClientExitReceipt, ClientSessionView } from '@kodax-ai/coding/client-contract';
+import { readKodaXClientExits } from '@kodax-ai/kodax/client';
+import type { ClientExitReceipt } from '@kodax-ai/coding/client-contract';
 import { createHash } from 'node:crypto';
+import { HostProtocolError } from './host-protocol/codec.js';
+import { createRequestId, type HostSessionView, type KodaXHostClient } from './host-protocol/host-client.js';
+import { ensureKodaXHostClient } from './local-host-client.js';
 import { runtimeClientPrincipal } from './runtime-daemon/client-lifecycle.js';
-import { ensureKodaXRuntime } from './sdk-runtime.js';
 import { readRuntimeDaemonLockOwner, resolveRuntimeDaemonPaths, type RuntimeDaemonPaths } from './runtime-daemon/state.js';
-import { RuntimeDaemonTransportError } from './runtime-daemon/transport.js';
 import { waitForRuntimeDaemonOwnerExit } from './runtime-daemon/process.js';
 
 let homeDir: string;
@@ -24,6 +25,8 @@ const providerSockets = new Set<Socket>();
 // The daemon is spawned detached; any early test failure must still be
 // followed by an owner kill in afterEach, or the child outlives vitest.
 const liveScenarioPaths: RuntimeDaemonPaths[] = [];
+// A v2 client starts its Host again when it goes away, so each one is closed before the owner is killed.
+const liveClients: KodaXHostClient<'local'>[] = [];
 
 function writeSseToolCallResponse(response: ServerResponse): void {
   const chunk = (delta: unknown, finishReason: string | null): string => JSON.stringify({
@@ -88,6 +91,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllEnvs();
+  for (const client of liveClients.splice(0)) client.close();
   for (const paths of liveScenarioPaths) killRemainingOwner(paths);
   liveScenarioPaths.length = 0;
   for (const socket of providerSockets) socket.destroy();
@@ -96,55 +100,63 @@ afterEach(async () => {
   await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => undefined);
 }, 120_000);
 
+type HostClient = KodaXHostClient<'local'>;
+
 interface CrashScenario {
-  readonly first: Awaited<ReturnType<typeof ensureKodaXRuntime>>;
-  readonly client: Awaited<ReturnType<typeof connectKodaXClient>>;
+  readonly client: HostClient;
+  readonly hostId: string;
   readonly sessionId: string;
   readonly runId: string;
   readonly paths: RuntimeDaemonPaths;
   readonly homeDir: string;
 }
 
+/** Starts the Host of the home, or connects to the one running, as a real launcher does. */
+async function launch(name: string): Promise<HostClient> {
+  const client = await ensureKodaXHostClient({ client: { name, version: '1.0.0' }, homeDir, daemonStartupTimeoutMs: 60_000 });
+  liveClients.push(client);
+  return client;
+}
+
 async function startScenario(inputText: string): Promise<CrashScenario> {
   const paths = resolveRuntimeDaemonPaths(homeDir);
   fs.mkdirSync(paths.configHome, { recursive: true });
-  const first = await ensureKodaXRuntime({ homeDir, daemonStartupTimeoutMs: 60_000 });
-  const client = await connectKodaXClient({ homeDir });
-  const session = await client.sessions.create({ projectPath: homeDir });
-  await first.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-  const accepted = await client.inputs.submit({
-    sessionId: session.id, inputId: 'crash-input', text: inputText,
-  });
-  expect(accepted).toMatchObject({ state: 'submitted' });
   liveScenarioPaths.push(paths);
-  return { first, client, sessionId: session.id, runId: accepted.runId!, paths, homeDir };
+  const client = await launch('crash-first');
+  const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
+  await client.call('session.settings.update', {
+    requestId: createRequestId(), sessionId: session.id, patch: { permissionMode: 'full-access' },
+  });
+  const { input } = await client.call('input.submit', { requestId: 'crash-input', sessionId: session.id, text: inputText });
+  expect(input).toMatchObject({ state: 'submitted' });
+  return { client, hostId: client.handshake.host.id, sessionId: session.id, runId: input.runId!, paths, homeDir };
 }
 
-async function killHostAndRestart(scenario: CrashScenario): Promise<{
-  readonly survivor: Awaited<ReturnType<typeof connectKodaXClient>>;
-  readonly restarted: Awaited<ReturnType<typeof ensureKodaXRuntime>>;
-}> {
+/** The first client leaves before the kill, so it does not start the Host again itself; a new launch does. */
+async function killHostAndRestart(scenario: CrashScenario): Promise<HostClient> {
   const owner = readRuntimeDaemonLockOwner(scenario.paths.lockFile);
   expect(owner?.pid).toBeDefined();
+  scenario.client.close();
   process.kill(owner!.pid!, 'SIGKILL');
-  await scenario.client.disconnect().catch(() => undefined);
-  await scenario.first.close().catch(() => undefined);
   await waitForRuntimeDaemonOwnerExit({ pid: owner!.pid!, processStartIdentity: owner!.processStartIdentity }, 30_000);
-  let restarted: Awaited<ReturnType<typeof ensureKodaXRuntime>>;
+  let survivor: HostClient;
   try {
-    restarted = await ensureKodaXRuntime({
-      homeDir: scenario.homeDir, daemonStartupTimeoutMs: 60_000,
-    });
+    survivor = await launch('crash-survivor');
   } catch (cause: unknown) {
     const log = path.join(scenario.paths.rootDir, 'bootstrap.log');
     const diagnostics = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').slice(-4000) : 'Bootstrap log absent.';
     throw new Error(`Crash restart failed. Bootstrap diagnostics: ${diagnostics}`, { cause });
   }
-  const survivor = await connectKodaXClient({
-    homeDir: scenario.homeDir,
-  });
-  expect(restarted.identity.runtimeId).not.toBe(scenario.first.identity.runtimeId);
-  return { survivor, restarted };
+  expect(survivor.handshake.host.id).not.toBe(scenario.hostId);
+  return survivor;
+}
+
+/** The first view of the Session, as a client that opens it sees it. */
+async function firstView(client: HostClient, sessionId: string): Promise<HostSessionView<'local'>> {
+  const views: Array<HostSessionView<'local'>> = [];
+  const observation = await client.observeSession(sessionId, { onView: view => views.push(view) });
+  observation.close();
+  return views[0]!;
 }
 
 function markerLines(): number {
@@ -164,9 +176,7 @@ async function readAfterCrashBoundary<T>(read: () => Promise<T>): Promise<T> {
     try {
       return await read();
     } catch (error: unknown) {
-      if (!(error instanceof RuntimeDaemonTransportError)
-        || (error.code !== 'data_changed' && error.code !== 'resync_required')
-        || Date.now() >= deadline) throw error;
+      if (!(error instanceof HostProtocolError) || error.kodaxCode !== 'resync_required' || Date.now() >= deadline) throw error;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
@@ -174,21 +184,17 @@ async function readAfterCrashBoundary<T>(read: () => Promise<T>): Promise<T> {
 
 it('a Host crash after input acceptance preserves content, marks the Run interrupted, and redoes no work', async () => {
   const scenario = await startScenario('Work that never completes.');
-  const { survivor, restarted } = await killHostAndRestart(scenario);
+  const survivor = await killHostAndRestart(scenario);
   try {
-    await expect(readAfterCrashBoundary(() => survivor.sessions.read(scenario.sessionId)))
-      .resolves.toMatchObject({ id: scenario.sessionId });
+    await expect(readAfterCrashBoundary(() => survivor.call('session.get', { sessionId: scenario.sessionId })))
+      .resolves.toMatchObject({ session: { id: scenario.sessionId } });
 
-    const status = await readAfterCrashBoundary(() => survivor.runs.read(scenario.runId));
+    const { run: status } = await readAfterCrashBoundary(() => survivor.call('run.get', { runId: scenario.runId }));
     expect(status.phase).not.toBe('completed');
     expect(['interrupted', 'unknown']).toContain(status.phase);
 
-    const recovered: ClientSessionView[] = [];
-    const reopened = await readAfterCrashBoundary(() =>
-      survivor.sessions.observe(scenario.sessionId, (view) => recovered.push(view)));
-    try {
-      expect(recovered[0]!.items.filter((item) => item.type === 'user' && item.text.includes('Work that never completes.'))).toHaveLength(1);
-    } finally { reopened.close(); }
+    const recovered = await readAfterCrashBoundary(() => firstView(survivor, scenario.sessionId));
+    expect(recovered.items.filter((item) => item.type === 'user' && item.text.includes('Work that never completes.'))).toHaveLength(1);
 
     // The restarted Host redoes neither the Provider call nor the input:
     // it holds no queued work, so a redo would have to start immediately;
@@ -199,11 +205,10 @@ it('a Host crash after input acceptance preserves content, marks the Run interru
     expect(providerRequests).toBeLessThanOrEqual(1);
     // The input is still known by the id it was accepted with, so a client
     // that asks or submits it again is given this Run instead of a second one.
-    expect(await survivor.inputs.read(scenario.sessionId, 'crash-input'))
-      .toMatchObject({ inputId: 'crash-input', state: 'submitted', runId: scenario.runId });
+    expect((await survivor.call('input.get', { sessionId: scenario.sessionId, inputId: 'crash-input' })).input)
+      .toMatchObject({ id: 'crash-input', state: 'submitted', runId: scenario.runId });
   } finally {
-    await survivor.disconnect().catch(() => undefined);
-    await restarted.close().catch(() => undefined);
+    survivor.close();
     killRemainingOwner(scenario.paths);
   }
 }, 180_000);
@@ -224,36 +229,35 @@ it.skipIf(process.platform !== 'win32')('recovers an interrupted exit on one Hos
   const file = path.join(directory, `${digest(receipt.requestId)}.json`);
   const original = JSON.stringify(receipt);
   fs.writeFileSync(file, original);
-  const clients: Awaited<ReturnType<typeof ensureKodaXRuntime>>[] = [];
-  let survivor: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
+  const clients: HostClient[] = [];
   try {
     await vi.waitFor(() => expect(providerRequests).toBe(1), { timeout: 20_000 });
+    scenario.client.close();
     process.kill(owner.pid, 'SIGKILL');
-    await scenario.client.disconnect();
-    await scenario.first.close();
     await waitForRuntimeDaemonOwnerExit(owner, 30_000);
     await vi.waitFor(async () => expect((await readKodaXClientExits({ homeDir, clientInfo }))[0])
       .toMatchObject({ cleanup: { state: 'unknown', runIds: [scenario.runId] }, host: { state: 'unknown' },
         recovery: { state: 'ready', reason: 'host_generation_terminated' } }), { timeout: 30_000 });
-    const launches = await Promise.allSettled([0, 1].map(async () => {
-      const client = await ensureKodaXRuntime({ homeDir, daemonStartupTimeoutMs: 60_000 });
+    // Space and the CLI launch at once; they must meet on one new Host.
+    const launches = await Promise.allSettled(['Space', 'CLI'].map(async (name) => {
+      const client = await launch(name);
       clients.push(client);
       return client;
     }));
-    for (const launch of launches) if (launch.status === 'rejected') throw launch.reason;
+    for (const launched of launches) if (launched.status === 'rejected') throw launched.reason;
     expect(clients).toHaveLength(2);
-    expect(clients[0]!.identity.runtimeId).toBe(clients[1]!.identity.runtimeId);
-    expect(clients[0]!.identity.runtimeId).not.toBe(owner.runtimeId);
-    survivor = await connectKodaXClient({ homeDir });
-    expect(await readAfterCrashBoundary(() => survivor!.sessions.read(scenario.sessionId))).toMatchObject({ id: scenario.sessionId });
-    const run = await readAfterCrashBoundary(() => survivor!.runs.read(scenario.runId));
+    expect(clients[0]!.handshake.host.id).toBe(clients[1]!.handshake.host.id);
+    expect(clients[0]!.handshake.host.id).not.toBe(owner.runtimeId);
+    const survivor = clients[0]!;
+    expect(await readAfterCrashBoundary(() => survivor.call('session.get', { sessionId: scenario.sessionId })))
+      .toMatchObject({ session: { id: scenario.sessionId } });
+    const { run } = await readAfterCrashBoundary(() => survivor.call('run.get', { runId: scenario.runId }));
     expect(['interrupted', 'unknown']).toContain(run.phase);
-    expect(run.terminal?.effectOutcome).toBe('unknown');
+    expect(run.outcome?.effects).toBe('unknown');
     expect(providerRequests).toBe(1);
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
   } finally {
-    await survivor?.disconnect();
-    await Promise.all(clients.map(client => client.close()));
+    for (const client of clients) client.close();
     killRemainingOwner(scenario.paths);
   }
 }, 180_000);
@@ -266,9 +270,9 @@ it('a Host crash after tool dispatch keeps the executed tool un-redone and the R
   } catch (error) {
     throw new Error(`Tool marker was not produced. Tool results: ${providerToolResults.join('\n')}`, { cause: error });
   }
-  const { survivor, restarted } = await killHostAndRestart(scenario);
+  const survivor = await killHostAndRestart(scenario);
   try {
-    const status = await readAfterCrashBoundary(() => survivor.runs.read(scenario.runId));
+    const { run: status } = await readAfterCrashBoundary(() => survivor.call('run.get', { runId: scenario.runId }));
     expect(status.phase).not.toBe('completed');
     expect(['interrupted', 'unknown']).toContain(status.phase);
 
@@ -280,8 +284,7 @@ it('a Host crash after tool dispatch keeps the executed tool un-redone and the R
     expect(markerLines()).toBe(1);
     expect(providerRequests).toBeLessThanOrEqual(2);
   } finally {
-    await survivor.disconnect().catch(() => undefined);
-    await restarted.close().catch(() => undefined);
+    survivor.close();
     killRemainingOwner(scenario.paths);
   }
 }, 180_000);
@@ -310,26 +313,22 @@ it('a Host crash after the tool result entered the context shows interrupted, no
       finally { clearTimeout(timer); }
     };
     const [run, input] = await Promise.all([
-      sample(() => scenario.client.runs.read(scenario.runId)),
-      sample(() => scenario.client.inputs.read(scenario.sessionId, 'crash-input')),
+      sample(() => scenario.client.call('run.get', { runId: scenario.runId })),
+      sample(() => scenario.client.call('input.get', { sessionId: scenario.sessionId, inputId: 'crash-input' })),
     ]);
     let bootstrap: { tail: string } | { error: ReturnType<typeof describeError> };
     try { bootstrap = { tail: fs.readFileSync(path.join(scenario.paths.rootDir, 'bootstrap.log'), 'utf8').slice(-4000) }; }
     catch (error: unknown) { bootstrap = { error: describeError(error) }; }
     throw new Error(`Crash context precondition failed. Diagnostics: ${JSON.stringify({ ...atFailure, run, input, bootstrap })}`, { cause });
   }
-  const { survivor, restarted } = await killHostAndRestart(scenario);
+  const survivor = await killHostAndRestart(scenario);
   try {
-    const status = await readAfterCrashBoundary(() => survivor.runs.read(scenario.runId));
+    const { run: status } = await readAfterCrashBoundary(() => survivor.call('run.get', { runId: scenario.runId }));
     expect(status.phase).not.toBe('completed');
     expect(['interrupted', 'unknown']).toContain(status.phase);
 
-    const recovered: ClientSessionView[] = [];
-    const reopened = await readAfterCrashBoundary(() =>
-      survivor.sessions.observe(scenario.sessionId, (view) => recovered.push(view)));
-    try {
-      expect(recovered[0]!.items.some((item) => item.text.includes('tool-ran'))).toBe(true);
-    } finally { reopened.close(); }
+    const recovered = await readAfterCrashBoundary(() => firstView(survivor, scenario.sessionId));
+    expect(recovered.items.some((item) => item.text.includes('tool-ran'))).toBe(true);
 
     const sampledMarker = markerLines();
     await new Promise((resolve) => setTimeout(resolve, 800));
@@ -337,8 +336,7 @@ it('a Host crash after the tool result entered the context shows interrupted, no
     expect(markerLines()).toBe(1);
     expect(providerRequests).toBe(2);
   } finally {
-    await survivor.disconnect().catch(() => undefined);
-    await restarted.close().catch(() => undefined);
+    survivor.close();
     killRemainingOwner(scenario.paths);
   }
 }, 180_000);

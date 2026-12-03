@@ -73,6 +73,14 @@ describe('a v2 view in the shapes the REPL renders', () => {
     expect(view.items.map(item => item.icon)).toEqual(['⏳', '✨']);
   });
 
+  it('keeps a task report a task report, so the REPL does not merge it with a note of the same text', () => {
+    const report: ClientViewItem = { id: 'report-1', type: 'event', text: '# Report', taskResult: {
+      type: 'task_result', source: 'child_task', taskId: 'turn-1', status: 'cancelled', title: '/root/worker', reportFormat: 'markdown',
+    } };
+    const view = createClientViewMapper()(v2(v1View([report])));
+    expect(view.items[0]!.taskResult).toEqual(report.taskResult);
+  });
+
   it('counts a rewrite of an item it saw, and not an extension of it', () => {
     const map = createClientViewMapper();
     const reply = (text: string): ClientViewItem => ({ id: 'reply-1', type: 'assistant', text, outputState: 'committed' });

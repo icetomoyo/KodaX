@@ -5,7 +5,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 import { FileSessionStorage } from '@kodax-ai/repl';
-import { ensureKodaXClient, connectKodaXClient } from '../src/sdk-client.js';
+import { createRequestId } from '../src/host-protocol/host-client.js';
+import { ensureKodaXHostClient } from '../src/local-host-client.js';
 import { getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '../src/sdk-runtime.js';
 
 it('reads fresh history after cold topology recovery, observation and a second Host generation', async () => {
@@ -22,32 +23,34 @@ it('reads fresh history after cold topology recovery, observation and a second H
     lock, pathToFileURL(path.resolve('packages/agent/src/learning/store-lock.ts')).href],
   { windowsHide: true });
   expect(owner.status).toBe(1);
-  let client = await ensureKodaXClient({ homeDir });
+  const connect = (name: string) => ensureKodaXHostClient({ client: { name, version: '1.0.0' }, homeDir });
+  const sessionId = 'cold-history';
+  let client = await connect('cold-history');
   try {
     for (let generation = 0; generation < 2; generation += 1) {
-      const peer = await connectKodaXClient({ homeDir });
+      const peer = await connect('cold-history-peer');
       try {
-        const observation = await peer.sessions.observe('cold-history', () => undefined);
+        const observation = await peer.observeSession(sessionId, { onView: () => undefined });
         try {
-          const [a, b] = await Promise.all([client.sessions.readHistory('cold-history', { limit: 5 }),
-            peer.sessions.readHistory('cold-history', { limit: 5 })]);
+          const [a, b] = await Promise.all([client.call('history.read', { sessionId, limit: 5 }),
+            peer.call('history.read', { sessionId, limit: 5 })]);
           expect(a).toEqual(b);
           expect(a.items.at(-1)?.text).toBe('Retained original 29');
           expect(a.nextCursor).toBeDefined();
-          expect((await peer.sessions.readHistory('cold-history', { cursor: a.nextCursor, limit: 5 })).items).toHaveLength(5);
+          expect((await peer.call('history.read', { sessionId, cursor: a.nextCursor, limit: 5 })).items).toHaveLength(5);
         } finally { observation.close(); }
-      } finally { await peer.disconnect(); }
+      } finally { peer.close(); }
       if (generation === 0) {
         const previous = getKodaXRuntimeOwnerState({ homeDir }).owner!;
-        await client.host.shutdown(); await client.disconnect();
+        await client.call('host.stop', { requestId: createRequestId() }); client.close();
         expect(await waitForRuntimeDaemonShutdown({ configHome, owner: previous })).toMatchObject({ status: 'succeeded' });
-        client = await ensureKodaXClient({ homeDir });
+        client = await connect('cold-history');
       }
     }
-    expect((await storage.load('cold-history'))?.messages.map(message => message.content)).toEqual(messages.map(message => message.content));
+    expect((await storage.load(sessionId))?.messages.map(message => message.content)).toEqual(messages.map(message => message.content));
   } finally {
     const current = getKodaXRuntimeOwnerState({ homeDir }).owner;
-    await client.host.shutdown(); await client.disconnect();
+    await client.call('host.stop', { requestId: createRequestId() }); client.close();
     if (current) expect(await waitForRuntimeDaemonShutdown({ configHome, owner: current })).toMatchObject({ status: 'succeeded' });
     await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

@@ -80,6 +80,7 @@ export const ALWAYS_RESIDENT_TOOL_NAMES: ReadonlySet<string> = new Set([
   SCRIPT_TOOL_NAME,
   'ask_user_question',
   'bash',
+  'background_shells',
   'spawn_agent',
   'edit',
   'exit_plan_mode',

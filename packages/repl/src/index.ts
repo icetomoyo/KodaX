@@ -122,6 +122,7 @@ export {
   getConfigTemplate,
   CONFIG_TEMPLATES,
   prepareRuntimeConfig,
+  applyConfigEnvironment,
   inspectConfigEnvironmentSource,
   applyExecutionConfigEnvironment,
   KODAX_CONFIG_ENV_BINDINGS,

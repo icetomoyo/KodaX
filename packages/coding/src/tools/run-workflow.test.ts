@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type {
   AgentActorClient,
+  KodaXActorHost,
   KodaXToolExecutionContext,
   WorkflowToolHost,
   WorkflowToolHostResult,
@@ -68,6 +69,26 @@ describe('toolRunWorkflow', () => {
       args: { scope: 'src' },
       resumeFromRunId: 'run-0',
     }));
+  });
+
+  it('waits for the Workflow result when no Host keeps it past the Run', async () => {
+    const startInline = vi.fn(async () => ({
+      kind: 'started' as const,
+      runId: 'run-1',
+      done: Promise.resolve<WorkflowToolHostResult>({
+        kind: 'started', runId: 'run-1', status: 'completed', resultText: 'three findings',
+      }),
+    }));
+    const ctx = {
+      ...context(hostWith(startInline)),
+      actorHost: { childrenOutliveRun: false } as Pick<KodaXActorHost, 'childrenOutliveRun'> as KodaXActorHost,
+    };
+
+    const result = await toolRunWorkflow(validInput, ctx);
+
+    expect(result).toContain('status:completed');
+    expect(result).toContain('three findings');
+    expect(result).not.toContain('wait_agent');
   });
 
   it('surfaces a host decline or startup failure', async () => {

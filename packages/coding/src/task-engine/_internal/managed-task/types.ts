@@ -107,28 +107,6 @@ export interface ObserverBridge {
     fanoutClass: 'finding-validation' | 'evidence-scan' | 'module-triage',
     count?: number,
   ) => void;
-  /**
-   * v0.7.38 FEATURE_156 — fire when the runner-driven outer loop is
-   * about to park in `waitForWakeEvent` (idle-yield from FEATURE_155).
-   * Surfaces "alive but suspended pending external wake" so the REPL's
-   * status-bar can render "Worker - waiting for N children" instead
-   * of falling back to the last role-emit label, which gives the user
-   * no signal about what the spinner is waiting on.
-   *
-   * Agent-agnostic — caller passes the role of whichever agent just
-   * exited idle (today always 'worker'; the field doesn't lock in
-   * that invariant).
-   *
-   * No paired "resumed" emit needed: the next iteration's
-   * `onRoleEmit` naturally clears `idleWaiting` because it doesn't
-   * set the field, and the consumer branches on `=== true` so
-   * undefined transitions out of the waiting label.
-   */
-  readonly idleWaiting: (
-    role: KodaXTaskRole | undefined,
-    pendingCount: number,
-  ) => void;
-
   readonly agentSwitched: (role: KodaXTaskRole | undefined) => void;
   /**
    * FEATURE_187 Phase C (v0.7.43) — opt-in observability for the

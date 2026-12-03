@@ -1113,11 +1113,6 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
     expect(ends[0]!.maxIter).toBe(500);
   });
 
-  it('keeps the managed task idle-yield lifecycle unbounded', async () => {
-    const { MANAGED_TASK_IDLE_YIELD_ITERATIONS } = await import('../constants.js');
-    expect(MANAGED_TASK_IDLE_YIELD_ITERATIONS).toBe(Number.POSITIVE_INFINITY);
-  });
-
   it('resets the iteration counter for a fresh Runner invocation', async () => {
     const iters: number[] = [];
     const iterationStateRef = { current: 0 };

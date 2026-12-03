@@ -10,6 +10,7 @@ const { observe, spawn } = vi.hoisted(() => ({
 vi.mock("./lifecycle.js", async (original) => ({
   ...(await original<typeof import("./lifecycle.js")>()),
   observeRuntimeDaemonHealth: observe,
+  observeRuntimeDaemonHealthV1: observe,
 }));
 vi.mock("./windows-job-supervisor.js", async (original) => ({
   ...(await original<typeof import("./windows-job-supervisor.js")>()),

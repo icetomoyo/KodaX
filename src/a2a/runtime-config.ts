@@ -11,7 +11,7 @@ import {
 import {
   IntegrationConfigController,
   type IntegrationConfigStatus,
-} from '@kodax-ai/repl';
+} from '@kodax-ai/repl/headless';
 
 import type { KodaXRuntime, RuntimeExternalAgentsOptions } from '../sdk-runtime.js';
 import { createA2AAgentExecutorFactory, discoverA2ARegistration } from './client-executor.js';

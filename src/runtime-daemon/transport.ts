@@ -480,10 +480,13 @@ export async function createRuntimeDaemonSocketClientTransport(
 }
 
 /** Opens the link a v2 client speaks over the local endpoint. */
-export function dialRuntimeDaemonHostRpc(endpoint: RuntimeDaemonEndpoint): HostRpcDial {
+export function dialRuntimeDaemonHostRpc(
+  endpoint: RuntimeDaemonEndpoint,
+  options: { readonly connectTimeoutMs?: number } = {},
+): HostRpcDial {
   return async (events) => {
     const socket = net.createConnection(endpoint.path);
-    await waitForConnect(socket);
+    await waitForConnect(socket, options.connectTimeoutMs);
     const parser = createRuntimeDaemonLineParser(events.frame);
     const drop = (message: string, error: Error): void => {
       emitKodaXDiagnostic({

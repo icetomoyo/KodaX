@@ -1,14 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { createKodaXRuntime, connectKodaXRuntime, ensureKodaXRuntime, type RuntimeEvent } from "./runtime-fixture.js";
-import { readRuntimeDaemonLockOwner, resolveRuntimeDaemonPaths } from '../src/runtime-daemon/state.js';
-import { waitForRuntimeDaemonOwnerExit } from '../src/runtime-daemon/process.js';
-import { connectKodaXClient } from '../src/sdk-client.js';
+import { createKodaXRuntime, type RuntimeEvent } from "./runtime-fixture.js";
+import { connectTestHost } from './repl-v2-host.js';
+import type { KodaXHostClient } from '../src/host-protocol/host-client.js';
+import { startRuntimeDaemonHost } from '../src/runtime-daemon/host.js';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '../src/runtime-daemon/state.js';
 
-it('keeps local Skill failures across an independent daemon and IPC, then executes after trusted registration', async () => {
+// A v2 client cannot send a Skill invocation, so the engine starts these Runs;
+// the v2 Host projects the failure each one ended with.
+it('keeps local Skill failures for the engine and a v2 client, then executes after trusted registration', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-skill-daemon-failure-'));
   const project = path.join(root, 'project');
   const privateSkills = path.join(root, 'main', '.kodax', 'skills');
@@ -39,8 +43,10 @@ it('keeps local Skill failures across an independent daemon and IPC, then execut
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Could not bind fixture Provider.');
   vi.stubEnv('KODAX_SKILL_FAILURE_TEST_KEY', 'test-only');
-  let daemon: Awaited<ReturnType<typeof ensureKodaXRuntime>> | undefined;
+  let engine: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
   let main: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
+  let host: Awaited<ReturnType<typeof startRuntimeDaemonHost>> | undefined;
+  let client: KodaXHostClient<'local'> | undefined;
   try {
     await mkdir(project, { recursive: true });
     await mkdir(path.join(privateSkills, name), { recursive: true });
@@ -57,19 +63,24 @@ it('keeps local Skill failures across an independent daemon and IPC, then execut
     if (prepared.kind !== 'prepared') throw new Error('Main did not discover fixture Skill.');
     expect(prepared.invocation.skillInvocation.runtimePolicy.enforceAtRuntime).toBe(true);
 
-    daemon = await ensureKodaXRuntime({ homeDir: root, daemonStartupTimeoutMs: 60_000 });
-    const owner = readRuntimeDaemonLockOwner(resolveRuntimeDaemonPaths(root).lockFile);
-    expect(owner?.pid).toBeDefined();
-    expect(owner?.pid).not.toBe(process.pid);
-    const session = await daemon.sessions.create({ projectPath: project });
-    await daemon.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+    engine = await createKodaXRuntime({ homeDir: root, sharedDaemonHost: true });
+    const paths = resolveRuntimeDaemonPaths(root);
+    const lock = tryAcquireRuntimeDaemonLock(paths, { runtimeId: engine.identity.runtimeId, pid: process.pid, createdAt: engine.identity.startedAt });
+    if (!lock) throw new Error('Could not acquire the Skill failure Host.');
+    const endpoint = process.platform === 'win32'
+      ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-skill-failure-${randomUUID()}` }
+      : { kind: 'unix' as const, path: path.join(root, 'host.sock') };
+    host = await startRuntimeDaemonHost({ runtime: engine, paths, lock, endpoint });
+    client = await connectTestHost(host, paths);
+    const session = await engine.sessions.create({ projectPath: project });
+    await engine.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
     const input = { sessionId: session.id, prompt: prepared.invocation.prompt,
       options: { context: { skillInvocation: prepared.invocation.skillInvocation },
         timeouts: { llm: { maxRetryDelaySec: 0.01 } } } };
     const failures: RuntimeEvent[] = [];
-    const subscription = daemon.events.subscribe({ sessionId: session.id, type: ['run.failed'] }, event => failures.push(event));
+    const subscription = engine.events.subscribe({ sessionId: session.id, type: ['run.failed'] }, event => failures.push(event));
     try {
-      const run = await daemon.runs.start(input);
+      const run = await engine.runs.start(input);
       const result = await run.result;
       expect(requests).toHaveLength(0);
       const detail = { failureKind: 'local_execution', stage: 'skill_load',
@@ -81,23 +92,18 @@ it('keeps local Skill failures across an independent daemon and IPC, then execut
       expect(result.error?.message).not.toContain('Provider');
       expect(JSON.stringify(result.failureDetail)).not.toContain(root);
       expect(JSON.stringify(result.failureDetail)).not.toContain('private-main-registration');
-      await expect(daemon.runs.get(run.runId)).resolves.toMatchObject({ failureDetail: detail });
+      await expect(engine.runs.get(run.runId)).resolves.toMatchObject({ failureDetail: detail });
       await expect.poll(() => failures.length, { timeout: 15_000 }).toBe(1);
       expect(JSON.stringify(failures)).toContain('skill_not_found');
-      const reconnected = await connectKodaXRuntime({ homeDir: root });
-      try {
-        await expect(reconnected.runs.await(run.runId)).resolves.toMatchObject({ failureDetail: result.failureDetail });
-        expect(JSON.stringify(await reconnected.sessions.diagnostics({ sessionId: session.id }))).toContain('skill_not_found');
-      } finally { await reconnected.close(); }
-      const product = await connectKodaXClient({ homeDir: root });
-      try {
-        await expect(product.runs.await(run.runId)).resolves.toMatchObject({ failureDetail: result.failureDetail });
-        await expect(product.runs.read(run.runId)).resolves.toMatchObject({ failureDetail: result.failureDetail });
-      } finally { await product.disconnect(); }
+      expect(JSON.stringify(await engine.sessions.diagnostics({ sessionId: session.id }))).toContain('skill_not_found');
+      const { run: projected } = await client.call('run.get', { runId: run.runId });
+      expect(projected.outcome).toMatchObject({ status: 'failed', failure: {
+        kind: 'local_execution', stage: 'skill_load', code: 'skill_not_found', skillName: name } });
+      expect(JSON.stringify(projected.outcome?.failure)).not.toContain(root);
 
       await mkdir(path.join(project, '.kodax', 'skills', name), { recursive: true });
       await writeFile(path.join(project, '.kodax', 'skills', name, 'SKILL.md'), skill);
-      const next = await daemon.runs.start(input);
+      const next = await engine.runs.start(input);
       await expect(next.result).resolves.toMatchObject({ phase: 'completed' });
       expect(requests.length).toBeGreaterThan(0);
 
@@ -108,22 +114,23 @@ it('keeps local Skill failures across an independent daemon and IPC, then execut
       ] as const) {
         providerOutcome = outcome;
         const before = requests.length;
-        const failed = await daemon.runs.start(input);
+        const failed = await engine.runs.start(input);
         const providerFailure = await failed.result;
         expect(requests.length).toBeGreaterThan(before);
         expect(providerFailure).toMatchObject({ phase: 'failed',
           failureDetail: { failureKind, stage: outcome === 401 ? 'credential' : 'transport', providerErrorCode } });
         expect(providerFailure.failureDetail).not.toHaveProperty('skillName');
         expect(providerFailure.failureDetail?.safeMessage).not.toContain('Upstream Skill');
+        const { run: projectedFailure } = await client.call('run.get', { runId: failed.runId });
+        expect(projectedFailure.outcome?.failure).toMatchObject({ kind: failureKind, code: providerErrorCode,
+          ...(outcome === 'network' ? {} : { httpStatus: outcome }) });
+        expect(projectedFailure.outcome?.failure).not.toHaveProperty('skillName');
       }
     } finally { await subscription.close(); }
   } finally {
-    if (daemon) {
-      const owner = readRuntimeDaemonLockOwner(resolveRuntimeDaemonPaths(root, 'skill-failure').lockFile);
-      try { await daemon.daemon.shutdown(); }
-      finally { await daemon.close(); }
-      if (owner) await waitForRuntimeDaemonOwnerExit(owner, 30_000);
-    }
+    client?.close();
+    await host?.close();
+    await engine?.close();
     await main?.close();
     vi.unstubAllEnvs();
     server.closeAllConnections();

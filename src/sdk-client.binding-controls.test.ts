@@ -1,33 +1,39 @@
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { expect, it } from 'vitest';
-import { ensureKodaXClient } from './sdk-client.js';
-import { getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from './sdk-runtime.js';
-import type { RuntimeExecutionAuthorization, RuntimeExecutionBindingRequest } from './client-host-authorization.js';
+import { expect, it, vi } from 'vitest';
+import { createKodaXRuntime } from '../tests/runtime-fixture.js';
+import { connectTestHost } from '../tests/repl-v2-host.js';
+import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
+import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
-type ResolvedAuthorization = Omit<RuntimeExecutionAuthorization, 'binding'>;
 function gate() {
   let release = () => {};
   const promise = new Promise<void>(resolve => { release = resolve; });
   return { promise, release };
 }
 
-async function bindingFixture() {
+/**
+ * A loopback provider whose answers the test releases one by one, two Skills,
+ * and a Session whose policy runs inputs through `default-method`.
+ */
+async function controlsFixture() {
   const homeDir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'kodax-binding-controls-'));
   const configHome = path.join(homeDir, '.kodax');
   const requests: string[] = [];
-  const resolutions: RuntimeExecutionBindingRequest[] = [];
-  const selection = { defaultSkill: 'default-method' };
   const firstRequest = gate();
   const responseGates = [firstRequest];
   const releases = [firstRequest.release];
-  const behavior: { resolve?: (input: RuntimeExecutionBindingRequest, original: ResolvedAuthorization) => Promise<ResolvedAuthorization> } = {};
   const wire = createServer(async (request, response) => {
     let body = ''; for await (const chunk of request) body += String(chunk);
-    const index = requests.push(body) - 1;
-    await responseGates[index]?.promise;
+    // The in-process engine reviews each finished Run for memory; only the Runs' own requests count.
+    if (!body.includes('commit_episode_learning_review')) {
+      const index = requests.push(body) - 1;
+      await responseGates[index]?.promise;
+    }
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     response.end(`data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: { content: 'Done.' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
   });
@@ -40,135 +46,96 @@ async function bindingFixture() {
     await writeFile(path.join(directory, 'SKILL.md'), `---\nname: ${name}\ndescription: Fixture method.\n---\nMETHOD-${name} $ARGUMENTS`);
   }
   await writeFile(path.join(configHome, 'config.json'), JSON.stringify({ customProviders: [{ name: 'controls-fixture', protocol: 'openai',
-    baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKeyEnv: 'UNUSED_BINDING_CONTROLS_KEY', model: 'fixture' }] }));
-  let bindingId: string | undefined;
-  let original: ResolvedAuthorization | undefined;
-  let revokeBinding: (() => Promise<boolean>) | undefined;
-  const client = await ensureKodaXClient({ homeDir,
-    clientInfo: { name: 'Binding controls', instanceId: 'binding-controls', instanceSecret: 'b'.repeat(64) },
-    async authorizeExecution(_request, services) {
-      bindingId ??= (await services.executionBindings.register(async (input, scoped) => {
-        resolutions.push(structuredClone(input));
-        const profile = await scoped.createExecutionProfile({ defaultSkill: { name: selection.defaultSkill } });
-        original ??= { businessBinding: { id: 'expert', revision: '1' },
-          credential: { mode: 'scoped', leaseId: (await scoped.credentials.registerScoped({ providers: ['controls-fixture'] }, async () => 'fixture-only')).id,
-            providers: ['controls-fixture'] },
-          profile };
-        const resolved = { ...original, profile };
-        return behavior.resolve ? behavior.resolve(input, resolved) : resolved;
-      })).id;
-      revokeBinding = () => services.executionBindings.revoke(bindingId!);
-      return { binding: { leaseId: bindingId } };
-    },
-  });
-  const session = await client.sessions.create({ projectPath: homeDir, surface: 'partner' });
-  await client.sessions.updateSettings(session.id, { provider: 'controls-fixture', model: 'fixture', workMode: 'agent', agentMode: 'ama', permissionMode: 'full-access' });
-  return { client, session, requests, resolutions, selection, behavior, firstRequest, homeDir, configHome,
-    get authorization() { if (!original) throw new Error('Run authority was not resolved.'); return original; },
-    async revokeBinding() { if (!revokeBinding) throw new Error('Binding was not registered.'); return revokeBinding(); },
-    gate() { const pending = gate(); releases.push(pending.release); return pending; },
-    holdNextResponse() { const pending = gate(); responseGates[requests.length] = pending; releases.push(pending.release); return pending; },
-    async close() {
-      for (const release of releases) release();
-      const owner = getKodaXRuntimeOwnerState({ homeDir }).owner;
-      await client.lifecycle.requestExit({ requestId: 'fixture-close', shutdownHost: true });
-      await client.disconnect();
-      if (owner) expect((await waitForRuntimeDaemonShutdown({ configHome, owner })).status).toBe('succeeded');
-      wire.closeAllConnections();
-      await new Promise<void>((resolve, reject) => wire.close(error => error ? reject(error) : resolve()));
-      await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    },
+    baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKeyEnv: 'KODAX_BINDING_CONTROLS_KEY', model: 'fixture' }] }));
+  vi.stubEnv('KODAX_BINDING_CONTROLS_KEY', 'fixture-only');
+  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true });
+  let host: Awaited<ReturnType<typeof startRuntimeDaemonHost>> | undefined;
+  let client: KodaXHostClient<'local'> | undefined;
+  const close = async () => {
+    for (const release of releases) release();
+    client?.close();
+    await host?.close();
+    await runtime.close();
+    vi.unstubAllEnvs();
+    wire.closeAllConnections();
+    await new Promise<void>((resolve, reject) => wire.close(error => error ? reject(error) : resolve()));
+    await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   };
+  try {
+    const paths = resolveRuntimeDaemonPaths(homeDir);
+    const lock = tryAcquireRuntimeDaemonLock(paths, {
+      runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
+    });
+    if (!lock) throw new Error('Could not acquire the binding controls Host.');
+    const endpoint = process.platform === 'win32'
+      ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-binding-controls-${randomUUID()}` }
+      : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
+    host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
+    client = await connectTestHost(host, paths);
+    const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir,
+      surface: 'partner', policy: { defaultSkill: { name: 'default-method' } } });
+    await runtime.sessions.updateSettings(session.id, { provider: 'controls-fixture', model: 'fixture', workMode: 'agent', permissionMode: 'full-access' });
+    const v2 = client;
+    return { runtime, client: v2, sessionId: session.id, requests, firstRequest, configHome, close,
+      holdNextResponse() { const pending = gate(); responseGates[requests.length] = pending; releases.push(pending.release); return pending; },
+      submit(requestId: string, text: string, delivery?: 'after_turn' | 'redirect', targetRunId?: string) {
+        return v2.call('input.submit', { requestId, sessionId: session.id, text,
+          ...(delivery === undefined ? {} : { delivery }), ...(targetRunId === undefined ? {} : { targetRunId }) });
+      },
+      async input(inputId: string) { return (await v2.call('input.get', { sessionId: session.id, inputId })).input; },
+      async outcome(runId: string) { return (await v2.call('run.wait', { runId })).run.outcome?.status; },
+    };
+  } catch (error: unknown) { await close(); throw error; }
 }
 
-it('resolves steer bindings before comparing authority and rejects replacements or revocation during resolution', async () => {
-  const fixture = await bindingFixture();
-  const { client, session, resolutions } = fixture;
+it('accepts a steer once for the Run it names and refuses one that names another', async () => {
+  const fixture = await controlsFixture();
+  const { runtime, sessionId } = fixture;
   try {
-    const active = await client.inputs.submit({ sessionId: session.id, inputId: 'initial', text: 'Start' });
+    const active = await runtime.runs.acceptInput({ sessionId, inputId: 'initial', text: 'Start' });
     await expect.poll(() => fixture.requests.length, { timeout: 15_000 }).toBe(1);
-    const steer = { sessionId: session.id, inputId: 'steer', text: 'Keep this constraint', delivery: 'steer' as const, targetRunId: active.runId! };
-    await expect(client.inputs.submit(steer)).resolves.toMatchObject({ state: 'queued', runId: active.runId });
-    expect(resolutions.map(request => request.input?.inputId)).toEqual(['initial', 'steer']);
-    // A retry reconciles the accepted intent without invoking its resolver again.
-    await expect(client.inputs.submit(steer)).resolves.toMatchObject({ state: 'queued', runId: active.runId });
-    expect(resolutions).toHaveLength(2);
-    for (const change of ['business', 'profile', 'credential', 'tools'] as const) {
-      fixture.behavior.resolve = async (_input, original) => change === 'business'
-        ? { ...original, businessBinding: { id: 'different-expert', revision: '1' } }
-        : change === 'profile' ? { ...original, profile: { ...original.profile, agentProfile: { instructions: 'Different persona' } } }
-          : change === 'credential' ? { ...original, credential: { mode: 'scoped', leaseId: 'different-lease', providers: ['controls-fixture'] } }
-            : { ...original, tools: [] };
-      await expect(client.inputs.submit({ ...steer, inputId: `replace-${change}` })).rejects.toMatchObject({ code: 'conflict' });
-      expect(await client.inputs.read(session.id, `replace-${change}`)).toBeNull();
-    }
-    const resolvedCount = resolutions.length;
-    await expect(client.inputs.submit({ ...steer, inputId: 'wrong-target', targetRunId: 'run_missing' })).rejects.toMatchObject({ code: 'conflict' });
-    expect(resolutions).toHaveLength(resolvedCount);
-    const foreign = await ensureKodaXClient({ homeDir: fixture.homeDir,
-      clientInfo: { name: 'Foreign controls', instanceId: 'foreign-controls', instanceSecret: 'f'.repeat(64) },
-      authorizeExecution: async () => fixture.authorization });
-    try {
-      await expect(foreign.inputs.submit({ ...steer, inputId: 'foreign-steer' })).rejects.toMatchObject({ code: 'conflict' });
-    } finally { await foreign.disconnect(); }
+    const steer = { sessionId, inputId: 'steer', text: 'Keep this constraint', delivery: 'steer' as const, targetRunId: active.runId! };
+    await expect(runtime.runs.acceptInput(steer)).resolves.toMatchObject({ state: 'queued', runId: active.runId });
+    // A retry reconciles the accepted intent instead of steering twice.
+    await expect(runtime.runs.acceptInput(steer)).resolves.toMatchObject({ state: 'queued', runId: active.runId });
+    await expect(runtime.runs.acceptInput({ ...steer, inputId: 'wrong-target', targetRunId: 'run_missing' })).rejects.toMatchObject({ code: 'conflict' });
+    expect(await runtime.runs.getInput(sessionId, 'wrong-target')).toBeNull();
     fixture.firstRequest.release();
-    expect((await client.runs.await(active.runId!)).phase).toBe('completed');
+    expect((await runtime.runs.await(active.runId!)).phase).toBe('completed');
     expect(fixture.requests).toHaveLength(2);
-    expect(fixture.requests[1]).toContain('Keep this constraint');
-    fixture.behavior.resolve = undefined;
-    const nextResponse = fixture.holdNextResponse();
-    const next = await client.inputs.submit({ sessionId: session.id, inputId: 'next', text: 'Another active Run' });
-    await expect.poll(() => fixture.requests.length, { timeout: 15_000 }).toBe(3);
-    const waiting = fixture.gate();
-    fixture.behavior.resolve = async (_input, original) => { await waiting.promise; return original; };
-    const late = client.inputs.submit({ ...steer, inputId: 'late-steer', targetRunId: next.runId })
-      .then(accepted => ({ accepted }), (error: unknown) => ({ error }));
-    await expect.poll(() => resolutions.at(-1)?.input?.inputId, { timeout: 15_000 }).toBe('late-steer');
-    expect(await fixture.revokeBinding()).toBe(true);
-    waiting.release();
-    expect(await late).toMatchObject({ error: { code: 'execution_binding_unavailable' } });
-    nextResponse.release();
-    expect((await client.runs.await(next.runId!)).phase).toBe('completed');
-    expect(await client.inputs.read(session.id, 'late-steer')).toBeNull();
+    expect(fixture.requests[1]!.split('Keep this constraint')).toHaveLength(2);
   } finally { await fixture.close(); }
 }, 90_000);
 
-it('retains a redirect explicit method while blocked and refuses default fallback after that method is uninstalled', async () => {
-  const fixture = await bindingFixture();
-  const { client, session } = fixture;
-  fixture.behavior.resolve = async (request, original) => {
-    if (request.input?.inputId === 'blocker') throw new Error('Fixture holds the consumption queue');
-    return original;
-  };
+it('keeps a queued redirect on the method it named and refuses the default fallback after that method is uninstalled', async () => {
+  const fixture = await controlsFixture();
   try {
-    const active = await client.inputs.submit({ sessionId: session.id, inputId: 'initial', text: 'Start' });
+    const { input: active } = await fixture.submit('initial', 'Start');
     await expect.poll(() => fixture.requests.length, { timeout: 15_000 }).toBe(1);
-    await client.inputs.submit({ sessionId: session.id, inputId: 'blocker', text: 'Blocked committed selection', delivery: 'after_turn' });
-    const redirect = { sessionId: session.id, inputId: 'redirect', text: '/explicit-method Keep this original question',
-      delivery: 'redirect' as const, targetRunId: active.runId! };
-    await expect(client.inputs.submit(redirect)).resolves.toMatchObject({ state: 'queued' });
+    // An earlier after-turn input holds the queue, so the redirect is still waiting when its method goes away.
+    await fixture.submit('before', 'Earlier queued question', 'after_turn');
+    const beforeResponse = fixture.holdNextResponse();
+    const redirectText = '/explicit-method Keep this original question';
+    expect((await fixture.submit('redirect', redirectText, 'redirect', active.runId)).input).toMatchObject({ state: 'queued' });
     fixture.firstRequest.release();
-    expect((await client.runs.await(active.runId!)).phase).toBe('interrupted');
-    await expect.poll(async () => (await client.inputs.read(session.id, 'blocker'))?.admissionError?.code, { timeout: 15_000 })
-      .toBe('execution_binding_rejected');
+    expect(await fixture.outcome(active.runId!)).toBe('interrupted');
+    await expect.poll(() => fixture.requests.length, { timeout: 15_000 }).toBe(2);
     await rm(path.join(fixture.configHome, 'skills', 'explicit-method'), { recursive: true });
-    await client.inputs.withdraw(session.id, 'blocker');
-    // Reconcile the same queued intent after the blocker is removed.
-    await client.inputs.submit(redirect);
-    await expect.poll(async () => (await client.inputs.read(session.id, 'redirect'))?.admissionError?.code, { timeout: 15_000 })
+    beforeResponse.release();
+    await expect.poll(async () => (await fixture.input('redirect')).admissionError?.code, { timeout: 15_000 })
       .toBe('default_skill_unavailable');
-    expect(await client.inputs.read(session.id, 'redirect')).toMatchObject({ state: 'queued' });
-    expect(fixture.requests).toHaveLength(1);
-    expect(await client.inputs.withdraw(session.id, 'redirect')).toMatchObject({
-      sessionId: session.id, inputId: 'redirect', text: redirect.text,
-    });
+    expect(await fixture.input('redirect')).toMatchObject({ state: 'queued' });
+    expect(fixture.requests).toHaveLength(2);
+    expect((await fixture.client.call('input.withdraw', { requestId: createRequestId(), sessionId: fixture.sessionId, inputId: 'redirect' })).input)
+      .toMatchObject({ id: 'redirect', text: redirectText });
+
     const method = path.join(fixture.configHome, 'skills', 'explicit-method');
     await mkdir(method, { recursive: true });
     await writeFile(path.join(method, 'SKILL.md'), '---\nname: explicit-method\ndescription: Restored method.\n---\nMETHOD-explicit-method $ARGUMENTS');
-    const restored = await client.inputs.submit({ sessionId: session.id, inputId: 'restored', text: '/explicit-method Use the restored method' });
-    expect((await client.runs.await(restored.runId!)).phase).toBe('completed');
-    expect(fixture.requests).toHaveLength(2);
-    expect(fixture.requests[1]).toContain('METHOD-explicit-method');
+    const { input: restored } = await fixture.submit('restored', '/explicit-method Use the restored method');
+    expect(await fixture.outcome(restored.runId!)).toBe('completed');
+    expect(fixture.requests).toHaveLength(3);
+    expect(fixture.requests[2]).toContain('METHOD-explicit-method');
   } finally { await fixture.close(); }
 }, 90_000);
 
@@ -177,33 +144,33 @@ it.each([
   { text: '/unknown-method Plain redirect with an unrecognized reference', defaultSkill: 'default-method' },
   { text: 'Plain redirect with a newly committed default', defaultSkill: 'explicit-method' },
 ])('runs a plain redirect behind after-turn input ($text; default=$defaultSkill)', async ({ text, defaultSkill }) => {
-  const fixture = await bindingFixture();
-  const { client, session } = fixture;
+  const fixture = await controlsFixture();
   try {
-    const active = await client.inputs.submit({ sessionId: session.id, inputId: 'initial', text: 'Start' });
+    const { input: active } = await fixture.submit('initial', 'Start');
     await expect.poll(() => fixture.requests.length, { timeout: 15_000 }).toBe(1);
-    const before = { sessionId: session.id, inputId: 'before', text: 'Earlier queued question', delivery: 'after_turn' as const };
-    await client.inputs.submit(before);
+    await fixture.submit('before', 'Earlier queued question', 'after_turn');
     const response = fixture.holdNextResponse();
-    const redirect = { sessionId: session.id, inputId: 'plain-redirect', text,
-      delivery: 'redirect' as const, targetRunId: active.runId! };
-    await client.inputs.submit(redirect);
+    await fixture.submit('plain-redirect', text, 'redirect', active.runId);
     fixture.firstRequest.release();
-    expect((await client.runs.await(active.runId!)).phase).toBe('interrupted');
+    expect(await fixture.outcome(active.runId!)).toBe('interrupted');
     await expect.poll(() => fixture.requests.length, { timeout: 15_000 }).toBe(2);
-    fixture.selection.defaultSkill = defaultSkill;
+    // The Session's default is read when the waiting redirect starts, not when it was sent.
+    if (defaultSkill !== 'default-method') {
+      await fixture.client.call('session.policy.update', { requestId: createRequestId(), sessionId: fixture.sessionId,
+        policy: { defaultSkill: { name: defaultSkill } } });
+    }
     response.release();
     await expect.poll(async () => {
-      const result = await client.inputs.read(session.id, redirect.inputId);
-      return result?.state === 'submitted' || result?.admissionError !== undefined;
+      const result = await fixture.input('plain-redirect');
+      return result.state === 'submitted' || result.admissionError !== undefined;
     }, { timeout: 15_000 }).toBe(true);
-    const accepted = await client.inputs.read(session.id, redirect.inputId);
+    const accepted = await fixture.input('plain-redirect');
     expect(accepted).toMatchObject({ state: 'submitted' });
-    expect(accepted?.admissionError).toBeUndefined();
-    expect(accepted?.runId).not.toBe((await client.inputs.read(session.id, before.inputId))?.runId);
-    expect((await client.runs.await(accepted!.runId!)).phase).toBe('completed');
+    expect(accepted.admissionError).toBeUndefined();
+    expect(accepted.runId).not.toBe((await fixture.input('before')).runId);
+    expect(await fixture.outcome(accepted.runId!)).toBe('completed');
     expect(fixture.requests).toHaveLength(3);
     expect(fixture.requests[2]).toContain(`METHOD-${defaultSkill}`);
-    expect(fixture.requests[2]).toContain(redirect.text);
+    expect(fixture.requests[2]).toContain(text);
   } finally { await fixture.close(); }
 }, 90_000);

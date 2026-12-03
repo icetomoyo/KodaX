@@ -5,7 +5,6 @@ import { expect, it, vi } from 'vitest';
 import { KodaXBaseProvider, registerModelProvider, type KodaXStreamResult } from '@kodax-ai/llm';
 import { LEARNING_REVIEW_TOOL, awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
-import { toKodaXProductClient } from './client-runtime-adapter.js';
 
 it('captures execution defaults per Run while a global patch waits for the next admission', async () => {
   const homeDir = await mkdtemp(join(tmpdir(), 'kodax-run-config-boundary-'));
@@ -34,20 +33,19 @@ it('captures execution defaults per Run while a global patch waits for the next 
   const unregister = registerModelProvider('config-boundary', () => new Provider());
   vi.stubEnv('KODAX_CONFIG_BOUNDARY_KEY', 'fixture');
   vi.stubEnv('KODAX_MAX_OUTPUT_TOKENS', undefined);
-  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'config-boundary' });
+  const runtime = await createKodaXRuntime({ homeDir, defaultProvider: 'config-boundary' });
   try {
-    const client = toKodaXProductClient(runtime);
-    await client.config.patch({ maxOutputTokens: 1234 });
-    const session = await client.sessions.create({ projectPath: homeDir });
-    await client.sessions.updateSettings(session.id, { reasoningMode: 'off', permissionMode: 'full-access' });
-    const first = await client.inputs.submit({ sessionId: session.id, inputId: 'held', text: 'Read the evidence.' });
+    await runtime.config.patch({ maxOutputTokens: 1234 });
+    const session = await runtime.sessions.create({ projectPath: homeDir });
+    await runtime.sessions.updateSettings(session.id, { reasoningMode: 'off', permissionMode: 'full-access' });
+    const first = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'held', text: 'Read the evidence.' });
     await entered;
-    await client.config.patch({ maxOutputTokens: 2345 });
-    await client.config.reload();
+    await runtime.config.patch({ maxOutputTokens: 2345 });
+    await runtime.config.reload();
     release();
-    expect((await client.runs.await(first.runId!)).phase).toBe('completed');
-    const next = await client.inputs.submit({ sessionId: session.id, inputId: 'next', text: 'Reply briefly.' });
-    expect((await client.runs.await(next.runId!)).phase).toBe('completed');
+    expect((await runtime.runs.await(first.runId!)).phase).toBe('completed');
+    const next = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'next', text: 'Reply briefly.' });
+    expect((await runtime.runs.await(next.runId!)).phase).toBe('completed');
     expect(requests).toEqual([1234, 1234, 2345]);
   } finally {
     release(); await runtime.close(); await awaitLatestCodingMemoryReviewDrain(5_000);

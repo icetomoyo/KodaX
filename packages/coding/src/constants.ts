@@ -42,9 +42,6 @@ export const KODAX_EMPTY_COMPLETION_RETRY_BASE_DELAY_MS = 500;
  */
 export const MANAGED_RUNNER_PANIC_ITERATIONS = 500;
 
-/** Managed tasks may resume after arbitrarily many idle-yield wake events. */
-export const MANAGED_TASK_IDLE_YIELD_ITERATIONS = Number.POSITIVE_INFINITY;
-
 /** Prefix used to detect user-cancelled tool results in the agent loop. */
 export const CANCELLED_TOOL_RESULT_PREFIX = '[Cancelled]';
 /** Standard cancellation message returned when a tool is cancelled by the user. */

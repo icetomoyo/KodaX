@@ -879,6 +879,10 @@
       "run_in_background": {
         "type": "boolean",
         "description": "Return immediately with output path; read it later."
+      },
+      "monitor": {
+        "type": "boolean",
+        "description": "Run in the background and hand you each line the command prints to stdout as an event, also after this turn ends. Use it to react to a log, a server or a polling loop. Print only the lines you need to react to, because each one reaches you. With timeout, it is stopped after that many seconds."
       }
     },
     "required": [
@@ -1613,5 +1617,59 @@
       }
     },
     "required": []
+  },
+  "tool.background_shells.input_schema": {
+    "type": "object",
+    "properties": {
+      "stop": {
+        "type": "string",
+        "description": "The id of a running background command to stop"
+      }
+    }
+  },
+  "tool.schedule.input_schema": {
+    "type": "object",
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you will read and act on when it fires"
+      },
+      "cron": {
+        "type": "string",
+        "description": "Five-field cron in the Host's local time, for a repeating schedule, such as 0 9 * * 1-5"
+      },
+      "delay_seconds": {
+        "type": "number",
+        "description": "Seconds from now, at least 60, for a schedule that fires once"
+      }
+    },
+    "required": ["prompt"]
+  },
+  "tool.schedules.input_schema": {
+    "type": "object",
+    "properties": {
+      "delete": {
+        "type": "string",
+        "description": "The id of a schedule to delete"
+      }
+    }
+  },
+  "tool.list_sessions.input_schema": {
+    "type": "object",
+    "properties": {}
+  },
+  "tool.send_session_message.input_schema": {
+    "type": "object",
+    "properties": {
+      "session_id": {
+        "type": "string",
+        "description": "The id of the Session to send to, from list_sessions"
+      },
+      "message": {
+        "type": "string",
+        "description": "The message, complete without this conversation"
+      }
+    },
+    "required": ["session_id", "message"]
   }
 }

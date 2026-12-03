@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
   killChildProcessTree,
@@ -15,23 +15,22 @@ import {
 import { createMcpTestServerFixture } from '../packages/agent/src/capabilities/mcp/test-helpers.js';
 import { readA2AIntegration, setA2AServerConfig } from './a2a/config.js';
 
-import {
-  acquireKodaXInlineOwner,
-  connectKodaXRuntime,
-  createKodaXRuntime,
-  ensureKodaXRuntime,
-  enableKodaXDaemonOwner,
-  getKodaXRuntimeOwnerState,
-  type KodaXDaemonRuntime,
-} from "../tests/runtime-fixture.js";
+import { getKodaXRuntimeOwnerState } from "../tests/runtime-fixture.js";
 
+import { launchLocalHost } from './host-launcher.js';
+import { connectHostRpc, type HostRpcClient } from './host-protocol/client.js';
+import { createRequestId } from './host-protocol/host-client.js';
+import { ensureKodaXHostClient } from './local-host-client.js';
 import {
+  ensureRuntimeDaemonProcess,
   RUNTIME_DAEMON_BOOTSTRAP_LOG_MAX_BYTES,
   runtimeDaemonBootstrapLogPath,
 } from './runtime-daemon/process.js';
 import {
   readRuntimeDaemonLockOwner,
   readRuntimeDaemonShutdownOutcome,
+  readRuntimeDaemonState,
+  readRuntimeDaemonToken,
   releaseRuntimeDaemonOwnership,
   resolveRuntimeDaemonPaths,
   resolveRuntimeDaemonPathsFromConfigHome,
@@ -42,8 +41,9 @@ import {
 import {
   isRuntimeDaemonPidAlive,
   observeRuntimeDaemonHealth,
+  runtimeDaemonEndpointFromState,
 } from './runtime-daemon/lifecycle.js';
-import { runtimeClientPrincipal } from './runtime-daemon/client-lifecycle.js';
+import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
 
 const tempRoots: string[] = [];
 const DEFAULT_NODE_PROCESS_TIMEOUT_MS = 90_000;
@@ -167,7 +167,7 @@ describe('daemon CLI smoke', () => {
     let releaseCard: (() => void) | undefined;
     let observeCardRequest: (() => void) | undefined;
     let cardPort: number | undefined;
-    let runtimePromise: Promise<KodaXDaemonRuntime> | undefined;
+    let clientPromise: ReturnType<typeof ensureKodaXHostClient> | undefined;
     const cardRequest = new Promise<void>((resolve) => { observeCardRequest = resolve; });
     const cardRelease = new Promise<void>((resolve) => { releaseCard = resolve; });
     const cardServer = createServer(async (request, response) => {
@@ -241,10 +241,10 @@ describe('daemon CLI smoke', () => {
         KODAX_TEST_DAEMON_DESCRIPTOR_FILE: paths.stateFile,
         KODAX_TEST_DAEMON_DESCRIPTOR_MARKER: descriptorMarker,
       });
-      runtimePromise = ensureKodaXRuntime({
+      clientPromise = ensureKodaXHostClient({
+        client: { name: 'a2a-fence-follower', version: '1.0.0' },
         homeDir,
         daemonStartupTimeoutMs: 30_000,
-        requirements: { externalAgentAdmin: 1, a2aConfigReconciler: 1 },
       });
       let concurrentStartSettled = false;
       let runtimeSettled = false;
@@ -252,7 +252,7 @@ describe('daemon CLI smoke', () => {
         () => { concurrentStartSettled = true; },
         () => { concurrentStartSettled = true; },
       );
-      void runtimePromise.then(
+      void clientPromise.then(
         () => { runtimeSettled = true; },
         () => { runtimeSettled = true; },
       );
@@ -264,12 +264,12 @@ describe('daemon CLI smoke', () => {
       expect(runtimeSettled).toBe(false);
 
       releaseCard?.();
-      const [first, second, runtime] = await Promise.all([start, concurrentStart, runtimePromise]);
+      const [first, second, client] = await Promise.all([start, concurrentStart, clientPromise]);
       // Reporting a new start must not be confused with actually replacing the
       // owner that was reconciling before either follower could attach.
       expect(first).toMatchObject({ state: { runtimeId: startingOwner!.runtimeId, pid: startingOwner!.pid } });
       expect(second).toMatchObject({ state: { runtimeId: startingOwner!.runtimeId, pid: startingOwner!.pid } });
-      expect(runtime.identity.runtimeId).toBe(startingOwner!.runtimeId);
+      expect(client.handshake.host.id).toBe(startingOwner!.runtimeId);
       expect(first).toMatchObject({ started: true, health: 'ready' });
       expect(second).toMatchObject({
         started: false,
@@ -279,14 +279,13 @@ describe('daemon CLI smoke', () => {
       expect(JSON.parse(fs.readFileSync(paths.stateFile, 'utf8'))).toMatchObject({
         configHome: path.resolve(homeDir, '.kodax'),
       });
-      expect(runtime.capabilities).toMatchObject({
-        a2aConfigReconciler: { version: 1 },
-      });
-      await expect(runtime.admin.agentRegistrations.list()).resolves.toEqual([
+      // Initial reconciliation already registered the configured Agent when the follower attached.
+      expect((await client.call('agent.registration.list', {})).items).toEqual([
         expect.objectContaining({ agentId: 'external:delayed', enabled: true }),
       ]);
-      await runtime.close();
-      runtimePromise = undefined;
+      client.close();
+      await client.closed;
+      clientPromise = undefined;
       await expect(runDaemonCommand([
         'stop', '--home', homeDir,
         '--timeout-ms', '30000', '--json',
@@ -296,7 +295,7 @@ describe('daemon CLI smoke', () => {
       releaseCard?.();
       // A failed CLI assertion must not leave the SDK follower attached and
       // turn the real failure into a connected_clients cleanup rejection.
-      if (runtimePromise) await runtimePromise.then(runtime => runtime.close(), () => undefined);
+      if (clientPromise) await clientPromise.then(client => client.close(), () => undefined);
       await new Promise<void>((resolve, reject) => {
         cardServer.close((error) => error ? reject(error) : resolve());
       });
@@ -353,13 +352,9 @@ describe('daemon CLI smoke', () => {
       // Run by an operator, the Host prints its log to stdout as JSON lines, for a container's collector.
       await vi.waitFor(() => expect(stdout.split(/\r?\n/u).filter(Boolean).map(line => JSON.parse(line) as { message: string }))
         .toContainEqual(expect.objectContaining({ level: 'info', message: 'Runtime daemon ready.' })));
-      const runtime = await connectKodaXRuntime({
-        homeDir,
-        autoStart: false,
-        requirements: { daemonManagement: 1 },
-      });
+      const client = await connectRunningHost(homeDir, 'a2a-home-inspector');
       try {
-        await expect(runtime.daemon.inspect()).resolves.toMatchObject({
+        await expect(client.request('host.get')).resolves.toMatchObject({
           integrations: {
             state: 'degraded',
             domains: expect.arrayContaining([
@@ -373,7 +368,8 @@ describe('daemon CLI smoke', () => {
           },
         });
       } finally {
-        await runtime.close();
+        client.close();
+        await client.closed;
       }
       expect(stderr).toMatch(/Integration configuration is invalid/i);
       const stop = await runDaemonCommand([
@@ -476,9 +472,17 @@ describe('daemon CLI smoke', () => {
 
       await new Promise((resolve) => setTimeout(resolve, 500));
       const servingPid = JSON.parse(fs.readFileSync(paths.stateFile, 'utf8')) as { pid: number };
-      await expect(ensureKodaXRuntime({ homeDir, daemonOrphanExitMs: 150 }))
-        .rejects.toThrow(/retained/);
+      // A client that wants an idle-exit Host attaches to the serving one, which tells it that serving keeps it up.
+      const idleClient = await ensureKodaXHostClient({
+        client: { name: 'hosted-a2a-idle-client', version: '1.0.0' }, homeDir, exitWhenIdle: true,
+      });
+      expect(idleClient.handshake.retention).toBe('service');
+      idleClient.close();
+      await idleClient.closed;
+      // Past the 150 ms orphan exit: serving, not a client, keeps the Host alive.
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect((JSON.parse(fs.readFileSync(paths.stateFile, 'utf8')) as { pid: number }).pid).toBe(servingPid.pid);
+      expect(isRuntimeDaemonPidAlive(servingPid.pid)).toBe(true);
       const card = await fetch(`${baseUrl}/.well-known/agent-card.json`);
       expect(card.status).toBe(200);
       const cardBody = await card.json() as { readonly name: string };
@@ -699,17 +703,16 @@ describe('daemon CLI smoke', () => {
       'utf8',
     );
     const probeScript = `
-      const { createKodaXRuntime } = await import('./src/sdk-runtime.ts');
-      const runtime = await createKodaXRuntime({
-        mode: 'daemon',
+      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      const client = await ensureKodaXHostClient({
+        client: { name: 'sdk-auto-start-probe', version: '1.0.0' },
         homeDir: process.argv[1],
-        autoStartDaemon: true,
-        defaultProvider: 'mock-provider',
       });
-      const extensions = await runtime.catalog.extensions();
-      const identity = runtime.identity;
-      await runtime.close();
-      console.log(JSON.stringify({ callerPid: process.pid, identity, extensions }));
+      const extensions = await client.call('extension.list', {});
+      const runtimeId = client.handshake.host.id;
+      client.close();
+      await client.closed;
+      process.stdout.write(JSON.stringify({ callerPid: process.pid, runtimeId, extensions }) + '\\n');
     `;
     const probe = JSON.parse(await runNodeProcess([
       '--import',
@@ -721,13 +724,14 @@ describe('daemon CLI smoke', () => {
       profile,
     ])) as {
       callerPid: number;
-      identity: { runtimeId: string };
+      runtimeId: string;
       extensions: { active: boolean; extensions: Array<{ path: string }> };
     };
     const paths = resolveRuntimeDaemonPaths(homeDir, profile);
-    const state = JSON.parse(fs.readFileSync(paths.stateFile, 'utf8')) as { pid: number };
+    const state = JSON.parse(fs.readFileSync(paths.stateFile, 'utf8')) as { pid: number; runtimeId: string };
 
     expect(state.pid).not.toBe(probe.callerPid);
+    expect(state.runtimeId).toBe(probe.runtimeId);
     expect(probe.extensions).toMatchObject({
       active: true,
       extensions: [expect.objectContaining({ path: extensionPath })],
@@ -745,27 +749,28 @@ describe('daemon CLI smoke', () => {
   it('retains an existing idle-exit Host when daemon start explicitly makes it persistent', async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-daemon-retain-'));
     tempRoots.push(homeDir);
-    const profile = RUNTIME_HOST_SLOT;
-    let delayedAttach = false;
-    const runtime = await ensureKodaXRuntime({ homeDir, daemonOrphanExitMs: CONNECTED_HOST_IDLE_FIXTURE_MS,
-      onStartupProgress: progress => {
-        if (progress.stage === 'connecting' && !delayedAttach) {
-          delayedAttach = true;
-          // Deschedule only this caller while the independent Host runs.
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
-        }
-      },
-    });
-    expect(delayedAttach).toBe(true);
+    const client = await startIdleExitHost(homeDir, 'retain-first-client', { delayAttachMs: 500 });
+    const runtimeId = client.handshake.host.id;
     try {
       const started = await runDaemonCommand(['start', '--home', homeDir, '--json']);
-      expect(started).toMatchObject({ started: false, reason: 'already_running', state: { runtimeId: runtime.identity.runtimeId } });
-    } finally { await runtime.close(); }
-    await expect(ensureKodaXRuntime({ homeDir, daemonOrphanExitMs: CONNECTED_HOST_IDLE_FIXTURE_MS }))
-      .rejects.toThrow(/retained/);
+      expect(started).toMatchObject({ started: false, reason: 'already_running', state: { runtimeId } });
+    } finally {
+      client.close();
+      await client.closed;
+    }
+    // A later client that wants an idle-exit Host attaches to the retained one and is told so.
+    const idleClient = await ensureKodaXHostClient({
+      client: { name: 'retain-idle-client', version: '1.0.0' }, homeDir, exitWhenIdle: true,
+    });
+    try {
+      expect(idleClient.handshake).toMatchObject({ host: { id: runtimeId }, retention: 'explicit' });
+    } finally {
+      idleClient.close();
+      await idleClient.closed;
+    }
     await new Promise((resolve) => setTimeout(resolve, CONNECTED_HOST_IDLE_FIXTURE_MS + 500));
     const status = await runDaemonCommand(['status', '--home', homeDir, '--json']);
-    expect(status).toMatchObject({ health: 'ready', state: { runtimeId: runtime.identity.runtimeId } });
+    expect(status).toMatchObject({ health: 'ready', state: { runtimeId } });
   }, 90_000);
 
   it('acts on the legacy-slot Host that owns Session storage (Issues 406, 407)', async () => {
@@ -776,9 +781,14 @@ describe('daemon CLI smoke', () => {
       const started = await runDaemonCommand(['start', '--home', homeDir, '--json']);
       expect(started).toMatchObject({ started: false, reason: 'already_running',
         state: { runtimeId: legacy.runtimeId, profile: 'coder', status: 'ready' } });
-      const passive = await connectKodaXRuntime({ homeDir });
-      try { expect(passive.identity).toMatchObject({ runtimeId: legacy.runtimeId, profile: 'coder' }); }
-      finally { await passive.close(); }
+      const passive = await ensureKodaXHostClient({ client: { name: 'legacy-slot-client', version: '1.0.0' }, homeDir });
+      try {
+        expect(passive.handshake.host.id).toBe(legacy.runtimeId);
+        await expect(passive.call('host.get', {})).resolves.toMatchObject({ host: { id: legacy.runtimeId, profile: 'coder' } });
+      } finally {
+        passive.close();
+        await passive.closed;
+      }
       expect(await runDaemonCommand(['status', '--home', homeDir, '--json']))
         .toMatchObject({ profile: 'coder', health: 'ready', state: { runtimeId: legacy.runtimeId } });
       expect(await runDaemonCommand(['logs', '--home', homeDir, '--json'])).toMatchObject({ profile: 'coder' });
@@ -791,20 +801,13 @@ describe('daemon CLI smoke', () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-daemon-orphan-smoke-'));
     tempRoots.push(homeDir);
     const profile = RUNTIME_HOST_SLOT;
-    const runtime = await createKodaXRuntime({
-      mode: 'daemon',
-      homeDir,
-      autoStartDaemon: true,
-      daemonOrphanExitMs: CONNECTED_HOST_IDLE_FIXTURE_MS,
-      clientInfo: {
-        name: 'kodax-space',
-        instanceId: `space_${process.pid}`,
-      },
-    });
+    // The launcher's exitWhenIdle waits 30 s; the same Host idle exit is observed here with a short window.
+    const client = await startIdleExitHost(homeDir, 'kodax-space');
     const paths = resolveRuntimeDaemonPaths(homeDir, profile);
     const state = JSON.parse(fs.readFileSync(paths.stateFile, 'utf8')) as { pid: number };
 
-    await runtime.close();
+    client.close();
+    await client.closed;
     await waitForDaemonState(profile, homeDir, false, 10_000);
     await waitForDaemonPidExit(state.pid, 10_000);
 
@@ -848,15 +851,14 @@ describe('daemon CLI smoke', () => {
     tempRoots.push(homeDir);
     const profile = RUNTIME_HOST_SLOT;
     const probeScript = `
-      const { createKodaXRuntime } = await import('./src/sdk-runtime.ts');
-      const runtime = await createKodaXRuntime({
-        mode: 'daemon',
+      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      const client = await ensureKodaXHostClient({
+        client: { name: 'race-probe', version: '1.0.0', instanceId: 'probe-' + process.pid },
         homeDir: process.argv[1],
-        autoStartDaemon: true,
-        clientInfo: { name: 'race-probe', instanceId: 'probe-' + process.pid },
       });
-      console.log(JSON.stringify({ runtimeId: runtime.identity.runtimeId }));
-      await runtime.close();
+      process.stdout.write(JSON.stringify({ runtimeId: client.handshake.host.id }) + '\\n');
+      client.close();
+      await client.closed;
     `;
 
     const [first, second] = await Promise.all([
@@ -880,13 +882,12 @@ describe('daemon CLI smoke', () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-daemon-management-smoke-'));
     tempRoots.push(homeDir);
     const profile = RUNTIME_HOST_SLOT;
-    const first = await ensureKodaXRuntime({
-      homeDir,
-      clientInfo: { name: 'management-parent', instanceId: 'management-parent' },
-      requirements: { daemonManagement: 1 },
-    });
-    await expect(first.status.preflight()).resolves.toMatchObject({
-      clientCount: 1,
+    // Launched links do not reconnect, so a Host this test stops stays stopped.
+    const first = (await launchLocalHost({
+      client: { name: 'management-parent', version: '1.0.0', instanceId: 'management-parent' }, homeDir,
+    })).rpc;
+    await expect(first.request('host.preflight')).resolves.toMatchObject({
+      clients: [expect.objectContaining({ name: 'management-parent' })],
       blockers: [],
       canStop: true,
     });
@@ -895,32 +896,36 @@ describe('daemon CLI smoke', () => {
     const releaseFile = path.join(homeDir, 'child-release');
     const childScript = `
       const fs = await import('node:fs');
-      const { connectKodaXRuntime } = await import('./src/sdk-runtime.ts');
-      const runtime = await connectKodaXRuntime({
-        homeDir: process.argv[1], autoStart: false,
-        clientInfo: { name: 'management-child', instanceId: 'management-child' },
-        requirements: { daemonManagement: 1 },
+      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      const client = await ensureKodaXHostClient({
+        client: { name: 'management-child', version: '1.0.0', instanceId: 'management-child' },
+        homeDir: process.argv[1],
       });
       fs.writeFileSync(process.argv[3], 'ready', 'utf8');
       while (!fs.existsSync(process.argv[4])) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      await runtime.close();
-      process.stdout.write(JSON.stringify({ runtimeId: runtime.identity.runtimeId }) + '\\n');
+      client.close();
+      await client.closed;
+      process.stdout.write(JSON.stringify({ runtimeId: client.handshake.host.id }) + '\\n');
     `;
     const child = runSdkProbe(childScript, homeDir, profile, readyFile, releaseFile);
     try {
       await waitForFile(readyFile);
-      await expect(first.status.preflight()).resolves.toMatchObject({
-        clientCount: 2,
+      await expect(first.request('host.preflight')).resolves.toMatchObject({
+        clients: expect.arrayContaining([
+          expect.objectContaining({ name: 'management-parent' }),
+          expect.objectContaining({ name: 'management-child' }),
+        ]),
         blockers: ['connected_clients'],
         canStop: false,
       });
-      await expect(first.daemon.shutdown()).rejects.toMatchObject({ code: 'busy' });
+      await expect(first.request('host.stop', { requestId: createRequestId() }))
+        .rejects.toMatchObject({ kodaxCode: 'conflict' });
     } finally {
       fs.writeFileSync(releaseFile, 'release', 'utf8');
     }
-    await child;
+    await expect(child).resolves.toEqual({ runtimeId: first.handshake.host.id });
     await waitForDaemonClientCount(first, 1);
     const firstDaemonPid = readDaemonPid(homeDir, profile);
     const firstSupervisorPid = process.platform === 'win32'
@@ -928,8 +933,9 @@ describe('daemon CLI smoke', () => {
       : undefined;
     // FEATURE_298 T25 — the retired rollbackToInline exit protocol is gone;
     // the real idle shutdown stops the daemon without touching owner mode.
-    await expect(first.daemon.shutdown()).resolves.toMatchObject({ accepted: true });
-    await first.close();
+    await expect(first.request('host.stop', { requestId: createRequestId() })).resolves.toEqual({});
+    first.close();
+    await first.closed;
     await waitForDaemonState(profile, homeDir, false);
     await waitForDaemonPidExit(firstDaemonPid, 10_000);
     if (firstSupervisorPid !== undefined) {
@@ -941,46 +947,38 @@ describe('daemon CLI smoke', () => {
       owner: null,
     });
 
-    expect(() => acquireKodaXInlineOwner({ homeDir, profile, enableRollback: true })).toThrow(/retired/);
-    expect(enableKodaXDaemonOwner({ homeDir, profile })).toMatchObject({ mode: 'daemon', revision: 1 });
-
-    const second = await ensureKodaXRuntime({
-      homeDir,
-      clientInfo: { name: 'management-second', instanceId: 'management-second' },
-      requirements: { daemonManagement: 1 },
+    const second = (await launchLocalHost({
+      client: { name: 'management-second', version: '1.0.0', instanceId: 'management-second' }, homeDir,
     }).catch((error: unknown) => {
       throw new AggregateError(
         [error],
         `Second ownership daemon bootstrap failed: ${readDaemonBootstrapLog(homeDir, profile)}`,
       );
-    });
+    })).rpc;
     const secondDaemonPid = readDaemonPid(homeDir, profile);
     const secondSupervisorPid = process.platform === 'win32'
       ? readDaemonSupervisorPid(homeDir, profile)
       : undefined;
-    await second.daemon.shutdown();
-    await second.close();
+    await second.request('host.stop', { requestId: createRequestId() });
+    second.close();
+    await second.closed;
     await waitForDaemonState(profile, homeDir, false);
     await waitForDaemonPidExit(secondDaemonPid, 10_000);
     if (secondSupervisorPid !== undefined) {
       await waitForDaemonPidExit(secondSupervisorPid, 10_000);
     }
 
-    expect(() => acquireKodaXInlineOwner({ homeDir, profile, enableRollback: true })).toThrow(/retired/);
-    expect(enableKodaXDaemonOwner({ homeDir, profile })).toMatchObject({ mode: 'daemon', revision: 1 });
-
-    const third = await ensureKodaXRuntime({
-      homeDir,
-      clientInfo: { name: 'management-third', instanceId: 'management-third' },
-      requirements: { daemonManagement: 1 },
+    const third = await ensureKodaXHostClient({
+      client: { name: 'management-third', version: '1.0.0', instanceId: 'management-third' }, homeDir,
     });
     expect(getKodaXRuntimeOwnerState({ homeDir })).toMatchObject({
       policy: { mode: 'daemon', revision: 1 },
       ownerStatus: 'owned',
-      owner: { runtimeId: third.identity.runtimeId, kind: 'daemon' },
+      owner: { runtimeId: third.handshake.host.id, kind: 'daemon' },
     });
-    await expect(third.status.preflight()).resolves.toMatchObject({ clientCount: 1 });
-    await third.close();
+    expect((await third.call('host.preflight', {})).clients).toHaveLength(1);
+    third.close();
+    await third.closed;
     await expect(runDaemonCommand([
       'status', '--home', homeDir, '--json',
     ])).resolves.toMatchObject({ health: 'ready' });
@@ -990,40 +988,31 @@ describe('daemon CLI smoke', () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-daemon-inventory-smoke-'));
     tempRoots.push(homeDir);
     const profile = RUNTIME_HOST_SLOT;
-    const parent = await ensureKodaXRuntime({
-      homeDir,
-      clientInfo: {
-        name: 'inventory-parent',
-        instanceId: 'inventory-parent',
-        clientType: 'diagnostic',
-      },
-      requirements: { daemonClientInventory: 1 },
-    });
+    const parent = (await launchLocalHost({
+      client: { name: 'inventory-parent', version: '1.0.0', instanceId: 'inventory-parent' }, homeDir,
+    })).rpc;
     const readyFile = path.join(homeDir, 'killed-client-ready');
     const reconnectInstance = {
       instanceId: 'inventory-reconnect-instance',
       instanceSecret: 'kodax-daemon-smoke-reconnect-instance-secret',
     };
-    const reconnectPrincipal = runtimeClientPrincipal(
-      reconnectInstance.instanceId,
-      reconnectInstance.instanceSecret,
-    );
     const killedClientScript = `
       const fs = await import('node:fs');
-      const { connectKodaXRuntime } = await import('./src/sdk-runtime.ts');
-      await connectKodaXRuntime({
-        homeDir: process.argv[1], autoStart: false,
-        clientInfo: {
-          name: 'inventory-killed-client',
+      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      await ensureKodaXHostClient({
+        client: {
+          name: 'inventory-killed-client', version: '1.0.0',
           instanceId: 'inventory-reconnect-instance',
           instanceSecret: 'kodax-daemon-smoke-reconnect-instance-secret',
-          clientType: 'automation',
         },
-        requirements: { daemonClientInventory: 1 },
+        homeDir: process.argv[1],
       });
       fs.writeFileSync(process.argv[3], 'ready', 'utf8');
       setInterval(() => {}, 1000);
     `;
+    const clientNames = async (): Promise<Array<string | undefined>> => (
+      await parent.request('host.preflight') as { readonly clients: ReadonlyArray<{ readonly name?: string }> }
+    ).clients.map(client => client.name);
     const killedClient = spawn(process.execPath, [
       '--import',
       'tsx',
@@ -1045,56 +1034,29 @@ describe('daemon CLI smoke', () => {
     try {
       await waitForFile(readyFile);
       await waitForDaemonClientCount(parent, 2);
-      const beforeKill = await parent.status.preflight();
-      const killedEntry = beforeKill.clients?.find(
-        (client) => client.name === 'inventory-killed-client',
-      );
-      expect(killedEntry).toMatchObject({
-        principalId: reconnectPrincipal,
-        clientType: 'automation',
-      });
-      if (killedEntry === undefined) throw new Error('Killed client inventory entry is missing.');
+      expect((await clientNames()).sort()).toEqual(['inventory-killed-client', 'inventory-parent']);
 
       await killChildProcessTree(killedClient, { forceMs: 2_000, taskkillMs: 5_000 });
       await waitForDaemonClientCount(parent, 1);
-      expect((await parent.status.preflight()).clients).not.toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ daemonConnectionId: killedEntry.daemonConnectionId }),
-        ]),
-      );
+      expect(await clientNames()).toEqual(['inventory-parent']);
 
-        const reconnected = await connectKodaXRuntime({
-          homeDir,
-          autoStart: false,
-          clientInfo: {
-            name: 'inventory-reconnected-client',
-            instanceId: reconnectInstance.instanceId,
-            instanceSecret: reconnectInstance.instanceSecret,
-            clientType: 'automation',
-          },
-          requirements: { daemonClientInventory: 1 },
-        });
-        try {
-          const afterReconnect = await parent.status.preflight();
-          const reconnectEntries = afterReconnect.clients?.filter(
-            (client) => client.principalId === reconnectPrincipal,
-          );
-        expect(reconnectEntries).toHaveLength(1);
-        expect(reconnectEntries?.[0]).toMatchObject({
-          name: 'inventory-reconnected-client',
-          clientType: 'automation',
-        });
-        expect(reconnectEntries?.[0]?.daemonConnectionId)
-          .not.toBe(killedEntry.daemonConnectionId);
+      // The same instance comes back on a new connection: one entry, none left from the killed one.
+      const reconnected = await ensureKodaXHostClient({
+        client: { name: 'inventory-reconnected-client', version: '1.0.0', ...reconnectInstance }, homeDir,
+      });
+      try {
+        expect((await clientNames()).sort()).toEqual(['inventory-parent', 'inventory-reconnected-client']);
       } finally {
-        await reconnected.close();
+        reconnected.close();
+        await reconnected.closed;
       }
       await waitForDaemonClientCount(parent, 1);
     } finally {
       if (killedClient.exitCode === null && killedClient.signalCode === null) {
         await killChildProcessTree(killedClient, { forceMs: 2_000, taskkillMs: 5_000 });
       }
-      await parent.close();
+      parent.close();
+      await parent.closed;
     }
   }, 120_000);
 
@@ -1116,6 +1078,24 @@ describe('daemon CLI smoke', () => {
         [mcpFixture.serverId]: { ...mcpServer, cwd: applicationDir },
       },
     }), 'utf8');
+    // A provider the catalog knows, whose key only the client's credential lease supplies.
+    const providerAuthorizations: Array<string | undefined> = [];
+    const providerServer = await startOpenAiTextProvider(providerAuthorizations);
+    onTestFinished(() => new Promise<void>((resolve, reject) => {
+      providerServer.closeAllConnections();
+      providerServer.close(error => error ? reject(error) : resolve());
+    }));
+    const providerAddress = providerServer.address();
+    if (providerAddress === null || typeof providerAddress === 'string') throw new Error('Provider address unavailable.');
+    fs.writeFileSync(path.join(homeDir, '.kodax', 'config.json'), JSON.stringify({
+      customProviders: [{
+        name: 'space-provider',
+        protocol: 'openai',
+        baseUrl: `http://127.0.0.1:${providerAddress.port}/v1`,
+        apiKeyEnv: 'KODAX_DAEMON_SMOKE_UNSET_KEY',
+        model: 'space-model',
+      }],
+    }), 'utf8');
     await runDaemonCommand([
       'start', '--home', homeDir,
       '--provider', 'mock-provider', '--timeout-ms', '30000', '--json',
@@ -1128,79 +1108,92 @@ describe('daemon CLI smoke', () => {
     );
 
     const spaceScript = `
-      const { createKodaXRuntime } = await import('./src/sdk-runtime.ts');
-      const runtime = await createKodaXRuntime({
-        mode: 'daemon', homeDir: process.argv[1],
-        autoStartDaemon: false,
-        clientInfo: { name: 'space-smoke', instanceId: 'space-smoke-1' },
+      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      const { createRequestId } = await import('./src/host-protocol/host-client.ts');
+      const client = await ensureKodaXHostClient({
+        client: { name: 'space-smoke', version: '1.0.0', instanceId: 'space-smoke-1' },
+        homeDir: process.argv[1],
       });
-      const session = await runtime.sessions.create({ sessionId: 'shared-session', title: 'Shared' });
-      const settings = await runtime.sessions.getSettingsVersioned(session.id);
-      await runtime.sessions.updateSettingsVersioned(session.id, { model: 'space-model' }, {
-        expectedRevision: settings.revision,
+      const { session } = await client.call('session.create', {
+        requestId: createRequestId(), title: 'Shared', projectRoot: process.argv[3],
+      });
+      const settings = await client.call('session.settings.get', { sessionId: session.id });
+      const updated = await client.call('session.settings.update', {
+        requestId: createRequestId(), sessionId: session.id,
+        patch: { provider: 'space-provider', model: 'space-model' }, ifRevision: settings.revision,
       });
       let brokerCalls = 0;
-      const credential = await runtime.credentials.register({ providers: ['mock-provider'] }, async (request) => {
+      client.answerLeaseRequests(async (request) => {
         brokerCalls += 1;
-        if (request.sessionId !== session.id || request.provider !== 'mock-provider') throw new Error('scope mismatch');
+        if (request.sessionId !== session.id || request.provider !== 'space-provider') throw new Error('scope mismatch');
         return 'SPACE_SMOKE_SECRET_DO_NOT_PERSIST';
       });
-      const hostTools = await runtime.hostTools.register([{
-        name: 'space_artifact_create',
-        description: 'Create a Space artifact',
-        inputSchema: { type: 'object' },
-        sideEffect: 'non_idempotent',
-      }], { space_artifact_create: async () => ({ content: 'artifact-created' }) });
-      let runError;
-      try {
-        const run = await runtime.runs.start({
-          sessionId: session.id,
-          prompt: 'credential smoke',
-          options: { provider: 'mock-provider' },
-          credential: { leaseId: credential.id, provider: 'mock-provider' },
-          hostTools: { leaseId: hostTools.id },
-        });
-        await run.result;
-      } catch (error) {
-        runError = error instanceof Error ? error.message : String(error);
-      }
-      console.log(JSON.stringify({ brokerCalls, runError, runtimeId: runtime.identity.runtimeId }));
-      await runtime.close();
+      client.answerToolCalls(async () => ({ content: 'artifact-created' }));
+      const credential = await client.call('lease.register', {
+        requestId: createRequestId(), kind: 'credential', providers: ['space-provider'],
+      });
+      const hostTools = await client.call('lease.register', {
+        requestId: createRequestId(), kind: 'host_tool',
+        tools: [{
+          name: 'space_artifact_create',
+          description: 'Create a Space artifact',
+          inputSchema: { type: 'object' },
+          sideEffect: 'non_idempotent',
+        }],
+      });
+      const { input } = await client.call('input.submit', {
+        requestId: createRequestId(), sessionId: session.id, text: 'credential smoke',
+        leases: { credential: credential.lease.id, hostTools: hostTools.lease.id },
+      });
+      const { run } = await client.call('run.wait', { runId: input.runId });
+      process.stdout.write(JSON.stringify({
+        brokerCalls, outcome: run.outcome, runtimeId: client.handshake.host.id,
+        sessionId: session.id, revision: updated.revision,
+      }) + '\\n');
+      client.close();
+      await client.closed;
     `;
-    const space = await runSdkProbe(spaceScript, homeDir, profile) as {
+    const space = await runSdkProbe(spaceScript, homeDir, profile, applicationDir) as {
       brokerCalls: number;
       runtimeId: string;
-      runError?: string;
+      sessionId: string;
+      revision: string;
+      outcome?: { status: string };
     };
-    expect(space.brokerCalls).toBe(1);
+    expect(space.brokerCalls, JSON.stringify(space.outcome)).toBe(1);
+    expect(space.outcome).toMatchObject({ status: 'completed' });
+    // The model call carried the brokered key, which no file or environment variable supplies.
+    expect(providerAuthorizations).toContain('Bearer SPACE_SMOKE_SECRET_DO_NOT_PERSIST');
 
     const observerScript = `
-      const { createKodaXRuntime } = await import('./src/sdk-runtime.ts');
-      const runtime = await createKodaXRuntime({
-        mode: 'daemon', homeDir: process.argv[1],
-        autoStartDaemon: false,
-        clientInfo: { name: 'observer-smoke', instanceId: 'observer-smoke-1' },
+      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      const client = await ensureKodaXHostClient({
+        client: { name: 'observer-smoke', version: '1.0.0', instanceId: 'observer-smoke-1' },
+        homeDir: process.argv[1],
       });
-      const observation = await runtime.sessions.observe('shared-session', () => {});
-      console.log(JSON.stringify({
-        runtimeId: runtime.identity.runtimeId,
-        sessionId: observation.snapshot.session.id,
-        settings: observation.snapshot.settings,
-        terminalRuns: observation.snapshot.runs.map((run) => run.runId + ':' + run.phase),
-      }));
-      observation.close();
-      await runtime.close();
+      const sessionId = process.argv[3];
+      const { session } = await client.call('session.get', { sessionId });
+      const settings = await client.call('session.settings.get', { sessionId });
+      const runs = await client.call('run.list', { sessionId });
+      process.stdout.write(JSON.stringify({
+        runtimeId: client.handshake.host.id,
+        sessionId: session.id,
+        settings: { revision: settings.revision, model: settings.settings.model },
+        terminalRuns: runs.items.map((run) => run.id + ':' + (run.outcome ? run.outcome.status : run.phase)),
+      }) + '\\n');
+      client.close();
+      await client.closed;
     `;
-    const observer = await runSdkProbe(observerScript, homeDir, profile) as {
+    const observer = await runSdkProbe(observerScript, homeDir, profile, space.sessionId) as {
       runtimeId: string;
       sessionId: string;
-      settings: { revision: number; value: { model: string } };
+      settings: { revision: string; model: string };
       terminalRuns: string[];
     };
     expect(observer).toMatchObject({
       runtimeId: space.runtimeId,
-      sessionId: 'shared-session',
-      settings: { revision: 1, value: { model: 'space-model' } },
+      sessionId: space.sessionId,
+      settings: { revision: space.revision, model: 'space-model' },
     });
     expect(new Set(observer.terminalRuns).size).toBe(observer.terminalRuns.length);
     expect(observer.terminalRuns.length).toBe(1);
@@ -1236,23 +1229,28 @@ describe('daemon CLI smoke', () => {
     ]);
 
     const registerScript = `
-      const { createKodaXRuntime } = await import('./src/sdk-runtime.ts');
-      const runtime = await createKodaXRuntime({
-        mode: 'daemon', homeDir: process.argv[1],
-        autoStartDaemon: false,
-        clientInfo: {
-          name: 'space-resume-smoke',
+      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      const { createRequestId } = await import('./src/host-protocol/host-client.ts');
+      const client = await ensureKodaXHostClient({
+        client: {
+          name: 'space-resume-smoke', version: '1.0.0',
           instanceId: 'space-resume-installation',
           instanceSecret: process.argv[3],
         },
+        homeDir: process.argv[1],
       });
-      const credential = await runtime.credentials.register({ providers: ['mock-provider'] }, async () => 'secret');
-      const hostTools = await runtime.hostTools.register([{
-        name: 'space_control', description: 'Control Space',
-        inputSchema: { type: 'object' }, sideEffect: 'non_idempotent',
-      }], { space_control: async () => ({ content: 'done' }) });
-      process.stdout.write(JSON.stringify({ credentialId: credential.id, hostToolId: hostTools.id }) + '\\n');
-      await runtime.close();
+      client.answerLeaseRequests(async () => 'secret');
+      client.answerToolCalls(async () => ({ content: 'done' }));
+      const credential = await client.call('lease.register', {
+        requestId: createRequestId(), kind: 'credential', providers: ['mock-provider'],
+      });
+      const hostTools = await client.call('lease.register', {
+        requestId: createRequestId(), kind: 'host_tool',
+        tools: [{ name: 'space_control', description: 'Control Space', inputSchema: { type: 'object' }, sideEffect: 'non_idempotent' }],
+      });
+      process.stdout.write(JSON.stringify({ credentialId: credential.lease.id, hostToolId: hostTools.lease.id }) + '\\n');
+      client.close();
+      await client.closed;
     `;
     const registered = await runSdkProbe(
       registerScript,
@@ -1262,22 +1260,22 @@ describe('daemon CLI smoke', () => {
     ) as { readonly credentialId: string; readonly hostToolId: string };
 
     const resumeScript = `
-      const { createKodaXRuntime } = await import('./src/sdk-runtime.ts');
-      const runtime = await createKodaXRuntime({
-        mode: 'daemon', homeDir: process.argv[1],
-        autoStartDaemon: false,
-        clientInfo: {
-          name: 'space-resume-smoke',
+      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      const client = await ensureKodaXHostClient({
+        client: {
+          name: 'space-resume-smoke', version: '1.0.0',
           instanceId: 'space-resume-installation',
           instanceSecret: process.argv[3],
         },
+        homeDir: process.argv[1],
       });
-      const credential = await runtime.credentials.resume(process.argv[4], async () => 'secret');
-      const hostTools = await runtime.hostTools.resume(process.argv[5], {
-        space_control: async () => ({ content: 'done' }),
-      });
+      client.answerLeaseRequests(async () => 'secret');
+      client.answerToolCalls(async () => ({ content: 'done' }));
+      const credential = (await client.call('lease.resume', { kind: 'credential', leaseId: process.argv[4] })).lease;
+      const hostTools = (await client.call('lease.resume', { kind: 'host_tool', leaseId: process.argv[5] })).lease;
       process.stdout.write(JSON.stringify({ credential, hostTools }) + '\\n');
-      await runtime.close();
+      client.close();
+      await client.closed;
     `;
     await expect(runSdkProbe(
       resumeScript,
@@ -1287,8 +1285,8 @@ describe('daemon CLI smoke', () => {
       registered.credentialId,
       registered.hostToolId,
     )).resolves.toMatchObject({
-      credential: { id: registered.credentialId, providers: ['mock-provider'] },
-      hostTools: { id: registered.hostToolId },
+      credential: { id: registered.credentialId, kind: 'credential', providers: ['mock-provider'] },
+      hostTools: { id: registered.hostToolId, kind: 'host_tool', tools: [expect.objectContaining({ name: 'space_control' })] },
     });
   }, 120_000);
 
@@ -1367,24 +1365,17 @@ describe('daemon CLI smoke', () => {
     expect(String(logs.logFile)).toContain(path.join('.kodax', 'runtime', 'daemon', profile, 'daemon.log'));
     await expect(runDaemonCommand(['logs', '--home', homeDir, '--follow', '--json'])).rejects.toThrow(/leave out --json/);
 
-    const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const { defaultRuntimeDaemonEndpoint } = await import('./runtime-daemon/transport.js');
-    const runtime = await createKodaXRuntime({
-      mode: 'daemon',
-      homeDir,
-      daemonEndpoint: defaultRuntimeDaemonEndpoint(profile, homeDir),
-      autoStartDaemon: false,
-    });
+    const configClient = await connectRunningHost(homeDir, 'daemon-home-config');
     try {
-      await expect(runtime.config.patch({
-        provider: 'mock-provider',
-        model: 'daemon-home-model',
+      await expect(configClient.request('config.update', {
+        requestId: createRequestId(),
+        patch: { provider: 'mock-provider', model: 'daemon-home-model' },
       })).resolves.toMatchObject({
-        provider: 'mock-provider',
-        model: 'daemon-home-model',
+        config: { provider: 'mock-provider', model: 'daemon-home-model' },
       });
     } finally {
-      await runtime.close();
+      configClient.close();
+      await configClient.closed;
     }
     const configFile = path.join(homeDir, '.kodax', 'config.json');
     expect(JSON.parse(fs.readFileSync(configFile, 'utf8'))).toMatchObject({
@@ -1503,11 +1494,12 @@ describe('daemon CLI smoke', () => {
     tempRoots.push(homeDir);
     const profile = RUNTIME_HOST_SLOT;
     const parentScript = `
-      const { createKodaXRuntime } = await import('./src/sdk-runtime.ts');
+      const { launchLocalHost } = await import('./src/host-launcher.ts');
       const { readRuntimeDaemonState, resolveRuntimeDaemonPaths } = await import('./src/runtime-daemon/state.ts');
       process.env.KODAX_INTERNAL_DAEMON_TEST_PARENT_PID = String(process.pid);
-      await createKodaXRuntime({
-        mode: 'daemon', homeDir: process.argv[1],        defaultProvider: 'mock-provider',
+      await launchLocalHost({
+        client: { name: 'watched-parent', version: '1.0.0', instanceId: 'watched-parent-' + process.pid },
+        homeDir: process.argv[1], defaultProvider: 'mock-provider',
       });
       const state = readRuntimeDaemonState(resolveRuntimeDaemonPaths(process.argv[1], process.argv[2]));
       if (!state) throw new Error('daemon did not publish state');
@@ -2033,17 +2025,76 @@ async function waitForFile(file: string): Promise<void> {
   throw new Error(`Timed out waiting for process marker: ${file}`);
 }
 
-async function waitForDaemonClientCount(
-  runtime: Pick<KodaXDaemonRuntime, 'status'>,
-  expected: number,
-): Promise<void> {
+async function waitForDaemonClientCount(client: HostRpcClient, expected: number): Promise<void> {
   const deadline = Date.now() + 30_000;
   while (Date.now() <= deadline) {
-    const preflight = await runtime.status.preflight();
-    if (preflight.clientCount === expected) return;
+    const preflight = await client.request('host.preflight') as { readonly clients: readonly unknown[] };
+    if (preflight.clients.length === expected) return;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error(`Timed out waiting for daemon client count ${expected}.`);
+}
+
+/** An OpenAI-compatible provider that answers every chat completion with one text reply and keeps each request's authorization. */
+async function startOpenAiTextProvider(authorizations: Array<string | undefined>): Promise<ReturnType<typeof createServer>> {
+  const frame = (delta: unknown, finishReason: string | null): string => `data: ${JSON.stringify({
+    id: 'chatcmpl-daemon-smoke', object: 'chat.completion.chunk', created: 1, model: 'space-model',
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+  })}\n\n`;
+  const server = createServer((request, response) => {
+    if (!request.url?.includes('/chat/completions')) {
+      response.writeHead(404).end();
+      return;
+    }
+    authorizations.push(request.headers.authorization);
+    request.resume();
+    request.on('end', () => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.end(`${frame({ role: 'assistant', content: 'Credential smoke done.' }, null)}${frame({}, 'stop')}data: [DONE]\n\n`);
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return server;
+}
+
+/** A v2 client of the Host already running for `homeDir`; it never starts or reconnects one. */
+async function connectRunningHost(homeDir: string, name: string): Promise<HostRpcClient> {
+  const paths = resolveRuntimeDaemonPaths(homeDir, RUNTIME_HOST_SLOT);
+  const state = readRuntimeDaemonState(paths);
+  const token = readRuntimeDaemonToken(paths);
+  if (state === undefined || token === undefined) throw new Error(`No running Host published its endpoint in ${homeDir}.`);
+  return connectHostRpc(dialRuntimeDaemonHostRpc(runtimeDaemonEndpointFromState(state)), {
+    client: { name, version: '1.0.0', instanceId: `${name}-${process.pid}` },
+    auth: { scheme: 'ipc', token },
+  });
+}
+
+/**
+ * Starts a real Host that exits CONNECTED_HOST_IDLE_FIXTURE_MS after its last
+ * client leaves, and connects one v2 client. The launcher's `exitWhenIdle`
+ * fixes that window at 30 s, so the tests start the Host process directly.
+ */
+async function startIdleExitHost(
+  homeDir: string,
+  name: string,
+  options: { readonly delayAttachMs?: number } = {},
+): Promise<HostRpcClient> {
+  const ensured = await ensureRuntimeDaemonProcess({
+    homeDir, profile: RUNTIME_HOST_SLOT, orphanExitMs: CONNECTED_HOST_IDLE_FIXTURE_MS, startupTimeoutMs: 30_000,
+  });
+  if (options.delayAttachMs !== undefined) {
+    // Deschedule only this caller while the independent Host runs.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, options.delayAttachMs);
+  }
+  const token = readRuntimeDaemonToken(ensured.paths);
+  if (token === undefined) throw new Error('The started Host published no local credential.');
+  return connectHostRpc(dialRuntimeDaemonHostRpc(ensured.endpoint), {
+    client: { name, version: '1.0.0', instanceId: `${name}-${process.pid}` },
+    auth: { scheme: 'ipc', token },
+  });
 }
 
 async function waitForDaemonState(

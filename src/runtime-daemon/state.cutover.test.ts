@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
-  acquireRuntimeInlineOwner,
   acquireRuntimeSessionStorageOwner,
   findRuntimeSessionStorageHost,
   prepareRuntimeDaemonOwner,
@@ -146,9 +145,6 @@ it('permanently retires an unowned inline profile and safely repeats startup', (
   expect(readRuntimeOwnerPolicy(paths)).toMatchObject({ mode: 'daemon', unified: true });
   prepareRuntimeDaemonOwner(paths, sessions);
   expect(fs.readFileSync(paths.ownerPolicyFile, 'utf8')).toBe(first);
-  expect(() => acquireRuntimeInlineOwner(paths, {
-    runtimeId: 'old-inline', pid: process.pid, createdAt: new Date().toISOString(), kind: 'inline',
-  }, true)).toThrow(/retired/i);
   expect(() => updateRuntimeOwnerPolicy(paths, 'inline', 2)).toThrow(/retired/i);
 });
 

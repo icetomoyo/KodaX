@@ -1,11 +1,27 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { connectKodaXClient } from '../src/sdk-client.js';
+import { connectHostRpc } from '../src/host-protocol/client.js';
+import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '../src/host-protocol/host-client.js';
+import { runtimeDaemonEndpointFromState } from '../src/runtime-daemon/lifecycle.js';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '../src/runtime-daemon/state.js';
+import { dialRuntimeDaemonHostRpc } from '../src/runtime-daemon/transport.js';
 import { createFetchHttpFixture } from './fetch-http-fixture.js';
+
+/** A v2 client of the independent fixture Host, as the owner on this machine. */
+function connectFixtureHost(homeDir: string, endpoint: string, name: string): Promise<KodaXHostClient<'local'>> {
+  const token = readRuntimeDaemonToken(resolveRuntimeDaemonPaths(homeDir));
+  if (token === undefined) throw new Error('The fixture Host published no token.');
+  return createKodaXHostClient<'local'>({
+    open: () => connectHostRpc(dialRuntimeDaemonHostRpc(runtimeDaemonEndpointFromState({ endpoint })), {
+      client: { name, version: '1.0.0', instanceId: `${name}-${randomUUID()}` }, auth: { scheme: 'ipc', token },
+    }),
+  });
+}
 
 it('describes a leased Host output schema on demand through an independent Host without executing it', async () => {
   const homeDir = await mkdtemp(join(tmpdir(), 'kodax-host-output-schema-'));
@@ -32,7 +48,7 @@ it('describes a leased Host output schema on demand through an independent Host 
     response.end(`data: ${JSON.stringify({ id: 'schema-fixture', choices: [{ index: 0, delta, finish_reason: step === 0 ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`);
   });
   let host: ChildProcess | undefined;
-  let client: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
+  let client: KodaXHostClient<'local'> | undefined;
   try {
     await mkdir(join(homeDir, '.kodax'), { recursive: true });
     await writeFile(join(homeDir, '.kodax', 'config.json'), JSON.stringify({ provider: 'schema-fixture', learning: { enabled: false },
@@ -48,18 +64,21 @@ it('describes a leased Host output schema on demand through an independent Host 
       once(host, 'exit').then(([code]) => { throw new Error(`Schema fixture Host exited before ready: ${String(code)}`); }),
     ]);
     expect(ready.pid).not.toBe(process.pid);
-    client = await connectKodaXClient({ homeDir, endpoint: ready.endpoint, async authorizeExecution(_request, services) {
-      const credential = await services.credentials.registerScoped({ providers: ['schema-fixture'] }, async () => 'fixture-only');
-      const lease = await services.hostTools.register([{ name: 'geometry.read-grid', description,
-        inputSchema: { type: 'object', properties: {} }, outputSchema, sideEffect: 'none' }], { 'geometry.read-grid': handler });
-      expect(lease.tools[0]?.outputSchema).toEqual(outputSchema);
-      capabilityId = `host:${lease.id}:geometry.read-grid`;
-      return { credential: { mode: 'scoped', leaseId: credential.id, providers: ['schema-fixture'] }, hostTools: { leaseId: lease.id }, profile: {} };
-    } });
-    const session = await client.sessions.create({ projectPath: homeDir });
-    await client.sessions.updateSettings(session.id, { workMode: 'script', permissionMode: 'full-access' });
-    const active = await client.inputs.submit({ sessionId: session.id, inputId: 'inspect-schema', text: 'Inspect the selected Host contract without executing it.' });
-    expect((await client.runs.await(active.runId!)).phase).toBe('completed');
+    client = await connectFixtureHost(homeDir, ready.endpoint, 'schema-client');
+    client.answerLeaseRequests(async () => 'fixture-only');
+    client.answerToolCalls(handler);
+    const { lease: credential } = await client.call('lease.register', { requestId: createRequestId(), kind: 'credential', providers: ['schema-fixture'] });
+    const { lease } = await client.call('lease.register', { requestId: createRequestId(), kind: 'host_tool', tools: [{ name: 'geometry.read-grid', description,
+      inputSchema: { type: 'object', properties: {} }, outputSchema, sideEffect: 'none' }] });
+    if (lease.kind !== 'host_tool') throw new Error('Expected a Host Tool lease.');
+    expect(lease.tools[0]?.outputSchema).toEqual(outputSchema);
+    capabilityId = `host:${lease.id}:geometry.read-grid`;
+    const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
+    await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id,
+      patch: { workMode: 'script', permissionMode: 'full-access' } });
+    const { input } = await client.call('input.submit', { requestId: 'inspect-schema', sessionId: session.id,
+      text: 'Inspect the selected Host contract without executing it.', leases: { credential: credential.id, hostTools: lease.id } });
+    expect((await client.call('run.wait', { runId: input.runId! })).run.outcome?.status).toBe('completed');
     expect(deliveredMenu).toContain('geometry.read-grid');
     expect(deliveredMenu).not.toContain(marker);
     expect(deliveredMenu).not.toContain('Full contract tail.');
@@ -70,7 +89,7 @@ it('describes a leased Host output schema on demand through an independent Host 
     expect(handler).not.toHaveBeenCalled();
     expect(requests).toBe(2);
   } finally {
-    await client?.disconnect();
+    client?.close();
     if (host && host.exitCode === null && host.signalCode === null) {
       const exited = once(host, 'exit'); host.send('close'); await exited;
     }

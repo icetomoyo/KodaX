@@ -13,7 +13,7 @@ import {
   type KodaXOptions,
   type KodaXExtensionRuntime,
 } from '@kodax-ai/coding';
-import { parseMcpIntegrationDocument, readExtensionsIntegration, readMcpIntegration } from '@kodax-ai/repl';
+import { parseMcpIntegrationDocument, readExtensionsIntegration, readMcpIntegration } from '@kodax-ai/repl/headless';
 import { startIntegrationHotReload, type IntegrationHotReloadHandle } from './integration-hot-reload.js';
 import type { ClientStartupProgress } from '@kodax-ai/coding/client-contract';
 import { createClientStartupProgressReporter } from './client-startup-progress.js';

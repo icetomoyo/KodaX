@@ -21639,7 +21639,7 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 332 (48 Open including 1 needs-info, 1 ready, 281 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 333 (48 Open including 1 needs-info, 1 ready, 282 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md

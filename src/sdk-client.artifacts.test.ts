@@ -1,14 +1,10 @@
 import { createServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { registerCustomProviders } from '@kodax-ai/llm';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
 it('binds artifact references to their actual file state at run admission', async () => {
   const PNG_BYTES = await readFile('tests/fixtures/images/valid-png.png');
@@ -42,8 +38,6 @@ it('binds artifact references to their actual file state at run admission', asyn
   vi.stubEnv('KODAX_ARTIFACT_MOCK_KEY', 'test-only');
 
   let runtime: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
-  let host: Awaited<ReturnType<typeof startRuntimeDaemonHost>> | undefined;
-  let client: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
   try {
     await mkdir(path.join(homeDir, '.kodax'), { recursive: true });
     await writeFile(path.join(homeDir, '.kodax', 'config.json'), JSON.stringify({
@@ -59,23 +53,10 @@ it('binds artifact references to their actual file state at run admission', asyn
       }],
     }), 'utf8');
 
-    runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true });
-    const paths = resolveRuntimeDaemonPaths(homeDir);
-    const lock = tryAcquireRuntimeDaemonLock(paths, {
-      runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-    });
-    if (!lock) throw new Error('Could not acquire the artifact Host.');
-    const endpointPath = process.platform === 'win32'
-      ? `\\\\.\\pipe\\kodax-artifacts-${randomUUID()}`
-      : path.join(homeDir, 'host.sock');
-    const endpoint = process.platform === 'win32'
-      ? { kind: 'pipe' as const, path: endpointPath }
-      : { kind: 'unix' as const, path: endpointPath };
-    host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-    client = await connectKodaXClient({ homeDir, endpoint: endpointPath });
+    runtime = await createKodaXRuntime({ homeDir });
 
-    const session = await client.sessions.create({ projectPath: homeDir });
-    await client.sessions.updateSettings(session.id, {
+    const session = await runtime.sessions.create({ projectPath: homeDir });
+    await runtime.sessions.updateSettings(session.id, {
       provider: 'artifact-mock', permissionMode: 'full-access',
     });
 
@@ -126,8 +107,6 @@ it('binds artifact references to their actual file state at run admission', asyn
       ],
     })).rejects.toThrow(/changed since registration/i);
   } finally {
-    await client?.disconnect();
-    await host?.close();
     await runtime?.close();
     registerCustomProviders([]);
     vi.unstubAllEnvs();

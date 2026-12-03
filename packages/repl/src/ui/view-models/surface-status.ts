@@ -34,10 +34,6 @@ export interface SurfaceStatusManagedState {
   globalWorkBudget?: number;
   budgetUsage?: number;
   budgetApprovalRequired?: boolean;
-  /** v0.7.38 FEATURE_156 — surfaces idle-yield wait in the status bar. */
-  idleWaiting?: boolean;
-  /** v0.7.38 FEATURE_156 — child count surfaced in idle-wait label. */
-  idleWaitingPendingCount?: number;
 }
 
 export interface BuildSurfaceStatusBarPropsOptions {
@@ -99,7 +95,6 @@ export function buildSurfaceStatusBarProps(
     workerTitle: managed.workerTitle, round: managed.round, maxRounds: managed.maximumRounds,
     harnessProfile: managed.harnessProfile, globalWorkBudget: managed.globalWorkBudget,
     budgetUsage: managed.budgetUsage, budgetApprovalRequired: managed.budgetApprovalRequired,
-    idleWaiting: managed.idleWaiting, idleWaitingPendingCount: managed.pendingChildren,
   } : options.managedState;
   return {
     sessionId: options.sessionId,
@@ -143,16 +138,6 @@ export function buildSurfaceStatusBarProps(
     managedBudgetUsage: options.isLoading ? managedState?.budgetUsage : undefined,
     managedBudgetApprovalRequired: options.isLoading
       ? managedState?.budgetApprovalRequired
-      : undefined,
-    // v0.7.38 FEATURE_156 — gated on `isLoading` like every other
-    // managedState passthrough above: when the run finishes the idle
-    // state is no longer meaningful, so we clear it the same way the
-    // sibling fields are cleared.
-    managedIdleWaiting: options.isLoading
-      ? managedState?.idleWaiting
-      : undefined,
-    managedIdleWaitingPendingCount: options.isLoading
-      ? managedState?.idleWaitingPendingCount
       : undefined,
   };
 }

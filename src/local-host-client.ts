@@ -2,12 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 
 import type { ClientStartupProgress } from '@kodax-ai/coding/client-contract';
 
-import { connectHostRpc, type HostRpcClient } from './host-protocol/client.js';
-import { HostProtocolError } from './host-protocol/codec.js';
+import { launchLocalHost } from './host-launcher.js';
+import type { HostRpcClient, HostRpcClientOptions } from './host-protocol/client.js';
 import { createKodaXHostClient, type KodaXHostClient, type KodaXHostClientOptions } from './host-protocol/host-client.js';
-import { runtimeDaemonHostLink } from './runtime-daemon/host-link.js';
-import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
-import { ensureKodaXRuntime } from './sdk-runtime.js';
 
 export interface EnsureKodaXHostClientOptions {
   readonly client: {
@@ -21,6 +18,8 @@ export interface EnsureKodaXHostClientOptions {
   /** Base directory containing .kodax, matching CLI --home. */
   readonly homeDir?: string;
   readonly daemonStartupTimeoutMs?: number;
+  /** How long a question to the person waits on a Host this client starts; 0 (default) waits indefinitely. A Host that already runs keeps its own. */
+  readonly userInputTimeoutMs?: number;
   /**
    * A Host this client starts stops about 30 seconds after its last client
    * leaves, unless it still has work. Without it that Host keeps running. A
@@ -34,11 +33,6 @@ export interface EnsureKodaXHostClientOptions {
   /** See `KodaXHostClientOptions.recoveryLeases`. */
   readonly recoveryLeases?: KodaXHostClientOptions['recoveryLeases'];
 }
-
-/** Failures of the local launcher that a later attempt can get past: a Host that is starting, stopping or being replaced. */
-const TRANSIENT_LAUNCH_CODES = new Set([
-  'protocol_closed', 'transport_error', 'ECONNREFUSED', 'ECONNRESET', 'ENOENT', 'ETIMEDOUT',
-]);
 
 /**
  * Starts the Host of this home when none runs, or replaces an idle older one,
@@ -59,49 +53,20 @@ export async function ensureKodaXHostClient(options: EnsureKodaXHostClientOption
   });
 }
 
-async function openLocalHost(
+/** Each open runs the launcher, so a Host that went away is started again. */
+function openLocalHost(
   options: EnsureKodaXHostClientOptions,
-  client: Parameters<typeof connectHostRpc>[1]['client'],
+  client: HostRpcClientOptions['client'],
   signal: AbortSignal,
 ): Promise<HostRpcClient> {
-  let launcher: Awaited<ReturnType<typeof ensureKodaXRuntime>>;
-  try {
-    // The launcher connection is a separate, short-lived client, so it holds none of the work of the client it opens the Host for.
-    launcher = await ensureKodaXRuntime({
-      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-      ...(options.daemonStartupTimeoutMs !== undefined ? { daemonStartupTimeoutMs: options.daemonStartupTimeoutMs } : {}),
-      ...(options.onStartupProgress !== undefined ? { onStartupProgress: options.onStartupProgress } : {}),
-      ...(options.exitWhenIdle === true ? { daemonLifecycle: 'interactive' as const } : {}),
-      daemonStartupSignal: signal,
-      clientInfo: { name: client.name, version: client.version },
-    });
-  } catch (error: unknown) {
-    throw launchFailure(error);
-  }
-  try {
-    const link = runtimeDaemonHostLink(launcher);
-    if (link?.token === undefined) {
-      throw new HostProtocolError('unavailable', 'The Host of this home published no local credential.', {
-        reason: 'connect_failed', retryable: false,
-      });
-    }
-    return await connectHostRpc(dialRuntimeDaemonHostRpc(link.endpoint), {
-      client,
-      auth: { scheme: 'ipc', token: link.token },
-      ...(options.onError !== undefined ? { onError: options.onError } : {}),
-    });
-  } finally {
-    // Closed only once the v2 connection is up, so a Host started for this client does not see it leave and exit.
-    await launcher.close().catch((error: unknown) => options.onError?.(error));
-  }
-}
-
-function launchFailure(error: unknown): HostProtocolError {
-  if (error instanceof HostProtocolError) return error;
-  const fields = typeof error === 'object' && error !== null ? error as { code?: unknown; retryable?: unknown } : {};
-  const transient = fields.retryable === true
-    || (typeof fields.code === 'string' && TRANSIENT_LAUNCH_CODES.has(fields.code));
-  return new HostProtocolError('unavailable', 'The local Host could not be started or reached.', {
-    reason: 'connect_failed', retryable: transient, cause: error,
-  });
+  return launchLocalHost({
+    client,
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    ...(options.daemonStartupTimeoutMs !== undefined ? { startupTimeoutMs: options.daemonStartupTimeoutMs } : {}),
+    ...(options.exitWhenIdle === true ? { exitWhenIdle: true } : {}),
+    ...(options.userInputTimeoutMs !== undefined ? { userInputTimeoutMs: options.userInputTimeoutMs } : {}),
+    ...(options.onStartupProgress !== undefined ? { onStartupProgress: options.onStartupProgress } : {}),
+    ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    signal,
+  }).then(launched => launched.rpc);
 }

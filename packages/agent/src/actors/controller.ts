@@ -318,8 +318,8 @@ export class AgentActorController {
       && !this.ownershipReleased;
   }
 
-  /** Trusted Host entry: authority must be rebound before resuming the original turn. */
-  async resumeCheckpointTurn(actorPath: string, turnId: string, beforeLaunch?: () => void): Promise<void> {
+  /** Resume the original turn from its checkpoint; only the Run that owns the checkpoint calls this. */
+  async resumeCheckpointTurn(actorPath: string, turnId: string): Promise<void> {
     const plan = await this.mutate(async () => {
       const actor = this.requireActor(actorPath);
       const turn = this.requireTurn(turnId);
@@ -330,7 +330,6 @@ export class AgentActorController {
       if (!await this.options.validateCheckpoint?.(actor, turn)) {
         throw new AgentControlError('invalid_message', 'Actor executor checkpoint no longer matches durable history.');
       }
-      beforeLaunch?.();
       const abortController = new AbortController();
       this.abortControllers.set(turnId, abortController);
       return { actor, turn, abortController, createdActor: false };

@@ -1,5 +1,5 @@
-import { isConversationTurnInput, scanConversationToolPairing } from '@kodax-ai/repl';
-import type { SessionConversationHistoryData } from '@kodax-ai/repl';
+import { isConversationTurnInput, scanConversationToolPairing } from '@kodax-ai/repl/headless';
+import type { SessionConversationHistoryData } from '@kodax-ai/repl/headless';
 import type { ClientHistoryTurnResolution, ClientHistoryTurnSelector, ClientViewItem } from '@kodax-ai/coding/client-contract';
 import { parseHistoryEntryItemId, projectHistoryEntry } from './client-history.js';
 import type { RuntimeConversationHistoryPageInput, RuntimeConversationHistorySlice,
@@ -111,10 +111,14 @@ export async function resolveHistoryTurnAtSnapshot(input: {
     } else {
       const inputId = item.type === 'user' && selector.inputId === item.inputId ? item.inputId : undefined;
       const outputId = selector.outputId === (item.outputId ?? item.tool?.assistantOutputId) ? selector.outputId : undefined;
-      if (!inputId && !outputId) return { status: 'unavailable', reason: 'unproven_source' };
+      // A legacy message carries no input or answer id; the boundary the Host
+      // recorded for the shown item still names exactly one saved entry.
+      if (!inputId && !outputId && !boundary) return { status: 'unavailable', reason: 'unproven_source' };
       const matches = await matchingEntries(history, entry => !!(inputId
         ? entry.message.inputId === inputId || entry.message.inputIds?.includes(inputId)
-        : entry.message.outputId === outputId), checkpoint);
+        : outputId
+          ? entry.message.outputId === outputId
+          : entry.boundaryId === boundary!.entryId || entry.auditEntryIds.includes(boundary!.entryId)), checkpoint);
       if (matches.length !== 1) return { status: 'unavailable', reason: 'unproven_source' };
       entryIndex = matches[0]!;
     }

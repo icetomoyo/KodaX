@@ -14,14 +14,30 @@ export type KodaXDiagnosticSink = (diagnostic: KodaXDiagnostic) => void;
 interface DiagnosticSinkRegistration {
   readonly id: symbol;
   readonly sink: KodaXDiagnosticSink | undefined;
+  /** Also delivers to the sink beneath, instead of taking its place. */
+  readonly passesOn: boolean;
 }
 
 const diagnosticSinks: DiagnosticSinkRegistration[] = [];
 
+/** Routes diagnostics to `sink` in place of the sink active before, until the returned function is called. */
 export function setKodaXDiagnosticSink(sink: KodaXDiagnosticSink | undefined): () => void {
+  return registerSink(sink, false);
+}
+
+/**
+ * Adds a sink on top of the active one; each diagnostic reaches both. For a
+ * component, such as an in-process Host, whose embedder keeps its own sink.
+ */
+export function addKodaXDiagnosticSink(sink: KodaXDiagnosticSink): () => void {
+  return registerSink(sink, true);
+}
+
+function registerSink(sink: KodaXDiagnosticSink | undefined, passesOn: boolean): () => void {
   const registration: DiagnosticSinkRegistration = {
     id: Symbol('kodax-diagnostic-sink'),
     sink,
+    passesOn,
   };
   diagnosticSinks.push(registration);
   let restored = false;
@@ -37,15 +53,20 @@ export function setKodaXDiagnosticSink(sink: KodaXDiagnosticSink | undefined): (
 
 export function emitKodaXDiagnostic(diagnostic: KodaXDiagnostic): void {
   const safeDiagnostic = redactScopedProviderCredential(diagnostic);
-  const sink = diagnosticSinks.at(-1)?.sink;
-  if (sink) {
-    try {
-      sink(safeDiagnostic);
-    } catch {
-      // Diagnostics must never affect the primary runtime path.
+  let delivered = false;
+  for (let index = diagnosticSinks.length - 1; index >= 0; index -= 1) {
+    const { sink, passesOn } = diagnosticSinks[index]!;
+    if (sink) {
+      delivered = true;
+      try {
+        sink(safeDiagnostic);
+      } catch {
+        // Diagnostics must never affect the primary runtime path.
+      }
     }
-    return;
+    if (!passesOn) break;
   }
+  if (delivered) return;
 
   if (process.env.KODAX_DIAGNOSTICS_STDERR !== '1') {
     return;

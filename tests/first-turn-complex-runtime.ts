@@ -124,6 +124,15 @@ export async function runComplexRuntime(route:Pick<EditRoute,'id'|'env'|'model'|
   }}));
   const result=await handle.result;phase=result.phase;success=result.result?.success===true;finalText=result.result?.lastText??'';
   if(result.error)error??=result.error.name+': '+result.error.message;
+  // Children outlive the Run that spawned them; their end wakes the Session for another turn. Collect once all is quiet.
+  for(let quiet=0;quiet<10;){
+   if(abort.signal.aborted)throw abort.signal.reason;
+   await new Promise(resolve=>setTimeout(resolve,50));
+   const busy=(await activeRuntime.agents.tree(session.id)).activeNonRootTurns>0
+    ||(await activeRuntime.runs.list({sessionId:session.id})).some(run=>!['completed','failed','cancelled','interrupted'].includes(run.phase));
+   quiet=busy?0:quiet+1;
+  }
+  for(const run of await activeRuntime.runs.list({sessionId:session.id}))if(run.phase!=='completed')error??='Session Run '+run.phase+': '+run.runId;
   tree=await runtime.agents.tree(session.id);
  }catch(cause:unknown){error??=cause instanceof Error?cause.name+': '+cause.message:String(cause);abort.abort(cause);}
  finally{clearTimeout(timer);await runtime?.close();unregister();snapshot();}

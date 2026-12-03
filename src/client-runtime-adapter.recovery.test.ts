@@ -16,14 +16,4 @@ it('rebinds trusted authority for the original Run without accepting Product aut
   await expect(client.runs.recover({ sessionId: 'other', runId: 'run' })).rejects.toThrow(/Session/);
   expect(recover).toHaveBeenCalledTimes(1);
 });
-
-it('carries explicit independent Actor checkpoint resume through the trusted Product boundary', async () => {
-  const followup = vi.fn(async () => ({ accepted: true }));
-  const authorize = vi.fn(async () => ({ tools: ['read'] }));
-  const runtime = { identity: { runtimeId: 'host' }, capabilities: { productExecutionProfile: { version: 2 } }, agents: { followup } } as unknown as KodaXRuntime;
-  const client = toKodaXProductClient(runtime, authorize);
-  await client.agents.followup('session', '/root/worker', '', { resumeCheckpoint: true, expectedRevision: 7 });
-  expect(authorize).toHaveBeenCalledWith({ kind: 'agent_followup', input: { sessionId: 'session', actorPath: '/root/worker',
-    objective: '', resumeCheckpoint: true, expectedRevision: 7 } }, expect.objectContaining({ identity: runtime.identity, createExecutionProfile: expect.any(Function) }));
-  expect(followup).toHaveBeenCalledWith('session', '/root/worker', '', { resumeCheckpoint: true, expectedRevision: 7, authorization: { tools: ['read'] } });
-});
+

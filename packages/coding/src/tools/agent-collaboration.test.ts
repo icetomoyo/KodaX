@@ -11,7 +11,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { KodaXMessage } from '@kodax-ai/llm';
 
-import type { KodaXToolExecutionContext } from '../types.js';
+import type { KodaXActorHost, KodaXToolExecutionContext } from '../types.js';
 import { actorQueueId } from '../agent-runtime/actor-queue.js';
 import {
   _resetAgentResolverForTesting,
@@ -1223,6 +1223,42 @@ describe('F270 canonical collaboration tools', () => {
       status: 'mailbox',
     });
     expect(controller.output('/root', '/root/parent/child').state).toBe('running');
+  });
+
+  it('waits for the child inside spawn_agent when no Host keeps it past the Run', async () => {
+    const { ctx, executor } = await context();
+    const runLocal: KodaXToolExecutionContext = {
+      ...ctx,
+      actorHost: { childrenOutliveRun: false } as Pick<KodaXActorHost, 'childrenOutliveRun'> as KodaXActorHost,
+    };
+    let settled = false;
+    const spawning = executeTool('spawn_agent', { task_name: 'worker', objective: 'Work.' }, runLocal)
+      .then((value) => { settled = true; return value; });
+    await vi.waitFor(() => expect(executor.pending).toHaveLength(1));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    executor.pending[0]?.resolve({ output: 'terminal evidence' });
+    const text = await spawning;
+    expect(JSON.parse(text)).toMatchObject({
+      ok: true, actorPath: '/root/worker', state: 'completed', output: 'terminal evidence',
+    });
+    const turnId = JSON.parse(text).turnId as string;
+    await commitActorNotificationReceipts(runLocal, [committedToolResultMessage(text)]);
+    await expect(ctx.actorControl!.acknowledgeCompletions([turnId])).resolves.toBe(0);
+  });
+
+  it('interrupts the child it waits for when the Run stops', async () => {
+    const { ctx, executor } = await context();
+    const stop = new AbortController();
+    const runLocal: KodaXToolExecutionContext = {
+      ...ctx,
+      abortSignal: stop.signal,
+      actorHost: { childrenOutliveRun: false } as Pick<KodaXActorHost, 'childrenOutliveRun'> as KodaXActorHost,
+    };
+    const spawning = executeTool('spawn_agent', { task_name: 'worker', objective: 'Work.' }, runLocal);
+    await vi.waitFor(() => expect(executor.pending).toHaveLength(1));
+    stop.abort();
+    expect(JSON.parse(await spawning)).toMatchObject({ ok: true, state: 'interrupted' });
   });
 
   it('agent_output consumes the matching terminal banner only after commit', async () => {

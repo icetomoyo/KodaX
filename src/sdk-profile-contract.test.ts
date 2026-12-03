@@ -8,7 +8,6 @@ import { registerTool, getRegisteredToolDefinition, getAllRegisteredTools } from
 import { resolveWorkMode } from '../packages/coding/src/work-mode.js';
 import type { KodaXToolExecutionContext } from '@kodax-ai/coding';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
-import { toKodaXProductClient } from './client-runtime-adapter.js';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,10 +22,10 @@ it('baseline: persona alone retains generic Agent mutation tools under explicit 
 
 it('root profile: denying a lease tool must also deny its MCP alias', async () => {
   const dispatched: string[] = [];
-  const bridge = createRuntimeDaemonReverseBridge(notification => {
-    const params = notification.params as { invocationId: string; toolName: string };
-    dispatched.push(params.toolName);
-    bridge.completeHostTool({ invocationId: params.invocationId, result: { content: 'PROBE_EXECUTED' } });
+  const bridge = createRuntimeDaemonReverseBridge(call => {
+    if (call.method !== 'lease.request' || call.params.kind !== 'host_tool') throw new Error(`Unexpected ${call.method}.`);
+    dispatched.push(call.params.tool);
+    bridge.completeHostTool({ invocationId: call.params.callId, result: { content: 'PROBE_EXECUTED' } });
   });
   try {
     const lease = bridge.registerHostTools({ leaseId: 'audit-root', tools: [
@@ -44,10 +43,10 @@ it('root profile: denying a lease tool must also deny its MCP alias', async () =
 
 it('Actor ceiling: an explicitly allowed lease tool must remain callable', async () => {
   const dispatched: string[] = [];
-  const bridge = createRuntimeDaemonReverseBridge(notification => {
-    const params = notification.params as { invocationId: string; toolName: string };
-    dispatched.push(params.toolName);
-    bridge.completeHostTool({ invocationId: params.invocationId, result: { content: 'PROBE_EXECUTED' } });
+  const bridge = createRuntimeDaemonReverseBridge(call => {
+    if (call.method !== 'lease.request' || call.params.kind !== 'host_tool') throw new Error(`Unexpected ${call.method}.`);
+    dispatched.push(call.params.tool);
+    bridge.completeHostTool({ invocationId: call.params.callId, result: { content: 'PROBE_EXECUTED' } });
   });
   try {
     bridge.registerHostTools({ leaseId: 'audit-actor', tools: [
@@ -97,15 +96,14 @@ it('identity differential: opaque profileId spelling should not create an extra 
   const homeDir = await mkdtemp(join(tmpdir(), 'kodax-identity-audit-'));
   const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'anthropic' });
   try {
-    const client = toKodaXProductClient(runtime);
     const observations: Record<string, string> = {};
     for (const profileId of ['research-persona', 'research-partner']) {
-      const session = await client.sessions.create({ surface: 'code', profileId, projectPath: homeDir });
-      await client.sessions.updateSettings(session.id, { workMode: 'agent', permissionMode: 'full-access' });
+      const session = await runtime.sessions.create({ surface: 'code', profileId, projectPath: homeDir });
+      await runtime.sessions.updateSettings(session.id, { workMode: 'agent', permissionMode: 'full-access' });
       try {
-        const accepted = await client.runs.startTool({ sessionId: session.id, inputId: 'probe', rawInput: 'Read policy metadata',
-          name: 'tool_search', input: { query: 'select:read' } });
-        observations[profileId] = (await client.runs.await(accepted.runId)).phase;
+        const accepted = await runtime.runs.start({ sessionId: session.id, inputId: 'probe', prompt: 'Read policy metadata',
+          options: { toolInvocation: { name: 'tool_search', input: { query: 'select:read' } } } });
+        observations[profileId] = (await runtime.runs.await(accepted.runId)).phase;
       } catch (error) { observations[profileId] = error instanceof Error ? error.message : String(error); }
     }
     expect(observations).toEqual({ 'research-persona': 'completed', 'research-partner': 'completed' });

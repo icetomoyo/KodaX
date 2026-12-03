@@ -1,41 +1,39 @@
+/**
+ * The v2 launcher against real Host processes: one Host per home whatever the
+ * number of launchers, the one-way cutover of the old inline slot, and two
+ * launchers refreshing an idle older Host without losing its Sessions.
+ */
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import * as fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { expect, it, vi } from 'vitest';
+import type { ClientStartupProgress } from '@kodax-ai/coding/client-contract';
 
-const contention = vi.hoisted(() => ({
-  enabled: false, calls: 0, snapshots: [] as unknown[],
-  firstInspected: undefined as (() => void) | undefined,
-  peerInspected: undefined as (() => void) | undefined,
-  holdFirst: undefined as Promise<void> | undefined,
-}));
+const identity = vi.hoisted(() => ({ local: { origin: '', fingerprint: '' }, installed: '' }));
 
-vi.mock('./runtime-daemon/transport.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./runtime-daemon/transport.js')>();
-  return { ...actual, createRuntimeDaemonSocketClientTransport: async (
-    ...args: Parameters<typeof actual.createRuntimeDaemonSocketClientTransport>
-  ) => {
-    const transport = await actual.createRuntimeDaemonSocketClientTransport(...args);
-    return { ...transport, request: async (...request: Parameters<typeof transport.request>) => {
-      if (!contention.enabled || request[0] !== 'daemon.management.get') {
-        return transport.request(...request);
-      }
-      const first = contention.calls++ === 0;
-      if (!first) contention.peerInspected?.();
-      const result = await transport.request(...request);
-      contention.snapshots.push(result);
-      if (first) {
-        contention.firstInspected?.();
-        await contention.holdFirst;
-      }
-      return result;
-    } };
-  } };
+// The launcher only replaces a Host whose build differs from its own. A Host
+// started from this checkout has the same build, so the test makes this
+// process look newer while it decides, and the real build again afterwards.
+vi.mock('./runtime-build-identity.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./runtime-build-identity.js')>();
+  Object.assign(identity.local, actual.LOCAL_RUNTIME_BUILD);
+  identity.installed = actual.LOCAL_RUNTIME_BUILD.fingerprint;
+  return {
+    ...actual,
+    LOCAL_RUNTIME_BUILD: identity.local,
+    readRuntimeBuildIdentity: (...args: Parameters<typeof actual.readRuntimeBuildIdentity>) => (
+      args.length === 0 ? identity.local : actual.readRuntimeBuildIdentity(...args)
+    ),
+  };
 });
-import { connectKodaXRuntime, ensureKodaXRuntime } from './sdk-runtime.js';
+
+import { launchLocalHost, type LaunchedLocalHost } from './host-launcher.js';
+import { connectHostRpc, type HostRpcClient } from './host-protocol/client.js';
+import { createRequestId } from './host-protocol/host-client.js';
 import { observeRuntimeDaemonHealth } from './runtime-daemon/lifecycle.js';
 import { waitForRuntimeDaemonOwnerExit } from './runtime-daemon/process.js';
 import {
@@ -43,24 +41,27 @@ import {
   resolveRuntimeDaemonPaths, readRuntimeOwnerPolicy, updateRuntimeOwnerPolicy,
   tryAcquireRuntimeDaemonLock, releaseRuntimeDaemonLock, type RuntimeDaemonPaths,
 } from './runtime-daemon/state.js';
-import { createRuntimeDaemonSocketClientTransport } from './runtime-daemon/transport.js';
+import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
+
+const CLIENT = { name: 'launcher-test', version: '1.0.0' };
 
 it('reuses the canonical Host for every launcher and cuts its slot over to the shared Host', async () => {
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-host-reuse-'));
   const hostPaths = resolveRuntimeDaemonPaths(homeDir);
   updateRuntimeOwnerPolicy(hostPaths, 'inline', 0);
-  const clients: Awaited<ReturnType<typeof ensureKodaXRuntime>>[] = [];
+  const launched: LaunchedLocalHost[] = [];
   try {
     for (let launch = 0; launch < 3; launch += 1) {
-      clients.push(await ensureKodaXRuntime({ homeDir, daemonStartupTimeoutMs: 60_000 }));
+      launched.push(await launchLocalHost({ client: { ...CLIENT, instanceId: `app_${launch}` }, homeDir, startupTimeoutMs: 60_000 }));
     }
-    expect(new Set(clients.map(client => client.identity.runtimeId)).size).toBe(1);
-    expect(clients[0]!.identity.profile).toBe('default');
+    const hostId = launched[0]!.rpc.handshake.host.id;
+    expect(new Set(launched.map(item => item.rpc.handshake.host.id)).size).toBe(1);
+    expect(launched[0]!.profile).toBe('default');
     expect(readRuntimeOwnerPolicy(hostPaths)).toMatchObject({ unified: true });
     expect((await observeRuntimeDaemonHealth(hostPaths)).identityMatches).toBe(true);
-    expect(readRuntimeDaemonLockOwner(hostPaths.lockFile)?.runtimeId).toBe(clients[0]!.identity.runtimeId);
+    expect(readRuntimeDaemonLockOwner(hostPaths.lockFile)?.runtimeId).toBe(hostId);
   } finally {
-    await Promise.all(clients.map(client => client.close()));
+    for (const item of launched) item.rpc.close();
     await stopHost(hostPaths);
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
@@ -74,7 +75,7 @@ it('preserves a live old inline owner of the canonical slot', async () => {
     runtimeId: 'live-old-inline', pid: process.pid, createdAt: new Date().toISOString(), kind: 'inline',
   });
   try {
-    await expect(ensureKodaXRuntime({ homeDir, daemonStartupTimeoutMs: 60_000 }))
+    await expect(launchLocalHost({ client: { ...CLIENT, instanceId: 'app_inline' }, homeDir, startupTimeoutMs: 60_000 }))
       .rejects.toThrow(/owner.*active|liveness/i);
     expect(readRuntimeOwnerPolicy(paths)).toMatchObject({ mode: 'inline', revision: 1 });
   } finally {
@@ -97,59 +98,60 @@ it('concurrent launchers refresh a real idle older Host and keep its saved Sessi
   child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString(); });
   child.stderr.on('data', (chunk: Buffer) => { output += chunk.toString(); });
   const cancellation = new AbortController();
-  let releaseFirst!: () => void;
-  const inspected = new Promise<void>(resolve => { contention.firstInspected = resolve; });
-  const peerInspected = new Promise<string>(resolve => { contention.peerInspected = () => resolve('peer inspected the old Host'); });
-  contention.holdFirst = new Promise<void>(resolve => { releaseFirst = resolve; });
-  const pending: Array<ReturnType<typeof ensureKodaXRuntime>> = [];
+  const pending: Array<Promise<LaunchedLocalHost>> = [];
   try {
     await waitForHost(paths, () => {
       if (child.exitCode !== null || child.signalCode !== null) throw new Error(`Old Host startup failed: ${output}`);
     });
-    const old = await connectKodaXRuntime({ homeDir });
-    const oldId = old.identity.runtimeId;
-    const saved = await old.sessions.create({ title: 'Keep across Host refresh' });
-    await old.close();
-    contention.enabled = true;
-    const startup = { homeDir, daemonStartupTimeoutMs: 60_000, daemonStartupSignal: cancellation.signal };
-    pending.push(ensureKodaXRuntime(startup));
-    await Promise.race([inspected, pending[0]!.then(() => { throw new Error('Launcher skipped the held inspection'); })]);
+    const old = await connectTestHost(paths);
+    const oldId = old.handshake.host.id;
+    const { session: saved } = await old.request('session.create', { requestId: createRequestId(), title: 'Keep across Host refresh' }) as {
+      readonly session: { readonly id: string };
+    };
+    old.close();
+
+    identity.local.fingerprint = `${identity.installed}-newer`;
+    const firstStages: ClientStartupProgress[] = [];
+    let firstDeciding!: () => void;
+    const deciding = new Promise<void>(resolve => { firstDeciding = resolve; });
+    pending.push(launchLocalHost({
+      client: { ...CLIENT, instanceId: 'app_first' }, homeDir, startupTimeoutMs: 60_000, signal: cancellation.signal,
+      onStartupProgress(progress) {
+        firstStages.push(progress);
+        firstDeciding();
+        // The old Host is stopping; the Host started next runs this checkout's real build.
+        if (progress.stage === 'waiting' && progress.reason === 'host_stopping') identity.local.fingerprint = identity.installed;
+      },
+    }));
+    await Promise.race([deciding, pending[0]!.then(() => { throw new Error('The first launcher reported no progress'); })]);
     const queued = new Promise<string>(resolve => {
-      pending.push(ensureKodaXRuntime({ ...startup, onStartupProgress(progress) {
-        if (progress.stage === 'waiting' && progress.reason === 'host_starting') resolve('queued');
-      } }));
+      pending.push(launchLocalHost({
+        client: { ...CLIENT, instanceId: 'app_peer' }, homeDir, startupTimeoutMs: 60_000, signal: cancellation.signal,
+        onStartupProgress(progress) {
+          if (progress.stage === 'waiting' && progress.reason === 'host_starting') resolve('queued');
+        },
+      }));
     });
-    // The peer must wait before attaching another management Client, rather
-    // than repeatedly counting temporary launchers as real connected work.
-    await expect(Promise.race([queued, peerInspected,
-      pending[1]!.then(() => 'peer finished without queueing')])).resolves.toBe('queued');
-    expect(contention.snapshots).toHaveLength(1);
-    expect(contention.snapshots[0]).toMatchObject({ preflight: {
-      clientCount: 1, blockers: [], activeRuns: [],
-      clients: [expect.objectContaining({ name: 'kodax-host-launcher' })],
-    } });
-    releaseFirst();
+    // The peer waits its turn instead of judging the old Host while the first launcher replaces it.
+    await expect(Promise.race([queued, pending[1]!.then(() => 'peer finished without queueing')])).resolves.toBe('queued');
+
     const connections = await Promise.allSettled(pending);
-    const clients = connections.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
-    try {
-      expect(contention.snapshots).toHaveLength(1);
-      const rejected = connections.filter((result) => result.status === 'rejected');
-      expect(rejected, rejected.map(result => String(result.reason)).join('\n')).toEqual([]);
-      const current = clients[0]!;
-      expect(current.identity.runtimeId).not.toBe(oldId);
-      expect(clients[1]!.identity.runtimeId).toBe(current.identity.runtimeId);
-      expect(child.exitCode).toBe(0);
-      await expect(current.sessions.load(saved.id)).resolves.toMatchObject({ title: 'Keep across Host refresh' });
-    } finally {
-      await Promise.all(clients.map((client) => client.close()));
-    }
+    const rejected = connections.filter(result => result.status === 'rejected');
+    expect(rejected, rejected.map(result => String(result.reason)).join('\n')).toEqual([]);
+    const [current, peer] = connections.flatMap(result => result.status === 'fulfilled' ? [result.value.rpc] : []);
+    expect(firstStages).toContainEqual({ stage: 'upgrading' });
+    expect(current!.handshake.host.id).not.toBe(oldId);
+    expect(peer!.handshake.host.id).toBe(current!.handshake.host.id);
+    await exited;
+    expect(child.exitCode).toBe(0);
+    await expect(current!.request('session.get', { sessionId: saved.id }))
+      .resolves.toMatchObject({ session: { title: 'Keep across Host refresh' } });
   } finally {
-    releaseFirst();
+    identity.local.fingerprint = identity.installed;
     cancellation.abort(new Error('Launcher fixture cleanup'));
     for (const result of await Promise.allSettled(pending)) {
-      if (result.status === 'fulfilled') await result.value.close();
+      if (result.status === 'fulfilled') result.value.rpc.close();
     }
-    contention.enabled = false;
     await stopHost(paths);
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await exited;
@@ -168,18 +170,23 @@ async function waitForHost(paths: RuntimeDaemonPaths, checkChild: () => void): P
   throw new Error('Host did not become ready');
 }
 
-async function stopHost(paths: RuntimeDaemonPaths): Promise<void> {
+async function connectTestHost(paths: RuntimeDaemonPaths): Promise<HostRpcClient> {
   const state = readRuntimeDaemonState(paths);
-  const owner = readRuntimeDaemonLockOwner(paths.lockFile);
-  if (!state || !owner) return;
-  const transport = await createRuntimeDaemonSocketClientTransport({
+  const token = readRuntimeDaemonToken(paths);
+  if (!state || token === undefined) throw new Error('The Host published no endpoint or credential.');
+  return connectHostRpc(dialRuntimeDaemonHostRpc({
     kind: process.platform === 'win32' ? 'pipe' : 'unix', path: state.endpoint,
-  });
+  }), { client: { ...CLIENT, instanceId: `test_${randomUUID().replace(/-/g, '')}` }, auth: { scheme: 'ipc', token } });
+}
+
+async function stopHost(paths: RuntimeDaemonPaths): Promise<void> {
+  const owner = readRuntimeDaemonLockOwner(paths.lockFile);
+  if (!readRuntimeDaemonState(paths) || !owner) return;
+  const rpc = await connectTestHost(paths);
   try {
-    await transport.request('initialize', { profile: paths.profile, token: readRuntimeDaemonToken(paths) });
-    await transport.request('runtime.shutdown');
+    await rpc.request('host.stop', { requestId: createRequestId() });
   } finally {
-    await transport.close?.();
+    rpc.close();
   }
   await waitForRuntimeDaemonOwnerExit(owner, 30_000);
 }

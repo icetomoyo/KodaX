@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { SessionInputQueue, type PendingSessionInput } from './session-input-queue.js';
+import { isStoredSubmitInput, SessionInputQueue, type PendingSessionInput } from './session-input-queue.js';
 import { withProductExecution, type ProductExecutionContext } from './product-execution-authorization.js';
 
 it('keeps a restored mode floor as a batch boundary after rebinding both inputs to one static authority', () => {
@@ -310,4 +310,34 @@ it('gives an input with Run options a Run of its own and keeps the options throu
   expect(restored.batch('s')).toMatchObject([{ input: limited }]);
   restored.submitBatch('s', ['limited'], 'run-limited');
   expect(restored.batch('s').map(item => item.input.inputId)).toEqual(['after']);
+});
+
+// Inputs stored before v1 went accepted exactly these shapes; the files stay readable after it.
+const ACCEPTED_STORED_INPUTS: readonly unknown[] = [
+  { sessionId: 's', inputId: 'i', text: 'hi' },
+  { sessionId: 's', inputId: 'i', text: 'hi', delivery: 'after_turn', targetRunId: 'run-1', runOptions: { effort: 'high' } },
+  { sessionId: 's', inputId: 'i', text: '', inputArtifacts: [{ kind: 'image', path: '/a.png', mediaType: 'image/png', source: 'clipboard' }] },
+  { sessionId: 's', inputId: 'i', text: 'hi', inputArtifacts: [{ kind: 'file', path: '/a', name: 'a', mimeType: 'x', description: 'd' }] },
+  { sessionId: 's', inputId: 'i', text: 'hi', delivery: 'redirect' },
+];
+
+const REFUSED_STORED_INPUTS: readonly unknown[] = [
+  { sessionId: 's', inputId: 'i', text: 'hi', authorization: { version: 1 } },
+  { sessionId: 's', inputId: 'i', text: 'hi', extra: true },
+  { sessionId: 's', inputId: 'i' },
+  { sessionId: 's', inputId: 7, text: 'hi' },
+  { sessionId: 's', inputId: 'i', text: 'hi', delivery: 'later' },
+  { sessionId: 's', inputId: 'i', text: 'hi', runOptions: [] },
+  { sessionId: 's', inputId: 'i', text: 'hi', runOptions: null },
+  { sessionId: 's', inputId: 'i', text: 'hi', inputArtifacts: [{ kind: 'audio', path: '/a' }] },
+  { sessionId: 's', inputId: 'i', text: 'hi', inputArtifacts: [{ kind: 'file' }] },
+  { sessionId: 's', inputId: 'i', text: 'hi', inputArtifacts: [{ kind: 'file', path: '/a', size: 1 }] },
+  { sessionId: 's', inputId: 'i', text: 'hi', inputArtifacts: {} },
+  ['s', 'i', 'hi'],
+  null,
+];
+
+it('reads a stored input by its own schema, accepting what the v1 schema accepted and never an authorization', () => {
+  for (const value of ACCEPTED_STORED_INPUTS) expect({ value, ok: isStoredSubmitInput(value) }).toEqual({ value, ok: true });
+  for (const value of REFUSED_STORED_INPUTS) expect({ value, ok: isStoredSubmitInput(value) }).toEqual({ value, ok: false });
 });

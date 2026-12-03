@@ -100,8 +100,8 @@ export async function cleanupInteractiveProcessResources(input: {
 
 export async function cleanupDaemonServeProcessResources(input: {
   readonly closeA2A: () => void;
-  readonly closeHotReload: () => void;
-  readonly disposeExtensions: () => Promise<void>;
+  /** Outbound Agents, hot reload and extensions, closed together by the Host assembly. */
+  readonly closeHostIntegrations: () => Promise<void>;
 }): Promise<void> {
   const errors: Error[] = [];
   const totalTimeoutMs = daemonFinalCleanupTimeoutMs();
@@ -137,8 +137,8 @@ export async function cleanupDaemonServeProcessResources(input: {
   };
 
   await attempt('A2A', input.closeA2A);
-  await attempt('integration hot-reload', input.closeHotReload);
-  await attempt('extension Runtime', input.disposeExtensions);
+  // Three closes in one step, so it keeps the budget the separate steps had.
+  await attempt('Host integrations', input.closeHostIntegrations, phaseTimeoutMs * 3);
   await attempt(
     'memory review drain',
     () => awaitLatestCodingMemoryReviewDrain(MEMORY_REVIEW_DRAIN_TIMEOUT_MS),

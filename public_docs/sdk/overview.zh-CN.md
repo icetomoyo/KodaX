@@ -60,7 +60,7 @@ async function startKodaX(): Promise<void> {
 
 | 入口 | 用途 | 指南 |
 |---|---|---|
-| `@kodax-ai/kodax/client` | Node 用的 v2 Host 客户端：`ensureKodaXHostClient` 启动或加入本机的 Host，`connectKodaXHost` 通过网络连接 Host。也包含旧的 v1 产品客户端。 | [Host 客户端](host-client.zh-CN.md)、[平台后端](host-platform.zh-CN.md) |
+| `@kodax-ai/kodax/client` | Node 用的 v2 Host 客户端：`ensureKodaXHostClient` 启动或加入本机的 Host，`connectKodaXHost` 通过网络连接 Host，`spawnKodaXHostClient` 在子进程里运行你自己的 Host。也包含旧的 v1 产品客户端。 | [Host 客户端](host-client.zh-CN.md)、[平台后端](host-platform.zh-CN.md) |
 | `@kodax-ai/kodax/browser` | 网页用的 v2 Host 客户端：`connectKodaXHost`，不依赖 Node。 | [Host 客户端](host-client.zh-CN.md) |
 | `@kodax-ai/kodax/a2a` | A2A 1.0 客户端执行器，以及为 KodaX Agent 提供的 A2A 服务端。 | [平台后端](host-platform.zh-CN.md) |
 | `@kodax-ai/kodax/coding` | 作为库使用的编码 Agent：`runKodaX`、编码工具、提示词、扩展、工作流。 | [进程内](in-process.zh-CN.md) |
@@ -74,21 +74,27 @@ async function startKodaX(): Promise<void> {
 | `@kodax-ai/kodax/sandbox` | 在操作系统沙箱里运行你自己的命令。 | [可选模块](optional-modules.zh-CN.md) |
 | `@kodax-ai/kodax/artifacts`、`/artifacts/client`、`/artifacts/runtime`、`/artifacts/kodax` | 渲染和检查文档与图片（PPTX、PDF、DOCX、图片、SVG、HTML），并把像素作为证据读出来。 | [可选模块](optional-modules.zh-CN.md) |
 | `@kodax-ai/kodax/experimental-memory` | 旧版受治理记忆 API。只为回退保留，之后会删除。 | [可选模块](optional-modules.zh-CN.md) |
-| `@kodax-ai/kodax/runtime` | v1 底层 Runtime（`ensureKodaXRuntime`、`connectKodaXRuntime`），以及 `copyKodaXDataRoot` 和提供商凭据辅助函数。 | 本页 |
+| `@kodax-ai/kodax/runtime` | `createKodaXHost`，在你的进程里运行 Host。也包含 v1 底层 Runtime（`ensureKodaXRuntime`、`connectKodaXRuntime`）、`copyKodaXDataRoot` 和提供商凭据辅助函数。导入它不会加载 Ink 或 React。 | [自己的 Host](host-client.zh-CN.md#自己的-host)、本页 |
 | `@kodax-ai/kodax`（根入口） | `/coding` 的全部内容，加上终端入口、ACP 服务端、沙箱函数和 v1 Runtime。 | 优先用子路径 |
 
 从包含所需内容的最窄入口导入。子路径比根入口加载得少，而且只有 `/repl` 需要
 Ink 和 React。
 
-## 使用 KodaX 的两种方式
+## 使用 KodaX 的三种方式
 
-**和 Host 通信。** Host 是一个 `kodax host serve` 进程。它拥有一个人的设置、
-会话和记忆，并运行这个人的 Agent。你的应用是客户端：提交输入，回应审批和提问，
-展示 Host 报告的内容。CLI、终端界面和你的应用可以同时使用同一个 Host。做产品
-时用这种方式。见 [编写 Host 客户端](host-client.zh-CN.md) 和
+**和共享的 Host 通信。** Host 拥有一个人的设置、会话和记忆，并运行这个人的
+Agent。你的应用是客户端：提交输入，回应审批和提问，展示 Host 报告的内容。CLI、
+终端界面和你的应用可以同时使用同一个 `kodax host serve`。要和这个人的 KodaX
+共享时用这种方式。见 [编写 Host 客户端](host-client.zh-CN.md) 和
 [平台后端](host-platform.zh-CN.md)。
 
-**在你的进程里运行。** 直接调用 `runKodaX` 和其他库。运行、它的会话文件和它的
+**运行你自己的 Host。** 同样的 Host、同样的 v2 客户端，服务一个只有你的应用
+使用的数据根。`/runtime` 里的 `createKodaXHost` 在你的进程里运行它；`/client`
+里的 `spawnKodaXHostClient` 在子进程里运行它，通过 stdin 和 stdout 通信。
+Agent 归你的应用所有、别人不该碰到它的会话时用这种方式。见
+[自己的 Host](host-client.zh-CN.md#自己的-host)。
+
+**在你的进程里直接运行 Agent。** 直接调用 `runKodaX` 和其他库。运行、它的会话文件和它的
 审批都归你的进程所有。适合脚本、测试、自己掌管 Agent 循环的服务端，以及基于
 框架构建的 Agent。见 [在你的进程里运行 KodaX](in-process.zh-CN.md)。
 

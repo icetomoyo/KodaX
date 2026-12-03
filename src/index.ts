@@ -136,6 +136,7 @@ export type {
   RuntimeUserInputRequestedEventPayload,
   RuntimeSessionFilter,
   RuntimeSessionService,
+  RuntimeSessionSchedules,
   RuntimeSessionSettings,
   RuntimeSessionSettingsPatch,
   RuntimeSessionObservationSnapshot,

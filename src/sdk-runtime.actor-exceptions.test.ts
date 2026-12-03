@@ -20,7 +20,7 @@ function deferred() {
   return { promise, release };
 }
 
-it('preserves an independent Actor checkpoint on graceful close while an unrelated Actor is active', async ({ signal, onTestFailed }) => {
+it('ends an independent Actor checkpoint as interrupted, not stopped, after a graceful close while an unrelated Actor is active', async ({ signal, onTestFailed }) => {
   const temporaryRoot = resolve(tmpdir());
   const homeDir = await mkdtemp(join(temporaryRoot, 'kodax-actor-close-scope-'));
   const checkpointEntered = deferred();
@@ -80,10 +80,9 @@ it('preserves an independent Actor checkpoint on graceful close while an unrelat
     restarted = await createKodaXRuntime({ homeDir, defaultProvider: 'deepseek' });
     const recovered = await restarted.runs.get(checkpointRun.runId);
     lastEvidence = JSON.stringify({ recovered, output: await restarted.agents.output(session.id, checkpointTurn.actorPath, checkpointTurn.turnId) });
-    expect(recovered, lastEvidence).toMatchObject({ phase: 'recovering', contextRecovery: { checkpoint: expectedCheckpoint } });
+    expect(recovered, lastEvidence).toMatchObject({ phase: 'interrupted', contextRecovery: { checkpoint: expectedCheckpoint } });
     expect(recovered, lastEvidence).not.toHaveProperty('stop');
-    expect(recovered, lastEvidence).not.toHaveProperty('terminal');
-    await expect(restarted.agents.output(session.id, checkpointTurn.actorPath, checkpointTurn.turnId)).resolves.toMatchObject({ state: 'running' });
+    await expect(restarted.agents.output(session.id, checkpointTurn.actorPath, checkpointTurn.turnId)).resolves.toMatchObject({ state: 'interrupted' });
     expect(executeChildAgents).toHaveBeenCalledTimes(2);
   } finally {
     peerExecution.release();

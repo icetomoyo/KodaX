@@ -6,14 +6,43 @@ import { expect, it, vi } from 'vitest';
 import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders,
   type KodaXProviderConfig, type KodaXStreamResult, type KodaXProviderStreamOptions, type KodaXMessage,
   type KodaXToolDefinition, type KodaXReasoningRequest } from '@kodax-ai/llm';
-import { connectKodaXClient, readKodaXClientExits, type KodaXClientHostAuthorization } from '@kodax-ai/kodax/client';
-import { connectKodaXRuntime, createKodaXRuntime, type RuntimeSubmitInput } from "../tests/runtime-fixture.js";
+import { readKodaXClientExits } from '@kodax-ai/kodax/client';
+import { createKodaXRuntime, type RuntimeSubmitInput } from "../tests/runtime-fixture.js";
+import { connectHostRpc } from './host-protocol/client.js';
+import { createKodaXHostClient, createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 import { writeRuntimeDaemonShutdownOutcome } from './runtime-daemon/state.js';
 import { runtimeClientPrincipal } from './runtime-daemon/client-lifecycle.js';
 import { readProcessStartIdentity } from '@kodax-ai/agent';
 import type { ClientExitReceipt } from '@kodax-ai/coding/client-contract';
+
+type TestHost = Awaited<ReturnType<typeof startRuntimeDaemonHost>>;
+type HostClient = KodaXHostClient<'local'>;
+
+/** A v2 client of the test Host as one stable client instance: its exits are kept under that identity. */
+function connectAs(host: TestHost, homeDir: string, client: { readonly name: string; readonly instanceId: string; readonly instanceSecret?: string }): Promise<HostClient> {
+  const token = readRuntimeDaemonToken(resolveRuntimeDaemonPaths(homeDir));
+  if (token === undefined) throw new Error('The test Host published no token.');
+  return createKodaXHostClient<'local'>({
+    open: () => connectHostRpc(dialRuntimeDaemonHostRpc(host.endpoint), {
+      client: { ...client, version: '1.0.0' }, auth: { scheme: 'ipc', token },
+    }),
+  });
+}
+
+async function startSession(client: HostClient, homeDir: string, provider: string): Promise<string> {
+  const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
+  await client.call('session.settings.update', {
+    requestId: createRequestId(), sessionId: session.id, patch: { provider, permissionMode: 'full-access' },
+  });
+  return session.id;
+}
+
+async function phaseOf(client: HostClient, runId: string): Promise<string> {
+  return (await client.call('run.get', { runId })).run.phase;
+}
 
 it('keeps replacement Host work alive across reconnects and replays of a verified old unknown exit', async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-exit-replacement-'));
@@ -40,7 +69,7 @@ it('keeps replacement Host work alive across reconnects and replays of a verifie
     path: process.platform === 'win32' ? `\\\\.\\pipe\\kodax-exit-replacement-${randomUUID()}` : path.join(homeDir, 'host.sock') };
   const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
   const info = { name: 'Space', instanceId: 'space-old-exit', instanceSecret: 'old-exit-recovery-secret-32-characters' };
-  let client = await connectKodaXClient({ homeDir, endpoint: endpoint.path, clientInfo: info });
+  let client = await connectAs(host, homeDir, info);
   try {
     const old: ClientExitReceipt = { requestId: 'old-quit', clientId: runtimeClientPrincipal(info.instanceId, info.instanceSecret),
       runtimeId: 'rt_old_exit', accepted: true, requestedAt: '2026-10-26T00:00:00.000Z', updatedAt: '2026-10-26T00:00:00.000Z',
@@ -57,27 +86,27 @@ it('keeps replacement Host work alive across reconnects and replays of a verifie
     await writeFile(file, original);
     writeRuntimeDaemonShutdownOutcome(paths, { version: 1, runtimeId: old.runtimeId, pid: old.host.owner.pid,
       status: 'succeeded', completedAt: '2026-10-26T00:01:00.000Z' });
-    const session = await client.sessions.create({ projectPath: homeDir });
-    await client.sessions.updateSettings(session.id, { provider: 'exit-replacement-test', permissionMode: 'full-access' });
-    const run = await client.inputs.submit({ sessionId: session.id, inputId: 'replacement-work', text: 'Keep working.' });
+    const sessionId = await startSession(client, homeDir, 'exit-replacement-test');
+    const { input } = await client.call('input.submit', { requestId: 'replacement-work', sessionId, text: 'Keep working.' });
     await expect.poll(() => entered, { timeout: 15_000 }).toBe(true);
     for (let restart = 0; restart < 3; restart += 1) {
-      await client.disconnect();
+      client.close();
       expect((await readKodaXClientExits({ homeDir, clientInfo: info }))[0]).toMatchObject({
         cleanup: old.cleanup, host: { replacementRunning: true }, recovery: { state: 'ready' },
       });
-      client = await connectKodaXClient({ homeDir, endpoint: endpoint.path, clientInfo: info });
-      expect(await client.lifecycle.listPendingExits()).toEqual([]);
-      expect(await client.lifecycle.requestExit({ requestId: old.requestId, shutdownHost: true })).toMatchObject({
-        runtimeId: old.runtimeId, cleanup: old.cleanup, recovery: { state: 'ready' },
+      client = await connectAs(host, homeDir, info);
+      expect((await client.call('client.exit.list')).items).toEqual([]);
+      // Asking again for the old exit answers with it, and stops nothing of the replacement Host.
+      expect((await client.call('client.exit.request', { requestId: old.requestId, shutdownHost: true })).exit).toMatchObject({
+        id: old.requestId, runtimeId: old.runtimeId, cleanup: old.cleanup, recovery: { state: 'ready' },
       });
-      expect(await client.runs.read(run.runId!)).toMatchObject({ phase: 'running' });
+      expect(await phaseOf(client, input.runId!)).toBe('running');
       expect(await readFile(file, 'utf8')).toBe(original);
     }
     release();
-    await expect(client.runs.await(run.runId!)).resolves.toMatchObject({ phase: 'completed' });
+    await expect(client.call('run.wait', { runId: input.runId! })).resolves.toMatchObject({ run: { phase: 'completed' } });
   } finally {
-    release(); await client.disconnect(); await host.close(); await runtime.close();
+    release(); client.close(); await host.close(); await runtime.close();
     clearRuntimeModelProviders(); vi.unstubAllEnvs(); await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 60_000);
@@ -102,84 +131,78 @@ it('durably settles only this client work, protects the other client, and resume
   registerModelProvider('exit-test', () => new Provider());
   const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'exit-test' });
   const paths = resolveRuntimeDaemonPaths(homeDir);
-  const lock = tryAcquireRuntimeDaemonLock(paths, { runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt });
+  const lock = tryAcquireRuntimeDaemonLock(paths, { runtimeId: runtime.identity.runtimeId, pid: process.pid,
+    createdAt: runtime.identity.startedAt, kind: 'daemon', processStartIdentity: readProcessStartIdentity(process.pid) });
   if (!lock) throw new Error('Missing Host lock');
   const endpoint = { kind: process.platform === 'win32' ? 'pipe' as const : 'unix' as const,
     path: process.platform === 'win32' ? `\\\\.\\pipe\\kodax-exit-${randomUUID()}` : path.join(homeDir, 'host.sock') };
   const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
   const info = { name: 'Space', instanceId: 'space-exit', instanceSecret: 's'.repeat(32) };
-  const authorizeExecution: KodaXClientHostAuthorization = async (request, services) => {
-    if (request.kind !== 'agent_spawn' && request.kind !== 'agent_followup') return undefined;
-    const lease = await services.credentials.registerScoped({ providers: ['exit-test'] }, async () => 'fixture');
-    return { credential: { leaseId: lease.id, mode: 'scoped', providers: ['exit-test'] }, tools: [] };
-  };
-  const first = await connectKodaXClient({ homeDir, endpoint: endpoint.path, clientInfo: info, authorizeExecution });
-  const other = await connectKodaXClient({ homeDir, endpoint: endpoint.path, authorizeExecution });
+  const first = await connectAs(host, homeDir, info);
+  const other = await connectAs(host, homeDir, { name: 'other', instanceId: `other-${randomUUID()}` });
   try {
-    const a = await first.sessions.create({ projectPath: homeDir });
-    const b = await other.sessions.create({ projectPath: homeDir });
-    for (const session of [a, b]) await first.sessions.updateSettings(session.id, { provider: 'exit-test', permissionMode: 'full-access' });
-    const own = await first.inputs.submit({ sessionId: a.id, inputId: 'own', text: 'Wait.' });
-    const foreign = await other.inputs.submit({ sessionId: b.id, inputId: 'foreign', text: 'Keep working.' });
+    const a = await startSession(first, homeDir, 'exit-test');
+    const b = await startSession(other, homeDir, 'exit-test');
+    const { input: own } = await first.call('input.submit', { requestId: 'own', sessionId: a, text: 'Wait.' });
+    const { input: foreign } = await other.call('input.submit', { requestId: 'foreign', sessionId: b, text: 'Keep working.' });
     await expect.poll(async () => {
       for (const id of [own.runId!, foreign.runId!]) {
-        const status = await first.runs.read(id);
-        if (status.phase === 'failed') throw new Error(status.error);
+        const { run } = await first.call('run.get', { runId: id });
+        if (run.outcome?.status === 'failed') throw new Error(run.outcome.message ?? run.outcome.code);
       }
       return calls;
     }, { timeout: 10_000 }).toBe(2);
-    const ownActor = await first.agents.spawn(a.id, { taskName: 'own-actor', objective: 'Wait independently.', capabilities: { providers: ['exit-test'], tools: [] } });
-    const foreignActor = await other.agents.spawn(a.id, { taskName: 'foreign-actor', objective: 'Keep inspecting independently.', capabilities: { providers: ['exit-test'], tools: [] } });
+    const spawn = (client: HostClient, taskName: string, objective: string) => client.call('actor.spawn', {
+      requestId: createRequestId(), sessionId: a, taskName, objective, capabilities: { providers: ['exit-test'], tools: [] },
+    });
+    const ownActor = await spawn(first, 'own-actor', 'Wait independently.');
+    const foreignActor = await spawn(other, 'foreign-actor', 'Keep inspecting independently.');
     await expect.poll(() => calls, { timeout: 10_000 }).toBe(4);
-    await first.inputs.submit({ sessionId: a.id, inputId: 'queued', text: 'Never consume.', delivery: 'after_turn' });
-    await other.inputs.submit({ sessionId: a.id, inputId: 'foreign-queued', text: 'Keep this client work.', delivery: 'after_turn' });
-    const receipt = await first.lifecycle.requestExit({ requestId: 'quit-space', shutdownHost: true });
-    expect(receipt).toMatchObject({ accepted: true, cleanup: { state: 'pending' } });
-    await expect(first.lifecycle.requestExit({ requestId: 'quit-space' })).rejects.toMatchObject({ code: 'conflict' });
-    await expect(other.lifecycle.requestExit({ requestId: ' ' })).rejects.toMatchObject({ code: 'invalid_params' });
-    expect(await other.lifecycle.readExit('quit-space')).toBeNull();
-    expect(await other.lifecycle.listPendingExits()).toEqual([]);
+    await first.call('input.submit', { requestId: 'queued', sessionId: a, text: 'Never consume.', delivery: 'after_turn' });
+    await other.call('input.submit', { requestId: 'foreign-queued', sessionId: a, text: 'Keep this client work.', delivery: 'after_turn' });
+    const { exit: receipt } = await first.call('client.exit.request', { requestId: 'quit-space', shutdownHost: true });
+    expect(receipt).toMatchObject({ id: 'quit-space', cleanup: { state: 'pending' } });
+    await expect(first.call('client.exit.request', { requestId: 'quit-space' })).rejects.toMatchObject({ kodaxCode: 'conflict' });
+    await expect(other.call('client.exit.request', { requestId: ' ' })).rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    // Another client sees none of this client's exits.
+    await expect(other.call('client.exit.get', { exitId: 'quit-space' })).rejects.toMatchObject({ kodaxCode: 'not_found' });
+    expect((await other.call('client.exit.list')).items).toEqual([]);
+    const readExit = async () => (await first.call('client.exit.get', { exitId: 'quit-space' })).exit;
     await expect.poll(async () => {
-      const result = await first.lifecycle.readExit('quit-space');
-      if (result?.cleanup.state === 'failed') throw new Error(result.cleanup.issues.join('; '));
-      return result?.cleanup.state;
+      const result = await readExit();
+      if (result.cleanup.state === 'failed') throw new Error(result.cleanup.issues.join('; '));
+      return result.cleanup.state;
     }).toBe('succeeded');
-    await expect(runtime.status.preflight()).resolves.toMatchObject({
-      canStop: false, activeRuns: expect.arrayContaining([expect.objectContaining({ runId: foreign.runId, phase: 'running' })]),
+    await expect(other.call('host.preflight')).resolves.toMatchObject({
+      canStop: false, activeRunIds: expect.arrayContaining([foreign.runId]),
       activeAgentTurns: expect.arrayContaining([expect.objectContaining({ actorPath: foreignActor.actorPath, turnId: foreignActor.turnId })]),
     });
-    await expect.poll(async () => (await first.lifecycle.readExit('quit-space'))?.host.state).toBe('protected');
-    const settled = await first.lifecycle.readExit('quit-space');
-    expect(settled).toMatchObject({ cleanup: { runIds: expect.arrayContaining([own.runId]),
+    await expect.poll(async () => (await readExit()).host.state).toBe('protected');
+    expect(await readExit()).toMatchObject({ cleanup: { runIds: expect.arrayContaining([own.runId]),
       actorTurns: [{ actorPath: ownActor.actorPath, turnId: ownActor.turnId }],
-      withdrawnInputs: [{ sessionId: a.id, inputId: 'queued' }] }, host: { state: 'protected' } });
-    expect((await other.agents.output(a.id, foreignActor.actorPath)).state).toBe('running');
-    expect((await other.runs.read(foreign.runId!)).phase).toBe('running');
-    await expect.poll(async () => (await other.inputs.read(a.id, 'foreign-queued'))?.runId).toBeTruthy();
-    const queuedForeign = await other.inputs.read(a.id, 'foreign-queued');
-    expect((await other.runs.read(queuedForeign!.runId!)).phase).toBe('running');
-    await expect(first.inputs.submit({ sessionId: a.id, inputId: 'late', text: 'Too late.' })).rejects.toMatchObject({ code: 'conflict' });
-    await expect(first.sessions.compact(a.id)).rejects.toMatchObject({ code: 'conflict' });
-    await expect(first.workflows.start({ projectRoot: homeDir, source: { kind: 'name', name: 'research' } })).rejects.toMatchObject({ code: 'conflict' });
-    await first.disconnect();
-    const resumed = await connectKodaXClient({ homeDir, endpoint: endpoint.path, clientInfo: info });
+      withdrawnInputs: [{ sessionId: a, inputId: 'queued' }] }, host: { state: 'protected' } });
+    expect((await other.call('actor.output', { sessionId: a, actorPath: foreignActor.actorPath })).state).toBe('running');
+    expect(await phaseOf(other, foreign.runId!)).toBe('running');
+    const queuedForeignRun = async () => (await other.call('input.get', { sessionId: a, inputId: 'foreign-queued' })).input.runId;
+    await expect.poll(queuedForeignRun).toBeTruthy();
+    expect(await phaseOf(other, (await queuedForeignRun())!)).toBe('running');
+    // The exited identity starts nothing new.
+    await expect(first.call('input.submit', { requestId: 'late', sessionId: a, text: 'Too late.' })).rejects.toMatchObject({ kodaxCode: 'conflict' });
+    await expect(first.call('session.compact', { requestId: createRequestId(), sessionId: a })).rejects.toMatchObject({ kodaxCode: 'conflict' });
+    await expect(first.call('workflow.start', { requestId: createRequestId(), sessionId: a, name: 'research' })).rejects.toMatchObject({ kodaxCode: 'conflict' });
+    first.close();
+    const resumed = await connectAs(host, homeDir, info);
     try {
-      expect(await resumed.lifecycle.readExit('quit-space')).toMatchObject({ runtimeId: receipt.runtimeId, host: { state: 'protected' } });
-      expect(await resumed.lifecycle.listPendingExits()).toHaveLength(1);
+      expect((await resumed.call('client.exit.get', { exitId: 'quit-space' })).exit)
+        .toMatchObject({ runtimeId: receipt.runtimeId, host: { state: 'protected' } });
+      expect((await resumed.call('client.exit.list')).items).toHaveLength(1);
       expect(await readKodaXClientExits({ homeDir, clientInfo: info })).toHaveLength(1);
       expect(await readKodaXClientExits({ homeDir, clientInfo: { ...info, instanceSecret: 'x'.repeat(32) } })).toEqual([]);
-    } finally { await resumed.disconnect(); }
-    const legacy = await connectKodaXRuntime({ homeDir, endpoint: endpoint.path, autoStart: false, clientInfo: info });
-    try {
-      for (const delivery of ['after_turn', 'interrupt'] as const) {
-        await expect(legacy.runs.submitInput({ sessionId: b.id, afterRunId: foreign.runId!, delivery,
-          input: { type: 'text', text: 'New intent after this identity exited.' } })).rejects.toMatchObject({ code: 'conflict' });
-      }
-    } finally { await legacy.close(); }
+    } finally { resumed.close(); }
     release();
-    expect((await other.runs.await(foreign.runId!)).phase).toBe('completed');
+    expect((await other.call('run.wait', { runId: foreign.runId! })).run.phase).toBe('completed');
   } finally {
-    release(); await first.disconnect(); await other.disconnect(); await host.close(); await runtime.close();
+    release(); first.close(); other.close(); await host.close(); await runtime.close();
     clearRuntimeModelProviders(); vi.unstubAllEnvs();
     await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
@@ -268,36 +291,38 @@ it('cancels ordinary owned work while an uncooperative compaction stays unknown 
   const endpoint = { kind: process.platform === 'win32' ? 'pipe' as const : 'unix' as const,
     path: process.platform === 'win32' ? `\\\\.\\pipe\\kodax-exit-compact-${randomUUID()}` : path.join(homeDir, 'host.sock') };
   const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-  const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path,
-    clientInfo: { name: 'exit-compaction', instanceId: randomUUID(), instanceSecret: randomUUID() } });
+  const client = await connectAs(host, homeDir, { name: 'exit-compaction', instanceId: `exit-compaction-${randomUUID()}`, instanceSecret: randomUUID() });
   let compact: Promise<unknown> | undefined;
   try {
-    const session = await client.sessions.create({ projectPath: homeDir });
-    const busy = await client.sessions.create({ projectPath: homeDir });
-    for (const item of [session, busy]) await client.sessions.updateSettings(item.id, { provider: 'uncooperative-compact', permissionMode: 'full-access' });
+    const session = await startSession(client, homeDir, 'uncooperative-compact');
+    const busy = await startSession(client, homeDir, 'uncooperative-compact');
     for (let index = 0; index < 3; index += 1) {
-      const warm = await client.inputs.submit({ sessionId: session.id, inputId: `warm-${index}`, text: 'Preserve ownership evidence. '.repeat(700) });
-      expect((await client.runs.await(warm.runId!)).phase).toBe('completed');
+      const { input: warm } = await client.call('input.submit', { requestId: `warm-${index}`, sessionId: session, text: 'Preserve ownership evidence. '.repeat(700) });
+      expect((await client.call('run.wait', { runId: warm.runId! })).run.phase).toBe('completed');
     }
-    await client.sessions.updateSettings(session.id, { compactionTriggerTokens: 5000 });
-    const before = await client.sessions.readHistory(session.id);
-    const active = await client.inputs.submit({ sessionId: busy.id, inputId: 'busy', text: 'CANCEL-ORDINARY-RUN' });
+    await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session, patch: { compactionTriggerTokens: 5000 } });
+    const history = async () => (await client.call('history.read', { sessionId: session })).items.map(({ id, text }) => ({ id, text }));
+    const before = await history();
+    const { input: active } = await client.call('input.submit', { requestId: 'busy', sessionId: busy, text: 'CANCEL-ORDINARY-RUN' });
     // Submission acknowledges admission, not provider entry; allow the Host startup budget under suite load.
-    await expect.poll(async () => ({ entered: runEntered, run: await client.runs.read(active.runId!) }), { timeout: 10_000 }).toMatchObject({ entered: true });
-    compact = client.sessions.compact(session.id, { customInstructions: 'HOLD-COMPACTION' }).then(result => result, error => error as Error);
+    await expect.poll(() => runEntered, { timeout: 10_000 }).toBe(true);
+    compact = client.call('session.compact', { requestId: createRequestId(), sessionId: session, instructions: 'HOLD-COMPACTION' })
+      .then(result => result, error => error as Error);
     await expect.poll(() => compactEntered).toBe(true);
-    await client.lifecycle.requestExit({ requestId: 'quit' });
-    await expect.poll(async () => (await client.runs.read(active.runId!)).phase, { timeout: 4_000 }).not.toBe('running');
-    await expect.poll(async () => (await client.lifecycle.readExit('quit'))?.cleanup.state, { timeout: 5_000 }).toBe('unknown');
-    const receipt = await client.lifecycle.readExit('quit');
-    expect(receipt!.cleanup.operationIds).toHaveLength(1);
-    expect(await client.lifecycle.listPendingExits()).toContainEqual(expect.objectContaining({ requestId: 'quit', cleanup: expect.objectContaining({ state: 'unknown' }) }));
+    await client.call('client.exit.request', { requestId: 'quit' });
+    await expect.poll(() => phaseOf(client, active.runId!), { timeout: 4_000 }).not.toBe('running');
+    const readExit = async () => (await client.call('client.exit.get', { exitId: 'quit' })).exit;
+    await expect.poll(async () => (await readExit()).cleanup.state, { timeout: 5_000 }).toBe('unknown');
+    expect((await readExit()).cleanup.operationIds).toHaveLength(1);
+    expect((await client.call('client.exit.list')).items)
+      .toContainEqual(expect.objectContaining({ id: 'quit', cleanup: expect.objectContaining({ state: 'unknown' }) }));
     finishCompact(); await compact;
-    expect((await client.sessions.readHistory(session.id)).sourceRevision).toBe(before.sourceRevision);
-    await client.lifecycle.requestExit({ requestId: 'quit' });
-    await expect.poll(async () => (await client.lifecycle.readExit('quit'))?.cleanup.state).toBe('succeeded');
+    // The compaction finished after the exit, so it did not rewrite the conversation.
+    expect(await history()).toEqual(before);
+    await client.call('client.exit.request', { requestId: 'quit' });
+    await expect.poll(async () => (await readExit()).cleanup.state).toBe('succeeded');
   } finally {
-    finishCompact(); await compact; await client.disconnect(); await host.close(); await runtime.close();
+    finishCompact(); await compact; client.close(); await host.close(); await runtime.close();
     clearRuntimeModelProviders(); vi.unstubAllEnvs(); await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 60_000);

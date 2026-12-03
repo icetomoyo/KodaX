@@ -85,6 +85,20 @@ export const ViewItem = z.object({
     tokensBefore: z.int().nonnegative().optional(),
     tokensAfter: z.int().nonnegative().optional(),
   }).optional(),
+  /**
+   * The report of a task the Session handed off, a child Agent (`child_task`)
+   * or a workflow (`workflow`). The report is the item's `text`. `status` is
+   * `completed`, `failed`, `cancelled`, or `unknown` for an old report that did
+   * not say; a client that does not know a status shows the text.
+   */
+  task: z.object({
+    source: z.string(),
+    status: z.string(),
+    taskId: z.string().optional(),
+    /** The workflow Run the report came from. */
+    runId: z.string().optional(),
+    title: z.string().optional(),
+  }).optional(),
 });
 
 /** The owner on the Host's machine also gets where each attachment is, and the file a tool changed. */
@@ -102,6 +116,8 @@ const Run = z.object({
   /** What the Run waits for, as `run.get` says. */
   waiting: RunWaiting.optional(),
 });
+
+const BackgroundShell = z.object({ id: z.string(), command: z.string(), startedAt: z.int(), monitor: z.literal(true).optional() });
 
 const QueuedInput = z.object({
   id: z.string(),
@@ -176,8 +192,6 @@ const Activity = z.object({
     expandedBreadcrumb: z.string().optional(),
     round: z.number().optional(),
     maximumRounds: z.number().optional(),
-    idleWaiting: z.boolean(),
-    pendingChildren: z.number().optional(),
     fanoutCount: z.number().optional(),
   }).optional(),
   compacting: z.boolean().optional(),
@@ -225,6 +239,23 @@ const SESSION_VIEW_KEYS = {
   session: Session,
   runs: z.array(Run),
   queue: z.array(QueuedInput),
+  /**
+   * Notices of background work, schedules or other Sessions that have not
+   * reached a turn. `held.reason` says why none starts now: `stop` (the user
+   * stopped a turn; the Session's own work waits for their next input),
+   * `limit` (too many turns ran without the user; their next input releases
+   * the rest) or `client` (`waitingFor` names what a client must lend). A
+   * client that does not know a reason shows the notices as held.
+   */
+  wake: z.object({
+    pending: z.int().nonnegative(),
+    held: z.object({ reason: z.string(), waitingFor: z.string().optional() }).optional(),
+  }).optional(),
+  /**
+   * Shell commands started in the background that are still running. They
+   * outlive the turn that started them; `session.background.stop` stops them.
+   */
+  backgroundShells: z.array(BackgroundShell).optional(),
   /** What the Session waits for a person to answer. */
   interactions: z.array(Interaction),
   /** What is in effect for the Session: its own choices, and the Host's default where it made none. */
@@ -242,6 +273,8 @@ const LOCAL_SESSION_VIEW_KEYS = {
   session: LocalSession,
   interactions: z.array(LocalInteraction),
   sandbox: LocalSandbox.optional(),
+  /** The owner also gets the file each command writes its output to. */
+  backgroundShells: z.array(BackgroundShell.extend({ outputFile: z.string() })).optional(),
 };
 
 /**

@@ -39,9 +39,9 @@ import {
 } from "../client-interactions.js";
 import { registerHostCloseQuiesce } from "../runtime-host-close.js";
 import { HOST_BLOB_LIMITS } from "./host-blobs.js";
-import { appendRuntimeDiagnostic, startRuntimeDaemonHost } from "./host.js";
+import { appendRuntimeDiagnostic } from "./host-core.js";
+import { startRuntimeDaemonHost } from "./host.js";
 import * as daemonMaintenance from './maintenance.js';
-import { createRuntimeDaemonClient, type RuntimeDaemonClientTransport } from "./client.js";
 import {
   readRuntimeDaemonLockOwner,
   readRuntimeDaemonLog,
@@ -53,15 +53,18 @@ import {
   writeRuntimeDaemonState,
 } from "./state.js";
 import {
-  createRuntimeDaemonSocketClientTransport,
   dialRuntimeDaemonHostRpc,
   RUNTIME_DAEMON_MAX_FRAME_BYTES,
   type RuntimeDaemonEndpoint,
 } from "./transport.js";
-import { connectHostRpc } from "../host-protocol/client.js";
+import { connectHostRpc, type HostRpcClient, type HostRpcClientOptions } from "../host-protocol/client.js";
 import { HOST_PROTOCOL, HOST_PROTOCOL_REVISION } from "../host-protocol/codec.js";
 import type { HostRpcDial } from "../host-protocol/client.js";
+import { createRequestId } from "../host-protocol/host-client.js";
+import type { HostCredentialRequest } from "../host-protocol/lease.js";
 import { connectKodaXHost } from "../host-protocol/remote-host.js";
+import { currentProductExecution } from "../product-execution-authorization.js";
+import type { ItemBoundedSessionView } from "../session-view.js";
 
 class BrokerSummaryProvider extends KodaXBaseProvider {
   readonly name = 'broker-summary';
@@ -101,63 +104,59 @@ async function makeBrokerHostConnections(runtime: KodaXRuntime) {
   if (!lock) throw new Error('Expected test host lock.');
   const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint: await makeTestEndpoint() });
   cleanupTasks.push(() => host.close());
-  return async () => {
-    const transport = await createRuntimeDaemonSocketClientTransport(host.endpoint);
-    cleanupTasks.push(async () => transport.close?.());
-    await transport.request('initialize', {
-      token: readRuntimeDaemonToken(paths),
-      clientInfo: { instanceId: 'space-broker-test', instanceSecret: 's'.repeat(32) },
-    });
-    return transport;
-  };
+  return () => connectV2(host, paths, { instanceId: 'space-broker-test', instanceSecret: 's'.repeat(32) });
 }
 
-async function exerciseBrokerTakeover(
-  connect: () => Promise<RuntimeDaemonClientTransport>, runtime: KodaXRuntime,
-  mode: 'manual' | 'automatic',
-): Promise<void> {
+async function exerciseBrokerTakeover(connect: () => Promise<HostRpcClient>, mode: 'manual' | 'automatic'): Promise<void> {
+  const lease = { kind: 'credential', leaseId: 'summary-lease' };
   const first = await connect();
-  await first.request('credential.register', {
-    leaseId: 'summary-lease', providers: ['broker-summary'], brokerVersion: 2,
-  });
-  const disconnected = new Promise<void>((resolve) => first.subscribeLifecycle?.((state) => {
-    if (state.state !== 'disconnected') return;
-    expect(state.reconnectable).toBe(true);
-    resolve();
-  }));
+  await first.request('lease.register', { requestId: 'summary-lease', kind: 'credential', providers: ['broker-summary'] });
+  // The same instance connecting again takes its leases over, and the Host hangs up on A.
   const second = await connect();
-  await disconnected;
-  await second.close?.();
-  await expect(first.request('credential.get', { leaseId: 'summary-lease' })).rejects.toMatchObject({ reconnectable: true });
+  await first.closed;
+  second.close();
+  await expect(first.request('lease.resume', lease)).rejects.toThrow();
   const resumed = await connect();
-  await first.close?.(); // A's late close cannot detach its successor.
-  const client = createRuntimeDaemonClient({
-    identity: runtime.identity, transport: resumed,
-    capabilities: { providerCredentialBroker: { version: 2 } },
-  });
-  const requests: unknown[] = [];
-  await client.credentials.resumeScoped('summary-lease', async (request) => {
+  first.close(); // A's late close cannot detach its successor.
+  const requests: HostCredentialRequest[] = [];
+  const answers: Promise<unknown>[] = [];
+  resumed.onNotification((method, params) => {
+    if (method !== 'lease.request') return;
+    const request = params as HostCredentialRequest;
     requests.push(request);
-    return 'synthetic-summary-secret';
+    answers.push(resumed.request('lease.complete', {
+      requestId: createRequestId(), kind: 'credential', callId: request.callId, credential: 'synthetic-summary-secret',
+    }));
   });
-  const input = { sessionId: 'session-1', provider: 'broker-summary',
-    credential: { leaseId: 'summary-lease', mode: 'scoped' as const, providers: ['broker-summary'] } };
-  if (mode === 'manual') await client.sessions.compact(input);
-  else {
-    const run = await client.runs.start({
-      sessionId: input.sessionId, credential: input.credential,
-      options: { provider: input.provider }, prompt: 'continue',
-    });
-    await run.result;
-  }
+  await expect(resumed.request('lease.resume', lease)).resolves.toMatchObject({ lease: { id: 'summary-lease', providers: ['broker-summary'] } });
+  const leases = { credential: 'summary-lease' };
+  if (mode === 'manual') await resumed.request('session.compact', { requestId: createRequestId(), sessionId: 'session-1', leases });
+  else await resumed.request('input.submit', { requestId: createRequestId(), sessionId: 'session-1', text: 'continue', leases });
+  await Promise.all(answers);
   expect(requests).toEqual([expect.objectContaining({
-    purpose: 'compaction', sessionId: 'session-1', provider: 'broker-summary',
+    kind: 'credential', purpose: 'compaction', sessionId: 'session-1', provider: 'broker-summary',
     target: expect.objectContaining(mode === 'manual'
       ? { kind: 'operation', operation: 'session.compact' } : { kind: 'run' }),
   })]);
-  expect(JSON.stringify(await resumed.request('credential.get', { leaseId: 'summary-lease' })))
-    .not.toContain('synthetic-summary-secret');
-  await client.close();
+  expect(JSON.stringify(await resumed.request('lease.resume', lease))).not.toContain('synthetic-summary-secret');
+}
+
+/** A v2 client of `host` on its local endpoint, with the owner's token. */
+async function connectV2(
+  host: { readonly endpoint: RuntimeDaemonEndpoint },
+  paths: ReturnType<typeof resolveRuntimeDaemonPaths>,
+  client: Partial<HostRpcClientOptions['client']> = {},
+  options: Pick<HostRpcClientOptions, 'purpose' | 'lifecycle'> = {},
+): Promise<HostRpcClient> {
+  const token = readRuntimeDaemonToken(paths);
+  if (token === undefined) throw new Error('Expected a daemon token.');
+  const rpc = await connectHostRpc(dialRuntimeDaemonHostRpc(host.endpoint), {
+    client: { name: 'host-test', version: '1.0.0', instanceId: `host-test-${randomUUID()}`, ...client },
+    auth: { scheme: 'ipc', token },
+    ...options,
+  });
+  cleanupTasks.push(async () => rpc.close());
+  return rpc;
 }
 
 const tempRoots: string[] = [];
@@ -298,7 +297,7 @@ describe("runtime daemon host", () => {
       expect(readRuntimeDaemonState(paths)).toBeUndefined();
       expect(readRuntimeDaemonLockOwner(paths.lockFile)).toBeUndefined();
       expect(fs.readFileSync(paths.logFile, "utf8")).not.toContain("Runtime daemon ready.");
-      await expect(createRuntimeDaemonSocketClientTransport(endpoint)).rejects.toThrow();
+      await expect(dialRuntimeDaemonHostRpc(endpoint)({ frame() {}, end() {} })).rejects.toThrow();
     } finally { failure.restore(); }
   });
 
@@ -338,7 +337,7 @@ describe("runtime daemon host", () => {
       await expect(startRuntimeDaemonHost({ runtime, paths, lock, endpoint,
         commitStartup: () => { throw new Error('Startup was cancelled before publication'); },
       }).then(host => { accidentalHost = host; return host; })).rejects.toThrow(/cancelled/);
-      await expect(createRuntimeDaemonSocketClientTransport(endpoint)).rejects.toThrow();
+      await expect(dialRuntimeDaemonHostRpc(endpoint)({ frame() {}, end() {} })).rejects.toThrow();
       expect(readRuntimeDaemonLockOwner(paths.lockFile)).toBeUndefined();
       expect(readRuntimeDaemonState(paths)).toBeUndefined();
     } finally { await accidentalHost?.close(); }
@@ -364,7 +363,7 @@ describe("runtime daemon host", () => {
         });
       }
       const connection = await makeBrokerHostConnections(runtime);
-      await exerciseBrokerTakeover(connection, runtime, mode);
+      await exerciseBrokerTakeover(connection, mode);
       expect(summaryProvider.calls).toBe(1);
       expect(mode === 'manual' ? runtime.sessions.compact : runtime.runs.start).toHaveBeenCalledTimes(1);
     },
@@ -396,31 +395,16 @@ describe("runtime daemon host", () => {
       configHome: paths.configHome,
     });
 
-    const client = await createRuntimeDaemonSocketClientTransport(
-      host.endpoint,
-    );
-    cleanupTasks.push(async () => {
-      await client.close?.();
-    });
-
-    await expect(
-      client.request("initialize", { profile: "default" }),
-    ).rejects.toThrow("Runtime daemon initialize token is invalid.");
+    const dial = dialRuntimeDaemonHostRpc(host.endpoint);
+    const clientInfo = { name: "host-test", version: "1.0.0", instanceId: "host-test-1" };
+    await expect(connectHostRpc(dial, { client: clientInfo }))
+      .rejects.toMatchObject({ kodaxCode: "unauthorized" });
     const token = readRuntimeDaemonToken(paths);
     expect(token).toMatch(/^dt_/);
-    await expect(
-      client.request("initialize", { profile: "default", token }),
-    ).resolves.toMatchObject({
-      identity: {
-        runtimeId: runtime.identity.runtimeId,
-        profile: "default",
-      },
-    });
-    await expect(client.request("ping")).resolves.toMatchObject({
-      ok: true,
-      runtimeId: runtime.identity.runtimeId,
-    });
-    await expect(client.request("daemon.logs")).resolves.toMatchObject({
+    const client = await connectV2(host, paths);
+    expect(client.handshake).toMatchObject({ host: { id: runtime.identity.runtimeId } });
+    await expect(client.request("ping")).resolves.toEqual({});
+    await expect(client.request("host.logs")).resolves.toMatchObject({
       logFile: paths.logFile,
       entries: expect.arrayContaining([
         expect.objectContaining({ message: "Runtime daemon ready." }),
@@ -434,13 +418,14 @@ describe("runtime daemon host", () => {
     expect(readRuntimeDaemonLockOwner(paths.lockFile)).toBeUndefined();
   });
 
-  it("serves the v2 Host protocol next to v1 on the same endpoint", async () => {
+  it("serves the v2 Host protocol on the local endpoint", async () => {
     const paths = resolveRuntimeDaemonPaths(tempHome(), "default");
     const runtime = makeRuntime();
     const lock = tryAcquireRuntimeDaemonLock(paths, {
       runtimeId: runtime.identity.runtimeId,
       pid: process.pid,
       createdAt: runtime.identity.startedAt,
+      kind: "daemon",
     });
     if (!lock) throw new Error("Expected daemon lock for the v2 test.");
     const host = await startRuntimeDaemonHost({ runtime, paths, endpoint: await makeTestEndpoint(), lock });
@@ -448,11 +433,7 @@ describe("runtime daemon host", () => {
     const token = readRuntimeDaemonToken(paths);
     if (token === undefined) throw new Error("Expected a daemon token for the v2 test.");
 
-    const v1 = await createRuntimeDaemonSocketClientTransport(host.endpoint);
-    cleanupTasks.push(async () => {
-      await v1.close?.();
-    });
-    await v1.request("initialize", { profile: "default", token });
+    const watcher = await connectV2(host, paths);
 
     const dial = dialRuntimeDaemonHostRpc(host.endpoint);
     const client = { name: "v2-test", version: "1.0.0", instanceId: "v2-client-1" };
@@ -469,74 +450,54 @@ describe("runtime daemon host", () => {
       limits: { maxFrameBytes: RUNTIME_DAEMON_MAX_FRAME_BYTES },
     });
     await expect(v2.request("ping")).resolves.toEqual({});
-    await expect(v1.request("ping")).resolves.toMatchObject({ ok: true });
-    // A v1-only method is not reachable through v2 until the contract names it.
+    // A method the contract does not name is not reachable.
     await expect(v2.request("daemon.logs")).rejects.toMatchObject({ kodaxCode: "method_not_found" });
 
-    // The Host counts a v2 connection as a client like any other, so it is not idle while one is attached.
-    await expect(v1.request("daemon.preflight")).resolves.toMatchObject({ clientCount: 2 });
+    // The Host counts each connection as a client, so it is not idle while one is attached.
+    await waitForClientCount(watcher, 2);
     v2.close();
-    await waitForClientCount(v1, 1);
+    await waitForClientCount(watcher, 1);
 
     await expect(connectHostRpc(dial, { client, auth: { scheme: "ipc", token: "dt_wrong" } }))
       .rejects.toMatchObject({ kodaxCode: "unauthorized" });
     await expect(connectHostRpc(dial, { client, auth: { scheme: "jwt", token } }))
       .rejects.toMatchObject({ kodaxCode: "unauthorized", reason: "unsupported_auth_scheme" });
-    await waitForClientCount(v1, 1);
+    await waitForClientCount(watcher, 1);
   });
 
-  it("logs the v1 deprecation once per client instance that uses v1 for product work", async () => {
+  it("serves a connection another transport brings to the running Host, as the owner without a token", async () => {
     const paths = resolveRuntimeDaemonPaths(tempHome(), "default");
     const runtime = makeRuntime();
     const lock = tryAcquireRuntimeDaemonLock(paths, {
-      runtimeId: runtime.identity.runtimeId,
-      pid: process.pid,
-      createdAt: runtime.identity.startedAt,
+      runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt, kind: "daemon",
     });
-    if (!lock) throw new Error("Expected daemon lock for the deprecation test.");
+    if (!lock) throw new Error("Expected daemon lock for the attach test.");
     const host = await startRuntimeDaemonHost({ runtime, paths, endpoint: await makeTestEndpoint(), lock });
     cleanupTasks.push(() => host.close());
     const token = readRuntimeDaemonToken(paths);
-    if (token === undefined) throw new Error("Expected a daemon token for the deprecation test.");
-    const warnings = (): number => fs.readFileSync(paths.logFile, "utf8")
-      .split("\n").filter(line => line.includes("Host protocol v1")).length;
-    const v1 = async (clientInfo?: Record<string, unknown>, connectionPurpose?: string) => {
-      const transport = await createRuntimeDaemonSocketClientTransport(host.endpoint);
-      cleanupTasks.push(async () => {
-        await transport.close?.();
+    if (token === undefined) throw new Error("Expected a daemon token for the attach test.");
+    const watcher = await connectV2(host, paths);
+
+    // A transport only its creator can reach, attached straight to the Host.
+    const dial: HostRpcDial = async (events) => {
+      const peer = host.core.attach({
+        transportProvesOwner: true,
+        send: frame => { queueMicrotask(() => events.frame(frame)); },
+        disconnect: () => { queueMicrotask(() => events.end()); },
+        congested: () => false,
       });
-      await transport.request("initialize", { profile: "default", token,
-        ...(clientInfo ? { clientInfo } : {}), ...(connectionPurpose ? { connectionPurpose } : {}) });
-      return transport;
+      return { send: frame => peer.receive(frame), close: () => { peer.close(); events.end(); } };
     };
+    const client = { name: "attach-test", version: "1.0.0", instanceId: "attach-client-1" };
+    const attached = await connectHostRpc(dial, { client });
+    cleanupTasks.push(async () => attached.close());
 
-    // KodaX's own launcher and health probe only check and manage the Host over v1.
-    const probe = await v1(undefined, "probe");
-    await probe.request("runtime.status");
-    const launcher = await v1({ name: "kodax-host-launcher", instanceId: "launcher-1" });
-    await launcher.request("runtime.identity");
-    await launcher.request("daemon.preflight");
-    const v2 = await connectHostRpc(dialRuntimeDaemonHostRpc(host.endpoint), {
-      client: { name: "v2-test", version: "1.0.0", instanceId: "v2-client-1" }, auth: { scheme: "ipc", token } });
-    cleanupTasks.push(async () => v2.close());
-    await v2.request("session.list", {}).catch(() => undefined);
-    expect(warnings()).toBe(0);
-
-    const embedder = { name: "old-embedder", version: "2.1.0", instanceId: "embedder-1" };
-    const first = await v1(embedder);
-    await first.request("session.list", {}).catch(() => undefined);
-    await first.request("session.list", {}).catch(() => undefined);
-    await first.close?.();
-    const again = await v1(embedder);
-    await again.request("session.list", {}).catch(() => undefined);
-    expect(warnings()).toBe(1);
-    const log = fs.readFileSync(paths.logFile, "utf8");
-    expect(log).toContain("old-embedder");
-    expect(log).toContain("0.7.100");
-
-    const other = await v1({ name: "other-embedder", instanceId: "embedder-2" });
-    await other.request("session.list", {}).catch(() => undefined);
-    expect(warnings()).toBe(2);
+    expect(attached.handshake).toMatchObject({ role: "owner", host: { id: runtime.identity.runtimeId } });
+    await expect(attached.request("ping")).resolves.toEqual({});
+    await waitForClientCount(watcher, 2);
+    // The transport is the proof, so a credential on it is a mistake to refuse, not a token to check.
+    await expect(connectHostRpc(dial, { client, auth: { scheme: "ipc", token } }))
+      .rejects.toMatchObject({ kodaxCode: "unauthorized", reason: "unsupported_auth_scheme" });
   });
 
   it("serves v2 over the network to the JWT subjects host.json admits, and stays up for them", async () => {
@@ -609,14 +570,11 @@ describe("runtime daemon host", () => {
     expect(remote.handshake).toMatchObject({ role: "service", subject: "service:backend-1", expiresAt: expect.any(Number) });
     await expect(remote.call("ping")).resolves.toEqual({});
 
-    const local = await createRuntimeDaemonSocketClientTransport(host.endpoint);
-    cleanupTasks.push(async () => {
-      await local.close?.();
+    const local = await connectV2(host, paths);
+    expect(local.handshake).toMatchObject({ lifecycle: "persistent", retention: "service" });
+    await expect(local.request("host.get")).resolves.toMatchObject({
+      integrations: { domains: [expect.objectContaining({ domain: "host", source: "user", watching: true })] },
     });
-    await expect(local.request("initialize", { profile: "default", token }))
-      .resolves.toMatchObject({ daemonLifecycle: "persistent", daemonRetention: "service" });
-    await expect(local.request("daemon.integrations.get"))
-      .resolves.toMatchObject({ domains: [expect.objectContaining({ domain: "host", source: "user", watching: true })] });
 
     // A platform probe on the same port: ready, but not to be reclaimed while clients are connected.
     const health = await fetch(`http://127.0.0.1:${port}/healthz`);
@@ -688,13 +646,11 @@ describe("runtime daemon host", () => {
       order.push("runtime-close");
       await closeRuntime();
     };
-    client.subscribe((notification) => {
-      if (extractRuntimeEventNotification(notification.params)?.type === "run.completed") order.push("client-notified");
+    client.onNotification((method, params) => {
+      if (method.startsWith("view.") && showsRun(params, "run-1") && !order.includes("client-notified")) order.push("client-notified");
     });
-    client.subscribeLifecycle?.((state) => {
-      if (state.state === "disconnected") order.push("client-disconnected");
-    });
-    await client.request("session.observe", { sessionId: "session-1" });
+    void client.closed.then(() => order.push("client-disconnected"));
+    await client.request("view.subscribe", { subscriptionId: "main", target: { kind: "session", sessionId: "session-1" } });
 
     await host.close();
     await waitFor(() => order.includes("client-disconnected"));
@@ -758,7 +714,7 @@ describe("runtime daemon host", () => {
     const quiescing = new Promise<void>((resolve) => { entered = resolve; });
     const { runtime, host, client } = await startQuiesceHost("close-quiesce-request", async () => {
       // What a quiesced Runtime answers; src/sdk-runtime.host-close.test.ts pins that half.
-      runtime.runs.start = async () => {
+      runtime.runs.acceptInput = async () => {
         throw Object.assign(new Error("KodaX runtime is shutting down and admits no new work."), { code: "conflict" });
       };
       entered();
@@ -768,8 +724,8 @@ describe("runtime daemon host", () => {
 
     const closing = host.close();
     await quiescing;
-    await expect(client.request("run.start", { sessionId: "session-1", prompt: "too late" }))
-      .rejects.toMatchObject({ code: "conflict", message: expect.stringMatching(/shutting down/) });
+    await expect(client.request("input.submit", { requestId: createRequestId(), sessionId: "session-1", text: "too late" }))
+      .rejects.toMatchObject({ kodaxCode: "conflict", message: expect.stringMatching(/shutting down/) });
     release();
 
     await expect(closing).resolves.toBeUndefined();
@@ -837,23 +793,9 @@ describe("runtime daemon host", () => {
       lock,
     });
     cleanupTasks.push(() => host.close());
-    const client = await createRuntimeDaemonSocketClientTransport(
-      host.endpoint,
-    );
-    cleanupTasks.push(async () => {
-      await client.close?.();
-    });
-    const token = readRuntimeDaemonToken(paths);
-
-    await expect(
-      client.request("initialize", { profile: "default", token }),
-    ).resolves.toMatchObject({
-      identity: {
-        runtimeId: runtime.identity.runtimeId,
-        profile: "default",
-      },
-    });
-    await expect(client.request("daemon.stop")).resolves.toEqual({ ok: true });
+    const client = await connectV2(host, paths);
+    expect(client.handshake).toMatchObject({ host: { id: runtime.identity.runtimeId } });
+    await expect(client.request("host.stop", { requestId: createRequestId() })).resolves.toEqual({});
     await host.closed;
     await waitForHostStateRemoval(paths);
 
@@ -888,12 +830,7 @@ describe("runtime daemon host", () => {
       lock,
     });
     cleanupTasks.push(() => host.close());
-    const client = await createRuntimeDaemonSocketClientTransport(host.endpoint);
-    cleanupTasks.push(async () => {
-      await client.close?.();
-    });
-    const token = readRuntimeDaemonToken(paths);
-    await client.request("initialize", { profile: "default", token });
+    const client = await connectV2(host, paths);
 
     let unhandledRejection: unknown;
     const observeUnhandledRejection = (reason: unknown): void => {
@@ -901,7 +838,7 @@ describe("runtime daemon host", () => {
     };
     process.on("unhandledRejection", observeUnhandledRejection);
     try {
-      await expect(client.request("daemon.stop")).resolves.toEqual({ ok: true });
+      await expect(client.request("host.stop", { requestId: createRequestId() })).resolves.toEqual({});
       await closeAttempted;
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(unhandledRejection).toBeUndefined();
@@ -936,13 +873,9 @@ describe("runtime daemon host", () => {
     if (!lock) throw new Error("Expected daemon lock for fenced stop test.");
     const host = await startRuntimeDaemonHost({ runtime, paths, endpoint: await makeTestEndpoint(), lock });
     cleanupTasks.push(() => host.close());
-    const client = await createRuntimeDaemonSocketClientTransport(host.endpoint);
-    cleanupTasks.push(async () => {
-      await client.close?.();
-    });
-    await client.request("initialize", { profile: "default", token: readRuntimeDaemonToken(paths) });
+    const client = await connectV2(host, paths);
 
-    await expect(client.request("daemon.stop")).resolves.toEqual({ ok: true });
+    await expect(client.request("host.stop", { requestId: createRequestId() })).resolves.toEqual({});
     await host.closed;
     await waitForHostStateRemoval(paths);
 
@@ -970,130 +903,47 @@ describe("runtime daemon host", () => {
     });
     cleanupTasks.push(() => host.close());
     const token = readRuntimeDaemonToken(paths);
-    const internalSocket = await createRuntimeDaemonSocketClientTransport(
-      host.endpoint,
-    );
-    const first = await createRuntimeDaemonSocketClientTransport(host.endpoint);
-    cleanupTasks.push(async () => internalSocket.close?.());
-    cleanupTasks.push(async () => first.close?.());
-    const oversizedName = "s".repeat(160);
-    const oversizedTitle = "t".repeat(300);
-    const oversizedVersion = "v".repeat(80);
-    const initialized = await first.request("initialize", {
-      profile: "default",
-      token,
-      clientInfo: {
-        name: oversizedName,
-        instanceId: "space-client",
-        instanceSecret: "space-client-secret-that-must-not-be-exposed",
-        title: oversizedTitle,
-        version: oversizedVersion,
-        clientType: "app",
-      },
-    });
-    expect(initialized).toMatchObject({
-      capabilities: {
-        integrationConfigResilience: {
-          version: 1,
-          isolatedFailure: true,
-          legacySourceWatching: true,
-        },
-        daemonManagement: {
-          version: 1,
-          revisionedStop: true,
-          reverseBridgeDrainingFence: true,
-          backgroundWorkPreflight: true,
-        },
-        daemonClientInventory: { version: 1 },
-      },
-    });
+    if (token === undefined) throw new Error("Expected a daemon token for the management test.");
+    // A socket that never says who it is is no client.
+    const internalSocket = await dialRuntimeDaemonHostRpc(host.endpoint)({ frame() {}, end() {} });
+    cleanupTasks.push(async () => internalSocket.close());
+    const secret = "space-client-secret-that-must-not-be-exposed";
+    const dial = dialRuntimeDaemonHostRpc(host.endpoint);
+    // What a client says about itself is bounded; too long is refused, not cut.
+    await expect(connectHostRpc(dial, {
+      client: { name: "s".repeat(160), version: "1.0.0", instanceId: "space-client" }, auth: { scheme: "ipc", token },
+    })).rejects.toMatchObject({ kodaxCode: "invalid_params" });
+    const first = await connectV2(host, paths, { name: "space-app", version: "1.2.3", instanceId: "space-client", instanceSecret: secret });
 
-    await expect(first.request("daemon.preflight")).resolves.toMatchObject({
-      clientCount: 1,
-      clients: [{
-        daemonConnectionId: expect.stringMatching(/^connection_/),
-        principalId: expect.stringMatching(/^client_[a-f0-9]{64}$/),
-        name: oversizedName.slice(0, 128),
-        title: oversizedTitle.slice(0, 256),
-        version: oversizedVersion.slice(0, 64),
-        clientType: "app",
-        connectedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
-      }],
+    await expect(first.request("host.preflight")).resolves.toMatchObject({
+      clients: [{ name: "space-app", version: "1.2.3", connectedAt: expect.any(Number) }],
       blockers: [],
       canStop: true,
     });
-    const probe = await createRuntimeDaemonSocketClientTransport(host.endpoint);
-    cleanupTasks.push(async () => probe.close?.());
-    await probe.request("initialize", {
-      profile: "default",
-      token,
-      connectionPurpose: "probe",
-    });
-    await expect(probe.request("daemon.preflight")).rejects.toMatchObject({
-      code: "unauthorized",
-    });
-    await expect(first.request("daemon.preflight")).resolves.toMatchObject({
-      clientCount: 1,
-    });
-    const stale = (await first.request("daemon.management.get")) as {
-      runtimeId: string;
-      revision: number;
-      ownerPolicy: { revision: number };
-      preflight: { clients: readonly Record<string, unknown>[] };
-    };
-    expect(stale.preflight.clients).toHaveLength(1);
-    expect(JSON.stringify(stale)).not.toContain("space-client-secret-that-must-not-be-exposed");
-    expect(JSON.stringify(stale)).not.toContain("instanceSecret");
+    // A probe may look, and does not count as a client.
+    const probe = await connectV2(host, paths, {}, { purpose: "probe" });
+    expect((await probe.request("host.preflight") as { clients: readonly unknown[] }).clients).toHaveLength(1);
+    for (const answer of [await first.request("host.preflight"), await first.request("host.get")]) {
+      expect(JSON.stringify(answer)).not.toContain(secret);
+      expect(JSON.stringify(answer)).not.toContain("instanceSecret");
+    }
 
-    const second = await createRuntimeDaemonSocketClientTransport(
-      host.endpoint,
-    );
-    cleanupTasks.push(async () => second.close?.());
-    await second.request("initialize", {
-      profile: "default",
-      token,
-      clientInfo: {
-        name: "space-reconnect",
-        instanceId: "space-client",
-        title: "\u001b[31mspoofed title",
-        version: "\u200F1.2.3",
-        clientType: "bot",
-      },
-    });
-    const concurrent = await first.request("daemon.preflight") as {
-      clientCount: number;
-      clients: readonly Record<string, unknown>[];
-      blockers: readonly string[];
-      canStop: boolean;
-    };
-    expect(concurrent).toMatchObject({
-      clientCount: 2,
-      clients: [
-        { principalId: expect.stringMatching(/^client_[a-f0-9]{64}$/), name: oversizedName.slice(0, 128) },
-        {
-          principalId: expect.stringMatching(/^client_[a-f0-9]{64}$/),
-          name: "space-reconnect",
-          clientType: "unknown",
-        },
-      ],
+    // The same instance without its secret is another client, not a takeover.
+    const second = await connectV2(host, paths, { name: "space-reconnect", instanceId: "space-client" });
+    await expect(first.request("host.preflight")).resolves.toMatchObject({
+      clients: [{ name: "space-app" }, { name: "space-reconnect" }],
       blockers: ["connected_clients"],
       canStop: false,
     });
-    expect(new Set(concurrent.clients.map((client) => client.daemonConnectionId)).size).toBe(2);
-    expect(concurrent.clients[1]).not.toHaveProperty("title");
-    expect(concurrent.clients[1]).not.toHaveProperty("version");
-    await second.close?.();
+    second.close();
     await waitForClientCount(first, 1);
-    const afterReconnectClosed = await first.request("daemon.preflight") as {
-      clients: readonly Record<string, unknown>[];
-    };
-    expect(afterReconnectClosed.clients).toHaveLength(1);
+    const afterReconnectClosed = await first.request("host.preflight") as { clients: readonly Record<string, unknown>[] };
     expect(afterReconnectClosed.clients[0]).not.toHaveProperty("instanceSecret");
     expect(afterReconnectClosed.clients[0]).not.toHaveProperty("token");
 
     // FEATURE_298 T25 — the retired rollbackToInline protocol is gone; the
     // real idle shutdown stops the Host without touching owner mode.
-    await expect(first.request("runtime.shutdown")).resolves.toBeTruthy();
+    await expect(first.request("host.stop", { requestId: createRequestId() })).resolves.toEqual({});
     await host.closed;
     await waitForHostStateRemoval(paths);
     expect(readRuntimeOwnerPolicy(paths)).toMatchObject({
@@ -1104,6 +954,7 @@ describe("runtime daemon host", () => {
   it("reports optional integration degradation without making the daemon unhealthy", async () => {
     const paths = resolveRuntimeDaemonPaths(tempHome(), "default");
     const runtime = makeRuntime();
+    const preflight = vi.spyOn(runtime.status, "preflight");
     const lock = tryAcquireRuntimeDaemonLock(paths, {
       runtimeId: runtime.identity.runtimeId,
       pid: process.pid,
@@ -1143,46 +994,34 @@ describe("runtime daemon host", () => {
       ],
     });
     cleanupTasks.push(() => host.close());
-    const client = await createRuntimeDaemonSocketClientTransport(
-      host.endpoint,
-    );
-    cleanupTasks.push(async () => client.close?.());
-    await client.request("initialize", {
-      profile: "default",
-      token: readRuntimeDaemonToken(paths),
-    });
+    const client = await connectV2(host, paths);
 
-    await expect(
-      client.request("daemon.management.get"),
-    ).resolves.toMatchObject({
+    expect(readRuntimeDaemonState(paths)).toMatchObject({ status: "ready" });
+    // The ready Host's first maintenance round asks once, the next one minutes later.
+    await expect.poll(() => preflight.mock.calls.length).toBe(1);
+    preflight.mockClear();
+    // Reading the Host's health does not ask the Runtime whether it could stop.
+    await expect(client.request("host.get")).resolves.toMatchObject({
       integrations: {
         state: "degraded",
         domains: [
           {
             domain: "mcp",
             source: "default",
-            diagnostic: { code: "invalid-config" },
+            diagnostic: { code: "invalid-config", at: Date.parse("2026-07-28T00:00:00.000Z") },
           },
           {
             domain: "extensions",
             source: "user",
+            lastReloadAt: Date.parse("2026-07-28T00:00:01.000Z"),
           },
         ],
       },
     });
-    expect(readRuntimeDaemonState(paths)).toMatchObject({ status: "ready" });
-    const preflight = vi.spyOn(runtime.status, "preflight");
-    await expect(client.request("daemon.integrations.get")).resolves.toMatchObject({
-      state: "degraded",
-      domains: [{ domain: "mcp", diagnostic: { code: "invalid-config" } }, { domain: "extensions" }],
-    });
     expect(preflight).not.toHaveBeenCalled();
-    await expect(client.request("runtime.capabilities")).resolves.toMatchObject({
-      integrationConfigResilience: { healthQuery: true },
-    });
   });
 
-  it("advances management revision for daemon-owned background lifecycle changes", async () => {
+  it("reports daemon-owned background work as stop blockers until it settles", async () => {
     let activeWorkflow: ManagedWorkflowSnapshot | undefined;
     let activeAgentTurn: RuntimeActiveAgentTurn | undefined;
     const backgroundWorkflow: ManagedWorkflowSnapshot = {
@@ -1233,65 +1072,34 @@ describe("runtime daemon host", () => {
       lock,
     });
     cleanupTasks.push(() => host.close());
-    const client = await createRuntimeDaemonSocketClientTransport(
-      host.endpoint,
-    );
-    cleanupTasks.push(async () => client.close?.());
-    await client.request("initialize", {
-      profile: "default",
-      token: readRuntimeDaemonToken(paths),
-    });
-
-    const first = (await client.request("daemon.management.get")) as {
-      runtimeId: string;
-      revision: number;
-      ownerPolicy: { revision: number };
-      preflight: RuntimeDaemonPreflight;
+    const client = await connectV2(host, paths);
+    const preflight = async () => await client.request("host.preflight") as {
+      readonly blockers: readonly string[];
+      readonly canStop: boolean;
+      readonly activeWorkflowIds: readonly string[];
+      readonly activeAgentTurns: readonly RuntimeActiveAgentTurn[];
     };
-    expect(first.preflight).toMatchObject({
-      blockers: [],
-      canStop: true,
-    });
+
+    expect(await preflight()).toMatchObject({ blockers: [], canStop: true });
 
     activeWorkflow = backgroundWorkflow;
     activeAgentTurn = backgroundAgentTurn();
-    await expect(
-      client.request("runtime.shutdown"),
-    ).rejects.toMatchObject({ code: "conflict" });
-
-    const changed = (await client.request("daemon.management.get")) as {
-      revision: number;
-      preflight: RuntimeDaemonPreflight;
-    };
-    expect(changed.revision).toBeGreaterThan(first.revision);
-    expect(changed.preflight).toMatchObject({
-      blockers: expect.arrayContaining([
-        "active_workflows",
-        "active_agent_turns",
-      ]),
+    await expect(client.request("host.stop", { requestId: createRequestId() })).rejects.toMatchObject({ kodaxCode: "conflict" });
+    expect(await preflight()).toMatchObject({
+      blockers: expect.arrayContaining(["active_workflows", "active_agent_turns"]),
       canStop: false,
+      activeWorkflowIds: ["workflow-background"],
+      activeAgentTurns: [{ turnId: "turn-background" }],
     });
 
     activeWorkflow = { ...backgroundWorkflow, eventCount: 2 };
-    activeAgentTurn = {
-      ...activeAgentTurn,
-      turnId: "turn-background-followup",
-    };
-    const progressed = (await client.request("daemon.management.get")) as {
-      revision: number;
-      preflight: RuntimeDaemonPreflight;
-    };
-    expect(progressed.revision).toBeGreaterThan(changed.revision);
+    activeAgentTurn = { ...activeAgentTurn, turnId: "turn-background-followup" };
+    expect(await preflight()).toMatchObject({ activeAgentTurns: [{ turnId: "turn-background-followup" }] });
 
     activeWorkflow = undefined;
     activeAgentTurn = undefined;
-    const settled = (await client.request("daemon.management.get")) as {
-      revision: number;
-      preflight: RuntimeDaemonPreflight;
-    };
-    expect(settled.revision).toBeGreaterThan(progressed.revision);
-    expect(settled.preflight).toMatchObject({
-      activeWorkflows: [],
+    expect(await preflight()).toMatchObject({
+      activeWorkflowIds: [],
       activeAgentTurns: [],
       blockers: [],
       canStop: true,
@@ -1442,85 +1250,14 @@ it("keeps Error diagnostic details diagnosable in the daemon log", async () => {
     await host.close();
   });
 
-  it("retains run results across daemon client reconnects", async () => {
+  it("shows a Run to every client that views its Session", async () => {
     const paths = resolveRuntimeDaemonPaths(tempHome(), "default");
     const runtime = makeRuntime();
     const lock = tryAcquireRuntimeDaemonLock(paths, {
       runtimeId: runtime.identity.runtimeId,
       pid: process.pid,
       createdAt: runtime.identity.startedAt,
-    });
-    expect(lock).toBeDefined();
-    if (!lock) throw new Error("Expected daemon lock for reconnect test.");
-
-    const host = await startRuntimeDaemonHost({
-      runtime,
-      paths,
-      endpoint: await makeTestEndpoint(),
-      lock,
-    });
-    cleanupTasks.push(() => host.close());
-
-    const firstClient = await createRuntimeDaemonSocketClientTransport(
-      host.endpoint,
-    );
-    cleanupTasks.push(async () => {
-      await firstClient.close?.();
-    });
-    const token = readRuntimeDaemonToken(paths);
-    await expect(
-      firstClient.request("initialize", { profile: "default", token }),
-    ).resolves.toMatchObject({
-      identity: {
-        runtimeId: runtime.identity.runtimeId,
-        profile: "default",
-      },
-    });
-    await expect(
-      firstClient.request("run.start", {
-        sessionId: "session-1",
-        prompt: "hello",
-      }),
-    ).resolves.toMatchObject({
-      runId: "run-1",
-      sessionId: "session-1",
-    });
-    await firstClient.close?.();
-
-    const secondClient = await createRuntimeDaemonSocketClientTransport(
-      host.endpoint,
-    );
-    cleanupTasks.push(async () => {
-      await secondClient.close?.();
-    });
-    await expect(
-      secondClient.request("initialize", { profile: "default", token }),
-    ).resolves.toMatchObject({
-      identity: {
-        runtimeId: runtime.identity.runtimeId,
-        profile: "default",
-      },
-    });
-    await expect(
-      secondClient.request("run.await", { runId: "run-1" }),
-    ).resolves.toMatchObject({
-      runId: "run-1",
-      sessionId: "session-1",
-      phase: "completed",
-      result: {
-        success: true,
-        lastText: "done",
-      },
-    });
-  });
-
-  it("broadcasts matching session events to multiple initialized daemon clients", async () => {
-    const paths = resolveRuntimeDaemonPaths(tempHome(), "default");
-    const runtime = makeRuntime();
-    const lock = tryAcquireRuntimeDaemonLock(paths, {
-      runtimeId: runtime.identity.runtimeId,
-      pid: process.pid,
-      createdAt: runtime.identity.startedAt,
+      kind: "daemon",
     });
     expect(lock).toBeDefined();
     if (!lock) throw new Error("Expected daemon lock for multi-client test.");
@@ -1532,80 +1269,32 @@ it("keeps Error diagnostic details diagnosable in the daemon log", async () => {
       lock,
     });
     cleanupTasks.push(() => host.close());
-    const token = readRuntimeDaemonToken(paths);
-
-    const replClient = await createRuntimeDaemonSocketClientTransport(
-      host.endpoint,
-    );
-    const spaceClient = await createRuntimeDaemonSocketClientTransport(
-      host.endpoint,
-    );
-    cleanupTasks.push(async () => {
-      await replClient.close?.();
-      await spaceClient.close?.();
-    });
-
-    await expect(
-      replClient.request("initialize", {
-        profile: "default",
-        token,
-        clientInfo: { name: "kodax-repl-test" },
-      }),
-    ).resolves.toMatchObject({
-      identity: { runtimeId: runtime.identity.runtimeId },
-    });
-    await expect(
-      spaceClient.request("initialize", {
-        profile: "default",
-        token,
-        clientInfo: { name: "kodax-space-test" },
-      }),
-    ).resolves.toMatchObject({
-      identity: { runtimeId: runtime.identity.runtimeId },
-    });
-    await expect(
-      spaceClient.request("daemon.preflight"),
-    ).resolves.toMatchObject({
-      clientCount: 2,
+    const replClient = await connectV2(host, paths, { name: "kodax-repl-test" });
+    const spaceClient = await connectV2(host, paths, { name: "kodax-space-test" });
+    await expect(spaceClient.request("host.preflight")).resolves.toMatchObject({
+      clients: [{ name: "kodax-repl-test" }, { name: "kodax-space-test" }],
       blockers: expect.arrayContaining(["connected_clients"]),
       canStop: false,
     });
 
-    const replEvents: RuntimeEvent[] = [];
-    const spaceEvents: RuntimeEvent[] = [];
-    replClient.subscribe((notification) => {
-      const event = extractRuntimeEventNotification(notification.params);
-      if (event) replEvents.push(event);
+    const replRuns: unknown[] = [];
+    const spaceRuns: unknown[] = [];
+    replClient.onNotification((method, params) => {
+      if (method.startsWith("view.") && showsRun(params, "run-1")) replRuns.push(shownRun(params, "run-1"));
     });
-    spaceClient.subscribe((notification) => {
-      const event = extractRuntimeEventNotification(notification.params);
-      if (event) spaceEvents.push(event);
+    spaceClient.onNotification((method, params) => {
+      if (method.startsWith("view.") && showsRun(params, "run-1")) spaceRuns.push(shownRun(params, "run-1"));
     });
+    const target = { kind: "session", sessionId: "session-1" };
+    await replClient.request("view.subscribe", { subscriptionId: "main", target });
+    await spaceClient.request("view.subscribe", { subscriptionId: "main", target });
+    await expect(replClient.request("input.submit", {
+      requestId: createRequestId(), sessionId: "session-1", text: "hello from repl",
+    })).resolves.toMatchObject({ input: { state: "submitted", runId: "run-1" } });
 
-    await expect(
-      replClient.request("session.observe", { sessionId: "session-1" }),
-    ).resolves.toMatchObject({ subscriptionId: expect.any(String) });
-    await expect(
-      spaceClient.request("session.observe", { sessionId: "session-1" }),
-    ).resolves.toMatchObject({ subscriptionId: expect.any(String) });
-    await expect(
-      replClient.request("run.start", {
-        sessionId: "session-1",
-        prompt: "hello from repl",
-      }),
-    ).resolves.toMatchObject({
-      runId: "run-1",
-      sessionId: "session-1",
-    });
-
-    await waitFor(() => replEvents.length === 1 && spaceEvents.length === 1);
-    expect(replEvents[0]).toMatchObject({
-      type: "run.completed",
-      sessionId: "session-1",
-      runId: "run-1",
-      payload: { lastText: "done" },
-    });
-    expect(spaceEvents[0]).toEqual(replEvents[0]);
+    await waitFor(() => replRuns.length === 1 && spaceRuns.length === 1);
+    expect(replRuns[0]).toMatchObject({ id: "run-1", phase: "completed" });
+    expect(spaceRuns[0]).toEqual(replRuns[0]);
   });
 
   it("lists and answers pending permissions after a daemon client reconnects", async () => {
@@ -1671,61 +1360,22 @@ it("keeps Error diagnostic details diagnosable in the daemon log", async () => {
       lock,
     });
     cleanupTasks.push(() => host.close());
-    const token = readRuntimeDaemonToken(paths);
-
-    const firstClient = await createRuntimeDaemonSocketClientTransport(
-      host.endpoint,
-    );
-    cleanupTasks.push(async () => {
-      await firstClient.close?.();
-    });
-    await expect(
-      firstClient.request("initialize", { profile: "default", token }),
-    ).resolves.toMatchObject({
-      identity: { runtimeId: runtime.identity.runtimeId },
-    });
-    await expect(
-      firstClient.request("interaction.list", { sessionId: "session-1" }),
-    ).resolves.toEqual([
-      expect.objectContaining({
-        requestId: "perm-1",
+    const firstClient = await connectV2(host, paths);
+    await expect(firstClient.request("interaction.list", { sessionId: "session-1" })).resolves.toEqual({
+      items: [expect.objectContaining({
+        id: "perm-1",
         kind: "permission",
-        options: expect.objectContaining({ toolName: "bash" }),
-      }),
-    ]);
-    await firstClient.close?.();
+        request: expect.objectContaining({ toolName: "bash" }),
+      })],
+    });
+    firstClient.close();
 
-    const secondClient = await createRuntimeDaemonSocketClientTransport(
-      host.endpoint,
-    );
-    cleanupTasks.push(async () => {
-      await secondClient.close?.();
-    });
-    await expect(
-      secondClient.request("initialize", { profile: "default", token }),
-    ).resolves.toMatchObject({
-      identity: { runtimeId: runtime.identity.runtimeId },
-    });
-    await expect(
-      secondClient.request("interaction.respond", {
-        requestId: "perm-1",
-        response: { kind: "permission", decision: { type: "allow_once" } },
-      }),
-    ).resolves.toEqual({
-      requestId: "perm-1",
-      accepted: true,
-      status: "answered",
-    });
-    await expect(
-      secondClient.request("interaction.respond", {
-        requestId: "perm-1",
-        response: { kind: "permission", decision: { type: "allow_once" } },
-      }),
-    ).resolves.toEqual({
-      requestId: "perm-1",
-      accepted: false,
-      status: "already_resolved",
-    });
+    const secondClient = await connectV2(host, paths);
+    const answer = { interactionId: "perm-1", response: { kind: "permission", decision: { type: "allow_once" } } };
+    await expect(secondClient.request("interaction.respond", { requestId: createRequestId(), ...answer }))
+      .resolves.toEqual({ status: "answered" });
+    await expect(secondClient.request("interaction.respond", { requestId: createRequestId(), ...answer }))
+      .resolves.toEqual({ status: "already_resolved" });
     expect(pending).toEqual([]);
   });
 });
@@ -1826,11 +1476,7 @@ async function startQuiesceHost(
     ...(runQuiesceMs !== undefined ? { runQuiesceMs } : {}),
   });
   cleanupTasks.push(() => host.close().catch(() => undefined));
-  const client = await createRuntimeDaemonSocketClientTransport(host.endpoint);
-  cleanupTasks.push(async () => {
-    await client.close?.();
-  });
-  await client.request("initialize", { profile: "default", token: readRuntimeDaemonToken(paths) });
+  const client = await connectV2(host, paths);
   return { paths, runtime, host, client };
 }
 
@@ -1853,16 +1499,11 @@ async function waitForHostStateRemoval(
   throw new Error("Timed out waiting for daemon host state removal.");
 }
 
-async function waitForClientCount(
-  client: Awaited<ReturnType<typeof createRuntimeDaemonSocketClientTransport>>,
-  expected: number,
-): Promise<void> {
+async function waitForClientCount(client: HostRpcClient, expected: number): Promise<void> {
   const deadline = Date.now() + 2_000;
   while (Date.now() <= deadline) {
-    const preflight = (await client.request("daemon.preflight")) as {
-      clientCount?: unknown;
-    };
-    if (preflight.clientCount === expected) return;
+    const preflight = (await client.request("host.preflight")) as { readonly clients: readonly unknown[] };
+    if (preflight.clients.length === expected) return;
     await new Promise((resolve) => {
       const timer = setTimeout(resolve, 25);
       timer.unref?.();
@@ -1913,6 +1554,12 @@ function makeRuntime(
       async updatePolicy(input) { return { id: input.sessionId, title: 'Policy', policy: input.policy }; },
       async readPromotion() { return null; },
       async cancel(input) { return { ...input, frontier: 0, receipts: [] }; },
+      async stopBackground() { return { stopped: 0 }; },
+      schedules: {
+        async create() { throw new Error('unexpected schedule'); },
+        async list() { return []; },
+        async delete() { return { deleted: false }; },
+      },
       async status(sessionId) {
         return { sessionId, runtimeId: "runtime-test", phase: "idle",
           observedAt: new Date(0).toISOString() };
@@ -1961,8 +1608,23 @@ function makeRuntime(
         return { id: "fork-1", title: "Forked Session" };
       },
       async observeView(sessionId, listener) {
-        listener({ session: { id: sessionId, title: "Test Session" }, items: [], settings: {}, runs: [], queue: [], interactions: [] });
-        return { close() {} };
+        // The Host asks for item-bounded views, which carry the epoch a v2 view subscription answers with.
+        const view = (runs: ItemBoundedSessionView["runs"]): ItemBoundedSessionView => ({
+          epoch: "epoch-1", session: { id: sessionId, title: "Test Session" }, items: [], settings: {}, runs, queue: [], interactions: [],
+        });
+        listener(view([]));
+        // A Run that ends shows in the Session's view, as the engine's view follows its Runs.
+        const subscriber = {
+          filter: { sessionId, type: "run.completed" } as RuntimeEventFilter,
+          listener: (event: RuntimeEvent) => listener(view([{ runId: event.runId ?? "run-1", phase: "completed", provider: "mock" }])),
+        };
+        eventSubscribers.push(subscriber);
+        return {
+          close() {
+            const index = eventSubscribers.indexOf(subscriber);
+            if (index >= 0) eventSubscribers.splice(index, 1);
+          },
+        };
       },
       async readViewItem() { return null; },
       async readHistory() {
@@ -2025,7 +1687,13 @@ function makeRuntime(
     },
     runs: {
       async recover() { throw new Error('No generation checkpoint exists in this fixture.'); },
-      async acceptInput() { throw new Error("Product inputs are not used by this fixture."); },
+      async acceptInput(input) {
+        // As the engine does, the Run binds what the client's request was admitted with, such as its credential lease.
+        const execution = currentProductExecution();
+        const prompt: RuntimeStartRunInput = { sessionId: input.sessionId, prompt: input.text };
+        const { runId } = await runtime.runs.start(execution ? await execution.bindRun(prompt, "run-1") : prompt);
+        return { state: "submitted", sessionId: input.sessionId, inputId: input.inputId, runId };
+      },
       async getInput() { return null; },
       async withdrawInput() { throw new Error("No queued input exists in this fixture."); },
       async start(input: RuntimeStartRunInput) {
@@ -2462,17 +2130,20 @@ function createTestObservation(sessionId: string): RuntimeSessionObservation {
   };
 }
 
-function extractRuntimeEventNotification(
-  params: unknown,
-): RuntimeEvent | undefined {
-  if (!params || typeof params !== "object" || Array.isArray(params)) {
-    return undefined;
+/** The Run named `runId` wherever a view snapshot or patch carries it. */
+function shownRun(value: unknown, runId: string): Readonly<Record<string, unknown>> | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const record = value as Readonly<Record<string, unknown>>;
+  if (record.id === runId && typeof record.phase === "string") return record;
+  for (const child of Object.values(record)) {
+    const found = shownRun(child, runId);
+    if (found !== undefined) return found;
   }
-  const event = (params as { readonly event?: unknown }).event;
-  if (!event || typeof event !== "object" || Array.isArray(event)) {
-    return undefined;
-  }
-  return event as RuntimeEvent;
+  return undefined;
+}
+
+function showsRun(value: unknown, runId: string): boolean {
+  return shownRun(value, runId) !== undefined;
 }
 
 function runtimeEventMatchesFilter(

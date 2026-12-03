@@ -75,6 +75,10 @@ function makeCtx(hasCapabilityRuntime = true, hasWorkflowHost = true): KodaXTool
     // the default surface is pinned separately below.
     parentAgentConfig: { provider: 'test', repoIntelligenceMode: 'full' },
     repoIntel: { root: process.cwd(), request: async <T>(): Promise<T> => Promise.reject(new Error('not asked here')) },
+    // Session wake tools appear only where a Host binds these.
+    backgroundShells: {} as KodaXToolExecutionContext['backgroundShells'],
+    schedules: {} as KodaXToolExecutionContext['schedules'],
+    sessionMessages: {} as KodaXToolExecutionContext['sessionMessages'],
     ...(hasCapabilityRuntime
       ? { extensionRuntime: {} as KodaXToolExecutionContext['extensionRuntime'] }
       : {}),

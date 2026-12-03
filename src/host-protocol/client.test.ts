@@ -148,6 +148,12 @@ describe('host rpc client', () => {
     expect(failure).toMatchObject({ kodaxCode: 'unavailable', reason: 'connect_failed', retryable: true, cause });
   });
 
+  it('keeps the protocol error a dial refuses with, so a refusal for good is not retried', async () => {
+    const refusal = new HostProtocolError('unavailable', 'This Host has closed.', { reason: 'host_closed', retryable: false });
+    const failure = await connectHostRpc(async () => { throw refusal; }, IDENTITY).catch((error: unknown) => error);
+    expect(failure).toBe(refusal);
+  });
+
   it('reports a Host that hangs up during the handshake as unreachable, not as an unknown outcome', async () => {
     const dial: HostRpcDial = async (events) => ({
       send: () => queueMicrotask(() => events.end()),

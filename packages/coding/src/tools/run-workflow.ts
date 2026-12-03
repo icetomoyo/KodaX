@@ -46,6 +46,16 @@ export async function toolRunWorkflow(
     if (started.kind === 'declined') {
       return `Workflow not started: ${started.reason ?? 'the workflow was declined'}`;
     }
+    if (ctx.actorHost?.childrenOutliveRun === false) {
+      // Nothing delivers the Workflow's result after this Run ends, so the call waits for it.
+      const outcome = await started.done;
+      return [
+        `run_id:${started.runId}`,
+        `status:${outcome.status ?? 'unknown'}`,
+        ...(outcome.verificationWarnings?.length ? [`unverified agents: ${outcome.verificationWarnings.join(', ')}`] : []),
+        outcome.resultText ?? outcome.error ?? '',
+      ].join('\n');
+    }
     void started.done.catch((error: unknown) => emitKodaXDiagnostic({
       source: 'coding:workflow-owner',
       level: 'error',

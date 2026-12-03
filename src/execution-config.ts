@@ -1,6 +1,6 @@
 import type { ClientConfig } from '@kodax-ai/coding/client-contract';
 import type { KodaXOptions } from '@kodax-ai/coding';
-import { inspectConfigEnvironmentSource, KODAX_CONFIG_ENV_BINDINGS } from '@kodax-ai/repl';
+import { inspectConfigEnvironmentSource, KODAX_CONFIG_ENV_BINDINGS } from '@kodax-ai/repl/headless';
 
 export const RUN_CONFIG_KEYS = ['maxOutputTokens', 'disablePromptCache', 'cacheWarming', 'lsp',
   'fastProvider', 'fastModel', 'deepProvider', 'deepModel'] as const;

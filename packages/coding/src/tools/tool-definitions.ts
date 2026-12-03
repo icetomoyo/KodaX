@@ -92,6 +92,9 @@ import { toolMcpGetPrompt } from './mcp-get-prompt.js';
 import { toolWorktreeCreate, toolWorktreeRemove } from './worktree.js';
 import { toolListDispatchableAgents } from './list-dispatchable-agents.js';
 import { toolRunWorkflow } from './run-workflow.js';
+import { toolBackgroundShells } from './background-shells.js';
+import { toolSchedule, toolSchedules } from './schedules.js';
+import { toolListSessions, toolSendSessionMessage } from './sessions.js';
 import {
   toolAgentOutput,
   toolFollowupTask,
@@ -538,6 +541,65 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     toClassifierInput: (input) => {
       const i = input as Record<string, unknown>;
       return `InterruptAgent target=${boundedText(i.target, 160, '<no-target>')} scope=${boundedText(i.scope, 32, 'turn')} reason_chars=${typeof i.reason === 'string' ? i.reason.length : 0}`;
+    },
+  },
+  {
+    name: 'background_shells',
+    description: staticText("tool.background_shells.description"),
+    input_schema: toolInputSchema('tool.background_shells.input_schema'),
+    handler: toolBackgroundShells,
+    sideEffect: 'mutates-state',
+    planModeAllowed: true,
+    toClassifierInput: (input) => {
+      const stop = (input as Record<string, unknown>).stop;
+      return stop === undefined ? 'BackgroundShells list' : `BackgroundShells stop=${boundedText(stop, 64, '<no-id>')}`;
+    },
+  },
+  {
+    name: 'schedule',
+    description: staticText("tool.schedule.description"),
+    input_schema: toolInputSchema('tool.schedule.input_schema'),
+    handler: toolSchedule,
+    sideEffect: 'mutates-state',
+    planModeAllowed: true,
+    toClassifierInput: (input) => {
+      const value = input as Record<string, unknown>;
+      const when = value.cron === undefined
+        ? `delay_seconds=${boundedText(value.delay_seconds, 16, '<none>')}` : `cron=${boundedText(value.cron, 64, '<none>')}`;
+      return `Schedule ${when} prompt=${boundedText(value.prompt, 200, '<no-prompt>')}`;
+    },
+  },
+  {
+    name: 'schedules',
+    description: staticText("tool.schedules.description"),
+    input_schema: toolInputSchema('tool.schedules.input_schema'),
+    handler: toolSchedules,
+    sideEffect: 'mutates-state',
+    planModeAllowed: true,
+    toClassifierInput: (input) => {
+      const id = (input as Record<string, unknown>).delete;
+      return id === undefined ? 'Schedules list' : `Schedules delete=${boundedText(id, 64, '<no-id>')}`;
+    },
+  },
+  {
+    name: 'list_sessions',
+    description: staticText("tool.list_sessions.description"),
+    input_schema: toolInputSchema('tool.list_sessions.input_schema'),
+    handler: toolListSessions,
+    sideEffect: 'readonly',
+    planModeAllowed: true,
+    toClassifierInput: () => '',
+  },
+  {
+    name: 'send_session_message',
+    description: staticText("tool.send_session_message.description"),
+    input_schema: toolInputSchema('tool.send_session_message.input_schema'),
+    handler: toolSendSessionMessage,
+    sideEffect: 'mutates-state',
+    planModeAllowed: true,
+    toClassifierInput: (input) => {
+      const value = input as Record<string, unknown>;
+      return `SendSessionMessage to=${boundedText(value.session_id, 64, '<no-id>')} message=${boundedText(value.message, 200, '<no-message>')}`;
     },
   },
   {

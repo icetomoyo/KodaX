@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
-import fsPromises, { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createSessionLineage, setKodaXDiagnosticSink, type AgentActorSaveAttempt } from '@kodax-ai/agent';
 import { FileSessionStorage } from '@kodax-ai/repl';
@@ -75,7 +74,7 @@ afterEach(async () => { vi.restoreAllMocks(); vi.mocked(executeChildAgents).mock
   restoreDiagnostics?.();
   await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 
-it('preserves and resumes an original Workflow leaf after Host restart without invoking its script again', async ({ signal }) => {
+it('ends the leaf of a client-started Workflow as interrupted after Host restart without running it again', async () => {
   const homeDir = await mkdtemp(join(tmpdir(), 'kodax-workflow-generation-'));
   directories.push(homeDir);
   class FixtureProvider extends KodaXBaseProvider {
@@ -110,24 +109,15 @@ it('preserves and resumes an original Workflow leaf after Host restart without i
   await first.close();
   const restarted = await createKodaXRuntime({ homeDir, defaultProvider: 'generation-fixture' });
   try {
-    expect((await restarted.agents.output(session.id, actor.path, actor.currentTurnId!)).state).toBe('running');
-    vi.mocked(executeChildAgents).mockImplementationOnce(async (bundles, _ctx, child) => {
-      expect(bundles).toEqual([originalBundle]);
-      expect(child.generationCheckpoint?.sessionId).toBe('workflow-original-worker');
-      return { results: [{ childId: originalBundle!.id, fanoutClass: 'evidence-scan', status: 'completed', disposition: 'valid',
-        summary: 'Verified EDIT019', evidenceRefs: [], contradictions: [] }], mergedFindings: [], mergedArtifacts: [], totalTokensUsed: 0, cancelledChildren: [] };
-    });
-    const freshAuthority = { resumeCheckpoint: true,
-      providerCredentialAccessFactory: () => ({ allowedProviders: ['generation-fixture'], acquire: async () => 'fixture-only' }) };
-    await restarted.agents.followup(session.id, actor.path, '', freshAuthority);
-    await awaitActorCompletion(restarted, session.id, { actorPath: actor.path, turnId: actor.currentTurnId! }, signal);
-    expect(executeChildAgents).toHaveBeenCalledTimes(2);
-    expect((await restarted.agents.output(session.id, actor.path, actor.currentTurnId!)).structured).toMatchObject({ taskId: originalBundle!.id });
+    // The Workflow Run held no checkpoint of its own, so nothing can recover it; its leaf ends with it.
+    expect(await restarted.runs.get(started.runId)).toMatchObject({ phase: 'interrupted' });
+    expect((await restarted.agents.output(session.id, actor.path, actor.currentTurnId!)).state).toBe('interrupted');
+    expect(originalBundle).toBeDefined();
+    expect(executeChildAgents).toHaveBeenCalledTimes(1);
   } finally { await restarted.close(); }
 }, 30_000);
 
-it.for([0, 1, 2, 'session-stop', 'slow-settlement'] as const)('resumes an independently authorized Actor and its nested checkpoints after Host restart (depth=%s)', { timeout: 20_000 }, async (scenario, { signal }) => {
-  const depth = typeof scenario === 'number' ? scenario : 0;
+it.for([0, 1, 2] as const)('ends an independent Actor turn and its nested checkpoint turns as interrupted after Host restart (depth=%s)', { timeout: 20_000 }, async (depth) => {
   const homeDir = await mkdtemp(join(tmpdir(), 'kodax-actor-generation-'));
   directories.push(homeDir);
   const first = await createKodaXRuntime({ homeDir, defaultProvider: 'deepseek' });
@@ -163,59 +153,15 @@ it.for([0, 1, 2, 'session-stop', 'slow-settlement'] as const)('resumes an indepe
   await vi.waitFor(() => expect(nestedTurns).toHaveLength(depth));
   for (const nestedTurn of nestedTurns) await vi.waitFor(async () => expect((await first.agents.detail(session.id, nestedTurn.actorPath)).turns[0]?.checkpoint).toBeDefined());
   await first.close();
-  if (scenario === 'session-stop') {
-    const stops = join(homeDir, '.kodax', 'runtime', 'session-stops');
-    await mkdir(stops, { recursive: true });
-    await writeFile(join(stops, 'partial-stop.json'), JSON.stringify({ version: 1,
-      sessionId: session.id, expectedRunId: 'queued-stop-target', requestId: 'partial-stop',
-      frontier: 1, runIds: ['queued-stop-target', actorRunId], identity: {} }));
-  }
   const restarted = await createKodaXRuntime({ homeDir, defaultProvider: 'deepseek' });
   try {
-    expect(await restarted.runs.get(actorRunId)).toMatchObject({ phase: 'recovering', contextRecovery: { checkpoint } });
-    expect((await restarted.agents.output(session.id, turn.actorPath, turn.turnId)).state).toBe('running');
-    await expect(restarted.agents.followup(session.id, turn.actorPath, '', { resumeCheckpoint: true })).rejects.toThrow();
-    let delaySettlementWrite = false;
-    let delayedSettlementWrite = false;
-    if (scenario === 'slow-settlement') {
-      const rename = fsPromises.rename;
-      vi.spyOn(fsPromises, 'rename').mockImplementation(async (source, destination) => {
-        if (delaySettlementWrite && String(destination).endsWith(`${session.id}.jsonl`)) {
-          delaySettlementWrite = false;
-          delayedSettlementWrite = true;
-          await delay(1_200);
-        }
-        return rename(source, destination);
-      });
+    expect(await restarted.runs.get(actorRunId)).toMatchObject({ phase: 'interrupted' });
+    for (const value of [turn, ...nestedTurns]) {
+      expect((await restarted.agents.output(session.id, value.actorPath, value.turnId)).state).toBe('interrupted');
     }
-    vi.mocked(executeChildAgents).mockImplementation(async (_bundles, _context, options) => {
-      expect(options.generationCheckpoint).toEqual(checkpoints.get(options.actorControl!.callerPath));
-      expect([turn.turnId, ...nestedTurns.map(value => value.turnId)]).toContain(options.actorTurnId);
-      expect(options.initialMessages).toEqual([]);
-      delaySettlementWrite = scenario === 'slow-settlement';
-      return { results: [{ childId: turn.actorPath, fanoutClass: 'evidence-scan', status: 'completed', disposition: 'valid',
-        summary: 'Verified EDIT019 without replay', evidenceRefs: [], contradictions: [] }], mergedFindings: [], mergedArtifacts: [], totalTokensUsed: 0, cancelledChildren: [] };
-    });
-    if (scenario === 'session-stop') {
-      await expect(restarted.agents.followup(session.id, turn.actorPath, '', { ...authority, resumeCheckpoint: true }))
-        .rejects.toMatchObject({ code: 'conflict' });
-      expect(executeChildAgents).toHaveBeenCalledTimes(1);
-      return;
-    }
-    const recovered = await restarted.agents.followup(session.id, turn.actorPath, '', { ...authority, resumeCheckpoint: true });
-    expect(recovered.turn.turnId).toBe(turn.turnId);
-    await awaitActorCompletion(restarted, session.id, turn, signal);
-    for (const nestedTurn of nestedTurns) await awaitActorCompletion(restarted, session.id, nestedTurn, signal);
-    expect(executeChildAgents).toHaveBeenCalledTimes((depth + 1) * 2);
-    if (scenario === 'slow-settlement') {
-      expect(delayedSettlementWrite).toBe(true);
-      await restarted.close();
-      const verified = await createKodaXRuntime({ homeDir, defaultProvider: 'deepseek' });
-      try {
-        expect((await verified.agents.output(session.id, turn.actorPath, turn.turnId)).state).toBe('completed');
-        expect(executeChildAgents).toHaveBeenCalledTimes(2);
-      } finally { await verified.close(); }
-    }
+    await expect(restarted.runs.recover({ runId: actorRunId })).rejects.toMatchObject({ code: 'conflict' });
+    expect(checkpoint).toBeDefined();
+    expect(executeChildAgents).toHaveBeenCalledTimes(depth + 1);
   } finally { await restarted.close(); }
 });
 
@@ -273,8 +219,7 @@ it.for(['actor', 'workflow', 'stopped-actor'] as const)('checkpoints the parent 
   try {
     expect(await restarted.runs.get(handle.runId)).toMatchObject({ phase: 'recovering', contextRecovery: { checkpoint: expect.anything() } });
     if (scenario === 'stopped-actor') {
-      await expect(restarted.agents.followup(session.id, actor.path, '', { resumeCheckpoint: true }))
-        .rejects.toMatchObject({ code: 'conflict' });
+      await expect(restarted.runs.recover({ runId: handle.runId })).rejects.toMatchObject({ code: 'conflict' });
       expect(executeChildAgents).toHaveBeenCalledTimes(1);
       return;
     }
@@ -292,7 +237,7 @@ it.for(['actor', 'workflow', 'stopped-actor'] as const)('checkpoints the parent 
   } finally { await restarted.close(); }
 });
 
-it('keeps identical Actor turn IDs in different Sessions in separate recovery records', async ({ signal }) => {
+it('keeps identical Actor turn IDs in different Sessions in separate Runs', async () => {
   const homeDir = await mkdtemp(join(tmpdir(), 'kodax-actor-session-boundary-'));
   directories.push(homeDir);
   const first = await createKodaXRuntime({ homeDir, defaultProvider: 'deepseek' });
@@ -317,13 +262,10 @@ it('keeps identical Actor turn IDs in different Sessions in separate recovery re
   await first.close();
   const restarted = await createKodaXRuntime({ homeDir, defaultProvider: 'deepseek' });
   try {
-    vi.mocked(executeChildAgents).mockImplementation(async (bundles, _ctx, child) => {
-      expect(child.generationCheckpoint?.sessionId).toBe(bundles[0]!.objective);
-      return { results: [{ childId: bundles[0]!.id, fanoutClass: 'evidence-scan', status: 'completed', disposition: 'valid', summary: 'Verified', evidenceRefs: [], contradictions: [] }], totalTokensUsed: 0, cancelledChildren: [], mergedFindings: [], mergedArtifacts: [] };
-    });
     for (const [index, session] of sessions.entries()) {
-      await restarted.agents.followup(session.id, turns[index]!.actorPath, '', { ...authority, resumeCheckpoint: true });
-      await awaitActorCompletion(restarted, session.id, turns[index]!, signal);
+      const runId = `actor_${createHash('sha256').update(JSON.stringify([session.id, turns[index]!.turnId])).digest('hex')}`;
+      expect(await restarted.runs.get(runId)).toMatchObject({ sessionId: session.id, phase: 'interrupted' });
+      expect((await restarted.agents.output(session.id, turns[index]!.actorPath, turns[index]!.turnId)).state).toBe('interrupted');
     }
   } finally { await restarted.close(); }
 });

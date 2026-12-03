@@ -4,7 +4,8 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import type { RuntimeDaemonClientTransport } from './client.js';
+import type { HostRpcDial } from '../host-protocol/client.js';
+import { HOST_PROTOCOL, HostProtocolError, hostRpcFailure } from '../host-protocol/codec.js';
 import {
   observeRuntimeDaemonHealth,
   resolveRuntimeDaemonOwnership,
@@ -20,7 +21,6 @@ import {
   type RuntimeDaemonLockOwner,
   type RuntimeDaemonState,
 } from './state.js';
-import { RuntimeDaemonTransportError } from './transport.js';
 
 const tempRoots: string[] = [];
 
@@ -31,6 +31,56 @@ afterEach(() => {
 });
 
 describe('runtime daemon lifecycle health checks', () => {
+  it('asks the Host over v2 who it is while the probe holds the connection open', async () => {
+    const paths = resolveRuntimeDaemonPaths(tempHome(), 'default');
+    const current = state();
+    writeRuntimeDaemonState(paths, current);
+    writeRuntimeDaemonToken(paths, 'token-v2');
+    expect(tryAcquireRuntimeDaemonLock(paths, owner(current.runtimeId, current.pid))).toBeDefined();
+    const calls: string[] = [];
+    const observation = await observeRuntimeDaemonHealth(paths, {
+      isPidAlive: () => { calls.push('check:identity'); return true; },
+      dial: () => fakeHost({ id: current.runtimeId, profile: current.profile }, { calls, retention: 'explicit' }),
+    });
+    expect(observation).toMatchObject({
+      state: current, pidAlive: true, endpointReachable: true, identityMatches: true,
+      host: { protocol: 'v2', revision: 2, id: current.runtimeId, profile: 'default', version: '9.9.9',
+        build: { origin: '/kodax', fingerprint: 'f' }, retention: 'explicit' },
+    });
+    expect(observation.initialization).toBeUndefined();
+    expect(calls).toEqual(['initialize probe token-v2', 'host.get', 'check:identity', 'close']);
+  });
+
+  it.each([
+    ['startup', 'initialize startup -'],
+    ['client', 'initialize client -'],
+  ] as const)('opens a %s probe with the purpose it was given', async (connectionPurpose, expected) => {
+    const paths = resolveRuntimeDaemonPaths(tempHome(), 'default');
+    const current = state();
+    writeRuntimeDaemonState(paths, current);
+    const calls: string[] = [];
+    await observeRuntimeDaemonHealth(paths, {
+      connectionPurpose,
+      isPidAlive: () => true,
+      dial: () => fakeHost({ id: current.runtimeId, profile: current.profile }, { calls }),
+    });
+    expect(calls[0]).toBe(expected);
+  });
+
+  it('takes a credential the v2 Host refuses as a reachable mismatch, without asking again over v1', async () => {
+    const paths = resolveRuntimeDaemonPaths(tempHome(), 'default');
+    const current = state();
+    writeRuntimeDaemonState(paths, current);
+    writeRuntimeDaemonToken(paths, 'stale');
+    const observation = await observeRuntimeDaemonHealth(paths, {
+      isPidAlive: () => true,
+      dial: () => fakeHost({ id: current.runtimeId, profile: current.profile }, {
+        refuse: new HostProtocolError('unauthorized', 'Not this Host credential.'),
+      }),
+    });
+    expect(observation).toMatchObject({ endpointReachable: true, identityMatches: false });
+  });
+
   it('observes the same owner becoming ready during its authenticated probe without repeating OS identity inspection', async () => {
     const paths = resolveRuntimeDaemonPaths(tempHome(), 'default');
     const starting = state({ status: 'starting' });
@@ -39,9 +89,9 @@ describe('runtime daemon lifecycle health checks', () => {
     let inspections = 0;
     const observation = await observeRuntimeDaemonHealth(paths, {
       isPidAlive: () => { inspections += 1; return true; },
-      createTransport: async () => fakeTransport({ identity: { runtimeId: starting.runtimeId, profile: starting.profile } }, () => {
+      dial: () => fakeHost({ id: starting.runtimeId, profile: starting.profile }, { onHandshake: () => {
         writeRuntimeDaemonState(paths, { ...starting, status: 'ready' });
-      }),
+      } }),
     });
     expect(observation).toMatchObject({ state: { ...starting, status: 'ready' }, identityMatches: true, pidAlive: true });
     expect(inspections).toBe(1);
@@ -55,76 +105,17 @@ describe('runtime daemon lifecycle health checks', () => {
     expect(tryAcquireRuntimeDaemonLock(paths, original)).toBeDefined();
     const observation = await observeRuntimeDaemonHealth(paths, {
       isPidAlive: () => true,
-      createTransport: async () => fakeTransport({ identity: { runtimeId: starting.runtimeId, profile: starting.profile } }, () => {
+      dial: () => fakeHost({ id: starting.runtimeId, profile: starting.profile }, { onHandshake: () => {
         writeRuntimeDaemonState(paths, { ...starting, status: 'ready',
           ...(replacement === 'owner' ? { runtimeId: 'replacement' } : {}) });
         fs.writeFileSync(paths.lockFile, JSON.stringify({ ...original,
           ...(replacement === 'owner' ? { runtimeId: 'replacement' } : { processStartIdentity: 'reused-pid' }) }));
-      }),
+      } }),
     });
     expect(observation.state).toEqual(starting);
     expect(readRuntimeDaemonState(paths)?.status).toBe('ready');
     expect(readRuntimeDaemonLockOwner(paths.lockFile)).toMatchObject(replacement === 'owner'
       ? { runtimeId: 'replacement' } : { processStartIdentity: 'reused-pid' });
-  });
-
-  it('holds temporary client admission before checking a startup owner identity and always closes it', async () => {
-    const paths = resolveRuntimeDaemonPaths(tempHome(), 'default');
-    const current = state();
-    writeRuntimeDaemonState(paths, current);
-    expect(tryAcquireRuntimeDaemonLock(paths, owner(current.runtimeId, current.pid))).toBeDefined();
-    const calls: string[] = [];
-    const observation = await observeRuntimeDaemonHealth(paths, {
-      connectionPurpose: 'client',
-      isPidAlive: () => {
-        expect(calls).toEqual(['client:initialize']);
-        calls.push('check:identity');
-        return true;
-      },
-      createTransport: async () => ({
-        async request(_method, params) {
-          expect(params).toMatchObject({ connectionPurpose: 'client' });
-          calls.push('client:initialize');
-          return { identity: { runtimeId: current.runtimeId, profile: current.profile } };
-        },
-        subscribe() { return { close() {} }; },
-        close() { calls.push('client:close'); },
-      }),
-    });
-    expect(observation).toMatchObject({ pidAlive: true, endpointReachable: true, identityMatches: true });
-    expect(calls).toEqual(['client:initialize', 'check:identity', 'client:close']);
-  });
-
-  it('observes a healthy daemon through initialize handshake identity', async () => {
-    const paths = resolveRuntimeDaemonPaths(tempHome(), 'default');
-    const current = state();
-    writeRuntimeDaemonState(paths, current);
-    writeRuntimeDaemonToken(paths, 'token-health');
-    expect(tryAcquireRuntimeDaemonLock(paths, owner(current.runtimeId, current.pid))).toBeDefined();
-    let initializeParams: unknown;
-
-    const observation = await observeRuntimeDaemonHealth(paths, {
-      isPidAlive: () => true,
-      createTransport: async () => fakeTransport({
-        identity: {
-          runtimeId: current.runtimeId,
-          profile: current.profile,
-        },
-      }, (_method, params) => {
-        initializeParams = params;
-      }),
-    });
-
-    expect(observation).toMatchObject({
-      state: current,
-      pidAlive: true,
-      endpointReachable: true,
-      identityMatches: true,
-    });
-    expect(initializeParams).toMatchObject({
-      profile: 'default',
-      token: 'token-health',
-    });
   });
 
   it('marks endpoint identity mismatch without deleting ownership', async () => {
@@ -134,12 +125,7 @@ describe('runtime daemon lifecycle health checks', () => {
 
     const decision = await resolveRuntimeDaemonOwnership(paths, owner('runtime-next'), {
       isPidAlive: () => true,
-      createTransport: async () => fakeTransport({
-        identity: {
-          runtimeId: 'runtime-other',
-          profile: current.profile,
-        },
-      }),
+      dial: () => fakeHost({ id: 'runtime-other', profile: current.profile }),
     });
 
     expect(decision).toMatchObject({ kind: 'unhealthy', health: 'mismatch' });
@@ -155,11 +141,8 @@ describe('runtime daemon lifecycle health checks', () => {
 
     const decision = await resolveRuntimeDaemonOwnership(paths, owner('runtime-next'), {
       isPidAlive: () => true,
-      createTransport: async () => fakeTransport({
-        error: new RuntimeDaemonTransportError(
-          'Runtime daemon initialize token is invalid.',
-          'unauthorized',
-        ),
+      dial: () => fakeHost({ id: current.runtimeId, profile: current.profile }, {
+        refuse: new HostProtocolError('unauthorized', 'Not this Host credential.'),
       }),
     });
 
@@ -173,7 +156,6 @@ describe('runtime daemon lifecycle health checks', () => {
 
     const decision = await resolveRuntimeDaemonOwnership(paths, owner('runtime-next'), {
       isPidAlive: () => false,
-      createTransport: async () => fakeTransport({}),
     });
 
     expect(decision.kind).toBe('claim');
@@ -186,9 +168,7 @@ describe('runtime daemon lifecycle health checks', () => {
 
     const decision = await resolveRuntimeDaemonOwnership(paths, owner('runtime-next'), {
       isPidAlive: () => false,
-      createTransport: async () => {
-        throw new Error('endpoint unavailable');
-      },
+      dial: () => unreachable,
     });
 
     expect(decision.kind).toBe('claim');
@@ -203,9 +183,7 @@ describe('runtime daemon lifecycle health checks', () => {
 
     const decision = await resolveRuntimeDaemonOwnership(paths, owner('runtime-next'), {
       isPidAlive: () => false,
-      createTransport: async () => {
-        throw new Error('endpoint unavailable');
-      },
+      dial: () => unreachable,
     });
 
     expect(decision.kind).toBe('claim');
@@ -221,9 +199,7 @@ describe('runtime daemon lifecycle health checks', () => {
 
     const decision = await resolveRuntimeDaemonOwnership(paths, owner('runtime-next'), {
       isPidAlive: () => true,
-      createTransport: async () => {
-        throw new Error('endpoint unavailable');
-      },
+      dial: () => unreachable,
     });
 
     expect(decision).toMatchObject({ kind: 'unhealthy', health: 'unhealthy' });
@@ -272,29 +248,53 @@ function owner(runtimeId: string, pid = 111): RuntimeDaemonLockOwner {
   };
 }
 
-function fakeTransport(
-  response: unknown | { readonly error: Error },
-  onRequest?: (method: string, params: unknown) => void,
-): RuntimeDaemonClientTransport {
-  return {
-    async request(method, params) {
-      onRequest?.(method, params);
-      if (isErrorResponse(response)) {
-        throw response.error;
-      }
-      return response;
-    },
-    subscribe() {
-      return { close() {} };
-    },
-    close() {},
+/**
+ * A Host on a fake v2 link. It answers the handshake and `host.get`, refuses
+ * the handshake with `refuse`, and runs `onHandshake` before it answers one.
+ * Each call is recorded as its method, a handshake with its purpose and token.
+ */
+function fakeHost(
+  host: { readonly id: string; readonly profile: string },
+  options: {
+    readonly calls?: string[];
+    readonly retention?: 'explicit' | 'service';
+    readonly refuse?: HostProtocolError;
+    readonly onHandshake?: () => void;
+  } = {},
+): HostRpcDial {
+  return async (events) => {
+    const reply = (frame: unknown): void => { queueMicrotask(() => events.frame(JSON.stringify(frame))); };
+    return {
+      send(frame) {
+        const { id, method, params } = JSON.parse(frame) as {
+          readonly id: number; readonly method: string;
+          readonly params?: { readonly purpose?: string; readonly auth?: { readonly token: string } };
+        };
+        options.calls?.push(method === 'initialize'
+          ? `initialize ${params?.purpose ?? 'client'} ${params?.auth?.token ?? '-'}` : method);
+        if (method === 'initialize') options.onHandshake?.();
+        if (method === 'initialize' && options.refuse) {
+          reply(hostRpcFailure(id, options.refuse));
+        } else if (method === 'initialize') {
+          reply({ jsonrpc: '2.0', id, result: {
+            protocol: HOST_PROTOCOL, revision: 2, role: 'owner', subject: 'owner',
+            host: { id: host.id, version: '9.9.9' }, methods: ['host.get'], features: [], locks: [],
+            limits: { maxFrameBytes: 1 << 20 }, ...(options.retention ? { retention: options.retention } : {}),
+          } });
+        } else if (method === 'host.get') {
+          reply({ jsonrpc: '2.0', id, result: {
+            host: { ...host, version: '9.9.9', mode: 'daemon', startedAt: 0, build: { origin: '/kodax', fingerprint: 'f' } },
+            counts: { sessions: 0, runs: 0, activeRuns: 0, queuedRuns: 0, workflows: 0 },
+          } });
+        }
+      },
+      close() {
+        options.calls?.push('close');
+        events.end();
+      },
+    };
   };
 }
 
-function isErrorResponse(value: unknown): value is { readonly error: Error } {
-  return value !== null
-    && typeof value === 'object'
-    && !Array.isArray(value)
-    && 'error' in value
-    && value.error instanceof Error;
-}
+/** A Host whose endpoint does not answer. */
+const unreachable: HostRpcDial = async () => { throw new Error('endpoint unavailable'); };

@@ -20,6 +20,7 @@ vi.mock('../workflows/run-manager.js', () => ({
 
 import { buildToolExecutionContext, resolveResumeFromRunDir } from './tool-execution-context.js';
 import { makeDisabledGoalToolsContext } from '../goal/tools-context.js';
+import { CodingActorSession } from './actor-runtime.js';
 
 afterEach(() => {
   workflowHostMock.startManagedWorkflow.mockReset();
@@ -154,6 +155,39 @@ describe('F270 actor principal wiring', () => {
       parentScope.close();
     },
   );
+
+  it.each([
+    [true, 'keeps a Host Workflow running after its Run stops'],
+    [false, 'stops a no-Host Workflow with its Run'],
+  ])('childrenOutliveRun=%s %s', async (outlives) => {
+    const run = new AbortController();
+    let signal: AbortSignal | undefined;
+    workflowHostMock.startManagedWorkflow.mockImplementation(async (input) => {
+      signal = input.signal ?? input.options.abortSignal;
+      return { kind: 'started', runId: 'run-1', managed: { done: new Promise(() => undefined), getSnapshot: () => ({}) } };
+    });
+    const ctx = buildToolExecutionContext({
+      options: {
+        provider: 'openai',
+        agentMode: 'ama',
+        workflowRunsBaseDir: '/workflow-runs',
+        abortSignal: run.signal,
+        context: {
+          workflowIntent: 'explicit',
+          actorSession: new CodingActorSession({ sessionId: 'workflow-owner', childrenOutliveRun: outlives }),
+        },
+      },
+      runtime: undefined,
+      managedProtocolPayloadRef: { current: undefined },
+    });
+    await ctx.workflowHost!.startInline({
+      manifest: { name: 'owner', description: 'Owner fixture', readOnly: true },
+      source: 'async function run() { return {}; }',
+      args: {},
+    });
+    run.abort(new Error('Stop'));
+    expect(signal?.aborted ?? false).toBe(!outlives);
+  });
 
   it('closes a detached Workflow credential scope immediately on cancellation', async () => {
     const abortController = new AbortController();

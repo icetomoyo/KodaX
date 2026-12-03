@@ -1,6 +1,6 @@
 import type { KodaXEvents, KodaXActivityEventMeta } from '@kodax-ai/coding';
 import type { ClientViewItem } from '@kodax-ai/coding/client-contract';
-import { createRecoveryHistoryItem } from '@kodax-ai/repl';
+import { createRecoveryHistoryItem } from '@kodax-ai/repl/headless';
 
 /**
  * The icon the Host gives each kind of notice it writes. A v1 item carries the

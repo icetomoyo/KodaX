@@ -21,6 +21,7 @@ import {
 } from './codec.js';
 import type { HostCloseReason } from './close.js';
 import { HOST_METHODS, type HostInitializeParams, type HostLimits, type HostMethodRegistry } from './methods.js';
+import type { HostMethodSpec } from './schema.js';
 
 /** A connection that has not finished the handshake by then is hung up on. */
 const INITIALIZE_TIMEOUT_MS = 10_000;
@@ -29,13 +30,14 @@ const PRE_INITIALIZE_FRAME_CHARS = 16 * 1024;
 /** How many validation problems one error message names. */
 const REPORTED_ISSUES = 5;
 
-/** What a probe connection may call: whether the Host is up and could stop. */
+/** What a probe or startup connection may call: whether the Host is up and could stop. */
 const PROBE_METHODS: ReadonlySet<string> = new Set(['ping', 'host.get', 'host.preflight']);
 
 export interface HostAdmissionRequest {
   readonly client: HostInitializeParams['client'];
   readonly auth: HostInitializeParams['auth'];
   readonly purpose?: HostInitializeParams['purpose'];
+  readonly lifecycle?: HostInitializeParams['lifecycle'];
   /** The revision this connection will use. */
   readonly revision: number;
 }
@@ -49,6 +51,8 @@ export interface HostAdmission {
   readonly locks: readonly string[];
   readonly limits: HostLimits;
   readonly expiresAt?: number;
+  readonly lifecycle?: 'persistent' | 'interactive';
+  readonly retention?: 'explicit' | 'service';
   /**
    * Runs a method whose params already passed its schema. The result is cut to
    * the contract before it is sent. What is passed to `afterAnswer` runs once
@@ -167,6 +171,7 @@ export function createHostConnection(options: HostConnectionOptions): HostConnec
         client: params.data.client,
         auth: params.data.auth,
         ...(params.data.purpose !== undefined ? { purpose: params.data.purpose } : {}),
+        ...(params.data.lifecycle !== undefined ? { lifecycle: params.data.lifecycle } : {}),
         revision,
       });
     } catch (error: unknown) {
@@ -183,7 +188,7 @@ export function createHostConnection(options: HostConnectionOptions): HostConnec
     admission = admitted;
     callable = new Set(Object.entries(options.methods)
       .filter(([name, spec]) => reaches(spec.plane) && runtimeRoleRefusal(admitted.role, name) === undefined)
-      .filter(([name]) => params.data.purpose !== 'probe' || PROBE_METHODS.has(name))
+      .filter(([name]) => params.data.purpose === undefined || PROBE_METHODS.has(name))
       .map(([name]) => name));
     state = 'ready';
     clearTimeout(deadline);
@@ -197,6 +202,8 @@ export function createHostConnection(options: HostConnectionOptions): HostConnec
       features: admitted.features,
       locks: admitted.locks,
       ...(admitted.expiresAt !== undefined ? { expiresAt: admitted.expiresAt } : {}),
+      ...(admitted.lifecycle !== undefined ? { lifecycle: admitted.lifecycle } : {}),
+      ...(admitted.retention !== undefined ? { retention: admitted.retention } : {}),
       limits: admitted.limits,
     });
   };
@@ -294,6 +301,18 @@ export function createHostConnection(options: HostConnectionOptions): HostConnec
 }
 
 /** Whether params hold the field a dotted path names, such as `patch.shellExecution`. */
+/**
+ * The trusted authority a call uses, read from what the client sent: the names
+ * of the trusted-only params in it, empty for a trusted method sent without
+ * any. Undefined when the call uses none.
+ */
+export function trustedUse(spec: Pick<HostMethodSpec, 'plane' | 'restricted'>, params: unknown): readonly string[] | undefined {
+  const sent = Object.entries(spec.restricted ?? {})
+    .filter(([name, plane]) => plane === 'trusted' && sendsParam(params, name))
+    .map(([name]) => name);
+  return sent.length > 0 || spec.plane === 'trusted' ? sent : undefined;
+}
+
 function sendsParam(params: unknown, dottedPath: string): boolean {
   let value = params;
   for (const key of dottedPath.split('.')) {

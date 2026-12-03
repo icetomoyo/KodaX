@@ -457,7 +457,7 @@ export function isVisibleToolName(name: string): boolean {
  * Post-FEATURE_159: MessageQueue is the canonical source of queued
  * user prompts. We OR-in a queue probe for `mode:'prompt'`
  * caller-scoped user-priority entries — so any origin (REPL,
- * idle-yield wake-resumed prompts, SDK consumer that enqueues
+ * Session wakes, SDK consumer that enqueues
  * directly) triggers the same yield. The `events.hasPendingInputs?.()`
  * fallback is kept for SDK consumers that implement custom
  * queueing without routing through MessageQueue (BC-preserved).

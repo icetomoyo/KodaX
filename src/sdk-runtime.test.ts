@@ -72,7 +72,6 @@ import { FileSessionStorage, SessionReadError } from "@kodax-ai/repl";
 import type { AutoModeBootstrapDeps } from "@kodax-ai/repl";
 import type {
   KodaXRuntime,
-  RuntimeDaemonClientTransport,
   RuntimeEvent,
   RuntimeInput,
   RuntimePermissionRequestInput,
@@ -80,7 +79,7 @@ import type {
   RuntimeSessionSettingsPatch,
   RuntimeStartRunInput,
 } from "./sdk-runtime.js";
-import type { RuntimeDaemonEndpoint } from "./runtime-daemon/transport.js";
+import type { KodaXHostClient } from "./host-protocol/host-client.js";
 import {
   createRuntimePermissionMatcher,
   runtimePermissionHostPlatform,
@@ -107,14 +106,6 @@ const mutableNodeFs = createRequire(import.meta.url)("node:fs") as {
   truncateSync: typeof nodeFs.truncateSync;
   writeFileSync: typeof nodeFs.writeFileSync;
 };
-
-const SESSION_EVENT_JOURNAL_CAPABILITY = {
-  sessionEventJournal: { version: 1 },
-  liveOutputSegments: { version: 1 },
-  runtimeAutoModeGuardrail: { version: 6, owner: "session-runtime" },
-  sharedSessionSettings: { version: 2 },
-  ...(process.platform === "win32" ? { sandboxRuntime: { version: 11 } } : {}),
-} as const;
 
 const replMock = vi.hoisted(() => ({
   bootstrapAutoMode: vi.fn(),
@@ -247,8 +238,8 @@ vi.mock("@kodax-ai/coding", async (importOriginal) => {
   };
 });
 
-vi.mock("@kodax-ai/repl", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@kodax-ai/repl")>();
+vi.mock("@kodax-ai/repl/headless", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@kodax-ai/repl/headless")>();
   return {
     ...actual,
     bootstrapAutoMode: replMock.bootstrapAutoMode,
@@ -352,769 +343,6 @@ describe("createKodaXRuntime", () => {
   });
 
 
-  it("fails closed when a connected Runtime lacks a required capability", async () => {
-    const { createKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-no-hard-dispose",
-            mode: "embedded",
-            profile: "default",
-            startedAt: "2026-07-10T00:00:00.000Z",
-            version: KODAX_VERSION,
-          },
-          capabilities: {
-            ...SESSION_EVENT_JOURNAL_CAPABILITY,
-          },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    await expect(
-      createKodaXRuntime({
-        mode: "daemon",
-        daemonTransport: transport,
-        requirements: { externalAgents: true },
-      }),
-    ).rejects.toThrow(/does not support.*externalAgents/i);
-  });
-
-  it("rejects a daemon with the legacy conversation history contract when v2 is required", async () => {
-    const { createKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-legacy-conversation-history",
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-08-21T00:00:00.000Z",
-            version: "0.7.93",
-          },
-          capabilities: {
-            ...SESSION_EVENT_JOURNAL_CAPABILITY,
-            conversationHistory: {
-              version: 1,
-              immutablePaging: true,
-              revisionedBoundaries: true,
-              ambiguityReporting: true,
-            },
-          },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    await expect(
-      createKodaXRuntime({
-        mode: "daemon",
-        daemonTransport: transport,
-        requirements: { conversationHistory: 2 },
-      }),
-    ).rejects.toThrow(/does not support.*conversationHistory/i);
-  });
-
-  it("fails closed when a daemon lacks the required safe management contract", async () => {
-    const { connectKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-without-management",
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-07-15T00:00:00.000Z",
-            version: KODAX_VERSION,
-          },
-          capabilities: { ...SESSION_EVENT_JOURNAL_CAPABILITY },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    await expect(
-      connectKodaXRuntime({
-        transport,
-        requirements: { daemonManagement: 1 },
-      }),
-    ).rejects.toThrow(/does not support.*daemonManagement/i);
-  });
-
-  it("requires daemon client inventory only when an embedder explicitly opts in", async () => {
-    const { connectKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-without-client-inventory",
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-08-28T00:00:00.000Z",
-            version: KODAX_VERSION,
-          },
-          capabilities: {
-            ...SESSION_EVENT_JOURNAL_CAPABILITY,
-            daemonManagement: { version: 1 },
-          },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    const compatible = await connectKodaXRuntime({ transport });
-    await compatible.close();
-    await expect(
-      connectKodaXRuntime({
-        transport,
-        requirements: { daemonClientInventory: 1 },
-      }),
-    ).rejects.toThrow(/does not support.*daemonClientInventory/i);
-  });
-
-  it("fails closed when a daemon lacks resilient integration configuration", async () => {
-    const { connectKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-without-integration-resilience",
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-07-28T00:00:00.000Z",
-            version: KODAX_VERSION,
-          },
-          capabilities: { ...SESSION_EVENT_JOURNAL_CAPABILITY },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    await expect(
-      connectKodaXRuntime({
-        transport,
-        requirements: { integrationConfigResilience: 1 },
-      }),
-    ).rejects.toThrow(/does not support.*integrationConfigResilience/i);
-  });
-
-  it("fails closed when a daemon lacks managed Run durability", async () => {
-    const { connectKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-without-managed-run-durability",
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-08-04T00:00:00.000Z",
-            version: "0.7.80",
-          },
-          capabilities: { ...SESSION_EVENT_JOURNAL_CAPABILITY },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    await expect(
-      connectKodaXRuntime({
-        transport,
-        requirements: { managedRunDurability: 1 },
-      }),
-    ).rejects.toThrow(/does not support.*managedRunDurability/i);
-  });
-
-  it("fails closed when a daemon lacks authoritative shutdown verification", async () => {
-    const { connectKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-without-shutdown-verification",
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-08-06T00:00:00.000Z",
-            version: "0.7.82",
-          },
-          capabilities: { ...SESSION_EVENT_JOURNAL_CAPABILITY },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    await expect(
-      connectKodaXRuntime({
-        transport,
-        requirements: { daemonShutdownVerification: 1 },
-      }),
-    ).rejects.toThrow(/does not support.*daemonShutdownVerification/i);
-  });
-
-  it("fails closed when an older daemon lacks fenced external Agent administration", async () => {
-    const { connectKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-with-legacy-external-agents",
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-07-15T00:00:00.000Z",
-            version: KODAX_VERSION,
-          },
-          capabilities: {
-            ...SESSION_EVENT_JOURNAL_CAPABILITY,
-            externalAgents: true,
-          },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    await expect(
-      connectKodaXRuntime({
-        transport,
-        requirements: { externalAgentAdmin: 1 },
-      }),
-    ).rejects.toThrow(/does not support.*externalAgentAdmin/i);
-  });
-
-  it("fails closed when an older daemon lacks the versioned Actor control plane", async () => {
-    const { connectKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-without-actor-control-plane",
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-07-18T00:00:00.000Z",
-            version: KODAX_VERSION,
-          },
-          capabilities: { ...SESSION_EVENT_JOURNAL_CAPABILITY },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    await expect(
-      connectKodaXRuntime({
-        transport,
-        requirements: { actorControlPlane: 1 },
-      }),
-    ).rejects.toThrow(/does not support.*actorControlPlane/i);
-  });
-
-  it.each([4, 5])("fails closed when an attach-only daemon has outdated text authority (v%s)", async (version) => {
-    const { createKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-with-legacy-permission-chain",
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-07-18T00:00:00.000Z",
-            version: KODAX_VERSION,
-          },
-          capabilities: {
-            ...SESSION_EVENT_JOURNAL_CAPABILITY,
-            runtimeAutoModeGuardrail: { version, owner: "session-runtime" },
-            sharedSessionSettings: { version: 2 },
-          },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    await expect(
-      createKodaXRuntime({
-        mode: "daemon",
-        daemonTransport: transport,
-        autoStartDaemon: false,
-      }),
-    ).rejects.toThrow(/does not support.*runtimeAutoModeGuardrail/i);
-  });
-
-  it("fails closed when an attach-only daemon lacks Runtime event coalescing", async () => {
-    const { connectKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-without-event-coalescing",
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-07-18T00:00:00.000Z",
-            version: "0.7.78",
-          },
-          capabilities: {
-            ...SESSION_EVENT_JOURNAL_CAPABILITY,
-            runtimeAutoModeGuardrail: {
-              version: 6,
-              owner: "session-runtime",
-            },
-          },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    await expect(
-      connectKodaXRuntime({
-        transport,
-        requirements: { runtimeEventCoalescing: 1 },
-      }),
-    ).rejects.toThrow(/does not support.*runtimeEventCoalescing/i);
-  });
-
-  it("accepts a newer Runtime Auto guardrail capability", async () => {
-    const { connectKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-with-auto-guardrail-v2",
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-07-20T00:00:00.000Z",
-            version: KODAX_VERSION,
-          },
-          capabilities: {
-            ...SESSION_EVENT_JOURNAL_CAPABILITY,
-            runtimeAutoModeGuardrail: { version: 7, owner: "session-runtime" },
-          },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    const runtime = await connectKodaXRuntime({
-      transport,
-      requirements: { runtimeAutoModeGuardrail: 6 },
-    });
-    expect(runtime.identity.runtimeId).toBe("daemon-with-auto-guardrail-v2");
-    await runtime.close();
-  });
-
-  it("rejects Runtime Auto guardrail v1 when the caller requires v2 semantics", async () => {
-    const { connectKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-with-auto-guardrail-v1",
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-07-19T00:00:00.000Z",
-            version: "0.7.72",
-          },
-          capabilities: {
-            ...SESSION_EVENT_JOURNAL_CAPABILITY,
-            runtimeAutoModeGuardrail: { version: 1, owner: "session-runtime" },
-          },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    await expect(
-      connectKodaXRuntime({
-        transport,
-        requirements: { runtimeAutoModeGuardrail: 2 },
-      }),
-    ).rejects.toThrow(/does not support.*runtimeAutoModeGuardrail/i);
-  });
-
-  it("exports daemon protocol schema artifacts from the runtime SDK entrypoint", async () => {
-    const runtimeSdk = await import("./sdk-runtime-public.js");
-
-    expect(runtimeSdk.RUNTIME_DAEMON_METHODS).toContain("provider.custom.list");
-    expect(runtimeSdk.RUNTIME_DAEMON_PROTOCOL_SCHEMA.methods).toMatchObject({
-      "provider.custom.list": expect.any(Object),
-      "mcp.server.validate": expect.any(Object),
-      "extension.list": expect.any(Object),
-    });
-    expect(
-      JSON.parse(runtimeSdk.RUNTIME_DAEMON_PROTOCOL_SCHEMA_JSON),
-    ).toMatchObject({
-      protocol: runtimeSdk.KODAX_DAEMON_PROTOCOL,
-      version: runtimeSdk.KODAX_DAEMON_PROTOCOL_VERSION,
-    });
-  });
-
-  it("creates a daemon-mode runtime client through the daemon transport", async () => {
-    const { createKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const calls: Array<{ readonly method: string; readonly params: unknown }> =
-      [];
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method, params) {
-        calls.push({ method, params });
-        if (method === "initialize") {
-          return {
-            identity: {
-              runtimeId: "daemon-runtime",
-              mode: "embedded",
-              profile: "default",
-              startedAt: "2026-07-09T00:00:00.000Z",
-              version: KODAX_VERSION,
-            },
-            capabilities: SESSION_EVENT_JOURNAL_CAPABILITY,
-          };
-        }
-        if (method === "session.create") {
-          return { id: "daemon-session", title: "Daemon Session" };
-        }
-        return {};
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    const runtime = await createKodaXRuntime({
-      mode: "daemon",
-      daemonTransport: transport,
-      daemonToken: "token-sdk",
-      clientInfo: {
-        name: "sdk-test",
-        version: "0.7.66",
-        clientType: "diagnostic",
-      },
-      capabilities: { permissionPrompts: true, contextDiagnostics: true },
-    });
-    const session = await runtime.sessions.create({ title: "Daemon Session" });
-
-    expect(runtime.identity).toMatchObject({
-      runtimeId: "daemon-runtime",
-      mode: "daemon",
-    });
-    expect(session).toEqual({ id: "daemon-session", title: "Daemon Session" });
-    expect(calls.map((call) => call.method)).toEqual([
-      "initialize",
-      "session.create",
-    ]);
-    expect(calls[0]?.params).not.toHaveProperty("profile");
-    expect(calls[0]?.params).toMatchObject({
-      token: "token-sdk",
-      clientInfo: {
-        name: "sdk-test",
-        version: "0.7.66",
-        clientType: "diagnostic",
-      },
-      capabilities: { permissionPrompts: true, contextDiagnostics: true },
-    });
-  });
-
-  it("creates a daemon-mode runtime client through a local endpoint", async () => {
-    const { createRuntimeDaemonSuccessResponse } =
-      await import("./runtime-daemon/protocol.js");
-    const { createRuntimeDaemonSocketServer } =
-      await import("./runtime-daemon/transport.js");
-    const { createKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const endpoint = makeDaemonEndpoint(tempRoot);
-    const server = await createRuntimeDaemonSocketServer({
-      endpoint,
-      createDispatcher: () => ({
-        async handle(request) {
-          if (request.method === "initialize") {
-            return createRuntimeDaemonSuccessResponse(request.id, {
-              identity: {
-                runtimeId: "endpoint-daemon-runtime",
-                mode: "daemon",
-                profile: "default",
-                startedAt: "2026-07-09T00:00:00.000Z",
-                version: KODAX_VERSION,
-              },
-              capabilities: SESSION_EVENT_JOURNAL_CAPABILITY,
-            });
-          }
-          if (request.method === "session.create") {
-            return createRuntimeDaemonSuccessResponse(request.id, {
-              id: "endpoint-daemon-session",
-              title: "Endpoint Daemon Session",
-            });
-          }
-          return createRuntimeDaemonSuccessResponse(request.id, {});
-        },
-        close() {},
-      }),
-    });
-    let runtime: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
-    try {
-      runtime = await createKodaXRuntime({
-        mode: "daemon",
-        daemonEndpoint: endpoint,
-      });
-      const session = await runtime.sessions.create({
-        title: "Endpoint Daemon Session",
-      });
-
-      expect(runtime.identity).toMatchObject({
-        runtimeId: "endpoint-daemon-runtime",
-        mode: "daemon",
-      });
-      expect(session).toEqual({
-        id: "endpoint-daemon-session",
-        title: "Endpoint Daemon Session",
-      });
-    } finally {
-      await runtime?.close();
-      await server.close();
-    }
-  });
-
-  it("connects daemon-mode SDK clients through the home's Host endpoint", async () => {
-    const { createRuntimeDaemonSuccessResponse } =
-      await import("./runtime-daemon/protocol.js");
-    const { createRuntimeDaemonSocketServer, defaultRuntimeDaemonEndpoint } =
-      await import("./runtime-daemon/transport.js");
-    const { createKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const profile = "default";
-    const endpoint = defaultRuntimeDaemonEndpoint(profile, tempRoot);
-    const requests: Array<{
-      readonly method: string;
-      readonly params: unknown;
-    }> = [];
-    const server = await createRuntimeDaemonSocketServer({
-      endpoint,
-      createDispatcher: () => ({
-        async handle(request) {
-          requests.push({ method: request.method, params: request.params });
-          if (request.method === "initialize") {
-            return createRuntimeDaemonSuccessResponse(request.id, {
-              identity: {
-                runtimeId: "default-endpoint-daemon",
-                mode: "daemon",
-                profile,
-                startedAt: "2026-07-09T00:00:00.000Z",
-                version: KODAX_VERSION,
-              },
-              capabilities: SESSION_EVENT_JOURNAL_CAPABILITY,
-            });
-          }
-          if (request.method === "session.create") {
-            return createRuntimeDaemonSuccessResponse(request.id, {
-              id: "default-endpoint-session",
-              title: "Default Endpoint Session",
-            });
-          }
-          return createRuntimeDaemonSuccessResponse(request.id, {});
-        },
-        close() {},
-      }),
-    });
-    let runtime: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
-    try {
-      runtime = await createKodaXRuntime({
-        mode: "daemon",
-        homeDir: tempRoot,
-        autoStartDaemon: false,
-      });
-      const session = await runtime.sessions.create({
-        title: "Default Endpoint Session",
-      });
-
-      expect(runtime.identity).toMatchObject({
-        runtimeId: "default-endpoint-daemon",
-        mode: "daemon",
-        profile,
-      });
-      expect(session.id).toBe("default-endpoint-session");
-      expect(requests[0]).toMatchObject({
-        method: "initialize",
-        params: {
-          profile,
-          endpoint: endpoint.path,
-        },
-      });
-    } finally {
-      await runtime?.close();
-      await server.close();
-    }
-  });
-
-  it("rejects a home Host endpoint that reports another slot", async () => {
-    const { createRuntimeDaemonSuccessResponse } =
-      await import("./runtime-daemon/protocol.js");
-    const { createRuntimeDaemonSocketServer, defaultRuntimeDaemonEndpoint } =
-      await import("./runtime-daemon/transport.js");
-    const { connectKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const server = await createRuntimeDaemonSocketServer({
-      endpoint: defaultRuntimeDaemonEndpoint("default", tempRoot),
-      createDispatcher: () => ({
-        async handle(request) {
-          return createRuntimeDaemonSuccessResponse(request.id, {
-            identity: wrongSlotIdentity,
-            capabilities: SESSION_EVENT_JOURNAL_CAPABILITY,
-          });
-        },
-        close() {},
-      }),
-    });
-    try {
-      await expect(connectKodaXRuntime({ homeDir: tempRoot, autoStart: false }))
-        .rejects.toThrow("Runtime daemon profile mismatch: expected default, got coder");
-    } finally {
-      await server.close();
-    }
-  });
-
-  it("does not check the slot of a Host named by an explicit transport", async () => {
-    const { connectKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const initializeParams: unknown[] = [];
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method, params) {
-        if (method !== "initialize") return null;
-        initializeParams.push(params);
-        return { identity: wrongSlotIdentity, capabilities: SESSION_EVENT_JOURNAL_CAPABILITY };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    const runtime = await connectKodaXRuntime({ transport });
-    try {
-      expect(runtime.identity.profile).toBe("coder");
-      expect(initializeParams[0]).not.toHaveProperty("profile");
-    } finally {
-      await runtime.close();
-    }
-  });
-
-  it("auto-starts a local daemon host by default for daemon-mode SDK clients", async () => {
-    const { connectKodaXRuntime, createKodaXRuntime } =
-      await import("./sdk-runtime-public.js");
-    const {
-      readRuntimeDaemonLockOwner,
-      readRuntimeDaemonState,
-      resolveRuntimeDaemonPaths,
-    } = await import("./runtime-daemon/state.js");
-    const sessionsDir = path.join(tempRoot, ".kodax", "sessions");
-    const runtime = await createKodaXRuntime({
-      mode: "daemon",
-      homeDir: tempRoot,
-      sessionsDir,
-      defaultProvider: "mock-provider",
-    });
-
-    const paths = resolveRuntimeDaemonPaths(tempRoot);
-    let peer: Awaited<ReturnType<typeof connectKodaXRuntime>> | undefined;
-    try {
-      const session = await runtime.sessions.create({
-        title: "Auto Daemon Session",
-        projectPath: tempRoot,
-        surface: "sdk",
-      });
-
-      expect(runtime.identity).toMatchObject({
-        mode: "daemon",
-        profile: "default",
-      });
-      expect(session.title).toBe("Auto Daemon Session");
-      expect(readRuntimeDaemonState(paths)).toMatchObject({
-        runtimeId: runtime.identity.runtimeId,
-        profile: "default",
-        status: "ready",
-      });
-      expect(readRuntimeDaemonLockOwner(paths.lockFile)).toMatchObject({
-        runtimeId: runtime.identity.runtimeId,
-      });
-
-      peer = await connectKodaXRuntime({
-        homeDir: tempRoot,
-      });
-      await runtime.close();
-
-      expect(readRuntimeDaemonState(paths)).toMatchObject({
-        runtimeId: peer.identity.runtimeId,
-        status: "ready",
-      });
-      await expect(peer.status.snapshot()).resolves.toMatchObject({
-        runtimeId: runtime.identity.runtimeId,
-      });
-    } finally {
-      await peer?.close();
-      await runtime.close();
-      await shutdownRuntimeDaemon(tempRoot);
-    }
-
-    expect(readRuntimeDaemonState(paths)).toBeUndefined();
-    expect(readRuntimeDaemonLockOwner(paths.lockFile)).toBeUndefined();
-  });
-
-  it.runIf(process.platform === "win32")(
-    "fences an attach-only Windows execution client from a protocol-8 sandbox daemon",
-    async () => {
-      const { connectKodaXRuntime } = await import("./sdk-runtime-public.js");
-      const transport: RuntimeDaemonClientTransport = {
-        async request(method) {
-          if (method !== "initialize") return null;
-          return {
-            identity: {
-              runtimeId: "daemon-with-legacy-windows-sandbox",
-              mode: "daemon",
-              profile: "default",
-              startedAt: "2026-08-30T00:00:00.000Z",
-              version: "0.7.96-alpha.3",
-            },
-            capabilities: {
-              ...SESSION_EVENT_JOURNAL_CAPABILITY,
-              sandboxRuntime: { version: 8 },
-            },
-          };
-        },
-        subscribe() {
-          return { close() {} };
-        },
-      };
-
-      await expect(connectKodaXRuntime({ transport, autoStart: false }))
-        .rejects.toThrow(/does not support.*sandboxRuntime/i);
-    },
-  );
-
   it("bootstraps trusted daemon policy only for a new owner and rejects policy on attach", async () => {
     const { connectKodaXRuntime, createKodaXRuntime } =
       await import("./sdk-runtime-public.js");
@@ -1181,7 +409,6 @@ describe("createKodaXRuntime", () => {
   it("uses homeDir as the default session storage root when sessionsDir is omitted", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
     const embeddedHome = path.join(tempRoot, "embedded-home");
-    const daemonHome = path.join(tempRoot, "daemon-home");
 
     const embedded = await createKodaXRuntime({ homeDir: embeddedHome });
     try {
@@ -1198,28 +425,6 @@ describe("createKodaXRuntime", () => {
       ).toBe(true);
     } finally {
       await embedded.close();
-    }
-
-    const daemon = await createKodaXRuntime({
-      mode: "daemon",
-      homeDir: daemonHome,
-      defaultProvider: "mock-provider",
-    });
-    try {
-      const session = await daemon.sessions.create({
-        title: "Daemon Home Session",
-        projectPath: daemonHome,
-      });
-      const listed = await daemon.sessions.list({ limit: 20 });
-      expect(listed.map((item) => item.id)).toEqual([session.id]);
-      expect(
-        (
-          await fs.stat(path.join(daemonHome, ".kodax", "sessions"))
-        ).isDirectory(),
-      ).toBe(true);
-    } finally {
-      await daemon.close();
-      await shutdownRuntimeDaemon(daemonHome);
     }
   });
 
@@ -1306,175 +511,48 @@ describe("createKodaXRuntime", () => {
     }
   });
 
-  it("shares Space-style SDK control-plane access across daemon clients", async () => {
-    const { connectKodaXRuntime, createKodaXRuntime } =
-      await import("./sdk-runtime-public.js");
-    const capabilities = {
-      richEvents: true,
-      permissionPrompts: true,
-      configAdmin: true,
-      commandCatalog: true,
-      skillCatalog: true,
-      artifactUpload: true,
-      contextDiagnostics: true,
-    };
-    const space = await createKodaXRuntime({
-      mode: "daemon",
-      homeDir: tempRoot,
-      defaultProvider: "mock-provider",
-      clientInfo: {
-        name: "kodax-space",
-        title: "KodaX Space",
-        version: "0.1.29",
-      },
-      capabilities,
-    });
-    let ide: Awaited<ReturnType<typeof connectKodaXRuntime>> | undefined;
-
+  it("shares Space-style control-plane access across two clients of one Host", async () => {
+    const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
+    const { createRequestId } = await import('./host-protocol/host-client.js');
+    const runtime = await createKodaXRuntime({ homeDir: tempRoot, defaultProvider: "mock-provider" });
+    const space = await connectV2Client(runtime, 'kodax-space');
+    const ide = await connectV2Client(runtime, 'kodax-ide');
     try {
-      ide = await connectKodaXRuntime({
-        homeDir: tempRoot,
-        clientInfo: {
-          name: "kodax-ide",
-          title: "KodaX IDE Adapter",
-          version: "0.1.0",
-        },
-        capabilities,
-      });
-
-      const session = await space.sessions.create({
+      const { session } = await space.call('session.create', {
+        requestId: createRequestId(),
         title: "Space Shared Session",
-        projectPath: tempRoot,
+        projectRoot: tempRoot,
         surface: "space-desktop",
         profileId: "space",
       });
-      await fs.writeFile(
-        path.join(tempRoot, "space-note.md"),
-        "# shared note\n",
-        "utf-8",
-      );
-      const visibleSessions = await ide.sessions.list({ limit: 20 });
-      const updated = await ide.sessions.updateSettings(session.id, {
-        provider: "mock-provider",
-        model: "space-model",
-      });
-      const settingsFromSpace = await space.sessions.getSettings(session.id);
-      const artifact = await ide.artifacts.create({
-        kind: "file",
-        path: path.join(tempRoot, "space-note.md"),
-        name: "space-note.md",
-        source: "file-picker",
-      });
-      const artifactFromSpace = await space.artifacts.get(artifact.id);
-      const [providers, commands, skills, status] =
-        await Promise.all([
-          ide.catalog.providers(),
-          ide.catalog.commands(tempRoot),
-          ide.catalog.skills({ userInvocableOnly: true }),
-          ide.status.snapshot(),
-        ]);
-
-      expect(space.identity.runtimeId).toBe(ide.identity.runtimeId);
-      expect(visibleSessions.map((item) => item.id)).toContain(session.id);
-      expect(updated).toMatchObject({
-        provider: "mock-provider",
-        model: "space-model",
-      });
-      expect(settingsFromSpace).toMatchObject({
-        provider: "mock-provider",
-        model: "space-model",
-      });
-      expect(artifactFromSpace).toMatchObject({
-        id: artifact.id,
-        kind: "file",
-        name: "space-note.md",
-        source: "file-picker",
-      });
-      expect(Array.isArray(providers)).toBe(true);
-      expect(Array.isArray(commands)).toBe(true);
-      expect(Array.isArray(skills)).toBe(true);
-      expect(status.runtimeId).toBe(space.identity.runtimeId);
-      expect(status.profile).toBe("default");
-      expect(status.sessions.some((item) => item.id === session.id)).toBe(true);
-    } finally {
-      await ide?.close();
-      await space.close();
-      await shutdownRuntimeDaemon(tempRoot);
-    }
-  });
-
-  it("retires client-minted permission requests on the daemon wire (T14)", async () => {
-    const { createKodaXRuntime, waitForRuntimeDaemonShutdown } = await import("./sdk-runtime-public.js");
-    const worker = await createKodaXRuntime({
-      mode: "daemon",
-      homeDir: tempRoot,
-      defaultProvider: "mock-provider",
-      clientInfo: {
-        name: "kodax-repl",
-        title: "KodaX REPL",
-        version: "0.7.97",
-      },
-      capabilities: {
-        richEvents: true,
-        permissionPrompts: true,
-        contextDiagnostics: true,
-      },
-    });
-
-    try {
-      const session = await worker.sessions.create({
-        title: "Retired Mint Session",
-        projectPath: tempRoot,
-      });
-      // FEATURE_298 T14: only Host execution creates permission requests; a
-      // client-side mint is rejected before touching the wire.
-      const seen: string[] = [];
-      const subscription = worker.events.subscribe({ sessionId: session.id }, (event) => {
-        seen.push(event.type);
-      });
-      await subscription.ready;
-      await expect(worker.permissions.request({
+      const visibleSessions = await ide.call('session.list', { limit: 20 });
+      const updated = await ide.call('session.settings.update', {
+        requestId: createRequestId(),
         sessionId: session.id,
-        runId: "run-retired-mint",
-        toolName: "bash",
-        inputPreview: '{"command":"echo retired"}',
-      })).rejects.toMatchObject({ code: "client_upgrade_required" });
-      await flushMicrotasks();
-      expect(seen).toEqual([]);
-      subscription.close();
+        patch: { provider: "mock-provider", model: "space-model" },
+      });
+      const settingsFromSpace = await space.call('session.settings.get', { sessionId: session.id });
+      const [providers, commands, skills, status] = await Promise.all([
+        ide.call('provider.list'),
+        ide.call('command.list', { projectRoot: tempRoot }),
+        ide.call('skill.list'),
+        ide.call('host.get'),
+      ]);
+
+      expect(space.handshake.host.id).toBe(ide.handshake.host.id);
+      expect(visibleSessions.items.map((item) => item.id)).toContain(session.id);
+      expect(updated.settings).toMatchObject({ provider: "mock-provider", model: "space-model" });
+      expect(settingsFromSpace.settings).toMatchObject({ provider: "mock-provider", model: "space-model" });
+      expect(Array.isArray(providers.items)).toBe(true);
+      expect(Array.isArray(commands.items)).toBe(true);
+      expect(Array.isArray(skills.items)).toBe(true);
+      expect(status.host.id).toBe(runtime.identity.runtimeId);
+      expect(status.counts.sessions).toBeGreaterThanOrEqual(1);
     } finally {
-      try {
-        const daemon = worker.daemon;
-        if (!daemon) throw new Error('Expected the private fixture daemon');
-        const { owner } = await daemon.inspect();
-        if (!owner) throw new Error('Expected the private fixture daemon owner');
-        await daemon.shutdown();
-        await expect(waitForRuntimeDaemonShutdown({ configHome: path.join(tempRoot, '.kodax'),
-          owner })).resolves.toMatchObject({ status: 'succeeded' });
-      } finally {
-        await worker.close();
-      }
+      ide.close();
+      space.close();
+      await runtime.close();
     }
-  });
-
-  it("rejects trusted owner policy on an ordinary daemon client transport", async () => {
-    const { createKodaXRuntime } = await import("./sdk-runtime-public.js");
-    const request = vi.fn(async () => {
-      throw new Error("attach transport must not receive owner policy");
-    });
-    const transport: RuntimeDaemonClientTransport = {
-      request,
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    await expect(createKodaXRuntime({
-      mode: "daemon",
-      daemonTransport: transport,
-      autoReview: { administratorPolicy: "Host-owned policy." },
-    })).rejects.toThrow(/attach clients cannot change daemon administrator policy/i);
-    expect(request).not.toHaveBeenCalled();
   });
 
   it("creates an auto-ID Session without an all-project negative lookup", async () => {
@@ -3552,7 +2630,7 @@ describe("createKodaXRuntime", () => {
       listPendingEpisodeReviews,
       persistPendingEpisodeReview,
     } = await import("@kodax-ai/agent");
-    const { createSessionManager } = await import("@kodax-ai/repl");
+    const { createSessionManager } = await import("@kodax-ai/repl/headless");
     const sessionId = "runtime-history-session";
     const manager = createSessionManager({ sessionsDir: tempRoot });
     const messages: KodaXMessage[] = [
@@ -3853,75 +2931,6 @@ describe("createKodaXRuntime", () => {
       events.filter((event) => event.type === "assistant.delta"),
     ).toHaveLength(1);
 
-    await runtime.close();
-  });
-
-  it("fails closed when a daemon lacks Actor settlement convergence", async () => {
-    const { connectKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const transport: RuntimeDaemonClientTransport = {
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: "daemon-without-actor-settlement-convergence",
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-08-09T00:00:00.000Z",
-            version: "0.7.84",
-          },
-          capabilities: { ...SESSION_EVENT_JOURNAL_CAPABILITY },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    };
-
-    await expect(
-      connectKodaXRuntime({
-        transport,
-        requirements: { actorSettlementConvergence: 2 },
-      }),
-    ).rejects.toThrow(/does not support.*actorSettlementConvergence/i);
-  });
-
-  // A v2 daemon leaves an unrepairable Actor Run unknown forever; clients that
-  // render the v3 "failed while the Session stays fenced" state must require v3.
-  it("lets a client require Actor settlement convergence v3", async () => {
-    const { connectKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const daemonAt = (version: number): RuntimeDaemonClientTransport => ({
-      async request(method) {
-        if (method !== "initialize") return null;
-        return {
-          identity: {
-            runtimeId: `daemon-actor-settlement-v${version}`,
-            mode: "daemon",
-            profile: "default",
-            startedAt: "2026-11-17T00:00:00.000Z",
-            version: "0.7.84",
-          },
-          capabilities: {
-            ...SESSION_EVENT_JOURNAL_CAPABILITY,
-            actorSettlementConvergence: { version },
-          },
-        };
-      },
-      subscribe() {
-        return { close() {} };
-      },
-    });
-
-    await expect(
-      connectKodaXRuntime({
-        transport: daemonAt(2),
-        requirements: { actorSettlementConvergence: 3 },
-      }),
-    ).rejects.toThrow(/does not support.*actorSettlementConvergence/i);
-    const runtime = await connectKodaXRuntime({
-      transport: daemonAt(3),
-      requirements: { actorSettlementConvergence: 3 },
-    });
-    expect(runtime.capabilities?.actorSettlementConvergence).toMatchObject({ version: 3 });
     await runtime.close();
   });
 
@@ -6818,7 +5827,7 @@ describe("createKodaXRuntime", () => {
 
   it("keeps direct and paged transcripts in the same append order across island recovery", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const { createSessionManager } = await import("@kodax-ai/repl");
+    const { createSessionManager } = await import("@kodax-ai/repl/headless");
     const sessionsDir = path.join(tempRoot, "ordered-transcript-sessions");
     const runtime = await createKodaXRuntime({
       homeDir: tempRoot,
@@ -6903,7 +5912,7 @@ describe("createKodaXRuntime", () => {
 
   it("keeps a reconciled v0.7.78 replay branch identical in direct and paged transcripts", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const { createSessionManager } = await import("@kodax-ai/repl");
+    const { createSessionManager } = await import("@kodax-ai/repl/headless");
     const sessionsDir = path.join(tempRoot, "legacy-replay-transcript-sessions");
     const runtime = await createKodaXRuntime({ homeDir: tempRoot, sessionsDir });
     try {
@@ -7016,7 +6025,7 @@ describe("createKodaXRuntime", () => {
 
   it("searches exact compacted history through the Runtime session service", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const { createSessionManager } = await import("@kodax-ai/repl");
+    const { createSessionManager } = await import("@kodax-ai/repl/headless");
     const sessionsDir = path.join(tempRoot, "search-sessions");
     const runtime = await createKodaXRuntime({
       homeDir: tempRoot,
@@ -7066,29 +6075,30 @@ describe("createKodaXRuntime", () => {
       expect(Buffer.from(exact!.data, "base64").toString("utf8")).toContain(
         "ZX-4401",
       );
-      const { toKodaXProductClient } = await import('./client-runtime-adapter.js');
-      const client = toKodaXProductClient(runtime);
-      const search = await client.sessions.searchHistory(session.id, { query: 'ZX-4401', role: 'user' });
-      const hit = search.hits[0]!;
-      expect(hit.itemId).toEqual(expect.any(String));
-      let offset = 0;
-      let body = '';
-      for (;;) {
-        const chunk = await client.sessions.readHistoryEntry(session.id, hit.itemId, { offset });
-        expect(chunk?.id).toBe(hit.itemId);
-        body += chunk!.text;
-        if (chunk!.nextOffset === undefined) break;
-        offset = chunk!.nextOffset;
-      }
-      expect(body).toBe(historicalBody);
-      const activeHistory = await client.sessions.readHistory(session.id);
-      expect(activeHistory.items.some((item) => item.text === 'active follow-up')).toBe(true);
-      const now = Date.now();
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 6 * 60_000);
+      // A v2 client finds the summarised-away text and reads the whole entry back in pages.
+      const client = await connectV2Client(runtime, 'history-search-client');
       try {
-        await expect(client.sessions.readHistoryEntry(session.id, hit.itemId))
-          .rejects.toMatchObject({ code: 'resync_required' });
-      } finally { clock.mockRestore(); }
+        const search = await client.call('history.search', { sessionId: session.id, query: 'ZX-4401', role: 'user' });
+        const hit = search.items[0]!;
+        expect(hit).toMatchObject({ itemId: expect.any(String), role: 'user' });
+        let cursor: string | undefined;
+        let body = '';
+        for (;;) {
+          const chunk = await client.call('item.read', { sessionId: session.id, itemId: hit.itemId, ...(cursor ? { cursor } : {}) });
+          body += chunk.text;
+          if (chunk.nextCursor === undefined) break;
+          cursor = chunk.nextCursor;
+        }
+        expect(body).toBe(historicalBody);
+        const activeHistory = await client.call('history.read', { sessionId: session.id });
+        expect(activeHistory.items.some((item) => item.text === 'active follow-up')).toBe(true);
+        const now = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 6 * 60_000);
+        try {
+          await expect(client.call('item.read', { sessionId: session.id, itemId: hit.itemId }))
+            .rejects.toMatchObject({ kodaxCode: 'resync_required' });
+        } finally { clock.mockRestore(); }
+      } finally { client.close(); }
     } finally {
       await runtime.close();
     }
@@ -9409,13 +8419,10 @@ describe("createKodaXRuntime", () => {
       agentMode: "ama",
       harnessProfile: "H0_DIRECT",
       phase: "worker",
-      idleWaiting: true,
-      idleWaitingPendingCount: 2,
     });
+    activeEvents?.onToolUseStart?.({ id: "wait-1", name: "wait_agent" });
     await expect(runtime.runs.get(run.runId)).resolves.toMatchObject({
       phase: "waiting_agent",
-      stage: "worker",
-      activeSubtaskCount: 2,
     });
     await expect(runtime.sessions.status(session.id)).resolves.toMatchObject({
       sessionId: session.id,
@@ -9463,7 +8470,6 @@ describe("createKodaXRuntime", () => {
       agentMode: "ama",
       harnessProfile: "H0_DIRECT",
       phase: "verifying",
-      idleWaiting: false,
     });
     await expect(runtime.sessions.status(session.id)).resolves.toMatchObject({
       runId: run.runId,
@@ -9533,8 +8539,6 @@ describe("createKodaXRuntime", () => {
         agentMode: "ama",
         harnessProfile: "H0_DIRECT",
         phase: "worker",
-        idleWaiting: true,
-        idleWaitingPendingCount: 1,
       });
       await runtime.agents.spawn(session.id, {
         taskName: "worker",
@@ -9554,7 +8558,6 @@ describe("createKodaXRuntime", () => {
         agentMode: "ama",
         harnessProfile: "H0_DIRECT",
         phase: "verifying",
-        idleWaiting: false,
       });
       await expect(runtime.runs.get(run.runId)).resolves.toMatchObject({
         phase: "recovering",
@@ -11331,7 +10334,6 @@ describe("createKodaXRuntime", () => {
       agentMode: "ama",
       harnessProfile: "H0_DIRECT",
       phase: "verifying",
-      idleWaiting: false,
     });
     const verifying = await vi.waitFor(() => captureRuntimeSessionDiagnostics(runtime, {
       sessionId: activeSession.id,
@@ -11886,26 +10888,23 @@ describe("createKodaXRuntime", () => {
     },
   );
 
-  it.each(["abort-signal", "runs.abort"] as const)(
-    "preserves a pre-existing Actor when a completed managed Run is stopped via %s",
-    async (cancelVia) => {
+  it("ends a managed Run without waiting for an Actor it did not start, and leaves that Actor running", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const external = deferredExternalAgentFixture("bounded-cancel-finalization");
+    const external = deferredExternalAgentFixture("unowned-child-finalization");
     const runtime = await createKodaXRuntime({
       homeDir: tempRoot,
-      sessionsDir: path.join(tempRoot, "bounded-cancel-finalization-sessions"),
+      sessionsDir: path.join(tempRoot, "unowned-child-finalization-sessions"),
       defaultProvider: "mock-provider",
       externalAgents: {
         factories: [external.factory],
         policy: async () => ({ allowed: true }),
-        defaultContext: { actorId: "bounded-cancel-host" },
+        defaultContext: { actorId: "unowned-child-host" },
       },
     });
-    const abortController = new AbortController();
     try {
       await runtime.admin.agentRegistrations.upsert(external.registration);
       const session = await runtime.sessions.create({
-        sessionId: "bounded-cancel-finalization",
+        sessionId: "unowned-child-finalization",
       });
       await runtime.agents.spawn(session.id, {
         taskName: "deferred",
@@ -11921,41 +10920,13 @@ describe("createKodaXRuntime", () => {
       });
       const handle = await runtime.runs.start({
         sessionId: session.id,
-        prompt: "wait for a legitimate long-running child",
+        prompt: "finish while another Actor keeps working",
         mode: "managed_task",
-        ...(cancelVia === "abort-signal"
-          ? { options: { abortSignal: abortController.signal } }
-          : {}),
       });
-      let settled = false;
-      void handle.result.then(() => {
-        settled = true;
-      });
-      await flushMicrotasks();
-      expect(settled).toBe(false);
-
-      if (cancelVia === "abort-signal") {
-        abortController.abort(new Error("host cancelled long-running child"));
-      } else {
-        await expect(runtime.runs.abort(handle.runId)).resolves.toMatchObject({
-          accepted: true,
-          phase: "unknown",
-          state: "unknown",
-          outcome: "unknown",
-        });
-      }
       await expect(handle.result).resolves.toMatchObject({
         phase: "completed",
         terminal: { kind: "completed", code: "completed" },
-        stop: {
-          state: "confirmed",
-          outcome: "completed",
-          reason: cancelVia === "abort-signal"
-            ? "host cancelled long-running child"
-            : "runtime run aborted",
-        },
       });
-      expect(settled).toBe(true);
       await expect(runtime.agents.tree(session.id)).resolves.toMatchObject({
         activeNonRootTurns: 1,
       });
@@ -11964,27 +10935,26 @@ describe("createKodaXRuntime", () => {
       await flushMicrotasks();
       await runtime.close();
     }
-    },
-  );
+  });
 
-  it("cooperatively interrupts Actor descendants admitted by the managed Run", async () => {
+  it("keeps a child the managed Run started working through a Stop", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const external = deferredExternalAgentFixture("managed-run-owned-abort");
+    const external = deferredExternalAgentFixture("managed-run-background-child");
     const runtime = await createKodaXRuntime({
       homeDir: tempRoot,
-      sessionsDir: path.join(tempRoot, "managed-run-owned-abort-sessions"),
+      sessionsDir: path.join(tempRoot, "managed-run-background-child-sessions"),
       defaultProvider: "mock-provider",
       externalAgents: {
         factories: [external.factory],
         policy: async () => ({ allowed: true }),
-        defaultContext: { actorId: "managed-run-owned-abort-host" },
+        defaultContext: { actorId: "managed-run-background-child-host" },
       },
     });
     let spawnedTurn: { readonly actorPath: string; readonly turnId: string } | undefined;
     try {
       await runtime.admin.agentRegistrations.upsert(external.registration);
       const session = await runtime.sessions.create({
-        sessionId: "managed-run-owned-abort",
+        sessionId: "managed-run-background-child",
       });
       codingMock.runManagedTask.mockImplementation(async (options: KodaXOptions) => {
         const actorSession = options.context?.actorSession;
@@ -11992,7 +10962,7 @@ describe("createKodaXRuntime", () => {
         spawnedTurn = await actorSession.rootControl().spawn({
           taskName: "run-child",
           kind: "external",
-          objective: "Remain active until the owning managed Run is stopped.",
+          objective: "Keep working after the turn that started it is stopped.",
           metadata: { agentId: external.registration.agentId },
         });
         return new Promise<KodaXResult>((_resolve, reject) => {
@@ -12011,20 +10981,13 @@ describe("createKodaXRuntime", () => {
 
       const handle = await runtime.runs.start({
         sessionId: session.id,
-        prompt: "start a cooperative child then stop",
+        prompt: "start a background child then stop",
         mode: "managed_task",
       });
       await vi.waitFor(() => expect(spawnedTurn).toBeDefined());
       if (!spawnedTurn) throw new Error("managed Run did not admit its child turn");
 
-      const receipt = await runtime.runs.abort(handle.runId);
-      expect(receipt).toMatchObject({
-        accepted: true,
-        phase: "unknown",
-        state: "unknown",
-        outcome: "unknown",
-      });
-
+      await expect(runtime.runs.abort(handle.runId)).resolves.toMatchObject({ accepted: true });
       await expect(handle.result).resolves.toMatchObject({
         phase: "interrupted",
         terminal: { kind: "interrupted", code: "interrupted" },
@@ -12034,68 +10997,11 @@ describe("createKodaXRuntime", () => {
         session.id,
         spawnedTurn.actorPath,
         spawnedTurn.turnId,
-      )).resolves.toMatchObject({ state: "interrupted" });
+      )).resolves.not.toMatchObject({ state: "interrupted" });
       await expect(runtime.agents.tree(session.id)).resolves.toMatchObject({
-        activeNonRootTurns: 0,
+        activeNonRootTurns: 1,
       });
     } finally {
-      vi.useRealTimers();
-      external.finish();
-      await flushMicrotasks();
-      await runtime.close();
-    }
-  });
-
-  it("bounds Actor finalization after normal root completion with a stuck child", async () => {
-    const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const external = deferredExternalAgentFixture("bounded-normal-finalization");
-    const runtime = await createKodaXRuntime({
-      homeDir: tempRoot,
-      sessionsDir: path.join(tempRoot, "bounded-normal-finalization-sessions"),
-      defaultProvider: "mock-provider",
-      externalAgents: {
-        factories: [external.factory],
-        policy: async () => ({ allowed: true }),
-        defaultContext: { actorId: "bounded-normal-host" },
-      },
-    });
-    try {
-      await runtime.admin.agentRegistrations.upsert(external.registration);
-      const session = await runtime.sessions.create({
-        sessionId: "bounded-normal-finalization",
-      });
-      await runtime.agents.spawn(session.id, {
-        taskName: "deferred",
-        kind: "external",
-        objective: "Remain active after normal root completion.",
-        metadata: { agentId: external.registration.agentId },
-      });
-      codingMock.runManagedTask.mockResolvedValue({
-        success: true,
-        lastText: "root complete",
-        messages: [],
-        sessionId: session.id,
-      });
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      const handle = await runtime.runs.start({
-        sessionId: session.id,
-        prompt: "finish while child remains stuck",
-        mode: "managed_task",
-      });
-      let settled = false;
-      void handle.result.then(() => {
-        settled = true;
-      });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(settled).toBe(false);
-
-      await vi.advanceTimersByTimeAsync(30_000);
-      await expect(handle.result).resolves.toMatchObject({ phase: "unknown" });
-      const persisted = await runtime.runs.get(handle.runId);
-      expect(persisted).toMatchObject({ phase: "unknown" });
-      expect(persisted).not.toHaveProperty("terminal");
-    } finally {
-      vi.useRealTimers();
       external.finish();
       await flushMicrotasks();
       await runtime.close();
@@ -13539,28 +12445,18 @@ describe("createKodaXRuntime", () => {
         return;
       }
       if (action === 'leases') {
-        const { createRuntimeDaemonDispatcher } = await import('./runtime-daemon/server.js');
-        const { createRuntimeDaemonClient } = await import('./runtime-daemon/client.js');
-        const { createRuntimeDaemonReverseBridgeHub } = await import('./runtime-daemon/reverse-bridge.js');
-        const { createRuntimeDaemonRequest, isRuntimeDaemonSuccessResponse } = await import('./runtime-daemon/protocol.js');
-        const hub = createRuntimeDaemonReverseBridgeHub();
-        let listener: ((notification: import('./runtime-daemon/protocol.js').RuntimeDaemonNotification) => void) | undefined;
-        const dispatcher = createRuntimeDaemonDispatcher({ role: 'owner', runtime, reverseBridgeHub: hub, notify: notification => listener?.(notification) });
-        const request: RuntimeDaemonClientTransport['request'] = async (method, params) => {
-          const response = await dispatcher.handle(createRuntimeDaemonRequest(randomUUID(), method, params));
-          if (!isRuntimeDaemonSuccessResponse(response)) throw Object.assign(new Error(response.error.message), { code: response.error.code });
-          return response.result;
-        };
-        await request('initialize', { profile: 'default', clientInfo: { name: 'test', instanceId: 'recovery-client' }, capabilities: {} });
-        const client = createRuntimeDaemonClient({ identity: runtime.identity, capabilities: { providerCredentialBroker: { version: 2 } }, transport: { request,
-          subscribe: value => { listener = value; return { close: () => { listener = undefined; } }; } } });
+        // The checkpoint needs a key and Host Tools; a v2 client of the original principal lends fresh ones at run.recover.
+        const { createRequestId } = await import('./host-protocol/host-client.js');
+        const client = await connectV2Client(runtime, 'recovery-client');
         try {
-          await expect(client.runs.recover({ runId: 'generation-run' })).rejects.toThrow(/credential/i);
+          await expect(client.call('run.recover', { requestId: createRequestId(), runId: 'generation-run' })).rejects.toThrow(/credential/i);
           expect((await runtime.runs.get('generation-run')).phase).toBe('recovering');
-          const credential = await client.credentials.registerScoped({ providers: ['mock-provider'] }, async () => 'new-recovery-test-secret');
+          await client.call('lease.register', { requestId: 'recovery-key', kind: 'credential', providers: ['mock-provider'] });
+          await client.call('lease.register', { requestId: 'recovery-tools', kind: 'host_tool', tools: [{ name: 'generation_fresh_read',
+            description: 'Read-only verification', inputSchema: { type: 'object' }, sideEffect: 'none' }] });
+          client.answerLeaseRequests(async () => 'new-recovery-test-secret');
           const handler = vi.fn(async () => ({ content: 'fresh verification' }));
-          const hostTools = await client.hostTools.register([{ name: 'generation_fresh_read', description: 'Read-only verification',
-            inputSchema: { type: 'object' }, sideEffect: 'none' }], { generation_fresh_read: handler });
+          client.answerToolCalls(handler);
           codingMock.runManagedTask.mockImplementationOnce((options: KodaXOptions) => Promise.resolve().then(async () => {
             expect(options.session?.generationCheckpoint).toEqual(checkpoint);
             const secret = await withProviderRequestCredential('mock-provider', 'primary', options.abortSignal, () => getScopedProviderCredential('mock-provider'));
@@ -13574,17 +12470,14 @@ describe("createKodaXRuntime", () => {
             await extension.executeCapability('mcp', capability.id, {});
             return { success: true, lastText: 'resumed with fresh leases', messages, sessionId: 'generation-session' };
           }));
-          const { toKodaXProductClient } = await import('./client-runtime-adapter.js');
-          const product = toKodaXProductClient(client, async request => {
-            expect(request).toEqual({ kind: 'recovery', input: { sessionId: 'generation-session', runId: 'generation-run' } });
-            return { credential: { leaseId: credential.id, mode: 'scoped', providers: ['mock-provider'] }, hostTools: { leaseId: hostTools.id } };
-          });
-          const handle = await product.runs.recover({ runId: 'generation-run', sessionId: 'generation-session' });
-          const resumedResult = await product.runs.await(handle.runId);
-          expect(resumedResult.phase, JSON.stringify(resumedResult)).toBe('completed');
+          const { run } = await client.call('run.recover', { requestId: createRequestId(), runId: 'generation-run',
+            leases: { credential: 'recovery-key', hostTools: 'recovery-tools' } });
+          expect(run.id).toBe('generation-run');
+          const { run: settled } = await client.call('run.wait', { runId: 'generation-run' });
+          expect(settled.outcome, JSON.stringify(settled)).toMatchObject({ status: 'completed' });
           expect(codingMock.runManagedTask).toHaveBeenCalledTimes(1);
           expect(handler).toHaveBeenCalledTimes(1);
-        } finally { await client.close(); dispatcher.close(); hub.close(); }
+        } finally { client.close(); }
         return;
       }
       if (action === 'stop') {
@@ -13928,41 +12821,28 @@ describe("createKodaXRuntime", () => {
     { inputTokensKind: 'exact' as const, contextWindow: 131_072, inputTokens: 140_000 },
     { inputTokensKind: 'lower_bound' as const, inputTokens: 140_000 },
     { inputTokensKind: 'unknown' as const },
-  ])("preserves $inputTokensKind capacity rejection facts across daemon await, status, and events", async (facts) => {
-    const { createKodaXRuntime, connectKodaXRuntime } = await import("../tests/runtime-fixture.js");
+  ])("preserves $inputTokensKind capacity rejection facts across the Run result, status, and events", async (facts) => {
+    // The v2 Host carries no contextOverflow field (owner decision): a real Host compacts and
+    // waits instead of failing, so these facts are an engine contract only.
+    const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
     const { KodaXContextOverflowError } = await import('@kodax-ai/llm');
-    const { startRuntimeDaemonHost } = await import('./runtime-daemon/host.js');
-    const { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } = await import('./runtime-daemon/state.js');
     const runtime = await createKodaXRuntime({ homeDir: tempRoot, sharedDaemonHost: true, defaultProvider: 'mock-provider' });
-    const paths = resolveRuntimeDaemonPaths(tempRoot);
-    const lock = tryAcquireRuntimeDaemonLock(paths, {
-      runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-    });
-    if (!lock) throw new Error('Could not acquire capacity test Host.');
-    const endpointPath = process.platform === 'win32'
-      ? `\\\\.\\pipe\\kodax-capacity-${randomUUID()}` : path.join(tempRoot, 'host.sock');
-    const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint: {
-      kind: process.platform === 'win32' ? 'pipe' : 'unix', path: endpointPath,
-    } });
-    const client = await connectKodaXRuntime({ homeDir: tempRoot, endpoint: endpointPath });
     try {
-      const session = await client.sessions.create({ projectPath: tempRoot });
+      const session = await runtime.sessions.create({ projectPath: tempRoot });
       const events: RuntimeEvent[] = [];
-      const subscription = client.events.subscribe({ sessionId: session.id, type: 'run.failed' }, event => events.push(event));
+      const subscription = runtime.events.subscribe({ sessionId: session.id, type: 'run.failed' }, event => events.push(event));
       await subscription.ready;
       codingMock.runManagedTask.mockImplementationOnce((options: KodaXOptions) => Promise.reject(new KodaXContextOverflowError(facts, 'mock-provider', { httpStatus: 400 })));
-      const run = await client.runs.start({ sessionId: session.id, prompt: 'terminal capacity rejection' });
+      const run = await runtime.runs.start({ sessionId: session.id, prompt: 'terminal capacity rejection' });
       const result = await run.result;
       expect(result.phase).toBe('failed');
       expect(result.failureDetail?.contextOverflow).toEqual(facts);
-      expect((await client.runs.get(run.runId)).failureDetail?.contextOverflow).toEqual(facts);
-      expect(events).toContainEqual(expect.objectContaining({ type: 'run.failed', payload: expect.objectContaining({
+      expect((await runtime.runs.get(run.runId)).failureDetail?.contextOverflow).toEqual(facts);
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ type: 'run.failed', payload: expect.objectContaining({
         failureDetail: expect.objectContaining({ contextOverflow: facts }),
-      }) }));
+      }) })));
       subscription.close();
     } finally {
-      await client.close();
-      await host.close();
       await runtime.close();
     }
   });
@@ -15407,7 +14287,7 @@ describe("createKodaXRuntime", () => {
     },
   );
 
-  it("does not terminalize a synchronous launch failure over a queued Actor settlement", async () => {
+  it("fails a synchronous launch without waiting for a settlement of an Actor it did not start", async () => {
     vi.useFakeTimers();
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
     const external = deferredExternalAgentFixture("launch-race");
@@ -15466,14 +14346,8 @@ describe("createKodaXRuntime", () => {
       await vi.advanceTimersByTimeAsync(6_000);
 
       const [run] = await runtime.runs.list({ sessionId: session.id });
-      expect(run).toMatchObject({
-        phase: "unknown",
-        lifecycleError: {
-          code: "actor_settlement_not_persisted",
-          retryable: false,
-        },
-      });
-      expect(run).not.toHaveProperty("terminal");
+      expect(run).toMatchObject({ phase: "failed" });
+      expect(run).not.toHaveProperty("lifecycleError");
     } finally {
       external.finish();
       vi.useRealTimers();
@@ -17274,13 +16148,14 @@ describe("createKodaXRuntime", () => {
       defaultModel: "mock-model",
       sharedDaemonHost: false,
     });
-    const { connectKodaXClient } = await import('./sdk-client.js');
     const { startRuntimeDaemonHost } = await import('./runtime-daemon/host.js');
-    let client: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
+    const { createRequestId } = await import('./host-protocol/host-client.js');
+    let client: KodaXHostClient<'local'> | undefined;
     let host: Awaited<ReturnType<typeof startRuntimeDaemonHost>> | undefined;
     let runId: string | undefined;
     try {
       if (surface === 'product-ipc') {
+        const { connectTestHost } = await import('../tests/repl-v2-host.js');
         const { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } = await import('./runtime-daemon/state.js');
         const paths = resolveRuntimeDaemonPaths(tempRoot);
         const lock = tryAcquireRuntimeDaemonLock(paths, {
@@ -17291,13 +16166,20 @@ describe("createKodaXRuntime", () => {
           ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-auto-reviewer-${randomUUID()}` }
           : { kind: 'unix' as const, path: path.join(tempRoot, 'auto-reviewer.sock') };
         host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-        client = await connectKodaXClient({ homeDir: tempRoot, endpoint: endpoint.path });
+        client = await connectTestHost(host, paths);
       }
-      const sessions = client?.sessions ?? runtime.sessions;
-      const session = await sessions.create({ title: "Live Auto reviewer settings", projectPath: projectRoot });
-      await sessions.updateSettings(session.id, {
+      // The settings change a client sends across the Host boundary, or the engine call it lands on.
+      type ReviewerPatch = { readonly permissionMode?: 'auto' | null; readonly autoModeClassifierModel?: string | null };
+      const updateSettings = async (sessionId: string, patch: ReviewerPatch): Promise<void> => {
+        if (client) await client.call('session.settings.update', { requestId: createRequestId(), sessionId, patch });
+        else await runtime.sessions.updateSettings(sessionId, patch);
+      };
+      const session = client
+        ? (await client.call('session.create', { requestId: createRequestId(), title: "Live Auto reviewer settings", projectRoot })).session
+        : await runtime.sessions.create({ title: "Live Auto reviewer settings", projectPath: projectRoot });
+      if (!client) await runtime.sessions.updateSettings(session.id, { executionCwd: projectRoot });
+      await updateSettings(session.id, {
         permissionMode: "auto",
-        executionCwd: projectRoot,
         autoModeClassifierModel: "mock-provider:reviewer-a",
       });
       const handle = await runtime.runs.start({
@@ -17316,7 +16198,7 @@ describe("createKodaXRuntime", () => {
       });
       expect(reviewedModels).toEqual(["mock-provider:reviewer-a"]);
 
-      await sessions.updateSettings(session.id, {
+      await updateSettings(session.id, {
         autoModeClassifierModel: "mock-provider:reviewer-b",
       });
       const bashCall = {
@@ -17339,9 +16221,12 @@ describe("createKodaXRuntime", () => {
         "mock-provider:reviewer-b",
       ]);
 
-      await sessions.updateSettings(session.id, { permissionMode: null, autoModeClassifierModel: null });
-      expect((await sessions.getSettings(session.id)).permissionMode).toBeUndefined();
-      expect(await sessions.getAutoModeStats(session.id)).toMatchObject({ classifierModel: 'mock-provider:profile-reviewer' });
+      await updateSettings(session.id, { permissionMode: null, autoModeClassifierModel: null });
+      const cleared = client
+        ? (await client.call('session.settings.get', { sessionId: session.id })).settings
+        : await runtime.sessions.getSettings(session.id);
+      expect(cleared.permissionMode).toBeUndefined();
+      expect(await runtime.sessions.getAutoModeStats(session.id)).toMatchObject({ classifierModel: 'mock-provider:profile-reviewer' });
       const profileCall = { ...bashCall, id: 'bash_after_clear_to_profile' };
       await authorizeRuntimeAutoCall(runOptions, profileCall);
       await expect(runOptions.context?.authorizeShellHostExecution?.({
@@ -17355,7 +16240,7 @@ describe("createKodaXRuntime", () => {
       expect(reviewedModels.slice(-2)).toEqual(['mock-provider:profile-reviewer', 'mock-provider:profile-reviewer']);
     } finally {
       if (runId) await runtime.runs.abort(runId);
-      await client?.disconnect();
+      client?.close();
       await host?.close();
       await runtime.close();
     }
@@ -20390,19 +19275,6 @@ function isTestRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function makeDaemonEndpoint(tempRoot: string): RuntimeDaemonEndpoint {
-  if (process.platform === "win32") {
-    return {
-      kind: "pipe",
-      path: `\\\\.\\pipe\\kodax-sdk-runtime-test-${randomUUID()}`,
-    };
-  }
-  return {
-    kind: "unix",
-    path: path.join(tempRoot, `kodax-sdk-runtime-test-${randomUUID()}.sock`),
-  };
-}
-
 function isPermissionRequestPayload(
   value: unknown,
 ): value is { readonly id: string; readonly runId: string } {
@@ -20448,13 +19320,36 @@ async function waitForCondition(
   }
 }
 
-const wrongSlotIdentity = {
-  runtimeId: "wrong-slot-runtime",
-  mode: "daemon",
-  profile: "coder",
-  startedAt: "2026-07-09T00:00:00.000Z",
-  version: KODAX_VERSION,
-} as const;
+/** A v2 client wired in memory to the peer a Host serves over `runtime`, as the owner on the Host's machine. */
+async function connectV2Client(runtime: KodaXRuntime, instanceId: string): Promise<KodaXHostClient<'local'>> {
+  const { connectHostRpc } = await import('./host-protocol/client.js');
+  const { createKodaXHostClient } = await import('./host-protocol/host-client.js');
+  const { createRuntimeDaemonHostRpcPeer } = await import('./runtime-daemon/host-rpc.js');
+  const protocol = await import('./runtime-daemon/host-rpc-protocol.js');
+  return createKodaXHostClient<'local'>({
+    open: () => connectHostRpc(async (events) => {
+      let open = true;
+      const end = (): void => {
+        if (!open) return;
+        open = false;
+        peer.close();
+        events.end();
+      };
+      const peer = createRuntimeDaemonHostRpcPeer({
+        protocol,
+        dispatcher: { authToken: 'secret', role: 'owner', runtime },
+        limits: { maxFrameBytes: 1024 * 1024 },
+        send: frame => queueMicrotask(() => { if (open) events.frame(frame); }),
+        disconnect: () => queueMicrotask(end),
+        congested: () => false,
+      });
+      return { send: frame => queueMicrotask(() => { if (open) peer.receive(frame); }), close: end };
+    }, {
+      client: { name: 'sdk-runtime-test', version: '1.0.0', instanceId },
+      auth: { scheme: 'ipc', token: 'secret' },
+    }),
+  });
+}
 
 async function shutdownRuntimeDaemon(homeDir: string): Promise<void> {
   const {

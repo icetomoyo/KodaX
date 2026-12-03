@@ -91,6 +91,7 @@ export function toClientItem(item: LocalViewItem, textRevision?: number): Client
     ...(state !== undefined ? { outputState: state } : {}),
     ...(textRevision !== undefined ? { textRevision } : {}),
     ...(icon !== undefined ? { icon } : {}),
+    ...(item.task !== undefined ? { taskResult: toTaskResult(item.task) } : {}),
     ...(item.attachments !== undefined ? {
       attachments: item.attachments.map(attachment => ({ ...attachment, kind: 'image' as const })),
     } : {}),
@@ -107,6 +108,22 @@ export function toClientItem(item: LocalViewItem, textRevision?: number): Client
         ...(tool.change !== undefined ? { fileChange: toClientFileChange(tool.change) } : {}),
       },
     } : {}),
+  };
+}
+
+type TaskResult = NonNullable<ClientViewItem['taskResult']>;
+
+/** v2 sends a task report's source and status as open text; v1 knows these. */
+function toTaskResult(task: NonNullable<LocalViewItem['task']>): TaskResult {
+  const status = ['completed', 'failed', 'cancelled'].includes(task.status) ? task.status as TaskResult['status'] : 'unknown';
+  return {
+    type: 'task_result',
+    source: task.source as TaskResult['source'],
+    status,
+    reportFormat: 'markdown',
+    ...(task.taskId !== undefined ? { taskId: task.taskId } : {}),
+    ...(task.runId !== undefined ? { runId: task.runId } : {}),
+    ...(task.title !== undefined ? { title: task.title } : {}),
   };
 }
 
@@ -173,6 +190,8 @@ export function createClientViewMapper(): ClientViewMapper {
       ...(view.contextBudget !== undefined ? { contextBudget: view.contextBudget as ClientSessionView['contextBudget'] } : {}),
       ...(view.parentContextTokens !== undefined ? { parentContextTokens: view.parentContextTokens } : {}),
       ...(view.sandbox !== undefined ? { sandbox: view.sandbox as ClientSessionView['sandbox'] } : {}),
+      ...(view.wake !== undefined ? { wake: view.wake } : {}),
+      ...(view.backgroundShells !== undefined ? { backgroundShells: view.backgroundShells } : {}),
     };
   }) as ClientViewMapper;
   map.textVersion = (itemId) => {

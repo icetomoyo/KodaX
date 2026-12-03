@@ -145,7 +145,7 @@ it('retains an already canonical independent Actor while its peer becomes unknow
   }
 }, 30_000);
 
-it('retains checkpoint owner liveness after a failed close and permits takeover only after retry succeeds', async ({ signal, onTestFailed }) => {
+it('retains checkpoint owner liveness after a failed close and settles the Actor only after the retry succeeds', async ({ signal, onTestFailed }) => {
   const temporaryRoot = resolve(tmpdir());
   const homeDir = await mkdtemp(join(temporaryRoot, 'kodax-actor-checkpoint-close-retry-'));
   const checkpointEntered = deferred();
@@ -214,20 +214,13 @@ it('retains checkpoint owner liveness after a failed close and permits takeover 
     await expect(contender.agents.tree(session.id)).rejects.toMatchObject({ code: 'actor_owner_conflict' });
     expect(executeChildAgents).toHaveBeenCalledTimes(1);
     await first.close();
-    await expect(contender.runs.get(run.runId)).resolves.toMatchObject({ phase: 'recovering', contextRecovery: { checkpoint } });
-    await expect(contender.agents.output(session.id, turn.actorPath, turn.turnId)).resolves.toMatchObject({ state: 'running' });
-    vi.mocked(executeChildAgents).mockImplementationOnce(async (bundles, _context, options) => {
-      expect(options.generationCheckpoint).toEqual(checkpoint);
-      expect(options.actorTurnId).toBe(turn.turnId);
-      return childResult(bundles[0]!.id);
-    });
-    const resumed = await contender.agents.followup(session.id, turn.actorPath, '', { ...authority, resumeCheckpoint: true });
-    expect(resumed.turn.turnId).toBe(turn.turnId);
-    await awaitCompleted(contender, session.id, turn, signal);
+    // Nothing resumes an independent Actor's checkpoint, so the new owner ends it.
+    const output = await contender.agents.output(session.id, turn.actorPath, turn.turnId);
     const final = await contender.runs.get(run.runId);
-    lastEvidence = JSON.stringify({ final, output: await contender.agents.output(session.id, turn.actorPath, turn.turnId) });
-    expect(final, lastEvidence).toMatchObject({ phase: 'completed', terminal: { kind: 'completed' } });
-    expect(executeChildAgents).toHaveBeenCalledTimes(2);
+    lastEvidence = JSON.stringify({ final, output });
+    expect(output, lastEvidence).toMatchObject({ state: 'interrupted' });
+    expect(final, lastEvidence).toMatchObject({ phase: 'interrupted' });
+    expect(executeChildAgents).toHaveBeenCalledTimes(1);
   } finally {
     vi.restoreAllMocks();
     await first.close();

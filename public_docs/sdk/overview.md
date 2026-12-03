@@ -62,7 +62,7 @@ import. Fix the bundler settings first.
 
 | Entry | What it is for | Guide |
 |---|---|---|
-| `@kodax-ai/kodax/client` | The v2 Host client for Node: `ensureKodaXHostClient` starts or joins the Host on this machine, `connectKodaXHost` reaches one over the network. Also the older v1 product client. | [Host client](host-client.md), [Platform backends](host-platform.md) |
+| `@kodax-ai/kodax/client` | The v2 Host client for Node: `ensureKodaXHostClient` starts or joins the Host on this machine, `connectKodaXHost` reaches one over the network, `spawnKodaXHostClient` runs a Host of your own in a child process. Also the older v1 product client. | [Host client](host-client.md), [Platform backends](host-platform.md) |
 | `@kodax-ai/kodax/browser` | The v2 Host client for a web page: `connectKodaXHost`, with no Node dependency. | [Host client](host-client.md) |
 | `@kodax-ai/kodax/a2a` | An A2A 1.0 client executor and an A2A server for a KodaX agent. | [Platform backends](host-platform.md) |
 | `@kodax-ai/kodax/coding` | The coding agent as a library: `runKodaX`, coding tools, prompts, extensions, workflows. | [In-process](in-process.md) |
@@ -76,22 +76,29 @@ import. Fix the bundler settings first.
 | `@kodax-ai/kodax/sandbox` | Run your own commands inside the OS sandbox. | [Optional modules](optional-modules.md) |
 | `@kodax-ai/kodax/artifacts`, `/artifacts/client`, `/artifacts/runtime`, `/artifacts/kodax` | Render and inspect documents and images (PPTX, PDF, DOCX, images, SVG, HTML) and read the pixels as evidence. | [Optional modules](optional-modules.md) |
 | `@kodax-ai/kodax/experimental-memory` | The legacy governed memory API. Kept for rollback; it will be removed. | [Optional modules](optional-modules.md) |
-| `@kodax-ai/kodax/runtime` | The v1 low-level Runtime (`ensureKodaXRuntime`, `connectKodaXRuntime`), plus `copyKodaXDataRoot` and provider credential helpers. | This page |
+| `@kodax-ai/kodax/runtime` | `createKodaXHost`, a Host in your process. Also the v1 low-level Runtime (`ensureKodaXRuntime`, `connectKodaXRuntime`), `copyKodaXDataRoot` and provider credential helpers. Importing it does not load Ink or React. | [Host client](host-client.md#a-host-of-your-own), this page |
 | `@kodax-ai/kodax` (root) | Everything in `/coding`, plus the terminal entry, the ACP server, the sandbox functions and the v1 Runtime. | Prefer a subpath |
 
 Import from the narrowest entry that has what you need. A subpath loads less
 than the root, and `/repl` is the only one that needs Ink and React.
 
-## Two ways to use KodaX
+## Three ways to use KodaX
 
-**Talk to a Host.** A Host is one `kodax host serve` process. It owns one
-person's settings, Sessions and memory, and runs their agents. Your app is a
-client: it submits input, answers approvals and questions, and shows what the
-Host reports. The CLI, the terminal UI and your app can all use the same Host
-at once. Use this for products. See [Build a client of a Host](host-client.md)
+**Talk to a shared Host.** A Host owns one person's settings, Sessions and
+memory, and runs their agents. Your app is a client: it submits input, answers
+approvals and questions, and shows what the Host reports. The CLI, the terminal
+UI and your app can all use the same `kodax host serve` at once. Use this for
+products that share the person's KodaX. See [Build a client of a Host](host-client.md)
 and [Platform backends](host-platform.md).
 
-**Run it in your process.** Call `runKodaX` and the other libraries directly.
+**Run a Host of your own.** The same Host and the same v2 client, serving a
+data root that only your app uses. `createKodaXHost` from `/runtime` runs it in
+your process; `spawnKodaXHostClient` from `/client` runs it in a child process
+and talks to it over stdin and stdout. Use this when your app owns the agent
+and nobody else should reach its Sessions. See
+[A Host of your own](host-client.md#a-host-of-your-own).
+
+**Run agents directly in your process.** Call `runKodaX` and the other libraries directly.
 Your process owns the run, its Session file and its approvals. Use this for
 scripts, tests, servers that own their own agent loop, and agents built on
 the framework. See [Run KodaX in your process](in-process.md).

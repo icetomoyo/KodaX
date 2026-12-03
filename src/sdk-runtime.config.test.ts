@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 describe('runtime config patch validation', () => {
   let tempRoot: string;
   let previousKodaxHome: string | undefined;
-  const daemonOwners: string[] = [];
 
   beforeEach(async () => {
     tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-runtime-config-'));
@@ -20,19 +19,13 @@ describe('runtime config patch validation', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks(); syncBuiltinESMExports();
-    try {
-      for (const owner of daemonOwners.splice(0)) {
-        await shutdownRuntimeDaemon(owner);
-      }
-    } finally {
-      if (previousKodaxHome === undefined) {
-        delete process.env.KODAX_HOME;
-      } else {
-        process.env.KODAX_HOME = previousKodaxHome;
-      }
-      vi.resetModules();
-      await fs.rm(tempRoot, { recursive: true, force: true });
+    if (previousKodaxHome === undefined) {
+      delete process.env.KODAX_HOME;
+    } else {
+      process.env.KODAX_HOME = previousKodaxHome;
     }
+    vi.resetModules();
+    await fs.rm(tempRoot, { recursive: true, force: true });
   });
 
   it('keeps the committed file and execution defaults when a Runtime patch disk write fails', async () => {
@@ -228,91 +221,39 @@ describe('runtime config patch validation', () => {
     }
   });
 
-  it('uses homeDir config for SDK auto-started daemon runtimes', async () => {
-    const runtimeHome = path.join(tempRoot, 'daemon-runtime-home');
-    const envHome = path.join(tempRoot, 'daemon-env-home');
+  it('keeps a Host home config, lock and read failure behind v2 config.update and config.get', async () => {
+    const home = path.join(tempRoot, 'host-home', '.kodax');
+    const envHome = path.join(tempRoot, 'host-env-home');
     process.env.KODAX_HOME = envHome;
     vi.resetModules();
-    const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    daemonOwners.push(runtimeHome);
-    const runtime = await createKodaXRuntime({
-      mode: 'daemon',
-      homeDir: runtimeHome,
-      sessionsDir: path.join(runtimeHome, '.kodax', 'sessions'),
-      autoStartDaemon: true,
-    });
-
+    const { createKodaXHost } = await import('./kodax-host.js');
+    const { createRequestId } = await import('./host-protocol/host-client.js');
+    const host = await createKodaXHost({ home });
     try {
-      await expect(runtime.config.patch({
-        provider: 'openai',
-        model: 'daemon-home-model',
-      })).resolves.toMatchObject({
-        provider: 'openai',
-        model: 'daemon-home-model',
+      const client = await host.connect({ client: { name: 'config-home-test', version: '1.0.0' } });
+      const update = (patch: { model: string; provider?: string }) =>
+        client.call('config.update', { requestId: createRequestId(), patch });
+      await expect(update({ provider: 'openai', model: 'host-home-model' })).resolves.toMatchObject({
+        config: { provider: 'openai', model: 'host-home-model' },
       });
-      const runtimeConfig = JSON.parse(
-        await fs.readFile(path.join(runtimeHome, '.kodax', 'config.json'), 'utf8'),
-      ) as Record<string, unknown>;
-      expect(runtimeConfig).toMatchObject({
-        provider: 'openai',
-        model: 'daemon-home-model',
-      });
-      const file = path.join(runtimeHome, '.kodax', 'config.json');
+      const file = path.join(home, 'config.json');
+      expect(JSON.parse(await fs.readFile(file, 'utf8'))).toMatchObject({ provider: 'openai', model: 'host-home-model' });
       const original = await fs.readFile(file, 'utf8');
       const lock = `${file}.write.lock`;
       await fs.writeFile(lock, JSON.stringify({ version: 1, pid: process.pid, nonce: 'fixture-live-writer' }));
       try {
-        await expect(runtime.config.patch({ model: 'must-not-write' })).rejects.toMatchObject({ code: 'conflict',
-          data: { source: 'configuration', reason: 'lock_busy' } });
+        await expect(update({ model: 'must-not-write' })).rejects.toMatchObject({ kodaxCode: 'conflict', reason: 'lock_busy' });
         expect(await fs.readFile(file, 'utf8')).toBe(original);
       } finally { await fs.rm(lock); }
       await fs.writeFile(file, 'PRIVATE_CONFIG_FRAGMENT');
       try {
-        await expect(runtime.config.read()).rejects.toMatchObject({ code: 'internal_error',
-          data: { source: 'configuration', reason: 'read_failed' } });
-        await expect(runtime.config.patch({ model: 'must-not-clear' })).rejects.not.toThrow('PRIVATE_CONFIG_FRAGMENT');
+        await expect(client.call('config.get', {})).rejects.toMatchObject({ kodaxCode: 'internal', reason: 'read_failed' });
+        await expect(update({ model: 'must-not-clear' })).rejects.not.toThrow('PRIVATE_CONFIG_FRAGMENT');
         expect(await fs.readFile(file, 'utf8')).toBe('PRIVATE_CONFIG_FRAGMENT');
       } finally { await fs.writeFile(file, original); }
       await expect(fs.access(path.join(envHome, 'config.json'))).rejects.toThrow();
     } finally {
-      await runtime.close();
+      await host.close();
     }
-    await shutdownRuntimeDaemon(runtimeHome);
-    const { readRuntimeDaemonState, resolveRuntimeDaemonPaths } = await import('./runtime-daemon/state.js');
-    expect(readRuntimeDaemonState(resolveRuntimeDaemonPaths(runtimeHome))).toBeUndefined();
   });
 });
-
-async function shutdownRuntimeDaemon(homeDir: string): Promise<void> {
-  const {
-    readRuntimeDaemonState,
-    readRuntimeDaemonLockOwner,
-    readRuntimeDaemonToken,
-    resolveRuntimeDaemonPaths,
-  } = await import('./runtime-daemon/state.js');
-  const paths = resolveRuntimeDaemonPaths(homeDir);
-  const state = readRuntimeDaemonState(paths);
-  if (!state) return;
-  const owner = readRuntimeDaemonLockOwner(paths.lockFile);
-  if (!owner) throw new Error(`The Runtime daemon of ${homeDir} has no verifiable owner.`);
-  const { waitForRuntimeDaemonShutdown } = await import('./runtime-daemon/shutdown-verifier.js');
-  const { runtimeDaemonEndpointFromState } = await import('./runtime-daemon/lifecycle.js');
-  const { createRuntimeDaemonSocketClientTransport } = await import('./runtime-daemon/transport.js');
-  const transport = await createRuntimeDaemonSocketClientTransport(runtimeDaemonEndpointFromState(state));
-  try {
-    await transport.request('initialize', {
-      profile: paths.profile,
-      token: readRuntimeDaemonToken(paths),
-    });
-    await transport.request('runtime.shutdown');
-  } finally {
-    await transport.close?.();
-  }
-  // Ownership files disappear before the daemon finishes process cleanup and
-  // writes its final outcome/log. Wait for that exact process tree before rm.
-  const result = await waitForRuntimeDaemonShutdown({
-    configHome: paths.configHome,
-    owner,
-  });
-  expect(result.status).toBe('succeeded');
-}

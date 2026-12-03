@@ -313,7 +313,7 @@ export interface KodaXProductClient {
     detail(sessionId: string, actorPath: string): Promise<AgentDetail>;
     spawn(sessionId: string, input: AgentSpawnInput): Promise<AgentTurnRef>;
     send(sessionId: string, actorPath: string, content: string, classification?: AgentDataClassification): Promise<void>;
-    followup(sessionId: string, actorPath: string, objective: string, options?: { readonly expectedRevision?: number; readonly resumeCheckpoint?: boolean }): Promise<AgentFollowupResult>;
+    followup(sessionId: string, actorPath: string, objective: string, options?: { readonly expectedRevision?: number }): Promise<AgentFollowupResult>;
     interrupt(sessionId: string, actorPath: string, reason?: string): Promise<void>;
     output(sessionId: string, actorPath: string, turnId?: string): Promise<AgentOutput>;
     wait(sessionId: string, afterSequence?: number, timeoutMs?: number, options?: { readonly signal?: AbortSignal }): Promise<AgentEvent | undefined>;
@@ -775,6 +775,10 @@ export interface ClientSessionView {
   /** Latest shell sandbox health in this Session; it outlives Runs and ignores `not_selected`. */
   readonly sandbox?: KodaXShellSandboxObservation;
   readonly queue: readonly ClientQueuedInput[];
+  /** Notices of background work, schedules or other Sessions that have not reached a turn yet. */
+  readonly wake?: ClientSessionWake;
+  /** Shell commands started in the background that are still running; they outlive the turn that started them. */
+  readonly backgroundShells?: readonly ClientBackgroundShell[];
   readonly session: ClientSession;
   readonly items: readonly ClientViewItem[];
   /** Effective Host profile values plus Session overrides; getSettings/updateSettings retain raw overrides. */
@@ -789,6 +793,29 @@ export interface ClientSessionView {
     readonly error?: string;
     readonly waiting?: ClientRunWaiting;
   }[];
+}
+
+/**
+ * Notices waiting to start or join a turn. `held` says why none starts now:
+ * `stop` (the user stopped a turn; the Session's own work waits for their next
+ * input), `limit` (too many turns started without the user; their next input
+ * releases the rest) or `client` (the turn needs what a client lends;
+ * `waitingFor` names it). A client that does not know a reason shows it as held.
+ */
+/** A background shell command of the Session. `outputFile` is a Host path. */
+export interface ClientBackgroundShell {
+  readonly id: string;
+  readonly command: string;
+  readonly outputFile: string;
+  /** Epoch milliseconds. */
+  readonly startedAt: number;
+  /** A monitor: each line it prints reaches the Session as an event. */
+  readonly monitor?: true;
+}
+
+export interface ClientSessionWake {
+  readonly pending: number;
+  readonly held?: { readonly reason: string; readonly waitingFor?: string };
 }
 
 /**
@@ -865,8 +892,8 @@ export interface ClientSessionActivity {
     readonly globalWorkBudget?: number; readonly budgetUsage?: number; readonly budgetApprovalRequired?: boolean;
     readonly phase?: string; readonly workerId?: string; readonly workerTitle?: string;
     readonly breadcrumb?: string; readonly expandedBreadcrumb?: string;
-    readonly round?: number; readonly maximumRounds?: number; readonly idleWaiting: boolean;
-    readonly pendingChildren?: number; readonly fanoutCount?: number;
+    readonly round?: number; readonly maximumRounds?: number;
+    readonly fanoutCount?: number;
   };
   readonly compacting?: boolean;
   readonly iteration?: { readonly current: number; readonly maximum: number };

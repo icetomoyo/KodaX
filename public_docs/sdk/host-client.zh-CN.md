@@ -11,8 +11,10 @@
 | 使用这台机器上的 Host，没有运行时启动它 | `ensureKodaXHostClient` | `@kodax-ai/kodax/client` |
 | 在 Node 里通过网络连接 Host | `connectKodaXHost` | `@kodax-ai/kodax/client` |
 | 在网页里连接 Host | `connectKodaXHost` | `@kodax-ai/kodax/browser` |
+| 在这个进程里运行你自己的 Host | `createKodaXHost`，然后 `host.connect` | `@kodax-ai/kodax/runtime` |
+| 在子进程里运行你自己的 Host | `spawnKodaXHostClient` | `@kodax-ai/kodax/client` |
 
-每个入口都返回一个 `KodaXHostClient`，返回时第一条连接已经打开。打不开时，promise 以 `HostProtocolError` 拒绝。两个入口都建立在 `createKodaXHostClient({ open })` 之上，但包里没有导出任何能打开这种连接的东西，所以请用上面的入口。
+每个入口都返回一个 `KodaXHostClient`，返回时第一条连接已经打开。打不开时，promise 以 `HostProtocolError` 拒绝。这些入口都建立在 `createKodaXHostClient({ open })` 之上，但包里没有导出任何能打开这种连接的东西，所以请用上面的入口。
 
 ### 这台机器上的 Host
 
@@ -28,9 +30,22 @@ const host = await ensureKodaXHostClient({
 
 - 这个 home 没有 Host 运行时，它会启动一个；有一个空闲的旧版本 Host 时，它会替换掉。之后 Host 退出了，客户端会再次启动它。
 - `homeDir` 是包含 `.kodax` 的目录，和 CLI 的 `--home` 一样。`daemonStartupTimeoutMs` 限制启动最多花多久。
+- `userInputTimeoutMs` 设定这次调用启动的 Host 上，向人提的问题最多等多久。默认 `0` 表示一直等。已经在运行的 Host 保留它自己的设置。
 - `instanceId` 和 `instanceSecret` 让 Host 在重启后认出你的应用，它的工作仍然归它所有。每次安装存一次。
 - `exitWhenIdle: true` 让这个客户端启动的 Host 在最后一个客户端离开约 30 秒后停止，除非它还有工作。
 - `onError` 接收没有哪个调用会告诉你的事，比如一次失败的重连。
+- 启动不了或用不了 Host 时，它以 `unavailable` 拒绝，`reason` 说明原因。`retryable` 表示重试是否有用。取消的启动以 `cancelled` 拒绝。
+
+| `reason` | 含义 |
+|---|---|
+| `startup_timeout` | Host 没能在 `daemonStartupTimeoutMs` 内就绪。 |
+| `host_busy` | 一个较旧的 Host 有工作在做，而它只会旧协议，所以暂时既不能用也不能替换。 |
+| `host_too_old` | 另一份安装运行着协议 v2 之前的 Host。从那份安装停掉它（错误消息里写了命令），或者更新那份安装。 |
+| `client_too_old` | 这个进程加载的 KodaX 比已安装的旧。重启它。 |
+| `home_private` | 有程序在这个 home 上运行着自己专用的 Host。关掉那个程序，或者换一个 home。 |
+| `host_unhealthy` | 有 Host 占着这个 home，但它的回答对不上它自己。 |
+| `startup_failed` | Host 进程没能启动。消息里写了原因。 |
+| `connect_failed` | Host 在运行，但连不上。 |
 
 本地连接的角色是 `owner`，它的回答里带有这台机器上的路径，所以客户端的类型是 `KodaXHostClient<'local'>`。它用 `projectRoot`（绝对路径）指定项目。它还能管理 Host 本身，用的是 `host.get`、`host.preflight` 和 `host.stop` 这类方法。
 
@@ -58,6 +73,57 @@ const host = await connectKodaXHost({
 - Node 需要 22.4 或更高版本，因为要用全局 `WebSocket`。
 
 Token、角色、来源和配对都在 Host 一侧设置：见[运行 KodaX Host](../deployment/host.zh-CN.md)和[远程访问](../deployment/remote-access.zh-CN.md)。
+
+### 自己的 Host
+
+Agent 归你的应用所有、别人不该碰到它的会话时，运行一个只服务你的应用的 Host。它和 `kodax host serve` 是同一个 Host，所以本指南后面的内容都适用。
+
+**给它一个自己的 home。** `home` 就是数据根本身（`KODAX_HOME` 指向的那个目录），要用绝对路径。你的 Host 运行期间，别的 Host、CLI 或应用都不能服务这个 home：它们会立刻失败，并说出你的应用的名字。如果指向 `~/.kodax`，在它关闭之前，这个人的 CLI 和 KodaX Space 都用不了。这个 Host 不开 socket，不写 token，也不提供 A2A 或网络服务。
+
+在这个进程里：
+
+```ts
+import { createKodaXHost } from '@kodax-ai/kodax/runtime';
+
+const kodax = await createKodaXHost({ home: path.join(app.getPath('userData'), 'kodax') });
+const host = await kodax.connect({ client: { name: 'my-app', version: '1.0.0', instanceId: savedId } });
+// ... 按本指南其余部分使用 host ...
+await kodax.close();
+```
+
+- `connect` 返回一个角色为 `owner` 的 `KodaXHostClient<'local'>`，不需要 token。想连多少个客户端都可以；每个 `instanceId` 是一个客户端。
+- `close()` 给 Run 一段有上限的时间收尾，然后结束客户端并交出 home。Host 结束时 `closed` 会落定，客户端用 `host.stop` 停掉它时也一样。之后这个进程可以再创建一个 Host。
+- 一个进程一个 Host。已有一个在运行时，再调用 `createKodaXHost` 会被拒绝，错误里给出正在使用的 home；要运行多个，就用子进程。
+- Host 从不结束你的进程，不安装信号处理器，也不写 stdout 或 stderr。`close()` 时它结束它自己启动的子进程，不碰别的。
+- `defaultProvider`、`defaultModel`、`permissionTimeoutMs` 和 `userInputTimeoutMs` 的含义和 `kodax host serve` 里一样。
+
+进程里的 Host 和进程的其余部分共享下面这些，而且这种共享不会去掉：
+
+- **数据根。** Host 运行期间，它就是整个进程的数据根：你进程里其他 KodaX 库调用读写的也是 Host 的 home。
+- **环境变量。** home 的 `config.json` 设置的 `KODAX_*` 变量会写进 `process.env`。
+- **注册表和服务。** 提供商和工具注册表、语言服务器，以及 Windows 上的进程辅助程序。
+
+你用 `setKodaXDiagnosticSink` 设置的接收器照常工作：它会收到进程里的每条诊断，Host 还会把它们写进自己 home 里的日志。如果这种共享不适合你，就用子进程。
+
+在子进程里：
+
+```ts
+import { spawnKodaXHostClient } from '@kodax-ai/kodax/client';
+
+const host = await spawnKodaXHostClient({
+  home: '/var/lib/my-app/kodax',
+  client: { name: 'my-app', version: '1.0.0', instanceId: savedId },
+});
+// ... 使用 host ...
+host.close(); // 结束子进程
+```
+
+- 它接受 `createKodaXHost` 的选项，外加 `client`、`onError` 和 `recoveryLeases`。它用同一个 Node（在 Electron 里以 Node 方式运行）和加载它的那份 KodaX 启动 `kodax host serve --stdio`。
+- 子进程只服务这个客户端，不和你的进程共享任何东西。关闭客户端就会结束子进程。子进程死掉时，客户端会在同一个 home 上再启动一个并恢复，就像任何一次断线之后那样。`onError` 会收到它死掉的原因。
+- 首次启动最多可能花 60 秒，超时后以 `unavailable` 失败；错误里会引用子进程写到 stderr 的内容。
+- 在 Windows 上，子进程和你共用控制台，所以在那里按 Ctrl+C 也会停掉它，然后客户端会再启动一个。在其他平台上，它运行在自己的进程组里。
+
+不是用 Node 写的应用可以自己运行 `kodax host serve --stdio --home <dir>`，它服务的是 `<dir>/.kodax`；绑定规则见[协议参考](host-protocol-reference.md#the-stdio-binding)。
 
 ## 握手告诉你什么
 
@@ -192,7 +258,16 @@ async function waitForOutcome(runId: string) {
 
 ### 停止 Run
 
-带 `requestId` 和 `runId` 调用 `run.stop`，请求停止一个 Run。回答只说明请求已记录；Run 怎么结束的，看 `outcome`。带 `ifRunId` 的 `session.cancel` 停止 Session 正在做的一切，但只在那个 Run 仍是它当前的 Run 时生效，所以迟到的停止不会结束之后才开始的工作。
+带 `requestId` 和 `runId` 调用 `run.stop`，请求停止一个 Run。回答只说明请求已记录；Run 怎么结束的，看 `outcome`。带 `ifRunId` 的 `session.cancel` 停止 Session 的所有 Run，但只在那个 Run 仍是它当前的 Run 时生效，所以迟到的停止不会结束之后才开始的工作。后台工作继续运行，见下文。
+
+### 后台工作、唤醒和定时任务
+
+Session 可以在没有用户输入时开始一轮。后台命令结束、子 Agent 或 Workflow 报告、Monitor 输出、定时任务到点、别的 Session 发来消息，都会唤醒它：空闲的 Session 开一轮，正在跑的一轮在下一步收到。历史里，这样的一轮以 `_source: 'session-wake'` 的用户消息开始；把它显示成事件，不要当作用户说的话。
+
+- 视图的 `wake` 说明有几条在等（`pending`），`held` 说明为什么现在不开一轮：`stop`（用户停过一轮，Session 自己的后台工作等用户下一次输入）、`limit`（连续 20 轮没有用户，用户下一次输入放行）或 `client`（`waitingFor` 说明客户端要借出什么）。不认识的原因按暂停显示。
+- 视图的 `backgroundShells` 列出还在跑的命令。
+- Stop 只结束这一轮和它的前台工作。`session.background.stop` 带 `shellId` 停一条命令，不带则停这个 Session 的全部后台工作。
+- `schedule.create` 接收 `prompt`，以及五段 `cron`（Host 本地时间）或 `delaySeconds`（至少 60）之一；用 `schedule.list` 和 `schedule.delete` 管理。Host 运行时才触发；停机期间错过的在启动时补一次。`schedule.create` 不会重发，因为再发一次就是第二个定时任务。
 
 ### 读取历史
 

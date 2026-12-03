@@ -8,6 +8,11 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking
 
+- `@kodax-ai/agent` no longer exports `runWithIdleYield` and its types, and
+  `activity.managedTask` no longer has `idleWaiting` or `pendingChildren`
+  (ADR-096). Without a Host, `spawn_agent` and `run_workflow` now wait in the
+  tool call and return the child's result; with a Host, the child runs in the
+  background and its report starts a new turn if the Run has ended.
 - In-process SDK entries (`runKodaX`, `startKodaX`, `runManagedTask`,
   `KodaXClient`, `createKodaXTaskRunner`, `createDefaultCodingAgent`,
   `authorWorkflowViaWorker`, `runToolInvocation`) without `events.beforeToolExecute` now run only
@@ -63,9 +68,47 @@ All notable changes to this project will be documented in this file.
   Learned Skills no longer load. When a Host starts, each learned Skill you
   approved is copied once into `~/.kodax/skills/` as your own Skill; one
   you never approved is not. See `docs/SDK_MIGRATION.md`.
+- After a Host restart, only `runs.recover` continues work stopped at a
+  context checkpoint (ADR-095). An Agent turn a client started, its nested
+  child turns and its Run now end `interrupted`, and so does a Workflow
+  started with `workflows.start`, with its leaves. `agents.followup`
+  no longer takes `resumeCheckpoint`, and the `actorCheckpointRecovery`
+  capability is gone. To continue, send a new follow-up with an objective.
 
 ### Added
 
+- A Session can start a turn by itself (ADR-096). A background command that
+  ends, a child Agent or Workflow that reports, a monitor that prints lines, a
+  schedule that fires, or a message from another Session wakes it. Twenty
+  automatic turns in a row hold the rest until you type. The v2 Session view
+  shows `wake` (how many are waiting and why) and `backgroundShells`.
+- `bash` takes `monitor: true`: each line the command prints reaches the
+  model, also after the turn. The new `background_shells` tool lists and
+  stops background commands.
+- The `schedule` and `schedules` tools, and v2 `schedule.create`,
+  `schedule.list` and `schedule.delete`: a five-field cron or a one-time
+  delay that starts a turn of the Session. Schedules fire while a Host runs;
+  one missed while it was down fires once when it starts.
+- The `list_sessions` and `send_session_message` tools: one Session can send
+  another a message, which starts a turn there or joins the running one.
+- v2 `session.background.stop` stops one background command, or all
+  background work of a Session. The REPL has `/bg`.
+- An app can run a Host of its own, serving a data root only that app uses
+  (ADR-094). `createKodaXHost({ home })` from `/runtime` runs it in the app's
+  process, and `host.connect()` returns the same v2 client as the other
+  entries, as the owner, without a token. `spawnKodaXHostClient({ home })`
+  from `/client` runs it in a child process instead and talks to it over
+  stdin and stdout. Such a Host opens no socket, writes no token and serves no
+  A2A or network. While it runs, any other Host, CLI or app that tries to
+  serve that data root fails at once and names the app holding it. Apps not
+  written in Node can run `kodax host serve --stdio`, which speaks protocol v2
+  with one JSON frame per line. See "A Host of your own" in
+  `public_docs/sdk/host-client.md`.
+- Protocol v2 is at revision 2. `initialize` takes `purpose: "startup"`, for
+  a launcher checking that the Host it started is ready, and
+  `lifecycle: "persistent"`, with which an owner client keeps the Host running
+  after its clients leave. Its result reports the Host's `lifecycle` and
+  `retention`. Revision 1 clients are unaffected.
 - Protocol v2 clients can start a child Agent on an external Agent. The new
   `actor.agents` lists the external Agents a Session can use, including the
   ones that cannot take work now with the reasons why. `actor.spawn` takes
@@ -183,9 +226,14 @@ All notable changes to this project will be documented in this file.
 - `ensureKodaXHostClient` takes `exitWhenIdle`: a Host it starts stops about
   30 seconds after its last client leaves, unless it still has work. It also
   takes `recoveryLeases`, which gives the leases for a Run it continues on a
-  new Host, so a Run on a lent key does not fail for want of it.
+  new Host, so a Run on a lent key does not fail for want of it. It also
+  takes `userInputTimeoutMs`, which `ensureKodaXClient` took: how long a
+  question to the person waits on a Host it starts.
 - v2 Session view items can carry `notice: {kind}` (`retry`, `compaction`)
   so a client can pick how to show them. `session.create` takes `draft`.
+- v2 Session view and history items carry `task: {source, status, taskId,
+  runId, title}` on the report of a child Agent or a workflow, as v1's
+  `taskResult` did. The report is the item's `text`.
 - v2 `session.create` takes `mcpServers`: MCP servers for that Session alone,
   configured as for `mcp.server.upsert`. Only the owner may pass them, since a
   stdio server is a command on the Host.
@@ -204,6 +252,11 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Stop ends only the turn and its foreground work. Background commands,
+  child Agents, monitors and schedules keep running, and what they report
+  waits for your next input. Exiting the REPL stops its background work after
+  a warning; a daemon Host keeps it running and waits for it before idle
+  exit.
 - Full Access asks only before deleting an important folder (ADR-092,
   narrowed): recursive deletion of the filesystem or a drive root, a top-level
   folder of a drive or of the home directory, the home directory, or the
@@ -217,7 +270,15 @@ All notable changes to this project will be documented in this file.
   and `-s list` now run on the Host over the v2 protocol, on one connection.
   `kodax acp` runs on the Host over v2 too. Before `kodax a2a` changes the
   A2A config, it asks each running Host over v2 whether it reloads that
-  config. The `daemon` commands still use v1.
+  config. `kodax host start` and `ensureKodaXHostClient` start, check and
+  replace the Host over v2 as well. They speak v1 only to stop an idle Host
+  from before v2 that this installation started.
+- When `ensureKodaXHostClient` cannot start or use the Host, it rejects with
+  `unavailable` and a `reason`: `startup_timeout`, `host_busy`,
+  `host_too_old`, `client_too_old`, `home_private`, `host_unhealthy`,
+  `startup_failed` or `connect_failed`. Before, every such failure was a
+  bare `unavailable`. A Host that another installation started before v2 is
+  now refused with `host_too_old` and is never replaced.
   - Print mode shows the reply, thinking and tool calls from the Session view.
     `--mode json` no longer writes `iteration.*`, `provider.*`, `retry`,
     `compact.*`, `managed_task.status`, `repo_intelligence.trace`, `turn.*`
@@ -256,6 +317,7 @@ All notable changes to this project will be documented in this file.
   rejected. The model still carries on after a rejection, and
   `permissionTimeoutMs: 0` still turns the timer off. Questions still wait
   until answered.
+- Importing `@kodax-ai/kodax/runtime` no longer loads Ink or React.
 
 ### Deprecated
 
@@ -268,6 +330,10 @@ All notable changes to this project will be documented in this file.
   instance, when the client first asks for product work over v1. Starting,
   probing and stopping a Host over v1 does not warn, so current KodaX
   clients stay quiet.
+- Two things kept for clients from before `0.7.97-beta.6` (ADR-075) go
+  with v1. A client is still sent to a Host left running in an old slot,
+  such as Space's `coder`, until that Host is idle and replaced. The v1 Host
+  identity still carries `profile`, always `default`. v2 has neither.
 
 ### Removed
 
@@ -286,8 +352,15 @@ All notable changes to this project will be documented in this file.
   (Issue 458). Agent collaboration rules render only with a child-Agent tool,
   and the review-scope lines no longer sit under a `REPO INTELLIGENCE TOOLS`
   heading when no repository tool is offered.
+- The `trusted_use` security event now records what a `service` client
+  sent: one event per call, with the protocol v2 method and parameter names.
+  It used to record the internal calls the Host made for it, so a Session
+  created without a policy was logged as using one, one call could log
+  several events under internal names, and some trusted methods, such as
+  `session.promote`, logged none.
 - A client that asked to exit can no longer register a Host Tool lease. It
-  already could not register a credential lease.
+  already could not register a credential lease. Over protocol v2, sending
+  the same `lease.register` again no longer returns the lease either.
 - Over protocol v2, a Run the provider rejects because of the Session's history
   now reports `outcome.failure.historyRejected`, so the REPL offers `/recover`
   as it does over v1 (Issues 449, 450).

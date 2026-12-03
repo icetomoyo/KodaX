@@ -1,7 +1,10 @@
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  connectKodaXRuntime,
   createKodaXRuntime,
   handleRuntimePermissionRequest,
   type KodaXRuntime,
@@ -9,6 +12,7 @@ import {
   type RuntimeEventListener,
   type RuntimePermissionRequest,
 } from "../tests/runtime-fixture.js";
+import { createKodaXHost } from "./kodax-host.js";
 
 function permissionRequest(
   overrides: Partial<RuntimePermissionRequest> = {},
@@ -350,11 +354,8 @@ describe("handleRuntimePermissionRequest", () => {
 });
 
 describe("Runtime user-input timeout validation", () => {
-  it("rejects invalid values before embedded or daemon startup", async () => {
-    const modes: readonly object[] = [
-      {},
-      { mode: "daemon", autoStartDaemon: false },
-    ];
+  it("rejects invalid values before embedded startup", async () => {
+    const modes: readonly object[] = [{}];
     const invalidTimeouts = [
       -1,
       0.5,
@@ -362,7 +363,6 @@ describe("Runtime user-input timeout validation", () => {
       Number.POSITIVE_INFINITY,
       2_147_483_648,
     ];
-    // A union of embedded and daemon options matches no single fixture overload.
     const create = createKodaXRuntime as (input: object) => Promise<unknown>;
     for (const mode of modes) {
       for (const timeoutMs of invalidTimeouts) {
@@ -380,12 +380,18 @@ describe("Runtime user-input timeout validation", () => {
     }
   });
 
-  it("rejects an invalid value before a direct daemon connection", async () => {
-    await expect(connectKodaXRuntime({
-      userInputTimeoutMs: Number.NaN,
-    })).rejects.toThrow("userInputTimeoutMs must be a non-negative integer no greater than 2147483647.");
-    await expect(connectKodaXRuntime({
-      permissionTimeoutMs: 2_147_483_648,
-    })).rejects.toThrow("permissionTimeoutMs must be a non-negative integer no greater than 2147483647.");
+  it("rejects an invalid value before an in-process Host serves, and gives its home back", async () => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "kodax-host-timeouts-")));
+    const home = path.join(root, "home");
+    try {
+      await expect(createKodaXHost({ home, userInputTimeoutMs: Number.NaN }))
+        .rejects.toThrow("userInputTimeoutMs must be a non-negative integer no greater than 2147483647.");
+      await expect(createKodaXHost({ home, permissionTimeoutMs: 2_147_483_648 }))
+        .rejects.toThrow("permissionTimeoutMs must be a non-negative integer no greater than 2147483647.");
+      const host = await createKodaXHost({ home });
+      await host.close();
+    } finally {
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    }
   });
 });

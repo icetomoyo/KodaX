@@ -56,8 +56,16 @@ const InitializeParams = hostParams({
   /**
    * `probe`: the connection only checks whether the Host is up (`ping`, `host.get`, `host.preflight`).
    * It does not count as a connected client, so polling it never keeps an idle Host running.
+   * `startup` (revision 2): the launcher that started the Host checks that it is ready. It may call
+   * what a probe may, and counts as a connected client, so the new Host does not exit before the
+   * launcher's own client connects.
    */
-  purpose: z.literal('probe').optional(),
+  purpose: z.enum(['probe', 'startup']).optional(),
+  /**
+   * `persistent` (revision 2): keep the Host running after its last client leaves, until `host.stop`.
+   * Only an owner connection without a `purpose` may ask.
+   */
+  lifecycle: z.literal('persistent').optional(),
 });
 
 const InitializeResult = hostResult({
@@ -74,6 +82,16 @@ const InitializeResult = hostResult({
   locks: z.array(z.string()),
   /** When the credential ends, in UTC milliseconds. Absent when it does not expire. */
   expiresAt: z.int().optional(),
+  /**
+   * Revision 2. `persistent`: the Host runs until it is stopped. `interactive`: it exits once its
+   * clients have gone and its work is idle. Absent when no launcher manages the Host.
+   */
+  lifecycle: z.enum(['persistent', 'interactive']).optional(),
+  /**
+   * Revision 2. Why a Host that would exit with its clients keeps running: a client asked
+   * (`explicit`) or the Host serves others, such as A2A (`service`). Absent otherwise.
+   */
+  retention: z.enum(['explicit', 'service']).optional(),
   limits: z.object({
     maxFrameBytes: z.int().positive(),
     /**

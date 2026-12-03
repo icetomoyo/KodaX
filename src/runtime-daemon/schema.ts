@@ -788,7 +788,6 @@ export const RUNTIME_DAEMON_METHOD_SCHEMAS: Record<RuntimeDaemonMethod, RuntimeD
       actorPath: stringSchema,
       objective: stringSchema,
       expectedRevision: integerSchema,
-      resumeCheckpoint: booleanSchema,
       credential: credentialBindingSchema(),
       authorization: executionAuthorizationSchema(),
       requestId: stringSchema,

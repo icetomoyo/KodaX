@@ -6,7 +6,6 @@ import { createAgent, Runner } from '@kodax-ai/agent';
 import { clearRuntimeModelProviders, createCustomProvider, registerModelProvider, type KodaXMessage } from '@kodax-ai/llm';
 import { runTestLeaf as runLeafAgent } from './test-leaf.js';
 import { runManagedTaskViaRunner } from '../task-engine/runner-driven.js';
-import { CodingActorSession } from './actor-runtime.js';
 import * as providerHook from './provider-hook.js';
 import { executeTool } from '../tools/index.js';
 import { toolRead } from '../tools/read.js';
@@ -190,45 +189,3 @@ it('substrate admits history when a prepare hook switches CLI to native', async 
   expect(inspect).toHaveBeenCalledOnce();
 });
 
-it('managed native image snapshots survive idle-yield Runner reinvocation', async () => {
-  directory = await mkdtemp(path.join(tmpdir(), 'kodax-image-admission-'));
-  vi.stubEnv('KODAX_HOME', directory);
-  vi.stubEnv('IMAGE_ADMISSION_KEY', 'test-key');
-  const filePath = path.join(directory, 'image.png');
-  const bytes = await readFile('tests/fixtures/images/valid-png.png');
-  await writeFile(filePath, bytes);
-  const image = { type: 'image' as const, path: filePath };
-  const inspect = vi.spyOn(validation, 'validateImageBytes');
-  let inputOpen = false;
-  const actorSession = new CodingActorSession({ sessionId: 'image-idle-yield', executor: {
-    execute: async () => {
-      await vi.waitFor(() => expect(inputOpen).toBe(true));
-      return { output: 'child completed' };
-    },
-  } });
-  const provider = createCustomProvider({ name: 'admission-idle', protocol: 'openai', model: 'vision',
-    baseUrl: 'https://provider.invalid', apiKeyEnv: 'IMAGE_ADMISSION_KEY', imageInput: true });
-  const runnerCalls = vi.spyOn(Runner, 'run');
-  let calls = 0;
-  vi.spyOn(provider, 'stream').mockImplementation(async () => {
-    expect(await prepareImageBlock(image)).toMatchObject({ data: bytes.toString('base64') });
-    if (++calls === 1) {
-      await rm(filePath);
-      await actorSession.rootControl().spawn({ taskName: 'image-child', objective: 'Wake parent.', kind: 'external' });
-    }
-    return { textBlocks: [{ type: 'text', text: calls === 1 ? 'waiting' : 'OK' }],
-      toolBlocks: [], thinkingBlocks: [], stopReason: 'end_turn' };
-  });
-  registerModelProvider('admission-idle', () => provider);
-  try {
-    const result = await runManagedTaskViaRunner({ provider: 'admission-idle', reasoningMode: 'off',
-      session: { id: 'image-idle-yield', initialMessages: [{ role: 'user', content: [image] }] },
-      context: { executionCwd: directory, managedTaskWorkspaceDir: directory, actorSession,
-        interruptInput: { closeInputWindow: () => { inputOpen = false; }, reopenInputWindow: () => { inputOpen = true; } } },
-    }, 'Wait for the child.');
-    expect(result.success).toBe(true);
-    expect(calls).toBeGreaterThanOrEqual(2);
-    expect(runnerCalls.mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(inspect).toHaveBeenCalledOnce();
-  } finally { await actorSession.close('test complete'); }
-});

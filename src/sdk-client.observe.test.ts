@@ -4,9 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { KodaXEvents, KodaXOptions, KodaXResult, KodaXSessionMutators } from '@kodax-ai/coding';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
+import { connectTestHost } from '../tests/repl-v2-host.js';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
+import { createRequestId, type HostSessionView, type KodaXHostClient } from './host-protocol/host-client.js';
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
 import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
@@ -14,6 +15,23 @@ const executor = vi.hoisted(() => ({ start: vi.fn() }));
 vi.mock('@kodax-ai/coding', async (original) => ({
   ...await original<typeof import('@kodax-ai/coding')>(), runManagedTask: executor.start,
 }));
+
+type View = HostSessionView<'local'>;
+type Runtime = Awaited<ReturnType<typeof createKodaXRuntime>>;
+
+/** A Host over local IPC in front of the given runtime, so the test can still reach the engine. */
+async function serveOverIpc(homeDir: string, runtime: Runtime, name: string) {
+  const paths = resolveRuntimeDaemonPaths(homeDir);
+  const lock = tryAcquireRuntimeDaemonLock(paths, {
+    runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
+  });
+  if (!lock) throw new Error('Isolated Host lock was unavailable.');
+  const endpoint = process.platform === 'win32'
+    ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-${name}-${randomUUID()}` }
+    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
+  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
+  return { host, connect: (): Promise<KodaXHostClient<'local'>> => connectTestHost(host, paths) };
+}
 
 it.each([true, false])('clears active Session overrides to the same Host settings as the next Run (profile=%s)', async hasProfile => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-effective-settings-'));
@@ -76,29 +94,21 @@ it('observes an actual Host current view and replaces settings without event cur
     compaction: { contextWindow: 120_000, triggerPercent: 66, triggerTokens: 70_000 },
   }));
   const runtime = await createKodaXRuntime({ homeDir, defaultProvider: 'anthropic' });
-  const paths = resolveRuntimeDaemonPaths(homeDir);
-  const lock = tryAcquireRuntimeDaemonLock(paths, {
-    runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-  });
-  if (!lock) throw new Error('Isolated Host lock was unavailable.');
-  const endpoint = process.platform === 'win32'
-    ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-view-${randomUUID()}` }
-    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-  const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
+  const { host, connect } = await serveOverIpc(homeDir, runtime, 'view');
+  const client = await connect();
   try {
-    const session = await runtime.sessions.create({ title: 'Current view' });
-    const views: ClientSessionView[] = [];
-    const observation = await client.sessions.observe(session.id, (view) => views.push(view));
+    const update = (sessionId: string, patch: { provider?: string; model?: string; compactionTriggerPercent?: number }) =>
+      client.call('session.settings.update', { requestId: createRequestId(), sessionId, patch });
+    const { session } = await client.call('session.create', { requestId: createRequestId(), title: 'Current view' });
+    const views: View[] = [];
+    const observation = await client.observeSession(session.id, { onView: (view) => { views.push(view); } });
     expect(views).toHaveLength(1);
     expect(views[0]).toMatchObject({ session: { id: session.id, title: 'Current view' }, items: [] });
-    expect(views[0]).not.toHaveProperty('cursor');
-    expect(views[0]).not.toHaveProperty('revision');
     expect(views[0]?.contextBudget).toMatchObject({ provider: 'anthropic', model: expect.any(String), contextWindow: 120_000 });
-    const peer = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
-    const peerViews: ClientSessionView[] = [];
-    const peerObservation = await peer.sessions.observe(session.id, (view) => peerViews.push(view));
-    await client.sessions.updateSettings(session.id, { provider: 'anthropic', model: 'reviewed-model', compactionTriggerPercent: 61 });
+    const peer = await connect();
+    const peerViews: View[] = [];
+    const peerObservation = await peer.observeSession(session.id, { onView: (view) => { peerViews.push(view); } });
+    await update(session.id, { provider: 'anthropic', model: 'reviewed-model', compactionTriggerPercent: 61 });
     await expect.poll(() => views.at(-1)?.settings.model).toBe('reviewed-model');
     expect(views.at(-1)?.contextBudget).toMatchObject({
       scope: 'parent', provider: 'anthropic', model: 'reviewed-model', contextWindow: 120_000,
@@ -109,46 +119,51 @@ it('observes an actual Host current view and replaces settings without event cur
     await writeFile(path.join(homeDir, '.kodax', 'config.json'), JSON.stringify({
       compaction: { contextWindow: 100_000, triggerPercent: 66, triggerTokens: 70_000 }, memory: { enabled: true },
     }));
-    await client.config.reload();
+    await client.call('config.reload', { requestId: createRequestId() });
     await expect.poll(() => views.at(-1)?.contextBudget?.contextWindow).toBe(100_000);
     await expect.poll(() => peerViews.at(-1)?.contextBudget?.contextWindow).toBe(100_000);
     expect(views.at(-1)?.contextBudget?.compaction.physicalCapacityTokens).toBeUndefined();
     peerObservation.close();
-    await peer.disconnect();
-    expect(views[0]?.settings.model).toBeUndefined();
-    await runtime.sessions.appendNotice({ sessionId: session.id, content: 'Historical note.' });
+    await peer.close();
+    expect(views[0]?.settings.model).not.toBe('reviewed-model');
+    await client.call('session.notice.append', { requestId: createRequestId(), sessionId: session.id, text: 'Historical note.' });
     await expect.poll(() => views.at(-1)?.items.some((item) => item.text.includes('Historical note.'))).toBe(true);
     const historical = views.at(-1)!.items.find((item) => item.text.includes('Historical note.'))!;
-    expect(await client.sessions.readItem(session.id, historical.id)).toMatchObject({ id: historical.id, text: 'Historical note.', offset: 0, totalLength: 16 });
-    await runtime.sessions.updateSettings(session.id, { model: 'next-model' });
+    expect(await client.call('item.read', { sessionId: session.id, itemId: historical.id }))
+      .toEqual({ text: 'Historical note.', total: 16 });
+    await update(session.id, { model: 'next-model' });
     await expect.poll(() => views.at(-1)?.settings.model).toBe('next-model');
+    // A settings change does not send the unchanged item again.
     expect(views.at(-1)!.items.find((item) => item.id === historical.id)).toBe(historical);
-    const statusEvents: string[] = [];
-    const tracked = await client.sessions.observe(session.id, (view) => statusEvents.push(`view:${view.settings.model}`), {
-      onStatus: status => statusEvents.push(status.state === 'closed' ? status.reason : status.state),
+
+    // A failed projection read does not end the subscription; later changes still arrive.
+    const tracked: string[] = [];
+    const trackedObservation = await client.observeSession(session.id, {
+      onView: (view) => { tracked.push(`view:${view.settings.model}`); },
+      onClosed: (reason) => { tracked.push(`closed:${reason}`); },
     });
     const failedRead = vi.spyOn(runtime.interactions, 'list').mockRejectedValueOnce(new Error('Synthetic projection read failure'));
     try {
-      await client.sessions.updateSettings(session.id, { model: 'during-read-failure' });
-      await expect.poll(() => statusEvents.at(-1)).toBe('interrupted');
-      await client.sessions.updateSettings(session.id, { model: 'recovered-view' });
-      await expect.poll(() => statusEvents.slice(-2)).toEqual(['view:recovered-view', 'live']);
-    } finally { failedRead.mockRestore(); tracked.close(); }
+      await update(session.id, { model: 'during-read-failure' });
+      await expect.poll(() => failedRead.mock.calls.length).toBeGreaterThan(0);
+      await update(session.id, { model: 'recovered-view' });
+      await expect.poll(() => tracked.at(-1)).toBe('view:recovered-view');
+      expect(tracked.some((entry) => entry.startsWith('closed:'))).toBe(false);
+    } finally { failedRead.mockRestore(); trackedObservation.close(); }
     observation.close();
     const count = views.length;
-    await runtime.sessions.updateSettings(session.id, { model: 'later-model' });
+    await update(session.id, { model: 'later-model' });
     await new Promise((resolve) => setTimeout(resolve, 120));
     expect(views).toHaveLength(count);
-    const removed = await client.sessions.create({ title: 'Deleted observation' });
-    const removedStatuses: string[] = [];
-    const removedObservation = await client.sessions.observe(removed.id, () => undefined, {
-      onStatus: status => removedStatuses.push(status.state === 'closed' ? status.reason : status.state),
-    });
-    await client.sessions.delete(removed.id);
-    await expect.poll(() => removedStatuses).toEqual(['live', 'unavailable']);
+
+    const { session: removed } = await client.call('session.create', { requestId: createRequestId(), title: 'Deleted observation' });
+    const closed: string[] = [];
+    const removedObservation = await client.observeSession(removed.id, { onView: () => undefined, onClosed: (reason) => { closed.push(reason); } });
+    await client.call('session.delete', { requestId: createRequestId(), sessionId: removed.id });
+    await expect.poll(() => closed).toHaveLength(1);
     removedObservation.close();
   } finally {
-    await client.disconnect();
+    await client.close();
     await host.close();
     await runtime.close();
     await rm(homeDir, { recursive: true, force: true });
@@ -158,16 +173,8 @@ it('observes an actual Host current view and replaces settings without event cur
 it('keeps continuous long output bounded on actual IPC and reads its complete content by stable identity', async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-view-volume-'));
   const runtime = await createKodaXRuntime({ homeDir, defaultProvider: 'mock-provider' });
-  const paths = resolveRuntimeDaemonPaths(homeDir, 'default');
-  const lock = tryAcquireRuntimeDaemonLock(paths, {
-    runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-  });
-  if (!lock) throw new Error('Isolated Host lock was unavailable.');
-  const endpoint = process.platform === 'win32'
-    ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-volume-${randomUUID()}` }
-    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-  const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
+  const { host, connect } = await serveOverIpc(homeDir, runtime, 'volume');
+  const client = await connect();
   let events: KodaXEvents | undefined;
   let finish: ((result: KodaXResult) => void) | undefined;
   executor.start.mockImplementation((options: KodaXOptions): Promise<KodaXResult> => {
@@ -179,14 +186,14 @@ it('keeps continuous long output bounded on actual IPC and reads its complete co
   const start = performance.now();
   const memoryBefore = process.memoryUsage();
   try {
-    const session = await runtime.sessions.create({ title: 'Continuous output' });
-    let current: ClientSessionView | undefined;
-    const observation = await client.sessions.observe(session.id, (view) => {
+    const { session } = await client.call('session.create', { requestId: createRequestId(), title: 'Continuous output' });
+    let current: View | undefined;
+    const observation = await client.observeSession(session.id, { onView: (view) => {
       current = view;
       const began = performance.now();
       const bytes = Buffer.byteLength(JSON.stringify(view));
       frames.push({ atMs: began - start, bytes, serializeMs: performance.now() - began });
-    });
+    } });
     const run = await runtime.runs.start({ sessionId: session.id, prompt: 'stream a long result' });
     events!.onOutputSegmentStart?.({ responseId: 'volume', providerRequestId: 'volume-request', mode: 'append' });
     const chunk = 'output line\n'.repeat(44_000);
@@ -194,23 +201,25 @@ it('keeps continuous long output bounded on actual IPC and reads its complete co
       events!.onTextDelta?.(chunk, { providerRequestId: 'volume-request' });
       await new Promise((resolve) => setTimeout(resolve, 85));
       const rpcStart = performance.now();
-      await client.sessions.read(session.id);
+      await client.call('session.get', { sessionId: session.id });
       rpcMs.push(performance.now() - rpcStart);
     }
     events!.onTextDelta?.('END', { providerRequestId: 'volume-request' });
     finish!({ success: false, lastText: '', messages: [], sessionId: session.id });
     await run.result;
-    await expect.poll(() => current?.items.at(-1)?.text.endsWith('END')).toBe(true);
+    const expected = chunk.repeat(20) + 'END';
+    await expect.poll(() => current?.items.at(-1)?.textTotal).toBe(expected.length);
     const itemId = current!.items.at(-1)!.id;
-    let offset = 0;
+    let cursor: string | undefined;
     const parts: string[] = [];
     do {
-      const part = await client.sessions.readItem(session.id, itemId, { offset });
-      expect(part).not.toBeNull();
-      parts.push(part!.text);
-      offset = part!.nextOffset ?? 0;
-    } while (offset !== 0);
-    expect(parts.join('')).toBe(chunk.repeat(20) + 'END');
+      const part = await client.call('item.read', { sessionId: session.id, itemId, ...(cursor !== undefined ? { cursor } : {}) });
+      expect(part.total).toBe(expected.length);
+      parts.push(part.text);
+      cursor = part.nextCursor;
+    } while (cursor !== undefined);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.join('')).toBe(expected);
     expect(frames.length).toBeGreaterThan(3);
     expect(Math.max(...frames.map((frame) => frame.bytes))).toBeLessThan(8 * 1024 * 1024);
     observation.close();
@@ -220,7 +229,7 @@ it('keeps continuous long output bounded on actual IPC and reads its complete co
       elapsedMs: performance.now() - start, memoryBefore, memoryAfter: process.memoryUsage(),
     }, null, 2));
     finish?.({ success: false, lastText: '', messages: [], sessionId: 'cleanup' });
-    await client.disconnect();
+    await client.close();
     await host.close();
     await runtime.close();
     await rm(homeDir, { recursive: true, force: true });
@@ -229,17 +238,7 @@ it('keeps continuous long output bounded on actual IPC and reads its complete co
 
 it('keeps earlier output and retry history when replacing exactly one failed output segment', async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-client-segments-'));
-  const runtime = await createKodaXRuntime({ homeDir, defaultProvider: 'mock-provider' });
-  const paths = resolveRuntimeDaemonPaths(homeDir, 'default');
-  const lock = tryAcquireRuntimeDaemonLock(paths, {
-    runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-  });
-  if (!lock) throw new Error('Isolated Host lock was unavailable.');
-  const endpoint = process.platform === 'win32'
-    ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-segments-${randomUUID()}` }
-    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-  const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
+  let runtime = await createKodaXRuntime({ homeDir, defaultProvider: 'mock-provider' });
   let events: KodaXEvents | undefined;
   let finish: ((result: KodaXResult) => void) | undefined;
   executor.start.mockImplementation((options: KodaXOptions): Promise<KodaXResult> => {
@@ -249,7 +248,7 @@ it('keeps earlier output and retry history when replacing exactly one failed out
   try {
     const session = await runtime.sessions.create({ title: 'Segments' });
     const views: ClientSessionView[] = [];
-    const observation = await client.sessions.observe(session.id, (view) => views.push(view));
+    const observation = await runtime.sessions.observeView(session.id, (view) => views.push(view));
     const run = await runtime.runs.start({ sessionId: session.id, prompt: 'review' });
     const segment = (providerRequestId: string, mode: 'append' | 'replace', text: string) => {
       events!.onOutputSegmentStart?.({ responseId: 'response', providerRequestId, mode });
@@ -259,7 +258,7 @@ it('keeps earlier output and retry history when replacing exactly one failed out
     segment('b', 'append', 'Failed partial output.');
     events!.onRetry?.('Connection reset', 1, 2);
     await expect.poll(() => views.at(-1)?.items.some(item => item.text === 'Failed partial output.')).toBe(true);
-    const beforeReplacement = await client.sessions.observe(session.id, () => {});
+    const beforeReplacement = await runtime.sessions.observeView(session.id, () => {});
     beforeReplacement.close();
     segment('c', 'replace', 'Replacement partial output.');
     events!.onThinkingDelta?.('partial reasoning', { providerRequestId: 'c' });
@@ -308,32 +307,17 @@ it('keeps earlier output and retry history when replacing exactly one failed out
     expect(views.at(-1)!.activity?.compacting).toBe(false);
     observation.close();
     const reopened: ClientSessionView[] = [];
-    const again = await client.sessions.observe(session.id, (view) => reopened.push(view));
+    const again = await runtime.sessions.observeView(session.id, (view) => reopened.push(view));
     expect(reopened[0]!.items).toEqual(shown);
     again.close();
-    await client.disconnect();
-    await host.close();
     await runtime.close();
-    const recoveredRuntime = await createKodaXRuntime({ homeDir });
-    const recoveredLock = tryAcquireRuntimeDaemonLock(paths, {
-      runtimeId: recoveredRuntime.identity.runtimeId, pid: process.pid, createdAt: recoveredRuntime.identity.startedAt,
-    });
-    if (!recoveredLock) throw new Error('Restarted Host lock was unavailable.');
-    const recoveredHost = await startRuntimeDaemonHost({ runtime: recoveredRuntime, paths, lock: recoveredLock, endpoint });
-    const recovered = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
-    try {
-      const afterRestart: ClientSessionView[] = [];
-      const finalObservation = await recovered.sessions.observe(session.id, (view) => afterRestart.push(view));
-      expect(afterRestart[0]!.items).toEqual(shown);
-      finalObservation.close();
-    } finally {
-      await recovered.disconnect();
-      await recoveredHost.close();
-      await recoveredRuntime.close();
-    }
+    // The same facts come back from disk after a restart.
+    runtime = await createKodaXRuntime({ homeDir });
+    const afterRestart: ClientSessionView[] = [];
+    const finalObservation = await runtime.sessions.observeView(session.id, (view) => afterRestart.push(view));
+    expect(afterRestart[0]!.items).toEqual(shown);
+    finalObservation.close();
   } finally {
-    await client.disconnect();
-    await host.close();
     await runtime.close();
     await rm(homeDir, { recursive: true, force: true });
   }

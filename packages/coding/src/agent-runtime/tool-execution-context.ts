@@ -180,6 +180,9 @@ export function buildToolExecutionContext(
     lspService,
     lspNavigationDisabled: lspService === undefined,
     repoIntel: options.context?.repoIntel,
+    backgroundShells: options.context?.backgroundShells,
+    schedules: options.context?.schedules,
+    sessionMessages: options.context?.sessionMessages,
     executionCwd,
     shellExecution: options.context?.shellExecution,
     sandbox: options.sandbox,
@@ -353,8 +356,10 @@ function buildWorkflowToolHost(
       import('../workflows/host.js'),
       import('../workflows/run-manager.js'),
     ]);
-    // Stop when either the session or the Workflow owner is interrupted.
-    const abortSignals = [options.abortSignal, signal].filter(
+    // A Host keeps the Workflow running past the Run that started it, so only
+    // its owner stops it; without a Host it stops with the Run.
+    const runSignal = actorHost?.childrenOutliveRun === true ? undefined : options.abortSignal;
+    const abortSignals = [runSignal, signal].filter(
       (s): s is AbortSignal => s !== undefined,
     );
     const combinedSignal = abortSignals.length === 0
@@ -368,12 +373,11 @@ function buildWorkflowToolHost(
     // that would deliver every process event twice (the gap was the REPL not
     // *consuming* the hook, not the host not *emitting* it). The REPL renders it
     // with the same work-strip the slash path uses.
-    const workflowOptions: KodaXOptions = actorControl && actorHost
-      ? {
-          ...options,
-          context: { ...options.context, actorControl, actorHost },
-        }
-      : options;
+    const workflowOptions: KodaXOptions = {
+      ...options,
+      abortSignal: runSignal,
+      ...(actorControl && actorHost ? { context: { ...options.context, actorControl, actorHost } } : {}),
+    };
     const parentCredentialProviders = currentProviderCredentialLeaseProviders();
     const workflowRunId = parentCredentialProviders === undefined
       ? undefined

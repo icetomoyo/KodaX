@@ -8,6 +8,7 @@ import type {
   AgentInterruptScope,
   AgentMetadataValue,
   AgentSpawnInput,
+  AgentTurnRef,
 } from '@kodax-ai/agent';
 import { emitKodaXDiagnostic, externalAgentControl, getMessageQueue } from '@kodax-ai/agent';
 import type { KodaXMessage, KodaXTaskResultMetadata } from '@kodax-ai/llm';
@@ -101,6 +102,28 @@ function hasQueuedUserPrompt(agentId: string | undefined): boolean {
   });
 }
 
+async function waitForTurnOutput(client: AgentActorClient, turn: AgentTurnRef, signal: AbortSignal | undefined) {
+  const output = () => client.output(turn.actorPath, turn.turnId);
+  const stop = () => {
+    void client.interrupt(turn.actorPath, 'parent run stopped', undefined, turn.turnId).catch((error: unknown) => emitKodaXDiagnostic({
+      source: 'coding:actors', level: 'warn',
+      message: `Could not interrupt ${turn.actorPath} after its parent Run stopped: ${error instanceof Error ? error.message : String(error)}`,
+    }));
+  };
+  signal?.addEventListener('abort', stop, { once: true });
+  if (signal?.aborted) stop();
+  try {
+    let cursor = client.eventSnapshot().at(-1)?.sequence ?? 0;
+    while (!isTerminalTurnState(output().state)) {
+      const event = await client.wait(cursor);
+      if (event) cursor = event.sequence;
+    }
+    return output();
+  } finally {
+    signal?.removeEventListener('abort', stop);
+  }
+}
+
 export async function toolSpawnAgent(
   input: Record<string, unknown>,
   ctx: KodaXToolExecutionContext,
@@ -142,7 +165,10 @@ export async function toolSpawnAgent(
       ),
     };
     const turn = await withTurnAdmission(client, () => client.spawn(spawn));
-    return render({ ok: true, ...turn });
+    if (ctx.actorHost?.childrenOutliveRun !== false) return render({ ok: true, ...turn });
+    // Nothing delivers the child's result after this Run ends, so the call waits for it.
+    const output = await waitForTurnOutput(client, turn, ctx.abortSignal);
+    return render({ ok: true, ...turn, state: output.state, output: output.output ?? output.error });
   } catch (error) {
     return renderActorError('spawn_agent', error);
   }

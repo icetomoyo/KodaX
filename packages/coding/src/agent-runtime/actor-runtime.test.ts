@@ -15,6 +15,7 @@ import {
   createProviderCredentialLeaseScope,
   getScopedProviderCredential,
   runWithProviderCredentialLeaseScope,
+  runWithProviderRequestAbortSignal,
   withProviderRequestCredential,
 } from '@kodax-ai/llm';
 
@@ -542,12 +543,14 @@ describe('F270 coding Actor runtime adapter', () => {
       const aborted = new Promise<void>((resolve) => {
         childOptions.abortSignal?.addEventListener('abort', () => resolve(), { once: true });
       });
-      postAbortAcquire = aborted.then(() => withProviderRequestCredential(
-            'anthropic',
-            'primary',
-            undefined,
-            () => getScopedProviderCredential('anthropic'),
-          )).catch((error: unknown) => error);
+      // The turn's own abort already refuses its requests; a fresh owner signal isolates the credential check.
+      postAbortAcquire = aborted.then(() => runWithProviderRequestAbortSignal(new AbortController().signal,
+        () => withProviderRequestCredential(
+          'anthropic',
+          'primary',
+          undefined,
+          () => getScopedProviderCredential('anthropic'),
+        ))).catch((error: unknown) => error);
       return new Promise((resolve) => {
         releaseExecutor = () => resolve(completedChild('interrupted'));
       });
@@ -797,6 +800,45 @@ describe('F270 coding Actor runtime adapter', () => {
       },
     });
     expect(JSON.stringify(root.get(turn.actorPath))).not.toContain('failed without output');
+    await session.close();
+  });
+
+  it('keeps a child turn running when the Run that spawned it stops', async () => {
+    const run = new AbortController();
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    executeChildAgentsMock.mockImplementation(async () => {
+      await released;
+      return withProviderRequestCredential('anthropic', 'primary', undefined, async () => completedChild('child answer'));
+    });
+    const session = new CodingActorSession({ sessionId: 'session-1', childrenOutliveRun: true });
+    const { ctx, options } = environment();
+    const root = session.attach(ctx, options);
+
+    const turn = await runWithProviderRequestAbortSignal(run.signal, () => root.spawn({
+      taskName: 'worker',
+      objective: 'Outlive the Run.',
+    }));
+    run.abort();
+    release();
+
+    await vi.waitFor(() => expect(root.output(turn.actorPath, turn.turnId)).toMatchObject({
+      state: 'completed',
+      output: 'child answer',
+    }));
+    await session.close();
+  });
+
+  it('fails a child whose request was aborted by something other than its own turn', async () => {
+    const child = completedChild('');
+    executeChildAgentsMock.mockResolvedValue({ ...child, results: [{ ...child.results[0]!, interrupted: true }] });
+    const session = new CodingActorSession({ sessionId: 'session-1' });
+    const { ctx, options } = environment();
+    const root = session.attach(ctx, options);
+
+    const turn = await root.spawn({ taskName: 'worker', objective: 'Lose the request.' });
+
+    await vi.waitFor(() => expect(root.output(turn.actorPath, turn.turnId).state).toBe('failed'));
     await session.close();
   });
 

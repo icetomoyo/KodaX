@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { WorkflowProcessEvent } from '@kodax-ai/agent';
 
-import { disposeReplHosts, replHost } from '../../tests/repl-v2-host.js';
+import { disposeReplHosts, replHost, viewWhere } from '../../tests/repl-v2-host.js';
 import { createReplWorkflows } from './workflows.js';
 
 afterEach(disposeReplHosts, 60_000);
@@ -55,6 +55,19 @@ describe('the REPL workflow controls over v2', () => {
     expect(await workflows.get(runId, { sessionId })).toMatchObject({ runId, status: 'completed' });
     expect(await workflows.get('no-such-workflow', { sessionId })).toBeUndefined();
     await expect(workflows.list()).rejects.toThrow(/Session/);
+  }, 90_000);
+
+  it('shows the running workflow in the view activity, where the REPL draws its live progress', async () => {
+    const { client, sessionId, homeDir, plane } = await replHost('hold');
+    const workflows = createReplWorkflows(client, async () => undefined);
+    const started = await workflows.start({ sessionId, projectRoot: homeDir, source: SCRIPT });
+    const runId = started.kind === 'started' ? started.runId : '';
+
+    const view = await viewWhere(plane, sessionId, next => next.activity?.workflow?.runId === runId);
+    expect(view.activity?.workflow).toMatchObject({ workflowName: 'repl-audit', status: 'running' });
+
+    expect(await workflows.stop(runId, { sessionId })).toBe(true);
+    await viewWhere(plane, sessionId, next => next.activity?.workflow === undefined);
   }, 90_000);
 
   it('passes a decline on as the REPL reads one', async () => {

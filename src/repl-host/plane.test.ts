@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { readClientItemRange } from '@kodax-ai/coding';
 
-import { readClientPlaneHistory } from '../../packages/repl/src/ui/client-plane.js';
+import { listBackgroundWork, readClientPlaneHistory } from '../../packages/repl/src/ui/client-plane.js';
 import { disposeReplHosts, LONG_REPLY, MODEL, replHost, viewWhere } from '../../tests/repl-v2-host.js';
 import { createRequestId } from '../host-protocol/host-client.js';
 import { createReplLeases } from './leases.js';
@@ -67,6 +67,23 @@ describe('the REPL client plane over v2', () => {
     expect(['cancelled', 'interrupted']).toContain(outcome.phase);
     expect(outcome.error).toBeUndefined();
     expect(await plane.stop(accepted.runId!)).toMatchObject({ runId: accepted.runId, state: 'confirmed' });
+  });
+
+  it('lists the background command a turn left running and stops it', async () => {
+    const { plane, sessionId } = await replHost('background');
+    // The test Host is a shared daemon: background work outlives its clients.
+    expect(plane.hostEndsWithClients!()).toBe(false);
+    await plane.updateSettings!(sessionId, { permissionMode: 'full-access' });
+    const accepted = await plane.submit({ sessionId, text: 'serve', inputId: createRequestId() });
+    expect(await plane.awaitRun(sessionId, accepted.runId!)).toMatchObject({ phase: 'completed' });
+    const view = await viewWhere(plane, sessionId, current => (current.backgroundShells?.length ?? 0) > 0);
+    const [shell] = await listBackgroundWork(plane, sessionId, view);
+    expect(shell).toMatchObject({ kind: 'shell', label: expect.stringContaining('setInterval') });
+    expect(await plane.listBackgroundAgents!(sessionId)).toEqual([]);
+    expect(await plane.stopBackground!(sessionId, { ...shell!, id: 'sh_gone' })).toBe(0);
+    expect(await plane.stopBackground!(sessionId, shell)).toBe(1);
+    await viewWhere(plane, sessionId, current => (current.backgroundShells?.length ?? 0) === 0);
+    expect(await plane.stopBackground!(sessionId)).toBe(0);
   });
 
   it('marks the second identical rejection of a Session, so the REPL can offer /recover', async () => {

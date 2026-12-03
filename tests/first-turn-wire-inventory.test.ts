@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -14,12 +14,33 @@ import { McpCapabilityProvider } from '../packages/agent/src/capabilities/mcp/pr
 import { createMcpCapabilityId, writeMcpServerCatalog, type McpCapabilityDescriptor } from '../packages/agent/src/capabilities/mcp/catalog.js';
 import { createExtensionRuntime } from '../packages/coding/src/extensions/runtime.js';
 import { createKodaXRuntime } from "./runtime-fixture.js";
-import { toKodaXProductClient } from '../src/client-runtime-adapter.js';
-import { createCliClientPlane } from '../src/cli-client-plane.js';
+import { connectTestHost } from './repl-v2-host.js';
+import { createReplClientPlane } from '../src/repl-host/plane.js';
+import { startRuntimeDaemonHost } from '../src/runtime-daemon/host.js';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '../src/runtime-daemon/state.js';
+import type { RuntimeDaemonEndpoint } from '../src/runtime-daemon/transport.js';
 import { compactContractInput } from './first-turn-compact-contract.js';
 import { restructuredContractInput } from './restructured-contract.js';
 import * as scriptModel from '../packages/coding/src/agent-runtime/script/model.js';
 import type { Agent } from '@kodax-ai/agent';
+
+async function serveRuntime(runtime: Awaited<ReturnType<typeof createKodaXRuntime>>, home: string) {
+  try {
+    const paths = resolveRuntimeDaemonPaths(home, 'default');
+    const lock = tryAcquireRuntimeDaemonLock(paths, { runtimeId: runtime.identity.runtimeId,
+      pid: process.pid, createdAt: runtime.identity.startedAt });
+    if (!lock) throw new Error('Expected an isolated Host owner lock.');
+    const endpoint: RuntimeDaemonEndpoint = process.platform === 'win32'
+      ? { kind: 'pipe', path: `\\\\.\\pipe\\kodax-wire-inventory-${randomUUID()}` }
+      : { kind: 'unix', path: path.join(home, `host-${randomUUID().slice(0, 8)}.sock`) };
+    const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
+    const client = await connectTestHost(host, paths);
+    return { client, close: async () => { client.close(); await host.close(); await runtime.close(); } };
+  } catch (error: unknown) {
+    await runtime.close();
+    throw error;
+  }
+}
 
 // Layer 1: intercept every fetch after the real SDK serializes the request.
 // No model, network, tool execution or token-usage claims are involved.
@@ -212,15 +233,17 @@ it('inventories first serialized requests for isolated content and real Runtime 
           try {
             if (scenario === 'runtime-host') {
               const runtime = await createKodaXRuntime({ homeDir: home, sharedDaemonHost: true, defaultProvider: provider, defaultModel: 'fixture-model' });
+              const served = await serveRuntime(runtime, home);
               try {
-                const plane = createCliClientPlane(toKodaXProductClient(runtime));
+                // The plane the REPL ships: every round goes through the v2 Host protocol.
+                const plane = createReplClientPlane(served.client, async () => undefined);
                 const session = await runtime.sessions.create({ title: 'Wire inventory', surface: 'repl', projectPath: workspace });
                 runtimeSessionId = session.id;
                 await runtime.sessions.updateSettings(session.id, { agentMode: 'ama',
                   ...(mode === 'script' || mode === 'agent' ? { workMode: mode } : {}), executionCwd: workspace, permissionMode: 'full-access' });
                 const result = await runClientPlaneRound({ plane, sessionId: session.id, prompt: TASK });
                 expect(result.success).toBe(true);
-              } finally { await runtime.close(); }
+              } finally { await served.close(); }
             } else {
               const options: KodaXOptions = { provider, ...(mode === 'direct' ? {} : { agentMode: 'ama' as const }), maxIter: 1, reasoningMode: 'off', lsp: false,
                 abortSignal: captureController.signal,

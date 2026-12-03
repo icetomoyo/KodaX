@@ -226,7 +226,7 @@ kodax host serve --user-input-timeout-ms 1800000
 
 - `auth_failed`：被拒的 token、浏览器来源或配对尝试；
 - `permission_decided`：谁回答了哪个审批，怎么回答的；
-- `trusted_use`：`service` 连接用了特权方法或特权参数；
+- `trusted_use`：`service` 连接调用了特权方法或发送了特权参数，按它发送的方法名和参数名记录，每次调用一条；
 - `device_paired`、`device_revoked`。
 
 ## 上限

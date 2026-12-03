@@ -276,43 +276,6 @@ export function buildObserverBridge(
         ...buildManagedStatusBudgetFields(budget, budgetApprovalRef.current),
       });
     },
-    idleWaiting: (role, pendingCount) => {
-      if (!events?.onManagedTaskStatus) return;
-      // FEATURE_156 — keep the activeWorker identity on whoever just
-      // parked (today always Worker, but the wiring is agent-agnostic to
-      // avoid hardcoding the V2-only invariant — see Step 0 of
-      // FEATURE_120 docs for the future migration that could open this
-      // path to additional roles). `idleWaiting=true` distinguishes the
-      // alive-suspended sub-state from active execution; consumers
-      // branch on that flag, not on a new phase value.
-      //
-      // `phase` is generic 'worker' (the existing "an agent is doing
-      // work" phase used by every per-role emit at line ~1527, NOT the
-      // V2-specific Worker role) — keeps the same fallback display
-      // path other phases use. The role identity carries through
-      // `activeWorkerId` / `activeWorkerTitle`, so any future role
-      // arriving at this branch surfaces with the correct label
-      // without a phase-enum change.
-      const resolvedTitle = role ? ROLE_TO_TITLE[role] : undefined;
-      events.onManagedTaskStatus({
-        agentMode: 'ama',
-        harnessProfile: harnessRef.current,
-        currentRound: roundRef.current,
-        maxRounds: maxRoundsRef.current,
-        upgradeCeiling: harnessRef.current,
-        phase: 'worker',
-        activeWorkerId: role,
-        activeWorkerTitle: resolvedTitle,
-        idleWaiting: true,
-        idleWaitingPendingCount: pendingCount,
-        note:
-          pendingCount > 0
-            ? `${resolvedTitle ?? 'Agent'} idle — waiting for ${pendingCount} child task${pendingCount === 1 ? '' : 's'}`
-            : `${resolvedTitle ?? 'Agent'} idle — resuming`,
-        persistToHistory: false,
-        ...buildManagedStatusBudgetFields(budget, budgetApprovalRef.current),
-      });
-    },
     agentSwitched: (role) => {
       // FEATURE_166 (v0.7.41 follow-up) — emit a lightweight status
       // event so the REPL flips `activeWorkerTitle` ahead of the new
@@ -326,8 +289,8 @@ export function buildObserverBridge(
       //   - NO checkpoint write (handoff_taken invariant + lineage
       //     entries handled by the agent runtime's handoff path)
       //   - NO evidence entry (those are slot-emission anchored)
-      //   - `persistToHistory: false` mirrors `idleWaiting` — this
-      //     is transient REPL state, not a lineage milestone
+      //   - `persistToHistory: false` — this is transient REPL
+      //     state, not a lineage milestone
       //
       // When `role` is undefined (unmapped agent name), skip rather
       // than overwrite the existing label with a fallback — the
@@ -370,7 +333,7 @@ export function buildObserverBridge(
 
 /**
  * No-op observer used by test paths and the agent-chain builder's
- * default parameter. All eight methods are silent — no events, no side
+ * default parameter. All methods are silent — no events, no side
  * effects.
  */
 export const NULL_OBSERVER: ObserverBridge = {
@@ -379,7 +342,6 @@ export const NULL_OBSERVER: ObserverBridge = {
   completed: () => undefined,
   notifyBudgetApprovalRequest: () => undefined,
   notifyChildFanout: () => undefined,
-  idleWaiting: () => undefined,
   agentSwitched: () => undefined,
   stallSidecarFired: () => undefined,
 };

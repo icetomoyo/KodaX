@@ -91,6 +91,8 @@ export function resolveBuiltinToolCapability(toolName: string): ToolCapability |
     // intent without context. Deployments that allow bash:mutating
     // should also allow bash:test and bash:read-only by convention.
     case 'bash':
+    // Stops a background command `bash` started, so it shares the bash tier.
+    case 'background_shells':
       return 'bash:mutating';
     // Network egress / external lookups.
     case 'web_search':
@@ -152,6 +154,12 @@ export function resolveBuiltinToolCapability(toolName: string): ToolCapability |
     case 'tool_describe':
     case 'tool_call':
     case 'tool_search':
+    // A schedule starts a later turn of the Session, so it shares the tier of starting an Agent.
+    case 'schedule':
+    case 'schedules':
+    // A message to another Session starts a turn there.
+    case 'list_sessions':
+    case 'send_session_message':
       return 'subagent';
     default:
       return undefined;

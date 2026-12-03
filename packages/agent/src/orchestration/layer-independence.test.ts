@@ -3,7 +3,7 @@
  *
  * `@kodax-ai/agent` MUST NOT depend on `@kodax-ai/coding` (ADR-021).
  * This test enforces that invariant at the package.json and source-import
- * level so an accidental import slip in idle-yield / runner-with-idle-yield
+ * level so an accidental import slip in the orchestration primitives
  * fails the build.
  */
 
@@ -22,37 +22,20 @@ describe('FEATURE_121 — agent package layer independence', () => {
     expect(deps['@kodax-ai/coding']).toBeUndefined();
   });
 
-  it('orchestration/idle-yield.ts does not import @kodax-ai/coding symbols', () => {
+  it('orchestration/envelope-aggregate.ts does not import @kodax-ai/coding symbols', () => {
     const source = fs.readFileSync(
-      path.join(AGENT_ROOT, 'src/orchestration/idle-yield.ts'),
-      'utf-8',
-    );
-    // Strip comments before checking imports — JSDoc and inline comments
-    // may legitimately mention coding-layer concepts.
-    const stripped = source
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/\/\/.*$/gm, '');
-    expect(stripped).not.toMatch(/from\s+['"]@kodax-ai\/coding/);
-    expect(stripped).not.toContain('KodaXToolExecutionContext');
-    expect(stripped).not.toContain('applyToolResultGuardrail');
-  });
-
-  it('orchestration/runner-with-idle-yield.ts does not import @kodax-ai/coding symbols', () => {
-    const source = fs.readFileSync(
-      path.join(AGENT_ROOT, 'src/orchestration/runner-with-idle-yield.ts'),
+      path.join(AGENT_ROOT, 'src/orchestration/envelope-aggregate.ts'),
       'utf-8',
     );
     const stripped = source
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/\/\/.*$/gm, '');
     expect(stripped).not.toMatch(/from\s+['"]@kodax-ai\/coding/);
-    expect(stripped).not.toContain('KodaXToolExecutionContext');
-    expect(stripped).not.toContain('applyToolResultGuardrail');
   });
 
   it('EnvelopeAggregateEnforcer signature uses only string[] (no coding types)', () => {
     const source = fs.readFileSync(
-      path.join(AGENT_ROOT, 'src/orchestration/idle-yield.ts'),
+      path.join(AGENT_ROOT, 'src/orchestration/envelope-aggregate.ts'),
       'utf-8',
     );
     // The type signature should be a pure string-array transform.

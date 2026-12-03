@@ -42,6 +42,7 @@ export default defineConfig({
       '@kodax-ai/agent/runtime/agent-home': resolveFromRoot('packages', 'agent', 'src', 'runtime', 'agent-home.ts'),
       '@kodax-ai/agent/workflow': resolveFromRoot('packages', 'agent', 'src', 'workflow', 'index.ts'),
       '@kodax-ai/repl/cli-resume': resolveFromRoot('packages', 'repl', 'src', 'cli-resume.ts'),
+      '@kodax-ai/repl/headless': resolveFromRoot('packages', 'repl', 'src', 'headless.ts'),
       '@kodax-ai/llm': resolveFromRoot('packages', 'llm', 'src', 'index.ts'),
       '@kodax-ai/agent/session-lineage': resolveFromRoot('packages', 'agent', 'src', 'session-lineage', 'index.ts'),
       '@kodax-ai/agent/capabilities/skills': resolveFromRoot('packages', 'agent', 'src', 'capabilities', 'skills', 'index.ts'),

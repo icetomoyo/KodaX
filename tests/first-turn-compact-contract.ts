@@ -41,7 +41,8 @@ function projectTool(tool: KodaXToolDefinition): KodaXToolDefinition {
 
 function worker(original: string): string {
   // Keep the actual capability-dependent Repo/LSP policy, not a fixed mode's menu.
-  const repo = original.match(/REPO INTELLIGENCE TOOLS:[\s\S]*?(?=\n\n|$)/)?.[0];
+  // Without a repository tool the same guidance is headed REVIEW SCOPE (Issue 458).
+  const repo = original.match(/(?:REPO INTELLIGENCE TOOLS|REVIEW SCOPE):[\s\S]*?(?=\n\n|$)/)?.[0];
   if (!repo) throw new Error('Missing capability guidance');
   const todoReader = original.includes('todo_get(id)') ? 'todo_get(id)' : 'todo_list({id})';
   return [

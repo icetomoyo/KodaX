@@ -6,9 +6,9 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { registerCustomProviders } from '@kodax-ai/llm';
 import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
-import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
-import { connectKodaXClient } from './sdk-client.js';
+import { connectTestHost } from '../tests/repl-v2-host.js';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
+import { createRequestId, type HostSessionView } from './host-protocol/host-client.js';
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
 import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
@@ -59,17 +59,17 @@ it('exposes bounded live thinking and tool input facts from the real Provider th
     ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-streaming-${randomUUID()}` }
     : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
   const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-  const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
-  const session = await client.sessions.create({ projectPath: homeDir });
-  await client.sessions.updateSettings(session.id, { provider: 'streaming-facts-test', model: 'stream-model',
-    agentMode: 'ama', permissionMode: 'full-access', effort: 'high' });
-  const views: ClientSessionView[] = [];
-  const observation = await client.sessions.observe(session.id, view => views.push(view));
+  const client = await connectTestHost(host, paths);
+  const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
+  await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id, patch: {
+    provider: 'streaming-facts-test', model: 'stream-model', permissionMode: 'full-access', effort: 'high' } });
+  const views: HostSessionView<'local'>[] = [];
+  const observation = await client.observeSession(session.id, { onView: view => { views.push(view); } });
   let runId: string | undefined;
   let completed = false;
   try {
-    const accepted = await client.inputs.submit({ sessionId: session.id, inputId: 'stream', text: 'Read fixture.txt and finish.' });
-    runId = accepted.runId;
+    const { input } = await client.call('input.submit', { requestId: createRequestId(), sessionId: session.id, text: 'Read fixture.txt and finish.' });
+    runId = input.runId;
     await expect.poll(() => views.at(-1)?.activity?.streaming, { timeout: 15_000 })
       .toMatchObject({ kind: 'thinking', charCount: thought.length, estimatedTokenCount: 7 });
     const thinking = views.at(-1)!.activity!.streaming!;
@@ -82,15 +82,15 @@ it('exposes bounded live thinking and tool input facts from the real Provider th
       charCount: toolInput.length, estimatedTokenCount: 6 });
     expect(JSON.stringify(views.at(-1)?.activity?.streaming)).not.toContain('fixture.txt');
     releaseTool();
-    const result = await client.runs.await(runId!);
+    const { run } = await client.call('run.wait', { runId: runId! });
     completed = true;
-    expect(result).toMatchObject({ phase: 'completed', result: { lastText: answer } });
+    expect(run.outcome?.status).toBe('completed');
     await expect.poll(() => views.at(-1)?.activity?.streaming).toBeUndefined();
     await expect.poll(() => views.at(-1)?.items.filter(item => item.type === 'assistant').at(-1)?.text).toBe(answer);
   } finally {
     releaseThinking(); releaseTool(); observation.close();
-    if (runId && !completed) await client.sessions.cancel({ sessionId: session.id, expectedRunId: runId, requestId: 'cleanup-stream' });
-    await client.disconnect(); await host.close(); await runtime.close();
+    if (runId && !completed) await client.call('run.stop', { requestId: createRequestId(), runId });
+    await client.close(); await host.close(); await runtime.close();
     await awaitLatestCodingMemoryReviewDrain(5_000);
     registerCustomProviders([]); vi.unstubAllEnvs();
     await new Promise<void>((resolve, reject) => providerServer.close(error => error ? reject(error) : resolve()));

@@ -447,7 +447,7 @@ src/sdk-runtime  - low-level Host facade (daemon only)
 packages/coding  - KodaX coding preset and tool loop
           |
           v
-packages/agent   - Runner, fan-out, idle-yield, stop hooks, skills, MCP
+packages/agent   - Runner, fan-out, stop hooks, skills, MCP
           |
           v
 packages/llm     - provider registry, streaming, side queries
@@ -464,30 +464,43 @@ Layer rules:
 - Inline capabilities such as skills, MCP, tracing, session-lineage, memory,
   and workflow are subtrees, not separate workspace packages.
 
-**Planned, not built (ADR-094).** The diagram above is the tree as it is: the
-Host exists only as a separate process, and `src/sdk-runtime.ts` accepts only
-`mode: 'daemon'`. The accepted end state of the SDK v2 refactor is:
+**The Host is a library (ADR-094, FEATURE_321).** One Host implementation
+serves every transport:
 
 ```text
 packages/llm -> packages/agent -> packages/coding            (unchanged)
                       |
-              Host library = engine + v2 handlers             (one implementation)
+   src/host-assembly  - Runtime + integrations + blobs + keys for one home
+   runtime-daemon/host-core - v2 (and v1) peers, management, close
                       |  one v2 contract, one KodaXHostClient
       +---------------+------------------+
    memory           stdio            IPC / WebSocket
- same process    private child     kodax host serve (the daemon shell)
+ createKodaXHost  serve --stdio     kodax host serve (the daemon shell)
 ```
 
-- FEATURE_321 makes the Host a library with a memory and a stdio transport;
-  `kodax host serve` becomes a shell that adds listeners and process concerns.
-- FEATURE_314 moves v2 handlers onto the engine and deletes v1 as a layer,
-  including capability negotiation in the launcher.
-- FEATURE_322 moves the engine and the Host into `packages/host` and splits
-  the engine file. It waits for the v1 deletion, so the "not a fifth workspace
-  package" rule above holds until then.
+- `createKodaXHost({ home })` (`/runtime`) opens the core in the caller's
+  process and hands out in-memory owner clients. `kodax host serve --stdio`
+  opens the same core and attaches one stdin/stdout connection;
+  `spawnKodaXHostClient` (`/client`) starts that child and dials it.
+- `kodax host serve` without `--stdio` is the shell: it adds the endpoint,
+  token, network listener, A2A, orphan/idle exit and signal handling around
+  the same core.
+- The local launcher (`src/host-launcher.ts`, used by `ensureKodaXHostClient`
+  and `kodax host start`) probes, checks and stops the Host over v2. It
+  decides by build identity: an idle older build of the same installation is
+  replaced, a newer or busy Host is used, and another installation's Host is
+  never replaced. Every failure is `unavailable` with a `reason`. It keeps the
+  process-safety rules: startup gate, single Session-storage writer, owner
+  identity check against the lock, stop only when idle, never kill, wait for
+  the old owner to exit. It speaks v1 only to stop an idle pre-v2 Host of
+  this installation; a pre-v2 Host of another installation is refused with
+  `host_too_old`.
+- Still ahead: FEATURE_314 moves v2 handlers onto the engine and deletes v1
+  as a layer, including that v1 stop fallback. FEATURE_322
+  moves the engine and the Host into `packages/host` and splits the engine
+  file; until then the "not a fifth workspace package" rule above holds.
 
-Design blocks and tickets: [v0.7.100](features/v0.7.100.md). This section and
-§3 are rewritten as each feature lands.
+Design blocks and tickets: [v0.7.100](features/v0.7.100.md).
 
 ## 3. Runtime Shape
 
@@ -517,14 +530,21 @@ its readiness poll and bounded bootstrap-log tail; these display observations
 do not change readiness, ownership or startup deadlines.
 See the [Client contract](CLIENT_CONTRACT.md#连接启动与所有权) for these boundaries.
 
-There is no in-process Host today: `createKodaXRuntime()` throws
-`RuntimeHostMigrationRequiredError` unless `mode` is `'daemon'`, and the
-in-process `runKodaX` family has no Host contract (Sessions, recovery,
-approvals, views). ADR-094 plans an in-process Host and a private stdio child
-that speak the same v2 contract (FEATURE_321, not built). The Worker-hosted
-embedded Runtime has been removed; retained handler/semantic workers and the
-AMA Worker role are separate concepts. Products do not silently fall back to
-another owner after a failed connection.
+An app that owns its agent runs a Host of its own (ADR-094): in its process
+with `createKodaXHost`, or as a private child with `spawnKodaXHostClient`. Both
+serve the full v2 contract on a home only that app uses; the home's lock names
+the app (`privateTo`), so every other Host, CLI or launcher fails at once with
+`home_private` instead of joining it. An in-process Host makes the data root,
+the `KODAX_*` environment projection and the registries process-wide, allows
+one Host per process, never exits the process or touches stdout, and on close
+ends only the children it started under its home. `/runtime` loads no terminal
+UI, because Host code imports the REPL package's `headless` subpath.
+`createKodaXRuntime()` still throws `RuntimeHostMigrationRequiredError` unless
+`mode` is `'daemon'`, and the in-process `runKodaX` family has no Host contract
+(Sessions, recovery, approvals, views). The Worker-hosted embedded Runtime has
+been removed; retained handler/semantic workers and the AMA Worker role are
+separate concepts. Products do not silently fall back to another owner after a
+failed connection.
 
 A shared Host is located through home/profile identity, while storage ownership
 also prevents two independent writers to the same actual Session root.
@@ -888,9 +908,11 @@ has supplied its plan-approval callback.
 ## 7. Child Tasks
 
 Child work is explicit and tool-driven. The main Worker can dispatch a child,
-send it follow-up messages, stop it, and inspect output. Idle-yield is the
-canonical waiting behavior when useful main work is exhausted and child tasks
-remain in flight.
+send it follow-up messages, stop it, and inspect output. With a Host, a child
+runs in the background and the spawning Run ends when the model ends its
+response; the child's report reaches the running turn at its next step, or
+starts a new turn through the Session's wake inbox. Without a Host,
+`spawn_agent` waits in the tool call.
 
 Coordination separates the model control plane from runtime telemetry:
 
@@ -922,16 +944,15 @@ trace nor an Agent count proves correctness. The content-aware Sidecar gate
 still decides whether verification runs, and Sidecar remains the single
 terminal-answer quality adjudicator.
 
-User follow-ups are routed with the session-root Actor queue id. Queue display,
-idle-yield wakeups, and prompt consumption use the same scope, preventing one
+User follow-ups are routed with the session-root Actor queue id. Queue display
+and prompt consumption use the same scope, preventing one
 session or child actor from draining another session's pending input.
 SDK/daemon hosts with `interruptInput:1` may also route ordered user input into
 the current active root Run. Tool boundaries and terminal candidates drain the
 accepted FIFO batch as separate user messages; a terminal candidate first
 closes admission synchronously, then either continues the same Run with the
 accepted batch (reserving one model turn at the iteration ceiling) or completes
-with the window closed. Managed idle-yield waiting reopens the window because
-its wake path is a guaranteed consumption boundary. Failure, cancellation, and
+with the window closed. Failure, cancellation, and
 terminal cleanup close it before asynchronous teardown. Ordinary coding rotates
 live-turn ownership when it consumes a queued prompt and persists the current
 assistant response before a COMPLETE continuation. This is distinct from
@@ -1023,6 +1044,21 @@ idle parent keeps it for its next Run unless the letter asks to wake it. The
 REPL shows the side chat in a panel, a one-line footer marker while the panel
 is closed, and `/side end` to discard it. The classic renderer registers the
 command and says the side chat needs the fullscreen UI.
+
+### Session wake (FEATURE_323, ADR-096)
+
+A Session can start a turn without the user only through its wake inbox.
+Background shells that end, child Agents and Workflows that report, monitor
+output, schedules and messages from other Sessions each add a wake. An idle
+Session starts a turn; a running turn takes the wakes at its next step; a
+user turn takes them with it. Twenty automatic turns in a row hold the rest
+until the user speaks. Stop ends the turn only: background work keeps
+running, and its wakes wait for the next user input. The model sees
+background commands with `background_shells`, schedules with `schedule` and
+`schedules`, and other Sessions with `list_sessions` and
+`send_session_message`. Clients see `wake` and `backgroundShells` in the
+Session view and stop background work with `session.background.stop`; the
+REPL has `/bg`.
 
 ## 9. Skills, MCP, And A2A
 
@@ -1212,8 +1248,8 @@ tool (scout-then-author), running generated scripts through the same sandbox +
 static-validation + postcondition pipeline. It adds structured child output
 (`outputSchema`), the no-barrier `wf.pipeline`, same-session resume
 (`resumeFromRunId`), and nested workflows; the neutral run-lifecycle manager is
-lifted to `@kodax-ai/agent` (ADR-046) and the inline run is async / idle-yield
-(ADR-049). See ADR-044/046/047/048/049.
+lifted to `@kodax-ai/agent` (ADR-046) and the inline run is async (ADR-049;
+ADR-096 replaced its idle-yield wait). See ADR-044/046/047/048/049.
 
 ## 12. REPL And CLI
 

@@ -13,7 +13,9 @@ import {
 } from '@kodax-ai/agent';
 import { awaitLatestCodingMemoryReviewDrain, getActiveExtensionRuntime, getTool, registerTool, type KodaXShellExecutionContract } from '@kodax-ai/coding';
 import {
-  KodaXBaseProvider, KodaXProviderError, registerModelProvider, type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult,
+  KodaXBaseProvider, KodaXProviderError, createCloudProviderConfig, createCustomProvider, createOAuthProviderConfig, openOAuthSession,
+  registerModelProvider, runWithProviderCredential,
+  type KodaXCustomProviderConfig, type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult, type OAuthSessionRecord, type OAuthSessionStore,
 } from '@kodax-ai/llm';
 import { sessionVisualMediaDirectory } from '@kodax-ai/agent/media';
 import { FileSessionStorage } from '@kodax-ai/repl';
@@ -21,20 +23,22 @@ import { FileSessionStorage } from '@kodax-ai/repl';
 import { createKodaXRuntime } from '../../tests/runtime-fixture.js';
 import { createKodaXArtifactHostPort } from '../../packages/artifacts/src/host-port.js';
 import { createArtifactSdk } from '../../packages/artifacts/src/index.js';
-import { connectHostRpc, type HostRpcClient } from '../host-protocol/client.js';
+import { connectHostRpc, type HostRpcClient, type HostRpcClientOptions } from '../host-protocol/client.js';
 import type { HostCloseReason } from '../host-protocol/close.js';
 import { HostProtocolError } from '../host-protocol/codec.js';
-import { createKodaXHostClient } from '../host-protocol/host-client.js';
+import { createKodaXHostClient, createRequestId } from '../host-protocol/host-client.js';
 import { HOST_METHODS, type HostMethodSpec } from '../host-protocol/methods.js';
 import { applyViewOps, type ViewOp } from '../host-protocol/view-sync.js';
+import { bindCloudCredentials } from '../cloud-credential-binding.js';
 import { createHostCredentialService } from '../host-credentials.js';
+import { bindOAuthCredentials } from '../oauth-credential-binding.js';
 import { bindRequestCredentials } from '../request-credential-binding.js';
 import type { KodaXRuntime } from '../sdk-runtime.js';
 import type { RuntimeConnectionRole } from './access.js';
 import type { HostUserLock } from './user-settings.js';
 import type { RuntimeClientLifecycleController } from './client-lifecycle.js';
 import {
-  createRuntimeDaemonHostRpcPeer, hostErrorFromV1, type HostCredential, type RuntimeDaemonHostRpcPeerOptions,
+  createRuntimeDaemonHostRpcPeer, type HostCredential, type RuntimeDaemonHostRpcPeerOptions,
 } from './host-rpc.js';
 import * as hostRpcProtocol from './host-rpc-protocol.js';
 import { openHostDeviceRegistry } from '../host-server/devices.js';
@@ -42,7 +46,9 @@ import type { RuntimeDaemonManagementController } from './management.js';
 import { createHostBlobStore } from './host-blobs.js';
 import { createHostProviderKeys } from './host-provider-keys.js';
 import { createRuntimeDaemonReverseBridgeHub } from './reverse-bridge.js';
+import { sessionWakeExecution } from './server.js';
 import { createHostWorkspace, type HostWorkspace } from './workspace.js';
+import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 
 const HOME = '/home/someone/.kodax';
 
@@ -116,7 +122,8 @@ async function connect(
   instanceSecret?: string,
   /** What the Host's network listener adds, such as its paired devices. */
   network: Pick<RuntimeDaemonHostRpcPeerOptions, 'devices' | 'blobs' | 'userLocks' | 'providerKeys'> = {},
-  purpose?: 'probe',
+  /** What the client asks of the connection, such as only probing. */
+  handshake: Pick<HostRpcClientOptions, 'purpose' | 'lifecycle'> = {},
 ): Promise<HostRpcClient> {
   const client = await connectHostRpc(async (events) => {
     let open = true;
@@ -128,7 +135,7 @@ async function connect(
     };
     const peer = createRuntimeDaemonHostRpcPeer({
       protocol: hostRpcProtocol,
-      dispatcher: { ...host, role, runtime, authToken: 'secret', ...(role === 'service' ? { tokenSubject: 'backend' } : {}) },
+      dispatcher: { authToken: 'secret', ...(role === 'service' ? { tokenSubject: 'backend' } : {}), ...host, role, runtime },
       limits: { maxFrameBytes: 1024 * 1024 },
       ...(workspace !== undefined ? { workspace } : {}),
       ...network,
@@ -140,7 +147,7 @@ async function connect(
   }, {
     client: { name: 'test', version: '1.0.0', instanceId: `instance-${role}`, ...(instanceSecret !== undefined ? { instanceSecret } : {}) },
     auth: { scheme: 'ipc', token: 'secret' },
-    ...(purpose !== undefined ? { purpose } : {}),
+    ...handshake,
   });
   cleanup.push(() => client.close());
   return recordingResends(client, `${hostIds.get(runtime) ?? hostIds.set(runtime, hostIds.size).size - 1} ${role}`);
@@ -592,6 +599,35 @@ describe('v2 view subscriptions served by the v1 implementation', () => {
     // Nothing is left behind under the id.
     expect(await user.request('view.unsubscribe', { subscriptionId: 'main' })).toEqual({});
   });
+
+  it('closes the view the engine opens after the client gave the subscription up', async () => {
+    const host = await makeHost();
+    const runtime = await host.start();
+    const user = await connect('user', runtime, host.workspace);
+    const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    const observeView = runtime.sessions.observeView.bind(runtime.sessions);
+    let entered!: () => void;
+    const observing = new Promise<void>(resolve => { entered = resolve; });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    cleanup.push(() => release());
+    const close = vi.fn();
+    vi.spyOn(runtime.sessions, 'observeView').mockImplementation(async (...args) => {
+      entered();
+      await gate;
+      const observation = await observeView(...args);
+      return { ...observation, close: () => { close(); observation.close(); } };
+    });
+
+    const controller = new AbortController();
+    const subscribing = user.request('view.subscribe', { subscriptionId: 'main', target: { kind: 'session', sessionId: session.id } },
+      { signal: controller.signal });
+    await observing;
+    controller.abort();
+    await expect(subscribing).rejects.toMatchObject({ kodaxCode: 'cancelled' });
+    release();
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+  });
 });
 
 const MODEL = 'host-rpc-test-provider';
@@ -941,6 +977,89 @@ describe('v2 inputs and Runs served by the v1 implementation', () => {
       localAttachments: [{ kind: 'file', path: path.join(host.homeDir, 'notes.txt') }],
     })).rejects.toMatchObject({ kodaxCode: 'forbidden' });
     expect(host.calls()).toBe(0);
+  });
+
+  it('records who a Run acts for apart from the client instance that started it', async () => {
+    const host = await makeModelHost();
+    const runtime = await host.start();
+    const origins = [];
+    for (const role of ['owner', 'user', 'service'] as const) {
+      const client = await connect(role, runtime, host.workspace);
+      const { session } = await client.request('session.create', { requestId: `create-${role}`, project: 'app' }) as SessionAnswer;
+      const { input } = await client.request('input.submit', { requestId: `input-${role}`, sessionId: session.id, text: 'Say done.' }) as InputAnswer;
+      await client.request('run.wait', { runId: input.runId });
+      origins.push((await runtime.runs.get(input.runId!)).origin!);
+    }
+    expect(origins.map(origin => origin.subject)).toEqual(['person', 'person', 'service:backend']);
+    expect(new Set(origins.map(origin => origin.principalId)).size).toBe(3);
+  });
+
+  it.each([
+    ['actor_settlement_not_persisted', 'invalid_state', 'session_recovering'],
+    ['actor_settlement_retrying', 'conflict', 'actor_settlement_retrying'],
+    ['actor_not_found', 'not_found', 'actor_not_found'],
+  ] as const)('keeps the engine failure %s as the reason a Run was refused', async (engineCode, kodaxCode, reason) => {
+    const host = await makeModelHost();
+    const runtime = await host.start();
+    const user = await connect('user', runtime, host.workspace);
+    const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    vi.spyOn(runtime.runs, 'acceptInput').mockRejectedValue(Object.assign(new Error('Session is recovering.'), { code: engineCode }));
+
+    await expect(user.request('input.submit', { requestId: 'input-1', sessionId: session.id, text: 'Say done.' }))
+      .rejects.toMatchObject({ kodaxCode, reason, message: 'Session is recovering.' });
+    expect(host.calls()).toBe(0);
+  });
+
+  it('says why a Run was blocked, and that what it changed is known', async () => {
+    const status = {
+      runId: 'run-blocked', sessionId: 'session-1', phase: 'failed', provider: MODEL, startedAt: '2026-11-21T00:00:00.000Z',
+      terminal: { revision: 1, kind: 'failed', code: 'blocked', effectOutcome: 'known', message: 'Choose the target API version.' },
+    };
+    const runtime = {
+      ...fakeRuntime(),
+      runs: { await: async () => status, get: async () => status },
+    } as unknown as KodaXRuntime;
+    const user = await connect('user', runtime);
+    expect((await user.request('run.wait', { runId: 'run-blocked' }) as RunAnswer).run).toMatchObject({
+      id: 'run-blocked', phase: 'failed',
+      outcome: { status: 'failed', effects: 'known', code: 'blocked', message: 'Choose the target API version.' },
+    });
+  });
+
+  it('gives up a wait the client cancels and leaves the Run or Agent it waited on running', async () => {
+    let agentWait: AbortSignal | undefined;
+    const abort = vi.fn();
+    const runAwait = vi.fn(() => new Promise(() => undefined));
+    const runtime = {
+      ...fakeRuntime(),
+      runs: {
+        await: runAwait,
+        get: async () => ({ runId: 'run-1', sessionId: 'session-1', phase: 'running', startedAt: '2026-11-21T00:00:00.000Z' }),
+        abort,
+      },
+      agents: {
+        enabled: true,
+        wait: (_sessionId: string, _after: number | undefined, _timeoutMs: number, options?: { readonly signal?: AbortSignal }) => {
+          agentWait = options?.signal;
+          return new Promise(resolve => options?.signal?.addEventListener('abort', () => resolve(undefined), { once: true }));
+        },
+      },
+    } as unknown as KodaXRuntime;
+    const user = await connect('user', runtime);
+
+    const runWaiter = new AbortController();
+    const run = user.request('run.wait', { runId: 'run-1', timeoutMs: 30_000 }, { signal: runWaiter.signal });
+    await vi.waitFor(() => expect(runAwait).toHaveBeenCalled());
+    runWaiter.abort();
+    await expect(run).rejects.toMatchObject({ kodaxCode: 'cancelled' });
+    expect(abort).not.toHaveBeenCalled();
+
+    const actorWaiter = new AbortController();
+    const actor = user.request('actor.wait', { sessionId: 'session-1', timeoutMs: 30_000 }, { signal: actorWaiter.signal });
+    await vi.waitFor(() => expect(agentWait).toBeDefined());
+    actorWaiter.abort();
+    await expect(actor).rejects.toMatchObject({ kodaxCode: 'cancelled' });
+    expect(agentWait!.aborted).toBe(true);
   });
 });
 
@@ -1407,7 +1526,44 @@ describe('v2 interactions served by the v1 implementation', () => {
     await user.request('interaction.respond', { requestId: 'answer-3', interactionId: again.id, response: { kind: 'dismiss' } });
     await user.request('run.wait', { runId: asked });
   });
+
+  it('records who allowed or refused a tool, and nothing for the same answer sent again', async () => {
+    const { user, sessionId, write } = await hostThatWrites();
+    const refused = await write('input-1');
+    const first = await pendingInteraction(user, sessionId);
+    const events = await securityEvents(async () => {
+      await user.request('interaction.respond', permission(first.id, 'answer-1', { type: 'reject', reason: 'Not now.' }));
+      await user.request('interaction.respond', permission(first.id, 'answer-1', { type: 'reject', reason: 'Not now.' }));
+      await user.request('run.wait', { runId: refused });
+      const allowed = await write('input-2');
+      const second = await pendingInteraction(user, sessionId);
+      await user.request('interaction.respond', { requestId: 'answer-2', interactionId: second.id, response: { kind: 'dismiss' } });
+      await user.request('run.wait', { runId: allowed });
+    });
+    const actor = { role: 'user', client: 'test' };
+    const decided = { event: 'permission_decided', actor, sessionId, tool: 'write' };
+    expect(events).toEqual([
+      { ...decided, runId: refused, decision: 'reject' },
+      // Closing the request refuses the tool.
+      { ...decided, runId: expect.any(String), decision: 'reject' },
+    ]);
+    expect(JSON.stringify(events)).not.toContain('Not now.');
+  });
 });
+
+/** The security events the Host records while `act` runs. */
+async function securityEvents(act: () => Promise<void>): Promise<unknown[]> {
+  const events: unknown[] = [];
+  const restore = setKodaXDiagnosticSink((diagnostic) => {
+    if (diagnostic.source === 'host.security') events.push(diagnostic.detail);
+  });
+  try {
+    await act();
+  } finally {
+    restore();
+  }
+  return events;
+}
 
 interface SettingsAnswer {
   readonly settings: Readonly<Record<string, unknown>>;
@@ -1899,6 +2055,28 @@ describe('v2 compaction served by the v1 implementation', () => {
     expect(host.calls() - asked).toBe(1);
   }, 60_000);
 
+  it('summarises with the key a client lends, asking for it as the compaction', async () => {
+    const { host, runtime, sessionId, talk } = await sessionWorthCompacting();
+    await talk();
+    const owner = await connect('owner', runtime, host.workspace);
+    await owner.request('lease.register', { requestId: 'lease-1', kind: 'credential', providers: [MODEL] });
+    const asked: Record<string, unknown>[] = [];
+    owner.onNotification((method, params) => {
+      if (method !== 'lease.request') return;
+      const request = params as { readonly callId: string };
+      asked.push(request);
+      void owner.request('lease.complete', { requestId: `complete-${request.callId}`, kind: 'credential', callId: request.callId, credential: 'leased-key' });
+    });
+    const compact = { requestId: 'compact-1', sessionId, instructions: 'Keep the decisions.', leases: { credential: 'lease-1' } };
+    expect(await owner.request('session.compact', compact)).toMatchObject({ compacted: true });
+    expect(host.lastRequest().apiKey).toBe('leased-key');
+    // The key is asked for under an id the Host made up for this compaction, never one the client named.
+    expect(asked).toEqual([expect.objectContaining({ kind: 'credential', leaseId: 'lease-1', sessionId, purpose: 'compaction',
+      target: { kind: 'operation', operation: 'session.compact', operationId: expect.stringMatching(/^compact_[0-9a-f]{32}$/) } })]);
+    await expect(owner.request('session.compact', { ...compact, requestId: 'compact-2', leases: { credential: 'missing' } }))
+      .rejects.toMatchObject({ kodaxCode: 'not_found', reason: 'lease_not_found' });
+  }, 60_000);
+
   it('reports a summary that could not be made as a failure, and the request can be sent again', async () => {
     const { client, compact, talk, fail, recover } = await sessionWorthCompacting();
     await talk();
@@ -2116,6 +2294,49 @@ describe('v2 Session policy served by the v1 implementation', () => {
     interactions: 'reject',
     verification: { summary: 'Quote the date from notes.txt.', requiredEvidence: ['the line of notes.txt that names the day'] },
   };
+
+  it('records that a service created a Session under a policy, by parameter name and never its values', async () => {
+    const host = await makeModelHost();
+    const runtime = await host.start();
+    const service = await connect('service', runtime, host.workspace);
+    const owner = await connect('owner', runtime, host.workspace);
+    const events = await securityEvents(async () => {
+      await service.request('session.create', { requestId: 'create-1', project: 'app', policy: POLICY });
+      await service.request('session.create', { requestId: 'create-2', project: 'app' });
+      // The owner holds every power on its own machine.
+      await owner.request('session.create', { requestId: 'create-3', project: 'app', policy: POLICY });
+    });
+    // The Host gives every Session of a service a policy that refuses interactions. That is the Host's choice, not the
+    // service's, so the create that sent no policy is not recorded.
+    expect(events).toEqual([
+      { event: 'trusted_use', actor: { role: 'service', subject: 'backend', client: 'test' }, method: 'session.create', params: ['policy'] },
+    ]);
+    expect(JSON.stringify(events)).not.toContain('release clerk');
+  });
+
+  it('records each trusted call of a service once, by the method and params the service sent', async () => {
+    const host = await makeModelHost();
+    const runtime = await host.start();
+    const service = await connect('service', runtime, host.workspace);
+    const { session } = await service.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    const events = await securityEvents(async () => {
+      // A trusted method is recorded whether or not it succeeds.
+      await expect(service.request('session.promotion.get', { sessionId: session.id, promotionId: 'promote-1' }))
+        .rejects.toMatchObject({ kodaxCode: 'not_found' });
+      await service.request('lease.register', { requestId: 'lease-1', kind: 'credential', providers: [MODEL] });
+      // The Host looks the lease up before it takes the input; that lookup is its own work, not the service's.
+      await expect(service.request('input.submit', {
+        requestId: 'input-1', sessionId: session.id, text: 'Say done.', leases: { credential: 'lease-2' },
+      })).rejects.toMatchObject({ kodaxCode: 'not_found' });
+      await service.request('session.get', { sessionId: session.id });
+    });
+    const actor = { role: 'service', subject: 'backend', client: 'test' };
+    expect(events).toEqual([
+      { event: 'trusted_use', actor, method: 'session.promotion.get', params: [] },
+      { event: 'trusted_use', actor, method: 'lease.register', params: [] },
+      { event: 'trusted_use', actor, method: 'input.submit', params: ['leases'] },
+    ]);
+  });
 
   it('binds every Run of a Session to what its creator fixed, whoever submits it', async () => {
     let turns = 0;
@@ -2895,7 +3116,8 @@ describe('v2 turns, forks and rewinds served by the v1 implementation', () => {
   /** A Session that was told `First.` and then `Second.`, one turn each. */
   async function conversation() {
     const host = await makeModelHost();
-    const user = await connect('user', await host.start(), host.workspace);
+    const runtime = await host.start();
+    const user = await connect('user', runtime, host.workspace);
     const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
     const sessionId = session.id;
     let said = 0;
@@ -2909,7 +3131,7 @@ describe('v2 turns, forks and rewinds served by the v1 implementation', () => {
       'history.resolveTurn', select === undefined ? { sessionId } : { sessionId, turn: select },
     ) as Promise<TurnAnswer>;
     const tree = (): Promise<Tree> => user.request('session.lineage.get', { sessionId }) as Promise<Tree>;
-    return { host, user, sessionId, say, turn, tree };
+    return { host, runtime, user, sessionId, say, turn, tree };
   }
 
   it('names a turn by where it is or by an item in it', async () => {
@@ -3057,6 +3279,57 @@ describe('v2 turns, forks and rewinds served by the v1 implementation', () => {
       .rejects.toMatchObject({ kodaxCode: 'conflict' });
     await expect(user.request('session.side.open', { requestId: 'side-4', sessionId: 'no-such-session' }))
       .rejects.toMatchObject({ kodaxCode: 'not_found' });
+  }, 60_000);
+
+  it('keeps a side chat to whoever opened it', async () => {
+    const { host, runtime, user, sessionId } = await conversation();
+    const { session: side } = await user.request('session.side.open', { requestId: 'side-1', sessionId }) as SessionAnswer;
+    const { input } = await user.request('input.submit', { requestId: 'side-input', sessionId: side.id, text: 'Aside.' }) as InputAnswer;
+    await user.request('run.wait', { runId: input.runId });
+
+    const other = await connect('service', runtime, host.workspace);
+    const target = { sessionId: side.id };
+    const asks: readonly (readonly [string, Record<string, unknown>])[] = [
+      ['session.get', target], ['session.policy.get', target], ['session.settings.get', target], ['session.goal.get', target],
+      ['session.lineage.get', target], ['session.promotion.get', { ...target, promotionId: 'p' }],
+      ['history.read', target], ['history.search', { ...target, query: 'Aside' }],
+      ['input.get', { ...target, inputId: 'side-input' }], ['run.list', target], ['interaction.list', target],
+      ['view.subscribe', { subscriptionId: 'peek', target: { kind: 'session', ...target } }],
+      ['session.archive', { ...target, requestId: 'archive-1' }], ['session.delete', { ...target, requestId: 'delete-1' }],
+      ['session.lineage.label', { ...target, requestId: 'label-1', entry: 'e', label: 'x' }],
+      ['session.notice.append', { ...target, requestId: 'notice-1', text: 'Hi.' }],
+      ['session.policy.update', { ...target, requestId: 'policy-1', policy: { interactions: 'reject' } }],
+      ['session.compact', { ...target, requestId: 'compact-1' }],
+      ['input.submit', { ...target, requestId: 'other-input', text: 'Mine now.' }],
+      ['session.cancel', { ...target, requestId: 'cancel-1', ifRunId: input.runId }],
+      ['input.withdraw', { ...target, requestId: 'withdraw-1', inputId: 'side-input' }],
+      ['run.startTool', { ...target, requestId: 'tool-1', tool: 'read', input: { path: 'README.md' }, text: 'Read it.' }],
+      ['command.execute', { ...target, requestId: 'command-1', name: 'help' }],
+      ['review.start', { ...target, requestId: 'review-1' }],
+      ['agent.reviewLean', { ...target, requestId: 'lean-1' }],
+      ['actor.tree', target], ['actor.get', { ...target, actorPath: '/root' }], ['actor.output', { ...target, actorPath: '/root' }],
+      ['actor.wait', { ...target, timeoutMs: 10 }], ['actor.agents', target],
+      ['actor.send', { ...target, requestId: 'send-1', actorPath: '/root', text: 'Hi.' }],
+      ['actor.spawn', { ...target, requestId: 'spawn-1', taskName: 'audit-child', objective: 'Look.' }],
+      ['actor.followup', { ...target, requestId: 'follow-1', actorPath: '/root/audit-child', objective: 'Look again.' }],
+      ['actor.interrupt', { ...target, requestId: 'stop-1', actorPath: '/root', turnId: 'turn_never' }],
+      ['workflow.list', target], ['workflow.get', { ...target, workflowId: 'wf' }],
+      ['workflow.start', { ...target, requestId: 'wf-1', name: 'parallel-investigation' }],
+      ['workflow.pause', { ...target, requestId: 'pause-1', workflowId: 'wf' }],
+      ['workflow.resume', { ...target, requestId: 'resume-1', workflowId: 'wf' }],
+      ['workflow.stop', { ...target, requestId: 'stop-2', workflowId: 'wf' }],
+    ];
+    // Each call is refused as the Session not being one this connection may use, so it learns nothing of the chat.
+    const refusals: string[] = [];
+    for (const [method, params] of asks) {
+      await other.request(method, params).then(() => refusals.push(`${method}: answered`), (error: unknown) => {
+        const { kodaxCode, reason } = error as { readonly kodaxCode?: string; readonly reason?: string };
+        refusals.push(`${method}: ${kodaxCode}/${reason}`);
+      });
+    }
+    expect(refusals).toEqual(asks.map(([method]) => `${method}: invalid_state/session_not_admitted`));
+    // The person who opened it still reads it.
+    expect(await user.request('session.get', target)).toMatchObject({ session: { id: side.id } });
   }, 60_000);
 });
 
@@ -3310,6 +3583,10 @@ describe('v2 child Agents served by the v1 implementation', () => {
       await expect(user.request(method, { sessionId: 'no-such-session' })).rejects.toMatchObject({ kodaxCode: 'not_found' });
     }
 
+    // The child's answer wakes the Session for one more Run, which ends before the Session is archived.
+    await expect.poll(async () => (await user.request('run.list', { sessionId }) as { items: RunFacts[] }).items
+      .map(run => run.endedAt !== undefined), { timeout: 15_000 }).toEqual([true, true]);
+
     // An archived Session runs nothing, and says so instead of failing without a reason.
     await user.request('session.archive', { requestId: 'archive-1', sessionId });
     await expect(user.request('actor.tree', { sessionId })).rejects.toMatchObject({ kodaxCode: 'conflict', reason: 'session_archived' });
@@ -3416,6 +3693,8 @@ describe('v2 child Agents served by the v1 implementation', () => {
     const owner = await connect('owner', await host.start(), host.workspace);
     await owner.request('lease.register', { requestId: 'key-1', kind: 'credential', providers: [MODEL] });
     lendKey(owner, 'leased-key');
+    const asked: Record<string, unknown>[] = [];
+    owner.onNotification((method, params) => { if (method === 'lease.request') asked.push(params as Record<string, unknown>); });
     const { session } = await owner.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
     const sessionId = session.id;
 
@@ -3442,12 +3721,40 @@ describe('v2 child Agents served by the v1 implementation', () => {
     expect((await child(owner, sessionId))!.turnIds).toEqual([started.turnId, next.turnId]);
     // The request names stay with the Host.
     expect(JSON.stringify(await owner.request('actor.get', { sessionId, actorPath: CHILD }))).not.toContain('spawn-1');
+    // Each key is asked for the one turn it was lent to.
+    const turnOf = ({ target }: Record<string, unknown>) => (target as { readonly turnId?: string }).turnId;
+    expect(asked.filter(request => turnOf(request) === started.turnId)[0]).toMatchObject({
+      kind: 'credential', leaseId: 'key-1', sessionId, purpose: 'primary', target: { kind: 'actor_turn', actorPath: CHILD, turnId: started.turnId },
+    });
+    expect(asked.filter(request => turnOf(request) === next.turnId)[0]).toMatchObject({
+      kind: 'credential', leaseId: 'key-1', sessionId, purpose: 'primary', target: { kind: 'actor_turn', actorPath: CHILD, turnId: next.turnId },
+    });
+    expect(asked.map(turnOf).every(turnId => turnId === started.turnId || turnId === next.turnId)).toBe(true);
+    const lentRequests = asked.length;
 
     // A client that lends no key runs the turn on the Host's own, as a Run does.
     const own = await owner.request('actor.followup', { ...followup, requestId: 'follow-2', leases: undefined }) as { readonly turnId: string };
     expect(own).toEqual({ delivery: 'started_turn', turnId: expect.any(String) });
     await expect.poll(async () => (await child(owner, sessionId))?.latestTurn?.state, { timeout: 15_000 }).toBe('completed');
     expect(host.lastRunRequest().apiKey).toBe('offline-test');
+    expect(asked).toHaveLength(lentRequests);
+  }, 90_000);
+
+  it('gives a child a new objective only at the revision the client last read', async () => {
+    const host = await makeModelHost();
+    const user = await connect('user', await host.start(), host.workspace);
+    const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    const sessionId = session.id;
+    await user.request('actor.spawn', { requestId: 'spawn-1', sessionId, taskName: 'audit-child', objective: 'CHILD-WORK' });
+    await expect.poll(async () => (await child(user, sessionId))?.latestTurn?.state, { timeout: 15_000 }).toBe('completed');
+    const { revision } = (await child(user, sessionId))! as ActorFacts & { readonly revision: number };
+
+    const followup = { sessionId, actorPath: CHILD, objective: 'Check the tests too.' };
+    await expect(user.request('actor.followup', { ...followup, requestId: 'follow-1', ifRevision: revision - 1 }))
+      .rejects.toMatchObject({ kodaxCode: 'conflict', reason: 'revision_mismatch' });
+    expect((await child(user, sessionId))!.turnIds).toHaveLength(1);
+    expect(await user.request('actor.followup', { ...followup, requestId: 'follow-2', ifRevision: revision }))
+      .toEqual({ delivery: 'started_turn', turnId: expect.any(String) });
   }, 90_000);
 
   it('holds a child a person starts to the key, tools and time limit of the Session and the Host', async () => {
@@ -3658,6 +3965,38 @@ describe('v2 workflows served by the v1 implementation', () => {
       .rejects.toMatchObject({ kodaxCode: 'resync_required', reason: 'cursor_expired' });
   }, 90_000);
 
+  it('starts no child or workflow for a client that asked to exit, and changes none while the Host drains', async () => {
+    const refused = (): Error => Object.assign(new Error('Refused.'), { code: 'conflict' });
+    const host = await makeModelHost();
+    const runtime = await host.start();
+    const owner = await connect('owner', runtime, host.workspace);
+    const { session } = await owner.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    const sessionId = session.id;
+    const work: readonly (readonly [string, Record<string, unknown>])[] = [
+      ['actor.spawn', { requestId: 'spawn-1', sessionId, taskName: 'audit-child', objective: 'Look.' }],
+      ['actor.followup', { requestId: 'follow-1', sessionId, actorPath: '/root/audit-child', objective: 'Look again.' }],
+      ['workflow.start', { requestId: 'wf-1', sessionId, script: SCRIPT }],
+    ];
+    const exiting = {
+      admit: async () => { throw refused(); },
+      assertAdmission: () => { throw refused(); },
+    } as unknown as RuntimeClientLifecycleController;
+    const leaving = await connect('owner', runtime, host.workspace, { clientLifecycle: exiting });
+    for (const [method, params] of work) await expect(leaving.request(method, params)).rejects.toMatchObject({ kodaxCode: 'conflict' });
+
+    const draining = await connect('owner', runtime, host.workspace, {
+      management: fakeManagement({ runMutation: async () => { throw refused(); } }),
+    });
+    const changes: readonly (readonly [string, Record<string, unknown>])[] = [...work,
+      ['actor.send', { requestId: 'send-1', sessionId, actorPath: '/root', text: 'Hi.' }],
+      ['actor.interrupt', { requestId: 'stop-1', sessionId, actorPath: '/root', turnId: 'turn_never' }],
+    ];
+    for (const [method, params] of changes) await expect(draining.request(method, params)).rejects.toMatchObject({ kodaxCode: 'conflict' });
+    expect(host.calls()).toBe(0);
+    expect(await owner.request('workflow.list', { sessionId })).toEqual({ items: [] });
+    expect(await owner.request('actor.tree', { sessionId })).toMatchObject({ items: [{ path: '/root' }] });
+  }, 30_000);
+
   it('refuses a start that names no workflow it can run', async () => {
     const host = await makeModelHost();
     const user = await connect('user', await host.start(), host.workspace);
@@ -3728,15 +4067,6 @@ const EXIT_ANSWER = {
   },
   host: { requested: true, state: 'pending' },
 };
-
-describe('a v1 failure in v2 terms', () => {
-  it('names a quarantined Session by the state its recovery reports', () => {
-    const refused = (conflict: string) => hostErrorFromV1({ code: 'conflict', message: 'refused', data: { conflict } });
-    expect(refused('actor_settlement_not_persisted')).toMatchObject({ kodaxCode: 'invalid_state', reason: 'session_recovering' });
-    expect(refused('recovery_stalled')).toMatchObject({ kodaxCode: 'invalid_state', reason: 'recovery_stalled' });
-    expect(refused('revision_conflict')).toMatchObject({ kodaxCode: 'conflict', reason: 'revision_mismatch' });
-  });
-});
 
 describe('v2 paired devices, served by the peer itself', () => {
   it('lets the owner pair, list and revoke devices', async () => {
@@ -3943,12 +4273,104 @@ describe('v2 local management served by the v1 implementation', () => {
       }) as unknown as Awaited<ReturnType<RuntimeDaemonManagementController['inspect']>>,
     });
     const host = await makeModelHost();
-    const probe = await connect('owner', await host.start(), host.workspace, { management }, undefined, {}, 'probe');
+    const probe = await connect('owner', await host.start(), host.workspace, { management }, undefined, {}, { purpose: 'probe' });
 
     expect(await probe.request('host.get')).toMatchObject({ host: { id: expect.any(String) }, integrations: { state: 'healthy' } });
     expect(await probe.request('host.preflight')).toMatchObject({ canStop: true });
     await expect(probe.request('host.stop')).rejects.toMatchObject({ kodaxCode: 'method_not_found' });
     expect(attachClient).not.toHaveBeenCalled();
+  });
+
+  it('counts a startup connection as a client while it only probes', async () => {
+    const attachClient = vi.fn();
+    const management = fakeManagement({ attachClient });
+    const startup = await connect('owner', fakeRuntime(), undefined, { management }, undefined, {}, { purpose: 'startup' });
+
+    expect([...startup.handshake.methods].sort()).toEqual(['host.get', 'host.preflight', 'ping']);
+    expect(startup.handshake).toMatchObject({ lifecycle: 'interactive' });
+    expect(startup.handshake.retention).toBeUndefined();
+    expect(attachClient).toHaveBeenCalledWith(expect.anything(), { persistent: false, startup: true });
+  });
+
+  it('keeps the Host running for an owner that asks, and refuses anyone else', async () => {
+    const attachClient = vi.fn();
+    const management = fakeManagement({ attachClient });
+    const owner = await connect('owner', fakeRuntime(), undefined, { management }, undefined, {}, { lifecycle: 'persistent' });
+    expect(owner.handshake).toMatchObject({ lifecycle: 'persistent', retention: 'explicit' });
+    expect(attachClient).toHaveBeenCalledWith(expect.anything(), { persistent: true, startup: false });
+
+    for (const [role, handshake] of [
+      ['user', { lifecycle: 'persistent' }], ['service', { lifecycle: 'persistent' }],
+      ['owner', { lifecycle: 'persistent', purpose: 'startup' }], ['owner', { lifecycle: 'persistent', purpose: 'probe' }],
+    ] as const) {
+      await expect(connect(role, fakeRuntime(), undefined, { management }, undefined, {}, handshake))
+        .rejects.toMatchObject({ kodaxCode: 'forbidden', reason: 'lifecycle_refused' });
+    }
+    expect(attachClient).toHaveBeenCalledOnce();
+  });
+
+  it('counts a client as the instance it names, and admits none with the wrong token or while the Host drains', async () => {
+    const attachClient = vi.fn();
+    const owner = await connect('owner', fakeRuntime(), undefined, { management: fakeManagement({ attachClient }) });
+    expect(attachClient).toHaveBeenCalledWith(
+      expect.objectContaining({ principalId: 'instance-owner', name: 'test', version: '1.0.0' }), { persistent: false, startup: false },
+    );
+    expect(await owner.request('ping')).toBeDefined();
+
+    attachClient.mockClear();
+    await expect(connect('owner', fakeRuntime(), undefined, { authToken: 'other', management: fakeManagement({ attachClient }) }))
+      .rejects.toMatchObject({ kodaxCode: 'unauthorized' });
+    expect(attachClient).not.toHaveBeenCalled();
+
+    const draining = fakeManagement({
+      attachClient: () => { throw Object.assign(new Error('Runtime daemon is draining and cannot attach another client.'), { code: 'conflict' }); },
+    });
+    await expect(connect('owner', fakeRuntime(), undefined, { management: draining })).rejects.toMatchObject({ kodaxCode: 'conflict' });
+  });
+
+  it('admits no service whose token names no subject', async () => {
+    for (const tokenSubject of ['', undefined]) {
+      await expect(connect('service', fakeRuntime(), undefined, { tokenSubject }))
+        .rejects.toMatchObject({ kodaxCode: 'unauthorized', reason: 'unsupported_auth_scheme' });
+    }
+  });
+
+  it('stops waiting on the Host preflight when the owner cancels the read', async () => {
+    let entered!: () => void;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    cleanup.push(() => release());
+    const inspect = vi.fn(async () => {
+      entered();
+      await barrier;
+      throw new Error('The scan outlived the request that asked for it.');
+    });
+    const owner = await connect('owner', fakeRuntime(), undefined, { management: fakeManagement({ inspect }) });
+    const controller = new AbortController();
+    const pending = owner.request('host.preflight', {}, { signal: controller.signal });
+
+    await reading;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ kodaxCode: 'cancelled' });
+    // The connection serves the next read while the cancelled scan is still held.
+    expect(await owner.request('ping')).toBeDefined();
+  });
+
+  it('says it cannot manage or exit a Host that nothing manages', async () => {
+    const owner = await connect('owner');
+    for (const ask of [
+      () => owner.request('host.preflight'), () => owner.request('client.exit.list'),
+      () => owner.request('client.exit.request', { requestId: 'exit-1' }), () => owner.request('client.exit.get', { exitId: 'exit-1' }),
+    ]) {
+      await expect(ask()).rejects.toMatchObject({ kodaxCode: 'method_not_found', reason: 'client_upgrade_required' });
+    }
+  });
+
+  it('says nothing of a lifecycle when no launcher manages the Host', async () => {
+    const owner = await connect('owner');
+    expect(owner.handshake.lifecycle).toBeUndefined();
+    expect(owner.handshake.retention).toBeUndefined();
   });
 
   it.each(['user', 'service'] as const)('offers a %s none of it', async (role) => {
@@ -4082,6 +4504,19 @@ describe('v2 user settings served by the v1 implementation', () => {
     expect(await owner.request('config.get')).toMatchObject(reloaded);
   });
 
+  it('never sends a secret the saved configuration holds', async () => {
+    const host = await makeHost();
+    await mkdir(path.join(host.homeDir, '.kodax'), { recursive: true });
+    await writeFile(path.join(host.homeDir, '.kodax', 'config.json'), JSON.stringify({
+      provider: 'openai', apiKey: 'secret-api-key', nested: { token: 'secret-token', safe: 'visible' },
+    }));
+    const owner = await connect('owner', await host.start(), host.workspace);
+
+    const read = await owner.request('config.get') as SavedConfig;
+    expect(read.config).toEqual({ provider: 'openai', apiKey: '[redacted]', nested: { token: '[redacted]', safe: 'visible' } });
+    expect(JSON.stringify(read)).not.toContain('secret-');
+  });
+
   it('keeps the providers a person added, and forgets one safely twice', async () => {
     const host = await makeHost();
     const owner = await connect('owner', await host.start(), host.workspace);
@@ -4140,6 +4575,23 @@ describe('v2 user settings served by the v1 implementation', () => {
     expect(await owner.request('provider.reasoning.forget', { requestId: 'forget-1', provider: MODEL })).toEqual({});
     expect(await owner.request('provider.reasoning.forget', { requestId: 'forget-1', provider: MODEL })).toEqual({});
     expect(await owner.request('provider.reasoning.forget', { requestId: 'forget-2' })).toEqual({});
+
+    // With a lease, the provider is asked with the key the client lends, and only a provider the lease names.
+    await owner.request('lease.register', { requestId: 'lease-1', kind: 'credential', providers: [MODEL] });
+    const asked: Record<string, unknown>[] = [];
+    owner.onNotification((method, params) => {
+      if (method !== 'lease.request') return;
+      const request = params as { readonly callId: string };
+      asked.push(request);
+      void owner.request('lease.complete', { requestId: `complete-${request.callId}`, kind: 'credential', callId: request.callId, credential: 'leased-key' });
+    });
+    const probe = { requestId: 'probe-2', provider: MODEL, efforts: ['low'], leases: { credential: 'lease-1' } };
+    expect(await owner.request('provider.reasoning.probe', probe)).toEqual({ items: [{ effort: 'low', status: expect.any(String) }] });
+    expect(asked[0]).toMatchObject({ kind: 'credential', leaseId: 'lease-1', target: { kind: 'operation', operation: 'provider.reasoning.probe' } });
+    await expect(owner.request('provider.reasoning.probe', { ...probe, requestId: 'probe-3', provider: 'openai' }))
+      .rejects.toMatchObject({ kodaxCode: 'unavailable', message: expect.stringContaining('outside the credential binding') });
+    await expect(owner.request('provider.reasoning.probe', { ...probe, requestId: 'probe-4', leases: { credential: 'missing' } }))
+      .rejects.toMatchObject({ kodaxCode: 'not_found', reason: 'lease_not_found' });
   });
 
   it('offers a service none of it: a backend sets what it needs on each Run', async () => {
@@ -4704,6 +5156,27 @@ describe('v2 credential leases served by the v1 reverse bridge', () => {
     expect(await service.request('lease.register', { requestId: 'lease-1', kind: 'credential', providers: [MODEL] }))
       .toMatchObject({ lease: { id: 'lease-1' } });
   });
+
+  it('takes no lease from a client that asked to exit, nor from any client while the Host drains', async () => {
+    const refused = (): Error => Object.assign(new Error('Refused.'), { code: 'conflict' });
+    const tool = { name: 'late_tool', description: 'Too late.', inputSchema: { type: 'object' }, sideEffect: 'none' };
+    const leases = [
+      { requestId: 'key-1', kind: 'credential', providers: [MODEL] },
+      { requestId: 'tools-1', kind: 'host_tool', tools: [tool] },
+    ];
+    const exiting = {
+      admit: async () => { throw refused(); },
+      assertAdmission: () => { throw refused(); },
+    } as unknown as RuntimeClientLifecycleController;
+    const leaving = await connect('owner', fakeRuntime(), undefined, { clientLifecycle: exiting });
+    for (const lease of leases) await expect(leaving.request('lease.register', lease)).rejects.toMatchObject({ kodaxCode: 'conflict' });
+
+    const draining = fakeManagement({ runMutation: async () => { throw refused(); } });
+    const owner = await connect('owner', fakeRuntime(), undefined, { management: draining });
+    for (const lease of leases) await expect(owner.request('lease.register', lease)).rejects.toMatchObject({ kodaxCode: 'conflict' });
+    await expect(owner.request('lease.revoke', { requestId: 'revoke-1', kind: 'credential', leaseId: 'key-1' }))
+      .rejects.toMatchObject({ kodaxCode: 'conflict' });
+  });
 });
 
 describe('v2 Host Tool leases served by the v1 reverse bridge', () => {
@@ -4835,6 +5308,84 @@ describe('v2 Host Tool leases served by the v1 reverse bridge', () => {
     await expect(user.request('lease.call.get', { callId: 'any' })).rejects.toMatchObject({ kodaxCode: 'method_not_found' });
   });
 
+  it('lets a Run find the tools the client lends beside the live catalog of the Host MCP servers', async () => {
+    const searches = new Map<string, Record<string, unknown>>();
+    const found = new Map<string, string>();
+    // Asks every search of this Run at once, then reads what each found. An earlier Run's answers stay in the history.
+    const host = await makeModelHost((messages) => {
+      const results = (messages.flatMap(message => (Array.isArray(message.content) ? message.content : []))
+        .filter(block => block.type === 'tool_result') as unknown as ReadonlyArray<{ readonly tool_use_id: string; readonly content: unknown }>)
+        .filter(({ tool_use_id: id }) => searches.has(id));
+      if (results.length === 0) {
+        return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use',
+          toolBlocks: [...searches].map(([id, input]) => ({ type: 'tool_use' as const, id, name: 'mcp_search', input })) };
+      }
+      for (const { tool_use_id: id, content } of results) found.set(id, typeof content === 'string' ? content : JSON.stringify(content));
+      return undefined;
+    });
+    const fixture = await createMcpTestServerFixture(host.homeDir);
+    const owner = await connect('owner', await host.start(), host.workspace);
+    await owner.request('lease.register', { requestId: 'tools-1', kind: 'host_tool', tools: [LOOKUP] });
+    const { session } = await owner.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    const search = async (inputId: string, asked: Record<string, Record<string, unknown>>) => {
+      searches.clear();
+      found.clear();
+      for (const [id, input] of Object.entries(asked)) searches.set(`${inputId}-${id}`, input);
+      const { input } = await owner.request('input.submit', {
+        requestId: inputId, sessionId: session.id, text: 'Which tools are there?', leases: { hostTools: 'tools-1' },
+      }) as InputAnswer;
+      expect((await owner.request('run.wait', { runId: input.runId }) as RunAnswer).run.outcome).toMatchObject({ status: 'completed' });
+      return Object.fromEntries([...found].map(([id, content]) => [id.slice(inputId.length + 1), content]));
+    };
+
+    // No MCP server yet: only the lent tool, and a server the Host lacks finds nothing without failing.
+    const alone = await search('input-1', { all: { kind: 'tool' }, absent: { server: fixture.serverId, kind: 'tool' } });
+    expect(alone.all).toContain('freshness=live | complete=true');
+    expect(alone.all).toContain('Page: returned=1 | total=1 | has_more=false');
+    expect(alone.all).toContain('host:');
+    expect(alone.absent).toContain('freshness=unknown | complete=false');
+    expect(alone.absent).toContain('Page: returned=0 | total=0 | has_more=false');
+    expect(alone.absent).not.toContain('[Tool Error]');
+
+    await owner.request('mcp.server.upsert', { requestId: 'add-1', name: fixture.serverId, config: fixture.servers[fixture.serverId] });
+    await owner.request('mcp.server.reload', { requestId: 'reload-1' });
+    const both = await search('input-2', {
+      server: { server: fixture.serverId, kind: 'tool', limit: 30 }, host: { server: 'host', kind: 'tool' }, all: { kind: 'tool', limit: 30 },
+    });
+    // Lending tools to the Run leaves the MCP catalog live and complete.
+    expect(both.server).toMatch(/Catalog: revision=\S+ \| freshness=live \| complete=true/);
+    expect(both.server).toContain(fixture.toolId);
+    expect(both.server).not.toContain('host:');
+    expect(both.host).toContain('freshness=live | complete=true');
+    expect(both.host).toContain('Page: returned=1 | total=1 | has_more=false');
+    expect(both.host).not.toContain(fixture.toolId);
+    expect(both.all).toContain('freshness=live | complete=true');
+    expect(both.all).toContain('host:');
+    expect(both.all).toContain(fixture.toolId);
+  }, 60_000);
+
+  it('refuses a Run whose lent tools would take the name of a tool the Host has', async () => {
+    // A lent tool never shadows one the Host registered, so the Run is refused before it starts.
+    cleanup.push(registerTool({
+      name: 'space_colliding_tool', description: 'Registered before the client lends the same name',
+      input_schema: { type: 'object', properties: {} }, handler: async () => 'ok',
+      toClassifierInput: () => 'readonly test tool', sideEffect: 'readonly', planModeAllowed: true,
+    }));
+    const host = await orderModel();
+    const owner = await connect('owner', await host.start(), host.workspace);
+    await owner.request('lease.register', {
+      requestId: 'tools-1', kind: 'host_tool', tools: [{ ...LOOKUP, name: 'space_colliding_tool', description: 'The client copy.' }],
+    });
+    const calls = serve(owner, () => ({ result: { content: 'never-reached' } }));
+    const { session } = await owner.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+
+    await expect(owner.request('input.submit', {
+      requestId: 'input-1', sessionId: session.id, text: 'Hi.', leases: { hostTools: 'tools-1' },
+    })).rejects.toMatchObject({ kodaxCode: 'invalid_params', message: expect.stringContaining('space_colliding_tool') });
+    expect(host.calls()).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
   describe('bound to a Session', () => {
     /** A service, and a person on the same Host. The service is one client instance that can come back. */
     async function threeParties(model = orderModel()) {
@@ -4923,6 +5474,42 @@ describe('v2 Host Tool leases served by the v1 reverse bridge', () => {
       const { input: keyedInput } = await user.request('input.submit', { requestId: 'input-3', sessionId: keyed.id, text: 'Hi.' }) as InputAnswer;
       expect((await user.request('run.wait', { runId: keyedInput.runId }) as RunAnswer).run.outcome).toMatchObject({ status: 'completed' });
       expect(host.lastRunRequest().apiKey).toBe('leased-key');
+    });
+
+    it('runs a Session wake on the key its Session binds, and holds it while the lender is away', async () => {
+      const host = await makeModelHost();
+      const runtime = await host.start();
+      // As the Host wires it: a lender that comes back lets a waiting wake go on.
+      const reverseBridgeHub = createRuntimeDaemonReverseBridgeHub({ onLeasesAvailable: () => runtime.runs.wakes?.retry() });
+      cleanup.push(() => reverseBridgeHub.close());
+      runtime.runs.wakes!.useExecution((sessionId, requester) => sessionWakeExecution({ runtime, reverseBridgeHub }, sessionId, requester));
+      const service = () => connect('service', runtime, host.workspace, { reverseBridgeHub }, 's'.repeat(32));
+      const backend = await service();
+      lendKey(backend, 'leased-key');
+      const user = await connect('user', runtime, host.workspace, { reverseBridgeHub });
+      await backend.request('lease.register', { requestId: 'key-1', kind: 'credential', providers: [MODEL] });
+      const { session } = await backend.request('session.create', {
+        requestId: 'create-1', project: 'app', policy: { leases: { credential: 'key-1' } },
+      }) as SessionAnswer;
+      const { input } = await user.request('input.submit', { requestId: 'input-1', sessionId: session.id, text: 'Hi.' }) as InputAnswer;
+      await user.request('run.wait', { runId: input.runId });
+      const requester = (await runtime.runs.get(input.runId!)).origin;
+      backend.close();
+      await backend.closed;
+
+      runtime.runs.wakes!.add(session.id, { id: 'shell-1', source: 'background_shell', text: 'Shell job 1 finished.', createdAt: Date.now(),
+        ...(requester === undefined ? {} : { requester }) });
+      let view: ClientSessionView | undefined;
+      const observation = await runtime.sessions.observeView(session.id, value => { view = value; });
+      cleanup.push(() => observation.close());
+      await vi.waitFor(() => expect(view?.wake).toEqual({ pending: 1,
+        held: { reason: 'client', waitingFor: 'The client that lends this Session its key is away.' } }));
+
+      const back = await service();
+      lendKey(back, 'leased-key');
+      await vi.waitFor(() => expect(host.lastRunRequest().text).toContain('Shell job 1 finished.'));
+      expect(host.lastRunRequest().apiKey).toBe('leased-key');
+      await vi.waitFor(() => expect(view?.wake).toBeUndefined());
     });
 
     /** A person's input that waits behind a Run of theirs the model holds. */
@@ -5042,6 +5629,137 @@ describe('the CLI credential binding over a v2 Host client', () => {
       .rejects.toMatchObject({ kodaxCode: 'not_found' });
     expect(onError).not.toHaveBeenCalled();
   });
+
+  type Frame = { readonly method: string; readonly params: unknown };
+  type CompactionAccess = { acquire(provider: string, purpose: 'compaction', signal: AbortSignal): Promise<string> };
+
+  /**
+   * A Host whose compaction calls `provider` for real with the key the named lease lends, and
+   * the CLI's credential service on a client of it. Called again, it is the Host after a restart.
+   */
+  async function compactingHost(provider: KodaXCustomProviderConfig, frames: Frame[]) {
+    const compact = vi.fn(async (input: { readonly providerCredentialAccess?: CompactionAccess }) => {
+      const key = await input.providerCredentialAccess!.acquire(provider.name, 'compaction', new AbortController().signal);
+      const summary = await runWithProviderCredential(provider.name, key, () => createCustomProvider(provider).complete([], [], ''));
+      expect(summary.textBlocks[0]?.text).toBe('summary');
+      return { compacted: true, tokensBefore: 1000, tokensAfter: 10 };
+    });
+    const runtime = fakeRuntime();
+    Object.assign(runtime, { sessions: { load: async (id: string) => ({ id }), compact } });
+    const rpc = await connect('owner', runtime);
+    const request: HostRpcClient['request'] = (method, params, options) => {
+      frames.push({ method, params });
+      return rpc.request(method, params, options);
+    };
+    const client = await createKodaXHostClient({ open: async () => Object.assign(Object.create(rpc) as HostRpcClient, { request }) });
+    cleanup.push(() => client.close());
+    return {
+      credentials: createHostCredentialService(client),
+      compact: (leaseId: string) => client.call('session.compact', { requestId: createRequestId(), sessionId: 'session-1', leases: { credential: leaseId } }),
+    };
+  }
+
+  it('refreshes an OAuth key through the lease, switches accounts, and binds again after a Host restart', async () => {
+    const provider = createOAuthProviderConfig({ service: 'openai-chatgpt', name: 'oauth-host-test', model: 'fixture' });
+    const records = new Map<string, OAuthSessionRecord>(['a', 'b'].map(id => [id, {
+      id, service: 'openai-chatgpt', clientId: `client-${id}`, accountId: `account-${id}`,
+      credentials: { accessToken: `expired-${id}`, refreshToken: `refresh-${id}`, expiresAt: 1 },
+    }]));
+    let tail: Promise<unknown> = Promise.resolve();
+    const store: OAuthSessionStore = { transact(id, operation) {
+      const next = tail.then(async () => {
+        const update = await operation(structuredClone(records.get(id)));
+        if (update.record) records.set(id, structuredClone(update.record)); else records.delete(id);
+        return update.result;
+      });
+      tail = next.then(() => undefined, () => undefined);
+      return next;
+    } };
+    const refresh = vi.fn(async (record: OAuthSessionRecord) => ({
+      accessToken: `inference-${record.id}`, refreshToken: `rotated-${record.id}`, expiresAt: Date.now() + 3600_000,
+    }));
+    const wireTokens: string[] = [];
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      wireTokens.push(new Headers(init?.headers).get('authorization')!);
+      return new Response(`data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', output: [
+        { type: 'message', id: 'm', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'summary', annotations: [] }] },
+      ] } })}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+    });
+    cleanup.push(() => fetch.mockRestore());
+    const frames: Frame[] = [];
+
+    const host = await compactingHost(provider, frames);
+    const first = await bindOAuthCredentials({ credentials: host.credentials, provider, session: await openOAuthSession({ id: 'a', store, driver: { refresh } }) });
+    await host.compact(first.credential.leaseId);
+    const second = await first.switchAccount(await openOAuthSession({ id: 'b', store, driver: { refresh } }));
+    await expect(host.compact(first.credential.leaseId)).rejects.toMatchObject({ kodaxCode: 'not_found', reason: 'lease_not_found' });
+    await host.compact(second.credential.leaseId);
+
+    // A restarted Host holds no lease from before, so a binding is made again from the stored session.
+    const restarted = await compactingHost(provider, frames);
+    await expect(restarted.credentials.resumeScoped(second.credential.leaseId, async () => 'forbidden'))
+      .rejects.toMatchObject({ kodaxCode: 'not_found' });
+    const restored = await openOAuthSession({ id: 'b', store, driver: { refresh } });
+    const fresh = await bindOAuthCredentials({ credentials: restarted.credentials, provider, session: restored });
+    await restarted.compact(fresh.credential.leaseId);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(wireTokens).toEqual(['Bearer inference-a', 'Bearer inference-b', 'Bearer inference-b']);
+
+    // Signing out revokes the lease, and the session needs a new sign-in.
+    expect(await restored.revoke()).toEqual({ remote: 'unsupported', leaseRevocationFailures: 0 });
+    await expect(restarted.compact(fresh.credential.leaseId)).rejects.toMatchObject({ kodaxCode: 'not_found' });
+    await expect((await openOAuthSession({ id: 'b', store, driver: { refresh } })).acquire())
+      .rejects.toMatchObject({ code: 'reauthentication_required' });
+    // The refresh tokens stay in this process.
+    expect(JSON.stringify(frames)).not.toMatch(/refresh-[ab]|rotated-[ab]|expired-[ab]/);
+    await second.close();
+  });
+
+  it.each(['gemini', 'vertex', 'bedrock', 'azure'] as const)(
+    'lends a freshly resolved %s cloud credential through the lease, and binds again after a Host restart',
+    async (service) => {
+      const route = service === 'bedrock' ? { service, region: 'us-east-1' } : service === 'vertex' ? { service, project: 'project', location: 'global' }
+        : service === 'azure' ? { service, endpoint: 'https://resource.openai.azure.com' } : { service };
+      const provider = createCloudProviderConfig({ ...route, name: 'cloud-host-test', model: 'fixture' });
+      const headers: Headers[] = [];
+      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+        headers.push(new Headers(init?.headers));
+        return Response.json(service === 'gemini' || service === 'vertex' ? { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'summary' }] } }] }
+          : service === 'bedrock' ? { output: { message: { role: 'assistant', content: [{ text: 'summary' }] } }, stopReason: 'end_turn' }
+          : { status: 'completed', output: [{ type: 'message', id: 'm', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'summary', annotations: [] }] }] });
+      });
+      cleanup.push(() => fetch.mockRestore());
+      let sequence = 0;
+      const resolve = vi.fn(async () => {
+        const token = `cloud-secret-${++sequence}`;
+        return service === 'bedrock' ? { type: 'aws' as const, accessKeyId: token, secretAccessKey: 'temporary-private', sessionToken: 'temporary-session' }
+          : service === 'vertex' ? { type: 'bearer' as const, token, expiresAt: Date.now() + 3600_000 } : { type: 'api-key' as const, key: token };
+      });
+      const frames: Frame[] = [];
+
+      const host = await compactingHost(provider, frames);
+      const binding = await bindCloudCredentials({ credentials: host.credentials, provider, resolve });
+      await host.compact(binding.credential.leaseId);
+      await host.compact(binding.credential.leaseId);
+      await binding.close();
+      await expect(host.compact(binding.credential.leaseId)).rejects.toMatchObject({ kodaxCode: 'not_found' });
+
+      const restarted = await compactingHost(provider, frames);
+      await expect(restarted.credentials.resumeScoped(binding.credential.leaseId, async () => 'forbidden'))
+        .rejects.toMatchObject({ kodaxCode: 'not_found' });
+      const fresh = await bindCloudCredentials({ credentials: restarted.credentials, provider, resolve });
+      await restarted.compact(fresh.credential.leaseId);
+      expect(resolve).toHaveBeenCalledTimes(3);
+      expect(headers).toHaveLength(3);
+      const last = headers[2]!;
+      expect(service === 'gemini' ? last.get('x-goog-api-key') : service === 'azure' ? last.get('api-key') : last.get('authorization'))
+        .toContain('cloud-secret-3');
+      // Only the answer to a lease request carries the credential.
+      expect(JSON.stringify(frames.filter(frame => frame.method !== 'lease.complete')))
+        .not.toMatch(/cloud-secret|temporary-private|temporary-session|kodax-cloud-v1/);
+      await fresh.close();
+    },
+  );
 });
 
 describe('v2 connections from the network, admitted by their credential', () => {
@@ -5173,6 +5891,36 @@ describe('v2 connections from the network, admitted by their credential', () => 
     const owner = await connect('owner');
     await expect(owner.request('auth.renew', { token: 'secret' }))
       .rejects.toMatchObject({ kodaxCode: 'invalid_state', reason: 'credential_does_not_expire' });
+  });
+});
+
+describe('background work and schedules of a Session', () => {
+  it('creates, lists and deletes schedules, and says why it refuses one', async () => {
+    const host = await makeHost();
+    const user = await connect('user', await host.start(), host.workspace);
+    const { session } = await user.request('session.create', { requestId: 'create-1', title: 'Cron' }) as SessionAnswer;
+    const target = { sessionId: session.id };
+    const { schedule } = await user.request('schedule.create', { requestId: 'schedule-1', ...target, prompt: 'check CI', cron: '0 9 * * 1-5' }) as {
+      readonly schedule: { readonly id: string };
+    };
+    expect(schedule).toEqual({ id: expect.stringMatching(/^sch_/), prompt: 'check CI', cron: '0 9 * * 1-5', next: expect.any(Number) });
+    expect(await user.request('schedule.list', target)).toEqual({ items: [schedule] });
+    await expect(user.request('schedule.create', { requestId: 'schedule-2', ...target, prompt: 'x', cron: 'daily' }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params', reason: 'schedule_invalid' });
+
+    // Sent again after the first delete, it finds nothing left to delete.
+    expect(await user.request('schedule.delete', { requestId: 'delete-1', ...target, scheduleId: schedule.id })).toEqual({ deleted: true });
+    expect(await user.request('schedule.delete', { requestId: 'delete-1', ...target, scheduleId: schedule.id })).toEqual({ deleted: false });
+    expect(await user.request('schedule.list', target)).toEqual({ items: [] });
+  });
+
+  it('stops background work, safe to repeat', async () => {
+    const host = await makeHost();
+    const user = await connect('user', await host.start(), host.workspace);
+    const { session } = await user.request('session.create', { requestId: 'create-1', title: 'Shells' }) as SessionAnswer;
+    const stop = { requestId: 'stop-1', sessionId: session.id };
+    expect(await user.request('session.background.stop', stop)).toEqual({ stopped: 0 });
+    expect(await user.request('session.background.stop', stop)).toEqual({ stopped: 0 });
   });
 });
 

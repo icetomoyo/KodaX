@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -7,11 +6,9 @@ import {
   KodaXBaseProvider, clearRuntimeModelProviders, registerModelProvider,
   type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
-import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { createRequestId, type HostCallParams, type KodaXHostClient } from './host-protocol/host-client.js';
+import { createKodaXHost } from './kodax-host.js';
 
 class SettingsTestProvider extends KodaXBaseProvider {
   readonly name = 'product-settings-test';
@@ -29,85 +26,74 @@ class SettingsTestProvider extends KodaXBaseProvider {
   }
 }
 
+/** The models the provider was asked for while one input of the Session ran. */
+async function modelsOfOneRun(client: KodaXHostClient<'local'>, sessionId: string, requested: (string | undefined)[]) {
+  requested.length = 0;
+  const { input } = await client.call('input.submit', { requestId: createRequestId(), sessionId, text: 'Reply briefly.' });
+  if (!input.runId) throw new Error('Expected an immediate Run.');
+  expect((await client.call('run.wait', { runId: input.runId })).run.outcome?.status).toBe('completed');
+  await awaitLatestCodingMemoryReviewDrain(5_000);
+  expect(requested.length).toBeGreaterThan(0);
+  return new Set(requested);
+}
+
 it('applies Session settings to the next actual request without changing another Session or saved defaults', async () => {
-  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-product-settings-'));
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kodax-product-settings-')));
   const requestedModels: (string | undefined)[] = [];
   registerModelProvider('product-settings-test', () => new SettingsTestProvider(requestedModels));
   vi.stubEnv('KODAX_PRODUCT_SETTINGS_TEST_KEY', 'test-only');
-  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true });
+  const host = await createKodaXHost({ home: path.join(root, 'home') });
   try {
-    const paths = resolveRuntimeDaemonPaths(homeDir);
-    const lock = tryAcquireRuntimeDaemonLock(paths, {
-      runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-    });
-    if (!lock) throw new Error('Could not acquire isolated test Host.');
-    const endpoint = process.platform === 'win32'
-      ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-settings-${randomUUID()}` }
-      : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-    const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-    try {
-      const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
-      try {
-        const first = await client.sessions.create({ title: 'First', projectPath: homeDir });
-        const second = await client.sessions.create({ title: 'Second', projectPath: homeDir });
-        const initial = {
-          provider: 'product-settings-test', model: 'initial-model',
-          permissionMode: 'full-access' as const,
-        };
-        await client.sessions.updateSettings(first.id, initial);
-        await client.sessions.updateSettings(second.id, initial);
-        // Work mode uses the same remote Session owner, including clearing an override.
-        for (const workMode of ['agent', 'coding', 'script'] as const) {
-          await client.sessions.updateSettings(first.id, { workMode });
-          expect((await client.sessions.getSettings(first.id)).workMode).toBe(workMode);
-        }
-        await client.sessions.updateSettings(first.id, { workMode: null });
-        const savedDefaults = await runtime.config.read();
-        await Promise.all([
-          client.sessions.updateSettings(first.id, { model: 'next-model' }),
-          client.sessions.updateSettings(first.id, { effort: 'low' }),
-        ]);
-        expect(await client.sessions.getSettings(first.id)).toMatchObject({ model: 'next-model' });
-        const snapshot = await client.sessions.getSettingsVersioned(first.id);
-        const updated = await client.sessions.updateSettingsVersioned(first.id, { model: 'next-model' },
-          { expectedRevision: snapshot.revision });
-        expect(updated).toMatchObject({ revision: snapshot.revision + 1, value: { model: 'next-model' } });
-        await expect(client.sessions.updateSettingsVersioned(first.id, { model: 'stale-model' },
-          { expectedRevision: snapshot.revision })).rejects.toMatchObject({ code: 'conflict' });
-        expect(await client.sessions.getSettings(first.id)).toMatchObject({ model: 'next-model' });
-        expect(await client.sessions.getSettings(second.id)).toMatchObject({ model: 'initial-model' });
-        for (const session of [first, second]) {
-          requestedModels.length = 0;
-          const accepted = await client.inputs.submit({ sessionId: session.id, inputId: 'first-input', text: 'Reply briefly.' });
-          if (!accepted.runId) throw new Error('Expected an immediate Run.');
-          await runtime.runs.await(accepted.runId);
-          await awaitLatestCodingMemoryReviewDrain(5_000);
-          expect(requestedModels.length).toBeGreaterThan(0);
-          expect(new Set(requestedModels)).toEqual(new Set([session.id === first.id ? 'next-model' : 'initial-model']));
-        }
-        expect(await runtime.config.read()).toEqual(savedDefaults);
-        await client.config.patch({ ...initial, model: 'saved-model' });
-        expect(await client.config.read()).toMatchObject({ model: 'saved-model' });
-        const third = await client.sessions.create({ title: 'Uses defaults', projectPath: homeDir });
-        requestedModels.length = 0;
-        const accepted = await client.inputs.submit({ sessionId: third.id, inputId: 'default-input', text: 'Reply briefly.' });
-        if (!accepted.runId) throw new Error('Expected an immediate Run.');
-        await runtime.runs.await(accepted.runId);
-        await awaitLatestCodingMemoryReviewDrain(5_000);
-        expect(requestedModels.length).toBeGreaterThan(0);
-        expect(new Set(requestedModels)).toEqual(new Set(['saved-model']));
-        expect(await client.sessions.getSettings(first.id)).toMatchObject({ model: 'next-model' });
-      } finally {
-        await client.disconnect();
-      }
-    } finally {
-      await host.close();
+    const client = await host.connect({ client: { name: 'settings-test', version: '1.0.0' } });
+    const update = (sessionId: string, patch: HostCallParams<'session.settings.update'>['patch'], ifRevision?: string) =>
+      client.call('session.settings.update', {
+        requestId: createRequestId(), sessionId, patch, ...(ifRevision !== undefined ? { ifRevision } : {}),
+      });
+    const settingsOf = async (sessionId: string) => (await client.call('session.settings.get', { sessionId })).settings;
+    const { session: first } = await client.call('session.create', { requestId: createRequestId(), title: 'First', projectRoot: root });
+    const { session: second } = await client.call('session.create', { requestId: createRequestId(), title: 'Second', projectRoot: root });
+    const initial = {
+      provider: 'product-settings-test', model: 'initial-model',
+      permissionMode: 'full-access' as const,
+    };
+    await update(first.id, initial);
+    await update(second.id, initial);
+    // Work mode uses the same Session owner, including clearing an override.
+    for (const workMode of ['agent', 'coding', 'script'] as const) {
+      await update(first.id, { workMode });
+      expect((await settingsOf(first.id)).workMode).toBe(workMode);
     }
+    await update(first.id, { workMode: null });
+    expect(await settingsOf(first.id)).not.toHaveProperty('workMode');
+    const savedDefaults = await client.call('config.get', {});
+    await Promise.all([
+      update(first.id, { model: 'next-model' }),
+      update(first.id, { effort: 'low' }),
+    ]);
+    expect(await settingsOf(first.id)).toMatchObject({ model: 'next-model', effort: 'low' });
+    const snapshot = await client.call('session.settings.get', { sessionId: first.id });
+    const updated = await update(first.id, { effort: 'high' }, snapshot.revision);
+    expect(updated).toMatchObject({ settings: { model: 'next-model', effort: 'high' } });
+    expect(updated.revision).not.toBe(snapshot.revision);
+    await expect(update(first.id, { model: 'stale-model' }, snapshot.revision)).rejects.toMatchObject({ kodaxCode: 'conflict' });
+    expect(await settingsOf(first.id)).toMatchObject({ model: 'next-model' });
+    expect(await settingsOf(second.id)).toMatchObject({ model: 'initial-model' });
+
+    expect(await modelsOfOneRun(client, first.id, requestedModels)).toEqual(new Set(['next-model']));
+    expect(await modelsOfOneRun(client, second.id, requestedModels)).toEqual(new Set(['initial-model']));
+    // Session settings never reach the saved defaults.
+    expect(await client.call('config.get', {})).toEqual(savedDefaults);
+
+    await client.call('config.update', { requestId: createRequestId(), patch: { ...initial, model: 'saved-model' } });
+    expect((await client.call('config.get', {})).config).toMatchObject({ model: 'saved-model' });
+    const { session: third } = await client.call('session.create', { requestId: createRequestId(), title: 'Uses defaults', projectRoot: root });
+    expect(await modelsOfOneRun(client, third.id, requestedModels)).toEqual(new Set(['saved-model']));
+    expect(await settingsOf(first.id)).toMatchObject({ model: 'next-model' });
   } finally {
-    await runtime.close();
+    await host.close();
     await awaitLatestCodingMemoryReviewDrain(5_000);
     clearRuntimeModelProviders();
     vi.unstubAllEnvs();
-    await rm(homeDir, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

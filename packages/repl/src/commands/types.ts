@@ -203,6 +203,12 @@ export interface CommandCallbacks {
   startReview?: KodaXProductClient['review']['start'];
   reviewAgentsLean?: KodaXProductClient['agents']['reviewLean'];
   exit: () => void | Promise<void>;
+  /**
+   * False when exiting should wait one more request: the user was just told
+   * that exiting stops the background work still running on a Host that ends
+   * with its clients.
+   */
+  confirmExit?: () => Promise<boolean>;
   /** Compaction supplies authoritative lineage; ordinary saves may omit it. */
   saveSession: (compactionLineage?: KodaXSessionLineage) => Promise<void>;
   /** FEATURE_298 T34 — Host-owned goal plane; unbound keeps the local lineage path. */
@@ -319,6 +325,11 @@ export interface CommandCallbacks {
    * Host manager so every client of the same Host sees the same work.
    */
   workflows?: WorkflowHostControl;
+  /** The Session's background work on the Host: listed, and stopped one item at a time or all at once. */
+  background?: {
+    list(): Promise<readonly import('../ui/client-plane.js').ClientBackgroundItem[]>;
+    stop(item?: import('../ui/client-plane.js').ClientBackgroundItem): Promise<number>;
+  };
   ui: UIContext;
 }
 

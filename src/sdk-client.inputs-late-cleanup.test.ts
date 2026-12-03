@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,17 +5,14 @@ import { expect, it, vi } from 'vitest';
 import { setKodaXDiagnosticSink, type KodaXDiagnostic } from '@kodax-ai/agent';
 import type { KodaXOptions, KodaXResult } from '@kodax-ai/coding';
 import { FileSessionStorage } from '@kodax-ai/repl';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
 const executor = vi.hoisted(() => ({ start: vi.fn() }));
 vi.mock('@kodax-ai/coding', async (original) => ({
   ...await original<typeof import('@kodax-ai/coding')>(), runManagedTask: executor.start,
 }));
 
-it('keeps an unconfirmed temporary task until its executor settles and reports late cleanup failure after Host close', async () => {
+it('keeps an unconfirmed temporary task until its executor settles and reports late cleanup failure after runtime close', async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-late-cleanup-'));
   const storage = new FileSessionStorage({ sessionsDir: path.join(homeDir, '.kodax', 'sessions') });
   let finish: ((result: KodaXResult) => void) | undefined;
@@ -27,28 +23,18 @@ it('keeps an unconfirmed temporary task until its executor settles and reports l
     options.abortSignal?.addEventListener('abort', () => { aborted = true; }, { once: true });
     return execution;
   });
-  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'late-executor' });
-  const paths = resolveRuntimeDaemonPaths(homeDir);
-  const lock = tryAcquireRuntimeDaemonLock(paths, {
-    runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-  });
-  if (!lock) throw new Error('Could not acquire isolated late-cleanup Host.');
-  const endpoint = process.platform === 'win32'
-    ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-late-cleanup-${randomUUID()}` }
-    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-  const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
+  const runtime = await createKodaXRuntime({ homeDir, defaultProvider: 'late-executor' });
   const diagnostics: KodaXDiagnostic[] = [];
   const restoreDiagnostics = setKodaXDiagnosticSink((diagnostic) => diagnostics.push(diagnostic));
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
   process.on('unhandledRejection', onUnhandled);
   try {
-    const session = await client.sessions.create({ projectPath: homeDir, temporary: true });
+    const session = await runtime.sessions.create({ title: '', projectPath: homeDir, temporary: true });
     await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-    const accepted = await client.inputs.submit({ sessionId: session.id, inputId: 'late-result', text: 'Finish when possible.' });
+    const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'late-result', text: 'Finish when possible.' });
     const result = runtime.runs.await(accepted.runId!);
-    await host.close();
+    await runtime.close();
     expect(aborted).toBe(true);
     await expect(result).resolves.toMatchObject({ phase: 'unknown' });
     expect((await storage.load(session.id))?.runtimeInfo?.temporary).toBe(true);
@@ -73,8 +59,6 @@ it('keeps an unconfirmed temporary task until its executor settles and reports l
     expect((await storage.load(session.id))?.runtimeInfo?.temporary).toBe(true);
   } finally {
     finish?.({ success: false, interrupted: true, lastText: '', messages: [], sessionId: 'fixture-cleanup' });
-    await client.disconnect();
-    await host.close();
     await runtime.close();
     process.off('unhandledRejection', onUnhandled);
     restoreDiagnostics();

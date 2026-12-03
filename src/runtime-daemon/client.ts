@@ -102,7 +102,7 @@ import type {
   McpServerToolList,
 } from '@kodax-ai/agent';
 import { emitKodaXDiagnostic, isAskUserUnanswered } from '@kodax-ai/agent';
-import { KODAX_VERSION } from '@kodax-ai/repl';
+import { KODAX_VERSION } from '@kodax-ai/repl/headless';
 import type {
   RuntimeDaemonMethod,
   RuntimeDaemonNotification,
@@ -751,6 +751,14 @@ export function createRuntimeDaemonClient(
       async delete(sessionId) {
         await request('session.delete', { sessionId });
       },
+      async stopBackground() {
+        throw new Error('Stopping background work needs a Host on protocol v2 (session.background.stop).');
+      },
+      schedules: {
+        async create() { throw new Error('Schedules need a Host on protocol v2 (schedule.create).'); },
+        async list() { throw new Error('Schedules need a Host on protocol v2 (schedule.list).'); },
+        async delete() { throw new Error('Schedules need a Host on protocol v2 (schedule.delete).'); },
+      },
       async cancel(input) {
         const capability = options.capabilities?.sessionCancellation;
         if (typeof capability !== 'object' || capability === null
@@ -1381,16 +1389,11 @@ export function createRuntimeDaemonClient(
       followup(sessionId, actorPath, objective, options) {
         const unavailable = actorControlPlaneError();
         if (unavailable) return Promise.reject(unavailable);
-        if (options?.resumeCheckpoint === true
-          && (runtimeCapabilities.actorCheckpointRecovery as { version?: number } | undefined)?.version !== 1) {
-          return Promise.reject(Object.assign(new Error('Actor checkpoint recovery requires an upgraded Host.'), { code: 'daemon_upgrade_required' }));
-        }
         assertRuntimeTransportSafe(options?.credential, 'agents.followup.credential');
         return request('agents.followup', {
           sessionId,
           actorPath,
           objective,
-          ...(options?.resumeCheckpoint === undefined ? {} : { resumeCheckpoint: options.resumeCheckpoint }),
           ...(options?.authorization === undefined ? {} : { authorization: options.authorization }),
           ...(options?.expectedRevision !== undefined
             ? { expectedRevision: options.expectedRevision }

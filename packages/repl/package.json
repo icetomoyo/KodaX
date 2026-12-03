@@ -18,6 +18,10 @@
     "./cli-resume": {
       "types": "./dist/cli-resume.d.ts",
       "import": "./dist/cli-resume.js"
+    },
+    "./headless": {
+      "types": "./dist/headless.d.ts",
+      "import": "./dist/headless.js"
     }
   },
   "scripts": {

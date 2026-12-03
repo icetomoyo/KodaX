@@ -2555,7 +2555,7 @@ Space 怎么迁、什么时候切换，由 Space 的线程自己定（§8 "客�
    - 另起一个 Agent 对着代码逐条核对了新指南。它查出的事实错误（如问题不会 30 分钟超时、`listProviderModels` 不发请求、渲染要 Chromium、沙箱只在 Windows 上配置）和示例代码问题（缺 import、未定义变量、顶层 `return`）已在英文、中文两份里改掉。
 8. 满足 §8 的条件后删除 v1。**状态**：删除线是 `v0.7.100`，由 FEATURE_314 做；前置项（`daemon` 命令和健康观测迁到 v2、`host.get` 报构建版本）见 FEATURE_314。2026-11-24：`host.get` 已报 `host.build`（`origin`、`fingerprint`）。启动器、健康探测和 `recovering-runtime-client` 还不能直接换成 v2：v2 之前的 Host 只答 v1，替换空闲的旧 Host 要在它上面调 v1 的 `runtime.daemon.inspect` 和停止。2026-11-24 用户确认：只为这类旧 Host 留一条最小的 v1 回退（查询和停止），到 `v0.7.100` 随 v1 一起删。2026-12-01：范围扩展为删除 v1 整层，拆成 M4 的票。
 
-### M4 Host 库与删除 v1 层（2026-12-01，ADR-094，未开始）
+### M4 Host 库与删除 v1 层（2026-12-01，ADR-094，迁移已完成，删除在 0.7.100）
 
 决策在 ADR-094，规格、票和验收标准在 [v0.7.100 的设计块](../features/v0.7.100.md)，这里只写它和前面各里程碑的关系。
 
@@ -2573,7 +2573,9 @@ Space 怎么迁、什么时候切换，由 Space 的线程自己定（§8 "客�
 
 顺序：前置 → FEATURE_321 和 FEATURE_314 的迁移阶段并行 → 删除。M4 不改 v2 的方法表和语义，Space 不需要为它适配；删除 v1 对 Space 的影响只有一项待确认，见 §12 第 14 条。
 
-### M5 会话唤醒（2026-12-02，FEATURE_323，未开始）
+### M5 会话唤醒（2026-12-02，FEATURE_323，已实现）
+
+2026-12-03：用户决定随协议 v2 一起发布；规格、决定和任务单 W1–W7 见 [v0.7.100](../features/v0.7.100.md#feature_323-session-wake-background-notifications-monitor-schedules-and-cross-session-messages)。
 
 目标是做到 Claude Code 那样：主 Agent 没事做时 Session 空闲、输入可用；后台 shell 结束、后台子 Agent 完成、Monitor 匹配到输出、定时任务到点、别的 Session 发来消息，都能让它自动开始下一轮，不需要用户输入。现状、各步验收、开工前要定的问题和参考实现写在 [FEATURE_LIST 的 FEATURE_323 段](../FEATURE_LIST.md#2026-12-02-feature_323-addition)，这里只写它和前面各里程碑的关系。
 

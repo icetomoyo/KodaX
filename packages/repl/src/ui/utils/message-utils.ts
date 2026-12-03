@@ -489,8 +489,9 @@ function extractHistorySeedsFromMessageWithoutTimestamp(
       // Actor results are synthetic transcript messages. A headless SDK host
       // (no uiHistory) must recover them at their transcript position instead of
       // losing them to the generic _synthetic skip below. Accept the old marker
-      // for persisted sessions created before Actor unification.
-      if (message._source === "agent-completed" || message._source === "task-completed") {
+      // for persisted sessions created before Actor unification. Session wakes
+      // (background results delivered after a turn) show the same way.
+      if (message._source === "agent-completed" || message._source === "task-completed" || message._source === "session-wake") {
         const completedText = extractTextContent(message.content).trim();
         return completedText ? [{ type: "task_completed", text: completedText }] : [];
       }

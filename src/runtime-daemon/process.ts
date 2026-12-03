@@ -35,6 +35,9 @@ import {
 import type { RuntimeDaemonClientTransport } from "./client.js";
 import {
   observeRuntimeDaemonHealth,
+  observeRuntimeDaemonHealthV1,
+  privateHostHoldsHomeMessage,
+  readLivePrivateHostOwner,
   runtimeDaemonEndpointFromState,
   type RuntimeDaemonHealthCheckOptions,
 } from "./lifecycle.js";
@@ -103,6 +106,17 @@ export interface RuntimeDaemonProcessLease {
   readonly probeInitialization?: unknown;
   close(): Promise<void>;
   shutdown(): Promise<void>;
+}
+
+/** A Host that runs and answered healthy, either found or started. */
+export interface RuntimeDaemonEnsuredProcess {
+  readonly paths: RuntimeDaemonPaths;
+  readonly endpoint: RuntimeDaemonEndpoint;
+  /** This call started the Host. */
+  readonly ownsHost: boolean;
+  readonly observation: RuntimeDaemonHealthObservation & {
+    readonly state: NonNullable<RuntimeDaemonHealthObservation["state"]>;
+  };
 }
 
 export interface RuntimeDaemonStartupExit {
@@ -320,6 +334,9 @@ export type RuntimeDaemonStartupFailureReason =
   | "cancelled"
   | "child_exit"
   | "identity_mismatch"
+  // A Host serving only the program that made it holds the home. Retrying
+  // waits for nothing: that program must close, or this client use another home.
+  | "home_private"
   | "timeout"
   | "unhealthy"
   // Security software removed a native image KodaX just wrote. Retrying
@@ -416,9 +433,34 @@ export async function waitForRuntimeDaemonOwnerExit(
   }
 }
 
-export async function acquireRuntimeDaemonProcessLease(
+/** Connects a v1 lease to the Host, starting one if none runs. Removed with v1. */
+export function acquireRuntimeDaemonProcessLease(
   options: RuntimeDaemonProcessLeaseOptions,
 ): Promise<RuntimeDaemonProcessLease> {
+  return admitRuntimeDaemonStartup(options, async (admitted) => {
+    const deadline = Date.now() + (admitted.startupTimeoutMs ?? 60_000);
+    const ensured = await ensureSerializedRuntimeDaemonProcess(admitted, observeRuntimeDaemonHealthV1);
+    return connectProcessLease(
+      ensured.paths, ensured.endpoint, ensured.ownsHost, admitted, deadline, ensured.observation.initialization,
+    );
+  });
+}
+
+/**
+ * Finds the healthy Host of the slot, or starts one. Startups in this process
+ * take turns per slot; `observe` is how each look at the slot is taken.
+ */
+export function ensureRuntimeDaemonProcess(
+  options: RuntimeDaemonProcessLeaseOptions,
+  observe: RuntimeDaemonHealthObserver = observeRuntimeDaemonHealth,
+): Promise<RuntimeDaemonEnsuredProcess> {
+  return admitRuntimeDaemonStartup(options, admitted => ensureSerializedRuntimeDaemonProcess(admitted, observe));
+}
+
+async function admitRuntimeDaemonStartup<T>(
+  options: RuntimeDaemonProcessLeaseOptions,
+  run: (admitted: RuntimeDaemonProcessLeaseOptions) => Promise<T>,
+): Promise<T> {
   if (options.startupSignal?.aborted) throw runtimeDaemonStartupCancelled();
   const configHome = path.resolve(options.configHome ?? path.join(options.homeDir ?? os.homedir(), '.kodax'));
   const paths = resolveRuntimeDaemonPathsFromConfigHome(configHome, options.profile ?? 'default');
@@ -447,9 +489,7 @@ export async function acquireRuntimeDaemonProcessLease(
     stopWaiting();
     if (options.startupSignal?.aborted) throw runtimeDaemonStartupCancelled();
     if (previous && (expired || Date.now() >= deadline)) throw runtimeDaemonStartupTimeout(paths);
-    return acquireSerializedRuntimeDaemonProcessLease({
-      ...options, startupTimeoutMs: Math.max(0, deadline - Date.now()),
-    });
+    return run({ ...options, startupTimeoutMs: Math.max(0, deadline - Date.now()) });
   });
   // A cancelled caller may stop waiting, but it cannot release the slot ahead
   // of an earlier admission or that admission's verified cleanup.
@@ -461,9 +501,10 @@ export async function acquireRuntimeDaemonProcessLease(
   return Promise.race([attempt, waiting]).finally(stopWaiting);
 }
 
-async function acquireSerializedRuntimeDaemonProcessLease(
+async function ensureSerializedRuntimeDaemonProcess(
   options: RuntimeDaemonProcessLeaseOptions,
-): Promise<RuntimeDaemonProcessLease> {
+  observe: RuntimeDaemonHealthObserver,
+): Promise<RuntimeDaemonEnsuredProcess> {
   const startupDeadline = Date.now() + (options.startupTimeoutMs ?? 60_000);
   if (
     options.orphanExitMs !== undefined
@@ -493,7 +534,7 @@ async function acquireSerializedRuntimeDaemonProcessLease(
   const reportProgress = createClientStartupProgressReporter(options.onStartupProgress);
   reportProgress({ stage: 'checking' });
   let initial = await raceRuntimeDaemonStartupStep(
-    observeRuntimeDaemonHealth(paths, options.healthCheck), options.startupSignal,
+    observe(paths, options.healthCheck), options.startupSignal,
   );
   let initialHealth = classifyRuntimeDaemonHealth(initial);
   // One failed probe is a weak basis for a permanent refusal: on a busy host a
@@ -509,7 +550,7 @@ async function acquireSerializedRuntimeDaemonProcessLease(
         delay(Math.max(0, Math.min(250, recheckDeadline - Date.now()))), options.startupSignal,
       );
       initial = await raceRuntimeDaemonStartupStep(
-        observeRuntimeDaemonHealth(paths, options.healthCheck), options.startupSignal,
+        observe(paths, options.healthCheck), options.startupSignal,
       );
       initialHealth = classifyRuntimeDaemonHealth(initial);
     }
@@ -529,7 +570,7 @@ async function acquireSerializedRuntimeDaemonProcessLease(
     await waitForRuntimeDaemonOwnerExit(owner, exitBudget, options.startupSignal);
     const remainingMs = startupDeadline - Date.now();
     if (remainingMs <= 0) throw runtimeDaemonStartupTimeout(paths);
-    return acquireSerializedRuntimeDaemonProcessLease({ ...options, startupTimeoutMs: remainingMs });
+    return ensureSerializedRuntimeDaemonProcess({ ...options, startupTimeoutMs: remainingMs }, observe);
   }
   if (initialHealth === "healthy" && initial.state) {
     if (Date.now() >= startupDeadline) throw runtimeDaemonStartupTimeout(paths);
@@ -541,15 +582,8 @@ async function acquireSerializedRuntimeDaemonProcessLease(
     const observation =
       initial.state.status === "ready"
         ? { ...initial, state: initial.state }
-        : await waitForReadyRuntimeDaemonOwner(paths, options, initial, undefined, startupDeadline);
-    return connectProcessLease(
-      paths,
-      runtimeDaemonEndpointFromState(observation.state),
-      false,
-      options,
-      startupDeadline,
-      observation.initialization,
-    );
+        : await waitForReadyRuntimeDaemonOwner(paths, options, initial, observe, startupDeadline);
+    return { paths, endpoint: runtimeDaemonEndpointFromState(observation.state), ownsHost: false, observation };
   }
   if (initialHealth === "unhealthy" || initialHealth === "mismatch") {
     const ownerPid = initial.state?.pid;
@@ -562,6 +596,7 @@ async function acquireSerializedRuntimeDaemonProcessLease(
     );
   }
 
+  throwIfPrivateHostHoldsHome(paths);
   if (Date.now() >= startupDeadline) throw runtimeDaemonStartupTimeout(paths);
   if (paths.profile !== RUNTIME_HOST_SLOT) {
     // A legacy slot is only attached to; a new Host always uses the canonical slot.
@@ -589,22 +624,14 @@ async function acquireSerializedRuntimeDaemonProcessLease(
       ownerBootstrapFile,
       startupProgressId: options.onStartupProgress === undefined ? undefined : randomUUID(),
     });
-    const observation = await waitForHealthyDaemonStartup(paths, options, child, undefined, startupDeadline);
+    const observation = await waitForHealthyDaemonStartup(paths, options, child, observe, startupDeadline);
     const ownsHost = observation.state.pid === child.pid;
     if (options.ownerBootstrap !== undefined && !ownsHost) {
       throw new Error(
         "Trusted daemon owner policy lost a concurrent startup race and was not applied. Retry after the current owner stops.",
       );
     }
-    const endpoint = runtimeDaemonEndpointFromState(observation.state);
-    return connectProcessLease(
-      paths,
-      endpoint,
-      ownsHost,
-      options,
-      startupDeadline,
-      observation.initialization,
-    );
+    return { paths, endpoint: runtimeDaemonEndpointFromState(observation.state), ownsHost, observation };
   } finally {
     if (ownerBootstrapFile !== undefined && existsSync(ownerBootstrapFile)) {
       unlinkSync(ownerBootstrapFile);
@@ -726,6 +753,8 @@ export async function waitForHealthyDaemonStartup(
           "identity_mismatch",
         );
       }
+      // A private Host that took the home after the check above leaves the child waiting for nothing.
+      throwIfPrivateHostHoldsHome(paths);
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) throw runtimeDaemonStartupTimeout(paths);
       await waitForStartupPoll(
@@ -886,6 +915,13 @@ async function waitForStartupPoll(
     return;
   }
   throw runtimeDaemonExitedEarly(paths, outcome, child);
+}
+
+function throwIfPrivateHostHoldsHome(paths: RuntimeDaemonPaths): void {
+  const owner = readLivePrivateHostOwner(paths);
+  if (owner !== undefined) {
+    throw new RuntimeDaemonStartupError(privateHostHoldsHomeMessage(paths.configHome, owner), 'home_private');
+  }
 }
 
 function hasCompetingStartupOwner(

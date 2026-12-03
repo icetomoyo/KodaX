@@ -1,142 +1,67 @@
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
-import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import {
-  resolveRuntimeDaemonPaths,
-  tryAcquireRuntimeDaemonLock,
-} from './runtime-daemon/state.js';
-
-it('starts a basic Product client on an old Host without requiring optional history features', async () => {
-  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-optional-history-'));
-  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true });
-  const paths = resolveRuntimeDaemonPaths(homeDir);
-  const lock = tryAcquireRuntimeDaemonLock(paths, { runtimeId: runtime.identity.runtimeId,
-    pid: process.pid, createdAt: runtime.identity.startedAt });
-  if (!lock) throw new Error('Expected isolated Host lock.');
-  const endpoint = process.platform === 'win32'
-    ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-optional-${randomUUID()}` }
-    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-  const capabilities = { ...runtime.capabilities };
-  delete capabilities.productHistoryTurnResolution;
-  delete capabilities.productHistoryLocation;
-  const host = await startRuntimeDaemonHost({ runtime: { ...runtime, capabilities }, paths, lock, endpoint });
-  try {
-    const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
-    try {
-      expect(await client.sessions.list()).toEqual([]);
-      expect(client.capabilities.supports('productHistoryTurnResolution', 2)).toBe(false);
-      await expect(client.sessions.resolveHistoryTurn('unused', { kind: 'latest' }))
-        .rejects.toMatchObject({ code: 'daemon_upgrade_required' });
-    } finally { await client.disconnect(); }
-    expect(await runtime.sessions.list()).toEqual([]);
-  } finally {
-    await host.close(); await runtime.close();
-    await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  }
-});
-
-it.each(['productClient', 'productHistoryBoundaries', 'productExecutionAuthorization', 'productExecutionAuthorization-v1'])('rejects an older Host without the required %s contract', async requested => {
-  const capability = requested.replace('-v1', '');
-  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-old-product-'));
-  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true });
-  const paths = resolveRuntimeDaemonPaths(homeDir);
-  const lock = tryAcquireRuntimeDaemonLock(paths, { runtimeId: runtime.identity.runtimeId,
-    pid: process.pid, createdAt: runtime.identity.startedAt });
-  if (!lock) throw new Error('Isolated old Host lock unavailable');
-  const endpoint = process.platform === 'win32'
-    ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-old-product-${randomUUID()}` }
-    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-  const capabilities = { ...runtime.capabilities };
-  if (requested.endsWith('-v1')) capabilities[capability] = { version: 1 };
-  else delete capabilities[capability];
-  const host = await startRuntimeDaemonHost({ runtime: { ...runtime, capabilities }, paths, lock, endpoint });
-  let unexpected: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
-  try {
-    await expect(connectKodaXClient({ homeDir, endpoint: endpoint.path,
-      ...(capability === 'productExecutionAuthorization' ? { authorizeExecution: async () => undefined } : {}),
-    }).then(client => {
-      unexpected = client;
-      return client;
-    })).rejects.toThrow(capability);
-    // Passive rejection leaves the existing owner and its data available.
-    expect(await runtime.sessions.list()).toEqual([]);
-  } finally {
-    await unexpected?.disconnect();
-    await host.close();
-    await runtime.close();
-    await rm(homeDir, { recursive: true, force: true });
-  }
-});
+import { createRequestId, type HostCallParams, type HostSessionView } from './host-protocol/host-client.js';
+import { createKodaXHost } from './kodax-host.js';
 
 it('reads actual Host sessions through the product SDK without owning their lifetime', async () => {
-  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-client-'));
-  const runtime = await createKodaXRuntime({ homeDir });
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kodax-client-')));
+  const host = await createKodaXHost({ home: path.join(root, 'home') });
   try {
-    const first = await runtime.sessions.create({ title: 'Fix login', surface: 'repl' });
-    await runtime.sessions.create({ title: 'Review parser', surface: 'sdk' });
-    const paths = resolveRuntimeDaemonPaths(homeDir);
-    const lock = tryAcquireRuntimeDaemonLock(paths, {
-      runtimeId: runtime.identity.runtimeId,
-      pid: process.pid,
-      createdAt: runtime.identity.startedAt,
-    });
-    if (!lock) throw new Error('Test Host could not acquire its isolated directory.');
-    const endpoint = process.platform === 'win32'
-      ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-client-${randomUUID()}` }
-      : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-    const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
+    const client = await host.connect({ client: { name: 'sessions-test', version: '1.0.0' } });
+    let firstId: string;
     try {
-      const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
+      const { session: first } = await client.call('session.create', {
+        requestId: createRequestId(), title: 'Fix login', surface: 'repl', projectRoot: root,
+      });
+      firstId = first.id;
+      await client.call('session.create', { requestId: createRequestId(), title: 'Review parser', surface: 'sdk', projectRoot: root });
+      const sessions = (await client.call('session.list', { surface: 'repl' })).items;
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0]).toMatchObject({ id: first.id, title: 'Fix login', surface: 'repl' });
+      expect((await client.call('session.get', { sessionId: first.id })).session).toMatchObject({ id: first.id, title: 'Fix login' });
+      // One Session policy controls both manual and automatic summaries;
+      // it must survive the settings read and the live view.
+      const update = (patch: HostCallParams<'session.settings.update'>['patch']) =>
+        client.call('session.settings.update', { requestId: createRequestId(), sessionId: first.id, patch });
+      expect((await update({ effort: 'high', compactionReasoning: { effort: 'low' } })).settings)
+        .toMatchObject({ effort: 'high', compactionReasoning: { effort: 'low' } });
+      expect((await client.call('session.settings.get', { sessionId: first.id })).settings).toMatchObject({
+        effort: 'high', compactionReasoning: { effort: 'low' },
+      });
+      const views: HostSessionView<'local'>[] = [];
+      const observation = await client.observeSession(first.id, { onView: (view) => { views.push(view); } });
       try {
-        const sessions = await client.sessions.list({ surface: 'repl' });
-        expect(sessions).toHaveLength(1);
-        expect(sessions[0]).toMatchObject({ id: first.id, title: 'Fix login', msgCount: 0 });
-        expect(await client.sessions.read(first.id)).toMatchObject({ id: first.id, title: 'Fix login' });
-        // One Session policy controls both manual and automatic summaries;
-        // it must survive the product SDK's read and live-view projections.
-        expect(await client.sessions.updateSettings(first.id, {
-          effort: 'high', compactionReasoning: { effort: 'low' },
-        })).toMatchObject({ effort: 'high', compactionReasoning: { effort: 'low' } });
-        expect(await client.sessions.getSettings(first.id)).toMatchObject({
-          effort: 'high', compactionReasoning: { effort: 'low' },
-        });
-        const views: import('@kodax-ai/coding/client-contract').ClientSessionView[] = [];
-        const observation = await client.sessions.observe(first.id, (view) => views.push(view));
-        try {
-          expect(views.at(-1)?.settings).toMatchObject({ compactionReasoning: { effort: 'low' } });
-          expect(await client.sessions.updateSettings(first.id, { compactionReasoning: false }))
-            .toMatchObject({ effort: 'high', compactionReasoning: false });
-          await expect.poll(() => views.at(-1)?.settings.compactionReasoning).toBe(false);
-          expect(await client.sessions.updateSettings(first.id, { compactionReasoning: null }))
-            .not.toHaveProperty('compactionReasoning');
-          await expect.poll(() => views.at(-1)?.settings.compactionReasoning).toBeUndefined();
-          expect(await client.sessions.getSettings(first.id)).toMatchObject({ effort: 'high' });
-        } finally {
-          observation.close();
-        }
-        // Returned data belongs to the caller; changing it must not change Host facts.
-        Object.assign(sessions[0], { title: 'Local display change' });
-        expect(await client.sessions.read(first.id)).toMatchObject({ title: 'Fix login' });
+        await expect.poll(() => views.at(-1)?.settings.compactionReasoning).toEqual({ effort: 'low' });
+        expect((await update({ compactionReasoning: false })).settings)
+          .toMatchObject({ effort: 'high', compactionReasoning: false });
+        await expect.poll(() => views.at(-1)?.settings.compactionReasoning).toBe(false);
+        expect((await update({ compactionReasoning: null })).settings).not.toHaveProperty('compactionReasoning');
+        // Cleared, the Session follows the Host again, which sets no summary reasoning of its own.
+        await expect.poll(() => views.at(-1)?.settings.compactionReasoning).toBeUndefined();
+        expect((await client.call('session.settings.get', { sessionId: first.id })).settings).toMatchObject({ effort: 'high' });
       } finally {
-        await client.disconnect();
+        observation.close();
       }
-      const reconnected = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
-      try {
-        expect(await reconnected.sessions.list()).toHaveLength(2);
-      } finally {
-        await reconnected.disconnect();
-      }
+      // Returned data belongs to the caller; changing it must not change Host facts.
+      Object.assign(sessions[0]!, { title: 'Local display change' });
+      expect((await client.call('session.get', { sessionId: first.id })).session).toMatchObject({ title: 'Fix login' });
     } finally {
-      await host.close();
+      await client.close();
+    }
+    // The Sessions outlive the client that created them.
+    const reconnected = await host.connect({ client: { name: 'sessions-test', version: '1.0.0' } });
+    try {
+      const ids = (await reconnected.call('session.list', {})).items.map(session => session.id);
+      expect(ids).toHaveLength(2);
+      expect(ids).toContain(firstId!);
+    } finally {
+      await reconnected.close();
     }
   } finally {
-    await runtime.close();
-    await rm(homeDir, { recursive: true, force: true });
+    await host.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

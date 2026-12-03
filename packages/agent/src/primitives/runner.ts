@@ -170,8 +170,8 @@ export interface RunOptions {
    * insert a compacted view before the next provider.stream invocation.
    *
    * **Trigger frequency**: every iteration of every Runner.run() call.
-   * - Iteration 0 fires BEFORE the first LLM call (covers idle-yield
-   *   resume / new user activation where the transcript already exceeds
+   * - Iteration 0 fires BEFORE the first LLM call (covers a wake turn
+   *   / new user activation where the transcript already exceeds
    *   threshold from accumulated prior turns).
    * - Iteration N (N≥1) fires after the previous iteration's tool_result
    *   was appended, same "before next LLM call" timing as the legacy
@@ -1554,8 +1554,8 @@ async function genericRun<TData>(
     // without transferring ownership (e.g. Generator post-C.1 calls
     // emit_handoff with no in-chain Evaluator, or Worker post-C.1 calls
     // emit_handoff with the Evaluator removed from chain). Return so the
-    // outer runWithIdleYield wrapper sees a clean run result and can
-    // inspect the snapshot (hasEmittedHandoff / pendingChildTaskCount).
+    // caller sees a clean run result and can inspect the snapshot
+    // (hasEmittedHandoff / pendingChildTaskCount).
     // A bare `break` would fall through to the MAX_TOOL_LOOP_ITERATIONS
     // throw at the end of genericRun — never correct here.
     // Extract any inline text the LLM put alongside the terminal tool call

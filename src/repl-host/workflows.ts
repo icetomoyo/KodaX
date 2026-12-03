@@ -87,22 +87,27 @@ function toManaged({ id, name, status, spawnedAgents, startedAt, endedAt, error,
 }
 
 /** What a summary in the view says changed; the same key twice means nothing to read. */
-const summaryKey = (summary: HostSummary): string =>
+export const summaryKey = (summary: HostSummary): string =>
   `${summary.status}|${summary.updatedAt ?? ''}|${summary.spawnedAgents}|${summary.stop?.state ?? ''}`;
 
 const isFinal = (snapshot: WorkflowProcessSnapshot): boolean =>
   snapshot.status !== 'running' && snapshot.status !== 'paused';
 
-export function createReplWorkflows(client: KodaXHostClient<'local'>, leases: ReplLeases): WorkflowHostControl {
-  async function get(runId: string, scope?: WorkflowSessionScope): Promise<WorkflowProcessSnapshot | undefined> {
-    const sessionId = sessionOf(scope);
-    try {
-      return toProcess(sessionId, (await client.call('workflow.get', { sessionId, workflowId: runId })).workflow);
-    } catch (error: unknown) {
-      if (error instanceof HostProtocolError && error.kodaxCode === 'not_found') return undefined;
-      throw error;
-    }
+/** Reads a Session's workflow in the REPL's process shape; `undefined` when the Host has no such workflow. */
+export async function readWorkflowProcess(
+  client: KodaXHostClient<'local'>, sessionId: string, workflowId: string,
+): Promise<WorkflowProcessSnapshot | undefined> {
+  try {
+    return toProcess(sessionId, (await client.call('workflow.get', { sessionId, workflowId })).workflow);
+  } catch (error: unknown) {
+    if (error instanceof HostProtocolError && error.kodaxCode === 'not_found') return undefined;
+    throw error;
   }
+}
+
+export function createReplWorkflows(client: KodaXHostClient<'local'>, leases: ReplLeases): WorkflowHostControl {
+  const get = (runId: string, scope?: WorkflowSessionScope): Promise<WorkflowProcessSnapshot | undefined> =>
+    readWorkflowProcess(client, sessionOf(scope), runId);
 
   /** Runs a pause or resume and reads a workflow that is not there to act on as `false`. */
   async function steer(method: 'workflow.pause' | 'workflow.resume', runId: string, scope?: WorkflowSessionScope): Promise<boolean> {

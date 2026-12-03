@@ -9,8 +9,10 @@ import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 import { createClassicPlaneDisplayDiffer } from '../packages/repl/src/interactive/classic-plane-display.js';
 import { clientViewToHistoryItems } from '../packages/repl/src/ui/client-plane.js';
-import { connectKodaXClient } from './sdk-client.js';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
+import { connectTestHost } from '../tests/repl-v2-host.js';
+import { createRequestId } from './host-protocol/host-client.js';
+import { createReplClientPlane } from './repl-host/plane.js';
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
 import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
@@ -74,8 +76,9 @@ it.each([
       ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-output-${randomUUID()}` }
       : { kind: 'unix' as const, path: path.join(homeDir, `host-${randomUUID()}.sock`) };
     const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-    const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
-    return { runtime, host, client };
+    const client = await connectTestHost(host, paths);
+    // The REPL's view adapter over v2: what the classic display draws from.
+    return { runtime, host, client, plane: createReplClientPlane(client, async () => undefined) };
   };
   let active = await startHost();
   let closeObservation: (() => void) | undefined;
@@ -83,25 +86,25 @@ it.each([
   let sessionId: string | undefined;
   let completed = false;
   try {
-    const session = await active.client.sessions.create({ projectPath: homeDir });
+    const { session } = await active.client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
     sessionId = session.id;
-    await active.client.sessions.updateSettings(session.id, { provider: 'output-owner-test', model: 'fixture',
-      permissionMode: 'full-access' });
+    await active.client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id,
+      patch: { provider: 'output-owner-test', model: 'fixture', permissionMode: 'full-access' } });
     const views: ClientSessionView[] = [];
     const writes: string[] = [];
     const display = createClassicPlaneDisplayDiffer(text => writes.push(text),
-      (id, options) => active.client.sessions.readItem(session.id, id, options));
+      (id, options) => active.plane.readItem(session.id, id, options));
     let printing = Promise.resolve();
-    const observe = async () => active.client.sessions.observe(session.id, view => {
+    const observe = async () => active.plane.observe(session.id, view => {
       views.push(view);
       printing = printing.then(() => display(view.items));
     });
-    closeObservation = (await observe()).close;
-    runId = (await active.client.inputs.submit({ sessionId: session.id, inputId: 'output-owner', text: 'Return the scripted report.' })).runId;
+    closeObservation = await observe();
+    runId = (await active.plane.submit({ sessionId: session.id, inputId: createRequestId(), text: 'Return the scripted report.' })).runId;
     await expect.poll(() => views.at(-1)?.items.find(item => item.type === 'assistant')?.text, { timeout: 15_000 }).toBe(continuation ? 'Report\n\n' : answer);
     const liveId = views.at(-1)!.items.find(item => item.type === 'assistant')!.id;
     release();
-    expect(await active.client.runs.await(runId!)).toMatchObject({ phase: 'completed' });
+    expect(await active.plane.awaitRun(session.id, runId!)).toMatchObject({ phase: 'completed' });
     completed = true;
     await expect.poll(() => views.at(-1)?.runs.find(run => run.runId === runId)?.phase).toBe('completed');
     const replies = views.at(-1)!.items.filter(item => item.type === 'assistant');
@@ -110,19 +113,19 @@ it.each([
     expect(replies[0]?.id).toBe(liveId);
     expect(new Set(replies.map(item => item.id)).size).toBe(expectedTexts.length);
     expect(clientViewToHistoryItems(views.at(-1)!.items).filter(item => item.type === 'assistant')).toHaveLength(expectedTexts.length);
-    for (const reply of replies) expect(await active.client.sessions.readItem(session.id, reply.id)).toMatchObject({ text: reply.text });
+    for (const reply of replies) expect(await active.plane.readItem(session.id, reply.id)).toMatchObject({ text: reply.text });
     await printing;
     expect(writes.filter(text => text.startsWith('assistant:')).map(text => text.slice('assistant:'.length)).join('')).toBe(answer);
     // Include the completed episode's background review in the restart baseline.
-    await expect.poll(async () => (await active.client.sessions.readLineage(session.id))?.entries
+    await expect.poll(async () => (await active.client.call('session.lineage.get', { sessionId: session.id, limit: 1_000 })).items
       .filter(entry => entry.type === 'memory_review_receipt').length, { timeout: 5_000 }).toBe(1);
     await awaitLatestCodingMemoryReviewDrain(5_000);
     expect(learningCalls).toBe(1);
     expect(answerCalls).toBe(continuation ? 2 : 1);
     const callsBeforeRestart = calls;
-    closeObservation(); await active.client.disconnect(); await active.host.close(); await active.runtime.close();
+    closeObservation(); await active.client.close(); await active.host.close(); await active.runtime.close();
     active = await startHost();
-    closeObservation = (await observe()).close;
+    closeObservation = await observe();
     await printing;
     expect(views.at(-1)!.items.filter(item => item.type === 'assistant').map(item => [item.id, item.text]))
       .toEqual(replies.map(item => [item.id, item.text]));
@@ -132,8 +135,8 @@ it.each([
     expect(calls).toBe(callsBeforeRestart);
   } finally {
     release(); closeObservation?.();
-    if (runId && sessionId && !completed) await active.client.sessions.cancel({ sessionId, expectedRunId: runId, requestId: 'cleanup' });
-    await active.client.disconnect(); await active.host.close(); await active.runtime.close();
+    if (runId && sessionId && !completed) await active.client.call('session.cancel', { requestId: createRequestId(), sessionId, ifRunId: runId });
+    await active.client.close(); await active.host.close(); await active.runtime.close();
     await awaitLatestCodingMemoryReviewDrain(5_000);
     registerCustomProviders([]); vi.unstubAllEnvs();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

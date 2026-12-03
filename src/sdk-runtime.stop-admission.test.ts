@@ -8,11 +8,6 @@ import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
 import { KodaXBaseProvider, registerModelProvider,
   type KodaXProviderConfig, type KodaXStreamResult } from '@kodax-ai/llm';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { createRuntimeDaemonDispatcher } from './runtime-daemon/server.js';
-import { createRuntimeDaemonRequest } from './runtime-daemon/protocol.js';
-import { createRuntimeDaemonClient } from './runtime-daemon/client.js';
-import { createRuntimeDaemonSocketServer, createRuntimeDaemonSocketClientTransport,
-  defaultRuntimeDaemonEndpoint } from './runtime-daemon/transport.js';
 
 async function fixture(sharedDaemonHost: boolean) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-stop-admission-'));
@@ -57,7 +52,8 @@ async function fixture(sharedDaemonHost: boolean) {
     },
     async hold() {
       await mkdir(path.dirname(lock), { recursive: true });
-      await writeFile(lock, `${process.pid} stop-admission-test\n`, { flag: 'wx' });
+      // A save of the running Run may hold the lock for a moment; take it once that save ends.
+      await vi.waitFor(() => writeFile(lock, `${process.pid} stop-admission-test\n`, { flag: 'wx' }), { timeout: 5_000, interval: 20 });
     },
     async unlock() { await rm(lock, { force: true }); },
     async close() {
@@ -191,29 +187,6 @@ it.each(['hydrated', 'persisted-only'] as const)('rejects another live owner for
   }
 });
 
-it('preserves shared daemon profile and run-control scope checks with a real locked Run', async () => {
-  const f = await fixture(true);
-  const wrongProfile = createRuntimeDaemonDispatcher({ role: 'owner', runtime: f.runtime });
-  const observer = createRuntimeDaemonDispatcher({ role: 'owner', runtime: f.runtime, grantedScopes: ['session:observe'] });
-  const control = createRuntimeDaemonDispatcher({ role: 'owner', runtime: f.runtime });
-  try {
-    await f.hold();
-    await expect(wrongProfile.handle(createRuntimeDaemonRequest('wrong-profile', 'initialize', { profile: 'partner' })))
-      .resolves.toMatchObject({ kind: 'error', error: { code: 'conflict' } });
-    await observer.handle(createRuntimeDaemonRequest('observer-init', 'initialize', { profile: 'default' }));
-    await expect(observer.handle(createRuntimeDaemonRequest('observer-stop', 'run.abort', { runId: f.run.runId })))
-      .resolves.toMatchObject({ kind: 'error', error: { code: 'unauthorized' } });
-    await expect(observer.handle(createRuntimeDaemonRequest('observer-session-stop', 'session.cancel', {
-      sessionId: f.session.id, expectedRunId: f.run.runId, requestId: 'wrong-scope',
-    }))).resolves.toMatchObject({ kind: 'error', error: { code: 'unauthorized' } });
-    expect(f.signal()?.aborted).toBe(false);
-    await control.handle(createRuntimeDaemonRequest('control-init', 'initialize', { profile: 'default' }));
-    await expect(control.handle(createRuntimeDaemonRequest('control-stop', 'run.abort', { runId: f.run.runId })))
-      .resolves.toMatchObject({ kind: 'response', result: { accepted: true, state: 'unknown' } });
-    expect(f.signal()?.aborted).toBe(true);
-  } finally { wrongProfile.close(); observer.close(); control.close(); await f.close(); }
-});
-
 it('atomically stops a bound Session frontier under a write lock without consuming later Runs', async () => {
   const f = await fixture(true);
   try {
@@ -266,38 +239,12 @@ it('keeps a partially delivered Stop fenced when an older successful request is 
   } finally { if (controlLock) await rm(controlLock, { force: true }); await f.close(); }
 });
 
-it('transports Session Stop binding failures and receipts through the real shared dispatcher', async () => {
+it('accepts locked Session Stop and replays its frontier after Runtime restart', async () => {
   const f = await fixture(true);
-  const dispatcher = createRuntimeDaemonDispatcher({ role: 'owner', runtime: f.runtime });
-  try {
-    await dispatcher.handle(createRuntimeDaemonRequest('init-session-stop', 'initialize', { profile: 'default' }));
-    await f.hold();
-    const input = { sessionId: f.session.id, expectedRunId: f.run.runId, requestId: 'daemon-stop' };
-    await expect(dispatcher.handle(createRuntimeDaemonRequest('wrong-session-stop', 'session.cancel', {
-      ...input, sessionId: 'not-this-session',
-    }))).resolves.toMatchObject({ kind: 'error', error: { code: 'conflict', data: { denialSource: 'session_binding' } } });
-    await expect(dispatcher.handle(createRuntimeDaemonRequest('session-stop', 'session.cancel', input)))
-      .resolves.toMatchObject({ kind: 'response', result: { requestId: input.requestId,
-        receipts: [expect.objectContaining({ runId: f.run.runId, accepted: true })] } });
-    expect(f.signal()?.aborted).toBe(true);
-  } finally { dispatcher.close(); await f.close(); }
-});
-
-it('accepts locked Session Stop over a real socket and replays its frontier after Runtime restart', async () => {
-  const f = await fixture(true);
-  const server = await createRuntimeDaemonSocketServer({
-    endpoint: defaultRuntimeDaemonEndpoint('stop-integration', f.root),
-    createDispatcher: (notify, disconnect) => createRuntimeDaemonDispatcher({ role: 'owner', runtime: f.runtime, notify, disconnect }),
-  });
-  const transport = await createRuntimeDaemonSocketClientTransport(server.endpoint);
-  const initialized = await transport.request('initialize', { profile: 'default' }) as {
-    identity: typeof f.runtime.identity; capabilities: Readonly<Record<string, unknown>>;
-  };
-  const client = createRuntimeDaemonClient({ ...initialized, transport });
   const input = { sessionId: f.session.id, expectedRunId: f.run.runId, requestId: 'restart-replay' };
   try {
     await f.hold();
-    const receipt = await client.sessions.cancel(input);
+    const receipt = await f.runtime.sessions.cancel(input);
     expect(receipt.receipts[0]).toMatchObject({ runId: f.run.runId, accepted: true });
     expect(f.signal()?.aborted).toBe(true);
     await f.unlock();
@@ -308,12 +255,10 @@ it('accepts locked Session Stop over a real socket and replays its frontier afte
       mode: 'managed_task', options: { model: 'stop-test', lsp: false } });
     await next.started;
     await f.hold();
-    await expect(client.sessions.cancel(input)).resolves.toMatchObject({ frontier: receipt.frontier,
+    await expect(f.runtime.sessions.cancel(input)).resolves.toMatchObject({ frontier: receipt.frontier,
       receipts: [expect.objectContaining({ runId: f.run.runId, accepted: false, outcome: 'interrupted' })] });
-    await expect(client.sessions.cancel({ ...input, requestId: 'unaccepted-after-settlement' }))
-      .rejects.toMatchObject({ code: 'conflict', data: {
-        denialSource: 'stale_run', retryable: false, operation: 'sessions.cancel',
-      } });
+    await expect(f.runtime.sessions.cancel({ ...input, requestId: 'unaccepted-after-settlement' }))
+      .rejects.toMatchObject({ code: 'conflict', denialSource: 'stale_run' });
     expect(f.signal()?.aborted).toBe(false);
     await f.unlock();
     next.release();
@@ -327,5 +272,5 @@ it('accepts locked Session Stop over a real socket and replays its frontier afte
       await expect(restarted.sessions.cancel({ ...input, expectedRunId: 'another-run' }))
         .rejects.toMatchObject({ code: 'conflict', denialSource: 'session_binding' });
     } finally { await f.unlock(); await restarted.close(); }
-  } finally { await client.close(); await server.close(); await f.close(); }
+  } finally { await f.close(); }
 });

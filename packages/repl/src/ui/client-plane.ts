@@ -56,12 +56,33 @@ function outcomeError(outcome: ClientRoundOutcome & { readonly error: string }):
   return outcome.failureDetail?.historyRejected === true ? Object.assign(error, { historyRejected: true }) : error;
 }
 
+/** One piece of a Session's background work, which a Stop of its turn leaves running. */
+export interface ClientBackgroundItem {
+  /** The shell command's id, or the child Agent's path. */
+  readonly id: string;
+  readonly kind: 'shell' | 'monitor' | 'agent';
+  /** The command, or the Agent's task. */
+  readonly label: string;
+  /** Epoch milliseconds, when known. */
+  readonly startedAt?: number;
+  /** Where a shell command writes its output. */
+  readonly outputFile?: string;
+  /** The Agent's turn in progress; stopping names it so a late stop leaves a later turn alone. */
+  readonly turnId?: string;
+}
+
 export interface InkClientPlane {
   openSide?(sessionId: string): Promise<import("@kodax-ai/coding/client-contract").ClientSession>;
   /** Remove a Session the Host owns; an active Run must be stopped first. */
   delete?(sessionId: string): Promise<void>;
   executeTool(input: ClientToolInvocationInput): Promise<{ readonly runId: string; readonly sessionId: string }>;
   cancelSession(input: ClientSessionCancelInput): Promise<ClientSessionCancelReceipt>;
+  /** Child Agents of the Session still at work; the view lists its background shell commands. */
+  listBackgroundAgents?(sessionId: string): Promise<readonly ClientBackgroundItem[]>;
+  /** Stops one item, or all of the Session's background work; resolves with how many were asked to stop. */
+  stopBackground?(sessionId: string, item?: ClientBackgroundItem): Promise<number>;
+  /** True when the Host ends once its clients leave, which ends the background work with it. */
+  hostEndsWithClients?(): boolean;
   /** Configure the Host-owned Session before starting or changing a round. */
   updateSettings?(sessionId: string, patch: ClientSessionSettingsPatch): Promise<void>;
   /** Persist client-only command feedback without submitting model input. */
@@ -141,6 +162,21 @@ export async function readClientPlaneItemText(
  * turn has no reply yet. A view may hold only the tail of a long reply, so the
  * rest is read from the Host.
  */
+/** The Session's background work: shell commands from its view, then its child Agents at work. */
+export async function listBackgroundWork(
+  plane: Pick<InkClientPlane, 'listBackgroundAgents'>,
+  sessionId: string,
+  view: ClientSessionView | null | undefined,
+): Promise<readonly ClientBackgroundItem[]> {
+  const shells = view?.session.id === sessionId ? view.backgroundShells ?? [] : [];
+  return [
+    ...shells.map(({ id, command, startedAt, outputFile, monitor }) => ({
+      id, kind: monitor ? 'monitor' as const : 'shell' as const, label: command, startedAt, outputFile,
+    })),
+    ...(await plane.listBackgroundAgents?.(sessionId) ?? []),
+  ];
+}
+
 export async function readLastAssistantReply(
   plane: Pick<InkClientPlane, 'readItem'>,
   view: ClientSessionView,

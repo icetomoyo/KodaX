@@ -36,10 +36,9 @@
 |---|---:|---|---|
 | Completed | 72 | `320, 318, 307, 317, 311, 310, 308, 306, 305, 304, 303, 302, 301, 299, 297, 295, 296, 294, 293, 292, 291, 290, 289, 286, 284, 281, 277, 276, 263, 275, 274, 273, 272, 271, 270, 266, 269, 268, 267, 260, 261, 259, 258, 253, 254, 255, 256, 257, 228, 251, 252, 250, 248, 249, 247, 246, 245, 243, 242, 241, 233, 240, 239, 224, 221, 174, 211, 237, 229, 230, 234, 236` | `299` shipped in beta.9 and is extended by the rc.1 trusted-text authority unification; `297` is implemented and Issue 326 is stabilized through v0.7.96; `295` and `296` shipped in alpha.1. npm publication remains manual. |
 | InProgress | 2 | `298, 225` | `298`: cross-platform/manual release verification pending. `225` remains the bounded cleanup. |
-| Planned, SDK v2 | 5 | `312, 313, 316, 319, 321` | `312`, `313` and `316` are implemented on `KodaX-next-dev`, unreleased; they ship with the SDK v2 work. `319` starts after the v2 protocol work settles. `321` (Host library with memory and stdio transports, ADR-094) ships in the release that ships protocol v2, by owner decision 2026-12-01, so that release waits for it; design in [v0.7.100](features/v0.7.100.md). `313`, including its stall limit, is built wholly on `KodaX-next-dev`; mainline adds nothing. |
+| Planned, SDK v2 | 6 | `312, 313, 316, 319, 321, 323` | `312`, `313`, `316`, `321` and `323` are implemented on `KodaX-next-dev`, unreleased; they ship with the SDK v2 work. `319` starts after the v2 protocol work settles. `321` (Host library with memory and stdio transports, ADR-094) ships in the release that ships protocol v2, by owner decision 2026-12-01, so that release waits for it; design in [v0.7.100](features/v0.7.100.md). `313`, including its stall limit, is built wholly on `KodaX-next-dev`; mainline adds nothing. `323` (Session wake: one Host wake entry for background shells, child Agents, Monitor, schedules and cross-Session messages; absorbs `279`) ships in the same release by owner decision 2026-12-02; spec and tickets in [v0.7.100](features/v0.7.100.md#feature_323-session-wake-background-notifications-monitor-schedules-and-cross-session-messages). |
 | Planned, 0.7.99 | 1 | `300` | Consolidate ordinary Git execution in coding; preserve specialized executors and share only the macOS platform check across layers. |
 | Planned, 0.7.100 | 1 | `314` | Remove Host protocol v1 as a layer (or in `v0.8.0` if that comes first); v2 handlers move onto the engine domain by domain and the launcher moves to v2 first. `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build. Design: [v0.7.100](features/v0.7.100.md), ADR-094. |
-| Planned, after F314 | 1 | `323` | Session wake: one Host wake entry for background shells, child Agents, Monitor, schedules and cross-Session messages (absorbs `279`); starts after F314. |
 | Planned, after v1 removal | 1 | `322` | Host package and engine file split; starts when v1 is deleted and `KodaX-next-dev` has merged into mainline. |
 | Planned, on demand | 1 | `315` | AG-UI adapter in front of the v2 Host; starts when a real AG-UI client needs it. |
 | Planned, 0.8.x | 10 | `278, 282, 283, 285, 280, 309, 287, 288, 265, 105` | `v0.8.10` -> `v0.8.11` -> `v0.8.13` -> `v0.8.14` -> `v0.8.15` -> `v0.8.20` -> `v0.8.25` |
@@ -2733,18 +2732,18 @@ fixed GitHub binary archive sidecar omission before tagging.
 |---|---|---|---|---|---|
 | `312` | Stable Product History Identity | SDK / Session History | High | SDK v2 | [Addition](#2026-11-21-feature_312-addition) — Implemented on `KodaX-next-dev` 2026-11-21, unreleased |
 | `313` | Queryable Session Recovery State | SDK / Runtime Recovery | High | SDK v2 | [Addition](#2026-11-21-feature_313-addition) — Implemented on `KodaX-next-dev` 2026-11-21, unreleased; built wholly there |
-| `314` | Host Protocol v1 Removal | SDK / Host Protocol | High | `v0.7.100` | [v0.7.100](features/v0.7.100.md#feature_314-host-protocol-v1-removal) and [Addition](#2026-11-22-feature_314-addition) — Planned; scope extended 2026-12-01 to the v1 layer (ADR-094); `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build |
-| `321` | Host Library with Memory and Stdio Transports | SDK / Host | High | SDK v2 | [v0.7.100](features/v0.7.100.md#feature_321-host-library-with-memory-and-stdio-transports) — Planned; ships in the release that ships protocol v2 (owner decision 2026-12-01, ADR-094) |
+| `314` | Host Protocol v1 Removal | SDK / Host Protocol | High | `v0.7.100` | [v0.7.100](features/v0.7.100.md#feature_314-host-protocol-v1-removal) and [Addition](#2026-11-22-feature_314-addition) — Migration T01–T14 implemented on `KodaX-next-dev` 2026-12-02, unreleased; T15 (delete v1) in 0.7.100; scope extended 2026-12-01 to the v1 layer (ADR-094); `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build |
+| `321` | Host Library with Memory and Stdio Transports | SDK / Host | High | SDK v2 | [v0.7.100](features/v0.7.100.md#feature_321-host-library-with-memory-and-stdio-transports) — Implemented on `KodaX-next-dev` 2026-12-02, unreleased; ships in the release that ships protocol v2 (owner decision 2026-12-01, ADR-094) |
 | `322` | Host Package and Engine File Split | Internal / Refactor | Medium | After v1 removal | [Addition](#2026-12-01-feature_322-addition) — Planned; waits for the v1 deletion and the merge of `KodaX-next-dev` into mainline (ADR-094) |
 | `315` | AG-UI Adapter for the v2 Host | SDK / Host Protocol | Medium | On demand | [Addition](#2026-11-23-feature_315-addition) — Planned; waits for a real AG-UI client |
 | `316` | Prompt Cache Warming | LLM Cost / Runtime | High | SDK v2 | [Addition](#2026-11-23-feature_316-addition) — Implemented on `KodaX-next-dev` 2026-11-23, unreleased |
-| `323` | Session Wake, Background Notifications, Monitor, Schedules and Cross-Session Messages | SDK / Host + Agent Collaboration | High | After F314 | [Addition](#2026-12-02-feature_323-addition) — Planned; starts after FEATURE_314; absorbs FEATURE_279 |
+| `323` | Session Wake, Background Notifications, Monitor, Schedules and Cross-Session Messages | SDK / Host + Agent Collaboration | High | SDK v2 | [v0.7.100](features/v0.7.100.md#feature_323-session-wake-background-notifications-monitor-schedules-and-cross-session-messages) and [Addition](#2026-12-02-feature_323-addition) — Implemented on `KodaX-next-dev` 2026-12-03, unreleased, manual checklist pending; ships with protocol v2 (owner decision 2026-12-02); absorbs FEATURE_279 |
 | `319` | MCP Tool Call Progress | MCP / Host Protocol | Medium | After SDK v2 | [Addition](#2026-11-25-feature_319-addition) — Planned; starts after the v2 protocol work on `KodaX-next-dev` settles |
 | `300` | Git Execution Consolidation with Shared macOS Preflight | Refactor | Medium | `v0.7.99` | [v0.7.99](features/v0.7.99.md#feature_300-git-execution-consolidation-with-shared-macos-preflight) — Planned; design only |
 | `287` | Advisor Mode Virtual Provider | Enhancement / LLM Provider + Session Quality | High | `v0.8.13` | [v0.8.13](features/v0.8.13.md#feature_287-advisor-mode-virtual-provider) |
 | `288` | CLI-Space Daemon Profile Alignment | Enhancement / Runtime + Multi-Client UX | High | `v0.8.14` | [v0.8.14](features/v0.8.14.md#feature_288-cli-space-daemon-profile-alignment) |
 | `278` | Durable AskUser History Projection + Compact SDK/REPL Visualization | Enhancement / SDK + Session UX | High | `v0.8.10` | [v0.8.10](features/v0.8.10.md#feature_278-durable-askuser-history-projection--compact-sdkrepl-visualization) |
-| `279` | Same-Runtime Root Task Messaging + Durable Safe-Boundary Inbox | Enhancement / Runtime + Agent Collaboration | High | Absorbed | [v0.8.10](features/v0.8.10.md#feature_279-same-runtime-root-task-messaging--durable-safe-boundary-inbox) — absorbed into FEATURE_323 as its cross-Session phase (2026-12-02) |
+| `279` | ~~Same-Runtime Root Task Messaging + Durable Safe-Boundary Inbox~~ | Enhancement / Runtime + Agent Collaboration | High | Absorbed | [v0.8.10](features/v0.8.10.md#feature_279-same-runtime-root-task-messaging--durable-safe-boundary-inbox) — absorbed into FEATURE_323 as its cross-Session phase (2026-12-02) |
 | `282` | Bounded Active Query Recovery + Durable Physical-Capacity Emergency Compaction | Core / Context Management + Reliability | Critical | `v0.8.10` | [v0.8.10](features/v0.8.10.md#feature_282-bounded-active-query-recovery--durable-physical-capacity-emergency-compaction) |
 | `283` | Local Hybrid Session History Retrieval + Builtin Adaptive LLM Rerank | Enhancement / Session Retrieval + LLM | High | `v0.8.10` | [v0.8.10](features/v0.8.10.md#feature_283-local-hybrid-session-history-retrieval--builtin-adaptive-llm-rerank) |
 | `285` | Capability-Aware Auto Classifier Model Selection | Enhancement / LLM Provider + Auto Permission Reliability | High | `v0.8.10` | [v0.8.10](features/v0.8.10.md#feature_285-capability-aware-auto-classifier-model-selection) |
@@ -2763,12 +2762,16 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 ## 2026-12-02 FEATURE_323 Addition
 
-- Status: Planned, no version. Owner decision (2026-12-02): it starts on
-  `KodaX-next-dev` after FEATURE_314 has moved the v2 handlers off the v1
-  dispatcher, so the engine code is not written twice; it does not hold the
-  v2 release. Its Host methods and events are additive to the v2 contract.
-  Tickets are written when it starts. Place in the next-dev plan: M5 of
-  [the SDK v2 plan](designs/sdk-v2-remote-runtime-plan.md#m5-会话唤醒2026-12-02feature_323未开始),
+- Status: Planned. Owner decision (2026-12-02, revised the same day): it
+  ships in the release that ships protocol v2, so that release waits for
+  it. Its Host methods and events are additive to the v2 contract. Spec,
+  the owner's decisions (Stop keeps background work and holds its wakes
+  until the user's next input; no-Host `spawn_agent` waits in the tool;
+  automatic wakes capped at 20; wakes needing a client lease wait for that
+  client) and tickets W1–W7:
+  [v0.7.100](features/v0.7.100.md#feature_323-session-wake-background-notifications-monitor-schedules-and-cross-session-messages).
+  Place in the next-dev plan: M5 of
+  [the SDK v2 plan](designs/sdk-v2-remote-runtime-plan.md#m5-会话唤醒2026-12-02feature_323已实现),
   which also lists the constraints it puts on M4 now.
 - Absorbs FEATURE_279 as its cross-Session phase. F279's design in
   [v0.8.10](features/v0.8.10.md#feature_279-same-runtime-root-task-messaging--durable-safe-boundary-inbox)
@@ -2826,15 +2829,16 @@ fixed GitHub binary archive sidecar omission before tagging.
   - The in-process `runKodaX` family has no Host to wake it. Once idle-yield
     is gone, decide whether it waits for its children before returning or
     does not offer background children.
-  - Client-initiated starts stay outside the wake entry: v2
-    `actor.followup` with `resumeCheckpoint` (F314 T14) resumes an Actor
-    turn after the Host died. It never opens a turn: `resumeCheckpointTurn`
-    (`packages/agent/src/actors/controller.ts`) only continues the Actor's
-    current unfinished turn and refuses, in the same `mutate` that launches,
-    when that turn already has an executor. The invariant is one executor
-    per Actor turn (Actor turns run beside the root Run by design), so a
-    wake through the input queue does not intersect it. F314 T14 pins it
-    with a test (agreed with the F314 session 2026-12-02). Spec check: a
+  - Client-initiated starts stay outside the wake entry. Client resume of
+    an Actor checkpoint is gone (ADR-095, F314 T14, 2026-12-02): after a
+    Host restart a client-started Actor turn ends `interrupted`, and only
+    `run.recover` resumes the children of the Run it restarts. No pinning
+    test is needed for this feature. `resumeCheckpointTurn`
+    (`packages/agent/src/actors/controller.ts`) still only continues the
+    Actor's current unfinished turn and refuses, in the same `mutate` that
+    launches, when that turn already has an executor. The invariant is one
+    executor per Actor turn (Actor turns run beside the root Run by
+    design), so a wake through the input queue does not intersect it. Spec check: a
     wake that starts a new root turn while an older root turn still holds a
     checkpoint.
   - Loops between producers: two Sessions replying to each other, a Monitor

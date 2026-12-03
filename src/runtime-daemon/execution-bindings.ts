@@ -1,11 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import type { RuntimeExecutionAuthorization, RuntimeExecutionBindingRequest } from '../client-host-authorization.js';
-import { createRuntimeDaemonNotification, type RuntimeDaemonNotification } from './protocol.js';
 
 type ResolvedAuthorization = Omit<RuntimeExecutionAuthorization, 'binding'>;
 
+/** Asks the Main that holds an execution binding to resolve one. A v1 call, sent as v1 names it. */
+export interface ExecutionResolveCall {
+  readonly method: 'execution.resolve';
+  readonly params: { readonly requestId: string; readonly leaseId: string; readonly request: RuntimeExecutionBindingRequest };
+}
+
 /** One principal's transient reverse channel. No authority survives its owning Main. */
-export function createExecutionBindingChannel(notify: () => ((event: RuntimeDaemonNotification) => void) | undefined,
+export function createExecutionBindingChannel(notify: () => ((call: ExecutionResolveCall) => void) | undefined,
   timeoutMs: number) {
   const leases = new Set<string>();
   let generation = 0;
@@ -49,7 +54,7 @@ export function createExecutionBindingChannel(notify: () => ((event: RuntimeDaem
         pending.set(requestId, { leaseId, resolve, reject, dispose() { clearTimeout(timer); signal?.removeEventListener('abort', abort); } });
         signal?.addEventListener('abort', abort, { once: true });
         if (signal?.aborted) { abort(); return; }
-        try { send(createRuntimeDaemonNotification('execution.resolve', { requestId, leaseId, request: structuredClone(request) })); }
+        try { send({ method: 'execution.resolve', params: { requestId, leaseId, request: structuredClone(request) } }); }
         catch (error: unknown) { fail(unavailable(`Execution binding transport failed (${error instanceof Error ? error.name : 'unknown'}).`)); }
       });
     },

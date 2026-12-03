@@ -104,6 +104,17 @@ Host owner 实际销毁视图服务时，先停止新的读取、刷新和监听
 
 启动历史进程恢复由取得独占 Owner 和 Session 存储所有权的共享 Host 在就绪前执行；连接客户端不重复扫描。退出收尾仅处理本进程精确注册的子进程，保留 Job、supervisor、实际退出及持久化清理结果的验证。私有 embedded Runtime 和被动 connect 不执行共享 Host 的全局恢复。预检对已认领且验证过 admission 的 Actor 使用现场控制器，其余读取规范 Actor 元数据；仍覆盖全部 admitted、未归档 Session，保留并发写入、文件身份和 Owner 检查，忙时持久化不妨碍读取现场状态。恢复列表索引不构成空闲证明。
 
+### 自己的 Host（v2，未发布）
+
+应用独占 Agent 时运行只服务自己的 Host（ADR-094）。它就是 `kodax host serve` 的 Host，v2 契约全部适用；下面只列不同之处。用法见 [A Host of your own](../public_docs/sdk/host-client.md#a-host-of-your-own)。
+
+- **入口**：进程内用 `/runtime` 的 `createKodaXHost({ home })`，再 `host.connect({ client })` 得到 `KodaXHostClient<'local'>`；子进程用 `/client` 的 `spawnKodaXHostClient({ home, client })`，它启动 `kodax host serve --stdio`。两者的连接都是 `owner`，不需要凭据。
+- **home**：数据根本身，必须是绝对路径。运行期间锁住这个数据根：别的 Host、CLI、启动器立即失败（`home_private`），错误给出持有者的应用名（锁记录的 `privateTo`）。不开 socket，不写 token，不起 A2A 或网络监听。
+- **进程内的共享**：一个进程一个 Host，第二个 `createKodaXHost` 被拒绝并给出正在使用的 home。运行期间数据根是进程级的（`setAgentConfigHome`），home 的 `config.json` 设置的 `KODAX_*` 写进 `process.env`，提供商与工具注册表、LSP、Windows 进程辅助程序全进程共用。Host 在嵌入方的诊断接收器之上叠加一个接收器，两边都收到诊断，Host 另写自己 home 下的日志。
+- **边界**：Host 不结束进程，不装信号处理器，不写 stdout/stderr。`close()` 在有上限的时间里让 Run 收尾，结束客户端，只结束本 home 下自己启动的子进程，然后放开 home；`closed` 在 Host 结束时落定（含 `host.stop`），之后可再创建。导入 `/runtime` 不加载 Ink/React。
+- **子进程**：`--stdio` 下 stdout 只有帧，其他输出改到 stderr；stdin 结束即 Host 收尾退出。首次握手最长 60 秒，超时以 `unavailable` 失败并引用子进程 stderr。子进程退出后客户端在同一 home 重启并按普通断线恢复；只有子进程曾经成功服务过才重试。Windows 上子进程与父进程共用控制台（不 `detached`），Ctrl+C 会一起停掉它，客户端随后重启；其他平台子进程在自己的进程组里。
+- **stdio 绑定**：每行一个 JSON-RPC 帧，没有关闭码，stdout 结束即断开；消息格式错误时 Host 回一条 `id: null` 的失败，连接继续；超过 8 MiB 的行得到一条 `limit_exceeded`（`reason: invalid_frame`）后断开。`--stdio` 拒绝 `--orphan-exit-ms` 和 `--sessions-dir`。规则见 [协议参考：The stdio binding](../public_docs/sdk/host-protocol-reference.md#the-stdio-binding)。
+
 `sessions.list()` 按 `lastMessageAt`（最近真实用户/助手对话消息时间）倒序，缺失时用 `createdAt`，再按创建时间及 ID 倒序稳定排序。`ClientSession` / `ClientSessionSummary` 提供可选 `lastMessageAt`；读取、标题/设置/Actor 保存、合成唤醒和历史压缩不产生新对话时间，历史复制沿用来源时间。时间只用于列表展示，不定义跨 Session 的事件顺序。旧记录只在有可靠消息时间时补充该事实，缺失时回退创建时间，不用文件 mtime 推测。
 
 筛选和排序先于 `limit`。`before` 仍按 `createdAt` 过滤。新不透明游标保存返回时的排序边界，锚点删除或活动更新后仍可继续；分页是实时列表，不提供跨页快照，新活动可能使记录移到已浏览边界之前，刷新第一页获取最新结果。SDK、Host 和裸 `kodax -r` 采用相同时间与排序语义；裸恢复列表保持只读，不启动 Host 来显示列表。
@@ -260,6 +271,17 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
 侧 Run 的可用工作区工具限于执行策略允许的 `read`、`glob`、`grep`。Host 为该 Run 绑定 `send_to_parent({text, wake?})` 的唯一收件人。工具的回执可为 `queued` 或 `delivered`；后者表示已进入父模型上下文。父会话的 canonical 记录带有 `_synthetic: true`、`_source: 'side-chat'` 和发送者、消息 ID、正文。Provider 使用其支持的消息角色；模型通过固定的侧 Agent 署名与正文中的来源 ID 识别留言。父侧视图提供署名回执。Host 用侧 Run 和工具调用 ID 对账。旧 Host 经能力协商返回不支持；需要受限凭证的空闲父会话等待其调用方重新准入。
 
 结束侧聊用 `sessions.delete(侧 ID)`，REPL 的 `/side end` 先停止在途的侧 Run 再删除。删除父 Session 会一并删除它的侧聊。Host 不提供按父 Session 查侧聊的接口，也不报告继承了多少历史；客户端自己记住打开过的侧 ID（ADR-081）。
+
+### 会话唤醒、后台工作与定时任务（FEATURE_323，ADR-096）
+
+没有用户输入时，Session 只经唤醒收件箱开始一轮：后台命令结束、后台子 Agent 或 Workflow 报告、Monitor 输出、定时任务到点、别的 Session 发来消息。Session 空闲就开一轮；正在跑就在下一步并进这一轮；用户的一轮会带上所有放行的唤醒。这样开的一轮在历史里是 `_synthetic: true`、`_source: 'session-wake'` 的用户消息，`inputIds` 记下送达的唤醒；客户端把它显示成事件，不当作用户说的话。
+
+- 视图的 `wake`（可选）：`pending` 是还没送达的条数，`held` 说明为什么现在不开一轮。`reason` 是 `stop`（用户停过这一轮，Session 自己的后台完成等用户下一次输入）、`limit`（连续 20 轮没有用户输入，用户下一次输入放行）或 `client`（这一轮需要客户端借出的东西，`waitingFor` 说明是什么）。不认识的原因按“暂停”显示。
+- 视图的 `backgroundShells`（可选）：还在跑的后台命令，`id`、`command`、`startedAt`，Monitor 带 `monitor: true`。
+- Stop（`run.stop`、`session.cancel`）只停这一轮和它的前台工作，后台命令、子 Agent、Monitor 和定时任务继续。`session.background.stop` 带 `shellId` 停一条后台命令，不带则停这个 Session 的全部后台工作（命令和子 Agent），并让之后的报告等用户下一次输入。重发安全；回答 `stopped` 是这次真正停下的数量。
+- `schedule.create`（`prompt`，`cron` 或 `delaySeconds` 二选一，最少 60 秒）、`schedule.list`、`schedule.delete`。到点时以创建者的身份开一轮。Host 不运行就不触发；停机期间错过的在启动时补一次。参数不合法返回 `invalid_params`，`data.reason: schedule_invalid`，消息说明原因。`schedule.create` 不自动重发（再发一次就是第二个定时任务）；`schedule.delete` 重发安全，已删除时回答 `deleted: false`。
+- 权限和 `input.submit` 相同，v2 网络对等：remote user 和 service 调用方有同样的能力。v1 客户端调用这些方法会收到指向 v2 的错误。
+- 退出：REPL 自带的本地 Host 退出前提示一次，再次 `/exit` 才停掉后台工作；daemon Host 不随客户端退出，后台命令在跑时不会空闲退出。
 
 ## 身份、状态与事实权威
 
@@ -467,8 +489,7 @@ Run 的 Provider 失败，主任务结果继续读取 `runs` 及其 `failureDeta
 | `managedTask.phase?`, `managedTask.workerId?`, `managedTask.workerTitle?` | managed 执行阶段和当前 worker 身份/标题 | phase 是字符串，未知阶段显示通用活动，不能判成功 |
 | `managedTask.breadcrumb?`, `managedTask.expandedBreadcrumb?` | Host 格式化的简短/展开执行路径 | 是展示文本，不是可导航的 Actor ID |
 | `managedTask.round?`, `managedTask.maximumRounds?` | 当前 managed 轮次与轮次上限 | 与 Runner iteration 分开，不相互覆盖 |
-| `managedTask.idleWaiting` | 是否暂时等待子工作，managedTask 存在时为必填布尔值 | 不是 Run 已完成，也不是 Host 空闲可关闭 |
-| `managedTask.pendingChildren?`, `managedTask.fanoutCount?` | 等待中的子任务数及 fanout 计数 | 不据其中一个数反推完整子任务生命周期 |
+| `managedTask.fanoutCount?` | fanout 计数 | 不据它反推完整子任务生命周期 |
 | `todos?` | 最新 onTodoUpdate 的列表投影 | 整表替换，不从旧进度文本恢复另一份列表 |
 | `todos[].id`, `todos[].subject`, `todos[].status` | Todo 身份、主题与 pending/in_progress/completed/failed/skipped/cancelled 状态 | Todo 完成不意味着 Run 完成 |
 | `todos[].description?`, `todos[].owner?`, `todos[].note?`, `todos[].activeForm?` | 描述、归属、备注及进行时文案 | 保留可选性，不凭缺失字段推断领域状态 |

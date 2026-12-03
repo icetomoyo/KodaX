@@ -17,14 +17,13 @@ describe("surface-status", () => {
         context: { tokenCount: 900, tokenSource: "api" as const, scope: "worker" as const },
         iteration: { current: 3, maximum: 7 }, compacting: true,
         usage: { inputTokens: 11000, outputTokens: 1000, totalTokens: 12000 },
-        managedTask: { phase: "worker", workerTitle: "Scout", round: 2, maximumRounds: 4, idleWaiting: true, pendingChildren: 2 } },
+        managedTask: { phase: "worker", workerTitle: "Scout", round: 2, maximumRounds: 4 } },
     };
     const props = buildSurfaceStatusBarProps(options);
     expect(props.contextUsage).toBeUndefined();
     expect(props.contextTokens).toEqual({ currentTokens: 900, scope: 'worker' });
     expect(props).toMatchObject({ currentIteration: 3, maxIter: 7, isCompacting: true,
-      managedPhase: "worker", managedWorkerTitle: "Scout", managedRound: 2, managedMaxRounds: 4,
-      managedIdleWaiting: true, managedIdleWaitingPendingCount: 2 });
+      managedPhase: "worker", managedWorkerTitle: "Scout", managedRound: 2, managedMaxRounds: 4 });
     const text = getStatusBarText(props);
     expect(text).toContain("worker ctx 900");
     expect(text).not.toContain("900/1.0M");
@@ -48,7 +47,6 @@ describe("surface-status", () => {
     const finished = buildSurfaceStatusBarProps({ ...options, agentMode: 'ama', isLoading: false });
     expect(finished.contextUsage?.currentTokens).toBe(700);
     expect(finished.managedPhase).toBeUndefined();
-    expect(finished.managedIdleWaiting).toBeUndefined();
     const fresh = buildSurfaceStatusBarProps({ ...options, clientActivity: undefined });
     expect(fresh.contextUsage?.currentTokens).toBe(700);
     const budget = buildSurfaceStatusBarProps({ ...options, agentMode: 'ama',
@@ -91,72 +89,6 @@ describe("surface-status", () => {
     expect(props.toolInputCharCount).toBe(0);
     expect(props.showBusyStatus).toBe(false);
     expect(props.managedWorkerTitle).toBe("Scout");
-  });
-
-  // v0.7.38 FEATURE_156 — idle-wait field passthrough from
-  // managedTaskStatus into StatusBarProps. Gated on `isLoading`
-  // like every other managedState passthrough so a finished run
-  // doesn't leak stale idle-wait state.
-  it("threads idleWaiting fields from managedState into StatusBarProps when loading", () => {
-    const props = buildSurfaceStatusBarProps({
-      sessionId: "s1",
-      permissionMode: "accept-edits",
-      agentMode: "ama",
-      provider: "anthropic",
-      model: "sonnet",
-      isTranscriptMode: false,
-      streamingState: {
-        isThinking: false,
-        thinkingCharCount: 0,
-        currentTool: undefined,
-        activeToolCalls: [],
-        toolInputCharCount: 0,
-        toolInputContent: "",
-        currentIteration: 1,
-        isCompacting: false,
-      },
-      isLoading: true,
-      managedState: {
-        phase: "worker",
-        harnessProfile: "H0_DIRECT",
-        workerTitle: "Worker",
-        idleWaiting: true,
-        idleWaitingPendingCount: 2,
-      },
-    });
-
-    expect(props.managedIdleWaiting).toBe(true);
-    expect(props.managedIdleWaitingPendingCount).toBe(2);
-  });
-
-  it("clears idleWaiting fields when not loading (finished run)", () => {
-    const props = buildSurfaceStatusBarProps({
-      sessionId: "s1",
-      permissionMode: "accept-edits",
-      agentMode: "ama",
-      provider: "anthropic",
-      model: "sonnet",
-      isTranscriptMode: false,
-      streamingState: {
-        isThinking: false,
-        thinkingCharCount: 0,
-        currentTool: undefined,
-        activeToolCalls: [],
-        toolInputCharCount: 0,
-        toolInputContent: "",
-        currentIteration: 1,
-        isCompacting: false,
-      },
-      isLoading: false,  // run finished
-      managedState: {
-        phase: "completed",
-        idleWaiting: true,  // stale state from a prior idle-wait
-        idleWaitingPendingCount: 5,
-      },
-    });
-
-    expect(props.managedIdleWaiting).toBeUndefined();
-    expect(props.managedIdleWaitingPendingCount).toBeUndefined();
   });
 });
 

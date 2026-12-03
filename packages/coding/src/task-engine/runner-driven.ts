@@ -169,25 +169,6 @@ import {
   buildManagedTaskCompactionHook,
   resolveManagedTaskContextCapacity,
 } from './_internal/managed-task/compaction.js';
-// FEATURE_155 (v0.7.39) — idle-yield outer loop primitives. The wiring
-// here detects an agent turn that exited via the no-tool-calls /
-// pending-children branch, waits for a wake event (child completion or
-// inbound user message), and resumes Runner.run with a synthetic user
-// message so the agent can react. Always-on since Slice C3 — the
-// `KODAX_IDLE_YIELD` env-flag gate was retired together with the
-// `await_child_task` tool because there is no working off-path now.
-// v0.7.39 FEATURE_120 Step 0b/0c: idle-yield primitives + outer-loop
-// wrapper lifted to `@kodax-ai/agent`'s `orchestration/` module. Bug
-// A-G hotfix behavior carried over verbatim — registry cleanup (Bug
-// A) is now built into `registerChildTask`; the rest live in the
-// agent-side `idle-yield.ts` / `runner-with-idle-yield.ts`. Coding
-// consumes the generic primitives specialized on
-// `KodaXChildExecutionResult` (the generic param is inferred from
-// the registry value type).
-import {
-  countLastAssistantToolCalls,
-  runWithIdleYield,
-} from '@kodax-ai/agent';
 import { actorQueueId } from '../agent-runtime/actor-queue.js';
 import { commitActorNotificationReceipts } from '../tools/agent-collaboration.js';
 
@@ -280,10 +261,7 @@ import { randomUUID } from 'node:crypto';
 import { getActiveExtensionRuntime, withExtensionRuntimeContext } from '../extensions/runtime.js';
 import { bindModelSkillSelection } from '../skill-invocation-policy.js';
 import { isSkillToolCall, SKILL_ACTION_DEFERRED } from '../tools/skill.js';
-import {
-  MANAGED_RUNNER_PANIC_ITERATIONS,
-  MANAGED_TASK_IDLE_YIELD_ITERATIONS,
-} from '../constants.js';
+import { MANAGED_RUNNER_PANIC_ITERATIONS } from '../constants.js';
 // CAP-048: shared tool-execution-context builder. Centralizes
 // FEATURE_074 (set_permission_mode NOT forwarded) and FEATURE_067
 // (onChildProgress undefined) invariants so AMA and the direct engine can't drift.
@@ -2799,18 +2777,11 @@ async function runManagedTaskViaRunnerInner(
     }),
   });
 
-  // One-shot Runner invocation closure, used by the idle-yield outer
-  // loop. Lifting it to a named function lets the wrapper reuse the
-  // same llm / guardrails / observer / compactionHook / stop-hook the
-  // chain itself runs with, so resumed turns are indistinguishable from
-  // initial turns.
-  //
-  // Returned type retains the full `RunResult` shape (output + messages
-  // + sessionId), not the wrapper's narrower `RunWithIdleYieldRunResult`
-  // (the wrapper only requires `messages`, so the wider type is
-  // structurally OK).
+  // One Runner pass. It continues in a fresh pass when the panic fuse
+  // trips but the user granted more turns, reusing the same llm /
+  // guardrails / observer / compactionHook / stop-hook.
   let generationBudget = options.session?.generationCheckpoint;
-  // An explicit maxIter bounds root LLM turns across idle-yield resumes,
+  // An explicit maxIter bounds root LLM turns across Runner passes,
   // like the direct engine. Without it only the per-Runner panic fuse applies.
   let rootIterationsUsed = 0;
   const limitReachedRef = { current: false };
@@ -2910,8 +2881,7 @@ async function runManagedTaskViaRunnerInner(
       // `agentNameToManagedRole` at line ~3048) because that helper
       // is wired into the fenced-fallback synth path and adding
       // Worker there would change verdict-synthesis behaviour. The
-      // shape duplicates `onIdleWaiting`'s mapping below — both
-      // need Worker recognised; the fallback helper does not.
+      // fallback helper does not need Worker recognised.
       onAgentSwitched: ({ to }) => {
         // FEATURE_193 (v0.7.43): V1 chain retired — `chain.worker` is the
         // only agent in the V2 chain, so SCOUT_AGENT_NAME / PLANNER_AGENT_NAME
@@ -2925,8 +2895,7 @@ async function runManagedTaskViaRunnerInner(
       stopHook,
       // Core's default (20) is meant for stand-alone single-agent runs
       // and is far too low for a multi-step managed task.
-      // A fresh idle-yield resume starts a new Runner invocation and resets
-      // this counter. The fuse catches one uninterrupted runaway tool loop;
+      // A fresh Runner pass resets this counter. The fuse catches one uninterrupted runaway tool loop;
       // only an explicit maxIter (see runOnce) adds a cumulative root budget.
       maxToolLoopIterations: iterationCap,
       maxTotalIterations: Math.min(MANAGED_RUNNER_PANIC_ITERATIONS, resumedBudget?.remainingIterations === undefined
@@ -2934,7 +2903,6 @@ async function runManagedTaskViaRunnerInner(
     });
   };
 
-  let preparedIdleTurn: ReturnType<ManagedLiveTurnController['prepareTurn']> | undefined;
   const runResult = await (async () => {
     const sessionRuntime = isSessionBindableExtensionRuntime(extensionRuntime)
       ? extensionRuntime
@@ -2953,130 +2921,12 @@ async function runManagedTaskViaRunnerInner(
         // duplicate-key conflicts for the current runtime version.
         await sessionRuntime.hydrateSession(options.session?.id ?? resolvedSessionId);
       }
-      // Keep one native snapshot across idle-yield resumes; custom streams and CLI
+      // Keep one native snapshot across Runner passes; custom streams and CLI
       // transports do not consume these bytes. Follow the same provider as the adapter.
       let imageProviderName = options.provider ?? 'anthropic';
       let prepareImages = !adapterOverride
         && resolveProvider(imageProviderName).getCapabilityProfile().transport === 'native-api';
-      return await withPreparedImageHistory(() => runWithIdleYield({
-    initialAgent: entryAgent,
-    initialInput: runnerInput,
-    runOnce,
-    computeSnapshot: (rr) => {
-      // Bug B+D: read from recorder, NOT managedProtocolPayloadRef.
-      return {
-        lastAssistantToolCallCount: countLastAssistantToolCalls(rr.messages),
-        pendingChildTaskCount: activeDescendantTurnCount(baseCtx),
-        // FEATURE_193 (v0.7.43): `recorder.handoff` deleted along with
-        // `emit_handoff`. The idle-yield gate kept this flag to
-        // distinguish "Generator emitted handoff" from "Worker ended
-        // without dispatching" on V1; on V2 only Worker runs and the
-        // gate falls through to the child-registry + verdict check.
-        hasEmittedHandoff: false,
-        hasEmittedTerminalVerdict: rr.stoppedByHook === true || limitReachedRef.current,
-        // Bug E: queue arm alongside registry arm. Strictly
-        // task-notification banners — see comment above for the
-        // FEATURE_159 follow-up that narrowed this filter.
-        hasPendingBackgroundMessages: getMessageQueue().has({
-          agentId: messageQueueAgentId,
-          maxPriority: 'background',
-          mode: 'task-notification',
-        }),
-      };
-    },
-    messageQueue: getMessageQueue(),
-    // Worker runs as the main thread; the dispatch handler enqueues
-    // child notifications with `parentAgentId: undefined` (default
-    // main-thread target). Match that here so the queue arm sees
-    // them.
-    agentId: messageQueueAgentId,
-    abortSignal: options.abortSignal,
-    // Worker stays the entry agent on resume — the multi-role chain's
-    // prior turns are reflected in `rr.messages`, so the Runner's
-    // transition logic will pick up where the Worker left off (the
-    // handoff slot is empty, so no handoff replay races).
-    resumeAgent: () => entryAgent,
-    // Child results stay raw at enqueue time. Immediately before resume, use
-    // the same physical next-request budget as ordinary tool-result batches,
-    // including any user prompt that shares this wake-up request.
-    envelopeAggregateEnforcer: enforceMailboxEnvelope,
-    onIdleWaiting: (currentAgent) => {
-      options.context?.interruptInput?.reopenInputWindow();
-      // FEATURE_156 — surface "alive but suspended" to the REPL.
-      // Agent-agnostic identity lookup: today only the Worker can
-      // reach this (see `dispatch-child-tasks.ts` role guard +
-      // `hasEmittedHandoff` gate in `detectIdleYield`), but the
-      // wiring carries no role-specific assumption — if any chain
-      // ever opens idle-yield to a different role, the status emit
-      // picks up the change. Note: we count the registry, NOT
-      // registry + queue — the background-banner-only case is the
-      // transient "fast-child race recovery" sub-state
-      // (`pendingCount === 0` + `idleWaiting === true`) which the
-      // status-bar renders as "idle — resuming".
-      // FEATURE_193 (v0.7.43): V1 chain retired — Worker is the only
-      // agent that can reach idle-yield (dispatch-child-tasks.ts role
-      // guard restricts dispatch to Worker on V2). The SCOUT / PLANNER
-      // / GENERATOR_AGENT_NAME branches are dead.
-      const idleRole: KodaXTaskRole | undefined =
-        currentAgent.name === WORKER_AGENT_NAME ? 'worker' : undefined;
-      observer.idleWaiting(idleRole, activeDescendantTurnCount(baseCtx));
-    },
-    // FEATURE_213 (v0.7.45) — a follow-up typed while waiting for a sub-agent
-    // is drained by the idle-yield WAKE path (`composeIdleYieldUserMessage`),
-    // NOT the `beforeNextTurn` mid-turn drain, so it reached the agent but
-    // never the UI. Route it to the same `onMidTurnUserMessages` sink so it is
-    // recorded + rendered in the transcript exactly like a mid-turn message.
-    onResumedUserPrompts: async (
-      contents,
-      queuedMessageIds,
-      _promptMessage,
-      previousRunResult,
-      promptMessagesByQueuedId,
-    ) => {
-      const promptMessages = queuedMessageIds.flatMap((queuedMessageId) => {
-        const message = promptMessagesByQueuedId.get(queuedMessageId);
-        return message === undefined ? [] : [message];
-      });
-      await persistManagedBoundary([
-        ...previousRunResult.messages,
-        ...promptMessages,
-      ]);
-      const queuedMessageEntryIds: Record<string, string> = {};
-      for (const queuedMessageId of queuedMessageIds) {
-        const message = promptMessagesByQueuedId.get(queuedMessageId);
-        if (message === undefined) continue;
-        const entryId = getSessionMessageEntryId(message);
-        if (entryId !== undefined) queuedMessageEntryIds[queuedMessageId] = entryId;
-      }
-      preparedIdleTurn?.start();
-      preparedIdleTurn = undefined;
-      liveTurnController.setUserText(contents.join('\n'));
-      if (memoryRuntime !== undefined) {
-        memoryRuntime.presentationMessages = previousRunResult.messages;
-        memoryRuntime.currentUserTurn = {
-          text: contents.join('\n'),
-          turnId: liveTurnController.currentTurnId(),
-        };
-      }
-      options.events?.onMidTurnUserMessages?.(contents, {
-        queuedMessageIds,
-        queuedMessageEntryIds,
-      });
-    },
-    resolveResumeTurnId: async (previousRunResult) => {
-      await persistManagedBoundary(previousRunResult.messages);
-      preparedIdleTurn = liveTurnController.prepareTurn({ deliveryKind: 'queued' });
-      return preparedIdleTurn.turnId;
-    },
-    buildResumeContextMessages: () => {
-      const runtimeContextMessage = buildManagedRuntimeContextDelta();
-      return runtimeContextMessage ? [runtimeContextMessage] : [];
-    },
-    // A managed task may legitimately resume after arbitrarily many child
-    // completions. Keep the generic wrapper's defensive default for other
-    // callers, but do not turn it into a task-wide ceiling here.
-    maxIterations: MANAGED_TASK_IDLE_YIELD_ITERATIONS,
-      }), options.abortSignal, () => {
+      return await withPreparedImageHistory(() => runOnce(entryAgent, runnerInput), options.abortSignal, () => {
         const providerName = options.provider ?? 'anthropic';
         if (providerName !== imageProviderName) {
           imageProviderName = providerName;

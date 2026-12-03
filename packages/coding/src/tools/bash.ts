@@ -2,12 +2,14 @@ import { spawn } from 'child_process';
 import { createWriteStream, type WriteStream } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter as pathDelimiter, dirname, join as pathJoin } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import iconv from 'iconv-lite';
 import {
   emitKodaXDiagnostic,
   isCurrentProcessWindowsJobContained,
   killChildProcessTree,
   killChildProcessTreeSync,
+  markChildProcessTreeCleanupVerified,
   registerManagedChildProcess,
   prepareWindowsManagedProcess,
   WindowsManagedProcessStartError,
@@ -293,6 +295,42 @@ function finishForegroundOutputRecovery(
   else disposeBashOutputCollector(stderr);
 }
 
+/**
+ * Splits a stream into lines for a monitor. Lines that arrive before the
+ * monitor is registered wait for it; `end` passes on an unfinished last line.
+ */
+function createLineSplitter(): {
+  readonly write: (chunk: Buffer) => void;
+  readonly attach: (onLine: (line: string) => void) => void;
+  readonly end: () => void;
+} {
+  // A character split across chunks is kept whole.
+  const decoder = new StringDecoder('utf8');
+  let rest = '';
+  let onLine: ((line: string) => void) | undefined;
+  const early: string[] = [];
+  const emit = (line: string): void => {
+    if (onLine === undefined) early.push(line);
+    else onLine(line);
+  };
+  return {
+    write(chunk) {
+      const lines = (rest + decoder.write(chunk)).split(/\r?\n/);
+      rest = lines.pop() ?? '';
+      for (const line of lines) emit(line);
+    },
+    attach(handler) {
+      onLine = handler;
+      for (const line of early.splice(0)) handler(line);
+    },
+    end() {
+      rest += decoder.end();
+      if (rest !== '') emit(rest);
+      rest = '';
+    },
+  };
+}
+
 async function buildGuaranteedOversizeResult(
   command: string,
   exitCode: number | null,
@@ -472,6 +510,8 @@ interface PreparedShellCommand {
   readonly deadlineAt: number;
   readonly capped: boolean;
   readonly runInBackground: boolean;
+  /** Set for a monitor; with `timeoutMs` it is stopped once that time has passed. */
+  readonly monitor?: { readonly timeoutMs?: number };
   readonly usesWindowsCmd: boolean;
 }
 
@@ -492,7 +532,14 @@ async function toolBashInHome(input: Record<string, unknown>, ctx: KodaXToolExec
   const timeout = userTimeout ? Math.min(KODAX_HARD_TIMEOUT, userTimeout) : KODAX_DEFAULT_TIMEOUT;
   const deadlineAt = Date.now() + timeout * 1000;
   const capped = userTimeout && userTimeout > KODAX_HARD_TIMEOUT;
-  const runInBackground = fixedProcess === undefined ? (toolInput.run_in_background as boolean) ?? false : false;
+  // A monitor is a background command whose output lines reach the Session as events.
+  const monitor = fixedProcess === undefined && toolInput.monitor === true;
+  const runInBackground = fixedProcess === undefined
+    ? monitor || ((toolInput.run_in_background as boolean) ?? false) : false;
+  if (monitor && ctx.backgroundShells === undefined) {
+    return '[Tool Error] monitor is unavailable here: nothing keeps this Session running to hear the lines. '
+      + 'Run the command with run_in_background and read its output file instead.';
+  }
   const cwd = resolveExecutionCwd(ctx);
   const usesWindowsCmd =
     fixedProcess === undefined && process.platform === 'win32'
@@ -591,6 +638,7 @@ async function toolBashInHome(input: Record<string, unknown>, ctx: KodaXToolExec
     deadlineAt,
     capped: Boolean(capped),
     runInBackground,
+    ...(monitor ? { monitor: userTimeout === undefined ? {} : { timeoutMs: userTimeout * 1000 } } : {}),
     usesWindowsCmd,
   };
   const executeAtHostBoundary = async (
@@ -673,7 +721,7 @@ async function executePreparedShellCommand(
   sandboxInvocation?: KodaXPreparedShellSandboxInvocation,
 ): Promise<string> {
   const {
-    command, cwd, timeout, deadlineAt, capped, runInBackground, usesWindowsCmd,
+    command, cwd, timeout, deadlineAt, capped, runInBackground, monitor, usesWindowsCmd,
     invocation: ordinaryInvocation,
   } = prepared;
   let sandboxCleanup:
@@ -1034,6 +1082,10 @@ async function executePreparedShellCommand(
       }
     }
     await cleanupSandbox('started_or_unknown');
+    // A native Job sandbox proves in its cleanup that the Job drained, so no descendant outlives the command.
+    if (sandboxInvocation?.processTreeContainment === 'native-job' && sandboxCleanupError === undefined) {
+      markChildProcessTreeCleanupVerified(proc);
+    }
     if (!treeCleanupVerified && (foregroundStopRequested || ctx.abortSignal?.aborted)) {
       throw new Error('Shell process-tree cleanup is unconfirmed.');
     }
@@ -1080,6 +1132,7 @@ async function executePreparedShellCommand(
         });
       }
     };
+    const monitorLines = createLineSplitter();
     let proc: ManagedChildProcess;
     let settlement: Promise<ChildProcessSettlement>;
     let unregisterManagedChild: () => void;
@@ -1097,6 +1150,7 @@ async function executePreparedShellCommand(
           });
           spawned.stdout?.pipe(logStream, { end: false });
           spawned.stderr?.pipe(logStream, { end: false });
+          if (monitor) spawned.stdout?.on('data', (chunk: Buffer) => monitorLines.write(chunk));
         },
       ));
     } catch (error) {
@@ -1125,6 +1179,12 @@ async function executePreparedShellCommand(
       if (onAbort) abortSignal?.removeEventListener('abort', onAbort);
     };
     const stopBackgroundProcess = (): void => stopBackgroundChild(proc);
+    // A Session that outlives this Run keeps the command and hears when it ends.
+    const sessionShell = ctx.backgroundShells?.start({
+      command, outputFile, stop: stopBackgroundProcess,
+      ...(monitor ? { monitor } : {}),
+    });
+    if (sessionShell !== undefined) monitorLines.attach(sessionShell.line);
     let backgroundCleanup: Promise<void> | undefined;
     const finishBackground = (): Promise<void> => {
       backgroundCleanup ??= cleanupStartedCommand(proc, unregisterManagedChild)
@@ -1140,6 +1200,7 @@ async function executePreparedShellCommand(
       });
       clearProcessHooks();
       if (!logStream.destroyed) logStream.end();
+      sessionShell?.settle({ error: error instanceof Error ? error.message : String(error) });
     };
     const backgroundSandboxFailure = (): string | undefined => {
       if (sandboxPreStartUnavailable) {
@@ -1153,25 +1214,35 @@ async function executePreparedShellCommand(
         + '[Safety] The command was not retried because it may have started.\n';
     };
     void settlement.then((result) => {
+      monitorLines.end();
       void finishBackground().then(() => {
-        if (!logStream.destroyed) {
-          logStream.write(
-            backgroundSandboxFailure() ?? (result.type === 'close'
-              ? `\n[Exit: ${result.code}]\n`
-              : `\n[Error: ${result.error.message}]\n`),
-          );
-          logStream.end();
-        }
+        const sandboxFailure = backgroundSandboxFailure();
+        const settle = (): void => sessionShell?.settle(sandboxFailure !== undefined ? { error: sandboxFailure.trim() }
+          : result.type === 'error' ? { error: result.error.message }
+          : result.code === null ? {} : { exitCode: result.code });
+        if (logStream.destroyed) return settle();
+        logStream.write(
+          sandboxFailure ?? (result.type === 'close'
+            ? `\n[Exit: ${result.code}]\n`
+            : `\n[Error: ${result.error.message}]\n`),
+        );
+        logStream.end(settle);
       }).catch(reportBackgroundCleanupFailure);
     });
-    if (abortSignal?.aborted) {
+    if (sessionShell === undefined && abortSignal?.aborted) {
       stopBackgroundProcess();
-    } else if (abortSignal) {
+    } else if (sessionShell === undefined && abortSignal) {
       onAbort = stopBackgroundProcess;
       abortSignal.addEventListener('abort', onAbort, { once: true });
     }
 
     ctx.reportShellExecutionOutcome?.({ success: true });
+    if (sessionShell !== undefined && monitor) {
+      return `Monitor started as ${sessionShell.id}.\nPID: ${proc.pid}\nOutput: ${outputFile}\n\nEach line it prints to stdout reaches you as a <monitor-event>, also after this turn ends, so there is no need to poll it. You are told when it ends. Stop it with background_shells once you no longer need it.`;
+    }
+    if (sessionShell !== undefined) {
+      return `Command started in background as ${sessionShell.id}.\nPID: ${proc.pid}\nOutput: ${outputFile}\n\nIt keeps running after this turn ends. You are told how it ended when it ends, so there is no need to poll it. Read the output file when you need what it has written so far. Stop it with background_shells.`;
+    }
     return `Command started in background.\nPID: ${proc.pid}\nOutput: ${outputFile}\n\nUse the read tool to check output when done. A final [Exit: ...] footer confirms capture completed; if it is absent, the command is still running or capture failed.`;
   }
 

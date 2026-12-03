@@ -61,6 +61,9 @@
       "@kodax-ai/repl/cli-resume": [
         "./packages/repl/src/cli-resume.ts"
       ],
+      "@kodax-ai/repl/headless": [
+        "./packages/repl/src/headless.ts"
+      ],
       "@kodax-ai/repl": [
         "./packages/repl/src/index.ts"
       ]

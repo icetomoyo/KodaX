@@ -137,6 +137,7 @@ export {
 
 // ============== Diagnostics ==============
 export {
+  addKodaXDiagnosticSink,
   emitKodaXDiagnostic,
   formatKodaXDiagnostic,
   setKodaXDiagnosticSink,
@@ -445,6 +446,7 @@ export {
   killChildProcessTreeSync,
   killPidTree,
   killPidTreeSync,
+  markChildProcessTreeCleanupVerified,
   isCurrentProcessWindowsJobContained,
   readCurrentProcessWindowsJobIdentity,
   installWindowsProcessHelper,
@@ -542,7 +544,7 @@ export {
 export * from './media/index.js';
 
 // ============== Orchestration (v0.7.39 FEATURE_120 Step 0) ==============
-// Generic fan-out / idle-yield / steering primitives lifted from
+// Generic fan-out / steering primitives lifted from
 // `@kodax-ai/coding`'s task-engine internals so the agent framework can
 // be consumed standalone (ADR-021). Coding-flavor specifics
 // (`KodaXChildExecutionResult` shape, AGENTS.md injection, etc.) stay
@@ -552,24 +554,11 @@ export type {
   EnvelopeAggregateCapacityContext,
   FanOutOutcome,
   FanOutProgressEvent,
-  IdleYieldSnapshot,
   RunFanOutOptions,
   RunFanOutResult,
-  RunWithIdleYieldOptions,
-  RunWithIdleYieldRunResult,
-  WaitForWakeEventOptions,
-  WakeEvent,
 } from './orchestration/index.js';
 export {
-  DEFAULT_IDLE_YIELD_MAX_ITERATIONS,
-  composeIdleYieldUserMessage,
-  countLastAssistantToolCalls,
-  detectIdleYield,
-  isIdleYieldEnabled,
-  QueuedInputArtifactError,
   runFanOut,
-  runWithIdleYield,
-  waitForWakeEvent,
 } from './orchestration/index.js';
 
 // ============== Team Mode — multi-instance coordination (v0.7.41 FEATURE_125) ==============

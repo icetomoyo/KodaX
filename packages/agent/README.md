@@ -7,7 +7,7 @@
 `packages/agent` 是 KodaX 的平台层，不包含 coding 业务工具。当前包内聚合了 v0.7.43 之后内联的能力子树：
 
 - Layer A primitives: `Agent`, `Runner`, handoff, guardrail, compaction policy
-- Runtime substrate: admission, runtime middleware, idle-yield, one Actor/Turn
+- Runtime substrate: admission, runtime middleware, one Actor/Turn
   scheduler, and session-scoped follow-up queues
 - Session lineage: branchable session tree、compaction、persistence helpers
 - Capabilities: MCP integration、Skills loader、builtin skills
@@ -86,7 +86,7 @@ const result = await registry.invoke('manual-only-skill', 'src/', {
 ## 常用公开能力
 
 - Agent primitives: `createAgent`, `createHandoff`, `Runner`, `DefaultSummaryCompaction`
-- Runtime helpers: `runFanOut`, `runWithIdleYield`, `AgentActorController`,
+- Runtime helpers: `runFanOut`, `AgentActorController`,
   `AgentTurnScheduler`, and Actor-scoped message routing
 - Session lineage: session tree, compaction, archive markers, persistence types
 - Skills: `SkillRegistry`, `loadFullSkill`, `expandSkillForLLM`

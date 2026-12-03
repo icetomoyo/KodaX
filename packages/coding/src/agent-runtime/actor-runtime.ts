@@ -32,6 +32,7 @@ import {
   normalizeReasoningEffortValue,
   runWithProviderCredentialLeaseScope,
   runWithoutProviderCredentialScope,
+  runWithProviderRequestAbortSignal,
   runWithProviderRequestAttribution,
   type KodaXTaskResultMetadata,
   type ProviderCredentialLeaseAccess,
@@ -72,6 +73,11 @@ function readActorGenerationCheckpoint(turn: AgentTurn, actorPath: string) {
   return parseGenerationCheckpoint(value.history);
 }
 
+function readCheckpointOwnerRunId(turn: AgentTurn): string | undefined {
+  const value = turn.checkpoint;
+  return value && typeof value === 'object' && 'ownerRunId' in value && typeof value.ownerRunId === 'string' ? value.ownerRunId : undefined;
+}
+
 export interface CodingActorSessionOptions {
   readonly historyStorage?: import('@kodax-ai/agent').KodaXSessionStorage;
   readonly maxConcurrentThreadsPerSession?: number;
@@ -83,6 +89,14 @@ export interface CodingActorSessionOptions {
   readonly isOwnerAlive?: (owner: AgentActorOwner) => boolean | Promise<boolean>;
   readonly onHealthChanged?: (health: AgentControllerHealth) => void;
   readonly onEventCommitted?: (event: AgentEvent) => void | Promise<void>;
+  /**
+   * Whether the Run that owned a checkpoint can still resume it after a restart.
+   * A turn whose owner cannot is interrupted on load instead of waiting for a
+   * resume nothing will send.
+   */
+  readonly canResumeCheckpointOwner?: (ownerRunId: string) => boolean;
+  /** A Host keeps child Agents past the Run that spawned them; see KodaXActorHost. */
+  readonly childrenOutliveRun?: boolean;
 }
 
 export interface CodingActorEnvironment {
@@ -128,9 +142,11 @@ export class CodingActorSession {
   private readonly executingTurns = new Map<string, { readonly actorPath: string; readonly principalId?: string; readonly settled: Promise<unknown> }>();
   private environment?: CodingActorEnvironment;
   private activeBudget?: AgentBudgetPort;
+  readonly childrenOutliveRun: boolean;
 
   constructor(private readonly sessionOptions: CodingActorSessionOptions = {}) {
     this.activeBudget = sessionOptions.budget;
+    this.childrenOutliveRun = sessionOptions.childrenOutliveRun === true;
     const executor: AgentTurnExecutor = {
       execute: (input) => {
         const dispatch = (): Promise<AgentExecutionResult> => {
@@ -166,7 +182,10 @@ export class CodingActorSession {
                 : (await import('../workflows/agent-adapter.js')).resumeWorkflowGenerationTurn(execution,
                   { ...environment.parentCtx, actorHost: this, actorControl: this.controller.bind(input.actor.parentPath ?? '/root') }, environment.options)
               : executeCodingActorTurn(execution, environment.parentCtx, environment.options, this.controller.bind(input.actor.path));
-            const result = await (factory !== undefined && environment.run ? environment.run(operation) : operation());
+            // The turn owns its Provider requests. Inheriting the spawning Run's would end
+            // a child that outlives that Run when the user stops it.
+            const owned = () => runWithProviderRequestAbortSignal(execution.signal, operation);
+            const result = await (factory !== undefined && environment.run ? environment.run(owned) : owned());
             if (factory !== undefined) environment.release?.(result);
             return result;
           } catch (error: unknown) { if (factory !== undefined) environment.release?.(undefined, error); throw error; }
@@ -214,6 +233,8 @@ export class CodingActorSession {
       validateCheckpoint: async (actor, turn) => {
         const checkpoint = readActorGenerationCheckpoint(turn, actor.path);
         if (!checkpoint || !sessionOptions.historyStorage) return false;
+        const owner = readCheckpointOwnerRunId(turn);
+        if (sessionOptions.canResumeCheckpointOwner && (owner === undefined || !sessionOptions.canResumeCheckpointOwner(owner))) return false;
         const saved = await loadGenerationCheckpoint(sessionOptions.historyStorage, checkpoint);
         return saved.scope === 'managed-task-worker';
       },
@@ -267,11 +288,8 @@ export class CodingActorSession {
     return this.controller.bind('/root');
   }
 
-  /** Resume a verified, dormant Actor turn using newly admitted execution bindings. */
-  async resumeCheckpointTurn(actorPath: string, turnId: string,
-    credentialAccess?: CodingActorCredentialAccessFactory, environment?: CodingActorEnvironmentFactory,
-    principalId?: string): Promise<AgentTurnRef> {
-    const actor = this.controller.get('/root', actorPath).actor;
+  /** Resume a verified, dormant Actor turn inside the Run that owns its checkpoint. */
+  async resumeCheckpointTurn(actorPath: string, turnId: string): Promise<AgentTurnRef> {
     const pending = this.controller.get('/root', actorPath).turns.find(turn => turn.turnId === turnId);
     const executionKey = metadataString(pending?.metadata?.executionKey);
     const checkpoint = pending?.checkpoint;
@@ -279,28 +297,8 @@ export class CodingActorSession {
       && (!checkpoint || typeof checkpoint !== 'object' || Array.isArray(checkpoint) || !('workflow' in checkpoint)
         || !checkpoint.workflow || typeof checkpoint.workflow !== 'object' || Array.isArray(checkpoint.workflow)
         || !('customExecutor' in checkpoint.workflow) || checkpoint.workflow.customExecutor !== false)) throw new Error('Actor recovery requires its original executor binding.');
-    let installed = false;
-    try {
-      await this.controller.resumeCheckpointTurn(actorPath, turnId, () => {
-        const access = credentialAccess?.({ actorPath, turnId, providers: actor.capabilities.providers });
-        if (access && !actor.capabilities.providers.includes('*')
-          && access.allowedProviders.some(provider => !actor.capabilities.providers.includes(provider))) {
-          throw new Error('Actor recovery credentials exceed the original provider ceiling.');
-        }
-        installed = true;
-        if (access) this.turnCredentialAccess.set(turnId, access);
-        if (environment) this.turnEnvironments.set(turnId, environment);
-        if (principalId) this.clientTurnOwners.set(turnId, principalId);
-      });
-      return { actorPath, turnId, state: 'running' };
-    } catch (error) {
-      if (installed) {
-        this.turnCredentialAccess.delete(turnId);
-        this.turnEnvironments.delete(turnId);
-        this.clientTurnOwners.delete(turnId);
-      }
-      throw error;
-    }
+    await this.controller.resumeCheckpointTurn(actorPath, turnId);
+    return { actorPath, turnId, state: 'running' };
   }
 
   async resumeGenerationChildren(runId: string, parentPath = '/root'): Promise<void> {
@@ -312,8 +310,7 @@ export class CodingActorSession {
       }
       if (!actor.currentTurnId) continue;
       const turn = this.rootControl().get(actor.path).turns.find(value => value.turnId === actor.currentTurnId);
-      const value = turn?.checkpoint;
-      if (value && typeof value === 'object' && 'ownerRunId' in value && value.ownerRunId === runId) {
+      if (turn && readCheckpointOwnerRunId(turn) === runId) {
         await this.resumeCheckpointTurn(actor.path, actor.currentTurnId);
       }
     }
@@ -805,7 +802,8 @@ async function executeCodingActorTurn(
         ? { iteration: { current: child.actualIterations, max: maxIterations } } : {}),
     };
   }
-  if (!child || child.status !== 'completed') {
+  // An abort the turn did not receive (its own interrupt settles elsewhere) is a failure, not an empty answer.
+  if (!child || child.status !== 'completed' || (child.interrupted === true && !input.signal.aborted)) {
     const effectiveProvider = child?.failure?.provider ?? child?.provider;
     const effectiveModel = child?.failure?.model ?? child?.model;
     const turnMetadata: Record<string, AgentMetadataValue> = {

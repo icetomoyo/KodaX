@@ -9,10 +9,7 @@ import {
 } from '@kodax-ai/llm';
 import { createMcpTestServerFixture } from '@kodax-ai/agent';
 import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
 class McpRestartProvider extends KodaXBaseProvider {
   readonly name = 'product-mcp-restart-test';
@@ -46,50 +43,32 @@ it('rebuilds per-Session MCP resources across a Host restart and drops removed s
   vi.stubEnv('KODAX_PRODUCT_MCP_RESTART_TEST_KEY', 'test-only');
   const privateConfig = { private: fixture.servers[fixture.serverId]! };
 
-  const boot = async () => {
-    const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true });
-    const paths = resolveRuntimeDaemonPaths(homeDir);
-    const lock = tryAcquireRuntimeDaemonLock(paths, {
-      runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-    });
-    if (!lock) throw new Error('Could not acquire the MCP restart Host.');
-    const endpointPath = process.platform === 'win32'
-      ? `\\\\.\\pipe\\kodax-mcp-restart-${randomUUID()}`
-      : path.join(homeDir, 'host.sock');
-    const endpoint = process.platform === 'win32'
-      ? { kind: 'pipe' as const, path: endpointPath }
-      : { kind: 'unix' as const, path: endpointPath };
-    const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-    const client = await connectKodaXClient({ homeDir, endpoint: endpointPath });
-    return { runtime, host, client };
-  };
+  const boot = () => createKodaXRuntime({ homeDir });
 
-  let first = await boot();
+  const first = await boot();
   let survivorId = '';
   let removedId = '';
   try {
-    const survivor = await first.client.sessions.create({ projectPath: homeDir, mcpServers: privateConfig });
-    const removed = await first.client.sessions.create({ projectPath: homeDir, mcpServers: privateConfig });
+    const survivor = await first.sessions.create({ projectPath: homeDir, mcpServers: privateConfig });
+    const removed = await first.sessions.create({ projectPath: homeDir, mcpServers: privateConfig });
     survivorId = survivor.id;
     removedId = removed.id;
     for (const session of [survivor, removed]) {
-      await first.client.sessions.updateSettings(session.id, {
+      await first.sessions.updateSettings(session.id, {
         provider: 'product-mcp-restart-test', permissionMode: 'full-access',
       });
     }
     const invoke = async (sessionId: string, inputId: string) => {
       results.length = 0;
-      const run = await first.client.inputs.submit({ sessionId, inputId, text: `Call the private MCP tool (${inputId}).` });
+      const run = await first.runs.acceptInput({ sessionId, inputId, text: `Call the private MCP tool (${inputId}).` });
       if (!run.runId) throw new Error('Expected an immediate Run.');
-      await first.runtime.runs.await(run.runId);
+      await first.runs.await(run.runId);
       expect(results.join('\n')).toContain('echo:live Host');
     };
     await invoke(survivor.id, 'before-restart');
-    await first.client.sessions.delete(removed.id);
+    await first.sessions.delete(removed.id);
   } finally {
-    await first.client.disconnect();
-    await first.host.close();
-    await first.runtime.close();
+    await first.close();
   }
 
   // Restart over the same storage root: the surviving Session's private MCP
@@ -99,35 +78,31 @@ it('rebuilds per-Session MCP resources across a Host restart and drops removed s
   await rename(fixture.scriptPath, `${fixture.scriptPath}.offline`);
   const unavailable = await boot();
   try {
-    await unavailable.client.sessions.read(survivorId);
+    await unavailable.sessions.load(survivorId);
   } finally {
-    await unavailable.client.disconnect();
-    await unavailable.host.close();
-    await unavailable.runtime.close();
+    await unavailable.close();
     await rename(`${fixture.scriptPath}.offline`, fixture.scriptPath);
   }
   const second = await boot();
   try {
     const invoke = async (sessionId: string, inputId: string) => {
       results.length = 0;
-      const run = await second.client.inputs.submit({ sessionId, inputId, text: `Call the private MCP tool (${inputId}).` });
+      const run = await second.runs.acceptInput({ sessionId, inputId, text: `Call the private MCP tool (${inputId}).` });
       if (!run.runId) throw new Error('Expected an immediate Run.');
-      await second.runtime.runs.await(run.runId);
+      await second.runs.await(run.runId);
       expect(results.join('\n')).toContain('echo:live Host');
     };
     await invoke(survivorId, 'after-restart');
-    await expect(second.client.sessions.read(removedId)).rejects.toThrow();
-    expect(Object.keys(await second.client.mcp.listServers())).toEqual([]);
+    await expect(second.sessions.load(removedId)).rejects.toThrow();
+    expect(Object.keys(await second.mcp.listServers())).toEqual([]);
 
     // Archiving releases the live resource; unarchiving rebuilds it from the
     // persisted record and the same private tool keeps working.
-    await second.client.sessions.archive(survivorId);
-    await second.client.sessions.unarchive(survivorId);
+    await second.sessions.archive(survivorId);
+    await second.sessions.unarchive(survivorId);
     await invoke(survivorId, 'after-unarchive');
   } finally {
-    await second.client.disconnect();
-    await second.host.close();
-    await second.runtime.close();
+    await second.close();
   }
 
   clearRuntimeModelProviders();

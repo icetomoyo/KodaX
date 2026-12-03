@@ -6818,7 +6818,8 @@ output and timestamp metadata, rather than a reduced Runner request transcript.
 
 Host shutdown preserves verified checkpoints. A new Host's `runs.recover` validates
 the old owner is dead and atomically claims the Run revision. Independent Actors
-use `agents.followup(..., '', { resumeCheckpoint: true })`. Both paths require the
+use `agents.followup(..., '', { resumeCheckpoint: true })` (withdrawn by ADR-095:
+after a restart they end `interrupted`). Both paths require the
 original principal and fresh required credential/Host-tool bindings. Private recovery
 instructions contain declarative configuration and binding requirements, never
 serialized authority callbacks or credentials. Changed history, competing ownership,
@@ -9549,3 +9550,171 @@ owner of a home. The leftover inline switches
   already says what both sides speak (ADR-079 D9).
 - **Pass objects instead of text frames in memory.** It adds a second codec
   path that only the embedded case would exercise.
+
+## ADR-095: Only Run Recovery Resumes an Actor Checkpoint After a Host Restart
+
+**Status**: Accepted by the owner (2026-12-02) during FEATURE_314 T14.
+Narrows the 2026-10-22 generation-recovery record above ("Independent
+Actors use `agents.followup(..., '', { resumeCheckpoint: true })`").
+
+**Context**: an Actor turn that runs out of context stops at a checkpoint.
+After a Host restart, two paths could continue such a turn:
+
+- `run.recover` restarts a Run that holds its own checkpoint. While the Run
+  runs again, it resumes the child Agents whose checkpoints it owns.
+- `agents.followup(..., '', { resumeCheckpoint: true })` resumed one Actor
+  turn directly. A client used it for an Actor it had started itself, and
+  for a Workflow leaf whose Run had already ended.
+
+Only the v1 product client reached the second path, and no client used it.
+Space never sent `resumeCheckpoint`. The v2 protocol has no field for it.
+The path needed its own admission check (recovery file, owner, principal,
+fresh credential and Host Tool bindings), its own recovery file for every
+independent Actor and every Run-owned child, and a capability key.
+
+**Decision**: after a Host restart, only `run.recover` resumes checkpoints.
+
+- When a Run with a checkpoint is recovered, the child Agents it owns
+  resume with it, as before.
+- An Actor turn a client started stops at its checkpoint while the Host
+  runs. If the Host restarts, the turn and its Actor Run end as
+  `interrupted`. Nested child turns under it end the same way.
+- A Workflow started with `workflows.start` holds no checkpoint of its own.
+  On restart it ends `interrupted`, and so do its leaves.
+- `run.recover` refuses an independent Actor's Run with `conflict`.
+- `RuntimeAgentFollowupOptions.resumeCheckpoint`, the v1
+  `agents.followup` field and the `actorCheckpointRecovery` capability are
+  removed. Independent Actors and Run-owned children no longer write
+  recovery files.
+
+**Consequences**:
+
+- The Actor controller interrupts a checkpointed turn on load unless the
+  Run that owns the checkpoint can still be recovered. That Run must exist,
+  must not be an independent Actor's Run, and must not have ended.
+- A graceful Host close still leaves the Actor Run unsettled rather than
+  cancelled. The next Host start ends it as `interrupted`, the same as
+  after a crash.
+- A client that wants the work done after a restart sends a new
+  `actor.followup` with an objective. The turn starts from the Actor's
+  history.
+- One executor per Actor turn stays the rule. `resumeCheckpointTurn` is now
+  called only by the owning Run's recovery.
+
+**Rejected alternatives**:
+
+- **Add `resumeCheckpoint` to v2 `actor.followup`.** It keeps a second
+  recovery path beside `run.recover`, with its own admission rules and
+  per-turn recovery files. No client asked for it.
+- **Let `run.recover` accept an independent Actor's Run.** It would be the
+  single path, but it still needs the recovery files and the authority
+  rebinding for a case no client uses. Add it if a client needs it.
+
+## ADR-096: One Wake Path Starts a Turn Without the User
+
+**Status**: Accepted by the owner (2026-12-02/03) for FEATURE_323. Replaces
+the idle-yield wait of ADR-049 and the `waiting_agent` close-out of managed
+Runs.
+
+**Context**: when the model had nothing left to do, a Session could only
+wait for the user. A child Agent's completion reached the model only inside
+the Run that spawned it: `runWithIdleYield` held that Run open (shown as
+`waiting_agent`) for up to 64 rounds. Once the Run ended, nothing could wake
+the Session. A background `bash` command wrote its output to a file that the
+model had to poll, and it died when the Run was stopped. There were no
+monitors, schedules or messages between Sessions. Stop also stopped the
+child Agents the turn had started.
+
+**Decision**: each Session has one durable wake inbox, separate from its
+user input queue, and it is the only way the Host starts a turn without the
+user.
+
+- Producers: a background shell ends (`background_shell`), a background
+  child Agent or Workflow reports (`agent`, `workflow`), a monitor prints
+  lines (`monitor`), a schedule fires (`schedule`), another Session sends a
+  message (`session_message`). Each wake has a stable id; the inbox drops a
+  duplicate id and keeps at most 50 undelivered wakes per Session, telling
+  the model how many older ones it dropped.
+- An idle Session starts one turn for the wakes of one requester. A running
+  turn of the same requester takes them at its next step. A user turn takes
+  every released wake with it. Delivered wakes are recorded by `inputIds` on
+  the synthetic user message (`_source: 'session-wake'`), so a restart
+  delivers each wake once.
+- At most 20 turns start in a row without user input. Past that the wakes
+  wait with reason `limit`; the next user input releases them.
+- Stop ends the turn and its foreground work only. Background shells, child
+  Agents, monitors and schedules keep running. The Session's own background
+  wakes (shell, Agent, Workflow, monitor) wait with reason `stop` until the
+  next user input; schedules and messages do not wait. Stopping background
+  work is a separate action: one item by id, or all of it.
+- A wake needs an execution: the Session's lease, or Host defaults when the
+  same requester's last turn in that Session ran on them. Otherwise it waits
+  with reason `client` and the view names what it waits for, "the first
+  input in this Session" or "the next input from the client that lends this
+  Session its key". A client that comes back, or a lease that is registered,
+  retries it.
+- Without a Host (in-process `runKodaX`), `spawn_agent` and `run_workflow`
+  wait in the tool call; several spawns in one response still run in
+  parallel. Idle-yield is deleted.
+
+How each producer works:
+
+- **Child Agents and Workflows** report through the root mailbox; the wake
+  carries the child's result card, so the client shows it as before. The end
+  of a Workflow a client started with `workflow.start` starts no turn: that
+  client watches its own Run, and in a test the model, woken by it, redid the
+  Workflow's work.
+- **Monitor** is `bash` with `monitor: true`, not a separate tool, so it
+  passes the same permission check, sandbox and process cleanup as any
+  command. Lines are batched for one second and limited to 30 a minute per
+  monitor; the next batch says how many were dropped. An optional timeout
+  stops it.
+- **Background shells** follow the Session, not the Run's abort signal. The
+  end notice carries the exit code, the output file and the last 4,000
+  characters of output. A command someone stopped is not announced.
+- **Schedules** are a five-field cron in Host local time or a one-time delay
+  of at least 60 seconds, at most 20 per Session, stored under
+  `runtime/schedules/`. They fire in any Host (daemon, library, stdio) with
+  unref'd timers, only while it runs; one missed while it was down fires
+  once on start. A schedule that fires while its Session runs joins that
+  turn. A turn a schedule started cannot create schedules, so schedules
+  cannot multiply without the user. A self-paced loop of one-time delays is
+  therefore not possible; a repeating need uses cron.
+- **Messages between Sessions** go through the target's wake inbox with the
+  sender's requester, so they survive a restart and are delivered once. A
+  target the requester has never run waits for its first input (the
+  `client` hold). The delivered text tells the model that the message is not
+  from the user and does not stand in for the user's approval: the eval
+  showed a model deleting a directory on a peer's word alone without it.
+- **Daemon lifetime**: a daemon Host keeps background work running after its
+  clients leave, and its idle exit waits while background shells run. The
+  REPL's own local Host and no-Host runs stop background work on exit; the
+  REPL warns once before it does.
+
+**Consequences**:
+
+- `@kodax-ai/agent` no longer exports `runWithIdleYield` and its types;
+  `activity.managedTask` loses `idleWaiting` and `pendingChildren`.
+- v2 adds `session.background.stop`, `schedule.create`, `schedule.list` and
+  `schedule.delete`, and the Session view's optional `wake` and
+  `backgroundShells`. v1 clients get an error that names v2.
+- Two Sessions answering each other stop at the wake limit.
+- The side chat's letter to its parent keeps its own wake rule
+  (`sideWake`, ADR-081); folding it into the inbox would change when a side
+  chat may wake its parent, and nobody asked for that.
+- Known gaps: archiving a Session does not stop its shells; a stop-all whose
+  save is late can fail the active Run.
+
+**Rejected alternatives**:
+
+- **A separate `monitor` tool.** It would need its own permission and
+  sandbox rules, a second way to run a command.
+- **Wakes in the user input queue.** User input has a submitter,
+  withdrawal and rebinding rules that wakes do not have.
+- **Stop ends all background work.** Claude Code, codex, ZCode, opencode
+  and pi all keep background work through a Stop; ending it is a separate,
+  visible action.
+- **A schedule fires after the running turn ends.** Joining the turn
+  delivers it sooner and needs no second queue.
+- **A cron library.** Five standard fields cover the need with a small parser.
+

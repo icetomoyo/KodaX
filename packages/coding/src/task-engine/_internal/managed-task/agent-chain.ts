@@ -628,9 +628,8 @@ export function buildRunnerAgentChain(ctx: KodaXToolExecutionContext,
   // Tool surface: Worker carries the execution tools directly from the
   // registry, plus dispatch (with write fan-out) and todo_update /
   // todo_list. FEATURE_155 (v0.7.38) Slice C1 removed
-  // `await_child_task`; Worker now reclaims async-dispatched children
-  // via the idle-yield wait mechanic in the outer runner loop
-  // (`detectIdleYield` + `waitForWakeEvent`).
+  // `await_child_task`; Worker reclaims children with `wait_agent`, or
+  // the Host delivers their results as Session wakes after the turn.
   // Discipline (plan-first, scope commitment, dispatch RULE A/B/C, mutation
   // discipline) lives in `worker-role-prompt.ts`; the tool-policy layer
   // returns `undefined` for `'worker'`.

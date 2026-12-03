@@ -263,11 +263,9 @@ export function toKodaXProductClient(
         runtime.agents.send(sessionId, actorPath, content, classification),
       followup: async (sessionId, actorPath, objective, options) => {
         const approved = await authorize({ kind: 'agent_followup', input: { sessionId, actorPath, objective,
-          ...(options?.resumeCheckpoint === undefined ? {} : { resumeCheckpoint: options.resumeCheckpoint }),
           ...(options?.expectedRevision === undefined ? {} : { expectedRevision: options.expectedRevision }) } });
         return runtime.agents.followup(sessionId, actorPath, objective,
           { expectedRevision: approved.expectedRevision,
-            ...(approved.resumeCheckpoint === undefined ? {} : { resumeCheckpoint: approved.resumeCheckpoint }),
             ...(approved.authorization === undefined ? {} : { authorization: approved.authorization }) });
       },
       interrupt: (sessionId, actorPath, reason) => runtime.agents.interrupt(sessionId, actorPath, reason),

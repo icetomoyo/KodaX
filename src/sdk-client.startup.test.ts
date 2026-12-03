@@ -1,51 +1,74 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import * as sdk from './sdk-client.js';
-import { readRuntimeDaemonLockOwner, resolveRuntimeDaemonPaths } from './runtime-daemon/state.js';
+import type { ClientStartupProgress } from '@kodax-ai/coding/client-contract';
+import { connectHostRpc } from './host-protocol/client.js';
+import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
+import { ensureKodaXHostClient } from './local-host-client.js';
+import {
+  readRuntimeDaemonLockOwner, readRuntimeDaemonToken, resolveRuntimeDaemonEndpointScope, resolveRuntimeDaemonPaths,
+} from './runtime-daemon/state.js';
 import { waitForRuntimeDaemonOwnerExit } from './runtime-daemon/process.js';
+import { defaultRuntimeDaemonEndpoint, dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
+
+const CLIENT = { name: 'product-startup-test', version: '1.0.0' };
+
+/** Connects to the Host of the home without starting one, as a passive client does. */
+function connectPassive(homeDir: string, token: string) {
+  const paths = resolveRuntimeDaemonPaths(homeDir);
+  const endpoint = defaultRuntimeDaemonEndpoint(paths.profile, resolveRuntimeDaemonEndpointScope(homeDir, paths.configHome));
+  return connectHostRpc(dialRuntimeDaemonHostRpc(endpoint), {
+    client: { ...CLIENT, instanceId: `passive-${randomUUID()}` }, auth: { scheme: 'ipc', token },
+  });
+}
+
+/** Stops the Host the client started and waits until its process is gone. */
+async function stopHost(homeDir: string, client: KodaXHostClient<'local'>): Promise<void> {
+  const owner = readRuntimeDaemonLockOwner(resolveRuntimeDaemonPaths(homeDir).lockFile);
+  await client.call('host.stop', { requestId: createRequestId() });
+  client.close();
+  if (owner) await waitForRuntimeDaemonOwnerExit(owner, 30_000);
+}
 
 it('starts one Host through the product SDK and shares its Session with passive clients', async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-product-startup-'));
-  let client: Awaited<ReturnType<typeof sdk.connectKodaXClient>> | undefined;
+  let client: KodaXHostClient<'local'> | undefined;
   try {
-    const failedProgress: sdk.ClientStartupProgress[] = [];
-    await expect(sdk.connectKodaXClient({ homeDir,
-      onStartupProgress: (event) => { failedProgress.push(event); }, })).rejects.toThrow();
-    expect(failedProgress).toEqual([{ stage: 'connecting' }]);
-    const progress: sdk.ClientStartupProgress[] = [];
-    client = await sdk.ensureKodaXClient({ homeDir, daemonStartupTimeoutMs: 60_000,
-      onStartupProgress: (event) => { progress.push(event); }, });
+    // Without a Host there is nothing a passive client can reach.
+    expect(readRuntimeDaemonToken(resolveRuntimeDaemonPaths(homeDir))).toBeUndefined();
+    await expect(connectPassive(homeDir, 'no-host')).rejects.toThrow();
+    const progress: ClientStartupProgress[] = [];
+    client = await ensureKodaXHostClient({ client: CLIENT, homeDir, daemonStartupTimeoutMs: 60_000,
+      onStartupProgress: (event) => { progress.push(event); } });
     expect(progress.some(event => event.stage === 'initializing')).toBe(true);
     expect(progress.filter(event => event.stage !== 'initializing')).toEqual([
       { stage: 'checking' }, { stage: 'starting' }, { stage: 'waiting', reason: 'host_starting' },
       { stage: 'connecting' }, { stage: 'ready' },
     ]);
-    const session = await client.sessions.create({ title: 'Shared product Session', projectPath: homeDir });
-    const attachedProgress: sdk.ClientStartupProgress[] = [];
-    const observer = await sdk.connectKodaXClient({ homeDir,
-      onStartupProgress: (event) => { attachedProgress.push(event); }, });
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(), title: 'Shared product Session', projectRoot: homeDir,
+    });
+    const token = readRuntimeDaemonToken(resolveRuntimeDaemonPaths(homeDir));
+    if (token === undefined) throw new Error('The started Host published no token.');
+    const passive = await connectPassive(homeDir, token);
     try {
-      expect(attachedProgress).toEqual([{ stage: 'connecting' }, { stage: 'ready' }]);
-      await expect(observer.sessions.read(session.id)).resolves.toMatchObject({ id: session.id, title: session.title });
-    } finally { await observer.disconnect(); }
-    const ensuredProgress: sdk.ClientStartupProgress[] = [];
-    const ensured = await sdk.ensureKodaXClient({ homeDir,
-      onStartupProgress: (event) => { ensuredProgress.push(event); }, });
+      await expect(passive.request('session.get', { sessionId: session.id }))
+        .resolves.toMatchObject({ session: { id: session.id, title: 'Shared product Session' } });
+    } finally { passive.close(); }
+    const ensuredProgress: ClientStartupProgress[] = [];
+    const ensured = await ensureKodaXHostClient({ client: CLIENT, homeDir,
+      onStartupProgress: (event) => { ensuredProgress.push(event); } });
     try {
       expect(ensuredProgress).toEqual([{ stage: 'checking' }, { stage: 'connecting' }, { stage: 'ready' }]);
-      await expect(ensured.sessions.read(session.id)).resolves.toMatchObject({ id: session.id });
-    } finally { await ensured.disconnect(); }
+      expect(ensured.handshake.host.id).toBe(client.handshake.host.id);
+      await expect(ensured.call('session.get', { sessionId: session.id })).resolves.toMatchObject({ session: { id: session.id } });
+    } finally { ensured.close(); }
   } finally {
-    if (client) {
-      const owner = readRuntimeDaemonLockOwner(resolveRuntimeDaemonPaths(homeDir).lockFile);
-      await client.host.shutdown();
-      await client.disconnect();
-      if (owner) await waitForRuntimeDaemonOwnerExit(owner, 30_000);
-    }
-    await rm(homeDir, { recursive: true, force: true });
+    if (client) await stopHost(homeDir, client);
+    await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 120_000);
 
@@ -73,8 +96,8 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     version: 1, servers: { slow: { type: 'stdio', command: process.execPath, args: [script, release, entered],
       connect: 'prewarm', startupTimeoutMs: 20_000 } },
   }));
-  const progress: sdk.ClientStartupProgress[] = [];
-  const startup = sdk.ensureKodaXClient({ homeDir, daemonStartupTimeoutMs: 60_000,
+  const progress: ClientStartupProgress[] = [];
+  const startup = ensureKodaXHostClient({ client: CLIENT, homeDir, daemonStartupTimeoutMs: 60_000,
     onStartupProgress: event => { progress.push(event); } });
   void startup.catch(() => undefined); // The finally block joins startup even if an assertion fails.
   try {
@@ -88,13 +111,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
   } finally {
     await writeFile(release, 'release');
     const result = await Promise.allSettled([startup]);
-    if (result[0]!.status === 'fulfilled') {
-      const client = result[0]!.value;
-      const owner = readRuntimeDaemonLockOwner(resolveRuntimeDaemonPaths(homeDir).lockFile);
-      await client.host.shutdown();
-      await client.disconnect();
-      if (owner) await waitForRuntimeDaemonOwnerExit(owner, 30_000);
-    }
-    await rm(homeDir, { recursive: true, force: true });
+    if (result[0]!.status === 'fulfilled') await stopHost(homeDir, result[0]!.value);
+    await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 90_000);

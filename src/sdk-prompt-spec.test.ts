@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,10 +9,10 @@ import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders,
   type KodaXMessage, type KodaXStreamResult } from '@kodax-ai/llm';
 import { awaitLatestCodingMemoryReviewDrain, type KodaXPromptSpec } from '@kodax-ai/coding';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
-import { toKodaXProductClient } from './client-runtime-adapter.js';
-import { createRuntimeDaemonClient } from './runtime-daemon/client.js';
-import { ensureKodaXClient } from './sdk-client.js';
-import { getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from './sdk-runtime.js';
+import { connectTestHost } from '../tests/repl-v2-host.js';
+import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
+import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
 const directories: string[] = [];
 const spec: KodaXPromptSpec = { kodaxGuidance: 'omit', context: [
@@ -25,7 +26,7 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })));
 });
 
-it('applies an authorized profile prompt to the product Run envelope', async () => {
+it('applies a Session persona and prompt to the Run envelope a v2 client starts', async () => {
   const homeDir = await mkdtemp(join(await realpath(tmpdir()), 'kodax-prompt-spec-')); directories.push(homeDir);
   const configHome = join(homeDir, '.kodax');
   const requests: { messages: { role: string; content: unknown }[] }[] = [];
@@ -43,17 +44,29 @@ it('applies an authorized profile prompt to the product Run envelope', async () 
   await mkdir(configHome, { recursive: true });
   await writeFile(join(configHome, 'config.json'), JSON.stringify({ customProviders: [{ name: 'prompt-spec-loopback',
     protocol: 'openai', baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKeyEnv: 'KODAX_PROMPT_SPEC_UNUSED_KEY', model: 'fixture' }] }));
-  const client = await ensureKodaXClient({ homeDir, async authorizeExecution(_request, services) {
-    const credential = await services.credentials.registerScoped({ providers: ['prompt-spec-loopback'] }, async () => 'fixture-only');
-    return { credential: { mode: 'scoped', leaseId: credential.id, providers: ['prompt-spec-loopback'] },
-      profile: await services.createExecutionProfile({ agentProfile: { id: 'partner', instructions: 'PERSONA_SENTINEL' }, prompt: spec }) };
-  } });
+  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true });
+  let host: Awaited<ReturnType<typeof startRuntimeDaemonHost>> | undefined;
+  let client: KodaXHostClient<'local'> | undefined;
   try {
-    const session = await client.sessions.create({ surface: 'partner', projectPath: homeDir });
-    await client.sessions.updateSettings(session.id, { provider: 'prompt-spec-loopback', model: 'fixture', workMode: 'agent',
+    const paths = resolveRuntimeDaemonPaths(homeDir);
+    const lock = tryAcquireRuntimeDaemonLock(paths, { runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt });
+    if (!lock) throw new Error('Could not acquire the prompt spec Host.');
+    const endpoint = process.platform === 'win32'
+      ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-prompt-spec-${randomUUID()}` }
+      : { kind: 'unix' as const, path: join(homeDir, 'host.sock') };
+    host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
+    client = await connectTestHost(host, paths);
+    // The key reaches the provider only through the client's lease.
+    client.answerLeaseRequests(async () => 'fixture-only');
+    const { lease } = await client.call('lease.register', { requestId: createRequestId(), kind: 'credential', providers: ['prompt-spec-loopback'] });
+    const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir, surface: 'partner',
+      policy: { agentProfile: { id: 'partner', instructions: 'PERSONA_SENTINEL' }, prompt: { ...spec, context: [...spec.context ?? []] } } });
+    await runtime.sessions.updateSettings(session.id, { provider: 'prompt-spec-loopback', model: 'fixture', workMode: 'agent',
       permissionMode: 'full-access', reasoningMode: 'off' });
-    const accepted = await client.inputs.submit({ sessionId: session.id, inputId: 'first', text: 'Answer the customer.' });
-    expect((await client.runs.await(accepted.runId!)).phase).toBe('completed');
+    const { input } = await client.call('input.submit', { requestId: 'first', sessionId: session.id, text: 'Answer the customer.',
+      leases: { credential: lease.id } });
+    const { run } = await client.call('run.wait', { runId: input.runId! });
+    expect(run.outcome?.status, JSON.stringify(run)).toBe('completed');
     const [system, ...rest] = requests[0]!.messages;
     expect(system!.role).toBe('system');
     const systemText = JSON.stringify(system!.content);
@@ -65,9 +78,10 @@ it('applies an authorized profile prompt to the product Run envelope', async () 
     expect(conversation).toContain('APP_RULE_SENTINEL');
     expect(conversation).toContain('APP_REFERENCE_SENTINEL');
   } finally {
-    const owner = getKodaXRuntimeOwnerState({ homeDir }).owner;
-    await client.host.shutdown(); await client.disconnect();
-    if (owner) expect(await waitForRuntimeDaemonShutdown({ configHome, owner })).toMatchObject({ status: 'succeeded' });
+    client?.close();
+    await host?.close();
+    await runtime.close();
+    wire.closeAllConnections();
     await new Promise<void>((resolve, reject) => wire.close(error => error ? reject(error) : resolve()));
   }
 }, 120_000);
@@ -101,19 +115,4 @@ it('runs a deprecated coding-mode start on the managed Worker and rejects a malf
     expect(requests.join('\n')).toContain('APP_RULE_SENTINEL');
     expect(diagnostics).toContainEqual(expect.objectContaining({ source: 'runtime.runs.start', level: 'warn' }));
   } finally { restoreSink(); await runtime.close(); }
-});
-
-it('rejects a profile prompt before sending work to an older Host', async () => {
-  const sent: string[] = [];
-  const runtime = createRuntimeDaemonClient({ identity: { runtimeId: 'old-host', mode: 'daemon', profile: 'default',
-    startedAt: new Date().toISOString(), version: '0.7.97-beta.11' },
-    capabilities: { productExecutionProfile: { version: 2 } },
-    transport: { request: async method => { sent.push(method); return {}; }, subscribe: () => ({ close() {} }) },
-  });
-  try {
-    const bound = toKodaXProductClient(runtime, async () => ({ profile: { prompt: spec } }));
-    await expect(bound.inputs.submit({ sessionId: 's', inputId: 'stable', text: 'Answer' }))
-      .rejects.toMatchObject({ code: 'daemon_upgrade_required', message: expect.stringContaining('Prompt customization') });
-    expect(sent).toEqual([]);
-  } finally { await runtime.close(); }
 });

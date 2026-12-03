@@ -111,6 +111,7 @@ import {
 } from "./contexts/index.js";
 import { AutocompleteContextProvider, useAutocompleteContext } from "./hooks/index.js";
 import { hostEffortCommand, saveAndApplyHostSetting } from '../commands/host-settings.js';
+import { formatBackgroundItems } from '../commands/background-command.js';
 import { nearestCycleIndex } from './shortcuts/GlobalShortcuts.js';
 import {
   StreamingState,
@@ -579,6 +580,7 @@ import {
   hasBoundedItemText,
   readClientPlaneHistory,
   readLastAssistantReply,
+  listBackgroundWork,
   mintInkInputId,
   runClientPlaneRound,
   followClientPlaneRun,
@@ -1810,6 +1812,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const [clientObservationStatus, setClientObservationStatus] = useState<ClientObservationStatus | null>(null);
   const ensureClientObservationRef = useRef<() => Promise<boolean>>(async () => false);
   const clientViewRef = useRef<ClientSessionView | null>(null);
+  /** The Session whose user was told that exiting stops its background work. */
+  const backgroundExitWarnedRef = useRef<string | undefined>(undefined);
   const clientViewItemMemoRef = useRef<ClientViewItemMemo>({ entries: new Map() });
   const pendingClientEchoRef = useRef<PendingClientEcho | undefined>(undefined);
   const clientViewHistory = useCallback((view: ClientSessionView): HistoryItem[] => withPendingClientEcho(
@@ -2256,7 +2260,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       currentRound: managed.round, maxRounds: managed.maximumRounds,
       globalWorkBudget: managed.globalWorkBudget, budgetUsage: managed.budgetUsage,
       budgetApprovalRequired: managed.budgetApprovalRequired,
-      idleWaiting: managed.idleWaiting, idleWaitingPendingCount: managed.pendingChildren,
     };
   }, [options.clientPlane, sessionView?.activity?.managedTask, currentConfig.agentMode, localManagedTaskStatus]);
   const [workflowBuilderMessage, setWorkflowBuilderMessage] = useState<string | null>(null);
@@ -4564,8 +4567,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           globalWorkBudget: managedTaskStatus?.globalWorkBudget,
           budgetUsage: managedTaskStatus?.budgetUsage,
           budgetApprovalRequired: managedTaskStatus?.budgetApprovalRequired,
-          idleWaiting: managedTaskStatus?.idleWaiting,
-          idleWaitingPendingCount: managedTaskStatus?.idleWaitingPendingCount,
         },
       }),
     [
@@ -4596,8 +4597,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       managedTaskStatus?.globalWorkBudget,
       managedTaskStatus?.budgetUsage,
       managedTaskStatus?.budgetApprovalRequired,
-      managedTaskStatus?.idleWaiting,
-      managedTaskStatus?.idleWaitingPendingCount,
     ],
   );
 
@@ -8884,6 +8883,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     const run = (async () => {
       userInterruptedRef.current = true;
       abort();
+      // A Host that ends with its clients would otherwise keep running for the child Agents still at work.
+      const plane = options.clientPlane;
+      if (plane?.stopBackground && plane.hostEndsWithClients?.()) {
+        await plane.stopBackground(context.sessionId).catch((error: unknown) => emitInfoItemToCorrectLayer({ type: 'info',
+          text: `Background work could not be stopped: ${error instanceof Error ? error.message : String(error)}` }, 'background-exit'));
+      }
       stopStreaming();
       stopThinking();
       clearThinkingContent();
@@ -8919,9 +8924,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     clearResponse,
     clearThinkingContent,
     clearToolInputContent,
+    context.sessionId,
+    emitInfoItemToCorrectLayer,
     exit,
     isRawModeSupported,
     onExit,
+    options.clientPlane,
     setCurrentTool,
     setIsLoading,
     setRawMode,
@@ -10249,6 +10257,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             messageCount: (await options.sessionCommands!.read!(context.sessionId)).msgCount,
             tokens: clientViewRef.current?.session.id === context.sessionId ? clientViewRef.current.parentContextTokens : undefined,
           }) : undefined,
+          background: options.clientPlane?.listBackgroundAgents && options.clientPlane.stopBackground ? {
+            list: () => listBackgroundWork(options.clientPlane!, context.sessionId, clientViewRef.current),
+            stop: item => options.clientPlane!.stopBackground!(context.sessionId, item),
+          } : undefined,
           readLastAssistantReply: options.clientPlane ? async () => clientViewRef.current?.session.id === context.sessionId
             ? readLastAssistantReply(options.clientPlane!, clientViewRef.current) : undefined : undefined,
           validateSetupA2AConfig: options.validateSetupA2AConfig,
@@ -10285,6 +10297,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           refreshSessionLineage: options.sessionCommands?.read ? undefined : async () =>
             (await storage.getLineage?.(context.sessionId)) ?? undefined,
           exit: requestGracefulExit,
+          confirmExit: async () => {
+            const plane = options.clientPlane;
+            if (!plane?.hostEndsWithClients?.() || backgroundExitWarnedRef.current === context.sessionId) return true;
+            const work = await listBackgroundWork(plane, context.sessionId, clientViewRef.current);
+            if (work.length === 0) return true;
+            backgroundExitWarnedRef.current = context.sessionId;
+            emitInfoItemToCorrectLayer({ type: 'info', text: [...formatBackgroundItems(work).slice(0, -1),
+              'Exiting stops all of it. Run /exit again to stop it and quit.'].join('\n') }, 'background-exit');
+            return false;
+          },
           saveSession: async () => {
             // FEATURE_298 T34 — bound mode: the Host owns the canonical
             // journal; /save and round flushes are no-ops locally.

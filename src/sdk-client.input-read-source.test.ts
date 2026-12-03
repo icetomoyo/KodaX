@@ -6,34 +6,20 @@ import { KodaXBaseProvider, registerModelProvider, type KodaXProviderConfig, typ
 import { restoreSessionViewItems } from './session-view.js';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import type { KodaXMessage } from '@kodax-ai/agent';
-import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { randomUUID } from 'node:crypto';
-import { connectKodaXClient } from './sdk-client.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { createKodaXRuntime, type KodaXRuntime } from "../tests/runtime-fixture.js";
 
-async function withMessages(messages: KodaXMessage[], check: (client: Awaited<ReturnType<typeof connectKodaXClient>>, sessionId: string, storage: FileSessionStorage, runtime: Awaited<ReturnType<typeof createKodaXRuntime>>) => Promise<void>) {
+async function withMessages(messages: KodaXMessage[], check: (runtime: KodaXRuntime, sessionId: string, storage: FileSessionStorage) => Promise<void>) {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-contract-review-'));
-  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true });
-  const paths = resolveRuntimeDaemonPaths(homeDir);
-  const lock = tryAcquireRuntimeDaemonLock(paths, { runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt });
-  if (!lock) throw new Error('Isolated review lock unavailable');
-  const endpoint = process.platform === 'win32'
-    ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-contract-review-${randomUUID()}` }
-    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-  const client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
+  const runtime = await createKodaXRuntime({ homeDir });
   try {
-    const session = await client.sessions.create({ projectPath: homeDir });
+    const session = await runtime.sessions.create({ title: '', projectPath: homeDir });
     const storage = new FileSessionStorage({ sessionsDir: path.join(homeDir, '.kodax', 'sessions'), configHome: path.join(homeDir, '.kodax') });
     const data = (await storage.load(session.id))!;
     data.messages = messages;
     delete data.lineage;
     await storage.save(session.id, data);
-    await check(client, session.id, storage, runtime);
+    await check(runtime, session.id, storage);
   } finally {
-    await client.disconnect();
-    await host.close();
     await runtime.close();
     await rm(homeDir, { recursive: true, force: true });
   }
@@ -44,7 +30,7 @@ it('keeps an observed long user input readable after append moves it outside the
   await withMessages([original, { ...original, inputId: 'same-text-other-input' }], async (runtime, sessionId, storage) => {
     let selectedId = '';
     let visibleIds: string[] = [];
-    const observation = await runtime.sessions.observe(sessionId, view => {
+    const observation = await runtime.sessions.observeView(sessionId, view => {
       visibleIds = view.items.map(item => item.id);
       selectedId ||= view.items.find(item => item.inputId === 'selected-input')?.id ?? '';
     });
@@ -52,7 +38,7 @@ it('keeps an observed long user input readable after append moves it outside the
       expect(selectedId).not.toBe('');
       expect(visibleIds).toContain(`${sessionId}:input:same-text-other-input`);
       expect(selectedId).not.toBe(`${sessionId}:input:same-text-other-input`);
-      expect((await runtime.sessions.readItem(sessionId, selectedId))?.totalLength).toBe(9_009);
+      expect((await runtime.sessions.readViewItem(sessionId, selectedId))?.totalLength).toBe(9_009);
       const data = (await storage.load(sessionId))!;
       data.messages.push(...Array.from({ length: 85 }, (_, index): KodaXMessage[] => [
         { role: 'user', inputId: `new-${index}`, content: `new question ${index}` },
@@ -60,9 +46,9 @@ it('keeps an observed long user input readable after append moves it outside the
       ]).flat());
       delete data.lineage;
       await storage.save(sessionId, data);
-      await runtime.sessions.appendNotice(sessionId, { content: 'refresh' });
+      await runtime.sessions.appendNotice({ sessionId, content: 'refresh' });
       await expect.poll(() => visibleIds.includes(selectedId)).toBe(false);
-      expect(await runtime.sessions.readItem(sessionId, selectedId)).toMatchObject({ totalLength: 9_009 });
+      expect(await runtime.sessions.readViewItem(sessionId, selectedId)).toMatchObject({ totalLength: 9_009 });
     } finally { observation.close(); }
   });
 });
@@ -85,16 +71,16 @@ it('does not read an identified user from the abandoned branch after rewind', as
     { role: 'user', inputId: 'retained', content: 'same text' },
     { role: 'assistant', outputId: 'answer', content: 'answer' },
     { role: 'user', inputId: 'abandoned', content: 'same text' },
-  ], async (client, sessionId) => {
-    const observation = await client.sessions.observe(sessionId, () => {});
+  ], async (runtime, sessionId) => {
+    const observation = await runtime.sessions.observeView(sessionId, () => {});
     try {
-      const lineage = (await client.sessions.readLineage(sessionId))!;
+      const lineage = (await runtime.sessions.readLineage(sessionId))!;
       const root = lineage.entries.find(entry => entry.type === 'message' && entry.parentId === null)!;
       const selectedId = `${sessionId}:input:abandoned`;
-      expect((await client.sessions.readItem(sessionId, selectedId))?.text).toBe('same text');
-      await client.sessions.rewindSession(sessionId, { selector: root.id, expectedHead: lineage.activeEntryId! });
-      expect(await client.sessions.readItem(sessionId, selectedId)).toBeNull();
-      expect((await client.sessions.readItem(sessionId, `${sessionId}:input:retained`))?.text).toBe('same text');
+      expect((await runtime.sessions.readViewItem(sessionId, selectedId))?.text).toBe('same text');
+      await runtime.sessions.rewind({ sessionId, selector: root.id, expectedHead: lineage.activeEntryId! });
+      expect(await runtime.sessions.readViewItem(sessionId, selectedId)).toBeNull();
+      expect((await runtime.sessions.readViewItem(sessionId, `${sessionId}:input:retained`))?.text).toBe('same text');
     } finally { observation.close(); }
   });
 });
@@ -117,13 +103,13 @@ it('reads an off-window identified user from canonical conversation after real c
       ...Array.from({ length: 85 }, (_, index): KodaXMessage[] => [
         { role: 'user', inputId: `later-${index}`, content: `Later question ${index}` },
         { role: 'assistant', outputId: `answer-${index}`, content: 'Detailed answer '.repeat(200) },
-      ]).flat()], async (client, sessionId, storage, runtime) => {
+      ]).flat()], async (runtime, sessionId, storage) => {
       const selectedId = `${sessionId}:input:pre-compact`;
-      expect((await client.sessions.readItem(sessionId, selectedId))?.text).toBe(original);
+      expect((await runtime.sessions.readViewItem(sessionId, selectedId))?.text).toBe(original);
       const result = await runtime.sessions.compact({ sessionId, provider: 'input-source-summary', contextWindow: 60_000, triggerTokens: 1 });
       expect(result.compacted).toBe(true);
       expect((await storage.load(sessionId))!.messages.some(message => message.inputId === 'pre-compact')).toBe(false);
-      expect((await client.sessions.readItem(sessionId, selectedId))?.text).toBe(original);
+      expect((await runtime.sessions.readViewItem(sessionId, selectedId))?.text).toBe(original);
     });
   } finally { unregister(); vi.unstubAllEnvs(); }
 }, 60_000);

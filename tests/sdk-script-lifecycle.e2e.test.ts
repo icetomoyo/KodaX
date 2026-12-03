@@ -1,12 +1,27 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
-import { connectKodaXClient } from '../src/sdk-client.js';
-import { connectKodaXRuntime } from '../src/sdk-runtime.js';
+import { connectHostRpc } from '../src/host-protocol/client.js';
+import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '../src/host-protocol/host-client.js';
+import { runtimeDaemonEndpointFromState } from '../src/runtime-daemon/lifecycle.js';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '../src/runtime-daemon/state.js';
+import { dialRuntimeDaemonHostRpc } from '../src/runtime-daemon/transport.js';
+
+/** A v2 client of the independent fixture Host, as the owner on this machine. */
+function connectFixtureHost(homeDir: string, endpoint: string, name: string): Promise<KodaXHostClient<'local'>> {
+  const token = readRuntimeDaemonToken(resolveRuntimeDaemonPaths(homeDir));
+  if (token === undefined) throw new Error('The fixture Host published no token.');
+  return createKodaXHostClient<'local'>({
+    open: () => connectHostRpc(dialRuntimeDaemonHostRpc(runtimeDaemonEndpointFromState({ endpoint })), {
+      client: { name, version: '1.0.0', instanceId: `${name}-${randomUUID()}` }, auth: { scheme: 'ipc', token },
+    }),
+  });
+}
 
 it('stops a yielded Script on an independent Host and lets two clients immediately read fresh observed history', async () => {
   const homeDir = await mkdtemp(join(tmpdir(), 'kodax-script-host-'));
@@ -44,29 +59,31 @@ it('stops a yielded Script on an independent Host and lets two clients immediate
   const [ready] = await once(host, 'message');
   expect((ready as { pid: number }).pid).not.toBe(process.pid);
   const endpoint = (ready as { endpoint: string }).endpoint;
-  const client = await connectKodaXClient({ homeDir, endpoint, async authorizeExecution(_request, services) {
-    const credential = await services.credentials.registerScoped({ providers: ['script-fixture'] }, async () => 'fixture-only');
-    return { credential: { mode: 'scoped', leaseId: credential.id, providers: ['script-fixture'] }, profile: {} };
-  } });
-  const peer = await connectKodaXClient({ homeDir, endpoint });
-  const runtime = await connectKodaXRuntime({ homeDir, endpoint });
+  const client = await connectFixtureHost(homeDir, endpoint, 'script-client');
+  const peer = await connectFixtureHost(homeDir, endpoint, 'script-peer');
   try {
-    const session = await client.sessions.create({ projectPath: homeDir });
-    await client.sessions.updateSettings(session.id, { workMode: 'script', permissionMode: 'full-access' });
-    const active = await client.inputs.submit({ sessionId: session.id, inputId: 'script-stop', text: 'Run the long Script and wait for Stop.' });
+    client.answerLeaseRequests(async () => 'fixture-only');
+    const { lease } = await client.call('lease.register', { requestId: createRequestId(), kind: 'credential', providers: ['script-fixture'] });
+    const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
+    const sessionId = session.id;
+    await client.call('session.settings.update', { requestId: createRequestId(), sessionId,
+      patch: { workMode: 'script', permissionMode: 'full-access' } });
+    const { input } = await client.call('input.submit', { requestId: 'script-stop', sessionId,
+      text: 'Run the long Script and wait for Stop.', leases: { credential: lease.id } });
+    const runId = input.runId!;
     await expect.poll(() => running, { timeout: 20_000 }).toMatchObject({ status: 'running', cleanupComplete: false });
-    await client.runs.stop(active.runId!);
+    await client.call('run.stop', { requestId: createRequestId(), runId });
     release();
-    expect((await client.runs.await(active.runId!)).phase).toBe('interrupted');
-    const observation = await runtime.sessions.observeView(session.id, () => undefined);
+    expect((await client.call('run.wait', { runId })).run.outcome?.status).toBe('interrupted');
+    const observation = await peer.observeSession(sessionId, { onView: () => undefined });
     try {
-      const [a, b] = await Promise.all([client.sessions.readHistory(session.id, { limit: 100 }), peer.sessions.readHistory(session.id, { limit: 100 })]);
+      const [a, b] = await Promise.all([client.call('history.read', { sessionId, limit: 100 }), peer.call('history.read', { sessionId, limit: 100 })]);
       expect(a).toEqual(b);
-      expect(a.items.some(item => item.text?.includes('Run the long Script'))).toBe(true);
+      expect(a.items.some(item => item.text.includes('Run the long Script'))).toBe(true);
     } finally { observation.close(); }
     expect(requests).toBe(2);
   } finally {
-    release(); await runtime.close(); await client.disconnect(); await peer.disconnect();
+    release(); client.close(); peer.close();
     if (host.exitCode === null && host.signalCode === null) { const exited = once(host, 'exit'); host.send('close'); await exited; }
     wire.closeAllConnections(); await new Promise<void>((done, reject) => wire.close(error => error ? reject(error) : done()));
     if (dirname(resolve(homeDir)) !== resolve(tmpdir())) throw new Error('Unsafe fixture cleanup');

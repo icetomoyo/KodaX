@@ -311,7 +311,8 @@ tokens or parameter values:
 
 - `auth_failed`: a refused token, browser origin, or pairing attempt;
 - `permission_decided`: who answered which approval, and how;
-- `trusted_use`: a `service` connection used a privileged method or parameter;
+- `trusted_use`: a `service` connection called a privileged method or sent a
+  privileged parameter, named as it sent them, once per call;
 - `device_paired`, `device_revoked`.
 
 ## Limits

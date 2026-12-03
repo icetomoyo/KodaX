@@ -4,7 +4,7 @@
  * view; ids anchor to the conversation revision so paging, re-reading and
  * large-entry reads stay unambiguous.
  */
-import { restoreHistoryItemsFromSession } from '@kodax-ai/repl';
+import { restoreHistoryItemsFromSession } from '@kodax-ai/repl/headless';
 import { projectVisualInputContent } from '@kodax-ai/agent/media';
 import { canonicalTools, canonicalToolKey, toolResultText, toolResultOutputPath } from './client-canonical-tools.js';
 import { readSavedToolOutput } from './tool-output-reader.js';

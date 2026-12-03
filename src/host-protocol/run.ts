@@ -155,6 +155,16 @@ const Run = z.object({
 
 const Done = hostResult({});
 
+/** A schedule of a Session: at `next` it starts a turn of the Session with `prompt`. */
+const Schedule = z.object({
+  id: z.string(),
+  prompt: z.string(),
+  /** Five-field cron in the Host's local time; absent for a schedule that fires once. */
+  cron: z.string().optional(),
+  /** Epoch milliseconds of the next firing. */
+  next: z.int(),
+});
+
 /** What a command answers: the Run it started, or what the Host did itself. */
 const CommandAnswer = hostResult({
   /** The Run the command started. Absent when the Host finished the command itself. */
@@ -367,5 +377,53 @@ export const RUN_METHODS = {
     plane: 'data',
     params: hostCommandParams({ sessionId: SessionRef, ifRunId: RunRef }),
     result: Done,
+  },
+  /**
+   * Stops the Session's background work, which outlives a Stop of its turn.
+   * With `shellId`, only that command from the view's `backgroundShells`;
+   * without, every background command and every child Agent still at work.
+   * What the stopped Agents report waits for the user's next input. Work that
+   * already ended is left as it is, so sending this again is harmless;
+   * `stopped` counts only what this request asked to stop.
+   */
+  'session.background.stop': {
+    primitive: 'command',
+    resend: 'auto',
+    plane: 'data',
+    params: hostCommandParams({ sessionId: SessionRef, shellId: z.string().min(1).max(64).optional() }),
+    result: hostResult({ stopped: z.int().nonnegative() }),
+  },
+  /**
+   * Starts a turn of the Session later: on `cron`, or once after
+   * `delaySeconds`. Give exactly one. A turn the schedule starts acts for the
+   * caller. Schedules fire only while the Host runs; one missed while it was
+   * down fires once when it starts. Refused with `schedule_invalid` and a
+   * message saying why. Never resent: a second create is a second schedule.
+   */
+  'schedule.create': {
+    primitive: 'command',
+    resend: 'never',
+    plane: 'data',
+    params: hostCommandParams({
+      sessionId: SessionRef,
+      prompt: z.string().min(1).max(10_000),
+      cron: z.string().min(1).max(256).optional(),
+      delaySeconds: z.int().min(60).optional(),
+    }),
+    result: hostResult({ schedule: Schedule }),
+  },
+  'schedule.list': {
+    primitive: 'query',
+    plane: 'data',
+    params: hostParams({ sessionId: SessionRef }),
+    result: hostList(Schedule),
+  },
+  /** `deleted` is false when the Session has no such schedule. */
+  'schedule.delete': {
+    primitive: 'command',
+    resend: 'auto',
+    plane: 'data',
+    params: hostCommandParams({ sessionId: SessionRef, scheduleId: z.string().min(1).max(64) }),
+    result: hostResult({ deleted: z.boolean() }),
   },
 } as const satisfies HostMethodRegistry;

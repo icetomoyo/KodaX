@@ -3,10 +3,12 @@
  * terms; each one here is the v2 call that does the same, with the leases the
  * CLI lends a Run it starts.
  */
+import { emitKodaXDiagnostic, type WorkflowProcessSnapshot } from '@kodax-ai/agent';
 import type {
   ClientInteractionResponse,
   ClientRunStopReceipt,
   ClientSessionSettingsPatch,
+  ClientSessionView,
 } from '@kodax-ai/coding/client-contract';
 import type { KodaXInputArtifact } from '@kodax-ai/coding';
 import type { ClientRoundOutcome, InkClientPlane } from '@kodax-ai/repl';
@@ -14,8 +16,10 @@ import type { ClientRoundOutcome, InkClientPlane } from '@kodax-ai/repl';
 import { HostProtocolError } from '../host-protocol/codec.js';
 import { createRequestId, type HostCallParams, type HostCallResult, type KodaXHostClient } from '../host-protocol/host-client.js';
 import { createItemReader } from './item-reader.js';
+import type { LocalSessionView } from '../host-protocol/view.js';
 import type { ReplLeases } from './leases.js';
 import { createClientViewMapper, toClientItem, toClientSession, type ClientViewMapper } from './view.js';
+import { readWorkflowProcess, summaryKey } from './workflows.js';
 
 type HostRun = HostCallResult<'run.get', 'local'>['run'];
 type HostResponse = HostCallParams<'interaction.respond'>['response'];
@@ -82,6 +86,52 @@ function toStopReceipt(run: HostRun): ClientRunStopReceipt {
   };
 }
 
+const isLiveWorkflow = (status: string): boolean => status === 'running' || status === 'paused';
+
+/**
+ * The REPL draws a workflow's live progress from the view's activity. v2 keeps
+ * the workflow out of the activity and lists its summary instead, so a changed
+ * summary is read and shown in the activity of the Run it belongs to.
+ */
+function followWorkflow(
+  client: KodaXHostClient<'local'>, sessionId: string, onView: (view: ClientSessionView) => void,
+): (view: LocalSessionView, mapped: ClientSessionView) => void {
+  const seen = new Map<string, string>();
+  let shown: WorkflowProcessSnapshot | undefined;
+  let latest: ClientSessionView | undefined;
+  let first = true;
+  // One read at a time, so an older reply never lands after a newer one.
+  let reading = Promise.resolve();
+  const show = (): void => {
+    if (latest === undefined) return;
+    const activity = latest.activity;
+    onView(activity !== undefined && shown !== undefined ? { ...latest, activity: { ...activity, workflow: shown } } : latest);
+  };
+  const read = async (workflowId: string): Promise<void> => {
+    const snapshot = await readWorkflowProcess(client, sessionId, workflowId);
+    if (snapshot === undefined || latest?.activity === undefined) return;
+    shown = snapshot;
+    show();
+  };
+  return (view, mapped) => {
+    latest = mapped;
+    // A workflow is shown for the Run it runs in; once the Session is idle it is history.
+    if (mapped.activity === undefined) shown = undefined;
+    for (const summary of view.workflows) {
+      const key = summaryKey(summary);
+      if (seen.get(summary.id) === key) continue;
+      seen.set(summary.id, key);
+      // The first view shows only a workflow still at work, not the ones that ended before.
+      if (first && !isLiveWorkflow(summary.status)) continue;
+      reading = reading.then(() => read(summary.id)).catch((error: unknown) => {
+        emitKodaXDiagnostic({ source: 'repl.workflow', level: 'warn', message: `Could not read workflow ${summary.id}: ${(error as Error).message}` });
+      });
+    }
+    first = false;
+    show();
+  };
+}
+
 export function createReplClientPlane(client: KodaXHostClient<'local'>, leases: ReplLeases): InkClientPlane {
   const reader = createItemReader(client);
   /** The newest observation of each Session, for the text version an item read reports. */
@@ -139,6 +189,24 @@ export function createReplClientPlane(client: KodaXHostClient<'local'>, leases: 
       await client.call('session.cancel', { requestId: input.requestId, sessionId: input.sessionId, ifRunId: input.expectedRunId });
       return { ...input, frontier: 0, receipts: [toStopReceipt(await readRun(input.expectedRunId))] };
     },
+    async listBackgroundAgents(sessionId) {
+      const { items } = await client.call('actor.tree', { sessionId });
+      // The root is the Session's own turn, not background work.
+      return items.flatMap(actor => actor.parentPath === undefined || actor.state !== 'running' || actor.currentTurnId === undefined ? []
+        : [{ id: actor.path, kind: 'agent' as const, label: actor.taskName, turnId: actor.currentTurnId }]);
+    },
+    async stopBackground(sessionId, item) {
+      if (item?.kind === 'agent') {
+        if (item.turnId === undefined) return 0;
+        await client.call('actor.interrupt', { requestId: createRequestId(), sessionId, actorPath: item.id,
+          turnId: item.turnId, reason: 'The user stopped it.' });
+        return 1;
+      }
+      const { stopped } = await client.call('session.background.stop', { requestId: createRequestId(), sessionId,
+        ...(item !== undefined ? { shellId: item.id } : {}) });
+      return stopped;
+    },
+    hostEndsWithClients: () => client.handshake.lifecycle !== 'persistent',
     async activeRun(sessionId) {
       const { items } = await client.call('run.list', { sessionId, limit: 20 });
       return items.find(run => LIVE_PHASES.has(run.phase))?.id;
@@ -160,9 +228,10 @@ export function createReplClientPlane(client: KodaXHostClient<'local'>, leases: 
         interrupted = true;
         options?.onStatus?.({ state: 'interrupted', ...(state.error !== undefined ? { message: state.error.message } : {}) });
       });
+      const showView = followWorkflow(client, sessionId, onView);
       const observation = await client.observeSession(sessionId, {
         onView: (view) => {
-          onView(map(view));
+          showView(view, map(view));
           if (!interrupted) return;
           interrupted = false;
           options?.onStatus?.({ state: 'live' });

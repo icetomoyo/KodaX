@@ -29,6 +29,7 @@ export {
   viewRunsActive,
 } from "./client-plane.js";
 export type {
+  ClientBackgroundItem,
   ClientPlaneDialogSurface,
   ClientRoundOutcome,
   ClientViewItemMemo,

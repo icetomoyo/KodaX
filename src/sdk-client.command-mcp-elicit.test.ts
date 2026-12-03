@@ -9,9 +9,9 @@ import {
 } from '@kodax-ai/llm';
 import { parseMcpIntegrationDocument, writeIntegrationDocument } from '@kodax-ai/repl';
 import { awaitLatestCodingMemoryReviewDrain, getActiveExtensionRuntime } from '@kodax-ai/coding';
-import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
+import { connectTestHost } from '../tests/repl-v2-host.js';
+import { createRequestId, type HostSessionView } from './host-protocol/host-client.js';
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
 import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
@@ -137,46 +137,48 @@ it.each(['checked-tool', 'sa-continuation'] as const)('retains the shared MCP Se
       ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-mcp-elicit-${randomUUID()}` }
       : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
     const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-    const first = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
-    const second = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
+    const first = await connectTestHost(host, paths);
+    const second = await connectTestHost(host, paths);
     try {
-      const active = await first.sessions.create({ projectPath: homeDir });
-      await first.sessions.updateSettings(active.id, {
-        provider: 'product-mcp-elicit-test', permissionMode: 'full-access',
+      const { session: active } = await first.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
+      await first.call('session.settings.update', {
+        requestId: createRequestId(), sessionId: active.id,
+        patch: { provider: 'product-mcp-elicit-test', permissionMode: 'full-access' },
       });
-      const idle = await first.sessions.create({ projectPath: homeDir });
-      const activeViews: ClientSessionView[] = [];
-      const idleViews: ClientSessionView[] = [];
-      const activeObservation = await second.sessions.observe(active.id, (view) => activeViews.push(view));
-      const idleObservation = await second.sessions.observe(idle.id, (view) => idleViews.push(view));
+      const { session: idle } = await first.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
+      const activeViews: Array<HostSessionView<'local'>> = [];
+      const idleViews: Array<HostSessionView<'local'>> = [];
+      const activeObservation = await second.observeSession(active.id, { onView: view => activeViews.push(view) });
+      const idleObservation = await second.observeSession(idle.id, { onView: view => idleViews.push(view) });
+      const asked = (kind: string) => activeViews.flatMap(view => view.interactions).find(item => item.kind === kind);
       try {
-        const run = await first.commands.execute({
-          sessionId: active.id, inputId: 'elicit-command-input', name: 'elicit-command', args: [delivery],
+        const { run } = await first.call('command.execute', {
+          requestId: 'elicit-command-input', sessionId: active.id, name: 'elicit-command', args: [delivery],
         });
-        if (run.kind !== 'started') throw new Error('Expected a managed command Run.');
+        if (run === undefined) throw new Error('Expected a managed command Run.');
 
         // The shared server's elicitation surfaces inside the ACTIVE Session
         // with the asking server identified — never in the idle Session.
-        await expect.poll(() => activeViews.flatMap((view) => view.interactions)
-          .some((item) => item.kind === 'question_input'), { timeout: 20_000 }).toBe(true);
-        const inputView = activeViews.flatMap((view) => view.interactions)
-          .find((item) => item.kind === 'question_input')!;
+        await expect.poll(() => asked('question_input') !== undefined, { timeout: 20_000 }).toBe(true);
+        const inputView = asked('question_input')!;
+        if (inputView.kind !== 'question_input') throw new Error('Expected a text question.');
         expect(inputView.sessionId).toBe(active.id);
-        expect(inputView.options.question).toContain(SERVER_ID);
-        expect(idleViews.flatMap((view) => view.interactions)).toEqual([]);
+        expect(inputView.request.question).toContain(SERVER_ID);
+        expect(idleViews.flatMap(view => view.interactions)).toEqual([]);
 
-        await first.interactions.respond(inputView.requestId, {
-          kind: 'question_input', text: 'kodax-shared-answer',
+        await first.call('interaction.respond', {
+          requestId: createRequestId(), interactionId: inputView.id,
+          response: { kind: 'question_input', text: 'kodax-shared-answer' },
         });
 
-        await expect.poll(() => activeViews.flatMap((view) => view.interactions)
-          .some((item) => item.kind === 'question'), { timeout: 20_000 }).toBe(true);
-        const confirm = activeViews.flatMap((view) => view.interactions)
-          .find((item) => item.kind === 'question')!;
+        await expect.poll(() => asked('question') !== undefined, { timeout: 20_000 }).toBe(true);
+        const confirm = asked('question')!;
         expect(confirm.sessionId).toBe(active.id);
-        await second.interactions.respond(confirm.requestId, { kind: 'question', answer: 'send' });
+        await second.call('interaction.respond', {
+          requestId: createRequestId(), interactionId: confirm.id, response: { kind: 'question', answer: 'send' },
+        });
 
-        const result = await runtime.runs.await(run.runId);
+        const result = await runtime.runs.await(run.id);
         expect(result.phase).toBe('completed');
         expect(delivery === 'checked-tool' ? result.result?.lastText : results.join('\n')).toContain('elicit:accept:kodax-shared-answer');
         await expect.poll(() => activeViews.at(-1)!.interactions.length, { timeout: 20_000 }).toBe(0);
@@ -185,7 +187,8 @@ it.each(['checked-tool', 'sa-continuation'] as const)('retains the shared MCP Se
         idleObservation.close();
       }
     } finally {
-      await Promise.all([first.disconnect(), second.disconnect()]);
+      first.close();
+      second.close();
       await host.close();
     }
   } finally {

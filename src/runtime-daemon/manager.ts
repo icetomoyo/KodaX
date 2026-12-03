@@ -11,13 +11,16 @@ import type {
 } from '../sdk-runtime.js';
 import type { RuntimeDaemonClientTransport } from './client.js';
 import {
+  privateHostHoldsHomeMessage,
+  readLivePrivateHostOwner,
   resolveRuntimeDaemonOwnership,
   runtimeDaemonEndpointFromState,
   type RuntimeDaemonHealthCheckOptions,
 } from './lifecycle.js';
 import type { HostA2AMount } from '../host-server/serve.js';
 import type { HostProviderKeys } from './host-provider-keys.js';
-import { appendRuntimeDiagnostic, loadHostRpcProtocol, startRuntimeDaemonHost, type RuntimeDaemonHost } from './host.js';
+import { appendRuntimeDiagnostic, loadHostRpcProtocol } from './host-core.js';
+import { startRuntimeDaemonHost, type RuntimeDaemonHost } from './host.js';
 import {
   prepareRuntimeDaemonOwner,
   readRuntimeOwnerPidNamespace,
@@ -26,6 +29,8 @@ import {
   releaseRuntimeDaemonLock,
   resolveRuntimeDaemonEndpointScope,
   resolveRuntimeDaemonPathsFromConfigHome,
+  RUNTIME_HOST_SLOT,
+  type RuntimeDaemonLockHandle,
   type RuntimeDaemonPaths,
 } from './state.js';
 import {
@@ -53,8 +58,8 @@ export interface RuntimeDaemonLeaseOptions {
   readonly networkConfigHome?: string;
   /** A2A, while the Host serves it at `/a2a` on its network port. */
   readonly a2a?: () => HostA2AMount | undefined;
-  /** The provider keys a Host started here keeps. Without it the Host keeps none. */
-  readonly providerKeys?: HostProviderKeys;
+  /** The provider keys a Host started here keeps, asked for once its runtime exists. Without them the Host keeps none. */
+  readonly providerKeys?: () => HostProviderKeys | undefined;
   /** @internal Commit shared ownership before the first hosted A2A or daemon RPC publication. */
   readonly commitStartup?: () => void;
   createRuntime(runtimeId: string, host: RuntimeDaemonHostRuntimeOptions): Promise<KodaXRuntime>;
@@ -137,6 +142,9 @@ export async function acquireRuntimeDaemonLease(
   }
 
   if (decision.kind === 'wait') {
+    // A private Host never publishes an endpoint, so waiting for it only ends in a timeout.
+    const privateOwner = readLivePrivateHostOwner(paths);
+    if (privateOwner !== undefined) throw new Error(privateHostHoldsHomeMessage(configHome, privateOwner));
     return waitForDaemonLease(paths, endpoint, owner, {
       ...options,
       profile,
@@ -148,6 +156,49 @@ export async function acquireRuntimeDaemonLease(
   }
 
   return createClaimedDaemonLease(paths, endpoint, owner, decision.lock, options);
+}
+
+/**
+ * Takes a home for a Host that serves only the process that made it. Unlike a
+ * shared Host it never attaches or waits: whoever holds the home is named and
+ * this Host does not start. `holder` is the program a person would close to
+ * free the home; it defaults to this process's own.
+ */
+export async function claimRuntimePrivateHostHome(configHome: string, holder = currentProgramName()): Promise<{
+  readonly paths: RuntimeDaemonPaths;
+  readonly lock: RuntimeDaemonLockHandle;
+}> {
+  const paths = resolveRuntimeDaemonPathsFromConfigHome(configHome, RUNTIME_HOST_SLOT);
+  prepareRuntimeDaemonOwner(paths, path.join(configHome, 'sessions'));
+  const processStartIdentity = readRuntimeOwnerProcessStartIdentities([process.pid]).get(process.pid);
+  const pidNamespace = readRuntimeOwnerPidNamespace();
+  const owner = {
+    runtimeId: `rt_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+    pid: process.pid,
+    createdAt: new Date().toISOString(),
+    kind: 'daemon' as const,
+    privateTo: holder,
+    ...(processStartIdentity === undefined ? {} : { processStartIdentity }),
+    ...(pidNamespace === undefined ? {} : { pidNamespace }),
+  };
+  const decision = await resolveRuntimeDaemonOwnership(paths, owner);
+  if (decision.kind === 'claim') return { paths, lock: decision.lock };
+  const privateOwner = readLivePrivateHostOwner(paths);
+  if (privateOwner !== undefined) throw new Error(privateHostHoldsHomeMessage(configHome, privateOwner));
+  const holderPid = decision.state?.pid ?? (decision.kind === 'attach' ? undefined : decision.lockOwner?.pid);
+  throw new Error(
+    `The KodaX home ${configHome} is in use by another Host${holderPid !== undefined ? ` (PID ${holderPid})` : ''}. `
+    + 'A home has one Host at a time; give this Host a home of its own.',
+  );
+}
+
+/** How a person recognizes this process: the app, or the script a JavaScript runtime runs. */
+function currentProgramName(): string {
+  const executable = path.basename(process.execPath);
+  const script = process.argv[1];
+  return /^(node|bun|deno)(\.exe)?$/i.test(executable) && script !== undefined
+    ? `${executable} ${path.basename(script)}`
+    : executable;
 }
 
 function resolveRuntimeDaemonHomeDir(homeDir: string | undefined): string {
@@ -218,6 +269,7 @@ async function createClaimedDaemonLease(
       throw new Error('Runtime factory returned an identity that does not match its owner fence.');
     }
     hostStartAttempted = true;
+    const providerKeys = options.providerKeys?.();
     const host = await startRuntimeDaemonHost({
       runtime,
       paths,
@@ -234,7 +286,7 @@ async function createClaimedDaemonLease(
         : {}),
       ...(options.networkConfigHome !== undefined ? { networkConfigHome: options.networkConfigHome } : {}),
       ...(options.a2a !== undefined ? { a2a: options.a2a } : {}),
-      ...(options.providerKeys !== undefined ? { providerKeys: options.providerKeys } : {}),
+      ...(providerKeys !== undefined ? { providerKeys } : {}),
       sessionsDir: options.sessionsDir ?? path.join(paths.configHome, 'sessions'),
     });
     try {

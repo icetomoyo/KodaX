@@ -1611,12 +1611,13 @@ describe('F270 actor tree and scheduler', () => {
 
     // A new turn, still answered after the actor moved on.
     executor.pending[0]?.resolve({ output: 'done' });
-    await settle();
+    await vi.waitFor(() => expect(controller.get('/root', '/root/worker').turns.at(-1)?.state).toBe('completed'));
     const started = await controller.followup('/root', '/root/worker', 'Second pass.', undefined,
       { requestId: 'follow-2', expectedRevision: controller.get('/root', '/root/worker').actor.revision });
     expect(started.delivery).toBe('started_turn');
     executor.pending[1]?.resolve({ output: 'done again' });
-    await settle();
+    // Once the turn ends; a replay into a turn still running would join it as a fresh follow-up.
+    await vi.waitFor(() => expect(controller.get('/root', '/root/worker').turns.at(-1)?.state).toBe('completed'));
     await expect(controller.followup('/root', '/root/worker', 'Second pass.', undefined,
       { requestId: 'follow-2', expectedRevision: revision })).resolves.toEqual(started);
     await expect(controller.followup('/root', '/root/worker', 'Check the tests too.', undefined, { requestId: 'follow-1' }))

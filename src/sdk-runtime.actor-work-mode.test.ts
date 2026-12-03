@@ -56,7 +56,7 @@ function childResult(childId: string): Awaited<ReturnType<typeof executeChildAge
 }
 
 async function awaitActorTerminal(runtime: Runtime, sessionId: string, turn: AgentTurnRef,
-  expected: 'completed' | 'failed', signal: AbortSignal): Promise<void> {
+  expected: 'completed' | 'failed' | 'interrupted', signal: AbortSignal): Promise<void> {
   let cursor = 0;
   for (;;) {
     signal.throwIfAborted();
@@ -149,7 +149,7 @@ for (const outcome of ['completed', 'failed'] as const) {
   }, 30_000);
 }
 
-it('preserves the first root mode lock while an independent Actor checkpoint resumes after restart', async ({ signal, onTestFailed }) => {
+it('preserves the first root mode lock when an independent Actor checkpoint ends at restart', async ({ signal, onTestFailed }) => {
   const temporaryRoot = resolve(tmpdir());
   const homeDir = await mkdtemp(join(temporaryRoot, 'kodax-actor-mode-recovery-'));
   const offline = installOfflineProvider(Promise.resolve(), () => undefined);
@@ -204,21 +204,12 @@ it('preserves the first root mode lock while an independent Actor checkpoint res
       workModeLocked: true, value: { workMode: 'agent' },
     });
     await expect(restarted.runs.get(root.runId)).resolves.toMatchObject({ phase: 'completed', terminal: originalRoot.terminal });
-    await expect(restarted.runs.get(actorRun.runId)).resolves.toMatchObject({ phase: 'recovering', contextRecovery: { checkpoint } });
-    expect(executeChildAgents).toHaveBeenCalledTimes(1);
-    vi.mocked(executeChildAgents).mockImplementationOnce(async (bundles, _context, options) => {
-      expect(options.generationCheckpoint).toEqual(checkpoint);
-      expect(options.actorTurnId).toBe(actor.turnId);
-      return childResult(bundles[0]!.id);
-    });
-    const resumed = await restarted.agents.followup(session.id, actor.actorPath, '', { ...authority, resumeCheckpoint: true });
-    expect(resumed.turn.turnId).toBe(actor.turnId);
-    await awaitActorTerminal(restarted, session.id, actor, 'completed', signal);
-    await expect(restarted.runs.await(actorRun.runId)).resolves.toMatchObject({ phase: 'completed', terminal: { kind: 'completed' } });
+    await expect(restarted.runs.get(actorRun.runId)).resolves.toMatchObject({ phase: 'interrupted' });
+    await awaitActorTerminal(restarted, session.id, actor, 'interrupted', signal);
     await assertAgentModeLocked(restarted, session.id);
     await expect(restarted.runs.get(root.runId)).resolves.toMatchObject({ phase: 'completed', terminal: originalRoot.terminal });
     expect(offline.requests()).toBe(1);
-    expect(executeChildAgents).toHaveBeenCalledTimes(2);
+    expect(executeChildAgents).toHaveBeenCalledTimes(1);
     expect(offline.fetcher).not.toHaveBeenCalled();
   } finally {
     await first.close();

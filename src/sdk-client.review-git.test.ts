@@ -1,6 +1,5 @@
 import * as childProcess from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -18,10 +17,8 @@ vi.mock('node:child_process', async (importOriginal) => {
   }) };
 });
 
-import { connectKodaXClient } from './sdk-client.js';
-import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { createRequestId } from './host-protocol/host-client.js';
+import { createKodaXHost } from './kodax-host.js';
 
 it.each([
   { scope: 'ordinary', args: [] },
@@ -31,37 +28,25 @@ it.each([
 ])(
   'reports unavailable macOS Git through Product $scope review without launching Git',
   async ({ args }) => {
-    const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-product-review-git-'));
-    let runtime: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
-    let host: Awaited<ReturnType<typeof startRuntimeDaemonHost>> | undefined;
-    let client: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kodax-product-review-git-')));
+    let host: Awaited<ReturnType<typeof createKodaXHost>> | undefined;
     try {
-      runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true });
-      const paths = resolveRuntimeDaemonPaths(homeDir);
-      const lock = tryAcquireRuntimeDaemonLock(paths, {
-        runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-      });
-      if (!lock) throw new Error('Could not acquire isolated review Host.');
-      const endpoint = process.platform === 'win32'
-        ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-review-git-${randomUUID()}` }
-        : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-      host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-      client = await connectKodaXClient({ homeDir, endpoint: endpoint.path });
-      const session = await client.sessions.create({ projectPath: homeDir });
+      host = await createKodaXHost({ home: path.join(root, 'home') });
+      const client = await host.connect({ client: { name: 'review-git-test', version: '1.0.0' } });
+      const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: root });
       vi.mocked(childProcess.execFile).mockClear();
 
-      const result = await client.review.start({ sessionId: session.id, inputId: 'review', args });
+      const result = await client.call('review.start', { requestId: createRequestId(), sessionId: session.id, args });
 
+      // The Host finished the command itself: no Run was started for a review it cannot make.
       expect(result).toEqual({
-        kind: 'completed', success: false,
+        success: false,
         message: '/review: git failed - macOS command line developer tools are unavailable. Install them to use system Git.',
       });
       expect(childProcess.execFile).not.toHaveBeenCalled();
     } finally {
-      await client?.disconnect();
       await host?.close();
-      await runtime?.close();
-      await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   },
 );

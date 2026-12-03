@@ -17,7 +17,7 @@ Markdown Agent / SDK profile 的行为指令通过 `agentProfile.instructions` �
 `systemPromptOverride` 在根运行上的语义见[统一提示词链路](#统一提示词链路随-v0797-beta12-发布)。
 `sa` 和 `amaw` 都是已弃用的输入，见 [SA 模式退役](#sa-模式退役随-v0797-beta12-发布)。
 进程内入口不传 `events.beforeToolExecute` 时只运行只读工具，见[工具调用默认只读](#工具调用默认只读未发布)。
-直接调用 Host 协议的客户端从 v1 换到 v2 时见[协议 v2：v1 方法对照](#协议-v2v1-方法对照未发布)。
+直接调用 Host 协议的客户端从 v1 换到 v2 时见[协议 v2：v1 方法对照](#协议-v2v1-方法对照未发布)；要让 Agent 只归自己应用所有的见[自己的 Host](#自己的-host未发布)。
 调用 `kodax daemon …` 的脚本见 [`kodax host` 命令与健康状态](#kodax-host-命令与健康状态未发布)；解析其他 CLI 命令输出或检查退出码的脚本见 [CLI 输出、退出码与旧开关](#cli-输出退出码与旧开关未发布)。
 读写学到的 Skill（`runtime.learning`、`client.learning`、Host `learning.*`）的客户端见[自动 Skill 学习删除](#自动-skill-学习删除未发布)。
 
@@ -35,7 +35,7 @@ Markdown Agent / SDK profile 的行为指令通过 `agentProfile.instructions` �
 - **时间和 ID**：时间是 UTC 毫秒整数，字段名以 `At` 结尾；分页一律用不透明游标；ID 的字符集是 `[A-Za-z0-9_-]{1,128}`。
 - **严格输入**：Host 拒绝未知参数（`invalid_params`）。客户端忽略结果里不认识的字段；供展示的枚举（显示项类型、`reason`）不认识时按通用值处理。
 - **Run 的结局**：读 `RunOutcome.status`（`completed`、`failed`、`cancelled`、`interrupted`、`unknown`），不再组合 `phase`、`terminal`、`error`、`result`。
-- **视图**：`view.subscribe` 一次给出快照，之后是连续 `seq` 的 `view.patch`；`seq` 断了或收到 `view.reset` 就整体替换。被截断的显示项带 `textTotal`，全文用 `item.read` 读。附件只给 `blobId`，字节用 `blob.read` 读，不给 Host 路径。
+- **视图**：`view.subscribe` 一次给出快照，之后是连续 `seq` 的 `view.patch`；`seq` 断了或收到 `view.reset` 就整体替换。被截断的显示项带 `textTotal`，全文用 `item.read` 读。附件只给 `blobId`，字节用 `blob.read` 读，不给 Host 路径。任务报告的 `taskResult` 在 v2 是显示项的 `task`（`source`、`status`、`taskId`、`runId`、`title`），正文仍在 `text`；不给 `artifactRefs`，Workflow 的结果用 `workflow.get` 读。
 - **设置**：v2 的 Session 设置没有 `agentMode`、`reasoningMode`、`thinking`；推理强度只用 `effort`。
 
 **对照表**：左边是 v2 方法，右边是它取代的 v1 方法。"新增"是 v1 没有的。没出现在右边的 v1 方法在 v2 里没有对应，调用报 `method_not_found`；需要的话告诉 KodaX，按真实调用点补。
@@ -252,6 +252,21 @@ Markdown Agent / SDK profile 的行为指令通过 `agentProfile.instructions` �
 | `device.pair` | 新增 |
 | `device.list` | 新增 |
 | `device.revoke` | 新增 |
+
+## 自己的 Host（未发布）
+
+只影响想让 Agent 只归自己应用所有的嵌入方。新增两个入口，旧入口不变（ADR-094）：
+
+| 以前 | 现在 |
+| --- | --- |
+| 给应用单独一个 `homeDir`，再 `ensureKodaXHostClient({ homeDir })` 拉起后台 Host；它会开 socket、写 token，别的程序拿到 token 就能连 | 进程内：`/runtime` 的 `createKodaXHost({ home })` + `host.connect({ client })`。子进程：`/client` 的 `spawnKodaXHostClient({ home, client })`。都不开 socket，运行期间别人连不上这个 home |
+| 非 Node 应用只能连本机 socket 或网络 | `kodax host serve --stdio --home <dir>`，在 stdin/stdout 上说 v2，每行一帧 |
+
+- `home` 是数据根本身（`KODAX_HOME` 的含义），不是 `homeDir`（`<homeDir>/.kodax`）。传相对路径直接报错。
+- 进程内的 Host 让数据根、`KODAX_*` 环境变量和各种注册表变成整个进程共用；在同一进程里另用别的数据根的代码要改用子进程。一个进程同时只能有一个。
+- 以前 `/runtime` 一导入就加载 Ink 和 React；现在不会。只从 `/runtime` 取用东西的程序不受影响，打包体积会变小。
+
+契约细节见 [客户端契约：自己的 Host](CLIENT_CONTRACT.md#自己的-hostv2未发布)，用法见 [A Host of your own](../public_docs/sdk/host-client.md#a-host-of-your-own)。
 
 ## `kodax host` 命令与健康状态（未发布）
 
@@ -938,9 +953,9 @@ Artifact 既可通过 Host lease，也可通过原生 adapter 使用；原生路
 实际 Space 部署已迁移，或真实连接器与专家模型的质量已经验收。
 
 Script＋SA 组合及其 Solo 排除项已随文首“SA 模式退役”删除。运行中切换计划权限或
-planModeEffort 会更新下一次物理请求的 effort。Actor 恢复保留
-`resumeCheckpoint:true` 和空 objective，经 `actorCheckpointRecovery.version === 1`
-门禁继续原 turn；旧 Host 明确要求升级。
+planModeEffort 会更新下一次物理请求的 effort。Host 重启后只有 `runs.recover`
+续跑检查点（ADR-095）：客户端启动的 Actor 回合及其 Actor Run 以 `interrupted`
+结束，`resumeCheckpoint` 与 `actorCheckpointRecovery` 已删除。
 
 配置修改的确认仅表示已保存。`config.readEffective().application` 逐字段标明：
 `immediate`（fallbackProviders/stallLog）、`next_run`（模型默认、输出上限、缓存、LSP、

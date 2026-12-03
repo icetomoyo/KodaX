@@ -96,6 +96,7 @@ import {
 } from './user-skill-invocation.js';
 import { CommandRegistry } from '../commands/registry.js';
 import { copyCommand } from '../commands/copy-command.js';
+import { backgroundCommand } from '../commands/background-command.js';
 import {
   hostModelCommand,
   hostEffortCommand,
@@ -430,6 +431,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     description: 'Exit interactive mode',
     handler: async (_args, context, callbacks) => {
       await callbacks.saveSession();
+      if (await callbacks.confirmExit?.() === false) return;
       console.log(chalk.green('\nSession saved. Goodbye!'));
       await callbacks.exit();
     },
@@ -2080,6 +2082,7 @@ export const BUILTIN_COMMANDS: Command[] = [
   recoverCommand,
   reviewCommand,
   agentsCommand,
+  backgroundCommand,
 ];
 
 // Print help.

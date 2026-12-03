@@ -421,6 +421,7 @@ async function importMainWithMocks(options: {
       createJsonEvents: vi.fn(() => ({})),
       loadConfig: vi.fn(() => ({})),
       prepareRuntimeConfig,
+      applyConfigEnvironment: vi.fn(),
       FileSessionStorage: MockFileSessionStorage,
       dedupeSessions: vi.fn(),
       KODAX_CONFIG_FILE: 'C:/Users/test/.kodax/config.json',
@@ -479,7 +480,7 @@ async function importMainWithMocks(options: {
     vi.doMock('./sdk-runtime.js', () => ({
       createKodaXHostRuntime,
       ensureKodaXRuntime,
-      resolveHostRuntimeConfigFile: (homeDir: string | undefined) => join(homeDir ?? tmpdir(), '.kodax', 'config.json'),
+      readHostRuntimeConfig: () => ({}),
     }));
   }
   vi.doMock('./sandbox-runtime.js', () => ({
@@ -795,7 +796,8 @@ describe('CLI interactive exit lifecycle', () => {
     expect(reported).toMatch(/\[Error\].*PID 4242.*only one Host/s);
     expect(exitSpy).toHaveBeenCalledExactlyOnceWith(1);
     expect(harness.daemonShutdown).not.toHaveBeenCalled();
-    expect(harness.runtimeDispose).toHaveBeenCalledTimes(1);
+    // Nothing of the Host is built before the home is its own.
+    expect(harness.runtimeDispose).not.toHaveBeenCalled();
     const written = await readdir(daemonHome, { recursive: true });
     expect(written.filter((entry) => entry.includes('shutdown-outcome.'))).toEqual([]);
   });

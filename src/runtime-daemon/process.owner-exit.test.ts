@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -6,7 +7,11 @@ import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 import type { ClientStartupProgress } from '@kodax-ai/coding/client-contract';
-import { acquireRuntimeDaemonProcessLease, waitForRuntimeDaemonOwnerExit } from './process.js';
+import { connectHostRpc, type HostRpcClient, type HostRpcDial } from '../host-protocol/client.js';
+import { HOST_PROTOCOL, HostProtocolError } from '../host-protocol/codec.js';
+import {
+  ensureRuntimeDaemonProcess, waitForRuntimeDaemonOwnerExit, type RuntimeDaemonEnsuredProcess,
+} from './process.js';
 import { observeRuntimeDaemonHealth } from './lifecycle.js';
 import {
   acquireRuntimeSessionStorageOwner, findRuntimeSessionStorageHost,
@@ -15,8 +20,7 @@ import {
   resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock, writeRuntimeDaemonState,
   tryAcquireRuntimeSessionStorageStartup,
 } from './state.js';
-import { createRuntimeDaemonSocketClientTransport, defaultRuntimeDaemonEndpoint } from './transport.js';
-import type { RuntimeDaemonClientTransport } from './client.js';
+import { defaultRuntimeDaemonEndpoint, dialRuntimeDaemonHostRpc } from './transport.js';
 
 describe('Host launcher waits for the original process', () => {
   it.skipIf(process.platform !== 'linux')('recovers shared storage and confirms exit while the original PID is an unreaped zombie', async () => {
@@ -61,9 +65,8 @@ describe('Host launcher waits for the original process', () => {
       releaseStartup?.();
 
       expect(findRuntimeSessionStorageHost(paths.configHome, sessionsDir)).toBeUndefined();
-      expect(await observeRuntimeDaemonHealth(paths, {
-        createTransport: async () => { throw new Error('Terminated Host endpoint'); },
-      })).toMatchObject({ pidAlive: false, endpointReachable: false });
+      expect(await observeRuntimeDaemonHealth(paths, { dial: () => unreachable }))
+        .toMatchObject({ pidAlive: false, endpointReachable: false });
       await expect(waitForRuntimeDaemonOwnerExit(owner, 100)).resolves.toBeUndefined();
       const replacement = acquireRuntimeSessionStorageOwner(sessionsDir, 'replacement-host');
       expect(readRuntimeDaemonLockOwner(replacement.file)?.runtimeId).toBe('replacement-host');
@@ -90,7 +93,7 @@ describe('Host launcher waits for the original process', () => {
     });
     const exited = once(child, 'exit');
     let releaseTimer: ReturnType<typeof setTimeout> | undefined;
-    let lease: Awaited<ReturnType<typeof acquireRuntimeDaemonProcessLease>> | undefined;
+    let ensured: RuntimeDaemonEnsuredProcess | undefined;
     const progress: ClientStartupProgress[] = [];
     try {
       await once(child.stdout, 'data');
@@ -104,7 +107,7 @@ describe('Host launcher waits for the original process', () => {
       writeRuntimeDaemonState(paths, { runtimeId: owner.runtimeId, pid, profile: paths.profile,
         startedAt: owner.createdAt, endpoint: endpoint.path, version: '0.0.1', status });
       let observedOldOwner = false;
-      lease = await acquireRuntimeDaemonProcessLease({ homeDir, profile: paths.profile,
+      ensured = await ensureRuntimeDaemonProcess({ homeDir, profile: paths.profile,
         startupTimeoutMs: 30_000,
         onStartupProgress: (event) => {
           progress.push(event);
@@ -113,34 +116,39 @@ describe('Host launcher waits for the original process', () => {
           }
         },
         healthCheck: {
-          async createTransport(target) {
-            if (!observedOldOwner) {
-              observedOldOwner = true;
-              if (!reachable) throw new Error('Old endpoint has already closed');
-              return {
-                async request() { return { identity: { runtimeId: owner.runtimeId, profile: paths.profile } }; },
-                subscribe() { return { close() {} }; },
-              };
-            }
-            return createRuntimeDaemonSocketClientTransport(target);
+          dial(target) {
+            if (observedOldOwner) return dialRuntimeDaemonHostRpc(target);
+            observedOldOwner = true;
+            return reachable ? fakeHost({ id: owner.runtimeId, profile: paths.profile }) : unreachable;
           },
         },
       });
-      const originalExitedBeforeLease = child.exitCode === 0;
-      await lease.transport.request('initialize', { profile: paths.profile, token: readRuntimeDaemonToken(paths) });
-      expect(originalExitedBeforeLease).toBe(true);
+      expect(child.exitCode).toBe(0);
+      expect(ensured.ownsHost).toBe(true);
       expect(progress.some(event => event.stage === 'initializing')).toBe(true);
       expect(progress.filter(event => event.stage !== 'initializing')).toEqual([
         { stage: 'checking' }, { stage: 'waiting', reason: 'host_stopping' }, { stage: 'checking' },
-        { stage: 'starting' }, { stage: 'waiting', reason: 'host_starting' }, { stage: 'connecting' },
+        { stage: 'starting' }, { stage: 'waiting', reason: 'host_starting' },
       ]);
       expect(readRuntimeDaemonState(paths)?.status).toBe('ready');
-      expect(readRuntimeDaemonLockOwner(paths.lockFile)?.runtimeId).not.toBe(owner.runtimeId);
+      const replacementId = readRuntimeDaemonLockOwner(paths.lockFile)?.runtimeId;
+      expect(replacementId).not.toBe(owner.runtimeId);
+      const client = await connectOwner(ensured);
+      try {
+        expect(client.handshake.host.id).toBe(replacementId);
+      } finally {
+        client.close();
+      }
     } finally {
       if (releaseTimer) clearTimeout(releaseTimer);
-      if (lease) {
+      if (ensured) {
         const replacementOwner = readRuntimeDaemonLockOwner(paths.lockFile);
-        await lease.shutdown();
+        const client = await connectOwner(ensured);
+        try {
+          await client.request('host.stop', { requestId: randomUUID() });
+        } finally {
+          client.close();
+        }
         if (replacementOwner) await waitForRuntimeDaemonOwnerExit(replacementOwner, 30_000);
       }
       if (child.exitCode === null && child.signalCode === null) child.kill();
@@ -204,24 +212,18 @@ describe('Host launcher waits for the original process', () => {
       expect(tryAcquireRuntimeDaemonLock(paths, owner)).toBeDefined();
       writeRuntimeDaemonState(paths, { runtimeId: owner.runtimeId, pid, profile: paths.profile,
         startedAt: owner.createdAt, endpoint: endpoint.path, version: '0.0.1', status: 'ready' });
-      // The first probe misses the handshake window (a busy host can do this)
-      // and the owner is a stub without a real endpoint, so the attach attempt
-      // afterwards fails to connect — the behavior under test is that recovery
-      // re-observes and takes the attach path instead of refusing forever.
-      await expect(acquireRuntimeDaemonProcessLease({ homeDir, profile: paths.profile,
+      // The first probe misses the handshake window (a busy host can do this);
+      // re-observing finds the owner and attaches instead of refusing forever.
+      const ensured = await ensureRuntimeDaemonProcess({ homeDir, profile: paths.profile,
         startupTimeoutMs: 30_000,
-        connectTimeoutMs: 500,
         healthCheck: {
-          async createTransport(target) {
+          dial() {
             probes += 1;
-            if (probes === 1) throw new Error('handshake timed out');
-            return {
-              async request() { return { identity: { runtimeId: owner.runtimeId, profile: paths.profile } }; },
-              subscribe() { return { close() {} }; },
-            };
+            return probes === 1 ? unreachable : fakeHost({ id: owner.runtimeId, profile: paths.profile });
           },
         },
-      })).rejects.not.toThrow(/refusing to start a competing owner/);
+      });
+      expect(ensured).toMatchObject({ ownsHost: false, observation: { host: { id: owner.runtimeId } } });
       expect(probes).toBeGreaterThanOrEqual(2);
       expect(readRuntimeDaemonLockOwner(paths.lockFile)?.runtimeId).toBe(owner.runtimeId);
     } finally {
@@ -248,11 +250,9 @@ describe('Host launcher waits for the original process', () => {
       expect(tryAcquireRuntimeDaemonLock(paths, owner)).toBeDefined();
       writeRuntimeDaemonState(paths, { runtimeId: owner.runtimeId, pid, profile: paths.profile,
         startedAt: owner.createdAt, endpoint: '\\\\.\\pipe\\kodax-owner-hung-missing', version: '0.0.1', status: 'ready' });
-      await expect(acquireRuntimeDaemonProcessLease({ homeDir, profile: paths.profile,
+      await expect(ensureRuntimeDaemonProcess({ homeDir, profile: paths.profile,
         startupTimeoutMs: 30_000,
-        healthCheck: {
-          async createTransport() { throw new Error('endpoint never answers'); },
-        },
+        healthCheck: { dial: () => unreachable },
       })).rejects.toThrow(/unhealthy; refusing to start a competing owner/);
       expect(child.exitCode).toBeNull();
     } finally {
@@ -270,11 +270,11 @@ describe('Host launcher waits for the original process', () => {
     expect(tryAcquireRuntimeDaemonLock(paths, owner)).toBeDefined();
     writeRuntimeDaemonState(paths, { runtimeId: owner.runtimeId, pid: owner.pid, profile: paths.profile,
       startedAt: owner.createdAt, endpoint: '/missing-owner.sock', version: 'test', status: 'ready' });
-    const probe = vi.fn(async () => { throw new Error('Endpoint unavailable'); });
+    const probe = vi.fn((): HostRpcDial => unreachable);
     try {
-      const opening = acquireRuntimeDaemonProcessLease({ homeDir, profile: paths.profile,
+      const opening = ensureRuntimeDaemonProcess({ homeDir, profile: paths.profile,
         startupSignal: controller.signal,
-        healthCheck: { isPidAlive: () => true, createTransport: probe },
+        healthCheck: { isPidAlive: () => true, dial: probe },
       });
       const cancelled = expect(opening).rejects.toMatchObject({ reason: 'cancelled' });
       await expect.poll(() => probe.mock.calls.length).toBeGreaterThan(0);
@@ -296,23 +296,28 @@ describe('Host launcher waits for the original process', () => {
     expect(tryAcquireRuntimeDaemonLock(paths, owner)).toBeDefined();
     writeRuntimeDaemonState(paths, { runtimeId: owner.runtimeId, pid: owner.pid, profile: paths.profile,
       startedAt: owner.createdAt, endpoint: '/missing-owner.sock', version: 'test', status: 'ready' });
-    let releaseProbe!: (transport: RuntimeDaemonClientTransport) => void;
+    let releaseProbe!: () => void;
     let reachedProbe!: () => void;
     const entered = new Promise<void>(resolve => { reachedProbe = resolve; });
-    const lateProbe = new Promise<RuntimeDaemonClientTransport>(resolve => { releaseProbe = resolve; });
+    const lateProbe = new Promise<void>(resolve => { releaseProbe = resolve; });
     const closeProbe = vi.fn();
+    const answering = fakeHost({ id: owner.runtimeId, profile: paths.profile });
     let probes = 0;
     let settled = false;
     let cancellation: unknown;
-    const opening = acquireRuntimeDaemonProcessLease({ homeDir, profile: paths.profile,
-      startupSignal: controller.signal, healthCheck: { isPidAlive: () => true, createTransport: async () => {
-        if (probes++ < failedProbes) throw new Error('Endpoint unavailable');
-        reachedProbe();
-        return lateProbe;
+    const opening = ensureRuntimeDaemonProcess({ homeDir, profile: paths.profile,
+      startupSignal: controller.signal, healthCheck: { isPidAlive: () => true, dial: () => {
+        if (probes++ < failedProbes) return unreachable;
+        return async (events) => {
+          reachedProbe();
+          await lateProbe;
+          const link = await answering(events);
+          return { send: frame => link.send(frame), close() { closeProbe(); link.close(); } };
+        };
       } },
     });
-    const outcome = opening.then(lease => { settled = true; return lease; },
-      error => { settled = true; cancellation = error; return undefined; });
+    const outcome = opening.then(() => { settled = true; },
+      (error: unknown) => { settled = true; cancellation = error; });
     try {
       await entered;
       controller.abort();
@@ -322,11 +327,54 @@ describe('Host launcher waits for the original process', () => {
       expect(readRuntimeDaemonLockOwner(paths.lockFile)?.runtimeId).toBe(owner.runtimeId);
     } finally {
       controller.abort();
-      releaseProbe({ async request() { return { identity: { runtimeId: owner.runtimeId, profile: paths.profile } }; },
-        subscribe() { return { close() {} }; }, close: closeProbe });
-      await (await outcome)?.close();
+      releaseProbe();
+      await outcome;
+      // The probe that answered after cancellation is still closed.
       await expect.poll(() => closeProbe.mock.calls.length).toBe(1);
       rmSync(homeDir, { recursive: true, force: true });
     }
   });
 });
+
+/** A v2 client of the Host the launcher ensured, as the owner on this machine. */
+async function connectOwner(ensured: RuntimeDaemonEnsuredProcess): Promise<HostRpcClient> {
+  const token = readRuntimeDaemonToken(ensured.paths);
+  if (token === undefined) throw new Error('The Host published no token.');
+  return connectHostRpc(dialRuntimeDaemonHostRpc(ensured.endpoint), {
+    client: { name: 'owner-exit-test', version: '1.0.0', instanceId: `owner-exit-${randomUUID()}` },
+    auth: { scheme: 'ipc', token },
+  });
+}
+
+/** A Host that answers the probe handshake and `host.get` as the given owner. */
+function fakeHost(host: { readonly id: string; readonly profile: string }): HostRpcDial {
+  return async (events) => {
+    const reply = (frame: unknown): void => { queueMicrotask(() => events.frame(JSON.stringify(frame))); };
+    return {
+      send(frame) {
+        const { id, method } = JSON.parse(frame) as { readonly id: number; readonly method: string };
+        if (method === 'initialize') {
+          reply({ jsonrpc: '2.0', id, result: {
+            protocol: HOST_PROTOCOL, revision: 2, role: 'owner', subject: 'owner',
+            host: { id: host.id, version: '9.9.9' }, methods: ['host.get'], features: [], locks: [],
+            limits: { maxFrameBytes: 1 << 20 },
+          } });
+        } else if (method === 'host.get') {
+          reply({ jsonrpc: '2.0', id, result: {
+            host: { ...host, version: '9.9.9', mode: 'daemon', startedAt: 0, build: { origin: '/kodax', fingerprint: 'f' } },
+            counts: { sessions: 0, runs: 0, activeRuns: 0, queuedRuns: 0, workflows: 0 },
+          } });
+        }
+      },
+      close() { events.end(); },
+    };
+  };
+}
+
+/**
+ * A live owner whose endpoint does not answer in time. A silent Host ends the
+ * probe without asking it again over v1.
+ */
+const unreachable: HostRpcDial = async () => {
+  throw new HostProtocolError('timeout', 'The Host did not answer.');
+};

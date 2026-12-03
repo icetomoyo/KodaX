@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,10 +6,7 @@ import {
   KodaXBaseProvider, clearRuntimeModelProviders, registerModelProvider,
   type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
 class LegacyProvider extends KodaXBaseProvider {
   readonly name = 'product-legacy-test';
@@ -35,34 +31,18 @@ function conversationalRequests(): number {
   ).length;
 }
 let homeDir: string;
-let runtime: Awaited<ReturnType<typeof createKodaXRuntime>>;
-let host: Awaited<ReturnType<typeof startRuntimeDaemonHost>>;
-let first: Awaited<ReturnType<typeof connectKodaXClient>>;
-let second: Awaited<ReturnType<typeof connectKodaXClient>>;
+let runtime: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
 
-async function bootHost(): Promise<void> {
+// The shared Host slot keeps its Run records under the profile directory that legacy installs wrote.
+async function bootHost(): Promise<Awaited<ReturnType<typeof createKodaXRuntime>>> {
   runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'product-legacy-test' });
-  const paths = resolveRuntimeDaemonPaths(homeDir);
-  const lock = tryAcquireRuntimeDaemonLock(paths, {
-    runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-  });
-  if (!lock) throw new Error('Could not acquire the legacy-runs Host.');
-  const endpointPath = process.platform === 'win32'
-    ? '\\\\.\\pipe\\kodax-legacy-' + randomUUID()
-    : path.join(homeDir, 'host.sock');
-  const endpoint = process.platform === 'win32'
-    ? { kind: 'pipe' as const, path: endpointPath }
-    : { kind: 'unix' as const, path: endpointPath };
-  host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
-  first = await connectKodaXClient({ homeDir, endpoint: endpointPath });
-  second = await connectKodaXClient({ homeDir, endpoint: endpointPath });
+  return runtime;
 }
 
 async function shutDownHost(): Promise<void> {
-  // bootHost may fail partway; teardown stays safe on partial state.
-  await Promise.allSettled([first?.disconnect(), second?.disconnect()]);
-  await host?.close().catch(() => undefined);
-  await runtime?.close().catch(() => undefined);
+  const open = runtime;
+  runtime = undefined;
+  await open?.close();
 }
 
 function statusFileFor(runId: string): string {
@@ -104,14 +84,15 @@ afterEach(async () => {
 }, 30_000);
 
 it('reads legacy runs conservatively without repairing them from Runtime events', async () => {
-  const session = await first.sessions.create({ projectPath: homeDir });
-  await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-  const round1 = await first.inputs.submit({ sessionId: session.id, inputId: 'round-1', text: 'Ask round 1' });
-  await runtime.runs.await(round1.runId!);
-  const round2 = await first.inputs.submit({ sessionId: session.id, inputId: 'round-2', text: 'Ask round 2' });
-  await runtime.runs.await(round2.runId!);
+  let engine = runtime!;
+  const session = await engine.sessions.create({ title: '', projectPath: homeDir });
+  await engine.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+  const round1 = await engine.runs.acceptInput({ sessionId: session.id, inputId: 'round-1', text: 'Ask round 1' });
+  await engine.runs.await(round1.runId!);
+  const round2 = await engine.runs.acceptInput({ sessionId: session.id, inputId: 'round-2', text: 'Ask round 2' });
+  await engine.runs.await(round2.runId!);
 
-  const historyBefore = await first.sessions.readHistory(session.id);
+  const historyBefore = await engine.sessions.readHistory(session.id);
   const beforeTexts = historyBefore.items.map((item) => item.text).join('\n');
   expect(beforeTexts).toContain('Ask round 1');
 
@@ -124,32 +105,33 @@ it('reads legacy runs conservatively without repairing them from Runtime events'
   await tamperStatus(round2.runId!, 'queued');
   await mkdir(path.dirname(statusFileFor('legacy-corrupt-run')), { recursive: true });
   await writeFile(statusFileFor('legacy-corrupt-run'), '{not-json', 'utf-8');
-  await bootHost();
+  engine = await bootHost();
 
   // A legacy non-terminal run reads as interrupted with unknown effects —
   // never as completed inferred from the intact terminal Runtime event.
-  const running = await second.runs.read(round1.runId!);
+  const running = await engine.runs.get(round1.runId!);
   expect(running.phase).toBe('interrupted');
   expect(running.error).toBe('daemon_crashed');
   // A legacy queued record was never executed and stays that way.
-  const queued = await second.runs.read(round2.runId!);
+  const queued = await engine.runs.get(round2.runId!);
   expect(queued.phase).toBe('interrupted');
   expect(queued.error).toBe('runtime_restarted');
   // Unreadable run metadata is an explicit error, not a fabricated fact.
-  await expect(first.runs.read('legacy-corrupt-run')).rejects.toThrow(/Runtime run not found/);
+  await expect(engine.runs.get('legacy-corrupt-run')).rejects.toThrow(/Runtime run not found/);
   // Nothing resumed: no Provider round happened across the restart.
   expect(conversationalRequests()).toBe(0);
   // Session content stays readable and unchanged.
-  const historyAfter = await first.sessions.readHistory(session.id);
+  const historyAfter = await engine.sessions.readHistory(session.id);
   expect(historyAfter.items.map((item) => item.text).join('\n')).toBe(beforeTexts);
 }, 120_000);
 
 it('keeps legacy paths defined after Runtime event files are deleted', async () => {
-  const session = await first.sessions.create({ projectPath: homeDir });
-  await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-  const round = await first.inputs.submit({ sessionId: session.id, inputId: 'round-1', text: 'Ask round 1' });
-  await runtime.runs.await(round.runId!);
-  const historyBefore = await first.sessions.readHistory(session.id);
+  let engine = runtime!;
+  const session = await engine.sessions.create({ title: '', projectPath: homeDir });
+  await engine.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+  const round = await engine.runs.acceptInput({ sessionId: session.id, inputId: 'round-1', text: 'Ask round 1' });
+  await engine.runs.await(round.runId!);
+  const historyBefore = await engine.sessions.readHistory(session.id);
   const before = historyBefore.items.map((item) => item.text).join('\n');
 
   // Remove every Runtime event artifact for the run, regress its status to a
@@ -161,12 +143,12 @@ it('keeps legacy paths defined after Runtime event files are deleted', async () 
     await rm(path.join(dir, artifact), { force: true, maxRetries: 10, retryDelay: 100 });
   }
   await tamperStatus(round.runId!, 'running');
-  await bootHost();
+  engine = await bootHost();
 
-  const status = await second.runs.read(round.runId!);
+  const status = await engine.runs.get(round.runId!);
   expect(status.phase).toBe('interrupted');
   expect(status.error).toBe('daemon_crashed');
   expect(conversationalRequests()).toBe(0);
-  const historyAfter = await first.sessions.readHistory(session.id);
+  const historyAfter = await engine.sessions.readHistory(session.id);
   expect(historyAfter.items.map((item) => item.text).join('\n')).toBe(before);
 }, 120_000);

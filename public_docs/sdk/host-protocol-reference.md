@@ -21,6 +21,27 @@ the Host checks requests against. How to connect and call them is in
   object may also carry `_meta`. Fields deeper than two levels show as
   `object`; the TypeScript types exported from `@kodax-ai/kodax/client` have them.
 
+## The stdio binding
+
+`kodax host serve --stdio --home <dir>` runs a Host on the data root
+`<dir>/.kodax` for the process that started it, on its stdin and stdout. A
+Node client uses `spawnKodaXHostClient` from `@kodax-ai/kodax/client` instead.
+
+- One JSON-RPC message per line, ending in `\n`. stdout carries only frames;
+  everything else the Host prints goes to stderr.
+- The connection is the owner, because only the starting process holds the
+  pipes. Send `initialize` without `auth`; an `auth` is refused.
+- One connection per process. While it runs, the data root is held for it:
+  other Hosts and launchers on that root fail with `home_private`.
+- A malformed message gets a failure with `id: null`, and the connection goes
+  on. A line longer than 8 MiB gets a `limit_exceeded` failure with
+  `reason: invalid_frame`, and the link ends.
+- There are no close codes. The link is lost when stdout ends or the process
+  exits. Ending stdin asks the Host to finish: it stops its Runs within a
+  bounded time and exits.
+- No endpoint, token, network listener or A2A. `--orphan-exit-ms` and
+  `--sessions-dir` are refused.
+
 ## Contents
 
 - **connection**: [`initialize`](#initialize), [`ping`](#ping)
@@ -31,13 +52,14 @@ the Host checks requests against. How to connect and call them is in
 - **skill**: [`skill.list`](#skilllist), [`skill.get`](#skillget)
 - **tool**: [`tool.list`](#toollist)
 - **agent**: [`agent.list`](#agentlist), [`agent.reviewLean`](#agentreviewlean), [`agent.registration.list`](#agentregistrationlist), [`agent.registration.upsert`](#agentregistrationupsert), [`agent.registration.setEnabled`](#agentregistrationsetenabled), [`agent.registration.remove`](#agentregistrationremove)
-- **session**: [`session.list`](#sessionlist), [`session.get`](#sessionget), [`session.create`](#sessioncreate), [`session.policy.get`](#sessionpolicyget), [`session.policy.update`](#sessionpolicyupdate), [`session.archive`](#sessionarchive), [`session.unarchive`](#sessionunarchive), [`session.delete`](#sessiondelete), [`session.promote`](#sessionpromote), [`session.promotion.get`](#sessionpromotionget), [`session.compact`](#sessioncompact), [`session.lineage.get`](#sessionlineageget), [`session.lineage.label`](#sessionlineagelabel), [`session.branch.select`](#sessionbranchselect), [`session.notice.append`](#sessionnoticeappend), [`session.goal.get`](#sessiongoalget), [`session.goal.create`](#sessiongoalcreate), [`session.goal.pause`](#sessiongoalpause), [`session.goal.resume`](#sessiongoalresume), [`session.goal.clear`](#sessiongoalclear), [`session.fork`](#sessionfork), [`session.recover`](#sessionrecover), [`session.rewind`](#sessionrewind), [`session.side.open`](#sessionsideopen), [`session.settings.get`](#sessionsettingsget), [`session.settings.update`](#sessionsettingsupdate), [`session.cancel`](#sessioncancel), [`session.diagnostics`](#sessiondiagnostics)
+- **session**: [`session.list`](#sessionlist), [`session.get`](#sessionget), [`session.create`](#sessioncreate), [`session.policy.get`](#sessionpolicyget), [`session.policy.update`](#sessionpolicyupdate), [`session.archive`](#sessionarchive), [`session.unarchive`](#sessionunarchive), [`session.delete`](#sessiondelete), [`session.promote`](#sessionpromote), [`session.promotion.get`](#sessionpromotionget), [`session.compact`](#sessioncompact), [`session.lineage.get`](#sessionlineageget), [`session.lineage.label`](#sessionlineagelabel), [`session.branch.select`](#sessionbranchselect), [`session.notice.append`](#sessionnoticeappend), [`session.goal.get`](#sessiongoalget), [`session.goal.create`](#sessiongoalcreate), [`session.goal.pause`](#sessiongoalpause), [`session.goal.resume`](#sessiongoalresume), [`session.goal.clear`](#sessiongoalclear), [`session.fork`](#sessionfork), [`session.recover`](#sessionrecover), [`session.rewind`](#sessionrewind), [`session.side.open`](#sessionsideopen), [`session.settings.get`](#sessionsettingsget), [`session.settings.update`](#sessionsettingsupdate), [`session.cancel`](#sessioncancel), [`session.background.stop`](#sessionbackgroundstop), [`session.diagnostics`](#sessiondiagnostics)
 - **view**: [`view.subscribe`](#viewsubscribe), [`view.unsubscribe`](#viewunsubscribe)
 - **item**: [`item.read`](#itemread)
 - **history**: [`history.read`](#historyread), [`history.search`](#historysearch), [`history.resolveTurn`](#historyresolveturn)
 - **input**: [`input.submit`](#inputsubmit), [`input.get`](#inputget), [`input.withdraw`](#inputwithdraw)
 - **run**: [`run.get`](#runget), [`run.list`](#runlist), [`run.wait`](#runwait), [`run.stop`](#runstop), [`run.startTool`](#runstarttool), [`run.recover`](#runrecover)
 - **review**: [`review.start`](#reviewstart)
+- **schedule**: [`schedule.create`](#schedulecreate), [`schedule.list`](#schedulelist), [`schedule.delete`](#scheduledelete)
 - **blob**: [`blob.begin`](#blobbegin), [`blob.write`](#blobwrite), [`blob.commit`](#blobcommit), [`blob.read`](#blobread)
 - **interaction**: [`interaction.list`](#interactionlist), [`interaction.respond`](#interactionrespond)
 - **permission**: [`permission.grant.list`](#permissiongrantlist), [`permission.grant.revoke`](#permissiongrantrevoke)
@@ -75,7 +97,8 @@ Kind: handshake · Who: owner, user, service
 | `auth` | object | no | Absent when the transport already proved who the client is, as a paired browser's cookie does. |
 | `auth.scheme` | "ipc" or "jwt" | yes |  |
 | `auth.token` | string | yes |  |
-| `purpose` | "probe" | no | `probe`: the connection only checks whether the Host is up (`ping`, `host.get`, `host.preflight`). It does not count as a connected client, so polling it never keeps an idle Host running. |
+| `purpose` | "probe" or "startup" | no | `probe`: the connection only checks whether the Host is up (`ping`, `host.get`, `host.preflight`). It does not count as a connected client, so polling it never keeps an idle Host running. `startup` (revision 2): the launcher that started the Host checks that it is ready. It may call what a probe may, and counts as a connected client, so the new Host does not exit before the launcher's own client connects. |
+| `lifecycle` | "persistent" | no | `persistent` (revision 2): keep the Host running after its last client leaves, until `host.stop`. Only an owner connection without a `purpose` may ask. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
@@ -90,6 +113,8 @@ Kind: handshake · Who: owner, user, service
 | `features` | string[] | yes |  |
 | `locks` | string[] | yes | Settings the Host operator fixed for this connection. |
 | `expiresAt` | integer | no | When the credential ends, in UTC milliseconds. Absent when it does not expire. |
+| `lifecycle` | "persistent" or "interactive" | no | Revision 2. `persistent`: the Host runs until it is stopped. `interactive`: it exits once its clients have gone and its work is idle. Absent when no launcher manages the Host. |
+| `retention` | "explicit" or "service" | no | Revision 2. Why a Host that would exit with its clients keeps running: a client asked (`explicit`) or the Host serves others, such as A2A (`service`). Absent otherwise. |
 | `limits` | object | yes |  |
 | `limits.maxFrameBytes` | integer | yes |  |
 | `limits.idleTimeoutMs` | integer | no | The Host hangs up when it hears nothing from the client for this long, so the client pings more often. The client may treat the same silence from the Host as a lost connection. Absent on a local connection. |
@@ -1374,6 +1399,22 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 Empty result.
 
+### `session.background.stop`
+
+Stops the Session's background work, which outlives a Stop of its turn. With `shellId`, only that command from the view's `backgroundShells`; without, every background command and every child Agent still at work. What the stopped Agents report waits for the user's next input. Work that already ended is left as it is, so sending this again is harmless; `stopped` counts only what this request asked to stop.
+
+Kind: command · Resend: auto · Who: owner, user, service
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `sessionId` | string | yes |  |
+| `shellId` | string | no |  |
+
+| Result field | Type | Always | Notes |
+| --- | --- | --- | --- |
+| `stopped` | integer | yes |  |
+
 ### `session.diagnostics`
 
 A record of the Session and its Run for a support request. Its shape is versioned by `schemaVersion` and sent as the Host wrote it; read it, do not branch on it.
@@ -1469,6 +1510,7 @@ Kind: query · Who: owner, user, service
 | `items[].attachments` | object[] | no |  |
 | `items[].tool` | object | no |  |
 | `items[].notice` | object | no |  |
+| `items[].task` | object | no |  |
 | `status` | string | yes |  |
 | `issues` | object[] | yes |  |
 | `issues[].code` | string | yes |  |
@@ -1795,6 +1837,63 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `run.outcome` | object | no |  |
 | `success` | boolean | no | Whether a command the Host finished itself did what was asked. Absent with `run`: the outcome of the Run tells. |
 | `message` | string | no | What the command says to the person. |
+
+## schedule
+
+### `schedule.create`
+
+Starts a turn of the Session later: on `cron`, or once after `delaySeconds`. Give exactly one. A turn the schedule starts acts for the caller. Schedules fire only while the Host runs; one missed while it was down fires once when it starts. Refused with `schedule_invalid` and a message saying why. Never resent: a second create is a second schedule.
+
+Kind: command · Resend: never · Who: owner, user, service
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `sessionId` | string | yes |  |
+| `prompt` | string | yes |  |
+| `cron` | string | no |  |
+| `delaySeconds` | integer | no |  |
+
+| Result field | Type | Always | Notes |
+| --- | --- | --- | --- |
+| `schedule` | object | yes |  |
+| `schedule.id` | string | yes |  |
+| `schedule.prompt` | string | yes |  |
+| `schedule.cron` | string | no | Five-field cron in the Host's local time; absent for a schedule that fires once. |
+| `schedule.next` | integer | yes | Epoch milliseconds of the next firing. |
+
+### `schedule.list`
+
+Kind: query · Who: owner, user, service
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `sessionId` | string | yes |  |
+
+| Result field | Type | Always | Notes |
+| --- | --- | --- | --- |
+| `items` | object[] | yes |  |
+| `items[].id` | string | yes |  |
+| `items[].prompt` | string | yes |  |
+| `items[].cron` | string | no |  |
+| `items[].next` | integer | yes |  |
+| `nextCursor` | string | no |  |
+
+### `schedule.delete`
+
+`deleted` is false when the Session has no such schedule.
+
+Kind: command · Resend: auto · Who: owner, user, service
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `sessionId` | string | yes |  |
+| `scheduleId` | string | yes |  |
+
+| Result field | Type | Always | Notes |
+| --- | --- | --- | --- |
+| `deleted` | boolean | yes |  |
 
 ## blob
 

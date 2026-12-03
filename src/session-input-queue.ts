@@ -3,6 +3,31 @@ import { MessageQueue, type QueuedMessage } from '@kodax-ai/agent';
 import type { ClientInputAcceptance, ClientInputAdmissionError, ClientQueuedInput, ClientSubmitInput } from '@kodax-ai/coding/client-contract';
 import { currentProductExecution, productExecutionIntentKey, retainExecutionWorkMode, type ProductExecutionContext } from './product-execution-authorization.js';
 import { sameRequester, type RuntimeRequester } from './requester-identity.js';
+import { arrayOf, isObject, isString, oneOf, optional, shape } from './stored-json.js';
+
+/** A submitted input as a pending-inputs file stores it. It never carries an authorization. */
+const isStoredSubmit = shape({
+  sessionId: isString,
+  inputId: isString,
+  text: isString,
+  targetRunId: optional(isString),
+  delivery: optional(oneOf('immediate', 'after_turn', 'steer', 'redirect')),
+  inputArtifacts: optional(arrayOf(shape({
+    kind: oneOf('image', 'file', 'video'),
+    path: isString,
+    mediaType: optional(isString),
+    mimeType: optional(isString),
+    name: optional(isString),
+    source: optional(oneOf('user-inline', 'clipboard', 'drag-drop', 'file-picker')),
+    description: optional(isString),
+  }))),
+  runOptions: optional(isObject),
+});
+
+/** Whether a value read from a pending-inputs file is a submitted input this Host can replay. */
+export function isStoredSubmitInput(value: unknown): boolean {
+  return isStoredSubmit(value);
+}
 
 interface QueuedInputFact {
   requiredWorkMode?: 'agent';
