@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { connectKodaXClient } from '../dist/sdk-client.js';
+import { createRequestId, ensureKodaXHostClient } from '../dist/sdk-client.js';
 
 // Keep native terminal drivers outside the product dependency graph.
 const toolRequire = createRequire(path.join(
@@ -43,6 +43,81 @@ async function waitFor(label, predicate, timeout = 25_000) {
   }
   throw new Error(`Timed out: ${label}`);
 }
+
+// Host facts are read over the v2 Host protocol, as a second client of the Host the REPL started.
+function connectHost(homeDir) {
+  return ensureKodaXHostClient({ homeDir, client: { name: 'kodax-pty-acceptance', version: '1' } });
+}
+
+// A v2 command carries the requestId that names its one intent.
+function hostCommand(client, method, params) {
+  return client.call(method, { requestId: createRequestId(), ...params });
+}
+
+// The Session's own choices; the view's `settings` adds the Host defaults it did not override.
+async function sessionSettings(state, sessionId = state.sessionId) {
+  return (await state.client.call('session.settings.get', { sessionId })).settings;
+}
+
+function updateSettings(state, sessionId, patch) {
+  return hostCommand(state.client, 'session.settings.update', { sessionId, patch });
+}
+
+async function savedConfig(state) {
+  return (await state.client.call('config.get', {})).config;
+}
+
+function patchConfig(state, patch) {
+  return hostCommand(state.client, 'config.update', { patch });
+}
+
+async function readRun(client, runId) {
+  return (await client.call('run.get', { runId })).run;
+}
+
+// `run.wait` gives up after a minute at most; the Run goes on, so ask again.
+async function awaitRun(client, runId) {
+  for (;;) {
+    try { return (await client.call('run.wait', { runId, timeoutMs: 60_000 })).run; }
+    catch (error) { if (error.kodaxCode !== 'timeout') throw error; }
+  }
+}
+
+async function listSessions(state) {
+  return (await state.client.call('session.list', {})).items;
+}
+
+async function readLineage(state, sessionId) {
+  return state.client.call('session.lineage.get', { sessionId, limit: 1000 });
+}
+
+async function reasoningEfforts(state, selection) {
+  return (await state.client.call('provider.reasoning.efforts', selection)).items;
+}
+
+async function createSession(state, projectRoot, title) {
+  return (await hostCommand(state.client, 'session.create', { projectRoot, title })).session;
+}
+
+function deleteSession(state, sessionId) {
+  return hostCommand(state.client, 'session.delete', { sessionId });
+}
+
+function appendNotice(state, text) {
+  return hostCommand(state.client, 'session.notice.append', { sessionId: state.sessionId, text });
+}
+
+// A setting in effect as the Host reports it: unset is in effect, the stall log may be saved as '1', a fallback chain as a comma list.
+async function effectiveControl(state, field) {
+  const entry = (await state.client.call('config.get', {})).effective.entries[field];
+  const raw = entry?.value;
+  const value = field === 'stallLog' ? raw === true || raw === '1'
+    : typeof raw === 'string' ? raw.split(',').map(item => item.trim()).filter(Boolean) : raw ?? [];
+  return { applied: entry === undefined || entry.applied || !entry.present, value };
+}
+
+// v2 keeps no agentMode, thinking or reasoningMode per Session: AMA is the only agent mode and `effort` carries reasoning.
+const SESSION_RETIRED_SETTINGS = new Set(['agentMode', 'thinking', 'reasoningMode']);
 
 function openTerminal(homeDir, mode, extraArgs = []) {
   const terminal = new Terminal({ cols: 110, rows: 32, scrollback: 10000, allowProposedApi: true });
@@ -315,10 +390,10 @@ function assertHostCommandEffects(state, effects) {
 
 async function checkHostCommandNoOutput(state) {
   const beforeRequests = state.requests.length;
-  const beforeRuns = state.view.runs.map(run => run.runId);
-  const catalog = await state.client.catalog.commands();
+  const beforeRuns = state.view.runs.map(run => run.id);
+  const catalog = (await state.client.call('command.list', {})).items;
   assert.ok(catalog.some(command => command.name === 'acceptance-host-note'), 'Host must advertise its configured extension');
-  await state.client.sessions.updateSettings(state.sessionId, { permissionMode: 'full-access' });
+  await updateSettings(state, state.sessionId, { permissionMode: 'full-access' });
   await state.terminal.submit('/ah-note silent');
   const effects = await waitFor('Host-only no-output extension effect', async () => {
     const entries = await commandEffects(state);
@@ -330,9 +405,9 @@ async function checkHostCommandNoOutput(state) {
   assert.equal((await commandEffects(state)).length, 1, 'No-output commands must execute exactly once');
   assert.equal(state.requests.length, beforeRequests, 'No-output commands must not issue provider requests');
   const run = await waitFor('managed no-output command completes', () =>
-    state.view.runs.find(run => !beforeRuns.includes(run.runId) && run.phase === 'completed'));
+    state.view.runs.find(run => !beforeRuns.includes(run.id) && run.phase === 'completed'));
   assert.ok(run, 'FEATURE_299 effectful commands require an owned tool Run, even without a model request');
-  const history = await state.client.sessions.readHistory(state.sessionId);
+  const history = await state.client.call('history.read', { sessionId: state.sessionId });
   assert.equal(history.items.filter(item => item.type === 'user' && item.text === '/ah-note silent').length, 1);
 }
 
@@ -352,7 +427,7 @@ async function checkHostDiagnosticsAndShell(state) {
   assert.equal(state.requests.length, beforeRequests, 'Diagnostics and explicit Shell must not request the model');
   assert.equal(state.view.items.filter(item => item.type === 'user' && item.text === '!echo MANUAL_TOOL_ACCEPTED').length, 1);
   await waitFor('manual Shell Run settles', () => !state.view.runs.some(run => ['running', 'waiting_permission', 'queued'].includes(run.phase)));
-  await state.client.sessions.updateSettings(state.sessionId, { permissionMode: 'accept-edits' });
+  await updateSettings(state, state.sessionId, { permissionMode: 'accept-edits' });
 }
 
 async function checkHostCommandHelp(state) {
@@ -388,16 +463,16 @@ async function checkHostCommandRun(state) {
     state.pending.get('ACCEPT_HOLD_COMMAND')();
     await waitFor('queued follow-up streams in the command Run', () => state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_COMMAND_NEXT'));
     const delivered = await waitFor('queued input is submitted to the original command Run', async () => {
-      const receipt = await state.client.inputs.read(state.sessionId, queued.inputId);
-      return receipt?.state === 'submitted' ? receipt : undefined;
+      const { input } = await state.client.call('input.get', { sessionId: state.sessionId, inputId: queued.id });
+      return input.state === 'submitted' ? input : undefined;
     });
     assert.equal(delivered.runId, commandRunId, 'The queued follow-up must remain in the original command Run');
-    assert.equal((await state.client.runs.read(commandRunId)).phase, 'running');
-    assert.equal(state.view.runs.find(run => run.phase === 'running')?.runId, commandRunId);
-    await waitFor('delivered follow-up leaves the queue', () => !state.view.queue.some(input => input.inputId === queued.inputId));
+    assert.equal((await readRun(state.client, commandRunId)).phase, 'running');
+    assert.equal(state.view.runs.find(run => run.phase === 'running')?.id, commandRunId);
+    await waitFor('delivered follow-up leaves the queue', () => !state.view.queue.some(input => input.id === queued.id));
     await state.terminal.type('\x1b\x1b');
     await waitFor('double Esc stops the original command Run during its follow-up', async () =>
-      (await state.client.runs.read(commandRunId)).phase === 'interrupted');
+      (await readRun(state.client, commandRunId)).phase === 'interrupted');
     await waitFor('Ink prompt after command follow-up stop', () => /^>\s+Type a message/m.test(state.terminal.screen()));
     await delay(300);
   } else {
@@ -419,12 +494,12 @@ async function observeSession(state, sessionId) {
   state.observation?.close();
   state.sessionId = sessionId;
   state.view = undefined;
-  state.observation = await state.client.sessions.observe(sessionId, next => {
+  state.observation = await state.client.observeSession(sessionId, { onView: next => {
     state.view = next;
     state.views.set(sessionId, next);
     state.runEvents.push({ observedAt: new Date().toISOString(), sessionId,
       runs: next.runs, activity: next.activity, queue: next.queue, interactions: next.interactions });
-  });
+  } });
   await waitFor('initial Host view', () => state.view);
 }
 
@@ -432,8 +507,8 @@ async function saveFacts(state, name) {
   const runs = [];
   for (const view of state.views.values()) {
     for (const run of view.runs) {
-      try { runs.push(await state.client.runs.read(run.runId)); }
-      catch (error) { runs.push({ runId: run.runId, readError: String(error) }); }
+      try { runs.push(await readRun(state.client, run.id)); }
+      catch (error) { runs.push({ id: run.id, readError: String(error) }); }
     }
   }
   await writeFile(path.join(artifacts, `${state.mode}-${name}-host.json`), JSON.stringify({
@@ -465,7 +540,7 @@ async function displayedSessionId(state, previousId) {
   if (state.mode === 'classic') await state.terminal.submit('/status');
   return waitFor('displayed Session identity', () => {
     const id = state.mode === 'ink'
-      ? [...state.terminal.rawText().matchAll(/\bsession\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{8}_\d{6}_[a-z0-9]+)/gi)].at(-1)?.[1]
+      ? [...state.terminal.rawText().matchAll(/\bsession\s+([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{8}_\d{6}_[a-z0-9]+)/gi)].at(-1)?.[1]
       : [...state.terminal.screen().matchAll(/Session ID:\s+([a-z0-9_-]+)/gi)].at(-1)?.[1];
     return id && id !== previousId ? id : undefined;
   });
@@ -473,16 +548,11 @@ async function displayedSessionId(state, previousId) {
 
 async function checkStartup(state) {
   await waitFor('interactive ready', () => /acceptance-local|acceptance-model/.test(state.terminal.screen()), 45_000);
-  state.client = await waitFor('Host connection', async () => {
-    try { return await connectKodaXClient({ homeDir: state.homeDir }); }
-    catch (error) {
-      if (error.code !== 'ENOENT' && error.code !== 'ECONNREFUSED') throw error;
-      return undefined; // The banner may precede the socket opening.
-    }
-  });
+  // The banner follows the REPL's own connection, so this joins the Host it started rather than launching one.
+  state.client = await connectHost(state.homeDir);
   state.originalSessionId = await displayedSessionId(state);
-  assert.equal((await state.client.sessions.read(state.originalSessionId)).id, state.originalSessionId);
-  assert.equal((await state.client.sessions.list()).length, state.fixtureSessionId ? 1 : 0,
+  assert.equal((await state.client.call('session.get', { sessionId: state.originalSessionId })).session.id, state.originalSessionId);
+  assert.equal((await listSessions(state)).length, state.fixtureSessionId ? 1 : 0,
     'Unsubmitted startup drafts must not enter history');
   await observeSession(state, state.originalSessionId);
   await delay(1000);
@@ -490,10 +560,10 @@ async function checkStartup(state) {
 }
 
 async function assertSelectedSettings(state) {
-  const settings = await state.client.sessions.getSettings(state.sessionId);
+  const settings = await sessionSettings(state);
   assert.equal(settings.provider, 'acceptance-local');
   assert.equal(settings.model, 'acceptance-model');
-  assert.equal(settings.agentMode, 'ama');
+  // v2 has no per-Session agentMode to check: AMA is the only mode a v2 Host runs.
   assert.ok(['none', 'off'].includes(settings.effort), 'Explicit effort off reaches Host');
   assert.equal(settings.permissionMode ?? 'accept-edits', 'accept-edits');
   assert.equal(settings.maxIter, 7);
@@ -504,7 +574,7 @@ async function checkWorkModeBeforeFirstRun(state) {
   for (const mode of ['agent', 'script', 'coding']) {
     await state.terminal.submit(`/work-mode ${mode}`);
     await waitFor(`/work-mode ${mode} updates Host`, async () =>
-      ((await state.client.sessions.getSettings(state.sessionId)).workMode ?? 'coding') === mode);
+      ((await sessionSettings(state)).workMode ?? 'coding') === mode);
     await delay(400);
   }
 }
@@ -512,7 +582,7 @@ async function checkWorkModeBeforeFirstRun(state) {
 async function checkProviderCapabilities(state) {
   const selection = { provider: 'acceptance-local', model: 'acceptance-model' };
   const initialRequests = state.requests.length;
-  assert.ok((await state.client.catalog.reasoningEfforts(selection)).includes('high'));
+  assert.ok((await reasoningEfforts(state, selection)).includes('high'));
   assert.equal(state.requests.length, initialRequests, 'Capability discovery does not probe');
   await state.terminal.submit('/provider probe');
   await waitFor('Host records the rejection in its credential scope', async () => {
@@ -521,7 +591,7 @@ async function checkProviderCapabilities(state) {
     }));
     return Object.entries(cache).some(([key, value]) => key.startsWith('acceptance-local/acceptance-model#') && value.rejected?.includes('high'));
   });
-  assert.ok((await state.client.catalog.reasoningEfforts(selection)).includes('high'),
+  assert.ok((await reasoningEfforts(state, selection)).includes('high'),
     'Unscoped catalog discovery must not apply one account\'s learned rejection to other accounts');
   await waitFor('probe result presented', () => state.terminal.screen().includes('rejections recorded'));
   const rejectedRequests = state.requests.filter(request => request.reasoning_effort === 'high').length;
@@ -534,21 +604,21 @@ async function checkProviderCapabilities(state) {
     'An explicit probe must retest high; only normal generations use the learned rejection cache');
   await state.terminal.submit('/provider forget-capability acceptance-local/acceptance-model');
   await waitFor('Host clear receipt presented', () => state.terminal.screen().includes('Cleared Host learned capability'));
-  assert.ok((await state.client.catalog.reasoningEfforts(selection)).includes('high'));
-  const savedEffort = (await state.client.config.read()).effort;
-  await state.client.sessions.updateSettings(state.sessionId, { effort: 'high', thinking: true, reasoningMode: 'auto' });
+  assert.ok((await reasoningEfforts(state, selection)).includes('high'));
+  const savedEffort = (await savedConfig(state)).effort;
+  await updateSettings(state, state.sessionId, { effort: 'high' });
   await waitFor('explicit Host effort reaches the terminal view', () => state.view.settings.effort === 'high');
   await state.terminal.submit('ACCEPT_CAPABILITY');
   await waitFor('real execution recovers from effort rejection', () => state.terminal.screen().includes('END_ACCEPT_CAPABILITY'));
   assert.ok(received(state, 'ACCEPT_CAPABILITY').some(request => request.reasoning_effort === 'medium'));
   assert.ok(received(state, 'ACCEPT_CAPABILITY').some(request => request.reasoning_effort === 'high'),
     'The Worker inherits the explicit high effort before the provider rejects it');
-  assert.equal((await state.client.config.read()).effort, savedEffort, 'Observed rejection must not overwrite user defaults');
-  await state.client.sessions.updateSettings(state.sessionId, { effort: 'off', thinking: false, reasoningMode: 'off' });
+  assert.equal((await savedConfig(state)).effort, savedEffort, 'Observed rejection must not overwrite user defaults');
+  await updateSettings(state, state.sessionId, { effort: 'off' });
 }
 
 async function checkRepoIntelTrace(state) {
-  const before = await state.client.sessions.getSettings(state.sessionId);
+  const before = await sessionSettings(state);
   try {
     await state.terminal.submit('/repo-intel mode light');
     await waitFor('light mode observed', () => state.view.settings.repoIntelligenceMode === 'light');
@@ -574,14 +644,14 @@ async function checkRepoIntelTrace(state) {
   } finally {
     const reset = { repoIntelligenceMode: before.repoIntelligenceMode ?? null,
       repoIntelligenceTrace: before.repoIntelligenceTrace ?? null };
-    await state.client.sessions.updateSettings(state.sessionId, reset);
-    await state.client.config.patch(reset);
+    await updateSettings(state, state.sessionId, reset);
+    await patchConfig(state, reset);
   }
 }
 
 async function checkHostSettingCommands(state) {
-  const savedBefore = await state.client.config.read();
-  const settingsBefore = await state.client.sessions.getSettings(state.sessionId);
+  const savedBefore = await savedConfig(state);
+  const settingsBefore = await sessionSettings(state);
   for (const [command, expected] of [
     ['/model acceptance-local/acceptance-model', { provider: 'acceptance-local', model: 'acceptance-model' }],
     ['/effort low', { effort: 'low', reasoningMode: 'auto', thinking: true }],
@@ -591,34 +661,36 @@ async function checkHostSettingCommands(state) {
   ]) {
     await state.terminal.submit(command);
     await waitFor(`Host saved ${command}`, async () => {
-      const saved = await state.client.config.read();
-      const settings = await state.client.sessions.getSettings(state.sessionId);
-      return Object.entries(expected).every(([key, value]) => saved[key] === value && settings[key] === value);
+      const saved = await savedConfig(state);
+      const settings = await sessionSettings(state);
+      return Object.entries(expected).every(([key, value]) => saved[key] === value
+        && (SESSION_RETIRED_SETTINGS.has(key) || settings[key] === value));
     });
     await delay(400);
   }
-  assert.equal((await state.client.config.read()).effort, undefined);
-  assert.equal((await state.client.sessions.getSettings(state.sessionId)).effort, undefined);
+  assert.equal((await savedConfig(state)).effort, undefined);
+  assert.equal((await sessionSettings(state)).effort, undefined);
   if (state.mode === 'ink') {
     state.terminal.child.write('\x14');
-    await waitFor('Ctrl+T saved through Host', async () => (await state.client.config.read()).effort !== undefined);
-    const saved = await state.client.config.read();
-    assert.equal((await state.client.sessions.getSettings(state.sessionId)).effort, saved.effort);
+    await waitFor('Ctrl+T saved through Host', async () => (await savedConfig(state)).effort !== undefined);
+    const saved = await savedConfig(state);
+    assert.equal((await sessionSettings(state)).effort, saved.effort);
   }
   await delay(400);
   await state.terminal.submit('/thinking auto');
-  await waitFor('effort reset settled', async () => (await state.client.config.read()).effort === undefined);
+  await waitFor('effort reset settled', async () => (await savedConfig(state)).effort === undefined);
   await delay(400);
   await state.terminal.submit('/repo-intel trace off');
-  await waitFor('trace off settled', async () => (await state.client.config.read()).repoIntelligenceTrace === false);
-  await state.client.sessions.updateSettings(state.sessionId, { permissionMode: 'plan', effort: 'low' });
+  await waitFor('trace off settled', async () => (await savedConfig(state)).repoIntelligenceTrace === false);
+  await updateSettings(state, state.sessionId, { permissionMode: 'plan', effort: 'low' });
   await waitFor('plan mode selection observed', () => state.view.settings.permissionMode === 'plan' && state.view.settings.effort === 'low');
   await delay(400);
   await state.terminal.submit('/effort auto');
-  await waitFor('plan effort override cleared', async () => (await state.client.sessions.getSettings(state.sessionId)).effort === undefined);
-  const keys = ['provider', 'model', 'effort', 'reasoningMode', 'thinking', 'agentMode', 'permissionMode', 'repoIntelligenceMode', 'repoIntelligenceTrace'];
-  await state.client.config.patch(Object.fromEntries(keys.map(key => [key, savedBefore[key] ?? null])));
-  await state.client.sessions.updateSettings(state.sessionId, Object.fromEntries(keys.map(key => [key, settingsBefore[key] ?? null])));
+  await waitFor('plan effort override cleared', async () => (await sessionSettings(state)).effort === undefined);
+  const keys = ['provider', 'model', 'effort', 'reasoningMode', 'thinking', 'permissionMode', 'repoIntelligenceMode', 'repoIntelligenceTrace'];
+  await patchConfig(state, Object.fromEntries(keys.map(key => [key, savedBefore[key] ?? null])));
+  await updateSettings(state, state.sessionId, Object.fromEntries(keys
+    .filter(key => !SESSION_RETIRED_SETTINGS.has(key)).map(key => [key, settingsBefore[key] ?? null])));
 }
 
 async function checkHostExecutionControls(state) {
@@ -628,7 +700,7 @@ async function checkHostExecutionControls(state) {
   ]) {
     await state.terminal.submit(command);
     await waitFor(`Host applied ${command}`, async () => {
-      const effective = (await state.client.config.readEffective())[field];
+      const effective = await effectiveControl(state, field);
       return effective.applied && JSON.stringify(effective.value) === JSON.stringify(value);
     });
     await delay(400);
@@ -636,27 +708,27 @@ async function checkHostExecutionControls(state) {
 }
 
 async function checkHostSessionList(state) {
-  const listed = await state.client.sessions.create({ projectPath: state.homeDir, title: 'HOST_LIST_ONLY' });
-  const other = await state.client.sessions.create({ projectPath: artifacts, title: 'OTHER_PROJECT_HIDDEN' });
+  const listed = await createSession(state, state.homeDir, 'HOST_LIST_ONLY');
+  const other = await createSession(state, artifacts, 'OTHER_PROJECT_HIDDEN');
   try {
     await state.terminal.submit('/sessions');
     await waitFor('Host session list rendered', () => state.terminal.screen().includes('HOST_LIST_ONLY'));
     assert.ok(!state.terminal.screen().includes('OTHER_PROJECT_HIDDEN'));
-  } finally { await state.client.sessions.delete(listed.id); await state.client.sessions.delete(other.id); }
+  } finally { await deleteSession(state, listed.id); await deleteSession(state, other.id); }
 }
 
 async function checkHostSessionTransitions(state) {
-  const target = await state.client.sessions.create({ projectPath: state.homeDir, title: 'HOST_LOAD_TARGET' });
-  await state.client.sessions.updateSettings(target.id, {
-    provider: 'acceptance-local', model: 'acceptance-model', agentMode: 'ama', effort: 'none', maxIter: 13,
+  const target = await createSession(state, state.homeDir, 'HOST_LOAD_TARGET');
+  await updateSettings(state, target.id, {
+    provider: 'acceptance-local', model: 'acceptance-model', effort: 'none', maxIter: 13,
   });
-  const settings = await state.client.sessions.getSettings(target.id);
+  const settings = await sessionSettings(state, target.id);
   await state.terminal.submit(`/load ${target.id}`);
   await waitFor('target loaded', () => state.terminal.screen().includes(target.id));
   await delay(400);
-  assert.deepEqual(await state.client.sessions.getSettings(target.id), settings);
+  assert.deepEqual(await sessionSettings(state, target.id), settings);
   await observeSession(state, target.id);
-  await state.client.sessions.updateSettings(target.id, { maxIter: 14 });
+  await updateSettings(state, target.id, { maxIter: 14 });
   await delay(500);
   assert.match(state.terminal.screen(), /Session loaded:/, 'Session switch feedback must survive a Host refresh');
   await state.terminal.submit('ACCEPT_LOADED_HISTORY');
@@ -665,20 +737,20 @@ async function checkHostSessionTransitions(state) {
   await waitFor('loaded prompt ready', () => state.mode === 'ink'
     ? /^>\s+Type a message/m.test(state.terminal.screen()) : /^kodax:.*>\s*$/.test(state.terminal.cursorLine()));
   await delay(400);
-  const lineage = await state.client.sessions.readLineage(target.id);
-  const first = lineage.entries.find(entry => entry.role === 'user');
+  const lineage = await readLineage(state, target.id);
+  const first = lineage.items.find(entry => entry.role === 'user');
   await state.terminal.submit(`/rewind ${first.id}`);
   await waitFor('rewind head', async () => {
-    const current = await state.client.sessions.readLineage(target.id);
-    let head = current.entries.find(entry => entry.id === current.activeEntryId);
-    while (head?.type === 'client_notice') head = current.entries.find(entry => entry.id === head.parentId);
+    const current = await readLineage(state, target.id);
+    let head = current.items.find(entry => entry.id === current.activeEntryId);
+    while (head?.type === 'client_notice') head = current.items.find(entry => entry.id === head.parentId);
     return head?.id === first.id;
   });
   if (state.mode === 'ink') await waitFor('rewound history remains visible', () => state.terminal.screen().includes('ACCEPT_LOADED_HISTORY'));
   await delay(400);
   await state.terminal.submit('/tree');
   await waitFor('Host tree rendered', () => state.terminal.screen().includes(first.id.slice(0, 12)));
-  await state.client.sessions.updateSettings(target.id, { maxIter: 13 });
+  await updateSettings(state, target.id, { maxIter: 13 });
   await delay(500);
   assert.match(state.terminal.screen(), /Session Tree:/, 'Tree command feedback must survive a Host refresh');
   state.terminal.dispose();
@@ -686,39 +758,30 @@ async function checkHostSessionTransitions(state) {
   state.terminal = openTerminal(state.homeDir, state.mode, ['--resume', target.id, '--repo-intelligence', 'full', '--repo-intelligence-trace']);
   await waitFor('resumed target ready', () => state.terminal.screen().includes(target.id), 45_000);
   await waitFor('explicit flags applied to existing Host', async () => {
-    const updated = await state.client.sessions.getSettings(target.id);
+    const updated = await sessionSettings(state, target.id);
     return updated.maxIter === 7 && updated.repoIntelligenceMode === 'full' && updated.repoIntelligenceTrace === true;
   });
-}
-
-// Work mode is fixed after the first accepted Run, so it is exercised on the untouched startup session.
-async function checkWorkModeBeforeFirstRun(state) {
-  for (const mode of ['agent', 'script', 'coding']) {
-    await state.terminal.submit('/work-mode ' + mode);
-    await waitFor('/work-mode ' + mode + ' updates Host', async () =>
-      (await state.client.sessions.getSettings(state.sessionId)).workMode === mode);
-  }
 }
 
 async function checkSettings(state) {
   await state.terminal.submit('/work-mode agent');
   await waitFor('work mode change after the first Run is refused', () => state.terminal.screen().includes('Work mode is fixed after the first run'));
-  assert.equal((await state.client.sessions.getSettings(state.sessionId)).workMode, 'coding');
+  assert.equal((await sessionSettings(state)).workMode, 'coding');
   // Read complete labels here; narrow/resize rendering is exercised separately.
   if (state.mode === 'ink') await state.terminal.resize(220, 32);
   // Runs have settled in this session, so work mode is locked; switching is tested in checkHostSettingCommands.
-  const lockedMode = (await state.client.sessions.getSettings(state.sessionId)).workMode ?? 'coding';
+  const lockedMode = (await sessionSettings(state)).workMode ?? 'coding';
   await state.terminal.submit(`/work-mode ${lockedMode === 'agent' ? 'coding' : 'agent'}`);
   await waitFor('locked work mode notice', () => state.terminal.screen().includes('Work mode is fixed after the first run'));
-  assert.equal((await state.client.sessions.getSettings(state.sessionId)).workMode ?? 'coding', lockedMode);
+  assert.equal((await sessionSettings(state)).workMode ?? 'coding', lockedMode);
   for (const [command, field, expected] of [
     ['/mode plan', 'permissionMode', 'plan'], ['/mode accept-edits', 'permissionMode', 'accept-edits'],
   ]) {
     await state.terminal.submit(command);
     await waitFor(`${command} updates Host`, async () =>
-      (await state.client.sessions.getSettings(state.sessionId))[field] === expected);
+      (await sessionSettings(state))[field] === expected);
   }
-  await state.client.sessions.updateSettings(state.sessionId, { model: 'peer-model', permissionMode: 'plan' });
+  await updateSettings(state, state.sessionId, { model: 'peer-model', permissionMode: 'plan' });
   if (state.mode === 'ink') {
     await waitFor('other client settings reach the REPL footer', () => {
       const footer = state.terminal.screen().split('\n').slice(-2).join('\n');
@@ -732,7 +795,7 @@ async function checkSettings(state) {
     });
   }
   await delay(500);
-  const peerSettings = await state.client.sessions.getSettings(state.sessionId);
+  const peerSettings = await sessionSettings(state);
   assert.equal(peerSettings.model, 'peer-model', 'Rendering must not write stale model settings back');
   assert.equal(peerSettings.permissionMode, 'plan', 'Rendering must not write stale permission settings back');
   // /mode also saves the user's default; remove that fixture default to exercise unset policy.
@@ -740,8 +803,8 @@ async function checkSettings(state) {
   const profileConfig = JSON.parse(await readFile(configPath, 'utf8'));
   delete profileConfig.permissionMode;
   await writeFile(configPath, JSON.stringify(profileConfig));
-  await state.client.config.reload();
-  await state.client.sessions.updateSettings(state.sessionId, { permissionMode: null });
+  await hostCommand(state.client, 'config.reload', {});
+  await updateSettings(state, state.sessionId, { permissionMode: null });
   await waitFor('Host view resolves the built-in permission default', () => state.view.settings.permissionMode === 'accept-edits');
   if (state.mode === 'classic') await state.terminal.submit('/status');
   await waitFor('cleared permission displays the effective Host default', () => {
@@ -749,8 +812,8 @@ async function checkSettings(state) {
     return state.mode === 'ink' ? screen.split('\n').slice(-2).join('\n').includes('Edits')
       : /Permission:\s+accept-edits/.test(screen);
   });
-  assert.equal((await state.client.sessions.getSettings(state.sessionId)).permissionMode, undefined);
-  await state.client.config.patch({ permissionMode: 'accept-edits' });
+  assert.equal((await sessionSettings(state)).permissionMode, undefined);
+  await patchConfig(state, { permissionMode: 'accept-edits' });
   await waitFor('Host view resolves the profile permission', () => state.view.settings.permissionMode === 'accept-edits');
   if (state.mode === 'classic') await state.terminal.submit('/status');
   await waitFor('profile permission becomes the effective Host selection', () => {
@@ -758,14 +821,14 @@ async function checkSettings(state) {
     return state.mode === 'ink' ? /Edits/.test(screen.split('\n').slice(-2).join('\n'))
       : /Permission:\s+accept-edits/.test(screen);
   });
-  assert.equal((await state.client.sessions.getSettings(state.sessionId)).permissionMode, undefined,
+  assert.equal((await sessionSettings(state)).permissionMode, undefined,
     'Displaying profile defaults must not persist a Session override');
   await state.terminal.submit('/model /acceptance-model');
   await waitFor('explicit old model selection reaches Host', async () =>
-    (await state.client.sessions.getSettings(state.sessionId)).model === 'acceptance-model');
+    (await sessionSettings(state)).model === 'acceptance-model');
   await state.terminal.submit('/mode accept-edits');
   await waitFor('explicit permission selection reaches Host', async () =>
-    (await state.client.sessions.getSettings(state.sessionId)).permissionMode === 'accept-edits');
+    (await sessionSettings(state)).permissionMode === 'accept-edits');
   await assertSelectedSettings(state);
   if (state.mode === 'ink') await state.terminal.resize(110, 32);
 }
@@ -774,7 +837,7 @@ async function checkPrompt(state) {
   await state.terminal.submit('ACCEPT_HELLO');
   await waitFor('model received prompt', () => received(state, 'ACCEPT_HELLO').length === 1);
   await waitFor('terminal final reply', () => state.terminal.screen().includes('END_ACCEPT_HELLO'));
-  assert.equal((await state.client.sessions.list()).length, 1);
+  assert.equal((await listSessions(state)).length, 1);
   await waitFor('Host saved assistant', () => state.view.items.some(item => item.text.includes('END_ACCEPT_HELLO')));
   if (state.mode === 'ink') {
     for (let sample = 0; sample < 30; sample += 1) {
@@ -792,14 +855,14 @@ async function checkPrompt(state) {
     assert.ok(screen.includes(`${state.view.parentContextTokens}/65.5k`),
       'Idle AMA status must show the current parent context against the configured window');
     assert.ok(screen.includes('50→10') && screen.includes('(60)'), 'Status must show actual API input/output usage');
-    assert.equal((await state.client.sessions.getSettings(state.sessionId)).maxIter, 7);
+    assert.equal((await sessionSettings(state)).maxIter, 7);
     assert.ok(!screen.includes('1/7'), 'Idle AMA must not show the retired SA iteration counter');
   }
 }
 
 async function checkAmaPresentation(state) {
   await state.terminal.submit('/agent-mode ama');
-  await waitFor('AMA setting', async () => (await state.client.sessions.getSettings(state.sessionId)).agentMode === 'ama');
+  await waitFor('AMA selection acknowledged', () => state.terminal.screen().includes('Agent mode: AMA'));
   await delay(300);
   await state.terminal.submit('ACCEPT_HOLD_AMA');
   await waitFor('AMA streaming reply', () => state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_AMA'));
@@ -818,22 +881,22 @@ async function checkAmaPresentation(state) {
   assert.ok(screen.indexOf('BEGIN_ACCEPT_HELLO END_ACCEPT_HELLO') < screen.indexOf('ACCEPT_HOLD_AMA'),
     'The previous answer must remain before the next user query');
   await state.terminal.submit('/work-mode coding');
-  await waitFor('Coding selection', async () => (await state.client.sessions.getSettings(state.sessionId)).workMode === 'coding');
+  await waitFor('Coding selection', async () => (await sessionSettings(state)).workMode === 'coding');
 }
 
 async function checkToolPresentation(state) {
   await state.terminal.submit('/agent-mode ama');
-  await waitFor('AMA tool setting', async () => (await state.client.sessions.getSettings(state.sessionId)).agentMode === 'ama');
+  await waitFor('AMA tool selection acknowledged', () => state.terminal.screen().includes('Agent mode: AMA'));
   await delay(300);
   await state.terminal.submit('ACCEPT_TOOL');
   const started = await waitFor('tool completion or permission request', () => {
     const approval = state.view.interactions.find(interaction =>
-      interaction.kind === 'permission' && interaction.options?.toolCallId === 'acceptance-bash');
+      interaction.kind === 'permission' && interaction.request?.toolCallId === 'acceptance-bash');
     if (approval) return { approval };
     if (state.terminal.screen().includes('END_ACCEPT_TOOL')) return { completed: true };
   });
   if (started.approval) {
-    assert.ok(started.approval.options.inputPreview.includes('echo ACCEPT_TOOL_RESULT'));
+    assert.ok(started.approval.request.inputPreview.includes('echo ACCEPT_TOOL_RESULT'));
     await waitFor('tool permission prompt', () => state.terminal.screen().includes('Execute bash command?'));
     await state.terminal.type('y');
   }
@@ -847,7 +910,7 @@ async function checkToolPresentation(state) {
   assert.equal(state.view.items.filter(item => item.type === 'assistant' && item.text.includes('END_ACCEPT_TOOL')).length, 1);
   await waitFor('AMA tool input ready', () => /^>\s+Type a message/m.test(state.terminal.screen()));
   await state.terminal.submit('/work-mode coding');
-  await waitFor('Coding selection after tool', async () => (await state.client.sessions.getSettings(state.sessionId)).workMode === 'coding');
+  await waitFor('Coding selection after tool', async () => (await sessionSettings(state)).workMode === 'coding');
 }
 
 async function checkLongInput(state) {
@@ -885,8 +948,8 @@ async function typeClassicLine(state, text) {
 }
 
 async function checkQuestion(state) {
-  await state.client.config.patch({ permissionMode: null });
-  await state.client.sessions.updateSettings(state.sessionId, { permissionMode: null });
+  await patchConfig(state, { permissionMode: null });
+  await updateSettings(state, state.sessionId, { permissionMode: null });
   await waitFor('question uses the effective Host default', () => state.view.settings.permissionMode === 'accept-edits');
   await state.terminal.submit('ACCEPT_QUESTION');
   await waitFor('Host interaction', () => state.view.interactions.length === 1);
@@ -910,11 +973,11 @@ async function checkQueue(state) {
   await waitFor('stream visible before completion', () => state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_QUEUE'));
   await state.terminal.submit('ACCEPT_WITHDRAW');
   await waitFor('Host queued input', () => state.view.queue.length === 1);
-  const inputId = state.view.queue[0].inputId;
+  const inputId = state.view.queue[0].id;
   assert.equal(received(state, 'ACCEPT_WITHDRAW').length, 0);
   await state.terminal.type('\x1b[A');
   await waitFor('Host confirms withdrawal', async () =>
-    (await state.client.inputs.read(state.sessionId, inputId))?.state === 'withdrawn');
+    (await state.client.call('input.get', { sessionId: state.sessionId, inputId })).input.state === 'withdrawn');
   await waitFor('withdrawn text restored in editor', () => /^>.*ACCEPT_WITHDRAW/m.test(state.terminal.screen()));
   await state.terminal.type('\x05'); // Ctrl+E moves to the end of the restored draft.
   await state.terminal.type('_EDITED');
@@ -926,18 +989,18 @@ async function checkQueue(state) {
 }
 
 async function checkExternalRunStop(state) {
-  const peer = await connectKodaXClient({ homeDir: state.homeDir });
+  const peer = await connectHost(state.homeDir);
   let runId;
   try {
-    const accepted = await peer.inputs.submit({ sessionId: state.sessionId,
-      inputId: `external-stop-${state.mode}`, text: 'ACCEPT_HOLD_EXTERNAL_STOP' });
-    runId = accepted.runId;
+    const accepted = await peer.call('input.submit', { sessionId: state.sessionId,
+      requestId: `external-stop-${state.mode}`, text: 'ACCEPT_HOLD_EXTERNAL_STOP' });
+    runId = accepted.input.runId;
     assert.ok(runId, 'The second Client must receive an accepted Run');
     await waitFor('external Run displayed', () => state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_EXTERNAL_STOP'));
     await state.terminal.type('\x03');
     await waitFor('external Run stopped by keyboard', async () => {
-      const run = await peer.runs.read(runId);
-      return run.phase === 'interrupted' && run.stop?.state === 'confirmed';
+      const run = await readRun(peer, runId);
+      return run.phase === 'interrupted' && run.stop?.confirmed === true;
     });
     assert.equal(received(state, 'ACCEPT_HOLD_EXTERNAL_STOP').length, 1);
     await waitFor('external Stop input ready', () => state.mode === 'ink'
@@ -948,8 +1011,8 @@ async function checkExternalRunStop(state) {
     assert.equal(received(state, 'ACCEPT_AFTER_EXTERNAL_STOP').length, 1);
   } finally {
     try {
-      if (runId) { await peer.runs.stop(runId); await peer.runs.await(runId); }
-    } finally { await peer.disconnect(); }
+      if (runId) { await hostCommand(peer, 'run.stop', { runId }); await awaitRun(peer, runId); }
+    } finally { peer.close(); }
   }
 }
 
@@ -960,9 +1023,9 @@ async function checkStop(state) {
   assert.ok(runId);
   await state.terminal.type('\x03');
   await waitFor('Run cancellation', async () => {
-    const run = await state.client.runs.read(runId);
+    const run = await readRun(state.client, runId);
     assert.notEqual(run.phase, 'failed', `Ctrl+C must cancel, not fail: ${JSON.stringify(run)}`);
-    return run.phase === 'interrupted' && run.stop?.state === 'confirmed' && run.stop.outcome === 'interrupted';
+    return run.phase === 'interrupted' && run.stop?.confirmed === true && run.outcome?.status === 'interrupted';
   });
   if (state.mode === 'classic') await waitFor('readline ready after stop', () => /^kodax:.*>\s*$/.test(state.terminal.cursorLine()));
   await state.terminal.submit('ACCEPT_AFTER_STOP');
@@ -981,7 +1044,7 @@ async function checkSideChat(state) {
   await writeFile(path.join(state.homeDir, 'boundary.txt'), 'BOUNDARY_TOOL_COMPLETED');
   await state.terminal.submit('ACCEPT_BOUNDARY_HOLD');
   await waitFor('parent streaming', () => state.pending.has('boundary-tool'));
-  const parentRunId = await waitFor('parent Run identity', () => state.view.runs.find(run => run.phase === 'running')?.runId);
+  const parentRunId = await waitFor('parent Run identity', () => state.view.runs.find(run => run.phase === 'running')?.id);
   try {
     await state.terminal.submit('/btw ACCEPT_SIDE_PRIVATE');
     await waitFor('first private answer in side panel', () => state.terminal.screen().includes('END_ACCEPT_SIDE_PRIVATE'));
@@ -995,7 +1058,7 @@ async function checkSideChat(state) {
       && !state.terminal.screen().includes('send_to_parent'));
     await waitFor('parent observer sees only the selected queued report', () =>
       state.view.items.some(item => item.text === 'From side chat (queued): Selected conclusion B'));
-    assert.equal((await state.client.runs.read(parentRunId)).phase, 'running');
+    assert.equal((await readRun(state.client, parentRunId)).phase, 'running');
     await state.terminal.submit('/side');
     await waitFor('parent focus restored', () => !state.terminal.screen().includes('/side to return'));
   } finally {
@@ -1005,7 +1068,7 @@ async function checkSideChat(state) {
     !r.tools?.some(t => t.function?.name === 'send_to_parent') && lastUserText(r.messages).includes('Selected conclusion B')));
   const parentRequest = state.requests.find(r => lastUserText(r.messages).includes('Selected conclusion B'));
   assert.ok(!JSON.stringify(parentRequest.messages).includes('ACCEPT_SIDE_PRIVATE'));
-  await waitFor('original parent run completion', async () => (await state.client.runs.read(parentRunId)).phase === 'completed');
+  await waitFor('original parent run completion', async () => (await readRun(state.client, parentRunId)).phase === 'completed');
   await waitFor('parent delivery receipt', () => state.view.items.some(item => item.text === 'From side chat (delivered): Selected conclusion B'));
   assert.ok(!JSON.stringify(state.view.items).includes('ACCEPT_SIDE_FOLLOWUP'));
 }
@@ -1062,49 +1125,44 @@ async function checkQueueModelBoundary(state) {
   assert.equal(state.mode, 'ink', 'Busy keyboard queue admission is an Ink interaction');
   // The standalone entry has not run the wide settings check used by the full suite.
   await state.terminal.resize(160, 32);
-  const originalAgentMode = (await state.client.sessions.getSettings(state.sessionId)).agentMode;
-  await state.client.sessions.updateSettings(state.sessionId, { agentMode: 'ama' });
-  try {
-    await waitFor('AMA selection reaches the Host and terminal', () => state.view.settings.agentMode === 'ama'
-      && state.terminal.screen().split('\n').slice(-2).join(' ').includes('Coding'));
-    await writeFile(path.join(state.homeDir, 'boundary.txt'), 'BOUNDARY_TOOL_COMPLETED\n');
-    const boundaryRequests = () => state.requests.filter(request =>
-      /^ACCEPT_BOUNDARY_(HOLD|NEXT)\b/.test(lastUserText(request.messages)));
-    const beforeRequests = boundaryRequests().length;
-    await state.terminal.submit('ACCEPT_BOUNDARY_HOLD');
-    await waitFor('initial boundary response remains streaming', () => state.terminal.screen().includes('BEGIN_ACCEPT_BOUNDARY_HOLD'));
-    const runId = await waitFor('initial boundary Run identity', () => state.view.runs.find(run => run.phase === 'running')?.runId);
-    await state.terminal.submit('ACCEPT_BOUNDARY_NEXT');
-    const queued = await waitFor('busy keyboard input reaches the Host queue', () =>
-      state.view.queue.find(input => input.text === 'ACCEPT_BOUNDARY_NEXT'));
-    await waitFor('the terminal displays the queued input', () => state.terminal.screen().includes('[1/1] ACCEPT_BOUNDARY_NEXT'));
-    assert.equal(boundaryRequests().length, beforeRequests + 1, 'The first provider response must still be held');
-    state.pending.get('boundary-tool')();
-    const secondRequest = await waitFor('same Run reaches the provider again after its tool', () => boundaryRequests()[beforeRequests + 1]);
-    await state.terminal.save('queue-model-boundary');
-    await saveFacts(state, 'queue-model-boundary');
-    const userMessages = secondRequest.messages.filter(message => message.role === 'user');
-    assert.equal((JSON.stringify(userMessages).match(/ACCEPT_BOUNDARY_NEXT/g) ?? []).length, 1,
-      'Queued keyboard input must reach the next provider call, before the current Run ends');
-    await waitFor('consumed input leaves the Host queue while the response is held', () =>
-      !state.view.queue.some(input => input.inputId === queued.inputId));
-    assert.equal((await state.client.runs.read(runId)).phase, 'running', 'The original Run must still own the held response');
-    assert.equal(state.view.runs.find(run => run.phase === 'running')?.runId, runId,
-      'Consuming the queued input must not require starting a continuation Run');
-    await waitFor('next provider response streams through the same terminal', () =>
-      state.terminal.screen().includes('BEGIN_ACCEPT_BOUNDARY_NEXT'));
-    await waitFor('the terminal removes its consumed queue row', () =>
-      !state.terminal.screen().includes('[1/1] ACCEPT_BOUNDARY_NEXT')
-        && !state.terminal.screen().includes('↑ pull all into editor'));
-    await waitFor('AMA keeps the consumed query body in ordinary history', () =>
-      state.terminal.screen().split('\n').some(line => line.trim() === 'ACCEPT_BOUNDARY_NEXT'));
-    await state.terminal.save('queue-model-boundary-consumed');
-    await saveFacts(state, 'queue-model-boundary-consumed');
-    state.pending.get('ACCEPT_BOUNDARY_NEXT')();
-    await waitFor('original boundary Run completes', async () => (await state.client.runs.read(runId)).phase === 'completed');
-  } finally {
-    await state.client.sessions.updateSettings(state.sessionId, { agentMode: originalAgentMode ?? null });
-  }
+  // A v2 Host runs every Session in AMA, so there is no agent mode to select first.
+  await waitFor('Coding selection reaches the terminal', () =>
+    state.terminal.screen().split('\n').slice(-2).join(' ').includes('Coding'));
+  await writeFile(path.join(state.homeDir, 'boundary.txt'), 'BOUNDARY_TOOL_COMPLETED\n');
+  const boundaryRequests = () => state.requests.filter(request =>
+    /^ACCEPT_BOUNDARY_(HOLD|NEXT)\b/.test(lastUserText(request.messages)));
+  const beforeRequests = boundaryRequests().length;
+  await state.terminal.submit('ACCEPT_BOUNDARY_HOLD');
+  await waitFor('initial boundary response remains streaming', () => state.terminal.screen().includes('BEGIN_ACCEPT_BOUNDARY_HOLD'));
+  const runId = await waitFor('initial boundary Run identity', () => state.view.runs.find(run => run.phase === 'running')?.id);
+  await state.terminal.submit('ACCEPT_BOUNDARY_NEXT');
+  const queued = await waitFor('busy keyboard input reaches the Host queue', () =>
+    state.view.queue.find(input => input.text === 'ACCEPT_BOUNDARY_NEXT'));
+  await waitFor('the terminal displays the queued input', () => state.terminal.screen().includes('[1/1] ACCEPT_BOUNDARY_NEXT'));
+  assert.equal(boundaryRequests().length, beforeRequests + 1, 'The first provider response must still be held');
+  state.pending.get('boundary-tool')();
+  const secondRequest = await waitFor('same Run reaches the provider again after its tool', () => boundaryRequests()[beforeRequests + 1]);
+  await state.terminal.save('queue-model-boundary');
+  await saveFacts(state, 'queue-model-boundary');
+  const userMessages = secondRequest.messages.filter(message => message.role === 'user');
+  assert.equal((JSON.stringify(userMessages).match(/ACCEPT_BOUNDARY_NEXT/g) ?? []).length, 1,
+    'Queued keyboard input must reach the next provider call, before the current Run ends');
+  await waitFor('consumed input leaves the Host queue while the response is held', () =>
+    !state.view.queue.some(input => input.id === queued.id));
+  assert.equal((await readRun(state.client, runId)).phase, 'running', 'The original Run must still own the held response');
+  assert.equal(state.view.runs.find(run => run.phase === 'running')?.id, runId,
+    'Consuming the queued input must not require starting a continuation Run');
+  await waitFor('next provider response streams through the same terminal', () =>
+    state.terminal.screen().includes('BEGIN_ACCEPT_BOUNDARY_NEXT'));
+  await waitFor('the terminal removes its consumed queue row', () =>
+    !state.terminal.screen().includes('[1/1] ACCEPT_BOUNDARY_NEXT')
+      && !state.terminal.screen().includes('↑ pull all into editor'));
+  await waitFor('AMA keeps the consumed query body in ordinary history', () =>
+    state.terminal.screen().split('\n').some(line => line.trim() === 'ACCEPT_BOUNDARY_NEXT'));
+  await state.terminal.save('queue-model-boundary-consumed');
+  await saveFacts(state, 'queue-model-boundary-consumed');
+  state.pending.get('ACCEPT_BOUNDARY_NEXT')();
+  await waitFor('original boundary Run completes', async () => (await readRun(state.client, runId)).phase === 'completed');
 }
 
 async function checkFrozenHistory(state) {
@@ -1134,12 +1192,12 @@ async function checkNewSession(state) {
   await state.terminal.submit('/new');
   if (state.mode === 'ink') {
     await waitFor('new-session confirmation', () => state.terminal.screen().includes('Start a new session?'));
-    assert.equal((await state.client.sessions.list()).length, 1, 'Confirmation must precede creation');
+    assert.equal((await listSessions(state)).length, 1, 'Confirmation must precede creation');
     await state.terminal.type('y');
   }
   const nextId = await displayedSessionId(state, state.originalSessionId);
-  assert.equal((await state.client.sessions.read(nextId)).id, nextId);
-  assert.equal((await state.client.sessions.list()).length, 1, 'Unsubmitted /new drafts must not enter history');
+  assert.equal((await state.client.call('session.get', { sessionId: nextId })).session.id, nextId);
+  assert.equal((await listSessions(state)).length, 1, 'Unsubmitted /new drafts must not enter history');
   await observeSession(state, nextId);
   await waitFor('new-session terminal ready', () => state.mode === 'ink'
     ? /^>\s+Type a message/m.test(state.terminal.screen())
@@ -1158,7 +1216,7 @@ async function checkNewSession(state) {
   assert.ok(!request.messages.some(message => ['assistant', 'tool'].includes(message.role)),
     'A fresh request must not inherit assistant responses or tool results');
   assert.ok(!JSON.stringify(request.messages).includes('ACCEPT_HELLO'), 'New session must exclude previous conversation');
-  assert.equal((await state.client.sessions.list()).length, 2, 'Previous session must remain saved');
+  assert.equal((await listSessions(state)).length, 2, 'Previous session must remain saved');
   await waitFor('new Host assistant', () => state.view.items.some(item => item.text.includes('END_ACCEPT_FRESH')));
 }
 
@@ -1199,7 +1257,7 @@ async function checkTranscriptKeys(state) {
 
 async function checkPromptScroll(state) {
   for (let index = 0; index < 24; index += 1) {
-    await state.client.sessions.appendNotice(state.sessionId, { content: `PROMPT_SCROLL_${index}` });
+    await appendNotice(state, `PROMPT_SCROLL_${index}`);
   }
   await waitFor('ordinary prompt reaches latest notice', () => state.terminal.screen().includes('PROMPT_SCROLL_23'));
   await state.terminal.type('UNSUBMITTED_SCROLL_DRAFT');
@@ -1338,11 +1396,11 @@ async function checkCheckpointResumeSubmit(state) {
 
 async function checkShortPromptScroll(state) {
   await state.terminal.resize(220, 64);
-  await state.client.sessions.appendNotice(state.sessionId, { content: 'SHORT_HISTORY_BEFORE' });
+  await appendNotice(state, 'SHORT_HISTORY_BEFORE');
   await waitFor('short history displayed', () => state.terminal.screen().includes('SHORT_HISTORY_BEFORE'));
   await state.terminal.type('\x1b[<64;20;8M');
   await delay(400);
-  await state.client.sessions.appendNotice(state.sessionId, { content: 'SHORT_HISTORY_AFTER' });
+  await appendNotice(state, 'SHORT_HISTORY_AFTER');
   await delay(400);
   assert.ok(!state.terminal.screen().includes('SHORT_HISTORY_AFTER'), 'Reading history must freeze the body');
   await state.terminal.type('\x1b[<65;20;8M');
@@ -1352,44 +1410,44 @@ async function checkShortPromptScroll(state) {
 
 async function checkModelNotices(state) {
   const requestCount = state.requests.length;
-  const settingsBefore = await state.client.sessions.getSettings(state.sessionId);
+  const settingsBefore = await sessionSettings(state);
   await state.terminal.resize(220, 64);
   await state.terminal.submit('/model acceptance-alternate/alternate-model');
   await waitFor('model switch success stays visible', () => state.terminal.screen().includes('[Model: acceptance-alternate/alternate-model] Host default saved; Session applied'), 5000);
-  assert.equal((await state.client.sessions.getSettings(state.sessionId)).provider, 'acceptance-alternate');
-  assert.equal((await state.client.sessions.getSettings(state.sessionId)).model, 'alternate-model');
-  await state.client.sessions.updateSettings(state.sessionId, { maxIter: 8 });
+  assert.equal((await sessionSettings(state)).provider, 'acceptance-alternate');
+  assert.equal((await sessionSettings(state)).model, 'alternate-model');
+  await updateSettings(state, state.sessionId, { maxIter: 8 });
   await delay(500);
   assert.match(state.terminal.screen(), /\/model acceptance-alternate\/alternate-model/, 'The submitted command must remain visible after a Host refresh');
   assert.match(state.terminal.screen(), /Host default saved; Session applied/, 'The success message must survive a Host refresh');
   await state.terminal.type('\x14');
   await waitFor('effort shortcut feedback visible', () => state.terminal.screen().includes('Reasoning effort:'), 5000);
-  await state.client.sessions.updateSettings(state.sessionId, { maxIter: 10 });
+  await updateSettings(state, state.sessionId, { maxIter: 10 });
   await delay(500);
   assert.match(state.terminal.screen(), /Reasoning effort:/, 'Settings shortcut feedback must survive a Host refresh');
   await state.terminal.submit('/model');
   await waitFor('model query displayed', () => state.terminal.screen().includes('[configured]'), 5000);
-  await state.client.sessions.updateSettings(state.sessionId, { maxIter: 9 });
+  await updateSettings(state, state.sessionId, { maxIter: 9 });
   await delay(500);
   assert.match(state.terminal.screen(), /\[configured\]/, 'Query output must survive a Host refresh');
-  const notices = (await state.client.sessions.readLineage(state.sessionId)).entries.filter(entry => entry.type === 'client_notice');
+  const notices = (await readLineage(state, state.sessionId)).items.filter(entry => entry.type === 'client_notice');
   let observedQuery;
-  const peer = await state.client.sessions.observe(state.sessionId, view => {
+  const peer = await state.client.observeSession(state.sessionId, { onView: view => {
     observedQuery = view.items.find(item => item.text.startsWith('/model\n\n'));
-  });
+  } });
   try {
     assert.ok(observedQuery?.text.includes('acceptance-alternate * [configured]'), 'A new observer must receive the query and result together');
     assert.ok(notices.some(entry => entry.id === observedQuery.id), 'Query feedback must be saved as client-only lineage');
   } finally { peer.close(); }
   await state.terminal.submit('/model missing-fixture-provider');
   await waitFor('model error displayed', () => state.terminal.screen().includes('Unknown Host provider: missing-fixture-provider'), 5000);
-  await state.client.sessions.updateSettings(state.sessionId, { maxIter: settingsBefore.maxIter ?? null });
+  await updateSettings(state, state.sessionId, { maxIter: settingsBefore.maxIter ?? null });
   await delay(500);
   assert.match(state.terminal.screen(), /Unknown Host provider: missing-fixture-provider/, 'Command errors must survive a Host refresh');
   await state.terminal.submit('/model acceptance-local/acceptance-model');
-  await waitFor('model restored', async () => (await state.client.sessions.getSettings(state.sessionId)).provider === 'acceptance-local');
-  await state.client.config.patch({ effort: null });
-  await state.client.sessions.updateSettings(state.sessionId, { effort: settingsBefore.effort ?? null });
+  await waitFor('model restored', async () => (await sessionSettings(state)).provider === 'acceptance-local');
+  await patchConfig(state, { effort: null });
+  await updateSettings(state, state.sessionId, { effort: settingsBefore.effort ?? null });
   await delay(500);
   assert.equal(state.requests.length, requestCount, 'Model commands must not invoke a model');
   await state.terminal.submit('ACCEPT_NOTICE_CONTEXT');
@@ -1402,7 +1460,7 @@ async function checkModelNotices(state) {
 async function checkTranscriptPaint(state) {
   await state.terminal.resize(240, 64);
   await state.terminal.submit('/agent-mode ama');
-  await waitFor('AMA paint setting', async () => (await state.client.sessions.getSettings(state.sessionId)).agentMode === 'ama');
+  await waitFor('AMA paint selection acknowledged', () => state.terminal.screen().includes('Agent mode: AMA'));
   await delay(300);
   await state.terminal.submit('ACCEPT_HOLD_PAINT');
   await waitFor('long tabbed reply', () => state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_PAINT'));
@@ -1424,7 +1482,7 @@ async function checkTranscriptPaint(state) {
   await waitFor('paint round settled', () => state.view.runs.every(run => run.phase === 'completed'));
   await waitFor('paint prompt ready', () => /^>\s+Type a message/m.test(state.terminal.screen()));
   await state.terminal.submit('/work-mode coding');
-  await waitFor('Coding selection after paint', async () => (await state.client.sessions.getSettings(state.sessionId)).workMode === 'coding');
+  await waitFor('Coding selection after paint', async () => (await sessionSettings(state)).workMode === 'coding');
 }
 
 async function checkExit(state) {
@@ -1436,7 +1494,7 @@ async function checkExit(state) {
 async function checkLongHistoryPreviews(state) {
   assert.equal(state.mode, 'ink', 'The long-history screen regression exercises Ink');
   // This fixture exercises display budgets; authorize its controlled local tools explicitly.
-  await state.client.sessions.updateSettings(state.sessionId, { permissionMode: 'full-access' });
+  await updateSettings(state, state.sessionId, { permissionMode: 'full-access' });
   await Promise.all(Array.from({ length: 24 }, (_, index) => writeFile(path.join(state.homeDir, `archive-${index}.txt`),
     Array.from({ length: 100 }, (_, line) => `ARCHIVE_${index}_${line} ${'payload '.repeat(16)}`).join('\n'))));
   for (const token of ['ACCEPT_ARCHIVE_EARLY', ...'ABCDEFGH'.split('').map(letter => `ACCEPT_ARCHIVE_FILL_${letter}`)]) {
@@ -1448,13 +1506,13 @@ async function checkLongHistoryPreviews(state) {
   }
   const tools = state.view.items.filter(item => item.tool?.name === 'read');
   assert.equal(tools.length, 24, 'Twenty-four real tool results must reach the Host');
-  assert.ok(tools.reduce((sum, item) => sum + Math.min(8192, item.totalTextLength ?? item.text.length), 0) > 128 * 1024,
+  assert.ok(tools.reduce((sum, item) => sum + Math.min(8192, item.textTotal ?? item.text.length), 0) > 128 * 1024,
     'The fixture must exceed the shared preview budget across distinct items');
   assert.ok(state.view.items.reduce((sum, item) => sum + item.text.length + (item.tool?.inputText?.length ?? 0), 0) <= 128 * 1024,
     'The preview replacement budget must remain bounded at 128 KiB');
   const earlyTool = state.view.items.find(item => item.tool?.callId === 'ACCEPT_ARCHIVE_EARLY-0');
   assert.ok(earlyTool, 'The early Bash item must remain in the 150-item window');
-  const fullInput = await state.client.sessions.readItem(state.sessionId, earlyTool.id, { part: 'input', offset: 0 });
+  const fullInput = await state.client.call('item.read', { sessionId: state.sessionId, itemId: earlyTool.id, part: 'input' });
   assert.ok(fullInput.text.includes('ACCEPT_OLD_BASH_1'), 'The full reader proves the old Bash input was retained');
   // Resize the normal live surface to force a complete repaint, without Ctrl+O
   // or readItem hydration that could hide blank previews in the ordinary UI.
@@ -1487,7 +1545,7 @@ async function checkResume(state) {
   const request = received(state, 'ACCEPT_RESUMED')[0];
   assert.ok(JSON.stringify(request.messages).includes('ACCEPT_HELLO'), 'Resume must retain prior conversation');
   assert.ok(!JSON.stringify(request.messages).includes('ACCEPT_FRESH'), 'Old session must exclude new-session history');
-  assert.equal((await state.client.sessions.list()).length, 2);
+  assert.equal((await listSessions(state)).length, 2);
 }
 
 async function cleanupHost(state) {
@@ -1496,18 +1554,18 @@ async function cleanupHost(state) {
     for (const view of state.views.values()) {
       for (const run of view.runs) {
         if (['queued', 'running', 'waiting_user_input', 'waiting_permission', 'waiting_agent', 'recovering'].includes(run.phase)) {
-          await state.client.runs.stop(run.runId);
-          await state.client.runs.await(run.runId);
+          await hostCommand(state.client, 'run.stop', { runId: run.id });
+          await awaitRun(state.client, run.id);
         }
       }
     }
-    await state.client.host.shutdown();
+    await hostCommand(state.client, 'host.stop', {});
   } catch (error) {
     results.push({ mode: state.mode, name: 'cleanup', status: 'failed', error: String(error) });
     process.stderr.write(`Cleanup failed (${state.mode}): ${String(error)}\n`);
     process.exitCode = 1;
   } finally {
-    await state.client.disconnect();
+    state.client.close();
   }
 }
 
@@ -1604,7 +1662,6 @@ async function run(mode) {
       await check(state, 'exit', checkExit);
       return;
     }
-    await check(state, 'work-mode-before-first-run', checkWorkModeBeforeFirstRun);
     await check(state, 'host-provider-capabilities', checkProviderCapabilities);
     await check(state, 'host-setting-commands', checkHostSettingCommands);
     if (mode === 'ink') await check(state, 'model-command-visible-feedback', checkModelNotices);

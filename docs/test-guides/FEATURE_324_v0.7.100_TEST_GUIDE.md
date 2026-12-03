@@ -1,0 +1,43 @@
+# FEATURE_324 TUI v2 interface — test guide
+
+The REPL is a v2 Host client. Its PTY acceptance checks Host facts over the v2 Host protocol, and a
+scripted task captures the screen in fullscreen and inline modes for review.
+
+## PTY acceptance
+
+`npm run test:repl-pty:built` drives the built CLI in a real PTY (Ink and classic) and reads Host
+facts as a second v2 client (`ensureKodaXHostClient`). Setup, flags and artifacts are in
+[FEATURE_298 "Windows 终端验收"](FEATURE_298_v0.7.97_TEST_GUIDE.md#windows-终端验收).
+
+v2 keeps no per-Session `agentMode`, `thinking` or `reasoningMode`: AMA is the only agent mode and
+`effort` carries reasoning. The suite checks those three in the saved configuration only, and checks
+`/agent-mode ama` by the terminal's confirmation.
+
+## Screen capture: "坦克对战"
+
+```powershell
+npm run build
+npm install --prefix "$env:TEMP/kodax-acceptance-tools" --no-audit --no-fund node-pty@1.1.0 @xterm/headless@5.5.0 @xterm/addon-unicode11@0.9.0
+$env:KODAX_CAPTURE_CHROME = "C:\Program Files\Google\Chrome\Application\chrome.exe"   # optional, for PNGs
+npm run test:repl-tui-capture:built
+```
+
+`KODAX_ACCEPTANCE_TOOLS` points at another directory holding those `node_modules`.
+
+The script runs one scripted task against a local fake provider: reasoning, todos, file reads, a
+held reply, a write and an edit, two questions, then a streamed final answer. It runs twice, in
+fullscreen and with `KODAX_FULLSCREEN=0` (inline). Each run uses its own temporary Home.
+
+Stages, in order: `welcome`, `run`, `run-typing`, `ask`, `ask-2`, `live`, `done`. A failed run
+also saves `error`. Each stage writes `<mode>-<stage>.txt`, `.ansi` and `.html` into the
+`Artifacts:` directory printed at start and end. With `KODAX_CAPTURE_CHROME` set and
+`playwright-core` installed, it also writes a `.png` per stage. Without them it prints one
+"PNG skipped" line.
+
+The script also checks over the v2 Host protocol that the two questions reach the Host as one
+`question_multi` interaction. It checks that the Run completes with the final answer in the
+Session view. `results.json` holds the pass or failure of each mode.
+
+What to review in the images: the welcome banner and footer, live tool rows and todo list while the
+reply is held, the draft typed during a Run, both question pages, the streaming final answer and
+the settled transcript, in both modes.
