@@ -127,7 +127,7 @@ export function createStandaloneShellPermissionBoundary(
     }
 
     if (request.reason === 'direct-host') {
-      // Full Access still asks before a command nobody can undo.
+      // Full Access still asks before a deletion that can take an important folder.
       const catastrophic = detectCatastrophicShellCommand(
         request.command, options.projectRoot ?? request.cwd, request.cwd,
       );

@@ -135,7 +135,7 @@ const ACP_PERMISSION_MODE_DEFINITIONS: SessionMode[] = [
   {
     id: 'full-access',
     name: 'Full Access',
-    description: 'Executes directly on the host without sandbox; asks only before commands nobody can undo.',
+    description: 'Executes directly on the host without sandbox; asks only before deleting an important folder.',
   },
 ];
 
