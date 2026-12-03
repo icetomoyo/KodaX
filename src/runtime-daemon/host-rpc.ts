@@ -300,7 +300,12 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
       await admittedSide(host.runtime, sessionId);
       return compactSession(host, connection, defined({
         sessionId, customInstructions: instructions, requestId: `${caller.subject}:${requestId}`, credential,
-      }));
+      })).catch((error: unknown) => {
+        // On a lent key the engine rethrows so lease failures keep their codes. A
+        // refusal with no code is a failed summary, as it is on the Host's own key.
+        if (hostErrorFromEngine(error).kodaxCode !== 'internal') throw error;
+        return { compacted: false, failed: true, reason: error instanceof Error ? error.message : String(error) };
+      });
     });
     if (result.failed === true) {
       throw new HostProtocolError('unavailable', result.reason ?? 'The conversation could not be summarised.', {

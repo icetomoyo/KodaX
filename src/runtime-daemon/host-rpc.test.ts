@@ -2064,7 +2064,7 @@ describe('v2 compaction served by the v1 implementation', () => {
   }, 60_000);
 
   it('summarises with the key a client lends, asking for it as the compaction', async () => {
-    const { host, runtime, sessionId, talk } = await sessionWorthCompacting();
+    const { host, runtime, sessionId, talk, fail, recover } = await sessionWorthCompacting();
     await talk();
     const owner = await connect('owner', runtime, host.workspace);
     await owner.request('lease.register', { requestId: 'lease-1', kind: 'credential', providers: [MODEL] });
@@ -2076,6 +2076,13 @@ describe('v2 compaction served by the v1 implementation', () => {
       void owner.request('lease.complete', { requestId: `complete-${request.callId}`, kind: 'credential', callId: request.callId, credential: 'leased-key' });
     });
     const compact = { requestId: 'compact-1', sessionId, instructions: 'Keep the decisions.', leases: { credential: 'lease-1' } };
+    // A provider refusal on the lent key is a failed summary, as it is on the Host's own key.
+    fail();
+    await expect(owner.request('session.compact', { ...compact, requestId: 'compact-refused' })).rejects.toMatchObject({
+      kodaxCode: 'unavailable', reason: 'compaction_failed', message: expect.stringContaining('Summary provider unavailable'),
+    });
+    recover();
+    asked.length = 0;
     expect(await owner.request('session.compact', compact)).toMatchObject({ compacted: true });
     expect(host.lastRequest().apiKey).toBe('leased-key');
     // The key is asked for under an id the Host made up for this compaction, never one the client named.
