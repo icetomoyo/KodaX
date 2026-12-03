@@ -352,6 +352,7 @@ describe('Command Aliases', () => {
     reasoningMode: 'off' | 'auto' | 'quick' | 'balanced' | 'deep';
     parallel: boolean;
     permissionMode?: string;
+    agentMode: string;
   };
 
   beforeEach(async () => {
@@ -457,6 +458,7 @@ describe('Mode Switching Detailed', () => {
     reasoningMode: 'off' | 'auto' | 'quick' | 'balanced' | 'deep';
     parallel: boolean;
     permissionMode?: string;
+    agentMode: string;
   };
 
   beforeEach(async () => {

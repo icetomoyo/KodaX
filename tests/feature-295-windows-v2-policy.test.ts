@@ -2259,6 +2259,7 @@ $rule = [Security.AccessControl.FileSystemAccessRule]::new($users, [Security.Acc
       const first = decodeRuntimeProbeRecord(completion.stdout, 'FIRST');
       if (first.kind === 'result') {
         expect(first.result).toMatchObject({ status: 'completed', sandboxed: true });
+        if (first.result.status !== 'completed') throw new Error('Expected a completed sandbox run.');
         expect(first.result.exitCode).not.toBe(0);
       } else {
         expect(first).toMatchObject({ kind: 'error' });

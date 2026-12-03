@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createAgent, Runner, type AgentMessage, type RunnerLlmResult } from '@kodax-ai/agent';
+import { createAgent, Runner, type AgentMessage, type RunnableTool, type RunnerLlmResult } from '@kodax-ai/agent';
 import { KodaXBaseProvider, KodaXContextOverflowError } from '@kodax-ai/llm';
 import type { KodaXMessage, KodaXProviderConfig, KodaXProviderStreamOptions, KodaXReasoningRequest, KodaXStreamResult, KodaXToolDefinition } from '@kodax-ai/llm';
 import { toolRead } from '../packages/coding/src/tools/read.js';
@@ -61,7 +61,7 @@ describe('offline document read → admission → managed recovery', () => {
     const snapshot: ContextTokenSnapshotRef = { current: undefined };
     const reads: Array<{ path: string; offset: number; output: string }> = [];
     const readDefinition = KODAX_TOOLS.find(tool => tool.name === 'read')!;
-    const agent = createAgent({ name: 'offline-document-reader', instructions: 'Read bounded source pages; preserve exact exceptions.', tools: [{
+    const readTool: RunnableTool = {
       ...readDefinition,
       execute: async input => {
         const output = await toolRead(input, ctx);
@@ -69,7 +69,8 @@ describe('offline document read → admission → managed recovery', () => {
         reads.push({ path: String(input.path), offset: Number(input.offset), output: String(output) });
         return { content: output };
       },
-    }] });
+    };
+    const agent = createAgent({ name: 'offline-document-reader', instructions: 'Read bounded source pages; preserve exact exceptions.', tools: [readTool] });
     const commits: AgentMessage[][] = [];
     const hook = await buildManagedTaskCompactionHook({ provider: 'offline-document-summary', model: 'controlled', events: {
       onCompactedMessages: async messages => {
@@ -122,7 +123,7 @@ describe('offline document read → admission → managed recovery', () => {
         toolBlocks: response.toolCalls.map(call => ({ type: 'tool_use' as const, ...call })) };
     }, undefined, undefined, snapshot);
     const result = await Runner.run(agent, 'Preserve EXACT_EXCEPTION; continue all requested source pages.', {
-      tracer: null, maxTurns: 6, compactionHook: hook, llm: adapter,
+      tracer: null, maxToolLoopIterations: 6, compactionHook: hook, llm: adapter,
       toolResultBatchTransform: createRunnerToolResultBatchTransform({ ctx, contextWindow: window,
         reservedResponseTokens: 1000, contextTokenSnapshotRef: snapshot }),
       onContextCapacityBlocked: async () => { throw new Error('Unexpected terminal capacity wait'); },

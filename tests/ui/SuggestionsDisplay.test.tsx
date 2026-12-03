@@ -4,7 +4,7 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import React from "react";
-import { render, screen } from "ink-testing-library";
+import { render } from "ink-testing-library";
 import { SuggestionsDisplay, type Suggestion } from "@kodax-ai/repl";
 
 // Mock theme

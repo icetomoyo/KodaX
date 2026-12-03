@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { Runner } from '@kodax-ai/agent';
+import { isRunnableTool, Runner, type Agent, type RunnableTool } from '@kodax-ai/agent';
 import { buildRunnerAgentChain } from '../packages/coding/src/task-engine/runner-driven.js';
 import { getToolExecutionOverride } from '../packages/coding/src/agent-runtime/permission-gate.js';
 import { LspService } from '../packages/coding/src/lsp/service.js';
@@ -11,6 +11,12 @@ import { getModuleContext } from '../packages/coding/src/repo-intelligence/runti
 import type { KodaXEvents, KodaXToolExecutionContext } from '../packages/coding/src/types.js';
 import type { ManagedTaskBudgetController } from '../packages/coding/src/task-engine/_internal/managed-task/budget.js';
 import { DEFERRED_REPO_LSP_NAMES, projectDeferredRepoLspInput } from './deferred-repo-lsp-support.js';
+
+function runnable(agent: Agent, name: string): RunnableTool {
+  const tool = agent.tools?.find(candidate => candidate.name === name);
+  if (!tool || !isRunnableTool(tool)) throw new Error(`Missing runnable tool ${name}`);
+  return tool;
+}
 
 async function fixture() {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-deferred-repo-lsp-'));
@@ -55,14 +61,14 @@ it('keeps all twelve real handlers and native/bridge outputs and work charges eq
   try {
     const warmed = await getModuleContext(context, { targetPath: 'index.ts', maxWaitMs: 15_000 });
     expect(warmed.module.sourceFileCount).toBe(1);
-    const lookup = await agent.tools!.find(tool => tool.name === 'tool_search')!.execute({ query: `select:${DEFERRED_REPO_LSP_NAMES.join(',')}` }, { agent });
+    const lookup = await runnable(agent, 'tool_search').execute({ query: `select:${DEFERRED_REPO_LSP_NAMES.join(',')}` }, { agent });
     expect(String(lookup.content).match(/<function>/g)).toHaveLength(12);
     expect(budget.spentBudget).toBe(1);
     for (const name of DEFERRED_REPO_LSP_NAMES) {
       const input = args[name] ?? { path: 'index.ts', line: 1, character: 14 };
       const original = structuredClone(input);
-      const native = await agent.tools!.find(tool => tool.name === name)!.execute(input, { agent, toolCallId: `native-${name}` });
-      const bridged = await agent.tools!.find(tool => tool.name === 'tool_call')!.execute({ name, input }, { agent, toolCallId: `bridge-${name}` });
+      const native = await runnable(agent, name).execute(input, { agent, toolCallId: `native-${name}` });
+      const bridged = await runnable(agent, 'tool_call').execute({ name, input }, { agent, toolCallId: `bridge-${name}` });
       expect(bridged.content, name).toEqual(native.content);
       expect(bridged.isError === true, name).toBe(native.isError === true);
       expect(String(native.content), name).not.toContain('[Tool Error]');
