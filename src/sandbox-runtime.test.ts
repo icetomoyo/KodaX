@@ -3070,6 +3070,10 @@ describe.runIf(process.platform === 'win32')('Windows v2 account cutover', () =>
     const invocation = await sandbox.prepare({ toolCallId: 'credential-file-root', toolInput: { command: 'node --version' },
       command: 'node --version', executable: process.execPath, args: ['--version'], cwd: root, env: process.env, fallbackToNormalExecution: false });
     expect(invocation).toBeDefined(); expect(await readFile(file, 'utf8')).toBe(bytes);
+    // A deny-write root gets the sandbox group's grant, which also reads; the file's own DACL keeps it out.
+    const requestFile = invocation?.args.at(-1); if (requestFile === undefined) throw new Error('expected a native request file');
+    const denied = (JSON.parse(readFileSync(requestFile, 'utf8')) as { readonly denyWrite: readonly string[] }).denyWrite.map((entry) => path.resolve(entry).toLowerCase());
+    expect(denied.filter((entry) => entry.startsWith(file.toLowerCase()))).toEqual([]);
     await invocation?.cleanup();
   });
   it('protects an explicitly snapshotted workspace Exec Policy from sandbox writes', async () => {

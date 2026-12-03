@@ -9256,12 +9256,22 @@ request names it. A link to that path does not carry the approval.
 **2026-12-03 amendment, reads**: `read`, `glob` and `grep` on a v2 Host
 refuse the credential stores (`auth.json` and its staging copies,
 `mcp-tokens/`, `mcp-clients/`) unless the Session runs under Full Access.
-The shell sandbox already kept these files from commands: POSIX denies the
-read, and on Windows the DACL on `auth.json` grants only the owner and
-SYSTEM. Text tools were the one path that returned a key to the model. A
-read gets no prompt, because nothing a model needs from a key file is worth
-an approval. Redacting tool output was rejected: a command that encodes the
-key first gets past it.
+The shell sandbox keeps `auth.json` from commands: POSIX denies the read,
+and on Windows the file's DACL grants only the owner and SYSTEM. A read gets
+no prompt, because nothing a model needs from a key file is worth an
+approval. Redacting tool output was rejected: a command that encodes the key
+first gets past it.
+
+A real Windows sandbox run on the same day found that a command could read
+`auth.json` when the KodaX home lay inside a writable folder, such as KodaX
+started in the user's home folder. To keep the sandbox from writing the file,
+it was listed as a deny-write root. The native helper gives every root the
+same ACEs, including a grant to the sandbox group, and the sandbox token
+restricts only writes, so that grant let it read. On Windows the credential
+files are no longer deny-write roots; their own DACL keeps the sandbox out of
+both reads and writes. KodaX resets that DACL when it next opens the file,
+which removes a grant an earlier run left. `mcp-tokens/` and `mcp-clients/`
+are still readable by sandboxed commands on both platforms.
 
 **Rejected alternatives**:
 

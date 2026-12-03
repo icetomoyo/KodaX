@@ -15,8 +15,7 @@ All notable changes to this project will be documented in this file.
   as one with your app's prefix.
 - `read`, `glob` and `grep` no longer read KodaX's credential stores
   (`auth.json`, `mcp-tokens/`, `mcp-clients/`) unless the Session runs
-  under Full Access (ADR-091). The shell sandbox already kept them from
-  commands.
+  under Full Access (ADR-091).
 
 - `@kodax-ai/agent` no longer exports `runWithIdleYield` and its types, and
   `activity.managedTask` no longer has `idleWaiting` or `pendingChildren`
@@ -376,6 +375,11 @@ All notable changes to this project will be documented in this file.
   `docs/SDK_MIGRATION.md`. The npm package ships all of `public_docs/sdk`.
 
 ### Fixed
+
+- On Windows, a sandboxed command could read `auth.json` when the KodaX home
+  was inside the workspace or another writable folder, for example with
+  KodaX started in your home folder (ADR-091). KodaX resets the file's
+  permissions when it next opens it.
 
 - Stopping an Agent's Run now also stops the Agents it started, and they end
   `interrupted` with it. Before, they kept running and later ended `failed`.
