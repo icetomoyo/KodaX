@@ -25,6 +25,7 @@ import {
   beforeEach,
   afterEach,
 } from 'vitest';
+import { getProviderAvailableModels } from '../../common/utils.js';
 import { ArgumentCompleter } from '../completers/argument-completer.js';
 import { deriveProjectKeyFromRoot } from '../project-key.js';
 
@@ -267,7 +268,16 @@ describe('ArgumentCompleter', () => {
         expect(completions.every(c => c.display.startsWith('minimax-coding/'))).toBe(true);
 
         const modelNames = completions.map(c => c.display.replace('minimax-coding/', ''));
-        expect(modelNames.sort()).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M4']);
+        expect(modelNames).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M4']);
+      });
+
+      it('should keep catalog order with the provider default first, not sort by name length', async () => {
+        for (const provider of ['minimax-coding', 'anthropic', 'kimi-code']) {
+          const input = `/model ${provider}/`;
+          const completions = await completer.getCompletions(input, input.length);
+          expect(completions.map(c => c.display.slice(provider.length + 1)))
+            .toEqual(getProviderAvailableModels(provider));
+        }
       });
 
       it('should list each provider default model once in two-stage completion', async () => {

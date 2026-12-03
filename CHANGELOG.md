@@ -25,6 +25,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `/model provider/` completion lists models in catalog order with the
+  provider default first and preselected. Before, it sorted them by name
+  length, so the shortest name was preselected and the default could sit
+  further down the list.
 - An app that excludes `spawn_agent` is no longer told "Delegation is
   unavailable in this run", so the model uses the app's own delegation tools
   (Issue 458). Agent collaboration rules render only with a child-Agent tool,
