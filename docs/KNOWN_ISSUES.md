@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-02_
+_Last Updated: 2026-12-04_
 
 ---
 
@@ -53,7 +53,7 @@ No production accounting change is claimed here. See the
 - Status: Resolved
 - Introduced: `5f48c380d` (REPL reads Session settings from the Host), v0.7.97-alpha.1
 - Created / Resolved: 2026-12-03 / 2026-12-03
-- Fixed: unreleased (after `v0.7.97-rc.7`); first fixed on `KodaX-next-dev`
+- Fixed: `v0.7.97-rc.10`; first fixed on `KodaX-next-dev`
 
 ### Original Problem
 
@@ -83,7 +83,7 @@ config and Host env, below a Session's own choice".
 - Status: Resolved
 - Introduced: `e957d1c2c` (approved text writes outside the workspace), v0.7.97-rc.7
 - Created / Resolved: 2026-12-03 / 2026-12-03
-- Fixed: unreleased (after `v0.7.97-rc.7`); first fixed on `KodaX-next-dev`
+- Fixed: `v0.7.97-rc.10`; first fixed on `KodaX-next-dev`
 - Reported by: KBot migration (Windows, v2 Host)
 
 ### Original Problem
@@ -116,7 +116,7 @@ Tests: `trusted-text-approvals.test.ts`; `windows-text-transaction.test.ts`
 - Status: Resolved
 - Introduced: `9055a4c17` (Worker guidance trimmed by capability, `v0.7.97-alpha.11`)
 - Created / Resolved: 2026-12-02 / 2026-12-02
-- Fixed: unreleased (after `v0.7.97-rc.7`)
+- Fixed: `v0.7.97-rc.10`
 - Reported by: an SDK embedder (an Agent-mode team bot on `v0.7.97-rc.7`)
 
 ### Original Problem
@@ -5711,9 +5711,9 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
-| 469 | Medium | Resolved | The Auto reviewer model in config.json never reaches the Host | `5f48c380d` (REPL reads Session settings from the Host) | unreleased (after `v0.7.97-rc.7`) | 2026-12-03 | 2026-12-03 |
-| 463 | Medium | Resolved | Undo of an approved change outside the workspace is refused | `e957d1c2c` (approved outside writes) | unreleased (after `v0.7.97-rc.7`) | 2026-12-03 | 2026-12-03 |
-| 458 | High | Resolved | An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools | `9055a4c17` (Worker guidance trimmed by capability) | unreleased (after `v0.7.97-rc.7`) | 2026-12-02 | 2026-12-02 |
+| 469 | Medium | Resolved | The Auto reviewer model in config.json never reaches the Host | `5f48c380d` (REPL reads Session settings from the Host) | `v0.7.97-rc.10` | 2026-12-03 | 2026-12-03 |
+| 463 | Medium | Resolved | Undo of an approved change outside the workspace is refused | `e957d1c2c` (approved outside writes) | `v0.7.97-rc.10` | 2026-12-03 | 2026-12-03 |
+| 458 | High | Resolved | An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools | `9055a4c17` (Worker guidance trimmed by capability) | `v0.7.97-rc.10` | 2026-12-02 | 2026-12-02 |
 | 457 | High | Resolved | Host-owned A2A serving holds KodaX at "Initializing Agent connections" until startup times out | FEATURE_298 T21 (A2A serving inside the Host) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
 | 456 | High | Resolved | The Windows sandbox launch probe fails in the Host's cwd, so a ready sandbox reports setup required and every retry asks for UAC | explicit execution doctor (`doctorSandboxExecution`) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
 | 454 | Medium | Resolved | Inline base64 images in Script tool calls are stored in the session file several times | Script cell records | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
@@ -21510,7 +21510,7 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 326 (47 Open including 1 needs-info, 1 ready, 277 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 329 (47 Open including 1 needs-info, 1 ready, 280 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
