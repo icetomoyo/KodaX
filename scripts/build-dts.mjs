@@ -103,6 +103,9 @@ const internalSubpathDtsResolver = {
     if (id === '@kodax-ai/coding/media') {
       return path.join(repoRoot, 'packages/coding/src/media/index.ts');
     }
+    if (id === '@kodax-ai/repl/headless') {
+      return path.join(repoRoot, 'packages/repl/src/headless.ts');
+    }
     return null;
   },
 };

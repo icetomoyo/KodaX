@@ -7,24 +7,13 @@ import { awaitLatestCodingMemoryReviewDrain, shutdownDefaultLspService } from '@
 import { connectHostRpc } from './host-protocol/client.js';
 import { createKodaXHostClient, type KodaXHostClient, type KodaXHostClientOptions } from './host-protocol/host-client.js';
 import { assembleHost, type KodaXHostExtension } from './host-assembly.js';
+import type { KodaXHostSettings } from './host-settings.js';
 import { createRuntimeHostCore, type RuntimeHostCore } from './runtime-daemon/host-core.js';
 import { createHostMemoryTransport } from './runtime-daemon/host-memory.js';
 import { claimRuntimePrivateHostHome } from './runtime-daemon/manager.js';
 import { releaseRuntimeDaemonOwnership } from './runtime-daemon/state.js';
 
-export interface CreateKodaXHostOptions {
-  /**
-   * The KodaX data root this Host owns, as an absolute path. Give it a home of
-   * its own: while it runs, no other Host, CLI or app can serve that home.
-   */
-  readonly home: string;
-  /** The provider new Sessions use unless they name one. */
-  readonly defaultProvider?: string;
-  readonly defaultModel?: string;
-  /** How long a tool approval waits for an answer; 0 waits indefinitely. Defaults to thirty minutes. */
-  readonly permissionTimeoutMs?: number;
-  /** How long a question to the person waits; 0 (default) waits indefinitely. */
-  readonly userInputTimeoutMs?: number;
+export interface CreateKodaXHostOptions extends KodaXHostSettings {
   /**
    * Extensions in this process, each the function an extension file exports as
    * its default, so a hook can use the application's own state. They run after

@@ -7,7 +7,7 @@ import { prepareInternalNodeLaunch } from '@kodax-ai/agent';
 import { connectHostRpc, type HostRpcClient } from './host-protocol/client.js';
 import { HostProtocolError } from './host-protocol/codec.js';
 import { createKodaXHostClient, type KodaXHostClient, type KodaXHostClientOptions } from './host-protocol/host-client.js';
-import type { CreateKodaXHostOptions } from './kodax-host.js';
+import type { KodaXHostSettings } from './host-settings.js';
 import { dialHostStdio } from './runtime-daemon/host-stdio.js';
 import {
   assertRuntimeDaemonCliEntryAvailable, createRuntimeDaemonServeEnvironment, daemonServeExecArgv,
@@ -15,7 +15,7 @@ import {
 import { resolveDaemonCliEntry } from './runtime-build-identity.js';
 
 /** A child Host runs in another process, so it takes only the extensions in its home. */
-export interface SpawnKodaXHostClientOptions extends Omit<CreateKodaXHostOptions, 'extensions'> {
+export interface SpawnKodaXHostClientOptions extends KodaXHostSettings {
   readonly client: {
     readonly name: string;
     readonly version: string;
