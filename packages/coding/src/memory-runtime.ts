@@ -33,7 +33,7 @@ import {
 import { emitResilienceDebug } from './agent-runtime/resilience-debug.js';
 import { noteWorkSettled } from './memory/note-work-queue.js';
 import { runInSessionScope } from './run-scoped-config.js';
-import { usesHostMemory } from './host-memory.js';
+import { isNoteMemoryEnabled, usesHostMemory } from './host-memory.js';
 import { resolveExecutionCwd } from './runtime-paths.js';
 import type { KodaXOptions } from './types.js';
 import {
@@ -41,8 +41,9 @@ import {
   LEARNING_REVIEW_SCHEMA_SHA256,
 } from './learning-reviewer.js';
 
+/** Curates the legacy memory store. Note memory runs its own housekeeping after reflection. */
 export async function maybeRunMemoryMaintenanceWindow(options: KodaXOptions): Promise<void> {
-  if (!usesHostMemory(options)) return;
+  if (!usesHostMemory(options) || isNoteMemoryEnabled()) return;
 
   const cwd = resolveExecutionCwd(options.context);
   try {

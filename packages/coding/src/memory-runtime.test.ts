@@ -53,10 +53,22 @@ async function pathExists(filePath: string): Promise<boolean> {
   }
 }
 
+async function seedDuplicateLegacyMemories(memoryDir: string): Promise<void> {
+  await fs.mkdir(memoryDir, { recursive: true });
+  for (const name of ['alpha.md', 'beta.md']) {
+    await fs.writeFile(
+      path.join(memoryDir, name),
+      ['---', 'name: Shared memory', 'description: duplicate', 'type: project', '---', '', 'same body', ''].join('\n'),
+      'utf8',
+    );
+  }
+}
+
 describe('memory runtime hooks', () => {
   const cleanupDirs: string[] = [];
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     setAgentConfigHome(undefined);
     for (const dir of cleanupDirs.splice(0)) {
       await fs.rm(dir, { recursive: true, force: true });
@@ -106,36 +118,9 @@ describe('memory runtime hooks', () => {
     const home = await createTempDir('kodax-memory-runtime-home-');
     cleanupDirs.push(cwd, home);
     setAgentConfigHome(home);
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const memoryDir = resolveMemoryRoot(cwd);
-    await fs.mkdir(memoryDir, { recursive: true });
-    await fs.writeFile(
-      path.join(memoryDir, 'alpha.md'),
-      [
-        '---',
-        'name: Shared memory',
-        'description: alpha duplicate',
-        'type: project',
-        '---',
-        '',
-        'same body',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
-    await fs.writeFile(
-      path.join(memoryDir, 'beta.md'),
-      [
-        '---',
-        'name: Shared memory',
-        'description: beta duplicate',
-        'type: project',
-        '---',
-        '',
-        'same body',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
+    await seedDuplicateLegacyMemories(memoryDir);
 
     await maybeRunMemoryMaintenanceWindow({
       provider: 'anthropic',
@@ -151,24 +136,9 @@ describe('memory runtime hooks', () => {
     const home = await createTempDir('kodax-memory-runtime-child-home-');
     cleanupDirs.push(cwd, home);
     setAgentConfigHome(home);
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const memoryDir = resolveMemoryRoot(cwd);
-    await fs.mkdir(memoryDir, { recursive: true });
-    for (const name of ['alpha.md', 'beta.md']) {
-      await fs.writeFile(
-        path.join(memoryDir, name),
-        [
-          '---',
-          'name: Shared memory',
-          'description: duplicate',
-          'type: project',
-          '---',
-          '',
-          'same body',
-          '',
-        ].join('\n'),
-        'utf8',
-      );
-    }
+    await seedDuplicateLegacyMemories(memoryDir);
 
     await maybeRunMemoryMaintenanceWindow({
       provider: 'anthropic',
@@ -177,6 +147,24 @@ describe('memory runtime hooks', () => {
         currentAgentId: 'child-1',
         parentAgentId: 'worker',
       },
+    });
+
+    await expect(pathExists(path.join(memoryDir, '.governance', 'auto-curate-state.json')))
+      .resolves.toBe(false);
+  });
+
+  it('leaves the legacy memory store alone when note memory is on', async () => {
+    const cwd = await createTempDir('kodax-memory-runtime-notes-cwd-');
+    const home = await createTempDir('kodax-memory-runtime-notes-home-');
+    cleanupDirs.push(cwd, home);
+    setAgentConfigHome(home);
+    vi.stubEnv('KODAX_MEMORY_NOTES', '1');
+    const memoryDir = resolveMemoryRoot(cwd);
+    await seedDuplicateLegacyMemories(memoryDir);
+
+    await maybeRunMemoryMaintenanceWindow({
+      provider: 'anthropic',
+      context: { executionCwd: cwd },
     });
 
     await expect(pathExists(path.join(memoryDir, '.governance', 'auto-curate-state.json')))
@@ -195,7 +183,7 @@ describe('memory runtime hooks', () => {
       },
       load: async () => data as typeof data & { lineage?: import('@kodax-ai/agent').KodaXSessionLineage },
       list: async () => [],
-      delete: async () => true,
+      delete: async () => undefined,
     };
     const options: KodaXOptions = { provider: 'anthropic', session: { storage } };
     const digest = {
@@ -526,7 +514,7 @@ describe('memory runtime hooks', () => {
   it('filters legacy Memory notices to exactly applied proposal summaries', () => {
     expect(appliedMemoryReviewSummaries({
       plan: {
-        trigger: 'episode_outcome',
+        trigger: 'episode_completed',
         createdAt: '2026-07-27T00:00:00.000Z',
         sourceRefs: [],
         candidateRefs: [],

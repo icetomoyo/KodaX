@@ -107,7 +107,6 @@
     "**/dist/**",
     "tests/_archive/**",
     "packages/artifacts/**",
-    "packages/coding/src/memory-runtime.test.ts",
     "packages/repl/src/ui/InkREPL.prepared-session-tail.test.ts",
     "packages/repl/src/ui/SessionPicker.runner.test.tsx",
     "packages/repl/src/ui/SessionPicker.test.tsx",
