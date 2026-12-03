@@ -29,6 +29,8 @@ export async function assertWorkModeAvailable(options: Pick<KodaXOptions, 'workM
       invoke: async () => { throw new Error('Script readiness check has no tool authority.'); } });
     if (result.status !== 'completed' || result.value !== true) throw new Error(result.error ?? result.status);
   } catch (error) {
-    throw new Error(`Script executor unavailable: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    // The code lets a Host answer `unavailable` with the cause, not an internal incident.
+    throw Object.assign(new Error(`Script executor unavailable: ${error instanceof Error ? error.message : String(error)}`, { cause: error }),
+      { code: 'script_executor_unavailable' });
   }
 }

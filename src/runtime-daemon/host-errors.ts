@@ -55,6 +55,7 @@ const ENGINE_FAILURE_CODES: Readonly<Record<string, HostErrorCode>> = {
   recovery_stalled: 'conflict',
   revision_conflict: 'conflict',
   external_agent_registration_conflict: 'conflict',
+  script_executor_unavailable: 'unavailable',
   invalid_actor_path: 'invalid_params',
   invalid_capabilities: 'invalid_params',
   invalid_fork_turns: 'invalid_params',

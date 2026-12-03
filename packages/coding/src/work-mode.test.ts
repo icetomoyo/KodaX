@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { resolveWorkMode } from './index.js';
 import type { KodaXContextOptions } from './types.js';
 
@@ -23,4 +23,15 @@ it('rejects unknown composition policies instead of silently retaining Coding', 
   expect(() => resolveWorkMode({ workMode: 'agent', context: {
     workModePolicy: 'replace' as 'intersect',
   } })).toThrow('Unsupported work mode policy');
+});
+
+it('names a script executor that cannot run so the Host can answer unavailable', async () => {
+  vi.doMock('./agent-runtime/script/cell.js', () => ({
+    runScriptCell: async () => ({ status: 'failed', error: 'script-worker.cjs is missing' }),
+  }));
+  const { assertWorkModeAvailable } = await import('./work-mode.js');
+  await expect(assertWorkModeAvailable({ workMode: 'script' })).rejects.toMatchObject({
+    code: 'script_executor_unavailable', message: expect.stringContaining('script-worker.cjs is missing'),
+  });
+  vi.doUnmock('./agent-runtime/script/cell.js');
 });

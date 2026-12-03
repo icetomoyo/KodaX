@@ -62,6 +62,8 @@ describe('engine failures in v2 terms', () => {
     expect(seen(hostErrorFromEngine(new ExternalAgentRegistrationConflictError('a'))))
       .toMatchObject({ code: 'conflict', reason: 'external_agent_registration_conflict' });
     expect(seen(hostErrorFromEngine(failure('credential_unavailable')))).toMatchObject({ code: 'unavailable' });
+    expect(seen(hostErrorFromEngine(failure('script_executor_unavailable', undefined, 'Script executor unavailable: worker missing'))))
+      .toMatchObject({ code: 'unavailable', reason: 'script_executor_unavailable', message: 'Script executor unavailable: worker missing' });
   });
 
   it('reports anything else as internal', () => {
