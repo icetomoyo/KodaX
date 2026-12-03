@@ -84,6 +84,15 @@ describe('launchLocalHost', () => {
     launched.rpc.close();
   });
 
+  it('leaves Host startup progress off when the caller does not observe it', async () => {
+    const host = fakeHost('host-new');
+    mocks.ensure.mockResolvedValueOnce(ensured(probed('host-new'), { ownsHost: true }));
+    mocks.dial.mockReturnValue(host.dial);
+    const launched = await launchLocalHost({ client: CLIENT, homeDir });
+    expect(mocks.ensure).toHaveBeenCalledWith(expect.objectContaining({ onStartupProgress: undefined }));
+    launched.rpc.close();
+  });
+
   it.each([0, 300_000])('passes the question deadline (%s) to a Host it starts', async (userInputTimeoutMs) => {
     const host = fakeHost('host-new');
     mocks.ensure.mockResolvedValueOnce(ensured(probed('host-new'), { ownsHost: true }));

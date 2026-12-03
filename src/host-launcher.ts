@@ -257,7 +257,8 @@ async function ensureHost(
       orphanExitMs: launch.options.exitWhenIdle === true && !persistent ? IDLE_EXIT_MS : undefined,
       startupTimeoutMs: Math.max(1, launch.deadline - Date.now()),
       startupSignal: launch.options.signal,
-      onStartupProgress: launch.progress,
+      // A Host writes startup progress records only for a caller that observes them.
+      onStartupProgress: launch.options.onStartupProgress === undefined ? undefined : launch.progress,
     });
   } catch (error: unknown) {
     // A legacy slot whose Host left, or a peer that won the Sessions first, is looked at again.
