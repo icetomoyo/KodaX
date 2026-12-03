@@ -95,8 +95,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > post-t
   [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "Refactor the auth module"
   [key=u-1-blank itemId=u-1] " "
 # section: th-1
-  [key=th-1-header-0 itemId=th-1 color=thinking italic] "Thinking"
-  [key=th-1-body-0 itemId=th-1 color=thinking indent=2 italic] "I'll start by examining the existing structure."
+  [key=th-1-header-0 itemId=th-1 indent=2 marker="› " spans=7:textb] "Thought"
   [key=th-1-blank itemId=th-1] " "
 
 === PREVIEW SECTIONS (1) ===
@@ -107,9 +106,9 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > post-t
   [key=streaming-blank] " "
 
 === FLATTENED ROW COUNT ===
-active rows: 5
+active rows: 4
 preview rows: 4
-flattened total: 9"
+flattened total: 8"
 `;
 
 exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > single-turn — user prompt + short assistant response 1`] = `

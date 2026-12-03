@@ -237,47 +237,21 @@ const THINKING_SHOW_ALL_TRUNCATION_HINT =
  */
 export const TRANSCRIPT_HARD_LINE_CAP = 100_000;
 
-/**
- * FEATURE_220 (v0.7.47) — collapse a finalized `thinking` block to a single
- * summary line by default, so a run of think→call→think reads as one compact
- * "agent working" block instead of a stack of full reasoning dumps. Mirrors
- * Claude Code's `∴ Thinking <Ctrl+O to expand>` fold and Codex/opencode's
- * one-line reasoning summary. Expanding (Ctrl+O → `showFullThinking`, or
- * transcript show-all → `showAllContent`) bypasses the fold entirely. Set
- * `KODAX_THINKING_COLLAPSE=0` to restore the legacy multi-line preview inline.
- *
- * Collapse is a pure function of the finalized item text, so a thinking
- * section's rendered rows stay identical across frames — the inline scrollback
- * ledger keeps appending finalized history rather than rebuilding it.
- */
-const THINKING_COLLAPSE_SUMMARY_MAX_CHARS = 120;
-const THINKING_COLLAPSE_EXPAND_HINT = " … (Ctrl+O to expand)";
+const THINKING_MARKER: TranscriptSpan = { text: "› ", style: { color: "faint" } };
 
-function isThinkingCollapseEnabled(): boolean {
-  return process.env.KODAX_THINKING_COLLAPSE !== "0";
+/** `2.1s`, or `1m 5s` from a minute up. */
+function formatThinkingDuration(ms: number): string {
+  if (ms < 60_000) return `${(Math.max(ms, 0) / 1000).toFixed(1)}s`;
+  const seconds = Math.round(ms / 1000);
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-/**
- * Reduce a thinking block to a single summary line plus a flag for whether
- * anything is hidden behind it. `hasMore` is false only when the whole block
- * already fits on one short line — in that case the caller renders it verbatim
- * (no fold, no expand hint), so short reasoning is untouched.
- */
-export function buildCollapsedThinkingLine(text: string): {
-  summary: string;
-  hasMore: boolean;
-} {
-  const nonEmpty = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-  const firstLine = nonEmpty[0] ?? "";
-  const multiLine = nonEmpty.length > 1;
-  const tooLong = firstLine.length > THINKING_COLLAPSE_SUMMARY_MAX_CHARS;
-  const summary = tooLong
-    ? `${firstLine.slice(0, THINKING_COLLAPSE_SUMMARY_MAX_CHARS).trimEnd()}…`
-    : firstLine;
-  return { summary, hasMore: multiLine || tooLong };
+/** `Thinking` while it runs, then `Thought for 2.1s`, or `Thought` when history kept no time. */
+function thinkingSummary(item: Extract<HistoryItem, { type: "thinking" }>): TranscriptSpan[] {
+  const verb = (text: string): TranscriptSpan => ({ text, style: { color: "text", bold: true } });
+  if (item.isStreaming) return [verb("Thinking")];
+  if (item.endedAt === undefined) return [verb("Thought")];
+  return [verb("Thought"), { text: ` for ${formatThinkingDuration(item.endedAt - item.timestamp)}`, style: { color: "dim" } }];
 }
 
 function normalizeManagedLiveActivityLabel(label: string | undefined, workerTitle?: string): string | undefined {
@@ -721,50 +695,21 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
         rows.push({ key: `${item.id}-blank`, text: " ", itemId: item.id });
         break;
       }
-      case "thinking":
-        {
-          pushWrappedRows(rows, `${item.id}-header`, "Thinking", viewportWidth, {
-            color: "thinking",
-            italic: true,
-            itemId: item.id,
-          });
-          // FEATURE_220: fold a finalized thinking block to one summary line by
-          // default. Only fold when there is genuinely something hidden behind
-          // the summary (`hasMore`) — a short single-line block falls through to
-          // the legacy preview path below and renders verbatim. Expanding
-          // (showFullThinking / showAllContent) or KODAX_THINKING_COLLAPSE=0
-          // also skips the fold.
-          const collapsed =
-            isThinkingCollapseEnabled() && !showFullThinking && !showAllContent
-              ? buildCollapsedThinkingLine(item.compactText ?? item.text)
-              : undefined;
-          if (collapsed?.hasMore) {
-            pushWrappedRows(
-              rows,
-              `${item.id}-body`,
-              `${collapsed.summary}${THINKING_COLLAPSE_EXPAND_HINT}`,
-              getBodyWidth(viewportWidth, 2),
-              { color: "thinking", indent: 2, italic: true, itemId: item.id },
-            );
-            rows.push({ key: `${item.id}-blank`, text: " ", itemId: item.id });
-            break;
-          }
-          // FEATURE_060 Track 3: route show-all through buildThinkingPreview
-          // so the per-block hard char cap fires even when showAllContent is
-          // true. The previous short-circuit `showAllContent ? item.text : ...`
-          // bypassed all caps in show-all mode.
-          const preview = showAllContent
-            ? buildThinkingPreview(item.text, maxLines, showFullThinking, showAllContent)
-            : item.compactText ?? buildThinkingPreview(item.text, maxLines, showFullThinking, showAllContent);
-          pushWrappedRows(rows, `${item.id}-body`, preview, getBodyWidth(viewportWidth, 2), {
-            color: "thinking",
+      case "thinking": {
+        // One line; the text shows when this item is expanded or in show-all.
+        const width = getBodyWidth(viewportWidth, 2);
+        pushSpanRows(rows, `${item.id}-header`, thinkingSummary(item), width, { indent: 2, marker: THINKING_MARKER, itemId: item.id });
+        if (showDetailedTools || showAllContent) {
+          pushWrappedRows(rows, `${item.id}-body`, buildThinkingPreview(item.text, maxLines, true, showAllContent), width, {
+            color: "dim",
             indent: 2,
             italic: true,
             itemId: item.id,
           });
-          rows.push({ key: `${item.id}-blank`, text: " ", itemId: item.id });
-          break;
         }
+        rows.push({ key: `${item.id}-blank`, text: " ", itemId: item.id });
+        break;
+      }
       case "error":
         pushWrappedRows(rows, `${item.id}-header`, "\u2717 Error", viewportWidth, {
           color: "error",
@@ -1090,9 +1035,8 @@ export function buildStaticTranscriptSections(
   maxLines = 1000,
   showDetailedTools = false,
   showAllContent = false,
-  showFullThinking = false,
 ): TranscriptSection[] {
-  return buildHistoryItemTranscriptSections(items, viewportWidth, maxLines, showDetailedTools, undefined, showAllContent, showFullThinking);
+  return buildHistoryItemTranscriptSections(items, viewportWidth, maxLines, showDetailedTools, undefined, showAllContent);
 }
 
 /**
@@ -1175,7 +1119,6 @@ export function buildHistoryItemTranscriptSections(
   showDetailedTools = false,
   expandedItemKeys?: ReadonlySet<string>,
   showAllContent = false,
-  showFullThinking = false,
 ): TranscriptSection[] {
   const segments: HistoryItem[][] = [];
   for (const item of items) {
@@ -1188,11 +1131,7 @@ export function buildHistoryItemTranscriptSections(
   const sections = segments.map((segment) => {
     const item = segment[0]!;
     const expanded = showDetailedTools || segment.some(member => expandedItemKeys?.has(member.id));
-    // FEATURE_220: the thinking-collapse mode (KODAX_THINKING_COLLAPSE) and the
-    // showFullThinking expand both change a thinking item's rendered rows, so
-    // they MUST be part of the cache key — else a toggle would serve stale
-    // sections for a reused item reference.
-    const sig = `${viewportWidth}|${maxLines}|${showAllContent ? 1 : 0}|${expanded ? 1 : 0}|${isThinkingCollapseEnabled() ? 1 : 0}|${showFullThinking ? 1 : 0}|${transcriptPathRoot()}`;
+    const sig = `${viewportWidth}|${maxLines}|${showAllContent ? 1 : 0}|${expanded ? 1 : 0}|${transcriptPathRoot()}`;
     const cached = segment.length === 1 ? _itemSectionCache.get(item) : undefined;
     if (cached !== undefined && cached.sig === sig) {
       return cached.section;
@@ -1206,7 +1145,6 @@ export function buildHistoryItemTranscriptSections(
         maxLines,
         showAllContent,
         showDetailedTools: expanded,
-        showFullThinking,
       }),
     };
     if (segment.length === 1) _itemSectionCache.set(item, { sig, section });
@@ -1255,7 +1193,6 @@ export interface TranscriptStaticBuildOptions {
   maxLines?: number;
   showDetailedTools?: boolean;
   showAllContent?: boolean;
-  showFullThinking?: boolean;
   windowed?: boolean;
 }
 
@@ -1273,7 +1210,6 @@ export function buildTranscriptStaticPortion(
     maxLines = 1000,
     showDetailedTools = false,
     showAllContent = false,
-    showFullThinking = false,
     windowed = false,
   } = options;
 
@@ -1292,7 +1228,6 @@ export function buildTranscriptStaticPortion(
     maxLines,
     showDetailedTools,
     showAllContent,
-    showFullThinking,
   );
   return { staticSections, activeItems };
 }
@@ -1331,7 +1266,6 @@ export function buildTranscriptDynamicPortion(
     showDetailedTools,
     expandedItemKeys,
     showAllContent,
-    showFullThinking,
   );
   const pendingSection = buildDynamicTranscriptSection("active-pending", {
     ...dynamicOptions,
@@ -1511,7 +1445,6 @@ export function buildTranscriptRenderModel(
     maxLines: options.maxLines,
     showDetailedTools: options.showDetailedTools,
     showAllContent: options.showAllContent,
-    showFullThinking: options.showFullThinking,
     windowed: options.windowed,
   });
   const { items: _items, ...rest } = options;

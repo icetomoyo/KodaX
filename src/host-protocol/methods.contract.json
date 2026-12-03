@@ -8023,6 +8023,11 @@
                         "minimum": -9007199254740991,
                         "maximum": 9007199254740991
                       },
+                      "endedAt": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
                       "runId": {
                         "type": "string"
                       },
@@ -10164,6 +10169,11 @@
                         "maximum": 9007199254740991
                       },
                       "at": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "endedAt": {
                         "type": "integer",
                         "minimum": -9007199254740991,
                         "maximum": 9007199254740991
@@ -12508,6 +12518,11 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
               },
+              "endedAt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
               "runId": {
                 "type": "string"
               },
@@ -12767,6 +12782,11 @@
                 "maximum": 9007199254740991
               },
               "at": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "endedAt": {
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991

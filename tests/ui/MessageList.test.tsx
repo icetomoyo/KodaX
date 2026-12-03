@@ -214,12 +214,12 @@ describe("MessageList", () => {
       expect(lastFrame()).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
     });
 
-    it("should render thinking item with dim styling", () => {
+    it("folds a thinking item to one Thought line", () => {
       const items: HistoryItem[] = [createThinkingItem("Let me think about this...")];
       const { lastFrame } = render(<MessageList items={items} viewportRows={DEFAULT_VIEWPORT_ROWS} viewportWidth={80} />);
 
-      expect(lastFrame()).toContain("Thinking");
-      expect(lastFrame()).toContain("Let me think about this");
+      expect(lastFrame()).toContain("› Thought");
+      expect(lastFrame()).not.toContain("Let me think about this");
     });
 
     it("should render error item with error styling", () => {
@@ -359,7 +359,7 @@ describe("MessageList", () => {
       const { lastFrame } = render(<MessageList items={items} viewportRows={DEFAULT_VIEWPORT_ROWS} viewportWidth={80} />);
 
       expect(lastFrame()).toContain("User input");
-      expect(lastFrame()).toContain("Processing");
+      expect(lastFrame()).toContain("Thought");
       expect(lastFrame()).toContain("Response");
       expect(lastFrame()).toContain("Done");
     });

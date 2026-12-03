@@ -411,6 +411,7 @@ Interaction 的 kind 决定 options 和 response：单选问题、多问题、�
 | `text` | 该类型的显示正文；tool 时是工具输出 | 可能是有界后缀；原文为空时空文本合法，不代表没有工具输入或运行失败。不能因其他项目用完预算而把非空原文投影成空壳 |
 | `textOffset?`, `totalTextLength?` | 有界正文后缀的绝对 UTF-16 偏移与完整长度 | 按 readItem 补齐；不能用 text.length 代替完整长度 |
 | `timestamp?` | Unix 毫秒时间；实时项生成时取时钟，后续同 ID 更新保留原时间，恢复项采用保存的信息 | 保持 Host 数组顺序，不按本地到达时间重排；缺失不补成“现在” |
+| `endedAt?` | 思考项结束的 Unix 毫秒时间；`timestamp` 是开始时间 | 只在 thinking 项出现，两者相减就是思考时长。思考进行中没有；Host 重启后从历史重建的思考项也没有，这时不要估算时长 |
 | `icon?` | Host 附带的展示提示字符串，例如 sidecar 裁决提示 | 仅展示；未知值用通用图标，不据它判 Run/工具终态 |
 | `compactText?` | Host 提供的可选紧凑展示文本 | 折叠可使用，复制/全文仍取 text 的完整内容 |
 | `taskResult?` | 任务报告的结构化事实；通常与 type=event 配合 | 独立于主 Run、Provider 错误和图标，按下述来源及状态呈现 |

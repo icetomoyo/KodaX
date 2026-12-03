@@ -56,6 +56,14 @@ describe('a v2 view in the shapes the REPL renders', () => {
     expect(view.items).toEqual(items.map(item => ({ ...item, textRevision: 0 })));
   });
 
+  it('keeps when thinking began and ended, so the REPL can say how long it took', () => {
+    const thinking: ClientViewItem = {
+      id: 'think-1', type: 'thinking', text: 'hmm', timestamp: 10_000, endedAt: 12_100, outputState: 'committed',
+    };
+    const view = createClientViewMapper()(v2(v1View([thinking])));
+    expect(view.items[0]).toMatchObject({ timestamp: 10_000, endedAt: 12_100 });
+  });
+
   it('marks output a Run is still writing as a draft', () => {
     const draft: ClientViewItem = { id: 'reply-1', type: 'assistant', text: 'par', sourceRunId: 'run-1', outputState: 'draft' };
     const view = createClientViewMapper()(v2(v1View([draft], {

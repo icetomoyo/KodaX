@@ -86,6 +86,10 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- A thinking item carries `endedAt`, when the thinking ended: v1
+  `ClientViewItem.endedAt` next to `timestamp`, v2 view item `endedAt` next to
+  `at`. With the start time, a client can show how long the model thought.
+  Thinking rebuilt from the conversation after a Host restart has none.
 - `createKodaXHost({ extensions })` takes extensions as functions, each the
   shape an extension file exports as its default, so a hook can use the app's
   own state. They survive `extension.reload`. Extension `tool:before` is
@@ -272,6 +276,21 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- The REPL transcript has a new look (FEATURE_324):
+  - Your message sits on a shaded band with its time at the right; an answer
+    has no header line.
+  - Answers render markdown: bold, inline code, lists, headings, fenced code
+    and links. Links are clickable in terminals that support OSC 8.
+  - Adjacent tool calls fold into one line each: `Explored` for reads and
+    searches, `Edited` with line totals, `Ran` for commands. A failed
+    command shows its last lines. Expand a line to see files, diffs and
+    output. Paths show relative to the working directory, and raw tool
+    arguments are no longer printed.
+  - Thinking shows as one `Thought for 2.1s` line.
+  - The colours follow the terminal: a light background gets the light
+    palette, 16-colour terminals get greys that stay visible, and
+    `NO_COLOR` turns colour off while keeping bold.
+
 - A host tool's description reaches the model whole. It was cut at 200
   characters. In a three-model eval, a rule placed after character 200 was
   followed in 1 of 12 runs when cut and 12 of 12 when whole.
@@ -366,6 +385,9 @@ All notable changes to this project will be documented in this file.
 
 ### Removed
 
+- `KODAX_THINKING_COLLAPSE`. The REPL shows thinking as one
+  `Thought for 2.1s` line; expand it in the transcript (Ctrl+O, select, V)
+  or with show-all.
 - The `/auto-denials` REPL command.
 - `public_docs/sdk/embedder-guide.md`. Five shorter guides replace it, each
   in English and Chinese: `overview`, `host-client`, `host-platform`,

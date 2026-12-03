@@ -284,6 +284,20 @@ describe('clientViewToHistoryItems (T17)', () => {
     expect(items[4]).toMatchObject({ icon: '↻' });
   });
 
+  it('carries when thinking ended, and marks thinking of the active Run that has not ended', () => {
+    const items = clientViewToHistoryItems([
+      viewItem({ id: 'done', type: 'thinking', text: 'Earlier', sourceRunId: 'run', endedAt: 1_700_000_002_100 }),
+      viewItem({ id: 'old', type: 'thinking', text: 'Saved without a span', sourceRunId: 'old-run' }),
+      viewItem({ id: 'live', type: 'thinking', text: 'Still going', sourceRunId: 'run' }),
+    ], { activeRunId: 'run' });
+    expect(items[0]).toMatchObject({ endedAt: 1_700_000_002_100 });
+    expect(items[0]).not.toHaveProperty('isStreaming');
+    expect(items[1]).not.toHaveProperty('isStreaming');
+    expect(items[2]).toMatchObject({ isStreaming: true });
+    const settled = clientViewToHistoryItems([viewItem({ id: 'live', type: 'thinking', text: 'Still going', sourceRunId: 'run' })]);
+    expect(settled[0]).not.toHaveProperty('isStreaming');
+  });
+
   it('maps a tool item to a tool group with the view tool status and preview', () => {
     const [group] = clientViewToHistoryItems([
       viewItem({

@@ -56,3 +56,16 @@ By hand, in a real session that reads, edits and runs a failing command:
 3. Paths inside the working directory show relative to it; clicking one in a terminal with OSC 8
    (Windows Terminal, iTerm2, WezTerm) opens the file.
 4. Ctrl+O show-all expands every digest with full diffs and output.
+
+## Thinking
+
+In the settled transcript of the capture, the reasoning reads `› Thought for N.Ns` on one line, with
+no reasoning text under it.
+
+By hand, with a model that thinks:
+
+1. While it thinks, the line reads `› Thinking`; when the answer or a tool call starts, it turns into
+   `› Thought for N.Ns`.
+2. Ctrl+O, select the line, press V: the reasoning shows under it in dim italics. Show-all expands
+   every thinking line.
+3. After the Host restarts, earlier thinking reads `› Thought` without a time.

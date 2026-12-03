@@ -941,6 +941,8 @@ export interface ClientViewItem {
   readonly textOffset?: number;
   readonly totalTextLength?: number;
   readonly timestamp?: number;
+  /** Thinking only: when it ended, in epoch ms; `timestamp` is when it began. Absent while thinking, and on history saved without it. */
+  readonly endedAt?: number;
   readonly icon?: string;
   readonly compactText?: string;
   /** Token counts of a compaction notice; `tokensBefore` is absent when the compaction did not report it. */

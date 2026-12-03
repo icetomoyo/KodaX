@@ -444,6 +444,7 @@ export function toViewItem(
     text: item.text,
     textTotal: item.totalTextLength,
     at: wholeNumber(item.timestamp),
+    endedAt: wholeNumber(item.endedAt),
     runId: item.sourceRunId,
     inputIds: item.inputIds ?? (item.inputId !== undefined ? [item.inputId] : undefined),
     attachments: item.attachments?.map((attachment, index) => ({ ...attachment, blobId: attachmentBlobId(item.id, index) })),

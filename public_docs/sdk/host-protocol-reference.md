@@ -1512,6 +1512,7 @@ Kind: query · Who: owner, user, service
 | `items[].text` | string | yes |  |
 | `items[].textTotal` | integer | no |  |
 | `items[].at` | integer | no |  |
+| `items[].endedAt` | integer | no |  |
 | `items[].runId` | string | no |  |
 | `items[].inputIds` | string[] | no |  |
 | `items[].attachments` | object[] | no |  |

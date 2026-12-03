@@ -418,6 +418,8 @@ export interface KodaXSessionUiTextHistoryItem {
   text: string;
   /** Original UI event time in epoch milliseconds. Absent on older sessions. */
   timestamp?: number;
+  /** Thinking only: when it ended, in epoch milliseconds; `timestamp` is when it began. */
+  endedAt?: number;
   /** Display-only item that is authoritative even without a canonical message anchor. */
   presentationOnly?: true;
   /** Verifier facts; absent on legacy items whose icon encoded a single value. */

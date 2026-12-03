@@ -463,6 +463,10 @@ export interface HistoryItemThinking extends HistoryItemBase {
   type: "thinking";
   text: string;
   compactText?: string;
+  /** When the thinking ended (epoch ms); `timestamp` is when it began. */
+  endedAt?: number;
+  /** Still receiving text in the active Run. */
+  isStreaming?: boolean;
 }
 
 /**

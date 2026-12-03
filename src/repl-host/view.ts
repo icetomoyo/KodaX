@@ -85,6 +85,7 @@ export function toClientItem(item: LocalViewItem, textRevision?: number): Client
     text: item.text,
     ...(textOffset !== undefined ? { textOffset, totalTextLength: item.textTotal } : {}),
     ...(item.at !== undefined ? { timestamp: item.at } : {}),
+    ...(item.endedAt !== undefined ? { endedAt: item.endedAt } : {}),
     ...(item.runId !== undefined ? { sourceRunId: item.runId } : {}),
     ...(item.inputIds?.[0] !== undefined ? { inputId: item.inputIds[0] } : {}),
     ...(item.inputIds !== undefined && item.inputIds.length > 1 ? { inputIds: item.inputIds } : {}),

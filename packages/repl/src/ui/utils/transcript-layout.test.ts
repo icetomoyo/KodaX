@@ -16,7 +16,6 @@ import { ToolCallStatus, type HistoryItem } from "../types.js";
 import { computeInlineLedgerStep } from "./inline-ledger-controller.js";
 import { EMPTY_INLINE_SCROLLBACK_STATE, planInlineScrollback } from "../../tui/substrate/ink/inline-scrollback-ledger.js";
 import {
-  buildCollapsedThinkingLine,
   buildThinkingPreview,
   buildDynamicTranscriptSection,
   buildHistoryItemTranscriptSections,
@@ -811,36 +810,7 @@ describe("transcript-layout", () => {
     expect(text).not.toContain("thinking truncated; press Ctrl+O to inspect full reasoning");
   });
 
-  it("truncates persisted thinking blocks in compact mode using transcript maxLines (collapse disabled)", () => {
-    // FEATURE_220: the default now collapses a multi-line finalized thinking block
-    // to a single summary line. This test pins the LEGACY multi-line preview path,
-    // reachable via KODAX_THINKING_COLLAPSE=0.
-    vi.stubEnv("KODAX_THINKING_COLLAPSE", "0");
-    try {
-      const rows = buildTranscriptRows({
-        items: [
-          {
-            id: "thinking-1",
-            type: "thinking",
-            text: Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join("\n"),
-            timestamp: Date.now(),
-          },
-        ],
-        viewportWidth: 80,
-        maxLines: 5,
-      });
-
-      const text = rows.map((row) => row.text).join("\n");
-      expect(text).toContain("line 1");
-      expect(text).toContain("line 5");
-      expect(text).toContain("thinking truncated; press Ctrl+O to inspect full reasoning");
-      expect(text).not.toContain("line 6");
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("does not truncate persisted thinking blocks when full thinking is enabled", () => {
+  it("shows an expanded thinking block in full, past transcript maxLines", () => {
     const rows = buildTranscriptRows({
       items: [
         {
@@ -852,7 +822,7 @@ describe("transcript-layout", () => {
       ],
       viewportWidth: 80,
       maxLines: 5,
-      showFullThinking: true,
+      showDetailedTools: true,
     });
 
     const text = rows.map((row) => row.text).join("\n");
@@ -2018,109 +1988,46 @@ describe("FEATURE_220 — finalized thinking collapse", () => {
     timestamp: TS,
   });
 
-  describe("buildCollapsedThinkingLine", () => {
-    it("flags multi-line reasoning as having more, summarizing the first non-empty line", () => {
-      const { summary, hasMore } = buildCollapsedThinkingLine(
-        "First, inspect the auth module.\nThen trace the token refresh path.",
-      );
-      expect(hasMore).toBe(true);
-      expect(summary).toBe("First, inspect the auth module.");
-    });
-
-    it("flags an over-long single line as having more and truncates with an ellipsis", () => {
-      const longLine = "A".repeat(200);
-      const { summary, hasMore } = buildCollapsedThinkingLine(longLine);
-      expect(hasMore).toBe(true);
-      expect(summary.endsWith("…")).toBe(true);
-      expect(summary.length).toBeLessThan(longLine.length);
-    });
-
-    it("does not flag a short single line as having more", () => {
-      const { summary, hasMore } = buildCollapsedThinkingLine("Quick check of the config.");
-      expect(hasMore).toBe(false);
-      expect(summary).toBe("Quick check of the config.");
-    });
-
-    it("skips leading blank lines when picking the summary", () => {
-      const { summary, hasMore } = buildCollapsedThinkingLine("\n\n  Real reasoning here.\nmore");
-      expect(hasMore).toBe(true);
-      expect(summary).toBe("Real reasoning here.");
-    });
-
-    it("returns an empty, non-expandable summary for empty/whitespace-only text", () => {
-      for (const text of ["", "   ", "\n\n  \n"]) {
-        const { summary, hasMore } = buildCollapsedThinkingLine(text);
-        expect(summary).toBe("");
-        // hasMore=false → renderer falls through to the legacy preview path,
-        // so no dangling "Ctrl+O to expand" hint on an empty thinking block.
-        expect(hasMore).toBe(false);
-      }
-    });
-  });
-
-  describe("thinking item rendering", () => {
+  describe("thinking row", () => {
     const multiLine = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join("\n");
+    const rowsOf = (item: HistoryItem, options: Partial<Parameters<typeof buildTranscriptRows>[0]> = {}) =>
+      buildTranscriptRows({ items: [item], viewportWidth: 80, maxLines: 1000, ...options });
 
-    it("collapses a multi-line finalized thinking block to one summary line with an expand hint", () => {
-      const rows = buildTranscriptRows({
-        items: [thinkingItem("th-1", multiLine)],
-        viewportWidth: 80,
-        maxLines: 1000,
+    it("folds finished thinking to one line saying how long it took", () => {
+      const rows = rowsOf({ ...thinkingItem("th-1", multiLine), endedAt: TS + 2_100 } as HistoryItem);
+      expect(rows[0]).toMatchObject({
+        text: "Thought for 2.1s",
+        marker: { text: "› ", style: { color: "faint" } },
+        spans: [
+          { text: "Thought", style: { color: "text", bold: true } },
+          { text: " for 2.1s", style: { color: "dim" } },
+        ],
       });
       const text = rows.map((row) => row.text).join("\n");
-      expect(text).toContain("Thinking");
-      expect(text).toContain("line 1");
-      expect(text).toContain("Ctrl+O to expand");
-      expect(text).not.toContain("line 2");
-      expect(text).not.toContain("line 5");
+      expect(text).not.toContain("line 1");
+      expect(text).not.toContain("Ctrl+O");
     });
 
-    it("renders a short single-line thinking block verbatim with no expand hint", () => {
-      const rows = buildTranscriptRows({
-        items: [thinkingItem("th-2", "I'll start by examining the existing structure.")],
-        viewportWidth: 80,
-        maxLines: 1000,
-      });
-      const text = rows.map((row) => row.text).join("\n");
-      expect(text).toContain("I'll start by examining the existing structure.");
-      expect(text).not.toContain("Ctrl+O to expand");
+    it("counts minutes for long thinking", () => {
+      const rows = rowsOf({ ...thinkingItem("th-2", "x"), endedAt: TS + 65_000 } as HistoryItem);
+      expect(rows[0]!.text).toBe("Thought for 1m 5s");
     });
 
-    it("expands fully when showFullThinking is on (collapse bypassed)", () => {
-      const rows = buildTranscriptRows({
-        items: [thinkingItem("th-3", multiLine)],
-        viewportWidth: 80,
-        maxLines: 1000,
-        showFullThinking: true,
-      });
-      const text = rows.map((row) => row.text).join("\n");
-      expect(text).toContain("line 20");
-      expect(text).not.toContain("Ctrl+O to expand");
+    it("says Thought without a time when history did not keep one", () => {
+      expect(rowsOf(thinkingItem("th-3", multiLine))[0]!.text).toBe("Thought");
     });
 
-    it("expands fully when showAllContent is on (collapse bypassed)", () => {
-      const rows = buildTranscriptRows({
-        items: [thinkingItem("th-4", multiLine)],
-        viewportWidth: 80,
-        maxLines: 1000,
-        showAllContent: true,
-      });
-      const text = rows.map((row) => row.text).join("\n");
-      expect(text).toContain("line 20");
-      expect(text).not.toContain("Ctrl+O to expand");
+    it("says Thinking while the model is still thinking", () => {
+      const rows = rowsOf({ ...thinkingItem("th-4", multiLine), isStreaming: true } as HistoryItem);
+      expect(rows[0]!.text).toBe("Thinking");
     });
 
-    it("restores the legacy multi-line preview when KODAX_THINKING_COLLAPSE=0", () => {
-      vi.stubEnv("KODAX_THINKING_COLLAPSE", "0");
-      const rows = buildTranscriptRows({
-        items: [thinkingItem("th-5", multiLine)],
-        viewportWidth: 80,
-        maxLines: 5,
-      });
-      const text = rows.map((row) => row.text).join("\n");
-      expect(text).toContain("line 5");
-      expect(text).toContain("thinking truncated; press Ctrl+O to inspect full reasoning");
-      expect(text).not.toContain("Ctrl+O to expand");
+    it("shows the whole text under the line when expanded or in show-all", () => {
+      for (const options of [{ showDetailedTools: true }, { showAllContent: true }]) {
+        const rows = rowsOf({ ...thinkingItem("th-5", multiLine), endedAt: TS + 2_100 } as HistoryItem, options);
+        expect(rows[0]!.text).toBe("Thought for 2.1s");
+        expect(rows.find((row) => row.text === "line 20")).toMatchObject({ color: "dim", italic: true, indent: 2 });
+      }
     });
   });
 });
@@ -2216,7 +2123,7 @@ describe("FEATURE_220 — tight-spacing cache invariant", () => {
   });
 });
 
-describe("FEATURE_220 — finalized thinking expand reaches the section render path", () => {
+describe("thinking expand reaches the section render path", () => {
   const TS = 1_000_000;
   const multiThinking = (id: string): HistoryItem => ({
     id,
@@ -2227,31 +2134,25 @@ describe("FEATURE_220 — finalized thinking expand reaches the section render p
   const flat = (sections: { rows: { text: string }[] }[]): string =>
     sections.flatMap((s) => s.rows.map((r) => r.text)).join("\n");
 
-  it("collapses by default through buildHistoryItemTranscriptSections", () => {
-    const sections = buildHistoryItemTranscriptSections([multiThinking("th")], 80);
-    const text = flat(sections);
-    expect(text).toContain("Ctrl+O to expand");
-    expect(text).not.toContain("line 20");
+  it("folds by default through buildHistoryItemTranscriptSections", () => {
+    const text = flat(buildHistoryItemTranscriptSections([multiThinking("th")], 80));
+    expect(text).toContain("Thought");
+    expect(text).not.toContain("line 1");
   });
 
-  it("expands fully when showFullThinking is threaded through (Ctrl+O / transcript mode)", () => {
-    // (items, viewportWidth, maxLines, showDetailedTools, expandedItemKeys, showAllContent, showFullThinking)
-    const sections = buildHistoryItemTranscriptSections([multiThinking("th")], 80, 1000, false, undefined, false, true);
-    const text = flat(sections);
-    expect(text).toContain("line 20");
-    expect(text).not.toContain("Ctrl+O to expand");
+  it("expands the thinking item selected in transcript mode", () => {
+    const sections = buildHistoryItemTranscriptSections([multiThinking("th")], 80, 1000, false, new Set(["th"]));
+    expect(flat(sections)).toContain("line 20");
   });
 
-  it("transcript static portion expands finalized thinking (showFullThinking wired end-to-end)", () => {
+  it("transcript static portion expands thinking under show-all", () => {
     const portion = buildTranscriptStaticPortion({
       items: [multiThinking("th"), { id: "u", type: "user", text: "next", timestamp: TS }],
       viewportWidth: 80,
       maxLines: 1000,
-      showFullThinking: true,
+      showAllContent: true,
     });
-    const text = flat(portion.staticSections);
-    expect(text).toContain("line 20");
-    expect(text).not.toContain("Ctrl+O to expand");
+    expect(flat(portion.staticSections)).toContain("line 20");
   });
 
   it("dynamic portion's LIVE pending thinking honours showFullThinking (P1 closure)", () => {

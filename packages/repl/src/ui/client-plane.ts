@@ -616,6 +616,7 @@ function itemFingerprint(item: ClientViewItem): string {
     item.tool?.status ?? '',
     item.tool?.progress ?? '',
     item.tool?.endedAt ?? 0,
+    item.endedAt ?? 0,
     item.tool?.inputText === undefined
       ? '-'
       : `${item.tool.inputText.length}:${textHash(item.tool.inputText)}`,
@@ -666,7 +667,8 @@ export function clientViewToHistoryItems(
   }
   return items.map((item, index) => {
     const memoized = options.memo?.entries.get(item.id);
-    const streamingThisItem = index === trailingAssistantIndex;
+    const streamingThisItem = index === trailingAssistantIndex || (item.type === 'thinking'
+      && item.endedAt === undefined && options.activeRunId !== undefined && item.sourceRunId === options.activeRunId);
     // The streaming position is part of the identity: when the run turns
     // terminal the same text must remap without the streaming marker.
     const fingerprint = `${streamingThisItem ? 'live' : 'done'}|${itemFingerprint(item)}`;
@@ -781,9 +783,15 @@ function mapViewItem(item: ClientViewItem, streaming: boolean): HistoryItem {
     ...(item.sidecar?.verdict ? { verdict: item.sidecar.verdict } : {}),
     ...(item.sidecar?.delivery ? { delivery: item.sidecar.delivery } : {}),
   };
+  if (item.type === 'thinking') return {
+    ...base, type: 'thinking', text: item.text,
+    ...(item.compactText !== undefined ? { compactText: item.compactText } : {}),
+    ...(item.endedAt !== undefined ? { endedAt: item.endedAt } : {}),
+    ...(streaming ? { isStreaming: true } : {}),
+  };
   return {
     ...base,
-    type: item.type as Exclude<ClientViewItem['type'], 'tool' | 'assistant'>,
+    type: item.type as Exclude<ClientViewItem['type'], 'tool' | 'assistant' | 'thinking'>,
     text: item.text,
     ...(item.compactText !== undefined ? { compactText: item.compactText } : {}),
     ...(item.icon !== undefined ? { icon: item.icon } : {}),

@@ -215,6 +215,14 @@ export class SessionViewOwner {
         timestamp: state.items[index]!.timestamp };
       this.changed(sessionId);
     };
+    // The thinking item still receiving text; the next answer text, tool call
+    // or stream end records when it stopped.
+    let openThinkingId: string | undefined;
+    const endThinking = (): void => {
+      const item = openThinkingId === undefined ? undefined : state.items.find(candidate => candidate.id === openThinkingId);
+      openThinkingId = undefined;
+      if (item) upsert({ ...item, endedAt: Date.now() });
+    };
     const delta = (kind: 'assistant' | 'thinking', text: string, meta?: KodaXActivityEventMeta): void => {
       if (!isPrimary(meta)) { childActivity(kind, text, meta); return; }
       if (outputId && state.committedOutputIds.has(outputId)) return;
@@ -228,6 +236,8 @@ export class SessionViewOwner {
       upsert({ id, type: kind, ...(outputId ? { outputId, outputState: 'draft' as const } : {}),
         sourceTurnId: meta?.turnId, text: outputId ? previous ? previous.text + text : effectiveOutputSegmentText(reduced.state, kind)
           : reduced.state.active[kind === 'assistant' ? 'assistantText' : 'thinkingText'], timestamp: Date.now() }, { inputId: segmentInputId });
+      if (kind === 'thinking') openThinkingId = id;
+      else endThinking();
       if (currentStream(meta)) {
         activity({ streaming: kind === 'thinking' ? { kind, providerRequestId: meta.providerRequestId,
           itemId: id, charCount: reduced.state.active.thinkingText.length } : undefined });
@@ -315,6 +325,7 @@ export class SessionViewOwner {
         if (!currentStream(meta) || !meta?.providerRequestId || (meta.toolId && startedTools.has(meta.toolId))) return;
         const text = meta.toolId ? (toolInputTexts.get(meta.toolId) ?? '') + partialJson : undefined;
         if (meta.toolId && text !== undefined) toolInputTexts.set(meta.toolId, text);
+        endThinking();
         activity({ streaming: { kind: 'tool-input', providerRequestId: meta.providerRequestId, toolName,
           ...(meta.toolId ? { callId: meta.toolId, charCount: text?.length } : {}) } });
       },
@@ -325,22 +336,27 @@ export class SessionViewOwner {
         // Identified output is built from its deltas; an end notification may
         // describe only the final thinking block of a multi-block message.
         if (outputId) {
+          endThinking();
           if (currentStream(meta)) activity({ streaming: undefined });
           return;
         }
+        openThinkingId = undefined;
         state.segments.set(runId, { ...current, active: { ...current.active, thinkingText: text } });
-        upsert({ id: `${runId}:${current.active.providerRequestId}:thinking`, type: 'thinking', text, timestamp: Date.now() }, { inputId: segmentInputId });
+        upsert({ id: `${runId}:${current.active.providerRequestId}:thinking`, type: 'thinking', text, timestamp: Date.now(),
+          endedAt: Date.now() }, { inputId: segmentInputId });
         if (currentStream(meta) && state.activity?.streaming?.kind === 'thinking') activity({ streaming: undefined });
       },
       onStreamEnd: meta => {
         if (!currentStream(meta)) return;
         streamEnded = true;
+        endThinking();
         toolInputTexts.clear(); startedTools.clear();
         activity({ streaming: undefined });
         this.checkpoint(sessionId);
       },
       onToolUseStart: (tool, meta) => {
         if (!isPrimary(meta)) { childActivity('tool', toolActivityDetail(tool.name, tool.input), meta); return; }
+        endThinking();
         if (state.activityRunId === runId && (currentStream(meta)
           || (meta?.providerRequestId === undefined && state.activity?.streaming?.kind === 'tool-input'
             && state.activity.streaming.callId === tool.id))) {
@@ -676,7 +692,7 @@ export class SessionViewOwner {
       if (includeHistory) {
         state.committedOutputIds = new Set(view.committedOutputIds ?? view.items.flatMap(item =>
           item.outputState === 'committed' && item.outputId ? [item.outputId] : []));
-        state.history = view.items;
+        state.history = keepThinkingSpans(view.items, [...state.history, ...state.items]);
         state.items = state.items.filter(item => !item.outputId || !state.committedOutputIds.has(item.outputId));
       }
       const items = mergeSessionViewItems(state.history, state.items);
@@ -735,6 +751,20 @@ export class SessionViewOwner {
     void loading.then(retire, retire);
     return loading;
   }
+}
+
+/**
+ * A saved message does not record how long its thinking took. While this Host
+ * keeps the Session, a thinking item rebuilt from history keeps the span it had
+ * live; after a restart it has none.
+ */
+function keepThinkingSpans(items: readonly ClientViewItem[], prior: readonly ClientViewItem[]): ClientViewItem[] {
+  const spans = new Map(prior.flatMap(item => item.type === 'thinking' && item.endedAt !== undefined ? [[item.id, item] as const] : []));
+  if (spans.size === 0) return [...items];
+  return items.map((item) => {
+    const span = item.type === 'thinking' && item.endedAt === undefined ? spans.get(item.id) : undefined;
+    return span ? { ...item, timestamp: span.timestamp, endedAt: span.endedAt } : item;
+  });
 }
 
 export function mergeSessionViewItems(history: readonly ClientViewItem[], live: readonly ClientViewItem[]): ClientViewItem[] {
@@ -926,6 +956,7 @@ function restorePersistedViewItems(history: readonly KodaXSessionUiHistoryItem[]
       text: item.text, ...(item.inputId !== undefined ? { inputId: item.inputId } : {}),
       ...(item.afterInputId ? { afterInputId: item.afterInputId } : {}),
       ...(item.timestamp !== undefined ? { timestamp: item.timestamp } : {}),
+      ...(item.endedAt !== undefined ? { endedAt: item.endedAt } : {}),
       ...(item.type === 'sidecar' && (verdict || delivery) ? { sidecar: {
         ...(verdict ? { verdict } : {}), ...(delivery ? { delivery } : {}),
       } } : {}),

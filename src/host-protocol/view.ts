@@ -69,6 +69,11 @@ export const ViewItem = z.object({
   /** UTF-16 units in the whole text. */
   textTotal: z.int().optional(),
   at: z.int().optional(),
+  /**
+   * Thinking only: when it ended, and `at` when it began. Absent while it goes on,
+   * and on thinking the Host rebuilt from history after a restart.
+   */
+  endedAt: z.int().optional(),
   runId: z.string().optional(),
   /** The accepted inputs a user item stands for, the first one leading. */
   inputIds: z.array(z.string()).optional(),
