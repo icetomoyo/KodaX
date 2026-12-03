@@ -5,20 +5,18 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > CJK + 
 
 === ACTIVE SECTIONS (2) ===
 # section: u-1
-  [key=u-1-header-0 itemId=u-1 color=primary bold] "You [<ts>]"
-  [key=u-1-body-0 itemId=u-1 color=text indent=2] "你好,这是一个测试 with mixed 中英文 and 🎉 emoji"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "你好,这是一个测试 with mixed 中英文 and 🎉 emoji"
   [key=u-1-blank itemId=u-1] " "
 # section: a-1
-  [key=a-1-header-0 itemId=a-1 color=secondary bold] "Assistant [<ts>]"
-  [key=a-1-body-0 itemId=a-1 color=text indent=2] "中文回复:测试通过 ✓ — wide chars render correctly"
+  [key=a-1-body-0 itemId=a-1 color=hi indent=2 aside] "中文回复:测试通过 ✓ — wide chars render correctly"
   [key=a-1-blank itemId=a-1] " "
 
 === PREVIEW SECTIONS (0) ===
 
 === FLATTENED ROW COUNT ===
-active rows: 6
+active rows: 4
 preview rows: 0
-flattened total: 6"
+flattened total: 4"
 `;
 
 exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > empty state — no items, no streaming 1`] = `
@@ -37,38 +35,34 @@ flattened total: 0"
 exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > multi-turn with tool_group — typical coding session 1`] = `
 "=== STATIC SECTIONS (3) ===
 # section: u-1
-  [key=u-1-header-0 itemId=u-1 color=primary bold] "You [<ts>]"
-  [key=u-1-body-0 itemId=u-1 color=text indent=2] "Read packages/repl/src/index.ts"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "Read packages/repl/src/index.ts"
   [key=u-1-blank itemId=u-1] " "
 # section: t-1
   [key=t-1-header-0 itemId=t-1 color=accent bold] "Tools [<ts>]"
   [key=t-1-tool-t-1-call-main-0 itemId=t-1 color=success indent=2] "✓ Read (50ms)"
   [key=t-1-blank itemId=t-1] " "
 # section: a-1
-  [key=a-1-header-0 itemId=a-1 color=secondary bold] "Assistant [<ts>]"
-  [key=a-1-body-0 itemId=a-1 color=text indent=2] "The file exports the InkREPL entry point."
+  [key=a-1-body-0 itemId=a-1 color=hi indent=2 aside] "The file exports the InkREPL entry point."
   [key=a-1-blank itemId=a-1] " "
 
 === ACTIVE SECTIONS (3) ===
 # section: u-2
-  [key=u-2-header-0 itemId=u-2 color=primary bold] "You [<ts>]"
-  [key=u-2-body-0 itemId=u-2 color=text indent=2] "Now read packages/agent/src/index.ts"
+  [key=u-2-body-0 itemId=u-2 color=hi indent=2 bg=band marker="❯ " aside] "Now read packages/agent/src/index.ts"
   [key=u-2-blank itemId=u-2] " "
 # section: t-2
   [key=t-2-header-0 itemId=t-2 color=accent bold] "Tools [<ts>]"
   [key=t-2-tool-t-2-call-main-0 itemId=t-2 color=success indent=2] "✓ Read (50ms)"
   [key=t-2-blank itemId=t-2] " "
 # section: a-2
-  [key=a-2-header-0 itemId=a-2 color=secondary bold] "Assistant [<ts>]"
-  [key=a-2-body-0 itemId=a-2 color=text indent=2] "This is the agent framework public API."
+  [key=a-2-body-0 itemId=a-2 color=hi indent=2 aside] "This is the agent framework public API."
   [key=a-2-blank itemId=a-2] " "
 
 === PREVIEW SECTIONS (0) ===
 
 === FLATTENED ROW COUNT ===
-active rows: 9
+active rows: 7
 preview rows: 0
-flattened total: 18"
+flattened total: 14"
 `;
 
 exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > narrow viewport — wrap behavior with 60-column width 1`] = `
@@ -76,15 +70,15 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > narrow
 
 === ACTIVE SECTIONS (2) ===
 # section: u-1
-  [key=u-1-header-0 itemId=u-1 color=primary bold] "You [<ts>]"
-  [key=u-1-body-0 itemId=u-1 color=text indent=2] "This is a longer user prompt that will definitely wrap at "
-  [key=u-1-body-1 itemId=u-1 color=text indent=2] "narrow widths to test the text-wrap behavior"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "This is a longer user prompt that will definitely "
+  [key=u-1-body-1 itemId=u-1 color=hi indent=2 bg=band] "wrap at narrow widths to test the text-wrap "
+  [key=u-1-body-2 itemId=u-1 color=hi indent=2 bg=band] "behavior"
   [key=u-1-blank itemId=u-1] " "
 # section: a-1
-  [key=a-1-header-0 itemId=a-1 color=secondary bold] "Assistant [<ts>]"
-  [key=a-1-body-0 itemId=a-1 color=text indent=2] "And here is an assistant response that is also long "
-  [key=a-1-body-1 itemId=a-1 color=text indent=2] "enough to wrap multiple times across the viewport so we "
-  [key=a-1-body-2 itemId=a-1 color=text indent=2] "can verify that wrap math stays deterministic"
+  [key=a-1-body-0 itemId=a-1 color=hi indent=2 aside] "And here is an assistant response that is also "
+  [key=a-1-body-1 itemId=a-1 color=hi indent=2] "long enough to wrap multiple times across the "
+  [key=a-1-body-2 itemId=a-1 color=hi indent=2] "viewport so we can verify that wrap math stays "
+  [key=a-1-body-3 itemId=a-1 color=hi indent=2] "deterministic"
   [key=a-1-blank itemId=a-1] " "
 
 === PREVIEW SECTIONS (0) ===
@@ -100,8 +94,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > post-t
 
 === ACTIVE SECTIONS (2) ===
 # section: u-1
-  [key=u-1-header-0 itemId=u-1 color=primary bold] "You [<ts>]"
-  [key=u-1-body-0 itemId=u-1 color=text indent=2] "Refactor the auth module"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "Refactor the auth module"
   [key=u-1-blank itemId=u-1] " "
 # section: th-1
   [key=th-1-header-0 itemId=th-1 color=thinking italic] "Thinking"
@@ -111,15 +104,14 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > post-t
 === PREVIEW SECTIONS (1) ===
 # section: active-pending
   [key=loading-indicator-0 color=accent spinner] "Thinking..."
-  [key=streaming-header-0 color=secondary bold] "Assistant"
-  [key=streaming-body-0 color=text indent=2] "First, let's look at the current organization."
-  [key=streaming-body-1 color=text indent=2] ""
+  [key=streaming-body-0 color=hi indent=2] "First, let's look at the current organization."
+  [key=streaming-body-1 color=hi indent=2] ""
   [key=streaming-blank] " "
 
 === FLATTENED ROW COUNT ===
-active rows: 6
-preview rows: 5
-flattened total: 11"
+active rows: 5
+preview rows: 4
+flattened total: 9"
 `;
 
 exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > single-turn — user prompt + short assistant response 1`] = `
@@ -127,20 +119,18 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > single
 
 === ACTIVE SECTIONS (2) ===
 # section: u-1
-  [key=u-1-header-0 itemId=u-1 color=primary bold] "You [<ts>]"
-  [key=u-1-body-0 itemId=u-1 color=text indent=2] "What's the capital of France?"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "What's the capital of France?"
   [key=u-1-blank itemId=u-1] " "
 # section: a-1
-  [key=a-1-header-0 itemId=a-1 color=secondary bold] "Assistant [<ts>]"
-  [key=a-1-body-0 itemId=a-1 color=text indent=2] "The capital of France is Paris."
+  [key=a-1-body-0 itemId=a-1 color=hi indent=2 aside] "The capital of France is Paris."
   [key=a-1-blank itemId=a-1] " "
 
 === PREVIEW SECTIONS (0) ===
 
 === FLATTENED ROW COUNT ===
-active rows: 6
+active rows: 4
 preview rows: 0
-flattened total: 6"
+flattened total: 4"
 `;
 
 exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > streaming state — active assistant response in progress 1`] = `
@@ -148,22 +138,20 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > stream
 
 === ACTIVE SECTIONS (1) ===
 # section: u-1
-  [key=u-1-header-0 itemId=u-1 color=primary bold] "You [<ts>]"
-  [key=u-1-body-0 itemId=u-1 color=text indent=2] "Explain dependency injection in TypeScript"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "Explain dependency injection in TypeScript"
   [key=u-1-blank itemId=u-1] " "
 
 === PREVIEW SECTIONS (1) ===
 # section: active-pending
   [key=loading-indicator-0 color=accent spinner] "Thinking..."
-  [key=streaming-header-0 color=secondary bold] "Assistant"
-  [key=streaming-body-0 color=text indent=2] "Dependency injection (DI) is a design pattern"
-  [key=streaming-body-1 color=text indent=2] ""
+  [key=streaming-body-0 color=hi indent=2] "Dependency injection (DI) is a design pattern"
+  [key=streaming-body-1 color=hi indent=2] ""
   [key=streaming-blank] " "
 
 === FLATTENED ROW COUNT ===
-active rows: 3
-preview rows: 5
-flattened total: 8"
+active rows: 2
+preview rows: 4
+flattened total: 6"
 `;
 
 exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > thinking state — model is reasoning, no streamed response yet 1`] = `
@@ -171,8 +159,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > thinki
 
 === ACTIVE SECTIONS (1) ===
 # section: u-1
-  [key=u-1-header-0 itemId=u-1 color=primary bold] "You [<ts>]"
-  [key=u-1-body-0 itemId=u-1 color=text indent=2] "Plan a refactor of the auth module"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "Plan a refactor of the auth module"
   [key=u-1-blank itemId=u-1] " "
 
 === PREVIEW SECTIONS (1) ===
@@ -184,7 +171,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > thinki
   [key=loading-indicator-0 color=accent spinner] "[Thinking] ~20 tokens..."
 
 === FLATTENED ROW COUNT ===
-active rows: 3
+active rows: 2
 preview rows: 5
-flattened total: 8"
+flattened total: 7"
 `;

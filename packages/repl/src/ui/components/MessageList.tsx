@@ -8,7 +8,7 @@
 import React, { useEffect, useMemo, memo } from "react";
 import type { KodaXAgentMode } from "@kodax-ai/coding";
 import { Box, Static, Text, useStdout } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 import { Spinner } from "./LoadingIndicator.js";
 import type { Theme } from "../types.js";
 import type { ScrollBoxWindow } from "../../tui/components/ScrollBox.js";
@@ -35,7 +35,12 @@ import {
   type TranscriptSection,
   type TranscriptRow,
 } from "../utils/transcript-layout.js";
-import { sliceTranscriptText } from "../utils/transcript-text-metrics.js";
+import {
+  rowDecorationSignature,
+  segmentSpansForSelection,
+  type TranscriptSpan,
+  type TranscriptSpanStyle,
+} from "../utils/transcript-spans.js";
 import {
   collapseToolCalls,
   formatCollapsedToolInlineText,
@@ -433,7 +438,7 @@ export const HistoryItemRenderer: React.FC<HistoryItemRendererProps> = memo(({
   theme: themeProp,
   maxLines = 1000, // Increased from 20 to avoid truncation (Issue 046)
 }) => {
-  const fallbackTheme = useMemo(() => getTheme("dark"), []);
+  const fallbackTheme = useTheme();
   const theme = themeProp ?? fallbackTheme;
 
   switch (item.type) {
@@ -507,6 +512,7 @@ export function areTranscriptRowPropsEqual(
     if (a.text !== b.text) return false;
     if (a.color !== b.color) return false;
     if (a.bg !== b.bg) return false;
+    if (rowDecorationSignature(a) !== rowDecorationSignature(b)) return false;
     if (a.bold !== b.bold) return false;
     if (a.italic !== b.italic) return false;
     if (a.indent !== b.indent) return false;
@@ -523,6 +529,27 @@ export function areTranscriptRowPropsEqual(
   return ra.start === rb.start && ra.end === rb.end;
 }
 
+function spanTextProps(
+  style: TranscriptSpanStyle | undefined,
+  theme: Theme,
+): { color?: string; bold?: boolean; italic?: boolean; underline?: boolean; backgroundColor?: string } {
+  if (!style) return {};
+  return {
+    color: style.code ? theme.colors.hi : style.link ? theme.colors.accent : resolveTranscriptColor(theme, style.color),
+    bold: style.bold,
+    italic: style.italic,
+    underline: style.underline || Boolean(style.link),
+    backgroundColor: style.code ? theme.colors.codeBackground : undefined,
+  };
+}
+
+/** Selected text: accent background, or inverse video where there is no colour (NO_COLOR). */
+function selectedTextProps(theme: Theme, italic: boolean | undefined) {
+  return theme.colors.accent
+    ? { backgroundColor: theme.colors.accent, color: theme.colors.background, bold: true, italic }
+    : { inverse: true, bold: true, italic };
+}
+
 export const TranscriptRowRenderer: React.FC<TranscriptRowRendererProps> = memo(({
   row,
   theme,
@@ -537,72 +564,76 @@ export const TranscriptRowRenderer: React.FC<TranscriptRowRendererProps> = memo(
   // inherit — so the band spans the entire line like codex regardless of
   // text length or soft wrap. Non-selected segments inherit; the selected
   // slice keeps its own accent background (explicit prop wins over context).
-  const rowBg = row.bg === "diffAdd"
+  const diffBg = row.bg === "diffAdd"
     ? theme.colors.diffAddBackground
     : row.bg === "diffRemove"
       ? theme.colors.diffRemoveBackground
       : undefined;
+  // The user's band also covers the indent, so it is painted on the outer box.
+  const bandBg = row.bg === "band" ? theme.colors.band : undefined;
+  const indent = row.indent ?? 0;
   const normalizedText = row.text === " " ? "" : row.text;
-  const baseText = normalizedText || " ";
-  const selectedText = selectionRange && normalizedText
-    ? sliceTranscriptText(normalizedText, selectionRange.start, selectionRange.end)
-    : "";
-  const beforeSelection = selectionRange && normalizedText
-    ? sliceTranscriptText(normalizedText, 0, selectionRange.start)
-    : normalizedText;
-  const afterSelection = selectionRange && normalizedText
-    ? sliceTranscriptText(normalizedText, selectionRange.end)
-    : "";
+  const spans: readonly TranscriptSpan[] = row.spans ?? [{ text: normalizedText }];
   const accentWholeRow = selectedItem && !selectionRange;
   const dimColor = !accentWholeRow && row.color === "dim";
-  const textColor = accentWholeRow ? theme.colors.accent : color;
   const commonTextProps = {
-    color: textColor,
+    color: accentWholeRow ? theme.colors.accent : color,
     bold: row.bold || accentWholeRow,
     italic: row.italic,
     dimColor,
   } as const;
+  const segments = normalizedText
+    ? segmentSpansForSelection(spans, selectionRange)
+    : [];
 
   const body = (
     <Text {...commonTextProps}>
-      {selectionRange && normalizedText ? (
-        <>
-          {beforeSelection ? (
-            <Text {...commonTextProps}>{beforeSelection}</Text>
-          ) : null}
+      {segments.length > 0
+        ? segments.map((segment, index) => (
           <Text
-            backgroundColor={theme.colors.accent}
-            color={theme.colors.background}
-            bold
-            italic={row.italic}
+            key={index}
+            {...commonTextProps}
+            {...(segment.selected ? selectedTextProps(theme, row.italic) : spanTextProps(segment.style, theme))}
           >
-            {selectedText}
+            {segment.text}
           </Text>
-          {afterSelection ? (
-            <Text {...commonTextProps}>{afterSelection}</Text>
-          ) : null}
-        </>
-      ) : (
-        baseText
-      )}
+        ))
+        : " "}
     </Text>
   );
+  const lead = row.marker || bandBg ? (
+    <Box width={indent} flexShrink={0}>
+      {row.marker ? <Text {...spanTextProps(row.marker.style, theme)}>{row.marker.text}</Text> : null}
+    </Box>
+  ) : null;
 
   return (
-    <Box marginLeft={row.indent ?? 0}>
+    <Box
+      marginLeft={lead ? 0 : indent}
+      width={bandBg ? "100%" : undefined}
+      backgroundColor={bandBg}
+    >
+      {lead}
       {row.spinner && animateSpinners && (
         <>
           <Spinner color={theme.colors.accent} theme={theme} />
           <Text> </Text>
         </>
       )}
-      {rowBg ? (
-        <Box width="100%" backgroundColor={rowBg}>
+      {diffBg ? (
+        <Box width="100%" backgroundColor={diffBg}>
           {body}
         </Box>
+      ) : row.aside ? (
+        <Box flexGrow={1}>{body}</Box>
       ) : (
         body
       )}
+      {row.aside ? (
+        <Box flexShrink={0} marginLeft={2}>
+          <Text color={theme.colors.dim}>{row.aside}</Text>
+        </Box>
+      ) : null}
     </Box>
   );
 }, areTranscriptRowPropsEqual);
@@ -672,7 +703,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   transcriptModel,
   visibleRowsOverride,
 }) => {
-  const theme = useMemo(() => getTheme("dark"), []);
+  const theme = useTheme();
   const { stdout } = useStdout();
   const terminalWidth = viewportWidth ?? stdout?.columns ?? 80;
 
@@ -898,7 +929,7 @@ export const SimpleMessageDisplay: React.FC<{
   role: "user" | "assistant" | "system";
   content: string;
 }> = ({ role, content }) => {
-  const theme = useMemo(() => getTheme("dark"), []);
+  const theme = useTheme();
 
   const color = {
     user: theme.colors.primary,

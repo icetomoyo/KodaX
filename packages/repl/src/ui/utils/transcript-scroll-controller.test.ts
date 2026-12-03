@@ -131,8 +131,8 @@ describe("transcript-scroll-controller", () => {
       items,
       terminalWidth: 80,
       transcriptMaxLines: 1000,
-      viewportRows: 3,
-      scrollOffset: 3,
+      viewportRows: 2,
+      scrollOffset: 2,
       preferViewportAnchor: true,
     })).toBe("assistant-1");
   });

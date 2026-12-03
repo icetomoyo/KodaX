@@ -1,6 +1,7 @@
 import React from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
+import type { Theme } from "../types.js";
 
 export interface NotificationSurfaceItem {
   id: string;
@@ -14,7 +15,7 @@ export interface NotificationsSurfaceProps {
 
 function resolveNotificationColor(
   tone: NotificationSurfaceItem["tone"] | undefined,
-  colors: ReturnType<typeof getTheme>["colors"],
+  colors: Theme["colors"],
 ): string {
   switch (tone) {
     case "warning":
@@ -33,7 +34,7 @@ export const NotificationsSurface: React.FC<NotificationsSurfaceProps> = ({
   const visibleNotifications = notifications.filter(
     (notification) => notification.text.trim().length > 0,
   );
-  const theme = getTheme("dark");
+  const theme = useTheme();
   if (visibleNotifications.length === 0) {
     return null;
   }

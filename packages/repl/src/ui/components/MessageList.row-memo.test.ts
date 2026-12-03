@@ -170,6 +170,29 @@ describe("areTranscriptRowPropsEqual", () => {
     )).toBe(false);
   });
 
+  it("returns false when only a span's style changes", () => {
+    const spans = [{ text: "al" }, { text: "pha" }];
+    expect(areTranscriptRowPropsEqual(
+      makeProps({ row: makeRow({ spans }) }),
+      makeProps({ row: makeRow({ spans: [{ text: "al" }, { text: "pha", style: { bold: true } }] }) }),
+    )).toBe(false);
+    expect(areTranscriptRowPropsEqual(
+      makeProps({ row: makeRow({ spans }) }),
+      makeProps({ row: makeRow({ spans: [...spans] }) }),
+    )).toBe(true);
+  });
+
+  it("returns false when the marker or aside changes", () => {
+    expect(areTranscriptRowPropsEqual(
+      makeProps({ row: makeRow({ aside: "13:42" }) }),
+      makeProps({ row: makeRow({ aside: "13:43" }) }),
+    )).toBe(false);
+    expect(areTranscriptRowPropsEqual(
+      makeProps({ row: makeRow({ marker: { text: "❯ " } }) }),
+      makeProps({ row: makeRow({ marker: { text: "❯ ", style: { color: "primary" } } }) }),
+    )).toBe(false);
+  });
+
   it("returns false when one selectionRange is undefined", () => {
     expect(areTranscriptRowPropsEqual(
       makeProps({ selectionRange: undefined }),

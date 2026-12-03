@@ -9,7 +9,7 @@ import { Box, Text, useStdout } from "./tui.js";
 import { InputPrompt } from "./components/InputPrompt.js";
 import { MessageList } from "./components/MessageList.js";
 import { StatusBar } from "./components/StatusBar.js";
-import { getTheme } from "./themes/index.js";
+import { useTheme } from "./themes/index.js";
 import type { AppProps, Message, AppState, HistoryItem } from "./types.js";
 
 // Generate unique ID.
@@ -40,7 +40,7 @@ export const App: React.FC<AppProps> = ({
   agentMode = "ama",
 }) => {
   const { stdout } = useStdout();
-  const theme = useMemo(() => getTheme("dark"), []);
+  const theme = useTheme();
 
   void stdout;
   void theme;
@@ -190,7 +190,7 @@ export const SimpleApp: React.FC<{
   provider: string;
   onInput: (input: string) => void;
 }> = ({ model, provider, onInput }) => {
-  const theme = useMemo(() => getTheme("dark"), []);
+  const theme = useTheme();
 
   return (
     <Box flexDirection="column">

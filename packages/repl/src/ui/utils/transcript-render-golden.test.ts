@@ -32,6 +32,7 @@ import {
   type TranscriptSection,
 } from "./transcript-layout.js";
 import { ToolCallStatus, type HistoryItem } from "../types.js";
+import { spansStyleSignature } from "./transcript-spans.js";
 
 // === Deterministic fixtures ===
 //
@@ -93,6 +94,10 @@ function serializeRow(row: TranscriptRow): string {
   if (row.bold) parts.push("bold");
   if (row.italic) parts.push("italic");
   if (row.spinner) parts.push("spinner");
+  if (row.bg) parts.push(`bg=${row.bg}`);
+  if (row.marker) parts.push(`marker=${JSON.stringify(row.marker.text)}`);
+  if (row.aside) parts.push("aside");
+  if (row.spans) parts.push(`spans=${spansStyleSignature(row.spans)}`);
   return `[${parts.join(" ")}] ${JSON.stringify(scrubTimestamps(row.text))}`;
 }
 

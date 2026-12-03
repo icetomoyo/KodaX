@@ -6,7 +6,7 @@
 
 import React from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 
 export interface SessionHistoryProps {
   /** Message list - 消息列表 */
@@ -91,7 +91,7 @@ export const SessionHistory: React.FC<SessionHistoryProps> = ({
   maxDisplay = 5,
   maxLength = 100,
 }) => {
-  const theme = getTheme("dark");
+  const theme = useTheme();
 
   if (!messages || messages.length === 0) {
     return null;

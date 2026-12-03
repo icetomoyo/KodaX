@@ -15,6 +15,14 @@ import { stripOuterBlankLines } from "./strip-outer-blank-lines.js";
 import { stripAnsi } from "./strip-ansi.js";
 import { estimateOutputTokens } from "../../common/streaming-token-estimate.js";
 import { formatTokenCount } from "../../common/token-format.js";
+import {
+  joinSpans,
+  rowDecorationSignature,
+  sliceSpans,
+  type TranscriptColorToken,
+  type TranscriptSpan,
+  type TranscriptSpanStyle,
+} from "./transcript-spans.js";
 
 /**
  * FEATURE_141 (v0.7.37) wired a colored `<DiffHunk>` component, but the live
@@ -110,18 +118,7 @@ function pushDiffRows(
   return true;
 }
 
-export type TranscriptColorToken =
-  | "primary"
-  | "secondary"
-  | "accent"
-  | "text"
-  | "dim"
-  | "thinking"
-  | "success"
-  | "warning"
-  | "error"
-  | "info"
-  | "hint";
+export type { TranscriptColorToken, TranscriptSpan, TranscriptSpanStyle };
 
 export interface TranscriptRow {
   key: string;
@@ -133,12 +130,19 @@ export interface TranscriptRow {
   contentOffset?: number;
   color?: TranscriptColorToken;
   /**
-   * Optional row background accent for diff rows. Resolved to
-   * theme.colors.diffAddBackground / diffRemoveBackground by the row
-   * renderer; a pure function of the diff text, so row fingerprints
-   * (key + text) stay sufficient for section identity.
+   * How each piece of `text` looks; joined, the spans are `text`. Without
+   * spans the whole row takes `color`, `bold` and `italic`.
    */
-  bg?: "diffAdd" | "diffRemove";
+  spans?: readonly TranscriptSpan[];
+  /**
+   * A full-width background: diff rows, and the band behind a user message.
+   * Resolved to theme colors by the row renderer.
+   */
+  bg?: "diffAdd" | "diffRemove" | "band";
+  /** Drawn in the indent before the text, such as the `❯` of a user message; not part of `text`. */
+  marker?: TranscriptSpan;
+  /** Dim note at the right edge, such as a time; not part of `text`. */
+  aside?: string;
   indent?: number;
   bold?: boolean;
   italic?: boolean;
@@ -290,6 +294,19 @@ function normalizeManagedLiveActivityLabel(label: string | undefined, workerTitl
     .trim();
 }
 
+const USER_MARKER: TranscriptSpan = { text: "❯ ", style: { color: "primary" } };
+
+/** `13:42`: the time beside a message. */
+function formatClockTime(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/** The columns an aside takes from the text beside it, with a gap of two. */
+function asideWidth(aside: string): number {
+  return aside.length + 2;
+}
+
 function formatTimestamp(timestamp: number): string {
   const date = new Date(timestamp);
   return date.toLocaleTimeString("en-US", {
@@ -403,16 +420,19 @@ function pushWrappedRows(
   width: number,
   style: Omit<TranscriptRow, "key" | "text">
 ): void {
-  const plainText = stripAnsi(text);
+  const { spans, marker, aside, ...rowStyle } = style;
+  // Spans carry their own plain text; a caller's ANSI never reaches them.
+  const plainText = spans ? joinSpans(spans) : stripAnsi(text);
   const logicalLines = plainText.split('\n');
-  const layout = style.contentOffset === undefined ? undefined
+  const layout = style.contentOffset === undefined && !spans ? undefined
     : calculateVisualLayout(logicalLines, Math.max(1, width), 0, 0);
   const lines = layout?.visualLines ?? wrapText(plainText, width);
   const lineStarts: number[] = [];
   let position = 0;
   for (const line of logicalLines) { lineStarts.push(position); position += line.length + 1; }
+  const firstRowExtras = { ...(marker ? { marker } : {}), ...(aside ? { aside } : {}) };
   if (lines.length === 0) {
-    rows.push({ key: `${keyPrefix}-0`, text: "", ...style });
+    rows.push({ key: `${keyPrefix}-0`, text: "", ...rowStyle, ...firstRowExtras });
     return;
   }
 
@@ -424,12 +444,14 @@ function pushWrappedRows(
       logicalRow = nextLogicalRow;
       consumedCharacters = 0;
     }
+    const start = (lineStarts[logicalRow] ?? 0) + consumedCharacters;
     rows.push({
       key: `${keyPrefix}-${index}`,
       text: line,
-      ...style,
-      ...(layout ? { contentOffset: (style.contentOffset ?? 0)
-        + (lineStarts[logicalRow] ?? 0) + consumedCharacters } : {}),
+      ...rowStyle,
+      ...(index === 0 ? firstRowExtras : {}),
+      ...(spans ? { spans: sliceSpans(spans, start, start + line.length) } : {}),
+      ...(style.contentOffset !== undefined ? { contentOffset: style.contentOffset + start } : {}),
     });
     consumedCharacters += line.length;
   });
@@ -630,18 +652,15 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
     const item = items[itemIndex]!;
     switch (item.type) {
       case "user": {
-        pushWrappedRows(
-          rows,
-          `${item.id}-header`,
-          `You [${formatTimestamp(item.timestamp)}]`,
-          viewportWidth,
-          { color: "primary", bold: true, itemId: item.id }
-        );
         // Issue 121 Layer 3: cap extremely long user messages so giant text
         // nodes don't force Ink to wrap/output on every frame.
         const userDisplayText = truncateUserMessageForDisplay(item.text);
-        pushWrappedRows(rows, `${item.id}-body`, userDisplayText, getBodyWidth(viewportWidth, 2), {
-          color: "text",
+        const time = formatClockTime(item.timestamp);
+        pushWrappedRows(rows, `${item.id}-body`, userDisplayText, getBodyWidth(viewportWidth, 2) - asideWidth(time), {
+          color: "hi",
+          bg: "band",
+          marker: USER_MARKER,
+          aside: time,
           indent: 2,
           itemId: item.id,
           ...(userDisplayText === item.text && stripAnsi(item.text) === item.text
@@ -661,19 +680,13 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
         const displayText = stripOuterBlankLines(
           showAllContent ? item.text : item.compactText ?? item.text
         );
-        pushWrappedRows(
-          rows,
-          `${item.id}-header`,
-          `Assistant [${formatTimestamp(item.timestamp)}]`,
-          viewportWidth,
-          { color: "secondary", bold: true, spinner: item.isStreaming, itemId: item.id }
-        );
+        const time = formatClockTime(item.timestamp);
         pushWrappedRows(
           rows,
           `${item.id}-body`,
           displayText,
-          getBodyWidth(viewportWidth, 2),
-          { color: "text", indent: 2, itemId: item.id,
+          getBodyWidth(viewportWidth, 2) - asideWidth(time),
+          { color: "hi", indent: 2, itemId: item.id, aside: time,
             ...(item.compactText === undefined && stripAnsi(displayText) === displayText
               ? { contentOffset: (item.textOffset ?? 0) + item.text.indexOf(displayText) } : {}) }
         );
@@ -1073,12 +1086,10 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
     const visibleStreaming =
       lastNewline >= 0 ? streamingResponse.slice(0, lastNewline + 1) : "";
     if (visibleStreaming.length > 0) {
-      pushWrappedRows(rows, "streaming-header", "Assistant", viewportWidth, {
-        color: "secondary",
-        bold: true,
-      });
-      pushWrappedRows(rows, "streaming-body", visibleStreaming, getBodyWidth(viewportWidth, 2), {
-        color: "text",
+      // No time yet; the finalized answer adds it as an aside, which is
+      // outside the row text, so committed streamed rows still line up.
+      pushWrappedRows(rows, "streaming-body", visibleStreaming, getBodyWidth(viewportWidth, 2) - asideWidth("00:00"), {
+        color: "hi",
         indent: 2,
       });
       pushBlankRow(rows, "streaming-blank");
@@ -1533,7 +1544,7 @@ export function flattenTranscriptSections(sections: TranscriptSection[]): Transc
 /**
  * FEATURE_214 — derive an inline-scrollback ledger identity for a rendered section:
  * its stable `key` + a content `fingerprint` over the rendered row text. An in-place
- * content edit, reorder, or compact changes the fingerprint (→ ledger rebuild); a
+ * content or style edit, reorder, or compact changes the fingerprint (→ ledger rebuild); a
  * pure terminal-width change is handled separately by the ledger's width check, so a
  * width-dependent row fingerprint is acceptable here. Cheap djb2 over `key\0text`
  * per row, prefixed with the row count to make collisions vanishingly unlikely.
@@ -1544,7 +1555,9 @@ export function identifyTranscriptSection(section: TranscriptSection): {
 } {
   let hash = 5381;
   for (const row of section.rows) {
-    const cell = `${row.key}\u0000${row.text}\u0001`;
+    // The look counts too: the same text restyled must repaint a committed row.
+    const look = `${row.color ?? ""}|${row.bg ?? ""}|${row.bold ? 1 : 0}${row.italic ? 1 : 0}|${rowDecorationSignature(row)}`;
+    const cell = `${row.key}\u0000${row.text}\u0000${look}\u0001`;
     for (let i = 0; i < cell.length; i++) {
       hash = (Math.imul(hash, 33) + cell.charCodeAt(i)) | 0;
     }

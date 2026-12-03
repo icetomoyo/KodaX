@@ -2045,6 +2045,18 @@ describe("identifyTranscriptSection (FEATURE_214 ledger identity)", () => {
       identifyTranscriptSection(sec("a", "y", "x")).fingerprint,
     );
   });
+
+  it("fingerprint changes when only the look changes (a committed row must repaint)", () => {
+    const plain: TranscriptSection = { key: "a", rows: [{ key: "a-r0", text: "ab" }] };
+    const styled: TranscriptSection = {
+      key: "a",
+      rows: [{ key: "a-r0", text: "ab", spans: [{ text: "a" }, { text: "b", style: { code: true } }] }],
+    };
+    const banded: TranscriptSection = { key: "a", rows: [{ key: "a-r0", text: "ab", bg: "band" }] };
+    const coloured: TranscriptSection = { key: "a", rows: [{ key: "a-r0", text: "ab", color: "error" }] };
+    const fingerprints = [plain, styled, banded, coloured].map(section => identifyTranscriptSection(section).fingerprint);
+    expect(new Set(fingerprints).size).toBe(4);
+  });
 });
 
 describe("FEATURE_220 — finalized thinking collapse", () => {
@@ -2490,5 +2502,58 @@ describe("sidecar verifier rendering", () => {
     const sidecarHeader = rows.find((r) => r.key.startsWith("sc-1-header"));
     const infoBody = rows.find((r) => r.key.startsWith("inf-1-body"));
     expect(sidecarHeader?.color).not.toBe(infoBody?.color);
+  });
+});
+
+describe("conversation rows", () => {
+  const at = new Date(2026, 11, 3, 13, 42).getTime();
+
+  it("draws a user message on a band with a marker and its time at the right edge", () => {
+    const rows = buildTranscriptRows({
+      items: [{ id: "u", type: "user", text: "做一个坦克对战小游戏", timestamp: at }],
+      viewportWidth: 80,
+    });
+
+    const body = rows.filter(row => row.itemId === "u" && row.key.startsWith("u-body"));
+    expect(body.map(row => row.text)).toEqual(["做一个坦克对战小游戏"]);
+    expect(body[0]).toMatchObject({ bg: "band", color: "hi", marker: { text: "❯ ", style: { color: "primary" } }, aside: "13:42" });
+    expect(rows.some(row => row.text.startsWith("You"))).toBe(false);
+  });
+
+  it("keeps the marker and the time on the first row of a wrapped user message", () => {
+    const rows = buildTranscriptRows({
+      items: [{ id: "u", type: "user", text: "word ".repeat(40).trim(), timestamp: at }],
+      viewportWidth: 40,
+    });
+
+    const body = rows.filter(row => row.key.startsWith("u-body"));
+    expect(body.length).toBeGreaterThan(1);
+    expect(body.every(row => row.bg === "band")).toBe(true);
+    expect(body.slice(1).some(row => row.marker || row.aside)).toBe(false);
+    // The time needs its own room on the first row.
+    expect(body[0]!.text.length).toBeLessThanOrEqual(40 - 2 - "13:42".length - 2);
+  });
+
+  it("shows an answer without a header, its time at the right of the first row", () => {
+    const rows = buildTranscriptRows({
+      items: [{ id: "a", type: "assistant", text: "我用 TypeScript + Vite 搭框架", timestamp: at }],
+      viewportWidth: 80,
+    });
+
+    const body = rows.filter(row => row.key.startsWith("a-body"));
+    expect(body[0]).toMatchObject({ text: "我用 TypeScript + Vite 搭框架", color: "hi", aside: "13:42" });
+    expect(rows.some(row => row.text.startsWith("Assistant"))).toBe(false);
+  });
+
+  it("streams an answer without a header", () => {
+    const rows = buildTranscriptRows({
+      items: [],
+      viewportWidth: 80,
+      isLoading: true,
+      streamingResponse: "first line\nsecond",
+    });
+
+    expect(rows.some(row => row.text === "Assistant")).toBe(false);
+    expect(rows.find(row => row.key.startsWith("streaming-body"))).toMatchObject({ text: "first line", color: "hi" });
   });
 });

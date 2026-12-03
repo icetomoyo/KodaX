@@ -7,7 +7,7 @@
 
 import React, { useState, useEffect } from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 import type { Theme } from "../types.js";
 import { formatTokenCount } from "../../common/token-format.js";
 import { estimateOutputTokens } from '../../common/streaming-token-estimate.js';
@@ -209,11 +209,9 @@ export function _peekSharedSpinnerTimerActive(): boolean {
  * loading-indicator row. All instances cycle in lockstep.
  */
 export const Spinner: React.FC<SpinnerProps> = ({ color, theme: themeProp }) => {
-  // getTheme("dark") returns a module-level singleton — reference-stable
-  // across renders, so no memoization needed. Plain `??` keeps any
-  // future hook calls below this line in deterministic order, which
-  // `themeProp ?? useMemo(...)` did not.
-  const theme = themeProp ?? getTheme("dark");
+  // useTheme() runs unconditionally so hook order never depends on themeProp.
+  const activeTheme = useTheme();
+  const theme = themeProp ?? activeTheme;
   const tick = useSharedSpinnerTick(true);
   const frame = tick % SPINNER_FRAMES.length;
   const spinnerColor = color ?? theme.colors.accent;
@@ -274,9 +272,9 @@ export const SpinnerStatsTail: React.FC<SpinnerStatsTailProps> = ({
   charCount,
   theme: themeProp,
 }) => {
-  // Plain `??` (no useMemo) — getTheme returns a stable singleton, and
-  // unconditional default-resolution keeps hook-call order deterministic.
-  const theme = themeProp ?? getTheme("dark");
+  // useTheme() runs unconditionally so hook order never depends on themeProp.
+  const activeTheme = useTheme();
+  const theme = themeProp ?? activeTheme;
   useSharedSpinnerTick(roundStartedAt !== null);
 
   if (roundStartedAt === null) return null;
@@ -310,7 +308,8 @@ export const DotsIndicator: React.FC<DotsIndicatorProps> = ({
   dotCount = 3,
   theme: themeProp,
 }) => {
-  const theme = themeProp ?? getTheme("dark");
+  const activeTheme = useTheme();
+  const theme = themeProp ?? activeTheme;
   const [dotPosition, setDotPosition] = useState(1);
 
   useEffect(() => {
@@ -340,7 +339,8 @@ export const ProgressIndicator: React.FC<ProgressIndicatorProps> = ({
   width = 20,
   theme: themeProp,
 }) => {
-  const theme = themeProp ?? getTheme("dark");
+  const activeTheme = useTheme();
+  const theme = themeProp ?? activeTheme;
 
   // Clamp progress to 0-100
   const clampedProgress = Math.max(0, Math.min(100, progress));
@@ -374,7 +374,8 @@ export const ThinkingIndicator: React.FC<ThinkingIndicatorProps> = ({
   showSpinner = false,
   theme: themeProp,
 }) => {
-  const theme = themeProp ?? getTheme("dark");
+  const activeTheme = useTheme();
+  const theme = themeProp ?? activeTheme;
   const displayMessage = message ?? "Thinking";
 
   return (
@@ -400,7 +401,8 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
   compact = false,
   theme: themeProp,
 }) => {
-  const theme = themeProp ?? getTheme("dark");
+  const activeTheme = useTheme();
+  const theme = themeProp ?? activeTheme;
   const displayMessage = message ?? "Loading";
 
   // Compact mode - 紧凑模式

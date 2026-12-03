@@ -175,3 +175,47 @@ describe("keypress-parser bracketed-paste aggregation (Issue 121)", () => {
     expect(events[0]?.sequence).toHaveLength(5000);
   });
 });
+
+describe("keypress-parser terminal reports", () => {
+  function collect(parser: KeypressParser): { keys: string[]; reports: string[] } {
+    const keys: string[] = [];
+    const reports: string[] = [];
+    parser.onKeypress((key) => keys.push(key.sequence));
+    parser.onTerminalReport((report) => reports.push(report));
+    return { keys, reports };
+  }
+
+  it("routes an OSC report to report listeners and never to keypress listeners", () => {
+    const parser = new KeypressParser();
+    const seen = collect(parser);
+    parser.feed("a\x1b]11;rgb:1414/1414/1414\x07b");
+    expect(seen.reports).toEqual(["\x1b]11;rgb:1414/1414/1414\x07"]);
+    expect(seen.keys).toEqual(["a", "b"]);
+  });
+
+  it("accepts the ST terminator and a report split across reads", () => {
+    const parser = new KeypressParser();
+    const seen = collect(parser);
+    parser.feed("\x1b]11;rgb:ff");
+    parser.feed("ff/ffff/ffff\x1b\\");
+    expect(seen.reports).toEqual(["\x1b]11;rgb:ffff/ffff/ffff\x1b\\"]);
+    expect(seen.keys).toEqual([]);
+  });
+
+  it("drops a report cut short instead of typing it into the prompt", () => {
+    const parser = new KeypressParser();
+    const seen = collect(parser);
+    parser.feed("\x1b]11;rgb:ffff/ff");
+    parser.feed("", true);
+    expect(seen.keys).toEqual([]);
+    expect(seen.reports).toEqual([]);
+  });
+
+  it("still reads ESC ] followed by ordinary keys as Alt+]", () => {
+    const parser = new KeypressParser();
+    const seen = collect(parser);
+    parser.feed("\x1b]x");
+    parser.feed("", true);
+    expect(seen.keys).toEqual(["\x1b]", "x"]);
+  });
+});

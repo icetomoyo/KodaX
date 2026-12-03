@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 import { formatPendingInputsSummary } from "../utils/pending-inputs.js";
 
 export interface PendingInputsIndicatorProps {
@@ -10,12 +10,12 @@ export interface PendingInputsIndicatorProps {
 export const PendingInputsIndicator: React.FC<PendingInputsIndicatorProps> = ({
   pendingInputs,
 }) => {
+  const theme = useTheme();
   const summary = formatPendingInputsSummary(pendingInputs);
   if (!summary) {
     return null;
   }
 
-  const theme = getTheme("dark");
 
   return (
     <Box>

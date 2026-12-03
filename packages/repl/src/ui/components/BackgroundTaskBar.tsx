@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 import { Spinner } from "./LoadingIndicator.js";
 
 export interface BackgroundTaskBarItem {
@@ -27,7 +27,7 @@ function Pill({
   accent?: boolean;
   selected?: boolean;
 }) {
-  const theme = getTheme("dark");
+  const theme = useTheme();
   return (
     <Box marginRight={1}>
       <Text

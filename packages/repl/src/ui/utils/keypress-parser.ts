@@ -388,6 +388,7 @@ export class KeypressParser {
    * aggregated event at `paste_end`.
    */
   private pasteAccumulator: string = "";
+  private reportListeners: Array<(report: string) => void> = [];
 
   /**
    * Add keypress listener - 添加按键监听器
@@ -399,6 +400,14 @@ export class KeypressParser {
       if (index >= 0) {
         this.listeners.splice(index, 1);
       }
+    };
+  }
+
+  /** Listens for terminal reports such as the OSC 11 background colour; they never reach keypress listeners. */
+  onTerminalReport(listener: (report: string) => void): () => void {
+    this.reportListeners.push(listener);
+    return () => {
+      this.reportListeners = this.reportListeners.filter(existing => existing !== listener);
     };
   }
 
@@ -434,6 +443,14 @@ export class KeypressParser {
 
       const { sequence, remaining } = result;
       this.buffer = remaining;
+
+      if (sequence.length > 2 && sequence.startsWith("\x1b]")) {
+        // A terminal report, never a key. A report cut short is dropped.
+        if (sequence.endsWith("\x07") || sequence.endsWith("\x1b\\")) {
+          for (const listener of this.reportListeners) listener(sequence);
+        }
+        continue;
+      }
 
       const key = parseKeypress(sequence, this.inBracketedPaste);
 
@@ -477,6 +494,24 @@ export class KeypressParser {
     for (const listener of this.listeners) {
       listener(aggregated);
     }
+  }
+
+  /**
+   * A terminal report (`ESC ] … BEL` or `ESC ] … ESC \`), such as the answer
+   * to the OSC 11 background query. Until the terminator arrives the parser
+   * waits; on the idle flush, an unterminated `ESC ] <digits>;` is a report
+   * cut short and is dropped, because emitting it would type its text into
+   * the prompt. Anything else after `ESC ]` falls through as Alt+].
+   */
+  private extractOscReport(): { sequence: string; remaining: string } | null | undefined {
+    const bell = this.buffer.indexOf("\x07", 2);
+    const st = this.buffer.indexOf("\x1b\\", 2);
+    const end = bell >= 0 && (st < 0 || bell < st) ? bell + 1 : st >= 0 ? st + 2 : -1;
+    if (end > 0) return { sequence: this.buffer.slice(0, end), remaining: this.buffer.slice(end) };
+    if (!this.flushing) return null;
+    const partial = /^\x1b\]\d+;[0-9A-Za-z:/;?]*/.exec(this.buffer);
+    if (partial) return { sequence: partial[0], remaining: this.buffer.slice(partial[0].length) };
+    return undefined;
   }
 
   /**
@@ -525,6 +560,11 @@ export class KeypressParser {
     }
 
     const secondChar = this.buffer[1];
+
+    if (secondChar === "]") {
+      const report = this.extractOscReport();
+      if (report !== undefined) return report;
+    }
 
     // ESC + single character (Alt combination) - return immediately - ESC + 单字符 (Alt 组合) - 立即返回
     if (secondChar !== "[" && secondChar !== "O") {

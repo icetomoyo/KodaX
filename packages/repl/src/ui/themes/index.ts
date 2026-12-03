@@ -4,8 +4,10 @@
 
 import type { Theme } from "../types.js";
 import { darkTheme, minimalTheme } from "./dark.js";
+import { getActiveTheme } from "./terminal-theme.js";
 
 export { darkTheme, minimalTheme };
+export * from "./terminal-theme.js";
 
 export const themes: Record<string, Theme> = {
   dark: darkTheme,
@@ -13,10 +15,13 @@ export const themes: Record<string, Theme> = {
 };
 
 /**
- * Get theme - 获取主题
+ * Get theme - 获取主题. "dark" is the live theme, adjusted to this terminal
+ * (see terminal-theme.ts); components should prefer `useTheme()` so they
+ * re-render when it changes.
  */
 export function getTheme(name: string = "dark"): Theme {
-  return themes[name] ?? darkTheme;
+  if (name === "dark") return getActiveTheme();
+  return themes[name] ?? getActiveTheme();
 }
 
 /**

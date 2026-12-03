@@ -4,8 +4,8 @@
 
 import React, { useMemo } from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
-import type { StatusBarProps } from "../types.js";
+import { useTheme } from "../themes/index.js";
+import type { StatusBarProps, Theme } from "../types.js";
 import {
   buildStatusBarViewModel,
   getStatusBarText,
@@ -18,7 +18,7 @@ interface StatusBarRendererProps extends StatusBarProps {
 
 function resolveViewModelSegmentColor(
   segment: StatusBarViewModel["segments"][number],
-  theme: ReturnType<typeof getTheme>,
+  theme: Theme,
 ): string {
   if (segment.color) {
     const themeColor = theme.colors[segment.color as keyof typeof theme.colors];
@@ -48,7 +48,7 @@ export const StatusBar: React.FC<StatusBarRendererProps> = ({
   viewModel,
   ...props
 }) => {
-  const theme = useMemo(() => getTheme("dark"), []);
+  const theme = useTheme();
   const resolvedViewModel = useMemo(
     () => viewModel ?? buildStatusBarViewModel(props),
     [props, viewModel],
@@ -76,7 +76,7 @@ export const SimpleStatusBar: React.FC<{
   provider: string;
   model: string;
 }> = ({ permissionMode, provider, model }) => {
-  const theme = useMemo(() => getTheme("dark"), []);
+  const theme = useTheme();
 
   return (
     <Box>

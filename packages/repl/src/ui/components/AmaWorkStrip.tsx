@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "../tui.js";
 import type { KodaXChildFanoutClass } from "@kodax-ai/coding";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 import { Spinner } from "./LoadingIndicator.js";
 
 export function formatAmaWorkStripText(
@@ -35,7 +35,7 @@ export const AmaWorkStrip: React.FC<AmaWorkStripProps> = ({
   text,
   showSpinner = false,
 }) => {
-  const theme = getTheme("dark");
+  const theme = useTheme();
 
   if (!text && !showSpinner) {
     return null;

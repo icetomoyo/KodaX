@@ -16,6 +16,7 @@ import React, {
 } from "react";
 import { useStdout, useTerminalInput } from "../tui.js";
 import { KeypressParser } from "../utils/keypress-parser.js";
+import { configureTerminalTheme, OSC_BACKGROUND_QUERY, parseOscBackground } from "../themes/terminal-theme.js";
 import {
   KeypressHandlerPriority,
   type KeyInfo,
@@ -136,6 +137,15 @@ export function KeypressProvider({
     const parser = new KeypressParser();
     parserRef.current = parser;
     const unsubscribeParser = parser.onKeypress(dispatch);
+    // Ask the terminal for its background so the theme can fit it. Written
+    // after the first frame like bracketed paste (a pre-render write corrupts
+    // ConPTY startup). Nothing waits for the answer: a terminal that never
+    // answers keeps the default palette, and a late answer re-themes.
+    const unsubscribeReports = parser.onTerminalReport((report) => {
+      const background = parseOscBackground(report);
+      if (background) configureTerminalTheme({ background });
+    });
+    if (stdout?.isTTY) stdout.write(OSC_BACKGROUND_QUERY);
 
     return () => {
       if (escTimeoutRef.current) {
@@ -144,6 +154,7 @@ export function KeypressProvider({
       }
 
       unsubscribeParser();
+      unsubscribeReports();
       parserRef.current = null;
 
       try {

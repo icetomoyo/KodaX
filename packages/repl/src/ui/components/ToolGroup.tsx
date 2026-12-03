@@ -7,7 +7,7 @@
 
 import React, { useMemo } from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 import type { Theme } from "../types.js";
 import { ToolCallStatus, type ToolCall } from "../types.js";
 
@@ -124,7 +124,8 @@ function formatInputSummary(input?: Record<string, unknown>): string {
  * Tool status badge - 工具状态徽章
  */
 export const ToolStatusBadge: React.FC<ToolStatusBadgeProps> = ({ status, theme: themeProp }) => {
-  const theme = themeProp ?? useMemo(() => getTheme("dark"), []);
+  const activeTheme = useTheme();
+  const theme = themeProp ?? activeTheme;
   const icon = getStatusIcon(status);
   const color = getStatusColor(status, theme);
 
@@ -141,7 +142,8 @@ export const ToolProgressBar: React.FC<ToolProgressBarProps> = ({
   width = 20,
   theme: themeProp,
 }) => {
-  const theme = themeProp ?? useMemo(() => getTheme("dark"), []);
+  const activeTheme = useTheme();
+  const theme = themeProp ?? activeTheme;
 
   // Clamp progress to 0-100
   const clampedProgress = Math.max(0, Math.min(100, progress));
@@ -168,7 +170,8 @@ export const ToolCallDisplay: React.FC<ToolCallDisplayProps> = ({
   collapsed = false,
   theme: themeProp,
 }) => {
-  const theme = themeProp ?? useMemo(() => getTheme("dark"), []);
+  const activeTheme = useTheme();
+  const theme = themeProp ?? activeTheme;
 
   const icon = getStatusIcon(tool.status);
   const color = getStatusColor(tool.status, theme);
@@ -248,7 +251,8 @@ export const ToolGroup: React.FC<ToolGroupProps> = ({
   title,
   theme: themeProp,
 }) => {
-  const theme = themeProp ?? useMemo(() => getTheme("dark"), []);
+  const activeTheme = useTheme();
+  const theme = themeProp ?? activeTheme;
 
   if (tools.length === 0) {
     return null;

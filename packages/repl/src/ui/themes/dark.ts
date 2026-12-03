@@ -1,40 +1,41 @@
 /**
- * Dark Theme - Warp-inspired color scheme
+ * Dark Theme - the KodaX TUI v2 palette
  *
- * Inspired by Warp.dev terminal - 参考 Warp.dev 终端配色
- *
- * Key characteristics:
- * - Deep dark background (almost black)
- * - Cyan/teal accent for primary elements
- * - Good contrast, soft on eyes
+ * Blue-grey: greys carry the hierarchy (hi > text > dim > faint), brand
+ * blue marks what you act on, red is kept for failures, errors and denials.
+ * The terminal's own background is never painted over; only the user's
+ * message band and inline code get a background, derived at runtime from
+ * the real terminal background (see terminal-theme.ts).
  */
 
-import type { Theme } from "../types.js";
+import type { Theme, ThemeColors } from "../types.js";
+
+const darkColors: ThemeColors = {
+  primary: "#01A4FF", // brand blue: prompt marker, focus
+  secondary: "#EDEDED",
+  accent: "#01A4FF", // selection, spinners, what you act on
+  text: "#BDBDBD",
+  hi: "#EDEDED",
+  dim: "#7D7D7D",
+  faint: "#4E4E4E",
+  thinking: "#A3ADC2", // muted blue-grey, readable for long reasoning
+  success: "#19C37D",
+  warning: "#FF9F43",
+  error: "#FF5F56",
+  info: "#01A4FF",
+  hint: "#7D7D7D",
+  background: "#141414",
+  inputBackground: "#1A1A1A",
+  // Dim green/red so add/remove rows scan fast without shouting.
+  diffAddBackground: "#213A2B",
+  diffRemoveBackground: "#4A221D",
+  band: "#222222",
+  codeBackground: "#262626",
+};
 
 export const darkTheme: Theme = {
   name: "dark",
-  colors: {
-    // Warp uses cyan/teal for primary accent - Warp 使用青色/蓝绿色作为主强调色
-    primary: "#01A4FF", // Warp cyan - Warp 青色
-    secondary: "#8B5CF6", // Purple for variety
-    accent: "#F59E0B", // Amber for warnings/highlights
-    // Text colors - soft but readable - 文本颜色 - 柔和但可读
-    text: "#CCCCCC", // Light gray text - 浅灰色文本
-    dim: "#666666", // Dimmed text - 暗淡文本
-    thinking: "#A3ADC2", // Brighter muted gray-blue for long thinking text
-    success: "#19C37D", // Warp green - Warp 绿色
-    warning: "#FF9F43", // Orange-yellow - 橙黄色
-    error: "#FF5F56", // Soft red (like macOS buttons) - 柔和红色
-    info: "#01A4FF", // Same as primary - 与主色相同
-    hint: "#8B5CF6", // Purple hint - 紫色提示
-    // Backgrounds - deep dark, not colored - 背景色 - 深色，不带色调
-    background: "#0D0D0D", // Almost pure black - 接近纯黑
-    inputBackground: "#1A1A1A", // Slightly lighter for input - 稍浅用于输入区
-    // Diff row bars (codex-style) - dim green/red backgrounds so add/remove
-    // rows scan fast without screaming. Degrade via chalk on 16-color terms.
-    diffAddBackground: "#213A2B",
-    diffRemoveBackground: "#4A221D",
-  },
+  colors: darkColors,
   symbols: {
     prompt: ">",
     success: "✓",
@@ -46,23 +47,7 @@ export const darkTheme: Theme = {
 
 export const minimalTheme: Theme = {
   name: "minimal",
-  colors: {
-    primary: "#01A4FF",
-    secondary: "#8B5CF6",
-    accent: "#F59E0B",
-    text: "#CCCCCC",
-    dim: "#666666",
-    thinking: "#A3ADC2",
-    success: "#19C37D",
-    warning: "#FF9F43",
-    error: "#FF5F56",
-    info: "#01A4FF",
-    hint: "#8B5CF6",
-    background: "#0D0D0D",
-    inputBackground: "#1A1A1A",
-    diffAddBackground: "#213A2B",
-    diffRemoveBackground: "#4A221D",
-  },
+  colors: darkColors,
   symbols: {
     prompt: "$",
     success: "+",

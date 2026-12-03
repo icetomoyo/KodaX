@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 import type { HelpMenuSection } from "../constants/layout.js";
 
 export interface PromptHelpMenuProps {
@@ -12,7 +12,7 @@ export const PromptHelpMenu: React.FC<PromptHelpMenuProps> = ({
   sections,
   title = "Help",
 }) => {
-  const theme = getTheme("dark");
+  const theme = useTheme();
 
   const visibleSections = sections.filter((section) => section.items.length > 0);
   if (visibleSections.length === 0) {

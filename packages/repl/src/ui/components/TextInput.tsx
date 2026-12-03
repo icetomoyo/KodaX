@@ -7,7 +7,7 @@
 import React, { useMemo } from "react";
 import { Text, Box, useTerminalSize } from "../tui.js";
 import stringWidth from "string-width";
-import { getTheme } from "../themes/index.js";
+import { getTheme, useTheme } from "../themes/index.js";
 import type { PromptEditingMode } from "../types.js";
 import {
   calculateVisualLayout,
@@ -56,7 +56,8 @@ export const TextInput: React.FC<TextInputProps> = ({
   theme: themeName = "dark",
   width: propWidth,
 }) => {
-  const theme = useMemo(() => getTheme(themeName), [themeName]);
+  const activeTheme = useTheme();
+  const theme = themeName === "dark" ? activeTheme : getTheme(themeName);
   // Always invoke the hook (React rules of hooks): the short-circuit form
   // `propWidth ?? useTerminalWidth()` would skip the hook when `propWidth`
   // is supplied, breaking React's hook-order invariant if a single instance
@@ -172,7 +173,8 @@ export const SingleLineTextInput: React.FC<{
   focus?: boolean;
   theme?: string;
 }> = ({ value, cursorCol, prompt = ">", placeholder, focus = true, theme: themeName = "dark" }) => {
-  const theme = useMemo(() => getTheme(themeName), [themeName]);
+  const activeTheme = useTheme();
+  const theme = themeName === "dark" ? activeTheme : getTheme(themeName);
 
   if (!value) {
     return (

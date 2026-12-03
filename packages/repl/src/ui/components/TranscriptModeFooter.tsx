@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 
 const ITEM_SEPARATOR = " | ";
 
@@ -29,7 +29,7 @@ export const TranscriptModeFooter: React.FC<TranscriptModeFooterProps> = ({
   secondaryText,
   noticeText,
 }) => {
-  const theme = getTheme("dark");
+  const theme = useTheme();
   const trimmedQuery = searchQuery.trim();
   const trimmedSearchDetailText = searchDetailText?.trim();
   const trimmedSecondaryText = secondaryText?.trim();

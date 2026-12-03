@@ -22,7 +22,6 @@ import {
   StreamingState,
   DEFAULT_UI_STATE,
 } from "../types.js";
-import { getTheme } from "../themes/index.js";
 
 // === Constants ===
 
@@ -452,13 +451,6 @@ export function useUI(): { state: UIState; actions: UIActions } {
   const state = useUIState();
   const actions = useUIActions();
   return { state, actions };
-}
-
-/**
- * Get current theme - 获取当前主题
- */
-export function useTheme(): import("../types.js").Theme {
-  return getTheme();
 }
 
 // === Exports ===

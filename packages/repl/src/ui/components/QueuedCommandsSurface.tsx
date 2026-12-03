@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 import {
   formatPendingInputsLines,
 } from "../utils/pending-inputs.js";
@@ -12,6 +12,7 @@ export interface QueuedCommandsSurfaceProps {
 export const QueuedCommandsSurface: React.FC<QueuedCommandsSurfaceProps> = ({
   pendingInputs,
 }) => {
+  const theme = useTheme();
   // FEATURE_149 Phase 2.2 (v0.7.38) — render each queued item on its own line
   // so the user can see the order they will run in, plus a footer hint about
   // the editing keys (↑ pulls all back, Esc drops the latest).
@@ -20,7 +21,6 @@ export const QueuedCommandsSurface: React.FC<QueuedCommandsSurfaceProps> = ({
     return null;
   }
 
-  const theme = getTheme("dark");
   return (
     <Box flexDirection="column">
       {lines.map((line) => (

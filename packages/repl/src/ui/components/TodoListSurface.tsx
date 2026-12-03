@@ -54,7 +54,8 @@
 import React from "react";
 
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
+import type { Theme } from "../types.js";
 import type {
   TodoPlanViewModel,
   TodoRow,
@@ -72,8 +73,8 @@ const EMBEDDED_PREFIX = "  ⎿  "; // ⎿ U+23BF
 
 function resolveSymbolColor(
   color: TodoSymbolColor,
+  theme: Theme,
 ): string | undefined {
-  const theme = getTheme("dark");
   switch (color) {
     case "cyan":
       return theme.colors.primary; // #01A4FF (Warp cyan)
@@ -93,7 +94,8 @@ interface TodoListRowProps {
 }
 
 const TodoListRow: React.FC<TodoListRowProps> = ({ row }) => {
-  const symbolColor = resolveSymbolColor(row.symbolColor);
+  const theme = useTheme();
+  const symbolColor = resolveSymbolColor(row.symbolColor, theme);
   const isSummary = row.kind !== "item";
   // FEATURE_114 v0.7.36 Slice 4 — cancelled-status rows render with
   // strikethrough so the Worker-driven mid-task drop is visually
@@ -134,9 +136,9 @@ export interface TodoListSurfaceProps {
 export const TodoListSurface: React.FC<TodoListSurfaceProps> = ({
   viewModel,
 }) => {
+  const dimColor = useTheme().colors.dim;
   if (!viewModel.shouldRender) return null;
   if (viewModel.rows.length === 0) return null;
-  const dimColor = getTheme("dark").colors.dim;
   return (
     <Box flexDirection="row">
       <Text color={dimColor}>{EMBEDDED_PREFIX}</Text>

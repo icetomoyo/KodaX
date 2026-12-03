@@ -9,7 +9,7 @@ import React, { useState } from "react";
 import { Box, Text, useApp } from "../tui.js";
 import { TextInput } from "./TextInput.js";
 import { useKeypress } from "../contexts/KeypressContext.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 import { KeypressHandlerPriority, type InputPromptProps } from "../types.js";
 import { usePromptInputController } from "../utils/prompt-input-controller.js";
 
@@ -143,7 +143,7 @@ export const SimpleInputPrompt: React.FC<{
     [value, cursorCol, onSubmit]
   );
 
-  const theme = getTheme("dark");
+  const theme = useTheme();
 
   if (!value) {
     return (

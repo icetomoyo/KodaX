@@ -333,7 +333,7 @@ import {
 import { copyTextToClipboard } from "../common/clipboard.js";
 import { formatCompactionPolicy } from "../common/compaction-display.js";
 import { initializeSkillRegistry, getSkillRegistry } from "@kodax-ai/agent";
-import { getTheme } from "./themes/index.js";
+import { colorLevelFromEnv, configureTerminalTheme, getTheme, useTheme } from "./themes/index.js";
 import { KODAX_BANNER_LOGO_LINES } from "./constants/banner-logo.js";
 import chalk from "chalk";
 import {
@@ -1592,7 +1592,7 @@ const Banner: React.FC<BannerProps> = ({
   workingDir,
   compactionInfo,
 }) => {
-  const theme = getTheme("dark");
+  const theme = useTheme();
   const model = config.model ?? getProviderModel(config.provider) ?? config.provider;
   const reasoningEffortLabel = formatReasoningEffortStatusLabel({
     provider: config.provider,
@@ -1786,6 +1786,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   setCurrentConfigRef,
   teamModeHandle,
 }) => {
+  const theme = useTheme();
   const { exit } = useApp();
   const { stdout } = useStdout();
   const terminalRows = stdout.rows ?? 24;
@@ -11495,14 +11496,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         <Box paddingX={1} flexDirection="row">
           <Box flexGrow={1}>
             {footerActivityViewModel?.showSpinner ? (
-              <Spinner color={getTheme("dark").colors.accent} />
+              <Spinner color={theme.colors.accent} />
             ) : null}
             {footerActivityViewModel ? (
               <Text
                 color={
                   footerActivityViewModel.kind === "waiting"
-                    ? getTheme("dark").colors.warning
-                    : getTheme("dark").colors.accent
+                    ? theme.colors.warning
+                    : theme.colors.accent
                 }
                 wrap="truncate"
               >
@@ -11527,7 +11528,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
               <SpinnerStatsTail
                 roundStartedAt={streamingState.roundStartedAt}
                 charCount={streamingState.currentResponse.length}
-                theme={getTheme("dark")}
+                theme={theme}
               />
             ) : null}
           </Box>
@@ -12335,6 +12336,8 @@ export async function runInkInteractiveMode(options: InkREPLOptions): Promise<vo
     // Render Ink app
     // Issue 058/060: Ink 6.x options to reduce flickering
     let exitMessageRequested = false;
+    // chalk ignores NO_COLOR, so the theme takes colour away itself (keeping bold and inverse).
+    configureTerminalTheme({ level: colorLevelFromEnv(process.env, chalk.level) });
     options.onBeforeRender?.();
     if (startupSessionNotice) process.stdout.write(`${chalk.green(startupSessionNotice)}\n`);
     const { waitUntilExit, cleanup } = render(

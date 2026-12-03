@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 import { Spinner } from './LoadingIndicator.js';
 
 export interface ClipboardToastSurfaceProps {
@@ -14,12 +14,12 @@ export const ClipboardToastSurface: React.FC<ClipboardToastSurfaceProps> = ({
   tone = "success",
   pending = false,
 }) => {
+  const theme = useTheme();
   const trimmedText = text?.trim();
   if (!trimmedText) {
     return null;
   }
 
-  const theme = getTheme("dark");
   const foreground = tone === "warning" ? theme.colors.warning : theme.colors.accent;
   const icon = tone === "warning" ? "!" : "✓";
 

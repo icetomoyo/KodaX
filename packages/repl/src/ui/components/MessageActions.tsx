@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 
 export interface MessageActionsProps {
   copyMessage?: boolean;
@@ -59,7 +59,7 @@ export const MessageActions: React.FC<MessageActionsProps> = ({
   matchNavigation = false,
   dismissAction,
 }) => {
-  const theme = getTheme("dark");
+  const theme = useTheme();
   const actionsText = buildMessageActionsText({
     copyMessage,
     copyToolInput,

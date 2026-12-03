@@ -134,7 +134,9 @@ export interface ThemeColors {
   secondary: string; // Secondary color - 次要颜色
   accent: string; // Accent color - 强调色
   text: string; // Text color - 文本颜色
+  hi: string; // Brightest text: answers and the user's own words
   dim: string; // Dimmed text - 暗淡文本
+  faint: string; // Quietest text: separators and notes the eye can skip
   thinking: string; // Thinking content - 思考内容
   success: string; // Success state - 成功状态
   warning: string; // Warning state - 警告状态
@@ -146,6 +148,10 @@ export interface ThemeColors {
   /** Optional diff-row background bars (codex-style dark green/red). */
   diffAddBackground?: string; // Diff added-line background - 新增行背景条
   diffRemoveBackground?: string; // Diff removed-line background - 删除行背景条
+  /** Band behind the user's message. Absent where a background would look wrong (16 colours, NO_COLOR). */
+  band?: string;
+  /** Background of inline code. Absent like `band`. */
+  codeBackground?: string;
 }
 
 export interface ThemeSymbols {

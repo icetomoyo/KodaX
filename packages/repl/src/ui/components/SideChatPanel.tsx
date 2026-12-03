@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { ClientSession, ClientSessionView, ClientViewItem } from '@kodax-ai/coding/client-contract';
 import { Box, Text, useTerminalSize } from '../tui.js';
 import { clientViewToHistoryItems, firstActiveRunId, type InkClientPlane } from '../client-plane.js';
-import { getTheme } from '../themes/index.js';
+import { useTheme } from '../themes/index.js';
 import { buildHistoryItemTranscriptSections, type TranscriptRow } from '../utils/transcript-layout.js';
 import { TranscriptRowRenderer } from './MessageList.js';
 import { useKeypress } from '../contexts/KeypressContext.js';
@@ -105,7 +105,7 @@ export function SideChatPanel({ plane, session, parentNeedsInput, draft, saveDra
     return () => { mounted = false; unsubscribe?.(); };
   }, [plane, session.id]);
   const { columns, rows: terminalRows } = useTerminalSize();
-  const theme = useMemo(() => getTheme('dark'), []);
+  const theme = useTheme();
   const lines = useMemo(() => sideTranscriptRows(view?.items ?? [], { width: columns,
     maxRows: Math.max(5, terminalRows - SIDE_CHROME_ROWS), ...(active ? { activeRunId: active } : {}) }),
   [view, columns, terminalRows, active]);

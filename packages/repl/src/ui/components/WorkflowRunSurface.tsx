@@ -1,7 +1,8 @@
 import React from "react";
 
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
+import type { Theme } from "../types.js";
 import type {
   WorkflowLiveRow,
   WorkflowLiveSymbolColor,
@@ -14,8 +15,7 @@ import {
 
 const LABEL_WIDTH = WORKFLOW_LIVE_LABEL_WIDTH;
 
-function resolveSymbolColor(color: WorkflowLiveSymbolColor): string | undefined {
-  const theme = getTheme("dark");
+function resolveSymbolColor(color: WorkflowLiveSymbolColor, theme: Theme): string | undefined {
   switch (color) {
     case "cyan":
       return theme.colors.primary;
@@ -34,7 +34,8 @@ interface WorkflowRunRowProps {
 }
 
 const WorkflowRunRow: React.FC<WorkflowRunRowProps> = ({ row }) => {
-  const symbolColor = resolveSymbolColor(row.symbolColor);
+  const theme = useTheme();
+  const symbolColor = resolveSymbolColor(row.symbolColor, theme);
   return (
     <Box flexDirection="row">
       <Box width={LABEL_WIDTH} flexShrink={0}>
@@ -43,7 +44,7 @@ const WorkflowRunRow: React.FC<WorkflowRunRowProps> = ({ row }) => {
         </Text>
       </Box>
       <Text
-        color={row.kind === "hint" ? getTheme("dark").colors.dim : undefined}
+        color={row.kind === "hint" ? theme.colors.dim : undefined}
         bold={row.isActive}
         wrap="truncate"
       >

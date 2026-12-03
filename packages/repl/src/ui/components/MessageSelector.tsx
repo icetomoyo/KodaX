@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 
 export interface MessageSelectorProps {
   itemSummary?: string;
@@ -33,7 +33,7 @@ export const MessageSelector: React.FC<MessageSelectorProps> = ({
   position,
   detailState = "compact",
 }) => {
-  const theme = getTheme("dark");
+  const theme = useTheme();
   const text = buildMessageSelectorText({
     itemSummary,
     itemKind,

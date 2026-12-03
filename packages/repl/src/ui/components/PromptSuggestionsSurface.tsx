@@ -2,7 +2,7 @@ import React from "react";
 import { Box, Text } from "../tui.js";
 import { useAutocompleteContext } from "../hooks/useAutocomplete.js";
 import { SuggestionsDisplay } from "./SuggestionsDisplay.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 
 export interface PromptSuggestionsSurfaceProps {
   reserveSpace: boolean;
@@ -18,7 +18,7 @@ export const PromptSuggestionsSurface: React.FC<PromptSuggestionsSurfaceProps> =
   mode = "inline",
 }) => {
   const autocomplete = useAutocompleteContext();
-  const theme = getTheme("dark");
+  const theme = useTheme();
 
   if (hidden) {
     return null;

@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 
 const ITEM_SEPARATOR = " \u00B7 ";
 
@@ -18,7 +18,7 @@ export const PromptFooterLeftSide: React.FC<PromptFooterLeftSideProps> = ({
   items = [],
 }) => {
   const visibleItems = items.filter((item) => item.label.trim().length > 0);
-  const theme = getTheme("dark");
+  const theme = useTheme();
   if (visibleItems.length === 0) {
     return null;
   }
@@ -45,7 +45,7 @@ export const PromptFooterRightSide: React.FC<PromptFooterRightSideProps> = ({
   items = [],
 }) => {
   const visibleItems = items.filter((item) => item.label.trim().length > 0);
-  const theme = getTheme("dark");
+  const theme = useTheme();
   if (visibleItems.length === 0) {
     return null;
   }

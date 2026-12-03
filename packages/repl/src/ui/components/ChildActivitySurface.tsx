@@ -1,7 +1,8 @@
 import React from "react";
 
 import { Box, Text } from "../tui.js";
-import { getTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
+import type { Theme } from "../types.js";
 import type {
   ChildActivityRow,
   ChildActivitySymbolColor,
@@ -14,8 +15,7 @@ import {
 
 const LABEL_WIDTH = CHILD_ACTIVITY_LABEL_WIDTH;
 
-function resolveSymbolColor(color: ChildActivitySymbolColor): string | undefined {
-  const theme = getTheme("dark");
+function resolveSymbolColor(color: ChildActivitySymbolColor, theme: Theme): string | undefined {
   switch (color) {
     case "cyan":
       return theme.colors.primary;
@@ -32,7 +32,8 @@ interface ChildActivityRowProps {
 }
 
 const ChildActivityRowView: React.FC<ChildActivityRowProps> = ({ row }) => {
-  const symbolColor = resolveSymbolColor(row.symbolColor);
+  const theme = useTheme();
+  const symbolColor = resolveSymbolColor(row.symbolColor, theme);
   return (
     <Box flexDirection="row">
       <Box width={LABEL_WIDTH} flexShrink={0}>
@@ -41,7 +42,7 @@ const ChildActivityRowView: React.FC<ChildActivityRowProps> = ({ row }) => {
         </Text>
       </Box>
       <Text
-        color={row.kind === "summary" ? getTheme("dark").colors.dim : undefined}
+        color={row.kind === "summary" ? theme.colors.dim : undefined}
         bold={row.isActive}
         wrap="truncate"
       >
