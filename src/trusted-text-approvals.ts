@@ -4,7 +4,8 @@ import { resolveToolTargetPath, type KodaXTrustedTextToolCall } from '@kodax-ai/
 export const TEXT_TARGET_TOOLS: ReadonlySet<string> = new Set(['write', 'edit', 'multi_edit', 'insert_after_anchor']);
 interface ApprovedTextCall {
   readonly call: KodaXTrustedTextToolCall;
-  readonly target: string;
+  /** Unset for undo until its snapshot names the file. */
+  target?: string;
   phase: 'snapshot' | 'commit';
 }
 
@@ -21,15 +22,22 @@ export function createTrustedTextApprovals(executionCwd: string, issuesReceipts:
   };
   return {
     grant(call: KodaXTrustedTextToolCall) {
-      if (!issuesReceipts() || !TEXT_TARGET_TOOLS.has(call.name) || typeof call.input.path !== 'string') return;
+      if (!issuesReceipts()) return;
+      // Undo takes no path: it restores the last file this Run changed, which the
+      // Run's own backups pick, not the model. Its snapshot fixes the target.
+      if (call.name === 'undo') {
+        approvals.set(call.id, { call: structuredClone(call), phase: 'snapshot' });
+        return;
+      }
+      if (!TEXT_TARGET_TOOLS.has(call.name) || typeof call.input.path !== 'string') return;
       approvals.set(call.id, { call: structuredClone(call), target: normalize(call.input.path), phase: 'snapshot' });
     },
     authorize(call: KodaXTrustedTextToolCall | undefined, target: string, phase: 'snapshot' | 'commit'): boolean {
       if (!issuesReceipts()) { approvals.clear(); return false; }
       const approval = call === undefined ? undefined : approvals.get(call.id);
-      if (!approval || approval.phase !== phase || normalize(target) !== approval.target
-        || !isDeepStrictEqual(call, approval.call)) return false;
-      if (phase === 'snapshot') approval.phase = 'commit';
+      if (!approval || approval.phase !== phase || !isDeepStrictEqual(call, approval.call)) return false;
+      if ((approval.target ?? normalize(target)) !== normalize(target)) return false;
+      if (phase === 'snapshot') { approval.phase = 'commit'; approval.target = normalize(target); }
       else approvals.delete(approval.call.id);
       return true;
     },
