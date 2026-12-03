@@ -258,7 +258,7 @@ describe('recursive Runtime Actor integration', { timeout: 30_000 }, () => {
 
     const followup = await root.followup(parent.actorPath, 'FOLLOWUP_OBJECTIVE');
     await vi.waitFor(() => {
-      expect(root.output(parent.actorPath, followup.turnId).state).not.toBe('running');
+      expect(root.output(parent.actorPath, followup.turn.turnId).state).not.toBe('running');
     }, { timeout: 20_000 });
     const parentBudgets = budgets.filter((budget) => budget.agentId === '/root/parent');
     expect(new Set(parentBudgets.map((budget) => budget.contextId))).toEqual(

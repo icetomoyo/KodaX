@@ -13,6 +13,12 @@ import {
   toolMcpReadResource,
   toolMcpSearch,
 } from './index.js';
+import type { ToolResult } from './types.js';
+
+function textOf(result: ToolResult): string {
+  if (typeof result !== 'string') throw new Error('Expected a text tool result.');
+  return result;
+}
 
 describe('MCP retrieval tools', () => {
   const tempDirs: string[] = [];
@@ -71,7 +77,7 @@ describe('MCP retrieval tools', () => {
     expect(describeWithoutSchemeOutput).toContain(fixture.toolId);
     expect(describeWithoutSchemeOutput).not.toContain(`Described MCP capability ${toolIdWithoutScheme}.`);
 
-    const callOutput = await toolMcpCall({ id: fixture.toolId, args: { text: 'hello', mode: 'demo' } }, ctx);
+    const callOutput = textOf(await toolMcpCall({ id: fixture.toolId, args: { text: 'hello', mode: 'demo' } }, ctx));
     expect(callOutput).toContain('Retrieval result for mcp_call');
     expect(callOutput).toContain('echo:hello');
     expect(callOutput).toContain('"mode":"demo"');
@@ -84,7 +90,7 @@ describe('MCP retrieval tools', () => {
     expect(callWithoutSchemeOutput).toContain(fixture.toolId);
     expect(callWithoutSchemeOutput).not.toContain(`Executed MCP tool ${toolIdWithoutScheme}.`);
 
-    const readOutput = await toolMcpReadResource({ id: fixture.resourceId }, ctx);
+    const readOutput = textOf(await toolMcpReadResource({ id: fixture.resourceId }, ctx));
     expect(readOutput).toContain('Retrieval result for mcp_read_resource');
     expect(readOutput).toContain('resource:memory://guide');
     expect(readOutput.match(/resource:memory:\/\/guide/g)).toHaveLength(1);
@@ -137,7 +143,7 @@ describe('MCP retrieval tools', () => {
 
     const callOutput = await toolMcpCall({ id: 'mcp:demo:tool:whitespace' }, ctx);
     const resourceOutput = await toolMcpReadResource({ id: 'mcp:demo:resource:data%3A%2F%2Fwhitespace' }, ctx);
-    const identicalResourceOutput = await toolMcpReadResource({ id: 'mcp:demo:resource:identical' }, ctx);
+    const identicalResourceOutput = textOf(await toolMcpReadResource({ id: 'mcp:demo:resource:identical' }, ctx));
     const promptOutput = await toolMcpGetPrompt({ id: 'mcp:demo:prompt:whitespace' }, ctx);
 
     expect(callOutput).toContain('Content:\n  tool body\n\n\nMetadata:');

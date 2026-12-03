@@ -467,7 +467,7 @@ function qualityMetadata(
 
 function strategyRole(input: AgentExecutionInput): string | undefined {
   const strategy = input.turn.metadata?.qualityStrategy;
-  if (typeof strategy !== 'object' || strategy === null || Array.isArray(strategy)) {
+  if (typeof strategy !== 'object' || strategy === null || Array.isArray(strategy) || !('role' in strategy)) {
     return undefined;
   }
   return typeof strategy.role === 'string' ? strategy.role : undefined;

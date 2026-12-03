@@ -8,6 +8,7 @@ import {
   estimateTokens,
   ContextCapacityError,
   reclaimReservedResponseTokens,
+  type RunnableTool,
 } from '@kodax-ai/agent';
 import {
   KodaXBaseProvider,
@@ -207,12 +208,13 @@ describe('offline context capacity boundary recovery', () => {
         undefined, undefined, undefined, undefined, { contextWindow: 131_072 }, undefined, cache);
       const execute = vi.fn(async () => ({ content: 'should not repeat' }));
       const read = vi.fn(async (input: Record<string, unknown>) => ({ content: await toolRead(input, { backups: new Map() }) }));
-      const agent = createAgent({ name: 'native-capacity-worker', instructions: 'Keep constraints and receipts.', tools: [{
-        name: 'edit', description: 'Edit', input_schema: { type: 'object', properties: {} }, execute,
-      }, ...(canRead ? [{ ...readDefinition, execute: read }] : [])] });
+      const edit: RunnableTool = { name: 'edit', description: 'Edit', input_schema: { type: 'object', properties: {} }, execute };
+      const readTool: RunnableTool = { ...readDefinition, execute: read };
+      const agent = createAgent({ name: 'native-capacity-worker', instructions: 'Keep constraints and receipts.',
+        tools: [edit, ...(canRead ? [readTool] : [])] });
       const running = Runner.run(agent, [user, ...latestToolPair().map(message => message.role === 'user'
         ? { ...message, content: [{ type: 'tool_result' as const, tool_use_id: 'read-1', content: 'Already executed once.' }] } : message)], {
-        llm: adapter, compactionHook: hook, tracer: null, maxIterations: 2,
+        llm: adapter, compactionHook: hook, tracer: null, maxToolLoopIterations: 2,
         measureContextCapacityRequest: async messages => ref.measureRequest
           ? ref.measureRequest(messages) : estimateTokens([...messages]),
       });

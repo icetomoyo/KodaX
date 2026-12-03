@@ -120,7 +120,7 @@ describe('run-scoped tool helpers', () => {
   it('fail-closes when the run carries no capability runtime', async () => {
     const definition = hostDefinition();
     const result = await executeRunScopedTool(ctxWith(undefined), definition, {});
-    expect(result.startsWith('[Tool Error]')).toBe(true);
+    expect(result).toMatch(/^\[Tool Error\]/);
   });
 
   it('surfaces capability failures as tool errors', async () => {
@@ -129,7 +129,7 @@ describe('run-scoped tool helpers', () => {
       throw new Error('lease revoked');
     }));
     const result = await executeRunScopedTool(ctx, definition, {});
-    expect(result.startsWith('[Tool Error]')).toBe(true);
+    expect(result).toMatch(/^\[Tool Error\]/);
     expect(result).toContain('lease revoked');
   });
 });
@@ -273,7 +273,7 @@ describe('run-scoped dispatch through executeToolCall', () => {
       ['space_artifact_create'],
       undefined,
     );
-    expect(result.startsWith('[Tool Error]')).toBe(true);
+    expect(result).toMatch(/^\[Tool Error\]/);
     expect(result).toContain('revoked');
   });
 
@@ -288,7 +288,7 @@ describe('run-scoped dispatch through executeToolCall', () => {
       ['read'],
       undefined,
     );
-    expect(result.startsWith('[Tool Error]')).toBe(true);
+    expect(result).toMatch(/^\[Tool Error\]/);
     expect(result).toContain('not active');
   });
 });

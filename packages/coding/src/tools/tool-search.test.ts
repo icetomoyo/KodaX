@@ -14,7 +14,7 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import { SkillRegistry } from '@kodax-ai/agent/capabilities/skills';
-import { createAgentActorController } from '@kodax-ai/agent';
+import { createAgentActorController, isRunnableTool } from '@kodax-ai/agent';
 
 import type { KodaXToolExecutionContext, KodaXToolVisibilityMeta } from '../types.js';
 import { getActiveToolDefinitions } from '../agent-runtime/tool-resolution.js';
@@ -30,6 +30,12 @@ import { toolSearchHandler, TOOL_SEARCH_DEFINITION } from './tool-search.js';
 import { buildRunnerAgentChain } from '../task-engine/runner-driven.js';
 import { runToolInvocation } from '../agent-runtime/tool-invocation.js';
 import { LspService } from '../lsp/service.js';
+import type { ToolResult } from './types.js';
+
+function textOf(result: ToolResult): string {
+  if (typeof result !== 'string') throw new Error('Expected a text tool result.');
+  return result;
+}
 
 function makeContext(): KodaXToolExecutionContext {
   return { backups: new Map(), executionCwd: process.cwd() };
@@ -141,7 +147,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
     const controller = await createAgentActorController({ executor: { execute: async () => { throw new Error('No child should run.'); } } });
     const bound = { ...ctx, actorControl: controller.bind('/root') };
     const available = await toolSearchHandler({ query: `select:${names.join(',')}` }, bound);
-    expect(available.match(/<function>/g)).toHaveLength(7);
+    expect(textOf(available).match(/<function>/g)).toHaveLength(7);
     expect(buildRunnerAgentChain(bound).worker.tools?.map(tool => tool.name)).toEqual(expect.arrayContaining(names));
 
     const unregister = registerTool({ name: 'list_agents', description: 'List independently hosted actors.',
@@ -176,7 +182,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
       expect(contract.parameters).toEqual(schema);
       const agent = buildRunnerAgentChain(ctx).worker;
       const runnable = agent.tools?.find(tool => tool.name === name);
-      if (!runnable) throw new Error(`Independent ${name} is missing`);
+      if (!runnable || !isRunnableTool(runnable)) throw new Error(`Independent ${name} is missing`);
       expect((await runnable.execute({ custom: 'independent-result' }, { agent })).content).toBe('independent-result');
       for (const restricted of [
         { ...ctx, excludeTools: [name] },
@@ -221,7 +227,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
     const restricted = { ...makeContext(), discoveryToolNames: ['tool_search', 'semantic_lookup'] };
     const out = await executeTool('tool_search', { query: 'module', max_results: 1 }, restricted);
     expect(out).toContain('"name":"semantic_lookup"');
-    expect(out.match(/<function>/g)).toHaveLength(1);
+    expect(textOf(out).match(/<function>/g)).toHaveLength(1);
     expect(out).not.toContain('RESULT_LIMIT_REACHED');
     const exact = await executeTool('tool_search', { query: 'select:module_context' }, restricted);
     expect(exact).not.toContain('<function>');
@@ -233,7 +239,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
     const out = await executeTool('tool_search', {
       query: 'select:run_workflow,run_skill_script,session_history_read,mcp_call,read',
     }, makeContext());
-    expect(out.match(/<function>/g)).toHaveLength(1);
+    expect(textOf(out).match(/<function>/g)).toHaveLength(1);
     expect(out).toContain('"name":"read"');
     for (const name of ['run_workflow', 'run_skill_script', 'session_history_read', 'mcp_call']) {
       expect(out).not.toContain(`"name":"${name}"`);
@@ -243,9 +249,9 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
   it('keeps an independent managed Worker search within its actual role inventory', async () => {
     const worker = buildRunnerAgentChain(makeContext()).worker;
     const search = worker.tools?.find((tool) => tool.name === 'tool_search');
-    expect(search).toBeDefined();
+    if (!search || !isRunnableTool(search)) throw new Error('tool_search is missing');
     expect(worker.tools?.some((tool) => tool.name === 'scaffold_tool')).toBe(false);
-    const result = await search!.execute({ query: 'select:scaffold_tool,read' });
+    const result = await search.execute({ query: 'select:scaffold_tool,read' }, { agent: worker });
     expect(result.content).toContain('"name":"read"');
     expect(result.content).not.toContain('"name":"scaffold_tool"');
   });
@@ -278,7 +284,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
     const result = await executeTool('tool_search', { query: 'references', max_results: 1 }, context);
     expect(result).toContain('"name":"lsp_references"');
     expect(result).toContain('"parameters"');
-    expect(result.match(/<function>/g)).toHaveLength(1);
+    expect(textOf(result).match(/<function>/g)).toHaveLength(1);
     expect(result).not.toContain('"name":"lsp_definition"');
     expect(result).not.toContain('RESULT_LIMIT_REACHED');
   });
@@ -408,7 +414,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
       ctx,
     );
 
-    expect(out.match(/<function>/g)).toHaveLength(3);
+    expect(textOf(out).match(/<function>/g)).toHaveLength(3);
     expect(out).toContain('only on explicit user/system/developer request');
     expect(out).toContain('3 consecutive turns');
   });
@@ -456,7 +462,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
 
   it('supports multi-name select with comma separation', async () => {
     const out = await toolSearchHandler({ query: 'select:web_fetch,web_search' }, ctx);
-    const blocks = (out.match(/<function>/g) ?? []).length;
+    const blocks = (textOf(out).match(/<function>/g) ?? []).length;
     expect(blocks).toBe(2);
     expect(getUnlockedDeferredTools(ctx).has('web_fetch')).toBe(true);
     expect(getUnlockedDeferredTools(ctx).has('web_search')).toBe(true);
@@ -469,7 +475,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
     ];
     const out = await toolSearchHandler({ query: `select:${names.join(',')}` }, ctx);
 
-    expect(out.match(/<function>/g)).toHaveLength(names.length);
+    expect(textOf(out).match(/<function>/g)).toHaveLength(names.length);
     expect(getUnlockedDeferredTools(ctx).size).toBe(names.length);
   });
 
@@ -483,7 +489,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
   it('probes one extra keyword match and returns only max_results with an actionable marker', async () => {
     const out = await toolSearchHandler({ query: 'module', max_results: 1 }, ctx);
 
-    expect(out.match(/<function>/g)).toHaveLength(1);
+    expect(textOf(out).match(/<function>/g)).toHaveLength(1);
     expect(out).toContain('RESULT_LIMIT_REACHED');
     expect(out).toContain('select:NAME');
   });
@@ -491,7 +497,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
   it('does not add a limit marker when keyword matches exactly fit max_results', async () => {
     const out = await toolSearchHandler({ query: 'pre-indexed', max_results: 1 }, ctx);
 
-    expect(out.match(/<function>/g)).toHaveLength(1);
+    expect(textOf(out).match(/<function>/g)).toHaveLength(1);
     expect(out).not.toContain('RESULT_LIMIT_REACHED');
   });
 

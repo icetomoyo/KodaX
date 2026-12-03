@@ -176,6 +176,7 @@ describe('toolRead', () => {
         path: artifactPath,
         limit: Number.MAX_SAFE_INTEGER,
       }, { backups: new Map() });
+      if (typeof result !== 'string') throw new Error('Expected a text read result.');
 
       expect(result.split('\n').filter((line) => line === 'x')).toHaveLength(2_000);
       expect(result).toContain('Use offset=2001 limit=2000');

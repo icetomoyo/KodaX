@@ -2,13 +2,19 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { Runner } from '@kodax-ai/agent';
+import { isRunnableTool, Runner, type Agent, type RunnableTool } from '@kodax-ai/agent';
 import { allowAll, getToolExecutionOverride } from '../../../agent-runtime/permission-gate.js';
 import { registerTool } from '../../../tools/registry.js';
 import { createTodoStore } from '../../todo-store.js';
 import type { KodaXEvents, KodaXToolExecutionContext } from '../../../types.js';
 import { buildRunnerAgentChain } from './agent-chain.js';
 import type { ManagedTaskBudgetController } from './budget.js';
+
+function runnable(agent: Agent, name: string): RunnableTool {
+  const tool = agent.tools?.find(t => t.name === name);
+  if (!tool || !isRunnableTool(tool)) throw new Error(`Missing runnable tool ${name}`);
+  return tool;
+}
 
 it('preserves Todo failure provenance and legitimate recovery with equal native/bridge charges', async () => {
   const observations: unknown[][] = [];
@@ -23,7 +29,7 @@ it('preserves Todo failure provenance and legitimate recovery with equal native/
       ['todo_update', { id: 'old_run_id', status: 'completed' }],
       ['todo_update', { id: 'todo_1', status: 'completed' }],
     ] as const) {
-      const executable = agent.tools!.find(t => t.name === (bridged ? 'tool_call' : name))!;
+      const executable = runnable(agent, bridged ? 'tool_call' : name);
       const args = bridged ? { name, input } : input;
       const original = structuredClone(args);
       const receipt = await executable.execute(args, { agent, toolCallId: String(observed.length) });
@@ -52,8 +58,7 @@ it('charges read errors and successful recovery once through native and bridge e
       };
       const agent = buildRunnerAgentChain({ backups: new Map(), executionCwd: workspace },
         undefined, budget).worker;
-      const tool = agent.tools?.find(t => t.name === (bridged ? 'tool_call' : 'read'));
-      if (!tool) throw new Error('Required executable tool is missing');
+      const tool = runnable(agent, bridged ? 'tool_call' : 'read');
       const observed = [];
       for (const file of ['missing.txt', 'evidence.txt']) {
         const target = { path: file };
@@ -86,7 +91,7 @@ it('charges Todo role overrides once and preserves their state transitions', asy
       ['todo_create', { subject: 'Verify the implementation' }],
       ['todo_update', { id: 'todo_1', status: 'completed' }],
     ] as const) {
-      const tool = agent.tools!.find(t => t.name === (bridged ? 'tool_call' : name))!;
+      const tool = runnable(agent, bridged ? 'tool_call' : name);
       const result = await tool.execute(bridged ? { name, input } : input, { agent, toolCallId: name });
       expect(JSON.parse(String(result.content))).toMatchObject({ ok: true });
     }
@@ -104,8 +109,7 @@ it.each([false, true])('starts Todo once and retains completion verification and
       checks++;
       return { hint: 'test', command: 'npm test', status: 'fail', exitCode: 1, stderrTail: 'Verification failed', stdoutTail: '', durationMs: 1 };
     }).worker;
-  const invoke = (name: string, input: Record<string, unknown>) => agent.tools!.find(t => t.name === (bridged ? 'tool_call' : name))!
-    .execute(bridged ? { name, input } : input, { agent, toolCallId: name });
+  const invoke = (name: string, input: Record<string, unknown>) => runnable(agent, bridged ? 'tool_call' : name).execute(bridged ? { name, input } : input, { agent, toolCallId: name });
   expect(JSON.parse(String((await invoke('todo_create', { subject: 'Verify', status: 'in_progress', evaluator: 'test' })).content))).toEqual({ ok: true, id: 'todo_1' });
   expect(store.getAll()[0]?.status).toBe('in_progress');
   expect(checks).toBe(0);
@@ -138,7 +142,7 @@ it('keeps one charge and one capability dispatch for run-scoped Host tools', asy
       },
     };
     const agent = buildRunnerAgentChain(context, undefined, budget, undefined, undefined, { beforeToolExecute: allowAll }).worker;
-    const tool = agent.tools!.find(t => t.name === (bridged ? 'tool_call' : 'host_budget_probe'))!;
+    const tool = runnable(agent, bridged ? 'tool_call' : 'host_budget_probe');
     const result = await tool.execute(bridged ? { name: 'host_budget_probe', input: { value: 'evidence' } } : { value: 'evidence' },
       { agent, toolCallId: 'host-budget' });
     results.push(result.content);
@@ -157,7 +161,7 @@ it('charges a throwing extension once and preserves its real error', async () =>
     for (const bridged of [false, true]) {
       const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0 };
       const agent = buildRunnerAgentChain({ backups: new Map() }, undefined, budget).worker;
-      const tool = agent.tools!.find(t => t.name === (bridged ? 'tool_call' : 'budget_failure_probe'))!;
+      const tool = runnable(agent, bridged ? 'tool_call' : 'budget_failure_probe');
       const result = await tool.execute(bridged ? { name: 'budget_failure_probe', input: {} } : {}, { agent, toolCallId: 'failure' });
       expect(result).toMatchObject({ isError: true, content: '[Tool Error] budget_failure_probe: Actual extension failure' });
       expect(budget.spentBudget).toBe(1);
@@ -169,7 +173,7 @@ it.each([{}, { name: 'tool_call', input: {} }, { name: 'read', input: [] }, { na
   'still charges one malformed/unavailable bridge attempt: %j', async input => {
     const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0 };
     const agent = buildRunnerAgentChain({ backups: new Map() }, undefined, budget).worker;
-    const result = await agent.tools!.find(t => t.name === 'tool_call')!.execute(input, { agent, toolCallId: 'invalid' });
+    const result = await runnable(agent, 'tool_call').execute(input, { agent, toolCallId: 'invalid' });
     expect(result.isError).toBe(true);
     expect(budget.spentBudget).toBe(1);
   });

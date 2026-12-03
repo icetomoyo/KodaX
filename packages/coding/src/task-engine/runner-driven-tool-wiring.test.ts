@@ -26,7 +26,7 @@ import {
   it,
   vi,
 } from 'vitest';
-import { createAgentActorController, type AgentActorClient, type RunnableTool } from '@kodax-ai/agent';
+import { createAgentActorController, isRunnableTool, type Agent, type AgentActorClient, type RunnableTool } from '@kodax-ai/agent';
 
 import {
   type AmaRole,
@@ -58,6 +58,15 @@ afterEach(() => {
     cleanupToolRegistrations.pop()?.();
   }
 });
+
+/** Runs one of the agent's own tools and returns its text, failing if the tool or text is missing. */
+async function runToolText(agent: Agent, name: string, input: Record<string, unknown>): Promise<string> {
+  const tool = agent.tools?.find((candidate) => candidate.name === name);
+  if (!tool || !isRunnableTool(tool)) throw new Error(`Missing runnable tool ${name}`);
+  const { content } = await tool.execute(input, { agent });
+  if (typeof content !== 'string') throw new Error(`Expected text from ${name}`);
+  return content;
+}
 
 // FEATURE_246: the standard workflow-capable Worker is the AMAW (or AMA
 // /workflow-command-elevated) Worker, whose ctx carries a workflowHost. run_workflow
@@ -126,22 +135,21 @@ describe('FEATURE_168 — AMA agent tool wiring (per-role full set)', () => {
       const chain = buildRunnerAgentChain({ ...makeCtx(), extensionRuntime });
       const tools = chain.worker.tools ?? [];
       for (const name of MCP_TOOL_NAMES) expect(tools.map(tool => tool.name)).not.toContain(name);
-      expect((await tools.find(tool => tool.name === 'tool_search')?.execute({ query: 'select:mcp_call' }))?.content).not.toContain('<function>');
-      expect((await tools.find(tool => tool.name === 'tool_describe')?.execute({ name: 'mcp_call' }))?.content).not.toContain('<function>');
+      expect(await runToolText(chain.worker, 'tool_search', { query: 'select:mcp_call' })).not.toContain('<function>');
+      expect(await runToolText(chain.worker, 'tool_describe', { name: 'mcp_call' })).not.toContain('<function>');
     } finally { await extensionRuntime.dispose(); }
   });
 
   it('keeps managed todo overrides and both discovery surfaces on the incremental model contract', async () => {
-    const tools = buildRunnerAgentChain(makeCtx()).worker.tools ?? [];
-    const todo = tools.find((tool) => tool.name === 'todo_update');
+    const worker = buildRunnerAgentChain(makeCtx()).worker;
+    const todo = worker.tools?.find((tool) => tool.name === 'todo_update');
     expect(todo?.input_schema.required).toEqual(['id']);
     expect(todo?.input_schema.properties).not.toHaveProperty('items');
     for (const [name, input] of [
       ['tool_search', { query: 'select:todo_update' }],
       ['tool_describe', { name: 'todo_update' }],
     ] as const) {
-      const result = await tools.find((tool) => tool.name === name)?.execute(input);
-      const body = String(result?.content).replace(/^<function>|<\/function>$/g, '');
+      const body = (await runToolText(worker, name, input)).replace(/^<function>|<\/function>$/g, '');
       const described = JSON.parse(body) as { parameters: unknown };
       expect(described.parameters).toEqual(todo?.input_schema);
     }
@@ -150,17 +158,15 @@ describe('FEATURE_168 — AMA agent tool wiring (per-role full set)', () => {
 
   it('advertises skill scripts only when an independent host binds a runner, and still honors policy', async () => {
     const { skillScriptRunner: _runner, ...ctx } = makeCtx();
-    const unavailable = buildRunnerAgentChain(ctx).worker.tools ?? [];
-    expect(unavailable.map((tool) => tool.name)).not.toContain('run_skill_script');
-    const search = unavailable.find((tool) => tool.name === 'tool_search');
-    const describeTool = unavailable.find((tool) => tool.name === 'tool_describe');
-    expect((await search?.execute({ query: 'select:run_skill_script' }))?.content).not.toContain('<function>');
-    expect((await describeTool?.execute({ name: 'run_skill_script' }))?.content).not.toContain('<function>');
+    const unavailable = buildRunnerAgentChain(ctx).worker;
+    expect((unavailable.tools ?? []).map((tool) => tool.name)).not.toContain('run_skill_script');
+    expect(await runToolText(unavailable, 'tool_search', { query: 'select:run_skill_script' })).not.toContain('<function>');
+    expect(await runToolText(unavailable, 'tool_describe', { name: 'run_skill_script' })).not.toContain('<function>');
 
     const capable = { ...ctx, skillScriptRunner: { run: async () => 'ran' } };
-    const available = buildRunnerAgentChain(capable).worker.tools ?? [];
-    expect(available.map((tool) => tool.name)).toContain('run_skill_script');
-    expect((await available.find((tool) => tool.name === 'tool_search')?.execute({ query: 'select:run_skill_script' }))?.content).toContain('<function>');
+    const available = buildRunnerAgentChain(capable).worker;
+    expect((available.tools ?? []).map((tool) => tool.name)).toContain('run_skill_script');
+    expect(await runToolText(available, 'tool_search', { query: 'select:run_skill_script' })).toContain('<function>');
     const denied = buildRunnerAgentChain({ ...capable, toolVisibilityPolicy: () => false });
     expect(denied.worker.tools).toEqual([]);
   });
@@ -290,16 +296,14 @@ describe('FEATURE_168 — repo-intel pull tools (FEATURE_161 v0.7.41 wiring fix)
 
   it('worker drops repo-intel tools and their bridge access when repository intelligence is off', async () => {
     const ctx = { ...makeCtx(), parentAgentConfig: { provider: 'test', repoIntelligenceMode: 'off' as const } };
-    const tools = buildRunnerAgentChain(ctx).worker.tools ?? [];
-    const names = tools.map((tool) => tool.name);
+    const worker = buildRunnerAgentChain(ctx).worker;
+    const names = (worker.tools ?? []).map((tool) => tool.name);
     for (const pullTool of [...PULL_TOOLS, 'semantic_lookup']) {
       expect(names, `worker should hide ${pullTool}`).not.toContain(pullTool);
     }
     expect(names).toContain('read');
-    const search = tools.find((tool) => tool.name === 'tool_search');
-    const describeTool = tools.find((tool) => tool.name === 'tool_describe');
-    expect((await search?.execute({ query: 'select:relationship_scan' }))?.content).not.toContain('<function>');
-    expect((await describeTool?.execute({ name: 'relationship_scan' }))?.content).not.toContain('<function>');
+    expect(await runToolText(worker, 'tool_search', { query: 'select:relationship_scan' })).not.toContain('<function>');
+    expect(await runToolText(worker, 'tool_describe', { name: 'relationship_scan' })).not.toContain('<function>');
   });
 });
 

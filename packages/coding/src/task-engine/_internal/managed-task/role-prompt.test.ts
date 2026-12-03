@@ -827,7 +827,7 @@ describe('F270 — explicit Workflow activation policy', () => {
     );
 
     expect(routed.plan.decision.primaryTask).toBe('bugfix');
-    expect(routed.applied).not.toBe(true);
+    expect(routed.plan.decision.routingNotes ?? []).not.toContainEqual(expect.stringContaining('Diff-driven review surface'));
   });
 
   it.each([

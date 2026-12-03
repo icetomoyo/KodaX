@@ -267,6 +267,7 @@ describe('FEATURE_254 portable bridge dispatch', () => {
       });
 
       const result = processed.toolResults[0]?.content ?? '';
+      if (typeof result !== 'string') throw new Error('Expected a text tool result.');
       expect((result.match(/Full output saved to:/g) ?? [])).toHaveLength(1);
       expect(await fs.readdir(tempDir)).toHaveLength(1);
     } finally {

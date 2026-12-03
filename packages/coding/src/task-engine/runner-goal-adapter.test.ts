@@ -99,6 +99,7 @@ describe('buildRunnerGoalAdapter — goal runtime wrap', () => {
 
   function activeGoal(): NonNullable<GoalState> {
     return {
+      version: 1,
       id: 'g1',
       objective: 'finish the work',
       status: 'active',
@@ -107,7 +108,6 @@ describe('buildRunnerGoalAdapter — goal runtime wrap', () => {
       tokensUsed: 0,
       tokenBudget: null,
       timeUsedSeconds: 0,
-      budgetLimited: false,
       blockerTurnCount: 0,
       lastBlockerKind: null,
     };

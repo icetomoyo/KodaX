@@ -11,7 +11,7 @@ import {
   toolLspIncomingCalls,
   toolLspOutgoingCalls,
 } from './lsp-navigation.js';
-import { getBuiltinToolDefinition } from './registry.js';
+import { getRegisteredToolDefinition } from './registry.js';
 
 function ctx(lspService?: unknown): KodaXToolExecutionContext {
   return { backups: new Map(), executionCwd: '/proj', lspService } as unknown as KodaXToolExecutionContext;
@@ -104,7 +104,7 @@ describe('lsp navigation tools', () => {
       'lsp_incoming_calls',
       'lsp_outgoing_calls',
     ]) {
-      const def = getBuiltinToolDefinition(name);
+      const def = getRegisteredToolDefinition(name);
       expect(def, name).toBeDefined();
       expect(def?.sideEffect).toBe('readonly');
     }

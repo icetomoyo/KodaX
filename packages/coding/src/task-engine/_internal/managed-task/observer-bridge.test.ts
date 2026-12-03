@@ -5,7 +5,7 @@ import {
   vi,
 } from 'vitest';
 
-import type { KodaXEvents, KodaXManagedTaskStatus, KodaXTaskRole } from '../../../types.js';
+import type { KodaXEvents, KodaXManagedTaskStatusEvent, KodaXTaskRole } from '../../../types.js';
 import type { ManagedTaskBudgetController } from './budget.js';
 import { buildObserverBridge, NULL_OBSERVER } from './observer-bridge.js';
 
@@ -16,7 +16,7 @@ import { buildObserverBridge, NULL_OBSERVER } from './observer-bridge.js';
  * including the optional `checkpointWriter`.
  */
 function makeBridgeHarness() {
-  const statuses: KodaXManagedTaskStatus[] = [];
+  const statuses: KodaXManagedTaskStatusEvent[] = [];
   const events: KodaXEvents = {
     onManagedTaskStatus: (s) => {
       statuses.push(s);

@@ -931,7 +931,7 @@ describe('KodaXExtensionRuntime', () => {
         api.hook('todo:before-create', (context) => {
           globalThis.__kodaxTodoHookCalls = globalThis.__kodaxTodoHookCalls ?? [];
           globalThis.__kodaxTodoHookCalls.push({ hook: 'todo:before-create', payload: context });
-          if (String(context.seed.content).includes('forbidden')) {
+          if (String(context.seed.subject).includes('forbidden')) {
             return 'extension policy: forbidden content';
           }
         });
@@ -943,10 +943,10 @@ describe('KodaXExtensionRuntime', () => {
     await runtime.loadExtension(extensionPath);
 
     const blocked = await runActiveExtensionHook('todo:before-create', {
-      seed: { content: 'do the forbidden thing' },
+      seed: { subject: 'do the forbidden thing' },
     });
     const allowed = await runActiveExtensionHook('todo:before-create', {
-      seed: { content: 'do the allowed thing' },
+      seed: { subject: 'do the allowed thing' },
     });
 
     expect(blocked).toBe('extension policy: forbidden content');
@@ -971,7 +971,7 @@ describe('KodaXExtensionRuntime', () => {
 
     const result = await runActiveExtensionHook('todo:before-complete', {
       id: 'todo_1',
-      item: { id: 'todo_1', content: 'X', status: 'in_progress' },
+      item: { id: 'todo_1', subject: 'X', status: 'in_progress' },
     });
     expect(result).toBe(false);
 
@@ -993,12 +993,12 @@ describe('KodaXExtensionRuntime', () => {
     await runtime.loadExtension(extensionPath);
 
     await expect(
-      runActiveExtensionHook('todo:before-create', { seed: { content: 'X' } }),
+      runActiveExtensionHook('todo:before-create', { seed: { subject: 'X' } }),
     ).resolves.toBeUndefined();
     await expect(
       runActiveExtensionHook('todo:before-complete', {
         id: 'todo_1',
-        item: { id: 'todo_1', content: 'X', status: 'in_progress' },
+        item: { id: 'todo_1', subject: 'X', status: 'in_progress' },
       }),
     ).resolves.toBeUndefined();
 
@@ -1026,12 +1026,12 @@ describe('KodaXExtensionRuntime', () => {
     // Both throwing hooks must resolve to undefined (allow), NOT propagate
     // the error. Only the `tool:before` policy hook fails closed.
     await expect(
-      runActiveExtensionHook('todo:before-create', { seed: { content: 'X' } }),
+      runActiveExtensionHook('todo:before-create', { seed: { subject: 'X' } }),
     ).resolves.toBeUndefined();
     await expect(
       runActiveExtensionHook('todo:before-complete', {
         id: 'todo_1',
-        item: { id: 'todo_1', content: 'X', status: 'in_progress' },
+        item: { id: 'todo_1', subject: 'X', status: 'in_progress' },
       }),
     ).resolves.toBeUndefined();
 
@@ -1328,7 +1328,7 @@ describe('KodaXExtensionRuntime — tool:before is a fail-closed policy hook', (
   it('keeps other hooks fail-open', async () => {
     const runtime = createExtensionRuntime();
     runtime.registerHook('todo:before-create', () => { throw new Error('extension bug'); }, source('todo-ext'));
-    await expect(runtime.runHook('todo:before-create', { seed: { content: 'X' } })).resolves.toBeUndefined();
+    await expect(runtime.runHook('todo:before-create', { seed: { subject: 'X' } })).resolves.toBeUndefined();
     await runtime.dispose();
   });
 });

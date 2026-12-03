@@ -69,15 +69,6 @@ const okStream = (out: string): KodaXStreamResult => ({
   stopReason: 'end_turn',
 });
 
-const errStream = (msg: string): KodaXStreamResult => ({
-  textBlocks: [],
-  toolBlocks: [],
-  thinkingBlocks: [],
-  usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-  stopReason: 'error',
-  error: { message: msg },
-});
-
 const timeoutStream = (): KodaXStreamResult => ({
   textBlocks: [],
   toolBlocks: [],

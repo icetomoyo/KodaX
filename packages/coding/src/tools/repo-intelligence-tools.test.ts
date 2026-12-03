@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Runner } from '@kodax-ai/agent';
+import { isRunnableTool, Runner } from '@kodax-ai/agent';
 import { getToolExecutionOverride } from '../agent-runtime/permission-gate.js';
 import { buildRunnerAgentChain } from '../task-engine/runner-driven.js';
 import { registerTool } from './registry.js';
@@ -449,8 +449,11 @@ describe('repo intelligence tool surfaces', () => {
     });
     try {
       const agent = buildRunnerAgentChain(ctx).worker;
-      const execute = async (name: string, input: Record<string, unknown>) => agent.tools!.find(tool => tool.name === name)!
-        .execute(input, { agent, toolCallId: name });
+      const execute = async (name: string, input: Record<string, unknown>) => {
+        const tool = agent.tools?.find(candidate => candidate.name === name);
+        if (!tool || !isRunnableTool(tool)) throw new Error(`Missing runnable tool ${name}`);
+        return tool.execute(input, { agent, toolCallId: name });
+      };
       const catalog = await execute('tool_search', { query: 'select:module_context,symbol_context,process_context,impact_estimate' });
       for (const name of ['module_context', 'symbol_context', 'process_context', 'impact_estimate']) {
         expect(String(catalog.content)).toContain(`"name":"${name}"`);

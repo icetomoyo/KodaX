@@ -2952,7 +2952,7 @@ describe('AutoModeToolGuardrail — classifier verdicts', () => {
 
     const verdict = await g.beforeTool!(callBash('node scripts/task.js'), ctx());
 
-    expect(verdict.action).toBe('block');
+    if (verdict.action !== 'block') throw new Error(`Expected a block verdict, got ${verdict.action}.`);
     expect(verdict.reason).toContain('Command writes outside the workspace');
     expect(askUser).not.toHaveBeenCalled();
   });
@@ -2967,7 +2967,7 @@ describe('AutoModeToolGuardrail — classifier verdicts', () => {
 
     const verdict = await g.beforeTool!(callBash('node scripts/task.js'), ctx());
 
-    expect(verdict).toMatchObject({ action: 'block' });
+    if (verdict.action !== 'block') throw new Error(`Expected a block verdict, got ${verdict.action}.`);
     expect(verdict.reason).toContain(`${longReason.slice(0, 499)}…`);
     expect(askUser).not.toHaveBeenCalled();
   });

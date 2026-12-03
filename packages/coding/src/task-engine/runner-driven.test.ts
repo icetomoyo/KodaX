@@ -51,7 +51,7 @@ import {
   createTodoDriftReminderState,
   observeTodoDriftAfterToolResult,
 } from './todo-drift-reminder.js';
-import type { AgentTurnExecutor, RunnableTool } from '@kodax-ai/agent';
+import { isRunnableTool, type AgentTurnExecutor, type RunnableTool, type ToolGuardrail } from '@kodax-ai/agent';
 import type {
   KodaXEphemeralSuffix,
   KodaXMessage,
@@ -3504,16 +3504,17 @@ describe('runManagedTaskViaRunner — end-to-end', () => {
   it('runs configured guardrails before permission and execution on the managed path', async () => {
     const order: string[] = [];
     let turn = 0;
+    const managedOrder: ToolGuardrail = {
+      kind: 'tool',
+      name: 'managed-order',
+      beforeTool: async () => {
+        order.push('guardrail');
+        return { action: 'allow' };
+      },
+    };
     const options: KodaXOptions = {
       ...makeOptions(),
-      guardrails: [{
-        kind: 'tool',
-        name: 'managed-order',
-        beforeTool: async () => {
-          order.push('guardrail');
-          return { action: 'allow' as const };
-        },
-      }],
+      guardrails: [managedOrder],
       events: {
         beforeToolExecute: async () => {
           order.push('permission');
@@ -3881,7 +3882,7 @@ describe('runManagedTaskViaRunner — end-to-end', () => {
         actorControl: controller.bind('/root'),
       },
     };
-    const transcripts: readonly KodaXMessage[][] = [];
+    const transcripts: KodaXMessage[][] = [];
     let callCount = 0;
     getMessageQueue().enqueue({
       agentId: queueAgentId,
@@ -4695,7 +4696,7 @@ stub
 
     function findTodoUpdate(chain: ReturnType<typeof buildRunnerAgentChain>): RunnableTool {
       const tool = chain.worker.tools?.find((t) => t.name === 'todo_update');
-      if (!tool) throw new Error('todo_update tool not on worker');
+      if (!tool || !isRunnableTool(tool)) throw new Error('todo_update tool not on worker');
       return tool;
     }
 
@@ -4787,11 +4788,8 @@ stub
       );
       todoStore.init([{ id: 't1', subject: 'Build', evaluator: 'build' }]);
       const tool = chain.worker.tools?.find((t) => t.name === 'todo_update');
-      if (!tool) throw new Error('todo_update tool missing');
-      await tool.execute(
-        { id: 't1', status: 'completed' },
-        { agent: { name: 'worker' } as unknown as import('@kodax-ai/agent').Agent },
-      );
+      if (!tool || !isRunnableTool(tool)) throw new Error('todo_update tool missing');
+      await tool.execute({ id: 't1', status: 'completed' }, { agent: chain.worker });
       expect(calls).toHaveLength(0);
     });
   });

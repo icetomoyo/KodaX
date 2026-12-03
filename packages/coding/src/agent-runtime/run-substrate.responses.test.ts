@@ -19,7 +19,7 @@ it('coding loop retains native order and executes a completed Responses tool exa
     apiKeyEnv: 'SUBSTRATE_RESPONSES_KEY', baseUrl: 'https://substrate.test/v1', maxOutputTokens: 2048 }]);
   const executed = vi.fn(async () => 'fixture content');
   const result = await runSubstrate({ provider: 'substrate-responses', maxIter: 2, reasoningMode: 'off',
-    context: { systemPromptOverride: 'sys', preflightMode: 'off' }, events: { beforeToolExecute: executed } }, 'Read the fixture.');
+    context: { systemPromptOverride: 'sys' }, events: { beforeToolExecute: executed } }, 'Read the fixture.');
   expect(result.success).toBe(true);
   expect(executed).toHaveBeenCalledTimes(1);
   expect(requests).toHaveLength(2);

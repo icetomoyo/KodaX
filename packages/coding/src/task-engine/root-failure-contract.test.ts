@@ -129,7 +129,7 @@ describe('root Run failure contract', { timeout: 60_000 }, () => {
 
   it('the task runner reports the real cause as the worker error', async () => {
     const runner = createKodaXTaskRunner({ baseOptions: baseOptions() });
-    const outcome = await runner({ id: 'task-1', title: 'Task', description: 'Use the missing model.' }, {
+    const outcome = await runner({ id: 'task-1', title: 'Task', prompt: 'Use the missing model.' }, {
       runId: 'run-1', workspaceDir: directory, taskDir: directory, dependencyResults: [],
       emit: async () => undefined,
     } as unknown as Parameters<typeof runner>[1]);
