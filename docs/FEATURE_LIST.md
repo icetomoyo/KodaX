@@ -20,14 +20,14 @@
 | Current Artifact SDK additions | Unified visual evidence SDK and format backends released in `v0.7.97-alpha.5`: nine public operations, PDF/image/SVG/DOCX evidence, local HTML/SMIL capture and same-Host PNG reads; [support and limits](ARTIFACT_SDK.md) |
 | Current development | `v0.7.97-rc.7` permission tiers — text tool writes to KodaX state are refused (Memory, live Host state), need the user one call at a time (credentials, `config.json`, Exec Policy, `extensions/`, `integrations/`, project `.kodax/`) or stay open (ADR-091); Full Access asks before shell commands nobody can undo and the model is told so (ADR-092); Edits and Plan permission decisions authorize the exact text write they admit, and `~` and temp aliases resolve once for the permission check and the file tools; A2A serving never holds Host startup (Issue 457, ADR-093); the Windows sandbox launch probe runs from the shell's folder (Issue 456) |
 | Visual harness implementation | P3/P4/P5/P6 implemented within declared scope and released in `v0.7.97-beta.5` through the next-dev integration; [final ID/receipt contract delivery](designs/visual-harness-id-contract-delivery-2026-10-30.md). P7 task-value evaluation concluded **mixed; net task-quality/token value unproven**, against optimized pre-visual 1826cc22; [final review and limits](designs/visual-harness-current-version-closure-2026-10-30.md). The 2026-10-29 plan's "not executed" state and old r3 single-response results are historical, not the current outcome. Historical default suite 18,094 passed / 0 failed; earlier failures and unlocated causes remain recorded; [mainline integration acceptance](designs/next-dev-integration-execution-2026-11-09.md). No new feature ID/version assigned |
-| Roadmap updated | `2026-11-30` — rc.7 prepared on top of the npm-published rc.6 with KodaX state write tiers (ADR-091), the Full Access ask before commands nobody can undo (ADR-092), Edits and Plan text write receipts and one-time tool path alias resolution, the supervised A2A serving that never holds Host startup (Issue 457, ADR-093), the Windows sandbox launch-probe repair (Issue 456) and 8.3 short-name TEMP paths; rc.6 published with the model-turn work budget, size-based image estimates, per-request oversized-frame errors and hashed Script call records; FEATURE_300 remains Planned; `2026-12-01` — rc.3 to rc.7 merged into `KodaX-next-dev`, which carries the unreleased SDK v2 work (FEATURE_312–316, 318), FEATURE_307 side chat and FEATURE_308 note memory; `2026-12-01` — ADR-094 sets the end state of the SDK v2 refactor (the Host is a library, the daemon is one of its shells): FEATURE_321 and FEATURE_322 registered, FEATURE_314 extended from the v1 wire to the v1 layer; `2026-12-02` — FEATURE_323 (Session wake, background notifications, Monitor, schedules, cross-Session messages) registered to start after FEATURE_314; it absorbs FEATURE_279 |
+| Roadmap updated | `2026-11-30` — rc.7 prepared on top of the npm-published rc.6 with KodaX state write tiers (ADR-091), the Full Access ask before commands nobody can undo (ADR-092), Edits and Plan text write receipts and one-time tool path alias resolution, the supervised A2A serving that never holds Host startup (Issue 457, ADR-093), the Windows sandbox launch-probe repair (Issue 456) and 8.3 short-name TEMP paths; rc.6 published with the model-turn work budget, size-based image estimates, per-request oversized-frame errors and hashed Script call records; FEATURE_300 remains Planned; `2026-12-01` — rc.3 to rc.7 merged into `KodaX-next-dev`, which carries the unreleased SDK v2 work (FEATURE_312–316, 318), FEATURE_307 side chat and FEATURE_308 note memory; `2026-12-01` — ADR-094 sets the end state of the SDK v2 refactor (the Host is a library, the daemon is one of its shells): FEATURE_321 and FEATURE_322 registered, FEATURE_314 extended from the v1 wire to the v1 layer; `2026-12-02` — FEATURE_323 (Session wake, background notifications, Monitor, schedules, cross-Session messages) registered to start after FEATURE_314; it absorbs FEATURE_279; `2026-12-03` — FEATURE_324 (TUI v2 interface on the v2 Host) registered in `v0.7.100` |
 | Artifact SDK | `2026-10-15` — complete preparation/evidence-read SDK and existing Host bridge shipped in `v0.7.97-alpha.5`; PDF/image/SVG, candidate DOCX, local HTML/SMIL backends; bundle acceptance requires prepared Chromium; [actual contract/support](ARTIFACT_SDK.md), [design](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) |
-| Total tracked features | `107` |
+| Total tracked features | `108` |
 | InProgress | `2` |
-| Planned | `26` |
+| Planned | `27` |
 | Completed | `72` |
 | Reviewed out of active roadmap | `7` (`108, 231, 232, 235, 238, 244`; `279` absorbed into `323`) |
-| Tracked feature IDs | `007, 030, 093, 105, 108, 113, 139, 174, 211, 221, 224, 225, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323` |
+| Tracked feature IDs | `007, 030, 093, 105, 108, 113, 139, 174, 211, 221, 224, 225, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324` |
 | Archive cutoff | Shipped / canceled / absorbed / shelved items through `v0.7.49` are archived. |
 
 ### 一览表
@@ -38,7 +38,7 @@
 | InProgress | 2 | `298, 225` | `298`: cross-platform/manual release verification pending. `225` remains the bounded cleanup. |
 | Planned, SDK v2 | 6 | `312, 313, 316, 319, 321, 323` | `312`, `313`, `316`, `321` and `323` are implemented on `KodaX-next-dev`, unreleased; they ship with the SDK v2 work. `319` starts after the v2 protocol work settles. `321` (Host library with memory and stdio transports, ADR-094) ships in the release that ships protocol v2, by owner decision 2026-12-01, so that release waits for it; design in [v0.7.100](features/v0.7.100.md). `313`, including its stall limit, is built wholly on `KodaX-next-dev`; mainline adds nothing. `323` (Session wake: one Host wake entry for background shells, child Agents, Monitor, schedules and cross-Session messages; absorbs `279`) ships in the same release by owner decision 2026-12-02; spec and tickets in [v0.7.100](features/v0.7.100.md#feature_323-session-wake-background-notifications-monitor-schedules-and-cross-session-messages). |
 | Planned, 0.7.99 | 1 | `300` | Consolidate ordinary Git execution in coding; preserve specialized executors and share only the macOS platform check across layers. |
-| Planned, 0.7.100 | 1 | `314` | Remove Host protocol v1 as a layer (or in `v0.8.0` if that comes first); v2 handlers move onto the engine domain by domain and the launcher moves to v2 first. `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build. Design: [v0.7.100](features/v0.7.100.md), ADR-094. |
+| Planned, 0.7.100 | 2 | `314, 324` | `314`: remove Host protocol v1 as a layer (or in `v0.8.0` if that comes first); v2 handlers move onto the engine domain by domain and the launcher moves to v2 first. `src/host-protocol-v1-removal.test.ts` fails from the first 0.7.100 build. Design: [v0.7.100](features/v0.7.100.md), ADR-094. `324`: TUI v2 interface; spec written 2026-12-03, tickets approved 2026-12-03 (U01–U19). |
 | Planned, after v1 removal | 1 | `322` | Host package and engine file split; starts when v1 is deleted and `KodaX-next-dev` has merged into mainline. |
 | Planned, on demand | 1 | `315` | AG-UI adapter in front of the v2 Host; starts when a real AG-UI client needs it. |
 | Planned, 0.8.x | 10 | `278, 282, 283, 285, 280, 309, 287, 288, 265, 105` | `v0.8.10` -> `v0.8.11` -> `v0.8.13` -> `v0.8.14` -> `v0.8.15` -> `v0.8.20` -> `v0.8.25` |
@@ -95,7 +95,7 @@
 | `v0.7.97` | `1` |
 | `v0.7.98` | `0` |
 | `v0.7.99` | `1` |
-| `v0.7.100` | `1` |
+| `v0.7.100` | `2` |
 | `v0.7.105` | `0` |
 | `v0.8.10` | `4` |
 | `v0.8.11` | `2` |
@@ -2738,6 +2738,7 @@ fixed GitHub binary archive sidecar omission before tagging.
 | `315` | AG-UI Adapter for the v2 Host | SDK / Host Protocol | Medium | On demand | [Addition](#2026-11-23-feature_315-addition) — Planned; waits for a real AG-UI client |
 | `316` | Prompt Cache Warming | LLM Cost / Runtime | High | SDK v2 | [Addition](#2026-11-23-feature_316-addition) — Implemented on `KodaX-next-dev` 2026-11-23, unreleased |
 | `323` | Session Wake, Background Notifications, Monitor, Schedules and Cross-Session Messages | SDK / Host + Agent Collaboration | High | SDK v2 | [v0.7.100](features/v0.7.100.md#feature_323-session-wake-background-notifications-monitor-schedules-and-cross-session-messages) and [Addition](#2026-12-02-feature_323-addition) — Implemented on `KodaX-next-dev` 2026-12-03, unreleased, manual checklist pending; ships with protocol v2 (owner decision 2026-12-02); absorbs FEATURE_279 |
+| `324` | TUI v2 Interface | REPL / TUI + SDK / Host Protocol | High | `v0.7.100` | [v0.7.100](features/v0.7.100.md#feature_324-tui-v2-interface) and [Addition](#2026-12-03-feature_324-addition) — Planned; spec written 2026-12-03, tickets approved 2026-12-03 (U01–U19) |
 | `319` | MCP Tool Call Progress | MCP / Host Protocol | Medium | After SDK v2 | [Addition](#2026-11-25-feature_319-addition) — Planned; starts after the v2 protocol work on `KodaX-next-dev` settles |
 | `300` | Git Execution Consolidation with Shared macOS Preflight | Refactor | Medium | `v0.7.99` | [v0.7.99](features/v0.7.99.md#feature_300-git-execution-consolidation-with-shared-macos-preflight) — Planned; design only |
 | `287` | Advisor Mode Virtual Provider | Enhancement / LLM Provider + Session Quality | High | `v0.8.13` | [v0.8.13](features/v0.8.13.md#feature_287-advisor-mode-virtual-provider) |
@@ -2861,6 +2862,36 @@ fixed GitHub binary archive sidecar omission before tagging.
   (`reserve_pending_work_turn`); pi's `sendCustomMessage(msg, {triggerTurn,
   deliverAs})` holds a message that arrives between a tool call and its
   result.
+
+## 2026-12-03 FEATURE_324 Addition
+
+- Status: Planned for `v0.7.100` (owner decision 2026-12-03). P1–P4 of the
+  plan are ticket groups of this one feature; no switch between the old and
+  the new interface. Spec, the owner's decisions and tickets:
+  [v0.7.100](features/v0.7.100.md#feature_324-tui-v2-interface).
+- Goal: the interactive REPL matches the product's TUI v2 design — span
+  rows with markdown, folded tool runs (Explored / Edited / Ran), thought
+  duration, an ask card that replaces the input, a top bar instead of the
+  status bar, a task panel (todos, child Agents, background shells), a
+  session list for the whole project, terminal title and notifications —
+  and every action is reachable by keyboard.
+- Data boundary: the REPL is already a v2 Host client (`connectReplHost`,
+  `src/repl-host/`). New TUI data comes from new `InkClientPlane` port
+  methods implemented with v2; missing data is added to the v2 contract,
+  never to the v1 adapter that FEATURE_314 T15 deletes.
+- v2 additions it brings: item `endedAt`, Session `titleSource` and
+  `lastRun.summary`, `session.rename`, session view `suggestion`,
+  `backgroundShells` status / exit code / end time, and an actor target for
+  `view.subscribe`. Titles and next-step suggestions are generated by the
+  Host, so Space and Web clients get them too.
+- Defects found while comparing (raw ask JSON, absolute tool paths, todos
+  cleared at turn end, status bar overflow) are not patched separately on
+  mainline (owner, 2026-12-03: no data loss, use not blocked); the tickets
+  fix them and acceptance checks each one is gone.
+- Peers checked for titles, suggestions, terminal title, notifications,
+  background shells and colours: Claude Code (docs and CHANGELOG), codex,
+  pi, opencode, ZCode and grok-build (source). Local research notes:
+  `docs/research/2026-12-03-tui-v2-plan.md` (not tracked).
 
 ## 2026-12-01 FEATURE_322 Addition
 
