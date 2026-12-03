@@ -117,8 +117,14 @@ await runKodaX({
 - Child agents, Skills and workflow agents get the same callback.
 - An extension `tool:before` hook can ask for approval. The ask goes to
   `events.requestToolApproval`. Without that callback, the call is blocked.
-- `context.resolveShellPermissionMode` only describes the mode to the model.
-  It approves nothing.
+- `context.resolveShellPermissionMode` is the mode the run executes in, not
+  only what the model is told. In Plan, writes reach only the plan file and
+  the system temp folder. Only Full Access lets the file tools write `.git`
+  metadata.
+- In Full Access, `bash` leaves the sandbox only when
+  `context.authorizeShellHostExecution` allows the command. Without that
+  callback, the command is blocked.
+- The mode approves no call by itself. Your callback still decides each one.
 - Guardrails in `options.guardrails`, such as one from
   `createAutoModeToolGuardrail`, only restrict. A call must still pass your
   approval callback.
@@ -196,7 +202,9 @@ The prompt spec has these rules:
 `id`, `title`, `summary` and `body`. A topic with a KodaX topic's id replaces
 it. `baseTopics: []` drops all KodaX topics. To limit the tools the model sees, set `context.excludeTools` or
 `context.toolVisibilityPolicy`. The policy gets `{ name, sideEffect,
-planModeAllowed }` and returns `true` to show the tool.
+planModeAllowed }` and returns `true` to show the tool. When your app has its
+own agents, scheduled work or memory, [Platform backends](host-platform.md#set-limits-with-a-session-policy)
+lists the KodaX tools to exclude.
 
 ## Models and providers
 

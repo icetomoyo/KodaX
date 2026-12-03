@@ -114,6 +114,42 @@ const kodax = await createKodaXHost({ home, extensions: [(api) => {
 - 每个函数的形状和扩展文件的默认导出一样。它们在 home 自己的扩展之后运行，`extension.reload` 后依然保留。其中一个抛错，`createKodaXHost` 就失败。
 - `spawnKodaXHostClient` 和其他 Host 只接受放在 home 里的扩展文件。
 
+**你自己的工具。** 同样的函数可以用 `api.registerTool` 添加工具。工具在你的进程里运行，每个 Session 的 Run 都能用：
+
+```ts
+api.registerTool({
+  name: 'lookup_order',
+  description: 'Finds an order by its id.',
+  input_schema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  sideEffect: 'readonly',
+  toClassifierInput: (input) => `lookup_order ${JSON.stringify(input)}`,
+  handler: async (input) => orders.describe(String(input.id)),
+});
+```
+
+- `handler` 返回模型读到的文字。
+- `sideEffect` 说明工具会改变什么。Plan 模式只运行 `readonly` 工具。其他工具的调用和 KodaX 自带工具一样要经过审批。
+- `toClassifierInput` 是一行简短说明，告诉 Auto 模式的审查器这次调用做什么。不要放文件内容和密钥。
+- 和 KodaX 工具同名的工具会取代它。
+- 不在你进程里的后端改用 [`host_tool` 租约](host-platform.zh-CN.md#出借工具)出借工具。
+
+#### 从 `runKodaX` 换到自己的 Host
+
+| 用 `runKodaX` 时 | 用自己的 Host 时 |
+|---|---|
+| `events.beforeToolExecute` | 上面的 `tool:before` 钩子 |
+| `context.assertReadablePath` | 没有等价物。`tool:before` 看到的是调用的输入和 `executionCwd`，不是工具打开的每个文件：请检查 `path` 和 `glob` 的 `pattern`，并对 `bash` 发起询问。 |
+| 扩展运行时的 `registerTool` | 上面的 `api.registerTool` |
+| `context.excludeTools` | Session 的 `policy.tools`，列的是留下的工具。见[去掉哪些](host-platform.zh-CN.md#用-session-策略设上限)。 |
+| `context.prompt` | Session 的 `policy.prompt`，`kodaxGuidance` 和 `context` 含义相同 |
+| `context.resolveShellPermissionMode` | `session.settings.update` 的 `permissionMode` |
+| `context.shellExecution` | `session.settings.update` 的 `shellExecution` |
+| `runWithProviderCredential` | `provider.key.set`，或者用[凭证租约](host-platform.zh-CN.md#出借凭证)把密钥留在你的应用里 |
+| `verifyProviderCredential` | 还没有对应方法 |
+| `options.compaction` | 压缩自动进行。`session.settings.update` 的 `compactionTriggerPercent` 和 `compactionTriggerTokens` 决定何时开始；`session.compact` 立即压缩。 |
+| 结果里的 `usage` | `stats.get`、`stats.requests` 和 `stats.tools` |
+| `session.storage` | Host 把每个 Session 都存在自己的 home 里 |
+
 进程里的 Host 和进程的其余部分共享下面这些，而且这种共享不会去掉：
 
 - **数据根。** Host 运行期间，它就是整个进程的数据根：你进程里其他 KodaX 库调用读写的也是 Host 的 home。
@@ -309,6 +345,105 @@ await host.call('session.settings.update', {
 - 被锁定的设置会以 `forbidden`（reason 为 `locked`）拒绝。
 - `provider.list` 和 `provider.reasoning.efforts` 用来填充模型和推理强度的选择器。
 - `patch.shellExecution` 只有 `owner` 能发，设置这个 Session 的命令用什么 shell 和环境，和[进程内](in-process.zh-CN.md#shell-执行)的 `context.shellExecution` 一样。`environment.inherit: 'none'` 只给命令留下操作系统需要的变量，`denyPatterns` 按名字去掉变量，比如你的应用放在环境里的密钥。
+
+## 对话的更多能力
+
+### 重试、编辑和分支
+
+Session 的对话是一棵树。`session.lineage.get` 读取它，最旧的条目在前；`activeEntryId` 是下一个 Run 接着往下走的位置。下面三个命令移动对话，Session 运行时都会以 `conflict` 失败。
+
+| 你想 | 调用 | 其余部分会怎样 |
+|---|---|---|
+| 在新 Session 里重试或编辑一条消息 | 带 `turn` 和 `before: true` 调 `session.fork`，再对新 Session 调 `input.submit` | 源 Session 保持原样。 |
+| 原地重试或编辑 | `session.rewind` 回到它之前的那一轮，再 `input.submit` | 之后的轮次离开对话。 |
+| 回到另一条分支 | `session.branch.select` | 离开的分支仍留在树里。 |
+
+`turn` 来自 `history.resolveTurn`：
+
+```ts
+// 在新 Session 里编辑用户消息 `itemId`。
+const { turn } = await host.call('history.resolveTurn', { sessionId, turn: { kind: 'item', itemId } });
+if (turn) {
+  const { session: copy } = await host.call('session.fork', {
+    requestId: createRequestId(), sessionId, turn: turn.ref, before: true,
+  });
+  await host.call('input.submit', { requestId: createRequestId(), sessionId: copy.id, text: editedText });
+}
+```
+
+- `turn.kind` 是 `latest`、`previous`、`index`（从最旧的一轮数起，最旧的是 0）或 `item`（视图或历史条目所在的那一轮）。没有匹配的轮次时，返回 `unavailable` 而不是 `turn`。
+- `ref` 代表你读到的那份对话。如果对话之后变了，命令以 `resync_required` 失败；重新解析这一轮。
+- 想原地重试最新的回答：解析 `{ kind: 'previous' }`，rewind 到它，再提交一次那个问题。只有一轮的 Session 没有上一轮；改用 `before: true` fork 它。
+- `session.rewind` 和 `session.branch.select` 也接受树里的 `entry`，同时带上你读到的 `activeEntryId` 作 `ifActiveEntryId`。对话已经往前走了时，它们以 `resync_required` 失败。
+- `session.branch.select` 带 `summarize: true` 时，会在目标条目之后放一段离开的分支的摘要，让模型知道试过什么。
+- `session.lineage.label` 给条目起名字。名字可以代替条目的 id。
+- 它们都不会撤销工具在磁盘上做的改动。
+- rewind 或切换分支之后，跟随的视图会带 `reset` 到达。
+
+`session.recover` 从这个 Session 的摘要新建一个 Session，摘要不调用模型生成。它用于无法继续的对话，比如 Run 以 `historyRejected` 失败的那种。
+
+### 旁聊
+
+`session.side.open` 返回一个 Session 的旁聊：一个独立的 Session，能读到目前为止的对话，但不会改动它。像对任何 Session 一样向它提交输入。再次请求会得到同一个旁聊；对话的每条分支、每个客户端身份各有一个。旁聊的 `session.sideChat` 指明它从哪个 Session 打开。
+
+### 目标
+
+目标让 Session 朝一个目的持续工作。目标处于 `active` 时，模型在达成目标之前停下的 Run 会继续。
+
+```ts
+await host.call('session.goal.create', {
+  requestId: createRequestId(), sessionId, objective: 'packages/api 的测试全部通过。', tokenBudget: 2_000_000,
+});
+```
+
+- 目标从下一个 Run 开始生效。创建目标需要 Session 已经有对话，并且没有在运行。
+- `status` 是 `active`、`paused`、`budget_limited`（用完了 `tokenBudget`）、`blocked`（模型报告了障碍，写在 `blocker` 里）或 `complete`。
+- 一个 Session 同时只有一个目标。Session 空闲时，`session.goal.pause`、`resume` 和 `clear` 改变它。`session.goal.get` 读取它，包括 `tokensUsed` 和 `timeUsedSeconds`。
+
+### 命令、Skill 和评审
+
+- `command.list` 列出人可以启动的命令：prompt 命令和扩展命令。`command.execute` 按名字运行一个，如同人输入 `/name args`。需要模型的命令会启动一个 Run 并返回它；Host 自己完成的命令返回 `success` 和 `message`。
+- `command.readPrompt` 返回 prompt 命令会发送的文本，你可以先展示它，或让人先编辑。
+- `skill.list` 和 `skill.get` 显示项目的 Skill。模型需要时会自己加载 Skill；以 `/name` 开头的输入会运行那个 Skill。
+- `review.start` 像 `/review` 一样评审 Session 所在项目的改动。`args` 选择比较什么，比如 `--staged` 或一个基准提交。
+- `run.startTool` 不经过模型，运行人点名的一个工具。工具同样经过权限检查，人的 `text` 成为他们在对话里的消息。
+- `session.notice.append` 添加一行人能看到、模型看不到的内容，比如你自己的命令打印的结果。
+
+REPL 自己的命令（比如 `/model`）不在 `command.list` 里。用本指南里的方法自己实现它们。
+
+### 工作流
+
+工作流是为一个任务运行多个 Agent 的脚本。
+
+- `workflow.start` 把它作为 Session 的一个 Run 启动。`name` 选择内置工作流（`parallel-investigation`、`scoped-review`）或保存的工作流。保存的工作流在项目的 `.kodax/workflows/`，以及 Host 配置目录（默认 `~/.kodax/`）下的 `workflows/`；两处同名时项目里的优先。`request` 则让 Host 按你的描述写一个脚本。
+- `workflow.list` 和 `workflow.get` 显示它们的状态。Session 视图的 `workflows` 列出这个 Session 启动的工作流。
+- `workflow.pause` 让工作流不再启动新的 Agent，正在运行的继续。`workflow.resume` 让它继续。`workflow.stop` 停止它。
+- 模型也可以用它的 `run_workflow` 工具启动工作流。
+
+## 人管理的设置
+
+这些属于设置平面：owner 和 `user` 连接能用，`service` 不能。Host 运维者可以锁定其中一部分；见[握手](#握手告诉你什么)。
+
+| 设置界面 | 方法 |
+|---|---|
+| 模型和推理强度 | `provider.list`（`configured` 表示 Host 能否调用它）、`provider.reasoning.efforts`，以及 `session.settings.update` 里的 `provider`、`model` 和 `effort`。`provider.reasoning.probe` 询问提供方某个模型接受哪些强度；每个强度花一次请求。 |
+| 提供方密钥 | `provider.key.get` 说明是否保存了密钥、来自哪里（`source`），从不返回密钥本身。`provider.key.set` 把密钥存进 Host 的 `auth.json`；`provider.key.remove` 删除它。Host 环境里的密钥优先。 |
+| 自定义提供方 | `provider.custom.list`、`upsert` 和 `remove`。字段见[自定义提供方](../configuration/custom-providers.zh-CN.md)。 |
+| MCP 服务器 | `mcp.server.list`（带每个服务器的状态）；`mcp.server.validate` 检查配置但不保存；`mcp.server.upsert` 和 `remove`。正在运行的服务器在 `mcp.server.reload` 之前沿用旧配置。`mcp.tool.list` 和 `mcp.tool.refresh` 显示它们的工具。 |
+| 配置 | `config.get` 返回保存的内容和实际生效的内容。`config.update` 修改它，带 `ifRevision`。别的东西改了文件之后，`config.reload` 重新读取。 |
+| 扩展 | `extension.list` 显示加载成功和失败的扩展。`extension.reload` 重新加载改动过的模块。 |
+| 保存的批准 | `permission.grant.list` 和 `permission.grant.revoke`。 |
+| 记忆 | `memory.*`；见[平台后端](host-platform.zh-CN.md#记忆)。 |
+
+`provider.reasoning.probe`、`mcp.server.reload` 和 `extension.reload` 从不重发；见 [`unknown_outcome`](#unknown_outcome)。
+
+## 用量和排查
+
+- `stats.get` 给出 Session 的请求、token 和工具调用总数。`stats.requests` 和 `stats.tools` 逐条列出。
+- 被截断的视图条目带 `textTotal`。`item.read` 分页读取它的全文、工具输入或保存下来的工具输出。
+- `internal` 错误带 `incidentId`。它指向 Host 日志里的条目；展示给人，方便求助时引用。
+- owner 能读 `host.logs`（Host 最新的日志条目）和 `session.diagnostics`（一个 Session 和它的 Run 的记录，可以附在求助请求里）。
+- `host.get` 说明这是哪个 Host、它的版本和它手上有多少工作。它的 `integrations` 会在某项配置不起作用时说明，比如 A2A；Host 照常运行。
 
 ## 可靠性
 

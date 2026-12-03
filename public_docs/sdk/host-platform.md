@@ -75,6 +75,25 @@ Limits nest. The Host's `server.tools` holds for every Run. A Session policy nar
 and a Run narrows the Session. Where two layers set the same limit, the lower one holds.
 Nothing a Session or a Run sends lifts `server.tools`.
 
+A Host of your own (`createKodaXHost`, `spawnKodaXHostClient` or `kodax host serve --stdio`)
+does not read `server.tools`. There, the Session policy is the only limit.
+
+**Take KodaX tools away.** `tools` lists the tools that stay, so build it from what the
+Session has. Read `tool.list` for a Session whose policy has no `tools`, drop the names
+you do not want, and send the rest with `session.policy.update`. Child agents get the
+same limit. A name the Host does not know matches nothing and fails nothing, so check
+the names against `tool.list`. The model reaches MCP tools through `mcp_search`,
+`mcp_describe` and `mcp_call`; keep them to keep MCP.
+
+When your app has its own version of one of these, take KodaX's away:
+
+| Your app has its own | KodaX tools |
+|---|---|
+| Agents and delegation | `spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `list_agents`, `interrupt_agent`, `agent_output`, `list_dispatchable_agents`, `run_workflow` |
+| Scheduled work | `schedule`, `schedules` |
+| Messages between Sessions | `list_sessions`, `send_session_message` |
+| Memory | `memory`, `memory_recall`, `memory_intent` |
+
 - `maxDurationMs` counts from when the Run starts working, time spent waiting for a
   person included. A Run that reaches it ends `interrupted` with the code `time_limit`.
 - A Run that used all its turns has `limitReached: true` in its outcome.

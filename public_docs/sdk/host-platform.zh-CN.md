@@ -58,6 +58,19 @@ const { session } = await host.call('session.create', {
 
 上限是一层套一层的。Host 的 `server.tools` 对每个 Run 都生效。Session 策略在它之内收窄，Run 又在 Session 之内收窄。两层设了同一项上限时，取较低的那个。Session 和 Run 发什么都放宽不了 `server.tools`。
 
+自己的 Host（`createKodaXHost`、`spawnKodaXHostClient` 或 `kodax host serve --stdio`）不读 `server.tools`，那里只有 Session 策略这一层上限。
+
+**去掉 KodaX 的工具。** `tools` 列的是留下的工具，所以要从 Session 已有的工具算出来：对一个策略里没有 `tools` 的 Session 调 `tool.list`，去掉不要的名字，把其余的用 `session.policy.update` 发出去。子 Agent 受同样的限制。Host 不认识的名字什么也不匹配，也不报错，所以要拿 `tool.list` 核对名字。模型通过 `mcp_search`、`mcp_describe` 和 `mcp_call` 使用 MCP 工具；要保留 MCP，就保留这三个。
+
+你的应用自己有下面某项时，去掉 KodaX 对应的工具：
+
+| 你的应用自己有 | KodaX 工具 |
+|---|---|
+| Agent 和任务委派 | `spawn_agent`、`send_message`、`followup_task`、`wait_agent`、`list_agents`、`interrupt_agent`、`agent_output`、`list_dispatchable_agents`、`run_workflow` |
+| 定时任务 | `schedule`、`schedules` |
+| Session 之间的消息 | `list_sessions`、`send_session_message` |
+| 记忆 | `memory`、`memory_recall`、`memory_intent` |
+
 - `maxDurationMs` 从 Run 开始工作时算起，等人回答的时间也算在内。到时的 Run 以 `interrupted` 结束，code 为 `time_limit`。
 - 用完全部轮次的 Run，结局里有 `limitReached: true`。
 - `service` 创建 Session 时不设 `interactions`，就是 `reject`。人创建的是 `wait`。

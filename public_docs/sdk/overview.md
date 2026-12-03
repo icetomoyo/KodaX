@@ -1,8 +1,10 @@
 # KodaX SDK overview
 
-This is the entry page for building on KodaX. It covers installing the
-package, choosing a package entry, where KodaX keeps its data, and what a
-Windows or Electron app must do. The other guides take it from there:
+This is the entry page for building on KodaX. Read it first: it shows the
+ways to use KodaX, everything KodaX already does for an agent app and where
+each part is explained, and how versions stay compatible. It also covers
+installing the package, where KodaX keeps its data, and what a Windows or
+Electron app must do. The other guides take it from there:
 
 | Guide | For you if you |
 |---|---|
@@ -14,6 +16,131 @@ Windows or Electron app must do. The other guides take it from there:
 
 To run a Host for other people, see [Run a KodaX Host](../deployment/host.md).
 To reach your own Host from a phone, see [Remote access](../deployment/remote-access.md).
+
+## Three ways to use KodaX
+
+**Talk to a shared Host.** A Host owns one person's settings, Sessions and
+memory, and runs their agents. Your app is a client: it submits input, answers
+approvals and questions, and shows what the Host reports. The CLI, the terminal
+UI and your app can all use the same `kodax host serve` at once. Use this for
+products that share the person's KodaX. See [Build a client of a Host](host-client.md)
+and [Platform backends](host-platform.md).
+
+**Run a Host of your own.** The same Host and the same v2 client, serving a
+data root that only your app uses. `createKodaXHost` from `/runtime` runs it in
+your process; `spawnKodaXHostClient` from `/client` runs it in a child process
+and talks to it over stdin and stdout. Use this when your app owns the agent
+and nobody else should reach its Sessions. See
+[A Host of your own](host-client.md#a-host-of-your-own).
+
+**Run agents directly in your process.** Call `runKodaX` and the other libraries directly.
+Your process owns the run, its Session file and its approvals. Use this for
+scripts, tests, servers that own their own agent loop, and agents built on
+the framework. See [Run KodaX in your process](in-process.md).
+
+A Host gives you more than `runKodaX` does: everything in the next section
+that has no entry under "In your process" exists only on a Host. An app that
+needs those should run a Host of its own rather than rebuild them.
+
+## What KodaX does for you
+
+Look for your need here before you build it. "On a Host" names the v2 methods
+and links the guide section that explains them; the
+[method reference](host-protocol-reference.md) has every param and result.
+"In your process" names what a `runKodaX` caller uses, and "—" means the
+guides do not offer it there.
+
+### Conversations
+
+| You need to | On a Host | In your process |
+|---|---|---|
+| Start, list, archive and delete conversations | `session.create`, `session.list`, `session.archive`, `session.delete` ([Sessions](host-client.md#sessions)) | `createSessionManager` ([Keep sessions on disk](in-process.md#keep-sessions-on-disk)) |
+| Show a conversation as it happens, to several screens at once | `view.subscribe` ([Follow the Session view](host-client.md#follow-the-session-view)) | `events.onTextDelta` and the other callbacks in `events` |
+| Send text and images, and more while a Run works | `input.submit`, `input.withdraw` ([Submit input](host-client.md#submit-input)) | The prompt of `runKodaX` |
+| Answer approvals and the model's questions | `interaction.list`, `interaction.respond` ([Answer interactions](host-client.md#answer-interactions)) | [`events.beforeToolExecute`](in-process.md#approve-tool-calls) |
+| Stop a Run | `run.stop` ([Stop a Run](host-client.md#stop-a-run)) | `options.abortSignal` |
+| Read and search earlier messages | `history.read`, `history.search` ([Read history](host-client.md#read-history)) | `loadSession`, `readFullTranscript` |
+| Retry or edit a message, go back to another branch | `history.resolveTurn`, `session.fork`, `session.rewind`, `session.branch.select` ([Retry, edit and branches](host-client.md#retry-edit-and-branches)) | `forkSession`, `rewindSession` |
+| Ask something on the side without changing the conversation | `session.side.open` ([Side chat](host-client.md#side-chat)) | — |
+| Keep the agent working until an objective is reached | `session.goal.*` ([Goals](host-client.md#goals)) | — |
+| Keep a long conversation within the context window | Automatic. `session.compact` compacts now. | [Automatic](in-process.md#context-compaction) |
+| Start over from a conversation that cannot go on | `session.recover` ([Retry, edit and branches](host-client.md#retry-edit-and-branches)) | — |
+
+### Models and keys
+
+| You need to | On a Host | In your process |
+|---|---|---|
+| Let a person pick the provider, model and effort | `provider.list`, `provider.reasoning.efforts`, `session.settings.update` ([Change settings](host-client.md#change-settings)) | [Models and providers](in-process.md#models-and-providers) |
+| Keep provider keys | `provider.key.set` ([Settings a person manages](host-client.md#settings-a-person-manages)), or a [credential lease](host-platform.md#lend-credentials) that keeps keys in your app | `runWithProviderCredential` from `/llm` |
+| Add a provider | `provider.custom.upsert`, with the fields in [Custom providers](../configuration/custom-providers.md) | `registerCustomProviders` from `/llm` |
+| Check that a key works | No method yet. A Run with a bad key fails. | `verifyProviderCredential` from `/llm` |
+
+### Tools and what they may do
+
+| You need to | On a Host | In your process |
+|---|---|---|
+| Approve, ask about or block each tool call | A [`tool:before` hook](host-client.md#a-host-of-your-own) | [`events.beforeToolExecute`](in-process.md#approve-tool-calls) |
+| Give the model your app's tools | `api.registerTool` in an extension, or a [`host_tool` lease](host-platform.md#lend-tools) from a backend | `registerTool` on an extension runtime |
+| Hide KodaX's own tools | The Session's `policy.tools` ([which tools](host-platform.md#set-limits-with-a-session-policy)) | `context.excludeTools` |
+| Fix limits no person can loosen: tools, budget, interactions | The Session's `policy` ([Set limits with a Session policy](host-platform.md#set-limits-with-a-session-policy)) | Your own `runKodaX` options |
+| Change the system prompt | [Customize the prompt](host-platform.md#customize-the-prompt) | [Shape the prompt](in-process.md#shape-the-prompt) |
+| Choose the shell and environment of commands | `shellExecution` in `session.settings.update`, owner only | [`context.shellExecution`](in-process.md#shell-execution) |
+| Run one tool a person names, without the model | `run.startTool` ([Commands, Skills and review](host-client.md#commands-skills-and-review)) | — |
+
+### Skills, commands, MCP, extensions and memory
+
+| You need to | On a Host | In your process |
+|---|---|---|
+| Find Skills and let the model use them | `skill.list`, `skill.get`. The model loads a Skill with its `skill` tool. | [Skills](in-process.md#skills) |
+| Offer slash commands and code review | `command.list`, `command.execute`, `review.start` ([Commands, Skills and review](host-client.md#commands-skills-and-review)) | — |
+| Add MCP servers and let the model find their tools | `mcp.server.*`, `mcp.tool.*`, or `mcpServers` on `session.create`. The model searches the tools when it needs them. ([Settings a person manages](host-client.md#settings-a-person-manages)) | [MCP servers](in-process.md#mcp-servers) |
+| Add hooks, tools and commands as code | Extensions, listed in the Host's [configuration files](../configuration/config-files.md); `extension.list`, `extension.reload` | An extension runtime |
+| Let the agent remember across Sessions | Automatic. `memory.*` shows and edits it ([Memory](host-platform.md#memory)). | — |
+
+### Agents, workflows and background work
+
+| You need to | On a Host | In your process |
+|---|---|---|
+| Run child agents | The model's `spawn_agent`. Your app uses `actor.*` ([Start child Agents](host-platform.md#start-child-agents)). | [Agents](in-process.md#agents) |
+| Run many agents on one task by a script | `workflow.*` ([Workflows](host-client.md#workflows)) | [Workflows](in-process.md#workflows) |
+| Run work later, or after a command in the background ends | [Schedules and wakes](host-client.md#background-work-wakes-and-schedules) | — |
+| Work with agents in other systems | [A2A](host-platform.md#a2a), [ACP](host-platform.md#acp), [External Agents](host-platform.md#external-agents) | `/a2a` |
+
+### Files
+
+| You need to | On a Host | In your process |
+|---|---|---|
+| Attach images and files | `blob.*` and `input.submit` ([Images and attachments](host-client.md#images-and-attachments)) | [Media input](optional-modules.md#media-input) |
+| Show the project's files and git changes | `workspace.list`, `workspace.read`, `workspace.gitDiff` ([Read the workspace](host-client.md#read-the-workspace)) | — |
+| Render PDF, DOCX and PPTX for the model to look at | [Artifact SDK](optional-modules.md#artifact-sdk) | [Artifact SDK](optional-modules.md#artifact-sdk) |
+
+### Running a Host, usage and troubleshooting
+
+| You need to | On a Host | In your process |
+|---|---|---|
+| Count tokens, model requests and tool calls | `stats.get`, `stats.requests`, `stats.tools` ([Usage and troubleshooting](host-client.md#usage-and-troubleshooting)) | `usage` in the result |
+| Find out why something failed | `incidentId`, `host.logs`, `session.diagnostics`, `host.get` ([Usage and troubleshooting](host-client.md#usage-and-troubleshooting)) | `failure` in the result ([Read the outcome](in-process.md#read-the-outcome)) |
+| Survive dropped connections without doing a command twice | `requestId` and the connection states ([Reliability](host-client.md#reliability)) | — |
+| Decide what each caller may do | Roles and planes ([Who may call what](host-platform.md#who-may-call-what)) | — |
+| Reach a Host from another device | [Remote access](../deployment/remote-access.md) | — |
+
+`provider.key.set` keeps the key in the Host's `auth.json`. Only the user
+who runs the Host can read that file, commands in the sandbox cannot, and no
+method sends the key back.
+
+KodaX leaves these to your app:
+
+- **Documents as input.** A Host input takes images only, and the `read`
+  tool reads text and images, not PDF or Office files. Extract the text in
+  your app, or give the model a tool that does. [Artifacts](optional-modules.md)
+  renders PDF, DOCX and PPTX to images through tools you register.
+- **Separate agents talking to each other.** A Session has one main agent
+  and the children it starts. When each of several bots is its own Session,
+  your app routes their messages and decides whose turn it is.
+- **Keeping reads inside a folder.** `tool:before` sees each call's input,
+  not every file the tool opens. A `glob` pattern can match files outside its
+  `path`, and `bash` reads files without naming them to the hook. Check the
+  pattern, and ask about `bash`.
 
 ## Install
 
@@ -82,26 +209,24 @@ import. Fix the bundler settings first.
 Import from the narrowest entry that has what you need. A subpath loads less
 than the root, and `/repl` is the only one that needs Ink and React.
 
-## Three ways to use KodaX
+## Versions and compatibility
 
-**Talk to a shared Host.** A Host owns one person's settings, Sessions and
-memory, and runs their agents. Your app is a client: it submits input, answers
-approvals and questions, and shows what the Host reports. The CLI, the terminal
-UI and your app can all use the same `kodax host serve` at once. Use this for
-products that share the person's KodaX. See [Build a client of a Host](host-client.md)
-and [Platform backends](host-platform.md).
+The Host protocol is `kodax/2`. Within it, the client sends the newest
+`revision` it speaks in `initialize`, and the connection uses the lower of the
+client's and the Host's. This release speaks revision 2. A client and a Host
+from different KodaX releases therefore work together, each using what both
+know.
 
-**Run a Host of your own.** The same Host and the same v2 client, serving a
-data root that only your app uses. `createKodaXHost` from `/runtime` runs it in
-your process; `spawnKodaXHostClient` from `/client` runs it in a child process
-and talks to it over stdin and stdout. Use this when your app owns the agent
-and nobody else should reach its Sessions. See
-[A Host of your own](host-client.md#a-host-of-your-own).
-
-**Run agents directly in your process.** Call `runKodaX` and the other libraries directly.
-Your process owns the run, its Session file and its approvals. Use this for
-scripts, tests, servers that own their own agent loop, and agents built on
-the framework. See [Run KodaX in your process](in-process.md).
+- Decide what to offer from the handshake, not from a version number:
+  `methods` lists what this connection may call and `locks` what the Host
+  operator fixed. See [What the handshake tells you](host-client.md#what-the-handshake-tells-you).
+- Ignore result fields, view items and interaction kinds you do not know. A
+  later revision adds them, and the Host never needs you to understand them.
+- The set of error codes is closed. A new code comes only with a new revision.
+- `ensureKodaXHostClient` replaces an idle Host from an earlier KodaX with the
+  installed one. When it cannot, it says why in `reason`, such as `host_busy`
+  or `client_too_old`; see [The Host on this machine](host-client.md#the-host-on-this-machine).
+- [CHANGELOG](../../CHANGELOG.md) lists what each release adds or changes.
 
 ### The v1 client
 
@@ -116,6 +241,9 @@ comes first. Move to the v2 client before then.
   maps each v1 call to its v2 method (Chinese).
 - [Moving from the v1 client](host-client.md#moving-from-the-v1-client)
   covers the differences a UI notices.
+- The [Client contract](../../docs/CLIENT_CONTRACT.md) and
+  [Space seams](../../docs/SPACE_SDK_SEAMS.md) describe the v1 product
+  client (Chinese). A v2 client does not need them.
 
 ## Where data lives
 
@@ -229,8 +357,7 @@ const electron = spawn(electronBin, [appEntry], {
 ```
 
 To check that KodaX is not the cause, run
-[`scripts/probe-sdk-stdin.mjs`](../../scripts/probe-sdk-stdin.mjs) from a KodaX
-checkout, optionally with the path to an installed `dist` folder. It imports
+`scripts/probe-sdk-stdin.mjs` from a checkout of the KodaX repository, optionally with the path to an installed `dist` folder. It imports
 every entry and reports any change to stdin listeners or raw mode.
 
 ### Background processes
@@ -285,12 +412,7 @@ npm link @kodax-ai/kodax
 
 ## More
 
-- [Client contract](../../docs/CLIENT_CONTRACT.md): what a client may rely on
-  and what it must do, in full.
-- [SDK and Host seams for desktop apps](../../docs/SPACE_SDK_SEAMS.md):
-  authorization in a trusted main process, Fork, Retry and Rewind, Host
-  configuration, attachments and statistics.
 - [Artifact SDK](../../docs/ARTIFACT_SDK.md): supported formats and setup.
 - [SDK migration](../../docs/SDK_MIGRATION.md): old calls and their
-  replacements (mostly Chinese).
+  replacements, release by release (mostly Chinese).
 - [CHANGELOG](../../CHANGELOG.md): what changed in each release.

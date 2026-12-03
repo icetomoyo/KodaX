@@ -111,8 +111,11 @@ await runKodaX({
 - 子 agent、Skill 和 workflow agent 使用同一个回调。
 - 扩展的 `tool:before` hook 可以请求审批。请求交给
   `events.requestToolApproval`。没有这个回调时，调用会被阻止。
-- `context.resolveShellPermissionMode` 只是向模型描述当前模式。
-  它不批准任何调用。
+- `context.resolveShellPermissionMode` 是运行实际采用的模式，不只是告诉模型的说明。
+  Plan 模式下，写入只能到达计划文件和系统临时目录。只有 Full Access 允许文件工具写 `.git` 元数据。
+- Full Access 下，只有 `context.authorizeShellHostExecution` 允许时，`bash` 才离开沙箱运行。
+  没有这个回调时，命令被拦下。
+- 模式本身不批准任何调用。每次调用仍由你的回调决定。
 - `options.guardrails` 中的护栏，例如 `createAutoModeToolGuardrail` 生成的，
   只能收紧权限。调用仍然必须通过你的审批回调。
 
@@ -187,7 +190,8 @@ prompt spec 的规则如下：
 `id`、`title`、`summary` 和 `body`。与 KodaX 主题 id 相同的主题会替换它。
 `baseTopics: []` 去掉所有 KodaX 主题。要限制模型能看到的工具，设置
 `context.excludeTools` 或 `context.toolVisibilityPolicy`。该策略收到
-`{ name, sideEffect, planModeAllowed }`，返回 `true` 表示显示该工具。
+`{ name, sideEffect, planModeAllowed }`，返回 `true` 表示显示该工具。你的应用自己有
+Agent、定时任务或记忆时，要排除的 KodaX 工具列在[平台后端](host-platform.zh-CN.md#用-session-策略设上限)里。
 
 ## 模型与 provider
 

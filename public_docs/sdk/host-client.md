@@ -155,6 +155,46 @@ const kodax = await createKodaXHost({ home, extensions: [(api) => {
   extensions and survive `extension.reload`. One that throws fails `createKodaXHost`.
 - `spawnKodaXHostClient` and other Hosts take extensions only as files in their home.
 
+**Your own tools.** The same functions can add tools with `api.registerTool`. A tool runs
+in your process, and the Runs of every Session can use it:
+
+```ts
+api.registerTool({
+  name: 'lookup_order',
+  description: 'Finds an order by its id.',
+  input_schema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  sideEffect: 'readonly',
+  toClassifierInput: (input) => `lookup_order ${JSON.stringify(input)}`,
+  handler: async (input) => orders.describe(String(input.id)),
+});
+```
+
+- `handler` returns the text the model reads.
+- `sideEffect` says what the tool changes. Plan mode runs only `readonly` tools. Calls of
+  other tools go through approval, as KodaX's own do.
+- `toClassifierInput` is one short line that says what a call does, for the Auto mode
+  reviewer. Keep file contents and secrets out of it.
+- A tool with the name of a KodaX tool takes its place.
+- A backend outside your process lends tools with a
+  [`host_tool` lease](host-platform.md#lend-tools) instead.
+
+#### From `runKodaX` to a Host of your own
+
+| With `runKodaX` | With a Host of your own |
+|---|---|
+| `events.beforeToolExecute` | The `tool:before` hook above |
+| `context.assertReadablePath` | Nothing does the same. `tool:before` sees a call's input and `executionCwd`, not each file the tool opens: check `path` and the `glob` `pattern`, and ask about `bash`. |
+| `registerTool` on an extension runtime | `api.registerTool` above |
+| `context.excludeTools` | `policy.tools` of the Session, a list of the tools that stay. See [which to take away](host-platform.md#set-limits-with-a-session-policy). |
+| `context.prompt` | `policy.prompt` of the Session, with the same `kodaxGuidance` and `context` |
+| `context.resolveShellPermissionMode` | `permissionMode` in `session.settings.update` |
+| `context.shellExecution` | `shellExecution` in `session.settings.update` |
+| `runWithProviderCredential` | `provider.key.set`, or a [credential lease](host-platform.md#lend-credentials) that keeps the key in your app |
+| `verifyProviderCredential` | No method yet |
+| `options.compaction` | Compaction is automatic. `compactionTriggerPercent` and `compactionTriggerTokens` in `session.settings.update` set when it starts; `session.compact` compacts now. |
+| `usage` in the result | `stats.get`, `stats.requests` and `stats.tools` |
+| `session.storage` | The Host keeps every Session in its home |
+
 A Host in your process shares these with the rest of the process, and the sharing is not removed:
 
 - **The data root.** While the Host runs, it is the process's: other KodaX library calls in your
@@ -431,6 +471,144 @@ await host.call('session.settings.update', {
   commands get, as `context.shellExecution` does [in process](in-process.md#shell-execution).
   `environment.inherit: 'none'` gives commands only what the OS needs, and `denyPatterns` removes
   variables by name, such as keys your app keeps in its environment.
+
+## More of a conversation
+
+### Retry, edit and branches
+
+A Session's conversation is a tree. `session.lineage.get` reads it, oldest entry first, and
+`activeEntryId` is where the next Run goes on from. Three commands move the conversation. Each
+fails with `conflict` while the Session is running.
+
+| You want to | Call | What happens to the rest |
+|---|---|---|
+| Retry or edit a message in a new Session | `session.fork` with `turn` and `before: true`, then `input.submit` to the new Session | The source Session stays as it was. |
+| Retry or edit in place | `session.rewind` to the turn before it, then `input.submit` | The later turns leave the conversation. |
+| Go back to another branch | `session.branch.select` | The branch you leave stays in the tree. |
+
+A `turn` comes from `history.resolveTurn`:
+
+```ts
+// Edit the user message `itemId` in a new Session.
+const { turn } = await host.call('history.resolveTurn', { sessionId, turn: { kind: 'item', itemId } });
+if (turn) {
+  const { session: copy } = await host.call('session.fork', {
+    requestId: createRequestId(), sessionId, turn: turn.ref, before: true,
+  });
+  await host.call('input.submit', { requestId: createRequestId(), sessionId: copy.id, text: editedText });
+}
+```
+
+- `turn.kind` is `latest`, `previous`, `index` (from the oldest, which is 0) or `item`, for the
+  turn a view or history item belongs to. When none matches, `unavailable` comes instead of `turn`.
+- A `ref` stands for the conversation as you read it. If the conversation changed since, the
+  command fails with `resync_required`; resolve the turn again.
+- To retry the newest answer in place, resolve `{ kind: 'previous' }`, rewind to it and submit the
+  question again. A Session with one turn has no previous turn; fork it with `before: true` instead.
+- `session.rewind` and `session.branch.select` also take an `entry` from the tree with
+  `ifActiveEntryId`, the `activeEntryId` you read. They fail with `resync_required` when the
+  conversation moved on.
+- `summarize: true` on `session.branch.select` puts a summary of the branch you leave after the
+  entry, so the model knows what was tried.
+- `session.lineage.label` names an entry. A label can stand in for the entry's id.
+- None of them undoes what tools changed on disk.
+- The followed view arrives with `reset` after a rewind or a branch switch.
+
+`session.recover` starts a new Session from a summary of this one, made without a model call. It
+is for a conversation that cannot go on, such as one whose Run failed with `historyRejected`.
+
+### Side chat
+
+`session.side.open` returns the side chat of a Session: a Session of its own that can read the
+conversation so far and does not change it. Submit input to it as to any Session. Asking again
+returns the same side chat; there is one for each branch of the conversation and each client
+identity. A side chat's `session.sideChat` names the Session it was opened from.
+
+### Goals
+
+A goal keeps the Session working towards an objective. While the goal is `active`, a Run whose
+model stops before the goal is reached goes on.
+
+```ts
+await host.call('session.goal.create', {
+  requestId: createRequestId(), sessionId, objective: 'All tests in packages/api pass.', tokenBudget: 2_000_000,
+});
+```
+
+- The goal applies from the next Run. Creating one needs a Session that has a conversation and is
+  not running.
+- `status` is `active`, `paused`, `budget_limited` (it used `tokenBudget`), `blocked` (the model
+  reported an obstacle, named in `blocker`) or `complete`.
+- A Session has one goal at a time. `session.goal.pause`, `resume` and `clear` change it while the
+  Session is idle. `session.goal.get` reads it, with `tokensUsed` and `timeUsedSeconds`.
+
+### Commands, Skills and review
+
+- `command.list` lists the commands a person may start: prompt commands and extension commands.
+  `command.execute` runs one by name, as a person who types `/name args`. A command that needs the
+  model starts a Run and answers with it. One the Host finishes itself answers with `success` and
+  a `message`.
+- `command.readPrompt` returns the text a prompt command would send, so you can show it or let
+  the person edit it first.
+- `skill.list` and `skill.get` show the Skills of a project. The model loads a Skill by itself
+  when it needs one, and an input that starts with `/name` runs that Skill.
+- `review.start` reviews the changes in the Session's project, as `/review` does. `args` choose
+  what to compare, such as `--staged` or a base commit.
+- `run.startTool` runs one tool the person named, without the model. The tool goes through the
+  same permission checks, and the person's `text` becomes their message in the conversation.
+- `session.notice.append` adds a line people read and the model does not, such as what a command
+  of your own printed.
+
+The REPL's own commands, such as `/model`, are not in `command.list`. Build them from the
+methods in this guide.
+
+### Workflows
+
+A workflow is a script that runs many Agents for one task.
+
+- `workflow.start` starts one as a Run of the Session. `name` picks a built-in workflow
+  (`parallel-investigation`, `scoped-review`) or a saved one. Saved workflows are in the
+  project's `.kodax/workflows/` and in `workflows/` under the Host's configuration directory
+  (`~/.kodax/` by default); the project's wins when both have the name. `request` instead asks
+  the Host to write a script for what you describe.
+- `workflow.list` and `workflow.get` show how they stand. The Session view's `workflows` lists the
+  ones the Session started.
+- `workflow.pause` keeps a workflow from starting more Agents; those running go on.
+  `workflow.resume` lets it go on. `workflow.stop` stops it.
+- The model can start a workflow too, with its `run_workflow` tool.
+
+## Settings a person manages
+
+These are on the settings plane: the owner and `user` connections reach them, a `service` does
+not. A Host operator can lock some of them; see [the handshake](#what-the-handshake-tells-you).
+
+| Settings screen | Methods |
+|---|---|
+| Models and effort | `provider.list` (with `configured`: whether the Host can call it), `provider.reasoning.efforts`, and `provider`, `model` and `effort` in `session.settings.update`. `provider.reasoning.probe` asks the provider which efforts a model accepts; it costs one request per effort. |
+| Provider keys | `provider.key.get` says whether a key is kept and where it comes from (`source`), never the key. `provider.key.set` saves one in the Host's `auth.json`; `provider.key.remove` deletes it. A key in the Host's environment comes first. |
+| Custom providers | `provider.custom.list`, `upsert` and `remove`. The fields are in [Custom providers](../configuration/custom-providers.md). |
+| MCP servers | `mcp.server.list` with each server's state, `mcp.server.validate` to check a configuration without saving it, `mcp.server.upsert` and `remove`. A running server keeps its old configuration until `mcp.server.reload`. `mcp.tool.list` and `mcp.tool.refresh` show their tools. |
+| Configuration | `config.get` returns what is saved and what is in effect. `config.update` changes it, with `ifRevision`. `config.reload` reads it again after something else changed the file. |
+| Extensions | `extension.list` shows what loaded and what failed. `extension.reload` loads changed modules again. |
+| Saved approvals | `permission.grant.list` and `permission.grant.revoke`. |
+| Memory | `memory.*`; see [Platform backends](host-platform.md#memory). |
+
+`provider.reasoning.probe`, `mcp.server.reload` and `extension.reload` are never resent; see
+[`unknown_outcome`](#unknown_outcome).
+
+## Usage and troubleshooting
+
+- `stats.get` gives a Session's totals of requests, tokens and tool calls. `stats.requests` and
+  `stats.tools` list them one by one.
+- A view item cut short carries `textTotal`. `item.read` pages through its whole text, its tool
+  input, or its saved tool output.
+- An `internal` error carries `incidentId`. It names the entry in the Host log; show it to the
+  person so a support request can quote it.
+- The owner can read `host.logs`, the Host's newest log entries, and `session.diagnostics`, a
+  record of a Session and its Run to attach to a support request.
+- `host.get` says which Host this is, its version and how much work it holds. Its
+  `integrations` say when something configured does not work, such as A2A; the Host runs either
+  way.
 
 ## Reliability
 
