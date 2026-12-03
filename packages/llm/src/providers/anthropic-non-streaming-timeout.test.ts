@@ -9,7 +9,7 @@ afterEach(() => { resetBuiltinProviderCache(); vi.unstubAllEnvs(); vi.unstubAllG
 it('sends a non-streaming request at the full output limit of a large-output model', async () => {
   vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-key');
   let body: { max_tokens?: number; stream?: boolean } | undefined;
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     body = JSON.parse(String(new Request(input, init).method === 'POST' ? init?.body : '{}')) as typeof body;
     return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture',
       content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } });

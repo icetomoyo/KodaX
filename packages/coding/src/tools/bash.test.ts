@@ -746,7 +746,7 @@ describe('toolBash', () => {
   });
 
   it('keeps the permission mode sampled at Bash entry through a sandbox boundary', async () => {
-    let mode = 'auto' as const | 'full-access';
+    let mode: 'auto' | 'full-access' = 'auto';
     const authorizeShellHostExecution = vi.fn(async () => false);
 
     const result = await toolBash({ command: nodeOutputCommand('must not execute') }, {

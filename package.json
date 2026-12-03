@@ -161,7 +161,7 @@
     "clean:packages": "npm run clean --workspaces",
     "typecheck": "npm run typecheck:src && npm run typecheck:tests",
     "typecheck:src": "tsc -p tsconfig.check.json",
-    "typecheck:tests": "tsc -p tsconfig.test.json"
+    "typecheck:tests": "tsc -p tsconfig.test.json && tsc -p packages/artifacts/tsconfig.test.json"
   },
   "keywords": [
     "ai",

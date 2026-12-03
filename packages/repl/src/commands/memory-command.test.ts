@@ -34,7 +34,7 @@ import {
   listPendingEpisodeReviewSummaries,
   type PendingEpisodeReviewSummary,
 } from '@kodax-ai/agent';
-import { deriveCodingMemoryIdentityFromRoot } from '@kodax-ai/coding';
+import { deriveCodingMemoryIdentityFromRoot, type KodaXOptions } from '@kodax-ai/coding';
 
 import type { MemoryCommandPlane } from './types.js';
 import { externalOpenInvocation, memoryCommand } from './memory-command.js';

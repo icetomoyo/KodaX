@@ -189,7 +189,7 @@ async function runCell() {
     const record = cell.caseId !== 'history-child-recovery'
       ? await runNaturalRuntime(directory, cell.caseId, invoke, { signal: abort.signal, model: config.model,
         workMode: 'coding', limits: { calls: limit.calls, tools: limit.tools, timeoutMs: 600_000 }, maxOutputTokens: 8192,
-        reasoning: cell.route === 'kimi-code' ? 'on' : 'off', effort: cell.route === 'kimi-code' ? 'low' : 'none',
+        reasoning: cell.route === 'kimi-code' ? 'auto' : 'off', effort: cell.route === 'kimi-code' ? 'low' : 'none',
         followUps: [{ prompt: PRODUCT_CASES[cell.caseId].followUp, permissionMode: 'full-access' }] })
       : await runFinalHistoryRuntime(directory, invoke, { model: config.model, reasoning: cell.route === 'kimi-code' ? 'on' : 'off',
         signal: abort.signal, calls: limit.calls, tools: limit.tools });

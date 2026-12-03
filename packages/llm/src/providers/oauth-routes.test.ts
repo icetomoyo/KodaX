@@ -7,7 +7,7 @@ import type { KodaXMessage } from '../types.js';
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 it('never fabricates an empty signed thinking block for native Anthropic OAuth tool history', async () => {
   let body = '';
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     body = await new Request(input, init).text();
     return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [{ type: 'text', text: 'done' }],
       stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } });

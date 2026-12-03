@@ -8,7 +8,7 @@ it('sends only the selected native API key to the approved ambient proxy', async
   vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'unselected-fixture-account');
   vi.stubEnv('ANTHROPIC_BASE_URL', 'https://approved-fixture.invalid');
   let observed: Request | undefined;
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     observed = new Request(input, init);
     return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture',
       content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } });
@@ -24,7 +24,7 @@ it('binds the actual scoped destination and prevents ambient headers from replac
   vi.stubEnv('ANTHROPIC_BASE_URL', 'https://ambient-fixture.invalid');
   vi.stubEnv('ANTHROPIC_CUSTOM_HEADERS', 'x-api-key: wrong-account\nAuthorization: Bearer wrong-bearer');
   let observed: Request | undefined;
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     observed = new Request(input, init);
     return Response.json({ content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn' });
   });

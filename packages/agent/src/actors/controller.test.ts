@@ -2734,7 +2734,7 @@ describe('F270 actor tree and scheduler', () => {
               diagnostics: () => ({ attemptId: 'immediate', phase: 'committed', timingsMs: {} }),
             };
           }
-          let phase = 'queued' as const | 'precommit' | 'committed';
+          let phase: 'queued' | 'precommit' | 'committed' = 'queued';
           const eligible = eligibilityGate.then(() => { phase = 'precommit'; });
           const canonical = eligible.then(() => canonicalGate).then(() => {
             saved = structuredClone(snapshot);
@@ -2907,7 +2907,7 @@ describe('F270 actor tree and scheduler', () => {
           }
           terminalAttempts += 1;
           markTerminalStarted?.();
-          let phase = 'precommit' as const | 'not_committed';
+          let phase: 'precommit' | 'not_committed' = 'precommit';
           let rejectCanonical: ((error: unknown) => void) | undefined;
           const canonical = new Promise<void>((_resolve, reject) => {
             rejectCanonical = reject;

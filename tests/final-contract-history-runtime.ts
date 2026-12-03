@@ -110,7 +110,7 @@ export async function runFinalHistoryRuntime(directory: string, invoke: NaturalI
       const before = counts.requests, start = Date.now();
       const handle = await runWithProviderRequestAttribution({ kind: 'actor_turn', actorPath: '/root', turnId: `final-${randomUUID()}` }, () => runtime.runs.start({ sessionId, mode: 'managed_task', prompt, options: {
         provider: providerName, model: config.model, agentMode: 'ama', workMode: 'coding', lsp: false,
-        reasoningMode: config.reasoning, effort: config.reasoning === 'on' ? 'low' : 'none', maxIter: config.calls,
+        reasoningMode: config.reasoning === 'on' ? 'auto' : 'off', effort: config.reasoning === 'on' ? 'low' : 'none', maxIter: config.calls,
         maxOutputTokens: 8192, abortSignal: config.signal, disablePromptCache: true, guardrails: [boundary],
         learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }),
         context: { executionCwd: workspace, gitRoot: workspace, shellExecution: execution.shellExecution,
