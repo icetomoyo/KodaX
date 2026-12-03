@@ -2,10 +2,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-// These test the REPL's input queue, not the v1 plane: they outlive cli-client-plane.ts at T15 (FEATURE_314)
-// and belong next to packages/repl/src/ui/client-input-queue.ts.
-import { createClientInputQueue } from '../packages/repl/src/ui/client-input-queue.js';
-import { preparePromptInputArtifacts } from '../packages/repl/src/common/input-artifacts.js';
+import { createClientInputQueue } from './client-input-queue.js';
+import { preparePromptInputArtifacts } from '../common/input-artifacts.js';
 
 it.skipIf(process.platform !== 'win32').each(['prompt', 'prepared'] as const)('matches recalled image paths case-insensitively on Windows in the %s path', async mode => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'kodax-client-recall-case-'));

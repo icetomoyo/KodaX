@@ -991,7 +991,7 @@ Notes
 
 
 Notes that apply to the whole group:
-- `createCliClientPlane` (src/cli-client-plane.ts) has no production caller any more; the REPL ships `createReplClientPlane` (src/repl-host/plane.ts) over a v2 client.
+- `createCliClientPlane` (src/cli-client-plane.ts) has no production caller any more; the REPL ships `createReplClientPlane` (src/repl-host/plane.ts) over a v2 client. Its only user is `recovering-runtime-client.test.ts`, so it goes at T15. The input-queue recall cases that sat in its test file moved to `packages/repl/src/ui/client-input-queue.recall.test.ts` (2026-12-03).
 - v2 `run.get` Run has no `workMode`, `effectiveConfig` or `toolScope`; v2 SessionPolicy `tools` is names-only (src/session-policy.ts builds the ceiling without toolMetadata).
 - `tests/sdk-contract-host.fixture.ts` (child engine + `startRuntimeDaemonHost`) already serves v2 on the same IPC endpoint, so it can be reused as the v2-over-IPC harness (`connectHostRpc`).
 
