@@ -7,8 +7,17 @@ import { createEnvelopeAggregateBudgetEnforcer } from './envelope-budget.js';
 import type { ToolResultBudget } from './tool-result-budget.js';
 import { TOOL_OUTPUT_DIR_ENV } from './truncate.js';
 
+// Envelope admission reads only aggregateInlineTokens; the byte fields are
+// SDK compatibility metadata and are filled with neutral values.
 function budget(aggregateInlineTokens: number): ToolResultBudget {
-  return { aggregateInlineTokens };
+  return {
+    aggregateInlineTokens,
+    pressure: 'low',
+    contextWindow: 1_000_000,
+    aggregateInlineBytes: aggregateInlineTokens * 4,
+    perResultInlineBytes: aggregateInlineTokens * 4,
+    reason: 'large_window',
+  };
 }
 
 function envelopeTokens(fragments: readonly string[]): number {

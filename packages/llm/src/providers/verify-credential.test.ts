@@ -18,11 +18,7 @@ function fakeSdkError(opts: {
   message?: string;
   code?: string;
 }): Error {
-  const err: Error & {
-    status?: number;
-    code?: string;
-    cause?: { code?: string };
-  } = new Error(opts.message ?? `fake ${opts.status ?? 0}`);
+  const err: Error & { status?: number } = new Error(opts.message ?? `fake ${opts.status ?? 0}`);
   if (opts.className) {
     Object.defineProperty(err, 'constructor', {
       value: { name: opts.className },

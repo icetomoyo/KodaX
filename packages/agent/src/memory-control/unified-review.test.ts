@@ -207,7 +207,7 @@ describe('FEATURE_263 unified review normalization', () => {
     const candidate = {
       ref: {
         kind: 'memdir', id: 'memdir:release.md', scope: 'project', owner: 'project', lifecycle: 'active',
-        authority: 'approved', visibility: 'prompt_safe', sourceRefs: [], relatedRefs: [],
+        authority: 'approved_write', visibility: 'prompt_safe', sourceRefs: [], relatedRefs: [],
       },
       warnings: [],
     } as const;
@@ -266,7 +266,7 @@ describe('FEATURE_263 unified review normalization', () => {
             title: 'Release checks',
             owner: 'project',
             lifecycle: 'active',
-            authority: 'approved',
+            authority: 'approved_write',
             visibility: 'prompt_safe',
             sourceRefs: ['artifact:check-1'],
             relatedRefs: [],

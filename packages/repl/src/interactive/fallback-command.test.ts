@@ -8,7 +8,8 @@ vi.mock('../common/utils.js', async (importOriginal) => ({
 
 import { saveConfig } from '../common/utils.js';
 import { BUILTIN_COMMANDS } from './commands.js';
-import type { CommandCallbacks, CurrentConfig, InteractiveContext } from '../commands/types.js';
+import type { CommandCallbacks, CurrentConfig } from '../commands/types.js';
+import type { InteractiveContext } from './context.js';
 
 const fallbackCmd = BUILTIN_COMMANDS.find((c) => c.name === 'fallback')!;
 const ctx = {} as unknown as InteractiveContext;

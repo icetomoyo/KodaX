@@ -29,6 +29,8 @@ import {
   MAX_TOOL_LOOP_ITERATIONS,
   type RunnableTool,
   type RunnerLlmResult,
+  type RunnerToolResult,
+  type RunnerToolResultBatchTransform,
 } from './runner-tool-loop.js';
 
 describe('Runner', () => {
@@ -450,7 +452,7 @@ describe('Runner', () => {
         expect(blocks[1]!.metadata).toEqual({ source: 'image-reader' });
         return { text: 'done', toolCalls: [] };
       };
-      const transform = vi.fn(async ({ calls, results, transcript }) => {
+      const transform = vi.fn<RunnerToolResultBatchTransform>(async ({ calls, results, transcript }) => {
         expect(calls.map((call) => call.id)).toEqual(['first-call', 'second-call']);
         expect(results.map((result) => result.content)).toHaveLength(2);
         expect(transcript.at(-1)?.role).toBe('assistant');
@@ -857,7 +859,7 @@ describe('Runner', () => {
         }
         return { text: 'done', toolCalls: [] };
       });
-      const calls: Array<{ kind: 'call' | 'start' | 'end' | 'result'; id: string; name: string; content?: string }> = [];
+      const calls: Array<{ kind: 'call' | 'start' | 'end' | 'result'; id: string; name: string; content?: RunnerToolResult['content'] }> = [];
       await Runner.run(agent, 'hi', {
         llm,
         toolObserver: {
@@ -906,7 +908,7 @@ describe('Runner', () => {
         }
         return { text: 'done', toolCalls: [] };
       });
-      const events: Array<{ kind: string; content?: string }> = [];
+      const events: Array<{ kind: string; content?: RunnerToolResult['content'] }> = [];
       await Runner.run(agent, 'hi', {
         llm,
         toolObserver: {
@@ -969,7 +971,7 @@ describe('Runner', () => {
         }
         return { text: 'done', toolCalls: [] };
       });
-      let observedResultContent: string | undefined;
+      let observedResultContent: RunnerToolResult['content'] | undefined;
       await Runner.run(agent, 'hi', {
         llm,
         toolObserver: {
@@ -997,7 +999,7 @@ describe('Runner', () => {
         }
         return { text: 'done', toolCalls: [] };
       });
-      let observedResultContent: string | undefined;
+      let observedResultContent: RunnerToolResult['content'] | undefined;
       await Runner.run(agent, 'hi', {
         llm,
         toolObserver: {

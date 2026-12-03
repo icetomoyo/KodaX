@@ -138,14 +138,15 @@ describe('CAP-008: initialMessages session continuation contract', () => {
 
   it('FEATURE_211: host-provided extension snapshot avoids storage.load on initialMessages path', async () => {
     const load = vi.fn();
-    const options = {
+    const options: KodaXOptions = {
+      provider: 'test',
       session: {
         initialMessages: [{ role: 'user', content: 'live turn' }],
         initialExtensionState: { 'ext-a': { visits: 3 } },
         initialExtensionRecords: [],
-        storage: { load, save: vi.fn() } as KodaXSessionStorage,
+        storage: { load, save: vi.fn() },
       },
-    } as KodaXOptions;
+    };
 
     const result = await resolveInitialMessages(options, 'sid-host-snapshot');
 

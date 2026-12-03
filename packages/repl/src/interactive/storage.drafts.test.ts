@@ -10,14 +10,14 @@ it('keeps draft edits and history boundaries isolated until meaningful input is 
   const owner = new FileSessionStorage({ sessionsDir });
   const reader = new FileSessionStorage({ sessionsDir });
   try {
-    await owner.createDraft('draft', { title: '', messages: [] });
-    await expect(owner.createDraft('draft', { title: 'Overwrite', messages: [] }))
+    await owner.createDraft('draft', { title: '', gitRoot: '', messages: [] });
+    await expect(owner.createDraft('draft', { title: 'Overwrite', gitRoot: '', messages: [] }))
       .rejects.toMatchObject({ code: 'conflict' });
     const before = await owner.readFullSnapshot('draft');
     expect(before?.sourceRevisionState.files).toEqual([]);
     before!.data.title = 'Detached mutation';
     expect((await owner.load('draft'))?.title).toBe('');
-    await owner.save('draft', { title: 'Draft label', messages: [{ role: 'user', content: '   ' }] });
+    await owner.save('draft', { title: 'Draft label', gitRoot: '', messages: [{ role: 'user', content: '   ' }] });
     const edited = await owner.readFullSnapshot('draft');
     expect(edited?.data.title).toBe('Draft label');
     expect(edited?.sourceRevision).not.toBe(before?.sourceRevision);
@@ -25,7 +25,7 @@ it('keeps draft edits and history boundaries isolated until meaningful input is 
     expect(await owner.loadFullLineage('draft')).not.toBeNull();
     expect(await owner.list()).toEqual([]);
     expect(await reader.load('draft')).toBeNull();
-    await owner.save('draft', { title: 'Draft label', messages: [
+    await owner.save('draft', { title: 'Draft label', gitRoot: '', messages: [
       { role: 'user', content: 'Accepted input', inputId: 'first-input' },
     ] });
     expect(owner.isDraft('draft')).toBe(false);

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type {
   KodaXMessage,
+  KodaXSessionCompactionEntry,
   KodaXSessionEntry,
   KodaXSessionLineage,
   KodaXSessionMessageEntry,
@@ -43,7 +44,7 @@ function messageEntry(
 function compactionEntry(
   id: string,
   firstKeptEntryId?: string,
-): KodaXSessionEntry {
+): KodaXSessionCompactionEntry {
   return {
     type: 'compaction',
     id,

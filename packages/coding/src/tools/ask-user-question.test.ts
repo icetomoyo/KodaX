@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { toolAskUserQuestion } from './ask-user-question.js';
 import { CANCELLED_TOOL_RESULT_MESSAGE, CANCELLED_TOOL_RESULT_PREFIX } from '../constants.js';
 import type { KodaXToolExecutionContext } from '../types.js';
-import type { AskUserMultiOptions, AskUserQuestionOptions } from '@kodax-ai/agent';
+
+type AskUser = NonNullable<KodaXToolExecutionContext['askUser']>;
+type AskUserMulti = NonNullable<KodaXToolExecutionContext['askUserMulti']>;
 
 /** Minimal execution context; the tool only reads the ask-user callbacks. */
 function makeCtx(overrides: Partial<KodaXToolExecutionContext>): KodaXToolExecutionContext {
-  return overrides as unknown as KodaXToolExecutionContext;
+  return { backups: new Map(), ...overrides };
 }
 
 describe('toolAskUserQuestion - single select', () => {
@@ -59,7 +61,7 @@ describe('toolAskUserQuestion - single select', () => {
   });
 
   it('enables custom input by default and emits compatible custom metadata', async () => {
-    const askUser = vi.fn<[AskUserQuestionOptions], Promise<string | string[]>>(
+    const askUser = vi.fn<AskUser>(
       async () => ({ kind: 'customInput', value: 'teal' }) as unknown as string,
     );
     const ctx = makeCtx({ askUser });
@@ -78,7 +80,7 @@ describe('toolAskUserQuestion - single select', () => {
   });
 
   it('can disable custom input for closed choices', async () => {
-    const askUser = vi.fn<[AskUserQuestionOptions], Promise<string | string[]>>(async () => 'reject');
+    const askUser = vi.fn<AskUser>(async () => 'reject');
     const ctx = makeCtx({ askUser });
     const result = await toolAskUserQuestion(
       {
@@ -131,7 +133,7 @@ describe('toolAskUserQuestion - multi select', () => {
   });
 
   it('threads min_selections/max_selections into the host options', async () => {
-    const askUser = vi.fn<[AskUserQuestionOptions], Promise<string | string[]>>(
+    const askUser = vi.fn<AskUser>(
       async () => ['a', 'b'],
     );
     const ctx = makeCtx({ askUser });
@@ -157,7 +159,7 @@ describe('toolAskUserQuestion - multi select', () => {
   });
 
   it('drops non-numeric selection bounds rather than forwarding garbage', async () => {
-    const askUser = vi.fn<[AskUserQuestionOptions], Promise<string | string[]>>(
+    const askUser = vi.fn<AskUser>(
       async () => ['a'],
     );
     const ctx = makeCtx({ askUser });
@@ -174,7 +176,7 @@ describe('toolAskUserQuestion - multi select', () => {
   });
 
   it('rejects an unsatisfiable range (min > max) up front instead of opening a dialog', async () => {
-    const askUser = vi.fn<[AskUserQuestionOptions], Promise<string | string[]>>(async () => ['a']);
+    const askUser = vi.fn<AskUser>(async () => ['a']);
     const ctx = makeCtx({ askUser });
     const result = await toolAskUserQuestion(
       {
@@ -196,7 +198,7 @@ describe('toolAskUserQuestion - multi select', () => {
   });
 
   it('rejects min_selections greater than the selectable count', async () => {
-    const askUser = vi.fn<[AskUserQuestionOptions], Promise<string | string[]>>(async () => ['a']);
+    const askUser = vi.fn<AskUser>(async () => ['a']);
     const ctx = makeCtx({ askUser });
     const result = await toolAskUserQuestion(
       {
@@ -260,7 +262,7 @@ describe('toolAskUserQuestion - free-text input', () => {
 
 describe('toolAskUserQuestion - multi question', () => {
   it('returns the per-question answers map (string or string[])', async () => {
-    const askUserMulti = vi.fn<[AskUserMultiOptions], Promise<Record<string, string | string[]> | undefined>>(
+    const askUserMulti = vi.fn<AskUserMulti>(
       async () => ({ env: 'prod', regions: ['us', 'eu'] }),
     );
     const ctx = makeCtx({ askUserMulti });
@@ -348,7 +350,7 @@ describe('toolAskUserQuestion - multi question', () => {
   });
 
   it('threads custom input config and normalizes per-question custom answers', async () => {
-    const askUserMulti = vi.fn<[AskUserMultiOptions], Promise<Record<string, string | string[]> | undefined>>(
+    const askUserMulti = vi.fn<AskUserMulti>(
       async () => ({
         target: { kind: 'customInput', value: 'examples' } as unknown as string,
         scopes: [

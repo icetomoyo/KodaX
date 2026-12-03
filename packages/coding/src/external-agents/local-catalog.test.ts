@@ -19,13 +19,13 @@ describe('FEATURE_258 local dispatchable projection', () => {
       kind: 'agent',
       name: 'db-reviewer',
       version: '1.0.0',
-      createdAt: '2026-07-10T00:00:00.000Z',
+      status: 'active',
+      createdAt: Date.parse('2026-07-10T00:00:00.000Z'),
       content: {
         instructions: 'Review database changes.',
         description: 'Database reviewer',
       },
-      testedAt: '2026-07-10T00:00:00.000Z',
-      testReport: { passed: true, results: [] },
+      testedAt: Date.parse('2026-07-10T00:00:00.000Z'),
     }, { source: 'markdown:project' });
 
     const descriptors = listCodingDispatchableAgents({
@@ -54,10 +54,10 @@ describe('FEATURE_258 local dispatchable projection', () => {
       kind: 'agent',
       name: 'project-only',
       version: '1.0.0',
-      createdAt: '2026-07-10T00:00:00.000Z',
+      status: 'active',
+      createdAt: Date.parse('2026-07-10T00:00:00.000Z'),
       content: { instructions: 'Project only.' },
-      testedAt: '2026-07-10T00:00:00.000Z',
-      testReport: { passed: true, results: [] },
+      testedAt: Date.parse('2026-07-10T00:00:00.000Z'),
     }, { source: 'markdown:project' });
 
     expect(listCodingDispatchableAgents({ actorId: 'actor-1' }).map((entry) => entry.agentId))

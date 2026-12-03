@@ -1268,14 +1268,17 @@ describe('FEATURE_258 AgentExecutorPlane', () => {
     });
     const { credentialRef: _omittedCredentialRef, ...withoutCredential } = original;
     await plane.registrations.upsert(withoutCredential);
+    // Typed callers cannot write an explicit undefined into JSON config, but
+    // configs built from optional fields can carry one at runtime.
+    const configWithUndefinedHint: { interfaceUrl: string; optionalTransportHint?: string } = {
+      interfaceUrl: 'https://agent.example/a2a',
+      optionalTransportHint: undefined,
+    };
 
     await expect(plane.registrations.upsert({
       ...withoutCredential,
       credentialRef: undefined,
-      executorConfig: {
-        interfaceUrl: 'https://agent.example/a2a',
-        optionalTransportHint: undefined,
-      },
+      executorConfig: configWithUndefinedHint,
     })).resolves.toMatchObject({ configurationRevision: original.configurationRevision });
     await plane.close();
   });
@@ -2687,19 +2690,15 @@ describe('FEATURE_258 AgentExecutorPlane', () => {
   });
 
   it('redacts credential content from failures and mirrors local tasks into the same ledger', async () => {
-    const executor = new FakeExecutor();
     const secretFactory: AgentExecutorFactory = {
       executorId: 'fake-http',
       protocol: 'http',
       async create(_registration, context) {
-        return {
-          ...executor,
-          async start(input) {
-            return context.withCredential('credential:risk', async (secret) => {
-              throw new Error(`upstream rejected ${secret}`);
-            });
-          },
-        } as AgentExecutor;
+        const executor = new FakeExecutor();
+        executor.start = async () => context.withCredential('credential:risk', async (secret) => {
+          throw new Error(`upstream rejected ${secret}`);
+        });
+        return executor;
       },
     };
     const plane = await createAgentExecutorPlane({

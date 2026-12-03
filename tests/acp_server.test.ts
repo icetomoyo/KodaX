@@ -8,14 +8,15 @@ import {
   PROTOCOL_VERSION,
   ndJsonStream,
   type McpServer,
+  type NewSessionResponse,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
   type SessionNotification,
 } from '@agentclientprotocol/sdk';
-import type {
+import {
   KodaXExtensionRuntime,
-  KodaXOptions,
-  KodaXResult,
+  type KodaXOptions,
+  type KodaXResult,
 } from '@kodax-ai/coding';
 import type { AcpLogLevel } from '../src/acp_logger.js';
 import type { AcpEventSink, AcpRuntimeEvent } from '../src/acp_events.js';
@@ -27,7 +28,7 @@ const {
   discoverDefaultExtensionsMock,
   registerConfiguredMcpCapabilityProviderMock,
 } = vi.hoisted(() => ({
-  runManagedTaskMock: vi.fn<[KodaXOptions, string], Promise<KodaXResult>>(),
+  runManagedTaskMock: vi.fn<(options: KodaXOptions, prompt: string) => Promise<KodaXResult>>(),
   buildMcpReverseCapabilitiesMock: vi.fn(),
   discoverDefaultExtensionsMock: vi.fn(async () => [] as string[]),
   registerConfiguredMcpCapabilityProviderMock: vi.fn(),
@@ -201,7 +202,8 @@ async function createHarness(options: {
     },
   });
 
-  const session = await client.newSession({
+  // The SDK's ClientSideConnection declarations resolve newSession() to any.
+  const session: NewSessionResponse = await client.newSession({
     cwd: options.sessionCwd ?? process.cwd(),
     mcpServers: options.mcpServers ?? [],
   });
@@ -416,8 +418,8 @@ describe('KodaXAcpServer', () => {
     runManagedTaskMock.mockImplementation(async (options) => {
       const runtime = options.extensionRuntime;
       expect(runtime).toBeDefined();
-      if (!runtime) {
-        throw new Error('Expected ACP prompt to receive extension runtime.');
+      if (!(runtime instanceof KodaXExtensionRuntime)) {
+        throw new Error('Expected ACP prompt to receive the KodaX extension runtime.');
       }
       expect(runtime.getDiagnostics().loadedExtensions).toEqual([
         expect.objectContaining({ path: extensionPath, label: 'pdf4agent' }),

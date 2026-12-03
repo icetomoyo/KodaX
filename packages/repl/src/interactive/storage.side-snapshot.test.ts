@@ -2,9 +2,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { appendSessionLineageLabel, createSessionLineage } from '@kodax-ai/agent';
+import { appendSessionLineageLabel, createSessionLineage, type KodaXSessionData as SessionData } from '@kodax-ai/agent';
 import type { KodaXMessage } from '@kodax-ai/llm';
-import { FileSessionStorage, type SessionData } from './storage.js';
+import { FileSessionStorage } from './storage.js';
 
 let root: string;
 let storage: FileSessionStorage;

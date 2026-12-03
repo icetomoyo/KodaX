@@ -102,7 +102,7 @@ describe('tool exposure planner', () => {
   it('preserves the builtin schema lookup when a same-name search extension is not its replacement', () => {
     const search = { name: 'tool_search', description: 'Independent catalog lookup.',
       input_schema: { type: 'object' as const, properties: { catalog: { type: 'string' } }, required: ['catalog'] },
-      sideEffect: 'readonly' as const, handler: async () => 'independent' };
+      sideEffect: 'readonly' as const, toClassifierInput: () => '', handler: async () => 'independent' };
     const unregisterSearch = registerTool(search, { source: { kind: 'extension', id: 'independent-search' } });
     try {
       const describe = { ...getToolDefinition('tool_describe')!, description: 'Large schema lookup guide. '.repeat(4_000) };

@@ -133,7 +133,7 @@ describe('CAP-048: tool execution context construction contract', () => {
       loadFullLineage,
     };
     const root = buildToolExecutionContext({
-      options: { session: { id: 'root-session', storage } } as KodaXOptions,
+      options: { provider: 'anthropic', session: { id: 'root-session', storage } },
       sessionId: 'root-session',
       runtime: undefined,
       managedProtocolPayloadRef: makeRef(),
@@ -143,9 +143,10 @@ describe('CAP-048: tool execution context construction contract', () => {
 
     const child = buildToolExecutionContext({
       options: {
+        provider: 'anthropic',
         session: { id: 'root-session', storage },
         context: { currentAgentId: 'child-1' },
-      } as KodaXOptions,
+      },
       sessionId: 'root-session',
       runtime: undefined,
       managedProtocolPayloadRef: makeRef(),
@@ -154,9 +155,10 @@ describe('CAP-048: tool execution context construction contract', () => {
 
     const isolatedChild = buildToolExecutionContext({
       options: {
+        provider: 'anthropic',
         session: { id: 'worker-session', scope: 'managed-task-worker', storage },
         context: { currentAgentId: 'child-1' },
-      } as KodaXOptions,
+      },
       sessionId: 'worker-session',
       runtime: undefined,
       managedProtocolPayloadRef: makeRef(),
@@ -174,9 +176,10 @@ describe('CAP-048: tool execution context construction contract', () => {
     };
     const build = (context: NonNullable<KodaXOptions['context']>) => buildToolExecutionContext({
       options: {
+        provider: 'anthropic',
         session: { id: 'root-session', storage },
         context,
-      } as KodaXOptions,
+      },
       sessionId: 'root-session',
       runtime: undefined,
       managedProtocolPayloadRef: makeRef(),

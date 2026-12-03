@@ -227,7 +227,7 @@ describe('run-scoped dispatch through executeToolCall', () => {
       events,
       { id: 'call-1', name: definition.name, input: { title: 'Report' } },
       ctx,
-      buildRuntimeSessionState({ activeTools: [definition.name] }),
+      buildRuntimeSessionState({ activeTools: [definition.name], modelSelection: {} }),
       [definition.name],
       undefined,
     );
@@ -251,7 +251,7 @@ describe('run-scoped dispatch through executeToolCall', () => {
       {},
       { id: 'call-3', name: 'read', input: {} },
       ctx,
-      buildRuntimeSessionState({ activeTools: ['read'] }),
+      buildRuntimeSessionState({ activeTools: ['read'], modelSelection: {} }),
       ['read'],
       undefined,
     );
@@ -269,7 +269,7 @@ describe('run-scoped dispatch through executeToolCall', () => {
       { beforeToolExecute: allowAll },
       { id: 'call-4', name: 'space_artifact_create', input: {} },
       ctx,
-      buildRuntimeSessionState({ activeTools: ['space_artifact_create'] }),
+      buildRuntimeSessionState({ activeTools: ['space_artifact_create'], modelSelection: {} }),
       ['space_artifact_create'],
       undefined,
     );
@@ -284,7 +284,7 @@ describe('run-scoped dispatch through executeToolCall', () => {
       { beforeToolExecute: allowAll },
       { id: 'call-2', name: definition.name, input: {} },
       ctx,
-      buildRuntimeSessionState({ activeTools: ['read'] }),
+      buildRuntimeSessionState({ activeTools: ['read'], modelSelection: {} }),
       ['read'],
       undefined,
     );

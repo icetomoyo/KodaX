@@ -2,9 +2,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { ExecSyncOptions } from 'node:child_process';
 
 const { execSyncMock } = vi.hoisted(() => ({
-  execSyncMock: vi.fn(() => 'https://example.test/kodax/repo.git\n'),
+  execSyncMock: vi.fn((_command: string, _options?: ExecSyncOptions) => 'https://example.test/kodax/repo.git\n'),
 }));
 
 vi.mock('node:child_process', async (importOriginal) => ({

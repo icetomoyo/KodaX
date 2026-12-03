@@ -17,6 +17,7 @@ import {
   executeCommand,
   BUILTIN_COMMANDS,
   type CommandCallbacks,
+  type CurrentConfig,
   processSpecialSyntax,
   loadConfig,
   saveConfig,
@@ -25,6 +26,13 @@ import {
   isProviderConfigured,
 } from '@kodax-ai/repl';
 import { type KodaXMessage, KODAX_PROVIDERS } from '@kodax-ai/coding';
+
+/** Dialogs decline: the commands under test must not depend on an interactive answer. */
+const DECLINING_UI: CommandCallbacks['ui'] = {
+  select: async () => undefined,
+  confirm: async () => false,
+  input: async () => undefined,
+};
 
 // ============== 上下文管理测试 ==============
 
@@ -173,15 +181,7 @@ describe('BUILTIN_COMMANDS', () => {
 describe('executeCommand', () => {
   let context: InteractiveContext;
   let callbacks: CommandCallbacks;
-  let currentConfig: {
-    provider: string;
-    model?: string;
-    thinking: boolean;
-    reasoningMode: 'off' | 'auto' | 'quick' | 'balanced' | 'deep';
-    parallel: boolean;
-    permissionMode?: string;
-    agentMode: string;
-  };
+  let currentConfig: CurrentConfig;
   let exitCalled: boolean;
   let savedSession: { id: string; messages: unknown[]; title: string } | null;
   let loadedSessionId: string | null;
@@ -193,7 +193,6 @@ describe('executeCommand', () => {
       provider: 'test',
       thinking: false,
       reasoningMode: 'off',
-      parallel: false,
       permissionMode: 'accept-edits',
       agentMode: 'ama',
     };
@@ -209,7 +208,7 @@ describe('executeCommand', () => {
       },
       loadSession: async (id: string) => {
         loadedSessionId = id;
-        return true;
+        return 'loaded';
       },
       listSessions: async () => {},
       clearHistory: () => {
@@ -217,6 +216,7 @@ describe('executeCommand', () => {
         clearedHistory = true;
       },
       printHistory: () => {},
+      ui: DECLINING_UI,
     };
   });
 
@@ -346,14 +346,7 @@ describe('executeCommand', () => {
 describe('Command Aliases', () => {
   let context: InteractiveContext;
   let callbacks: CommandCallbacks;
-  let currentConfig: {
-    provider: string;
-    thinking: boolean;
-    reasoningMode: 'off' | 'auto' | 'quick' | 'balanced' | 'deep';
-    parallel: boolean;
-    permissionMode?: string;
-    agentMode: string;
-  };
+  let currentConfig: CurrentConfig;
 
   beforeEach(async () => {
     context = await createInteractiveContext({});
@@ -361,17 +354,17 @@ describe('Command Aliases', () => {
       provider: 'test',
       thinking: false,
       reasoningMode: 'off',
-      parallel: false,
       permissionMode: 'accept-edits',
       agentMode: 'ama',
     };
     callbacks = {
       exit: () => {},
       saveSession: async () => {},
-      loadSession: async () => true,
+      loadSession: async () => 'loaded',
       listSessions: async () => {},
       clearHistory: () => {},
       printHistory: () => {},
+      ui: DECLINING_UI,
     };
   });
 
@@ -439,7 +432,7 @@ describe('Command Aliases', () => {
     let loadedId: string | null = null;
     callbacks.loadSession = async (id: string) => {
       loadedId = id;
-      return true;
+      return 'loaded';
     };
 
     await executeCommand({ command: 'resume', args: ['session-456'] }, context, callbacks, currentConfig);
@@ -452,14 +445,7 @@ describe('Command Aliases', () => {
 describe('Mode Switching Detailed', () => {
   let context: InteractiveContext;
   let callbacks: CommandCallbacks;
-  let currentConfig: {
-    provider: string;
-    thinking: boolean;
-    reasoningMode: 'off' | 'auto' | 'quick' | 'balanced' | 'deep';
-    parallel: boolean;
-    permissionMode?: string;
-    agentMode: string;
-  };
+  let currentConfig: CurrentConfig;
 
   beforeEach(async () => {
     context = await createInteractiveContext({});
@@ -467,17 +453,17 @@ describe('Mode Switching Detailed', () => {
       provider: 'test',
       thinking: false,
       reasoningMode: 'off',
-      parallel: false,
       permissionMode: 'accept-edits',
       agentMode: 'ama',
     };
     callbacks = {
       exit: () => {},
       saveSession: async () => {},
-      loadSession: async () => true,
+      loadSession: async () => 'loaded',
       listSessions: async () => {},
       clearHistory: () => {},
       printHistory: () => {},
+      ui: DECLINING_UI,
     };
   });
 
@@ -508,69 +494,6 @@ describe('Mode Switching Detailed', () => {
     expect(output).toContain('Unknown mode');
 
     consoleSpy.mockRestore();
-  });
-});
-
-// ============== 会话管理详细测试 ==============
-
-describe('Session Management Detailed', () => {
-  let context: InteractiveContext;
-  let callbacks: CommandCallbacks;
-  let savedSessions: Array<{ id: string; messages: KodaXMessage[]; title: string }>;
-
-  beforeEach(async () => {
-    context = await createInteractiveContext({});
-    savedSessions = [];
-
-    callbacks = {
-      exit: () => {},
-      saveSession: async () => {
-        savedSessions.push({
-          id: context.sessionId,
-          messages: [...context.messages],
-          title: context.title,
-        });
-      },
-      loadSession: async (id: string) => {
-        const session = savedSessions.find(s => s.id === id);
-        if (session) {
-          context.messages = session.messages;
-          context.title = session.title;
-          return true;
-        }
-        return false;
-      },
-      listSessions: async () => {},
-      clearHistory: () => {
-        context.messages = [];
-      },
-      printHistory: () => {},
-    };
-  });
-
-  it('should save and load session', async () => {
-    // Add some messages
-    context.messages.push({ role: 'user', content: 'Hello' });
-    context.messages.push({ role: 'assistant', content: 'Hi!' });
-    context.title = 'Test Session';
-
-    // Save
-    await callbacks.saveSession();
-    expect(savedSessions).toHaveLength(1);
-
-    // Clear and verify
-    callbacks.clearHistory();
-    expect(context.messages).toHaveLength(0);
-
-    // Load
-    const loaded = await callbacks.loadSession(context.sessionId);
-    expect(loaded).toBe(true);
-    expect(context.messages).toHaveLength(2);
-  });
-
-  it('should return false for non-existent session', async () => {
-    const loaded = await callbacks.loadSession('non-existent-id');
-    expect(loaded).toBe(false);
   });
 });
 
@@ -823,8 +746,7 @@ describe('New Commands', () => {
 
   it('should have auto command', () => {
     const autoCmd = BUILTIN_COMMANDS.find(c => c.name === 'auto');
-    expect(autoCmd).toBeDefined();
-    expect(autoCmd.aliases).toContain('a');
+    expect(autoCmd?.aliases).toContain('a');
   });
 });
 

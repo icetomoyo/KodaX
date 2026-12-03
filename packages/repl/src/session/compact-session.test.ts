@@ -131,7 +131,7 @@ describe('FEATURE_247 R6: compactSession', () => {
       tokensBefore: 1_000,
       tokensAfter: 20,
       entriesRemoved: 2,
-      anchor: { summary, reason: 'manual' },
+      anchor: { summary, reason: 'manual', tokensBefore: 1_000, tokensAfter: 20, entriesRemoved: 2 },
     } satisfies CompactionResult);
 
     await compactSession('exact-base', { storage, provider: 'anthropic' });

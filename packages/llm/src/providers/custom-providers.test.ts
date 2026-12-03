@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { KodaXCustomProviderConfig, KodaXReasoningProfile } from '../types.js';
+import type { KodaXCustomProviderConfig, KodaXMessage, KodaXReasoningProfile } from '../types.js';
 import { KodaXProviderError } from '../errors.js';
 import { createCustomProvider } from './custom-provider.js';
 import {
@@ -1119,7 +1119,7 @@ describe('interrupted tool-turn repair reaches custom providers (cross-provider 
     };
   }
 
-  const interruptedHistory = [
+  const interruptedHistory: KodaXMessage[] = [
     { role: 'user', content: 'Run the checks.' },
     {
       role: 'assistant',

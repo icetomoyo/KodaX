@@ -59,7 +59,7 @@ describe('withGoalBeforeNextTurn', () => {
 
   it('skips accounting in plan mode', async () => {
     const inner = vi.fn(async () => []);
-    const persist = vi.fn(async () => undefined);
+    const persist = vi.fn<GoalLifecycleContext['persistEvent']>(async () => undefined);
     const ctx = makeCtx({
       goal: buildCreatedGoal('x', 100, 1_700_000_000_000),
       getLatestUsage: () => ({
@@ -77,7 +77,7 @@ describe('withGoalBeforeNextTurn', () => {
   });
 
   it('persists budget_limited when token usage crosses budget', async () => {
-    const persist = vi.fn(async () => undefined);
+    const persist = vi.fn<GoalLifecycleContext['persistEvent']>(async () => undefined);
     const inner = vi.fn(async () => []);
     const ctx = makeCtx({
       goal: buildCreatedGoal('x', 100, 1_700_000_000_000),
@@ -91,9 +91,9 @@ describe('withGoalBeforeNextTurn', () => {
     const wrapped = withGoalBeforeNextTurn(ctx, inner);
     await wrapped(TURN_CTX);
     expect(persist).toHaveBeenCalledOnce();
-    const [state, event] = persist.mock.calls[0];
+    const [state, event] = persist.mock.calls[0]!;
     expect(event).toBe('budget_limited');
-    expect((state as KodaXGoalState).status).toBe('budget_limited');
+    expect(state?.status).toBe('budget_limited');
   });
 
   it("persists an 'updated' event on under-budget turns so /goal status reflects per-turn deltas", async () => {
@@ -104,7 +104,7 @@ describe('withGoalBeforeNextTurn', () => {
     // the budget actually tripped. Fixed by persisting `'updated'`
     // on every active-turn delta > 0 and `'budget_limited'` only on
     // the threshold-crossing turn.
-    const persist = vi.fn(async () => undefined);
+    const persist = vi.fn<GoalLifecycleContext['persistEvent']>(async () => undefined);
     const inner = vi.fn(async () => []);
     const ctx = makeCtx({
       goal: buildCreatedGoal('x', 10_000, 1_700_000_000_000),
@@ -120,11 +120,11 @@ describe('withGoalBeforeNextTurn', () => {
     expect(persist).toHaveBeenCalledTimes(1);
     const [state, event] = persist.mock.calls[0]!;
     expect(event).toBe('updated');
-    expect((state as { tokensUsed: number }).tokensUsed).toBe(150);
+    expect(state?.tokensUsed).toBe(150);
   });
 
   it('folds settled descendant tokens into the root turn and can cross the budget', async () => {
-    const persist = vi.fn(async () => undefined);
+    const persist = vi.fn<GoalLifecycleContext['persistEvent']>(async () => undefined);
     const goal = buildCreatedGoal('x', 2000, 1_700_000_000_000);
     const getDescendantTokens = vi.fn((goalId: string) => (goalId === goal.id ? 1900 : 0));
     const ctx = makeCtx({
@@ -137,11 +137,11 @@ describe('withGoalBeforeNextTurn', () => {
     expect(getDescendantTokens).toHaveBeenCalledWith(goal.id);
     const [state, event] = persist.mock.calls[0]!;
     expect(event).toBe('budget_limited');
-    expect((state as KodaXGoalState).tokensUsed).toBe(2050);
+    expect(state?.tokensUsed).toBe(2050);
   });
 
   it('skips persistEvent entirely on a zero-delta turn (no noop entry in the lineage)', async () => {
-    const persist = vi.fn(async () => undefined);
+    const persist = vi.fn<GoalLifecycleContext['persistEvent']>(async () => undefined);
     const inner = vi.fn(async () => []);
     const ctx = makeCtx({
       goal: buildCreatedGoal('x', 10_000, 1_700_000_000_000),
@@ -159,7 +159,7 @@ describe('withGoalBeforeNextTurn', () => {
   });
 
   it('settles known descendant tokens even when the root provider omits usage', async () => {
-    const persist = vi.fn(async () => undefined);
+    const persist = vi.fn<GoalLifecycleContext['persistEvent']>(async () => undefined);
     const goal = buildCreatedGoal('x', 1000);
     const ctx = makeCtx({ goal, getLatestUsage: () => undefined,
       getDescendantTokens: () => 1500, persistEvent: persist });
@@ -176,7 +176,7 @@ describe('withGoalBeforeNextTurn', () => {
     // tracked turn flips budget_limited (proving accounting ran with the
     // wall-time field populated). The persisted nextState carries the
     // accumulated timeUsedSeconds.
-    const persist = vi.fn(async () => undefined);
+    const persist = vi.fn<GoalLifecycleContext['persistEvent']>(async () => undefined);
     const inner = vi.fn(async () => []);
     const tStart = Date.now() - 5_500; // ~5.5 s before fire
     const ctx = makeCtx({
@@ -192,9 +192,9 @@ describe('withGoalBeforeNextTurn', () => {
     const wrapped = withGoalBeforeNextTurn(ctx, inner);
     await wrapped(TURN_CTX);
     expect(persist).toHaveBeenCalledOnce();
-    const [state] = persist.mock.calls[0];
-    expect((state as KodaXGoalState).timeUsedSeconds).toBeGreaterThanOrEqual(5);
-    expect((state as KodaXGoalState).timeUsedSeconds).toBeLessThanOrEqual(7);
+    const [state] = persist.mock.calls[0]!;
+    expect(state?.timeUsedSeconds).toBeGreaterThanOrEqual(5);
+    expect(state?.timeUsedSeconds).toBeLessThanOrEqual(7);
   });
 
   it('propagates persistEvent errors', async () => {

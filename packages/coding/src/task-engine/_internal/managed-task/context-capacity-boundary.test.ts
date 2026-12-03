@@ -179,7 +179,8 @@ describe('offline context capacity boundary recovery', () => {
   it.each([true, false])('pages native AMA input only with an executable read tool (read=%s)', async canRead => {
     const provider = new OfflineSummaryProvider(3_000);
     const requests: KodaXMessage[][] = [];
-    vi.spyOn(provider, 'stream').mockImplementation(async (messages, tools) => {
+    const baseProvider: KodaXBaseProvider = provider;
+    vi.spyOn(baseProvider, 'stream').mockImplementation(async (messages, tools) => {
       if (tools.length === 0) return { textBlocks: [{ type: 'text', text: '["Original user requirement and evidence."]' }], toolBlocks: [], thinkingBlocks: [] };
       requests.push(structuredClone(messages));
       if (requests.length === 1) throw new KodaXContextOverflowError({

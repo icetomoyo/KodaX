@@ -3,9 +3,9 @@ import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { Runner, SkillRegistry } from '@kodax-ai/agent';
+import { Runner, SkillRegistry, type ToolGuardrail } from '@kodax-ai/agent';
 import { KodaXBaseProvider, registerModelProvider, type KodaXMessage, type KodaXToolDefinition,
-  type KodaXStreamResult, type KodaXProviderStreamOptions } from '@kodax-ai/llm';
+  type KodaXStreamResult, type KodaXProviderStreamOptions, type KodaXProviderConfig } from '@kodax-ai/llm';
 import { runKodaX, runManagedTask } from '../packages/coding/src/task-engine.js';
 import { createDefaultCodingAgent } from '../packages/coding/src/default-coding-agent.js';
 import type { KodaXOptions } from '../packages/coding/src/types.js';
@@ -13,6 +13,32 @@ import { FileSessionStorage } from '../packages/repl/src/interactive/storage.js'
 import { allowAll } from '../packages/coding/src/agent-runtime/permission-gate.js';
 
 const roots: string[] = [];
+
+type FixtureExtensionRuntime = NonNullable<KodaXOptions['extensionRuntime']>;
+
+/** Members a run reaches come from the test; any other call fails loudly. */
+function fixtureExtensionRuntime(members: Partial<FixtureExtensionRuntime>): FixtureExtensionRuntime {
+  const unexpected = async (): Promise<never> => {
+    throw new Error('extension runtime member not provided by this fixture');
+  };
+  return {
+    searchCapabilities: async () => [],
+    describeCapability: async () => ({}),
+    executeCapability: unexpected,
+    readCapability: unexpected,
+    getCapabilityPrompt: unexpected,
+    getCapabilityPromptContext: async () => undefined,
+    ...members,
+  };
+}
+
+function refuseToolGuardrail(name: string, toolName: string, reason: string): ToolGuardrail {
+  return {
+    kind: 'tool',
+    name,
+    beforeTool: async call => call.name === toolName ? { action: 'block', reason } : { action: 'allow' },
+  };
+}
 let providerNumber = 0;
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -40,7 +66,8 @@ function scriptedProvider(actions: readonly (Action | readonly Action[])[], befo
   vi.stubEnv('KODAX_SKILL_TEST_KEY', 'offline-fixture');
   class Provider extends KodaXBaseProvider {
     readonly name = name;
-    readonly config = { name, model: 'fixture', apiKeyEnv: 'KODAX_SKILL_TEST_KEY' };
+    readonly supportsThinking = false;
+    protected readonly config: KodaXProviderConfig = { model: 'fixture', apiKeyEnv: 'KODAX_SKILL_TEST_KEY', supportsThinking: false };
     async stream(_messages: KodaXMessage[], tools: KodaXToolDefinition[], system: string,
       _reasoning?: Parameters<KodaXBaseProvider['stream']>[3], streamOptions?: KodaXProviderStreamOptions): Promise<KodaXStreamResult> {
       await beforeRequest?.(cursor, _messages);
@@ -110,18 +137,16 @@ it.each(['runKodaX', 'ama'] as const)('recovers owned MCP output after refusal w
     }
     if (index === 3) subsequentOutputComplete = String(results.at(-1)?.content).includes(body);
   });
-  const executeCapability = vi.fn(async () => ({ content: body }));
+  const executeCapability = vi.fn(async () => ({ kind: 'tool' as const, content: body }));
   const authorize = vi.fn(async (name: string) => name === 'read' && readMode !== 'missing'
     ? 'Host refused this read.' : true);
   vi.stubEnv('KODAX_TOOL_OUTPUT_DIR', path.join(f.root, 'outputs'));
   const outcome = await (mode === 'runKodaX' ? runKodaX : runManagedTask)({ provider: provider.provider,
     ...(mode === 'ama' ? { agentMode: 'ama' as const } : {}), maxIter: 5, reasoningMode: 'off',
     context: { ...f.context, excludeTools: ['skill'] },
-    extensionRuntime: { getCapabilityPromptContext: async () => '', executeCapability,
-      searchCapabilities: async () => [], describeCapability: async () => ({}) } as KodaXOptions['extensionRuntime'],
-    ...(readMode === 'guardrail' ? { guardrails: [{ kind: 'tool' as const, name: 'refuse-recovery',
-      beforeTool: async (call: { name: string }) => call.name === 'read'
-        ? { action: 'block' as const, reason: 'Fixture guardrail refused read' } : { action: 'pass' as const } }] } : {}),
+    extensionRuntime: fixtureExtensionRuntime({ getCapabilityPromptContext: async () => '', executeCapability }),
+    ...(readMode === 'guardrail'
+      ? { guardrails: [refuseToolGuardrail('refuse-recovery', 'read', 'Fixture guardrail refused read')] } : {}),
     events: { beforeToolExecute: authorize },
   }, 'Inspect the MCP report.');
   expect(restoredAtProvider, refusal).toBe(readMode !== 'unrelated');
@@ -162,7 +187,7 @@ it.each([['runKodaX', 'model'], ['ama', 'model'], ['runKodaX', 'explicit'], ['am
       }
     }
   });
-  const executeCapability = vi.fn(async () => ({ content: body }));
+  const executeCapability = vi.fn(async () => ({ kind: 'tool' as const, content: body }));
   const results: { name: string; content: string }[] = [];
   vi.stubEnv('KODAX_TOOL_OUTPUT_DIR', path.join(f.root, 'outputs'));
   await (mode === 'runKodaX' ? runKodaX : runManagedTask)({ provider: provider.provider,
@@ -171,8 +196,7 @@ it.each([['runKodaX', 'model'], ['ama', 'model'], ['runKodaX', 'explicit'], ['am
     ...(activation === 'explicit' ? { skillInvocation: { name: skill.name, path: skill.skillFilePath,
       expandedContent: skill.content, runtimePolicy: { enforceAtRuntime: true } } } : {}),
   },
-    extensionRuntime: { getCapabilityPromptContext: async () => '', executeCapability,
-      searchCapabilities: async () => [], describeCapability: async () => ({}) } as KodaXOptions['extensionRuntime'],
+    extensionRuntime: fixtureExtensionRuntime({ getCapabilityPromptContext: async () => '', executeCapability }),
     events: { beforeToolExecute: async () => true,
       onToolResult: result => { results.push({ name: result.name, content: result.content }); } },
   }, 'Inspect the MCP report and its middle evidence.');
@@ -241,7 +265,7 @@ it.each(['skill', 'tool_call'] as const)('applies a %s activation before sibling
     { name: loader, input: loader === 'skill' ? { skill: 'audit-project' }
       : { name: 'skill', input: { skill: 'audit-project' } } },
   ], { name: 'glob', input: { pattern: '**/SKILL.md' } }]);
-  const authorize = vi.fn(async () => true);
+  const authorize = vi.fn(async (_tool: string) => true);
   const results: string[] = [];
   await runKodaX({ provider: provider.provider, maxIter: 3, reasoningMode: 'off', context: f.context,
     events: { beforeToolExecute: authorize, onToolResult: result => { results.push(result.content); } } }, 'Inspect project code.');
@@ -259,7 +283,7 @@ it.each(['skill', 'tool_call'] as const)('defers a Script cell beside %s loading
     { name: loader, input: loader === 'skill' ? { skill: 'audit-project' }
       : { name: 'skill', input: { skill: 'audit-project' } } },
   ], cell]);
-  const authorize = vi.fn(async () => true);
+  const authorize = vi.fn(async (_tool: string) => true);
   const results: string[] = [];
   await runManagedTask({ provider: provider.provider, agentMode: 'ama', workMode: 'script', maxIter: 3,
     reasoningMode: 'off', context: f.context, session: { id: 'skill-script-session', storage },
@@ -330,7 +354,7 @@ it('loads multiple and repeated Skills without letting allowed-tools restrict th
     { name: 'glob', input: { pattern: '**/SKILL.md' } },
   ]);
   const results: string[] = [];
-  const authorize = vi.fn(async () => true);
+  const authorize = vi.fn(async (_tool: string) => true);
   await runKodaX({ provider: provider.provider, maxIter: 6, reasoningMode: 'off', context: f.context,
     skillDynamicContext: { execute }, events: { beforeToolExecute: authorize,
       onToolResult: result => { results.push(result.content); } } }, 'Inspect project code.');
@@ -413,9 +437,8 @@ it.each(['host', 'bridge', 'guardrail', 'hook', 'cancel'] as const)('defers sibl
     const results: string[] = [];
     await (mode === 'runKodaX' ? runKodaX : runManagedTask)({ provider: provider.provider,
       ...(mode === 'ama' ? { agentMode: 'ama' as const } : {}), maxIter: 3, reasoningMode: 'off', context: f.context,
-      ...(refusal === 'guardrail' ? { guardrails: [{ kind: 'tool' as const, name: 'refuse-skill',
-        beforeTool: async (call: { name: string }) => call.name === 'skill'
-          ? { action: 'block' as const, reason: 'Skill denied by guardrail' } : { action: 'pass' as const } }] } : {}),
+      ...(refusal === 'guardrail'
+        ? { guardrails: [refuseToolGuardrail('refuse-skill', 'skill', 'Skill denied by guardrail')] } : {}),
       events: { beforeToolExecute: authorize, onToolResult: result => { results.push(result.content); } } }, 'Inspect project code.');
     expect(authorize.mock.calls.some(([name]) => name === 'glob')).toBe(false);
     expect(results[1]).toMatch(/Skill.*activat|cancelled/i);
@@ -438,10 +461,9 @@ it.each(['runKodaX', 'ama'] as const)('respects Runtime loader availability in %
   const provider = scriptedProvider([]);
   await (mode === 'runKodaX' ? runKodaX : runManagedTask)({ provider: provider.provider,
     ...(mode === 'ama' ? { agentMode: 'ama' as const } : {}), maxIter: 2, reasoningMode: 'off',
-    context: f.context, extensionRuntime: {
+    context: f.context, extensionRuntime: fixtureExtensionRuntime({
       getDefaults: () => ({ activeTools: ['read'], modelSelection: {} }),
-      getCapabilityPromptContext: async () => undefined,
-    } as KodaXOptions['extensionRuntime'] }, 'Inspect project code.');
+    }) }, 'Inspect project code.');
   expect(provider.requests.length).toBeGreaterThan(0);
   expect(provider.requests.every(request => !request.tools.includes('skill'))).toBe(true);
   expect(provider.requests.every(request => !request.system.includes('- audit-project:'))).toBe(true);

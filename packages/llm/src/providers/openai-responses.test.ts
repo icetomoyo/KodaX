@@ -13,7 +13,7 @@ const output = [
   { type: 'reasoning', id: 'rs1', summary: [{ type: 'summary_text', text: 'thought' }], encrypted_content: 'opaque' },
   { type: 'function_call', id: 'fc1', call_id: 'call1', name: 'read', arguments: '{"path":"a"}', status: 'completed' },
 ];
-function response(items = output, status = 'completed') {
+function response(items: readonly unknown[] = output, status = 'completed') {
   return { id: 'resp1', object: 'response', status, model: 'test-model', output: items,
     usage: { input_tokens: 20, output_tokens: 8, total_tokens: 28, input_tokens_details: { cached_tokens: 12 }, output_tokens_details: { reasoning_tokens: 3 } } };
 }

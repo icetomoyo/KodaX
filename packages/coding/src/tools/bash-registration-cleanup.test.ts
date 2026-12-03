@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import type { ManagedChildProcessMetadata, ManagedChildRegistrationOptions } from '@kodax-ai/agent';
 import { expect, it, vi } from 'vitest';
+import type { KodaXPreparedShellSandboxInvocation } from '../types.js';
 import { toolBash } from './bash.js';
 
 vi.mock('@kodax-ai/agent', async (importOriginal) => ({
@@ -16,7 +17,9 @@ vi.mock('@kodax-ai/agent', async (importOriginal) => ({
 it('retains sandbox cleanup failure after the Run registration callback throws and retries without executing again', async () => {
   let retryCleanup: (() => Promise<void>) | undefined;
   let child: ChildProcess | undefined;
-  const cleanup = vi.fn(async (): Promise<void> => { throw new Error('sandbox cleanup unavailable'); });
+  const cleanup = vi.fn<KodaXPreparedShellSandboxInvocation['cleanup']>(async () => {
+    throw new Error('sandbox cleanup unavailable');
+  });
   const terminate = vi.fn(async (processChild: ChildProcess) => {
     child = processChild;
     if (processChild.exitCode !== null || processChild.signalCode !== null) return;

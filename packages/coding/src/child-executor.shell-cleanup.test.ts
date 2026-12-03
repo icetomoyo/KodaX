@@ -3,6 +3,7 @@ import type { ManagedChildProcessMetadata, ManagedChildRegistrationOptions } fro
 import { expect, it, vi } from 'vitest';
 import { buildChildEvents } from './child-executor.js';
 import { toolBash } from './tools/bash.js';
+import type { KodaXShellSandboxCleanupResult } from './types.js';
 
 const processTree = vi.hoisted(() => ({ blocked: false, child: undefined as ChildProcess | undefined }));
 vi.mock('@kodax-ai/agent', async (importOriginal) => {
@@ -34,7 +35,7 @@ it('keeps a child Shell pending until its owner retries and verifies sandbox cle
   let child: ChildProcess | undefined;
   let settled = false;
   const release = vi.fn();
-  const cleanup = vi.fn(async (): Promise<void> => { throw new Error('sandbox cleanup unavailable'); });
+  const cleanup = vi.fn(async (): Promise<KodaXShellSandboxCleanupResult | undefined> => { throw new Error('sandbox cleanup unavailable'); });
   const terminate = vi.fn(async (processChild: ChildProcess) => {
     child = processChild;
     if (processChild.exitCode !== null || processChild.signalCode !== null) return;

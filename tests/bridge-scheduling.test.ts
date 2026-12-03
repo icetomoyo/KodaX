@@ -31,7 +31,7 @@ it.each(['direct', 'managed'] as const)('serializes native and bridged shell tar
     if (executor === 'direct') {
       const result = await runToolDispatch({ toolBlocks: calls, ctx, events: { beforeToolExecute: allowAll },
         runtimeSessionState: buildRuntimeSessionState({ activeTools: ['bash', 'tool_call'], modelSelection: {} }),
-        activeToolNames: ['bash', 'tool_call'] });
+        activeToolNames: ['bash', 'tool_call'], abortSignal: undefined });
       expect([...result.keys()].sort()).toEqual(['b1', 'b2', 'b3']);
     } else {
       let round = 0;

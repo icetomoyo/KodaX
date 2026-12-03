@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Runner, SkillRegistry } from '@kodax-ai/agent';
 import { KodaXBaseProvider, registerModelProvider, type KodaXMessage,
-  type KodaXToolDefinition, type KodaXStreamResult } from '@kodax-ai/llm';
+  type KodaXProviderConfig, type KodaXToolDefinition, type KodaXStreamResult } from '@kodax-ai/llm';
 import { runManagedTask } from '../packages/coding/src/task-engine.js';
 import { createDefaultCodingAgent } from '../packages/coding/src/default-coding-agent.js';
 import type { KodaXOptions } from '../packages/coding/src/types.js';
@@ -38,7 +38,8 @@ it.each(['ama', 'runner'] as const)('keeps an admitted Skill discoverable under 
   vi.stubEnv('KODAX_PROFILE_CATALOG_KEY', 'offline-fixture');
   class Provider extends KodaXBaseProvider {
     readonly name = name;
-    readonly config = { name, model: 'fixture', apiKeyEnv: 'KODAX_PROFILE_CATALOG_KEY' };
+    readonly supportsThinking = false;
+    readonly config: KodaXProviderConfig = { model: 'fixture', apiKeyEnv: 'KODAX_PROFILE_CATALOG_KEY', supportsThinking: false };
     async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[], system: string): Promise<KodaXStreamResult> {
       requests.push({ system, tools: tools.map(tool => tool.name), messages: structuredClone(messages) });
       const load = requests.length === 1 && `${system}\n${JSON.stringify(messages)}`.includes('- audit-evidence:');
@@ -61,7 +62,7 @@ it.each(['ama', 'runner'] as const)('keeps an admitted Skill discoverable under 
       const service = createRuntimeAgentBindingService({ configHome, managedWorkspaceRoot: path.join(root, 'managed'),
         defaultProvider: name, defaultModel: 'fixture', sessions: { load: async id => ({ id, title: '', workspaceRoot: root }) },
         runs: { start: async input => {
-          await execute(input.options!);
+          await execute({ ...input.options!, provider: name });
           return { runId: 'fixture', sessionId: input.sessionId,
             result: Promise.resolve({ runId: 'fixture', sessionId: input.sessionId, phase: 'completed' as const }) };
         } } });

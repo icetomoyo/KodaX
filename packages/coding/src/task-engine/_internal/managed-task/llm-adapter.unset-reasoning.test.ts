@@ -44,7 +44,7 @@ async function runWith(reasoning: Partial<KodaXOptions>, model = 'k3.1-pro'): Pr
       provider: 'kimi-code', model, lsp: false, maxIter: 2, ...reasoning,
       context: { gitRoot: root, executionCwd: root, managedTaskWorkspaceDir: root, configHome: root,
         repoIntelligenceMode: 'off' },
-    }, prompt, undefined, { decision: buildFallbackRoutingDecision(prompt), promptOverlay: '' });
+    }, prompt, undefined, { effort: 'auto', decision: buildFallbackRoutingDecision(prompt), promptOverlay: '' });
     return { success: result.success, text: result.lastText };
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

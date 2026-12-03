@@ -837,8 +837,8 @@ describe('F270 actor tree and scheduler', () => {
     expect(terminal.output).toMatch(/^terminal y/u);
     expect(terminal.output).toMatch(/y$/u);
     expect(terminal.outputTruncated).toBe(true);
-    expect(listedTerminal?.latestTurn.summary.length).toBeLessThanOrEqual(480);
-    expect(listedTerminal?.latestTurn.summaryTruncated).toBe(true);
+    expect(listedTerminal?.latestTurn?.summary.length).toBeLessThanOrEqual(480);
+    expect(listedTerminal?.latestTurn?.summaryTruncated).toBe(true);
   });
 
   it('coalesces concurrent durable progress across the entire Actor tree', async () => {
@@ -4597,11 +4597,15 @@ describe('F270 actor tree and scheduler', () => {
       await vi.runAllTimersAsync();
 
       expect(saved).toBeDefined();
-      saved = structuredClone(saved!);
-      const durableTarget = saved.turns.find((turn) => turn.turnId === target.turnId)!;
-      durableTarget.state = 'failed';
-      durableTarget.error = 'conflicting durable failure';
-      saved.revision += 1;
+      const committed = saved!;
+      expect(committed.turns.some((turn) => turn.turnId === target.turnId)).toBe(true);
+      saved = {
+        ...committed,
+        revision: committed.revision + 1,
+        turns: committed.turns.map((turn) => (turn.turnId === target.turnId
+          ? { ...turn, state: 'failed', error: 'conflicting durable failure' }
+          : turn)),
+      };
 
       onBackgroundError.mockClear();
 

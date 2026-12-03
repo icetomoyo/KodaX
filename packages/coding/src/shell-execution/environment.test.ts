@@ -94,12 +94,12 @@ describe('shell execution environment', () => {
   it('inherits PATH without rewriting host entries', () => {
     expect(hardenShellCommandEnvironment({
       PATH: '/workspace/node_modules/.bin:relative-bin:/usr/local/bin:/usr/bin',
-    }, 'bash', 'linux', [], '/workspace')).toEqual({
+    }, 'bash', 'linux')).toEqual({
       PATH: '/workspace/node_modules/.bin:relative-bin:/usr/local/bin:/usr/bin',
     });
     expect(hardenShellCommandEnvironment({
       Path: 'C:\\workspace\\bin;.;C:\\Windows\\System32',
-    }, 'cmd', 'win32', [], 'C:\\workspace')).toMatchObject({
+    }, 'cmd', 'win32')).toMatchObject({
       Path: 'C:\\workspace\\bin;.;C:\\Windows\\System32',
       NoDefaultCurrentDirectoryInExePath: '1',
     });

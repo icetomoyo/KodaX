@@ -5,28 +5,19 @@ import type {
   KodaXProviderStreamOptions,
   KodaXToolDefinition,
 } from '../types.js';
+import type { SessionNotification } from '@agentclientprotocol/sdk';
 import type { AcpClientOptions } from '../cli-events/acp-client.js';
+
+// `usage` is `unknown` because the provider treats ACP usage as untrusted peer
+// data; tests feed it malformed shapes on purpose.
+type MockPromptResult = { stopReason?: 'end_turn' | 'cancelled'; usage?: unknown } | void;
 
 const acpMockState = vi.hoisted(() => ({
   instances: [] as MockAcpClient[],
   nextSessionId: 1,
   connectImpl: undefined as (() => Promise<void>) | undefined,
   promptImpl: undefined as
-    | ((client: MockAcpClient, text: string, sessionId: string, signal?: AbortSignal, options?: { model?: string; reasoningEffort?: string }) => Promise<{
-      stopReason?: 'end_turn' | 'cancelled';
-      usage?: {
-        inputTokens: number;
-        outputTokens: number;
-        totalTokens: number;
-      };
-    } | void> | {
-      stopReason?: 'end_turn' | 'cancelled';
-      usage?: {
-        inputTokens: number;
-        outputTokens: number;
-        totalTokens: number;
-      };
-    } | void)
+    | ((client: MockAcpClient, text: string, sessionId: string, signal?: AbortSignal, options?: { model?: string; reasoningEffort?: string }) => Promise<MockPromptResult> | MockPromptResult)
     | undefined,
 }));
 
@@ -67,8 +58,11 @@ class MockAcpClient {
     this.connected = false;
   }
 
-  emit(update: unknown, sessionId = 'acp-session-1'): void {
-    this.options.onSessionUpdate?.({ sessionId, update });
+  // Real ACP peers send non-conforming shapes (e.g. `arguments` instead of
+  // `rawInput`, no `toolCallId`), which the provider reads defensively. The
+  // fixture stays partial on purpose, so it is cast once here.
+  emit(update: { sessionUpdate: string; [key: string]: unknown }, sessionId = 'acp-session-1'): void {
+    this.options.onSessionUpdate?.({ sessionId, update: update as SessionNotification['update'] });
   }
 }
 

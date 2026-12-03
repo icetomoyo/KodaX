@@ -6,6 +6,12 @@ import {
   validateInputArtifactsForModel,
 } from './index.js';
 
+// Runtime input can carry media types outside the declared unions, and
+// validation must reject them, so this fixture is cast once on purpose.
+function undeclaredMediaTypeArtifact(kind: 'image' | 'video', path: string, mediaType: string): KodaXInputArtifact {
+  return { kind, path, mediaType } as KodaXInputArtifact;
+}
+
 const ARK_CODING_IMAGE_MODELS = [
   'doubao-seed-2.0-code',
   'doubao-seed-2.0-pro',
@@ -88,11 +94,7 @@ describe('validateInputArtifactsForModel', () => {
 
   it('rejects unsupported image media types', () => {
     expect(() => validateInputArtifactsForModel([
-      {
-        kind: 'image',
-        path: '/tmp/shot.bmp',
-        mediaType: 'image/bmp',
-      } as unknown as KodaXInputArtifact,
+      undeclaredMediaTypeArtifact('image', '/tmp/shot.bmp', 'image/bmp'),
     ], {
       provider: 'kimi',
       model: 'k2.6',
@@ -123,11 +125,7 @@ describe('validateInputArtifactsForModel', () => {
   it('rejects unsupported video media types before capability status checks', () => {
     try {
       validateInputArtifactsForModel([
-        {
-          kind: 'video',
-          path: '/tmp/movie.mkv',
-          mediaType: 'video/x-matroska',
-        } as KodaXInputArtifact,
+        undeclaredMediaTypeArtifact('video', '/tmp/movie.mkv', 'video/x-matroska'),
       ], {
         provider: 'minimax-coding',
         model: 'minimax-m3',

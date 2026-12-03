@@ -886,7 +886,7 @@ describe('KodaXExtensionRuntime', () => {
     const runtime = createExtensionRuntime().activate();
     await runtime.loadExtension(extensionPath);
 
-    const item = { id: 'todo_1', content: 'Step 1', status: 'pending' as const };
+    const item = { id: 'todo_1', subject: 'Step 1', status: 'pending' as const };
 
     await emitActiveExtensionEvent('todo:created', {
       id: item.id,

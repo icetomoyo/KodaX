@@ -1,8 +1,9 @@
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KodaXToolExecutionContext } from '../types.js';
+import { LspService } from '../lsp/service.js';
 import { createContentHashCache } from '../multi-instance/content-hash-cache.js';
 import { inspectEditFailure, parseEditToolError, toolEdit, toolEditWithCompactReceipt } from './edit.js';
 import { toolInsertAfterAnchor } from './insert-after-anchor.js';
@@ -79,10 +80,11 @@ describe('edit tool', () => {
   it('appends existing LSP diagnostics to a short receipt', async () => {
     const filePath = path.join(tempDir, 'receipt.ts');
     await fs.writeFile(filePath, 'const value = 1;');
+    const lspService = new LspService({ servers: [] });
+    vi.spyOn(lspService, 'getDiagnosticsBlock')
+      .mockResolvedValue('\n\nLSP errors: Cannot find name missing.');
     const result = await toolEditWithCompactReceipt({ path: filePath,
-      old_string: 'const value = 1;', new_string: 'const value = missing;' }, {
-      ...ctx, lspService: { getDiagnosticsBlock: async () => '\n\nLSP errors: Cannot find name missing.' } as KodaXToolExecutionContext['lspService'],
-    });
+      old_string: 'const value = 1;', new_string: 'const value = missing;' }, { ...ctx, lspService });
     expect(result).toContain('Applied exact replacement');
     expect(result).toContain('LSP errors: Cannot find name missing.');
   });

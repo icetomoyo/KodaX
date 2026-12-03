@@ -12,7 +12,7 @@ import {
 } from '../repo-intelligence/semantic-index.js';
 import { shutdownRepoIntelligenceWorkerForTest } from '../repo-intelligence/semantic-worker-client.js';
 import { QUERY_SCHEMA_VERSION } from '../repo-intelligence/semantic-shared.js';
-import type { KodaXToolExecutionContext } from '../types.js';
+import type { KodaXManagedWorkBudget, KodaXToolExecutionContext } from '../types.js';
 import { toolImpactEstimate } from './impact-estimate.js';
 import { toolModuleContext } from './module-context.js';
 import { toolProcessContext } from './process-context.js';
@@ -445,7 +445,7 @@ describe('repo intelligence tool surfaces', () => {
     const unregister = registerTool({
       name: 'module_context', description: 'Extension module contract with independent evidence.',
       input_schema: { type: 'object', properties: { module: { type: 'string' } } },
-      sideEffect: 'readonly', handler: async () => 'EXTENSION_MODULE_EVIDENCE',
+      sideEffect: 'readonly', toClassifierInput: () => '', handler: async () => 'EXTENSION_MODULE_EVIDENCE',
     });
     try {
       const agent = buildRunnerAgentChain(ctx).worker;
@@ -478,7 +478,7 @@ describe('repo intelligence tool surfaces', () => {
       let permissions = 0;
       const events = { beforeToolExecute: async (tool: string) => tool !== name || permissions++ > 0
         ? true : '[Tool Error] explicit query denial' };
-      const budget = { totalBudget: 100, spentBudget: 0 };
+      const budget: KodaXManagedWorkBudget = { totalBudget: 100, spentBudget: 0, currentHarness: 'H0_DIRECT' };
       const agent = buildRunnerAgentChain(ctx, undefined, budget, undefined, undefined, events).worker;
       const input = name === 'symbol_context' || name === 'impact_estimate' ? { symbol: 'createApp' }
         : { module: '@demo/app' };

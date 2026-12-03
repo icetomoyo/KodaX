@@ -88,7 +88,7 @@ it.each(['coding', 'script'] as const)('rejects a trusted Agent requirement in %
   const state = await fixture();
   try {
     const probe = await connectKodaXRuntime({ homeDir: state.homeDir, endpoint: state.endpoint });
-    try { expect(probe.capabilities.productExecutionModeConstraint).toEqual({ version: 1 }); }
+    try { expect(probe.capabilities?.productExecutionModeConstraint).toEqual({ version: 1 }); }
     finally { await probe.close(); }
     await state.client.sessions.updateSettings(state.session.id, { workMode: wrongMode, permissionMode: 'full-access' });
     await expect(state.client.inputs.submit({ sessionId: state.session.id, inputId: 'wrong-mode', text: 'Do the Partner task.' }))

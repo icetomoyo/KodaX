@@ -11,7 +11,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFil
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import {
   createWorkflowRunManager,
@@ -28,6 +28,7 @@ import {
   WorkflowScriptExecutionError,
   type WorkflowCapsuleProvenance,
   type WorkflowEvent,
+  type WorkflowProcessEvent,
   type WorkflowProcessSnapshot,
 } from '@kodax-ai/agent';
 
@@ -66,6 +67,13 @@ import {
 import { workflowEventSink } from './workflow-command-live.js';
 import type { WorkflowHostControl } from './types.js';
 import { deriveProjectKeyFromRoot } from '../interactive/project-key.js';
+
+type WorkflowCommandCallbacks = Parameters<typeof workflowCommand.handler>[2];
+
+/** Each test supplies only the callbacks the subcommand under test reads. */
+function commandCallbacks(callbacks: Partial<WorkflowCommandCallbacks>): WorkflowCommandCallbacks {
+  return callbacks as WorkflowCommandCallbacks;
+}
 
 function writeSavedWorkflowCapsule(
   dir: string,
@@ -948,6 +956,7 @@ describe('workflow agentic presentation helpers', () => {
           runId: 'run-stop',
           status: 'failed',
           totalSpawned: 1,
+          results: [],
           events: [],
           artifacts: [],
         },
@@ -960,6 +969,8 @@ describe('workflow agentic presentation helpers', () => {
       'run-stop',
       {
         onEvent: () => undefined,
+        onProcessEvent: () => undefined,
+        onSnapshot: () => undefined,
         running: () => undefined,
         complete: (status) => {
           terminalStatuses.push(status);
@@ -987,6 +998,7 @@ describe('workflow agentic presentation helpers', () => {
           runId: 'run-partial-failed',
           status: 'failed',
           totalSpawned: 2,
+          results: [],
           events: [
             {
               seq: 1,
@@ -1760,7 +1772,7 @@ describe('startGeneratedWorkflowFromRequest launch policy', () => {
     });
     // FEATURE_298 T22 — client-declared authorship is stripped Host-side
     // (anti-forgery); only request-kind Host starts mint it.
-    expect((runJson.hostMetadata as Record<string, unknown> | undefined)?.workflowAuthorship).toBeUndefined();
+    expect((runJson?.hostMetadata as Record<string, unknown> | undefined)?.workflowAuthorship).toBeUndefined();
     expect(runJson).not.toHaveProperty('scriptSnapshotPath');
   });
 
@@ -1778,7 +1790,7 @@ describe('startGeneratedWorkflowFromRequest launch policy', () => {
       request: 'Generate a parallel audit workflow',
       approval: 'silent',
       presentation: 'agentic',
-      processSource: 'amaw',
+      processSource: 'command',
       callbacks: {
         confirm,
         createKodaXOptions: () => ({}) as ReturnType<NonNullable<WorkflowHandlerCallbacks['createKodaXOptions']>>,
@@ -1829,10 +1841,10 @@ describe('startGeneratedWorkflowFromRequest launch policy', () => {
     expect(runJson).toMatchObject({
       workflow: 'generated-fast-audit',
       displayName: 'generated-fast-audit',
-      source: 'amaw',
+      source: 'command',
       goal: 'Generate a parallel audit workflow',
     });
-    expect((runJson.hostMetadata as Record<string, unknown> | undefined)?.workflowAuthorship).toBeUndefined();
+    expect((runJson?.hostMetadata as Record<string, unknown> | undefined)?.workflowAuthorship).toBeUndefined();
   });
 
   it('routes generated starts through the Host with an inline source when the binding is present', async () => {
@@ -1842,8 +1854,8 @@ describe('startGeneratedWorkflowFromRequest launch policy', () => {
     type WorkflowHandlerCallbacks = Parameters<typeof workflowCommand.handler>[2];
     const startInputs: unknown[] = [];
     const subscriptions: { closed: boolean }[] = [];
-    const listeners: Array<(event: unknown) => void> = [];
-    const hostControl = {
+    const listeners: Array<(event: WorkflowProcessEvent) => void> = [];
+    const hostControl: WorkflowHostControl = {
       async start(input: unknown) {
         startInputs.push(input);
         return { kind: 'started' as const, runId: 'run-host-gen-1' };
@@ -1863,7 +1875,7 @@ describe('startGeneratedWorkflowFromRequest launch policy', () => {
       async stop() {
         return true;
       },
-      subscribe(_filter: unknown, listener: (event: unknown) => void) {
+      subscribe(_filter, listener) {
         listeners.push(listener);
         const subscription = { closed: false };
         subscriptions.push(subscription);
@@ -1880,7 +1892,7 @@ describe('startGeneratedWorkflowFromRequest launch policy', () => {
       request: 'Generate a parallel audit workflow',
       approval: 'silent',
       presentation: 'agentic',
-      processSource: 'amaw',
+      processSource: 'command',
       callbacks: {
         createKodaXOptions: () => ({}) as ReturnType<NonNullable<WorkflowHandlerCallbacks['createKodaXOptions']>>,
         onWorkflowRunMessage: (event) => runMessages.push(event),
@@ -1919,7 +1931,7 @@ describe('startGeneratedWorkflowFromRequest launch policy', () => {
         startedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         counts: { pending: 0, running: 0, completed: 2, failed: 0, cancelled: 0, skipped: 0 },
-        progress: { total: 2, done: 2 },
+        progress: { spawnedAgents: 2, finishedAgents: 2, activeAgents: 0, failedAgents: 0, stoppedAgents: 0 },
         items: [],
         resultSummary: 'host synthesis done',
       },
@@ -2199,7 +2211,7 @@ describe('startGeneratedWorkflowFromRequest launch policy', () => {
   });
 
   it('requires confirmation only when the caller asks for approval', async () => {
-    const confirm = vi.fn(async () => false);
+    const confirm = vi.fn(async (_message: string) => false);
     type WorkflowHandlerCallbacks = Parameters<typeof workflowCommand.handler>[2];
 
     const runtime = isolatedWorkflowRuntime();
@@ -2432,7 +2444,7 @@ describe('workflowCommand saved capsule preflight', () => {
   let dir = '';
   let previousCwd = '';
   let workflowRunsDir = '';
-  let logSpy: ReturnType<typeof vi.spyOn>;
+  let logSpy: MockInstance<typeof console.log>;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'wf-command-'));
@@ -2531,7 +2543,7 @@ describe('workflowCommand saved capsule preflight', () => {
     // runs/show/pause/resume/stop operations must hit the Host plane, never
     // a locally constructed manager.
     const stopped: string[] = [];
-    const hostControl = {
+    const hostControl: WorkflowHostControl = {
       async start() {
         return { kind: 'started' as const, runId: 'run-host-1' };
       },
@@ -2556,7 +2568,7 @@ describe('workflowCommand saved capsule preflight', () => {
           startedAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
           counts: { pending: 0, running: 1, completed: 0, failed: 0, cancelled: 0, skipped: 0 },
-          progress: { total: 1, done: 0 },
+          progress: { spawnedAgents: 1, finishedAgents: 0, activeAgents: 1, failedAgents: 0, stoppedAgents: 0 },
           items: [],
         };
       },
@@ -2570,8 +2582,11 @@ describe('workflowCommand saved capsule preflight', () => {
         stopped.push(runId);
         return true;
       },
+      subscribe() {
+        return { close() {} };
+      },
     };
-    const callbacks = { workflows: hostControl } as unknown as Parameters<typeof workflowCommand.handler>[2];
+    const callbacks = commandCallbacks({ workflows: hostControl });
 
     logSpy.mockClear();
     await workflowCommand.handler(
@@ -2766,10 +2781,10 @@ describe('workflowCommand saved capsule preflight', () => {
     await workflowCommand.handler(
       ['saved-unbound'],
       {} as Parameters<typeof workflowCommand.handler>[1],
-      {
+      commandCallbacks({
         confirm: async () => true,
         createKodaXOptions: () => ({}) as ReturnType<NonNullable<WorkflowHandlerCallbacks['createKodaXOptions']>>,
-      } as Parameters<typeof workflowCommand.handler>[2],
+      }),
       { agentMode: 'ama' } as Parameters<typeof workflowCommand.handler>[3],
     );
     const output = logSpy.mock.calls.map((call) => call.join(' ')).join('\n');
@@ -2839,7 +2854,7 @@ describe('workflowCommand saved capsule preflight', () => {
     await workflowCommand.handler(
       requested ? ['stop', requested] : ['stop'],
       { sessionId: 'current-session' } as Parameters<typeof workflowCommand.handler>[1],
-      { workflows: hostControl } as Parameters<typeof workflowCommand.handler>[2],
+      commandCallbacks({ workflows: hostControl }),
       {} as Parameters<typeof workflowCommand.handler>[3],
     ).finally(() => output.mockRestore());
     if (expected) {
@@ -2904,7 +2919,7 @@ describe('workflowCommand saved capsule preflight', () => {
     await workflowCommand.handler(
       ['stop', 'run-terminal-stop'],
       {} as Parameters<typeof workflowCommand.handler>[1],
-      { workflows: hostControl } as Parameters<typeof workflowCommand.handler>[2],
+      commandCallbacks({ workflows: hostControl }),
       {} as Parameters<typeof workflowCommand.handler>[3],
     );
 
@@ -2942,13 +2957,13 @@ describe('workflowCommand saved capsule preflight', () => {
     );
     const prompts: string[] = [];
     type WorkflowHandlerCallbacks = Parameters<typeof workflowCommand.handler>[2];
-    const callbacks = {
+    const callbacks = commandCallbacks({
       confirm: async (message: string) => {
         prompts.push(message);
         return false;
       },
       createKodaXOptions: () => ({}) as ReturnType<NonNullable<WorkflowHandlerCallbacks['createKodaXOptions']>>,
-    } as WorkflowHandlerCallbacks;
+    });
 
     await workflowCommand.handler(
       ['needs-inventory'],
@@ -2974,7 +2989,7 @@ describe('workflowCommand saved capsule preflight', () => {
     type WorkflowRunMessage = Parameters<NonNullable<WorkflowHandlerCallbacks['onWorkflowRunMessage']>>[0];
     const updates: WorkflowLiveUpdate[] = [];
     const runMessages: WorkflowRunMessage[] = [];
-    const callbacks = {
+    const callbacks = commandCallbacks({
       confirm: async (message: string) => {
         prompts.push(message);
         return true;
@@ -2987,7 +3002,7 @@ describe('workflowCommand saved capsule preflight', () => {
       onWorkflowRunUpdate: (event) => {
         updates.push(event);
       },
-    } as WorkflowHandlerCallbacks;
+    });
 
     await workflowCommand.handler(
       ['rerun', 'saved-audit', '{"request":"请复查"}'],
@@ -3021,14 +3036,14 @@ describe('workflowCommand saved capsule preflight', () => {
     type WorkflowHandlerCallbacks = Parameters<typeof workflowCommand.handler>[2];
     type WorkflowRunMessage = Parameters<NonNullable<WorkflowHandlerCallbacks['onWorkflowRunMessage']>>[0];
     const runMessages: WorkflowRunMessage[] = [];
-    const callbacks = {
+    const callbacks = commandCallbacks({
       confirm: async () => true,
       createKodaXOptions: () => ({}) as ReturnType<NonNullable<WorkflowHandlerCallbacks['createKodaXOptions']>>,
       workflows: bindHostWorkflowsFixture(),
       onWorkflowRunMessage: (event) => {
         runMessages.push(event);
       },
-    } as WorkflowHandlerCallbacks;
+    });
 
     await workflowCommand.handler(
       ['rerun', 'saved-lineage-rerun'],
@@ -3053,7 +3068,7 @@ describe('workflowCommand saved capsule preflight', () => {
     type WorkflowRunMessage = Parameters<NonNullable<WorkflowHandlerCallbacks['onWorkflowRunMessage']>>[0];
     const updates: WorkflowLiveUpdate[] = [];
     const runMessages: WorkflowRunMessage[] = [];
-    const callbacks = {
+    const callbacks = commandCallbacks({
       confirm: async () => true,
       createKodaXOptions: () => ({}) as ReturnType<NonNullable<WorkflowHandlerCallbacks['createKodaXOptions']>>,
       workflows: bindHostWorkflowsFixture(),
@@ -3063,7 +3078,7 @@ describe('workflowCommand saved capsule preflight', () => {
       onWorkflowRunUpdate: (event) => {
         updates.push(event);
       },
-    } as WorkflowHandlerCallbacks;
+    });
 
     await workflowCommand.handler(
       ['rerun', 'run-zh-audit'],
@@ -3088,14 +3103,14 @@ describe('workflowCommand saved capsule preflight', () => {
     type WorkflowHandlerCallbacks = Parameters<typeof workflowCommand.handler>[2];
     type WorkflowRunMessage = Parameters<NonNullable<WorkflowHandlerCallbacks['onWorkflowRunMessage']>>[0];
     const runMessages: WorkflowRunMessage[] = [];
-    const callbacks = {
+    const callbacks = commandCallbacks({
       confirm: async () => true,
       createKodaXOptions: () => ({}) as ReturnType<NonNullable<WorkflowHandlerCallbacks['createKodaXOptions']>>,
       workflows: bindHostWorkflowsFixture(),
       onWorkflowRunMessage: (event) => {
         runMessages.push(event);
       },
-    } as WorkflowHandlerCallbacks;
+    });
 
     await workflowCommand.handler(
       ['saved-direct'],
@@ -3125,14 +3140,14 @@ describe('workflowCommand saved capsule preflight', () => {
     type WorkflowHandlerCallbacks = Parameters<typeof workflowCommand.handler>[2];
     type WorkflowRunMessage = Parameters<NonNullable<WorkflowHandlerCallbacks['onWorkflowRunMessage']>>[0];
     const runMessages: WorkflowRunMessage[] = [];
-    const callbacks = {
+    const callbacks = commandCallbacks({
       confirm: async () => true,
       createKodaXOptions: () => ({}) as ReturnType<NonNullable<WorkflowHandlerCallbacks['createKodaXOptions']>>,
       workflows: bindHostWorkflowsFixture(),
       onWorkflowRunMessage: (event) => {
         runMessages.push(event);
       },
-    } as WorkflowHandlerCallbacks;
+    });
 
     await workflowCommand.handler(
       ['saved-lineage-direct'],
@@ -3168,13 +3183,13 @@ describe('workflowCommand saved capsule preflight', () => {
     );
     const prompts: string[] = [];
     type WorkflowHandlerCallbacks = Parameters<typeof workflowCommand.handler>[2];
-    const callbacks = {
+    const callbacks = commandCallbacks({
       confirm: async (message: string) => {
         prompts.push(message);
         return true;
       },
       createKodaXOptions: () => ({}) as ReturnType<NonNullable<WorkflowHandlerCallbacks['createKodaXOptions']>>,
-    } as WorkflowHandlerCallbacks;
+    });
 
     await workflowCommand.handler(
       ['rerun', 'same-name'],
@@ -3191,7 +3206,7 @@ describe('workflowCommand saved capsule preflight', () => {
 });
 
 describe('workflowCommand create redirect (FEATURE_246 / ADR-047)', () => {
-  let logSpy: ReturnType<typeof vi.spyOn>;
+  let logSpy: MockInstance<typeof console.log>;
   beforeEach(() => {
     logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
   });
@@ -3222,7 +3237,7 @@ describe('workflowCommand create redirect (FEATURE_246 / ADR-047)', () => {
       ['compare', 'streaming', 'recovery', 'across', 'repos'],
       {} as Parameters<typeof workflowCommand.handler>[1],
       // The start path resolves a confirm channel before falling through.
-      { confirm: async () => true } as Parameters<typeof workflowCommand.handler>[2],
+      commandCallbacks({ confirm: async () => true }),
       { agentMode: 'ama' } as Parameters<typeof workflowCommand.handler>[3],
     );
     expect(result && typeof result === 'object' && 'invocation' in result).toBe(true);
@@ -3249,7 +3264,7 @@ describe('workflowCommand Host declarative start (FEATURE_298 T22)', () => {
   let dir = '';
   let previousCwd = '';
   let workflowRunsDir = '';
-  let logSpy: ReturnType<typeof vi.spyOn>;
+  let logSpy: MockInstance<typeof console.log>;
 
   type WorkflowHandlerCallbacks = Parameters<typeof workflowCommand.handler>[2];
   type WorkflowRunMessage = Parameters<NonNullable<WorkflowHandlerCallbacks['onWorkflowRunMessage']>>[0];
@@ -3311,7 +3326,7 @@ describe('workflowCommand Host declarative start (FEATURE_298 T22)', () => {
         };
       },
     };
-    const callbacks = {
+    const callbacks = commandCallbacks({
       confirm: async () => true,
       createKodaXOptions: () => ({}) as ReturnType<NonNullable<WorkflowHandlerCallbacks['createKodaXOptions']>>,
       onWorkflowRunMessage: (event: WorkflowRunMessage) => {
@@ -3321,7 +3336,7 @@ describe('workflowCommand Host declarative start (FEATURE_298 T22)', () => {
         options.updates.push(event);
       },
       workflows: hostControl,
-    } as WorkflowHandlerCallbacks;
+    });
     return {
       callbacks,
       startInputs,

@@ -161,7 +161,7 @@ describe('createCodingWorkflowBackend — spawn + wait', () => {
     await expect(backend.wait('task-bogus')).rejects.toThrow(/unknown workflow task: task-bogus/);
     await expect(backend.output('task-bogus')).rejects.toThrow(/unknown workflow task: task-bogus/);
     await expect(backend.send('task-bogus', 'hi')).rejects.toThrow(/unknown workflow task: task-bogus/);
-    await expect(backend.stop('task-bogus')).rejects.toThrow(/unknown workflow task: task-bogus/);
+    await expect(backend.stop('task-bogus', 'test stop')).rejects.toThrow(/unknown workflow task: task-bogus/);
   });
 
   it('surfaces a child structured output on the workflow result (FEATURE_246 Part B)', async () => {
@@ -537,7 +537,7 @@ describe('createCodingWorkflowBackend — spawn + wait', () => {
     const identities: string[] = [];
     const parents: Array<string | undefined> = [];
     const runChild = (
-      _bundles: KodaXChildContextBundle[],
+      _bundles: readonly KodaXChildContextBundle[],
       _ctx: KodaXToolExecutionContext,
       opts: ChildExecutorOptions,
     ): Promise<KodaXChildExecutionResult> => {
@@ -577,13 +577,13 @@ describe('createCodingWorkflowBackend — spawn + wait', () => {
       kind: 'agent',
       name: 'workflow-reader',
       version: '1.0.0',
-      createdAt: '2026-07-26T00:00:00.000Z',
+      status: 'active',
+      createdAt: Date.parse('2026-07-26T00:00:00.000Z'),
       content: {
         instructions: 'Read repository evidence without mutation.',
         tools: [{ ref: 'builtin:read' }, { ref: 'builtin:spawn_agent' }],
       },
-      testedAt: '2026-07-26T00:00:00.000Z',
-      testReport: { passed: true, results: [] },
+      testedAt: Date.parse('2026-07-26T00:00:00.000Z'),
     });
     const ctx = { backups: new Map<string, string>() } as KodaXToolExecutionContext;
     const session = new CodingActorSession({
@@ -811,7 +811,7 @@ describe('createCodingWorkflowBackend — spawn + wait', () => {
             summary: 'Updated docs/FEATURE_LIST.md with the requested feature entry.',
             routeFacts: {
               requestedTier: 'balanced',
-              tierOutcome: 'selected',
+              tierOutcome: 'balanced-parent',
               providerSource: 'tier',
               initialProvider: 'repair-provider',
               finalProvider: 'repair-provider',

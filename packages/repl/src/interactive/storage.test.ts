@@ -37,6 +37,19 @@ const KODAX_REPO_ROOT = process.platform === 'win32'
   ? 'C:/Works/GitWorks/KodaX'
   : '/Works/GitWorks/KodaX';
 
+/** Makes fs.promises.readdir fail with EACCES for one directory; every other call passes through. */
+function denyReaddirAt(directory: string, message: string) {
+  const originalReaddir = fsPromises.readdir.bind(fsPromises);
+  // One implementation serves every readdir overload, so it is typed as the overload set.
+  const readdir = (async (target: fsSync.PathLike, options?: unknown) => {
+    if (path.resolve(String(target)) === path.resolve(directory)) {
+      throw Object.assign(new Error(message), { code: 'EACCES' });
+    }
+    return originalReaddir(target, options as never);
+  }) as typeof fsPromises.readdir;
+  return vi.spyOn(fsPromises, 'readdir').mockImplementation(readdir);
+}
+
 function actorStorageSnapshot(revision: number): AgentActorSnapshot {
   const now = '2026-08-15T00:00:00.000Z';
   return {
@@ -2310,6 +2323,8 @@ describe('FileSessionStorage', () => {
       ],
     };
     await storage.save(sessionId, {
+      title: '',
+      gitRoot: '',
       messages: [
         { role: 'user', content: 'root' },
         { role: 'user', content: 'b' },
@@ -3561,15 +3576,7 @@ describe('FileSessionStorage', () => {
       activeMessageCount: 0,
     })}\n`, 'utf8');
 
-    const originalReaddir = fsPromises.readdir.bind(fsPromises);
-    const readdir = vi.spyOn(fsPromises, 'readdir').mockImplementation(
-      async (directory, options) => {
-        if (path.resolve(String(directory)) === path.resolve(sessionsDir)) {
-          throw Object.assign(new Error('sessions root unreadable'), { code: 'EACCES' });
-        }
-        return originalReaddir(directory, options as never);
-      },
-    );
+    const readdir = denyReaddirAt(sessionsDir, 'sessions root unreadable');
     try {
       await expect(new FileSessionStorage({ sessionsDir }).readFullSnapshot(sessionId))
         .rejects.toMatchObject({ code: 'data_changed' });
@@ -4340,15 +4347,7 @@ describe('FileSessionStorage', () => {
       await mkdir(projectDir, { recursive: true });
       await writeFile(path.join(projectDir, `${sessionId}.jsonl`), payload, 'utf8');
     }
-    const originalReaddir = fsPromises.readdir.bind(fsPromises);
-    const readdir = vi.spyOn(fsPromises, 'readdir').mockImplementation(
-      async (directory, options) => {
-        if (path.resolve(String(directory)) === path.resolve(projectDirs[1]!)) {
-          throw Object.assign(new Error('project unreadable'), { code: 'EACCES' });
-        }
-        return originalReaddir(directory, options as never);
-      },
-    );
+    const readdir = denyReaddirAt(projectDirs[1]!, 'project unreadable');
     try {
       expect(await storage.list(undefined, { limit: 10 })).toHaveLength(1);
     } finally {
@@ -5438,7 +5437,7 @@ describe('FileSessionStorage', () => {
     const storage = new FileSessionStorage({ sessionsDir: testSessionsDir() });
     const sessionId = 'cache-end-race';
     const gitRoot = tempHome.replace(/\\/g, '/');
-    await storage.save(sessionId, { messages: [{ role: 'user', content: 'Original query' }], gitRoot });
+    await storage.save(sessionId, { title: '', messages: [{ role: 'user', content: 'Original query' }], gitRoot });
     const capture = await storage.readFullSnapshot(sessionId);
     if (!capture?.lineage) throw new Error('expected Session capture');
     const history = buildSessionConversationHistory(capture.lineage, capture.sourceRevision);
@@ -5652,6 +5651,7 @@ describe('FileSessionStorage', () => {
     if (capture === null) throw new Error('expected canonical capture');
     const canonicalLeaf = canonicalLineage.entries.at(-1)!;
     const forgedLineage: KodaXSessionLineage = {
+      version: 2,
       entries: [{ ...canonicalLeaf, parentId: null }],
       activeEntryId: canonicalLeaf.id,
     };

@@ -23,6 +23,7 @@ import {
 } from '../runtime-session-state.js';
 import type { RunnableToolCall } from '../middleware/edit-recovery.js';
 import { TOOL_OUTPUT_DIR_ENV } from '../../tools/truncate.js';
+import { buildToolResultBudgetFromUsage, type ToolResultBudget } from '../../tools/tool-result-budget.js';
 import {
   createTransientTextArtifact,
   deleteTransientTextArtifact,
@@ -37,6 +38,11 @@ function freshState(): RuntimeSessionState {
 
 function makeCtx(): KodaXToolExecutionContext {
   return { backups: new Map() };
+}
+
+function budget(aggregateInlineTokens: number): ToolResultBudget {
+  // Dispatch admits on aggregateInlineTokens; the byte fields are compatibility metadata.
+  return { ...buildToolResultBudgetFromUsage({ contextWindow: 200_000, currentTokens: 0 }), aggregateInlineTokens };
 }
 
 function makeToolCall(
@@ -81,6 +87,7 @@ describe('FEATURE_254 portable bridge dispatch', () => {
         },
       },
       sideEffect: 'readonly',
+      toClassifierInput: () => '',
       handler: async () => 'ok',
     });
 
@@ -112,6 +119,7 @@ describe('FEATURE_254 portable bridge dispatch', () => {
         : `schema ${index}`,
       input_schema: { type: 'object', properties: {} },
       sideEffect: 'readonly',
+      toClassifierInput: () => '',
       handler: async () => 'ok',
     }));
     const names = Array.from({ length: 9 }, (_, index) => `bridge_full_schema_${index}`);
@@ -145,13 +153,14 @@ describe('FEATURE_254 portable bridge dispatch', () => {
         },
       },
       sideEffect: 'readonly',
+      toClassifierInput: () => '',
       handler: async (input, ctx) => `target:${String(input.value)}:${ctx.toolCallId ?? 'missing'}`,
     });
     const permissionNames: string[] = [];
     const events: KodaXEvents = {
       beforeToolExecute: async (name) => {
         permissionNames.push(name);
-        return undefined;
+        return true;
       },
     };
 
@@ -180,7 +189,7 @@ describe('FEATURE_254 portable bridge dispatch', () => {
       {
         beforeToolExecute: async (name) => {
           permissionNames.push(name);
-          return undefined;
+          return true;
         },
       },
       makeToolCall(TOOL_DESCRIBE_NAME, { name: TOOL_CALL_NAME }),
@@ -200,6 +209,7 @@ describe('FEATURE_254 portable bridge dispatch', () => {
       description: 'test-only inactive bridge target',
       input_schema: { type: 'object', properties: {} },
       sideEffect: 'readonly',
+      toClassifierInput: () => '',
       handler: async () => {
         invoked = true;
         return 'should-not-run';
@@ -232,6 +242,7 @@ describe('FEATURE_254 portable bridge dispatch', () => {
       description: 'test-only large bridge target',
       input_schema: { type: 'object', properties: {} },
       sideEffect: 'readonly',
+      toClassifierInput: () => '',
       handler: async () => raw,
     });
 
@@ -245,9 +256,7 @@ describe('FEATURE_254 portable bridge dispatch', () => {
       const executionContext = makeCtx();
       const runtimeSessionState = freshState();
       runtimeSessionState.activeTools = [TOOL_CALL_NAME, 'bridge_large_target', 'read'];
-      const toolResultBudget = {
-        aggregateInlineTokens: 1_200,
-      };
+      const toolResultBudget = budget(1_200);
       const resultMap = await runToolDispatch({
         toolBlocks,
         events: {} as KodaXEvents,
@@ -308,7 +317,7 @@ describe('FEATURE_254 portable bridge dispatch', () => {
         emitActiveExtensionEvent: async () => undefined,
         ctx: executionContext,
         runtimeSessionState,
-        toolResultBudget: { aggregateInlineTokens: 100 },
+        toolResultBudget: budget(100),
         toolResultArtifactPaths: artifactPaths,
       });
 
@@ -327,6 +336,7 @@ describe('FEATURE_254 portable bridge dispatch', () => {
       description: 'test-only raw bridge target',
       input_schema: { type: 'object', properties: {} },
       sideEffect: 'readonly',
+      toClassifierInput: () => '',
       handler: async () => raw,
     });
 

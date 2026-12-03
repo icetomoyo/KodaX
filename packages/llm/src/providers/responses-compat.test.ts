@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createCustomProvider } from './custom-provider.js';
-import type { KodaXMessage } from '../types.js';
+import type { KodaXMessage, KodaXToolDefinition } from '../types.js';
 import { runWithProviderCredential } from '../provider-credential-context.js';
 import { runWithScopedConfig } from '../run-scoped-config.js';
 
@@ -70,7 +70,7 @@ it('reuses only identity-scoped persisted effort evidence across provider instan
 it('uses current schemas and cache controls after tool removal, redefinition and a model switch', async () => {
   const requests = transport();
   const provider = createCustomProvider({ ...config, promptCacheAffinity: true });
-  const tool = { name: 'read', description: 'old', input_schema: { type: 'object', properties: { path: { type: 'string' } } } };
+  const tool: KodaXToolDefinition = { name: 'read', description: 'old', input_schema: { type: 'object', properties: { path: { type: 'string' } } } };
   await provider.complete([], [tool], '', undefined, { forcedToolName: 'read', promptCacheKey: 'session' });
   const history: KodaXMessage[] = [{ role: 'assistant', content: [{ type: 'tool_use', id: 'call', name: 'read', input: { path: 'a' } }] },
     { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call', content: 'old result' }] }];

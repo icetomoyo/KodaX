@@ -248,12 +248,10 @@ describe('upsertCustomProvider — validation', () => {
 
     expect(() =>
       upsertCustomProvider({
-        // @ts-expect-error — testing validation
-        name: 123,
-        protocol: 'openai-compat',
+        name: '',
+        protocol: 'openai',
         baseUrl: 'https://x',
         apiKeyEnv: 'K',
-        transport: 'native-api',
         model: 'm',
       }),
     ).toThrow();

@@ -195,7 +195,7 @@ describe('LspService.getDiagnosticsBlock', () => {
 
   it('getDocumentSymbols formats the server outline', async () => {
     const client = fakeClient([]);
-    client.documentSymbols = vi.fn(async () => [
+    client.documentSymbols = vi.fn<LspClient['documentSymbols']>(async () => [
       { name: 'Foo', kind: 5, range: { start: { line: 4, character: 0 }, end: { line: 9, character: 0 } }, selectionRange: { start: { line: 4, character: 6 }, end: { line: 4, character: 9 } } },
     ]);
     const service = new LspService({ servers: [fakeServer()], createClient: async () => client });
@@ -205,7 +205,7 @@ describe('LspService.getDiagnosticsBlock', () => {
 
   it('getWorkspaceSymbols formats project-wide symbols', async () => {
     const client = fakeClient([]);
-    client.workspaceSymbols = vi.fn(async () => [
+    client.workspaceSymbols = vi.fn<LspClient['workspaceSymbols']>(async () => [
       { name: 'run', kind: 12, location: { uri: pathToFileURL(TS_FILE).href, range: range(0, 2) } },
     ]);
     const service = new LspService({ servers: [fakeServer()], createClient: async () => client });

@@ -2,9 +2,9 @@
  * FEATURE_192 v0.7.44 Phase D — /goal slash command unit tests.
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock, type MockInstance } from 'vitest';
 import type { InteractiveContext } from '../interactive/context.js';
-import type { CommandCallbacks } from './types.js';
+import type { CommandCallbacks, CurrentConfig, SessionGoalBinding } from './types.js';
 import {
   appendGoalEntry,
   readLatestGoalState,
@@ -53,15 +53,15 @@ function makeCallbacks(): CommandCallbacks {
   };
 }
 
-const CONFIG = {
+const CONFIG: CurrentConfig = {
   provider: 'anthropic',
   thinking: false,
-  reasoningMode: 'auto' as const,
-  agentMode: 'ama' as const,
-  permissionMode: 'default' as const,
+  reasoningMode: 'auto',
+  agentMode: 'ama',
+  permissionMode: 'accept-edits',
 };
 
-let logSpy: ReturnType<typeof vi.spyOn>;
+let logSpy: MockInstance<typeof console.log>;
 
 beforeEach(() => {
   logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -268,13 +268,7 @@ describe('/goal — missing lineage', () => {
 
 /** FEATURE_298 T34 — goal persistence is Host-owned via the binding. */
 describe('/goal Host binding (T34)', () => {
-  interface GoalBindingCalls {
-    readonly create: ReturnType<typeof vi.fn>;
-    readonly pause: ReturnType<typeof vi.fn>;
-    readonly resume: ReturnType<typeof vi.fn>;
-    readonly clear: ReturnType<typeof vi.fn>;
-    readonly read: ReturnType<typeof vi.fn>;
-  }
+  type GoalBindingCalls = { readonly [K in keyof SessionGoalBinding]: Mock<SessionGoalBinding[K]> };
 
   function makeBinding(goal: KodaXGoalState | null): GoalBindingCalls & {
     readonly goal: CommandCallbacks['goal'];
@@ -282,22 +276,22 @@ describe('/goal Host binding (T34)', () => {
   } {
     const state = { goal };
     const calls: GoalBindingCalls = {
-      create: vi.fn(async (input: { sessionId: string; objective: string; tokenBudget?: number }) => {
+      create: vi.fn<SessionGoalBinding['create']>(async (input) => {
         state.goal = buildCreatedGoal(input.objective, input.tokenBudget ?? null);
         return state.goal;
       }),
-      pause: vi.fn(async () => {
+      pause: vi.fn<SessionGoalBinding['pause']>(async () => {
         if (state.goal) state.goal = { ...state.goal, status: 'paused' };
         return state.goal!;
       }),
-      resume: vi.fn(async () => {
+      resume: vi.fn<SessionGoalBinding['resume']>(async () => {
         if (state.goal) state.goal = { ...state.goal, status: 'active' };
         return state.goal!;
       }),
-      clear: vi.fn(async () => {
+      clear: vi.fn<SessionGoalBinding['clear']>(async () => {
         state.goal = null;
       }),
-      read: vi.fn(async () => state.goal),
+      read: vi.fn<SessionGoalBinding['read']>(async () => state.goal),
     };
     return { ...calls, goal: calls, state };
   }

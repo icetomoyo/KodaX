@@ -1105,7 +1105,7 @@ describe('Auto[rules] deterministic Tier 2', () => {
     },
   );
 
-  it.each([
+  it.each<readonly [string, (home: string) => string]>([
     ['tree', (home: string) => `tree "${home}"`],
     ['find', (home: string) => `find "${home}" -type f`],
     ['ls', (home: string) => `ls -R "${home}"`],
@@ -2366,7 +2366,7 @@ describe('Auto[rules] deterministic Tier 2', () => {
       });
       expect(assessment.review.operations).toHaveLength(1);
       expect(assessment.review.operations[0]).toMatchObject({ kind });
-      expect(assessment.review.risks).toEqual(expect.arrayContaining(risks));
+      expect(assessment.review.risks).toEqual(expect.arrayContaining([...risks]));
       expect(JSON.stringify(assessment.review.operations)).not.toMatch(/\/(?:Y|Q|S|A:H)"/i);
     },
   );

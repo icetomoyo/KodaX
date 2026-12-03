@@ -3,8 +3,10 @@ import { PassThrough, Readable } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { ProcessTreeKillResult } from './process-tree.js';
+
 const { killChildProcessTreeMock, spawnMock } = vi.hoisted(() => ({
-  killChildProcessTreeMock: vi.fn(async () => ({ status: 'terminated' as const })),
+  killChildProcessTreeMock: vi.fn(async (): Promise<ProcessTreeKillResult> => ({ status: 'terminated' })),
   spawnMock: vi.fn(),
 }));
 

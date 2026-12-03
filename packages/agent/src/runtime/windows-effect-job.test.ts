@@ -242,6 +242,7 @@ describe.runIf(process.platform === 'win32').each([
     try {
       expect(gate.pid).toBeTypeOf('number');
       const effectJob = await containWindowsEffectProcess(gate.pid!);
+      if (!gate.stdin) throw new Error('the gate stdin must be piped');
       gate.stdin.end('go\n');
       await effectJob.drained;
       await new Promise<void>((resolve) => setTimeout(resolve, 1_200));

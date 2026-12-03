@@ -120,7 +120,7 @@ describe('offline document read → admission → managed recovery', () => {
     const adapter = buildRunnerLlmAdapter({ provider: 'offline-document-main', model: 'controlled' }, async messages => {
       const response = await step(messages);
       return { textBlocks: [{ text: response.text }],
-        toolBlocks: response.toolCalls.map(call => ({ type: 'tool_use' as const, ...call })) };
+        toolBlocks: (response.toolCalls ?? []).map(call => ({ type: 'tool_use' as const, ...call })) };
     }, undefined, undefined, snapshot);
     const result = await Runner.run(agent, 'Preserve EXACT_EXCEPTION; continue all requested source pages.', {
       tracer: null, maxToolLoopIterations: 6, compactionHook: hook, llm: adapter,

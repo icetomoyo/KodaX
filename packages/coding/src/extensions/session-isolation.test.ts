@@ -29,7 +29,7 @@ describe('extension Session isolation', () => {
       await runtime.loadExtension(file);
       const run = withExtensionRuntimeContext(async () => {
         await gate;
-        const unbind = runtime.bindController(createExtensionRuntimeSessionController(buildRuntimeSessionState({ activeTools: ['admission_probe'] })));
+        const unbind = runtime.bindController(createExtensionRuntimeSessionController(buildRuntimeSessionState({ modelSelection: {}, activeTools: ['admission_probe'] })));
         try {
           const continuation = await withExtensionRuntimeContext(
             () => executeTool('admission_probe', {}, { backups: new Map() }), host, 'admitted-run');
@@ -86,8 +86,8 @@ describe('extension Session isolation', () => {
     let releaseB!: () => void;
     const waitA = new Promise<void>((resolve) => { releaseA = resolve; });
     const waitB = new Promise<void>((resolve) => { releaseB = resolve; });
-    const stateA = buildRuntimeSessionState({ activeTools: ['isolated_probe'] });
-    const stateB = buildRuntimeSessionState({ activeTools: ['isolated_probe'] });
+    const stateA = buildRuntimeSessionState({ modelSelection: {}, activeTools: ['isolated_probe'] });
+    const stateB = buildRuntimeSessionState({ modelSelection: {}, activeTools: ['isolated_probe'] });
     try {
       await writeFile(file, source('old'));
       await runtime.loadExtension(file);

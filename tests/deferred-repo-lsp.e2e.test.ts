@@ -44,7 +44,7 @@ it('keeps all twelve real handlers and native/bridge outputs and work charges eq
     process_context: { entry: 'readX', target_path: 'index.ts' }, impact_estimate: { symbol: 'readX', target_path: 'index.ts' },
     lsp_workspace_symbols: { query: 'x' }, lsp_document_symbols: { path: 'index.ts' },
   };
-  const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0 };
+  const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0, currentHarness: 'H0_DIRECT' };
   const agent = buildRunnerAgentChain(context, undefined, budget).worker;
   const expected: Readonly<Record<string, readonly string[]>> = {
     module_context: ['Module context for', 'Docs: README.md', 'Top symbols: readX'],
@@ -81,7 +81,7 @@ it('keeps all twelve real handlers and native/bridge outputs and work charges eq
 
 it.each(['all', 'lsp'] as const)('recovers from an actual target permission refusal with %s schemas deferred', async family => {
   const { context, close } = await fixture();
-  const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0 };
+  const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0, currentHarness: 'H0_DIRECT' };
   const seen: Array<{ name: string; input: Record<string, unknown> }> = [];
   const events: KodaXEvents = { beforeToolExecute: async (name, input) => {
     seen.push({ name, input: structuredClone(input) });

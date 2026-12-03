@@ -42,7 +42,7 @@ it.for(['direct', 'ama'].flatMap(mode => ['plain', 'combined'].flatMap(runtimeKi
       return name === 'gate_probe' ? POLICY_MESSAGE : undefined;
     });
     vi.stubEnv('KODAX_TOOL_GATE_KEY', 'offline-fixture');
-    cleanups.push(() => vi.unstubAllEnvs());
+    cleanups.push(() => { vi.unstubAllEnvs(); });
     let issued = false;
     class Provider extends KodaXBaseProvider {
       readonly name = 'tool-gate-fixture';

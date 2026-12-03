@@ -37,7 +37,7 @@ vi.mock('@kodax-ai/agent', async (importOriginal) => ({
     unref: () => undefined,
   })),
   killChildProcessTree: vi.fn(async () => ({ status: 'already-exited' as const })),
-  terminateWindowsEffectJob: vi.fn(async () => undefined),
+  terminateWindowsEffectJob: vi.fn(async () => 'drained' as const),
 }));
 
 // `toolWorktreeCreate` mkdirs an explicit base_dir; stub it so tests touch no fs.
@@ -141,7 +141,7 @@ afterEach(async () => {
     unref: () => undefined,
   }));
   vi.mocked(killChildProcessTree).mockResolvedValue({ status: 'already-exited' });
-  vi.mocked(terminateWindowsEffectJob).mockResolvedValue(undefined);
+  vi.mocked(terminateWindowsEffectJob).mockResolvedValue('drained');
   setAgentConfigHome(undefined);
 });
 

@@ -34,7 +34,7 @@ it('restores complete multimodal evidence on the request copy and clears Run-own
     { type: 'image', path: '/already-authorized.png', mediaType: 'image/png' },
     { type: 'text', text: 'TAIL' },
   ];
-  const batch = await applyToolResultBatchGuardrail([{ toolName: 'mcp_call', content: original }], ctx, undefined);
+  const batch = await applyToolResultBatchGuardrail([{ id: 'mcp', toolName: 'mcp_call', content: original }], ctx, undefined);
   const entry = batch.entries[0]!;
   expect(entry.outputPath).toBeTruthy();
   const canonical = messages(entry.content, entry.outputPath!);
@@ -85,7 +85,7 @@ it('reuses already-admitted native image bytes after the source file disappears'
     await prepareHistoryImages(messages(original, 'unused'));
     const admitted = getPreparedImageDiagnostic(imageBlock);
     expect(admitted).toHaveProperty('dataHash');
-    const batch = await applyToolResultBatchGuardrail([{ toolName: 'mcp_call', content: original }], ctx, undefined);
+    const batch = await applyToolResultBatchGuardrail([{ id: 'mcp', toolName: 'mcp_call', content: original }], ctx, undefined);
     const entry = batch.entries[0]!;
     await rm(file);
     recovery.denyRead('read', { path: entry.outputPath });

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import type { AgentActorClient } from '@kodax-ai/agent';
 import type {
-  AgentActorClient,
   KodaXActorHost,
   KodaXToolExecutionContext,
   WorkflowToolHost,
@@ -11,9 +11,11 @@ import { toolRunWorkflow } from './run-workflow.js';
 
 function context(host?: WorkflowToolHost): KodaXToolExecutionContext {
   return {
+    backups: new Map(),
     workflowHost: host,
+    // The tool reads only callerPath from the actor client.
     actorControl: { callerPath: '/root' } as AgentActorClient,
-  } as KodaXToolExecutionContext;
+  };
 }
 
 function hostWith(

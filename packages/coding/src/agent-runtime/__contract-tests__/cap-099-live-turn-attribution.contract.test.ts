@@ -228,6 +228,7 @@ describe('CAP-099: live turn attribution', () => {
       messagePrefixHash: 'prefix-hash',
       messagePrefixCount: 2,
       requestMessagesHash: 'messages-hash',
+      requestEnvelopeHash: 'envelope-hash',
       messageCount: 3,
       toolCount: 4,
     });

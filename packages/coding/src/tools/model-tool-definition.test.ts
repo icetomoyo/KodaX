@@ -15,7 +15,7 @@ describe('model tool contracts', () => {
       parentAgentConfig: { provider: 'test', repoIntelligenceMode: 'full' },
     }).worker;
     let sent: readonly KodaXToolDefinition[] = [];
-    const adapter = buildRunnerLlmAdapter({}, async (_messages, tools) => {
+    const adapter = buildRunnerLlmAdapter({ provider: 'offline-fixture' },async (_messages, tools) => {
       sent = tools;
       return { textBlocks: [{ text: 'done' }], toolBlocks: [] };
     });
@@ -91,8 +91,9 @@ describe('model tool contracts', () => {
       op: { type: 'string' }, items: { type: 'array', items: { type: 'string' } },
     }, required: ['op', 'items'] };
     const unregister = registerTool({ name: 'todo_update', description: 'Independent queue update.',
-      input_schema: schema, sideEffect: 'readonly', handler: async input => JSON.stringify(input),
-    }, { source: { kind, id: 'independent-todo' } });
+      input_schema: schema, sideEffect: 'readonly', toClassifierInput: () => '',
+      handler: async input => JSON.stringify(input),
+    },{ source: { kind, id: 'independent-todo' } });
     const ctx = { backups: new Map<string, string>() };
     try {
       expect(getActiveToolDefinitions(['todo_update'])[0]?.input_schema).toEqual(schema);
@@ -100,7 +101,7 @@ describe('model tool contracts', () => {
       const contract = JSON.parse(lookup.slice('<function>'.length, lookup.indexOf('</function>'))) as { parameters: unknown };
       expect(contract.parameters).toEqual(schema);
       let sent: readonly KodaXToolDefinition[] = [];
-      const adapter = buildRunnerLlmAdapter({}, async (_messages, tools) => {
+      const adapter = buildRunnerLlmAdapter({ provider: 'offline-fixture' },async (_messages, tools) => {
         sent = tools;
         return { textBlocks: [{ text: 'done' }], toolBlocks: [] };
       });

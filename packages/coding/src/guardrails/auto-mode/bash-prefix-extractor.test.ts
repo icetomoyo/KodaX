@@ -322,7 +322,7 @@ describe('createBashPrefixExtractor — cached factory', () => {
     // Provider returns the input command itself as the prefix (always a valid
     // prefix of itself). We track eviction via callCount: a re-fetched evicted
     // entry forces another network call, while a cached entry doesn't.
-    const provider = new StubProvider(async () => {
+    const provider: StubProvider = new StubProvider(async () => {
       const cmd = provider.lastUserMessage?.replace('Command: ', '') ?? '';
       return okStream(cmd);
     });

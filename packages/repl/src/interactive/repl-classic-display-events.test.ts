@@ -105,7 +105,7 @@ describe('classic REPL display events', () => {
 
   it('hands off terminal output before printing a resumed Session notice', async () => {
     const storage = new MemorySessionStorage();
-    await storage.save('handoff-session', { messages: [], title: 'Handoff' });
+    await storage.save('handoff-session', { messages: [], title: 'Handoff', gitRoot: '' });
     const output: string[] = [];
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
       output.push(String(chunk));

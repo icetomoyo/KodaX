@@ -169,8 +169,8 @@ describe('runSubstrate physical request accounting', { timeout: 30_000 }, () => 
     'only exposes complete aggregate output usage for %s responses', async (mode) => {
       CapacityAccountingProvider.mode = 'tool_once';
       CapacityAccountingProvider.usages = [
-        mode === 'missing_first' ? undefined : { inputTokens: 10, outputTokens: 0 },
-        mode === 'missing_last' ? undefined : { inputTokens: 11, outputTokens: 0 },
+        mode === 'missing_first' ? undefined : { inputTokens: 10, outputTokens: 0, totalTokens: 10 },
+        mode === 'missing_last' ? undefined : { inputTokens: 11, outputTokens: 0, totalTokens: 11 },
       ];
       const result = await runSubstrate({
         provider: PROVIDER_NAME,

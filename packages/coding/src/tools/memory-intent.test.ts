@@ -768,7 +768,7 @@ describe('natural-language Memory management tool', () => {
         diff: 'Prefer a short release checklist.',
         warnings: [],
       },
-      requiresApproval: true,
+      requiresApproval: true as const,
       createdAt: '2026-08-10T00:00:00.000Z',
     };
     const approveProposal = vi.fn().mockResolvedValue({
@@ -828,7 +828,7 @@ describe('natural-language Memory management tool', () => {
         beforeFingerprints: {},
         warnings: [],
       },
-      requiresApproval: true,
+      requiresApproval: true as const,
       createdAt: '2026-08-10T00:00:00.000Z',
     };
     const approveProposal = vi.fn().mockResolvedValue({
@@ -894,7 +894,7 @@ describe('natural-language Memory management tool', () => {
         beforeFingerprints: {},
         warnings: [],
       },
-      requiresApproval: true,
+      requiresApproval: true as const,
       createdAt: '2026-08-10T00:00:00.000Z',
     };
     const decisionRef = `${proposal.id}@${memoryProposalRevision(proposal)}`;
@@ -946,7 +946,7 @@ describe('natural-language Memory management tool', () => {
         beforeFingerprints: {},
         warnings: [],
       },
-      requiresApproval: true,
+      requiresApproval: true as const,
       createdAt: '2026-08-10T00:00:00.000Z',
     }));
     const approveProposal = vi.fn();
@@ -1144,7 +1144,7 @@ describe('natural-language Memory management tool', () => {
         beforeFingerprints: {},
         warnings: [],
       },
-      requiresApproval: true,
+      requiresApproval: true as const,
       createdAt: '2026-08-10T00:00:00.000Z',
     };
     const latest = { ...shown, expectedFingerprints: { 'memdir:target.md': 'latest' } };
@@ -1286,7 +1286,7 @@ describe('natural-language Memory management tool', () => {
       rationale: 'A conflict needs a decision.',
       risk: 'medium' as const,
       preview: { summary: 'Change package manager', changedRefs: [], changedPaths: [], beforeFingerprints: {}, warnings: [] },
-      requiresApproval: true,
+      requiresApproval: true as const,
       createdAt: '2026-08-10T00:00:00.000Z',
     };
     const targetRefId = `${proposal.id}@${memoryProposalRevision(proposal)}`;

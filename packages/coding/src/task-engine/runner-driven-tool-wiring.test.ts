@@ -44,6 +44,7 @@ import {
 import { DEFERRED_TOOL_HINTS } from '../tools/deferred-tools.js';
 import { createExtensionRuntime } from '../extensions/index.js';
 import type { KodaXEvents, KodaXToolExecutionContext } from '../types.js';
+import type { CapabilityRuntimeContract } from '../extensions/runtime-contract.js';
 import { createFileVisualObservationOwner } from '@kodax-ai/agent/media';
 
 const cleanupToolRegistrations: Array<() => void> = [];
@@ -58,6 +59,20 @@ afterEach(() => {
     cleanupToolRegistrations.pop()?.();
   }
 });
+
+function findRunnableTool(agent: Agent, name: string): RunnableTool | undefined {
+  const tool = agent.tools?.find((candidate) => candidate.name === name);
+  return tool && isRunnableTool(tool) ? tool : undefined;
+}
+
+/** Run-scoped Host tool runtime; the remaining capability surface is not reached by these tests. */
+function runToolRuntime(
+  tools: Pick<CapabilityRuntimeContract, 'listRunTools' | 'executeCapability'>,
+): CapabilityRuntimeContract {
+  const unused = async (): Promise<never> => { throw new Error('Not reached by this fixture'); };
+  return { searchCapabilities: unused, describeCapability: unused, readCapability: unused,
+    getCapabilityPrompt: unused, getCapabilityPromptContext: unused, ...tools };
+}
 
 /** Runs one of the agent's own tools and returns its text, failing if the tool or text is missing. */
 async function runToolText(agent: Agent, name: string, input: Record<string, unknown>): Promise<string> {
@@ -79,7 +94,7 @@ function makeCtx(hasCapabilityRuntime = true, hasWorkflowHost = true): KodaXTool
     executionCwd: process.cwd(),
     actorControl,
     visualObservationOwner: createFileVisualObservationOwner({ ownerId: 'inventory', directory: 'unused-media-inventory', list: async () => [] }),
-    skillScriptRunner: { run: async () => 'ran' },
+    skillScriptRunner: { run: async () => 'ran', dispose: async () => undefined },
     // Opt in to the semantic surface so these contracts cover every registered tool;
     // the default surface is pinned separately below.
     parentAgentConfig: { provider: 'test', repoIntelligenceMode: 'full' },
@@ -163,7 +178,7 @@ describe('FEATURE_168 — AMA agent tool wiring (per-role full set)', () => {
     expect(await runToolText(unavailable, 'tool_search', { query: 'select:run_skill_script' })).not.toContain('<function>');
     expect(await runToolText(unavailable, 'tool_describe', { name: 'run_skill_script' })).not.toContain('<function>');
 
-    const capable = { ...ctx, skillScriptRunner: { run: async () => 'ran' } };
+    const capable = { ...ctx, skillScriptRunner: { run: async () => 'ran', dispose: async () => undefined } };
     const available = buildRunnerAgentChain(capable).worker;
     expect((available.tools ?? []).map((tool) => tool.name)).toContain('run_skill_script');
     expect(await runToolText(available, 'tool_search', { query: 'select:run_skill_script' })).toContain('<function>');
@@ -323,7 +338,7 @@ describe('FEATURE_250 — managed-path progressive disclosure (deferred hint-swa
 
   function workerTools(): Array<{ name: string; description?: string }> {
     const chain = buildRunnerAgentChain(makeCtx(true, true));
-    return (chain.worker.tools ?? []) as Array<{ name: string; description?: string }>;
+    return [...(chain.worker.tools ?? [])];
   }
   function workerTool(name: string): { name: string; description?: string } | undefined {
     return workerTools().find((t) => t.name === name);
@@ -385,12 +400,8 @@ describe('FEATURE_250 — managed-path progressive disclosure (deferred hint-swa
     }));
 
     const chain = buildRunnerAgentChain(makeCtx(true, true));
-    const tools = (chain.worker.tools ?? []) as Array<{
-      name: string;
-      execute?: (input: Record<string, unknown>, ctx: { agent: typeof chain.worker; toolCallId: string }) => Promise<{ content: string | readonly unknown[] }>;
-    }>;
-    const describeTool = tools.find((tool) => tool.name === 'tool_describe');
-    const callTool = tools.find((tool) => tool.name === 'tool_call');
+    const describeTool = findRunnableTool(chain.worker, 'tool_describe');
+    const callTool = findRunnableTool(chain.worker, 'tool_call');
 
     expect(describeTool?.execute, 'worker missing executable tool_describe').toBeTypeOf('function');
     expect(callTool?.execute, 'worker missing executable tool_call').toBeTypeOf('function');
@@ -433,7 +444,7 @@ describe('FEATURE_250 — managed-path progressive disclosure (deferred hint-swa
       description: 'Managed bridge cancellation target.',
       input_schema: { type: 'object', properties: {} },
       handler: targetExecuted,
-      sideEffect: 'write',
+      sideEffect: 'mutates-fs',
       toClassifierInput: () => '',
     }));
     let releaseHook: (() => void) | undefined;
@@ -554,7 +565,7 @@ describe('FEATURE_294 — run-scoped host tools on the AMA managed path', () => 
   function makeHostCtx(): KodaXToolExecutionContext {
     return {
       ...makeCtx(true, true),
-      extensionRuntime: {
+      extensionRuntime: runToolRuntime({
         listRunTools: () => [{
           name: 'space_artifact_create',
           description: 'Create a Space artifact.',
@@ -567,7 +578,7 @@ describe('FEATURE_294 — run-scoped host tools on the AMA managed path', () => 
           kind: 'tool' as const,
           content: `host-called:${providerId}:${capabilityId}`,
         }),
-      },
+      }),
     };
   }
 
@@ -581,11 +592,7 @@ describe('FEATURE_294 — run-scoped host tools on the AMA managed path', () => 
 
   it('materialized host tool execution routes through the capability channel', async () => {
     const chain = buildRunnerAgentChain(makeHostCtx());
-    const tools = (chain.worker.tools ?? []) as Array<{
-      name: string;
-      execute?: (input: Record<string, unknown>, ctx: { agent: unknown; toolCallId: string }) => Promise<{ content: string | readonly unknown[] }>;
-    }>;
-    const hostTool = tools.find((tool) => tool.name === 'space_artifact_create');
+    const hostTool = findRunnableTool(chain.worker, 'space_artifact_create');
     expect(hostTool?.execute, 'worker missing executable host tool').toBeTypeOf('function');
     const result = await hostTool!.execute!(
       { title: 'Report' },

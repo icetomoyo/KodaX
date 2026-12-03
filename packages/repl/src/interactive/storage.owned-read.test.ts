@@ -88,7 +88,7 @@ it.each(['boundary', 'cache'] as const)('waits for its owned writer before the f
 it('recovers a cold history read after its topology lock owner exited, retaining live and unknown owners', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-topology-recovery-'));
   const storage = new FileSessionStorage({ sessionsDir: root });
-  await storage.save('cold', { messages: [{ role: 'user', content: 'Preserved history' }] });
+  await storage.save('cold', { title: '', gitRoot: '', messages: [{ role: 'user', content: 'Preserved history' }] });
   const lock = path.join(root, '.location-topology.lock');
   try {
     const owner = spawnSync(process.execPath, ['-e',

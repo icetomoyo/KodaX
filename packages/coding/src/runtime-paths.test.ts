@@ -1,4 +1,4 @@
-import { execFileSync } from 'child_process';
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -41,8 +41,11 @@ describe('resolveExecutionPath', () => {
   it.runIf(process.platform === 'win32')('expands Windows 8.3 short names of existing entries', (ctx) => {
     const long = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-short-name-probe-'));
     try {
-      const short = execFileSync('cmd.exe', ['/d', '/c', `for %I in ("${long}") do @echo %~sI`],
-        { encoding: 'utf8', windowsVerbatimArguments: true }).trim();
+      // cmd needs its own quoting, which only spawn's typed options can request.
+      const probe = spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${long}") do @echo %~sI`],
+        { encoding: 'utf8', windowsVerbatimArguments: true });
+      expect(probe.status).toBe(0);
+      const short = probe.stdout.trim();
       if (!/~[0-9]/.test(path.basename(short))) ctx.skip();
       const longName = path.join(fs.realpathSync.native(long), 'new', 'file.txt');
       expect(resolveExecutionPath(path.join(short, 'new', 'file.txt'), context)).toBe(longName);

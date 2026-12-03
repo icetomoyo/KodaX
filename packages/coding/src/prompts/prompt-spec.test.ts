@@ -8,9 +8,10 @@ import {
   renderApplicationContextSections,
   renderApplicationRules,
 } from './prompt-spec.js';
+import type { KodaXPromptContextEntry } from '../types.js';
 
-const rule = (key: string, text = 'Answer in British English.') => ({ key, kind: 'rule', text });
-const reference = (key: string, text = 'Refunds take five working days.') => ({ key, kind: 'reference', text });
+const rule = (key: string, text = 'Answer in British English.'): KodaXPromptContextEntry => ({ key, kind: 'rule', text });
+const reference = (key: string, text = 'Refunds take five working days.'): KodaXPromptContextEntry => ({ key, kind: 'reference', text });
 
 function rejection(value: unknown): { code?: string; message: string } {
   try {

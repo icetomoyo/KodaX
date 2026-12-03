@@ -49,7 +49,7 @@ describe('native Bedrock Converse', () => {
     await runWithProviderCredential(config.name, serializeCloudCredential(config.name, {
       type: 'aws', accessKeyId: 'test-access', secretAccessKey: 'test-secret', sessionToken: 'test-session',
     }), async () => {
-      const first = await provider.complete([{ role: 'user', content: 'task' }], [{ name: 'read', description: 'read', input_schema: { type: 'object' } }], 'system');
+      const first = await provider.complete([{ role: 'user', content: 'task' }], [{ name: 'read', description: 'read', input_schema: { type: 'object', properties: {} } }], 'system');
       expect(first.toolBlocks[0]).toMatchObject({ id: 'call', name: 'read', input: { path: 'a' } });
       expect(first.usage).toMatchObject({ inputTokens: 20, outputTokens: 8, cachedReadTokens: 10, cachedWriteTokens: 3 });
       await provider.complete([{ role: 'assistant', content: first.contentBlocks! },
@@ -104,7 +104,9 @@ describe('native Bedrock Converse', () => {
     const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body));
     expect(JSON.stringify(body).includes('"image"')).toBe(imageInput);
   });
-  it.each([
+  // Each case is one whole event stream. it.each spreads a row array into
+  // arguments, so every stream is wrapped in its own one-element row.
+  it.each(([
     [['messageStart', { role: 'user' }]],
     [['contentBlockDelta', { contentBlockIndex: 0, delta: { text: 'orphan' } }]],
     [['messageStart', { role: 'assistant' }], ['messageStop', { stopReason: 'max_tokens' }]],
@@ -116,7 +118,7 @@ describe('native Bedrock Converse', () => {
     [['messageStart', { role: 'assistant' }], ['contentBlockStop', { contentBlockIndex: 0 }]],
     [['messageStart', { role: 'assistant' }], ['contentBlockDelta', { contentBlockIndex: 0, delta: { reasoningContent: { text: 'plan' } } }], ['contentBlockDelta', { contentBlockIndex: 0, delta: { reasoningContent: { redactedContent: 'AQI=' } } }]],
     [['messageStart', { role: 'assistant' }], ['validationException', { message: 'invalid request' }]],
-  ] as Array<Array<[string, unknown]>>)('rejects invalid native boundaries without returning executable tools: %#', async events => {
+  ] satisfies Array<Array<[string, unknown]>>).map(events => [events]))('rejects invalid native boundaries without returning executable tools: %#', async events => {
     const fetch = vi.fn(async () => eventResponse(events)); vi.stubGlobal('fetch', fetch);
     const config = createCloudProviderConfig({ service: 'bedrock', name: 'bedrock-test', model: 'chosen', region: 'us-east-1' });
     await expect(runWithProviderCredential(config.name, serializeCloudCredential(config.name, { type: 'bearer', token: 'token' }),
@@ -167,7 +169,7 @@ describe('native Bedrock Converse', () => {
     const provider = createCustomProvider(config);
     const messages = [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'prefix' }, { type: 'cache-boundary' as const }] }];
     await runWithProviderCredential(config.name, serializeCloudCredential(config.name, { type: 'bearer', token: 'token' }), async () => {
-      await provider.complete(messages, [{ name: 'read', description: 'old', input_schema: { type: 'object' } }], 'system', undefined, { forcedToolName: 'read' });
+      await provider.complete(messages, [{ name: 'read', description: 'old', input_schema: { type: 'object', properties: {} } }], 'system', undefined, { forcedToolName: 'read' });
       await runWithScopedConfig({ disablePromptCache: true }, () => provider.complete(messages, [], '', false));
       const budget = createCustomProvider({ ...config, reasoningProfile: { effortStrategy: 'provider-budget', defaultEffort: 'low', budgetByEffort: { low: 1000 }, supportsDisabledThinking: true } });
       await budget.complete([], [], '');

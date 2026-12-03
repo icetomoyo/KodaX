@@ -25,7 +25,7 @@ const baseDecision: KodaXTaskRoutingDecision = {
 
 describe('buildWorkerInstructions', () => {
   it('distinguishes correctable tool errors from policy refusal without abandoning permitted work', () => {
-    const output = buildWorkerInstructions(baseDecision);
+    const output = buildWorkerInstructions(baseDecision, undefined, false);
     expect(output).toContain('Correct invalid syntax, paths or stale edit anchors using current evidence');
     expect(output).toContain('do not pursue the prohibited effect through another command, shell or tool');
     expect(output).toContain('retry that operation only after its blocking condition changes');

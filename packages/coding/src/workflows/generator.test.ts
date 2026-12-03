@@ -463,7 +463,7 @@ describe('generateWorkflow', () => {
     expect(result.manifest.name).toBe('hypothesis-tournament');
     expect(result.manifest.plannedAgents).toBe(4);
     expect(result.module.meta.plannedAgents).toBe(4);
-    expect(result.scriptSnapshot.manifest.patterns).toEqual(['fan-out-and-synthesize']);
+    expect(result.scriptSnapshot.manifest!.patterns).toEqual(['fan-out-and-synthesize']);
     expect(result.approvalSummary).toContain('read-only investigators');
     const output = await result.module.run({ runId: 'run-1' } as never, { request: 'Q' });
     expect(output).toEqual({ synthesis: 'Q', runId: 'run-1' });
@@ -548,7 +548,7 @@ describe('generateWorkflow', () => {
     if (result.kind !== 'generated') return;
     expect(result.manifest.maxAgents).toBe(18);
     expect(result.module.meta.maxAgents).toBe(18);
-    expect(result.scriptSnapshot.manifest.maxAgents).toBe(18);
+    expect(result.scriptSnapshot.manifest!.maxAgents).toBe(18);
   });
 
   it('strips unsolicited token budgets from generated workflows', async () => {
@@ -574,7 +574,7 @@ describe('generateWorkflow', () => {
     if (result.kind !== 'generated') return;
     expect(result.manifest.tokenBudget).toBeUndefined();
     expect(result.module.meta.tokenBudget).toBeUndefined();
-    expect(result.scriptSnapshot.manifest.tokenBudget).toBeUndefined();
+    expect(result.scriptSnapshot.manifest!.tokenBudget).toBeUndefined();
   });
 
   it('keeps token budgets when the request explicitly asks for one', async () => {
@@ -600,7 +600,7 @@ describe('generateWorkflow', () => {
     if (result.kind !== 'generated') return;
     expect(result.manifest.tokenBudget).toBe(200_000);
     expect(result.module.meta.tokenBudget).toBe(200_000);
-    expect(result.scriptSnapshot.manifest.tokenBudget).toBe(200_000);
+    expect(result.scriptSnapshot.manifest!.tokenBudget).toBe(200_000);
   });
 
   it('repairs a manifest validation error once before failing the builder', async () => {

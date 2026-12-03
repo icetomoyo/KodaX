@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BUILTIN_COMMANDS } from './commands.js';
-import type { CommandCallbacks, CurrentConfig, InteractiveContext } from '../commands/types.js';
+import type { CommandCallbacks, CurrentConfig } from '../commands/types.js';
+import type { InteractiveContext } from './context.js';
 
 const side = BUILTIN_COMMANDS.find(command => command.name === 'side');
 

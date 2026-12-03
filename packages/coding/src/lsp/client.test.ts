@@ -7,6 +7,13 @@ class FakeLspProcess extends EventEmitter {
   signalCode: NodeJS.Signals | null = null;
 }
 
+type LspProcess = Parameters<typeof waitForLspProcessExitOrGiveUp>[0]['proc'];
+
+/** The fake has every member the waiter reads; only ChildProcess's `this` return types differ. */
+function asLspProcess(fake: FakeLspProcess): LspProcess {
+  return fake as unknown as LspProcess;
+}
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -19,7 +26,7 @@ describe('waitForLspProcessExitOrGiveUp', () => {
     const unregisterManagedChild = vi.fn();
 
     const result = waitForLspProcessExitOrGiveUp({
-      proc,
+      proc: asLspProcess(proc),
       killProcess,
       unregisterManagedChild,
       exitGraceMs: 10,
@@ -42,7 +49,7 @@ describe('waitForLspProcessExitOrGiveUp', () => {
     const unregisterManagedChild = vi.fn();
 
     const result = waitForLspProcessExitOrGiveUp({
-      proc,
+      proc: asLspProcess(proc),
       killProcess,
       unregisterManagedChild,
       exitGraceMs: 10,
@@ -68,7 +75,7 @@ describe('waitForLspProcessExitOrGiveUp', () => {
     const unregisterManagedChild = vi.fn();
 
     const result = waitForLspProcessExitOrGiveUp({
-      proc,
+      proc: asLspProcess(proc),
       killProcess,
       unregisterManagedChild,
       exitGraceMs: 10,
@@ -87,7 +94,7 @@ describe('waitForLspProcessExitOrGiveUp', () => {
     const unregisterManagedChild = vi.fn();
 
     await expect(waitForLspProcessExitOrGiveUp({
-      proc,
+      proc: asLspProcess(proc),
       isClosed: () => true,
       killProcess,
       unregisterManagedChild,

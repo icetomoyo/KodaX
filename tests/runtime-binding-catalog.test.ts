@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { KodaXBaseProvider, registerModelProvider, type KodaXMessage,
-  type KodaXToolDefinition, type KodaXStreamResult } from '@kodax-ai/llm';
+  type KodaXProviderConfig, type KodaXToolDefinition, type KodaXStreamResult } from '@kodax-ai/llm';
 import { createKodaXHostRuntime } from '../src/sdk-runtime.js';
 
 // The binding starts a low-level Run, so both legs run the direct engine; only the ama label differs.
@@ -28,7 +28,8 @@ for (const agentMode of [undefined, 'ama'] as const) for (const kind of ['defaul
     vi.stubEnv('KODAX_HOST_CATALOG_KEY', 'offline-fixture');
     class Provider extends KodaXBaseProvider {
       readonly name = providerName;
-      readonly config = { name: providerName, model: 'fixture', apiKeyEnv: 'KODAX_HOST_CATALOG_KEY' };
+      readonly supportsThinking = false;
+      readonly config: KodaXProviderConfig = { model: 'fixture', apiKeyEnv: 'KODAX_HOST_CATALOG_KEY', supportsThinking: false };
       async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[], system: string): Promise<KodaXStreamResult> {
         if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
           return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{ type: 'tool_use', id: 'review',
@@ -56,13 +57,15 @@ for (const agentMode of [undefined, 'ama'] as const) for (const kind of ['defaul
       const base = { ownerSessionId: owner.ownerSessionId, workspace: { mode: 'fixed' as const, root: workspace },
         toolPolicy: { workspace: 'write' as const, process: 'deny' as const, network: { mode: 'deny' as const },
           tools: [], mcp: {}, skillScripts: {}, subagents: 'deny' as const } };
-      const binding = kind === 'default' ? await execution.bindDefault(base)
-        : await execution.bindLocal({ ...base, ref: { source: 'markdown:user', name: 'evidence-agent' } });
+      const local = kind === 'markdown'
+        ? await execution.bindLocal({ ...base, ref: { source: 'markdown:user', name: 'evidence-agent' } })
+        : undefined;
+      const binding = local ?? await execution.bindDefault(base);
       const request = { ownerSessionId: owner.ownerSessionId, bindingId: binding.bindingId,
         expectedExecutionPolicyRevision: binding.executionPolicyRevision, sessionId: session.id,
         input: { type: 'text' as const, text: 'Inspect evidence.' } };
-      const run = 'configurationRevision' in binding
-        ? await execution.startLocal({ ...request, expectedConfigurationRevision: binding.configurationRevision })
+      const run = local
+        ? await execution.startLocal({ ...request, expectedConfigurationRevision: local.configurationRevision })
         : await execution.startDefault(request);
       expect((await run.result).phase).toBe('completed');
       expect(requests[0]?.context).toContain('- audit-00:');

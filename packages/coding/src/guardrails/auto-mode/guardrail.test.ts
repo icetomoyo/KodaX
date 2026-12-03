@@ -706,7 +706,7 @@ describe('AutoModeToolGuardrail — Tier 1', () => {
       resolveProvider: () => provider,
       analyzeCall: () => ({
         schemaVersion: 1,
-        analysis: { status: 'complete', binding: 'exact' },
+        analysis: { status: 'complete', shell: 'tool', binding: 'exact' },
         operations: [{
           kind: 'read',
           target: { path: 'README.md', boundary: 'workspace' },

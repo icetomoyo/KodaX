@@ -180,7 +180,7 @@ describe('managed runner queue routing', () => {
       activeEntryId: stored.lineage!.activeEntryId, messagesDigest: createHash('sha256').update(JSON.stringify(messages)).digest('hex'),
       remainingIterations: 1, remainingContinuationIterations: 0 };
     const tool = vi.fn(() => { throw new Error('Completed tool must not run again'); });
-    const stream = vi.fn(async (wire: KodaXMessage[]) => {
+    const stream = vi.fn(async (wire: readonly KodaXMessage[]) => {
       expect(JSON.stringify(wire)).toContain('Never change public exports.');
       expect(JSON.stringify(wire)).toContain('EDIT-019 committed');
       expect(JSON.stringify(wire)).not.toContain('DO_NOT_APPEND_AGAIN');
@@ -1106,7 +1106,7 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
         onIterationStart: (iter, maxIter) => starts.push({ iter, maxIter }),
         onIterationEnd: (info) => ends.push({ iter: info.iter, maxIter: info.maxIter }),
       },
-    } as unknown as KodaXOptions, async () => ({ textBlocks: [{ text: 'ok' }], toolBlocks: [] }));
+    }, async () => ({ textBlocks: [{ text: 'ok' }], toolBlocks: [] }));
     await adapter([{ role: 'user', content: 'q' }], { name: 'x', instructions: 'i' });
     expect(MANAGED_RUNNER_PANIC_ITERATIONS).toBe(500);
     expect(starts).toEqual([{ iter: 1, maxIter: 500 }]);
@@ -1120,7 +1120,7 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
       {
         ...makeOptions(),
         events: { onIterationStart: (iter) => iters.push(iter) },
-      } as unknown as KodaXOptions,
+      },
       async () => ({ textBlocks: [{ text: 'ok' }], toolBlocks: [] }),
       undefined,
       undefined,
@@ -1239,7 +1239,7 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
     const adapter = buildRunnerLlmAdapter(
       makeOptions(),
       async () => ({
-        textBlocks: [{ text: 'using a tool' }],
+        textBlocks: [{ type: 'text', text: 'using a tool' }],
         toolBlocks: [{
           type: 'tool_use',
           id: 'read-1',
@@ -1248,7 +1248,7 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
         }],
         thinkingBlocks: [],
         usage,
-      } as KodaXStreamResult),
+      } satisfies KodaXStreamResult),
       undefined,
       undefined,
       snapshotRef,
@@ -1339,7 +1339,7 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
   });
 
   it('persists the latest legal transcript when hard capacity fails before the provider call', async () => {
-    const save = vi.fn(async () => undefined);
+    const save = vi.fn(async (_id: string, _data: KodaXSessionData) => undefined);
     const providerCall = vi.fn(async () => ({
       textBlocks: [{ text: 'unreachable' }],
       toolBlocks: [],
@@ -1387,7 +1387,7 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
   });
 
   it('keeps internal managed context out of the error snapshot', async () => {
-    const save = vi.fn(async () => undefined);
+    const save = vi.fn(async (_id: string, _data: KodaXSessionData) => undefined);
     const optionsWithPressure: KodaXOptions = {
       ...makeOptions(),
       context: {
@@ -1410,7 +1410,7 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
       vi.fn(async () => ({ textBlocks: [{ text: 'unreachable' }], toolBlocks: [] })),
     )).rejects.toBeInstanceOf(ContextCapacityError);
 
-    const persisted = (save.mock.calls.at(-1)?.[1] as KodaXSessionData | undefined)?.messages ?? [];
+    const persisted = save.mock.calls.at(-1)?.[1].messages ?? [];
     expect(JSON.stringify(persisted)).toContain('ERROR_SNAPSHOT_CONTEXT_SENTINEL');
     expect(persisted.filter((message) =>
       message._source === 'managed-run-context' || message._source === 'managed-runtime-context'))
@@ -1419,7 +1419,7 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
   });
 
   it('clears stale crash metadata after a later managed Turn completes', async () => {
-    const save = vi.fn(async () => undefined);
+    const save = vi.fn(async (_id: string, _data: KodaXSessionData) => undefined);
     const sessionId = 'managed-success-clears-error-metadata';
     let stored: KodaXSessionData = {
       messages: [
@@ -2379,19 +2379,21 @@ describe('buildRunnerLlmAdapter — max_tokens escalation (FEATURE_085 Scout par
       async stream(): Promise<KodaXStreamResult> {
         streamCalls += 1;
         if (streamCalls === 1) {
-          return { textBlocks: [], toolBlocks: [], stopReason: 'max_tokens' };
+          return { textBlocks: [], toolBlocks: [], thinkingBlocks: [], stopReason: 'max_tokens' };
         }
         if (streamCalls === 2) {
           controller.abort(new Error('runtime run aborted'));
           return {
             textBlocks: [{ type: 'text', text: 'partial' }],
             toolBlocks: [],
+            thinkingBlocks: [],
             stopReason: 'max_tokens',
           };
         }
         return {
           textBlocks: [{ type: 'text', text: 'must not continue' }],
           toolBlocks: [],
+          thinkingBlocks: [],
           stopReason: 'end_turn',
         };
       }
@@ -2535,12 +2537,13 @@ describe('buildRunnerLlmAdapter — max_tokens escalation (FEATURE_085 Scout par
       ): Promise<KodaXStreamResult> {
         streamCalls += 1;
         if (streamCalls === 1) {
-          return { textBlocks: [], toolBlocks: [], stopReason: 'max_tokens' };
+          return { textBlocks: [], toolBlocks: [], thinkingBlocks: [], stopReason: 'max_tokens' };
         }
         if (streamCalls === 2) {
           return {
             textBlocks: [{ type: 'text', text: 'half' }],
             toolBlocks: [],
+            thinkingBlocks: [],
             stopReason: 'max_tokens',
           };
         }
@@ -3038,7 +3041,7 @@ describe('buildRunnerLlmAdapter — empty-completion retry', () => {
     );
 
     expect(callLog.length).toBe(1); // tool call present → not empty → no retry
-    expect(result.toolCalls.length).toBe(1);
+    expect(result.toolCalls?.length).toBe(1);
   }, 15_000);
 });
 
@@ -3057,7 +3060,7 @@ describe('runManagedTaskViaRunner — end-to-end', () => {
       projectId: 'project-runner-memory',
       sessionId,
     };
-    let sessionData: KodaXSessionData | null = null;
+    let sessionData = null as KodaXSessionData | null;
     let reviewedInput: UnifiedLearningReviewModelInput | undefined;
     let outcome:
       | { readonly digest: KodaXMemoryOutcomeDigest; readonly jobId?: string }
@@ -3387,7 +3390,7 @@ describe('runManagedTaskViaRunner — end-to-end', () => {
       projectId: 'project-runner-fallback',
       sessionId,
     };
-    let sessionData: KodaXSessionData | null = null;
+    let sessionData = null as KodaXSessionData | null;
     let reviewedInput: UnifiedLearningReviewModelInput | undefined;
     let outcome:
       | { readonly digest: KodaXMemoryOutcomeDigest; readonly jobId?: string }
@@ -4022,7 +4025,7 @@ describe('runManagedTaskViaRunner — end-to-end', () => {
 
     let controller: TestSessionController | undefined;
     let released = false;
-    const save = vi.fn(async () => undefined);
+    const save = vi.fn(async (_id: string, _data: KodaXSessionData) => undefined);
     const extensionRuntime = {
       searchCapabilities: vi.fn(async () => []),
       describeCapability: vi.fn(async () => ({})),
@@ -4163,7 +4166,7 @@ describe('runManagedTaskViaRunner — end-to-end', () => {
         session: {
           id: 'runner-feature-211-hydrate-order',
           storage: {
-            load: vi.fn(async () => ({
+            load: vi.fn(async (): Promise<KodaXSessionData> => ({
               messages: [{ role: 'user', content: 'previous turn' }],
               title: 'Previous',
               gitRoot: '/repo',
@@ -4783,7 +4786,6 @@ undefined,
 undefined,
 undefined,
 undefined,
-undefined,
 stub
       );
       todoStore.init([{ id: 't1', subject: 'Build', evaluator: 'build' }]);
@@ -5163,7 +5165,7 @@ describe('Shard 6d-d — session continuity', () => {
 
   it('gives the model a transient interrupted-run record without persisting it', async () => {
     const capturedTranscripts: KodaXMessage[][] = [];
-    const save = vi.fn(async () => undefined);
+    const save = vi.fn(async (_id: string, _data: KodaXSessionData) => undefined);
     const opts = {
       ...makeOptions(),
       context: {
@@ -5202,7 +5204,7 @@ describe('Shard 6d-d — session continuity', () => {
     const carrier = capturedTranscripts[0]!.find((message) =>
       JSON.stringify(message.content).includes('RECOVERY_SENTINEL'));
     expect(carrier).toEqual(expect.objectContaining({ _synthetic: true, _source: 'managed-run-context' }));
-    const persisted = save.mock.calls.map((call) => JSON.stringify((call[1] as KodaXSessionData).messages));
+    const persisted = save.mock.calls.map((call) => JSON.stringify(call[1].messages));
     expect(persisted.length).toBeGreaterThan(0);
     expect(persisted.some((messages) => messages.includes('RECOVERY_SENTINEL'))).toBe(false);
     expect(JSON.stringify(result.messages)).not.toContain('RECOVERY_SENTINEL');

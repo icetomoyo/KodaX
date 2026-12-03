@@ -4,7 +4,7 @@ import type { WorkflowProcessEvent, WorkflowProcessSnapshot } from '@kodax-ai/ag
 
 // Mock the managed Run entry so startKodaX's real option-merging
 // runs but no agent loop executes. Capture the effective options the Run sees.
-const runKodaXMock = vi.fn<[KodaXOptions, string], Promise<KodaXResult>>();
+const runKodaXMock = vi.fn<(options: KodaXOptions, prompt: string) => Promise<KodaXResult>>();
 vi.mock('../task-engine.js', () => ({
   runKodaX: (options: KodaXOptions, prompt: string) => runKodaXMock(options, prompt),
 }));

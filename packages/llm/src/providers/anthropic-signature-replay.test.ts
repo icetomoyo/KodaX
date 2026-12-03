@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { getProvider, resetBuiltinProviderCache } from './registry.js';
+import type { KodaXToolDefinition } from '../types.js';
 
 afterEach(() => {
   resetBuiltinProviderCache();
@@ -81,7 +82,7 @@ it.each(['stream', 'complete'] as const)('captures streamed signatures and repla
       usage: { input_tokens: 4, output_tokens: 1 } }), { headers: { 'content-type': 'application/json' } });
   });
   const provider = getProvider('anthropic');
-  const tools = [{ name: 'read', description: 'Read a file', input_schema: { type: 'object', properties: { path: { type: 'string' } } } }];
+  const tools: KodaXToolDefinition[] = [{ name: 'read', description: 'Read a file', input_schema: { type: 'object', properties: { path: { type: 'string' } } } }];
   const onThinkingDelta = vi.fn();
   const onThinkingEnd = vi.fn();
   const result = await provider.stream([{ role: 'user', content: 'Read a.txt' }], tools, '', { effort: 'high' }, {

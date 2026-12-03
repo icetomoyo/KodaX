@@ -51,7 +51,7 @@ describe('loadClassicStartupSession', () => {
         canonicalRepoRoot,
         workspaceRoot,
         executionCwd,
-        workspaceKind: 'worktree',
+        workspaceKind: 'managed',
       },
     });
 
@@ -68,7 +68,7 @@ describe('loadClassicStartupSession', () => {
         canonicalRepoRoot: canonicalRepoRoot.replaceAll('\\', '/'),
         workspaceRoot: workspaceRoot.replaceAll('\\', '/'),
         executionCwd: executionCwd.replaceAll('\\', '/'),
-        workspaceKind: 'worktree',
+        workspaceKind: 'managed',
       },
       data: {
         messages: [{ role: 'user', content: 'remember this' }],

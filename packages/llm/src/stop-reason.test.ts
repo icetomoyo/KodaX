@@ -36,8 +36,8 @@ describe('isCleanStop', () => {
     ['tool_use', true],
     ['tool_calls', true],
     ['pause_turn', true],
-  ] as const)('treats clean stop %s as true', (raw) => {
-    expect(isCleanStop(raw)).toBe(true);
+  ] as const)('treats clean stop %s as true', (raw, expected) => {
+    expect(isCleanStop(raw)).toBe(expected);
   });
 
   it.each([
@@ -47,9 +47,9 @@ describe('isCleanStop', () => {
     ['unexpected-provider-value', false],
     [undefined, false],
     [null, false],
-  ] as const)('treats truncating/ambiguous %s as NOT clean (fail-safe)', (raw) => {
+  ] as const)('treats truncating/ambiguous %s as NOT clean (fail-safe)', (raw, expected) => {
     // The fail-safe property: unknown/undefined must be NOT-clean so a salvaged
     // tool input is retained (retry) rather than executed.
-    expect(isCleanStop(raw)).toBe(false);
+    expect(isCleanStop(raw)).toBe(expected);
   });
 });

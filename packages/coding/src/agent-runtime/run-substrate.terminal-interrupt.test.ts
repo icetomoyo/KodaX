@@ -281,7 +281,7 @@ describe('runLeafAgent Runtime terminal interrupt continuation', { timeout: 30_0
     const queueAgentId = actorQueueId(sessionId, '/root');
     let turn = 0;
     let lineage: KodaXSessionData['lineage'];
-    let storedSession: KodaXSessionData = { messages: [], gitRoot: process.cwd() };
+    let storedSession: KodaXSessionData = { messages: [], title: '', gitRoot: process.cwd() };
     let deliveredQueueId: string | undefined;
     let deliveredEntryId: string | undefined;
 
@@ -436,7 +436,7 @@ describe('runLeafAgent Runtime terminal interrupt continuation', { timeout: 30_0
     let turn = 0;
     let queuedId: string | undefined;
     let withdrawnDuringSave: unknown[] | undefined;
-    let storedSession: KodaXSessionData = { messages: [], gitRoot: process.cwd() };
+    let storedSession: KodaXSessionData = { messages: [], title: '', gitRoot: process.cwd() };
 
     class ClaimedInterruptProvider extends KodaXBaseProvider {
       readonly name = PROVIDER_NAME;

@@ -29,7 +29,7 @@ it.each(['direct', 'ama'] as const)('%s resumes an accepted input after tool out
   vi.stubEnv('KODAX_HOME', directory);
   vi.stubEnv('KODAX_INPUT_IDENTITY_TEST_KEY', 'test-only');
   const prompt = '/review-existing-input';
-  const accepted: KodaXMessage = { role: 'user', content: prompt, inputId: 'accepted-input', timestamp: 123 };
+  const accepted: KodaXMessage = { role: 'user', content: prompt, inputId: 'accepted-input', timestamp: '2026-01-01T00:00:00.000Z' };
   const toolCall: KodaXMessage = { role: 'assistant', content: [{ type: 'tool_use', id: 'command-tool', name: 'read', input: { path: 'evidence.txt' } }] };
   const toolResult: KodaXMessage = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'command-tool', content: 'Prior command evidence' }] };
   try {

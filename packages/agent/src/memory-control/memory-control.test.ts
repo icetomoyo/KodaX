@@ -27,6 +27,9 @@ import {
   createMemoryControlPlane,
   memoryProposalRevision,
 } from './index.js';
+// The concrete plane is used where a test drives the optional
+// `applyReviewedEpisode` capability that the controller interface leaves optional.
+import { MemoryControlPlane } from './controller.js';
 import { forgetManagedMemoryRef } from './lifecycle.js';
 import type {
   MemoryItemRef,
@@ -601,7 +604,7 @@ describe('MemoryControlPlane', () => {
   });
 
   it('serializes background review with an explicit claim in the same semantic slot', async () => {
-    const controller = createMemoryControlPlane({
+    const controller = new MemoryControlPlane({
       cwd,
       learningStorePath,
       memoryRoot,
@@ -641,7 +644,7 @@ describe('MemoryControlPlane', () => {
   });
 
   it('rejects a stale create decision after its semantic slot is filled', async () => {
-    const controller = createMemoryControlPlane({
+    const controller = new MemoryControlPlane({
       cwd,
       learningStorePath,
       memoryRoot,

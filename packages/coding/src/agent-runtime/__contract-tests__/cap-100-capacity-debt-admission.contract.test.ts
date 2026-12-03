@@ -50,7 +50,7 @@ import {
   applyToolResultBatchGuardrail,
   TOOL_RESULT_DEBT_DIAGNOSTIC_SOURCE,
 } from '../../tools/tool-result-policy.js';
-import type { ToolResultBudget } from '../../tools/tool-result-budget.js';
+import { buildToolResultBudgetFromUsage, type ToolResultBudget } from '../../tools/tool-result-budget.js';
 import { createEnvelopeAggregateBudgetEnforcer } from '../../tools/envelope-budget.js';
 import { createRunnerToolResultBatchTransform } from '../../task-engine/runner-tool-result-batch.js';
 
@@ -63,7 +63,8 @@ function ctx(): KodaXToolExecutionContext {
 }
 
 function budget(aggregateInlineTokens: number): ToolResultBudget {
-  return { aggregateInlineTokens };
+  // Dispatch admits on aggregateInlineTokens; the byte fields are compatibility metadata.
+  return { ...buildToolResultBudgetFromUsage({ contextWindow: 200_000, currentTokens: 0 }), aggregateInlineTokens };
 }
 
 describe('CAP-100: capacity-debt tool-result admission', () => {
@@ -152,7 +153,7 @@ describe('CAP-100: capacity-debt tool-result admission', () => {
       input_schema: { type: 'object', properties: {}, required: [] },
       execute: async () => ({
         content: [
-          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGk=' } },
+          { type: 'image', path: path.join(tempDir, 'screenshot.png'), mediaType: 'image/png' },
         ],
       }),
     };

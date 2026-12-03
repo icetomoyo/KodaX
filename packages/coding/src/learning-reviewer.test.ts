@@ -9,6 +9,18 @@ import {
   LEARNING_REVIEW_TOOL,
 } from './learning-reviewer.js';
 
+/** The slice of JSON Schema these assertions walk. */
+interface SchemaNode {
+  readonly properties?: Readonly<Record<string, SchemaNode>>;
+  readonly required?: readonly string[];
+  readonly items?: SchemaNode;
+  readonly allOf?: readonly unknown[];
+}
+
+function memoryPlanSchema(): SchemaNode | undefined {
+  return LEARNING_REVIEW_TOOL.input_schema.properties.memoryPlan as SchemaNode | undefined;
+}
+
 const input = {
   cacheDomain: 'learning-review' as const,
   memory: {
@@ -82,7 +94,7 @@ describe('FEATURE_263 production unified learning reviewer', () => {
   });
 
   it('declares every governed Memory action field required by the apply path', () => {
-    const memoryPlan = LEARNING_REVIEW_TOOL.input_schema.properties?.memoryPlan;
+    const memoryPlan = memoryPlanSchema();
     const actions = memoryPlan?.properties?.actions;
     const actionProperties = actions?.items?.properties;
 
@@ -106,7 +118,7 @@ describe('FEATURE_263 production unified learning reviewer', () => {
   });
 
   it('makes the unified result shape and approval invariant explicit to the model', () => {
-    const memoryPlan = LEARNING_REVIEW_TOOL.input_schema.properties?.memoryPlan;
+    const memoryPlan = memoryPlanSchema();
 
     expect(LEARNING_REVIEW_TOOL.input_schema.required).toEqual(['memoryPlan']);
     expect(Object.keys(LEARNING_REVIEW_TOOL.input_schema.properties ?? {})).toEqual(['memoryPlan']);

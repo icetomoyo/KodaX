@@ -67,7 +67,7 @@ async function persistManifest(artifact: AgentArtifact): Promise<void> {
  * not a manifest that merely says `status: 'active'`.
  */
 async function seedApprovedAgent(artifact: AgentArtifact): Promise<void> {
-  await persistManifest({ ...artifact, status: 'tested', activatedAt: undefined });
+  await persistManifest({ ...artifact, status: 'staged', activatedAt: undefined });
   configureRuntime({ cwd: tmpRoot, policy: async () => 'approve' });
   await activate({ artifact, stagedAt: Date.now() });
   _resetRuntimeForTesting();

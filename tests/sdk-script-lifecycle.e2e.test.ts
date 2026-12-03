@@ -34,7 +34,7 @@ it('stops a yielded Script on an independent Host and lets two clients immediate
     const input = JSON.parse(body) as { messages: { role: string; content?: string }[] };
     const step = requests++;
     if (step > 0) {
-      const result = input.messages.findLast(message => message.role === 'tool');
+      const result = input.messages.filter(message => message.role === 'tool').at(-1);
       if (result?.content) running = JSON.parse(result.content) as Record<string, unknown>;
       await gate;
     }

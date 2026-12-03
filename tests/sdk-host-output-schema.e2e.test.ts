@@ -39,7 +39,7 @@ it('describes a leased Host output schema on demand through an independent Host 
     const input = JSON.parse(body) as { tools: unknown[]; messages: { role: string; content?: string }[] };
     const step = requests++;
     if (step === 0) deliveredMenu = JSON.stringify(input.tools);
-    else modelReceipt = input.messages.findLast(message => message.role === 'tool')?.content ?? '';
+    else modelReceipt = input.messages.filter(message => message.role === 'tool').at(-1)?.content ?? '';
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const delta = step === 0 ? { tool_calls: [{ index: 0, id: 'describe-schema', type: 'function', function: { name: 'script_exec',
       arguments: JSON.stringify({ yield_time_ms: 10_000,

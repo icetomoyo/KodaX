@@ -58,7 +58,7 @@ function createCompletedAnthropicStream(): AsyncIterable<unknown> {
 }
 
 class TestAnthropicProvider extends KodaXAnthropicCompatProvider {
-  readonly name = 'test-anthropic';
+  readonly name: string = 'test-anthropic';
   protected readonly config: KodaXProviderConfig = {
     apiKeyEnv: 'TEST_API_KEY',
     model: 'test-model',
@@ -68,7 +68,7 @@ class TestAnthropicProvider extends KodaXAnthropicCompatProvider {
 
   constructor(client: unknown) {
     super();
-    this.client = client as any;
+    this.client = client as Anthropic;
   }
 
   protected override getApiKey(): string {
@@ -492,7 +492,7 @@ describe('anthropic message serialization', () => {
         supportsThinking: true,
         strictThinkingSignature: true,
       };
-      constructor(client: unknown) { super(); this.client = client as any; }
+      constructor(client: unknown) { super(); this.client = client as Anthropic; }
       protected override getApiKey(): string { return 'test-key'; }
     }
     const provider = new StrictProvider({ messages: { create } });
@@ -538,7 +538,7 @@ describe('anthropic message serialization', () => {
         supportsThinking: true,
         // strictThinkingSignature: undefined (defaults to false / lenient)
       };
-      constructor(client: unknown) { super(); this.client = client as any; }
+      constructor(client: unknown) { super(); this.client = client as Anthropic; }
       protected override getApiKey(): string { return 'test-key'; }
     }
     const provider = new LenientProvider({ messages: { create } });
@@ -578,7 +578,7 @@ describe('anthropic message serialization', () => {
         supportsThinking: true,
         strictThinkingSignature: true,
       };
-      constructor(client: unknown) { super(); this.client = client as any; }
+      constructor(client: unknown) { super(); this.client = client as Anthropic; }
       protected override getApiKey(): string { return 'test-key'; }
     }
     const provider = new StrictProvider({ messages: { create } });
@@ -621,7 +621,7 @@ describe('anthropic message serialization', () => {
         supportsThinking: true,
         strictThinkingSignature: true,
       };
-      constructor(client: unknown) { super(); this.client = client as any; }
+      constructor(client: unknown) { super(); this.client = client as Anthropic; }
       protected override getApiKey(): string { return 'test-key'; }
     }
     const provider = new StrictProvider({ messages: { create } });
@@ -662,7 +662,7 @@ describe('anthropic message serialization', () => {
         supportsThinking: true,
         strictThinkingSignature: true,
       };
-      constructor(client: unknown) { super(); this.client = client as any; }
+      constructor(client: unknown) { super(); this.client = client as Anthropic; }
       protected override getApiKey(): string { return 'test-key'; }
     }
     const provider = new StrictProvider({ messages: { create } });
@@ -708,7 +708,7 @@ describe('anthropic message serialization', () => {
         supportsThinking: true,
         strictThinkingSignature: true,
       };
-      constructor(client: unknown) { super(); this.client = client as any; }
+      constructor(client: unknown) { super(); this.client = client as Anthropic; }
       protected override getApiKey(): string { return 'test-key'; }
     }
     const provider = new StrictProvider({ messages: { create } });
@@ -758,7 +758,7 @@ describe('anthropic message serialization', () => {
         supportsThinking: true,
         // lenient (default)
       };
-      constructor(client: unknown) { super(); this.client = client as any; }
+      constructor(client: unknown) { super(); this.client = client as Anthropic; }
       protected override getApiKey(): string { return 'test-key'; }
     }
     const provider = new LenientProvider({ messages: { create } });

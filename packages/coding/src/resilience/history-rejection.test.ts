@@ -18,7 +18,7 @@ function failure(overrides: Partial<KodaXExecutionFailure> = {}): KodaXExecution
 }
 
 function failed(value: KodaXExecutionFailure, messages: KodaXMessage[] = history): KodaXResult {
-  return { success: false, lastText: '', messages, failure: value };
+  return { success: false, lastText: '', messages, sessionId: 'history-session', failure: value };
 }
 
 function thrown(value: KodaXExecutionFailure, messages: KodaXMessage[] = history): Error {
@@ -29,7 +29,7 @@ function thrown(value: KodaXExecutionFailure, messages: KodaXMessage[] = history
 }
 
 const rejected = (result: KodaXResult): boolean => isHistoryRejected(result.failure);
-const succeeded: KodaXResult = { success: true, lastText: 'ok', messages: history };
+const succeeded: KodaXResult = { success: true, lastText: 'ok', messages: history, sessionId: 'history-session' };
 
 describe('history rejection', () => {
   it('marks the second identical rejection of a session with history', () => {

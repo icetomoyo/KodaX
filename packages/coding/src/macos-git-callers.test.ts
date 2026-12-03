@@ -19,8 +19,8 @@ vi.mock('node:child_process', async (importOriginal) => {
   const unexpectedLaunch = (): never => { throw new Error('Unexpected Git launch'); };
   return {
     ...original,
-    exec: vi.fn<typeof original.exec>(unexpectedLaunch),
-    execFile: vi.fn<typeof original.execFile>(unexpectedLaunch),
+    exec: vi.fn(unexpectedLaunch),
+    execFile: vi.fn(unexpectedLaunch),
     execFileSync: vi.fn<typeof original.execFileSync>(unexpectedLaunch),
     spawn: vi.fn<typeof original.spawn>(unexpectedLaunch),
   };
@@ -51,7 +51,7 @@ describe('SDK callers when macOS Git would request developer tools', () => {
     const save = vi.fn<KodaXSessionStorage['save']>().mockResolvedValue(undefined);
     await saveSessionSnapshot({
       provider: 'anthropic',
-      session: { id: 'git-unavailable', storage: { save } as KodaXSessionStorage },
+      session: { id: 'git-unavailable', storage: { save, load: async () => null } satisfies KodaXSessionStorage },
       context: { executionCwd: cwd },
     }, 'git-unavailable', { messages: [], title: 'saved' });
     expect(save).toHaveBeenCalledWith('git-unavailable', expect.objectContaining({
@@ -65,7 +65,7 @@ describe('SDK callers when macOS Git would request developer tools', () => {
     const save = vi.fn<KodaXSessionStorage['save']>().mockResolvedValue(undefined);
     await saveSessionSnapshot({
       provider: 'anthropic',
-      session: { id: 'known-root', storage: { save } as KodaXSessionStorage },
+      session: { id: 'known-root', storage: { save, load: async () => null } satisfies KodaXSessionStorage },
       context: { executionCwd: cwd, gitRoot: cwd },
     }, 'known-root', { messages: [], title: 'saved' });
     expect(save).toHaveBeenCalledWith('known-root', expect.objectContaining({ gitRoot: cwd }));

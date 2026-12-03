@@ -14,6 +14,13 @@ import {
   deleteTransientTextArtifact,
 } from '../transient-text-artifacts.js';
 
+/** Text reads return a string; only image reads return content blocks. */
+async function readText(...args: Parameters<typeof toolRead>): Promise<string> {
+  const result = await toolRead(...args);
+  if (typeof result !== 'string') throw new Error('expected a text read result');
+  return result;
+}
+
 describe('toolRead', () => {
   let tempDir = '';
 
@@ -51,7 +58,7 @@ describe('toolRead', () => {
     ).join('\n');
     await fs.writeFile(filePath, content, 'utf-8');
 
-    const result = await toolRead({ path: filePath }, {
+    const result = await readText({ path: filePath }, {
       backups: new Map(),
       executionCwd: tempDir,
     });
@@ -144,7 +151,7 @@ describe('toolRead', () => {
   it('pages one long Unicode line in a transient capability with the normal read bound', async () => {
     const artifactPath = createTransientTextArtifact('🙂'.repeat(4_500));
     try {
-      const first = await toolRead({ path: artifactPath, limit: 1 }, {
+      const first = await readText({ path: artifactPath, limit: 1 }, {
         backups: new Map(),
       });
       const second = await toolRead({
@@ -538,6 +545,7 @@ describe('toolRead', () => {
           throw new Error('synthetic recordRead failure');
         },
         checkStale: () => ({ kind: 'no-read', stale: false }) as const,
+        checkStaleContent: () => ({ kind: 'no-read', stale: false }) as const,
         recordWrite: () => undefined,
         forget: () => undefined,
         getReadAt: () => undefined,

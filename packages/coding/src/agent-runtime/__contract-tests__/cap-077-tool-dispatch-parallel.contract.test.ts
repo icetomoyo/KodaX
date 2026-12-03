@@ -51,7 +51,7 @@ import {
 import { CANCELLED_TOOL_RESULT_MESSAGE } from '../../constants.js';
 import { countTokens } from '../../tokenizer.js';
 import { TOOL_OUTPUT_DIR_ENV } from '../../tools/truncate.js';
-import type { ToolResultBudget } from '../../tools/tool-result-budget.js';
+import { buildToolResultBudgetFromUsage, type ToolResultBudget } from '../../tools/tool-result-budget.js';
 import { createAgent } from '@kodax-ai/agent';
 import type { GuardrailContext, ToolGuardrail } from '@kodax-ai/agent';
 
@@ -71,7 +71,8 @@ function tool(id: string, name: string): KodaXToolUseBlock {
 }
 
 function budget(aggregateInlineTokens: number): ToolResultBudget {
-  return { aggregateInlineTokens };
+  // Dispatch admits on aggregateInlineTokens; the byte fields are compatibility metadata.
+  return { ...buildToolResultBudgetFromUsage({ contextWindow: 200_000, currentTokens: 0 }), aggregateInlineTokens };
 }
 
 describe('CAP-077: runToolDispatch — non-bash parallelization', () => {

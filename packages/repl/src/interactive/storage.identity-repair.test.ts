@@ -25,7 +25,7 @@ async function fixture() {
     message('canonical', 'context', 'user', 'same question'),
     message('answer', 'canonical', 'assistant', 'answer')];
   const lineage: KodaXSessionLineage = { version: 2, entries, activeEntryId: 'answer' };
-  await manager.storage.save('sample', { title: 'identity test', messages: getSessionMessagesFromLineage(lineage), lineage });
+  await manager.storage.save('sample', { title: 'identity test', gitRoot: '', messages: getSessionMessagesFromLineage(lineage), lineage });
   const capture = await manager.readSessionCapture('sample');
   if (capture === null) throw new Error('missing fixture');
   return { root, sessionsDir, manager, capture, input: { sourceEntryId: 'delivered', targetEntryId: 'canonical',

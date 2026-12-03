@@ -38,7 +38,7 @@ function memoryRef(scope: MemoryScope, storageUri: string): MemoryItemRef {
     kind: 'memdir',
     id: `memdir:${scope}:applicability:editor.md`,
     scope,
-    owner: scope === 'user' ? 'user' : scope === 'agent' ? 'agent' : 'project',
+    owner: scope === 'user' ? 'user' : 'project',
     lifecycle: 'active',
     authority: 'approved_write',
     visibility: 'prompt_safe',

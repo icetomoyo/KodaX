@@ -978,6 +978,7 @@ describe('session lineage helpers', () => {
       createTextMessage('assistant', 'message 2'),
     ]);
     const labeled = appendSessionLineageLabel(lineage, lineage.entries[0]!.id, 'first');
+    if (!labeled) throw new Error('expected the label target to resolve');
     const labelEntry = labeled.entries.find((entry) => entry.type === 'label');
     expect(labelEntry).toBeDefined();
     expect(rewindSessionLineage(labeled, labelEntry!.id)).toBeNull();
@@ -1429,6 +1430,7 @@ describe('archiveOldIslands', () => {
         entry.type === 'message' && entry.id !== originals[2]!.id
         && entry.message === originals[2]!.message,
     )!;
+    expect(retainedClone.sourceEntryId).toBe(originals[2]!.id);
 
     const { slimmedLineage, archivedEntries } = archiveOldIslands(compacted);
 
@@ -1448,7 +1450,7 @@ describe('archiveOldIslands', () => {
       expect(slimmedIds.has(entry.sourceEntryId)).toBe(true);
     }
     const archivedIds = new Set(archivedEntries.map((entry) => entry.id));
-    expect(archivedIds.has(retainedClone.sourceEntryId)).toBe(false);
+    expect(archivedIds.has(originals[2]!.id)).toBe(false);
   });
 
   it('bounds retained predecessor generations across repeated compaction cycles', () => {

@@ -79,7 +79,7 @@ describe('model-visible file tool compatibility', () => {
   it('preserves an extension override and its distinct batch companion', () => {
     const cleanup = registerTool({ name: 'edit', description: 'Custom edit operation',
       input_schema: { type: 'object', properties: { custom: { type: 'string' } }, required: ['custom'] },
-      sideEffect: 'mutates-fs', handler: async () => 'custom edit' });
+      sideEffect: 'mutates-fs', toClassifierInput: () => 'Custom edit', handler: async () => 'custom edit' });
     try {
       const tools = getActiveToolDefinitions(['edit', 'multi_edit']);
       expect(tools.map(tool => tool.name)).toEqual(['edit', 'multi_edit']);
@@ -114,7 +114,7 @@ describe('model-visible consolidated read and discovery entries', () => {
     'lsp_prepare_call_hierarchy'])('preserves distinct extension contracts overriding %s', (name) => {
     const cleanup = registerTool({ name, description: 'Custom operation',
       input_schema: { type: 'object', properties: { custom: { type: 'string' } }, required: ['custom'] },
-      sideEffect: 'readonly', handler: async () => 'custom result' });
+      sideEffect: 'readonly', toClassifierInput: () => '', handler: async () => 'custom result' });
     try {
       const tools = getActiveToolDefinitions(names, 'full');
       const legacy = name.startsWith('tool_') ? 'tool_describe'

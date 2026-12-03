@@ -103,6 +103,7 @@ describe('noticePackages', () => {
         ],
       },
     };
-    expect(noticePackages(metadata).map(found => found.name)).toEqual(['helper', 'shared', 'sqlite']);
+    // The build script is untyped JavaScript; it returns the metadata package records.
+    expect(noticePackages(metadata).map((found: ReturnType<typeof pkg>) => found.name)).toEqual(['helper', 'shared', 'sqlite']);
   });
 });

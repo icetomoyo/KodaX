@@ -10,6 +10,11 @@ import {
   COMPACTION_SUMMARY_PREFIX,
 } from './compaction/compaction.js';
 import { persistCompactedSessionHistory } from './compaction-persistence.js';
+import type { CompactionAnchor } from './compaction/types.js';
+
+function compactionAnchor(fields: Partial<CompactionAnchor> & Pick<CompactionAnchor, 'summary'>): CompactionAnchor {
+  return { tokensBefore: 0, tokensAfter: 0, entriesRemoved: 0, reason: 'test', ...fields };
+}
 
 describe('persistCompactedSessionHistory', () => {
   it('does not mistake an old retained entry for a committed context replacement', async () => {
@@ -48,7 +53,7 @@ describe('persistCompactedSessionHistory', () => {
           { role: 'user', content: 'Never change the database' },
           { role: 'assistant', content: [{ type: 'tool_use', id: 'done', name: 'read', input: { path: 'schema' } }] },
           { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'done', content: 'already inspected' }] },
-        ], anchor: { summary: 'checkpoint' } },
+        ], anchor: compactionAnchor({ summary: 'checkpoint' }) },
       });
       const assertion = expect(pending).resolves.toBeDefined();
       await vi.runAllTimersAsync();
@@ -117,11 +122,11 @@ describe('persistCompactedSessionHistory', () => {
           { role: 'user', content: 'old query' },
           { role: 'assistant', content: 'active-run exact detail ZX-4401' },
         ],
-        anchor: {
+        anchor: compactionAnchor({
           summary: 'checkpoint',
           entriesRemoved: 2,
           reason: 'automatic_compaction',
-        },
+        }),
       },
     });
 
@@ -209,7 +214,7 @@ describe('persistCompactedSessionHistory', () => {
       ],
       update: {
         preCompactionMessages,
-        anchor: { summary: 'second checkpoint' },
+        anchor: compactionAnchor({ summary: 'second checkpoint' }),
       },
     });
     const rematerialized = lineage.entries

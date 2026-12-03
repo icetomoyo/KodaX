@@ -3,6 +3,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createFetchHttpFixture } from './fetch-http-fixture.js';
 
 const servers: Server[] = [];
+
+/** The receivers a Server.prototype spy recorded, checked to be Servers. */
+function serverInstances(spy: { readonly mock: { readonly instances: readonly unknown[] } }): Server[] {
+  return spy.mock.instances.map(instance => {
+    if (!(instance instanceof Server)) throw new Error('spy recorded a non-Server receiver');
+    return instance;
+  });
+}
 afterEach(async () => {
   vi.restoreAllMocks();
   for (const server of servers.splice(0)) {
@@ -47,7 +55,7 @@ it.each([
   await expect(createFetchHttpFixture(handler)).rejects.toBe(failure);
   expect(probe).toHaveBeenCalledOnce();
   expect(close).toHaveBeenCalledOnce();
-  expect(close.mock.instances[0]?.listening).toBe(false);
+  expect(serverInstances(close)[0]?.listening).toBe(false);
   expect(handler).not.toHaveBeenCalled();
 });
 
@@ -58,9 +66,9 @@ it('bounds consecutive bad-port retries and closes the final listener', async ()
   await expect(createFetchHttpFixture(vi.fn())).rejects.toBe(failure);
   expect(probe).toHaveBeenCalledTimes(8);
   expect(close).toHaveBeenCalledTimes(8);
-  expect(close.mock.instances.every(server => !server.listening)).toBe(true);
-  expect(close.mock.instances[0]?.listenerCount('error')).toBe(0);
-  expect(close.mock.instances[0]?.listenerCount('listening')).toBe(new Server().listenerCount('listening'));
+  expect(serverInstances(close).every(server => !server.listening)).toBe(true);
+  expect(serverInstances(close)[0]?.listenerCount('error')).toBe(0);
+  expect(serverInstances(close)[0]?.listenerCount('listening')).toBe(new Server().listenerCount('listening'));
 });
 
 it('does not retry a non-success health response', async () => {
@@ -69,7 +77,7 @@ it('does not retry a non-success health response', async () => {
   await expect(createFetchHttpFixture(vi.fn())).rejects.toThrow('HTTP fixture health check failed (503)');
   expect(probe).toHaveBeenCalledOnce();
   expect(close).toHaveBeenCalledOnce();
-  expect(close.mock.instances[0]?.listening).toBe(false);
+  expect(serverInstances(close)[0]?.listening).toBe(false);
 });
 
 it('closes a selected listener if rejected-listener cleanup prevents returning the fixture', async () => {
@@ -83,6 +91,6 @@ it('closes a selected listener if rejected-listener cleanup prevents returning t
     return originalClose.call(this, error => callback?.(error ?? failure));
   });
   await expect(createFetchHttpFixture(vi.fn())).rejects.toMatchObject({ errors: [failure] });
-  servers.push(...listening.mock.instances.filter(server => server.listening));
-  expect(listening.mock.instances.every(server => !server.listening)).toBe(true);
+  servers.push(...serverInstances(listening).filter(server => server.listening));
+  expect(serverInstances(listening).every(server => !server.listening)).toBe(true);
 });

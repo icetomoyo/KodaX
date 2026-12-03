@@ -18,7 +18,7 @@ it.each(['main', 'islands', 'archive', 'writer', 'topology'] as const)(
     roots.push(root);
     const sessionsDir = path.join(root, 'sessions');
     const storage = new FileSessionStorage({ sessionsDir });
-    await storage.save('guard', { gitRoot: root, messages: [] });
+    await storage.save('guard', { title: '', gitRoot: root, messages: [] });
     const open = fs.open.bind(fs);
     let changed = false;
     vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
@@ -78,7 +78,7 @@ it('reuses unchanged Actor metadata without reopening the Session file', async (
     schemaVersion: 1, revision: 3, maxConcurrentThreads: 4,
     actors: [], turns: [], mailboxes: {}, events: [],
   };
-  await storage.save('cached', { gitRoot: root, messages: [], actorSnapshot: snapshot });
+  await storage.save('cached', { title: '', gitRoot: root, messages: [], actorSnapshot: snapshot });
   observeAfterSameTickWindow();
   const first = await storage.readActorMetadata('cached');
   const open = vi.spyOn(fs, 'open');
@@ -94,7 +94,7 @@ it('reuses the inventory until a Session file is added', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-actor-inventory-'));
   roots.push(root);
   const storage = new FileSessionStorage({ sessionsDir: path.join(root, 'sessions') });
-  await storage.save('first', { gitRoot: root, messages: [] });
+  await storage.save('first', { title: '', gitRoot: root, messages: [] });
   observeAfterSameTickWindow();
   await expect(storage.listActiveSessionIds()).resolves.toEqual(['first']);
   const readdir = vi.spyOn(fs, 'readdir');
@@ -102,7 +102,7 @@ it('reuses the inventory until a Session file is added', async () => {
   expect(readdir).not.toHaveBeenCalled();
   vi.restoreAllMocks();
 
-  await storage.save('second', { gitRoot: root, messages: [] });
+  await storage.save('second', { title: '', gitRoot: root, messages: [] });
   expect([...await storage.listActiveSessionIds()].sort()).toEqual(['first', 'second']);
 });
 
@@ -127,7 +127,7 @@ it.each(['writer', 'flat-write', 'topology'] as const)('distinguishes content wr
   roots.push(root);
   const sessionsDir = path.join(root, 'sessions');
   const storage = new FileSessionStorage({ sessionsDir });
-  await storage.save('inventory', { gitRoot: root, messages: [{ role: 'user', content: 'fixture' }] });
+  await storage.save('inventory', { title: '', gitRoot: root, messages: [{ role: 'user', content: 'fixture' }] });
   await fs.mkdir(path.join(sessionsDir, '.write-locks'), { recursive: true });
   const readdir = fs.readdir.bind(fs);
   let changed = false;

@@ -138,7 +138,8 @@ describe('FEATURE_247 (R7): executeToolCall stamps toolCallId onto the handler c
       description: 'test-only tool that records ctx.toolCallId',
       input_schema: { type: 'object', properties: {} },
       sideEffect: 'readonly',
-      handler: (_input, ctx) => {
+      toClassifierInput: () => '',
+      handler: async (_input, ctx) => {
         seen = ctx.toolCallId;
         return 'ok';
       },

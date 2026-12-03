@@ -4,7 +4,7 @@ import type { KodaXToolExecutionContext } from '../types.js';
 import { toolKodaxManual } from './manual.js';
 import { getBuiltinToolDefinition, isToolMutation } from './registry.js';
 
-const ctx = {} as KodaXToolExecutionContext;
+const ctx: KodaXToolExecutionContext = { backups: new Map() };
 
 describe('FEATURE_218 kodax_manual tool', () => {
   it('is registered and read-only (not a mutation)', () => {
@@ -51,14 +51,15 @@ describe('FEATURE_218 kodax_manual tool', () => {
   });
 
   it('FEATURE_221: serves an SDK-consumer injected topic via ctx.selfManual', async () => {
-    const spaceCtx = {
+    const spaceCtx: KodaXToolExecutionContext = {
+      backups: new Map(),
       selfManual: {
         productName: 'KodaX-Space',
         topics: [
           { id: 'space-settings', title: 'KodaX-Space Settings', summary: 'config', body: 'Open Settings → Providers' },
         ],
       },
-    } as KodaXToolExecutionContext;
+    };
 
     const injected = await toolKodaxManual({ topic: 'space-settings' }, spaceCtx);
     expect(injected).toContain('# KodaX-Space Settings');
@@ -70,7 +71,8 @@ describe('FEATURE_218 kodax_manual tool', () => {
   });
 
   it('FEATURE_221: ctx.selfManual.baseTopics [] fully replaces the base (white-label)', async () => {
-    const replaceCtx = {
+    const replaceCtx: KodaXToolExecutionContext = {
+      backups: new Map(),
       selfManual: {
         productName: 'KodaX-Space',
         baseTopics: [],
@@ -78,7 +80,7 @@ describe('FEATURE_218 kodax_manual tool', () => {
           { id: 'space-settings', title: 'KodaX-Space Settings', summary: 'config', body: 'Open Settings' },
         ],
       },
-    } as KodaXToolExecutionContext;
+    };
 
     // Injected topic works…
     expect(await toolKodaxManual({ topic: 'space-settings' }, replaceCtx)).toContain('# KodaX-Space Settings');

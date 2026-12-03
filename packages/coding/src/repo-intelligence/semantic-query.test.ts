@@ -108,7 +108,7 @@ function symbol(id: string, moduleId: string, calls: string[] = []): RepoSymbolR
     signature: `function ${id}()`,
     exported: true,
     calls,
-    callTargets: calls.map((target) => ({ symbolId: target, name: target, filePath: `${moduleId}/${target}.ts`, moduleId })),
+    callTargets: calls.map((target) => ({ symbolId: target, name: target, filePath: `${moduleId}/${target}.ts`, moduleId, reason: 'same-module' as const })),
     importPaths: [],
     confidence: 0.9,
   };

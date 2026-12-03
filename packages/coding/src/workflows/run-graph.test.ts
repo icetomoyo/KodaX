@@ -75,6 +75,7 @@ describe('createRunGraphWriter', () => {
         runId: 'run-9',
         status: 'completed',
         totalSpawned: 3,
+        results: [],
         events: [{ seq: 0, type: 'workflow_started' }],
         artifacts: [{ name: 'report' }],
       },

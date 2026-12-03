@@ -177,13 +177,11 @@ describe('upsertMcpServer — validation', () => {
   it('rejects stdio entry missing command', () => {
     writeConfig({ mcpServers: { foo: makeStdioServer() } });
 
-    // @ts-expect-error — validation test
     expect(() => upsertMcpServer('bar', { type: 'stdio' })).toThrow(/command/);
     expect(Object.keys(readConfig().mcpServers ?? {})).toEqual(['foo']);
   });
 
   it('rejects sse entry missing url', () => {
-    // @ts-expect-error — validation test
     expect(() => upsertMcpServer('bar', { type: 'sse' })).toThrow(/url/);
   });
 

@@ -8,7 +8,7 @@ import type { KodaXToolUseBlock } from '@kodax-ai/llm';
 import type { KodaXEvents, KodaXToolExecutionContext } from '../../types.js';
 import { countTokens, estimateTokens } from '../../tokenizer.js';
 import { TOOL_OUTPUT_DIR_ENV } from '../../tools/truncate.js';
-import type { ToolResultBudget } from '../../tools/tool-result-budget.js';
+import { buildToolResultBudgetFromUsage, type ToolResultBudget } from '../../tools/tool-result-budget.js';
 import { applyPostToolProcessing, runToolDispatch } from '../tool-dispatch.js';
 import { buildRuntimeSessionState } from '../runtime-session-state.js';
 
@@ -17,7 +17,8 @@ function tool(id: string, name: string, input: Record<string, unknown> = {}): Ko
 }
 
 function budget(aggregateInlineTokens: number): ToolResultBudget {
-  return { aggregateInlineTokens };
+  // Dispatch admits on aggregateInlineTokens; the byte fields are compatibility metadata.
+  return { ...buildToolResultBudgetFromUsage({ contextWindow: 200_000, currentTokens: 0 }), aggregateInlineTokens };
 }
 
 function ctx(): KodaXToolExecutionContext {

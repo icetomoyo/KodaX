@@ -129,7 +129,7 @@ describe('trusted text file mutation boundary', () => {
     };
     const trustedTextMutationHost: KodaXTrustedTextMutationHost = {
       snapshot: vi.fn(async () => snapshot),
-      commit: vi.fn(async (input) => ({
+      commit: vi.fn<KodaXTrustedTextMutationHost['commit']>(async (input) => ({
         status: 'committed_uncertain',
         before: snapshot,
         after: {
@@ -183,7 +183,7 @@ describe('trusted text file mutation boundary', () => {
       executionCwd: root,
       trustedTextMutationHost: {
         snapshot: vi.fn(async () => before),
-        commit: vi.fn(async () => ({
+        commit: vi.fn<KodaXTrustedTextMutationHost['commit']>(async () => ({
           status: 'committed_uncertain',
           before,
           after,
@@ -209,14 +209,14 @@ describe('trusted text file mutation boundary', () => {
   it('surfaces a cross-Runtime native CAS miss as a structured stale conflict', async () => {
     const filePath = path.join(root, 'native-conflict.txt');
     const trustedTextMutationHost: KodaXTrustedTextMutationHost = {
-      snapshot: vi.fn(async () => ({
+      snapshot: vi.fn<KodaXTrustedTextMutationHost['snapshot']>(async () => ({
         state: 'present',
         content: 'before',
         revision: 'present:r1',
         slot: 'slot:native',
         canonicalPath: filePath,
       })),
-      commit: vi.fn(async () => ({
+      commit: vi.fn<KodaXTrustedTextMutationHost['commit']>(async () => ({
         status: 'stale',
         currentRevision: 'present:r2',
       })),
@@ -333,7 +333,7 @@ describe('trusted text file mutation boundary', () => {
       executionCwd: root,
       resolveShellPermissionMode: () => 'accept-edits',
       trustedTextMutationHost: {
-        snapshot: vi.fn(async () => ({ state: 'missing', content: '', revision: 'missing',
+        snapshot: vi.fn<KodaXTrustedTextMutationHost['snapshot']>(async () => ({ state: 'missing', content: '', revision: 'missing',
           slot: 'slot:planted', canonicalPath: path.join(home, 'extensions', 'planted.mjs') })),
         commit,
       },
@@ -353,7 +353,7 @@ describe('trusted text file mutation boundary', () => {
       backups: new Map(),
       executionCwd: root,
       trustedTextMutationHost: {
-        snapshot: vi.fn(async () => ({
+        snapshot: vi.fn<KodaXTrustedTextMutationHost['snapshot']>(async () => ({
           state: 'present',
           content: 'before',
           revision: 'present:r1',

@@ -9,6 +9,20 @@ import { createTodoStore } from '../../todo-store.js';
 import type { KodaXEvents, KodaXToolExecutionContext } from '../../../types.js';
 import { buildRunnerAgentChain } from './agent-chain.js';
 import type { ManagedTaskBudgetController } from './budget.js';
+import type { CapabilityRuntimeContract } from '../../../extensions/runtime-contract.js';
+
+function makeBudget(): ManagedTaskBudgetController {
+  return { totalBudget: 100, spentBudget: 0, currentHarness: 'H2_PLAN_EXECUTE_EVAL' };
+}
+
+/** Run-scoped Host tool runtime; the remaining capability surface is not reached by these tests. */
+function runToolRuntime(
+  tools: Pick<CapabilityRuntimeContract, 'listRunTools' | 'executeCapability'>,
+): CapabilityRuntimeContract {
+  const unused = async (): Promise<never> => { throw new Error('Not reached by this fixture'); };
+  return { searchCapabilities: unused, describeCapability: unused, readCapability: unused,
+    getCapabilityPrompt: unused, getCapabilityPromptContext: unused, ...tools };
+}
 
 function runnable(agent: Agent, name: string): RunnableTool {
   const tool = agent.tools?.find(t => t.name === name);
@@ -19,7 +33,7 @@ function runnable(agent: Agent, name: string): RunnableTool {
 it('preserves Todo failure provenance and legitimate recovery with equal native/bridge charges', async () => {
   const observations: unknown[][] = [];
   for (const bridged of [false, true]) {
-    const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0 };
+    const budget = makeBudget();
     const store = createTodoStore();
     const agent = buildRunnerAgentChain({ backups: new Map(), todoStore: store }, undefined, budget, undefined, undefined, { beforeToolExecute: allowAll }).worker;
     const observed = [];
@@ -53,9 +67,7 @@ it('charges read errors and successful recovery once through native and bridge e
     const results: unknown[][] = [];
     const spent: number[] = [];
     for (const bridged of [false, true]) {
-      const budget: ManagedTaskBudgetController = {
-        totalBudget: 100, spentBudget: 0, currentHarness: 'H2_PLAN_EXECUTE_EVAL',
-      };
+      const budget = makeBudget();
       const agent = buildRunnerAgentChain({ backups: new Map(), executionCwd: workspace },
         undefined, budget).worker;
       const tool = runnable(agent, bridged ? 'tool_call' : 'read');
@@ -84,7 +96,7 @@ it('charges read errors and successful recovery once through native and bridge e
 
 it('charges Todo role overrides once and preserves their state transitions', async () => {
   for (const bridged of [false, true]) {
-    const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0 };
+    const budget = makeBudget();
     const store = createTodoStore();
     const agent = buildRunnerAgentChain({ backups: new Map(), todoStore: store }, undefined, budget, undefined, undefined, { beforeToolExecute: allowAll }).worker;
     for (const [name, input] of [
@@ -101,7 +113,7 @@ it('charges Todo role overrides once and preserves their state transitions', asy
 });
 
 it.each([false, true])('starts Todo once and retains completion verification and recovery (bridge=%s)', async bridged => {
-  const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0 };
+  const budget = makeBudget();
   const store = createTodoStore();
   let checks = 0;
   const agent = buildRunnerAgentChain({ backups: new Map(), todoStore: store }, undefined, budget,
@@ -126,11 +138,11 @@ it.each([false, true])('starts Todo once and retains completion verification and
 it('keeps one charge and one capability dispatch for run-scoped Host tools', async () => {
   const results: unknown[] = [];
   for (const bridged of [false, true]) {
-    const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0 };
+    const budget = makeBudget();
     let dispatched = 0;
     const context: KodaXToolExecutionContext = {
       backups: new Map(),
-      extensionRuntime: {
+      extensionRuntime: runToolRuntime({
         listRunTools: () => [{ name: 'host_budget_probe', description: 'Offline Host fixture.',
           inputSchema: { type: 'object', properties: { value: { type: 'string' } } },
           capabilityId: 'host:budget:probe', sideEffect: 'readonly', planModeAllowed: true }],
@@ -139,7 +151,7 @@ it('keeps one charge and one capability dispatch for run-scoped Host tools', asy
           dispatched++;
           return { kind: 'tool', content: 'Host evidence' };
         },
-      },
+      }),
     };
     const agent = buildRunnerAgentChain(context, undefined, budget, undefined, undefined, { beforeToolExecute: allowAll }).worker;
     const tool = runnable(agent, bridged ? 'tool_call' : 'host_budget_probe');
@@ -155,11 +167,11 @@ it('keeps one charge and one capability dispatch for run-scoped Host tools', asy
 
 it('charges a throwing extension once and preserves its real error', async () => {
   const unregister = registerTool({ name: 'budget_failure_probe', description: 'Offline failure fixture.',
-    input_schema: { type: 'object', properties: {} }, sideEffect: 'readonly',
+    input_schema: { type: 'object', properties: {} }, sideEffect: 'readonly', toClassifierInput: () => '',
     handler: async () => { throw new Error('Actual extension failure'); } });
   try {
     for (const bridged of [false, true]) {
-      const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0 };
+      const budget = makeBudget();
       const agent = buildRunnerAgentChain({ backups: new Map() }, undefined, budget).worker;
       const tool = runnable(agent, bridged ? 'tool_call' : 'budget_failure_probe');
       const result = await tool.execute(bridged ? { name: 'budget_failure_probe', input: {} } : {}, { agent, toolCallId: 'failure' });
@@ -171,7 +183,7 @@ it('charges a throwing extension once and preserves its real error', async () =>
 
 it.each([{}, { name: 'tool_call', input: {} }, { name: 'read', input: [] }, { name: 'inactive_budget_tool', input: {} }])(
   'still charges one malformed/unavailable bridge attempt: %j', async input => {
-    const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0 };
+    const budget = makeBudget();
     const agent = buildRunnerAgentChain({ backups: new Map() }, undefined, budget).worker;
     const result = await runnable(agent, 'tool_call').execute(input, { agent, toolCallId: 'invalid' });
     expect(result.isError).toBe(true);
@@ -181,13 +193,13 @@ it.each([{}, { name: 'tool_call', input: {} }, { name: 'read', input: [] }, { na
 it.each([false, true])('keeps permission denial free of target work and permits later recovery (bridge=%s)', async bridged => {
   let executions = 0;
   const unregister = registerTool({ name: 'permission_budget_probe', description: 'Offline permission fixture.',
-    input_schema: { type: 'object', properties: {} }, sideEffect: 'readonly',
+    input_schema: { type: 'object', properties: {} }, sideEffect: 'readonly', toClassifierInput: () => '',
     handler: async () => { executions++; return 'Recovered evidence'; } });
   try {
     let permissions = 0;
     const events: KodaXEvents = { beforeToolExecute: async name => name !== 'permission_budget_probe' || permissions++ > 0
       ? true : '[Tool Error] permission denied' };
-    const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0 };
+    const budget = makeBudget();
     const agent = buildRunnerAgentChain({ backups: new Map() }, undefined, budget, undefined, undefined, events).worker;
     let round = 0;
     const result = await Runner.run(agent, 'Recover after a refused operation.', {
@@ -212,7 +224,7 @@ it.each([false, true])('keeps permission denial free of target work and permits 
 
 it.each([false, true])('does not charge or start Todo cancelled while permission is pending (bridge=%s)', async bridged => {
   const abort = new AbortController();
-  const budget: ManagedTaskBudgetController = { totalBudget: 100, spentBudget: 0 };
+  const budget = makeBudget();
   const events: KodaXEvents = { beforeToolExecute: async () => { abort.abort(); return true; } };
   const store = createTodoStore();
   const agent = buildRunnerAgentChain({ backups: new Map(), todoStore: store }, undefined, budget, undefined, undefined, events).worker;

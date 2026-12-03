@@ -3,13 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ClientBackgroundItem } from '../ui/client-plane.js';
 import type { SelectOption } from '../ui/utils/ask-user.js';
 import { backgroundCommand, confirmBackgroundExit, formatBackgroundItems } from './background-command.js';
-import type { CommandCallbacks } from './types.js';
+import type { CommandCallbacks, CurrentConfig } from './types.js';
 
 const shell: ClientBackgroundItem = { id: 'sh_1', kind: 'shell', label: 'npm run dev', startedAt: 0, outputFile: '/tmp/dev.log' };
 const agent: ClientBackgroundItem = { id: '/root/scout', kind: 'agent', label: 'scout', turnId: 't1' };
 
 function run(args: string[], background?: CommandCallbacks['background']) {
-  return backgroundCommand.handler(args, {} as never, { background } as CommandCallbacks);
+  // /bg reads only the background callback; context and config are unused.
+  return backgroundCommand.handler(args, {} as never, { background } as CommandCallbacks, {} as CurrentConfig);
 }
 
 describe('/bg', () => {

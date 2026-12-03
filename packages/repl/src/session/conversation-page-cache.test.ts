@@ -128,8 +128,9 @@ describe('Conversation page cache durability', () => {
     const located = await readConversationPageCache(value.mainPath, 'boundary:lookup', input);
     expect(located?.entries).toMatchObject([{ index: 1, boundaryId: 'output', oversized: true }]);
     expect(located?.entries[0]?.entry).toBeUndefined();
+    // Positional read(buffer, offset, length, position): the requested length is argument 2.
     const readBytes = dataHandles.flatMap(handle => vi.mocked(handle.read).mock.calls)
-      .reduce((total, call) => total + Number(call[2] ?? 0), 0);
+      .reduce((total, call: readonly unknown[]) => total + Number(call[2] ?? 0), 0);
     expect(readBytes).toBeLessThan(10_000);
     await expect(readConversationPageCache(value.mainPath, 'boundary:lookup', {
       ...input, expectedRevision: 'old-revision',
@@ -861,6 +862,7 @@ describe('Conversation page cache durability', () => {
     if (manifest === undefined) throw new Error('Conversation cache manifest missing');
     const batch = [managedContextEntry('entry-managed', 'entry-1', 'managed-run-context')];
     const projected = canAppendConversationPageCache(manifest, 'entry-1', batch, 'entry-managed');
+    if (projected === undefined) throw new Error('managed-only batch should be appendable');
     expect(projected).toEqual([]);
     await appendConversationPageCache(
       value.mainPath,

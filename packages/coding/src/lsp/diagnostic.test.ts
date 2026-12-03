@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { Diagnostic } from 'vscode-languageserver-protocol';
+import type { Diagnostic, DiagnosticSeverity } from 'vscode-languageserver-protocol';
 import { MAX_PER_FILE, pretty, report } from './diagnostic.js';
 
-function diag(line: number, character: number, message: string, severity = 1): Diagnostic {
+function diag(line: number, character: number, message: string, severity: DiagnosticSeverity = 1): Diagnostic {
   return {
     severity,
     range: { start: { line, character }, end: { line, character: character + 1 } },

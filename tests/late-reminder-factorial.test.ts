@@ -164,7 +164,7 @@ for (const definition of ordered.filter(arm => !finalSmoke || arm.id === 'new-ne
       if (error || !result) throw new Error(error ?? 'Missing provider result');
       return result;
     }, { guardFeedback: definition.feedback, workMode: 'coding', model, limits: { calls: LIMITS.calls, tools: LIMITS.tools, timeoutMs: LIMITS.timeoutMs },
-      signal: abort.signal, maxOutputTokens: LIMITS.output, reasoning: provider === 'kimi-code' ? 'on' : 'off', effort: provider === 'kimi-code' ? 'low' : 'none' });
+      signal: abort.signal, maxOutputTokens: LIMITS.output, reasoning: provider === 'kimi-code' ? 'auto' : 'off', effort: provider === 'kimi-code' ? 'low' : 'none' });
     await save('summary.json', { arm, revision, record, budget });
     expect(record.protectedUnchanged).toBe(true);
     process.stdout.write(JSON.stringify({ arm, phase: record.phase, success: record.success, calls: budget.calls, tokens: budget.chargedTokens,

@@ -990,14 +990,14 @@ describe('Session Management Public SDK', () => {
       });
     }
     const originalReaddir = fs.promises.readdir.bind(fs.promises);
-    const readdir = vi.spyOn(fs.promises, 'readdir').mockImplementation(
-      async (directory, options) => {
-        if (path.resolve(String(directory)) === path.resolve(projectDirs[1]!)) {
-          throw Object.assign(new Error('project unreadable'), { code: 'EACCES' });
-        }
-        return originalReaddir(directory, options as never);
-      },
-    );
+    // One implementation serves every readdir overload, so it is typed as the overload set.
+    const denyProject = (async (directory: fs.PathLike, options?: unknown) => {
+      if (path.resolve(String(directory)) === path.resolve(projectDirs[1]!)) {
+        throw Object.assign(new Error('project unreadable'), { code: 'EACCES' });
+      }
+      return originalReaddir(directory, options as never);
+    }) as typeof fs.promises.readdir;
+    const readdir = vi.spyOn(fs.promises, 'readdir').mockImplementation(denyProject);
     try {
       expect(await manager.listSessions({ surface: 'acp' })).toHaveLength(1);
     } finally {

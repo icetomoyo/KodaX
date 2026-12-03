@@ -55,7 +55,7 @@ describe('buildRunnerGoalAdapter — no goal runtime', () => {
     const r = await stopHook({
       transcript: [],
       lastAssistantText: '',
-      signal: { aborted: false } as AbortSignal,
+      signal: 'natural-end',
       reanimateCount: 0,
       reanimateBudget: 3,
     });
@@ -206,7 +206,7 @@ describe('buildRunnerGoalAdapter — goal runtime wrap', () => {
     const r = await stopHook({
       transcript: [],
       lastAssistantText: 'done for now',
-      signal: { aborted: false } as AbortSignal,
+      signal: 'natural-end',
       reanimateCount: 0,
       reanimateBudget: 3,
     });
@@ -228,7 +228,7 @@ describe('buildRunnerGoalAdapter — goal runtime wrap', () => {
     const r = await stopHook({
       transcript: [],
       lastAssistantText: '',
-      signal: { aborted: false } as AbortSignal,
+      signal: 'natural-end',
       reanimateCount: 0,
       reanimateBudget: 3,
     });
@@ -242,7 +242,7 @@ describe('buildRunnerGoalAdapter — goal runtime wrap', () => {
       baseBeforeNextTurn: NOOP_BEFORE_NEXT_TURN, composedStopHook: NOOP_STOP_HOOK,
       hasPendingWork: () => true,
     });
-    expect(await stopHook({ transcript: [], lastAssistantText: 'Waiting.', signal: new AbortController().signal,
+    expect(await stopHook({ transcript: [], lastAssistantText: 'Waiting.', signal: 'natural-end',
       reanimateCount: 0, reanimateBudget: 3 })).toBeUndefined();
   });
 
@@ -259,7 +259,7 @@ describe('buildRunnerGoalAdapter — goal runtime wrap', () => {
     const r = await stopHook({
       transcript: [],
       lastAssistantText: '',
-      signal: { aborted: false } as AbortSignal,
+      signal: 'natural-end',
       reanimateCount: 0,
       reanimateBudget: 3,
     });

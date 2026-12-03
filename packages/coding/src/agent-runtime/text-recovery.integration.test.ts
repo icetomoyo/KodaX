@@ -128,7 +128,7 @@ it.each(['Direct', 'AMA'] as const)('%s retries a pixel-limit rejection with sma
   const create = vi.fn(async (request: { stream?: boolean; messages: { content: unknown }[] }) => {
     if (!request.stream) throw new Error('Unexpected diagnostic request');
     const url = /data:image\/png;base64,([A-Za-z0-9+/=]+)/.exec(JSON.stringify(request.messages))?.[1];
-    const size = url ? imageSize(Buffer.from(url, 'base64')) : {};
+    const size: { width?: number; height?: number } = url ? imageSize(Buffer.from(url, 'base64')) : {};
     sent.push(size);
     if (Math.max(size.width ?? 0, size.height ?? 0) > 4096) {
       throw Object.assign(new Error('image width and height must each be at most 4096 pixels'), { status: 400 });

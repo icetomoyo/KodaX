@@ -112,7 +112,7 @@ describe('/compact command', () => {
   });
 
   it('surfaces a Host compact failure instead of reporting a successful no-op', async () => {
-    callbacks.compactSession = { compact: async () => { throw new Error('Summary provider unavailable'); } };
+    callbacks = { ...callbacks, compactSession: { compact: async () => { throw new Error('Summary provider unavailable'); } } };
     const command = BUILTIN_COMMANDS.find((candidate) => candidate.name === 'compact');
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
@@ -248,6 +248,7 @@ describe('/compact command', () => {
 
   it('uses the same explicit compaction policy as the automatic run options', async () => {
     callbacks.createKodaXOptions = () => ({
+      provider: currentConfig.provider,
       compaction: { reasoning: { effort: 'low' }, triggerPercent: 60 },
     });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});

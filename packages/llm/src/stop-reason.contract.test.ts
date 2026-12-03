@@ -7,17 +7,18 @@ import { classifyStopReason } from './stop-reason.js';
 
 type OpenAIChatFinishReason = NonNullable<ChatCompletion.Choice['finish_reason']>;
 
-function assertCoveredUnion<TUnion extends string, const TValues extends readonly TUnion[]>(
-  values: TValues & (
-    Exclude<TUnion, TValues[number]> extends never
-      ? unknown
-      : readonly ['Missing stop reason mapping', Exclude<TUnion, TValues[number]>]
-  ),
-): TValues {
-  return values;
+// Curried so the union is explicit while the value tuple is still inferred.
+function assertCoveredUnion<TUnion extends string>() {
+  return <const TValues extends readonly TUnion[]>(
+    values: TValues & (
+      Exclude<TUnion, TValues[number]> extends never
+        ? unknown
+        : readonly ['Missing stop reason mapping', Exclude<TUnion, TValues[number]>]
+    ),
+  ): TValues => values;
 }
 
-const ANTHROPIC_STOP_REASONS = assertCoveredUnion<AnthropicStopReason>([
+const ANTHROPIC_STOP_REASONS = assertCoveredUnion<AnthropicStopReason>()([
   'end_turn',
   'max_tokens',
   'stop_sequence',
@@ -26,7 +27,7 @@ const ANTHROPIC_STOP_REASONS = assertCoveredUnion<AnthropicStopReason>([
   'refusal',
 ] as const);
 
-const OPENAI_FINISH_REASONS = assertCoveredUnion<OpenAIChatFinishReason>([
+const OPENAI_FINISH_REASONS = assertCoveredUnion<OpenAIChatFinishReason>()([
   'stop',
   'length',
   'tool_calls',

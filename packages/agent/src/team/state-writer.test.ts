@@ -58,7 +58,7 @@ class InMemoryFs implements StateWriterFs {
     this.mtimes.set(filePath, mtime);
     this.writeLog.push({ op: 'utimes', path: filePath });
   }
-  rmSync(dirPath: string): void {
+  rmSync(dirPath: string, _options?: { recursive: true; force: true }): void {
     this.directories.delete(dirPath);
     for (const key of Array.from(this.files.keys())) {
       if (key.startsWith(`${dirPath}/`) || key.startsWith(`${dirPath}\\`)) {

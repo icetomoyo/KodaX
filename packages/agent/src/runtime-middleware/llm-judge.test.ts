@@ -17,7 +17,6 @@ import { describe, expect, it } from 'vitest';
 
 import type {
   KodaXBaseProvider,
-  KodaXMessage,
   KodaXStreamResult,
   KodaXToolDefinition,
   KodaXToolUseBlock,
@@ -31,22 +30,17 @@ import {
   type LlmJudgeFailureReason,
 } from './llm-judge.js';
 
-function fakeProvider(streamImpl: (
-  messages: KodaXMessage[],
-  tools: KodaXToolDefinition[],
-  system: string,
-) => Promise<KodaXStreamResult>): KodaXBaseProvider {
-  return {
-    name: 'fake-judge',
-    stream: streamImpl as unknown as KodaXBaseProvider['stream'],
-  } as unknown as KodaXBaseProvider;
+// The judge only calls `stream`, so the fake provider is deliberately partial.
+function fakeProvider(streamImpl: KodaXBaseProvider['stream']): KodaXBaseProvider {
+  const provider: Pick<KodaXBaseProvider, 'name' | 'stream'> = { name: 'fake-judge', stream: streamImpl };
+  return provider as KodaXBaseProvider;
 }
 
 function toolBlock(name: string, input: Record<string, unknown>): KodaXToolUseBlock {
   return { type: 'tool_use', id: 'tu_fake', name, input };
 }
 
-const REPORT_TOOL = { name: 'emit_verdict', description: '', input_schema: { type: 'object' } } as unknown as KodaXToolDefinition;
+const REPORT_TOOL: KodaXToolDefinition = { name: 'emit_verdict', description: '', input_schema: { type: 'object', properties: {} } };
 
 /** Tiny test verdict — carries the value + the trace tag that the kernel
  *  / parser decided. Mirrors how real consumers (verifier / stall) tag. */

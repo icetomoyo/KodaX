@@ -35,7 +35,6 @@ type IssueSummary = {
   open: number;
   ready: number;
   needsInfo: number;
-  ready: number;
   resolved: number;
   partiallyResolved: number;
   wontFix: number;
@@ -472,7 +471,6 @@ describe('tracker consistency', () => {
     expect(issueSummary.open).toBe(issueRows.filter((row) => row.status === 'Open').length);
     expect(issueSummary.ready).toBe(issueRows.filter((row) => row.status === 'ready').length);
     expect(issueSummary.needsInfo).toBe(issueRows.filter((row) => row.status === 'needs-info').length);
-    expect(issueSummary.ready).toBe(issueRows.filter((row) => row.status === 'ready').length);
     expect(issueSummary.resolved).toBe(issueRows.filter((row) => row.status === 'Resolved').length);
     expect(issueSummary.partiallyResolved).toBe(
       issueRows.filter((row) => row.status === 'Partially Resolved').length

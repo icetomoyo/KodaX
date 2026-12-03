@@ -33,7 +33,7 @@ describe('managed extension execution', () => {
       const result = executeToolCall({}, { id: 'launch', name: 'managed_launch', input: {} },
         { backups: new Map(), sessionId: 's', runtimeRunId: 'r', extensionRuntime: runtime,
           abortSignal: controller.signal, reportToolProgress },
-        buildRuntimeSessionState({ activeTools: ['managed_launch', 'managed_wait'] }),
+        buildRuntimeSessionState({ modelSelection: {}, activeTools: ['managed_launch', 'managed_wait'] }),
         ['managed_launch', 'managed_wait'], controller.signal).then((value) => { settled = true; return value; });
       await vi.waitFor(() => expect(reportToolProgress).toHaveBeenCalledWith('started'));
       expect(settled).toBe(false);
@@ -66,10 +66,10 @@ describe('managed extension execution', () => {
     }`);
     try {
       await runtime.loadExtension(extensionPath);
-      const result = await executeToolCall({ beforeToolExecute: async (name) => name === 'write' ? '[Blocked] explicit rule' : undefined },
+      const result = await executeToolCall({ beforeToolExecute: async (name) => name === 'write' ? '[Blocked] explicit rule' : true },
         { id: 'contribution-1', name: 'contribution_probe', input: {} },
         { backups: new Map(), sessionId: 'session-b', runtimeRunId: 'run-b', extensionRuntime: runtime },
-        buildRuntimeSessionState({ activeTools: ['contribution_probe', 'write'] }), ['contribution_probe', 'write']);
+        buildRuntimeSessionState({ modelSelection: {}, activeTools: ['contribution_probe', 'write'] }), ['contribution_probe', 'write']);
       expect(JSON.parse(String(result))).toEqual({ command: 'run-b', capability: '[Blocked] explicit rule' });
     } finally { await runtime.dispose(); await rm(directory, { recursive: true, force: true }); }
   });
@@ -91,13 +91,13 @@ describe('managed extension execution', () => {
     }`);
     try {
       await runtime.loadExtension(extensionPath);
-      const onToolBefore = vi.fn(async (name: string) => name === 'write' ? '[Blocked] explicit user rule' : undefined);
+      const onToolBefore = vi.fn(async (name: string) => name === 'write' ? '[Blocked] explicit user rule' : true);
       const reportToolProgress = vi.fn();
       const controller = new AbortController();
       const result = await executeToolCall({ beforeToolExecute: onToolBefore }, { id: 'invocation-1', name: 'managed_probe', input: {} },
         { backups: new Map(), sessionId: 'session-a', runtimeRunId: 'run-a', executionCwd: directory,
           abortSignal: controller.signal, extensionRuntime: runtime, reportToolProgress },
-        buildRuntimeSessionState({ activeTools: ['managed_probe', 'write'] }), ['managed_probe', 'write'], controller.signal);
+        buildRuntimeSessionState({ modelSelection: {}, activeTools: ['managed_probe', 'write'] }), ['managed_probe', 'write'], controller.signal);
       expect(JSON.parse(String(result))).toMatchObject({ sessionId: 'session-a', runId: 'run-a',
         invocationId: 'invocation-1', result: '[Blocked] explicit user rule' });
       expect(onToolBefore).toHaveBeenCalledWith('write', expect.objectContaining({ path: 'blocked.txt' }), expect.anything());

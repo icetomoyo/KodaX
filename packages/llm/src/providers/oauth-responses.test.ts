@@ -21,7 +21,7 @@ describe('broker-only subscription Responses', () => {
     const provider = createCustomProvider(config);
     const onTextDelta = vi.fn();
     await runWithProviderCredential(config.name, 'oauth-access', async () => {
-      const result = await provider.complete([], [{ name: 'read', description: 'read', input_schema: { type: 'object' } }], '', undefined,
+      const result = await provider.complete([], [{ name: 'read', description: 'read', input_schema: { type: 'object', properties: {} } }], '', undefined,
         { forcedToolName: 'read', onTextDelta });
       expect(result.toolBlocks[0]?.name).toBe('read');
       await provider.complete([{ role: 'assistant', content: result.contentBlocks! },

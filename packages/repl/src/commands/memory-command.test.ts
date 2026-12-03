@@ -560,7 +560,7 @@ describe('FEATURE_124 Phase D — /memory command', () => {
     // FEATURE_298 T36 — the reviewer is Host-side; the command still routes
     // feedback through the plane controller, which notifies the reviewer.
     let received: Parameters<NonNullable<KodaXOptions['memoryReviewer']>>[0] | undefined;
-    activePlane = buildMemoryPlane(tempHome, cwd, async (input) => {
+    const reviewerPlane = buildMemoryPlane(tempHome, cwd, async (input) => {
       received = input;
       return {
         trigger: input.trigger,
@@ -576,7 +576,7 @@ describe('FEATURE_124 Phase D — /memory command', () => {
 
     const { log, restore } = captureConsole();
     try {
-      const reviewerCallbacks = { memory: () => activePlane };
+      const reviewerCallbacks = { memory: () => reviewerPlane };
       await invoke(['show', 'memory:p-review-reject'], cwd, reviewerCallbacks);
       await invoke(['reject', 'memory:p-review-reject', 'wrong', 'memory'], cwd, reviewerCallbacks);
     } finally {

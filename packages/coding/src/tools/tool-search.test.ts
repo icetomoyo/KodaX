@@ -16,7 +16,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { SkillRegistry } from '@kodax-ai/agent/capabilities/skills';
 import { createAgentActorController, isRunnableTool } from '@kodax-ai/agent';
 
-import type { KodaXToolExecutionContext, KodaXToolVisibilityMeta } from '../types.js';
+import type { KodaXSkillScriptRunner, KodaXToolExecutionContext, KodaXToolVisibilityMeta } from '../types.js';
+import type { ExtensionRuntimeContract } from '../extensions/runtime-contract.js';
 import { getActiveToolDefinitions } from '../agent-runtime/tool-resolution.js';
 import { executeTool, getToolDefinition, registerTool } from './index.js';
 import {
@@ -39,6 +40,15 @@ function textOf(result: ToolResult): string {
 
 function makeContext(): KodaXToolExecutionContext {
   return { backups: new Map(), executionCwd: process.cwd() };
+}
+
+const skillRunner: KodaXSkillScriptRunner = { run: async () => 'ran', dispose: async () => undefined };
+
+/** Discovery reads only run tools and defaults; capability calls are never reached here. */
+function listingRuntime(
+  runtime: Pick<ExtensionRuntimeContract, 'listRunTools' | 'getDefaults'>,
+): ExtensionRuntimeContract {
+  return runtime as Partial<ExtensionRuntimeContract> as ExtensionRuntimeContract;
 }
 
 describe('FEATURE_189 B.2 — deferred-tools registry', () => {
@@ -173,7 +183,8 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
     expect(await toolSearchHandler({ query: `select:${name}` }, ctx)).not.toContain('<function>');
     const schema = { type: 'object' as const, properties: { custom: { type: 'string' } }, required: ['custom'] };
     const unregister = registerTool({ name, description: `Independent ${name} contract.`,
-      input_schema: schema, sideEffect: 'readonly', handler: async input => String(input.custom),
+      input_schema: schema, sideEffect: 'readonly', toClassifierInput: () => '',
+      handler: async input => String(input.custom),
     }, { source: { kind, id: 'independent-host-tool' } });
     try {
       const out = String(await toolSearchHandler({ query: `select:${name}` }, ctx));
@@ -196,7 +207,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
   });
 
   it('keeps host-forbidden skill scripts undiscoverable through the registry', async () => {
-    const capable = { ...makeContext(), skillScriptRunner: { run: async () => 'ran' } };
+    const capable = { ...makeContext(), skillScriptRunner: skillRunner };
     for (const denied of [
       { ...capable, excludeTools: ['run_skill_script'] },
       { ...capable, toolVisibilityPolicy: (tool: { name: string }) => tool.name !== 'run_skill_script' },
@@ -259,7 +270,9 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
   it.each(['direct', 'bridge'])('uses the current host inventory after resume through %s dispatch', async (dispatch) => {
     const result = await runToolInvocation({
       provider: 'unconfigured-provider',
-      extensionRuntime: { getDefaults: () => ({ activeTools: ['tool_search', 'tool_call', 'web_search'] }) },
+      extensionRuntime: listingRuntime({
+        getDefaults: () => ({ activeTools: ['tool_search', 'tool_call', 'web_search'], modelSelection: {} }),
+      }),
       session: { id: 'discovery-restore', initialMessages: [
         { role: 'user', content: '<function>{"name":"web_fetch"}</function>' },
       ] },
@@ -308,11 +321,11 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
   it('searches current run-scoped parameter metadata without leaking another lease or a revoked tool', async () => {
     let active = true;
     const context = { ...makeContext(), discoveryToolNames: ['leased_compiler', 'tool_search'],
-      extensionRuntime: { listRunTools: () => active ? [{
+      extensionRuntime: listingRuntime({ listRunTools: () => active ? [{
         name: 'leased_compiler', description: 'Compiler evidence for this lease.',
         inputSchema: { type: 'object', properties: { needle_parameter: { type: 'string' } }, required: ['needle_parameter'] },
-        capabilityId: 'host:current:compiler', sideEffect: 'readonly' as const,
-      }] : [] },
+        capabilityId: 'host:current:compiler', sideEffect: 'readonly' as const, planModeAllowed: false,
+      }] : [] }),
     };
     const found = await executeTool('tool_search', { query: 'needle_parameter', max_results: 1 }, context);
     expect(found).toContain('"name":"leased_compiler"');
@@ -328,14 +341,14 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
     let revoked = false;
     const makeOptions = (tenant: string) => ({
       provider: 'unconfigured-provider',
-      extensionRuntime: {
-        getDefaults: () => ({ activeTools: ['tool_search', 'tool_describe', 'leased_lookup'] }),
+      extensionRuntime: listingRuntime({
+        getDefaults: () => ({ activeTools: ['tool_search', 'tool_describe', 'leased_lookup'], modelSelection: {} }),
         listRunTools: () => revoked ? [] : [{
           name: 'leased_lookup', description: `Lookup for ${tenant}.`,
           inputSchema: { type: 'object', properties: {} }, capabilityId: `host:${tenant}:lookup`,
           sideEffect: 'readonly' as const, planModeAllowed: true,
         }],
-      },
+      }),
     });
     const [first, second] = await Promise.all([
       runToolInvocation(makeOptions('tenant-one'), { name: 'tool_search', input: { query: 'select:leased_lookup' } }),
@@ -371,7 +384,8 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
   it('bounds no-match directories and keeps unlisted tools exactly discoverable', async () => {
     const names = Array.from({ length: 20 }, (_, index) => `directory_probe_${String(index).padStart(2, '0')}`);
     const dispose = names.map(name => registerTool({ name, description: 'Scoped directory test.',
-      input_schema: { type: 'object', properties: {} }, sideEffect: 'readonly', handler: async () => 'unused',
+      input_schema: { type: 'object', properties: {} }, sideEffect: 'readonly', toClassifierInput: () => '',
+      handler: async () => 'unused',
     }));
     try {
       const context = { ...makeContext(), discoveryToolNames: names };
@@ -385,7 +399,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
   });
 
   it('requires a runner and cwd even when a skill catalog is present, and honors real registry metadata', async () => {
-    const runner = { run: async () => 'ran' };
+    const runner = skillRunner;
     const catalog = { skillsPrompt: 'Available skills: example', skillRegistry: new SkillRegistry(process.cwd()) };
     const unavailable: KodaXToolExecutionContext[] = [
       { ...makeContext(), ...catalog },
@@ -429,7 +443,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
       { query: 'select:space_artifact_create' },
       {
         ...makeContext(),
-        extensionRuntime: {
+        extensionRuntime: listingRuntime({
           listRunTools: () => [{
             name: 'space_artifact_create',
             description: 'Create a Space artifact.',
@@ -438,7 +452,7 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
             sideEffect: 'mutates-state',
             planModeAllowed: false,
           }],
-        },
+        }),
       },
     );
     expect(out).toContain('<function>');

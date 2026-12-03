@@ -14,7 +14,7 @@ it('ignores a late first observation and its questions after the session has cha
     observe: (_id, listener) => { receive = listener; return attached; },
     readItem: async () => null, respondInteraction,
   }, 'old-session', { onView, isCurrent: () => current,
-    dialogs: { question: async () => undefined, questionInput: question, questionMulti: async () => undefined,
+    dialogs: { question: async () => ({ unanswered: true, reason: 'skipped' }), questionInput: question, questionMulti: async () => undefined,
       permission: async () => ({ confirmed: false }) } });
   current = false;
   receive?.({ session: { id: 'old-session', title: '' }, settings: {}, items: [], runs: [], queue: [],

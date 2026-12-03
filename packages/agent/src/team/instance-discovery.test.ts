@@ -25,7 +25,6 @@ const baseMeta: SessionMeta = {
 function makeState(overrides: Partial<PersistedSessionState> & { pid: number }): PersistedSessionState {
   return {
     version: '1',
-    pid: overrides.pid,
     updatedAt: 1_700_000_000_000,
     meta: baseMeta,
     agentPhase: 'idle',

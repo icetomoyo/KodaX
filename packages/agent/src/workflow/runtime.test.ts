@@ -557,6 +557,7 @@ describe('runWorkflow — event envelope + ordering', () => {
 
     const outcome = await runWorkflow(baseOpts(backend), async (wf) => {
       const result = await wf.runAgent({ name: 'writer', prompt: 'write files', readOnly: false });
+      if (result === null) throw new Error('completed_unverified must not surface as a failed run');
       return result.status;
     });
 

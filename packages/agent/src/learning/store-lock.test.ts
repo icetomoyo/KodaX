@@ -86,7 +86,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         && targetPath === fsMockState.lockPath) {
         fsMockState.replaced = true;
         await actual.writeFile(target, fsMockState.successorOwner, 'utf8');
-        await actual.utimes(target, new Date(0), new Date(0));
+        await actual.utimes(targetPath, new Date(0), new Date(0));
       }
       if (fsMockState.mode === 'replace-on-final-read-without-ticket'
         && !fsMockState.replaced

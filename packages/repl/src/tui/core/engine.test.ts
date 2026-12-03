@@ -119,6 +119,7 @@ vi.mock("terminal-size", () => ({
 
 import Engine from "./engine.js";
 import { createScreen } from "../substrate/ink/cell-screen.js";
+import type { Frame } from "../substrate/ink/frame.js";
 import {
   TerminalModel,
   frameFromRows,
@@ -515,9 +516,11 @@ describe("tui engine (Phase 6: cell renderer is sole render path)", () => {
   // Build a renderer.js return with REAL cell content (frameFromRows) so an
   // incremental render produces an actual cell diff, plus a parked input anchor.
   const inlineFrameResult = (rows: string[], inputX: number) => {
-    const frame = frameFromRows(rows, 80, 24);
-    frame.cursor = { x: 0, y: rows.length, visible: false };
-    (frame as { inputCursor?: { x: number; y: number } }).inputCursor = { x: inputX, y: 1 };
+    const frame: Frame = {
+      ...frameFromRows(rows, 80, 24),
+      cursor: { x: 0, y: rows.length, visible: false },
+      inputCursor: { x: inputX, y: 1 },
+    };
     return { output: rows.join("\n"), outputHeight: rows.length, staticOutput: "", frame };
   };
 
@@ -885,9 +888,11 @@ describe("commitInlineScrollback (FEATURE_214 inline ledger primitive)", () => {
       write: mocks.stdoutWrite, on: mocks.stdoutOn, off: mocks.stdoutOff,
     } as unknown as NodeJS.WriteStream;
     const mkFrame = (rows: string[], inputX: number) => {
-      const frame = frameFromRows(rows, 80, 24);
-      frame.cursor = { x: 0, y: rows.length, visible: false };
-      (frame as { inputCursor?: { x: number; y: number } }).inputCursor = { x: inputX, y: 1 };
+      const frame: Frame = {
+        ...frameFromRows(rows, 80, 24),
+        cursor: { x: 0, y: rows.length, visible: false },
+        inputCursor: { x: inputX, y: 1 },
+      };
       return { output: rows.join("\n"), outputHeight: rows.length, staticOutput: "", frame };
     };
     const r1 = mkFrame(["You", "answer", "> in", "status"], 3); // onRender parks displayCursor

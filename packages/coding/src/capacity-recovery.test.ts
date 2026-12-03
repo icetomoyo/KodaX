@@ -269,8 +269,8 @@ describe('capacity recovery rungs (FEATURE_296 T5/T6)', () => {
     });
 
     it('skips tool_result-bearing user messages', async () => {
-      const message = {
-        role: 'user' as const,
+      const message: KodaXMessage = {
+        role: 'user',
         content: [{ type: 'tool_result', tool_use_id: 't1', content: 'x' }],
       };
       const degraded = await degradeIrreducibleUserInputs(

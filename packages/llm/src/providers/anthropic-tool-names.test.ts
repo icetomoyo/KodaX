@@ -140,12 +140,12 @@ it.each(['stream', 'complete'] as const)('keeps Unicode, long and alias-shaped c
   await provider[method]([{ role: 'user', content: 'Read data.' }], names.map(tool), '', { effort: 'high' }, options);
   const aliases = new Map(sent[0]!.tools!.map((definition, index) => [names[index]!, definition.name]));
   const aliasShapedName = aliases.get('catalog.scan-v2')!;
-  await provider[method]([{ role: 'user', content: 'Read other data.' }], [aliasShapedName, ...names.toReversed()].map(tool), '', { effort: 'high' }, options);
+  await provider[method]([{ role: 'user', content: 'Read other data.' }], [aliasShapedName, ...[...names].reverse()].map(tool), '', { effort: 'high' }, options);
   const wireNames = sent[1]!.tools!.map(definition => definition.name);
   expect(wireNames.every(name => /^[A-Za-z0-9_-]{1,64}$/.test(name))).toBe(true);
   expect(new Set(wireNames).size).toBe(names.length + 1);
   expect(wireNames[0]).not.toBe(aliasShapedName);
-  expect(wireNames.slice(1)).toEqual(names.toReversed().map(name => aliases.get(name)));
+  expect(wireNames.slice(1)).toEqual([...names].reverse().map(name => aliases.get(name)));
   expect(aliases.get('read')).toBe('read');
   expect(aliases.get('valid-with-hyphen')).toBe('valid-with-hyphen');
 });

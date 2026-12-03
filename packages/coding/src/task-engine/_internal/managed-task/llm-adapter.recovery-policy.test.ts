@@ -15,8 +15,9 @@ it('keeps oversized input intact at the actual Provider when Skill policy forbid
   vi.stubEnv('KODAX_MANAGED_RECOVERY_KEY', 'offline-fixture');
   class Provider extends KodaXBaseProvider {
     readonly name = name;
+    readonly supportsThinking = false;
     readonly config = { apiKeyEnv: 'KODAX_MANAGED_RECOVERY_KEY', model: 'fixture',
-      contextWindow: 8_192, maxOutputTokens: 1_000 };
+      supportsThinking: false, contextWindow: 8_192, maxOutputTokens: 1_000 };
     async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[]): Promise<KodaXStreamResult> {
       if (tools.length > 0) requests.push(messages);
       return { textBlocks: [{ type: 'text', text: tools.length > 0 ? 'Done.' : '[]' }],

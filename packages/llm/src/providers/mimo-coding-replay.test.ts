@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { getModelCapabilities, getProvider, resetBuiltinProviderCache } from './registry.js';
+import type { KodaXToolDefinition } from '../types.js';
 
 afterEach(() => {
   resetBuiltinProviderCache();
@@ -30,7 +31,7 @@ it.each(['mimo-v2.6-pro', 'mimo-v2.6-flash'])('%s streams thinking/tool fragment
       usage: { prompt_tokens: 20, completion_tokens: 1, total_tokens: 21 } });
   });
   const provider = getProvider('mimo-coding');
-  const tools = [{ name: 'read', description: 'Read file', input_schema: { type: 'object', properties: { path: { type: 'string' } } } }];
+  const tools: KodaXToolDefinition[] = [{ name: 'read', description: 'Read file', input_schema: { type: 'object', properties: { path: { type: 'string' } } } }];
   const result = await provider.stream([{ role: 'user', content: 'read a.txt' }], tools, '', { effort: 'high' },
     { modelOverride: model, maxOutputTokensOverride: 1024 });
   expect(result.thinkingBlocks).toMatchObject([{ type: 'thinking', thinking: 'Inspect the file.' }]);

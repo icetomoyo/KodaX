@@ -230,12 +230,16 @@ describe('light-profile repo-intelligence index', () => {
       refresh: true,
     });
 
+    const moduleConfidence = routingSignals.activeModuleConfidence;
+    const impactConfidence = routingSignals.activeImpactConfidence;
+    expect(moduleConfidence).toBeDefined();
+    expect(impactConfidence).toBeDefined();
     expect(routingSignals.lowConfidence).toBe(
-      routingSignals.activeModuleConfidence < 0.72
-      || routingSignals.activeImpactConfidence < 0.72,
+      moduleConfidence! < 0.72
+      || impactConfidence! < 0.72,
     );
 
-    expect(routingSignals.activeModuleConfidence).toBeLessThan(0.72);
+    expect(moduleConfidence).toBeLessThan(0.72);
     expect(routingSignals.lowConfidence).toBe(true);
   }, 15000);
 });

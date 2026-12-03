@@ -11,6 +11,7 @@ import path from 'path';
 import os from 'os';
 import { Command } from 'commander';
 import { getAgentConfigPath } from '@kodax-ai/agent';
+import type { KodaXResult } from '@kodax-ai/coding';
 
 // 从 kodax_cli 导入 Commands 系统
 import {
@@ -144,6 +145,11 @@ describe('parseCommandCall', () => {
 });
 
 describe('processCommandCall', () => {
+  // Prompt commands only expand text; they must never start an Agent run.
+  const neverRunAgent = async (): Promise<KodaXResult> => {
+    throw new Error('prompt commands must not run the agent');
+  };
+
   it('should process prompt command with {args} replacement', async () => {
     const commands = new Map<string, KodaXCommand>();
     commands.set('test', {
@@ -153,13 +159,13 @@ describe('processCommandCall', () => {
       type: 'prompt',
     });
 
-    const result = await processCommandCall('test', 'file.ts', commands, async () => 'mock');
+    const result = await processCommandCall('test', 'file.ts', commands, neverRunAgent);
     expect(result).toBe('Review this code: file.ts');
   });
 
   it('should return null for unknown command', async () => {
     const commands = new Map<string, KodaXCommand>();
-    const result = await processCommandCall('unknown', 'args', commands, async () => 'mock');
+    const result = await processCommandCall('unknown', 'args', commands, neverRunAgent);
     expect(result).toBeNull();
   });
 
@@ -172,7 +178,7 @@ describe('processCommandCall', () => {
       type: 'prompt',
     });
 
-    const result = await processCommandCall('simple', 'ignored', commands, async () => 'mock');
+    const result = await processCommandCall('simple', 'ignored', commands, neverRunAgent);
     expect(result).toBe('Just do something');
   });
 });

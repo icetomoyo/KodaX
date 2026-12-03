@@ -97,6 +97,7 @@ it.each(['coding', 'managed'] as const)('%s preserves Skill promotion through su
       writeFileSync(path.join(workspace, 'report.html'), '<p>draft</p>');
       return JSON.stringify({ outputs: ['report.html', 'undeclared.html'] });
     },
+    async dispose() {},
   } });
   expect(readFileSync(path.join(workspace, 'report.html'), 'utf8')).toBe('<p>final</p>');
   expect(result.writtenFiles).toEqual([{ path: path.join(workspace, 'report.html'), sourceTool: 'run_skill_script' }]);
@@ -173,7 +174,7 @@ it.each(['coding', 'managed'] as const)('%s excludes failed, cancelled and malfo
       skill: 'reports', script: 'scripts/report.py', outputs: [{ path: 'old.txt', target: 'old.txt' }],
     }, `skill-${index}`)), done,
   ];
-  const result = await run(mode, { skillScriptRunner: { async run() { return receipts.shift()!; } } });
+  const result = await run(mode, { skillScriptRunner: { async run() { return receipts.shift()!; }, async dispose() {} } });
   expect(result.writtenFiles).toEqual([]);
 });
 
@@ -188,11 +189,12 @@ it.each(['coding', 'managed'] as const)('%s retains actual Skill outputs when a 
   WrittenFilesProvider.responses = [toolResponse('run_skill_script', {
     skill: 'reports', script: 'scripts/report.py', outputs: [{ path: 'report.txt', target: 'report.txt' }],
   }), done];
+  const hideStdout: ToolGuardrail = { kind: 'tool', name: 'hide-stdout', afterTool: async () => ({
+    action: 'rewrite', payload: { content: 'Skill completed.' },
+  }) };
   const result = await run(mode, { skillScriptRunner: { async run() {
     writeFileSync(path.join(workspace, 'report.txt'), 'report');
     return JSON.stringify({ outputs: ['report.txt'], stdout: 'verbose output\n'.repeat(10_000) });
-  } } }, { guardrails: [{ kind: 'tool', name: 'hide-stdout', afterTool: async () => ({
-    action: 'rewrite', payload: { content: 'Skill completed.' },
-  }) }] });
+  }, async dispose() {} } }, { guardrails: [hideStdout] });
   expect(result.writtenFiles).toEqual([{ path: path.join(workspace, 'report.txt'), sourceTool: 'run_skill_script' }]);
 });

@@ -1,5 +1,5 @@
 import type { LookupAddress } from 'node:dns';
-import { createServer, globalAgent, type Server } from 'node:http';
+import { createServer, globalAgent, type RequestListener, type Server } from 'node:http';
 import { connect } from 'node:net';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -155,7 +155,7 @@ describe('toolWebFetch', () => {
     expect(result).not.toContain('last-after-limit');
   });
 
-  async function listenLocal(handler: Parameters<typeof createServer>[0]): Promise<string> {
+  async function listenLocal(handler: RequestListener): Promise<string> {
     server = createServer(handler);
     await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve));
     const address = server.address();
@@ -234,7 +234,7 @@ describe('toolWebFetch', () => {
 
   describe('behind an environment proxy', () => {
     // An environment proxy connects every request to the proxy without calling lookup().
-    async function routeThroughProxy(handler: Parameters<typeof createServer>[0]): Promise<void> {
+    async function routeThroughProxy(handler: RequestListener): Promise<void> {
       const proxyPort = Number(new URL(await listenLocal(handler)).port);
       vi.spyOn(globalAgent, 'createConnection').mockImplementation(() => connect(proxyPort, '127.0.0.1'));
     }

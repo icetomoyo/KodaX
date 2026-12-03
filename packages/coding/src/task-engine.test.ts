@@ -406,7 +406,7 @@ describe('runManagedTask', () => {
     const discover = vi.spyOn(SkillRegistry.prototype, 'discover').mockRejectedValue(cause);
     try {
       await expect(ensureManagedSkillCatalog({ provider: 'anthropic', context: {
-        skillInvocation: { name: 'draft-response', runtimePolicy: { enforceAtRuntime: true } },
+        skillInvocation: { name: 'draft-response', path: 'draft-response/SKILL.md', expandedContent: 'Draft.', runtimePolicy: { enforceAtRuntime: true } },
       } })).rejects.toMatchObject({ code: 'skill_registry_unavailable', source: 'local', stage: 'skill_load' });
     } finally { discover.mockRestore(); }
   });
@@ -415,7 +415,7 @@ describe('runManagedTask', () => {
     const discover = vi.spyOn(SkillRegistry.prototype, 'discover').mockResolvedValue(undefined);
     try {
       await expect(ensureManagedSkillCatalog({ provider: 'anthropic', context: {
-        skillInvocation: { name: 'draft-response', runtimePolicy: { enforceAtRuntime: true } },
+        skillInvocation: { name: 'draft-response', path: 'draft-response/SKILL.md', expandedContent: 'Draft.', runtimePolicy: { enforceAtRuntime: true } },
       } })).rejects.toMatchObject({ code: 'skill_not_found', source: 'local', stage: 'skill_load' });
     } finally { discover.mockRestore(); }
   });

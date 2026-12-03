@@ -40,7 +40,7 @@ describe('Direct-engine Host queue consumption at the iteration limit', () => {
     const requests: KodaXMessage[][] = [];
     const pending: QueuedMessage[] = [];
     const consumed: string[] = [];
-    let saved: KodaXSessionData = { messages: [], gitRoot: cwd };
+    let saved: KodaXSessionData = { messages: [], title: '', gitRoot: cwd };
 
     class QueueLimitProvider extends KodaXBaseProvider {
       readonly name = PROVIDER;
