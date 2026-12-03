@@ -47,6 +47,39 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 463: Undo of an approved change outside the workspace is refused
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `e957d1c2c` (approved text writes outside the workspace), v0.7.97-rc.7
+- Created / Resolved: 2026-12-03 / 2026-12-03
+- Fixed: unreleased (after `v0.7.97-rc.7`); first fixed on `KodaX-next-dev`
+- Reported by: KBot migration (Windows, v2 Host)
+
+### Original Problem
+
+The user approves a write to a file outside the workspace, then approves
+`undo`. The text transaction layer still refuses the undo with
+`text_mutation_policy_denied`.
+
+A file outside the workspace roots needs a receipt for the approved call.
+`grant()` issued receipts only for tools with an `input.path`. `undo` takes
+no input; it restores the last file in the Run's own backups. So the approved
+undo got no receipt.
+
+### Resolution
+
+`grant()` issues a receipt for an approved `undo` without a path. The
+undo's snapshot fixes the path, and the commit must match it. The receipt
+still covers one call, once. The model cannot pick the path: only text
+writes this Run already made fill the backups, and the commit checks the
+file is unchanged since that write.
+
+Files changed: `src/trusted-text-approvals.ts`.
+
+Tests: `trusted-text-approvals.test.ts`; `windows-text-transaction.test.ts`
+"lets the user undo an approved change outside the workspace".
+
 ## Issue 458: An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools
 
 - Priority: High
@@ -5648,6 +5681,7 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 463 | Medium | Resolved | Undo of an approved change outside the workspace is refused | `e957d1c2c` (approved outside writes) | unreleased (after `v0.7.97-rc.7`) | 2026-12-03 | 2026-12-03 |
 | 458 | High | Resolved | An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools | `9055a4c17` (Worker guidance trimmed by capability) | unreleased (after `v0.7.97-rc.7`) | 2026-12-02 | 2026-12-02 |
 | 457 | High | Resolved | Host-owned A2A serving holds KodaX at "Initializing Agent connections" until startup times out | FEATURE_298 T21 (A2A serving inside the Host) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
 | 456 | High | Resolved | The Windows sandbox launch probe fails in the Host's cwd, so a ready sandbox reports setup required and every retry asks for UAC | explicit execution doctor (`doctorSandboxExecution`) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |

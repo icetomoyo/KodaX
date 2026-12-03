@@ -33,6 +33,9 @@ All notable changes to this project will be documented in this file.
   started a new item and the uncommitted prefixes stayed in history. The
   session view now redacts content only and keeps item, output, input, run,
   request and tool-call ids intact.
+- After the user approves a change to a file outside the workspace, an
+  approved `undo` of that change now runs. Before, the text transaction
+  layer refused it (Issue 463).
 
 ---
 
