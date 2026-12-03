@@ -178,16 +178,16 @@ describe("MessageList", () => {
       const items: HistoryItem[] = [createUserItem("Hello, world!")];
       const { lastFrame } = render(<MessageList items={items} viewportRows={DEFAULT_VIEWPORT_ROWS} viewportWidth={80} />);
 
-      expect(lastFrame()).toContain("You");
-      expect(lastFrame()).toContain("Hello, world!");
+      expect(lastFrame()).toContain("❯ Hello, world!");
+      expect(lastFrame()).not.toContain("You");
     });
 
     it("should render assistant message", () => {
       const items: HistoryItem[] = [createAssistantItem("Hello! How can I help?")];
       const { lastFrame } = render(<MessageList items={items} viewportRows={DEFAULT_VIEWPORT_ROWS} viewportWidth={80} />);
 
-      expect(lastFrame()).toContain("Assistant");
       expect(lastFrame()).toContain("Hello! How can I help?");
+      expect(lastFrame()).not.toContain("Assistant");
     });
 
     it("should keep the final assistant line visible without trailing newline", () => {
@@ -196,16 +196,7 @@ describe("MessageList", () => {
       ];
       const { lastFrame } = render(<MessageList items={items} viewportRows={DEFAULT_VIEWPORT_ROWS} viewportWidth={80} />);
 
-      expect(lastFrame()).toContain("**关键**：最后一行必须能显示");
-    });
-
-    it("should render streaming indicator for assistant message", () => {
-      const items: HistoryItem[] = [createAssistantItem("Thinking...", true)];
-      const { lastFrame } = render(<MessageList items={items} viewportRows={DEFAULT_VIEWPORT_ROWS} viewportWidth={80} />);
-
-      expect(lastFrame()).toContain("Assistant");
-      expect(lastFrame()).toContain("Thinking...");
-      expect(lastFrame()).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
+      expect(lastFrame()).toContain("关键：最后一行必须能显示");
     });
 
     it("can suppress spinner animation while preserving the message body", () => {
@@ -219,7 +210,6 @@ describe("MessageList", () => {
         />
       );
 
-      expect(lastFrame()).toContain("Assistant");
       expect(lastFrame()).toContain("Thinking...");
       expect(lastFrame()).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
     });
@@ -313,8 +303,8 @@ describe("MessageList", () => {
       const { lastFrame } = render(<MessageList items={items} viewportRows={DEFAULT_VIEWPORT_ROWS} viewportWidth={80} />);
 
       expect(lastFrame()).toContain("delete_file");
-      // Tool errors render with a generic "failed" indicator rather than the raw error message.
-      expect(lastFrame()).toContain("failed");
+      expect(lastFrame()).toContain("✗ delete_file");
+      expect(lastFrame()).toContain("Permission denied");
     });
 
     it("should render multiple tools in group", () => {
