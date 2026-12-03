@@ -79,6 +79,18 @@ describe("TranscriptRowRenderer", () => {
     expect(out).toContain(bg(darkTheme.colors.accent));
   });
 
+  it("makes a link clickable through OSC 8 without widening the row", () => {
+    const out = draw({
+      key: "r",
+      text: "see docs.",
+      spans: [{ text: "see " }, { text: "docs", style: { link: "https://a.dev/x" } }, { text: "." }],
+    });
+    expect(out).toContain(`${ESC}]8;`);
+    expect(out).toContain("https://a.dev/x");
+    const visible = strip(out).replace(new RegExp(`${ESC}\\]8;[^\\u0007]*\\u0007`, "g"), "");
+    expect(visible.trimEnd()).toBe("see docs.");
+  });
+
   it("shows a selection in inverse when there is no colour", () => {
     const out = draw(
       { key: "r", text: "abcd" },

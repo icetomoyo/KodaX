@@ -12,6 +12,7 @@ import { useTheme } from "../themes/index.js";
 import { Spinner } from "./LoadingIndicator.js";
 import type { Theme } from "../types.js";
 import type { ScrollBoxWindow } from "../../tui/components/ScrollBox.js";
+import { LINK_END, link } from "../../tui/substrate/ink/osc.js";
 import {
   ToolCallStatus,
   type HistoryItem,
@@ -595,7 +596,7 @@ export const TranscriptRowRenderer: React.FC<TranscriptRowRendererProps> = memo(
             {...commonTextProps}
             {...(segment.selected ? selectedTextProps(theme, row.italic) : spanTextProps(segment.style, theme))}
           >
-            {segment.text}
+            {segment.style?.link ? `${link(segment.style.link)}${segment.text}${LINK_END}` : segment.text}
           </Text>
         ))
         : " "}

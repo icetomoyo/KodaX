@@ -23,6 +23,7 @@ import {
   type TranscriptSpan,
   type TranscriptSpanStyle,
 } from "./transcript-spans.js";
+import { renderMarkdown } from "./transcript-markdown.js";
 
 /**
  * FEATURE_141 (v0.7.37) wired a colored `<DiffHunk>` component, but the live
@@ -413,12 +414,23 @@ function findActiveRoundStartIndex(items: HistoryItem[]): number {
   return 0;
 }
 
+/** An answer's display text; spans only when markdown styled some of it, so plain answers stay plain rows. */
+function markdownBody(source: string): {
+  text: string; style: { spans?: readonly TranscriptSpan[] }; lineSources: readonly number[];
+} {
+  const { spans, lineSources } = renderMarkdown(stripAnsi(source));
+  const text = joinSpans(spans);
+  return { text, style: spans.some(span => span.style) ? { spans } : {}, lineSources };
+}
+
 function pushWrappedRows(
   rows: TranscriptRow[],
   keyPrefix: string,
   text: string,
   width: number,
-  style: Omit<TranscriptRow, "key" | "text">
+  style: Omit<TranscriptRow, "key" | "text">,
+  /** Where each logical line starts in the source, when the text was rendered from it. */
+  lineSources?: readonly number[],
 ): void {
   const { spans, marker, aside, ...rowStyle } = style;
   // Spans carry their own plain text; a caller's ANSI never reaches them.
@@ -451,7 +463,8 @@ function pushWrappedRows(
       ...rowStyle,
       ...(index === 0 ? firstRowExtras : {}),
       ...(spans ? { spans: sliceSpans(spans, start, start + line.length) } : {}),
-      ...(style.contentOffset !== undefined ? { contentOffset: style.contentOffset + start } : {}),
+      ...(style.contentOffset !== undefined ? { contentOffset: style.contentOffset
+        + (lineSources ? (lineSources[logicalRow] ?? 0) + consumedCharacters : start) } : {}),
     });
     consumedCharacters += line.length;
   });
@@ -681,14 +694,16 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
           showAllContent ? item.text : item.compactText ?? item.text
         );
         const time = formatClockTime(item.timestamp);
+        const markdown = markdownBody(displayText);
         pushWrappedRows(
           rows,
           `${item.id}-body`,
-          displayText,
+          markdown.text,
           getBodyWidth(viewportWidth, 2) - asideWidth(time),
-          { color: "hi", indent: 2, itemId: item.id, aside: time,
+          { color: "hi", indent: 2, itemId: item.id, aside: time, ...markdown.style,
             ...(item.compactText === undefined && stripAnsi(displayText) === displayText
-              ? { contentOffset: (item.textOffset ?? 0) + item.text.indexOf(displayText) } : {}) }
+              ? { contentOffset: (item.textOffset ?? 0) + item.text.indexOf(displayText) } : {}) },
+          markdown.lineSources,
         );
         rows.push({ key: `${item.id}-blank`, text: " ", itemId: item.id });
         break;
@@ -1088,9 +1103,13 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
     if (visibleStreaming.length > 0) {
       // No time yet; the finalized answer adds it as an aside, which is
       // outside the row text, so committed streamed rows still line up.
-      pushWrappedRows(rows, "streaming-body", visibleStreaming, getBodyWidth(viewportWidth, 2) - asideWidth("00:00"), {
+      // Rendered like the finalized answer; complete lines mean a marker split
+      // across deltas never shows half-rendered.
+      const markdown = markdownBody(visibleStreaming);
+      pushWrappedRows(rows, "streaming-body", markdown.text, getBodyWidth(viewportWidth, 2) - asideWidth("00:00"), {
         color: "hi",
         indent: 2,
+        ...markdown.style,
       });
       pushBlankRow(rows, "streaming-blank");
     }

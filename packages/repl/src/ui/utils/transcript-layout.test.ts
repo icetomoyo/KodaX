@@ -315,6 +315,23 @@ describe("transcript-layout", () => {
     expect(rows.filter((row) => row.key === "assistant-1-blank")).toHaveLength(1);
   });
 
+  it("renders the answer's markdown and keeps each row's place in the source", () => {
+    const source = "## Plan\n```\ncode\n```\n- run `npm test` now";
+    const rows = buildTranscriptRows({ items: [assistant(source)], viewportWidth: 80 })
+      .filter((row) => row.key.startsWith("assistant-1-body"));
+    expect(rows.map((row) => row.text)).toEqual(["Plan", "code", "• run npm test now"]);
+    expect(rows[0]?.spans).toEqual([{ text: "Plan", style: { bold: true } }]);
+    expect(rows[2]?.spans?.find((span) => span.style?.code)?.text).toBe("npm test");
+    expect(rows.map((row) => row.contentOffset)).toEqual([0, source.indexOf("code"), source.indexOf("- run")]);
+  });
+
+  it("renders a streamed answer's markdown like the finalized one", () => {
+    const rows = buildTranscriptRows({ items: [], streamingResponse: "**done**\npartial **b", viewportWidth: 80 })
+      .filter((row) => row.key.startsWith("streaming-body"));
+    expect(rows[0]?.text).toBe("done");
+    expect(rows[0]?.spans).toEqual([{ text: "done", style: { bold: true } }]);
+  });
+
   it("preserves internal paragraph breaks while trimming the outer trailing newline", () => {
     const rows = buildTranscriptRows({
       items: [assistant("para one\n\npara two\n")],
