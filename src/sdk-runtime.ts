@@ -7170,7 +7170,7 @@ function createRuntimeSessionSettingsOwner(
   const initialize = (sessionId: string, loaded: RuntimeVersionedValue<RuntimeSessionSettings>) => {
     if (SESSION_DEFAULTS_CAPTURED in loaded.value) return loaded;
     const { workMode: _workMode, ...defaults } = withCanonicalAgentMode(
-      parseRuntimeSessionSettings(readDefaults()));
+      parseRuntimeConfigSessionDefaults(readDefaults()));
     const initialized = { revision: loaded.revision,
       value: withCapturedSessionDefaults({ ...loaded.value }, defaults) };
     if (!pendingDraftSettings.has(sessionId)) persistence.saveSessionSettingsVersioned(sessionId, initialized);
@@ -23587,7 +23587,7 @@ function resolveEffectiveRuntimeSessionSettings(config: unknown, overrides: Runt
   const retainDefaults = (value: RuntimeSessionSettings): RuntimeSessionSettings => defaults === undefined
     ? value : withCapturedSessionDefaults(value, defaults);
   const { workMode: _profileWorkMode, ...profileSettings } = withCanonicalAgentMode(
-    defaults ?? parseRuntimeSessionSettings(config));
+    defaults ?? parseRuntimeConfigSessionDefaults(config));
   const settings: RuntimeSessionSettings = { ...(productSession ? { permissionMode: 'accept-edits' as const, agentMode: 'ama' as const } : {}),
     ...profileSettings, ...withCanonicalAgentMode(overrides) };
   if (settings.permissionMode === 'plan' && overrides.effort === undefined && overrides.planModeEffort !== undefined) {
@@ -23611,6 +23611,20 @@ function withCanonicalAgentMode(settings: RuntimeSessionSettings): RuntimeSessio
   if (agentMode === settings.agentMode) return settings;
   const { agentMode: _retired, ...rest } = settings;
   return agentMode === undefined ? rest : { ...rest, agentMode };
+}
+
+/**
+ * Session defaults from the Host's own config.json. The Auto reviewer is
+ * documented there as `autoMode.classifierModel`; the Host process's
+ * KODAX_AUTO_MODE_CLASSIFIER_MODEL wins over it. Both stay defaults, so a
+ * Session's own reviewer choice still wins (Issue 469).
+ */
+function parseRuntimeConfigSessionDefaults(config: unknown): RuntimeSessionSettings {
+  const settings = parseRuntimeSessionSettings(config);
+  const nested = isRecord(config) && isRecord(config.autoMode) ? config.autoMode.classifierModel : undefined;
+  const reviewer = [process.env.KODAX_AUTO_MODE_CLASSIFIER_MODEL, nested]
+    .find((value): value is string => typeof value === 'string' && value.trim() !== '')?.trim();
+  return reviewer === undefined ? settings : { ...settings, autoModeClassifierModel: reviewer };
 }
 
 function parseRuntimeSessionSettings(value: unknown): RuntimeSessionSettings {

@@ -36,6 +36,10 @@ All notable changes to this project will be documented in this file.
 - After the user approves a change to a file outside the workspace, an
   approved `undo` of that change now runs. Before, the text transaction
   layer refused it (Issue 463).
+- The Auto reviewer model set in `config.json` (`autoMode.classifierModel`)
+  now takes effect. Before, the Host ignored it and the reviewer ran on the
+  main model. `KODAX_AUTO_MODE_CLASSIFIER_MODEL` counts only in the Host's
+  own environment (Issue 469).
 
 ---
 

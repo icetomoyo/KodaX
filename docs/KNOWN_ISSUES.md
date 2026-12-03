@@ -47,6 +47,36 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 469: The Auto reviewer model in config.json never reaches the Host
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `5f48c380d` (REPL reads Session settings from the Host), v0.7.97-alpha.1
+- Created / Resolved: 2026-12-03 / 2026-12-03
+- Fixed: unreleased (after `v0.7.97-rc.7`); first fixed on `KodaX-next-dev`
+
+### Original Problem
+
+The documented setting `"autoMode": { "classifierModel": "provider:model" }`
+in `config.json`, and the `KODAX_AUTO_MODE_CLASSIFIER_MODEL` variable, were
+read only by the REPL. The Host read only a flat `autoModeClassifierModel`
+key. Since the REPL takes its Session settings from the Host, the Auto
+reviewer ran on the main model even when the user had set one. Clients that
+start a Host through the SDK never got the setting either.
+
+### Resolution
+
+The Host reads `autoMode.classifierModel` from its own `config.json` as a
+Session default. `KODAX_AUTO_MODE_CLASSIFIER_MODEL` in the Host process wins
+over it. A Session's own reviewer choice still wins over both. The variable
+counts only where the Host process runs. A client's environment does not
+reach a Host that is already running.
+
+Files changed: `src/sdk-runtime.ts`.
+
+Tests: `sdk-runtime.test.ts` "takes the Auto reviewer default from the Host
+config and Host env, below a Session's own choice".
+
 ## Issue 463: Undo of an approved change outside the workspace is refused
 
 - Priority: Medium
@@ -5681,6 +5711,7 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 469 | Medium | Resolved | The Auto reviewer model in config.json never reaches the Host | `5f48c380d` (REPL reads Session settings from the Host) | unreleased (after `v0.7.97-rc.7`) | 2026-12-03 | 2026-12-03 |
 | 463 | Medium | Resolved | Undo of an approved change outside the workspace is refused | `e957d1c2c` (approved outside writes) | unreleased (after `v0.7.97-rc.7`) | 2026-12-03 | 2026-12-03 |
 | 458 | High | Resolved | An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools | `9055a4c17` (Worker guidance trimmed by capability) | unreleased (after `v0.7.97-rc.7`) | 2026-12-02 | 2026-12-02 |
 | 457 | High | Resolved | Host-owned A2A serving holds KodaX at "Initializing Agent connections" until startup times out | FEATURE_298 T21 (A2A serving inside the Host) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
