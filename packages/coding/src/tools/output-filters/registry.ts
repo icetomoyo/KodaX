@@ -1,90 +1,23 @@
-import { persistToolOutput } from '../truncate.js';
-import { applyGenericOutputFilter } from './generic.js';
+import { stripAnsiCodes } from './generic.js';
 import { neverWorse } from './never-worse.js';
-import type {
-  BashOutputFilter,
-  FilterBashOutputBodiesInput,
-  FilterResult,
-  FinalizeFilteredBashOutputInput,
-} from './types.js';
 
-const DEFAULT_FILTERS: readonly BashOutputFilter[] = [
-  applyGenericOutputFilter,
-];
-
-export function renderBashBody(body: FilterResult): string {
-  let text = body.stdout;
-  if (body.stderr) {
-    text += `${text ? '\n' : ''}[stderr]\n${body.stderr}`;
-  }
-  if (body.note) {
-    text += `${text ? '\n' : ''}${body.note}`;
-  }
-  return text;
+export interface BashOutputBodies {
+  readonly stdout: string;
+  readonly stderr: string;
 }
 
-export async function finalizeFilteredBashOutput(
-  input: FinalizeFilteredBashOutputInput,
-): Promise<FilterResult> {
-  const rawBody = renderBashBody(input.raw);
-  let candidate = input.filtered;
-
-  if (candidate.lossiness !== 'none') {
-    const candidateBodyWithoutRecoveryHint = renderBashBody(candidate);
-    if (neverWorse(rawBody, candidateBodyWithoutRecoveryHint) === rawBody) {
-      return input.raw;
-    }
-
-    let outputPath: string;
-    try {
-      outputPath = await input.persist('bash-output-raw', rawBody, input.ctx);
-    } catch {
-      return input.raw;
-    }
-    candidate = {
-      ...candidate,
-      note: [
-        candidate.note,
-        `[Bash output compressed; full raw output saved to: ${outputPath}. Use read on that path if details are needed.]`,
-      ].filter((line): line is string => Boolean(line)).join('\n'),
-    };
-  }
-
-  const candidateBody = renderBashBody(candidate);
-  return neverWorse(rawBody, candidateBody) === rawBody ? input.raw : candidate;
+function renderBashBody(body: BashOutputBodies): string {
+  if (!body.stderr) return body.stdout;
+  return `${body.stdout}${body.stdout ? '\n' : ''}[stderr]\n${body.stderr}`;
 }
 
-export async function filterBashOutputBodies(
-  input: FilterBashOutputBodiesInput,
-): Promise<FilterResult> {
-  const raw: FilterResult = {
-    stdout: input.stdout,
-    stderr: input.stderr,
-    lossiness: 'none',
-  };
-  const filters = input.filters ?? DEFAULT_FILTERS;
-  let filtered = raw;
-  try {
-    for (const filter of filters) {
-      filtered = filter({ ...filtered, command: input.command });
-    }
-
-    if (
-      filtered.stdout === raw.stdout
-      && filtered.stderr === raw.stderr
-      && filtered.lossiness === 'none'
-      && filtered.note === undefined
-    ) {
-      return raw;
-    }
-
-    return await finalizeFilteredBashOutput({
-      raw,
-      filtered,
-      ctx: input.ctx,
-      persist: input.persist ?? persistToolOutput,
-    });
-  } catch {
-    return raw;
-  }
+/**
+ * Bash returns its output whole. The only rewrite drops terminal styling, and
+ * only when that makes the body strictly cheaper (ADR-050, 2026-07-14).
+ */
+export function filterBashOutputBodies(raw: BashOutputBodies): BashOutputBodies {
+  const filtered = { stdout: stripAnsiCodes(raw.stdout), stderr: stripAnsiCodes(raw.stderr) };
+  if (filtered.stdout === raw.stdout && filtered.stderr === raw.stderr) return raw;
+  const rawBody = renderBashBody(raw);
+  return neverWorse(rawBody, renderBashBody(filtered)) === rawBody ? raw : filtered;
 }

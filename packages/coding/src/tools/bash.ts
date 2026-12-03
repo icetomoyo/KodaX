@@ -1660,21 +1660,14 @@ async function executePreparedShellCommand(
           }
           stdoutDecoded = decodeCollector(stdout);
           stderrDecoded = decodeCollector(stderr);
-          const filteredBody = await filterBashOutputBodies({
-            command,
+          const { stdout: stdoutText, stderr: stderrText } = filterBashOutputBodies({
             stdout: stdoutDecoded.text,
             stderr: stderrDecoded.text,
-            ctx,
           });
-          const stdoutText = filteredBody.stdout;
-          const stderrText = filteredBody.stderr;
 
           let out = `Command: ${command}\nExit: ${code}\n${stdoutText}`;
           if (stderrText) {
             out += `\n[stderr]\n${stderrText}`;
-          }
-          if (filteredBody.note) {
-            out += `\n${filteredBody.note}`;
           }
           if (capped) {
             out += `\n[Note] Timeout capped at ${KODAX_HARD_TIMEOUT}s`;

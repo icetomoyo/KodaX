@@ -1,20 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { applyGenericOutputFilter, stripAnsiCodes } from './generic.js';
+import { stripAnsiCodes } from './generic.js';
 
 describe('generic output filter', () => {
-  it('strips ANSI SGR codes from stdout and stderr without marking output lossy', () => {
-    const result = applyGenericOutputFilter({
-      command: 'printf colored',
-      stdout: '\u001B[31mred\u001B[0m\nplain',
-      stderr: '\u001B[33mwarn\u001B[0m',
-      lossiness: 'none',
-    });
-
-    expect(result).toEqual({
-      stdout: 'red\nplain',
-      stderr: 'warn',
-      lossiness: 'none',
-    });
+  it('strips ANSI SGR codes', () => {
+    expect(stripAnsiCodes('\u001B[31mred\u001B[0m\nplain')).toBe('red\nplain');
   });
 
   it('strips OSC terminal-title sequences too', () => {

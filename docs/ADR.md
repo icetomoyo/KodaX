@@ -5189,6 +5189,11 @@ memory→spool 前后首/中/尾 sentinel 完整；compound 命令不触发语�
 age-only GC；长任务 checkpoint 则按最近写入时间保持可恢复。旧的“每个 fixture 压缩后必须更短”
 不再是发布门槛。
 
+**2026-12-03 删除有损过滤器代码。** compiled/declarative 过滤器、命令签名检测、lossy
+raw-persist 恢复分支和可注入的 `filters` 参数只有测试在用，已删除。`output-filters/`
+只剩无损的终端样式去除（`stripAnsiCodes`）和 `neverWorse` 尺寸兜底。将来的有损策略
+按上文收益验证口径重新设计，不复用旧代码。
+
 ## ADR-051: Runtime Isolation Is an Ownership Axis, Not a Generic Execution Service
 
 **Status**: Accepted (2026-07-10)

@@ -4032,8 +4032,8 @@ Still open at `08ce2f742`; F-ids match the removed list.
 - Dead or stale code: most of `packages/repl/src/tui/substrate/ink/` is
   unreachable and tracks `.js.map` files (F-35). Unused
   `ink-spinner`/`ink-text-input`, `ui/App.tsx`, `ToolGroup.tsx` (F-36).
-  `judges.ts`, `shellMemoryMutationDenial` and three unreferenced scripts have no
-  production callers (F-37). The `KodaXSessionLineage` "superseded" comment in
+  `judges.ts` (deleted 2026-12-03), `shellMemoryMutationDenial` and three
+  unreferenced scripts have no production callers (F-37). The `KodaXSessionLineage` "superseded" comment in
   `packages/coding/src/index.ts` is inverted (F-42). Deprecated but still used:
   `createWindowsTrustedTextMutationHost` and peers (F-38). Past-due compat: the
   daemon schema accepts `sa`/`amaw`; `POST_COMPLETION_LINGER_MS` (F-39).
