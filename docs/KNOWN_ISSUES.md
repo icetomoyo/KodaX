@@ -47,6 +47,72 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 464: The SDK type build fails on `KodaX-next-dev`
+
+- Priority: High
+- Status: Resolved
+- Introduced: `3c00658c4` (Host library, FEATURE_321 / FEATURE_314)
+- Created / Resolved: 2026-12-03 / 2026-12-03
+- Fixed: unreleased (`KodaX-next-dev`)
+
+### Original Problem
+
+`npm run build:dts` failed in two places, so no release could be built from
+this branch:
+
+- The bundled `.d.ts` still imported `@kodax-ai/repl/headless`, which the
+  published package does not ship.
+- The product Client type check failed on `Buffer`, `node:child_process` and
+  `NodeJS`. `SpawnKodaXHostClientOptions` was built from
+  `CreateKodaXHostOptions`, which pulls in the Host's runtime types, and the
+  client entry must compile without Node types.
+
+### Resolution
+
+- `scripts/build-dts.mjs` maps `@kodax-ai/repl/headless` to its source, so
+  its types are inlined.
+- The plain-data Host settings moved to `src/host-settings.ts`
+  (`KodaXHostSettings`). `CreateKodaXHostOptions` and
+  `SpawnKodaXHostClientOptions` both extend it.
+
+Files changed: `scripts/build-dts.mjs`, `src/host-settings.ts`,
+`src/kodax-host.ts`, `src/stdio-host-client.ts`.
+
+Tests: `npm run build:dts` (its consumer type check) and `npm run typecheck`.
+
+## Issue 463: Undo of an approved change outside the workspace is refused
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `e957d1c2c` (approved text writes outside the workspace), v0.7.97-rc.7
+- Created / Resolved: 2026-12-03 / 2026-12-03
+- Fixed: unreleased (`KodaX-next-dev`)
+- Reported by: KBot migration (Windows, v2 Host)
+
+### Original Problem
+
+The user approves a write to a file outside the workspace, then approves
+`undo`. The text transaction layer still refuses the undo with
+`text_mutation_policy_denied`.
+
+A file outside the workspace roots needs a receipt for the approved call.
+`grant()` issued receipts only for tools with an `input.path`. `undo` takes
+no input; it restores the last file in the Run's own backups. So the approved
+undo got no receipt.
+
+### Resolution
+
+`grant()` issues a receipt for an approved `undo` without a path. The
+undo's snapshot fixes the path, and the commit must match it. The receipt
+still covers one call, once. The model cannot pick the path: only text
+writes this Run already made fill the backups, and the commit checks the
+file is unchanged since that write.
+
+Files changed: `src/trusted-text-approvals.ts`.
+
+Tests: `trusted-text-approvals.test.ts`; `windows-text-transaction.test.ts`
+"lets the user undo an approved change outside the workspace".
+
 ## Issue 462: Under the default note memory, the legacy memory curator still runs
 
 - Priority: Medium
@@ -6014,6 +6080,8 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 464 | High | Resolved | The SDK type build fails on `KodaX-next-dev` | `3c00658c4` (Host library) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
+| 463 | Medium | Resolved | Undo of an approved change outside the workspace is refused | `e957d1c2c` (approved outside writes) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 462 | Medium | Resolved | Under the default note memory, the legacy memory curator still runs | `b8e16314f` (note memory) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 461 | Medium | Resolved | Note reflection after a Run on a lent credential fails and is billed to the ended Run | `c8d76236f` (background note reflection) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 460 | High | Resolved | `kodax -p` can print an empty or cut reply when the Host deletes the temporary Session first | `570081697` (one-shot over v2) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |

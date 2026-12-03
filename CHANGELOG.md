@@ -428,6 +428,10 @@ All notable changes to this project will be documented in this file.
 - The old memory curator no longer runs while note memory is on
   (Issue 462).
 
+- After the user approves a change to a file outside the workspace, an
+  approved `undo` of that change now runs. Before, the text transaction
+  layer refused it (Issue 463).
+
 - On Windows, a sandboxed command could read `auth.json` when the KodaX home
   was inside the workspace or another writable folder, for example with
   KodaX started in your home folder (ADR-091). KodaX resets the file's
