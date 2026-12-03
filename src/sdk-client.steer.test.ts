@@ -130,7 +130,7 @@ it.each([false, true])('steers into the named active Run with image=%s at a safe
     const invalid = path.join(homeDir, 'invalid.png');
     await writeFile(invalid, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aYz8AAAAASUVORK5CYII=', 'base64'));
     await expect(runtime.runs.acceptInput({ ...steer, inputId: 'invalid-steer', inputArtifacts: [{ kind: 'image', path: invalid, mediaType: 'image/png' }] }))
-      .rejects.toThrow('Visual input cannot be decoded');
+      .rejects.toMatchObject({ message: 'Visual input cannot be decoded.', code: 'invalid_params' });
     expect(await runtime.runs.getInput(session.id, 'invalid-steer')).toBeNull();
     expect(requests).toHaveLength(1);
   }

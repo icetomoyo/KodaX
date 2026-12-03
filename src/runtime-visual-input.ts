@@ -68,7 +68,8 @@ export async function prepareRuntimeVisualInput(input: {
     if (block.type !== 'image') { content.push(block); continue; }
     const bytes = await readFile(block.path);
     const validation = await validateImageBytes(bytes);
-    if (validation.status === 'invalid') throw new Error('Visual input cannot be decoded.');
+    // The client sent an image no codec can read: its request is wrong, not the Host.
+    if (validation.status === 'invalid') throw Object.assign(new Error('Visual input cannot be decoded.'), { code: 'invalid_params' });
     const observation = await owner.pin(bytes, { sourceKey: 'user', originEntryId: `input:${input.inputId}`,
       source: { imageOrdinal, inputId: input.inputId, runId: input.runId },
       mediaType: validation.mediaType ?? block.mediaType ?? 'image/png' });
