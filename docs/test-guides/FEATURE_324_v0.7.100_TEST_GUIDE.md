@@ -369,3 +369,30 @@ npm run test:repl-tui-capture:built
 - PTY capture: `fullscreen-side.png` verifies `/side` opens `SideChatPanel` inside the left main
   pane while TopBar and the right 36-col Task Panel remain fixed, and `Esc` returns cleanly to the
   parent session.
+
+---
+
+## U19: Documentation, Full PTY Acceptance & Bundle Cap Verification
+
+### Automated checks
+
+```bash
+npm run build
+npm run typecheck:src
+node --test tests/bundled-manual-budget.test.mjs
+npm run test:repl-pty:built
+npm run test:repl-tui-capture:built
+```
+
+- Core docs updated: `docs/CLIENT_CONTRACT.md`, `docs/HLD.md`, `docs/DD.md`, `CHANGELOG.md`,
+  `public_docs/configuration/config-files.{md,zh-CN.md}`, `public_docs/getting-started/quickstart.{md,zh-CN.md}`,
+  `public_docs/sdk/host-client.{md,zh-CN.md}`, and `public_docs/sdk/host-protocol-reference.md`.
+- Full PTY acceptance (`npm run test:repl-pty:built`): 51/51 checks passed (31 Ink + 20 Classic)
+  against a real v2 Host after updating TUI v2 chrome/digest/queue/prompt matchers.
+- Screen capture (`npm run test:repl-tui-capture:built`): 32/32 PNG stages passed across
+  `fullscreen` (120×36), `narrow` (96×36), and `inline` (`KODAX_FULLSCREEN=0`).
+- CLI bundle size: `dist/kodax_cli.js` is 5,309 kB, staying within the ADR-086 tripwire (5,326 KiB).
+- SSH / tmux / inline degradation verified via `packages/repl/src/tui/terminal-title.test.ts` and
+  `terminal-notifications.test.ts` (9/9 passed: no title animation under SSH/tmux/inline, tmux DCS
+  passthrough for OSC 9 notifications, `KODAX_DISABLE_TERMINAL_TITLE=1` silences title writes). Note:
+  live remote SSH visual spot-check remains manual on a remote SSH host.

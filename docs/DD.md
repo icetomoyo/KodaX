@@ -563,8 +563,10 @@ ADR-097 landed on `KodaX-next-dev`), the local Windows CLI build measured
 5,387,771 bytes (5,262 KiB, +67 KiB over the 2026-11-29 baseline: TUI v2
 markdown/transcript/shell/interaction/focus/diff/welcome/terminal/session-title
 modules plus rolling-image and pause/handoff runtime support). Per ADR-086,
-the tripwire was reset to 5,262 + 64 = 5,326 KiB (`5 * 1024 * 1024 + 206 * 1024`),
-to be lowered again when FEATURE_314 T15 removes Host Protocol v1.
+the tripwire was reset to 5,262 + 64 = 5,326 KiB (`5 * 1024 * 1024 + 206 * 1024`).
+After FEATURE_324 U16, U12, U13, U17 and U18 landed, the CLI bundle measures
+5,309 kB (17 KiB free under the 5,326 KiB tripwire), to be lowered again when
+FEATURE_314 T15 removes Host Protocol v1.
 
 History of this line's growth. On 2026-11-22 the outer limit was raised from
 5 MiB to 5.25 MiB, with 49 KiB kept free below it; ADR-086 replaces that rule.

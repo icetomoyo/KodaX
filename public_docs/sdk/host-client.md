@@ -331,9 +331,14 @@ old builds without an id, can carry another id in `history.read` than in the vie
 A command's answer and the view change it causes can arrive in either order. Match them by id, for
 example by a user item's `inputIds`.
 
-`host.observeHost({ onView })` follows the Host document the same way: the newest Sessions, the
-Runs at work, what waits on a person in any Session, and how many learned capabilities wait on a
-person. It never continues a Run it lists; only a Session view does.
+`host.observeHost({ onView })` follows the Host document the same way: the newest Sessions
+(including `titleSource` and `lastRun.summary`), the Runs at work, and what waits on a person
+in any Session. It never continues a Run it lists; only a Session view does.
+
+`host.observeActor(sessionId, actorPath, { onView })` follows a single child subagent's turns,
+live progress, outputs, and errors over `view.subscribe` (`target.kind: 'actor'`), using the
+same `ViewItem` shape as Session views. Use `session.rename` (`{ requestId, sessionId, title? }`)
+to rename a Session manually or regenerate its title.
 
 ### Submit input
 

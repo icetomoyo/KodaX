@@ -277,7 +277,7 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
 没有用户输入时，Session 只经唤醒收件箱开始一轮：后台命令结束、后台子 Agent 或 Workflow 报告、Monitor 输出、定时任务到点、别的 Session 发来消息。Session 空闲就开一轮；正在跑就在下一步并进这一轮；用户的一轮会带上所有放行的唤醒。这样开的一轮在 Session 文件里是 `_synthetic: true`、`_source: 'session-wake'` 的用户消息，`inputIds` 记下送达的唤醒；v2 视图和历史里它是 `task_completed` 类型的条目，文本说明发生了什么，子 Agent 或 Workflow 的报告还带 `task`。客户端把它显示成事件，不当作用户说的话。
 
 - 视图的 `wake`（可选）：`pending` 是还没送达的条数，`held` 说明为什么现在不开一轮。`reason` 是 `stop`（用户停过这一轮，Session 自己的后台完成等用户下一次输入）、`limit`（连续 20 轮没有用户输入，用户下一次输入放行）或 `client`（这一轮需要客户端借出的东西，`waitingFor` 说明是什么）。不认识的原因按“暂停”显示。
-- 视图的 `backgroundShells`（可选）：还在跑的后台命令，`id`、`command`、`startedAt`，Monitor 带 `monitor: true`。后台子 Agent 不在视图里：`actor.tree` 中带 `parentPath`、`state: 'running'` 和 `currentTurnId` 的条目就是，`actor.interrupt`（`actorPath` + `turnId`）停一个。
+- 视图的 `backgroundShells`（可选）：本 Session 的后台命令（运行中排前面，结束后保留至多 50 条供回看，带 `status`: `'running' | 'done' | 'failed' | 'stopped'`、`exitCode?`、`endedAt?`），包含 `id`、`command`、`startedAt`（本地连接另带 `outputFile`），Monitor 带 `monitor: true`。后台子 Agent 不在视图里：`actor.tree` 中带 `parentPath` 的条目就是，`actor.interrupt`（`actorPath` + `turnId`）停一个，`view.subscribe({ target: { kind: 'actor', sessionId, actorPath } })` 可订阅该子 Agent 的实时对话与进度。
 - Stop（`run.stop`、`session.cancel`）只停这一轮和它的前台工作，后台命令、子 Agent、Monitor 和定时任务继续。`session.background.stop` 带 `shellId` 停一条后台命令，不带则停这个 Session 的全部后台工作（命令和子 Agent），并让之后的报告等用户下一次输入。重发安全；回答 `stopped` 是这次真正停下的数量。
 - `schedule.create`（`prompt`，`cron` 或 `delaySeconds` 二选一，最少 60 秒）、`schedule.list`、`schedule.delete`。到点时以创建者的身份开一轮。Host 不运行就不触发；停机期间错过的在启动时补一次。参数不合法返回 `invalid_params`，`data.reason: schedule_invalid`，消息说明原因。`schedule.create` 不自动重发（再发一次就是第二个定时任务）；`schedule.delete` 重发安全，已删除时回答 `deleted: false`。
 - 权限和 `input.submit` 相同，v2 网络对等：remote user 和 service 调用方有同样的能力。v1 客户端调用这些方法会收到指向 v2 的错误。
@@ -389,11 +389,11 @@ Interaction 的 kind 决定 options 和 response：单选问题、多问题、�
 | `ClientSessionView` 字段 | 来源与含义 | 消费规则 |
 | --- | --- | --- |
 | `session` | Host 加载的 `ClientSession` 元数据 | 先检查 session.id，避免切换 Session 后把在途旧回调渲染到新页 |
-| `session.id`, `session.title` | Session 身份与标题，必填字符串 | 标题可变，不能充当身份 |
+| `session.id`, `session.title`, `session.titleSource?` | Session 身份、标题及来源（`first_input \| generated \| custom`，缺省按 `first_input`） | 标题可变，不能充当身份；首轮后 Host 并行生成标题并仅在 `first_input` 时 CAS 写入；`session.rename` 设为 `custom` 且不再被自动覆盖 |
 | `session.gitRoot?`, `session.workspaceRoot?` | Host 保存的仓库/工作区定位 | 不从标题或浏览器目录推断路径 |
 | `session.surface?`, `session.profileId?` | Session 的界面/配置归属元数据 | 不是 Host 权限凭据 |
 | `session.createdAt?` | Session 保存的创建时间字符串 | 缺失时显示未知，不用连接时间代替 |
-| `session.lastRun?` | 该 Session 最新一个已结束 Run 的 `runId`、`status`（`completed`/`failed`/`cancelled`/`interrupted`/`unknown`，与 v2 `outcome.status` 相同）和可选 `endedAt`；`sessions.load` / `sessions.list` 同样提供 | 只覆盖 Host 仍保留的 Run，缺失不表示从未运行；进行中的 Run 看 `runs` |
+| `session.lastRun?` | 该 Session 最新一个已结束 Run 的 `runId`、`status`（`completed`/`failed`/`cancelled`/`interrupted`/`unknown`，与 v2 `outcome.status` 相同）、可选 `endedAt` 和单行回复摘要 `summary`（≤160 字符）；`sessions.load` / `sessions.list` 同样提供 | 只覆盖 Host 仍保留的 Run，缺失不表示从未运行；进行中的 Run 看 `runs` |
 | `settings` | Host 当前 profile 配置与 Session 覆盖合并后的有效选择，复用执行侧解析 | 与 getSettings/updateSettings 的原始覆盖区分；按各字段默认解析。workMode 不读取全局 profile，清除后采用 Coding；其他字段不能由 UI 补造默认事实 |
 | `items` | canonical 历史与当前运行显示项合并后的有序、有界列表 | 每帧替换，保持 Host 顺序；窗口外的项不等于被删除的历史 |
 | `queue` | Host 当前等待交付的输入 | 不是本地草稿；顺序和撤回目标以 Host 为准 |
@@ -405,7 +405,8 @@ Interaction 的 kind 决定 options 和 response：单选问题、多问题、�
 | `runs[].provider`, `runs[].model?`, `runs[].error?` | 该 Run 记录中的 Provider、可选模型和错误文本 | 这是 Run 当前可变选择；活动 Run 可随 Session 设置变化更新，不能作为已经发送的物理请求或各 worker 模型的历史凭证 |
 | `contextBudget?` | Host 解析当前父 Session 选择对应的有效配置，见下方预算规则 | 缺失表示预算未知；不能从客户端 Provider 或启动快照补算 |
 | `parentContextTokens?` | Host 对已保存父会话 data.messages 的 token 估计；非历史重读时可沿用上次值 | 空闲/resume 时也可显示；不是账单用量或 transcript 总长度 |
-| `activity?` | Host 收集到的最近 Run 的显示活动 | 可缺失、可保留最近终态活动；存在不证明仍在运行 |
+| `activity?` | Host 收集到的最近 Run 的显示活动（其中 `todos` 在 Run 结束后保留，直到被新计划覆盖或会话清空） | 可缺失、可保留最近终态活动；存在不证明仍在运行 |
+| `suggestion?` | Run 成功结束后 Host 复用上一轮 prompt cache 生成的单行下一步提示 `{ text, runId }`（可通过 `nextStepSuggestion` 配置或 `KODAX_NEXT_STEP_SUGGESTION` 关闭） | 下次输入、Run 启动或配置关闭时清除；客户端不得在空输入按 Enter 时自动提交 |
 | `sandbox?` | 本 Session 最近一次 Shell 沙箱健康观测（`applied`/`fallback`），跨 Run 保留，`not_selected` 不覆盖 | 只在状态变化时推送；`fallback` 表示命令以宿主权限执行，`applied.degradedReadRoots` 列出本次不可读的 setup 目录。缺失表示尚未观测，不等于健康 |
 
 ### 显示项、流式文本与工具

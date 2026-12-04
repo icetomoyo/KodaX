@@ -26,6 +26,20 @@ Read package.json and summarize the architecture
 Shift-Tab cycles Plan → Edits → Auto[LLM] → Full Access while Shift+Enter
 inserts a newline.
 
+### Key TUI shortcuts & commands
+
+| Shortcut / Command | Action |
+|---|---|
+| `Tab` / `Shift+Tab` | Cycle focus between composer, transcript, and right task panel (>=120 cols); on empty composer, `Tab` or `→` fills the next-step suggestion |
+| `Ctrl+Enter` / `Alt+Enter` | Steer a running turn with a mid-turn follow-up |
+| `Ctrl+\` / `Ctrl+G` | Open the live Session List in the left pane (`↑↓` preview, `Enter` switch, `1-9` direct approve, `a` toggle all projects) |
+| `Ctrl+O` | Full transcript browse & search (`Ctrl+F`) |
+| `/tasks` | Open the Task Panel overlay (todos, subagents, background commands) on narrow/inline terminals |
+| `/rename [title]` | Rename the current session (or omit title to regenerate) |
+| `/side [question]` | Open a side chat in the left pane (`Esc` returns, `/side end` discards) |
+| `/changelog` | View release notes for the current version |
+| `?` | Show all shortcuts and current provider/model/session info |
+
 ## Run a one-shot CLI task
 
 ```bash

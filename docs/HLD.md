@@ -1058,7 +1058,33 @@ background commands with `background_shells`, schedules with `schedule` and
 `schedules`, and other Sessions with `list_sessions` and
 `send_session_message`. Clients see `wake` and `backgroundShells` in the
 Session view and stop background work with `session.background.stop`; the
-REPL has `/bg`.
+REPL has `/bg` and `/tasks`.
+
+### TUI v2 Interface (FEATURE_324)
+
+The Ink REPL connects to the Host over protocol v2 through `InkClientPlane`
+(`src/repl-host/`), keeping `packages/repl` decoupled from wire schemas.
+
+- **Transcript & rendering**: Span-based row model with truecolor/256/16/NO_COLOR
+  theme tokens, OSC 11 background adaptation, streaming Markdown (with OSC 8
+  clickable links and cwd-relative paths), grouped `Explored` / `Edited` / `Ran`
+  tool digests, timed `Thought` summaries, and fullscreen diff viewer (`DiffViewerOverlay`).
+- **Chrome, focus & interaction**: Centered `WelcomeScreen` (with `/changelog`
+  overlay), fullscreen `TopBar` + bordered composer + context-sensitive `HintLine`,
+  unified `InteractionCard` (questions, permissions, plan approval, budget),
+  and keyboard focus cycling (`composer ↔ transcript ↔ panel`) via `Tab` / `Shift+Tab`.
+- **Task Panel, Subagents & Multi-session**: On fullscreen terminals >=120 cols,
+  a fixed 36-col right `TaskPanel` merges retained todos, `actor.tree` subagents,
+  and `backgroundShells` (with `ShellOutputOverlay` for local `outputFile` logs and
+  `ActorConversationOverlay` over `view.subscribe` `{ kind: 'actor' }`). Narrow
+  (<120 cols) and inline (`KODAX_FULLSCREEN=0`) terminals collapse to a 1-line
+  summary + `/tasks` overlay. `Ctrl+\` / `Ctrl+G` opens `SessionListPane` (backed by
+  `observeHost` and `lastRun.summary`) in the left main pane while keeping the right
+  panel fixed; `/side` uses the same left-pane slot.
+- **Host assistance & terminal signals**: Parallel first-turn auto-title +
+  `/rename` (`session.rename`, `titleSource` CAS), prompt-cache-reusing next-step
+  ghost suggestions (`suggestion`, `nextStepSuggestion`), and terminal title /
+  OSC 7501 status / out-of-focus OSC 9 notifications (`KODAX_DISABLE_TERMINAL_TITLE=1`).
 
 ## 9. Skills, MCP, And A2A
 

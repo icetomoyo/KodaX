@@ -39,7 +39,10 @@ KodaX 从 `~/.kodax/` 读取配置，采用严格的分文件布局。
 |---|---|---|
 | `provider` | `KODAX_PROVIDER` | —（首次运行时提示） |
 | `effort` | `KODAX_EFFORT` | `auto` |
+| `nextStepSuggestion` | `KODAX_NEXT_STEP_SUGGESTION` | `true` |
 | （主目录） | `KODAX_HOME` | `<OS 用户主目录>/.kodax` |
+| （内联模式） | `KODAX_FULLSCREEN` | `1`（设为 `0` 切到内联滚动模式） |
+| （终端标题） | `KODAX_DISABLE_TERMINAL_TITLE` | 未设置（设为 `1` 关闭 OSC 0 / OSC 7501 标题写入） |
 
 JSON 键使用 camelCase，环境变量使用 `KODAX_大写下划线_命名`。
 

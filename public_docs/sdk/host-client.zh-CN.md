@@ -245,7 +245,13 @@ const observation = await host.observeSession(session.id, {
 
 命令的回答和它引起的视图变化，到达顺序不确定。按 id 对应它们，比如用户条目的 `inputIds`。
 
-`host.observeHost({ onView })` 用同样的方式跟随 Host 文档：最近的 Session、正在工作的 Run、任何 Session 里等人回答的事项，以及有多少学到的能力在等人处理。它不会继续文档里列出的 Run，只有 Session 视图会。
+`host.observeHost({ onView })` 用同样的方式跟随 Host 文档：最近的 Session（含 `titleSource` 和
+`lastRun.summary`）、正在工作的 Run，以及任何 Session 里等人回答的事项。它不会继续文档里列出的
+Run，只有 Session 视图会。
+
+`host.observeActor(sessionId, actorPath, { onView })` 通过 `view.subscribe`（`target.kind: 'actor'`）
+订阅单个子 Agent 的轮次、实时进度、输出与错误，条目形状与 Session 视图复用同一 `ViewItem`。
+调用 `session.rename`（`{ requestId, sessionId, title? }`）可手动重命名或重新生成 Session 标题。
 
 ### 提交输入
 
