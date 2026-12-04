@@ -1057,6 +1057,7 @@ fn relay_after_hello(
         target_pid: ready.pid,
         job_contained: ready.job_contained,
         degraded_read_roots: admission.degraded_read_roots,
+        protected_file_repair_diagnostic: admission.protected_file_repair_diagnostic,
     };
     write_launch_record(resume_record_path, &launch_record)?;
     deadline.ensure("Resume attestation")?;

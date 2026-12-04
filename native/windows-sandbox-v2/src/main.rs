@@ -461,6 +461,11 @@ fn run() -> anyhow::Result<u32> {
                 &request.sandbox_group_sid,
                 &request.filesystem_capability_nonce,
             )?;
+            let warnings =
+                acl::inspect_setup_read_root_warnings(&request.read_roots, &request.sandbox_sid)?;
+            for warning in warnings {
+                println!("{warning}");
+            }
             Ok(0)
         }
         "__verify-null-device" => {

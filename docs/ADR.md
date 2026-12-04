@@ -7466,13 +7466,29 @@ token (`AllowRead` remains active).
 - **Preexisting `D:P` files under non-`AI` parents**: NTFS also marks files
   created before first admission under a non-`AI` parent with `SE_DACL_PROTECTED`
   (`D:P`), which blocks `SetSecurityInfo` propagation of `AllowWrite(workspace)`
-  from the workspace root. Only during cold admission of a writable directory
-  that carries explicit copies of a read-only ancestor's `DenyWrite`, the native
-  host performs a bounded, no-reparse, single-link scan skipping nested
-  read-only, `denyWrite`, and excluded subtrees, and grants the workspace write
-  ACEs only to `D:P` files that also carry that explicit ancestor `DenyWrite`
-  provenance (leaving intentionally protected private files untouched). Warm
-  admission stays read-only.
+  from the workspace root. Only during cold admission of an active writable
+  directory root nested below a read-only ancestor whose own DACL lacks
+  `SE_DACL_AUTO_INHERITED` or carries an explicit `DENY_WRITE_MASK` copy, the
+  native host runs a bounded, no-reparse, single-link scan *before* marking the
+  workspace root satisfied (so deadline expiration leaves the root cold for
+  automatic retry on the next command, while isolated per-file failures are
+  skipped and reported via `StartedRecord.protectedFileRepairDiagnostic`). The
+  scan skips nested read-only, `denyWrite`, and excluded subtrees, and grants
+  the workspace write ACEs only to `D:P` files that carry an explicit
+  `DENY_WRITE_MASK` (`0x130156`) copy across any capability generation—handling
+  files created before a capability-nonce rotation while leaving intentionally
+  protected owner-only private files untouched. Warm admission stays read-only.
+  - *Known boundaries*: rotating `filesystemCapabilityNonce` invalidates prior
+    per-file `AllowWrite` grants, and because the workspace root becomes cold
+    for the new nonce its next admission automatically re-repairs those files;
+    a `D:P` file moved into an already-warm workspace from outside (such as
+    `%TEMP%`) is not scanned on warm admission (matching the existing boundary
+    on non-nested workspaces such as `C:\Works`).
+- **Doctor read-only health warnings**: `__verify-account-capabilities`
+  additionally emits non-blocking advisory warnings into `doctor.diagnostics`
+  (without marking setup required) if any setup read root's DACL reaches
+  32 KiB (50% of the 64 KiB NTFS limit) or grants write access to `Everyone` or
+  the sandbox account.
 - **Rejected alternative**: Recursively removing materialized explicit `DenyWrite`
   copies across the workspace subtree on disk (leaves moved-in legacy folders
   failing with `EPERM`, still fails on preexisting `D:P` files unless protection

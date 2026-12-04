@@ -26,7 +26,8 @@ use windows::Win32::Security::{
     AddAce, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, DeleteAce, GENERIC_MAPPING, GetAce,
     GetAclInformation, GetLengthSid, GetSecurityDescriptorControl, INHERIT_ONLY_ACE, INHERITED_ACE,
     InitializeAcl, IsValidSid, MapGenericMask, NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_AUTO_INHERITED,
+    SE_DACL_PROTECTED,
 };
 use windows::Win32::Storage::FileSystem::{
     DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
@@ -65,6 +66,8 @@ const READ_EXECUTE_MASK: u32 = FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0;
 const MODIFY_MASK: u32 =
     FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0 | FILE_GENERIC_EXECUTE.0 | DELETE.0;
 const DENY_WRITE_MASK: u32 = FILE_GENERIC_WRITE.0 | DELETE.0 | FILE_DELETE_CHILD.0;
+const PURE_WRITE_MASK: u32 = DENY_WRITE_MASK & !READ_EXECUTE_MASK;
+const SETUP_READ_ROOT_DACL_WARNING_BYTES: u32 = 32 * 1024;
 // Filesystem capabilities outlive the native wire protocol. Keep this schema
 // stable across protocol-only upgrades so ordinary admission never churns ACLs.
 const FILESYSTEM_CAPABILITY_SCHEMA_VERSION: u16 = 8;
@@ -422,12 +425,11 @@ impl AceSnapshot {
         aggregate & mask == mask
     }
 
-    fn has_any_explicit_deny_write(&self, sids: &BTreeSet<String>) -> bool {
+    fn has_any_explicit_deny_write_mask(&self) -> bool {
         self.aces.iter().any(|ace| {
             ace.mode == AclMode::Deny
                 && ace.flags & INHERITED_ACE.0 as u8 == 0
-                && ace.mask & DENY_WRITE_MASK == DENY_WRITE_MASK
-                && sids.iter().any(|sid| ace.sid.eq_ignore_ascii_case(sid))
+                && ace.mask == DENY_WRITE_MASK
         })
     }
 
@@ -802,6 +804,40 @@ pub fn verify_setup_read_capabilities(
         );
     }
     Ok(())
+}
+
+pub fn inspect_setup_read_root_warnings(
+    roots: &[String],
+    sandbox_user_sid: &str,
+) -> Result<Vec<String>> {
+    let _ = LocalSid::from_string(sandbox_user_sid)?;
+    let mut warnings = Vec::new();
+    for path in normalized_paths(roots.iter().map(PathBuf::from)) {
+        let target = inspect_acl_target(&path)
+            .with_context(|| format!("inspect setup read root health at {}", path.display()))?;
+        if !target.directory {
+            continue;
+        }
+        let dacl_bytes = target.dacl_bytes_in_use()?;
+        if dacl_bytes >= SETUP_READ_ROOT_DACL_WARNING_BYTES {
+            warnings.push(format!(
+                "[windows_v2_dacl_size_warning] Setup read root {} DACL uses {} bytes (>= {} byte advisory threshold of the 64 KiB NTFS limit).",
+                target.canonical_path, dacl_bytes, SETUP_READ_ROOT_DACL_WARNING_BYTES,
+            ));
+        }
+        let snapshot = target.read_aces()?;
+        let effective_write = snapshot.effective_mask(
+            &[EVERYONE_SID, sandbox_user_sid],
+            |ace| ace.flags & INHERIT_ONLY_ACE.0 as u8 == 0,
+        );
+        if effective_write & PURE_WRITE_MASK != 0 {
+            warnings.push(format!(
+                "[windows_v2_read_root_writable_warning] Setup read root {} grants write access to Everyone or the sandbox account; nested allowWrite roots omit this ancestor's DenyWrite capability.",
+                target.canonical_path,
+            ));
+        }
+    }
+    Ok(warnings)
 }
 
 fn ensure_setup_acl_roots_until(
@@ -1240,7 +1276,7 @@ impl AclTarget {
         Ok(())
     }
 
-    fn is_dacl_protected(&self) -> Result<bool> {
+    fn dacl_control(&self) -> Result<u16> {
         let raw = raw_dacl(self.handle.raw())?;
         let mut descriptor_control = 0u16;
         let mut revision = 0u32;
@@ -1248,7 +1284,30 @@ impl AclTarget {
             GetSecurityDescriptorControl(raw.descriptor, &mut descriptor_control, &mut revision)
                 .context("read Windows sandbox ACL target DACL control")?;
         }
-        Ok(descriptor_control & SE_DACL_PROTECTED.0 != 0)
+        Ok(descriptor_control)
+    }
+
+    fn is_dacl_protected(&self) -> Result<bool> {
+        Ok(self.dacl_control()? & SE_DACL_PROTECTED.0 != 0)
+    }
+
+    fn has_auto_inherited_dacl(&self) -> Result<bool> {
+        Ok(self.dacl_control()? & SE_DACL_AUTO_INHERITED.0 != 0)
+    }
+
+    fn dacl_bytes_in_use(&self) -> Result<u32> {
+        let dacl = raw_dacl(self.handle.raw())?;
+        let mut information = ACL_SIZE_INFORMATION::default();
+        unsafe {
+            GetAclInformation(
+                dacl.dacl,
+                &mut information as *mut ACL_SIZE_INFORMATION as *mut c_void,
+                size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+            .context("read Windows sandbox ACL size")?;
+        }
+        Ok(information.AclBytesInUse)
     }
 
     pub(crate) fn read_aces(&self) -> Result<AceSnapshot> {
@@ -1646,27 +1705,22 @@ fn target_satisfies_operations(
 }
 
 struct ProtectedFileRepairContext {
-    read_only_ancestors: Vec<(String, String)>,
+    read_only_roots: Vec<String>,
     protected_subtrees: Vec<String>,
 }
 
 impl ProtectedFileRepairContext {
-    fn from_canonical_request(request: &RunRequest, generation: &str) -> Result<Self> {
+    fn from_canonical_request(request: &RunRequest) -> Self {
         let write_keys = request
             .allow_write
             .iter()
             .map(|path| path.to_ascii_lowercase())
             .collect::<BTreeSet<_>>();
-        let mut read_only_ancestors = Vec::new();
+        let mut read_only_roots = Vec::new();
         let mut protected_subtrees = Vec::new();
         for read_root in filter_acl_roots(&request.allow_read, &request.acl_exclusions) {
             if !write_keys.contains(&read_root.to_ascii_lowercase()) {
-                let deny_sid = filesystem_capability_sid(
-                    generation,
-                    &read_root,
-                    FilesystemCapabilityKind::DenyWrite,
-                )?;
-                read_only_ancestors.push((read_root.clone(), deny_sid));
+                read_only_roots.push(read_root.clone());
                 protected_subtrees.push(read_root);
             }
         }
@@ -1676,18 +1730,16 @@ impl ProtectedFileRepairContext {
         for excluded in &request.acl_exclusions {
             protected_subtrees.push(excluded.replace('/', "\\"));
         }
-        Ok(Self {
-            read_only_ancestors,
+        Self {
+            read_only_roots,
             protected_subtrees,
-        })
+        }
     }
 
-    fn ancestor_deny_sids_for(&self, write_root: &str) -> BTreeSet<String> {
-        self.read_only_ancestors
+    fn has_read_only_ancestor(&self, write_root: &str) -> bool {
+        self.read_only_roots
             .iter()
-            .filter(|(read_root, _)| canonical_path_is_strictly_inside(read_root, write_root))
-            .map(|(_, deny_sid)| deny_sid.clone())
-            .collect()
+            .any(|read_root| canonical_path_is_strictly_inside(read_root, write_root))
     }
 
     fn excluded_subtrees_inside(&self, write_root: &str) -> Vec<String> {
@@ -1699,20 +1751,70 @@ impl ProtectedFileRepairContext {
     }
 }
 
+#[derive(Debug, Default)]
+struct ProtectedFileRepairReport {
+    skipped_errors: usize,
+    first_error: Option<String>,
+}
+
+impl ProtectedFileRepairReport {
+    fn record_error(&mut self, path: &Path, error: &anyhow::Error) {
+        self.skipped_errors += 1;
+        if self.first_error.is_none() {
+            self.first_error = Some(format!("{}: {error:#}", path.display()));
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.skipped_errors += other.skipped_errors;
+        if self.first_error.is_none() {
+            self.first_error = other.first_error;
+        }
+    }
+
+    fn into_diagnostic(self) -> Option<String> {
+        if self.skipped_errors == 0 {
+            return None;
+        }
+        let first = self.first_error.unwrap_or_default();
+        Some(format!(
+            "Skipped {} protected workspace file(s) during cold ACL repair (first error: {first})",
+            self.skipped_errors,
+        ))
+    }
+}
+
+fn is_expected_file_repair_skip(error: &anyhow::Error) -> bool {
+    if error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io_error| io_error.kind() == std::io::ErrorKind::NotFound)
+    }) {
+        return true;
+    }
+    let text = format!("{error:#}");
+    text.contains("reparse point")
+        || text.contains("hard-linked files are unsupported")
+        || text.contains("resolved through a path alias")
+}
+
 /// Files created under a non-`SE_DACL_AUTO_INHERITED` parent (such as `AppData\Local`
 /// when `AI` is absent) receive `SE_DACL_PROTECTED` (`D:P`) and materialized explicit
-/// ancestor `DenyWrite` copies from NTFS. Because `D:P` blocks inheritance propagation
-/// from the workspace root's `SetSecurityInfo`, cold admission grants the workspace
-/// write capability directly to those preexisting materialized files without altering
-/// intentionally protected private files or `denyWrite` subtrees.
+/// `DENY_WRITE_MASK` copies from NTFS. Because `D:P` blocks inheritance propagation
+/// from the workspace root's `SetSecurityInfo`, cold admission runs this bounded repair
+/// *before* marking the workspace root satisfied: deadline expiration leaves the root
+/// cold so the next command retries, while isolated per-file failures are skipped with
+/// a structured diagnostic instead of failing the command. Matching `DENY_WRITE_MASK`
+/// across any SID covers older capability generations while leaving intentionally
+/// protected owner-only private files untouched.
 fn repair_materialized_protected_files(
     workspace_root: &str,
     root_operations: &[AclOperation],
-    ancestor_deny_sids: &BTreeSet<String>,
     excluded_subtrees: &[String],
     sandbox_user_sid: &str,
     acl_phase_deadline: u64,
-) -> Result<()> {
+) -> Result<ProtectedFileRepairReport> {
+    let mut report = ProtectedFileRepairReport::default();
     let file_write_operations = root_operations
         .iter()
         .filter(|op| op.mode == AclMode::Grant && op.mask == MODIFY_MASK)
@@ -1722,7 +1824,7 @@ fn repair_materialized_protected_files(
         })
         .collect::<Vec<_>>();
     if file_write_operations.is_empty() {
-        return Ok(());
+        return Ok(report);
     }
     let is_excluded = |candidate: &str| {
         excluded_subtrees
@@ -1734,30 +1836,29 @@ fn repair_materialized_protected_files(
         operation_deadline_timeout_ms(acl_phase_deadline, "policy ACL protected-file repair")?;
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                continue;
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "scan workspace for materialized protected files: {}",
-                        directory.display()
-                    )
-                });
+                report.record_error(&directory, &anyhow::Error::new(error));
+                continue;
             }
         };
         for entry in entries {
             operation_deadline_timeout_ms(acl_phase_deadline, "policy ACL protected-file repair")?;
-            let Ok(entry) = entry else { continue };
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    report.record_error(&directory, &anyhow::Error::new(error));
+                    continue;
+                }
+            };
             let entry_path = entry.path();
             let metadata = match fs::symlink_metadata(&entry_path) {
                 Ok(metadata) => metadata,
-                Err(_) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    report.record_error(&entry_path, &anyhow::Error::new(error));
+                    continue;
+                }
             };
             if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
                 continue;
@@ -1773,29 +1874,58 @@ fn repair_materialized_protected_files(
             if !metadata.is_file() {
                 continue;
             }
-            let Ok(inspected) = inspect_acl_target(&entry_path) else {
-                continue;
+            let inspected = match inspect_acl_target(&entry_path) {
+                Ok(target) => target,
+                Err(error) if is_expected_file_repair_skip(&error) => continue,
+                Err(error) => {
+                    report.record_error(&entry_path, &error);
+                    continue;
+                }
             };
             if inspected.directory || is_excluded(&inspected.canonical_path) {
                 continue;
             }
-            if !inspected.is_dacl_protected().unwrap_or(false) {
-                continue;
-            }
-            let Ok(snapshot) = inspected.read_aces() else {
-                continue;
+            let protected = match inspected.is_dacl_protected() {
+                Ok(value) => value,
+                Err(error) => {
+                    report.record_error(&entry_path, &error);
+                    continue;
+                }
             };
-            if !snapshot.has_any_explicit_deny_write(ancestor_deny_sids) {
+            if !protected {
                 continue;
             }
-            if target_satisfies_operations(&inspected, &file_write_operations, sandbox_user_sid)
-                .unwrap_or(false)
-            {
+            let snapshot = match inspected.read_aces() {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    report.record_error(&entry_path, &error);
+                    continue;
+                }
+            };
+            if !snapshot.has_any_explicit_deny_write_mask() {
+                continue;
+            }
+            let already_satisfied = match target_satisfies_operations(
+                &inspected,
+                &file_write_operations,
+                sandbox_user_sid,
+            ) {
+                Ok(value) => value,
+                Err(error) => {
+                    report.record_error(&entry_path, &error);
+                    continue;
+                }
+            };
+            if already_satisfied {
                 continue;
             }
             let file_target = match open_acl_target(Path::new(&inspected.canonical_path)) {
                 Ok(target) => target,
-                Err(_) => continue,
+                Err(error) if is_expected_file_repair_skip(&error) => continue,
+                Err(error) => {
+                    report.record_error(&entry_path, &error);
+                    continue;
+                }
             };
             for attempt in 0..3 {
                 operation_deadline_timeout_ms(
@@ -1809,18 +1939,14 @@ fn repair_materialized_protected_files(
                         continue;
                     }
                     Err(error) => {
-                        return Err(error).with_context(|| {
-                            format!(
-                                "apply verified write ACL to materialized protected file {}",
-                                file_target.canonical_path
-                            )
-                        });
+                        report.record_error(&entry_path, &error);
+                        break;
                     }
                 }
             }
         }
     }
-    Ok(())
+    Ok(report)
 }
 
 fn apply_operations(
@@ -1829,7 +1955,31 @@ fn apply_operations(
     sandbox_user_sid: &str,
     operation_deadline_unix_ms: u64,
     repair_context: Option<&ProtectedFileRepairContext>,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Option<String>)> {
+    apply_operations_with_file_repair(
+        operations,
+        generation,
+        sandbox_user_sid,
+        operation_deadline_unix_ms,
+        repair_context,
+        repair_materialized_protected_files,
+    )
+}
+
+fn apply_operations_with_file_repair(
+    operations: Vec<PlannedAclOperation>,
+    generation: &str,
+    sandbox_user_sid: &str,
+    operation_deadline_unix_ms: u64,
+    repair_context: Option<&ProtectedFileRepairContext>,
+    mut repair_files: impl FnMut(
+        &str,
+        &[AclOperation],
+        &[String],
+        &str,
+        u64,
+    ) -> Result<ProtectedFileRepairReport>,
+) -> Result<(Vec<String>, Option<String>)> {
     let targets = open_grouped_operations(operations, generation, sandbox_user_sid)?;
     let acl_phase_deadline = acl_phase_deadline_unix_ms(operation_deadline_unix_ms)?;
     let mut filesystem_capability_sids = BTreeSet::new();
@@ -1841,6 +1991,7 @@ fn apply_operations(
             }
         }
     }
+    let mut repair_report = ProtectedFileRepairReport::default();
     operation_deadline_timeout_ms(acl_phase_deadline, "policy ACL authorization commit")?;
     for (inspected, operations) in targets {
         if target_satisfies_operations(&inspected, &operations, sandbox_user_sid)? {
@@ -1858,19 +2009,26 @@ fn apply_operations(
         let has_active_allow_write = operations.iter().any(|operation| {
             operation.mode == AclMode::Grant
                 && operation.pass == AccessPass::Restricted
+                && operation.mask == MODIFY_MASK
                 && operation.active_in_token
         });
-        let ancestor_deny_sids = if target.directory && has_active_allow_write {
-            repair_context
-                .map(|ctx| ctx.ancestor_deny_sids_for(&target.canonical_path))
-                .unwrap_or_default()
-        } else {
-            BTreeSet::new()
-        };
-        let needs_protected_file_repair = !ancestor_deny_sids.is_empty()
-            && target
-                .read_aces()?
-                .has_any_explicit_deny_write(&ancestor_deny_sids);
+        if target.directory
+            && has_active_allow_write
+            && let Some(ctx) = repair_context
+            && ctx.has_read_only_ancestor(&target.canonical_path)
+            && (!target.has_auto_inherited_dacl()?
+                || target.read_aces()?.has_any_explicit_deny_write_mask())
+        {
+            let excluded_subtrees = ctx.excluded_subtrees_inside(&target.canonical_path);
+            let report = repair_files(
+                &target.canonical_path,
+                &operations,
+                &excluded_subtrees,
+                sandbox_user_sid,
+                acl_phase_deadline,
+            )?;
+            repair_report.merge(report);
+        }
         // Match Codex's admission model: current roots converge through
         // additive, read-back-verified updates without a cross-process mutex.
         for attempt in 0..3 {
@@ -1888,21 +2046,11 @@ fn apply_operations(
                 }
             }
         }
-        if needs_protected_file_repair
-            && let Some(ctx) = repair_context
-        {
-            let excluded_subtrees = ctx.excluded_subtrees_inside(&target.canonical_path);
-            repair_materialized_protected_files(
-                &target.canonical_path,
-                &operations,
-                &ancestor_deny_sids,
-                &excluded_subtrees,
-                sandbox_user_sid,
-                acl_phase_deadline,
-            )?;
-        }
     }
-    Ok(filesystem_capability_sids.into_iter().collect())
+    Ok((
+        filesystem_capability_sids.into_iter().collect(),
+        repair_report.into_diagnostic(),
+    ))
 }
 
 fn satisfied_policy_capability_sids(
@@ -2364,6 +2512,7 @@ pub fn verify_control_directory_boundary(
 pub struct PolicyAdmission {
     pub capability_sids: Vec<String>,
     pub degraded_read_roots: Vec<String>,
+    pub protected_file_repair_diagnostic: Option<String>,
 }
 
 pub fn ensure_policy_aces_until(
@@ -2396,6 +2545,7 @@ pub fn ensure_policy_aces_until(
             });
     let mut capability_sids = BTreeSet::new();
     let mut degraded_read_roots = Vec::new();
+    let mut protected_file_repair_diagnostic = None;
 
     if !setup_owned_operations.is_empty() {
         let setup_owned = admit_setup_owned_operations(
@@ -2409,17 +2559,15 @@ pub fn ensure_policy_aces_until(
     }
 
     if !mutable_operations.is_empty() {
-        let mutable_capability_sids = match satisfied_policy_capability_sids(
+        let (mutable_capability_sids, repair_diagnostic) = match satisfied_policy_capability_sids(
             mutable_operations.clone(),
             &capability_generation,
             &canonical_request.sandbox_user_sid,
         )? {
-            Some(sids) => sids,
+            Some(sids) => (sids, None),
             None => {
-                let repair_context = ProtectedFileRepairContext::from_canonical_request(
-                    &canonical_request,
-                    &capability_generation,
-                )?;
+                let repair_context =
+                    ProtectedFileRepairContext::from_canonical_request(&canonical_request);
                 apply_operations(
                     mutable_operations,
                     &capability_generation,
@@ -2430,6 +2578,7 @@ pub fn ensure_policy_aces_until(
             }
         };
         capability_sids.extend(mutable_capability_sids);
+        protected_file_repair_diagnostic = repair_diagnostic;
     }
 
     let mut capability_sids = capability_sids.into_iter().collect::<Vec<_>>();
@@ -2438,6 +2587,7 @@ pub fn ensure_policy_aces_until(
     Ok(PolicyAdmission {
         capability_sids,
         degraded_read_roots,
+        protected_file_repair_diagnostic,
     })
 }
 
@@ -4107,5 +4257,390 @@ mod tests {
         );
 
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn cold_admission_repairs_older_generation_materialized_protected_file() {
+        use windows::Win32::Security::PROTECTED_DACL_SECURITY_INFORMATION;
+
+        let base = temporary_directory("older-gen-protected-file");
+        let parent = base.join("AppData");
+        let workspace = parent.join("Local").join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let existing = workspace.join("older-gen.txt");
+        fs::write(&existing, "init").unwrap();
+
+        let mut req = request(&workspace);
+        req.allow_read = vec![parent.to_string_lossy().into_owned()];
+        req.allow_write = vec![workspace.to_string_lossy().into_owned()];
+        req.deny_read.clear();
+        req.deny_write.clear();
+
+        let older_generation = "v8:00000000-0000-4000-8000-000000000099";
+        let parent_canonical = inspect_acl_target(&parent).unwrap().canonical_path;
+        let older_parent_deny_sid = filesystem_capability_sid(
+            older_generation,
+            &parent_canonical,
+            FilesystemCapabilityKind::DenyWrite,
+        )
+        .unwrap();
+        let current_generation = filesystem_capability_generation(&req);
+        let ws_canonical = inspect_acl_target(&workspace).unwrap().canonical_path;
+        let current_ws_allow_sid = filesystem_capability_sid(
+            &current_generation,
+            &ws_canonical,
+            FilesystemCapabilityKind::AllowWrite,
+        )
+        .unwrap();
+
+        let host = current_token().unwrap();
+        let host_sid = token_user_sid(host.raw()).unwrap();
+        let set_older_gen_dacl = |path: &Path| {
+            let target = open_acl_target(path).unwrap();
+            let host_local = LocalSid::from_string(&host_sid).unwrap();
+            let deny_local = LocalSid::from_string(&older_parent_deny_sid).unwrap();
+            let entries = [
+                EXPLICIT_ACCESS_W {
+                    grfAccessPermissions: DENY_WRITE_MASK,
+                    grfAccessMode: DENY_ACCESS,
+                    grfInheritance: if target.directory {
+                        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+                    } else {
+                        Default::default()
+                    },
+                    Trustee: TRUSTEE_W {
+                        pMultipleTrustee: null_mut(),
+                        MultipleTrusteeOperation: Default::default(),
+                        TrusteeForm: TRUSTEE_IS_SID,
+                        TrusteeType: TRUSTEE_IS_UNKNOWN,
+                        ptstrName: PWSTR(deny_local.raw().0 as *mut u16),
+                    },
+                },
+                EXPLICIT_ACCESS_W {
+                    grfAccessPermissions: FILE_ALL_ACCESS.0,
+                    grfAccessMode: SET_ACCESS,
+                    grfInheritance: if target.directory {
+                        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+                    } else {
+                        Default::default()
+                    },
+                    Trustee: TRUSTEE_W {
+                        pMultipleTrustee: null_mut(),
+                        MultipleTrusteeOperation: Default::default(),
+                        TrusteeForm: TRUSTEE_IS_SID,
+                        TrusteeType: TRUSTEE_IS_UNKNOWN,
+                        ptstrName: PWSTR(host_local.raw().0 as *mut u16),
+                    },
+                },
+            ];
+            let mut new_dacl = null_mut();
+            let code = unsafe { SetEntriesInAclW(Some(&entries), None, &mut new_dacl) };
+            let new_dacl = LocalAcl(new_dacl);
+            assert_eq!(code, ERROR_SUCCESS);
+            let set_code = unsafe {
+                SetSecurityInfo(
+                    target.handle.raw(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    None,
+                    None,
+                    Some(new_dacl.0),
+                    None,
+                )
+            };
+            assert_eq!(set_code, ERROR_SUCCESS);
+        };
+
+        set_older_gen_dacl(&workspace);
+        set_older_gen_dacl(&existing);
+
+        let capabilities = ensure_policy_aces(&req, &workspace).unwrap();
+        assert!(capabilities.contains(&current_ws_allow_sid));
+        let existing_aces = inspect_acl_target(&existing).unwrap().read_aces().unwrap();
+        assert!(
+            existing_aces.has_explicit(AclMode::Grant, &current_ws_allow_sid, MODIFY_MASK, false),
+            "D:P file carrying an older-generation DenyWrite copy must still receive AllowWrite(workspace)",
+        );
+
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn nested_read_only_root_does_not_trigger_protected_file_repair() {
+        use windows::Win32::Security::PROTECTED_DACL_SECURITY_INFORMATION;
+
+        let base = temporary_directory("nested-readonly-no-file-repair");
+        let parent = base.join("AppData");
+        let nested_readonly = parent.join("Local").join("ReadOnlyTool");
+        let other_ws = base.join("Work");
+        fs::create_dir_all(&nested_readonly).unwrap();
+        fs::create_dir_all(&other_ws).unwrap();
+        let file = nested_readonly.join("tool.cfg");
+        fs::write(&file, "cfg").unwrap();
+
+        let mut req = request(&other_ws);
+        req.allow_read = vec![
+            parent.to_string_lossy().into_owned(),
+            nested_readonly.to_string_lossy().into_owned(),
+        ];
+        req.allow_write = vec![other_ws.to_string_lossy().into_owned()];
+        req.deny_read.clear();
+        req.deny_write.clear();
+
+        let generation = filesystem_capability_generation(&req);
+        let parent_canonical = inspect_acl_target(&parent).unwrap().canonical_path;
+        let parent_deny_sid = filesystem_capability_sid(
+            &generation,
+            &parent_canonical,
+            FilesystemCapabilityKind::DenyWrite,
+        )
+        .unwrap();
+
+        let host = current_token().unwrap();
+        let host_sid = token_user_sid(host.raw()).unwrap();
+        let set_dacl = |path: &Path| {
+            let target = open_acl_target(path).unwrap();
+            let host_local = LocalSid::from_string(&host_sid).unwrap();
+            let deny_local = LocalSid::from_string(&parent_deny_sid).unwrap();
+            let entries = [
+                EXPLICIT_ACCESS_W {
+                    grfAccessPermissions: DENY_WRITE_MASK,
+                    grfAccessMode: DENY_ACCESS,
+                    grfInheritance: if target.directory {
+                        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+                    } else {
+                        Default::default()
+                    },
+                    Trustee: TRUSTEE_W {
+                        pMultipleTrustee: null_mut(),
+                        MultipleTrusteeOperation: Default::default(),
+                        TrusteeForm: TRUSTEE_IS_SID,
+                        TrusteeType: TRUSTEE_IS_UNKNOWN,
+                        ptstrName: PWSTR(deny_local.raw().0 as *mut u16),
+                    },
+                },
+                EXPLICIT_ACCESS_W {
+                    grfAccessPermissions: FILE_ALL_ACCESS.0,
+                    grfAccessMode: SET_ACCESS,
+                    grfInheritance: if target.directory {
+                        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+                    } else {
+                        Default::default()
+                    },
+                    Trustee: TRUSTEE_W {
+                        pMultipleTrustee: null_mut(),
+                        MultipleTrusteeOperation: Default::default(),
+                        TrusteeForm: TRUSTEE_IS_SID,
+                        TrusteeType: TRUSTEE_IS_UNKNOWN,
+                        ptstrName: PWSTR(host_local.raw().0 as *mut u16),
+                    },
+                },
+            ];
+            let mut new_dacl = null_mut();
+            let code = unsafe { SetEntriesInAclW(Some(&entries), None, &mut new_dacl) };
+            let new_dacl = LocalAcl(new_dacl);
+            assert_eq!(code, ERROR_SUCCESS);
+            let set_code = unsafe {
+                SetSecurityInfo(
+                    target.handle.raw(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    None,
+                    None,
+                    Some(new_dacl.0),
+                    None,
+                )
+            };
+            assert_eq!(set_code, ERROR_SUCCESS);
+        };
+
+        set_dacl(&nested_readonly);
+        set_dacl(&file);
+        let file_before = host_acl_snapshot(&file).unwrap();
+
+        ensure_policy_aces(&req, &other_ws).unwrap();
+
+        let file_after = host_acl_snapshot(&file).unwrap();
+        assert_eq!(
+            without_auto_inherited_flag(&file_after),
+            without_auto_inherited_flag(&file_before),
+            "a nested read-only root must never trigger protected-file write repair",
+        );
+
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn protected_file_repair_failure_keeps_workspace_cold_for_next_retry() {
+        use windows::Win32::Security::PROTECTED_DACL_SECURITY_INFORMATION;
+
+        let base = temporary_directory("repair-failure-retry");
+        let parent = base.join("AppData");
+        let workspace = parent.join("Local").join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let existing = workspace.join("existing.txt");
+        fs::write(&existing, "init").unwrap();
+
+        let mut req = request(&workspace);
+        req.allow_read = vec![parent.to_string_lossy().into_owned()];
+        req.allow_write = vec![workspace.to_string_lossy().into_owned()];
+        req.deny_read.clear();
+        req.deny_write.clear();
+
+        let canonical_req = canonical_policy_request(&req).unwrap();
+        let generation = filesystem_capability_generation(&canonical_req);
+        let parent_deny_sid = filesystem_capability_sid(
+            &generation,
+            &canonical_req.allow_read[0],
+            FilesystemCapabilityKind::DenyWrite,
+        )
+        .unwrap();
+        let ws_allow_sid = filesystem_capability_sid(
+            &generation,
+            &canonical_req.allow_write[0],
+            FilesystemCapabilityKind::AllowWrite,
+        )
+        .unwrap();
+
+        let host = current_token().unwrap();
+        let host_sid = token_user_sid(host.raw()).unwrap();
+        let set_dacl = |path: &Path| {
+            let target = open_acl_target(path).unwrap();
+            let host_local = LocalSid::from_string(&host_sid).unwrap();
+            let deny_local = LocalSid::from_string(&parent_deny_sid).unwrap();
+            let entries = [
+                EXPLICIT_ACCESS_W {
+                    grfAccessPermissions: DENY_WRITE_MASK,
+                    grfAccessMode: DENY_ACCESS,
+                    grfInheritance: if target.directory {
+                        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+                    } else {
+                        Default::default()
+                    },
+                    Trustee: TRUSTEE_W {
+                        pMultipleTrustee: null_mut(),
+                        MultipleTrusteeOperation: Default::default(),
+                        TrusteeForm: TRUSTEE_IS_SID,
+                        TrusteeType: TRUSTEE_IS_UNKNOWN,
+                        ptstrName: PWSTR(deny_local.raw().0 as *mut u16),
+                    },
+                },
+                EXPLICIT_ACCESS_W {
+                    grfAccessPermissions: FILE_ALL_ACCESS.0,
+                    grfAccessMode: SET_ACCESS,
+                    grfInheritance: if target.directory {
+                        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+                    } else {
+                        Default::default()
+                    },
+                    Trustee: TRUSTEE_W {
+                        pMultipleTrustee: null_mut(),
+                        MultipleTrusteeOperation: Default::default(),
+                        TrusteeForm: TRUSTEE_IS_SID,
+                        TrusteeType: TRUSTEE_IS_UNKNOWN,
+                        ptstrName: PWSTR(host_local.raw().0 as *mut u16),
+                    },
+                },
+            ];
+            let mut new_dacl = null_mut();
+            let code = unsafe { SetEntriesInAclW(Some(&entries), None, &mut new_dacl) };
+            let new_dacl = LocalAcl(new_dacl);
+            assert_eq!(code, ERROR_SUCCESS);
+            let set_code = unsafe {
+                SetSecurityInfo(
+                    target.handle.raw(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    None,
+                    None,
+                    Some(new_dacl.0),
+                    None,
+                )
+            };
+            assert_eq!(set_code, ERROR_SUCCESS);
+        };
+
+        set_dacl(&workspace);
+        set_dacl(&existing);
+
+        let ops = policy_operations(&canonical_req, &workspace, &host_sid);
+        let repair_ctx = ProtectedFileRepairContext::from_canonical_request(&canonical_req);
+        let failed = apply_operations_with_file_repair(
+            ops.clone(),
+            &generation,
+            &canonical_req.sandbox_user_sid,
+            test_operation_deadline_unix_ms(),
+            Some(&repair_ctx),
+            |_, _, _, _, _| bail!("simulated deadline expiry during protected-file repair"),
+        );
+        assert!(failed.is_err());
+
+        // Workspace must STILL be cold so the next admission retries file repair.
+        let ws_after_failure = inspect_acl_target(&workspace).unwrap().read_aces().unwrap();
+        assert!(
+            !ws_after_failure.has_explicit(AclMode::Grant, &ws_allow_sid, MODIFY_MASK, true),
+            "workspace root must stay cold when protected-file repair aborts",
+        );
+
+        // Next admission retries and repairs both the D:P file and the workspace root.
+        let (caps, diag) = apply_operations(
+            ops,
+            &generation,
+            &canonical_req.sandbox_user_sid,
+            test_operation_deadline_unix_ms(),
+            Some(&repair_ctx),
+        )
+        .unwrap();
+        assert!(caps.contains(&ws_allow_sid));
+        assert!(diag.is_none());
+        let existing_after = inspect_acl_target(&existing).unwrap().read_aces().unwrap();
+        assert!(existing_after.has_explicit(AclMode::Grant, &ws_allow_sid, MODIFY_MASK, false));
+
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn setup_read_root_warnings_flag_world_writable_root_and_stay_quiet_on_normal_root() {
+        let normal = temporary_directory("read-root-health-normal");
+        let writable = temporary_directory("read-root-health-writable");
+        let sandbox_user = "S-1-5-21-1-2-3-9999";
+
+        assert!(
+            inspect_setup_read_root_warnings(
+                &[normal.to_string_lossy().into_owned()],
+                sandbox_user,
+            )
+            .unwrap()
+            .is_empty(),
+            "normal setup read root should emit no warnings",
+        );
+
+        let target = open_acl_target(&writable).unwrap();
+        target
+            .apply_and_verify(
+                &[AclOperation {
+                    mode: AclMode::Grant,
+                    path: writable.clone(),
+                    mask: MODIFY_MASK,
+                    sid: EVERYONE_SID.to_owned(),
+                    inherit: true,
+                    pass: AccessPass::Normal,
+                    active_in_token: false,
+                }],
+                sandbox_user,
+            )
+            .unwrap();
+        drop(target);
+
+        let warnings = inspect_setup_read_root_warnings(
+            &[writable.to_string_lossy().into_owned()],
+            sandbox_user,
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("[windows_v2_read_root_writable_warning]"));
+
+        fs::remove_dir_all(normal).unwrap();
+        fs::remove_dir_all(writable).unwrap();
     }
 }

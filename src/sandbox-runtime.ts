@@ -2101,7 +2101,11 @@ async function inspectSandboxRuntime(): Promise<SandboxRuntimeDoctorResult> {
         verifyWindowsSandboxControlDirectory();
         try {
           cachedWindowsSandboxV2Cutover = assertWindowsSandboxV2Cutover(user);
-          verifyWindowsV2AccountCompatibility(cachedWindowsSandboxV2Cutover, controller.path);
+          const readRootWarnings = verifyWindowsV2AccountCompatibility(
+            cachedWindowsSandboxV2Cutover,
+            controller.path,
+          );
+          diagnostics.push(...readRootWarnings);
           await verifyPreparedWindowsWfp(runner);
         } catch (error: unknown) {
           setupRequired = true;
@@ -2331,7 +2335,7 @@ function pendingWindowsSshAclCleanup(
 function verifyWindowsV2AccountCompatibility(
   marker: WindowsSandboxV2CutoverMarker,
   executable: string,
-): void {
+): readonly string[] {
   const result = spawnSync(
     executable,
     ['__verify-null-device', marker.sandboxUserSid],
@@ -2353,7 +2357,7 @@ function verifyWindowsV2AccountCompatibility(
   const readRoots = existingMinimalWindowsAclGuardRoots(windowsSandboxAclRoots(
     marker.setupReadRoots, home, windowsSandboxAclExclusions(home),
   ));
-  if (readRoots.length === 0) return;
+  if (readRoots.length === 0) return [];
   const readProof = spawnSync(executable, ['__verify-account-capabilities'], {
     env: sanitizedEnvironment(), encoding: 'utf8', shell: false, windowsHide: true, timeout: 5_000,
     input: JSON.stringify({ sandboxSid: marker.sandboxUserSid, sandboxGroupSid: marker.sandboxGroupSid,
@@ -2363,6 +2367,10 @@ function verifyWindowsV2AccountCompatibility(
     const reason = readProof.error?.message ?? (readProof.stderr.trim() || `exit ${String(readProof.status)}`);
     throw new Error(`Windows sandbox setup filesystem capabilities are missing or unsafe: ${reason}`);
   }
+  return readProof.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
 }
 
 /**
@@ -3300,10 +3308,20 @@ function createWindowsV2ProcessControl(
   };
 
   const verifyStartedRecord = async (): Promise<void> => {
-    const roots = Reflect.get(await verifyLaunchRecord(startedRecordPath) as object, 'degradedReadRoots');
+    const record = await verifyLaunchRecord(startedRecordPath) as object;
+    const roots = Reflect.get(record, 'degradedReadRoots');
     degradedReadRoots = Array.isArray(roots)
       ? roots.filter((root): root is string => typeof root === 'string')
       : [];
+    const repairDiagnostic = Reflect.get(record, 'protectedFileRepairDiagnostic');
+    if (typeof repairDiagnostic === 'string' && repairDiagnostic.trim() !== '') {
+      emitKodaXDiagnostic({
+        source: 'sandbox:windows-v2',
+        level: 'warn',
+        message: 'Some materialized protected workspace files were skipped during Windows ACL repair.',
+        detail: repairDiagnostic,
+      });
+    }
   };
 
   const attestStart: NonNullable<KodaXShellSandboxProcessControl['attestStart']> = (

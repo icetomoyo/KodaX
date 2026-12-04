@@ -256,6 +256,8 @@ pub struct StartedRecord {
     pub job_contained: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub degraded_read_roots: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protected_file_repair_diagnostic: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
