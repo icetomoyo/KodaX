@@ -9060,6 +9060,25 @@
                         "minimum": -9007199254740991,
                         "maximum": 9007199254740991
                       },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "running",
+                          "done",
+                          "failed",
+                          "stopped"
+                        ]
+                      },
+                      "exitCode": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "endedAt": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
                       "monitor": {
                         "type": "boolean",
                         "const": true
@@ -11380,6 +11399,25 @@
                         "type": "string"
                       },
                       "startedAt": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "running",
+                          "done",
+                          "failed",
+                          "stopped"
+                        ]
+                      },
+                      "exitCode": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "endedAt": {
                         "type": "integer",
                         "minimum": -9007199254740991,
                         "maximum": 9007199254740991

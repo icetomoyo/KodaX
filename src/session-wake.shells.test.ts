@@ -95,7 +95,8 @@ async function view(sessionId: string): Promise<ClientSessionView | undefined> {
   return seen;
 }
 
-const shellCount = async (sessionId: string) => (await view(sessionId))?.backgroundShells?.length ?? 0;
+const shellCount = async (sessionId: string) =>
+  (await view(sessionId))?.backgroundShells?.filter(shell => (shell.status ?? 'running') === 'running').length ?? 0;
 
 it('keeps a background command past its turn and starts a turn that hears how it ended', async () => {
   const sessionId = await session();

@@ -94,6 +94,17 @@ export interface ClientBackgroundItem {
   readonly turnId?: string;
 }
 
+/** One child Agent in the Session's task panel (running or finished). */
+export interface ClientTaskAgent {
+  readonly path: string;
+  readonly taskName: string;
+  readonly state: 'running' | 'done' | 'failed' | 'stopped';
+  readonly startedAt: number;
+  readonly endedAt?: number;
+  readonly turnId?: string;
+  readonly summary?: string;
+}
+
 export interface InkClientPlane {
   openSide?(sessionId: string): Promise<import("@kodax-ai/coding/client-contract").ClientSession>;
   /** Rename the Session manually, or omit `title` to regenerate it from recent conversation. */
@@ -101,6 +112,8 @@ export interface InkClientPlane {
     readonly title: string;
     readonly titleSource?: import("@kodax-ai/coding/client-contract").ClientSessionTitleSource;
   }>;
+  /** All child Agents of the Session (running first, then finished), for the task panel. */
+  listTaskAgents?(sessionId: string): Promise<readonly ClientTaskAgent[]>;
   /** Remove a Session the Host owns; an active Run must be stopped first. */
   delete?(sessionId: string): Promise<void>;
   executeTool(input: ClientToolInvocationInput): Promise<{ readonly runId: string; readonly sessionId: string }>;
@@ -196,7 +209,9 @@ export async function listBackgroundWork(
   sessionId: string,
   view: ClientSessionView | null | undefined,
 ): Promise<readonly ClientBackgroundItem[]> {
-  const shells = view?.session.id === sessionId ? view.backgroundShells ?? [] : [];
+  const shells = view?.session.id === sessionId
+    ? (view.backgroundShells ?? []).filter(shell => (shell.status ?? 'running') === 'running')
+    : [];
   return [
     ...shells.map(({ id, command, startedAt, outputFile, monitor }) => ({
       id, kind: monitor ? 'monitor' as const : 'shell' as const, label: command, startedAt, outputFile,

@@ -261,9 +261,22 @@ describe("buildHintKeys", () => {
       selectedHasDiff: true,
     })).toEqual([
       { key: "↑↓", label: "select" },
-      { key: "Enter", label: "full diff" },
+      { key: "Enter", label: "diff" },
       { key: "Space", label: "collapse" },
       { key: "c", label: "copy" },
+      { key: "Esc", label: "input" },
+    ]);
+    expect(buildHintKeys({
+      running: false,
+      binding: () => undefined,
+      focusRegion: "panel",
+      panelSelectedOpenable: true,
+      panelSelectedStoppable: true,
+    })).toEqual([
+      { key: "↑↓", label: "select" },
+      { key: "Enter", label: "open" },
+      { key: "x", label: "stop" },
+      { key: "n", label: "new" },
       { key: "Esc", label: "input" },
     ]);
   });

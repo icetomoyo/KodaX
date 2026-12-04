@@ -90,6 +90,19 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Right-side Task Panel, narrow/inline summaries, and `backgroundShells`
+  lifecycle (`FEATURE_324` U12). In fullscreen terminals >=120 columns, a fixed
+  36-column right Task Panel appears once a Session has todos, subagents, or
+  background commands (merging `activity.todos`, `actor.tree`, and
+  `backgroundShells`); focus cycles `composer ↔ transcript ↔ panel` via `Tab` /
+  `Shift+Tab`, supporting `↑↓` select, `Enter` open (scrollable local
+  `outputFile` viewer with OSC 8 file link for shells), `x` stop running work,
+  `n` new session, and `Esc` return. Terminals <120 columns hide the sidebar and
+  surface a compact summary in the TopBar; inline mode shows a 1-line summary
+  above the composer; `/tasks` opens the full Task Panel overlay. Todos now
+  persist in Session views after Runs finish until overwritten by a new plan,
+  and `backgroundShells` retain finished entries (capped at 50 per Session) with
+  `status` (`running | done | failed | stopped`), `exitCode`, and `endedAt`.
 - Host-generated next-step prompt suggestions (`FEATURE_324` U16). After a
   Session Run completes cleanly, the Host reuses the last completed root model
   request captured by `prompt-cache-warmer` (same provider, system prompt,

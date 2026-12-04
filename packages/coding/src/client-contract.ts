@@ -813,6 +813,8 @@ export interface ClientSessionView {
  * releases the rest) or `client` (the turn needs what a client lends;
  * `waitingFor` names it). A client that does not know a reason shows it as held.
  */
+export type ClientBackgroundShellStatus = 'running' | 'done' | 'failed' | 'stopped';
+
 /** A background shell command of the Session. `outputFile` is a Host path. */
 export interface ClientBackgroundShell {
   readonly id: string;
@@ -820,6 +822,11 @@ export interface ClientBackgroundShell {
   readonly outputFile: string;
   /** Epoch milliseconds. */
   readonly startedAt: number;
+  /** Lifecycle status; absent in older snapshots reads as `running`. */
+  readonly status?: ClientBackgroundShellStatus;
+  readonly exitCode?: number;
+  /** Epoch milliseconds when the command ended; absent while running. */
+  readonly endedAt?: number;
   /** A monitor: each line it prints reaches the Session as an event. */
   readonly monitor?: true;
 }

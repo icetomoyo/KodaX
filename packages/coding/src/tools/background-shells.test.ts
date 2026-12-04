@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  MONITOR_BATCH_MS, MONITOR_LINES_PER_MINUTE, SessionBackgroundShells, backgroundShellEndNotice, monitorLinesNotice,
+  MAX_FINISHED_BACKGROUND_SHELLS, MONITOR_BATCH_MS, MONITOR_LINES_PER_MINUTE, SessionBackgroundShells, backgroundShellEndNotice, monitorLinesNotice,
   toolBackgroundShells, type BackgroundShellEnd, type MonitorLines,
 } from './background-shells.js';
 import type { KodaXToolExecutionContext } from '../types.js';
@@ -20,12 +20,29 @@ describe('SessionBackgroundShells', () => {
   it('lists a running command until it ends, then reports how it ended', () => {
     const { shells, ends, changes } = registry();
     const started = shells.start({ command: 'npm run build', outputFile: '/tmp/build.log', stop: vi.fn() });
-    expect(shells.list()).toEqual([expect.objectContaining({ id: started.id, command: 'npm run build', outputFile: '/tmp/build.log' })]);
+    expect(shells.list()).toEqual([expect.objectContaining({ id: started.id, command: 'npm run build', outputFile: '/tmp/build.log', status: 'running' })]);
     started.settle({ exitCode: 2 });
     started.settle({ exitCode: 0 });
-    expect(shells.list()).toEqual([]);
-    expect(ends).toEqual([{ shell: expect.objectContaining({ id: started.id }), exitCode: 2, stopped: false }]);
+    expect(shells.listRunning()).toEqual([]);
+    expect(shells.list()).toEqual([
+      expect.objectContaining({ id: started.id, status: 'failed', exitCode: 2, endedAt: expect.any(Number) }),
+    ]);
+    expect(ends).toEqual([{ shell: expect.objectContaining({ id: started.id, status: 'failed', exitCode: 2 }), exitCode: 2, stopped: false }]);
     expect(changes).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps running shells first and caps retained finished shells at 50', () => {
+    const { shells } = registry();
+    for (let i = 0; i < MAX_FINISHED_BACKGROUND_SHELLS + 5; i += 1) {
+      const s = shells.start({ command: `cmd-${i}`, outputFile: `/tmp/${i}.log`, stop: vi.fn() });
+      s.settle({ exitCode: 0 });
+    }
+    const stillRunning = shells.start({ command: 'npm run dev', outputFile: '/tmp/dev.log', stop: vi.fn() });
+    const all = shells.list();
+    expect(all).toHaveLength(MAX_FINISHED_BACKGROUND_SHELLS + 1);
+    expect(all[0]).toMatchObject({ id: stillRunning.id, status: 'running' });
+    expect(all[1]).toMatchObject({ command: `cmd-${MAX_FINISHED_BACKGROUND_SHELLS + 4}`, status: 'done', exitCode: 0 });
+    expect(shells.listRunning()).toHaveLength(1);
   });
 
   it('stops one command or all of them, and marks their ends as stopped', () => {

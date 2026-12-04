@@ -87,7 +87,14 @@ describe('the REPL client plane over v2', () => {
     expect(await plane.listBackgroundAgents!(sessionId)).toEqual([]);
     expect(await plane.stopBackground!(sessionId, { ...shell!, id: 'sh_gone' })).toBe(0);
     expect(await plane.stopBackground!(sessionId, shell)).toBe(1);
-    await viewWhere(plane, sessionId, current => (current.backgroundShells?.length ?? 0) === 0);
+    const stoppedView = await viewWhere(plane, sessionId, current =>
+      current.backgroundShells?.some(item => item.id === shell!.id && item.status === 'stopped') === true);
+    expect(stoppedView.backgroundShells?.[0]).toMatchObject({
+      id: shell!.id,
+      status: 'stopped',
+      endedAt: expect.any(Number),
+    });
+    expect(await listBackgroundWork(plane, sessionId, stoppedView)).toEqual([]);
     expect(await plane.stopBackground!(sessionId)).toBe(0);
   });
 

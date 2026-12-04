@@ -255,7 +255,11 @@ export class SessionViewOwner {
       });
     const activity = (update: Omit<Partial<ClientSessionActivity>, 'runId'>): void => {
       if (state.activityRunId !== runId) return;
-      state.activity = { ...(state.activity?.runId === runId ? state.activity : {}), runId, ...redactViewContent(update) };
+      const retainedTodos = state.activity?.todos;
+      const base = state.activity?.runId === runId
+        ? state.activity
+        : (retainedTodos && retainedTodos.length > 0 ? { todos: retainedTodos } : {});
+      state.activity = { ...base, runId, ...redactViewContent(update) };
       this.changed(sessionId);
     };
     const childActivity = createChildActivityUpdater(activity);

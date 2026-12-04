@@ -288,3 +288,29 @@ npm run test:repl-tui-capture:built
   raising `maxOutputTokensOverride` from 80 to 160 lifted trivial-Q&A `NONE` compliance from 0/3 to
   3/3 and eliminated `mmx/m3` truncation (11/12 ideal outputs, `recommend-ship`, raw dumps +
   main-session review stored in OS temp dir).
+
+---
+
+## U12: Right Task Panel (>=120 cols), Narrow/Inline Summary & `backgroundShells` Lifecycle
+
+### Automated checks
+
+```bash
+npx vitest run packages/coding/src/tools/background-shells.test.ts src/session-wake.shells.test.ts src/repl-host/plane.test.ts src/host-protocol/methods.test.ts src/host-protocol/reference-doc.test.ts packages/repl/src/ui/components/task-panel-model.test.ts packages/repl/src/ui/components/TaskPanel.test.tsx packages/repl/src/ui/view-models/shell-chrome.test.ts packages/repl/src/ui/components/ShellChrome.test.tsx
+npm run test:repl-tui-capture:built
+```
+
+- `packages/coding/src/tools/background-shells.test.ts` & `src/session-wake.shells.test.ts`:
+  finished background shells retain `status` (`done | failed | stopped`), `exitCode`, and `endedAt`
+  (capped at 50 newest-first), while `listRunning()` / `/bg` / `/exit` count only running shells.
+- `packages/repl/src/ui/components/task-panel-model.test.ts` & `TaskPanel.test.tsx`:
+  merged todo/subagent/background shell ordering, `>=120` column auto-visibility, narrow/inline
+  summary text, `TaskPanel` + `TaskPanelOverlay` rendering, and friendly missing-outputFile preview.
+- PTY capture (`fullscreen` 120×36, `narrow` 96×36, `inline` 120×36):
+  - `fullscreen-run.png` & `fullscreen-done.png`: right 36-column Task Panel renders with todos
+    retained after the Run completes.
+  - `fullscreen-panel.png`: `Tab` moves focus to the right panel (accent border, `›` selection,
+    `↑↓:select │ n:new │ Esc:input`).
+  - `narrow-done.png` & `narrow-tasks.png`: <120 columns hides the right panel, displays
+    `Tasks 0/3 · /tasks` in the TopBar, and `/tasks` opens the Task Panel overlay.
+  - `inline-done.png`: renders compact `◆ Tasks 0/3 · /tasks` above the composer.

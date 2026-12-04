@@ -22,6 +22,9 @@ export interface FullscreenLayoutProps {
   renderScrollableWindow?: (window: ScrollBoxWindow) => React.ReactNode;
   bottom: React.ReactNode;
   overlay?: React.ReactNode;
+  /** Optional fixed-width right pane rendered beside the main body below `top` (FEATURE_324 U12). */
+  right?: React.ReactNode;
+  rightWidth?: number;
   stickyHeader?: FullscreenChromeSlot;
   jumpToLatest?: FullscreenChromeSlot;
   width?: number;
@@ -44,6 +47,8 @@ export const FullscreenLayout: React.FC<FullscreenLayoutProps> = ({
   renderScrollableWindow,
   bottom,
   overlay,
+  right,
+  rightWidth = 0,
   stickyHeader,
   jumpToLatest,
   width,
@@ -67,24 +72,23 @@ export const FullscreenLayout: React.FC<FullscreenLayoutProps> = ({
       </Box>
     );
   };
+  const activeRightWidth = right && rightWidth > 0 ? rightWidth : 0;
+  const mainWidth = width !== undefined && activeRightWidth > 0
+    ? Math.max(20, width - activeRightWidth)
+    : width;
   const stickyHeaderText = resolveFullscreenChromeSlotText(stickyHeader);
   const jumpToLatestText = resolveFullscreenChromeSlotText(jumpToLatest);
-  const stickyHeaderRows = measureFullscreenChromeSlotRows(stickyHeaderText, width);
+  const stickyHeaderRows = measureFullscreenChromeSlotRows(stickyHeaderText, mainWidth);
   const stickyHeaderNode = renderChromeSlot(stickyHeader, stickyHeaderText);
   const jumpToLatestNode = overlay ? null : renderChromeSlot(jumpToLatest, jumpToLatestText);
   const effectiveTopRows = Math.max(0, top ? topRows : 0);
   const effectiveViewportHeight = Math.max(0, viewportHeight - stickyHeaderRows - effectiveTopRows);
 
-  return (
-    <Box flexDirection="column" width={width} flexGrow={1} flexShrink={0}>
-      {top ? (
-        <Box flexDirection="column" flexShrink={0}>
-          {top}
-        </Box>
-      ) : null}
+  const mainColumn = (
+    <Box flexDirection="column" width={mainWidth} flexGrow={1} flexShrink={1} overflowY="hidden">
       <Box flexDirection="column" flexGrow={1} overflowY="hidden">
         <ScrollBox
-          width={width}
+          width={mainWidth}
           flexGrow={1}
           flexShrink={1}
           paddingTop={stickyHeaderRows}
@@ -120,6 +124,26 @@ export const FullscreenLayout: React.FC<FullscreenLayoutProps> = ({
       <Box flexDirection="column" flexShrink={0}>
         {bottom}
       </Box>
+    </Box>
+  );
+
+  return (
+    <Box flexDirection="column" width={width} flexGrow={1} flexShrink={0}>
+      {top ? (
+        <Box flexDirection="column" flexShrink={0}>
+          {top}
+        </Box>
+      ) : null}
+      {right ? (
+        <Box flexDirection="row" width={width} flexGrow={1} overflowY="hidden">
+          {mainColumn}
+          <Box flexDirection="column" width={activeRightWidth || undefined} flexShrink={0} overflowY="hidden">
+            {right}
+          </Box>
+        </Box>
+      ) : (
+        mainColumn
+      )}
     </Box>
   );
 };

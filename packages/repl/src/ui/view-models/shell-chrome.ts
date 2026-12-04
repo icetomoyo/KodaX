@@ -192,6 +192,9 @@ export function buildHintKeys(options: {
   selectedHasDiff?: boolean;
   selectedCanFork?: boolean;
   selectedCanRewind?: boolean;
+  /** Task-panel-focus affordances for the currently selected item (FEATURE_324 U12). */
+  panelSelectedOpenable?: boolean;
+  panelSelectedStoppable?: boolean;
 }): HintKey[] {
   if (options.interaction) {
     return [...INTERACTION_HINTS[options.interaction]];
@@ -199,13 +202,13 @@ export function buildHintKeys(options: {
   if (options.focusRegion === "transcript") {
     const hints: HintKey[] = [{ key: "↑↓", label: "select" }];
     if (options.selectedHasDiff && options.selectedExpanded) {
-      hints.push({ key: "Enter", label: "full diff" });
+      hints.push({ key: "Enter", label: "diff" });
       if (options.selectedExpandable) hints.push({ key: "Space", label: "collapse" });
     } else if (options.selectedExpandable) {
       hints.push({ key: "Enter", label: options.selectedExpanded ? "collapse" : "expand" });
       if (options.selectedHasDiff) hints.push({ key: "d", label: "diff" });
     } else if (options.selectedHasDiff) {
-      hints.push({ key: "Enter", label: "full diff" });
+      hints.push({ key: "Enter", label: "diff" });
     }
     hints.push({ key: "c", label: "copy" });
     if (options.selectedCanFork) hints.push({ key: "f", label: "fork" });
@@ -214,11 +217,16 @@ export function buildHintKeys(options: {
     return hints;
   }
   if (options.focusRegion === "panel") {
-    return [
-      { key: "↑↓", label: "select" },
-      { key: "Enter", label: "open" },
-      { key: "Esc", label: "input" },
-    ];
+    const hints: HintKey[] = [{ key: "↑↓", label: "select" }];
+    if (options.panelSelectedOpenable !== false) {
+      hints.push({ key: "Enter", label: "open" });
+    }
+    if (options.panelSelectedStoppable) {
+      hints.push({ key: "x", label: "stop" });
+    }
+    hints.push({ key: "n", label: "new" });
+    hints.push({ key: "Esc", label: "input" });
+    return hints;
   }
   const addBound = (target: HintKey[], id: HintShortcutId, label: string): void => {
     const resolved = options.binding(id);

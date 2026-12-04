@@ -25,7 +25,11 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const artifacts = await mkdtemp(path.join(os.tmpdir(), 'kodax-tui-capture-'));
 const COLS = 120;
 const ROWS = 36;
-const PASSES = [{ name: 'fullscreen', env: {} }, { name: 'inline', env: { KODAX_FULLSCREEN: '0' } }];
+const PASSES = [
+  { name: 'fullscreen', cols: 120, env: {} },
+  { name: 'narrow', cols: 96, env: {} },
+  { name: 'inline', cols: 120, env: { KODAX_FULLSCREEN: '0' } },
+];
 const PROMPT = '做一个俯视角坦克对战小游戏：砖墙能打掉、保护基地、3 关，用 Vitest 测碰撞和计分';
 const FINAL_ANSWER = '做好了，游戏在 `~/x/tank`，dev server: http://localhost:5173\n\n**玩法**\n\n'
   + '- 方向键移动，空格射击；砖墙可以打掉，钢墙打不掉\n- 守住底部基地，敌人分 3 波出现，共 3 关\n\n**验证**\n\n'
@@ -168,14 +172,15 @@ function cellHtml(cell) {
 }
 
 function openTerminal(pass, workspace) {
-  const terminal = new Terminal({ cols: COLS, rows: ROWS, scrollback: 5000, allowProposedApi: true });
+  const cols = pass.cols ?? COLS;
+  const terminal = new Terminal({ cols, rows: ROWS, scrollback: 5000, allowProposedApi: true });
   terminal.loadAddon(new Unicode11Addon());
   terminal.unicode.activeVersion = '11';
   const inherited = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => !['NO_COLOR', 'KODAX_FULLSCREEN'].includes(name.toUpperCase())));
   const child = pty.spawn(process.execPath, [path.join(repo, 'scripts', 'kodax-bin.cjs'),
     '--provider', 'acceptance-local', '--model', 'deepseek-flash', '--effort', 'off'], {
-    name: 'xterm-256color', cols: COLS, rows: ROWS, cwd: workspace.work,
+    name: 'xterm-256color', cols, rows: ROWS, cwd: workspace.work,
     env: { ...inherited, ...pass.env, HOME: workspace.home, USERPROFILE: workspace.home,
       KODAX_HOME: path.join(workspace.home, '.kodax'), KODAX_ACCEPTANCE_KEY: 'local-fixture-only', KODAX_TRACING: '0',
       TERM: 'xterm-256color', COLORTERM: 'truecolor', CI: 'false', FORCE_COLOR: '3' },
@@ -197,7 +202,7 @@ function openTerminal(pass, workspace) {
       const cell = terminal.buffer.active.getNullCell();
       const lines = rows().map(line => {
         let html = '';
-        for (let x = 0; x < COLS; x += 1) {
+        for (let x = 0; x < cols; x += 1) {
           line?.getCell(x, cell);
           if (line && cell.getWidth() !== 0) html += cellHtml(cell);
         }
@@ -306,8 +311,21 @@ async function runScript(pass, terminal, provider, workspace, htmlFiles) {
       await stage('diff');
       await terminal.type('\x1b');
       await waitFor('returned from diff to transcript', () => /Esc:input/.test(terminal.screen()));
+      // Tab from transcript moves focus into the right Task Panel (FEATURE_324 U12).
+      await terminal.type('\t');
+      await waitFor('task panel focused', () => /n:new/.test(terminal.screen()));
+      await stage('panel');
       await terminal.type('\x1b');
       await waitFor('composer focus restored', () => /Enter:send/.test(terminal.screen()));
+    } else if (pass.name === 'narrow') {
+      await waitFor('narrow top bar task summary', () => /Tasks 0\/3/.test(terminal.screen()));
+      await terminal.type('/tasks');
+      await terminal.type('\r');
+      await terminal.type('\r');
+      await waitFor('tasks overlay open', () => /◆ Tasks & Background/.test(terminal.screen()));
+      await stage('tasks');
+      await terminal.type('\x1b');
+      await waitFor('returned from tasks overlay', () => /Enter:send/.test(terminal.screen()));
     }
   } finally {
     host.observation.close();

@@ -122,7 +122,17 @@ const Run = z.object({
   waiting: RunWaiting.optional(),
 });
 
-const BackgroundShell = z.object({ id: z.string(), command: z.string(), startedAt: z.int(), monitor: z.literal(true).optional() });
+const BackgroundShell = z.object({
+  id: z.string(),
+  command: z.string(),
+  startedAt: z.int(),
+  /** Lifecycle status; absent in older snapshots reads as `running`. */
+  status: z.enum(['running', 'done', 'failed', 'stopped']).optional(),
+  exitCode: z.int().optional(),
+  /** Epoch milliseconds when the command ended; absent while running. */
+  endedAt: z.int().optional(),
+  monitor: z.literal(true).optional(),
+});
 
 const QueuedInput = z.object({
   id: z.string(),

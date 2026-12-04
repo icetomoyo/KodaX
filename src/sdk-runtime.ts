@@ -15818,7 +15818,7 @@ async function createRuntimeRunService(deps: {
       }
     },
     backgroundShells: backgroundShellsOf,
-    runningBackgroundShells: () => [...backgroundShells.values()].reduce((count, shells) => count + shells.list().length, 0),
+    runningBackgroundShells: () => [...backgroundShells.values()].reduce((count, shells) => count + shells.listRunning().length, 0),
 
     /**
      * A Run that holds a goal binding folds the tokens in at its next step or
@@ -17188,10 +17188,17 @@ function managedContextRetentionFor(sessionManager: SessionManager, sessionId: s
   return slot;
 }
 
-/** The view's list of running background commands; absent when none runs. */
+/** The view's list of background commands (running first, up to 50 finished); absent when none exist. */
 function backgroundShellsView(shells: readonly BackgroundShell[]): Pick<ClientSessionView, 'backgroundShells'> {
-  return shells.length === 0 ? {} : { backgroundShells: shells.map(({ id, command, outputFile, startedAt, monitor }) => ({
-    id, command, outputFile, startedAt, ...(monitor ? { monitor } : {}),
+  return shells.length === 0 ? {} : { backgroundShells: shells.map(({ id, command, outputFile, startedAt, status, exitCode, endedAt, monitor }) => ({
+    id,
+    command,
+    outputFile,
+    startedAt,
+    ...(status !== undefined ? { status } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
+    ...(endedAt !== undefined ? { endedAt } : {}),
+    ...(monitor ? { monitor } : {}),
   })) };
 }
 

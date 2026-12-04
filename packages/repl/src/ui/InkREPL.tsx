@@ -100,6 +100,17 @@ import {
   loadCurrentVersionChangelog,
   type ChangelogSection,
 } from "./components/changelog-viewer.js";
+import { TaskPanel, TaskPanelOverlay } from "./components/TaskPanel.js";
+import { ShellOutputOverlay } from "./components/ShellOutputOverlay.js";
+import {
+  TASK_PANEL_WIDTH,
+  buildTaskPanelModel,
+  readShellOutputPreview,
+  shouldShowRightTaskPanel,
+  type ShellOutputPreview,
+  type TaskPanelRow,
+  type TaskPanelShellRow,
+} from "./components/task-panel-model.js";
 import { QueuedCommandsSurface } from "./components/QueuedCommandsSurface.js";
 import { NotificationsSurface } from "./components/NotificationsSurface.js";
 import { StashNotice } from "./components/StashNotice.js";
@@ -643,6 +654,7 @@ import {
   withPendingClientEcho,
   type ClientPlaneDialogSurface,
   type ClientRoundOutcome,
+  type ClientTaskAgent,
   type ClientViewItemMemo,
   type InkClientPlane,
   type PendingClientEcho,
@@ -3513,17 +3525,32 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const [uiRequest, setUiRequest] = useState<DialogSurfaceInputState | null>(null);
   const [diffViewerDocument, setDiffViewerDocument] = useState<DiffViewerDocument | null>(null);
   const [changelogSection, setChangelogSection] = useState<ChangelogSection | null>(null);
+  const [taskAgents, setTaskAgents] = useState<readonly ClientTaskAgent[]>([]);
+  const [panelSelectedIndex, setPanelSelectedIndex] = useState(0);
+  const [taskOverlayOpen, setTaskOverlayOpen] = useState(false);
+  const [shellOutputViewer, setShellOutputViewer] = useState<{
+    shell: TaskPanelShellRow;
+    preview: ShellOutputPreview;
+    scrollOffset: number;
+  } | null>(null);
   const [dismissedSuggestionRunId, setDismissedSuggestionRunId] = useState<string | null>(null);
   useEffect(() => {
     setDismissedSuggestionRunId(null);
+    setTaskAgents([]);
+    setPanelSelectedIndex(0);
+    setTaskOverlayOpen(false);
+    setShellOutputViewer(null);
   }, [context.sessionId]);
   const [welcomeMenuIndex, setWelcomeMenuIndex] = useState<number | null>(null);
   const [lastRunErrored, setLastRunErrored] = useState(false);
   const terminalSignals = useTerminalSignals();
   const isDiffViewerOpen = diffViewerDocument !== null;
   const isChangelogOpen = changelogSection !== null;
+  const isTaskOverlayOpen = taskOverlayOpen;
+  const isShellOutputOpen = shellOutputViewer !== null;
+  const isPanelOverlayOpen = isTaskOverlayOpen || isShellOutputOpen;
   const diffViewerOpenRef = useRef(false);
-  diffViewerOpenRef.current = isDiffViewerOpen || isChangelogOpen;
+  diffViewerOpenRef.current = isDiffViewerOpen || isChangelogOpen || isPanelOverlayOpen;
   const uiResolveRef = useRef<((value: string | undefined) => void) | null>(null);
   // Fix: keep a synchronously-updated ref so the useKeypress handler always
   // reads the latest uiRequest (the registered handler captures a stale closure).
@@ -3590,6 +3617,52 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const useManagedMouseClicks = surfaceInteractionPolicy.usesManagedMouseClicks;
   const useManagedMouseWheel = surfaceInteractionPolicy.usesManagedMouseWheel;
   const useManagedSelection = surfaceInteractionPolicy.usesManagedSelection;
+  // Refresh child subagents from Host actor.tree for the Task Panel (FEATURE_324 U12).
+  useEffect(() => {
+    const listAgents = options.clientPlane?.listTaskAgents;
+    if (!listAgents) return;
+    let cancelled = false;
+    void listAgents(context.sessionId)
+      .then((agents) => {
+        if (!cancelled) setTaskAgents(agents);
+      })
+      .catch(() => {
+        // Ignore transient disconnect while reconnecting to Host.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    options.clientPlane,
+    context.sessionId,
+    clientView?.items.length,
+    clientView?.runs.length,
+    isLoading,
+    taskOverlayOpen,
+  ]);
+  const taskPanelModel = useMemo(
+    () => buildTaskPanelModel({
+      todos: todoItems,
+      agents: taskAgents,
+      backgroundShells: clientView?.backgroundShells ?? [],
+    }),
+    [todoItems, taskAgents, clientView?.backgroundShells],
+  );
+  useEffect(() => {
+    setPanelSelectedIndex((prev) => {
+      if (taskPanelModel.rows.length === 0) return 0;
+      return Math.min(prev, taskPanelModel.rows.length - 1);
+    });
+  }, [taskPanelModel.rows.length]);
+  const showTaskPanel = !isTranscriptMode && shouldShowRightTaskPanel({
+    isFullscreenViewport: fullscreenPolicy.enabled && useRendererViewportShell,
+    isWelcomeScreen: false,
+    terminalWidth,
+    hasItems: taskPanelModel.hasItems,
+  });
+  const mainPaneWidth = showTaskPanel
+    ? Math.max(40, terminalWidth - TASK_PANEL_WIDTH)
+    : terminalWidth;
   const transcriptOwnsViewport = shouldOwnTranscriptViewport(
     fullscreenPolicy,
     transcriptDisplayState.surface,
@@ -3981,19 +4054,19 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const promptStaticPortion = useMemo(
     () => buildTranscriptStaticPortion({
       items: effectivePromptDisplayItems,
-      viewportWidth: terminalWidth,
+      viewportWidth: mainPaneWidth,
       maxLines: transcriptMaxLines,
       showDetailedTools: false,
       showAllContent: false,
       windowed: transcriptOwnsViewport,
     }),
-    [effectivePromptDisplayItems, terminalWidth, transcriptMaxLines, transcriptOwnsViewport],
+    [effectivePromptDisplayItems, mainPaneWidth, transcriptMaxLines, transcriptOwnsViewport],
   );
   const promptMainScreenRenderModel = useMemo(
     () => {
       const dynamicPortion = buildTranscriptDynamicPortion({
         activeItems: promptStaticPortion.activeItems,
-        viewportWidth: terminalWidth,
+        viewportWidth: mainPaneWidth,
         isLoading: effectivePromptIsLoading,
         maxLines: transcriptMaxLines,
         isThinking: effectivePromptStreamingState.isThinking,
@@ -4069,7 +4142,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       promptStaticPortion,
       promptExpandedItemKeys,
       fullscreenBannerSection,
-      terminalWidth,
+      mainPaneWidth,
       transcriptMaxLines,
       currentTodoActiveForm,
     ],
@@ -4085,13 +4158,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const transcriptStaticPortion = useMemo(
     () => buildTranscriptStaticPortion({
       items: transcriptDisplayItems,
-      viewportWidth: terminalWidth,
+      viewportWidth: mainPaneWidth,
       maxLines: transcriptMaxLines,
       showDetailedTools: showAllInTranscript,
       showAllContent: showAllInTranscript,
       windowed: false,
     }),
-    [transcriptDisplayItems, terminalWidth, transcriptMaxLines, showAllInTranscript],
+    [transcriptDisplayItems, mainPaneWidth, transcriptMaxLines, showAllInTranscript],
   );
   const transcriptMainScreenRenderModel = useMemo(
     () => {
@@ -4101,7 +4174,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
       const dynamicPortion = buildTranscriptDynamicPortion({
         activeItems: transcriptStaticPortion.activeItems,
-        viewportWidth: terminalWidth,
+        viewportWidth: mainPaneWidth,
         isLoading: transcriptDisplayIsLoading,
         maxLines: transcriptMaxLines,
         isThinking: transcriptStreamingState.isThinking,
@@ -4154,7 +4227,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       managedTaskStatus?.harnessProfile,
       managedTaskStatus?.maxRounds,
       managedTaskStatus?.phase,
-      terminalWidth,
+      mainPaneWidth,
       transcriptDisplayIsLoading,
       transcriptMaxLines,
       transcriptStaticPortion,
@@ -4194,7 +4267,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       return prependTranscriptSection(
         buildTranscriptRenderModel({
           items: currentSurfaceItems,
-          viewportWidth: terminalWidth,
+          viewportWidth: mainPaneWidth,
           isLoading: currentSurfaceIsLoading,
           maxLines: transcriptMaxLines,
           isThinking: currentSurfaceStreamingState.isThinking,
@@ -4262,7 +4335,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       promptMainScreenRenderModel,
       isLoading,
       isTranscriptMode,
-      terminalWidth,
+      mainPaneWidth,
       transcriptMaxLines,
       transcriptOwnsViewport,
       transcriptLiveStatusLines,
@@ -4298,8 +4371,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       .filter((id) => id !== TRANSCRIPT_HIDDEN_DIVIDER_ID),
     [currentSurfaceItems],
   );
-  const isTranscriptFocused = focusRegion === "transcript" && !isTranscriptMode && !hasInteractionSurface && !isHistorySearchActive && !isDiffViewerOpen && !isChangelogOpen;
-  const composerFocused = focusRegion === "composer" && welcomeMenuIndex === null && !hasInteractionSurface && !isHistorySearchActive && !isTranscriptMode && !isDiffViewerOpen && !isChangelogOpen;
+  const isTranscriptFocused = focusRegion === "transcript" && !isTranscriptMode && !hasInteractionSurface && !isHistorySearchActive && !isDiffViewerOpen && !isChangelogOpen && !isPanelOverlayOpen;
+  const isPanelFocused = focusRegion === "panel" && showTaskPanel && !isTranscriptMode && !hasInteractionSurface && !isHistorySearchActive && !isDiffViewerOpen && !isChangelogOpen && !isPanelOverlayOpen;
+  const composerFocused = focusRegion === "composer" && welcomeMenuIndex === null && !hasInteractionSurface && !isHistorySearchActive && !isTranscriptMode && !isDiffViewerOpen && !isChangelogOpen && !isPanelOverlayOpen;
   const transcriptSelectionCapabilities = useMemo(
     () => ({
       ...transcriptDisplayState,
@@ -4628,19 +4702,25 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     : uiRequest
       ? "input"
       : undefined;
+  const selectedPanelRow: TaskPanelRow | undefined = taskPanelModel.rows[panelSelectedIndex];
+  const panelSelectedOpenable = selectedPanelRow?.kind === "shell" || selectedPanelRow?.kind === "agent";
+  const panelSelectedStoppable = (selectedPanelRow?.kind === "shell" && selectedPanelRow.status === "running")
+    || (selectedPanelRow?.kind === "agent" && selectedPanelRow.state === "running");
   const hintKeys = useMemo(
     () => buildHintKeys({
       running: isLoading,
       binding: resolveShortcutBindingLabel,
       interaction: hintInteractionMode,
-      focusRegion: isTranscriptFocused ? "transcript" : focusRegion,
+      focusRegion: isTranscriptFocused ? "transcript" : isPanelFocused ? "panel" : focusRegion,
       steerKey,
-      canFocusTranscript: transcriptOwnsViewport && rendererMode === "owned" && selectableTranscriptItemIds.length > 0,
+      canFocusTranscript: transcriptOwnsViewport && rendererMode === "owned" && (selectableTranscriptItemIds.length > 0 || showTaskPanel),
       selectedExpandable: canToggleSelectedTranscriptDetail,
       selectedExpanded: isSelectedTranscriptItemExpanded,
       selectedHasDiff,
       selectedCanFork: !isLoading && Boolean(selectedTranscriptItem),
       selectedCanRewind: !isLoading && Boolean(selectedTranscriptItem),
+      panelSelectedOpenable,
+      panelSelectedStoppable,
     }),
     [
       transcriptOwnsViewport,
@@ -4648,13 +4728,17 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       isLoading,
       hintInteractionMode,
       isTranscriptFocused,
+      isPanelFocused,
       focusRegion,
       steerKey,
       selectableTranscriptItemIds.length,
+      showTaskPanel,
       canToggleSelectedTranscriptDetail,
       isSelectedTranscriptItemExpanded,
       selectedHasDiff,
       selectedTranscriptItem,
+      panelSelectedOpenable,
+      panelSelectedStoppable,
     ],
   );
   const helpSections = useMemo(
@@ -4667,7 +4751,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   );
   // The welcome screen stays bare; the chrome appears with the first turn or an active card.
   const shellChromeVisible = effectivePromptDisplayItems.length > 0 || isLoading || hasInteractionSurface;
-  const isWelcomeScreen = fullscreenPolicy.enabled && useRendererViewportShell && !shellChromeVisible && !isTranscriptMode && !isHistorySearchActive && !showHelp && !isDiffViewerOpen && !isChangelogOpen;
+  const isWelcomeScreen = fullscreenPolicy.enabled && useRendererViewportShell && !shellChromeVisible && !isTranscriptMode && !isHistorySearchActive && !showHelp && !isDiffViewerOpen && !isChangelogOpen && !isPanelOverlayOpen;
 
   // Terminal title, OSC 7501 status, and out-of-focus desktop notifications (FEATURE_324 U15).
   const latestClientRun = clientView?.runs.at(-1);
@@ -4856,26 +4940,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     [fullscreenPolicy.enabled, hostActiveRunId, footerActivityViewModel?.kind, isLivePaused, sessionView?.items],
   );
 
-  // v0.7.38 hotfix (2026-05-11) — FEATURE_151 Slice C correction.
-  // Clear `todoItems` when the loading lifecycle transitions
-  // true → false (i.e. the AMA run terminated). Without this, the
-  // next prompt re-enters `isLoading=true` and the gated mount
-  // surfaces the PREVIOUS run's completed list until the new run's
-  // Scout `init()` / LLM `op:'init'` replaces it — a stale-list
-  // flash that defeats the whole point of the on-end clear.
-  //
-  // Scoped strictly to the true→false edge by checking `wasLoadingRef`
-  // — a transient mid-render `isLoading=false` snapshot during initial
-  // mount (before the first prompt) MUST NOT clear (there's nothing
-  // to clear, and we don't want to schedule a stray setState on
-  // every render).
-  const wasLoadingRef = useRef(false);
-  useEffect(() => {
-    if (wasLoadingRef.current && !isLoading) {
-      setTodoItems((items) => (items.length > 0 ? [] : items));
-    }
-    wasLoadingRef.current = isLoading;
-  }, [isLoading]);
+  // FEATURE_324 U12: todos are retained after a Run finishes so the right Task Panel
+  // and narrow/inline summaries remain readable until the session clears or a new plan overwrites them.
 
   // v0.7.42 layout bugfix — budget must see the same row count as the
   // `QueuedCommandsSurface` renders (N items + 1 hint row). Passing the
@@ -4990,9 +5056,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const workflowFooterRows = workflowLiveViewModel.shouldRender
     ? measureWorkflowRunSurfaceRows(workflowLiveViewModel)
     : 0;
-  const todoFooterRows = isLoading && todoPlanViewModel.shouldRender
-    ? todoPlanViewModel.rows.length
-    : 0;
+  const showInlineTaskSummary = !showTopBar && !showTaskPanel && taskPanelModel.hasItems;
+  const todoFooterRows = showTaskPanel
+    ? 0
+    : isLoading && todoPlanViewModel.shouldRender
+      ? todoPlanViewModel.rows.length
+      : showInlineTaskSummary
+        ? 1
+        : 0;
   const childActivityFooterRows = shouldRenderChildActivitySurface
     ? measureChildActivitySurfaceRows(childActivityViewModel)
     : 0;
@@ -5001,7 +5072,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     // the viewport always receives a stable number of visible rows.
     () => calculateViewportBudget({
       terminalRows: budgetedTerminalRows,
-      terminalWidth,
+      terminalWidth: mainPaneWidth,
       windowedTranscript: useRendererViewportShell,
       inputText: footerBudgetInputText,
       footerHeaderText: footerHeaderSummary,
@@ -5053,7 +5124,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     }),
     [
       budgetedTerminalRows,
-      terminalWidth,
+      mainPaneWidth,
       footerBudgetInputText,
       footerHeaderSummary,
       footerActivityText,
@@ -5179,14 +5250,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     () => (
       <PromptSuggestionsSurface
         reserveSpace={suggestionsReservedForLayout}
-        width={terminalWidth}
+        width={mainPaneWidth}
         hidden={isTranscriptMode}
         mode="inline"
       />
     ),
     [
       suggestionsReservedForLayout,
-      terminalWidth,
+      mainPaneWidth,
       isTranscriptMode,
       useOverlaySurface,
     ],
@@ -5205,16 +5276,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     : transcriptScrollHeight;
   const effectiveTranscriptScrollHeight = effectiveTranscriptBaseScrollHeight;
   const promptBrowseAnchorRef = useRef(promptBrowse.display?.anchor);
-  const previousPromptLayoutRef = useRef({ width: terminalWidth, rows: activeTranscriptRenderModel?.rows,
+  const previousPromptLayoutRef = useRef({ width: mainPaneWidth, rows: activeTranscriptRenderModel?.rows,
     items: effectivePromptDisplayItems, viewportRows: viewportBudget.messageRows });
   useLayoutEffect(() => {
     const previous = previousPromptLayoutRef.current;
-    previousPromptLayoutRef.current = { width: terminalWidth, rows: activeTranscriptRenderModel?.rows,
+    previousPromptLayoutRef.current = { width: mainPaneWidth, rows: activeTranscriptRenderModel?.rows,
       items: effectivePromptDisplayItems, viewportRows: viewportBudget.messageRows };
     if (!promptBrowse.display || !activeTranscriptRenderModel) return;
     const incoming = promptBrowse.display.anchor;
     const anchor = incoming !== promptBrowseAnchorRef.current ? incoming
-      : previous.rows && (previous.width !== terminalWidth || previous.viewportRows !== viewportBudget.messageRows)
+      : previous.rows && (previous.width !== mainPaneWidth || previous.viewportRows !== viewportBudget.messageRows)
         ? capturePromptBrowseAnchor(previous.items, previous.rows,
           Math.max(0, previous.rows.length - previous.viewportRows - historyScrollOffset)) : undefined;
     if (!anchor) return;
@@ -5223,7 +5294,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     if (top !== undefined) scrollTranscriptTo(Math.max(0,
       activeTranscriptRenderModel.rows.length - viewportBudget.messageRows - top));
   }, [promptBrowse.display, activeTranscriptRenderModel, effectivePromptDisplayItems,
-    viewportBudget.messageRows, terminalWidth, historyScrollOffset, scrollTranscriptTo]);
+    viewportBudget.messageRows, mainPaneWidth, historyScrollOffset, scrollTranscriptTo]);
 
   const scrollSurfaceBy = useCallback((delta: number) => {
     if (isTranscriptMode || !transcriptOwnsViewport || rendererMode !== 'owned' || !options.clientPlane) {
@@ -5262,11 +5333,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     resolveTranscriptOwnedWindowGeometry({
       window,
       stickyHeader: transcriptChrome.stickyHeader,
-      width: terminalWidth,
+      width: mainPaneWidth,
       topChromeRows: 0,
     })
   ), [
-    terminalWidth,
+    mainPaneWidth,
     transcriptChrome.stickyHeader,
   ]);
   const rebuildTranscriptScreenBuffer = useCallback((
@@ -5453,7 +5524,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     if (isTranscriptItemVisible({
       items: currentSurfaceItems,
       renderModel: activeTranscriptRenderModel,
-      terminalWidth,
+      terminalWidth: mainPaneWidth,
       transcriptMaxLines,
       viewportRows: resolveTranscriptContentViewportRows(),
       itemId,
@@ -5466,7 +5537,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     const nextOffset = resolveTranscriptSelectionOffset({
       items: currentSurfaceItems,
       renderModel: activeTranscriptRenderModel,
-      terminalWidth,
+      terminalWidth: mainPaneWidth,
       transcriptMaxLines,
       viewportRows: resolveTranscriptContentViewportRows(),
       itemId,
@@ -5476,7 +5547,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     scrollTranscriptTo(nextOffset);
   }, [
     currentSurfaceItems,
-    terminalWidth,
+    mainPaneWidth,
     transcriptMaxLines,
     activeTranscriptRenderModel,
     expandedTranscriptItemIds,
@@ -5761,7 +5832,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         items: currentSurfaceItems,
         selectedItemId: selectedTranscriptItemId,
         renderModel: activeTranscriptRenderModel,
-        terminalWidth,
+        terminalWidth: mainPaneWidth,
         transcriptMaxLines,
         viewportRows: resolveTranscriptContentViewportRows(),
         scrollOffset: historyScrollOffset,
@@ -5786,7 +5857,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     isTranscriptMode,
     selectedTranscriptItemId,
     activeTranscriptRenderModel,
-    terminalWidth,
+    mainPaneWidth,
     transcriptMaxLines,
     uiRequest,
     resolveTranscriptContentViewportRows,
@@ -6780,18 +6851,54 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       setFocusRegion("composer");
       return;
     }
-    setFocusRegion((prev) => reconcileFocusRegion(prev, { transcript: hasSelectableTranscript, panel: false }));
-  }, [hasInteractionSurface, isTranscriptMode, isHistorySearchActive, hasSelectableTranscript]);
+    setFocusRegion((prev) => reconcileFocusRegion(prev, { transcript: hasSelectableTranscript, panel: showTaskPanel }));
+  }, [hasInteractionSurface, isTranscriptMode, isHistorySearchActive, hasSelectableTranscript, showTaskPanel]);
 
   // Ref for slash-command dispatch from shortcuts and transcript focus actions.
   const triggerSlashActionRef = useRef<(commandText: string) => void>(() => undefined);
 
+  const openTaskPanelRow = useCallback((row: TaskPanelRow | undefined) => {
+    if (!row) return;
+    if (row.kind === "shell") {
+      const preview = readShellOutputPreview(row.outputFile);
+      const bodyRows = Math.max(4, terminalRows - 6);
+      const initialOffset = preview.exists ? Math.max(0, preview.lines.length - bodyRows) : 0;
+      setShellOutputViewer({ shell: row, preview, scrollOffset: initialOffset });
+      return;
+    }
+    if (row.kind === "agent") {
+      // Subagent transcript viewer lands in FEATURE_324 U13.
+      return;
+    }
+  }, [terminalRows]);
+
+  const stopTaskPanelRow = useCallback((row: TaskPanelRow | undefined) => {
+    if (!row) return;
+    const stopBackground = options.clientPlane?.stopBackground;
+    if (!stopBackground) return;
+    if (row.kind === "shell" && row.status === "running") {
+      void stopBackground(context.sessionId, {
+        id: row.id,
+        kind: row.monitor ? "monitor" : "shell",
+        label: row.command,
+        outputFile: row.outputFile,
+      }).catch(() => undefined);
+    } else if (row.kind === "agent" && row.state === "running") {
+      void stopBackground(context.sessionId, {
+        id: row.path,
+        kind: "agent",
+        label: row.taskName,
+        turnId: row.turnId,
+      }).catch(() => undefined);
+    }
+  }, [options.clientPlane, context.sessionId]);
+
   // Move focus out of the composer on Tab (only when autocomplete did not consume Tab).
   useKeypress(
     (key) => {
-      if (sideFocused.current || !composerFocused || !hasSelectableTranscript) return false;
+      if (sideFocused.current || !composerFocused || (!hasSelectableTranscript && !showTaskPanel)) return false;
       if (key.name !== "tab" || key.shift || key.ctrl || key.meta) return false;
-      const next = cycleFocusRegion("composer", { transcript: hasSelectableTranscript, panel: false }, "next");
+      const next = cycleFocusRegion("composer", { transcript: hasSelectableTranscript, panel: showTaskPanel }, "next");
       if (next === "composer") return false;
       setFocusRegion(next);
       if (next === "transcript") {
@@ -6803,7 +6910,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       return true;
     },
     {
-      isActive: composerFocused && hasSelectableTranscript,
+      isActive: composerFocused && (hasSelectableTranscript || showTaskPanel),
       priority: KeypressHandlerPriority.Normal,
     },
   );
@@ -6830,9 +6937,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
           return true;
         case "cycle-focus": {
-          const next = cycleFocusRegion("transcript", { transcript: hasSelectableTranscript, panel: false }, action.direction);
+          const next = cycleFocusRegion("transcript", { transcript: hasSelectableTranscript, panel: showTaskPanel }, action.direction);
           setFocusRegion(next);
-          if (next === "composer") {
+          if (next === "composer" || next === "panel") {
             setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
           }
           return true;
@@ -6879,6 +6986,133 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     {
       isActive: isTranscriptFocused,
       priority: KeypressHandlerPriority.High,
+    },
+  );
+
+  // Task-panel-focus keyboard actions (FEATURE_324 U12).
+  useKeypress(
+    (key) => {
+      if (sideFocused.current || !isPanelFocused) return false;
+      if (key.name === "escape") {
+        setFocusRegion("composer");
+        return true;
+      }
+      if (key.name === "tab" && !key.ctrl && !key.meta) {
+        const next = cycleFocusRegion("panel", { transcript: hasSelectableTranscript, panel: showTaskPanel }, key.shift ? "prev" : "next");
+        setFocusRegion(next);
+        if (next === "transcript") {
+          const lastId = selectableTranscriptItemIds.at(-1);
+          if (lastId) setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, lastId));
+        }
+        return true;
+      }
+      if (key.name === "up" || key.sequence === "k") {
+        setPanelSelectedIndex((prev) => Math.max(0, prev - 1));
+        return true;
+      }
+      if (key.name === "down" || key.sequence === "j") {
+        setPanelSelectedIndex((prev) => Math.min(Math.max(0, taskPanelModel.rows.length - 1), prev + 1));
+        return true;
+      }
+      if (key.name === "return" || key.name === "enter") {
+        openTaskPanelRow(taskPanelModel.rows[panelSelectedIndex]);
+        return true;
+      }
+      if (key.sequence === "x" && !key.ctrl && !key.meta) {
+        stopTaskPanelRow(taskPanelModel.rows[panelSelectedIndex]);
+        return true;
+      }
+      if (key.sequence === "n" && !key.ctrl && !key.meta) {
+        setFocusRegion("composer");
+        triggerSlashActionRef.current("/new");
+        return true;
+      }
+      return false;
+    },
+    {
+      isActive: isPanelFocused,
+      priority: KeypressHandlerPriority.High,
+    },
+  );
+
+  // Task-panel overlay keyboard handler (/tasks on narrow/inline terminals).
+  useKeypress(
+    (key) => {
+      if (sideFocused.current || !isTaskOverlayOpen || isShellOutputOpen) return false;
+      if (key.name === "escape" || key.sequence === "q") {
+        setTaskOverlayOpen(false);
+        return true;
+      }
+      if (key.name === "up" || key.sequence === "k") {
+        setPanelSelectedIndex((prev) => Math.max(0, prev - 1));
+        return true;
+      }
+      if (key.name === "down" || key.sequence === "j") {
+        setPanelSelectedIndex((prev) => Math.min(Math.max(0, taskPanelModel.rows.length - 1), prev + 1));
+        return true;
+      }
+      if (key.name === "return" || key.name === "enter") {
+        openTaskPanelRow(taskPanelModel.rows[panelSelectedIndex]);
+        return true;
+      }
+      if (key.sequence === "x" && !key.ctrl && !key.meta) {
+        stopTaskPanelRow(taskPanelModel.rows[panelSelectedIndex]);
+        return true;
+      }
+      return true;
+    },
+    {
+      isActive: isTaskOverlayOpen && !isShellOutputOpen,
+      priority: KeypressHandlerPriority.Critical,
+    },
+  );
+
+  // Background shell output overlay keyboard handler.
+  useKeypress(
+    (key) => {
+      if (sideFocused.current || !shellOutputViewer) return false;
+      const bodyRows = Math.max(4, terminalRows - 6);
+      const maxOffset = shellOutputViewer.preview.exists
+        ? Math.max(0, shellOutputViewer.preview.lines.length - bodyRows)
+        : 0;
+      if (key.name === "escape" || key.sequence === "q") {
+        setShellOutputViewer(null);
+        return true;
+      }
+      if (key.name === "up" || key.sequence === "k") {
+        setShellOutputViewer((prev) => prev ? { ...prev, scrollOffset: Math.max(0, prev.scrollOffset - 1) } : null);
+        return true;
+      }
+      if (key.name === "down" || key.sequence === "j") {
+        setShellOutputViewer((prev) => prev ? { ...prev, scrollOffset: Math.min(maxOffset, prev.scrollOffset + 1) } : null);
+        return true;
+      }
+      if (key.name === "pageup") {
+        setShellOutputViewer((prev) => prev ? { ...prev, scrollOffset: Math.max(0, prev.scrollOffset - bodyRows) } : null);
+        return true;
+      }
+      if (key.name === "pagedown") {
+        setShellOutputViewer((prev) => prev ? { ...prev, scrollOffset: Math.min(maxOffset, prev.scrollOffset + bodyRows) } : null);
+        return true;
+      }
+      if (key.sequence === "r" && !key.ctrl && !key.meta) {
+        setShellOutputViewer((prev) => {
+          if (!prev) return null;
+          const refreshed = readShellOutputPreview(prev.shell.outputFile);
+          const nextMax = refreshed.exists ? Math.max(0, refreshed.lines.length - bodyRows) : 0;
+          return { ...prev, preview: refreshed, scrollOffset: nextMax };
+        });
+        return true;
+      }
+      if (key.sequence === "x" && !key.ctrl && !key.meta && shellOutputViewer.shell.status === "running") {
+        stopTaskPanelRow(shellOutputViewer.shell);
+        return true;
+      }
+      return true;
+    },
+    {
+      isActive: isShellOutputOpen,
+      priority: KeypressHandlerPriority.Critical,
     },
   );
 
@@ -9901,6 +10135,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         setSubmitCounter((n) => n + 1);
         return;
       }
+      if (/^\/tasks(?:\s|$)/i.test(fullText.trim())) {
+        setTaskOverlayOpen(true);
+        setInputText("");
+        setIsInputEmpty(true);
+        setSubmitCounter((n) => n + 1);
+        return;
+      }
       const sideCommandInput = sideCommand(fullText);
       if (sideCommandInput?.end && replAlive) {
         const reason = await endSide();
@@ -11567,11 +11808,23 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       <WorkflowRunSurface viewModel={workflowLiveViewModel} />
     </Box>
   ) : undefined;
-  const todoFooterSurface = (isLoading && todoPlanViewModel.shouldRender) ? (
-    <Box paddingX={1}>
-      <TodoListSurface viewModel={todoPlanViewModel} />
-    </Box>
-  ) : undefined;
+  const todoFooterSurface = showTaskPanel
+    ? undefined
+    : (isLoading && todoPlanViewModel.shouldRender)
+      ? (
+        <Box paddingX={1}>
+          <TodoListSurface viewModel={todoPlanViewModel} />
+        </Box>
+      )
+      : showInlineTaskSummary
+        ? (
+          <Box paddingX={1}>
+            <Text color={theme.colors.dim} wrap="truncate">
+              ◆ {taskPanelModel.summaryText} · /tasks
+            </Text>
+          </Box>
+        )
+        : undefined;
   const childActivityFooterSurface = shouldRenderChildActivitySurface ? (
     <Box paddingX={1}>
       <ChildActivitySurface viewModel={childActivityViewModel} />
@@ -11685,6 +11938,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           })}
           focus={composerFocused}
           canSteer={isLoading}
+          width={mainPaneWidth}
           cwd={process.cwd()}
           gitRoot={options.context?.gitRoot || context.gitRoot}
           onInputChange={handleInputChange}
@@ -11747,7 +12001,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       items={effectivePromptDisplayItems}
       isLoading={effectivePromptIsLoading}
       viewportRows={viewportBudget.messageRows}
-      viewportWidth={terminalWidth}
+      viewportWidth={mainPaneWidth}
       scrollOffset={historyScrollOffset}
       windowed={Boolean(options?.rendererWindow)}
       rendererWindow={options?.rendererWindow}
@@ -11770,7 +12024,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     inlineLedgerBoundedModel,
     isTranscriptFocused,
     selectedTranscriptItemId,
-    terminalWidth,
+    mainPaneWidth,
     transcriptMaxLines,
     promptTextSelection?.rowRanges,
     viewportBudget.messageRows,
@@ -11811,7 +12065,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       lastLiveActivityLabel={transcriptStreamingState.lastLiveActivityLabel}
       liveStatusLines={transcriptLiveStatusLines}
       viewportRows={viewportBudget.messageRows}
-      viewportWidth={terminalWidth}
+      viewportWidth={mainPaneWidth}
       scrollOffset={historyScrollOffset}
       windowed={Boolean(options?.windowed)}
       animateSpinners={Boolean(options?.rendererWindow) && transcriptAnimateSpinners}
@@ -11849,7 +12103,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     transcriptChrome.browseHintText,
     selectedTranscriptItemId,
     transcriptSelectionState,
-    terminalWidth,
+    mainPaneWidth,
     transcriptAnimateSpinners,
     transcriptDisplayItems,
     transcriptMaxLines,
@@ -11889,6 +12143,21 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       parentNeedsInput={Boolean(hasInteractionSurface || clientView?.interactions.length)}
       draft={sideDrafts.current.get(sideFocus.id) ?? ''}
       saveDraft={value => sideDrafts.current.set(sideFocus.id, value)} close={closeSide} />
+  ) : shellOutputViewer ? (
+    <ShellOutputOverlay
+      shell={shellOutputViewer.shell}
+      preview={shellOutputViewer.preview}
+      scrollOffset={shellOutputViewer.scrollOffset}
+      width={terminalWidth}
+      height={terminalRows}
+    />
+  ) : taskOverlayOpen ? (
+    <TaskPanelOverlay
+      model={taskPanelModel}
+      selectedIndex={panelSelectedIndex}
+      width={terminalWidth}
+      height={terminalRows}
+    />
   ) : diffViewerDocument ? (
     <DiffViewerOverlay
       document={diffViewerDocument}
@@ -11933,8 +12202,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         }}
         onToggleTranscriptMode={toggleTranscriptMode}
         onOpenTranscriptSearch={openHistorySearchSurface}
-        canOpenTranscriptSearch={isTranscriptMode && !hasInteractionSurface && !isDiffViewerOpen && !isChangelogOpen}
-        isInteractiveDialogActive={hasInteractionSurface || isDiffViewerOpen || isChangelogOpen}
+        canOpenTranscriptSearch={isTranscriptMode && !hasInteractionSurface && !isDiffViewerOpen && !isChangelogOpen && !isPanelOverlayOpen}
+        isInteractiveDialogActive={hasInteractionSurface || isDiffViewerOpen || isChangelogOpen || isPanelOverlayOpen}
         isFocusOutsideComposer={focusRegion !== "composer" || welcomeMenuIndex !== null}
         onToggleSessions={() => {
           setFocusRegion("composer");
@@ -12006,9 +12275,20 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
               title={clientView?.session.title}
               cwd={tildePath(workingDir, homedir())}
               usage={contextUsageView}
+              summary={!showTaskPanel && taskPanelModel.hasItems ? `${taskPanelModel.summaryText} · /tasks` : undefined}
             />
           ) : undefined}
           topRows={showTopBar ? 1 : 0}
+          right={showTaskPanel ? (
+            <TaskPanel
+              model={taskPanelModel}
+              sessionTitle={clientView?.session.title}
+              focused={isPanelFocused}
+              selectedIndex={panelSelectedIndex}
+              width={TASK_PANEL_WIDTH}
+            />
+          ) : undefined}
+          rightWidth={showTaskPanel ? TASK_PANEL_WIDTH : 0}
           stickyHeader={transcriptChrome.stickyHeader}
           jumpToLatest={transcriptChrome.jumpToLatest}
           transcript={!fullscreenPolicy.enabled || !transcriptOwnsViewport ? (

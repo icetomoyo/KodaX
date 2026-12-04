@@ -525,6 +525,16 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
+    // InkREPL intercepts /tasks to open the Task Panel overlay; classic REPL prints a hint.
+    name: 'tasks',
+    category: 'Session',
+    description: 'View current session tasks, subagents, and background commands',
+    usage: '/tasks',
+    handler: async () => {
+      console.log(chalk.dim('\nUse /bg to manage background commands, or run in fullscreen TUI (>=120 cols) for the live task panel.'));
+    },
+  },
+  {
     // InkREPL intercepts /changelog to open the scrollable overlay; classic REPL prints it.
     name: 'changelog',
     category: 'General',

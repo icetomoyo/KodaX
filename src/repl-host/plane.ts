@@ -197,6 +197,35 @@ export function createReplClientPlane(client: KodaXHostClient<'local'>, leases: 
       return items.flatMap(actor => actor.parentPath === undefined || actor.state !== 'running' || actor.currentTurnId === undefined ? []
         : [{ id: actor.path, kind: 'agent' as const, label: actor.taskName, turnId: actor.currentTurnId }]);
     },
+    async listTaskAgents(sessionId) {
+      const { items } = await client.call('actor.tree', { sessionId });
+      const children = items.filter(actor => actor.parentPath !== undefined);
+      const mapped = children.map(actor => {
+        const running = actor.state === 'running';
+        const turnState = actor.latestTurn?.state;
+        const state: 'running' | 'done' | 'failed' | 'stopped' = running
+          ? 'running'
+          : turnState === 'failed'
+            ? 'failed'
+            : turnState === 'interrupted'
+              ? 'stopped'
+              : 'done';
+        return {
+          path: actor.path,
+          taskName: actor.taskName,
+          state,
+          startedAt: actor.createdAt,
+          ...(!running ? { endedAt: actor.updatedAt } : {}),
+          ...(actor.currentTurnId !== undefined ? { turnId: actor.currentTurnId } : {}),
+          ...(actor.latestTurn?.summary ? { summary: actor.latestTurn.summary } : {}),
+        };
+      });
+      return mapped.sort((a, b) => {
+        if (a.state === 'running' && b.state !== 'running') return -1;
+        if (a.state !== 'running' && b.state === 'running') return 1;
+        return b.startedAt - a.startedAt;
+      });
+    },
     async stopBackground(sessionId, item) {
       if (item?.kind === 'agent') {
         if (item.turnId === undefined) return 0;

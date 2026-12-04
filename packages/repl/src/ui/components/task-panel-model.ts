@@ -1,0 +1,170 @@
+/**
+ * Pure view-model for the right Task Panel and narrow/inline Task Overlay (FEATURE_324 U12).
+ */
+import { readFileSync } from "node:fs";
+import type { TodoItem } from "@kodax-ai/coding";
+import type { ClientBackgroundShell } from "@kodax-ai/coding/client-contract";
+import type { ClientTaskAgent } from "../client-plane.js";
+import { formatActivityDuration } from "../view-models/shell-chrome.js";
+
+/** Fixed width of the right task panel in columns (Decision 15). */
+export const TASK_PANEL_WIDTH = 36;
+
+/** Minimum terminal width to show the right task panel beside the main pane (Decision 15). */
+export const TASK_PANEL_MIN_TERMINAL_WIDTH = 120;
+
+export type TaskPanelStatus = "running" | "done" | "failed" | "stopped";
+
+export interface TaskPanelTodoRow {
+  readonly kind: "todo";
+  readonly id: string;
+  readonly subject: string;
+  readonly status: TodoItem["status"];
+  readonly activeForm?: string;
+}
+
+export interface TaskPanelAgentRow {
+  readonly kind: "agent";
+  readonly id: string;
+  readonly path: string;
+  readonly taskName: string;
+  readonly state: TaskPanelStatus;
+  readonly duration: string;
+  readonly turnId?: string;
+  readonly summary?: string;
+}
+
+export interface TaskPanelShellRow {
+  readonly kind: "shell";
+  readonly id: string;
+  readonly command: string;
+  readonly monitor: boolean;
+  readonly status: TaskPanelStatus;
+  readonly duration: string;
+  readonly exitCode?: number;
+  readonly outputFile: string;
+}
+
+export type TaskPanelRow = TaskPanelTodoRow | TaskPanelAgentRow | TaskPanelShellRow;
+
+export interface TaskPanelModel {
+  readonly todos: readonly TaskPanelTodoRow[];
+  readonly agents: readonly TaskPanelAgentRow[];
+  readonly shells: readonly TaskPanelShellRow[];
+  readonly rows: readonly TaskPanelRow[];
+  readonly hasItems: boolean;
+  readonly todoStats?: { readonly completed: number; readonly total: number };
+  readonly runningCount: number;
+  /** Compact 1-line summary for narrow TopBar and inline mode. */
+  readonly summaryText: string;
+}
+
+export function buildTaskPanelModel(input: {
+  readonly todos: readonly TodoItem[];
+  readonly agents: readonly ClientTaskAgent[];
+  readonly backgroundShells: readonly ClientBackgroundShell[];
+  readonly now?: number;
+}): TaskPanelModel {
+  const now = input.now ?? Date.now();
+
+  const todos: TaskPanelTodoRow[] = input.todos.map(item => ({
+    kind: "todo",
+    id: item.id,
+    subject: item.subject,
+    status: item.status,
+    ...(item.activeForm ? { activeForm: item.activeForm } : {}),
+  }));
+
+  const sortedAgents = [...input.agents].sort((a, b) => {
+    if (a.state === "running" && b.state !== "running") return -1;
+    if (a.state !== "running" && b.state === "running") return 1;
+    return b.startedAt - a.startedAt;
+  });
+  const agents: TaskPanelAgentRow[] = sortedAgents.map(agent => ({
+    kind: "agent",
+    id: agent.path,
+    path: agent.path,
+    taskName: agent.taskName,
+    state: agent.state,
+    duration: formatActivityDuration((agent.endedAt ?? now) - agent.startedAt),
+    ...(agent.turnId ? { turnId: agent.turnId } : {}),
+    ...(agent.summary ? { summary: agent.summary.replace(/\s+/g, " ").trim() } : {}),
+  }));
+
+  const sortedShells = [...input.backgroundShells].sort((a, b) => {
+    const aRunning = (a.status ?? "running") === "running";
+    const bRunning = (b.status ?? "running") === "running";
+    if (aRunning && !bRunning) return -1;
+    if (!aRunning && bRunning) return 1;
+    return (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt);
+  });
+  const shells: TaskPanelShellRow[] = sortedShells.map(shell => {
+    const status: TaskPanelStatus = shell.status ?? "running";
+    return {
+      kind: "shell",
+      id: shell.id,
+      command: shell.command.replace(/\s+/g, " ").trim(),
+      monitor: shell.monitor === true,
+      status,
+      duration: formatActivityDuration((shell.endedAt ?? now) - shell.startedAt),
+      ...(shell.exitCode !== undefined ? { exitCode: shell.exitCode } : {}),
+      outputFile: shell.outputFile,
+    };
+  });
+
+  const rows: TaskPanelRow[] = [...todos, ...agents, ...shells];
+  const completedTodos = todos.filter(item => item.status === "completed").length;
+  const todoStats = todos.length > 0 ? { completed: completedTodos, total: todos.length } : undefined;
+  const runningAgents = agents.filter(agent => agent.state === "running").length;
+  const runningShells = shells.filter(shell => shell.status === "running").length;
+  const runningCount = runningAgents + runningShells + todos.filter(item => item.status === "in_progress").length;
+
+  const summaryParts: string[] = [];
+  if (todoStats) summaryParts.push(`Tasks ${todoStats.completed}/${todoStats.total}`);
+  if (agents.length > 0) summaryParts.push(runningAgents > 0 ? `Agents ${runningAgents}/${agents.length}` : `Agents ${agents.length}`);
+  if (shells.length > 0) summaryParts.push(runningShells > 0 ? `Bg ${runningShells}/${shells.length}` : `Bg ${shells.length}`);
+
+  return {
+    todos,
+    agents,
+    shells,
+    rows,
+    hasItems: rows.length > 0,
+    todoStats,
+    runningCount,
+    summaryText: summaryParts.join(" · "),
+  };
+}
+
+export function shouldShowRightTaskPanel(options: {
+  readonly isFullscreenViewport: boolean;
+  readonly isWelcomeScreen: boolean;
+  readonly terminalWidth: number;
+  readonly hasItems: boolean;
+}): boolean {
+  return options.isFullscreenViewport
+    && !options.isWelcomeScreen
+    && options.terminalWidth >= TASK_PANEL_MIN_TERMINAL_WIDTH
+    && options.hasItems;
+}
+
+export type ShellOutputPreview =
+  | { readonly exists: true; readonly lines: readonly string[]; readonly truncated: boolean }
+  | { readonly exists: false; readonly message: string };
+
+/** Reads the tail of a local background shell's outputFile safely for viewing. */
+export function readShellOutputPreview(outputFile: string, maxLines = 400): ShellOutputPreview {
+  try {
+    const raw = readFileSync(outputFile, "utf8");
+    const allLines = raw.replace(/\r\n?/g, "\n").split("\n");
+    if (allLines.length > 0 && allLines[allLines.length - 1] === "") {
+      allLines.pop();
+    }
+    if (allLines.length <= maxLines) {
+      return { exists: true, lines: allLines, truncated: false };
+    }
+    return { exists: true, lines: allLines.slice(-maxLines), truncated: true };
+  } catch {
+    return { exists: false, message: "Output file was cleaned up or is unavailable." };
+  }
+}

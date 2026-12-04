@@ -17,6 +17,9 @@ export interface FullscreenTranscriptLayoutProps {
   renderTranscriptWindow?: (window: ScrollBoxWindow) => React.ReactNode;
   footer: React.ReactNode;
   overlay?: React.ReactNode;
+  /** Optional right sidebar rendered below `top` (FEATURE_324 U12). */
+  right?: React.ReactNode;
+  rightWidth?: number;
   stickyHeader?: FullscreenTranscriptChromeSlot;
   jumpToLatest?: FullscreenTranscriptChromeSlot;
   width?: number;
@@ -39,6 +42,8 @@ export const FullscreenTranscriptLayout: React.FC<FullscreenTranscriptLayoutProp
   renderTranscriptWindow,
   footer,
   overlay,
+  right,
+  rightWidth,
   stickyHeader,
   jumpToLatest,
   width,
@@ -57,6 +62,8 @@ export const FullscreenTranscriptLayout: React.FC<FullscreenTranscriptLayoutProp
       width={width}
       top={top}
       topRows={topRows}
+      right={right}
+      rightWidth={rightWidth}
       stickyHeader={stickyHeader}
       jumpToLatest={jumpToLatest}
       scrollable={transcript}

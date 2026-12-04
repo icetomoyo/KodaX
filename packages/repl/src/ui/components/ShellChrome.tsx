@@ -29,10 +29,14 @@ export interface TopBarProps {
   title?: string;
   cwd: string;
   usage?: ContextUsageView;
+  /** Compact task/background summary shown when the right Task Panel is hidden (FEATURE_324 U12). */
+  summary?: string;
+  /** Number of OTHER sessions waiting for user input (FEATURE_324 U12/U17). */
+  otherPendingSessions?: number;
 }
 
-/** `title │ ~/x/tank ……… 41k / 1.0M`; fullscreen only. */
-export const TopBar: React.FC<TopBarProps> = ({ title, cwd, usage }) => {
+/** `title │ ~/x/tank ……… Sessions ● 1 │ Tasks 3/6 │ 41k / 1.0M`; fullscreen only. */
+export const TopBar: React.FC<TopBarProps> = ({ title, cwd, usage, summary, otherPendingSessions = 0 }) => {
   const theme = useTheme();
   const displayTitle = title ? truncateTopBarTitle(title, 40) : undefined;
   return (
@@ -44,7 +48,28 @@ export const TopBar: React.FC<TopBarProps> = ({ title, cwd, usage }) => {
           <Text color={theme.colors.dim}>{cwd}</Text>
         </Text>
       </Box>
-      {usage ? <Box flexShrink={0} marginLeft={1}><ContextUsage usage={usage} /></Box> : null}
+      {otherPendingSessions > 0 ? (
+        <Box flexShrink={0} marginLeft={1}>
+          <Text wrap="truncate">
+            <Text color={theme.colors.hi}>Sessions</Text>
+            <Text color={theme.colors.accent} bold> ● {otherPendingSessions}</Text>
+          </Text>
+        </Box>
+      ) : null}
+      {summary ? (
+        <Box flexShrink={0} marginLeft={1}>
+          <Text color={theme.colors.dim} wrap="truncate">
+            {otherPendingSessions > 0 ? SEPARATOR : ""}
+            {summary}
+          </Text>
+        </Box>
+      ) : null}
+      {usage ? (
+        <Box flexShrink={0} marginLeft={1}>
+          {otherPendingSessions > 0 || summary ? <Text color={theme.colors.dim}>{SEPARATOR}</Text> : null}
+          <ContextUsage usage={usage} />
+        </Box>
+      ) : null}
     </Box>
   );
 };

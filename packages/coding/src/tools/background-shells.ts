@@ -4,12 +4,21 @@ import { readFile } from 'node:fs/promises';
 import type { KodaXToolExecutionContext } from '../types.js';
 import type { ToolResult } from './types.js';
 
-/** A background shell command that is still running. */
+export type BackgroundShellStatus = 'running' | 'done' | 'failed' | 'stopped';
+
+/** Maximum number of finished background commands retained in one Session. */
+export const MAX_FINISHED_BACKGROUND_SHELLS = 50;
+
+/** A background shell command of the Session (running or finished). */
 export interface BackgroundShell {
   readonly id: string;
   readonly command: string;
   readonly outputFile: string;
   readonly startedAt: number;
+  /** Current lifecycle status; absent in older snapshots reads as `running`. */
+  readonly status?: BackgroundShellStatus;
+  readonly exitCode?: number;
+  readonly endedAt?: number;
   /** A monitor: each line it prints reaches the Session as an event. */
   readonly monitor?: true;
 }
@@ -92,6 +101,7 @@ class MonitorBatch {
  */
 export class SessionBackgroundShells {
   private readonly running = new Map<string, RunningShell>();
+  private readonly finished: BackgroundShell[] = [];
 
   constructor(private readonly events: {
     readonly onEnd: (end: BackgroundShellEnd) => void;
@@ -118,6 +128,7 @@ export class SessionBackgroundShells {
       command: input.command,
       outputFile: input.outputFile,
       startedAt: Date.now(),
+      status: 'running',
       ...(input.monitor ? { monitor: true as const } : {}),
     };
     const batch = input.monitor === undefined ? undefined : new MonitorBatch((lines, dropped) => {
@@ -141,14 +152,32 @@ export class SessionBackgroundShells {
         clearTimeout(timeout);
         entry.batch?.flush();
         this.running.delete(shell.id);
-        this.events.onChange?.();
         const stopped = entry.stopping && !entry.timedOut;
-        this.events.onEnd({ shell, ...outcome, stopped, ...(entry.timedOut ? { timedOut: true as const } : {}) });
+        const failed = outcome.error !== undefined || (outcome.exitCode !== undefined && outcome.exitCode !== 0);
+        const status: BackgroundShellStatus = stopped ? 'stopped' : failed ? 'failed' : 'done';
+        const settledShell: BackgroundShell = {
+          ...shell,
+          status,
+          endedAt: Date.now(),
+          ...(outcome.exitCode !== undefined ? { exitCode: outcome.exitCode } : {}),
+        };
+        this.finished.unshift(settledShell);
+        if (this.finished.length > MAX_FINISHED_BACKGROUND_SHELLS) {
+          this.finished.length = MAX_FINISHED_BACKGROUND_SHELLS;
+        }
+        this.events.onChange?.();
+        this.events.onEnd({ shell: settledShell, ...outcome, stopped, ...(entry.timedOut ? { timedOut: true as const } : {}) });
       },
     };
   }
 
+  /** Running commands first, followed by up to 50 finished commands (newest first). */
   list(): readonly BackgroundShell[] {
+    return [...[...this.running.values()].map(entry => entry.shell), ...this.finished];
+  }
+
+  /** Commands still running right now. */
+  listRunning(): readonly BackgroundShell[] {
     return [...this.running.values()].map(entry => entry.shell);
   }
 
@@ -219,7 +248,7 @@ export async function toolBackgroundShells(
     }
     return `Stopping ${input.stop}. Its output file keeps what it wrote.`;
   }
-  const running = shells.list();
+  const running = shells.listRunning();
   if (running.length === 0) return 'No background commands are running.';
   const now = Date.now();
   return running.map(shell => [
