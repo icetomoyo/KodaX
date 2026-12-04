@@ -20,6 +20,8 @@ export interface FullscreenTranscriptLayoutProps {
   /** Optional right sidebar rendered below `top` (FEATURE_324 U12). */
   right?: React.ReactNode;
   rightWidth?: number;
+  /** Optional replacement for the left main pane while keeping `top` and `right` intact (FEATURE_324 U17/U18). */
+  mainOverride?: React.ReactNode;
   stickyHeader?: FullscreenTranscriptChromeSlot;
   jumpToLatest?: FullscreenTranscriptChromeSlot;
   width?: number;
@@ -44,6 +46,7 @@ export const FullscreenTranscriptLayout: React.FC<FullscreenTranscriptLayoutProp
   overlay,
   right,
   rightWidth,
+  mainOverride,
   stickyHeader,
   jumpToLatest,
   width,
@@ -64,6 +67,7 @@ export const FullscreenTranscriptLayout: React.FC<FullscreenTranscriptLayoutProp
       topRows={topRows}
       right={right}
       rightWidth={rightWidth}
+      mainOverride={mainOverride}
       stickyHeader={stickyHeader}
       jumpToLatest={jumpToLatest}
       scrollable={transcript}

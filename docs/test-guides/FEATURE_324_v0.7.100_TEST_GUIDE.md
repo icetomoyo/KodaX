@@ -333,3 +333,24 @@ npx vitest run src/runtime-daemon/host-actor-view.test.ts src/repl-host/plane.te
   transition to `done`.
 - `packages/repl/src/ui/components/ActorConversationOverlay.test.tsx`: renders subagent header,
   actor path, wrapped conversation items, `x:stop` while running, and `Esc:back`.
+
+---
+
+## U17: Session List (`Ctrl+\` / `Ctrl+G`), `lastRun.summary` & Pending Badges
+
+### Automated checks
+
+```bash
+npx vitest run packages/repl/src/ui/components/session-list-model.test.ts packages/repl/src/ui/components/SessionListPane.test.tsx src/repl-host/plane.test.ts src/host-protocol/methods.test.ts src/host-protocol/reference-doc.test.ts
+npm run test:repl-tui-capture:built
+```
+
+- `packages/repl/src/ui/components/session-list-model.test.ts` & `SessionListPane.test.tsx`:
+  grouping (`Needs you` / `Running` / `Idle`), side-chat & archived exclusion, current-project vs
+  all-projects toggle, `lastRun.summary` preview, direct approval action extraction, and
+  same-project pending count calculation (`countOtherPendingSessions`).
+- `src/repl-host/plane.test.ts`: live `observeHost` stream and `lastRun.summary` populated when a
+  Run completes on a real v2 Host.
+- PTY capture: `fullscreen-sessions.png` verifies `Ctrl+G` opens `SessionListPane` in the left
+  main pane while TopBar and the right 36-col Task Panel remain fixed, displaying the current
+  session card with `lastRun.summary`.

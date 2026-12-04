@@ -282,6 +282,37 @@ describe('the REPL client plane over v2', () => {
     const agents = await plane.listTaskAgents!(sessionId);
     expect(agents.some(agent => agent.path === spawned.actorPath && agent.taskName === 'explorer' && agent.state === 'done')).toBe(true);
   });
+
+  it('observes the Host document live and surfaces lastRun.summary on completed Sessions', async () => {
+    const { sessionId, plane } = await replHost('answer');
+
+    const docs: import('@kodax-ai/repl').ClientHostDocument[] = [];
+    const close = await plane.observeHost!(doc => {
+      docs.push(doc);
+    });
+    try {
+      const submitted = await plane.submit({ sessionId, text: 'Say hello', inputId: createRequestId() });
+      await plane.awaitRun(sessionId, submitted.runId!);
+
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        const latest = docs.at(-1);
+        const target = latest?.sessions.find(s => s.id === sessionId);
+        if (target?.lastRun?.status === 'completed' && target.lastRun.summary) {
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 60));
+      }
+
+      const latest = docs.at(-1);
+      const target = latest?.sessions.find(s => s.id === sessionId);
+      expect(target).toBeDefined();
+      expect(target!.lastRun?.status).toBe('completed');
+      expect(target!.lastRun?.summary).toBeTruthy();
+    } finally {
+      close();
+    }
+  });
 });
 
 describe('the leases the REPL lends a v2 Host', () => {

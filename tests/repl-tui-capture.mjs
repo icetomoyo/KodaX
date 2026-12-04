@@ -317,6 +317,12 @@ async function runScript(pass, terminal, provider, workspace, htmlFiles) {
       await stage('panel');
       await terminal.type('\x1b');
       await waitFor('composer focus restored', () => /Enter:send/.test(terminal.screen()));
+      // Ctrl+G opens the Session List in the left main pane while TaskPanel stays fixed (FEATURE_324 U17).
+      await terminal.type('\x07');
+      await waitFor('session list open', () => /this project/.test(terminal.screen()) && /↑↓:preview/.test(terminal.screen()));
+      await stage('sessions');
+      await terminal.type('\x1b');
+      await waitFor('returned from session list', () => /Enter:send/.test(terminal.screen()));
     } else if (pass.name === 'narrow') {
       await waitFor('narrow top bar task summary', () => /Tasks 0\/3/.test(terminal.screen()));
       await terminal.type('/tasks');

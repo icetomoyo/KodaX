@@ -45,7 +45,8 @@ export function toClientSession(session: LocalSession | LocalSessionListItem): C
     ...(lastMessageAt !== undefined ? { lastMessageAt: isoTime(lastMessageAt) } : {}),
     ...(recovery !== undefined ? { recovery: { ...recovery, since: isoTime(recovery.since)! } as ClientSession['recovery'] } : {}),
     ...(lastRun !== undefined ? { lastRun: { runId: lastRun.id, status: lastRun.status,
-      ...(lastRun.endedAt !== undefined ? { endedAt: isoTime(lastRun.endedAt) } : {}) } } : {}),
+      ...(lastRun.endedAt !== undefined ? { endedAt: isoTime(lastRun.endedAt) } : {}),
+      ...(lastRun.summary !== undefined ? { summary: lastRun.summary } : {}) } } : {}),
   };
 }
 

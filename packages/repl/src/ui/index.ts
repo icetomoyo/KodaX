@@ -27,6 +27,7 @@ export {
 export type {
   ClientActorView,
   ClientBackgroundItem,
+  ClientHostDocument,
   ClientPlaneDialogSurface,
   ClientRoundOutcome,
   ClientTaskAgent,

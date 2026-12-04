@@ -65,9 +65,15 @@ export const Session = z.object({
   /**
    * The newest Run of the Session that has ended, among the Runs the Host
    * still keeps. `status` is that Run's `outcome.status`. `endedAt` is UTC
-   * milliseconds, absent when the Host does not know it.
+   * milliseconds, absent when the Host does not know it. `summary` is a short
+   * single-line preview of the Run's final assistant reply (<=160 chars).
    */
-  lastRun: z.object({ id: z.string(), status: RunEndStatus, endedAt: z.int().optional() }).optional(),
+  lastRun: z.object({
+    id: z.string(),
+    status: RunEndStatus,
+    endedAt: z.int().optional(),
+    summary: z.string().optional(),
+  }).optional(),
 });
 
 export const LocalSession = Session.extend({

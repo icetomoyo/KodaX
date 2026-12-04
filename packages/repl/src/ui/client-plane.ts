@@ -121,6 +121,13 @@ export interface ClientActorView {
   readonly items: readonly ClientViewItem[];
 }
 
+/** Live Host-wide snapshot of non-archived Sessions, active Runs, and pending interactions (FEATURE_324 U17). */
+export interface ClientHostDocument {
+  readonly sessions: readonly import("@kodax-ai/coding/client-contract").ClientSession[];
+  readonly runs: readonly { readonly id: string; readonly sessionId: string; readonly phase: string }[];
+  readonly interactions: readonly import("@kodax-ai/coding/client-contract").ClientInteraction[];
+}
+
 export interface InkClientPlane {
   openSide?(sessionId: string): Promise<import("@kodax-ai/coding/client-contract").ClientSession>;
   /** Rename the Session manually, or omit `title` to regenerate it from recent conversation. */
@@ -135,6 +142,11 @@ export interface InkClientPlane {
     sessionId: string,
     actorPath: string,
     onView: (view: ClientActorView) => void,
+    options?: { readonly onClosed?: (reason: string) => void },
+  ): Promise<() => void>;
+  /** Live Host document stream (all Sessions, active Runs, pending interactions); resolves with the closer. */
+  observeHost?(
+    onDocument: (doc: ClientHostDocument) => void,
     options?: { readonly onClosed?: (reason: string) => void },
   ): Promise<() => void>;
   /** Remove a Session the Host owns; an active Run must be stopped first. */

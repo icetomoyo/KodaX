@@ -1,0 +1,294 @@
+/**
+ * Pure view-model for the Session List pane (`Ctrl+\` / `Ctrl+G`, FEATURE_324 U17).
+ *
+ * Groups live Host sessions into "Needs you" (always top), "Running", and "Idle",
+ * filters out side chats and archived sessions, defaults to the current project
+ * with an all-projects toggle, and builds concrete interaction previews for
+ * direct approval/reply when a pending session is highlighted.
+ */
+import type {
+  ClientInteraction,
+  ClientInteractionResponse,
+  ClientSession,
+} from "@kodax-ai/coding/client-contract";
+import type { ClientHostDocument } from "../client-plane.js";
+import { tildePath, truncateTopBarTitle } from "../view-models/shell-chrome.js";
+
+export type SessionListGroup = "needs_you" | "running" | "idle";
+
+export interface SessionQuickAction {
+  readonly key: string;
+  readonly label: string;
+  readonly response: ClientInteractionResponse;
+}
+
+export interface SessionInteractionPreview {
+  readonly requestId: string;
+  readonly kind: ClientInteraction["kind"];
+  readonly headline: string;
+  readonly detail?: string;
+  readonly actions: readonly SessionQuickAction[];
+  /** True when the preview accepts direct free-text replies into this interaction. */
+  readonly acceptsTextReply: boolean;
+}
+
+export interface SessionListItem {
+  readonly session: ClientSession;
+  readonly group: SessionListGroup;
+  readonly isCurrent: boolean;
+  readonly title: string;
+  readonly cwdLabel: string;
+  readonly timeLabel: string;
+  readonly summaryText: string;
+  readonly interactionPreview?: SessionInteractionPreview;
+}
+
+export interface SessionListModel {
+  readonly totalCount: number;
+  readonly needsYou: readonly SessionListItem[];
+  readonly running: readonly SessionListItem[];
+  readonly idle: readonly SessionListItem[];
+  /** Flat ordered rows matching visual order (`needsYou` → `running` → `idle`). */
+  readonly rows: readonly SessionListItem[];
+  readonly showAllProjects: boolean;
+}
+
+/** Normalizes paths across platforms for project equality comparison. */
+export function normalizeProjectPath(value: string | undefined): string {
+  if (!value) return "";
+  const slashed = value.replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^[a-z]:/i.test(slashed) ? slashed.toLowerCase() : slashed;
+}
+
+function sessionProjectRoot(session: ClientSession): string {
+  return normalizeProjectPath(session.gitRoot || session.workspaceRoot || session.executionCwd);
+}
+
+/** Formats an elapsed timestamp as `now`, `2m`, `1h`, or `3d`. */
+export function formatRelativeTime(timestampMs: number | undefined, now: number): string {
+  if (timestampMs === undefined || !Number.isFinite(timestampMs)) return "";
+  const diffSec = Math.max(0, Math.floor((now - timestampMs) / 1000));
+  if (diffSec < 60) return "now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  return `${Math.floor(diffHr / 24)}d`;
+}
+
+function buildInteractionPreview(interaction: ClientInteraction): SessionInteractionPreview {
+  if (interaction.kind === "permission") {
+    const opts = interaction.options;
+    const target = opts.inputPreview ? `${opts.toolName}: ${opts.inputPreview}` : opts.toolName;
+    const actions: SessionQuickAction[] = [
+      { key: "1", label: "Allow once", response: { kind: "permission", decision: { type: "allow_once" } } },
+    ];
+    const sessionGrant = opts.grantSuggestions?.find(g => g.kind === "session");
+    if (sessionGrant) {
+      actions.push({
+        key: String(actions.length + 1),
+        label: "Allow in session",
+        response: { kind: "permission", decision: { type: "allow_session", suggestionId: sessionGrant.id } },
+      });
+    }
+    actions.push({
+      key: String(actions.length + 1),
+      label: "Deny",
+      response: { kind: "permission", decision: { type: "reject" } },
+    });
+    return {
+      requestId: interaction.requestId,
+      kind: "permission",
+      headline: `Approve ${target}?`,
+      ...(opts.reason ? { detail: opts.reason } : {}),
+      actions,
+      acceptsTextReply: false,
+    };
+  }
+
+  if (interaction.kind === "question") {
+    const opts = interaction.options;
+    const actions: SessionQuickAction[] = (opts.options ?? []).slice(0, 9).map((opt, idx) => ({
+      key: String(idx + 1),
+      label: opt.label,
+      response: { kind: "question", answer: opt.label },
+    }));
+    return {
+      requestId: interaction.requestId,
+      kind: "question",
+      headline: opts.question,
+      actions,
+      acceptsTextReply: opts.allowCustomInput !== false,
+    };
+  }
+
+  if (interaction.kind === "question_input") {
+    return {
+      requestId: interaction.requestId,
+      kind: "question_input",
+      headline: interaction.options.question,
+      actions: [],
+      acceptsTextReply: true,
+    };
+  }
+
+  if (interaction.kind === "question_multi") {
+    const first = interaction.options.questions[0];
+    const count = interaction.options.questions.length;
+    return {
+      requestId: interaction.requestId,
+      kind: "question_multi",
+      headline: first ? `${first.question}${count > 1 ? ` (+${count - 1} more)` : ""}` : `${count} questions`,
+      detail: "Press Enter to open and answer in full card.",
+      actions: [],
+      acceptsTextReply: false,
+    };
+  }
+
+  return {
+    requestId: interaction.requestId,
+    kind: "handoff",
+    headline: `Handoff: ${interaction.options.reason}`,
+    ...(interaction.options.instructions ? { detail: interaction.options.instructions } : {}),
+    actions: [],
+    acceptsTextReply: false,
+  };
+}
+
+function sessionTimestamp(session: ClientSession): number | undefined {
+  const raw = session.lastRun?.endedAt ?? session.lastMessageAt ?? session.createdAt;
+  if (!raw) return undefined;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+export function buildSessionListModel(input: {
+  readonly doc: ClientHostDocument | null;
+  readonly currentSessionId: string;
+  readonly currentProjectRoot: string;
+  readonly showAllProjects: boolean;
+  readonly homeDir: string;
+  readonly now?: number;
+}): SessionListModel {
+  const now = input.now ?? Date.now();
+  const doc = input.doc;
+  if (!doc) {
+    return {
+      totalCount: 0,
+      needsYou: [],
+      running: [],
+      idle: [],
+      rows: [],
+      showAllProjects: input.showAllProjects,
+    };
+  }
+
+  const normalizedCurrentProject = normalizeProjectPath(input.currentProjectRoot);
+  const interactionsBySession = new Map<string, ClientInteraction[]>();
+  for (const interaction of doc.interactions) {
+    const list = interactionsBySession.get(interaction.sessionId) ?? [];
+    list.push(interaction);
+    interactionsBySession.set(interaction.sessionId, list);
+  }
+  const activeRunSessions = new Set(doc.runs.map(run => run.sessionId));
+
+  const visibleSessions = doc.sessions.filter((session) => {
+    if (session.archived === true) return false;
+    if (session.sideChat !== undefined) return false;
+    if (input.showAllProjects) return true;
+    if (session.id === input.currentSessionId) return true;
+    const project = sessionProjectRoot(session);
+    return project !== "" && project === normalizedCurrentProject;
+  });
+
+  const needsYou: SessionListItem[] = [];
+  const running: SessionListItem[] = [];
+  const idle: SessionListItem[] = [];
+
+  for (const session of visibleSessions) {
+    const pending = interactionsBySession.get(session.id) ?? [];
+    const isRunning = activeRunSessions.has(session.id);
+    const group: SessionListGroup = pending.length > 0
+      ? "needs_you"
+      : isRunning
+        ? "running"
+        : "idle";
+    const isCurrent = session.id === input.currentSessionId;
+    const rawCwd = session.executionCwd || session.workspaceRoot || session.gitRoot || "";
+    const cwdLabel = rawCwd ? tildePath(rawCwd, input.homeDir) : "";
+    const timeLabel = isCurrent ? "current" : formatRelativeTime(sessionTimestamp(session), now);
+    const interactionPreview = pending[0] ? buildInteractionPreview(pending[0]) : undefined;
+
+    let summaryText = "";
+    if (interactionPreview) {
+      summaryText = interactionPreview.headline;
+    } else if (group === "running") {
+      summaryText = "Working…";
+    } else if (session.lastRun?.summary) {
+      summaryText = session.lastRun.summary;
+    } else if (session.lastRun?.status === "failed") {
+      summaryText = "Last run failed";
+    } else if (session.lastRun?.status === "interrupted") {
+      summaryText = "Interrupted";
+    }
+
+    const item: SessionListItem = {
+      session,
+      group,
+      isCurrent,
+      title: truncateTopBarTitle(session.title || session.id.slice(0, 12), 36),
+      cwdLabel,
+      timeLabel,
+      summaryText,
+      ...(interactionPreview ? { interactionPreview } : {}),
+    };
+
+    if (group === "needs_you") needsYou.push(item);
+    else if (group === "running") running.push(item);
+    else idle.push(item);
+  }
+
+  const byRecent = (a: SessionListItem, b: SessionListItem): number => {
+    if (a.isCurrent && !b.isCurrent) return -1;
+    if (!a.isCurrent && b.isCurrent) return 1;
+    return (sessionTimestamp(b.session) ?? 0) - (sessionTimestamp(a.session) ?? 0);
+  };
+  needsYou.sort(byRecent);
+  running.sort(byRecent);
+  idle.sort(byRecent);
+
+  const rows = [...needsYou, ...running, ...idle];
+  return {
+    totalCount: rows.length,
+    needsYou,
+    running,
+    idle,
+    rows,
+    showAllProjects: input.showAllProjects,
+  };
+}
+
+/**
+ * Counts OTHER non-archived, non-side sessions in the SAME project that are
+ * waiting for user input (`Needs you`), used for TopBar/TaskPanel badges and
+ * U15's terminal title (`· 另有 N 个待处理`).
+ */
+export function countOtherPendingSessions(
+  doc: ClientHostDocument | null,
+  currentSessionId: string,
+  currentProjectRoot: string,
+): number {
+  if (!doc || doc.interactions.length === 0) return 0;
+  const normalizedProject = normalizeProjectPath(currentProjectRoot);
+  const pendingIds = new Set(doc.interactions.map(i => i.sessionId));
+  let count = 0;
+  for (const session of doc.sessions) {
+    if (session.id === currentSessionId) continue;
+    if (session.archived === true || session.sideChat !== undefined) continue;
+    if (!pendingIds.has(session.id)) continue;
+    const project = sessionProjectRoot(session);
+    if (normalizedProject && project && project !== normalizedProject) continue;
+    count += 1;
+  }
+  return count;
+}

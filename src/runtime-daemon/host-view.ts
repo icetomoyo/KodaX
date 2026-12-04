@@ -362,7 +362,12 @@ export function toSessionResource(session: ClientSession, project: string | unde
     createdAt: utcMilliseconds(createdAt),
     lastMessageAt: utcMilliseconds(lastMessageAt),
     recovery: recovery && { ...recovery, since: utcMilliseconds(recovery.since) },
-    lastRun: lastRun && { id: lastRun.runId, status: lastRun.status, endedAt: utcMilliseconds(lastRun.endedAt) },
+    lastRun: lastRun && {
+      id: lastRun.runId,
+      status: lastRun.status,
+      endedAt: utcMilliseconds(lastRun.endedAt),
+      ...(lastRun.summary !== undefined ? { summary: lastRun.summary } : {}),
+    },
   };
 }
 

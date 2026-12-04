@@ -90,6 +90,18 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Live Session List pane (`Ctrl+\` / `Ctrl+G`), `lastRun.summary`, and
+  cross-session pending badges (`FEATURE_324` U17). Added `lastRun.summary`
+  (single-line <=160-char preview of the Run's final assistant reply) to
+  `Session` in the v2 Host protocol, `InkClientPlane.observeHost`, and
+  `SessionListPane` rendering in the left main pane on fullscreen terminals
+  (leaving TopBar and the right Task Panel fixed) or as an overlay in inline
+  mode. Excludes side chats and archived Sessions, defaults to the current
+  project (`a` toggles all projects), groups into `Needs you` / `Running` /
+  `Idle` with relative times, previews on `↑↓`, switches on `Enter`, allows
+  direct approval (`1-9`) or quick reply (`r`) only when the preview shows the
+  pending interaction, and surfaces same-project pending counts in TopBar,
+  TaskPanel, and the terminal title (`· 另有 N 个待处理`).
 - Subagent conversation view (`FEATURE_324` U13). Extended v2 `view.subscribe`
   with `{ kind: 'actor', sessionId, actorPath }` (`ActorView` /
   `LocalActorView`), projecting child actor turns, live progress, outputs,

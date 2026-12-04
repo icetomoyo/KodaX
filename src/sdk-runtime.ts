@@ -3876,6 +3876,8 @@ interface RuntimeRunRecord {
   generationWaiters?: Set<() => void>;
   generationSuspensionPrepared?: () => void;
   contextRecovery?: RuntimeRunStatus['contextRecovery'];
+  /** Single-line summary of the final assistant reply (<=160 chars), surfaced on `Session.lastRun.summary`. */
+  summary?: string;
   resumeContextCapacity?: () => void;
   contextCapacityWaiters?: Map<string, { readonly state: RuntimeContextRecoveryWait; readonly resume: () => void }>;
   contextRecoveryRevision?: number;
@@ -11365,6 +11367,10 @@ async function createRuntimeRunService(deps: {
       return result;
     }
     record.settlementFinished = true;
+    if (record.summary === undefined) {
+      const summary = summarizeLastRunReply(result.result?.lastText);
+      if (summary !== undefined) record.summary = summary;
+    }
     delete record.unconfirmedResult;
     delete record.unconfirmedFailure;
     releaseAbortSignalSubscription(record);
@@ -26693,6 +26699,22 @@ function runtimeInterruptInputStatus(
   };
 }
 
+/** Collapses a Run's final assistant reply to a clean <=160-char single-line preview. */
+function summarizeLastRunReply(text: string | undefined): string | undefined {
+  if (!text) return undefined;
+  const firstMeaningful = text
+    .split(/\r?\n/)
+    .map(line => line.replace(/^\s*(?:#{1,6}\s+|[-*•]\s+|\d+\.\s+|>\s*)/, '').trim())
+    .find(line => line.length > 0 && !line.startsWith('```'));
+  if (!firstMeaningful) return undefined;
+  const collapsed = firstMeaningful
+    .replace(/~~|[`*_]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!collapsed) return undefined;
+  return collapsed.length <= 160 ? collapsed : `${collapsed.slice(0, 159).trimEnd()}…`;
+}
+
 /** The Session with how its newest ended Run ended, among the Runs this Host holds. */
 function withLastRun<Session extends ClientSession>(runs: Iterable<RuntimeRunRecord>, session: Session): Session {
   const { lastRun: _previous, ...rest } = session;
@@ -26706,7 +26728,12 @@ function withLastRun<Session extends ClientSession>(runs: Iterable<RuntimeRunRec
   }
   if (last === undefined) return rest as Session;
   const { run, status } = last;
-  const lastRun: ClientSessionLastRun = { runId: run.runId, status, ...(run.endedAt !== undefined ? { endedAt: run.endedAt } : {}) };
+  const lastRun: ClientSessionLastRun = {
+    runId: run.runId,
+    status,
+    ...(run.endedAt !== undefined ? { endedAt: run.endedAt } : {}),
+    ...(run.summary !== undefined ? { summary: run.summary } : {}),
+  };
   return { ...rest, lastRun } as Session;
 }
 

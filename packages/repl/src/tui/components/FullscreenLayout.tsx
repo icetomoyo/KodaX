@@ -25,6 +25,8 @@ export interface FullscreenLayoutProps {
   /** Optional fixed-width right pane rendered beside the main body below `top` (FEATURE_324 U12). */
   right?: React.ReactNode;
   rightWidth?: number;
+  /** Replaces the left main pane (transcript + footer) while keeping `top` and `right` intact (FEATURE_324 U17/U18). */
+  mainOverride?: React.ReactNode;
   stickyHeader?: FullscreenChromeSlot;
   jumpToLatest?: FullscreenChromeSlot;
   width?: number;
@@ -49,6 +51,7 @@ export const FullscreenLayout: React.FC<FullscreenLayoutProps> = ({
   overlay,
   right,
   rightWidth = 0,
+  mainOverride,
   stickyHeader,
   jumpToLatest,
   width,
@@ -84,7 +87,11 @@ export const FullscreenLayout: React.FC<FullscreenLayoutProps> = ({
   const effectiveTopRows = Math.max(0, top ? topRows : 0);
   const effectiveViewportHeight = Math.max(0, viewportHeight - stickyHeaderRows - effectiveTopRows);
 
-  const mainColumn = (
+  const mainColumn = mainOverride ? (
+    <Box flexDirection="column" width={mainWidth} flexGrow={1} flexShrink={1} overflowY="hidden">
+      {mainOverride}
+    </Box>
+  ) : (
     <Box flexDirection="column" width={mainWidth} flexGrow={1} flexShrink={1} overflowY="hidden">
       <Box flexDirection="column" flexGrow={1} overflowY="hidden">
         <ScrollBox

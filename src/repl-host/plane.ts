@@ -18,7 +18,7 @@ import { createRequestId, type HostCallParams, type HostCallResult, type KodaXHo
 import { createItemReader } from './item-reader.js';
 import type { LocalSessionView } from '../host-protocol/view.js';
 import type { ReplLeases } from './leases.js';
-import { createClientViewMapper, toClientItem, toClientSession, type ClientViewMapper } from './view.js';
+import { createClientViewMapper, toClientInteraction, toClientItem, toClientSession, type ClientViewMapper } from './view.js';
 import { readWorkflowProcess, summaryKey } from './workflows.js';
 
 type HostRun = HostCallResult<'run.get', 'local'>['run'];
@@ -284,6 +284,21 @@ export function createReplClientPlane(client: KodaXHostClient<'local'>, leases: 
             status: view.status,
             ...(view.activeTurnId !== undefined ? { activeTurnId: view.activeTurnId } : {}),
             items: view.items.map(item => toClientItem(item)),
+          });
+        },
+        ...(options?.onClosed ? { onClosed: options.onClosed } : {}),
+      });
+      return () => {
+        observation.close();
+      };
+    },
+    async observeHost(onDocument, options) {
+      const observation = await client.observeHost({
+        onView: (doc) => {
+          onDocument({
+            sessions: doc.sessions.map(toClientSession),
+            runs: doc.runs,
+            interactions: doc.interactions.map(toClientInteraction),
           });
         },
         ...(options?.onClosed ? { onClosed: options.onClosed } : {}),

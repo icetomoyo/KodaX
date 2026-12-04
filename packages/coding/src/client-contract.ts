@@ -133,6 +133,8 @@ export interface ClientSessionLastRun {
   readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'unknown';
   /** Absent when the Host does not know when the Run ended. */
   readonly endedAt?: string;
+  /** Single-line summary of the Run's final assistant reply (<=160 chars), for idle session previews. */
+  readonly summary?: string;
 }
 
 /**

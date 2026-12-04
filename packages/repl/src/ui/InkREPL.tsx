@@ -106,6 +106,11 @@ import {
   ActorConversationOverlay,
   buildActorConversationLines,
 } from "./components/ActorConversationOverlay.js";
+import { SessionListPane } from "./components/SessionListPane.js";
+import {
+  buildSessionListModel,
+  countOtherPendingSessions,
+} from "./components/session-list-model.js";
 import {
   TASK_PANEL_WIDTH,
   buildTaskPanelModel,
@@ -657,6 +662,7 @@ import {
   viewRunsActive,
   withPendingClientEcho,
   type ClientActorView,
+  type ClientHostDocument,
   type ClientPlaneDialogSurface,
   type ClientRoundOutcome,
   type ClientTaskAgent,
@@ -3545,6 +3551,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     error?: string;
     scrollOffset: number;
   } | null>(null);
+  const [hostDocument, setHostDocument] = useState<ClientHostDocument | null>(null);
+  const [sessionListOpen, setSessionListOpen] = useState(false);
+  const [sessionListAllProjects, setSessionListAllProjects] = useState(false);
+  const [sessionListSelectedIndex, setSessionListSelectedIndex] = useState(0);
+  const [sessionListReplyMode, setSessionListReplyMode] = useState(false);
+  const [sessionListReplyDraft, setSessionListReplyDraft] = useState("");
+  const [sessionListFeedback, setSessionListFeedback] = useState<string | undefined>(undefined);
   const [dismissedSuggestionRunId, setDismissedSuggestionRunId] = useState<string | null>(null);
   useEffect(() => {
     setDismissedSuggestionRunId(null);
@@ -3553,6 +3566,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     setTaskOverlayOpen(false);
     setShellOutputViewer(null);
     setActorViewer(null);
+    setSessionListOpen(false);
+    setSessionListReplyMode(false);
+    setSessionListReplyDraft("");
+    setSessionListFeedback(undefined);
   }, [context.sessionId]);
   const [welcomeMenuIndex, setWelcomeMenuIndex] = useState<number | null>(null);
   const [lastRunErrored, setLastRunErrored] = useState(false);
@@ -3562,7 +3579,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const isTaskOverlayOpen = taskOverlayOpen;
   const isShellOutputOpen = shellOutputViewer !== null;
   const isActorViewerOpen = actorViewer !== null;
-  const isPanelOverlayOpen = isTaskOverlayOpen || isShellOutputOpen || isActorViewerOpen;
+  const isSessionListOpen = sessionListOpen;
+  const isPanelOverlayOpen = isTaskOverlayOpen || isShellOutputOpen || isActorViewerOpen || isSessionListOpen;
   const diffViewerOpenRef = useRef(false);
   diffViewerOpenRef.current = isDiffViewerOpen || isChangelogOpen || isPanelOverlayOpen;
   const uiResolveRef = useRef<((value: string | undefined) => void) | null>(null);
@@ -3631,6 +3649,46 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const useManagedMouseClicks = surfaceInteractionPolicy.usesManagedMouseClicks;
   const useManagedMouseWheel = surfaceInteractionPolicy.usesManagedMouseWheel;
   const useManagedSelection = surfaceInteractionPolicy.usesManagedSelection;
+  // Observe the Host document continuously so TopBar, TaskPanel, Terminal Title,
+  // and Session List (Ctrl+\) stay live with other-session pending badges (FEATURE_324 U17).
+  useEffect(() => {
+    const observeHost = options.clientPlane?.observeHost;
+    if (!observeHost) return;
+    let cancelled = false;
+    let closeHost: (() => void) | undefined;
+    void observeHost((doc) => {
+      if (!cancelled) setHostDocument(doc);
+    }).then((close) => {
+      if (cancelled) close();
+      else closeHost = close;
+    }).catch(() => undefined);
+    return () => {
+      cancelled = true;
+      closeHost?.();
+    };
+  }, [options.clientPlane]);
+  const currentProjectRoot = options.context?.gitRoot || context.gitRoot || process.cwd();
+  const otherPendingSessions = useMemo(
+    () => countOtherPendingSessions(hostDocument, context.sessionId, currentProjectRoot),
+    [hostDocument, context.sessionId, currentProjectRoot],
+  );
+  const sessionListModel = useMemo(
+    () => buildSessionListModel({
+      doc: hostDocument,
+      currentSessionId: context.sessionId,
+      currentProjectRoot,
+      showAllProjects: sessionListAllProjects,
+      homeDir: homedir(),
+    }),
+    [hostDocument, context.sessionId, currentProjectRoot, sessionListAllProjects],
+  );
+  useEffect(() => {
+    setSessionListSelectedIndex((prev) => {
+      if (sessionListModel.rows.length === 0) return 0;
+      return Math.min(prev, sessionListModel.rows.length - 1);
+    });
+  }, [sessionListModel.rows.length]);
+
   // Refresh child subagents from Host actor.tree for the Task Panel (FEATURE_324 U12).
   useEffect(() => {
     const listAgents = options.clientPlane?.listTaskAgents;
@@ -4845,10 +4903,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       status: titleStatus,
       sessionTitle: titleSessionLabel,
       projectName: projectDisplayName,
+      otherPendingCount: otherPendingSessions,
       spinnerFrame: titleSpinnerFrame,
       waitingKind: titleWaitingKind,
     });
-  }, [titleStatus, titleSessionLabel, projectDisplayName, titleSpinnerFrame, titleWaitingKind]);
+  }, [titleStatus, titleSessionLabel, projectDisplayName, otherPendingSessions, titleSpinnerFrame, titleWaitingKind]);
 
   const prevTitleStatusRef = useRef<TerminalTitleStatus>(titleStatus);
   useEffect(() => {
@@ -7133,6 +7192,121 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     },
     {
       isActive: isTaskOverlayOpen && !isShellOutputOpen && !isActorViewerOpen,
+      priority: KeypressHandlerPriority.Critical,
+    },
+  );
+
+  // Session List keyboard handler (Ctrl+\ / Ctrl+G, FEATURE_324 U17).
+  useKeypress(
+    (key) => {
+      if (sideFocused.current || !isSessionListOpen || isActorViewerOpen || isShellOutputOpen) return false;
+      const selected = sessionListModel.rows[sessionListSelectedIndex];
+      const canQuickReply = Boolean(
+        selected
+        && !selected.isCurrent
+        && (selected.interactionPreview?.acceptsTextReply || selected.group !== "needs_you"),
+      );
+
+      if (sessionListReplyMode) {
+        if (key.name === "escape") {
+          setSessionListReplyMode(false);
+          setSessionListReplyDraft("");
+          return true;
+        }
+        if (key.name === "backspace") {
+          setSessionListReplyDraft((prev) => prev.slice(0, -1));
+          return true;
+        }
+        if (key.name === "return" || key.name === "enter") {
+          const text = sessionListReplyDraft.trim();
+          setSessionListReplyMode(false);
+          setSessionListReplyDraft("");
+          if (!text || !selected) return true;
+          const preview = selected.interactionPreview;
+          if (preview && preview.acceptsTextReply && options.clientPlane?.respondInteraction) {
+            const response = preview.kind === "question_input"
+              ? { kind: "question_input" as const, text }
+              : { kind: "question" as const, answer: { kind: "customInput" as const, value: text } };
+            void options.clientPlane.respondInteraction(preview.requestId, response)
+              .then(() => setSessionListFeedback(`Replied to ${selected.title}`))
+              .catch((err: unknown) => setSessionListFeedback(`Failed: ${err instanceof Error ? err.message : String(err)}`));
+          } else if (options.clientPlane?.submit) {
+            void options.clientPlane.submit({
+              sessionId: selected.session.id,
+              text,
+              inputId: mintInkInputId(),
+            })
+              .then(() => setSessionListFeedback(`Sent message to ${selected.title}`))
+              .catch((err: unknown) => setSessionListFeedback(`Failed: ${err instanceof Error ? err.message : String(err)}`));
+          }
+          return true;
+        }
+        if (key.sequence && !key.ctrl && !key.meta && key.sequence.length >= 1 && key.name !== "tab") {
+          setSessionListReplyDraft((prev) => prev + key.sequence);
+          return true;
+        }
+        return true;
+      }
+
+      if (key.name === "escape" || (key.ctrl && (key.name === "g" || key.sequence === "\x1c"))) {
+        setSessionListOpen(false);
+        setSessionListFeedback(undefined);
+        return true;
+      }
+      if (key.name === "up" || key.sequence === "k") {
+        setSessionListSelectedIndex((prev) => Math.max(0, prev - 1));
+        setSessionListFeedback(undefined);
+        return true;
+      }
+      if (key.name === "down" || key.sequence === "j") {
+        setSessionListSelectedIndex((prev) => Math.min(Math.max(0, sessionListModel.rows.length - 1), prev + 1));
+        setSessionListFeedback(undefined);
+        return true;
+      }
+      if (key.sequence === "a" && !key.ctrl && !key.meta) {
+        setSessionListAllProjects((prev) => !prev);
+        setSessionListSelectedIndex(0);
+        return true;
+      }
+      if (key.sequence === "n" && !key.ctrl && !key.meta) {
+        setSessionListOpen(false);
+        triggerSlashActionRef.current("/new");
+        return true;
+      }
+      if (key.name === "return" || key.name === "enter") {
+        setSessionListOpen(false);
+        setSessionListFeedback(undefined);
+        if (selected && !selected.isCurrent) {
+          triggerSlashActionRef.current(`/resume ${selected.session.id}`);
+        }
+        return true;
+      }
+      if (key.sequence === "r" && !key.ctrl && !key.meta && canQuickReply) {
+        setSessionListReplyMode(true);
+        setSessionListReplyDraft("");
+        return true;
+      }
+      // Decision 16 safety guard: direct numeric approval only when preview shows concrete actions.
+      if (
+        key.sequence
+        && /^[1-9]$/.test(key.sequence)
+        && !key.ctrl
+        && !key.meta
+        && selected?.interactionPreview
+        && options.clientPlane?.respondInteraction
+      ) {
+        const action = selected.interactionPreview.actions.find((a) => a.key === key.sequence);
+        if (action) {
+          void options.clientPlane.respondInteraction(selected.interactionPreview.requestId, action.response)
+            .then(() => setSessionListFeedback(`Sent "${action.label}" to ${selected.title}`))
+            .catch((err: unknown) => setSessionListFeedback(`Failed: ${err instanceof Error ? err.message : String(err)}`));
+          return true;
+        }
+      }
+      return true;
+    },
+    {
+      isActive: isSessionListOpen && !isActorViewerOpen && !isShellOutputOpen,
       priority: KeypressHandlerPriority.Critical,
     },
   );
@@ -12260,6 +12434,18 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       parentNeedsInput={Boolean(hasInteractionSurface || clientView?.interactions.length)}
       draft={sideDrafts.current.get(sideFocus.id) ?? ''}
       saveDraft={value => sideDrafts.current.set(sideFocus.id, value)} close={closeSide} />
+  ) : isSessionListOpen && !useRendererViewportShell ? (
+    <SessionListPane
+      model={sessionListModel}
+      selectedIndex={sessionListSelectedIndex}
+      currentSessionTitle={clientView?.session.title}
+      replyMode={sessionListReplyMode}
+      replyDraft={sessionListReplyDraft}
+      feedbackNotice={sessionListFeedback}
+      width={terminalWidth}
+      height={terminalRows}
+      framedOverlay
+    />
   ) : actorViewer ? (
     <ActorConversationOverlay
       actorPath={actorViewer.actorPath}
@@ -12334,7 +12520,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         isFocusOutsideComposer={focusRegion !== "composer" || welcomeMenuIndex !== null}
         onToggleSessions={() => {
           setFocusRegion("composer");
-          triggerSlashActionRef.current("/sessions");
+          if (options.clientPlane?.observeHost) {
+            setSessionListOpen((prev) => !prev);
+            setSessionListReplyMode(false);
+            setSessionListReplyDraft("");
+            setSessionListFeedback(undefined);
+          } else {
+            triggerSlashActionRef.current("/sessions");
+          }
         }}
         onNewSession={() => {
           setFocusRegion("composer");
@@ -12402,6 +12595,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
               title={clientView?.session.title}
               cwd={tildePath(workingDir, homedir())}
               usage={contextUsageView}
+              otherPendingSessions={!showTaskPanel ? otherPendingSessions : 0}
               summary={!showTaskPanel && taskPanelModel.hasItems ? `${taskPanelModel.summaryText} · /tasks` : undefined}
             />
           ) : undefined}
@@ -12413,9 +12607,21 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
               focused={isPanelFocused}
               selectedIndex={panelSelectedIndex}
               width={TASK_PANEL_WIDTH}
+              otherPendingSessions={otherPendingSessions}
             />
           ) : undefined}
           rightWidth={showTaskPanel ? TASK_PANEL_WIDTH : 0}
+          mainOverride={isSessionListOpen ? (
+            <SessionListPane
+              model={sessionListModel}
+              selectedIndex={sessionListSelectedIndex}
+              currentSessionTitle={clientView?.session.title}
+              replyMode={sessionListReplyMode}
+              replyDraft={sessionListReplyDraft}
+              feedbackNotice={sessionListFeedback}
+              width={mainPaneWidth}
+            />
+          ) : undefined}
           stickyHeader={transcriptChrome.stickyHeader}
           jumpToLatest={transcriptChrome.jumpToLatest}
           transcript={!fullscreenPolicy.enabled || !transcriptOwnsViewport ? (
