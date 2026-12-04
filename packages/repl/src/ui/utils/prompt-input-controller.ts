@@ -524,7 +524,7 @@ export function usePromptInputController({
       && text.length === 0
       && suggestion
     ) {
-      setText(suggestion);
+      insert(suggestion);
       onDismissSuggestion?.();
       return true;
     }
@@ -666,7 +666,7 @@ export function usePromptInputController({
     }
     if (key.name === "right") {
       if (!key.shift && !key.ctrl && !key.meta && !isAutocompleteVisible && text.length === 0 && suggestion) {
-        setText(suggestion);
+        insert(suggestion);
         onDismissSuggestion?.();
         return true;
       }

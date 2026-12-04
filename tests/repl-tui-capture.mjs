@@ -323,6 +323,14 @@ async function runScript(pass, terminal, provider, workspace, htmlFiles) {
       await stage('sessions');
       await terminal.type('\x1b');
       await waitFor('returned from session list', () => /Enter:send/.test(terminal.screen()));
+      // /side opens SideChatPanel in the left main pane while TaskPanel stays fixed (FEATURE_324 U18).
+      await terminal.type('/side');
+      await terminal.type('\r');
+      await terminal.type('\r');
+      await waitFor('side chat open in left pane', () => /◆ Side chat/.test(terminal.screen()) && /Tasks 0\/3/.test(terminal.screen()));
+      await stage('side');
+      await terminal.type('\x1b');
+      await waitFor('returned from side chat', () => /Enter:send/.test(terminal.screen()));
     } else if (pass.name === 'narrow') {
       await waitFor('narrow top bar task summary', () => /Tasks 0\/3/.test(terminal.screen()));
       await terminal.type('/tasks');

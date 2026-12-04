@@ -3580,7 +3580,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const isShellOutputOpen = shellOutputViewer !== null;
   const isActorViewerOpen = actorViewer !== null;
   const isSessionListOpen = sessionListOpen;
-  const isPanelOverlayOpen = isTaskOverlayOpen || isShellOutputOpen || isActorViewerOpen || isSessionListOpen;
+  const isSideChatOpen = Boolean(sideFocus && options.clientPlane);
+  const isPanelOverlayOpen = isTaskOverlayOpen || isShellOutputOpen || isActorViewerOpen || isSessionListOpen || isSideChatOpen;
   const diffViewerOpenRef = useRef(false);
   diffViewerOpenRef.current = isDiffViewerOpen || isChangelogOpen || isPanelOverlayOpen;
   const uiResolveRef = useRef<((value: string | undefined) => void) | null>(null);
@@ -12429,9 +12430,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     ? transcriptFooterSurface
     : promptFooterSurface;
   const shouldFillShellHeight = fullscreenPolicy.enabled && useRendererViewportShell;
-  const shellBody = sideFocus && options.clientPlane ? (
+  const shellBody = sideFocus && options.clientPlane && !useRendererViewportShell ? (
     <SideChatPanel key={sideFocus.id} session={sideFocus} plane={options.clientPlane} end={endSide}
       parentNeedsInput={Boolean(hasInteractionSurface || clientView?.interactions.length)}
+      parentTitle={clientView?.session.title}
+      width={terminalWidth}
       draft={sideDrafts.current.get(sideFocus.id) ?? ''}
       saveDraft={value => sideDrafts.current.set(sideFocus.id, value)} close={closeSide} />
   ) : isSessionListOpen && !useRendererViewportShell ? (
@@ -12611,7 +12614,20 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             />
           ) : undefined}
           rightWidth={showTaskPanel ? TASK_PANEL_WIDTH : 0}
-          mainOverride={isSessionListOpen ? (
+          mainOverride={sideFocus && options.clientPlane ? (
+            <SideChatPanel
+              key={sideFocus.id}
+              session={sideFocus}
+              plane={options.clientPlane}
+              end={endSide}
+              parentNeedsInput={Boolean(hasInteractionSurface || clientView?.interactions.length)}
+              parentTitle={clientView?.session.title}
+              width={mainPaneWidth}
+              draft={sideDrafts.current.get(sideFocus.id) ?? ""}
+              saveDraft={(value) => sideDrafts.current.set(sideFocus.id, value)}
+              close={closeSide}
+            />
+          ) : isSessionListOpen ? (
             <SessionListPane
               model={sessionListModel}
               selectedIndex={sessionListSelectedIndex}

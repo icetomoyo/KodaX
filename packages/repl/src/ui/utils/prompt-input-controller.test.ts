@@ -741,18 +741,18 @@ describe("prompt-input-controller", () => {
       // Empty Enter must never submit the ghost suggestion.
       controller?.handleKey(createKey({ name: "return" }));
       expect(onSubmit).not.toHaveBeenCalled();
-      expect(mocks.setTextMock).not.toHaveBeenCalled();
+      expect(mocks.insertMock).not.toHaveBeenCalled();
 
       // Tab fills the suggestion into the buffer and dismisses ghost text.
       expect(controller?.handleKey(createKey({ name: "tab" }))).toBe(true);
-      expect(mocks.setTextMock).toHaveBeenCalledWith("把关卡做成可编辑的 JSON");
+      expect(mocks.insertMock).toHaveBeenCalledWith("把关卡做成可编辑的 JSON");
       expect(onDismissSuggestion).toHaveBeenCalledTimes(1);
 
       // Right arrow on empty buffer also fills the suggestion.
-      mocks.setTextMock.mockClear();
+      mocks.insertMock.mockClear();
       onDismissSuggestion.mockClear();
       expect(controller?.handleKey(createKey({ name: "right" }))).toBe(true);
-      expect(mocks.setTextMock).toHaveBeenCalledWith("把关卡做成可编辑的 JSON");
+      expect(mocks.insertMock).toHaveBeenCalledWith("把关卡做成可编辑的 JSON");
       expect(onDismissSuggestion).toHaveBeenCalledTimes(1);
 
       // Typing a character dismisses the ghost suggestion and inserts the character.

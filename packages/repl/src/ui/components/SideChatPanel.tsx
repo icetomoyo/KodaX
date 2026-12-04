@@ -81,8 +81,9 @@ export function sideMarker(view: ClientSessionView | undefined, seen: string): s
   return replied && sideSignature(view) !== seen ? 'Side chat: new reply · /side' : undefined;
 }
 
-export function SideChatPanel({ plane, session, parentNeedsInput, draft, saveDraft, close, end }: {
+export function SideChatPanel({ plane, session, parentNeedsInput, parentTitle, width, draft, saveDraft, close, end }: {
   plane: InkClientPlane; session: ClientSession; parentNeedsInput: boolean;
+  parentTitle?: string; width?: number;
   draft: string; saveDraft(value: string): void; close(): void;
   /** Ends the side chat; resolves with a reason when it is still open. */
   end(): Promise<string | undefined>;
@@ -105,10 +106,12 @@ export function SideChatPanel({ plane, session, parentNeedsInput, draft, saveDra
     return () => { mounted = false; unsubscribe?.(); };
   }, [plane, session.id]);
   const { columns, rows: terminalRows } = useTerminalSize();
+  const effectiveWidth = width ?? columns;
+  const contentWidth = Math.max(24, effectiveWidth - 2);
   const theme = useTheme();
-  const lines = useMemo(() => sideTranscriptRows(view?.items ?? [], { width: columns,
+  const lines = useMemo(() => sideTranscriptRows(view?.items ?? [], { width: contentWidth,
     maxRows: Math.max(5, terminalRows - SIDE_CHROME_ROWS), ...(active ? { activeRunId: active } : {}) }),
-  [view, columns, terminalRows, active]);
+  [view, contentWidth, terminalRows, active]);
   useKeypress(KeypressHandlerPriority.Critical, key => {
     if (key.name !== 'escape') return false;
     if (active) void plane.stop(active).catch(reason => setError(String(reason)));
@@ -141,21 +144,56 @@ export function SideChatPanel({ plane, session, parentNeedsInput, draft, saveDra
     } catch (reason) { editorStart.current = text; saveDraft(text); setError(String(reason)); resetEditor(n => n + 1); }
     finally { submitting.current = false; }
   };
-  return <Box flexDirection="column">
-    <Text bold>Side chat · {session.sideChat?.parentSessionId} · /side to return</Text>
-    <Text dimColor>{session.sideChat?.boundary
-      ? 'Inherits ' + inheritedItemCount(view?.items ?? []) + ' parent items as reference · /side end discards this chat'
-      : 'No committed parent history · /side end discards this chat'}</Text>
-    {parentNeedsInput && <Text color="yellow">The parent needs your attention. Return with /side to respond.</Text>}
-    {lines.map(row => <TranscriptRowRenderer key={row.key} row={row} theme={theme} />)}
-    {permission && <>
-      <Text color="yellow" wrap="truncate">Approve {permission.options.toolName} {permission.options.inputPreview}</Text>
-      <Text color="yellow">/allow once or /deny</Text>
-    </>}
-    {active && <Text dimColor>Side agent running · Esc to stop{
-      visibleSideItems(view?.items ?? []).some(i => i.type === 'assistant') ? '' : ' · the first answer reads the parent history and is slower'}</Text>}
-    {error && <Text color="red">{error}</Text>}
-    <InputPrompt key={editor} sessionId={session.id} initialValue={editorStart.current} prompt="side ›"
-      autocompleteEnabled={false} onInputChange={saveDraft} onSubmit={payload => { void submit(payload.fullText); }} />
-  </Box>;
+  const parentLabel = parentTitle || session.sideChat?.parentSessionId || 'parent';
+  return (
+    <Box flexDirection="column" width={effectiveWidth} flexGrow={1} paddingX={1}>
+      <Box flexDirection="row" flexShrink={0}>
+        <Box flexGrow={1} flexShrink={1} overflow="hidden">
+          <Text wrap="truncate">
+            <Text color={theme.colors.accent} bold>◆ Side chat</Text>
+            <Text color={theme.colors.dim}> · {parentLabel}</Text>
+          </Text>
+        </Box>
+        <Box flexShrink={0} marginLeft={1}>
+          <Text color={theme.colors.dim}>
+            <Text color={theme.colors.hi} bold>Esc</Text>:back │ <Text color={theme.colors.hi} bold>/side end</Text>:discard
+          </Text>
+        </Box>
+      </Box>
+      <Box flexShrink={0}>
+        <Text color={theme.colors.dim} wrap="truncate">{session.sideChat?.boundary
+          ? 'Inherits ' + inheritedItemCount(view?.items ?? []) + ' parent items as reference · /side to return'
+          : 'No committed parent history · /side to return'}</Text>
+      </Box>
+      {parentNeedsInput && (
+        <Box flexShrink={0}>
+          <Text color={theme.colors.warning}>The parent needs your attention. Press Esc or /side to respond.</Text>
+        </Box>
+      )}
+      <Box flexDirection="column" flexGrow={1} overflowY="hidden" marginTop={1}>
+        {lines.map(row => <TranscriptRowRenderer key={row.key} row={row} theme={theme} />)}
+      </Box>
+      {permission && (
+        <Box flexDirection="column" flexShrink={0}>
+          <Text color={theme.colors.warning} wrap="truncate">Approve {permission.options.toolName} {permission.options.inputPreview}</Text>
+          <Text color={theme.colors.warning}>/allow once or /deny</Text>
+        </Box>
+      )}
+      {active && (
+        <Box flexShrink={0}>
+          <Text color={theme.colors.dim} wrap="truncate">Side agent running · Esc to stop{
+            visibleSideItems(view?.items ?? []).some(i => i.type === 'assistant') ? '' : ' · the first answer reads the parent history and is slower'}</Text>
+        </Box>
+      )}
+      {error && (
+        <Box flexShrink={0}>
+          <Text color={theme.colors.error} wrap="truncate">{error}</Text>
+        </Box>
+      )}
+      <Box flexShrink={0}>
+        <InputPrompt key={editor} sessionId={session.id} initialValue={editorStart.current} prompt="side ›"
+          autocompleteEnabled={false} onInputChange={saveDraft} onSubmit={payload => { void submit(payload.fullText); }} />
+      </Box>
+    </Box>
+  );
 }

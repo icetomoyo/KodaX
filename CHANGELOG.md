@@ -90,6 +90,12 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Side chat left-pane placement (`FEATURE_324` U18). `/side` now renders
+  `SideChatPanel` inside the left main pane on fullscreen terminals (keeping
+  TopBar and the right Task Panel fixed, matching `SessionListPane`), displays
+  the parent Session title, and returns cleanly on `Esc`. Fixed next-step ghost
+  suggestion acceptance (`Tab` / `→`) so the cursor lands at the end of the
+  inserted text.
 - Live Session List pane (`Ctrl+\` / `Ctrl+G`), `lastRun.summary`, and
   cross-session pending badges (`FEATURE_324` U17). Added `lastRun.summary`
   (single-line <=160-char preview of the Run's final assistant reply) to

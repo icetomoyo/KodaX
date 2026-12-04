@@ -354,3 +354,18 @@ npm run test:repl-tui-capture:built
 - PTY capture: `fullscreen-sessions.png` verifies `Ctrl+G` opens `SessionListPane` in the left
   main pane while TopBar and the right 36-col Task Panel remain fixed, displaying the current
   session card with `lastRun.summary`.
+
+---
+
+## U18: Side Chat Left-Pane Placement
+
+### Automated checks
+
+```bash
+npx vitest run packages/repl/src/ui/components/SideChatPanel.test.ts packages/repl/src/ui/utils/prompt-input-controller.test.ts
+npm run test:repl-tui-capture:built
+```
+
+- PTY capture: `fullscreen-side.png` verifies `/side` opens `SideChatPanel` inside the left main
+  pane while TopBar and the right 36-col Task Panel remain fixed, and `Esc` returns cleanly to the
+  parent session.
