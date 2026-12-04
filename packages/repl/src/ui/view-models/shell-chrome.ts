@@ -188,6 +188,7 @@ export function buildHintKeys(options: {
   /** Transcript-focus affordances for the currently selected item. */
   selectedExpandable?: boolean;
   selectedExpanded?: boolean;
+  selectedHasDiff?: boolean;
   selectedCanFork?: boolean;
   selectedCanRewind?: boolean;
 }): HintKey[] {
@@ -196,8 +197,14 @@ export function buildHintKeys(options: {
   }
   if (options.focusRegion === "transcript") {
     const hints: HintKey[] = [{ key: "↑↓", label: "select" }];
-    if (options.selectedExpandable) {
+    if (options.selectedHasDiff && options.selectedExpanded) {
+      hints.push({ key: "Enter", label: "full diff" });
+      if (options.selectedExpandable) hints.push({ key: "Space", label: "collapse" });
+    } else if (options.selectedExpandable) {
       hints.push({ key: "Enter", label: options.selectedExpanded ? "collapse" : "expand" });
+      if (options.selectedHasDiff) hints.push({ key: "d", label: "diff" });
+    } else if (options.selectedHasDiff) {
+      hints.push({ key: "Enter", label: "full diff" });
     }
     hints.push({ key: "c", label: "copy" });
     if (options.selectedCanFork) hints.push({ key: "f", label: "fork" });

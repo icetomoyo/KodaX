@@ -532,7 +532,19 @@ function buildDigestRows(
     if (tool.status !== ToolCallStatus.Success || typeof tool.output !== "string" || !tool.output.trim()) continue;
     const kind = classifyTool(tool.name);
     if (kind === "edit") pushDiffRows(rows, `${keyPrefix}-${tool.id}`, tool.output, viewportWidth, showAllContent);
-    else if (kind !== "explore" || showAllContent) pushOutputPreview(rows, `${keyPrefix}-${tool.id}`, tool, viewportWidth, showAllContent);
+    else if (isAskUser) {
+      try {
+        const parsed = JSON.parse(tool.output) as { answers?: Record<string, unknown> };
+        const entries = parsed?.answers && typeof parsed.answers === "object" ? Object.entries(parsed.answers) : [];
+        if (entries.length > 0) pushDimLines(rows, `${keyPrefix}-${tool.id}-answers`, entries.map(([q, a]) => `${q} → ${Array.isArray(a) ? a.join(", ") : String(a)}`), viewportWidth);
+        else pushOutputPreview(rows, `${keyPrefix}-${tool.id}`, tool, viewportWidth, showAllContent);
+      } catch {
+        pushOutputPreview(rows, `${keyPrefix}-${tool.id}`, tool, viewportWidth, showAllContent);
+      }
+    } else if (kind !== "explore" || showAllContent) pushOutputPreview(rows, `${keyPrefix}-${tool.id}`, tool, viewportWidth, showAllContent);
+  }
+  if (digest.kind === "change" && digest.tools.some((tool) => classifyTool(tool.name) === "edit")) {
+    pushWrappedRows(rows, `${keyPrefix}-diff-hint`, "Enter for fullscreen diff", getBodyWidth(viewportWidth, 4), { color: "dim", indent: 4 });
   }
 }
 
@@ -603,6 +615,7 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
     showDetailedTools = false,
     showAllContent = false,
     showLiveProgressRows = true,
+    expandedItemKeys,
   } = options;
 
   const rows: TranscriptRow[] = [];
@@ -688,7 +701,8 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
           const sourceId = toolSources.get(digest.tools[0]!)!;
           const memberIds = [...new Set(digest.tools.map(tool => toolSources.get(tool)!))];
           const startRow = rows.length;
-          buildDigestRows(rows, `${item.id}-digest-${digestIndex}`, digest, viewportWidth, showDetailedTools, showAllContent);
+          const digestExpanded = showDetailedTools || memberIds.some(id => expandedItemKeys?.has(id));
+          buildDigestRows(rows, `${item.id}-digest-${digestIndex}`, digest, viewportWidth, digestExpanded, showAllContent);
           for (let rowIndex = startRow; rowIndex < rows.length; rowIndex += 1) {
             rows[rowIndex] = { ...rows[rowIndex]!, itemId: sourceId, itemIds: memberIds };
           }
@@ -1131,7 +1145,8 @@ export function buildHistoryItemTranscriptSections(
         viewportWidth,
         maxLines,
         showAllContent,
-        showDetailedTools: expanded,
+        showDetailedTools: showDetailedTools || (segment.length === 1 && expanded),
+        expandedItemKeys,
       }),
     };
     if (segment.length === 1) _itemSectionCache.set(item, { sig, section });

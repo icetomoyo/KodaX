@@ -235,6 +235,36 @@ describe("buildHintKeys", () => {
       { key: "r", label: "rewind" },
       { key: "Esc", label: "input" },
     ]);
+
+    expect(buildHintKeys({
+      running: false,
+      binding: v2Binding,
+      focusRegion: "transcript",
+      selectedExpandable: true,
+      selectedExpanded: false,
+      selectedHasDiff: true,
+    })).toEqual([
+      { key: "↑↓", label: "select" },
+      { key: "Enter", label: "expand" },
+      { key: "d", label: "diff" },
+      { key: "c", label: "copy" },
+      { key: "Esc", label: "input" },
+    ]);
+
+    expect(buildHintKeys({
+      running: false,
+      binding: v2Binding,
+      focusRegion: "transcript",
+      selectedExpandable: true,
+      selectedExpanded: true,
+      selectedHasDiff: true,
+    })).toEqual([
+      { key: "↑↓", label: "select" },
+      { key: "Enter", label: "full diff" },
+      { key: "Space", label: "collapse" },
+      { key: "c", label: "copy" },
+      { key: "Esc", label: "input" },
+    ]);
   });
 });
 

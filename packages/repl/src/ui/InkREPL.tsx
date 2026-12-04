@@ -68,6 +68,12 @@ import {
   type InteractionCardState,
 } from "./components/interaction-card-model.js";
 import { ClipboardToastSurface } from "./components/ClipboardToastSurface.js";
+import { DiffViewerOverlay } from "./components/DiffViewerOverlay.js";
+import {
+  buildDiffViewerDocument,
+  extractEditedDigestTools,
+  type DiffViewerDocument,
+} from "./components/diff-viewer-model.js";
 import { QueuedCommandsSurface } from "./components/QueuedCommandsSurface.js";
 import { NotificationsSurface } from "./components/NotificationsSurface.js";
 import { StashNotice } from "./components/StashNotice.js";
@@ -3477,6 +3483,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const confirmationDialogQueueRef = useRef(createConfirmationDialogQueue());
   // Free-text / secret input card state (askUserInput, API key prompts, etc.).
   const [uiRequest, setUiRequest] = useState<DialogSurfaceInputState | null>(null);
+  const [diffViewerDocument, setDiffViewerDocument] = useState<DiffViewerDocument | null>(null);
+  const isDiffViewerOpen = diffViewerDocument !== null;
+  const diffViewerOpenRef = useRef(isDiffViewerOpen);
+  diffViewerOpenRef.current = isDiffViewerOpen;
   const uiResolveRef = useRef<((value: string | undefined) => void) | null>(null);
   // Fix: keep a synchronously-updated ref so the useKeypress handler always
   // reads the latest uiRequest (the registered handler captures a stale closure).
@@ -3921,6 +3931,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   // max change. The dynamic portion (current round + streaming) recomputes per
   // 80ms StreamingContext flush. Before this split, every flush invalidated the
   // whole model, so 200 items @ 28ms × 12.5Hz saturated the render loop.
+  const promptExpandedItemKeys = transcriptOwnsViewport ? expandedTranscriptItemIds : undefined;
   const promptStaticPortion = useMemo(
     () => buildTranscriptStaticPortion({
       items: effectivePromptDisplayItems,
@@ -3928,9 +3939,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       maxLines: transcriptMaxLines,
       showDetailedTools: false,
       showAllContent: false,
-      windowed: false,
+      windowed: transcriptOwnsViewport,
     }),
-    [effectivePromptDisplayItems, terminalWidth, transcriptMaxLines],
+    [effectivePromptDisplayItems, terminalWidth, transcriptMaxLines, transcriptOwnsViewport],
   );
   const promptMainScreenRenderModel = useMemo(
     () => {
@@ -3965,6 +3976,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         showDetailedTools: false,
         showAllContent: false,
         showLiveProgressRows: false,
+        expandedItemKeys: promptExpandedItemKeys,
       });
       // FEATURE_214 Phase 2b: the inline prompt does NOT materialize. materialize
       // merges staticSections(finalized)+sections(dynamic) into one rows array, so the
@@ -4009,6 +4021,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       managedTaskStatus?.maxRounds,
       managedTaskStatus?.phase,
       promptStaticPortion,
+      promptExpandedItemKeys,
       fullscreenBannerSection,
       terminalWidth,
       transcriptMaxLines,
@@ -4239,8 +4252,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       .filter((id) => id !== TRANSCRIPT_HIDDEN_DIVIDER_ID),
     [currentSurfaceItems],
   );
-  const isTranscriptFocused = focusRegion === "transcript" && !isTranscriptMode && !hasInteractionSurface && !isHistorySearchActive;
-  const composerFocused = focusRegion === "composer" && !hasInteractionSurface && !isHistorySearchActive && !isTranscriptMode;
+  const isTranscriptFocused = focusRegion === "transcript" && !isTranscriptMode && !hasInteractionSurface && !isHistorySearchActive && !isDiffViewerOpen;
+  const composerFocused = focusRegion === "composer" && !hasInteractionSurface && !isHistorySearchActive && !isTranscriptMode && !isDiffViewerOpen;
   const transcriptSelectionCapabilities = useMemo(
     () => ({
       ...transcriptDisplayState,
@@ -4334,6 +4347,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     transcriptSelectionRuntime.copyCapabilities.toolInput;
   const canToggleSelectedTranscriptDetail =
     transcriptSelectionRuntime.toggleDetail;
+  const selectedEditedTools = useMemo(
+    () => extractEditedDigestTools(currentSurfaceItems, selectedTranscriptItemId),
+    [currentSurfaceItems, selectedTranscriptItemId],
+  );
+  const selectedHasDiff = selectedEditedTools.length > 0;
 
   useEffect(() => {
     if (rawWorkStripText) {
@@ -4574,6 +4592,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       canFocusTranscript: transcriptOwnsViewport && rendererMode === "owned" && selectableTranscriptItemIds.length > 0,
       selectedExpandable: canToggleSelectedTranscriptDetail,
       selectedExpanded: isSelectedTranscriptItemExpanded,
+      selectedHasDiff,
       selectedCanFork: !isLoading && Boolean(selectedTranscriptItem),
       selectedCanRewind: !isLoading && Boolean(selectedTranscriptItem),
     }),
@@ -4588,6 +4607,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       selectableTranscriptItemIds.length,
       canToggleSelectedTranscriptDetail,
       isSelectedTranscriptItemExpanded,
+      selectedHasDiff,
       selectedTranscriptItem,
     ],
   );
@@ -5363,10 +5383,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     }
   }, [options.clientPlane]);
 
+  const openSelectedEditedDiff = useCallback(() => {
+    const doc = buildDiffViewerDocument(selectedEditedTools);
+    if (!doc) return;
+    setDiffViewerDocument(doc);
+  }, [selectedEditedTools]);
+
   const toggleSelectedTranscriptDetail = useCallback(async () => {
     if (!canToggleSelectedTranscriptDetail || !selectedTranscriptItemId) return;
     const item = selectedTranscriptItem;
-    if (options.clientPlane && item && !expandedTranscriptItemIds.has(item.id)) {
+    if (options.clientPlane && isTranscriptMode && item && !expandedTranscriptItemIds.has(item.id)) {
       try {
         const expanded = await readSelectedFrozenTranscriptItem(item);
         if (!expanded) return;
@@ -5386,7 +5412,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     });
     alignTranscriptSelection(selectedTranscriptItemId);
   }, [alignTranscriptSelection, canToggleSelectedTranscriptDetail, selectedTranscriptItemId,
-    selectedTranscriptItem, options.clientPlane, expandedTranscriptItemIds, transcriptSnapshot,
+    selectedTranscriptItem, options.clientPlane, isTranscriptMode, expandedTranscriptItemIds, transcriptSnapshot,
     readSelectedFrozenTranscriptItem, showClipboardNotice, buildClipboardFailureNotice]);
 
   const copySelectedTranscriptItem = useCallback(async () => {
@@ -6121,7 +6147,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   useKeypress(
     KeypressHandlerPriority.Critical,
     (key) => {
-      if (sideFocused.current) return false;
+      if (sideFocused.current || diffViewerOpenRef.current) return false;
       const isEscapeKey = key.name === "escape";
       const now = Date.now();
       const canEscapeInterrupt = isEscapeKey
@@ -6227,7 +6253,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   useKeypress(
     KeypressHandlerPriority.Critical,
     (key) => {
-      if (sideFocused.current) return false;
+      if (sideFocused.current || diffViewerOpenRef.current) return false;
       const hasTranscript = hasTranscriptInputActivity({
         itemsLength: currentSurfaceItems.length,
         currentResponse: currentSurfaceStreamingState.currentResponse,
@@ -6493,7 +6519,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         copySelectedTranscriptToolInput: () => {
           void copySelectedTranscriptToolInput();
         },
-        toggleSelectedTranscriptDetail,
+        toggleSelectedTranscriptDetail: () => {
+          if (selectedHasDiff && (isSelectedTranscriptItemExpanded || showAllInTranscript)) {
+            openSelectedEditedDiff();
+            return;
+          }
+          void toggleSelectedTranscriptDetail();
+        },
         navigateSearchMatch: (direction) => {
           setHistorySearchSelectedIndex((prev) => {
             const nextIndex = stepTranscriptSearchMatch(
@@ -6580,6 +6612,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       useRendererOwnedMouseTracking,
       updateTranscriptMouseSelection,
       viewportBudget.messageRows,
+      isDiffViewerOpen,
+      selectedHasDiff,
+      isSelectedTranscriptItemExpanded,
+      openSelectedEditedDiff,
     ]
   );
 
@@ -6627,11 +6663,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       const action = resolveFocusedTranscriptKeyAction(key, {
         hasSelectedItem: Boolean(selectedTranscriptItemId),
         canToggleDetail: canToggleSelectedTranscriptDetail,
+        canOpenDiff: selectedHasDiff,
+        isExpanded: isSelectedTranscriptItemExpanded,
         canCopy: canCopySelectedTranscriptItem,
         canFork: !isLoading && Boolean(selectedTranscriptItem),
         canRewind: !isLoading && Boolean(selectedTranscriptItem),
       });
       switch (action.kind) {
+        case "open-diff":
+          openSelectedEditedDiff();
+          return true;
         case "focus-composer":
           setFocusRegion("composer");
           setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
@@ -6729,7 +6770,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
   useKeypress(
     (key) => {
-      if (sideFocused.current) return false;
+      if (sideFocused.current || diffViewerOpenRef.current) return false;
       const active = interactionCardRef.current;
       if (!active) return false;
 
@@ -6892,7 +6933,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
   useKeypress(
     (key) => {
-      if (sideFocused.current) return false;
+      if (sideFocused.current || diffViewerOpenRef.current) return false;
       const req = uiRequestRef.current;
       if (!req) return false;
 
@@ -11615,6 +11656,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       parentNeedsInput={Boolean(hasInteractionSurface || clientView?.interactions.length)}
       draft={sideDrafts.current.get(sideFocus.id) ?? ''}
       saveDraft={value => sideDrafts.current.set(sideFocus.id, value)} close={closeSide} />
+  ) : diffViewerDocument ? (
+    <DiffViewerOverlay
+      document={diffViewerDocument}
+      width={terminalWidth}
+      height={terminalRows}
+      onClose={() => setDiffViewerDocument(null)}
+    />
   ) : (
     <Box
       flexDirection="column"
@@ -11644,8 +11692,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         }}
         onToggleTranscriptMode={toggleTranscriptMode}
         onOpenTranscriptSearch={openHistorySearchSurface}
-        canOpenTranscriptSearch={isTranscriptMode && !hasInteractionSurface}
-        isInteractiveDialogActive={hasInteractionSurface}
+        canOpenTranscriptSearch={isTranscriptMode && !hasInteractionSurface && !isDiffViewerOpen}
+        isInteractiveDialogActive={hasInteractionSurface || isDiffViewerOpen}
         isFocusOutsideComposer={focusRegion !== "composer"}
         onToggleSessions={() => {
           setFocusRegion("composer");

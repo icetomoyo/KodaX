@@ -56,6 +56,7 @@ export type FocusedTranscriptKeyAction =
   | { readonly kind: "scroll-home" }
   | { readonly kind: "scroll-end" }
   | { readonly kind: "toggle-detail" }
+  | { readonly kind: "open-diff" }
   | { readonly kind: "copy" }
   | { readonly kind: "fork" }
   | { readonly kind: "rewind" };
@@ -63,6 +64,8 @@ export type FocusedTranscriptKeyAction =
 export interface FocusedTranscriptCapabilities {
   readonly hasSelectedItem: boolean;
   readonly canToggleDetail: boolean;
+  readonly canOpenDiff?: boolean;
+  readonly isExpanded?: boolean;
   readonly canCopy: boolean;
   readonly canFork: boolean;
   readonly canRewind: boolean;
@@ -91,15 +94,21 @@ export function resolveFocusedTranscriptKeyAction(
   if (key.name === "down" || (!key.shift && key.name === "j")) {
     return { kind: "select-next" };
   }
-  if (
-    key.name === "return"
-    || key.name === "enter"
-    || key.name === "space"
-    || (!key.shift && key.name === "v")
-  ) {
+  if (key.name === "return" || key.name === "enter") {
+    if (caps.hasSelectedItem && caps.canOpenDiff && (caps.isExpanded || !caps.canToggleDetail)) {
+      return { kind: "open-diff" };
+    }
     return caps.hasSelectedItem && caps.canToggleDetail
       ? { kind: "toggle-detail" }
       : { kind: "none" };
+  }
+  if (key.name === "space" || (!key.shift && key.name === "v")) {
+    return caps.hasSelectedItem && caps.canToggleDetail
+      ? { kind: "toggle-detail" }
+      : { kind: "none" };
+  }
+  if (!key.shift && key.name === "d") {
+    return caps.hasSelectedItem && caps.canOpenDiff ? { kind: "open-diff" } : { kind: "none" };
   }
   if (!key.shift && key.name === "c") {
     return caps.hasSelectedItem && caps.canCopy ? { kind: "copy" } : { kind: "none" };

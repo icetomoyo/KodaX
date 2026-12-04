@@ -329,6 +329,12 @@ All notable changes to this project will be documented in this file.
     composer border), where `↑`/`↓` select rows, `Enter` expands/collapses
     digests, `c`/`f`/`r` run copy/fork/rewind, and `Esc` returns to the
     composer; mouse single-click focuses and toggles the clicked digest row.
+  - Fullscreen diff viewer: expanding an `Edited` digest now scopes to that
+    digest and shows an `Enter for fullscreen diff` hint; pressing `Enter`
+    again (or `d` on any focused `Edited` digest) opens a fullscreen diff view
+    with red/green lines, subtle background tints, line-number gutters,
+    multi-file tabs (`←`/`→`, `Tab`, `1`–`9`), an all-files view (`a`), smooth
+    scrolling (`↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`), and `Esc`/`q` to return.
   - The colours follow the terminal: a light background gets the light
     palette, 16-colour terminals get greys that stay visible, and
     `NO_COLOR` turns colour off while keeping bold.

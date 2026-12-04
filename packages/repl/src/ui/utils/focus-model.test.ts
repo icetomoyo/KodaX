@@ -68,5 +68,15 @@ describe("focus-model", () => {
       .toEqual({ kind: "none" });
     expect(resolveFocusedTranscriptKeyAction(key({ name: "return" }), { ...base, canToggleDetail: false }))
       .toEqual({ kind: "none" });
+
+    // Edited digest opens fullscreen diff on `d` or when pressing Enter on an already-expanded row
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "d", sequence: "d" }), { ...base, canOpenDiff: true }))
+      .toEqual({ kind: "open-diff" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "return" }), { ...base, canOpenDiff: true, isExpanded: false }))
+      .toEqual({ kind: "toggle-detail" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "return" }), { ...base, canOpenDiff: true, isExpanded: true }))
+      .toEqual({ kind: "open-diff" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "space" }), { ...base, canOpenDiff: true, isExpanded: true }))
+      .toEqual({ kind: "toggle-detail" });
   });
 });

@@ -574,7 +574,8 @@ export const TranscriptRowRenderer: React.FC<TranscriptRowRendererProps> = memo(
   const normalizedText = row.text === " " ? "" : row.text;
   const spans: readonly TranscriptSpan[] = row.spans ?? [{ text: normalizedText }];
   const isBlankRow = normalizedText === "" && !row.marker && !row.spinner && !row.aside;
-  const accentWholeRow = selectedItem && !selectionRange && !isBlankRow;
+  const isDiffRow = row.bg === "diffAdd" || row.bg === "diffRemove";
+  const accentWholeRow = selectedItem && !selectionRange && !isBlankRow && !isDiffRow;
   // The user's band also covers the indent, so it is painted on the outer box.
   const bandBg = row.bg === "band" || accentWholeRow ? theme.colors.band : undefined;
   const dimColor = !accentWholeRow && row.color === "dim";

@@ -269,6 +269,21 @@ async function runScript(pass, terminal, provider, workspace, htmlFiles) {
       await terminal.type('\t');
       await waitFor('transcript focus hints', () => /Esc:input/.test(terminal.screen()));
       await stage('done-focus');
+      // Walk up to the Edited digest, expand inline, then press Enter again for fullscreen diff.
+      for (let step = 0; step < 8 && !/d:diff/.test(terminal.screen()); step += 1) {
+        await terminal.type('\x1b[A');
+      }
+      await waitFor('edited digest selected', () => /d:diff/.test(terminal.screen()));
+      await terminal.type('\r');
+      await waitFor('edited digest expanded', () => /Enter for fullscreen diff/.test(terminal.screen()));
+      await stage('done-expanded');
+      await terminal.type('\r');
+      await waitFor('fullscreen diff overlay', () => /◆ Diff/.test(terminal.screen()));
+      await terminal.type('\x1b[C');
+      await waitFor('second diff file', () => /collision\.ts/.test(terminal.screen()) && /\[2\/2\]/.test(terminal.screen()));
+      await stage('diff');
+      await terminal.type('\x1b');
+      await waitFor('returned from diff to transcript', () => /Esc:input/.test(terminal.screen()));
       await terminal.type('\x1b');
       await waitFor('composer focus restored', () => /Enter:send/.test(terminal.screen()));
     }

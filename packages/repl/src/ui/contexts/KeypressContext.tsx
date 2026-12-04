@@ -241,12 +241,15 @@ export function useKeypress(
     isActive = true;
   }
 
+  const handlerRef = useRef<KeypressHandler>(handler);
+  handlerRef.current = handler;
+
   useEffect(() => {
     if (!isActive) {
       return;
     }
 
-    const unregister = manager.register(actualPriority, handler);
+    const unregister = manager.register(actualPriority, (event) => handlerRef.current(event));
     return unregister;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [manager, actualPriority, isActive, ...(isGeminiStyle ? [] : deps)]);

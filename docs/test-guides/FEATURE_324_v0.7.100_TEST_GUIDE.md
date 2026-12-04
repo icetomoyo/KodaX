@@ -169,3 +169,24 @@ By hand:
    toggles expansion.
 4. Verify `Ctrl+\` / `Ctrl+G`, `Ctrl+N`, `Ctrl+R`, `Ctrl+Q` invoke `/sessions`, `/new`, `/resume`,
    `/exit` while `Ctrl+W`, `Ctrl+E`, `Ctrl+T` and composer `Shift+Tab` remain unchanged.
+
+## Fullscreen diff viewer (U11)
+
+In the capture:
+
+- `fullscreen-done-expanded` (pressing `Tab`, stepping `↑` to `◆ Edited 2 files +10 -1`, and
+  pressing `Enter`) expands ONLY the `Edited` digest (leaving sibling `◆ Ask 2 questions` collapsed),
+  shows per-file line counts, red/green inline diff lines (keeping red/green text on tinted rows
+  while selected), `Enter for fullscreen diff`, and key hints `Enter:full diff │ Space:collapse`.
+- `fullscreen-diff` (pressing `Enter` again and `→` to switch to `src/collision.ts`) shows the
+  fullscreen diff overlay with header `◆ Diff · src/collision.ts +1 -1`, file tabs (`1 src/tank.ts`,
+  `2 src/collision.ts`, `All`), `[2/2]` counter, red/green tinted diff rows, and footer hints
+  `↑↓/PgUp/PgDn:scroll │ ←→/Tab:file │ a:all files │ Esc:back`.
+
+By hand:
+
+1. On a focused `Edited` digest row (in fullscreen transcript focus or `Ctrl+O`), press `Enter` once
+   to expand inline and `Enter` again to open fullscreen diff (or press `d` directly while collapsed).
+2. Switch files with `←`/`→`, `Tab`/`Shift+Tab`, or `1`–`9`; press `a` to toggle combined all-files
+   view; scroll with `↑`/`↓`/`j`/`k`/`PgUp`/`PgDn`/`Home`/`End`; press `Esc` or `q` to return to
+   the transcript with row selection preserved.
