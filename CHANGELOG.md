@@ -90,6 +90,19 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Host-generated next-step prompt suggestions (`FEATURE_324` U16). After a
+  Session Run completes cleanly, the Host reuses the last completed root model
+  request captured by `prompt-cache-warmer` (same provider, system prompt,
+  tools, and message prefix) to request a one-line next prompt with reasoning
+  off and a separate `next_step_suggestion` usage purpose, writing
+  `suggestion: { text, runId }` onto the v2 Session view. Skips on error,
+  interruption, pending interactions, `plan` mode, side/worker/temporary
+  Sessions, queued inputs, or low prompt cache hit rate (<50%), and backs off
+  after consecutive ignored suggestions (resetting on acceptance). Added Host
+  config toggle `nextStepSuggestion` (default `true`, env
+  `KODAX_NEXT_STEP_SUGGESTION`). In the REPL composer, suggestions render as
+  dim ghost text; `Tab` or `→` fills the buffer, empty `Enter` does not submit,
+  and typing or switching Sessions clears it.
 - Host-generated Session titles, `titleSource`, `session.rename`, and `/rename`
   (`FEATURE_324` U14). After the first user input on a non-side, non-worker
   Session, the Host generates a concise title in parallel (preferring

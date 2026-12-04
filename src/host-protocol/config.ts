@@ -49,6 +49,8 @@ const ConfigPatch = z.strictObject({
   disablePromptCache: z.boolean().nullable(),
   /** When prompt cache entries are kept warm: `off`, `run` (while a Run is active) or `idle` (also while a Session waits for its next Run). */
   cacheWarming: z.enum(['off', 'run', 'idle']).nullable(),
+  /** Whether the Host suggests a next prompt after a completed Run. Default true. */
+  nextStepSuggestion: z.boolean().nullable(),
   lsp: z.boolean().nullable(),
   lspAutoDownload: z.boolean().nullable(),
   acpLogLevel: Name.nullable(),

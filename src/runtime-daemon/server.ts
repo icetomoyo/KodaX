@@ -3725,8 +3725,8 @@ function bindTrustedScopedCredentialAccess(input: {
       provider,
       sessionId: input.sessionId,
       target: attributedCredentialTarget(input.target, attribution),
-      // Lenders' clients only know the purposes below; Session statistics keep cache_refresh from the Host's own record.
-      purpose: purpose === 'cache_refresh' ? 'utility' : purpose,
+      // Lenders' clients only know the purposes below; Session statistics keep cache_refresh and next_step_suggestion from the Host's own record.
+      purpose: purpose === 'cache_refresh' || purpose === 'next_step_suggestion' ? 'utility' : purpose,
       signal,
     }),
     recoverRejectedCredential: async (provider, rejectedCredentialFingerprint, signal, attribution, connectionFingerprint) => {

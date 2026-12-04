@@ -7,6 +7,13 @@
  */
 
 import {
+  NEXT_STEP_SUGGESTION_PROMPT,
+  createSuggestionBackoffTracker,
+  isSuggestionCacheHitSufficient,
+  sanitizeNextStepSuggestion,
+  type SessionSuggestion,
+} from './next-step-suggestion.js';
+import {
   SESSION_TITLE_SYSTEM_PROMPT,
   buildConversationTitlePrompt,
   buildFirstTurnTitlePrompt,
@@ -218,6 +225,7 @@ import {
   parseInlineSkillReferences,
   parseBareInlineSlashReferences,
   cancelPromptCacheWarming,
+  getLastSessionModelRequest,
   isReadOnlyMcpCall,
   isHistoryRejected,
   type KodaXShellPermissionMode,
@@ -796,6 +804,7 @@ const RUNTIME_CONFIG_PATCH_KEYS = [
   "maxOutputTokens",
   "disablePromptCache",
   "cacheWarming",
+  "nextStepSuggestion",
   "lsp",
   "lspAutoDownload",
   "acpLogLevel",
@@ -4043,6 +4052,8 @@ interface RuntimeRunServiceInternal extends RuntimeRunService {
   acceptedRun(input: { readonly sessionId: string; readonly inputId: string; readonly text: string }): Promise<string | undefined>;
   queuedInputs(sessionId: string): ClientSessionView['queue'];
   wakeSummary(sessionId: string): ClientSessionView['wake'];
+  suggestion(sessionId: string): SessionSuggestion | undefined;
+  clearAllSuggestions(): void;
   readonly wakes: RuntimeSessionWakeService;
   /** The background shell commands this Host keeps for the Session. */
   backgroundShells(sessionId: string): SessionBackgroundShells;
@@ -4875,6 +4886,7 @@ async function createKodaXRuntimeInternal(
       parentContextTokens: data ? estimateTokens(data.messages) : previous?.parentContextTokens,
       queue: runService.queuedInputs(sessionId),
       ...(runService.wakeSummary(sessionId) === undefined ? {} : { wake: runService.wakeSummary(sessionId) }),
+      ...(runService.suggestion(sessionId) === undefined ? {} : { suggestion: runService.suggestion(sessionId) }),
       ...backgroundShellsView(runService.backgroundShells(sessionId).list()),
       interactions: await interactions.list({ sessionId }),
       runs: currentRuns.filter((run) => !isTerminalRunPhase(run.phase) || run.runId === latest?.runId)
@@ -11186,6 +11198,131 @@ async function createRuntimeRunService(deps: {
   // The executor Promise fact must also exist: the terminal-callback
   // fallback can settle a Run whose Promise was lost, and starting the
   // next batch then would race the unconfirmed old execution.
+  const activeSuggestionControllers = new Map<string, AbortController>();
+  const suggestionTracker = createSuggestionBackoffTracker();
+
+  const cancelSessionSuggestionRequest = (sessionId?: string): void => {
+    if (sessionId === undefined) {
+      for (const controller of activeSuggestionControllers.values()) controller.abort();
+      activeSuggestionControllers.clear();
+      return;
+    }
+    const controller = activeSuggestionControllers.get(sessionId);
+    if (controller !== undefined) {
+      activeSuggestionControllers.delete(sessionId);
+      controller.abort();
+    }
+  };
+
+  const clearSessionSuggestion = (sessionId: string, submittedUserText?: string): void => {
+    cancelSessionSuggestionRequest(sessionId);
+    const changed = submittedUserText !== undefined
+      ? suggestionTracker.onUserInput(sessionId, submittedUserText)
+      : suggestionTracker.clear(sessionId);
+    if (changed) deps.sessionViews.changed(sessionId, true);
+  };
+
+  const isNextStepSuggestionEnabled = (): boolean => {
+    const envVal = process.env.KODAX_NEXT_STEP_SUGGESTION?.trim().toLowerCase();
+    if (envVal === '0' || envVal === 'false' || envVal === 'off') return false;
+    if (envVal === '1' || envVal === 'true' || envVal === 'on') return true;
+    const raw = readRuntimeConfig(path.join(deps.defaultConfigHome, 'config.json'));
+    const clientCfg = toClientConfig(raw);
+    return clientCfg.nextStepSuggestion !== false;
+  };
+
+  const maybeScheduleNextStepSuggestion = (record: RuntimeRunRecord): void => {
+    if (deps.isClosed()) return;
+    if (record.phase !== 'completed' || record.stop !== undefined) return;
+    if (isSideId(record.sessionId)) return;
+    if (record.admittedSessionContext?.runtimeInfo?.temporary === true) return;
+    if (record.independentActorRef !== undefined) return;
+    if (!isNextStepSuggestionEnabled()) return;
+    if (productQueue.list(record.sessionId).length > 0 || activeRunBySession.has(record.sessionId)) return;
+
+    const recorded = getLastSessionModelRequest(record.sessionId);
+    const runStartedAt = record.startedAt ? Date.parse(record.startedAt) : 0;
+    if (!recorded || (Number.isFinite(runStartedAt) && recorded.completedAt < runStartedAt)) return;
+    if (!isSuggestionCacheHitSufficient(recorded.usage)) return;
+
+    const sessionId = record.sessionId;
+    const runId = record.runId;
+    cancelSessionSuggestionRequest(sessionId);
+    const controller = new AbortController();
+    activeSuggestionControllers.set(sessionId, controller);
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    timeout.unref?.();
+
+    void (async () => {
+      try {
+        if (controller.signal.aborted || deps.isClosed()) return;
+        const [pendingPerms, pendingInputs, settingsSnapshot] = await Promise.all([
+          deps.permissions.service.listPending({ sessionId }),
+          deps.userInputs.service.listPending({ sessionId }),
+          deps.settingsOwner.read(sessionId),
+        ]);
+        if (controller.signal.aborted || deps.isClosed()) return;
+        if (pendingPerms.length > 0 || pendingInputs.length > 0) return;
+        const rawConfig = readRuntimeConfig(path.join(deps.defaultConfigHome, 'config.json'));
+        const effectiveSettings = resolveEffectiveRuntimeSessionSettings(rawConfig, settingsSnapshot.value);
+        if (effectiveSettings.permissionMode === 'plan') return;
+        if (productQueue.list(sessionId).length > 0 || activeRunBySession.has(sessionId)) return;
+        if (!suggestionTracker.shouldGenerate(sessionId)) return;
+
+        const assistantMessage: KodaXMessage | undefined = recorded.assistantContent.length > 0
+          ? { role: 'assistant', content: [...recorded.assistantContent] }
+          : undefined;
+        const suggestionMessages: KodaXMessage[] = [
+          ...recorded.messages,
+          ...(assistantMessage ? [assistantMessage] : []),
+          { role: 'user', content: NEXT_STEP_SUGGESTION_PROMPT },
+        ];
+        const operationId = `suggestion_${randomUUID()}`;
+        const result = await runWithProviderRequestObserver(
+          (fact) => deps.executionFacts.provider(sessionId, { kind: 'operation', operation: 'session.suggestion', operationId }, fact),
+          () => runWithProviderRequestAbortSignal(controller.signal, () => withProviderRequestCredential(
+            recorded.provider,
+            'next_step_suggestion',
+            controller.signal,
+            (activeSignal) => recorded.provider.stream(
+              suggestionMessages,
+              [...recorded.tools],
+              recorded.system,
+              false,
+              {
+                ...recorded.options,
+                maxOutputTokensOverride: 160,
+                singleAttempt: true,
+                ...(activeSignal !== undefined ? { signal: activeSignal } : {}),
+              },
+              activeSignal,
+            ),
+          )),
+        );
+        if (controller.signal.aborted || deps.isClosed()) return;
+        if (productQueue.list(sessionId).length > 0 || activeRunBySession.has(sessionId)) return;
+        const rawText = result.textBlocks.map(block => block.text).join('\n');
+        const suggestionText = sanitizeNextStepSuggestion(rawText);
+        if (!suggestionText) return;
+        suggestionTracker.set(sessionId, { text: suggestionText, runId });
+        deps.sessionViews.changed(sessionId, true);
+      } catch (error: unknown) {
+        if (controller.signal.aborted || deps.isClosed()) return;
+        emitKodaXDiagnostic({
+          source: 'runtime.next-step-suggestion',
+          level: 'warn',
+          message: 'Next-step suggestion generation failed.',
+          detail: { sessionId, runId, error: normalizeError(error).message },
+        });
+      } finally {
+        clearTimeout(timeout);
+        if (activeSuggestionControllers.get(sessionId) === controller) {
+          activeSuggestionControllers.delete(sessionId);
+        }
+      }
+    })();
+  };
+
   const maybeDrainProductQueue = (record: RuntimeRunRecord): void => {
     const redirected = record.stop?.reason === RUNTIME_REDIRECT_STOP_REASON;
     const stopAllowsQueue = record.stop === undefined || redirected;
@@ -11275,6 +11412,7 @@ async function createRuntimeRunService(deps: {
     if (!temporary && record.independentActorRef === undefined && executorPromiseSettled(record)) {
       runSettlementCleanupStep(record, "child mail hand-off", () => moveRootMailToWakes(record.sessionId));
       wakeSessionSoon(record.sessionId);
+      runSettlementCleanupStep(record, "next-step suggestion", () => maybeScheduleNextStepSuggestion(record));
     }
     return result;
   };
@@ -13158,6 +13296,7 @@ async function createRuntimeRunService(deps: {
     sideWake = false,
   ): Promise<RuntimeRunHandle> => {
     deps.ensureOpen();
+    clearSessionSuggestion(input.sessionId);
     let trustedInput = input as RuntimeTrustedStartRunInput;
     // Read before an execution binding rebuilds the input from the fields it knows.
     const wake = trustedInput.wake;
@@ -15184,6 +15323,7 @@ async function createRuntimeRunService(deps: {
         }
         assertSessionNotCompacting(input.sessionId);
         await assertProductExecutionMode(input.sessionId, currentProductExecution());
+        clearSessionSuggestion(input.sessionId, productInput.text);
         if (runOptions !== undefined) {
           // Refused now, not when a queued input reaches its turn: the policy of the Session does not change under it.
           const policy = (await deps.sessionAdmission.loadExecutable(input.sessionId)).runtimeInfo?.policy;
@@ -15670,6 +15810,13 @@ async function createRuntimeRunService(deps: {
       retry() { for (const sessionId of wakeInbox.sessions()) wakeSessionSoon(sessionId); },
     },
     wakeSummary: sessionId => wakeInbox.summary(sessionId),
+    suggestion: sessionId => suggestionTracker.get(sessionId),
+    clearAllSuggestions() {
+      cancelSessionSuggestionRequest();
+      for (const sessionId of [...deps.runs.values()].map(run => run.sessionId)) {
+        if (suggestionTracker.clear(sessionId)) deps.sessionViews.changed(sessionId, true);
+      }
+    },
     backgroundShells: backgroundShellsOf,
     runningBackgroundShells: () => [...backgroundShells.values()].reduce((count, shells) => count + shells.list().length, 0),
 
@@ -15731,6 +15878,7 @@ async function createRuntimeRunService(deps: {
       for (const shells of backgroundShells.values()) shells.stopAll();
       sessionSchedules.close();
       releaseRootMailWatch();
+      cancelSessionSuggestionRequest();
       cancelPromptCacheWarming();
       productQueue.close();
       const waitingForCheckpoint = [...deps.runs.values()].filter(run => run.ownedByRuntime
@@ -15882,6 +16030,8 @@ async function createRuntimeRunService(deps: {
       }
     },
     releaseSession(sessionId) {
+      cancelSessionSuggestionRequest(sessionId);
+      suggestionTracker.delete(sessionId);
       cancelPromptCacheWarming(sessionId);
       backgroundShells.get(sessionId)?.stopAll();
       backgroundShells.delete(sessionId);

@@ -10031,6 +10031,22 @@
                 "parentContextTokens": {
                   "type": "number"
                 },
+                "suggestion": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "runId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "runId"
+                  ],
+                  "additionalProperties": false
+                },
                 "sandbox": {
                   "type": "object",
                   "properties": {
@@ -12349,6 +12365,22 @@
                 },
                 "parentContextTokens": {
                   "type": "number"
+                },
+                "suggestion": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "runId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "runId"
+                  ],
+                  "additionalProperties": false
                 },
                 "sandbox": {
                   "type": "object",
@@ -25815,6 +25847,16 @@
                     "run",
                     "idle"
                   ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "nextStepSuggestion": {
+              "anyOf": [
+                {
+                  "type": "boolean"
                 },
                 {
                   "type": "null"

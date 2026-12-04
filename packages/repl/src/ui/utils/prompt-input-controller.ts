@@ -63,6 +63,10 @@ export interface PromptInputControllerOptions {
   onPopPendingInputs?: () => string | undefined | Promise<string | undefined>;
   /** True while a Run is active so Ctrl+Enter / Alt+Enter steers instead of inserting a newline. */
   canSteer?: boolean;
+  /** Ghost next-step prompt shown on empty input; Tab or → fills it into the buffer. */
+  suggestion?: string;
+  /** Called once the user accepts or types over the current ghost suggestion. */
+  onDismissSuggestion?: () => void;
 }
 
 export interface PromptInputControllerResult {
@@ -223,6 +227,8 @@ export function usePromptInputController({
   onHistoryRecall,
   onPopPendingInputs,
   canSteer = false,
+  suggestion,
+  onDismissSuggestion,
 }: PromptInputControllerOptions): PromptInputControllerResult {
   const lastEscPressRef = useRef<number>(0);
   const draftGeneration = useRef(0);
@@ -509,6 +515,20 @@ export function usePromptInputController({
       return true;
     }
 
+    if (
+      key.name === "tab"
+      && !key.shift
+      && !key.ctrl
+      && !key.meta
+      && !isAutocompleteVisible
+      && text.length === 0
+      && suggestion
+    ) {
+      setText(suggestion);
+      onDismissSuggestion?.();
+      return true;
+    }
+
     if (key.ctrl && key.name === "c") {
       if (text.length > 0) {
         clear();
@@ -645,6 +665,11 @@ export function usePromptInputController({
       return true;
     }
     if (key.name === "right") {
+      if (!key.shift && !key.ctrl && !key.meta && !isAutocompleteVisible && text.length === 0 && suggestion) {
+        setText(suggestion);
+        onDismissSuggestion?.();
+        return true;
+      }
       const offset = buffer.getAbsoluteOffset();
       const adj = findPlaceholderAfterCursor(buffer.text, offset);
       if (adj) {
@@ -742,6 +767,9 @@ export function usePromptInputController({
     }
 
     if (key.insertable && !key.ctrl && !key.meta) {
+      if (text.length === 0 && suggestion) {
+        onDismissSuggestion?.();
+      }
       insert(key.sequence, key.isPasted ? { paste: true } : undefined);
       return true;
     }
@@ -774,6 +802,7 @@ export function usePromptInputController({
     navigateUp,
     newline,
     onExit,
+    onDismissSuggestion,
     onPopPendingInputs,
     sessionId,
     redo,
@@ -781,6 +810,7 @@ export function usePromptInputController({
     saveTempInput,
     setText,
     submitCurrentText,
+    suggestion,
     suggestions.length,
     text.length,
     deleteWordLeft,

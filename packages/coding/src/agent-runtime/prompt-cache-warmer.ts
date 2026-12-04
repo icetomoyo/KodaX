@@ -27,10 +27,12 @@ import {
   type CacheRefreshPrices,
   type CacheWarmingPhase,
   type KodaXBaseProvider,
+  type KodaXContentBlock,
   type KodaXMessage,
   type KodaXProviderStreamOptions,
   type KodaXReasoningRequest,
   type KodaXStreamResult,
+  type KodaXTokenUsage,
   type KodaXToolDefinition,
 } from '@kodax-ai/llm';
 import type { KodaXOptions } from '../types.js';
@@ -49,6 +51,20 @@ interface ModelRequest {
   readonly options: KodaXProviderStreamOptions;
 }
 
+/** Last completed root model request for a Session, reused by next-step suggestions for cache hits. */
+export interface RecordedSessionModelRequest {
+  readonly provider: WarmableProvider;
+  readonly messages: readonly KodaXMessage[];
+  readonly tools: readonly KodaXToolDefinition[];
+  readonly system: string;
+  readonly reasoning: boolean | KodaXReasoningRequest | undefined;
+  readonly options: KodaXProviderStreamOptions;
+  readonly usage?: KodaXTokenUsage;
+  readonly sentAt: number;
+  readonly completedAt: number;
+  readonly assistantContent: readonly KodaXContentBlock[];
+}
+
 interface WarmTarget extends ModelRequest {
   readonly sentAt: number;
   readonly lifetimeMs: number;
@@ -61,6 +77,8 @@ interface WarmTarget extends ModelRequest {
 }
 
 interface PromptCacheWarmer {
+  /** Session id for root warmers (undefined for child/nested warmers). */
+  readonly sessionId?: string;
   /** A Run starts using this warmer; refreshes run in its async context. */
   enter(context: RunContext): void;
   /** A real request starts: it reads the entry itself, so no refresh goes out meanwhile. */
@@ -74,7 +92,10 @@ interface PromptCacheWarmer {
 }
 
 /** `onIdleStop` runs when warming ends after the Run, so the Session can let the warmer go. */
-function createPromptCacheWarmer(onIdleStop?: (warmer: PromptCacheWarmer) => void): PromptCacheWarmer {
+function createPromptCacheWarmer(
+  onIdleStop?: (warmer: PromptCacheWarmer) => void,
+  sessionId?: string,
+): PromptCacheWarmer {
   let target: WarmTarget | undefined;
   let context: RunContext | undefined;
   let phase: CacheWarmingPhase = 'run';
@@ -134,6 +155,7 @@ function createPromptCacheWarmer(onIdleStop?: (warmer: PromptCacheWarmer) => voi
   };
 
   const self: PromptCacheWarmer = {
+    sessionId,
     enter(runContext) {
       context = runContext;
       phase = 'run';
@@ -192,12 +214,25 @@ const warmerStorage = new AsyncLocalStorage<PromptCacheWarmer>();
 /** Warmers that outlive their root Run, one per Session, while they keep an entry warm. */
 const sessionWarmers = new Map<string, PromptCacheWarmer>();
 
+/** Last completed root model request per Session, recorded even when cache warming is off. */
+const lastSessionRequests = new Map<string, RecordedSessionModelRequest>();
+
+/** Read the last completed root model request recorded for a Session, if still valid. */
+export function getLastSessionModelRequest(sessionId: string): RecordedSessionModelRequest | undefined {
+  return lastSessionRequests.get(sessionId);
+}
+
 /** Stop warming a Session's entry, or every Session's: its conversation or model changed, or it closed. */
 export function cancelPromptCacheWarming(sessionId?: string): void {
   const warmers = sessionId === undefined ? [...sessionWarmers.values()] : [sessionWarmers.get(sessionId)];
   for (const warmer of warmers) warmer?.cancel();
-  if (sessionId === undefined) sessionWarmers.clear();
-  else sessionWarmers.delete(sessionId);
+  if (sessionId === undefined) {
+    sessionWarmers.clear();
+    lastSessionRequests.clear();
+  } else {
+    sessionWarmers.delete(sessionId);
+    lastSessionRequests.delete(sessionId);
+  }
 }
 
 /**
@@ -210,7 +245,7 @@ export async function runWithPromptCacheWarming<T extends Pick<KodaXOptions, 'se
 ): Promise<R> {
   const sessionId = warmerStorage.getStore() ? undefined : options.session?.id;
   const warmer = (sessionId !== undefined ? sessionWarmers.get(sessionId) : undefined)
-    ?? createPromptCacheWarmer(sessionId === undefined ? undefined : stopped => forget(sessionId, stopped));
+    ?? createPromptCacheWarmer(sessionId === undefined ? undefined : stopped => forget(sessionId, stopped), sessionId);
   if (sessionId !== undefined) sessionWarmers.set(sessionId, warmer);
   warmer.enter(AsyncLocalStorage.snapshot());
   try {
@@ -243,11 +278,26 @@ export async function streamKeepingCacheWarm(
     result = await provider.stream(messages, tools, system, reasoning, options, signal);
     return result;
   } finally {
-    warmer?.requestEnded(result && {
-      request: { provider, messages: [...messages], tools: [...tools], system, reasoning, options: replayOptions(options) },
+    const request = result
+      ? { provider, messages: [...messages], tools: [...tools], system, reasoning, options: replayOptions(options) }
+      : undefined;
+    if (result && request && warmer?.sessionId !== undefined) {
+      const assistantContent: KodaXContentBlock[] = result.contentBlocks
+        ? [...result.contentBlocks]
+        : [...result.thinkingBlocks, ...result.textBlocks, ...result.toolBlocks];
+      lastSessionRequests.set(warmer.sessionId, {
+        ...request,
+        usage: result.usage,
+        sentAt,
+        completedAt: Date.now(),
+        assistantContent,
+      });
+    }
+    warmer?.requestEnded(result && request ? {
+      request,
       sentAt,
       promptTokens: result.usage?.inputTokens,
-    });
+    } : undefined);
   }
 }
 

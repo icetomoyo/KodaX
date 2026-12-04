@@ -190,6 +190,7 @@ export function createClientViewMapper(): ClientViewMapper {
       ...(view.activity !== undefined ? { activity: view.activity as ClientSessionActivity } : {}),
       ...(view.contextBudget !== undefined ? { contextBudget: view.contextBudget as ClientSessionView['contextBudget'] } : {}),
       ...(view.parentContextTokens !== undefined ? { parentContextTokens: view.parentContextTokens } : {}),
+      ...(view.suggestion !== undefined ? { suggestion: view.suggestion } : {}),
       ...(view.sandbox !== undefined ? { sandbox: view.sandbox as ClientSessionView['sandbox'] } : {}),
       ...(view.wake !== undefined ? { wake: view.wake } : {}),
       ...(view.backgroundShells !== undefined ? { backgroundShells: view.backgroundShells } : {}),

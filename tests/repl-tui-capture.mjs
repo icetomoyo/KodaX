@@ -57,7 +57,7 @@ const chunk = (delta, finish = null) => `data: ${JSON.stringify({ id: 'c', objec
 const toolCall = (index, id, name, args) => ({ tool_calls: [{ index, id, type: 'function',
   function: { name, arguments: JSON.stringify(args) } }] });
 const END = `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [],
-  usage: { prompt_tokens: 41000, completion_tokens: 900, total_tokens: 41900 } })}\n\ndata: [DONE]\n\n`;
+  usage: { prompt_tokens: 41000, completion_tokens: 900, total_tokens: 41900, prompt_tokens_details: { cached_tokens: 35000 } } })}\n\ndata: [DONE]\n\n`;
 
 // One scripted turn per tool round of the task; a held turn waits for the capture to release it.
 function createProvider(work) {
@@ -105,6 +105,11 @@ function createProvider(work) {
     for await (const part of request) body += part;
     const { messages, tools } = JSON.parse(body);
     response.writeHead(200, { 'content-type': 'text/event-stream' });
+    const lastUserText = messages.at(-1)?.role === 'user' ? JSON.stringify(messages.at(-1).content) : '';
+    if (lastUserText.includes('most likely next prompt')) {
+      response.end(chunk({ content: '把关卡做成可编辑的 JSON' }, 'stop') + END);
+      return;
+    }
     const isTask = messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes('坦克'));
     // Side requests such as a session title get a short answer.
     if (!isTask || !Array.isArray(tools) || tools.length === 0) {
@@ -274,9 +279,15 @@ async function runScript(pass, terminal, provider, workspace, htmlFiles) {
       && host.view.runs.every(run => run.phase === 'completed') && host.view.interactions.length === 0);
     assert.ok(host.view.items.some(item => item.type === 'assistant' && item.text.includes('寻路没有自动测试')),
       'The final answer must reach the Host view');
-    await delay(1500);
+    await waitFor('next-step suggestion shown', () => /把关卡做成可编辑的 JSON/.test(terminal.screen()));
+    await delay(300);
     await stage('done');
     if (pass.name === 'fullscreen') {
+      // Right arrow fills the ghost suggestion; Ctrl+U clears it so Tab then focuses transcript.
+      await terminal.type('\x1b[C');
+      await delay(200);
+      await terminal.type('\x15');
+      await delay(200);
       await terminal.type('\t');
       await waitFor('transcript focus hints', () => /Esc:input/.test(terminal.screen()));
       await stage('done-focus');

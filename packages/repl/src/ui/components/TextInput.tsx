@@ -123,10 +123,10 @@ export const TextInput: React.FC<TextInputProps> = ({
             {showCursor ? (
               <>
                 <Text internal_cursorAnchor backgroundColor={theme.colors.primary} color="#000000"> </Text>
-                <Text dimColor>{placeholder}</Text>
+                <Text dimColor wrap="truncate">{placeholder}</Text>
               </>
             ) : (
-              <Text dimColor>{placeholder}</Text>
+              <Text dimColor wrap="truncate">{placeholder}</Text>
             )}
           </Box>
         ) : (

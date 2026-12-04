@@ -3055,6 +3055,7 @@ Kind: command · Resend: auto · Who: owner, user
 | `patch.maxOutputTokens` | integer or null | no |  |
 | `patch.disablePromptCache` | boolean or null | no |  |
 | `patch.cacheWarming` | "off" or "run" or "idle" or null | no |  |
+| `patch.nextStepSuggestion` | boolean or null | no |  |
 | `patch.lsp` | boolean or null | no |  |
 | `patch.lspAutoDownload` | boolean or null | no |  |
 | `patch.acpLogLevel` | string or null | no |  |

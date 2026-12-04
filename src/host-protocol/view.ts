@@ -270,6 +270,8 @@ const SESSION_VIEW_KEYS = {
   activity: Activity.optional(),
   contextBudget: ContextBudget.optional(),
   parentContextTokens: z.number().optional(),
+  /** A short next-prompt suggestion for the input box after a completed Run. */
+  suggestion: z.object({ text: z.string(), runId: z.string() }).optional(),
   sandbox: Sandbox.optional(),
   /** The workflows the Session started, newest first, at most 50. Older ones are read with `workflow.list`. */
   workflows: z.array(WorkflowSummary),

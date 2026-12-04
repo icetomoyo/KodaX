@@ -28,7 +28,7 @@ export const LONG_REPLY = `${'a long reply '.repeat(1_200)}END`;
  * `reject`: answers the first input, then the provider rejects every request with HTTP 400.
  * `background`: starts a shell command in the background that runs until it is stopped.
  */
-type ModelMode = 'answer' | 'ask' | 'hold' | 'reject' | 'background';
+type ModelMode = 'answer' | 'ask' | 'hold' | 'reject' | 'background' | 'suggest';
 
 const cleanup: Array<() => Promise<void> | void> = [];
 
@@ -56,6 +56,10 @@ function scriptedModel(mode: ModelMode): ScriptedModel {
           ? 'Regenerated Conversation Title'
           : '"Scripted Session Title."';
         return { textBlocks: [{ type: 'text', text }], toolBlocks: [], thinkingBlocks: [] };
+      }
+      const lastUser = messages.at(-1);
+      if (lastUser?.role === 'user' && typeof lastUser.content === 'string' && lastUser.content.includes('most likely next prompt')) {
+        return { textBlocks: [{ type: 'text', text: '把关卡做成可编辑的 JSON' }], toolBlocks: [], thinkingBlocks: [] };
       }
       if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
         return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
@@ -88,7 +92,14 @@ function scriptedModel(mode: ModelMode): ScriptedModel {
           input: { question: 'Which colour?', options: [{ label: 'Red', value: 'red' }, { label: 'Blue', value: 'blue' }] },
         }] };
       }
-      return { textBlocks: [{ type: 'text', text: LONG_REPLY }], toolBlocks: [], thinkingBlocks: [] };
+      return {
+        textBlocks: [{ type: 'text', text: LONG_REPLY }],
+        toolBlocks: [],
+        thinkingBlocks: [],
+        ...(mode === 'suggest'
+          ? { usage: { inputTokens: 10_000, outputTokens: 200, totalTokens: 10_200, cachedReadTokens: 8_000 } }
+          : {}),
+      };
     }
   }
   return { provider: () => new ScriptedProvider(), releaseAll: () => { for (const release of [...held]) release(); } };

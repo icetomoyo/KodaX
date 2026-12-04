@@ -3513,6 +3513,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const [uiRequest, setUiRequest] = useState<DialogSurfaceInputState | null>(null);
   const [diffViewerDocument, setDiffViewerDocument] = useState<DiffViewerDocument | null>(null);
   const [changelogSection, setChangelogSection] = useState<ChangelogSection | null>(null);
+  const [dismissedSuggestionRunId, setDismissedSuggestionRunId] = useState<string | null>(null);
+  useEffect(() => {
+    setDismissedSuggestionRunId(null);
+  }, [context.sessionId]);
   const [welcomeMenuIndex, setWelcomeMenuIndex] = useState<number | null>(null);
   const [lastRunErrored, setLastRunErrored] = useState(false);
   const terminalSignals = useTerminalSignals();
@@ -11661,6 +11665,19 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
                 currentOptionsRef.current.context?.executionCwd ?? process.cwd());
           }}
           prompt=">"
+          suggestion={
+            !isLoading
+            && !hasInteractionSurface
+            && clientView?.suggestion?.text
+            && clientView.suggestion.runId !== dismissedSuggestionRunId
+              ? clientView.suggestion.text
+              : undefined
+          }
+          onDismissSuggestion={() => {
+            if (clientView?.suggestion?.runId) {
+              setDismissedSuggestionRunId(clientView.suggestion.runId);
+            }
+          }}
           placeholder={buildPromptPlaceholderText({
             isLoading,
             canQueueFollowUps,

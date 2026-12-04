@@ -205,6 +205,38 @@ describe('the REPL client plane over v2', () => {
     const loadedSide = await client.call('session.get', { sessionId: side.id });
     expect(loadedSide.session.titleSource).not.toBe('generated');
   });
+
+  it('generates a cache-reusing next-step suggestion after a completed Run, clears on next input, and honors config toggle and plan mode', async () => {
+    const { client, sessionId, plane } = await replHost('suggest');
+
+    const first = await plane.submit({ sessionId, text: 'Build tank game', inputId: createRequestId() });
+    await plane.awaitRun(sessionId, first.runId!);
+
+    const withSuggestion = await viewWhere(plane, sessionId, view => view.suggestion?.runId === first.runId);
+    expect(withSuggestion.suggestion).toEqual({
+      text: '把关卡做成可编辑的 JSON',
+      runId: first.runId,
+    });
+
+    // Next input immediately clears the suggestion; turning off config toggle prevents new suggestions.
+    await client.call('config.update', { requestId: createRequestId(), patch: { nextStepSuggestion: false } });
+    const second = await plane.submit({ sessionId, text: '把关卡做成可编辑的 JSON', inputId: createRequestId() });
+    const clearedView = await viewWhere(plane, sessionId, view => view.suggestion === undefined);
+    expect(clearedView.suggestion).toBeUndefined();
+    await plane.awaitRun(sessionId, second.runId!);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const afterDisabled = await viewWhere(plane, sessionId, view => view.runs.some(run => run.runId === second.runId && run.phase === 'completed'));
+    expect(afterDisabled.suggestion).toBeUndefined();
+
+    // Re-enable toggle, switch to plan mode: plan mode must skip suggestion generation.
+    await client.call('config.update', { requestId: createRequestId(), patch: { nextStepSuggestion: true } });
+    await plane.updateSettings!(sessionId, { permissionMode: 'plan' });
+    const third = await plane.submit({ sessionId, text: 'Plan level editor', inputId: createRequestId() });
+    await plane.awaitRun(sessionId, third.runId!);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const afterPlan = await viewWhere(plane, sessionId, view => view.runs.some(run => run.runId === third.runId && run.phase === 'completed'));
+    expect(afterPlan.suggestion).toBeUndefined();
+  });
 });
 
 describe('the leases the REPL lends a v2 Host', () => {

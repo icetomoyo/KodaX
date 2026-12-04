@@ -16,7 +16,9 @@ export type ProviderCredentialPurpose =
   | 'workflow'
   | 'utility'
   /** A one-token resend that keeps a prompt cache entry alive while a Run waits for a person. */
-  | 'cache_refresh';
+  | 'cache_refresh'
+  /** A short post-Run request that reuses the prompt cache to suggest a next user prompt. */
+  | 'next_step_suggestion';
 
 export interface ProviderCredentialLeaseAccess {
   readonly allowedProviders: readonly string[];

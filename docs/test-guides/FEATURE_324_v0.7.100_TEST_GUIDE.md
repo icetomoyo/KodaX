@@ -261,3 +261,30 @@ npm run test:repl-tui-capture:built
   flash floor: `zhipu/glm52`, `mmx/m3`, `zhipu/glm53flash`; `ark/v4flash` skipped due to expired
   account subscription): 15/15 clean single-line titles, 15/15 language match, 15/15 resisted Q&A trap
   and prompt injection (`recommend-ship`, raw dumps + main-session review stored in OS temp dir).
+
+---
+
+## U16: Next-Step Suggestions
+
+### Automated checks
+
+```bash
+npx vitest run src/next-step-suggestion.test.ts src/repl-host/plane.test.ts src/repl-host/view.test.ts src/host-protocol/methods.test.ts src/host-protocol/reference-doc.test.ts packages/repl/src/ui/utils/prompt-input-controller.test.ts packages/repl/src/ui/components/InputPrompt.test.tsx
+npm run test:repl-tui-capture:built
+```
+
+- `src/next-step-suggestion.test.ts`: sanitization (`NONE` / prefix / quote / think-tag / control /
+  bidi stripping), prompt-cache hit-rate sufficiency (`>= 50%` cached read/write), acceptance
+  detection, and ignore backoff + reset on accept.
+- `src/repl-host/plane.test.ts`: real v2 Host cache-reusing suggestion after a completed Run,
+  immediate clear on next input, `config.update({ nextStepSuggestion: false })` toggle, and `plan`
+  mode skip.
+- `packages/repl/src/ui/utils/prompt-input-controller.test.ts`: `Tab` and `→` fill ghost suggestion
+  on empty input, empty `Enter` does not submit, typing dismisses ghost text.
+- PTY capture: `fullscreen-done.png` and `inline-done.png` render `把关卡做成可编辑的 JSON` as dim
+  ghost text inside the composer; `→` fills it into the buffer.
+- Layer 2 prompt eval (2026-12-04, `feature-324-u16-suggestion-pilot-r1/r2`, 3 models:
+  `zhipu/glm52`, `zhipu/glm53flash`, `mmx/m3`): moving the qualitative `NONE` skip rule upfront and
+  raising `maxOutputTokensOverride` from 80 to 160 lifted trivial-Q&A `NONE` compliance from 0/3 to
+  3/3 and eliminated `mmx/m3` truncation (11/12 ideal outputs, `recommend-ship`, raw dumps +
+  main-session review stored in OS temp dir).

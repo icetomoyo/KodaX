@@ -344,6 +344,7 @@ export function toSessionView(
     activity: view.activity,
     contextBudget: view.contextBudget,
     parentContextTokens: view.parentContextTokens,
+    suggestion: view.suggestion,
     sandbox: view.sandbox,
     workflows,
   };

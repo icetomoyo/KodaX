@@ -32,6 +32,8 @@ export const InputPrompt: React.FC<InputPromptAutocompleteProps> = ({
   onHistoryRecall,
   onPopPendingInputs,
   placeholder = "Type a message...",
+  suggestion,
+  onDismissSuggestion,
   prompt = ">",
   focus = true,
   initialValue = "",
@@ -67,6 +69,8 @@ export const InputPrompt: React.FC<InputPromptAutocompleteProps> = ({
     onHistoryRecall,
     onPopPendingInputs,
     canSteer,
+    suggestion,
+    onDismissSuggestion,
   });
 
   useKeypress(
@@ -82,7 +86,7 @@ export const InputPrompt: React.FC<InputPromptAutocompleteProps> = ({
         cursorRow={cursor.row}
         cursorCol={cursor.col}
         prompt={prompt}
-        placeholder={placeholder}
+        placeholder={suggestion || placeholder}
         focus={focus}
         terminalFocused={terminalFocused}
         isPasting={isPasting}

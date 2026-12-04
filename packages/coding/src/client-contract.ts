@@ -543,7 +543,7 @@ export interface ClientLifecycleService {
 export type ClientExecutionTarget =
   | { readonly kind: 'run'; readonly runId: string }
   | { readonly kind: 'actor_turn'; readonly actorPath: string; readonly turnId: string; readonly parentRunId?: string }
-  | { readonly kind: 'operation'; readonly operationId: string; readonly operation: 'session.compact' | 'session.title' | 'session.rename' };
+  | { readonly kind: 'operation'; readonly operationId: string; readonly operation: 'session.compact' | 'session.title' | 'session.rename' | 'session.suggestion' };
 export interface ClientUsageTotals {
   readonly inputTokens: number; readonly outputTokens: number; readonly totalTokens: number;
   readonly cacheReadTokens: number; readonly cacheWriteTokens: number; readonly thoughtTokens: number;
@@ -770,7 +770,14 @@ export interface ClientImageAttachmentContent {
   readonly nextOffset?: number;
 }
 
+export interface ClientSessionSuggestion {
+  readonly text: string;
+  readonly runId: string;
+}
+
 export interface ClientSessionView {
+  /** Short next-prompt suggestion after a completed Run; cleared on next input or Run. */
+  readonly suggestion?: ClientSessionSuggestion;
   /** Effective configuration for the current parent selection; not a physical request receipt. */
   readonly contextBudget?: ClientContextBudget;
   /** Host estimate of the saved parent context, available without a live Run. */
@@ -1358,6 +1365,7 @@ export interface ClientConfig {
   readonly maxOutputTokens?: number;
   readonly disablePromptCache?: boolean;
   readonly cacheWarming?: 'off' | 'run' | 'idle';
+  readonly nextStepSuggestion?: boolean;
   readonly lsp?: boolean;
   readonly lspAutoDownload?: boolean;
   readonly acpLogLevel?: string;
@@ -1388,6 +1396,7 @@ export interface ClientEffectiveExecutionConfig {
   readonly maxOutputTokens?: ClientEffectiveConfigValue<number | undefined>;
   readonly disablePromptCache?: ClientEffectiveConfigValue<boolean | undefined>;
   readonly cacheWarming?: ClientEffectiveConfigValue<'off' | 'run' | 'idle' | undefined>;
+  readonly nextStepSuggestion?: ClientEffectiveConfigValue<boolean | undefined>;
   readonly lsp?: ClientEffectiveConfigValue<boolean | undefined>;
   /** Saved defaults take effect at this boundary; Session overrides retain their own lifecycle. */
   readonly application?: Readonly<Partial<Record<keyof ClientConfig, 'immediate' | 'next_run' | 'restart' | 'extension_reload'>>>;

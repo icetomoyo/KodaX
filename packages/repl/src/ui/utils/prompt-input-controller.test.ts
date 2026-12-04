@@ -722,4 +722,44 @@ describe("prompt-input-controller", () => {
       restoreDiagnostics();
     });
   });
+
+  describe("next-step ghost suggestion (FEATURE_324 U16)", () => {
+    it("fills suggestion on Tab or Right arrow when empty, ignores empty Enter, and dismisses on typing", () => {
+      const onSubmit = vi.fn();
+      const onDismissSuggestion = vi.fn();
+      let controller: ReturnType<typeof usePromptInputController> | undefined;
+      const Harness = () => {
+        controller = usePromptInputController({
+          onSubmit,
+          suggestion: "把关卡做成可编辑的 JSON",
+          onDismissSuggestion,
+        });
+        return null;
+      };
+      render(React.createElement(Harness));
+
+      // Empty Enter must never submit the ghost suggestion.
+      controller?.handleKey(createKey({ name: "return" }));
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(mocks.setTextMock).not.toHaveBeenCalled();
+
+      // Tab fills the suggestion into the buffer and dismisses ghost text.
+      expect(controller?.handleKey(createKey({ name: "tab" }))).toBe(true);
+      expect(mocks.setTextMock).toHaveBeenCalledWith("把关卡做成可编辑的 JSON");
+      expect(onDismissSuggestion).toHaveBeenCalledTimes(1);
+
+      // Right arrow on empty buffer also fills the suggestion.
+      mocks.setTextMock.mockClear();
+      onDismissSuggestion.mockClear();
+      expect(controller?.handleKey(createKey({ name: "right" }))).toBe(true);
+      expect(mocks.setTextMock).toHaveBeenCalledWith("把关卡做成可编辑的 JSON");
+      expect(onDismissSuggestion).toHaveBeenCalledTimes(1);
+
+      // Typing a character dismisses the ghost suggestion and inserts the character.
+      onDismissSuggestion.mockClear();
+      expect(controller?.handleKey(createKey({ name: "a", sequence: "a", insertable: true }))).toBe(true);
+      expect(onDismissSuggestion).toHaveBeenCalledTimes(1);
+      expect(mocks.insertMock).toHaveBeenCalledWith("a", undefined);
+    });
+  });
 });

@@ -191,6 +191,10 @@ export interface PromptSubmitPayload {
 export interface InputPromptProps {
   onSubmit: (payload: PromptSubmitPayload) => void;
   placeholder?: string;
+  /** Ghost next-step prompt shown on empty input; Tab or → fills it into the buffer. */
+  suggestion?: string;
+  /** Called once the user accepts or types over the current ghost suggestion. */
+  onDismissSuggestion?: () => void;
   prompt?: string;
   focus?: boolean;
   initialValue?: string;
