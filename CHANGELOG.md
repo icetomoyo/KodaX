@@ -372,6 +372,16 @@ All notable changes to this project will be documented in this file.
     (opens a scrollable overlay reading the current version's section from the
     packaged `CHANGELOG.md`) and `/worktree [name] [base]` (lists or creates a
     sibling git worktree).
+  - Terminal title, OSC 7501 status and out-of-focus notifications: REPL now
+    manages the terminal title (`<status> <session> · <project>`) from a single
+    controller with control/bidi character sanitization, deduplicated writes,
+    local-fullscreen-only braille animation (`!` waiting, `✗` error until next
+    input), CSI 22;0t/23;0t title stack push/restore, OSC 7501 capability probe
+    (reporting status and hiding title icons when supported), and
+    `KODAX_DISABLE_TERMINAL_TITLE=1`. DEC focus reporting (`?1004h`) drives
+    out-of-focus desktop notifications (OSC 9 with BEL fallback and tmux
+    passthrough), prioritizing approvals with a 6s delay and staying silent when
+    focus reporting is unsupported.
   - The colours follow the terminal: a light background gets the light
     palette, 16-colour terminals get greys that stay visible, and
     `NO_COLOR` turns colour off while keeping bold.

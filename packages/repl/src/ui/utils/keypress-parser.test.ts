@@ -218,6 +218,14 @@ describe("keypress-parser terminal reports", () => {
     parser.feed("", true);
     expect(seen.keys).toEqual(["\x1b]", "x"]);
   });
+
+  it("routes DEC focus-in/focus-out reports to report listeners and never to keypress listeners", () => {
+    const parser = new KeypressParser();
+    const seen = collect(parser);
+    parser.feed("\x1b[Oa\x1b[Ib");
+    expect(seen.reports).toEqual(["\x1b[O", "\x1b[I"]);
+    expect(seen.keys).toEqual(["a", "b"]);
+  });
 });
 
 describe("keypress-parser TUI v2 shortcuts (FEATURE_324 U09)", () => {

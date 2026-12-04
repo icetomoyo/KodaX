@@ -12,11 +12,17 @@ import React, {
   useEffect,
   useCallback,
   useRef,
+  useState,
   type ReactNode,
 } from "react";
 import { useStdout, useTerminalInput } from "../tui.js";
 import { KeypressParser } from "../utils/keypress-parser.js";
 import { configureTerminalTheme, OSC_BACKGROUND_QUERY, parseOscBackground } from "../themes/terminal-theme.js";
+import {
+  OSC_7501_QUERY,
+  isTerminalTitleDisabled,
+  parseOsc7501Response,
+} from "../../tui/terminal-title.js";
 import {
   KeypressHandlerPriority,
   type KeyInfo,
@@ -106,6 +112,24 @@ export function createKeypressManager(): KeypressManager {
 
 const KeypressManagerContext = createContext<KeypressManager | null>(null);
 
+export interface TerminalSignalsState {
+  readonly focusSupported: boolean;
+  readonly focused: boolean;
+  readonly osc7501Supported: boolean;
+}
+
+const DEFAULT_TERMINAL_SIGNALS: TerminalSignalsState = {
+  focusSupported: false,
+  focused: true,
+  osc7501Supported: false,
+};
+
+const TerminalSignalsContext = createContext<TerminalSignalsState>(DEFAULT_TERMINAL_SIGNALS);
+
+export function useTerminalSignals(): TerminalSignalsState {
+  return useContext(TerminalSignalsContext);
+}
+
 export interface KeypressProviderProps {
   children: ReactNode;
   enabled?: boolean;
@@ -119,6 +143,7 @@ export function KeypressProvider({
   const managerRef = useRef<KeypressManager>(createKeypressManager());
   const parserRef = useRef<KeypressParser | null>(null);
   const escTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const [terminalSignals, setTerminalSignals] = useState<TerminalSignalsState>(DEFAULT_TERMINAL_SIGNALS);
 
   const dispatch = useCallback((event: KeyInfo) => {
     if (!enabled) {
@@ -133,6 +158,9 @@ export function KeypressProvider({
     }
 
     stdout?.write?.("\x1b[?2004h");
+    if (stdout?.isTTY) {
+      stdout.write("\x1b[?1004h");
+    }
 
     const parser = new KeypressParser();
     parserRef.current = parser;
@@ -142,10 +170,33 @@ export function KeypressProvider({
     // ConPTY startup). Nothing waits for the answer: a terminal that never
     // answers keeps the default palette, and a late answer re-themes.
     const unsubscribeReports = parser.onTerminalReport((report) => {
+      if (report === "\x1b[I") {
+        setTerminalSignals((prev) =>
+          prev.focusSupported && prev.focused ? prev : { ...prev, focusSupported: true, focused: true },
+        );
+        return;
+      }
+      if (report === "\x1b[O") {
+        setTerminalSignals((prev) =>
+          prev.focusSupported && !prev.focused ? prev : { ...prev, focusSupported: true, focused: false },
+        );
+        return;
+      }
+      if (parseOsc7501Response(report)) {
+        setTerminalSignals((prev) =>
+          prev.osc7501Supported ? prev : { ...prev, osc7501Supported: true },
+        );
+        return;
+      }
       const background = parseOscBackground(report);
       if (background) configureTerminalTheme({ background });
     });
-    if (stdout?.isTTY) stdout.write(OSC_BACKGROUND_QUERY);
+    if (stdout?.isTTY) {
+      stdout.write(OSC_BACKGROUND_QUERY);
+      if (!isTerminalTitleDisabled()) {
+        stdout.write(OSC_7501_QUERY);
+      }
+    }
 
     return () => {
       if (escTimeoutRef.current) {
@@ -159,8 +210,11 @@ export function KeypressProvider({
 
       try {
         stdout?.write?.("\x1b[?2004l");
+        if (stdout?.isTTY) {
+          stdout.write("\x1b[?1004l");
+        }
       } catch {
-        // Ignore terminals that reject bracketed paste cleanup.
+        // Ignore terminals that reject bracketed paste / focus cleanup.
       }
     };
   }, [dispatch, enabled, stdout]);
@@ -189,7 +243,11 @@ export function KeypressProvider({
   return React.createElement(
     KeypressManagerContext.Provider,
     { value: managerRef.current },
-    children,
+    React.createElement(
+      TerminalSignalsContext.Provider,
+      { value: terminalSignals },
+      children,
+    ),
   );
 }
 

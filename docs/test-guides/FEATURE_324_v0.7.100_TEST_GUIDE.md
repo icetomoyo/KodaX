@@ -214,3 +214,24 @@ By hand:
    git worktrees; supplying a name creates a sibling worktree safely via `git worktree add`.
 3. Run `/changelog` anywhere during a session: opens the scrollable current-version changelog
    overlay (`↑`/`↓`/`PgUp`/`PgDn`, `Esc`/`q` to close).
+
+## Terminal title, OSC 7501 and out-of-focus notifications (U15)
+
+In the capture / raw ANSI log:
+
+- Fullscreen writes CSI `22;0t` on start, updates OSC 0 titles (`<status> <session> · <project>`)
+  with braille spinner frames while running, `!` while waiting on the ask card, no icon when idle,
+  and restores the original title with CSI `23;0t` on exit.
+- Inline (`KODAX_FULLSCREEN=0`), SSH and tmux suppress braille spinner frame churn and only write
+  when status or title text changes.
+
+By hand:
+
+1. Start KodaX in a local fullscreen terminal, switch to another window while a permission prompt is
+   pending: after ~6s, an OSC 9 notification (or BEL on older terminals, tmux passthrough under
+   tmux) triggers; refocusing before 6s cancels it.
+2. Start with `KODAX_DISABLE_TERMINAL_TITLE=1`: verify KodaX emits no OSC 0 / CSI 22;0t title
+   writes.
+3. Run in an OSC 7501-capable terminal (e.g. Ghostty / WezTerm / query-responding terminal): verify
+   the leading icon is omitted from OSC 0 while OSC 7501 reports `working` / `blocked` / `idle` /
+   `error` and `clear` on exit.

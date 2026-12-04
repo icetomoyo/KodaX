@@ -41,7 +41,18 @@ import {
   useTerminalWrite,
 } from "./tui.js";
 import { homedir } from "node:os";
-import { AlternateScreen, type ScrollBoxWindow } from "../tui/index.js";
+import * as path from "node:path";
+import {
+  AlternateScreen,
+  createTerminalNotificationController,
+  createTerminalTitleController,
+  supportsTitleAnimation,
+  type ScrollBoxWindow,
+  type TerminalNotificationController,
+  type TerminalTitleController,
+  type TerminalTitleStatus,
+  type TerminalWaitingKind,
+} from "../tui/index.js";
 import { ActivityLine, CompactionNote, HintLine, TopBar } from "./components/ShellChrome.js";
 import { FullscreenTranscriptLayout } from "./components/FullscreenTranscriptLayout.js";
 import { TranscriptModeFooter } from "./components/TranscriptModeFooter.js";
@@ -139,6 +150,7 @@ import {
   useStreamingActions,
   KeypressProvider,
   useKeypress,
+  useTerminalSignals,
   selectUncommittedLedgerUserItems,
 } from "./contexts/index.js";
 import { AutocompleteContextProvider, useAutocompleteContext } from "./hooks/index.js";
@@ -3482,6 +3494,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       if (shouldReserveSuggestionsSpace) {
         setShouldReserveSuggestionsSpace(false);
       }
+      setLastRunErrored(false);
     }
   }, [submitCounter, shouldReserveSuggestionsSpace]);
 
@@ -3501,6 +3514,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const [diffViewerDocument, setDiffViewerDocument] = useState<DiffViewerDocument | null>(null);
   const [changelogSection, setChangelogSection] = useState<ChangelogSection | null>(null);
   const [welcomeMenuIndex, setWelcomeMenuIndex] = useState<number | null>(null);
+  const [lastRunErrored, setLastRunErrored] = useState(false);
+  const terminalSignals = useTerminalSignals();
   const isDiffViewerOpen = diffViewerDocument !== null;
   const isChangelogOpen = changelogSection !== null;
   const diffViewerOpenRef = useRef(false);
@@ -4649,6 +4664,111 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   // The welcome screen stays bare; the chrome appears with the first turn or an active card.
   const shellChromeVisible = effectivePromptDisplayItems.length > 0 || isLoading || hasInteractionSurface;
   const isWelcomeScreen = fullscreenPolicy.enabled && useRendererViewportShell && !shellChromeVisible && !isTranscriptMode && !isHistorySearchActive && !showHelp && !isDiffViewerOpen && !isChangelogOpen;
+
+  // Terminal title, OSC 7501 status, and out-of-focus desktop notifications (FEATURE_324 U15).
+  const latestClientRun = clientView?.runs.at(-1);
+  const lastSeenFailedRunIdRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (isLoading) {
+      setLastRunErrored(false);
+      return;
+    }
+    if (latestClientRun?.phase === "failed" && latestClientRun.runId !== lastSeenFailedRunIdRef.current) {
+      lastSeenFailedRunIdRef.current = latestClientRun.runId;
+      setLastRunErrored(true);
+    }
+  }, [isLoading, latestClientRun?.runId, latestClientRun?.phase]);
+
+  const titleWaiting = hasInteractionSurface || Boolean(clientView?.interactions.length);
+  const titleWaitingKind: TerminalWaitingKind | undefined = titleWaiting
+    ? (interactionCard?.model.mode === "confirm" || clientView?.interactions[0]?.kind === "permission"
+        ? "permission"
+        : "question")
+    : undefined;
+  const titleStatus: TerminalTitleStatus = titleWaiting
+    ? "waiting"
+    : isLoading
+      ? "working"
+      : lastRunErrored
+        ? "error"
+        : "idle";
+  const canAnimateTitle = supportsTitleAnimation({
+    fullscreen: fullscreenPolicy.enabled && useRendererViewportShell,
+  });
+  const titleSpinnerFrame = useSharedSpinnerTick(titleStatus === "working" && canAnimateTitle);
+  const projectDisplayName = path.basename(workingDir) || workingDir;
+  const titleSessionLabel = clientView?.session.title;
+
+  const titleControllerRef = useRef<TerminalTitleController | null>(null);
+  const notificationControllerRef = useRef<TerminalNotificationController | null>(null);
+  const isFullscreenShell = fullscreenPolicy.enabled && useRendererViewportShell;
+
+  useEffect(() => {
+    const isTTY = Boolean(stdout?.isTTY);
+    const write = (sequence: string) => {
+      writeTerminal(sequence);
+    };
+    const titleController = createTerminalTitleController({
+      write,
+      isTTY,
+      fullscreen: isFullscreenShell,
+    });
+    const notificationController = createTerminalNotificationController({
+      write,
+      isTTY,
+    });
+    titleControllerRef.current = titleController;
+    notificationControllerRef.current = notificationController;
+    titleController.mount();
+    return () => {
+      notificationController.dispose();
+      titleController.dispose();
+      notificationControllerRef.current = null;
+      titleControllerRef.current = null;
+    };
+  }, [isFullscreenShell, stdout, writeTerminal]);
+
+  useEffect(() => {
+    titleControllerRef.current?.setOsc7501Supported(terminalSignals.osc7501Supported);
+  }, [terminalSignals.osc7501Supported]);
+
+  useEffect(() => {
+    if (terminalSignals.focusSupported) {
+      notificationControllerRef.current?.onFocusChange(terminalSignals.focused);
+    }
+  }, [terminalSignals.focusSupported, terminalSignals.focused]);
+
+  useEffect(() => {
+    titleControllerRef.current?.update({
+      status: titleStatus,
+      sessionTitle: titleSessionLabel,
+      projectName: projectDisplayName,
+      spinnerFrame: titleSpinnerFrame,
+      waitingKind: titleWaitingKind,
+    });
+  }, [titleStatus, titleSessionLabel, projectDisplayName, titleSpinnerFrame, titleWaitingKind]);
+
+  const prevTitleStatusRef = useRef<TerminalTitleStatus>(titleStatus);
+  useEffect(() => {
+    const prev = prevTitleStatusRef.current;
+    prevTitleStatusRef.current = titleStatus;
+    const notifier = notificationControllerRef.current;
+    if (!notifier) return;
+
+    const label = titleSessionLabel ? `${titleSessionLabel} · ${projectDisplayName}` : projectDisplayName;
+    if (titleStatus === "waiting" && prev !== "waiting") {
+      const prefix = titleWaitingKind === "permission" ? "Approval needed" : "Input needed";
+      notifier.scheduleApproval(`${prefix}: ${label}`);
+    } else if (prev === "waiting" && titleStatus !== "waiting") {
+      notifier.cancelApproval();
+    }
+
+    if (prev === "working" && titleStatus === "idle") {
+      notifier.notifyCompleted(`Completed: ${label}`);
+    } else if (prev === "working" && titleStatus === "error") {
+      notifier.notifyError(`Failed: ${label}`);
+    }
+  }, [titleStatus, titleWaitingKind, titleSessionLabel, projectDisplayName]);
   // Only the renderer viewport shell has a top slot; elsewhere the count joins the key line.
   const showTopBar = useRendererViewportShell && fullscreenPolicy.enabled && shellChromeVisible;
   const shellStatusRows = isTranscriptMode

@@ -22,6 +22,7 @@ export {
   KeypressProvider,
   useKeypressManager,
   useKeypress,
+  useTerminalSignals,
   createKeypressManager,
   createKeyMatcher,
   KeyMatchers,
@@ -29,6 +30,7 @@ export {
 export type {
   KeypressProviderProps,
   KeypressManager,
+  TerminalSignalsState,
 } from "./KeypressContext.js";
 
 // StreamingContext

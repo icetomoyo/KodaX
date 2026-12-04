@@ -460,6 +460,12 @@ export class KeypressParser {
       const { sequence, remaining } = result;
       this.buffer = remaining;
 
+      if (sequence === "\x1b[I" || sequence === "\x1b[O") {
+        // DEC focus-in / focus-out report (CSI ?1004h), never a key.
+        for (const listener of this.reportListeners) listener(sequence);
+        continue;
+      }
+
       if (sequence.length > 2 && sequence.startsWith("\x1b]")) {
         // A terminal report, never a key. A report cut short is dropped.
         if (sequence.endsWith("\x07") || sequence.endsWith("\x1b\\")) {

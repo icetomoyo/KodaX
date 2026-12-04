@@ -48,3 +48,40 @@ export { AlternateScreen } from "./components/AlternateScreen.js";
 export { FullscreenLayout } from "./components/FullscreenLayout.js";
 export { ScrollBox } from "./components/ScrollBox.js";
 export type { ScrollBoxHandle, ScrollBoxWindow } from "./components/ScrollBox.js";
+
+export {
+  BRAILLE_SPINNER_FRAMES,
+  CSI_POP_TITLE,
+  CSI_PUSH_TITLE,
+  OSC_7501_QUERY,
+  buildOsc7501Sequence,
+  buildOscTitleSequence,
+  createTerminalTitleController,
+  formatTerminalTitle,
+  isRemoteOrMultiplexed,
+  isTerminalTitleDisabled,
+  parseOsc7501Response,
+  sanitizeTerminalTitleSegment,
+  supportsTitleAnimation,
+  supportsTitleStack,
+} from "./terminal-title.js";
+export type {
+  TerminalTitleController,
+  TerminalTitleControllerOptions,
+  TerminalTitleFormatInput,
+  TerminalTitleStatus,
+  TerminalWaitingKind,
+} from "./terminal-title.js";
+
+export {
+  APPROVAL_NOTIFICATION_DELAY_MS,
+  BEL_SEQUENCE,
+  buildDesktopNotificationSequence,
+  createTerminalNotificationController,
+  supportsOsc9,
+  wrapTmuxPassthrough,
+} from "./terminal-notifications.js";
+export type {
+  TerminalNotificationController,
+  TerminalNotificationControllerOptions,
+} from "./terminal-notifications.js";
