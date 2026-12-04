@@ -7,6 +7,7 @@ import {
   buildCreatedGoal,
   buildPausedGoal,
   buildResumedGoal,
+  chargeGoalTokens,
   isValidTokenBudget,
 } from './state.js';
 
@@ -133,6 +134,28 @@ describe('buildPausedGoal / buildResumedGoal', () => {
   it('resumed throws when source is not paused', () => {
     const g = buildCreatedGoal('x', null, FIXED_NOW);
     expect(() => buildResumedGoal(g)).toThrow(/only 'paused'/);
+  });
+
+  it('a new token budget takes up a budget_limited goal, above what it used', () => {
+    const limited = chargeGoalTokens(buildCreatedGoal('x', 100, FIXED_NOW), 100, FIXED_NOW + 1).nextState;
+    expect(limited.status).toBe('budget_limited');
+    expect(() => buildResumedGoal(limited)).toThrow(/only 'paused'/);
+    expect(() => buildResumedGoal(limited, FIXED_NOW + 2, 100)).toThrow(/above the 100 tokens/);
+    const resumed = buildResumedGoal(limited, FIXED_NOW + 2, 250);
+    expect(resumed).toMatchObject({ status: 'active', tokenBudget: 250, tokensUsed: 100, id: limited.id });
+  });
+});
+
+describe('chargeGoalTokens', () => {
+  it('can bring an active goal to its budget', () => {
+    const g = buildCreatedGoal('x', 100, FIXED_NOW);
+    expect(chargeGoalTokens(g, 40, FIXED_NOW + 1)).toMatchObject({ budgetLimited: false, nextState: { tokensUsed: 40, status: 'active' } });
+    expect(chargeGoalTokens(g, 100, FIXED_NOW + 1)).toMatchObject({ budgetLimited: true, nextState: { status: 'budget_limited' } });
+  });
+
+  it('adds to a goal in another status without changing it', () => {
+    const paused = buildPausedGoal(buildCreatedGoal('x', 100, FIXED_NOW), FIXED_NOW + 1);
+    expect(chargeGoalTokens(paused, 500, FIXED_NOW + 2)).toMatchObject({ budgetLimited: false, nextState: { tokensUsed: 500, status: 'paused' } });
   });
 });
 

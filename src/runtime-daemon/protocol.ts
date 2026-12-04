@@ -52,6 +52,7 @@ export type RuntimeDaemonMethod =
   | 'session.goal.pause'
   | 'session.goal.resume'
   | 'session.goal.clear'
+  | 'session.goal.charge'
   | 'session.rewind'
   | 'session.identityAlias.confirm'
   | 'session.active_entry.set'
@@ -218,6 +219,7 @@ export type RuntimeDaemonMutationMethod =
   | 'session.goal.pause'
   | 'session.goal.resume'
   | 'session.goal.clear'
+  | 'session.goal.charge'
   | 'session.create'
   | 'session.policy.update'
   | 'session.promote'
@@ -412,6 +414,7 @@ export const RUNTIME_DAEMON_METHODS: readonly RuntimeDaemonMethod[] = [
   'session.goal.pause',
   'session.goal.resume',
   'session.goal.clear',
+  'session.goal.charge',
   'session.rewind',
   'session.identityAlias.confirm',
   'session.active_entry.set',
@@ -560,6 +563,7 @@ export const RUNTIME_DAEMON_MUTATION_METHODS: readonly RuntimeDaemonMutationMeth
   'session.goal.pause',
   'session.goal.resume',
   'session.goal.clear',
+  'session.goal.charge',
   'session.create',
   'session.policy.update',
   'session.promote',

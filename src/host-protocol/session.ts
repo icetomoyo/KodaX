@@ -523,8 +523,8 @@ export const SESSION_METHODS = {
    * Gives the Session a goal. A Session has one goal at a time, so this fails
    * with `conflict` while another goal stands that is not complete; clear that
    * one first. Asking for the goal the Session already has answers with it as
-   * it stands. Also fails with `conflict` before the Session has a
-   * conversation, and while it is running.
+   * it stands. A Session with no conversation yet takes it for its first Run.
+   * Also fails with `conflict` while the Session is running.
    */
   'session.goal.create': {
     primitive: 'command',
@@ -541,10 +541,35 @@ export const SESSION_METHODS = {
   // Each fails with `conflict` when it would change the goal while the Session is running.
   /** Sets an `active` goal aside. Fails with `conflict` for a goal in any other state but `paused`. */
   'session.goal.pause': { primitive: 'command', resend: 'auto', plane: 'data', params: SessionCommand, result: GoalAnswer },
-  /** Takes a `paused` goal up again. Fails with `conflict` for a goal in any other state but `active`. */
-  'session.goal.resume': { primitive: 'command', resend: 'auto', plane: 'data', params: SessionCommand, result: GoalAnswer },
+  /**
+   * Takes a `paused` goal up again. With `tokenBudget`, the goal takes that
+   * limit, which also takes up a `budget_limited` goal; the limit must be above
+   * its `tokensUsed`. Fails with `conflict` for a goal in any other state but
+   * `active` (with that limit, when one is asked for).
+   */
+  'session.goal.resume': {
+    primitive: 'command',
+    resend: 'auto',
+    plane: 'data',
+    params: hostCommandParams({ sessionId: SessionRef, tokenBudget: z.int().min(1).optional() }),
+    result: GoalAnswer,
+  },
   /** Leaves the Session without a goal. Succeeds when it already has none. */
   'session.goal.clear': { primitive: 'command', resend: 'auto', plane: 'data', params: SessionCommand, result: Done },
+  /**
+   * Adds `tokens` spent for the goal outside the Session, such as by other
+   * Sessions you ran for it, so they count against its `tokenBudget`. Works
+   * while the Session is running: its Run adds them at its next step or its
+   * end. Fails with `conflict` when the Session has no goal. Not sent again
+   * on its own; read the goal to learn whether it counted.
+   */
+  'session.goal.charge': {
+    primitive: 'command',
+    resend: 'never',
+    plane: 'data',
+    params: hostCommandParams({ sessionId: SessionRef, tokens: z.int().min(1) }),
+    result: Done,
+  },
 
   /**
    * A new Session that starts with the conversation of this one: all of it, or

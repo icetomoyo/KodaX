@@ -52,7 +52,7 @@ Node client uses `spawnKodaXHostClient` from `@kodax-ai/kodax/client` instead.
 - **skill**: [`skill.list`](#skilllist), [`skill.get`](#skillget)
 - **tool**: [`tool.list`](#toollist)
 - **agent**: [`agent.list`](#agentlist), [`agent.reviewLean`](#agentreviewlean), [`agent.registration.list`](#agentregistrationlist), [`agent.registration.upsert`](#agentregistrationupsert), [`agent.registration.setEnabled`](#agentregistrationsetenabled), [`agent.registration.remove`](#agentregistrationremove)
-- **session**: [`session.list`](#sessionlist), [`session.get`](#sessionget), [`session.create`](#sessioncreate), [`session.policy.get`](#sessionpolicyget), [`session.policy.update`](#sessionpolicyupdate), [`session.archive`](#sessionarchive), [`session.unarchive`](#sessionunarchive), [`session.delete`](#sessiondelete), [`session.promote`](#sessionpromote), [`session.promotion.get`](#sessionpromotionget), [`session.compact`](#sessioncompact), [`session.lineage.get`](#sessionlineageget), [`session.lineage.label`](#sessionlineagelabel), [`session.branch.select`](#sessionbranchselect), [`session.notice.append`](#sessionnoticeappend), [`session.goal.get`](#sessiongoalget), [`session.goal.create`](#sessiongoalcreate), [`session.goal.pause`](#sessiongoalpause), [`session.goal.resume`](#sessiongoalresume), [`session.goal.clear`](#sessiongoalclear), [`session.fork`](#sessionfork), [`session.recover`](#sessionrecover), [`session.rewind`](#sessionrewind), [`session.side.open`](#sessionsideopen), [`session.settings.get`](#sessionsettingsget), [`session.settings.update`](#sessionsettingsupdate), [`session.cancel`](#sessioncancel), [`session.background.stop`](#sessionbackgroundstop), [`session.diagnostics`](#sessiondiagnostics)
+- **session**: [`session.list`](#sessionlist), [`session.get`](#sessionget), [`session.create`](#sessioncreate), [`session.policy.get`](#sessionpolicyget), [`session.policy.update`](#sessionpolicyupdate), [`session.archive`](#sessionarchive), [`session.unarchive`](#sessionunarchive), [`session.delete`](#sessiondelete), [`session.promote`](#sessionpromote), [`session.promotion.get`](#sessionpromotionget), [`session.compact`](#sessioncompact), [`session.lineage.get`](#sessionlineageget), [`session.lineage.label`](#sessionlineagelabel), [`session.branch.select`](#sessionbranchselect), [`session.notice.append`](#sessionnoticeappend), [`session.goal.get`](#sessiongoalget), [`session.goal.create`](#sessiongoalcreate), [`session.goal.pause`](#sessiongoalpause), [`session.goal.resume`](#sessiongoalresume), [`session.goal.clear`](#sessiongoalclear), [`session.goal.charge`](#sessiongoalcharge), [`session.fork`](#sessionfork), [`session.recover`](#sessionrecover), [`session.rewind`](#sessionrewind), [`session.side.open`](#sessionsideopen), [`session.settings.get`](#sessionsettingsget), [`session.settings.update`](#sessionsettingsupdate), [`session.cancel`](#sessioncancel), [`session.background.stop`](#sessionbackgroundstop), [`session.diagnostics`](#sessiondiagnostics)
 - **view**: [`view.subscribe`](#viewsubscribe), [`view.unsubscribe`](#viewunsubscribe)
 - **item**: [`item.read`](#itemread)
 - **history**: [`history.read`](#historyread), [`history.search`](#historysearch), [`history.resolveTurn`](#historyresolveturn)
@@ -1083,7 +1083,7 @@ Kind: query · Who: owner, user, service
 
 ### `session.goal.create`
 
-Gives the Session a goal. A Session has one goal at a time, so this fails with `conflict` while another goal stands that is not complete; clear that one first. Asking for the goal the Session already has answers with it as it stands. Also fails with `conflict` before the Session has a conversation, and while it is running.
+Gives the Session a goal. A Session has one goal at a time, so this fails with `conflict` while another goal stands that is not complete; clear that one first. Asking for the goal the Session already has answers with it as it stands. A Session with no conversation yet takes it for its first Run. Also fails with `conflict` while the Session is running.
 
 Kind: command · Resend: auto · Who: owner, user, service
 
@@ -1133,7 +1133,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 ### `session.goal.resume`
 
-Takes a `paused` goal up again. Fails with `conflict` for a goal in any other state but `active`.
+Takes a `paused` goal up again. With `tokenBudget`, the goal takes that limit, which also takes up a `budget_limited` goal; the limit must be above its `tokensUsed`. Fails with `conflict` for a goal in any other state but `active` (with that limit, when one is asked for).
 
 Kind: command · Resend: auto · Who: owner, user, service
 
@@ -1141,6 +1141,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | --- | --- | --- | --- |
 | `requestId` | string | yes | The command runs once per id; send the same id to retry. |
 | `sessionId` | string | yes |  |
+| `tokenBudget` | integer | no |  |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
@@ -1165,6 +1166,20 @@ Kind: command · Resend: auto · Who: owner, user, service
 | --- | --- | --- | --- |
 | `requestId` | string | yes | The command runs once per id; send the same id to retry. |
 | `sessionId` | string | yes |  |
+
+Empty result.
+
+### `session.goal.charge`
+
+Adds `tokens` spent for the goal outside the Session, such as by other Sessions you ran for it, so they count against its `tokenBudget`. Works while the Session is running: its Run adds them at its next step or its end. Fails with `conflict` when the Session has no goal. Not sent again on its own; read the goal to learn whether it counted.
+
+Kind: command · Resend: never · Who: owner, user, service
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `sessionId` | string | yes |  |
+| `tokens` | integer | yes |  |
 
 Empty result.
 

@@ -564,6 +564,7 @@ function makeRuntime(
       async pauseGoal() { throw new Error('No goal exists in this fixture.'); },
       async resumeGoal() { throw new Error('No goal exists in this fixture.'); },
       async clearGoal() {},
+      async chargeGoal() {},
       async readLineage() { return null; },
       async labelEntry() { throw new Error('No lineage exists in this fixture.'); },
       async recover(input) {

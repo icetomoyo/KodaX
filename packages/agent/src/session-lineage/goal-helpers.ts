@@ -9,7 +9,9 @@
  *
  * **Active-branch resolution**: a goal entry counts as "on the active
  * branch" iff its `parentId` is the id of some entry on the active
- * lineage path. Latest-on-branch wins (largest timestamp).
+ * lineage path, or it was given before the Session had a conversation
+ * (`atSessionStart`), which puts it on every branch. Latest-on-branch
+ * wins (largest timestamp).
  *
  * This module is intentionally tiny — it does NOT define goal
  * lifecycle policy (creation rules, completion gates, accounting).
@@ -26,13 +28,12 @@ import type {
   KodaXSessionGoalEntry,
   KodaXSessionLineage,
 } from '../types.js';
-import { getSessionLineagePath } from './kodax-session-lineage.js';
+import { findLatestGoalOnPath, getSessionLineagePath } from './kodax-session-lineage.js';
 
 /**
  * Walk the active branch (root → activeEntryId), collect every goal
- * entry whose parentId appears on that path, and return the latest
- * one (largest timestamp string). Returns `null` when no goal entry
- * is attached to the active branch.
+ * entry on it, and return the latest one (largest timestamp string).
+ * Returns `null` when no goal entry is on the active branch.
  *
  * "Cleared" goals are still returned — callers check `entry.event`
  * / `entry.goal === null` to detect the cleared state. This lets the
@@ -42,29 +43,7 @@ import { getSessionLineagePath } from './kodax-session-lineage.js';
 export function readLatestGoalFromBranch(
   lineage: KodaXSessionLineage,
 ): KodaXSessionGoalEntry | null {
-  const path = getSessionLineagePath(lineage);
-  if (path.length === 0) return null;
-  const branchIds = new Set(path.map((e) => e.id));
-  // Iterate in reverse so insertion order breaks timestamp ties — two
-  // entries appended within the same millisecond produce identical ISO
-  // timestamps; the later one in the array is causally later. Strict
-  // `>` comparison previously stranded the second of such pairs.
-  let latest: KodaXSessionGoalEntry | null = null;
-  for (let i = lineage.entries.length - 1; i >= 0; i--) {
-    const entry = lineage.entries[i];
-    if (entry.type !== 'goal') continue;
-    if (entry.parentId === null || !branchIds.has(entry.parentId)) continue;
-    // First match in reverse iteration IS the latest by insertion order;
-    // confirm timestamp non-decrease to guard against out-of-order writes.
-    if (latest === null) {
-      latest = entry;
-      continue;
-    }
-    if (entry.timestamp > latest.timestamp) {
-      latest = entry;
-    }
-  }
-  return latest;
+  return findLatestGoalOnPath(lineage, getSessionLineagePath(lineage));
 }
 
 /**
@@ -87,7 +66,8 @@ function makeGoalEntryId(): string {
 
 /**
  * Append a new goal entry to `lineage.entries`, attaching it to the
- * current activeEntryId. Returns a fresh `KodaXSessionLineage` —
+ * current activeEntryId, or to the start of the Session when it has no
+ * conversation yet. Returns a fresh `KodaXSessionLineage` —
  * caller is responsible for persisting the updated lineage.
  *
  * `goal` may be `null` only when `event === 'cleared'`; the validator
@@ -119,6 +99,7 @@ export function appendGoalEntry(
     logicalId: entryId,
     goal,
     event,
+    ...(lineage.activeEntryId === null ? { atSessionStart: true as const } : {}),
   };
   return {
     ...lineage,

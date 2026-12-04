@@ -240,7 +240,10 @@ import { withDurableCompactionPersistence } from '../agent-runtime/durable-compa
 // (inline → storage.load → empty) for AMA frame entry; the direct engine
 // already uses this from `run-substrate.ts`.
 import { appendPromptIfNotDuplicate, discoverAutoResumeSessionId, resolveInitialMessages, type ResolvedInitialMessages } from '../agent-runtime/middleware/auto-resume.js';
-import { createExtensionRuntimeSessionController } from '../agent-runtime/middleware/extension-queue.js';
+import {
+  createExtensionGoalContinueCheck,
+  createExtensionRuntimeSessionController,
+} from '../agent-runtime/middleware/extension-queue.js';
 import {
   buildRuntimeSessionState,
   snapshotRuntimeSessionState,
@@ -2773,6 +2776,7 @@ async function runManagedTaskViaRunnerInner(
     baseCtx,
     baseBeforeNextTurn,
     composedStopHook,
+    canContinueGoal: createExtensionGoalContinueCheck(() => sessionIdRef.current),
     hasPendingWork: () => activeDescendantTurnCount(baseCtx) > 0 || getMessageQueue().has({
       agentId: messageQueueAgentId, maxPriority: 'background', mode: 'task-notification',
     }),

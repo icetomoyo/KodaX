@@ -23,7 +23,7 @@ import {
   buildBlockedGoal,
   buildCompleteGoal,
   buildCreatedGoal,
-  applyAccountingDelta,
+  chargeGoalTokens,
 } from './state.js';
 import {
   BLOCKER_REQUIRED_CONSECUTIVE_TURNS,
@@ -160,9 +160,7 @@ export function buildGoalRuntimeBinding(
     const tokens = pendingDescendant.get(goal.id) ?? 0;
     if (tokens === 0) return;
     // These requests began while active. A later pause/completion must not erase their cost.
-    const accounting = goal.status === 'active'
-      ? applyAccountingDelta(goal, undefined, 0, Date.now(), tokens)
-      : { nextState: { ...goal, tokensUsed: goal.tokensUsed + tokens, updatedAt: Date.now() }, budgetLimited: false };
+    const accounting = chargeGoalTokens(goal, tokens);
     await persistGoal(accounting.nextState, accounting.budgetLimited ? 'budget_limited' : 'updated');
     // Usage arriving during persistence remains pending; failed writes consume nothing.
     acknowledgeDescendantTokens(goal.id, tokens);
@@ -172,9 +170,6 @@ export function buildGoalRuntimeBinding(
 
     createGoal: async (input: GoalCreateInput): Promise<KodaXGoalState> => {
       const lineage = deps.getLineage();
-      if (lineage.activeEntryId === null) {
-        throw new Error('Send an input before creating a goal: the session has no conversation branch.');
-      }
       const existing = readLatestGoalState(lineage);
       if (existing && existing.status !== 'complete') {
         throw new Error(

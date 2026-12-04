@@ -8,4 +8,5 @@ export const HOST_NO_RESEND: ReadonlySet<string> = new Set([
   'mcp.server.reload',
   'provider.reasoning.probe',
   'schedule.create',
+  'session.goal.charge',
 ]);

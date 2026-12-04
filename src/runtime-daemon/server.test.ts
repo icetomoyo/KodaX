@@ -1622,6 +1622,7 @@ const METHOD_SMOKE_PARAMS = {
   'session.goal.pause': { sessionId: 'session-1' },
   'session.goal.resume': { sessionId: 'session-1' },
   'session.goal.clear': { sessionId: 'session-1' },
+  'session.goal.charge': { sessionId: 'session-1', tokens: 1 },
   'session.lineage.get': { sessionId: 'session-1' },
   'session.lineage.label': { sessionId: 'session-1', selector: 'entry-1', label: 'v1' },
   'session.rewind': { sessionId: 'session-1', selector: 'entry-1' },
@@ -1978,6 +1979,7 @@ function makeRuntime(): KodaXRuntime & { emit(event: RuntimeEvent): void } {
         return { version: 1 as const, id: 'goal-smoke', objective: 'smoke goal', status: 'active' as const, tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, blockerTurnCount: 0, lastBlockerKind: null, createdAt: 0, updatedAt: 0 };
       },
       async clearGoal() {},
+      async chargeGoal() {},
       async readLineage() {
         return { activeEntryId: 'entry-1', entries: [{ id: 'entry-1', parentId: null, type: 'message', timestamp: '2026-09-06T00:00:00.000Z' }] };
       },

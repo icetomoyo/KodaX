@@ -2947,8 +2947,6 @@ describe('v2 Session goals served by the v1 implementation', () => {
     const create = { requestId: 'goal-1', sessionId, objective: 'Ship the release', tokenBudget: 50_000 };
 
     expect(await user.request('session.goal.get', { sessionId })).toEqual({});
-    // A goal is set on a conversation, and this Session has none yet.
-    await expect(user.request('session.goal.create', create)).rejects.toMatchObject({ kodaxCode: 'conflict' });
     const { input } = await user.request('input.submit', { requestId: 'input-1', sessionId, text: 'Say done.' }) as InputAnswer;
     await user.request('run.wait', { runId: input.runId });
 
@@ -2985,6 +2983,28 @@ describe('v2 Session goals served by the v1 implementation', () => {
     await expect(user.request('session.goal.create', { ...create, requestId: 'goal-3', tokenBudget: 0 }))
       .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
     await expect(user.request('session.goal.get', { sessionId: 'no-such-session' })).rejects.toMatchObject({ kodaxCode: 'not_found' });
+  }, 60_000);
+
+  it('sets a goal before the first input, counts usage from elsewhere and resumes it with a larger budget', async () => {
+    const host = await makeModelHost();
+    const user = await connect('user', await host.start(), host.workspace);
+    const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    const sessionId = session.id;
+    const { goal } = await user.request('session.goal.create',
+      { requestId: 'goal-1', sessionId, objective: 'Coordinate the release', tokenBudget: 1_000 }) as GoalAnswer;
+    expect(goal).toMatchObject({ status: 'active', tokenBudget: 1_000, tokensUsed: 0 });
+
+    expect(await user.request('session.goal.charge', { requestId: 'charge-1', sessionId, tokens: 1_000 })).toEqual({});
+    expect(await user.request('session.goal.get', { sessionId })).toMatchObject({ goal: { status: 'budget_limited', tokensUsed: 1_000 } });
+    await expect(user.request('session.goal.resume', { requestId: 'resume-1', sessionId })).rejects.toMatchObject({ kodaxCode: 'conflict' });
+    const resume = { requestId: 'resume-2', sessionId, tokenBudget: 2_000 };
+    const resumed = await user.request('session.goal.resume', resume) as GoalAnswer;
+    expect(resumed.goal).toMatchObject({ id: goal!.id, status: 'active', tokenBudget: 2_000, tokensUsed: 1_000 });
+    expect(await user.request('session.goal.resume', resume)).toEqual(resumed);
+    await expect(user.request('session.goal.resume', { ...resume, requestId: 'resume-3', tokenBudget: 3_000 }))
+      .rejects.toMatchObject({ kodaxCode: 'conflict' });
+    await expect(user.request('session.goal.charge', { requestId: 'charge-2', sessionId, tokens: 0 }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
   }, 60_000);
 });
 

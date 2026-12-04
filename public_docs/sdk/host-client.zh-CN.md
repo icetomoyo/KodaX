@@ -396,9 +396,24 @@ await host.call('session.goal.create', {
 });
 ```
 
-- 目标从下一个 Run 开始生效。创建目标需要 Session 已经有对话，并且没有在运行。
+- 目标从下一个 Run 开始生效。可以在新 Session 收到第一条输入之前创建目标，也可以在没有运行的 Session 上创建。
 - `status` 是 `active`、`paused`、`budget_limited`（用完了 `tokenBudget`）、`blocked`（模型报告了障碍，写在 `blocker` 里）或 `complete`。
 - 一个 Session 同时只有一个目标。Session 空闲时，`session.goal.pause`、`resume` 和 `clear` 改变它。`session.goal.get` 读取它，包括 `tokensUsed` 和 `timeUsedSeconds`。
+- 带 `tokenBudget` 的 `session.goal.resume` 给目标设定这个上限，也能让 `budget_limited` 的目标继续。上限必须大于 `tokensUsed`。
+- `session.goal.charge` 把 Session 之外为这个目标花掉的 `tokens` 记到目标上，例如你为它运行的其他 Session，使它们计入 `tokenBudget`。Session 运行时也可以调用：Run 在下一步或结束时把它们加上。SDK 不会自动重发它；读取目标即可知道是否已计入。
+
+**Session 之外的工作。** 模型把工作交给 Session 之外的地方（例如其他 Session 或你应用的队列）然后停下等待时，`active` 的目标会立刻让 Run 继续。KodaX 只会自己等待 Session 自己的子 Agent。对其他工作，用你进程里扩展的两个钩子让目标等待；`pending` 代表你应用自己的记录：
+
+```ts
+api.hook('goal:before-continue', ({ sessionId }) => (pending.has(sessionId) ? false : undefined));
+api.hook('tool:before', ({ name, input, sessionId }) => {
+  if (name !== 'update_goal' || input.status !== 'complete' || !sessionId || !pending.has(sessionId)) return undefined;
+  return 'update_goal: the work you handed out has not reported back. Check its results before you complete the goal.';
+});
+```
+
+- `goal:before-continue` 返回 `false` 时，Run 结束而不是继续。目标保持 `active`，在下一个 Run 中继续，所以结果到达时把它们作为输入提交。它在 `turn:complete` 之后被询问；抛出异常或超过 30 秒的钩子会让目标继续。
+- 模型用 `update_goal` 工具完成目标，所以这个工具上的 `tool:before` 钩子可以在工作未完成时拦住完成。你返回的文本就是模型读到的工具结果。
 
 ### 命令、Skill 和评审
 

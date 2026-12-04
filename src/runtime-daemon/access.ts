@@ -85,6 +85,7 @@ export const RUNTIME_METHOD_PLANES = {
   'session.goal.pause': 'data',
   'session.goal.resume': 'data',
   'session.goal.clear': 'data',
+  'session.goal.charge': 'data',
   'session.lineage.get': 'data',
   'session.lineage.label': 'data',
   'session.rewind': 'data',

@@ -246,6 +246,29 @@ describe('buildRunnerGoalAdapter — goal runtime wrap', () => {
       reanimateCount: 0, reanimateBudget: 3 })).toBeUndefined();
   });
 
+  it('parks an active goal the embedder does not let continue, and asks with that goal', async () => {
+    const goal = activeGoal();
+    const asked: unknown[] = [];
+    const canContinueGoal = async (seen: typeof goal) => { asked.push(seen); return false; };
+    const { stopHook } = buildRunnerGoalAdapter({ goalRuntime: makeGoalRuntime({ getGoal: () => goal }),
+      tokenStateRef: makeTokenStateRef(), baseCtx: makeBaseCtx(),
+      baseBeforeNextTurn: NOOP_BEFORE_NEXT_TURN, composedStopHook: NOOP_STOP_HOOK, canContinueGoal,
+    });
+    expect(await stopHook({ transcript: [], lastAssistantText: 'Dispatched; waiting.', signal: 'natural-end',
+      reanimateCount: 0, reanimateBudget: 3 })).toBeUndefined();
+    expect(asked).toEqual([goal]);
+  });
+
+  it('continues an active goal the embedder lets continue', async () => {
+    const { stopHook } = buildRunnerGoalAdapter({ goalRuntime: makeGoalRuntime({ getGoal: () => activeGoal() }),
+      tokenStateRef: makeTokenStateRef(), baseCtx: makeBaseCtx(),
+      baseBeforeNextTurn: NOOP_BEFORE_NEXT_TURN, composedStopHook: NOOP_STOP_HOOK,
+      canContinueGoal: async () => true,
+    });
+    expect(await stopHook({ transcript: [], lastAssistantText: 'Done for now.', signal: 'natural-end',
+      reanimateCount: 0, reanimateBudget: 3 })).toBe('CONTINUE');
+  });
+
   it('wrappedStopHook prefers inner stop hook result when defined (priority over goal continuation)', async () => {
     const goalRuntime = makeGoalRuntime({ getGoal: () => activeGoal() });
     const inner = vi.fn(async () => 'verifier says revise');

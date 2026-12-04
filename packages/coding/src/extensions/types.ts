@@ -31,6 +31,7 @@ import type {
   CapabilitySearchFreshness,
   CapabilitySearchOptions,
   CapabilitySearchSnapshot,
+  KodaXGoalState,
 } from '@kodax-ai/agent';
 export type {
   CapabilityExecuteOptions,
@@ -255,6 +256,12 @@ export type ExtensionTurnCompleteHookResult =
   | string
   | { readonly abort: true; readonly reason: string };
 
+export interface ExtensionGoalContinueHookContext {
+  sessionId: string;
+  /** The `active` goal that would continue the Run. */
+  goal: KodaXGoalState;
+}
+
 export interface ExtensionSessionHydrateHookContext {
   sessionId: string;
   getState: <T = KodaXJsonValue>(key: string) => T | undefined;
@@ -395,6 +402,17 @@ export interface ExtensionHookMap {
   ) =>
     | Promise<ExtensionTurnCompleteHookResult>
     | ExtensionTurnCompleteHookResult;
+  /**
+   * Fires when an active goal would continue a Run whose model stopped, after
+   * `turn:complete` let it stop. Return `false` to end the Run instead, as while
+   * work outside this Session that it waits for is still open. The goal stays
+   * `active` and goes on in the next Run, which a user input or a wake starts.
+   * Return nothing to let it continue; so does a handler that throws or takes
+   * longer than 30s.
+   */
+  'goal:before-continue': (
+    context: ExtensionGoalContinueHookContext,
+  ) => Promise<void | false> | void | false;
   'session:hydrate': (
     context: ExtensionSessionHydrateHookContext,
   ) => Promise<void> | void;

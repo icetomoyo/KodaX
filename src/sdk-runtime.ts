@@ -302,6 +302,7 @@ import type {
 } from "@kodax-ai/coding";
 import {
   describeFailureCause,
+  chargeGoalTokens,
   isValidTokenBudget,
   normalizeKodaXAgentMode,
   buildSessionGoalRuntimeBinding,
@@ -1846,8 +1847,11 @@ export interface RuntimeSessionService {
     readonly tokenBudget?: number;
   }): Promise<KodaXGoalState>;
   pauseGoal(sessionId: string): Promise<KodaXGoalState>;
-  resumeGoal(sessionId: string): Promise<KodaXGoalState>;
+  /** With `tokenBudget`, the goal takes that limit, which also takes up a `budget_limited` goal. */
+  resumeGoal(sessionId: string, options?: { readonly tokenBudget?: number }): Promise<KodaXGoalState>;
   clearGoal(sessionId: string): Promise<void>;
+  /** Adds tokens spent for the goal outside the Session, as by work an embedder ran elsewhere. */
+  chargeGoal(input: { readonly sessionId: string; readonly tokens: number }): Promise<void>;
   readLineage(sessionId: string): Promise<ClientLineageSummary | null>;
   labelEntry(input: {
     readonly sessionId: string;
@@ -3986,6 +3990,7 @@ interface RuntimeRunServiceInternal extends RuntimeRunService {
   runningBackgroundShells(): number;
   cancelSession(input: RuntimeSessionCancelInput): Promise<RuntimeSessionCancelReceipt>;
   stopBackground: RuntimeSessionService['stopBackground'];
+  chargeGoal: RuntimeSessionService['chargeGoal'];
   readonly schedules: RuntimeSessionSchedules;
   inspect(
     filter?: RuntimeRunFilter,
@@ -5656,6 +5661,7 @@ async function createKodaXRuntimeInternal(
     activeCompactions,
     (input) => runService.cancelSession(input),
     (input) => runService.stopBackground(input),
+    (input) => runService.chargeGoal(input),
     runService.schedules,
     executionFacts, compactionControls,
     { provider: options.defaultProvider, model: options.defaultModel },
@@ -7461,6 +7467,7 @@ function createRuntimeSessionService(
   activeCompactions: Set<string>,
   cancel: RuntimeSessionService["cancel"],
   stopBackground: RuntimeSessionService["stopBackground"],
+  chargeGoal: RuntimeSessionService["chargeGoal"],
   schedules: RuntimeSessionSchedules,
   executionFacts: ExecutionFactsStore,
   compactionControls: Map<string, RuntimeCompactionControl>,
@@ -8743,15 +8750,6 @@ function createRuntimeSessionService(
           "Session lineage is unavailable for goal commands.",
         );
       }
-      // Goal entries live on the active branch; a session with no conversation
-      // entries yet has no branch to anchor to, and the domain hides such
-      // goals. Refuse explicitly instead of persisting an invisible goal.
-      if (data.lineage.activeEntryId === null) {
-        throw sessionCommandError(
-          "conflict",
-          "Session has no conversation entries yet; send an input before setting a goal.",
-        );
-      }
       const result = mutate(data.lineage);
       data.lineage = result.lineage;
       await manager.storage.save(sessionId, data);
@@ -8761,9 +8759,10 @@ function createRuntimeSessionService(
   const mutateGoalTransition = (
     sessionId: string,
     event: Extract<KodaXGoalEventType, "paused" | "resumed">,
+    tokenBudget?: number,
   ): Promise<KodaXGoalState> =>
     mutateGoal(sessionId, (lineage) => {
-      const plan = planGoalTransition(lineage, event);
+      const plan = planGoalTransition(lineage, event, tokenBudget);
       if (!plan.ok) throw sessionCommandError("conflict", plan.message);
       return { goal: plan.goal, lineage: plan.lineage };
     });
@@ -9187,6 +9186,7 @@ function createRuntimeSessionService(
     & { deleteTemporary(sessionId: string): Promise<void> } = {
     cancel,
     stopBackground,
+    chargeGoal,
     schedules,
     async create(input = {}) {
       ensureOpen();
@@ -10149,8 +10149,11 @@ function createRuntimeSessionService(
       return mutateGoalTransition(sessionId, "paused");
     },
 
-    async resumeGoal(sessionId) {
-      return mutateGoalTransition(sessionId, "resumed");
+    async resumeGoal(sessionId, options) {
+      if (options?.tokenBudget !== undefined && !isValidTokenBudget(options.tokenBudget)) {
+        throw sessionCommandError("invalid_params", "Goal token budget must be a positive integer.");
+      }
+      return mutateGoalTransition(sessionId, "resumed", options?.tokenBudget);
     },
 
     async clearGoal(sessionId) {
@@ -15038,6 +15041,36 @@ async function createRuntimeRunService(deps: {
     wakeSummary: sessionId => wakeInbox.summary(sessionId),
     backgroundShells: backgroundShellsOf,
     runningBackgroundShells: () => [...backgroundShells.values()].reduce((count, shells) => count + shells.list().length, 0),
+
+    /**
+     * A Run that holds a goal binding folds the tokens in at its next step or
+     * its end, so this write cannot race its own; otherwise they are recorded now.
+     */
+    async chargeGoal({ sessionId, tokens }) {
+      deps.ensureOpen();
+      if (!Number.isSafeInteger(tokens) || tokens < 1) {
+        throw Object.assign(new Error('Goal tokens must be a positive integer.'), { code: 'invalid_params' });
+      }
+      await deps.sessionOperations.run(sessionId, async () => {
+        const data = await deps.sessionAdmission.loadRequired(sessionId);
+        const goal = data.lineage === undefined ? null : readLatestGoalState(data.lineage);
+        if (goal === null) throw Object.assign(new Error('The Session has no goal to charge.'), { code: 'conflict' });
+        const activeId = activeRunBySession.get(sessionId);
+        if (activeId !== undefined && deps.runs.get(activeId)?.goalRuntime !== undefined) {
+          const pending = pendingGoalUsageBySession.get(sessionId) ?? new Map<string, number>();
+          pendingGoalUsageBySession.set(sessionId, pending);
+          pending.set(goal.id, (pending.get(goal.id) ?? 0) + tokens);
+          return;
+        }
+        const mutateLineage = deps.sessionManager.storage.mutateLineage;
+        if (!mutateLineage) throw new Error('Session storage cannot record goal usage.');
+        const { nextState, budgetLimited } = chargeGoalTokens(goal, tokens);
+        const found = await mutateLineage.call(deps.sessionManager.storage, sessionId,
+          current => appendGoalEntry(current, nextState, budgetLimited ? 'budget_limited' : 'updated'));
+        if (!found) throw new Error(`Session not found while charging its goal: ${sessionId}`);
+        deps.sessionViews.changed(sessionId, true);
+      });
+    },
 
     async stopBackground({ sessionId, shellId }) {
       deps.ensureOpen();

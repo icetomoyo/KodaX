@@ -1395,12 +1395,12 @@ export function forkSessionLineage(
   };
 }
 
-function findLatestGoalOnPath(
+/** The latest goal entry on `path`, counting the ones given before the Session had a conversation. */
+export function findLatestGoalOnPath(
   lineage: KodaXSessionLineage,
-  path: NavigableSessionEntry[],
+  path: readonly NavigableSessionEntry[],
   checkpoint?: () => void,
 ): KodaXSessionGoalEntry | null {
-  if (path.length === 0) return null;
   const pathIds = new Set<string>();
   for (let index = 0; index < path.length; index += 1) {
     if (index > 0 && index % 256 === 0) checkpoint?.();
@@ -1410,14 +1410,14 @@ function findLatestGoalOnPath(
   // timestamps — `/goal new` after a `complete` goal emits
   // `(complete → cleared → created)` in the same Date.now() ms, and
   // a strict `>` comparison would strand the latest (`created`)
-  // behind the earliest match. Mirrors `goal-helpers.readLatestGoalFromBranch`.
+  // behind the earliest match.
   let latest: KodaXSessionGoalEntry | null = null;
   for (let i = lineage.entries.length - 1; i >= 0; i--) {
     const scanned = lineage.entries.length - 1 - i;
     if (scanned > 0 && scanned % 256 === 0) checkpoint?.();
     const entry = lineage.entries[i];
     if (entry.type !== 'goal') continue;
-    if (entry.parentId === null || !pathIds.has(entry.parentId)) continue;
+    if (entry.parentId === null ? entry.atSessionStart !== true : !pathIds.has(entry.parentId)) continue;
     if (latest === null) {
       latest = entry;
       continue;

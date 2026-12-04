@@ -304,6 +304,12 @@ export interface KodaXSessionGoalEntry extends KodaXSessionEntryBase {
   /** Snapshot at time of event; `null` only when `event === 'cleared'`. */
   goal: KodaXGoalState | null;
   event: KodaXGoalEventType;
+  /**
+   * Written before the Session had any conversation (`parentId` is null), so
+   * it belongs to every branch. Older entries with a null parent lack it and
+   * stay hidden: they were written when such goals were never read.
+   */
+  atSessionStart?: true;
 }
 
 export type KodaXSessionEntry =

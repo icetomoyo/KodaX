@@ -37,7 +37,7 @@
  * runner-driven keeps only a thin call site.
  */
 
-import type { StopHookFn } from '@kodax-ai/agent';
+import type { KodaXGoalState, StopHookFn } from '@kodax-ai/agent';
 import type { GoalRuntimeBinding } from '../goal/runtime-wiring.js';
 import { withGoalBeforeNextTurn, withGoalStopHook } from '../goal/index.js';
 import type { KodaXMessage, KodaXTokenUsage } from '@kodax-ai/llm';
@@ -70,6 +70,8 @@ type BeforeNextTurnFn = (ctx: BeforeNextTurnCtx) => Promise<readonly KodaXMessag
 
 export interface RunnerGoalAdapterDeps {
   readonly hasPendingWork?: () => boolean;
+  /** Asks the embedder whether an active goal may continue this Run; see `GoalLifecycleContext.canContinue`. */
+  readonly canContinueGoal?: (goal: KodaXGoalState) => Promise<boolean>;
   /**
    * Host-supplied goal binding, or undefined for sync-dispatch / non-
    * REPL test harnesses. When undefined the adapter returns the base
@@ -148,6 +150,7 @@ export function buildRunnerGoalAdapter(
         ...goalRuntime.lifecycleCtx,
         getLatestUsage: () => tokenStateRef.current.lastUsage,
         getTurnStartMs: () => turnStartMsRef.current,
+        ...(deps.canContinueGoal ? { canContinue: deps.canContinueGoal } : {}),
       }
     : undefined;
 

@@ -382,6 +382,7 @@ const RUNTIME_METHOD_SCOPES: ReadonlyMap<
     "session.goal.pause",
     "session.goal.resume",
     "session.goal.clear",
+    "session.goal.charge",
     "session.lineage.label",
   ]),
   ...scopeEntries("run:control", [
@@ -1823,13 +1824,23 @@ async function dispatchRuntimeDaemonRequest(
       const params = requireRecord(request.params);
       const sessionId = requireStringField(params, "sessionId");
       await assertAdmittedSessionId(runtime, sessionId);
-      return runtime.sessions.resumeGoal(sessionId);
+      const tokenBudget = optionalIntegerField(params, "tokenBudget");
+      return runtime.sessions.resumeGoal(sessionId, tokenBudget !== undefined ? { tokenBudget } : undefined);
     }
     case "session.goal.clear": {
       const params = requireRecord(request.params);
       const sessionId = requireStringField(params, "sessionId");
       await assertAdmittedSessionId(runtime, sessionId);
       await runtime.sessions.clearGoal(sessionId);
+      return { ok: true };
+    }
+    case "session.goal.charge": {
+      const params = requireRecord(request.params);
+      const sessionId = requireStringField(params, "sessionId");
+      await assertAdmittedSessionId(runtime, sessionId);
+      const tokens = optionalIntegerField(params, "tokens");
+      if (tokens === undefined) throw daemonError("invalid_params", "session.goal.charge requires tokens.");
+      await runtime.sessions.chargeGoal({ sessionId, tokens });
       return { ok: true };
     }
     case "session.lineage.get": {

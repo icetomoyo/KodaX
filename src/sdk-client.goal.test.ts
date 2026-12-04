@@ -16,11 +16,14 @@ class GoalProvider extends KodaXBaseProvider {
   };
   async stream(messages: KodaXMessage[]): Promise<KodaXStreamResult> {
     requests.push(structuredClone(messages));
+    await gate;
     return { textBlocks: [{ type: 'text', text: 'Acknowledged.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
   }
 }
 
 let requests: KodaXMessage[][] = [];
+/** While set, provider calls wait for it. */
+let gate: Promise<void> | undefined;
 // Background learning-review frames reach the provider as JSON judge prompts;
 // only rounds carrying the warm-up user text are conversational.
 function conversationalRequests(): number {
@@ -59,10 +62,6 @@ it('keeps one goal state with explicit lifecycle conflicts', async () => {
   await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
 
   expect(await runtime.sessions.readGoal(session.id)).toBeNull();
-  // Goal entries anchor to the active branch, so a session without any
-  // conversation entry yet refuses goal creation explicitly.
-  await expect(runtime.sessions.createGoal({ sessionId: session.id, objective: 'too early' }))
-    .rejects.toMatchObject({ code: 'conflict' });
   const round = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'warmup', text: 'Warm up the session.' });
   await runtime.runs.await(round.runId!);
 
@@ -102,6 +101,60 @@ it('keeps one goal state with explicit lifecycle conflicts', async () => {
   // Goal commands never started or resurrected a Run (background
   // learning-review frames are excluded from the count).
   expect(conversationalRequests()).toBe(1);
+}, 60_000);
+
+it('gives a Session with no conversation a goal that its first Run pursues', async () => {
+  const session = await runtime.sessions.create({ title: '', projectPath: homeDir });
+  await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+  const created = await runtime.sessions.createGoal({ sessionId: session.id, objective: 'Ship v2 release' });
+  expect(await runtime.sessions.readGoal(session.id)).toMatchObject({ id: created.id, status: 'active' });
+  expect(conversationalRequests()).toBe(0);
+
+  const round = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'first', text: 'Warm up the session.' });
+  await runtime.runs.await(round.runId!);
+  const continued = requests.some(messages => messages.some(message => typeof message.content === 'string'
+    && message.content.startsWith('Continue working toward the active session goal.')));
+  expect(continued).toBe(true);
+  expect((await runtime.sessions.readGoal(session.id))?.id).toBe(created.id);
+}, 60_000);
+
+it('counts usage spent outside the Session against the goal, and resumes a budget-limited goal with a larger budget', async () => {
+  const sessionId = await warmedSession('Warm up.');
+  await runtime.sessions.createGoal({ sessionId, objective: 'Coordinate the release', tokenBudget: 1_000 });
+
+  await runtime.sessions.chargeGoal({ sessionId, tokens: 400 });
+  expect(await runtime.sessions.readGoal(sessionId)).toMatchObject({ status: 'active', tokensUsed: 400 });
+  await runtime.sessions.chargeGoal({ sessionId, tokens: 600 });
+  expect(await runtime.sessions.readGoal(sessionId)).toMatchObject({ status: 'budget_limited', tokensUsed: 1_000 });
+  await expect(runtime.sessions.chargeGoal({ sessionId, tokens: 0 })).rejects.toMatchObject({ code: 'invalid_params' });
+
+  await expect(runtime.sessions.resumeGoal(sessionId)).rejects.toMatchObject({ code: 'conflict' });
+  await expect(runtime.sessions.resumeGoal(sessionId, { tokenBudget: 1_000 })).rejects.toMatchObject({ code: 'conflict' });
+  expect(await runtime.sessions.resumeGoal(sessionId, { tokenBudget: 3_000 }))
+    .toMatchObject({ status: 'active', tokenBudget: 3_000, tokensUsed: 1_000 });
+
+  await runtime.sessions.clearGoal(sessionId);
+  await expect(runtime.sessions.chargeGoal({ sessionId, tokens: 1 })).rejects.toMatchObject({ code: 'conflict' });
+}, 60_000);
+
+it('adds usage charged while the Session runs once its Run settles', async () => {
+  const sessionId = await warmedSession('Warm up.');
+  await runtime.sessions.createGoal({ sessionId, objective: 'Coordinate the release' });
+  let release!: () => void;
+  gate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    const round = await runtime.runs.acceptInput({ sessionId, inputId: 'busy', text: 'Warm up again.' });
+    await vi.waitFor(() => expect(conversationalRequests()).toBe(2));
+    await runtime.sessions.chargeGoal({ sessionId, tokens: 250 });
+    expect((await runtime.sessions.readGoal(sessionId))?.tokensUsed).toBe(0);
+    release();
+    gate = undefined;
+    await runtime.runs.await(round.runId!);
+  } finally {
+    release();
+    gate = undefined;
+  }
+  expect((await runtime.sessions.readGoal(sessionId))?.tokensUsed).toBe(250);
 }, 60_000);
 
 it('keeps an explicit order when two goals are created concurrently', async () => {

@@ -49,7 +49,10 @@ import {
   KodaXExtensionRuntime,
   setActiveExtensionRuntime,
 } from '../../extensions/runtime.js';
-import { createExtensionTurnCompleteStopHook } from '../middleware/extension-queue.js';
+import {
+  createExtensionGoalContinueCheck,
+  createExtensionTurnCompleteStopHook,
+} from '../middleware/extension-queue.js';
 
 const baseCtx: StopHookContext = {
   transcript: [],
@@ -291,5 +294,45 @@ describe('CAP-021: createExtensionTurnCompleteStopHook — Stop Hook bridge', ()
       restoreDiagnostics();
       vi.useRealTimers();
     }
+  });
+});
+
+describe('goal:before-continue bridge', () => {
+  let runtime: KodaXExtensionRuntime;
+  const goal = {
+    version: 1 as const, id: 'goal-1', objective: 'Ship it', status: 'active' as const, tokenBudget: null,
+    tokensUsed: 0, timeUsedSeconds: 0, blockerTurnCount: 0, lastBlockerKind: null, createdAt: 1, updatedAt: 1,
+  };
+
+  beforeEach(() => {
+    runtime = new KodaXExtensionRuntime();
+    setActiveExtensionRuntime(runtime);
+  });
+
+  afterEach(async () => {
+    setActiveExtensionRuntime(null);
+    await runtime.dispose();
+  });
+
+  it('lets the goal continue when no handler objects', async () => {
+    runtime.registerHook('goal:before-continue', () => undefined);
+    expect(await createExtensionGoalContinueCheck(() => 'session-1')(goal)).toBe(true);
+  });
+
+  it('parks the goal when a handler returns false, given the Session and its goal', async () => {
+    const seen: unknown[] = [];
+    runtime.registerHook('goal:before-continue', (ctx) => {
+      seen.push(ctx);
+      return false;
+    });
+    expect(await createExtensionGoalContinueCheck(() => 'session-2')(goal)).toBe(false);
+    expect(seen).toEqual([{ sessionId: 'session-2', goal }]);
+  });
+
+  it('lets the goal continue when a handler throws', async () => {
+    runtime.registerHook('goal:before-continue', () => {
+      throw new Error('extension bug');
+    });
+    expect(await createExtensionGoalContinueCheck(() => 'session-3')(goal)).toBe(true);
   });
 });

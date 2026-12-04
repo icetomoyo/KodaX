@@ -535,12 +535,37 @@ await host.call('session.goal.create', {
 });
 ```
 
-- The goal applies from the next Run. Creating one needs a Session that has a conversation and is
-  not running.
+- The goal applies from the next Run. Create one on a new Session before its first input, or on a
+  Session that is not running.
 - `status` is `active`, `paused`, `budget_limited` (it used `tokenBudget`), `blocked` (the model
   reported an obstacle, named in `blocker`) or `complete`.
 - A Session has one goal at a time. `session.goal.pause`, `resume` and `clear` change it while the
   Session is idle. `session.goal.get` reads it, with `tokensUsed` and `timeUsedSeconds`.
+- `session.goal.resume` with `tokenBudget` gives the goal that limit, and also takes up a
+  `budget_limited` goal. The limit must be above `tokensUsed`.
+- `session.goal.charge` adds `tokens` spent for the goal outside the Session, such as by other
+  Sessions you run for it, so they count against `tokenBudget`. It works while the Session runs:
+  the Run adds them at its next step or its end. The SDK does not send it again on its own; read
+  the goal to see whether it counted.
+
+**Work outside the Session.** When the model hands work to something outside the Session, such as
+other Sessions or a queue of your app, and stops to wait, an `active` goal would continue the Run
+at once. KodaX waits by itself only for the Session's own child Agents. For other work, two hooks
+of an extension in your process keep the goal waiting; `pending` stands for your app's own record:
+
+```ts
+api.hook('goal:before-continue', ({ sessionId }) => (pending.has(sessionId) ? false : undefined));
+api.hook('tool:before', ({ name, input, sessionId }) => {
+  if (name !== 'update_goal' || input.status !== 'complete' || !sessionId || !pending.has(sessionId)) return undefined;
+  return 'update_goal: the work you handed out has not reported back. Check its results before you complete the goal.';
+});
+```
+
+- `goal:before-continue` returning `false` ends the Run instead of continuing it. The goal stays
+  `active` and goes on in the next Run, so submit the results as input when they arrive. It is
+  asked after `turn:complete`; a hook that throws or takes longer than 30s lets the goal continue.
+- The model completes a goal with its `update_goal` tool, so a `tool:before` hook on that tool
+  holds completion while work is open. The text you return is the tool result the model reads.
 
 ### Commands, Skills and review
 

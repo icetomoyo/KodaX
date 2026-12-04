@@ -58,6 +58,7 @@ import type { KodaXMessage, KodaXToolResultBlock } from '@kodax-ai/llm';
 import { prepareHistoryImages } from '@kodax-ai/llm';
 import {
   emitKodaXDiagnostic,
+  type KodaXGoalState,
   type StopHookFn,
   type StopHookResult,
 } from '@kodax-ai/agent';
@@ -135,31 +136,13 @@ export function createExtensionTurnCompleteStopHook(
     const sessionId = getSessionId();
     if (!sessionId) return undefined;
 
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    const timeoutResult = new Promise<undefined>((resolve) => {
-      timeout = setTimeout(() => {
-        emitKodaXDiagnostic({
-          source: 'coding:extension-turn-complete',
-          level: 'warn',
-          message: 'Extension turn:complete hook timed out; accepting the completed turn.',
-          detail: {
-            sessionId,
-            timeoutMs: EXTENSION_TURN_COMPLETE_TIMEOUT_MS,
-          },
-        });
-        resolve(undefined);
-      }, EXTENSION_TURN_COMPLETE_TIMEOUT_MS);
-    });
-    const hookResult = runActiveExtensionHook('turn:complete', {
+    const result = await withinStopHookTimeout(sessionId, 'turn:complete', runActiveExtensionHook('turn:complete', {
       sessionId,
       lastAssistantText: ctx.lastAssistantText,
       signal: ctx.signal,
       reanimateCount: ctx.reanimateCount,
       reanimateBudget: ctx.reanimateBudget,
-    });
-    const result = await Promise.race([hookResult, timeoutResult]).finally(() => {
-      if (timeout !== undefined) clearTimeout(timeout);
-    });
+    }));
     // `runActiveExtensionHook` returns `ExtensionTurnCompleteHookResult |
     // undefined`. The `void` arm of that union is structurally
     // `undefined` at runtime but TypeScript distinguishes them in
@@ -167,6 +150,38 @@ export function createExtensionTurnCompleteStopHook(
     // satisfied. Valid `string` / `{abort, reason}` returns pass through.
     return result ?? undefined;
   };
+}
+
+/** Asks `goal:before-continue` whether the active goal may continue the Run; it may unless a handler returns `false`. */
+export function createExtensionGoalContinueCheck(
+  getSessionId: () => string | undefined,
+): (goal: KodaXGoalState) => Promise<boolean> {
+  return async (goal) => {
+    const sessionId = getSessionId();
+    if (!sessionId) return true;
+    const result = await withinStopHookTimeout(sessionId, 'goal:before-continue',
+      runActiveExtensionHook('goal:before-continue', { sessionId, goal }));
+    return result !== false;
+  };
+}
+
+/** A stop-time hook that does not settle in time leaves the Run's default decision in place. */
+async function withinStopHookTimeout<T>(sessionId: string, hook: string, pending: Promise<T>): Promise<T | undefined> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const timeoutResult = new Promise<undefined>((resolve) => {
+    timeout = setTimeout(() => {
+      emitKodaXDiagnostic({
+        source: 'coding:extension-turn-complete',
+        level: 'warn',
+        message: `Extension ${hook} hook timed out; keeping the default decision.`,
+        detail: { sessionId, timeoutMs: EXTENSION_TURN_COMPLETE_TIMEOUT_MS },
+      });
+      resolve(undefined);
+    }, EXTENSION_TURN_COMPLETE_TIMEOUT_MS);
+  });
+  return Promise.race([pending, timeoutResult]).finally(() => {
+    if (timeout !== undefined) clearTimeout(timeout);
+  });
 }
 
 export function createExtensionRuntimeSessionController(state: RuntimeSessionState) {

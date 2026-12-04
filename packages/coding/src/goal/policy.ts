@@ -47,10 +47,15 @@ export function planGoalCreate(
   return { ok: true, goal, lineage: appendGoalEntry(withCleared, goal, 'created') };
 }
 
-/** Status-transition policy for pause/resume: only defined from one status. */
+/**
+ * Status-transition policy for pause/resume: only defined from one status.
+ * A resume with `tokenBudget` sets that limit, and also takes up a
+ * `budget_limited` goal when the limit is above what the goal used.
+ */
 export function planGoalTransition(
   lineage: KodaXSessionLineage,
   event: Extract<KodaXGoalEventType, 'paused' | 'resumed'>,
+  tokenBudget?: number,
 ): GoalPlan {
   const existing = readLatestGoalState(lineage);
   if (existing === null) {
@@ -67,13 +72,23 @@ export function planGoalTransition(
     const goal = buildPausedGoal(existing);
     return { ok: true, goal, lineage: appendGoalEntry(lineage, goal, 'paused') };
   }
-  if (existing.status !== 'paused') {
+  const resumable = existing.status === 'paused' || (tokenBudget !== undefined && existing.status === 'budget_limited');
+  if (!resumable) {
     return {
       ok: false,
       code: 'conflict',
-      message: `Cannot resume a goal with status '${existing.status}'; only 'paused' goals are resumable.`,
+      message: existing.status === 'budget_limited'
+        ? `The goal used its ${existing.tokenBudget} token budget; resume it with a larger tokenBudget.`
+        : `Cannot resume a goal with status '${existing.status}'; only 'paused' and 'budget_limited' goals are resumable.`,
     };
   }
-  const goal = buildResumedGoal(existing);
+  if (tokenBudget !== undefined && tokenBudget <= existing.tokensUsed) {
+    return {
+      ok: false,
+      code: 'conflict',
+      message: `The new tokenBudget must be above the ${existing.tokensUsed} tokens the goal used.`,
+    };
+  }
+  const goal = buildResumedGoal(existing, Date.now(), tokenBudget);
   return { ok: true, goal, lineage: appendGoalEntry(lineage, goal, 'resumed') };
 }

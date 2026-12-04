@@ -289,8 +289,15 @@ export const RUNTIME_DAEMON_METHOD_SCHEMAS: Record<RuntimeDaemonMethod, RuntimeD
     result: objectAnySchema,
   },
   'session.goal.pause': { params: objectSchema({ sessionId: stringSchema }, ['sessionId']), result: objectAnySchema },
-  'session.goal.resume': { params: objectSchema({ sessionId: stringSchema }, ['sessionId']), result: objectAnySchema },
+  'session.goal.resume': {
+    params: objectSchema({ sessionId: stringSchema, tokenBudget: integerSchema }, ['sessionId']),
+    result: objectAnySchema,
+  },
   'session.goal.clear': { params: objectSchema({ sessionId: stringSchema }, ['sessionId']), result: okSchema },
+  'session.goal.charge': {
+    params: objectSchema({ sessionId: stringSchema, tokens: integerSchema }, ['sessionId', 'tokens']),
+    result: okSchema,
+  },
   'session.notice.append': {
     params: objectSchema({
       sessionId: stringSchema,

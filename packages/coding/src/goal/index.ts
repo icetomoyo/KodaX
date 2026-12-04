@@ -27,6 +27,7 @@ export {
   buildCreatedGoal,
   buildPausedGoal,
   buildResumedGoal,
+  chargeGoalTokens,
   isValidTokenBudget,
 } from './state.js';
 

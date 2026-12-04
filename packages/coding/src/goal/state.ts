@@ -128,6 +128,25 @@ export function applyAccountingDelta(
 }
 
 /**
+ * Charge tokens spent for the goal outside its own provider calls: by child
+ * Agents, or work an embedder ran elsewhere. An active goal can reach its
+ * budget; a goal in any other status keeps it, because the work began earlier.
+ */
+export function chargeGoalTokens(
+  current: KodaXGoalState,
+  tokens: number,
+  now: number = Date.now(),
+): ApplyAccountingResult {
+  if (current.status === 'active') return applyAccountingDelta(current, undefined, 0, now, tokens);
+  const nextState: KodaXGoalState = Object.freeze({
+    ...current,
+    tokensUsed: current.tokensUsed + Math.max(0, tokens),
+    updatedAt: now,
+  });
+  return { nextState, budgetLimited: false };
+}
+
+/**
  * Transition to `paused`. Allowed only from `active`. Throws on
  * invalid source state so callers learn about the bug instead of
  * silently producing a no-op entry.
@@ -146,17 +165,28 @@ export function buildPausedGoal(
 
 /**
  * Transition to `active` from `paused`. The reverse of buildPausedGoal.
+ * With `tokenBudget`, the goal takes that limit, which also takes up a
+ * `budget_limited` goal; the limit must be above what the goal used.
  */
 export function buildResumedGoal(
   current: KodaXGoalState,
   now: number = Date.now(),
+  tokenBudget?: number,
 ): KodaXGoalState {
-  if (current.status !== 'paused') {
+  if (current.status !== 'paused' && !(tokenBudget !== undefined && current.status === 'budget_limited')) {
     throw new Error(
-      `Cannot resume goal from status '${current.status}'; only 'paused' is resumable.`,
+      `Cannot resume goal from status '${current.status}'; only 'paused' is resumable, and 'budget_limited' with a new token budget.`,
     );
   }
-  return Object.freeze({ ...current, status: 'active', updatedAt: now });
+  if (tokenBudget === undefined) {
+    return Object.freeze({ ...current, status: 'active', updatedAt: now });
+  }
+  if (!isValidTokenBudget(tokenBudget) || tokenBudget <= current.tokensUsed) {
+    throw new Error(
+      `Goal tokenBudget must be above the ${current.tokensUsed} tokens the goal used, got ${tokenBudget}.`,
+    );
+  }
+  return Object.freeze({ ...current, status: 'active', tokenBudget, updatedAt: now });
 }
 
 /**

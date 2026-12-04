@@ -90,6 +90,12 @@ export interface GoalLifecycleContext {
    */
   readonly hasPendingUserInput?: () => boolean;
   /**
+   * Whether the embedder lets the active goal continue this Run. `false`
+   * parks the goal: the Run ends and the goal goes on in the next one, as it
+   * does while child Agents are still working. Optional — defaults to yes.
+   */
+  readonly canContinue?: (goal: KodaXGoalState) => Promise<boolean>;
+  /**
    * Records one descendant Agent provider call against the active goal.
    * Never persists: descendants run concurrently with the root, so the
    * root folds the pending total in at its own settlement point.
@@ -203,6 +209,7 @@ export function withGoalStopHook(
     if (!goal) return undefined;
     if (goal.status !== 'active') return undefined;
     if (ctx.hasPendingUserInput?.()) return undefined;
+    if (ctx.canContinue && !(await ctx.canContinue(goal))) return undefined;
     return ctx.buildContinuationPrompt(goal);
   };
 }

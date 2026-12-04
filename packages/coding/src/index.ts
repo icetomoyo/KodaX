@@ -1456,6 +1456,7 @@ export {
   buildSessionGoalRuntimeBinding,
   buildPausedGoal,
   buildResumedGoal,
+  chargeGoalTokens,
   goalTokenDelta,
   isValidTokenBudget,
   makeDisabledGoalToolsContext,

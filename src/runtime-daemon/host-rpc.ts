@@ -560,14 +560,17 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     goalChange(engine, 'session.goal.pause', sessionId, sessions => sessions.pauseGoal(sessionId)).then(toGoalAnswer),
     engine, sessionId, goal => goal?.status === 'paused',
   ),
-  'session.goal.resume': async ({ sessionId }, { engine }) => holdsAlready(
-    goalChange(engine, 'session.goal.resume', sessionId, sessions => sessions.resumeGoal(sessionId)).then(toGoalAnswer),
-    engine, sessionId, goal => goal?.status === 'active',
+  'session.goal.resume': async ({ sessionId, tokenBudget }, { engine }) => holdsAlready(
+    goalChange(engine, 'session.goal.resume', sessionId, sessions => sessions.resumeGoal(sessionId,
+      tokenBudget !== undefined ? { tokenBudget } : undefined)).then(toGoalAnswer),
+    engine, sessionId, goal => goal?.status === 'active' && (tokenBudget === undefined || goal.tokenBudget === tokenBudget),
   ),
   'session.goal.clear': async ({ sessionId }, { engine }) => holdsAlready(
     goalChange(engine, 'session.goal.clear', sessionId, sessions => sessions.clearGoal(sessionId)).then(() => ({})),
     engine, sessionId, goal => goal === null,
   ),
+  'session.goal.charge': async ({ sessionId, tokens }, { engine }) =>
+    goalChange(engine, 'session.goal.charge', sessionId, sessions => sessions.chargeGoal({ sessionId, tokens })).then(() => ({})),
 
   'session.settings.get': async ({ sessionId }, { engine }) => toSettingsState(await readSettings(engine, sessionId)),
   'session.settings.update': async ({ sessionId, patch, ifRevision }, { engine }) => {
@@ -1655,7 +1658,7 @@ function readGoal(engine: HostCaller['engine'], sessionId: string): Promise<Clie
 /** A change to the Session's goal, made once the Session is known to be reachable. */
 function goalChange<T>(
   engine: HostCaller['engine'],
-  method: 'session.goal.create' | 'session.goal.pause' | 'session.goal.resume' | 'session.goal.clear',
+  method: 'session.goal.create' | 'session.goal.pause' | 'session.goal.resume' | 'session.goal.clear' | 'session.goal.charge',
   sessionId: string,
   change: (sessions: KodaXRuntime['sessions']) => Promise<T>,
 ): Promise<T> {

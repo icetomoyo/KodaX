@@ -180,6 +180,25 @@ describe('readLatestGoalFromBranch', () => {
     expect(latest?.event).toBe('cleared');
     expect(latest?.goal).toBeNull();
   });
+
+  it('reads a goal given before any conversation, and keeps it on every later branch', () => {
+    let lineage = appendGoalEntry(makeLineage([], null), makeGoal({ objective: 'from the start' }), 'created');
+    expect(lineage.entries[0]).toMatchObject({ parentId: null, atSessionStart: true });
+    expect(readLatestGoalState(lineage)?.objective).toBe('from the start');
+    // m1 ─ m2 (active), and m1 ─ m3 as another branch.
+    lineage = makeLineage([...lineage.entries, makeMsg('m1', null), makeMsg('m2', 'm1'), makeMsg('m3', 'm1')], 'm2');
+    expect(readLatestGoalState(lineage)?.objective).toBe('from the start');
+    expect(readLatestGoalState({ ...lineage, activeEntryId: 'm3' })?.objective).toBe('from the start');
+    expect(forkSessionLineage(lineage, 'm1')?.entries.at(-1)).toMatchObject({ type: 'goal', parentId: expect.any(String) });
+  });
+
+  it('keeps hiding a null-parent goal written before session-start goals existed', () => {
+    const legacy: KodaXSessionEntry = {
+      type: 'goal', id: 'g0', parentId: null, timestamp: '2026-05-25T00:00:00.000Z', goal: makeGoal(), event: 'created',
+    };
+    expect(readLatestGoalFromBranch(makeLineage([legacy], null))).toBeNull();
+    expect(readLatestGoalFromBranch(makeLineage([legacy, makeMsg('m1', null)], 'm1'))).toBeNull();
+  });
 });
 
 describe('readLatestGoalState', () => {

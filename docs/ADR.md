@@ -9827,3 +9827,53 @@ How each producer works:
   delivers it sooner and needs no second queue.
 - **A cron library.** Five standard fields cover the need with a small parser.
 
+## ADR-097: A Goal Waits for Outside Work Without a New Status
+
+**Status**: Accepted (2026-12-04), from the requests of an embedder that runs
+one goal across several Sessions of its own.
+
+**Context**: an embedder's model hands work to other Sessions through a tool
+of the embedder and stops to wait for their reports. KodaX only knew to wait
+for the Session's own child Agents (the stop hook parks while descendants
+run). For any other work, an `active` goal continued the Run at once, and the
+model spent tokens polling. The goal also could not count the other
+Sessions' tokens, could not continue past `budget_limited` without being
+cleared, and could not be set on a Session before its first input, because a
+goal entry is anchored to an entry of the active branch.
+
+**Decision**:
+
+- Extension hook `goal:before-continue` (`{ sessionId, goal }`) runs where the
+  goal would continue a stopped Run. `false` ends the Run; the goal stays
+  `active` and continues in the next Run, which an input or a wake starts. A
+  hook that throws or exceeds 30s lets the goal continue, as for
+  `turn:complete`.
+- Completion is held with the existing `tool:before` hook on `update_goal`,
+  the only way the model completes a goal; its text is the tool result.
+- `session.goal.resume` takes `tokenBudget`. It sets the limit and also takes
+  up a `budget_limited` goal when the limit is above `tokensUsed`.
+- `session.goal.charge` adds tokens spent elsewhere. While a Run with a goal
+  binding is active, the tokens join the pending usage that child Agents
+  already use, and the Run adds them at its next step or its end; otherwise
+  they are recorded at once. It is `resend: 'never'`: a counter is not
+  idempotent.
+- A goal set before any conversation has `parentId: null` and
+  `atSessionStart: true`, and belongs to every branch, as root memory
+  entries already do. Null-parent goal entries without the marker stay
+  hidden: REPL builds from May to October 2026 wrote such entries, never read
+  them, and reading them now would revive goals their users never saw work.
+
+**Rejected alternatives**:
+
+- **A persisted `waiting` status.** The embedder owns the truth about its
+  work, so a stored status can go stale when the embedder restarts, and every
+  client that switches on `status` would break. Parking is derived on each
+  stop, as for child Agents.
+- **A `goal:before-complete` hook.** `tool:before` on `update_goal` already
+  holds completion with the same reach.
+- **Extra context on continuation.** `turn:complete` can already continue a
+  Run with any text, and results arrive as input or wakes.
+- **Wall time in `session.goal.charge`.** Work in parallel Sessions does not
+  add up to elapsed time.
+- **`input.submit` carrying a goal.** It would tie goal conflicts and
+  idempotency to the input queue; a goal on an empty Session needs neither.

@@ -711,11 +711,14 @@ export function createRuntimeDaemonClient(
       pauseGoal(sessionId) {
         return request('session.goal.pause', { sessionId }) as ReturnType<KodaXRuntime['sessions']['pauseGoal']>;
       },
-      resumeGoal(sessionId) {
-        return request('session.goal.resume', { sessionId }) as ReturnType<KodaXRuntime['sessions']['resumeGoal']>;
+      resumeGoal(sessionId, options) {
+        return request('session.goal.resume', { sessionId, ...options }) as ReturnType<KodaXRuntime['sessions']['resumeGoal']>;
       },
       clearGoal(sessionId) {
         return request('session.goal.clear', { sessionId }).then(() => undefined);
+      },
+      chargeGoal(input) {
+        return request('session.goal.charge', input).then(() => undefined);
       },
       readLineage(sessionId) {
         return request('session.lineage.get', { sessionId }) as ReturnType<KodaXRuntime['sessions']['readLineage']>;
