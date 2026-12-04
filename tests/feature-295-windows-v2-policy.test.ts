@@ -2421,4 +2421,120 @@ $rule = [Security.AccessControl.FileSystemAccessRule]::new($users, [Security.Acc
       exitCode: 0,
     });
   }, 90_000);
+
+  it('allows workspace writes nested below AppData while keeping AppData siblings and denyWrite paths blocked', async () => {
+    const localAppData = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local');
+    const roamingAppData = process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming');
+    const nonce = `${process.pid}-${randomUUID().slice(0, 8)}`;
+    const localContainer = path.join(localAppData, `kodax-v2-appdata-ws-${nonce}`);
+    const localSibling = path.join(localAppData, `kodax-v2-appdata-sibling-${nonce}`);
+    const roamingContainer = path.join(roamingAppData, `kodax-v2-roaming-ws-${nonce}`);
+    const roamingSibling = path.join(roamingAppData, `kodax-v2-roaming-sibling-${nonce}`);
+    roots.push(localContainer, localSibling, roamingContainer, roamingSibling);
+
+    const workspace = path.join(localContainer, 'workbench', 'bots', 'bot-1', 'workspace');
+    const preexistingSub = path.join(workspace, 'sub');
+    const gitHooks = path.join(workspace, '.git', 'hooks');
+    const roamingWorkspace = path.join(roamingContainer, 'workspace');
+    await Promise.all([
+      mkdir(preexistingSub, { recursive: true }),
+      mkdir(gitHooks, { recursive: true }),
+      mkdir(localSibling, { recursive: true }),
+      mkdir(roamingWorkspace, { recursive: true }),
+      mkdir(roamingSibling, { recursive: true }),
+    ]);
+
+    const existingRootFile = path.join(workspace, 'existing.txt');
+    const existingSubFile = path.join(preexistingSub, 'old.txt');
+    const toDeleteFile = path.join(workspace, 'to-delete.txt');
+    const hookFile = path.join(gitHooks, 'pre-commit');
+    const roamingExistingFile = path.join(roamingWorkspace, 'existing.txt');
+    await Promise.all([
+      writeFile(existingRootFile, 'before-root', 'utf8'),
+      writeFile(existingSubFile, 'before-sub', 'utf8'),
+      writeFile(toDeleteFile, 'remove-me', 'utf8'),
+      writeFile(hookFile, '#!/bin/sh\n', 'utf8'),
+      writeFile(roamingExistingFile, 'before-roaming', 'utf8'),
+    ]);
+
+    const runWorkspaceProbe = async (ws: string, scriptSource: string, callId: string) => {
+      const probePath = path.join(ws, `${callId}.cjs`);
+      await writeFile(probePath, scriptSource, 'utf8');
+      return toolBash(
+        { command: `"${process.execPath}" "${probePath}"`, timeout: 30 },
+        {
+          backups: new Map(),
+          executionCwd: ws,
+          toolCallId: callId,
+          resolveShellPermissionMode: () => 'auto',
+          shellSandbox: createAsrtShellSandbox({
+            workspaceRoot: ws,
+            shouldSandbox: () => true,
+          }),
+          authorizeShellHostExecution: async (request) => {
+            throw new Error(
+              `AppData nested workspace regression must stay sandboxed (no host fallback): ${JSON.stringify(request)}`,
+            );
+          },
+        },
+      );
+    };
+
+    const localProbeScript = `
+const fs = require('node:fs');
+const path = require('node:path');
+const ws = ${JSON.stringify(workspace)};
+fs.writeFileSync(path.join(ws, 'created.txt'), 'created-ok');
+fs.writeFileSync(${JSON.stringify(existingRootFile)}, 'modified-root');
+fs.writeFileSync(${JSON.stringify(existingSubFile)}, 'modified-sub');
+fs.unlinkSync(${JSON.stringify(toDeleteFile)});
+fs.mkdirSync(path.join(ws, 'newsub', 'deep'), { recursive: true });
+fs.writeFileSync(path.join(ws, 'newsub', 'deep', 'nested.txt'), 'nested-ok');
+const tempFile = path.join(process.env.TEMP, 'appdata-nested-temp.txt');
+fs.writeFileSync(tempFile, 'temp-ok');
+
+const mustDeny = [
+  path.join(${JSON.stringify(localSibling)}, 'escape.txt'),
+  path.join(${JSON.stringify(roamingSibling)}, 'escape.txt'),
+  ${JSON.stringify(hookFile)},
+];
+for (const forbidden of mustDeny) {
+  let denied = false;
+  try {
+    fs.writeFileSync(forbidden, 'escape');
+  } catch (error) {
+    if (error && (error.code === 'EACCES' || error.code === 'EPERM')) {
+      denied = true;
+    } else {
+      throw error;
+    }
+  }
+  if (!denied) {
+    throw new Error('Unexpected write allowed at ' + forbidden);
+  }
+}
+process.stdout.write('LOCAL_APPDATA_NESTED_OK');
+`;
+    const localOutput = await runWorkspaceProbe(workspace, localProbeScript, 'appdata-local-probe');
+    expect(localOutput).toContain('LOCAL_APPDATA_NESTED_OK');
+    expect(await readFile(path.join(workspace, 'created.txt'), 'utf8')).toBe('created-ok');
+    expect(await readFile(existingRootFile, 'utf8')).toBe('modified-root');
+    expect(await readFile(existingSubFile, 'utf8')).toBe('modified-sub');
+    await expect(stat(toDeleteFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(path.join(workspace, 'newsub', 'deep', 'nested.txt'), 'utf8')).toBe('nested-ok');
+    expect(await readFile(hookFile, 'utf8')).toBe('#!/bin/sh\n');
+
+    const roamingProbeScript = `
+const fs = require('node:fs');
+const path = require('node:path');
+const ws = ${JSON.stringify(roamingWorkspace)};
+fs.writeFileSync(path.join(ws, 'created.txt'), 'roaming-created');
+fs.writeFileSync(${JSON.stringify(roamingExistingFile)}, 'roaming-modified');
+process.stdout.write('ROAMING_APPDATA_NESTED_OK');
+`;
+    const roamingOutput = await runWorkspaceProbe(roamingWorkspace, roamingProbeScript, 'appdata-roaming-probe');
+    expect(roamingOutput).toContain('ROAMING_APPDATA_NESTED_OK');
+    expect(await readFile(path.join(roamingWorkspace, 'created.txt'), 'utf8')).toBe('roaming-created');
+    expect(await readFile(roamingExistingFile, 'utf8')).toBe('roaming-modified');
+  }, 90_000);
 });

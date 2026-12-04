@@ -7437,6 +7437,47 @@ with narrower sets; they did not establish a deployable replacement token or
 global write isolation. Keep the existing same-root concurrent-read/write and
 warm-admission regressions. See the [scope, probe limitations and validation](test-guides/ISSUE_333_v0.7.96_REGRESSION_GUIDE.md).
 
+### Nested `allowWrite` below read-only ancestors (`AppData` / non-`AI` parents)
+
+When an active (canonical, non-`acl_exclusions`) `allowWrite` root is strictly
+nested beneath a read-only `allowRead` root (not an explicit `denyWrite` root),
+the native host keeps the persistent four-ACE set on disk unchanged but omits
+that ancestor's `DenyWrite` capability SID from the command's `WRITE_RESTRICTED`
+token (`AllowRead` remains active).
+
+- **Why**: In Windows NTFS, creating a directory under an ancestor lacking
+  `SE_DACL_AUTO_INHERITED` (`D:` instead of `D:AI`—commonly observed on
+  `%LOCALAPPDATA%`, `%APPDATA%`, and `%TEMP%`) materializes the ancestor's
+  inheritable `DenyWrite` ACE as an explicit (non-`(I)`) DENY. Subsequent
+  `SetEntriesInAclW` admission places `AllowWrite(workspace)` after that
+  explicit DENY, causing `Access is denied` inside legitimate workspaces (for
+  example Electron `userData` workspaces under `%LOCALAPPDATA%` / `%APPDATA%`).
+- **Narrow security trade-off and global scope**: Under normal `D:AI` subtrees,
+  an explicit `Everyone:Modify` ACE on a child already precedes an inherited
+  ancestor `DenyWrite`, so omitting the ancestor's `DenyWrite` only widens
+  writes where `Everyone`, the sandbox account, or the logon SID has a write
+  grant on the read-only ancestor itself or inside a non-`AI` subtree. Ordinary
+  `AppData` siblings remain write-denied by default in the restricted pass, and
+  read-only roots nested *inside* a write root plus explicit `denyWrite` roots
+  (such as `.git\hooks`) still activate `DenyWrite`. Because the per-command
+  shell temp leaf (`%LOCALAPPDATA%\Temp\kodax-sandbox\...`) is always in
+  `allowWrite`, `AppData`'s read-only `DenyWrite` is effectively omitted for
+  all Windows bash commands.
+- **Preexisting `D:P` files under non-`AI` parents**: NTFS also marks files
+  created before first admission under a non-`AI` parent with `SE_DACL_PROTECTED`
+  (`D:P`), which blocks `SetSecurityInfo` propagation of `AllowWrite(workspace)`
+  from the workspace root. Only during cold admission of a writable directory
+  that carries explicit copies of a read-only ancestor's `DenyWrite`, the native
+  host performs a bounded, no-reparse, single-link scan skipping nested
+  read-only, `denyWrite`, and excluded subtrees, and grants the workspace write
+  ACEs only to `D:P` files that also carry that explicit ancestor `DenyWrite`
+  provenance (leaving intentionally protected private files untouched). Warm
+  admission stays read-only.
+- **Rejected alternative**: Recursively removing materialized explicit `DenyWrite`
+  copies across the workspace subtree on disk (leaves moved-in legacy folders
+  failing with `EPERM`, still fails on preexisting `D:P` files unless protection
+  is altered, and risks quadratic `SetSecurityInfo` propagation on large trees).
+
 ### Issue 335 recovery placement rationale
 
 Residual native request-content errors (HTTP 400/422) are recovered by one
