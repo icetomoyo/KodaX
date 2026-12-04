@@ -8,7 +8,7 @@ import { Box, Text } from "../tui.js";
 import { useTheme } from "../themes/index.js";
 import { Spinner, useSharedSpinnerTick } from "./LoadingIndicator.js";
 import {
-  activityStepKey, formatActivityDuration, formatShellTokens,
+  activityStepKey, formatActivityDuration, formatShellTokens, truncateTopBarTitle,
   type ContextUsageView, type HintKey,
 } from "../view-models/shell-chrome.js";
 
@@ -34,12 +34,13 @@ export interface TopBarProps {
 /** `title │ ~/x/tank ……… 41k / 1.0M`; fullscreen only. */
 export const TopBar: React.FC<TopBarProps> = ({ title, cwd, usage }) => {
   const theme = useTheme();
+  const displayTitle = title ? truncateTopBarTitle(title, 40) : undefined;
   return (
     <Box paddingX={1} flexDirection="row" flexShrink={0}>
       <Box flexGrow={1} flexShrink={1} overflow="hidden">
         <Text wrap="truncate">
-          {title ? <Text color={theme.colors.hi} bold>{title}</Text> : null}
-          {title ? <Text color={theme.colors.dim}>{SEPARATOR}</Text> : null}
+          {displayTitle ? <Text color={theme.colors.hi} bold>{displayTitle}</Text> : null}
+          {displayTitle ? <Text color={theme.colors.dim}>{SEPARATOR}</Text> : null}
           <Text color={theme.colors.dim}>{cwd}</Text>
         </Text>
       </Box>

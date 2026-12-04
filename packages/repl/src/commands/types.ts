@@ -290,6 +290,10 @@ export interface CommandCallbacks {
   switchSessionBranch?: (selector: string) => Promise<SessionBranchSwitchStatus>;
   labelSessionBranch?: (selector: string, label?: string) => Promise<boolean>;
   forkSession?: (selector?: string) => Promise<SessionForkStatus>;
+  renameSession?: (title?: string) => Promise<{
+    readonly title: string;
+    readonly titleSource?: 'first_input' | 'generated' | 'custom';
+  }>;
   recoverSession?: (prompt?: string) => Promise<SessionRecoverStatus>;
   rewindSession?: (selector?: string) => Promise<SessionRewindStatus>;
   getCostReport?: () => string | null;

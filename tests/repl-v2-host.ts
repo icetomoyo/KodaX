@@ -49,7 +49,14 @@ function scriptedModel(mode: ModelMode): ScriptedModel {
     readonly supportsThinking = false;
     protected readonly config: KodaXProviderConfig = { apiKeyEnv: 'KODAX_REPL_V2_KEY', model: MODEL, supportsThinking: false };
     async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-      const [messages, tools, , , , signal] = args;
+      const [messages, tools, system, , , signal] = args;
+      if (tools.length === 0 && typeof system === 'string' && system.includes('descriptive title')) {
+        const prompt = typeof messages[0]?.content === 'string' ? messages[0].content : '';
+        const text = prompt.includes('<conversation>')
+          ? 'Regenerated Conversation Title'
+          : '"Scripted Session Title."';
+        return { textBlocks: [{ type: 'text', text }], toolBlocks: [], thinkingBlocks: [] };
+      }
       if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
         return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
           type: 'tool_use', id: 'review', name: 'commit_episode_learning_review',

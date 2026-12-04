@@ -6,6 +6,13 @@
  * process manager without introducing a daemon or a fifth workspace package.
  */
 
+import {
+  SESSION_TITLE_SYSTEM_PROMPT,
+  buildConversationTitlePrompt,
+  buildFirstTurnTitlePrompt,
+  resolveTitleModelSelection,
+  sanitizeSessionTitle,
+} from './session-title.js';
 import { sameRequester, type RuntimeRequester } from './requester-identity.js';
 import { SIDE_INSTRUCTIONS, SideChats, type SideBinding, isSideId, sideRequester, sideBranch, sideCanDeliver, sideLetterRejection, sideMessage, sideToolRuntime } from './side-chat.js';
 import { createClientStartupProgressReporter } from './client-startup-progress.js';
@@ -228,6 +235,7 @@ import {
   redactScopedProviderCredential,
   runWithProviderCredentialLeaseScope,
   runWithProviderCredential,
+  withProviderRequestCredential,
   installCliWindowsProcessHelper,
 } from "@kodax-ai/llm";
 import {
@@ -1876,6 +1884,7 @@ export interface RuntimeSessionService {
   /** Schedules that start a turn of a Session when they come due. */
   readonly schedules: RuntimeSessionSchedules;
   create(input?: RuntimeCreateSessionInput): Promise<RuntimeSession>;
+  rename(input: { readonly sessionId: string; readonly title?: string }): Promise<RuntimeSession>;
   promote(input: RuntimePromoteSessionInput): Promise<RuntimeSessionPromotionResult>;
   /** Replaces the whole policy, for the Runs that start from then on. Absent fields are gone afterwards. */
   updatePolicy(input: { readonly sessionId: string; readonly policy: ClientSessionPolicy }): Promise<RuntimeSession>;
@@ -5655,6 +5664,7 @@ async function createKodaXRuntimeInternal(
     extensionRuntime: (sessionId) => integrations.forSession(sessionId),
     executionFacts,
     deleteTemporarySession: (sessionId) => sessionService.deleteTemporary(sessionId),
+    onFirstUserInputAccepted: (sessionId, text) => sessionService.scheduleAutoTitle(sessionId, text),
     sessionViews,
     bus,
     defaultModel: options.defaultModel,
@@ -7542,8 +7552,117 @@ function createRuntimeSessionService(
   sessionListChanged: () => void,
   /** Adds how the Session's last Run ended. */
   attachLastRun: <Session extends ClientSession>(session: Session) => Session,
-): RuntimeSessionService & { deleteTemporary(sessionId: string): Promise<void> } {
+): RuntimeSessionService & {
+  deleteTemporary(sessionId: string): Promise<void>;
+  scheduleAutoTitle(sessionId: string, userText: string): void;
+} {
   const creatingSessionIds = new Set<string>();
+  const attemptedAutoTitles = new Set<string>();
+  const activeTitleControllers = new Map<string, AbortController>();
+  const activeTitleTasks = new Set<Promise<void>>();
+  let closingTitles = false;
+
+  const cancelSessionTitleGeneration = (sessionId: string): void => {
+    const controller = activeTitleControllers.get(sessionId);
+    if (controller !== undefined) {
+      activeTitleControllers.delete(sessionId);
+      controller.abort();
+    }
+  };
+
+  const generateSessionTitleWithModel = async (
+    sessionId: string,
+    data: KodaXSessionData,
+    promptText: string,
+    signal: AbortSignal,
+    operation: 'session.title' | 'session.rename',
+  ): Promise<string> => {
+    const settings = (await settingsOwner.read(sessionId)).value;
+    const rawConfig = readRuntimeConfig(path.join(configHome, 'config.json'));
+    const clientConfig = toClientConfig(rawConfig);
+    const currentProvider = settings.provider ?? data.runtimeInfo?.provider ?? hostDefault.provider ?? KODAX_DEFAULT_PROVIDER;
+    const currentModel = settings.model ?? (currentProvider === data.runtimeInfo?.provider
+      ? data.runtimeInfo.model
+      : currentProvider === hostDefault.provider ? hostDefault.model : undefined);
+    const selection = resolveTitleModelSelection({
+      currentProvider,
+      currentModel,
+      configFastProvider: typeof clientConfig.fastProvider === 'string' ? clientConfig.fastProvider : undefined,
+      configFastModel: typeof clientConfig.fastModel === 'string' ? clientConfig.fastModel : undefined,
+    });
+    const provider = resolveProvider(selection.provider);
+    const operationId = `${operation}_${randomUUID()}`;
+    const result = await runWithProviderRequestObserver(
+      (fact) => executionFacts.provider(sessionId, { kind: 'operation', operation, operationId }, fact),
+      () => runWithProviderRequestAbortSignal(signal, () => withProviderRequestCredential(
+        provider,
+        'utility',
+        signal,
+        (activeSignal) => provider.stream(
+          [{ role: 'user', content: promptText }],
+          [],
+          SESSION_TITLE_SYSTEM_PROMPT,
+          false,
+          {
+            ...(selection.model !== undefined ? { modelOverride: selection.model } : {}),
+            maxOutputTokensOverride: 128,
+            singleAttempt: true,
+            ...(activeSignal !== undefined ? { signal: activeSignal } : {}),
+          },
+          activeSignal,
+        ),
+      )),
+    );
+    const rawText = result.textBlocks.map(block => block.text).join('\n');
+    return sanitizeSessionTitle(rawText);
+  };
+
+  const scheduleAutoTitle = (sessionId: string, userText: string): void => {
+    if (closingTitles || isSideId(sessionId) || attemptedAutoTitles.has(sessionId)) return;
+    if (!userText.trim()) return;
+    attemptedAutoTitles.add(sessionId);
+    const controller = new AbortController();
+    activeTitleControllers.set(sessionId, controller);
+    const timeout = setTimeout(() => controller.abort(), 20_000);
+    timeout.unref?.();
+    const task = (async () => {
+      try {
+        const data = await manager.loadSession(sessionId);
+        if (data === null) return;
+        if (data.scope === 'managed-task-worker' || data.runtimeInfo?.temporary === true) return;
+        if ((data.runtimeInfo?.titleSource ?? 'first_input') !== 'first_input') return;
+        const promptText = buildFirstTurnTitlePrompt(userText);
+        const generated = await generateSessionTitleWithModel(sessionId, data, promptText, controller.signal, 'session.title');
+        if (!generated || controller.signal.aborted || closingTitles) return;
+        const mutateTitle = manager.storage.mutateTitle;
+        if (mutateTitle === undefined) return;
+        const outcome = await mutateTitle.call(manager.storage, sessionId, (current) => (
+          current.titleSource === 'first_input'
+            ? { title: generated, titleSource: 'generated' }
+            : undefined
+        ));
+        if (outcome.updated) {
+          sessionViews.changed(sessionId, true);
+          sessionListChanged();
+        }
+      } catch (error: unknown) {
+        if (controller.signal.aborted || closingTitles) return;
+        emitKodaXDiagnostic({
+          source: 'runtime.session-title',
+          level: 'warn',
+          message: 'Automatic session title generation failed; keeping first-input title.',
+          detail: { sessionId, error: normalizeError(error).message },
+        });
+      } finally {
+        clearTimeout(timeout);
+        if (activeTitleControllers.get(sessionId) === controller) {
+          activeTitleControllers.delete(sessionId);
+        }
+      }
+    })();
+    activeTitleTasks.add(task);
+    void task.finally(() => { activeTitleTasks.delete(task); });
+  };
   // FEATURE_298 T31 — in-flight manual compactions register occupancy so
   // same-Session writers reject with the standard busy conflict instead of
   // interleaving with the ungated compaction model call.
@@ -7578,6 +7697,7 @@ function createRuntimeSessionService(
     ...persistence.sideChats.metadata(id),
     metadataRevision: sessionMetadataRevision(id, data),
     title: data.title,
+    ...(data.runtimeInfo?.titleSource ? { titleSource: data.runtimeInfo.titleSource } : {}),
     msgCount: data.messages.length,
     ...(data.runtimeInfo?.executionCwd ? { executionCwd: data.runtimeInfo.executionCwd } : {}),
     ...(data.tag ? { tag: data.tag } : {}),
@@ -8604,8 +8724,16 @@ function createRuntimeSessionService(
     void operations.then(() => retryDeferredTranscriptSnapshotFinalization());
   };
   registerTranscriptSnapshotCleanup(
-    beginCloseTranscriptSnapshots,
-    disposeTranscriptSnapshots,
+    () => {
+      closingTitles = true;
+      for (const controller of activeTitleControllers.values()) controller.abort();
+      activeTitleControllers.clear();
+      beginCloseTranscriptSnapshots();
+    },
+    async () => {
+      await Promise.allSettled([...activeTitleTasks]);
+      await disposeTranscriptSnapshots();
+    },
   );
 
   const captureObservationSnapshot = async (
@@ -8994,13 +9122,19 @@ function createRuntimeSessionService(
         projectPath,
         gitRoot,
       );
+      const explicitTitle = input.title !== undefined && input.title.trim().length > 0;
       const data: KodaXSessionData = {
         messages: [],
         title: input.title ?? "",
         gitRoot: gitRoot ?? "",
         ...(input.tag !== undefined ? { tag: input.tag } : {}),
-        runtimeInfo: { ...runtimeInfo, workModeLocked: false, ...(creationRequest !== undefined ? { creationRequest } : {}),
-          ...(policy !== undefined ? { policy: { ...policy } } : {}) },
+        runtimeInfo: {
+          ...runtimeInfo,
+          workModeLocked: false,
+          ...(explicitTitle ? { titleSource: "custom" as const } : {}),
+          ...(creationRequest !== undefined ? { creationRequest } : {}),
+          ...(policy !== undefined ? { policy: { ...policy } } : {}),
+        },
         scope: "user",
       };
       const sessionWorkspaceRoot = projectPath ?? gitRoot ?? process.cwd();
@@ -9247,7 +9381,10 @@ function createRuntimeSessionService(
   }
 
   const service: RuntimeSessionService
-    & { deleteTemporary(sessionId: string): Promise<void> } = {
+    & {
+      deleteTemporary(sessionId: string): Promise<void>;
+      scheduleAutoTitle(sessionId: string, userText: string): void;
+    } = {
     cancel,
     stopBackground,
     chargeGoal,
@@ -10599,7 +10736,75 @@ function createRuntimeSessionService(
       }
     },
 
+    async rename(input) {
+      ensureOpen();
+      const mutateTitle = manager.storage.mutateTitle;
+      if (mutateTitle === undefined) throw new Error('Session storage cannot rename a Session.');
+      if (input.title !== undefined) {
+        const cleaned = sanitizeSessionTitle(input.title);
+        if (!cleaned) {
+          throw sessionCommandError('invalid_params', 'Session title must not be empty.');
+        }
+        cancelSessionTitleGeneration(input.sessionId);
+        await sessionOperations.run(input.sessionId, async () => {
+          ensureOpen();
+          await admission.loadRequired(input.sessionId);
+          if (await manager.storage.isArchived(input.sessionId)) throw createSessionArchivedError(input.sessionId);
+          const outcome = await mutateTitle.call(manager.storage, input.sessionId, () => ({
+            title: cleaned,
+            titleSource: 'custom',
+          }));
+          if (!outcome.found) throw new Error(`Session not found while renaming: ${input.sessionId}`);
+        });
+        sessionViews.changed(input.sessionId, true);
+        sessionListChanged();
+        return service.load(input.sessionId);
+      }
+
+      if (isSideId(input.sessionId)) {
+        throw sessionCommandError('conflict', 'A side conversation title cannot be regenerated automatically.');
+      }
+      const data = await admission.loadRequired(input.sessionId);
+      if (await manager.storage.isArchived(input.sessionId)) throw createSessionArchivedError(input.sessionId);
+      if (data.messages.length === 0) {
+        throw sessionCommandError('conflict', 'Session has no conversation to summarize yet.');
+      }
+      cancelSessionTitleGeneration(input.sessionId);
+      const promptText = buildConversationTitlePrompt(data.messages);
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 20_000);
+      timeout.unref?.();
+      let generated = '';
+      try {
+        generated = await generateSessionTitleWithModel(input.sessionId, data, promptText, controller.signal, 'session.rename');
+      } catch (error: unknown) {
+        throw Object.assign(
+          new Error(`Could not regenerate session title: ${normalizeError(error).message}`),
+          { code: 'unavailable' as const },
+        );
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (!generated) {
+        throw Object.assign(new Error('Model returned an empty session title.'), { code: 'unavailable' as const });
+      }
+      await sessionOperations.run(input.sessionId, async () => {
+        ensureOpen();
+        await admission.loadRequired(input.sessionId);
+        if (await manager.storage.isArchived(input.sessionId)) throw createSessionArchivedError(input.sessionId);
+        const outcome = await mutateTitle.call(manager.storage, input.sessionId, () => ({
+          title: generated,
+          titleSource: 'custom',
+        }));
+        if (!outcome.found) throw new Error(`Session not found while renaming: ${input.sessionId}`);
+      });
+      sessionViews.changed(input.sessionId, true);
+      sessionListChanged();
+      return service.load(input.sessionId);
+    },
+
     async archive(sessionId) {
+      cancelSessionTitleGeneration(sessionId);
       await sessionOperations.run(sessionId, async () => {
         ensureOpen();
         await admission.loadRequired(sessionId);
@@ -10660,6 +10865,8 @@ function createRuntimeSessionService(
     },
 
     async delete(sessionId) {
+      cancelSessionTitleGeneration(sessionId);
+      attemptedAutoTitles.delete(sessionId);
       const side = persistence.sideChats.get(sessionId);
       if (!side) {
         await deleteSession(sessionId, false);
@@ -10673,6 +10880,7 @@ function createRuntimeSessionService(
       });
     },
     deleteTemporary: (sessionId) => deleteSession(sessionId, true),
+    scheduleAutoTitle,
   };
   return service;
 }
@@ -10685,6 +10893,7 @@ function messageConsumesInput(message: KodaXMessage, inputId: string): boolean {
 async function createRuntimeRunService(deps: {
   readonly executionFacts: ExecutionFactsStore;
   readonly deleteTemporarySession: (sessionId: string) => Promise<void>;
+  readonly onFirstUserInputAccepted?: (sessionId: string, text: string) => void;
   /** FEATURE_298 T37 — trusted Skill preparation for queued inputs. */
   readonly invocations: RuntimeInvocationService;
   /** FEATURE_298 T31 — manual-compaction occupancy (shared with sessions). */
@@ -14996,6 +15205,14 @@ async function createRuntimeRunService(deps: {
           return productQueue.enqueue(productInput, activeMethod || currentProductExecution()?.defaultSkill !== undefined
             || explicit !== undefined, explicit?.skill.name);
         }
+        const beforeData = !isSideId(input.sessionId)
+          ? await deps.sessionAdmission.loadExecutable(input.sessionId).catch(() => null)
+          : null;
+        const shouldScheduleAutoTitle = beforeData !== null
+          && beforeData.scope !== 'managed-task-worker'
+          && beforeData.runtimeInfo?.temporary !== true
+          && beforeData.messages.length === 0
+          && (beforeData.runtimeInfo?.titleSource ?? 'first_input') === 'first_input';
         const execution = await resolveProductExecution(productInput, currentProductExecution());
         return withProductExecution(execution, async () => {
           const preparedSkill = await prepareSkillInput(input.sessionId, productInput.text);
@@ -15011,6 +15228,9 @@ async function createRuntimeRunService(deps: {
           productInput, permissionBroker: "runtime",
           ...(preparedSkill ? { prepare: preparedSkill.prepare } : {}),
         } as RuntimeTrustedStartRunInput, "runtime.runs.start");
+          if (shouldScheduleAutoTitle) {
+            deps.onFirstUserInputAccepted?.(productInput.sessionId, productInput.text);
+          }
           return { sessionId: handle.sessionId, inputId: productInput.inputId, runId: handle.runId, state: "submitted" as const };
         });
       });
@@ -23741,6 +23961,7 @@ function toRuntimeSessionSummary(
     id: summary.id,
     ...(summary.cursor !== undefined ? { cursor: summary.cursor } : {}),
     title: summary.title,
+    ...(summary.runtimeInfo?.titleSource ? { titleSource: summary.runtimeInfo.titleSource } : {}),
     msgCount: summary.msgCount,
     ...(summary.runtimeInfo?.gitRoot
       ? { gitRoot: summary.runtimeInfo.gitRoot }

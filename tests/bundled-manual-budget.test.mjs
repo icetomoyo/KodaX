@@ -16,7 +16,7 @@ test('npm package includes the required manual data', () => {
 });
 
 test('CLI stays within the ADR-086 bundle tripwire', () => {
-  assert.ok(statSync(new URL('../dist/kodax_cli.js', import.meta.url)).size <= 5 * 1024 * 1024 + 139 * 1024);
+  assert.ok(statSync(new URL('../dist/kodax_cli.js', import.meta.url)).size <= 5 * 1024 * 1024 + 206 * 1024);
 });
 
 test('published root and standalone Agent retain byte-identical audited Windows programs', () => {

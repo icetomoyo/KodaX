@@ -271,6 +271,13 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     await engine('session.unarchive', ({ runtime }) => runtime.sessions.unarchive(sessionId));
     return {};
   },
+  'session.rename': async ({ sessionId, title }, caller) => {
+    const session = await caller.engine('session.archive', async ({ runtime }) => {
+      await admittedSide(runtime, sessionId);
+      return runtime.sessions.rename(defined({ sessionId, title }));
+    });
+    return { session: await toSession(session, caller) };
+  },
   'session.delete': async ({ sessionId }, { engine }) => {
     try {
       await engine('session.delete', ({ runtime }) => runtime.sessions.delete(sessionId));

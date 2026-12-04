@@ -10441,7 +10441,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             let nextSessionId = generateSessionId();
             if (options.sessionCommands) {
               nextSessionId = await options.sessionCommands.create({
-                title: 'REPL Session',
+                title: '',
                 gitRoot: startupRuntimeInfo.workspaceRoot ?? undefined,
                 projectPath: startupRuntimeInfo.executionCwd ?? startupRuntimeInfo.workspaceRoot ?? process.cwd(),
                 surface: 'repl',
@@ -10484,6 +10484,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             setSessionId(nextSessionId);
             teamModeHandle?.writer.update({ sessionId: nextSessionId });
           },
+          renameSession: options.clientPlane?.renameSession
+            ? async (title?: string) => options.clientPlane!.renameSession!(context.sessionId, title)
+            : undefined,
           loadSession: async (id: string) => {
             if (options.sessionCommands?.read) {
               if (!enforceSessionTransitionGuard(currentConfig, 'Resuming a saved session', logSessionTransitionGuard)) return 'blocked';

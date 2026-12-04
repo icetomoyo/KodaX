@@ -90,6 +90,16 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Host-generated Session titles, `titleSource`, `session.rename`, and `/rename`
+  (`FEATURE_324` U14). After the first user input on a non-side, non-worker
+  Session, the Host generates a concise title in parallel (preferring
+  `fastProvider`/`fastModel` or `KODAX_FAST_PROVIDER`/`KODAX_FAST_MODEL`,
+  otherwise the current model with reasoning off), sanitizes and caps it at 80
+  characters (TopBar truncates at 40 display columns), and writes it via CAS
+  only while `titleSource` is still `first_input`. Added `Session.titleSource`
+  (`first_input | generated | custom`), v2 `session.rename` (`{ sessionId,
+  title? }`, manual or regenerated as `custom`), `InkClientPlane.renameSession`,
+  and REPL `/rename [new title]`.
 - Rolling visual slot retention for multimodal tool results (`FEATURE_325`,
   ADR-098). `KodaXToolResultImageItem` now accepts optional
   `retention: { slot, keepLatest, evictAt?, label? }` and `observationId`.

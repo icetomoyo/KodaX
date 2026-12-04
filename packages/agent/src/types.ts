@@ -492,7 +492,11 @@ export interface KodaXSessionCreationRequest {
   readonly digest: string;
 }
 
+export type KodaXSessionTitleSource = 'first_input' | 'generated' | 'custom';
+
 export interface KodaXSessionRuntimeInfo {
+  /** How the Session's title was chosen. Absent reads as `first_input`. */
+  titleSource?: KodaXSessionTitleSource;
   /** Permanent first-Run admission fact; independent of retained history. */
   workModeLocked?: boolean;
   readonly sessionPromotion?: KodaXSessionPromotionRecord;
@@ -660,6 +664,22 @@ export interface KodaXSessionStorage {
       runtimeInfo: KodaXSessionRuntimeInfo | undefined,
     ) => KodaXSessionRuntimeInfo | undefined,
   ): Promise<boolean>;
+  /**
+   * Atomically updates the Session title and `runtimeInfo.titleSource` under
+   * the canonical write lock without replacing transcript state.
+   */
+  mutateTitle?(
+    id: string,
+    mutation: (current: {
+      readonly title: string;
+      readonly titleSource: KodaXSessionTitleSource;
+    }) => { readonly title: string; readonly titleSource: KodaXSessionTitleSource } | undefined,
+  ): Promise<{
+    readonly found: boolean;
+    readonly updated: boolean;
+    readonly title?: string;
+    readonly titleSource?: KodaXSessionTitleSource;
+  }>;
   /**
    * Atomically mutates context-silent lineage state against the latest
    * persisted session. Hosts that own session persistence may expose this

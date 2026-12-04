@@ -525,7 +525,7 @@ Only `llm`, `agent`, `coding`, and `repl` are workspace package build roots.
 ### CLI bundle budget
 
 `scripts/build-bundle.mjs` fails the build when `dist/kodax_cli.js` exceeds
-`5 * 1024 * 1024 + 139 * 1024` bytes (5,259 KiB = 5,385,216 bytes). The builder
+`5 * 1024 * 1024 + 206 * 1024` bytes (5,326 KiB = 5,453,824 bytes). The builder
 and `tests/bundled-manual-budget.test.mjs` use the same expression. There is no
 environment override and no automatic growth. The ceiling is a regression
 tripwire, not a capacity cap ([ADR-086](ADR.md#adr-086-the-cli-bundle-ceiling-is-a-regression-tripwire-with-a-64-kib-reserve)):
@@ -557,6 +557,14 @@ same way (+122 KiB). On mainline the local build was 9 KiB above the rc.4
 release run, so a local measurement does not understate a release build. The
 ceiling is 5,195 + 64 KiB. It resets to the first `KodaX-next-dev` release
 run plus 64 KiB, and drops when the cuts below land.
+
+On 2026-12-04 (after FEATURE_324 U01–U15/U14, FEATURE_325, FEATURE_326 and
+ADR-097 landed on `KodaX-next-dev`), the local Windows CLI build measured
+5,387,771 bytes (5,262 KiB, +67 KiB over the 2026-11-29 baseline: TUI v2
+markdown/transcript/shell/interaction/focus/diff/welcome/terminal/session-title
+modules plus rolling-image and pause/handoff runtime support). Per ADR-086,
+the tripwire was reset to 5,262 + 64 = 5,326 KiB (`5 * 1024 * 1024 + 206 * 1024`),
+to be lowered again when FEATURE_314 T15 removes Host Protocol v1.
 
 History of this line's growth. On 2026-11-22 the outer limit was raised from
 5 MiB to 5.25 MiB, with 49 KiB kept free below it; ADR-086 replaces that rule.

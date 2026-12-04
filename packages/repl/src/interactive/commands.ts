@@ -466,6 +466,32 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
+    name: 'rename',
+    category: 'Session',
+    description: 'Rename the current session (omit title to regenerate)',
+    usage: '/rename [new title]',
+    handler: async (args, context, callbacks) => {
+      const requested = args.join(' ').trim();
+      if (callbacks.renameSession) {
+        try {
+          const result = await callbacks.renameSession(requested || undefined);
+          context.title = result.title;
+          console.log(chalk.green(`\nSession renamed: ${result.title}`));
+        } catch (error) {
+          console.log(chalk.red(`\nFailed to rename session: ${error instanceof Error ? error.message : String(error)}`));
+        }
+        return;
+      }
+      if (!requested) {
+        console.log(chalk.yellow('\nUsage: /rename <new title> (regenerating a title requires a connected Host).'));
+        return;
+      }
+      context.title = requested.slice(0, 80);
+      await callbacks.saveSession?.();
+      console.log(chalk.green(`\nSession renamed: ${context.title}`));
+    },
+  },
+  {
     name: 'worktree',
     category: 'Session',
     aliases: ['wt'],

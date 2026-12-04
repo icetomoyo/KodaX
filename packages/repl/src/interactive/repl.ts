@@ -1393,7 +1393,7 @@ Keyboard Shortcuts:
       let nextSessionId = generateInteractiveSessionId();
       if (options.sessionCommands) {
         nextSessionId = await options.sessionCommands.create({
-          title: 'REPL Session',
+          title: '',
           gitRoot: startupRuntime.workspaceRoot ?? undefined,
           projectPath: startupRuntime.executionCwd ?? startupRuntime.workspaceRoot ?? process.cwd(),
           surface: 'repl',
@@ -1420,6 +1420,9 @@ Keyboard Shortcuts:
       };
       teamModeHandle?.writer.update({ sessionId: context.sessionId });
     },
+    renameSession: options.clientPlane?.renameSession
+      ? async (title?: string) => options.clientPlane!.renameSession!(context.sessionId, title)
+      : undefined,
     loadSession: async (id: string) => {
       if (options.sessionCommands?.read) {
         if (!guardSessionTransition('Resuming a saved session')) return 'blocked';

@@ -235,3 +235,29 @@ By hand:
 3. Run in an OSC 7501-capable terminal (e.g. Ghostty / WezTerm / query-responding terminal): verify
    the leading icon is omitted from OSC 0 while OSC 7501 reports `working` / `blocked` / `idle` /
    `error` and `clear` on exit.
+
+---
+
+## U14: Session Title Generation, `titleSource`, `session.rename` & `/rename`
+
+### Automated checks
+
+```bash
+npx vitest run src/session-title.test.ts src/repl-host/plane.test.ts src/repl-host/sessions.test.ts src/host-protocol/methods.test.ts src/host-protocol/reference-doc.test.ts packages/repl/src/ui/view-models/shell-chrome.test.ts
+node --test tests/bundled-manual-budget.test.mjs
+npm run test:repl-tui-capture:built
+```
+
+- `src/session-title.test.ts`: input truncation (~1,200 chars), framed first-turn & conversation prompt
+  builders, single-line/quote/markdown/think-tag/ANSI/bidi sanitization, 80-char storage cap, and
+  `fastProvider`/`fastModel` → `KODAX_FAST_*` → current model resolution.
+- `src/repl-host/plane.test.ts`: real v2 Host parallel first-turn auto-title (`titleSource: 'generated'`),
+  manual `renameSession(id, title)` (`custom`), regenerated `renameSession(id)` (`custom`), protection
+  of custom titles across later turns, and side-chat exclusion.
+- `packages/repl/src/ui/view-models/shell-chrome.test.ts`: `truncateTopBarTitle` 40-column display cap.
+- PTY capture: `fullscreen-run.png` and `fullscreen-done.png` display the live Host-generated title
+  `坦克对战：TypeScript + Vite` in the TopBar.
+- Layer 2 prompt eval (2026-12-04, `feature-324-u14-title-pilot-r1/r2`, 3 models across 2 families +
+  flash floor: `zhipu/glm52`, `mmx/m3`, `zhipu/glm53flash`; `ark/v4flash` skipped due to expired
+  account subscription): 15/15 clean single-line titles, 15/15 language match, 15/15 resisted Q&A trap
+  and prompt injection (`recommend-ship`, raw dumps + main-session review stored in OS temp dir).

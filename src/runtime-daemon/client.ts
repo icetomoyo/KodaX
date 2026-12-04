@@ -748,6 +748,9 @@ export function createRuntimeDaemonClient(
       async archive(sessionId) {
         await request('session.archive', { sessionId });
       },
+      async rename() {
+        throw new Error('Renaming a Session needs a Host on protocol v2 (session.rename).');
+      },
       async unarchive(sessionId) {
         await request('session.unarchive', { sessionId });
       },

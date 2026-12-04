@@ -52,7 +52,7 @@ Node client uses `spawnKodaXHostClient` from `@kodax-ai/kodax/client` instead.
 - **skill**: [`skill.list`](#skilllist), [`skill.get`](#skillget)
 - **tool**: [`tool.list`](#toollist)
 - **agent**: [`agent.list`](#agentlist), [`agent.reviewLean`](#agentreviewlean), [`agent.registration.list`](#agentregistrationlist), [`agent.registration.upsert`](#agentregistrationupsert), [`agent.registration.setEnabled`](#agentregistrationsetenabled), [`agent.registration.remove`](#agentregistrationremove)
-- **session**: [`session.list`](#sessionlist), [`session.get`](#sessionget), [`session.create`](#sessioncreate), [`session.policy.get`](#sessionpolicyget), [`session.policy.update`](#sessionpolicyupdate), [`session.archive`](#sessionarchive), [`session.unarchive`](#sessionunarchive), [`session.delete`](#sessiondelete), [`session.promote`](#sessionpromote), [`session.promotion.get`](#sessionpromotionget), [`session.compact`](#sessioncompact), [`session.lineage.get`](#sessionlineageget), [`session.lineage.label`](#sessionlineagelabel), [`session.branch.select`](#sessionbranchselect), [`session.notice.append`](#sessionnoticeappend), [`session.goal.get`](#sessiongoalget), [`session.goal.create`](#sessiongoalcreate), [`session.goal.pause`](#sessiongoalpause), [`session.goal.resume`](#sessiongoalresume), [`session.goal.clear`](#sessiongoalclear), [`session.goal.charge`](#sessiongoalcharge), [`session.fork`](#sessionfork), [`session.recover`](#sessionrecover), [`session.rewind`](#sessionrewind), [`session.side.open`](#sessionsideopen), [`session.settings.get`](#sessionsettingsget), [`session.settings.update`](#sessionsettingsupdate), [`session.cancel`](#sessioncancel), [`session.background.stop`](#sessionbackgroundstop), [`session.diagnostics`](#sessiondiagnostics)
+- **session**: [`session.list`](#sessionlist), [`session.get`](#sessionget), [`session.create`](#sessioncreate), [`session.policy.get`](#sessionpolicyget), [`session.policy.update`](#sessionpolicyupdate), [`session.archive`](#sessionarchive), [`session.unarchive`](#sessionunarchive), [`session.rename`](#sessionrename), [`session.delete`](#sessiondelete), [`session.promote`](#sessionpromote), [`session.promotion.get`](#sessionpromotionget), [`session.compact`](#sessioncompact), [`session.lineage.get`](#sessionlineageget), [`session.lineage.label`](#sessionlineagelabel), [`session.branch.select`](#sessionbranchselect), [`session.notice.append`](#sessionnoticeappend), [`session.goal.get`](#sessiongoalget), [`session.goal.create`](#sessiongoalcreate), [`session.goal.pause`](#sessiongoalpause), [`session.goal.resume`](#sessiongoalresume), [`session.goal.clear`](#sessiongoalclear), [`session.goal.charge`](#sessiongoalcharge), [`session.fork`](#sessionfork), [`session.recover`](#sessionrecover), [`session.rewind`](#sessionrewind), [`session.side.open`](#sessionsideopen), [`session.settings.get`](#sessionsettingsget), [`session.settings.update`](#sessionsettingsupdate), [`session.cancel`](#sessioncancel), [`session.background.stop`](#sessionbackgroundstop), [`session.diagnostics`](#sessiondiagnostics)
 - **view**: [`view.subscribe`](#viewsubscribe), [`view.unsubscribe`](#viewunsubscribe)
 - **item**: [`item.read`](#itemread)
 - **history**: [`history.read`](#historyread), [`history.search`](#historysearch), [`history.resolveTurn`](#historyresolveturn)
@@ -674,6 +674,7 @@ Kind: query · Who: owner, user, service
 | `items` | object[] | yes |  |
 | `items[].id` | string | yes |  |
 | `items[].title` | string | yes |  |
+| `items[].titleSource` | "first_input" or "generated" or "custom" | no |  |
 | `items[].tag` | string | no |  |
 | `items[].archived` | boolean | yes |  |
 | `items[].project` | string | no |  |
@@ -706,6 +707,7 @@ Kind: query · Who: owner, user, service
 | `session` | object | yes |  |
 | `session.id` | string | yes |  |
 | `session.title` | string | yes |  |
+| `session.titleSource` | "first_input" or "generated" or "custom" | no | How the Session's title was chosen. Absent reads as `first_input`. |
 | `session.tag` | string | no |  |
 | `session.archived` | boolean | yes |  |
 | `session.project` | string | no | Where the Session works, as a path inside the Host's workspace. Absent when it works outside it. |
@@ -758,6 +760,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `session` | object | yes |  |
 | `session.id` | string | yes |  |
 | `session.title` | string | yes |  |
+| `session.titleSource` | "first_input" or "generated" or "custom" | no | How the Session's title was chosen. Absent reads as `first_input`. |
 | `session.tag` | string | no |  |
 | `session.archived` | boolean | yes |  |
 | `session.project` | string | no | Where the Session works, as a path inside the Host's workspace. Absent when it works outside it. |
@@ -854,6 +857,40 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 Empty result.
 
+### `session.rename`
+
+Renames the Session. With `title`, sets it manually (`custom`); without `title`, regenerates it from recent conversation (`custom`). A manual title is never overwritten by automatic first-turn naming.
+
+Kind: command · Resend: auto · Who: owner, user, service
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `sessionId` | string | yes |  |
+| `title` | string | no | Manual title. Omit to regenerate a title from the recent conversation. |
+
+| Result field | Type | Always | Notes |
+| --- | --- | --- | --- |
+| `session` | object | yes |  |
+| `session.id` | string | yes |  |
+| `session.title` | string | yes |  |
+| `session.titleSource` | "first_input" or "generated" or "custom" | no |  |
+| `session.tag` | string | no |  |
+| `session.archived` | boolean | yes |  |
+| `session.project` | string | no |  |
+| `session.branch` | string | no |  |
+| `session.surface` | string | no |  |
+| `session.profileId` | string | no |  |
+| `session.messageCount` | integer | no |  |
+| `session.createdAt` | integer | no |  |
+| `session.lastMessageAt` | integer | no |  |
+| `session.sideChat` | object | no |  |
+| `session.revision` | string | no |  |
+| `session.recovery` | object | no |  |
+| `session.lastRun` | object | no |  |
+
+The owner on the Host's own machine also receives paths on that machine.
+
 ### `session.delete`
 
 Succeeds when the Session is already gone: what was asked for holds.
@@ -885,6 +922,7 @@ Kind: command · Resend: auto · Who: owner, service
 | `session` | object | yes |  |
 | `session.id` | string | yes |  |
 | `session.title` | string | yes |  |
+| `session.titleSource` | "first_input" or "generated" or "custom" | no |  |
 | `session.tag` | string | no |  |
 | `session.archived` | boolean | yes |  |
 | `session.project` | string | no |  |
@@ -917,6 +955,7 @@ Kind: query · Who: owner, service
 | `session` | object | yes |  |
 | `session.id` | string | yes |  |
 | `session.title` | string | yes |  |
+| `session.titleSource` | "first_input" or "generated" or "custom" | no |  |
 | `session.tag` | string | no |  |
 | `session.archived` | boolean | yes |  |
 | `session.project` | string | no |  |
@@ -1025,6 +1064,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `session` | object | yes |  |
 | `session.id` | string | yes |  |
 | `session.title` | string | yes |  |
+| `session.titleSource` | "first_input" or "generated" or "custom" | no | How the Session's title was chosen. Absent reads as `first_input`. |
 | `session.tag` | string | no |  |
 | `session.archived` | boolean | yes |  |
 | `session.project` | string | no | Where the Session works, as a path inside the Host's workspace. Absent when it works outside it. |
@@ -1203,6 +1243,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `session` | object | yes |  |
 | `session.id` | string | yes |  |
 | `session.title` | string | yes |  |
+| `session.titleSource` | "first_input" or "generated" or "custom" | no |  |
 | `session.tag` | string | no |  |
 | `session.archived` | boolean | yes |  |
 | `session.project` | string | no |  |
@@ -1237,6 +1278,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `session` | object | yes |  |
 | `session.id` | string | yes |  |
 | `session.title` | string | yes |  |
+| `session.titleSource` | "first_input" or "generated" or "custom" | no |  |
 | `session.tag` | string | no |  |
 | `session.archived` | boolean | yes |  |
 | `session.project` | string | no |  |
@@ -1272,6 +1314,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `session` | object | yes |  |
 | `session.id` | string | yes |  |
 | `session.title` | string | yes |  |
+| `session.titleSource` | "first_input" or "generated" or "custom" | no |  |
 | `session.tag` | string | no |  |
 | `session.archived` | boolean | yes |  |
 | `session.project` | string | no |  |
@@ -1304,6 +1347,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `session` | object | yes |  |
 | `session.id` | string | yes |  |
 | `session.title` | string | yes |  |
+| `session.titleSource` | "first_input" or "generated" or "custom" | no |  |
 | `session.tag` | string | no |  |
 | `session.archived` | boolean | yes |  |
 | `session.project` | string | no |  |

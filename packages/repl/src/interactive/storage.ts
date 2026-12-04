@@ -4283,8 +4283,13 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const verifiedTopology = existing === null
       ? this.verifiedMissingLocationTopology(id)
       : this.verifiedLocationTopology(id);
+    const existingTitleSource = existing?.data.runtimeInfo?.titleSource;
+    const preserveAuthoritativeTitle = !authoritativeRuntimeInfo
+      && existing !== null
+      && (existingTitleSource === 'generated' || existingTitleSource === 'custom');
     const merged: SessionData = {
       ...data,
+      ...(preserveAuthoritativeTitle ? { title: existing.data.title } : {}),
       lastMessageAt: existing?.data.lastMessageAt ?? data.lastMessageAt,
       scope: data.scope ?? existing?.data.scope ?? 'user',
       uiHistory: data.uiHistory ?? existing?.data.uiHistory,
@@ -4308,6 +4313,9 @@ export class FileSessionStorage implements KodaXSessionStorage {
             // The policy binds every later Run; a snapshot written by one of them cannot drop or replace it.
             ...(!authoritativeRuntimeInfo && existing?.data.runtimeInfo?.policy !== undefined
               ? { policy: existing.data.runtimeInfo.policy } : {}),
+            // Generated and custom titles are Host-owned and survive stale Turn snapshots.
+            ...(!authoritativeRuntimeInfo && existingTitleSource !== undefined
+              ? { titleSource: existingTitleSource } : {}),
             // Execution snapshots cannot change the Host-owned Session lifetime.
             ...(existing?.data.runtimeInfo?.temporary === true ? { temporary: true } : {}),
             // First admission is permanent, including stale execution snapshots.
@@ -4885,6 +4893,51 @@ export class FileSessionStorage implements KodaXSessionStorage {
       }, true);
     });
     return found;
+  }
+
+  async mutateTitle(
+    id: string,
+    mutation: (current: {
+      readonly title: string;
+      readonly titleSource: import('@kodax-ai/agent').KodaXSessionTitleSource;
+    }) => { readonly title: string; readonly titleSource: import('@kodax-ai/agent').KodaXSessionTitleSource } | undefined,
+  ): Promise<{
+    readonly found: boolean;
+    readonly updated: boolean;
+    readonly title?: string;
+    readonly titleSource?: import('@kodax-ai/agent').KodaXSessionTitleSource;
+  }> {
+    let result: {
+      readonly found: boolean;
+      readonly updated: boolean;
+      readonly title?: string;
+      readonly titleSource?: import('@kodax-ai/agent').KodaXSessionTitleSource;
+    } = { found: false, updated: false };
+    await this.serializedWrite(id, async () => {
+      const existing = await this.readSession(id);
+      if (existing === null) return;
+      const currentTitle = existing.data.title;
+      const currentSource = existing.data.runtimeInfo?.titleSource ?? 'first_input';
+      const next = mutation({ title: currentTitle, titleSource: currentSource });
+      if (next === undefined) {
+        result = { found: true, updated: false, title: currentTitle, titleSource: currentSource };
+        return;
+      }
+      if (next.title === currentTitle && existing.data.runtimeInfo?.titleSource === next.titleSource) {
+        result = { found: true, updated: false, title: currentTitle, titleSource: currentSource };
+        return;
+      }
+      await this.mergeAndWriteInternal(id, {
+        ...existing.data,
+        title: next.title,
+        runtimeInfo: {
+          ...existing.data.runtimeInfo,
+          titleSource: next.titleSource,
+        },
+      }, true);
+      result = { found: true, updated: true, title: next.title, titleSource: next.titleSource };
+    });
+    return result;
   }
 
   /** One Host-owned metadata transaction; never replace history from a caller snapshot. */

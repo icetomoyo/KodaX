@@ -3,6 +3,7 @@
  * under the composer, the composer's corner label and the compaction note show.
  * Pure functions over `ShellStatus`; the components in `ShellChrome.tsx` draw them.
  */
+import stringWidth from "string-width";
 import type { ShellStatus } from "../types.js";
 import type { FocusRegion } from "../utils/focus-model.js";
 import { resolveCompactionThresholdTokens } from "../../common/compaction-display.js";
@@ -263,4 +264,20 @@ export function tildePath(path: string, home: string): string {
   const rest = path.slice(root.length);
   if (rest === "") return "~";
   return rest.startsWith("/") || rest.startsWith("\\") ? `~${rest}` : path;
+}
+
+/** Caps a session title to at most `maxCols` display columns (default 40) with a trailing `…`. */
+export function truncateTopBarTitle(title: string, maxCols = 40): string {
+  if (maxCols <= 0 || !title) return "";
+  if (stringWidth(title) <= maxCols) return title;
+  if (maxCols === 1) return "…";
+  let out = "";
+  let width = 0;
+  for (const ch of Array.from(title)) {
+    const chWidth = stringWidth(ch);
+    if (width + chWidth > maxCols - 1) break;
+    out += ch;
+    width += chWidth;
+  }
+  return `${out.trimEnd()}…`;
 }

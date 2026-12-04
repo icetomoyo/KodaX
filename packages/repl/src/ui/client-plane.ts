@@ -96,6 +96,11 @@ export interface ClientBackgroundItem {
 
 export interface InkClientPlane {
   openSide?(sessionId: string): Promise<import("@kodax-ai/coding/client-contract").ClientSession>;
+  /** Rename the Session manually, or omit `title` to regenerate it from recent conversation. */
+  renameSession?(sessionId: string, title?: string): Promise<{
+    readonly title: string;
+    readonly titleSource?: import("@kodax-ai/coding/client-contract").ClientSessionTitleSource;
+  }>;
   /** Remove a Session the Host owns; an active Run must be stopped first. */
   delete?(sessionId: string): Promise<void>;
   executeTool(input: ClientToolInvocationInput): Promise<{ readonly runId: string; readonly sessionId: string }>;

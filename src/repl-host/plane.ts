@@ -301,6 +301,17 @@ export function createReplClientPlane(client: KodaXHostClient<'local'>, leases: 
     openSide: async sessionId => toClientSession(
       (await client.call('session.side.open', { requestId: createRequestId(), sessionId })).session,
     ),
+    async renameSession(sessionId, title) {
+      const { session } = await client.call('session.rename', {
+        requestId: createRequestId(),
+        sessionId,
+        ...(title !== undefined ? { title } : {}),
+      });
+      return {
+        title: session.title,
+        ...(session.titleSource !== undefined ? { titleSource: session.titleSource } : {}),
+      };
+    },
     async delete(sessionId) {
       await client.call('session.delete', { requestId: createRequestId(), sessionId });
     },

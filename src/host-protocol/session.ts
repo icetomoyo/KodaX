@@ -36,9 +36,14 @@ const SessionRecovery = z.object({
 /** How a Run ended. `unknown`: the Host lost track of it and cannot tell. */
 export const RunEndStatus = z.enum(['completed', 'failed', 'cancelled', 'interrupted', 'unknown']);
 
+/** How the Session's title was chosen. Absent reads as `first_input`. */
+export const SessionTitleSource = z.enum(['first_input', 'generated', 'custom']);
+
 export const Session = z.object({
   id: z.string(),
   title: z.string(),
+  /** How the Session's title was chosen. Absent reads as `first_input`. */
+  titleSource: SessionTitleSource.optional(),
   tag: z.string().optional(),
   archived: z.boolean(),
   /** Where the Session works, as a path inside the Host's workspace. Absent when it works outside it. */
@@ -368,6 +373,22 @@ export const SESSION_METHODS = {
   'session.archive': { primitive: 'command', resend: 'auto', plane: 'data', params: SessionCommand, result: Done },
   /** Puts an archived Session back in the list. */
   'session.unarchive': { primitive: 'command', resend: 'auto', plane: 'data', params: SessionCommand, result: Done },
+  /**
+   * Renames the Session. With `title`, sets it manually (`custom`); without
+   * `title`, regenerates it from recent conversation (`custom`). A manual
+   * title is never overwritten by automatic first-turn naming.
+   */
+  'session.rename': {
+    primitive: 'command',
+    resend: 'auto',
+    plane: 'data',
+    params: hostCommandParams({
+      sessionId: SessionRef,
+      /** Manual title. Omit to regenerate a title from the recent conversation. */
+      title: z.string().max(200).optional(),
+    }),
+    ...SessionAnswer,
+  },
   /** Succeeds when the Session is already gone: what was asked for holds. */
   'session.delete': { primitive: 'command', resend: 'auto', plane: 'data', params: SessionCommand, result: Done },
   /**

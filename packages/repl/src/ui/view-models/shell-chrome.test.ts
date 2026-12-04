@@ -10,6 +10,7 @@ import {
   formatActivityDuration,
   formatShellTokens,
   tildePath,
+  truncateTopBarTitle,
 } from "./shell-chrome.js";
 
 const status = (overrides: Partial<ShellStatus> = {}): ShellStatus => ({
@@ -283,5 +284,20 @@ describe("tildePath", () => {
   it("keeps other paths and look-alike prefixes", () => {
     expect(tildePath("/srv/app", "/home/me")).toBe("/srv/app");
     expect(tildePath("/home/meadow", "/home/me")).toBe("/home/meadow");
+  });
+});
+
+describe("truncateTopBarTitle", () => {
+  it("caps TopBar session titles to at most 40 display columns", () => {
+    expect(truncateTopBarTitle("坦克对战：TypeScript + Vite", 40)).toBe("坦克对战：TypeScript + Vite");
+    const longEn = "Refactor authentication token refresh flow and add clock drift tests";
+    const truncatedEn = truncateTopBarTitle(longEn, 40);
+    expect(truncatedEn.endsWith("…")).toBe(true);
+    expect(truncatedEn.length).toBeLessThanOrEqual(40);
+
+    const longZh = "用极简架构重新设计终端界面并完善任务面板与会话列表功能";
+    const truncatedZh = truncateTopBarTitle(longZh, 40);
+    expect(truncatedZh.endsWith("…")).toBe(true);
+    expect(truncatedZh.length).toBeLessThanOrEqual(21);
   });
 });

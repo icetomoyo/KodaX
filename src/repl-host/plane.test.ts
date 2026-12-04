@@ -149,6 +149,62 @@ describe('the REPL client plane over v2', () => {
     expect(await plane.withdraw(sessionId, 'recalled')).toEqual({ text: expect.any(String), inputArtifacts: [artifact] });
     await plane.cancelSession({ sessionId, expectedRunId: active.runId!, requestId: createRequestId() });
   });
+
+  it('auto-generates a title on first user input, supports manual and regenerated /rename, and protects custom titles', async () => {
+    const { client, homeDir, plane } = await replHost('answer');
+    const { session: untitled } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: homeDir,
+      draft: true,
+    });
+    expect(untitled.title).toBe('');
+    expect(untitled.titleSource).toBeUndefined();
+
+    const submitted = await plane.submit({
+      sessionId: untitled.id,
+      text: 'Build a TypeScript tank battle game with Vite',
+      inputId: createRequestId(),
+    });
+    await plane.awaitRun(untitled.id, submitted.runId!);
+
+    const titledView = await viewWhere(plane, untitled.id, view => view.session.titleSource === 'generated');
+    expect(titledView.session.title).toBe('Scripted Session Title');
+
+    const manual = await plane.renameSession!(untitled.id, '  "My Custom Name."  ');
+    expect(manual).toEqual({ title: 'My Custom Name', titleSource: 'custom' });
+
+    const manualView = await viewWhere(plane, untitled.id, view => view.session.title === 'My Custom Name');
+    expect(manualView.session.titleSource).toBe('custom');
+
+    const regenerated = await plane.renameSession!(untitled.id);
+    expect(regenerated).toEqual({ title: 'Regenerated Conversation Title', titleSource: 'custom' });
+
+    const loaded = await client.call('session.get', { sessionId: untitled.id });
+    expect(loaded.session.title).toBe('Regenerated Conversation Title');
+    expect(loaded.session.titleSource).toBe('custom');
+
+    // A later turn must not overwrite the custom title.
+    const second = await plane.submit({
+      sessionId: untitled.id,
+      text: 'Add sound effects',
+      inputId: createRequestId(),
+    });
+    await plane.awaitRun(untitled.id, second.runId!);
+    const afterSecond = await client.call('session.get', { sessionId: untitled.id });
+    expect(afterSecond.session.title).toBe('Regenerated Conversation Title');
+    expect(afterSecond.session.titleSource).toBe('custom');
+
+    // Side chats never auto-generate titles.
+    const side = await plane.openSide!(untitled.id);
+    const sideSubmit = await plane.submit({
+      sessionId: side.id,
+      text: 'Quick side question',
+      inputId: createRequestId(),
+    });
+    await plane.awaitRun(side.id, sideSubmit.runId!);
+    const loadedSide = await client.call('session.get', { sessionId: side.id });
+    expect(loadedSide.session.titleSource).not.toBe('generated');
+  });
 });
 
 describe('the leases the REPL lends a v2 Host', () => {

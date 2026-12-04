@@ -452,7 +452,7 @@ const cliBytes = statSync(path.join(distDir, 'kodax_cli.js')).size;
 if (writeMetafile) writeFileSync(path.join(distDir, 'cli-meta.json'), JSON.stringify(cliResult.metafile));
 // A regression tripwire, not a capacity cap: the measured CLI plus a 64 KiB
 // reserve (ADR-086). Reset it under the DD "CLI bundle budget" rules.
-assertBundleSize('CLI', cliBytes, 5 * 1024 * 1024 + 139 * 1024);
+assertBundleSize('CLI', cliBytes, 5 * 1024 * 1024 + 206 * 1024);
 log(`  ✓ dist/kodax_cli.js (${(cliBytes / 1024).toFixed(0)} kB)`);
 
 // Bare `-r` must show the picker without evaluating the full CLI graph.

@@ -86,6 +86,7 @@ export type {
   KodaXSessionRewindMarkerEntry,
   KodaXSessionMeta,
   KodaXSessionScope,
+  KodaXSessionTitleSource,
   KodaXSessionRuntimeInfo,
   KodaXSessionStorage,
   KodaXSessionTreeNode,

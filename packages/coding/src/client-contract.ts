@@ -95,6 +95,8 @@ export interface ClientExtensionDiagnostics {
   };
 }
 
+export type ClientSessionTitleSource = 'first_input' | 'generated' | 'custom';
+
 export interface ClientSession {
   readonly sideChat?: { readonly parentSessionId: string; readonly boundary: string | null };
   /** Opaque metadata CAS revision; independent of conversation and settings revisions. */
@@ -105,6 +107,8 @@ export interface ClientSession {
   readonly id: string;
   readonly archived?: boolean;
   readonly title: string;
+  /** How the Session's title was chosen. Absent reads as `first_input`. */
+  readonly titleSource?: ClientSessionTitleSource;
   readonly tag?: string;
   readonly gitRoot?: string;
   readonly workspaceRoot?: string;
@@ -539,7 +543,7 @@ export interface ClientLifecycleService {
 export type ClientExecutionTarget =
   | { readonly kind: 'run'; readonly runId: string }
   | { readonly kind: 'actor_turn'; readonly actorPath: string; readonly turnId: string; readonly parentRunId?: string }
-  | { readonly kind: 'operation'; readonly operationId: string; readonly operation: 'session.compact' };
+  | { readonly kind: 'operation'; readonly operationId: string; readonly operation: 'session.compact' | 'session.title' | 'session.rename' };
 export interface ClientUsageTotals {
   readonly inputTokens: number; readonly outputTokens: number; readonly totalTokens: number;
   readonly cacheReadTokens: number; readonly cacheWriteTokens: number; readonly thoughtTokens: number;
