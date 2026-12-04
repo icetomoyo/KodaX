@@ -57,6 +57,7 @@ import {
 } from '@kodax-ai/llm';
 import {
   attachRunnerRecoveryTranscript,
+  foldRollingSlotImages,
   GenerationSuspensionError,
   reclaimReservedResponseTokens,
   getProviderReasoningCacheOptions,
@@ -869,6 +870,7 @@ export function buildRunnerLlmAdapter(
       providerMessages = cleanupIncompleteToolCalls(providerMessages);
       providerMessages = validateAndFixToolHistory(providerMessages);
       providerMessages = options.context?.toolResultRecovery?.project(providerMessages) ?? providerMessages;
+      providerMessages = foldRollingSlotImages(providerMessages).messages;
       // FEATURE_296 T5/T6 (ADR-067): degrade irreducibly oversized fresh user
       // inputs on the request copy, then shrink the wire-level output reserve
       // while the assembled request is still over capacity so the request
@@ -927,7 +929,9 @@ export function buildRunnerLlmAdapter(
           }) : candidateAvailableTools;
           const candidateSystem = buildWireSystem(candidateBaseSystem, candidateTools);
           const canonical = validateAndFixToolHistory(cleanupIncompleteToolCalls([...candidate.slice(leading)]));
-          const clean = options.context?.toolResultRecovery?.project(canonical) ?? canonical;
+          const clean = foldRollingSlotImages(
+            options.context?.toolResultRecovery?.project(canonical) ?? canonical,
+          ).messages;
           const projected = await degradeIrreducibleUserInputs(clean, userInputSpillCtx, window,
             requireUserInputDegradationCache(), {
               currentTokens: resolveContextTokenCount(clean, contextTokenSnapshotRef.current), reservedResponseTokens: reserve,

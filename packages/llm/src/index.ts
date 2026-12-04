@@ -26,6 +26,7 @@ export type {
   KodaXToolResultContentItem,
   KodaXToolResultTextItem,
   KodaXToolResultImageItem,
+  KodaXImageRetention,
   KodaXThinkingBlock,
   KodaXRedactedThinkingBlock,
   KodaXCacheBoundary,

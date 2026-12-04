@@ -64,11 +64,32 @@ export interface KodaXToolResultTextItem {
   text: string;
 }
 
+export interface KodaXImageRetention {
+  /** Logical visual stream identifier, e.g. 'desktop:screen' or 'browser:tab-1'. */
+  readonly slot: string;
+  /** Number of newest frames kept as real pixels after a fold triggers (>= 1). */
+  readonly keepLatest: number;
+  /**
+   * Optional hysteresis high-water mark (>= keepLatest). Folding runs only when
+   * the slot holds more than `evictAt` images, collapsing oldest frames back to
+   * `keepLatest` in one batch to preserve prefix prompt caches. Defaults to
+   * `Math.max(keepLatest * 2, keepLatest + 2)`. Set `evictAt: keepLatest` for a
+   * strict sliding window.
+   */
+  readonly evictAt?: number;
+  /** Optional short label preserved in the folded text placeholder. */
+  readonly label?: string;
+}
+
 export interface KodaXToolResultImageItem {
   type: 'image';
   /** Absolute path to the image file. Provider serializers read it into base64 at wire-send time. */
   path: string;
   mediaType?: string;
+  /** Optional rolling visual slot retention policy; provider serializers ignore this field. */
+  retention?: KodaXImageRetention;
+  /** Optional opaque VisualObservation id stamped by Host admission for folded placeholder lookback. */
+  observationId?: string;
 }
 
 export type KodaXToolResultContentItem =

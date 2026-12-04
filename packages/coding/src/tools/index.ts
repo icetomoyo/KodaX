@@ -6,6 +6,9 @@
 
 export type {
   ToolResult,
+  ToolHandlerReturn,
+  KodaXHandoffRequest,
+  StructuredToolResult,
   ToolHandler,
   ToolRegistry,
   ToolSideEffect,
@@ -25,6 +28,7 @@ export type {
   KodaXRetrievalItem,
   KodaXRetrievalResult,
 } from './types.js';
+export { isStructuredToolResult } from './types.js';
 export {
   KODAX_TOOLS,
   REPO_INTELLIGENCE_WORKING_TOOL_NAMES,

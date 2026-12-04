@@ -96,6 +96,7 @@ import type {
   ClientCapabilityProbeResult,
   ClientProviderInfo,
   ClientInteraction,
+  ClientHandoffInteractionOptions,
   ClientInteractionResponse,
   ClientInteractionResult,
   ClientHistoryReadOptions,
@@ -124,7 +125,11 @@ import {
   type SessionWake, type SessionWakeState,
 } from "./session-wake.js";
 import { ScheduleRequestError, SessionSchedules, parseSessionSchedules, scheduleFiredText, type SessionSchedule } from './session-schedules.js';
-import { createClientInteractionService } from "./client-interactions.js";
+import {
+  createClientInteractionService,
+  type RuntimeHandoffRequest,
+  type RuntimeHandoffService,
+} from "./client-interactions.js";
 import { assembleConversationHistoryEntry, readFollowingMessage } from './conversation-entry-reader.js';
 import { CLIENT_CONFIG_APPLICATION, toClientConfig, toClientSessionSettings } from "./client-settings.js";
 export type { ClientHistoryTurnSelector, ClientHistoryTurnResolution } from '@kodax-ai/coding/client-contract';
@@ -191,6 +196,7 @@ import {
   type CodingActorCredentialAccessFactory,
   type CodingActorEnvironmentFactory,
   type ExecPolicyRule,
+  type KodaXHandoffRequest,
   type ExecPolicyRuleInput,
   type WorkflowRunProcessMetadata,
   startManagedWorkflow,
@@ -2235,9 +2241,20 @@ export type KodaXDaemonRuntime = Omit<KodaXRuntime, "runs"> & {
   readonly daemon: RuntimeDaemonManagementService;
 };
 
+export interface RuntimePersistedHandoff {
+  readonly interactionId: string;
+  readonly createdAt: string;
+  readonly request: ClientHandoffInteractionOptions;
+}
+
 export interface RuntimeContextRecoveryWait {
   readonly checkpoint?: import('@kodax-ai/coding').KodaXGenerationCheckpoint;
   readonly waitingSince: string;
+  readonly suspensionKind?: 'context' | 'paused' | 'handoff';
+  readonly reason?: string;
+  readonly interactionId?: string;
+  readonly activeElapsedMs?: number;
+  readonly handoff?: RuntimePersistedHandoff;
   readonly requiredTokens?: number;
   readonly availableTokens?: number;
   readonly agentId?: string;
@@ -2255,6 +2272,11 @@ export interface RuntimeRunStatus {
   readonly contextRecovery?: {
     readonly checkpoint?: import('@kodax-ai/coding').KodaXGenerationCheckpoint;
     readonly waitingSince: string;
+    readonly suspensionKind?: 'context' | 'paused' | 'handoff';
+    readonly reason?: string;
+    readonly interactionId?: string;
+    readonly activeElapsedMs?: number;
+    readonly handoff?: RuntimePersistedHandoff;
     readonly requiredTokens?: number;
     readonly availableTokens?: number;
     readonly children?: readonly RuntimeContextRecoveryWait[];
@@ -2568,6 +2590,8 @@ export interface RuntimeRunFilter {
 
 export interface RuntimeRunService {
   recover(input: RuntimeRecoverRunInput): Promise<RuntimeRunHandle>;
+  pause?(input: RuntimePauseRunInput): Promise<RuntimeRunStatus>;
+  resume?(input: RuntimeResumeRunInput): Promise<RuntimeRunHandle>;
   acceptInput(input: ClientSubmitInput & { readonly authorization?: RuntimeExecutionAuthorization }): Promise<ClientInputAcceptance>;
   getInput(sessionId: string, inputId: string): Promise<ClientInputAcceptance | null>;
   withdrawInput(sessionId: string, inputId: string): Promise<ClientSubmitInput>;
@@ -2632,6 +2656,19 @@ export interface RuntimeSessionWakeService {
 
 export type RuntimeRecoverRunInput = Pick<RuntimeStartRunInput, 'options' | 'credential' | 'hostTools' | 'authorization'> & {
   readonly runId: string;
+};
+
+export interface RuntimePauseRunInput {
+  readonly runId: string;
+  readonly requestId?: string;
+  readonly reason?: string;
+}
+
+export type RuntimeResumeRunInput = Pick<RuntimeStartRunInput, 'options' | 'credential' | 'hostTools' | 'authorization'> & {
+  readonly runId: string;
+  readonly requestId?: string;
+  readonly note?: string;
+  readonly inputArtifacts?: readonly KodaXInputArtifact[];
 };
 
 export type RuntimeEventType =
@@ -3813,6 +3850,11 @@ interface RuntimeRunRecord {
   recoveryToolCeiling?: readonly string[];
   generationSuspended?: boolean;
   generationSuspensionRequested?: boolean;
+  pauseSuspension?: { readonly reason?: string; readonly requestedAt: string; readonly requestId?: string };
+  pendingHandoffRequest?: KodaXHandoffRequest;
+  pendingSuspensionMessages?: KodaXMessage[];
+  initialActiveElapsedMs?: number;
+  timeLimitControl?: { pause(): number; resume(): void };
   generationWaiters?: Set<() => void>;
   generationSuspensionPrepared?: () => void;
   contextRecovery?: RuntimeRunStatus['contextRecovery'];
@@ -3973,6 +4015,15 @@ type RuntimeUserInputRegistry = ReturnType<
 type RuntimeArtifactStore = ReturnType<typeof createRuntimeArtifactStore>;
 
 interface RuntimeRunServiceInternal extends RuntimeRunService {
+  pause(input: RuntimePauseRunInput): Promise<RuntimeRunStatus>;
+  resume(input: RuntimeResumeRunInput): Promise<RuntimeRunHandle>;
+  readonly handoffs: RuntimeHandoffService & {
+    respondWithRecovery(
+      requestId: string,
+      response: Parameters<RuntimeHandoffService['respond']>[1],
+      recovery?: Partial<RuntimeRecoverRunInput>,
+    ): Promise<{ readonly result: ClientInteractionResult; readonly handle?: RuntimeRunHandle }>;
+  };
   settleIndependentActor(record: RuntimeRunRecord, turn?: AgentTurn): void;
   /** Stops the execution of `record` when the time limit of its options passes. */
   stopAtTimeLimit(record: RuntimeRunRecord, execution: Promise<unknown>): void;
@@ -4912,9 +4963,21 @@ async function createKodaXRuntimeInternal(
     options.userInputTimeoutMs ?? DEFAULT_USER_INPUT_TIMEOUT_MS,
     id => persistence.sideChats.admits(id),
   );
+  let handoffsService: RuntimeRunServiceInternal['handoffs'] | undefined;
   const interactionRegistries = {
     userInputs: userInputs.service,
     permissions: permissions.service,
+    handoffs: {
+      listPending: (filter?: { readonly sessionId?: string }) =>
+        handoffsService ? handoffsService.listPending(filter) : Promise.resolve([]),
+      respond: (
+        requestId: string,
+        response: Parameters<RuntimeHandoffService['respond']>[1],
+      ) =>
+        handoffsService
+          ? handoffsService.respond(requestId, response)
+          : Promise.resolve({ requestId, accepted: false, status: 'already_resolved' as const }),
+    },
   };
   const interactions = createClientInteractionService(interactionRegistries);
   const artifacts = createRuntimeArtifactStore();
@@ -5625,6 +5688,7 @@ async function createKodaXRuntimeInternal(
     sessionRecoveries,
     settingsOwner,
   });
+  handoffsService = runService.handoffs;
   let beginCloseTranscriptSnapshots: (() => void) | undefined;
   let closeTranscriptSnapshots: (() => Promise<void>) | undefined;
   const sessionService = createRuntimeSessionService(
@@ -11951,6 +12015,9 @@ async function createRuntimeRunService(deps: {
     };
     releaseAbortSignalSubscription(record);
     record.providerCredentialScope?.close(reason);
+    delete record.pauseSuspension;
+    delete record.pendingHandoffRequest;
+    delete record.pendingSuspensionMessages;
     const abortError = new DOMException(reason, "AbortError");
     if (!record.independentActorRef) record.abortController?.abort(abortError);
     record.resumeContextCapacity?.();
@@ -12292,13 +12359,20 @@ async function createRuntimeRunService(deps: {
       sessionManager: deps.sessionManager,
       hasPendingInputs: () => record.pendingSideReport === true || productQueue.list(record.sessionId).length > 0,
       consumeSideMessages: async (history, persist) => {
+        let resumed = false;
+        if (record.pendingSuspensionMessages && record.pendingSuspensionMessages.length > 0) {
+          const drained = record.pendingSuspensionMessages.splice(0, record.pendingSuspensionMessages.length);
+          await persist(drained);
+          deps.sessionViews.changed(record.sessionId, true);
+          resumed = true;
+        }
         const woken = await joinSessionWakes(record, persist);
         const groups = deps.persistence.sideChats;
         const pending = () => groups.forParent(record.sessionId).filter(b => b.letters.some(l =>
           !l.deliveredRunId && sameRequester(l, record.origin)));
-        if (!pending().length) return woken;
+        if (!pending().length) return woken || resumed;
         return deps.sessionOperations.run(record.sessionId, async () => {
-          if (activeRunBySession.get(record.sessionId) !== record.runId || record.stop || record.abortController?.signal.aborted) return woken;
+          if (activeRunBySession.get(record.sessionId) !== record.runId || record.stop || record.abortController?.signal.aborted) return woken || resumed;
           const parent = await deps.sessionAdmission.loadExecutable(record.sessionId);
           const lineage = await fullSideLineage(deps.sessionManager, record.sessionId, parent.lineage);
           groups.reconcile(pending(), lineage);
@@ -12316,7 +12390,7 @@ async function createRuntimeRunService(deps: {
           }
           record.pendingSideReport = false;
           if (received) deps.sessionViews.changed(record.sessionId, true);
-          return received || woken;
+          return received || woken || resumed;
         });
       },
       consumePendingInputs: persist => deps.sessionOperations.run(record.sessionId, async () => {
@@ -12870,7 +12944,8 @@ async function createRuntimeRunService(deps: {
     input: RuntimeStartRunInput,
     operation: RuntimeRunInputOperation,
     recovery?: { readonly persisted: PersistedRuntimeRunStatus; readonly data: RuntimeGenerationRecovery;
-      readonly workMode: ReturnType<typeof resolveWorkMode> },
+      readonly workMode: ReturnType<typeof resolveWorkMode>;
+      readonly initialSuspensionMessages?: readonly KodaXMessage[] },
     sideWake = false,
   ): Promise<RuntimeRunHandle> => {
     deps.ensureOpen();
@@ -13248,7 +13323,13 @@ async function createRuntimeRunService(deps: {
       ...(recovery ? { turnId: recovery.data.checkpoint.turnId,
         actorTurnBaseline: new Set(recovery.data.actorTurnBaseline),
         ...(recovery.persisted.status.productInput ? { productInput: recovery.persisted.status.productInput,
-          canonicalInputId: recovery.persisted.status.productInput.inputId } : {}) } : {}),
+          canonicalInputId: recovery.persisted.status.productInput.inputId } : {}),
+        ...(recovery.persisted.status.contextRecovery?.activeElapsedMs !== undefined
+          ? { initialActiveElapsedMs: recovery.persisted.status.contextRecovery.activeElapsedMs }
+          : {}),
+        ...(recovery.initialSuspensionMessages && recovery.initialSuspensionMessages.length > 0
+          ? { pendingSuspensionMessages: [...recovery.initialSuspensionMessages] }
+          : {}) } : {}),
       productSession: trustedInput.productSession === true || productInput !== undefined,
       runId,
       sessionId: input.sessionId,
@@ -14082,6 +14163,19 @@ async function createRuntimeRunService(deps: {
     input: ClientSubmitInput,
   ): Promise<ClientInputAcceptance> => {
     const target = requireActiveTargetRun(input);
+    if (
+      target.contextRecovery?.suspensionKind === 'paused'
+      || target.contextRecovery?.suspensionKind === 'handoff'
+      || target.pauseSuspension !== undefined
+      || target.pendingHandoffRequest !== undefined
+    ) {
+      throw createRuntimeConflictError(
+        target.contextRecovery?.suspensionKind === 'handoff' || target.pendingHandoffRequest !== undefined
+          ? 'Run is waiting for a human handoff response; answer the handoff interaction instead of steering.'
+          : 'Run is paused; resume it with run.resume instead of steering.',
+        0,
+      );
+    }
     const declared = currentProductExecution();
     if (!sameRequester(declared, target.origin)) {
       throw createRuntimeConflictError(declared?.key !== target.productExecutionKey
@@ -14227,6 +14321,9 @@ async function createRuntimeRunService(deps: {
         removeQueuedRun(queueBySession, run);
       }
       releaseAbortSignalSubscription(run);
+      delete run.pauseSuspension;
+      delete run.pendingHandoffRequest;
+      delete run.pendingSuspensionMessages;
       if (!run.independentActorRef) run.abortController?.abort(new DOMException(reason, "AbortError"));
       const actorCancellation = stopOwnedChildren(run, reason);
       void actorCancellation.then((attempt) => {
@@ -14291,7 +14388,18 @@ async function createRuntimeRunService(deps: {
     if (limit === undefined) return;
     const reason = RUNTIME_TIME_LIMIT_STOP_REASON;
     const due = (): boolean => !record.terminalEmitted && record.stop === undefined && !deps.isClosed();
-    const timer = setTimeout(() => {
+    let accumulatedMs = Math.max(0, record.initialActiveElapsedMs ?? 0);
+    let startedAtMs: number | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const clearTimer = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    const fire = (): void => {
+      clearTimer();
+      startedAtMs = undefined;
       if (!due()) return;
       // The same path as a Stop somebody asks for, so the request is durable.
       deps.sessionOperations.run(record.sessionId, () => abortRun(record.runId, reason)).catch((error: unknown) => {
@@ -14300,9 +14408,34 @@ async function createRuntimeRunService(deps: {
         // The limit still holds when the record of it cannot be written.
         if (due()) cancelRun(record, reason, true);
       });
-    }, limit);
-    timer.unref();
-    const clear = (): void => clearTimeout(timer);
+    };
+    const scheduleTimer = (): void => {
+      clearTimer();
+      if (!due()) return;
+      const remaining = Math.max(1, limit - accumulatedMs);
+      startedAtMs = Date.now();
+      timer = setTimeout(fire, remaining);
+      timer.unref();
+    };
+    record.timeLimitControl = {
+      pause() {
+        if (startedAtMs !== undefined) {
+          accumulatedMs += Math.max(0, Date.now() - startedAtMs);
+          startedAtMs = undefined;
+        }
+        clearTimer();
+        return accumulatedMs;
+      },
+      resume() {
+        if (startedAtMs === undefined && due()) scheduleTimer();
+      },
+    };
+    scheduleTimer();
+    const clear = (): void => {
+      clearTimer();
+      startedAtMs = undefined;
+      delete record.timeLimitControl;
+    };
     void execution.then(clear, clear);
   }
 
@@ -14381,8 +14514,221 @@ async function createRuntimeRunService(deps: {
   // Due schedules fire now: those missed while no Host ran fire once.
   sessionSchedules.start();
 
+  const completedResumeReceipts = new Map<string, { readonly digest: string; readonly handle: RuntimeRunHandle }>();
+
+  const prepareSuspensionMessage = async (params: {
+    readonly sessionId: string;
+    readonly runId: string;
+    readonly inputId: string;
+    readonly text: string;
+    readonly inputArtifacts?: readonly KodaXInputArtifact[];
+    readonly source: 'run-resume' | 'handoff-response';
+  }): Promise<KodaXMessage> => {
+    const hasArtifacts = (params.inputArtifacts?.length ?? 0) > 0;
+    let content: KodaXMessage['content'] = hasArtifacts
+      ? buildPromptMessageContent(params.text, params.inputArtifacts)
+      : params.text;
+    if (params.inputArtifacts?.some(artifact => artifact.kind === 'image')) {
+      const session = await deps.sessionAdmission.loadExecutable(params.sessionId);
+      const visualInput = await prepareRuntimeVisualInput({
+        sessionId: params.sessionId,
+        inputId: params.inputId,
+        sessionsDir: deps.sessionManager.storage.getSessionsDir(),
+        content,
+        session,
+        runId: params.runId,
+      });
+      if (visualInput.records.length > 0) {
+        const appended = await deps.sessionManager.storage.appendSessionRecords?.(params.sessionId, visualInput.records);
+        if (!appended) throw new Error('Visual observation records could not be committed.');
+      }
+      content = visualInput.content;
+    }
+    return {
+      role: 'user',
+      content,
+      _synthetic: true,
+      _source: params.source,
+      timestamp: new Date().toISOString(),
+    };
+  };
+
+  const recoverGenerationRun = async (
+    input: RuntimeRecoverRunInput,
+    options: {
+      readonly expectedSuspensionKind: 'context' | 'paused' | 'handoff';
+      readonly expectedInteractionId?: string;
+      readonly prepareMessages?: (sessionId: string) => Promise<readonly KodaXMessage[]>;
+    },
+  ): Promise<RuntimeRunHandle> => {
+    deps.ensureOpen();
+    const record = getRecord(input.runId);
+    return deps.sessionOperations.run(record.sessionId, async () => {
+      await deps.sessionAdmission.assertRunAccess(record.sessionId);
+      const persisted = deps.persistence.loadRunStatus(input.runId);
+      const checkpoint = persisted?.status.contextRecovery?.checkpoint;
+      if (!persisted || persisted.status.phase !== 'recovering' || !checkpoint || persisted.status.stop || persisted.actor !== undefined
+        || activeRunBySession.has(record.sessionId) || hasPersistedBlockingShellCleanups(persisted)) {
+        throw createRuntimeConflictError('Run is not at an available generation recovery boundary.', persisted?.revision ?? 0);
+      }
+      const actualKind = persisted.status.contextRecovery?.suspensionKind ?? 'context';
+      if (actualKind !== options.expectedSuspensionKind) {
+        throw createRuntimeConflictError(
+          `Run is suspended with kind '${actualKind}', not '${options.expectedSuspensionKind}'.`,
+          persisted.revision,
+        );
+      }
+      if (
+        options.expectedInteractionId !== undefined
+        && persisted.status.contextRecovery?.handoff?.interactionId !== options.expectedInteractionId
+      ) {
+        throw createRuntimeConflictError('Handoff interaction is no longer pending on this Run.', persisted.revision);
+      }
+      assertGenerationOutsideSessionStops(deps.persistence.runtimeDir, record.sessionId, [input.runId]);
+      if (!persisted.owner || await inspectRuntimeActorOwner(persisted.owner) !== 'dead') {
+        throw createRuntimeConflictError('Generation recovery owner has not been confirmed stopped.', persisted.revision);
+      }
+      const recovery = deps.persistence.loadGenerationRecovery(input.runId);
+      if (!recovery || !isDeepStrictEqual(recovery.checkpoint, checkpoint)
+        || recovery.start.options.executionWorkMode !== persisted.status.requiredWorkMode
+        || !isDeepStrictEqual(recovery.start.options.executionBinding, persisted.status.executionBinding)) {
+        throw new Error('Generation recovery instructions do not match the checkpoint.');
+      }
+      const session = await deps.sessionAdmission.loadExecutable(record.sessionId);
+      if (checkpoint.sessionId !== record.sessionId || session.lineage?.activeEntryId !== checkpoint.activeEntryId
+        || createHash('sha256').update(JSON.stringify(session.messages)).digest('hex') !== checkpoint.messagesDigest) {
+        throw createRuntimeConflictError('Generation recovery history changed.', persisted.revision);
+      }
+      const trusted = input as RuntimeRecoverRunInput & Partial<RuntimeTrustedStartRunInput>;
+      if (!sameRequester(persisted.status.origin, trusted.origin ?? currentProductExecution())) {
+        throw createRuntimeConflictError('Generation recovery requires the original principal.', persisted.revision);
+      }
+      if (recovery.requiresCredential && trusted.providerCredential === undefined && trusted.providerCredentialAccess === undefined) {
+        throw createRuntimeCredentialUnavailableError('Generation recovery requires a newly bound credential lease.');
+      }
+      if (recovery.requiresHostTools && input.options?.extensionRuntime === undefined) {
+        throw new Error('Generation recovery requires newly bound Host tools.');
+      }
+      const initialSuspensionMessages = options.prepareMessages
+        ? await options.prepareMessages(record.sessionId)
+        : undefined;
+      const bindings = rebindGenerationOptions(recovery.start, input.options);
+      const workMode = resolveGenerationRecoveryWorkMode(recovery.start, persisted.status.workMode);
+      const selected = input.options;
+      const executionToolCeiling = intersectExecutionToolCeilings(
+        recovery.start.options.executionToolCeiling, selected?.executionToolCeiling,
+      );
+      const freshPolicy = bindings.context?.toolVisibilityPolicy;
+      const runOptions: RuntimeKodaXOptions = { ...bindings, ...recovery.start.options,
+        workMode,
+        ...(executionToolCeiling === undefined ? {} : { executionToolCeiling }),
+        provider: selected?.provider ?? persisted.status.provider,
+        model: selected?.model ?? persisted.status.model,
+        modelOverride: selected?.modelOverride ?? selected?.model ?? persisted.status.model,
+        reasoningMode: selected?.reasoningMode ?? persisted.status.reasoning,
+        context: { ...bindings.context, ...recovery.start.options.context,
+          ...(executionToolCeiling === undefined ? {} : { toolVisibilityPolicy: createExecutionToolPolicy(executionToolCeiling, freshPolicy) }),
+        },
+      };
+      return startRun({ ...trusted, sessionId: record.sessionId, prompt: recovery.start.prompt,
+        options: runOptions, permissionBroker: 'runtime' }, 'runtime.runs.start', {
+        persisted, data: recovery, workMode,
+        ...(initialSuspensionMessages?.length ? { initialSuspensionMessages } : {}),
+      });
+    });
+  };
+
+  const handoffs: RuntimeRunServiceInternal['handoffs'] = {
+    async listPending(filter) {
+      deps.ensureOpen();
+      const pending: RuntimeHandoffRequest[] = [];
+      for (const run of deps.runs.values()) {
+        if (isTerminalRunPhase(run.phase) || run.stop !== undefined) continue;
+        const recovery = run.contextRecovery;
+        if (recovery?.suspensionKind !== 'handoff' || recovery.handoff === undefined) continue;
+        if (filter?.sessionId !== undefined && run.sessionId !== filter.sessionId) continue;
+        pending.push({
+          id: recovery.handoff.interactionId,
+          sessionId: run.sessionId,
+          runId: run.runId,
+          createdAt: recovery.handoff.createdAt,
+          options: recovery.handoff.request,
+        });
+      }
+      return pending;
+    },
+    async respond(requestId, response) {
+      return (await handoffs.respondWithRecovery(requestId, response)).result;
+    },
+    async respondWithRecovery(requestId, response, recovery) {
+      deps.ensureOpen();
+      const findMatchingRun = (): RuntimeRunRecord | undefined => {
+        for (const candidate of deps.runs.values()) {
+          if (isTerminalRunPhase(candidate.phase) || candidate.stop !== undefined) continue;
+          if (
+            candidate.contextRecovery?.suspensionKind === 'handoff'
+            && candidate.contextRecovery.handoff?.interactionId === requestId
+          ) {
+            return candidate;
+          }
+        }
+        return undefined;
+      };
+      const initial = findMatchingRun();
+      if (initial === undefined) {
+        return { result: { requestId, accepted: false, status: 'already_resolved' } };
+      }
+      const statusLine = `[Human handoff ${response.status}]`;
+      const trimmedNote = response.note?.trim();
+      const messageText = trimmedNote ? `${statusLine}\n${trimmedNote}` : statusLine;
+      const resultStatus = response.dismissed ? 'dismissed' as const : 'answered' as const;
+
+      if (initial.ownedByRuntime && initial.resumeContextCapacity !== undefined) {
+        return deps.sessionOperations.run(initial.sessionId, async () => {
+          await deps.sessionAdmission.assertRunAccess(initial.sessionId);
+          const live = findMatchingRun();
+          if (live === undefined || !live.ownedByRuntime || live.resumeContextCapacity === undefined) {
+            return { result: { requestId, accepted: false, status: 'already_resolved' } };
+          }
+          const message = await prepareSuspensionMessage({
+            sessionId: live.sessionId,
+            runId: live.runId,
+            inputId: `handoff:${requestId}`,
+            text: messageText,
+            inputArtifacts: response.inputArtifacts,
+            source: 'handoff-response',
+          });
+          live.pendingSuspensionMessages ??= [];
+          live.pendingSuspensionMessages.push(message);
+          live.resumeContextCapacity();
+          return { result: { requestId, accepted: true, status: resultStatus } };
+        });
+      }
+
+      const handle = await recoverGenerationRun(
+        { ...(recovery ?? {}), runId: initial.runId },
+        {
+          expectedSuspensionKind: 'handoff',
+          expectedInteractionId: requestId,
+          prepareMessages: async (sessionId) => [
+            await prepareSuspensionMessage({
+              sessionId,
+              runId: initial.runId,
+              inputId: `handoff:${requestId}`,
+              text: messageText,
+              inputArtifacts: response.inputArtifacts,
+              source: 'handoff-response',
+            }),
+          ],
+        },
+      );
+      return { result: { requestId, accepted: true, status: resultStatus }, handle };
+    },
+  };
+
   const service: RuntimeRunServiceInternal = {
     schedules,
+    handoffs,
     stopAtTimeLimit,
     settleIndependentActor(record, turn) {
       if (!record.ownedByRuntime || !record.independentActorRef || record.generationSuspended || record.terminalEmitted) return;
@@ -14424,62 +14770,112 @@ async function createRuntimeRunService(deps: {
     },
     start,
     async recover(input) {
+      return recoverGenerationRun(input, { expectedSuspensionKind: 'context' });
+    },
+    async pause(input) {
       deps.ensureOpen();
       const record = getRecord(input.runId);
       return deps.sessionOperations.run(record.sessionId, async () => {
         await deps.sessionAdmission.assertRunAccess(record.sessionId);
-        const persisted = deps.persistence.loadRunStatus(input.runId);
-        const checkpoint = persisted?.status.contextRecovery?.checkpoint;
-        if (!persisted || persisted.status.phase !== 'recovering' || !checkpoint || persisted.status.stop || persisted.actor !== undefined
-          || activeRunBySession.has(record.sessionId) || hasPersistedBlockingShellCleanups(persisted)) {
-          throw createRuntimeConflictError('Run is not at an available generation recovery boundary.', persisted?.revision ?? 0);
+        if (isTerminalRunPhase(record.phase) || record.stop !== undefined) {
+          throw createRuntimeConflictError('Cannot pause a Run that has already ended or is stopping.', 0);
         }
-        assertGenerationOutsideSessionStops(deps.persistence.runtimeDir, record.sessionId, [input.runId]);
-        if (!persisted.owner || await inspectRuntimeActorOwner(persisted.owner) !== 'dead') {
-          throw createRuntimeConflictError('Generation recovery owner has not been confirmed stopped.', persisted.revision);
+        if (record.contextRecovery?.suspensionKind === 'handoff' || record.pendingHandoffRequest !== undefined) {
+          throw createRuntimeConflictError('Run is waiting for a human handoff response; answer the handoff interaction instead of pausing.', 0);
         }
-        const recovery = deps.persistence.loadGenerationRecovery(input.runId);
-        if (!recovery || !isDeepStrictEqual(recovery.checkpoint, checkpoint)
-          || recovery.start.options.executionWorkMode !== persisted.status.requiredWorkMode
-          || !isDeepStrictEqual(recovery.start.options.executionBinding, persisted.status.executionBinding)) {
-          throw new Error('Generation recovery instructions do not match the checkpoint.');
+        if (record.contextRecovery?.suspensionKind === 'paused') {
+          return statusFromRecord(record);
         }
-        const session = await deps.sessionAdmission.loadExecutable(record.sessionId);
-        if (checkpoint.sessionId !== record.sessionId || session.lineage?.activeEntryId !== checkpoint.activeEntryId
-          || createHash('sha256').update(JSON.stringify(session.messages)).digest('hex') !== checkpoint.messagesDigest) {
-          throw createRuntimeConflictError('Generation recovery history changed.', persisted.revision);
+        assertRuntimeOwnsRun(record, deps.runOwner);
+        if (record.pauseSuspension === undefined) {
+          record.pauseSuspension = {
+            ...(input.reason !== undefined ? { reason: input.reason } : {}),
+            requestedAt: new Date().toISOString(),
+            ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
+          };
+          for (const wake of [...(record.generationWaiters ?? [])]) wake();
         }
-        const trusted = input as RuntimeRecoverRunInput & Partial<RuntimeTrustedStartRunInput>;
-        if (!sameRequester(persisted.status.origin, trusted.origin ?? currentProductExecution())) {
-          throw createRuntimeConflictError('Generation recovery requires the original principal.', persisted.revision);
-        }
-        if (recovery.requiresCredential && trusted.providerCredential === undefined && trusted.providerCredentialAccess === undefined) {
-          throw createRuntimeCredentialUnavailableError('Generation recovery requires a newly bound credential lease.');
-        }
-        if (recovery.requiresHostTools && input.options?.extensionRuntime === undefined) {
-          throw new Error('Generation recovery requires newly bound Host tools.');
-        }
-        const bindings = rebindGenerationOptions(recovery.start, input.options);
-        const workMode = resolveGenerationRecoveryWorkMode(recovery.start, persisted.status.workMode);
-        const selected = input.options;
-        const executionToolCeiling = intersectExecutionToolCeilings(
-          recovery.start.options.executionToolCeiling, selected?.executionToolCeiling,
-        );
-        const freshPolicy = bindings.context?.toolVisibilityPolicy;
-        const options: RuntimeKodaXOptions = { ...bindings, ...recovery.start.options,
-          workMode,
-          ...(executionToolCeiling === undefined ? {} : { executionToolCeiling }),
-          provider: selected?.provider ?? persisted.status.provider,
-          model: selected?.model ?? persisted.status.model,
-          modelOverride: selected?.modelOverride ?? selected?.model ?? persisted.status.model,
-          reasoningMode: selected?.reasoningMode ?? persisted.status.reasoning,
-          context: { ...bindings.context, ...recovery.start.options.context,
-            ...(executionToolCeiling === undefined ? {} : { toolVisibilityPolicy: createExecutionToolPolicy(executionToolCeiling, freshPolicy) }),
-          },
-        };
-        return startRun({ ...trusted, sessionId: record.sessionId, prompt: recovery.start.prompt,
-          options, permissionBroker: 'runtime' }, 'runtime.runs.start', { persisted, data: recovery, workMode });
+        return statusFromRecord(record);
       });
+    },
+    async resume(input) {
+      deps.ensureOpen();
+      const receiptKey = input.requestId !== undefined ? JSON.stringify([input.runId, input.requestId]) : undefined;
+      const digest = receiptKey !== undefined
+        ? createHash('sha256').update(JSON.stringify({ note: input.note ?? null, inputArtifacts: input.inputArtifacts ?? null })).digest('hex')
+        : undefined;
+      if (receiptKey !== undefined) {
+        const prior = completedResumeReceipts.get(receiptKey);
+        if (prior !== undefined) {
+          if (prior.digest !== digest) {
+            throw createRuntimeConflictError('Resume requestId already used with a different payload.', 0);
+          }
+          return prior.handle;
+        }
+      }
+      const record = getRecord(input.runId);
+      const hasNoteOrAttachments = Boolean(input.note?.trim()) || (input.inputArtifacts?.length ?? 0) > 0;
+      const messageText = input.note?.trim()
+        ? `[Run resumed by human]\n${input.note.trim()}`
+        : '[Run resumed by human with updated observation]';
+      const inputId = `resume:${input.requestId ?? randomUUID()}`;
+
+      let handle: RuntimeRunHandle;
+      if (record.ownedByRuntime && record.resumeContextCapacity !== undefined) {
+        handle = await deps.sessionOperations.run(record.sessionId, async () => {
+          await deps.sessionAdmission.assertRunAccess(record.sessionId);
+          if (isTerminalRunPhase(record.phase) || record.stop !== undefined) {
+            throw createRuntimeConflictError('Cannot resume a Run that has already ended or is stopping.', 0);
+          }
+          if (record.contextRecovery?.suspensionKind !== 'paused') {
+            throw createRuntimeConflictError('Run is not paused at a suspension boundary.', 0);
+          }
+          if (hasNoteOrAttachments) {
+            const message = await prepareSuspensionMessage({
+              sessionId: record.sessionId,
+              runId: record.runId,
+              inputId,
+              text: messageText,
+              inputArtifacts: input.inputArtifacts,
+              source: 'run-resume',
+            });
+            record.pendingSuspensionMessages ??= [];
+            record.pendingSuspensionMessages.push(message);
+          }
+          record.resumeContextCapacity!();
+          return {
+            runId: record.runId,
+            sessionId: record.sessionId,
+            get turnId() { return record.turnId; },
+            result: record.result,
+          };
+        });
+      } else {
+        handle = await recoverGenerationRun(input, {
+          expectedSuspensionKind: 'paused',
+          ...(hasNoteOrAttachments
+            ? {
+                prepareMessages: async (sessionId) => [
+                  await prepareSuspensionMessage({
+                    sessionId,
+                    runId: input.runId,
+                    inputId,
+                    text: messageText,
+                    inputArtifacts: input.inputArtifacts,
+                    source: 'run-resume',
+                  }),
+                ],
+              }
+            : {}),
+        });
+      }
+      if (receiptKey !== undefined && digest !== undefined) {
+        completedResumeReceipts.set(receiptKey, { digest, handle });
+        if (completedResumeReceipts.size > 256) {
+          completedResumeReceipts.delete(completedResumeReceipts.keys().next().value!);
+        }
+      }
+      return handle;
     },
     startAdmitted: (input) => startRun(input, 'runtime.runs.start'),
     // Called only inside the command service's existing Session admission.
@@ -14999,7 +15395,12 @@ async function createRuntimeRunService(deps: {
       run.model = model;
       run.sessionControl?.setModel(model);
       publishRunUpdate(run);
-      if (changed) { run.contextRecoveryRevision = (run.contextRecoveryRevision ?? 0) + 1; run.resumeContextCapacity?.(); }
+      if (changed) {
+        run.contextRecoveryRevision = (run.contextRecoveryRevision ?? 0) + 1;
+        if (run.contextRecovery?.suspensionKind === undefined || run.contextRecovery.suspensionKind === 'context') {
+          run.resumeContextCapacity?.();
+        }
+      }
     },
 
     async setProvider(runId, provider) {
@@ -15012,7 +15413,12 @@ async function createRuntimeRunService(deps: {
       run.provider = provider;
       run.sessionControl?.setProvider(provider);
       publishRunUpdate(run);
-      if (changed) { run.contextRecoveryRevision = (run.contextRecoveryRevision ?? 0) + 1; run.resumeContextCapacity?.(); }
+      if (changed) {
+        run.contextRecoveryRevision = (run.contextRecoveryRevision ?? 0) + 1;
+        if (run.contextRecovery?.suspensionKind === undefined || run.contextRecovery.suspensionKind === 'context') {
+          run.resumeContextCapacity?.();
+        }
+      }
     },
 
     async setReasoning(runId, reasoning) {
@@ -15025,7 +15431,12 @@ async function createRuntimeRunService(deps: {
       run.reasoning = reasoning;
       run.sessionControl?.setReasoning(reasoning);
       publishRunUpdate(run);
-      if (changed) { run.contextRecoveryRevision = (run.contextRecoveryRevision ?? 0) + 1; run.resumeContextCapacity?.(); }
+      if (changed) {
+        run.contextRecoveryRevision = (run.contextRecoveryRevision ?? 0) + 1;
+        if (run.contextRecovery?.suspensionKind === undefined || run.contextRecovery.suspensionKind === 'context') {
+          run.resumeContextCapacity?.();
+        }
+      }
     },
 
     wakes: {
@@ -20342,6 +20753,32 @@ function parseRuntimeRunStatus(value: unknown): RuntimeRunStatus | undefined {
           ...(parseGenerationCheckpoint(value.contextRecovery.checkpoint)
             ? { checkpoint: parseGenerationCheckpoint(value.contextRecovery.checkpoint) } : {}),
           waitingSince: value.contextRecovery.waitingSince,
+          ...(value.contextRecovery.suspensionKind === 'context'
+            || value.contextRecovery.suspensionKind === 'paused'
+            || value.contextRecovery.suspensionKind === 'handoff'
+            ? { suspensionKind: value.contextRecovery.suspensionKind } : {}),
+          ...(typeof value.contextRecovery.reason === 'string' ? { reason: value.contextRecovery.reason } : {}),
+          ...(typeof value.contextRecovery.interactionId === 'string' ? { interactionId: value.contextRecovery.interactionId } : {}),
+          ...(typeof value.contextRecovery.activeElapsedMs === 'number' && Number.isFinite(value.contextRecovery.activeElapsedMs)
+            ? { activeElapsedMs: Math.max(0, value.contextRecovery.activeElapsedMs) } : {}),
+          ...(isRecord(value.contextRecovery.handoff)
+            && typeof value.contextRecovery.handoff.interactionId === 'string'
+            && typeof value.contextRecovery.handoff.createdAt === 'string'
+            && isRecord(value.contextRecovery.handoff.request)
+            && typeof value.contextRecovery.handoff.request.reason === 'string'
+            ? { handoff: {
+                interactionId: value.contextRecovery.handoff.interactionId,
+                createdAt: value.contextRecovery.handoff.createdAt,
+                request: {
+                  reason: value.contextRecovery.handoff.request.reason,
+                  ...(typeof value.contextRecovery.handoff.request.instructions === 'string'
+                    ? { instructions: value.contextRecovery.handoff.request.instructions } : {}),
+                  ...(typeof value.contextRecovery.handoff.request.category === 'string'
+                    ? { category: value.contextRecovery.handoff.request.category } : {}),
+                  ...(typeof value.contextRecovery.handoff.request.target === 'string'
+                    ? { target: value.contextRecovery.handoff.request.target } : {}),
+                },
+              } } : {}),
           ...(typeof value.contextRecovery.requiredTokens === 'number' && Number.isFinite(value.contextRecovery.requiredTokens)
             ? { requiredTokens: Math.max(0, value.contextRecovery.requiredTokens) } : {}),
           ...(typeof value.contextRecovery.availableTokens === 'number' && Number.isFinite(value.contextRecovery.availableTokens)
@@ -22770,11 +23207,27 @@ function wrapKodaXEvents(input: {
       externalCallbacks()?.onTodoDriftWarning?.(event);
     },
     getContextRecoveryRevision: () => record.contextRecoveryRevision ?? 0,
-    isGenerationSuspensionRequested: () => record.generationSuspensionRequested === true,
+    isGenerationSuspensionRequested: () =>
+      record.generationSuspensionRequested === true
+      || record.pauseSuspension !== undefined
+      || record.pendingHandoffRequest !== undefined,
+    onHandoffRequested(request) {
+      if (actorDurabilityFenced() || record.stop !== undefined) return;
+      if (record.pendingHandoffRequest === undefined) {
+        record.pendingHandoffRequest = request;
+        for (const wake of [...(record.generationWaiters ?? [])]) wake();
+      }
+    },
     registerGenerationWait(wake) {
       const waiters = record.generationWaiters ??= new Set();
       waiters.add(wake);
-      if (record.generationSuspensionRequested) wake();
+      if (
+        record.generationSuspensionRequested
+        || record.pauseSuspension !== undefined
+        || record.pendingHandoffRequest !== undefined
+      ) {
+        wake();
+      }
       return () => { waiters.delete(wake); };
     },
     async onContextCapacityBlocked(state, signal, meta) {
@@ -22784,12 +23237,19 @@ function wrapKodaXEvents(input: {
       if (actorDurabilityFenced() || record.stop !== undefined) {
         throw new DOMException('Context recovery cancelled.', 'AbortError');
       }
+      const childAgentId = record.independentActorRef?.actorPath === meta?.childAgentId ? undefined : meta?.childAgentId;
+      const explicitSuspension = childAgentId === undefined
+        ? (record.pendingHandoffRequest !== undefined
+            ? 'handoff' as const
+            : record.pauseSuspension !== undefined
+              ? 'paused' as const
+              : undefined)
+        : undefined;
       // Settings may have changed while the failed request or history save was
       // in flight. Do not miss that wake and wait for another user action.
-      if (!record.generationSuspensionRequested && state.configurationRevision !== undefined
+      if (!record.generationSuspensionRequested && explicitSuspension === undefined && state.configurationRevision !== undefined
         && state.configurationRevision !== (record.contextRecoveryRevision ?? 0)) return selection();
-      if (!record.generationSuspensionRequested && record.interruptInputs.some(input => input.state === 'queued')) return selection();
-      const childAgentId = record.independentActorRef?.actorPath === meta?.childAgentId ? undefined : meta?.childAgentId;
+      if (!record.generationSuspensionRequested && explicitSuspension === undefined && record.interruptInputs.some(input => input.state === 'queued')) return selection();
       const key = childAgentId === undefined ? 'root' : JSON.stringify([childAgentId, meta?.turnId]);
       const waiters = record.contextCapacityWaiters ??= new Map();
       if (waiters.has(key)) throw new Error('Duplicate context recovery boundary.');
@@ -22801,6 +23261,9 @@ function wrapKodaXEvents(input: {
         else record.contextRecovery = { ...(root ?? { waitingSince: first.waitingSince }),
           ...(children.length > 0 ? { children } : {}) };
       };
+      const activeElapsedMs = childAgentId === undefined && explicitSuspension !== undefined
+        ? record.timeLimitControl?.pause()
+        : undefined;
       try {
         await new Promise<void>((resolve, reject) => {
           const cleanup = () => {
@@ -22813,9 +23276,35 @@ function wrapKodaXEvents(input: {
             if (record.stop !== undefined || abortSignal?.aborted) { abort(); return; }
             cleanup(); resolve();
           };
+          const waitingSince = new Date().toISOString();
+          let suspensionFields: Partial<RuntimeContextRecoveryWait> = {};
+          if (explicitSuspension === 'handoff' && record.pendingHandoffRequest !== undefined) {
+            const req = record.pendingHandoffRequest;
+            const interactionId = `handoff_${randomUUID()}`;
+            const handoffRequest: ClientHandoffInteractionOptions = {
+              reason: req.reason,
+              ...(req.instructions !== undefined ? { instructions: req.instructions } : {}),
+              ...(req.category !== undefined ? { category: req.category } : {}),
+              ...(req.target !== undefined ? { target: req.target } : {}),
+            };
+            suspensionFields = {
+              suspensionKind: 'handoff',
+              reason: handoffRequest.reason,
+              interactionId,
+              handoff: { interactionId, createdAt: waitingSince, request: handoffRequest },
+              ...(activeElapsedMs !== undefined ? { activeElapsedMs } : {}),
+            };
+          } else if (explicitSuspension === 'paused') {
+            suspensionFields = {
+              suspensionKind: 'paused',
+              ...(record.pauseSuspension?.reason !== undefined ? { reason: record.pauseSuspension.reason } : {}),
+              ...(activeElapsedMs !== undefined ? { activeElapsedMs } : {}),
+            };
+          }
           waiters.set(key, { state: { requiredTokens: state.requiredTokens,
             ...(state.checkpoint ? { checkpoint: state.checkpoint } : {}),
-            availableTokens: state.availableTokens, waitingSince: new Date().toISOString(),
+            availableTokens: state.availableTokens, waitingSince,
+            ...suspensionFields,
             ...(childAgentId === undefined ? {} : { agentId: childAgentId, turnId: meta?.turnId }) }, resume });
           record.resumeContextCapacity = () => { for (const waiter of [...waiters.values()]) waiter.resume(); };
           projectWaiters();
@@ -22835,6 +23324,13 @@ function wrapKodaXEvents(input: {
         });
       } finally {
         if (!record.generationSuspended) {
+          if (childAgentId === undefined) {
+            delete record.pauseSuspension;
+            delete record.pendingHandoffRequest;
+            if (explicitSuspension !== undefined && !abortSignal?.aborted && record.stop === undefined) {
+              record.timeLimitControl?.resume();
+            }
+          }
           projectWaiters();
           if (childAgentId === undefined && !abortSignal?.aborted && record.stop === undefined && record.phase === 'recovering') onPhase('running');
           input.onContextRecoveryChanged();

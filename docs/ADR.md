@@ -9877,3 +9877,81 @@ goal entry is anchored to an entry of the active branch.
   add up to elapsed time.
 - **`input.submit` carrying a goal.** It would tie goal conflicts and
   idempotency to the input queue; a goal on an empty Session needs neither.
+
+## ADR-098: Rolling Visual Retention and Atomic-Boundary Run Suspension / Handoff
+
+**Status**: Accepted (2026-12-04), from embedder requirements for GUI / Browser /
+Computer Use workflows (`FEATURE_325`, `FEATURE_326`, protocol v2 revision 3).
+
+**Context**: GUI agents produce 20–50 sequential screenshots in a single Run and
+frequently need human takeover (both active pause/resume and passive
+CAPTCHA/login/payment handoffs). Keeping every raw screenshot in the prompt
+quickly exhausts context windows and breaks prompt-cache economics, while
+blocking inside a tool handler for human intervention distorts Run state, burns
+`maxDurationMs`, and cannot survive a Host restart. At the same time, OS capture,
+virtual displays, and browser drivers belong outside `@kodax-ai/kodax`.
+
+**Decision**:
+
+- **Rolling Image Retention (`FEATURE_325`)**:
+  - `KodaXToolResultImageItem` carries optional `retention: { slot, keepLatest, evictAt?, label? }`
+    and optional `observationId`.
+  - Pure pre-request projection `foldRollingSlotImages` runs before image
+    preparation, provider serialization, token estimation, and compaction
+    triggering without mutating canonical Session history.
+  - Default eviction uses a **hysteresis high-water mark**
+    (`evictAt = Math.max(keepLatest * 2, keepLatest + 2)`) so Prefix Prompt
+    Cache stays stable across consecutive steps instead of invalidating on every
+    turn; setting `evictAt: keepLatest` selects strict sliding-window eviction.
+    Whenever folding modifies message `i`, `nativeHistory` is stripped from `i`
+    onward.
+  - When an in-process tool (`api.registerTool`) returns an external-path image
+    with `retention.slot`, the Host automatically pins bytes into Session
+    `.media/`, registers a `VisualObservation` (`sourceKey = slot`), and stamps
+    `observationId` on the item (skipping duplicate pinning if already `.media`-owned).
+    Folded placeholders include `observationId` so the model can look back via
+    `visual_inspect` even after temporary capture files are deleted.
+- **Run-Level Pause/Resume and Handoff (`FEATURE_326`)**:
+  - Reuses KodaX's atomic tool-boundary generation suspension
+    (`GenerationSuspensionError` + `persistGenerationRecovery` + `Run.waiting`),
+    bumping `HOST_PROTOCOL_REVISION` from `2` to `3`.
+  - **Active takeover**: `run.pause({ requestId, runId, reason? })` sets a soft
+    boundary suspension flag without firing `abortSignal`; once the current
+    atomic tool batch settles and commits its `tool_result`, the Run suspends in
+    `waiting: { kind: 'paused', since, reason? }`. `run.resume({ requestId, runId, note?, attachments?, localAttachments?, leases? })`
+    injects optional human notes and visual observations (via `prepareRuntimeVisualInput`)
+    and resumes the same Run.
+  - **Passive takeover**: `Interaction` adds first-class `kind: 'handoff'`
+    (`{ reason, instructions?, category?, target? }`) answered by
+    `interaction.respond({ kind: 'handoff', status: 'completed' | 'cancelled' | 'failed', note?, attachments?, localAttachments? })`
+    (with `dismiss` mapped to `cancelled`). Two triggers share the same boundary
+    engine: (1) `StructuredToolResult.handoff` returned by an in-process tool
+    (commits `tool_result` then suspends); (2) `tool:before` returning
+    `{ decision: 'handoff', ... }` (precedence `block > handoff > ask > allow`;
+    the intercepted tool is never executed and never replayed after handoff).
+  - **Budget & cold restart**: `maxDurationMs` pauses while a Run is suspended
+    (`paused` / `handoff`) and restores accumulated active time (`activeElapsedMs`)
+    across cold restarts. Host shutdown marks suspended Runs
+    `generationSuspended = true` without cancelling them; Host startup preserves
+    them without auto-resuming via `run.recover` and automatically rehydrates
+    pending `handoff` interactions from persisted `contextRecovery.handoff`.
+  - **Role & transport symmetry**: `localAttachments` is restricted to `local`
+    connections (`owner`); remote `user` connections use `BlobAttachment`
+    (`blob.*`); `service` connections may call `run.pause`/`run.resume` on the
+    `data` plane but remain refused on `interaction.respond`.
+
+**Rejected alternatives**:
+
+- **Blocking inside a tool handler for human takeover.** Prevents clean cold
+  restart, leaves Run phase/effect accounting stuck mid-tool, and races
+  `maxDurationMs`.
+- **Replaying a `tool:before`-intercepted GUI tool after handoff.** After a
+  human interacts with the screen/browser, prior coordinates and DOM state are
+  stale; replaying an old click is unsafe.
+- **Strict sliding window as default image retention.** Invalidates provider
+  prefix caches on every single step; hysteresis preserves cache hits by default
+  while still letting callers opt into `evictAt: keepLatest`.
+- **Cross-process `host_tool` multimodal/Blob returns in this round.** Confirmed
+  unneeded for current in-process `createKodaXHost({ extensions })` embedders;
+  deferred until remote daemon tool leases require it.
+

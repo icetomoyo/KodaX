@@ -57,7 +57,7 @@ Node client uses `spawnKodaXHostClient` from `@kodax-ai/kodax/client` instead.
 - **item**: [`item.read`](#itemread)
 - **history**: [`history.read`](#historyread), [`history.search`](#historysearch), [`history.resolveTurn`](#historyresolveturn)
 - **input**: [`input.submit`](#inputsubmit), [`input.get`](#inputget), [`input.withdraw`](#inputwithdraw)
-- **run**: [`run.get`](#runget), [`run.list`](#runlist), [`run.wait`](#runwait), [`run.stop`](#runstop), [`run.startTool`](#runstarttool), [`run.recover`](#runrecover)
+- **run**: [`run.get`](#runget), [`run.list`](#runlist), [`run.wait`](#runwait), [`run.stop`](#runstop), [`run.pause`](#runpause), [`run.resume`](#runresume), [`run.startTool`](#runstarttool), [`run.recover`](#runrecover)
 - **review**: [`review.start`](#reviewstart)
 - **schedule**: [`schedule.create`](#schedulecreate), [`schedule.list`](#schedulelist), [`schedule.delete`](#scheduledelete)
 - **blob**: [`blob.begin`](#blobbegin), [`blob.write`](#blobwrite), [`blob.commit`](#blobcommit), [`blob.read`](#blobread)
@@ -1769,6 +1769,73 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 Empty result.
 
+### `run.pause`
+
+Asks an active Run to suspend at the next atomic tool boundary without aborting in-flight tool work. Once suspended, the Run reports `waiting.kind = "paused"` and survives Host restarts until `run.resume` or `run.stop`.
+
+Kind: command · Resend: auto · Who: owner, user, service
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `runId` | string | yes |  |
+| `reason` | string | no | Optional human-readable pause reason shown in `run.waiting.reason`. |
+
+| Result field | Type | Always | Notes |
+| --- | --- | --- | --- |
+| `run` | object | yes |  |
+| `run.id` | string | yes |  |
+| `run.sessionId` | string | yes |  |
+| `run.phase` | string | yes | What the Run is doing, for display. |
+| `run.inputId` | string | no | The input the Run was started for, when it was started for one. |
+| `run.provider` | string | yes |  |
+| `run.model` | string | no |  |
+| `run.startedAt` | integer | no | UTC milliseconds. |
+| `run.endedAt` | integer | no |  |
+| `run.stop` | object | no | Present once the Run was asked to stop, by a Stop or by the Host at the Run's time limit. The Run has stopped when `outcome` says so. |
+| `run.waiting` | object | no | Present only while the Run has no `outcome` and is not asked to stop. |
+| `run.outcome` | object | no |  |
+
+### `run.resume`
+
+Resumes a Run suspended in `waiting.kind = "paused"`, optionally appending a human note and latest image attachments into the next turn before continuing from its durable checkpoint.
+
+Kind: command · Resend: auto · Who: owner, user, service
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `runId` | string | yes |  |
+| `note` | string | no | Optional note describing what the person did before handing control back. |
+| `attachments` | object[] | no | Latest images uploaded with `blob.*`. |
+| `attachments[].blobId` | string | yes |  |
+| `attachments[].name` | string | no |  |
+| `localAttachments` | object[] | no | Latest files on the Host's own machine. Only owner may send it. Only owner may send it. |
+| `localAttachments[].kind` | "image" or "file" or "video" | yes |  |
+| `localAttachments[].path` | string | yes |  |
+| `localAttachments[].mediaType` | string | no |  |
+| `localAttachments[].name` | string | no |  |
+| `localAttachments[].source` | "user-inline" or "clipboard" or "drag-drop" or "file-picker" | no |  |
+| `localAttachments[].description` | string | no |  |
+| `leases` | object | no | Only owner and service may send it. |
+| `leases.credential` | string | no | The model calls of the Run get their provider keys from this lease. |
+| `leases.hostTools` | string | no | The Run may call the tools of this lease. |
+
+| Result field | Type | Always | Notes |
+| --- | --- | --- | --- |
+| `run` | object | yes |  |
+| `run.id` | string | yes |  |
+| `run.sessionId` | string | yes |  |
+| `run.phase` | string | yes | What the Run is doing, for display. |
+| `run.inputId` | string | no | The input the Run was started for, when it was started for one. |
+| `run.provider` | string | yes |  |
+| `run.model` | string | no |  |
+| `run.startedAt` | integer | no | UTC milliseconds. |
+| `run.endedAt` | integer | no |  |
+| `run.stop` | object | no | Present once the Run was asked to stop, by a Stop or by the Host at the Run's time limit. The Run has stopped when `outcome` says so. |
+| `run.waiting` | object | no | Present only while the Run has no `outcome` and is not asked to stop. |
+| `run.outcome` | object | no |  |
+
 ### `run.startTool`
 
 Runs one tool a person named, without asking the model. The tool passes the permission checks a tool the model calls passes, and what it did enters the conversation. The `requestId` is the id of the input, as for `input.submit`: sent again, it answers with the Run it started. A tool the Host does not have, or one that was refused, is a Run that failed. The request itself fails with `conflict` while the Session is running.
@@ -2015,7 +2082,7 @@ Kind: query · Who: owner, user, service
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
 | `items` | object[] | yes | One of the forms in the rows below. |
-| `items[].kind` | "question" or "question_multi" or "question_input" or "permission" | yes | Names the form; the other fields depend on it. |
+| `items[].kind` | "question" or "question_multi" or "question_input" or "permission" or "handoff" | yes | Names the form; the other fields depend on it. |
 | `items[].id` | string | yes |  |
 | `items[].sessionId` | string | yes |  |
 | `items[].runId` | string | yes |  |
@@ -2025,6 +2092,7 @@ Kind: query · Who: owner, user, service
 | `items[].request` | object | yes | With `kind: "question_multi"`. |
 | `items[].request` | object | yes | With `kind: "question_input"`. |
 | `items[].request` | object | yes | With `kind: "permission"`. |
+| `items[].request` | object | yes | With `kind: "handoff"`. |
 | `nextCursor` | string | no |  |
 
 The owner on the Host's own machine also receives paths on that machine.
@@ -2042,13 +2110,20 @@ Kind: command · Resend: auto · Who: owner, user
 | `requestId` | string | yes | The command runs once per id; send the same id to retry. |
 | `interactionId` | string | yes |  |
 | `response` | object | yes | One of the forms in the rows below. |
-| `response.kind` | "question" or "question_multi" or "question_input" or "permission" or "skip" or "dismiss" | yes | Names the form; the other fields depend on it. |
+| `response.kind` | "question" or "question_multi" or "question_input" or "permission" or "handoff" or "skip" or "dismiss" | yes | Names the form; the other fields depend on it. |
 | `response.answer` | string or object or (string or object)[] | yes | With `kind: "question"`. |
 | `response.answers` | object | yes | With `kind: "question_multi"`. |
 | `response.text` | string | yes | With `kind: "question_input"`. |
 | `response.decision` | object | yes | With `kind: "permission"`. One of the forms in the rows below. |
+| `response.status` | "completed" or "cancelled" or "failed" | yes | With `kind: "handoff"`. |
+| `response.note` | string | no | With `kind: "handoff"`. |
+| `response.attachments` | object[] | no | With `kind: "handoff"`. Images uploaded to this Session with `blob.*`, delivered to the resumed Run. |
+| `response.localAttachments` | object[] | no | With `kind: "handoff"`. Files on the Host's own machine, restricted to local connections. Only owner may send it. |
 | `response.reason` | "non_interactive" | no | With `kind: "skip"`. |
 | `response.reason` | string | no | With `kind: "dismiss"`. |
+| `leases` | object | no | Leases re-supplied when a `handoff` interaction resumes a Run after a Host restart. Only owner and service may send it. |
+| `leases.credential` | string | no | The model calls of the Run get their provider keys from this lease. |
+| `leases.hostTools` | string | no | The Run may call the tools of this lease. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |

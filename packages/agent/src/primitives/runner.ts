@@ -68,6 +68,7 @@ import {
 import { ContextCapacityError, GenerationSuspensionError } from '../context-capacity.js';
 import { KodaXContextOverflowError, prepareHistoryImages } from '@kodax-ai/llm';
 import { estimateTokens } from '../tokenizer.js';
+import { foldRollingSlotImages } from '../runtime-middleware/rolling-image-retention.js';
 
 /**
  * Options accepted by `Runner.run` and `Runner.runStream`.
@@ -713,7 +714,8 @@ async function runGenerationTurn(
   let reply: RunnerLlmReturn;
   try {
     // Rewritten/compacted blocks may be new; admitted blocks require no file I/O.
-    const preparation = prepareHistoryImages(transcript);
+    // Fold rolling visual slots first so folded historical frames are not read from disk.
+    const preparation = prepareHistoryImages(foldRollingSlotImages(transcript).messages);
     if (preparation) await preparation;
     reply = await llm([...transcript], agent);
   } catch (err) {

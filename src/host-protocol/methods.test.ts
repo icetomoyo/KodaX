@@ -30,6 +30,8 @@ function fieldPaths(schema: unknown, path = '', found: string[] = []): string[] 
     }
   }
   if (node.items !== undefined) fieldPaths(node.items, `${path}[]`, found);
+  if (Array.isArray(node.anyOf)) for (const branch of node.anyOf) fieldPaths(branch, path, found);
+  if (Array.isArray(node.oneOf)) for (const branch of node.oneOf) fieldPaths(branch, path, found);
   return found;
 }
 

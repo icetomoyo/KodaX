@@ -39,6 +39,7 @@ import type {
   KodaXOptions,
 } from '../../../types.js';
 import { countTokens, estimateTokens } from '../../../tokenizer.js';
+import { foldRollingSlotImages } from '@kodax-ai/agent';
 import { resolveContextTokenCount, createOverflowContextTokenSnapshot } from '../../../token-accounting.js';
 import { estimateToolSchemaTokens, type RuntimeContextBudgetSnapshot } from '../../../agent-runtime/context-budget.js';
 import { fitToolSchemasToContext } from '../../../agent-runtime/tool-exposure-planner.js';
@@ -988,15 +989,16 @@ export async function buildManagedTaskCompactionHook(
     );
     const effectiveTriggerTokens = policy.triggerTokens;
     const messages = transcript as unknown as KodaXMessage[];
+    const projectedMessages = foldRollingSlotImages(messages).messages;
     const snapshot = initializeEnvelopeEstimate(
       snapshotRef,
-      messages,
+      projectedMessages,
       fitToolSchemasToContext(hookOptions.activeToolDefinitions ?? [], { contextWindow, reservedResponseTokens,
-        systemTokens: estimateTokens(messages.filter(message => message.role === 'system')) }),
+        systemTokens: estimateTokens(projectedMessages.filter(message => message.role === 'system')) }),
     );
     const currentTokens = snapshot
-      ? resolveContextTokenCount(messages, snapshot)
-      : estimateTokens(messages);
+      ? resolveContextTokenCount(projectedMessages, snapshot)
+      : estimateTokens(projectedMessages);
     snapshotRef.compactionBudget = { triggerPercent: policy.config.triggerPercent, absoluteTriggerTokens: policy.absoluteTriggerTokens,
         triggerTokens: effectiveTriggerTokens, physicalCapacityTokens: policy.physicalCapacityTokens,
         reservedResponseTokens, reservedMemoryTokens: 0 };

@@ -51,7 +51,7 @@ import {
 import { isRuntimeDaemonDrainingSensitiveMethod, type RuntimeDaemonMethod } from './protocol.js';
 import type { RuntimeDaemonReverseBridge } from './reverse-bridge.js';
 import {
-  bindSessionLeases, compactSession, createRuntimeDaemonDispatcher, followupActor, probeReasoningEfforts, recoverRun, runProductExecution,
+  bindSessionLeases, compactSession, createRuntimeDaemonDispatcher, followupActor, probeReasoningEfforts, recoverRun, resumeRun, runProductExecution,
   sameSecret, sessionAgentContext, spawnActor, startRun, startWorkflow, stopHost,
   type RuntimeDaemonConnectionState, type RuntimeDaemonDispatcherOptions, type RuntimeDaemonManagedLifecycle, type RuntimeDaemonRunResultStore,
 } from './server.js';
@@ -842,6 +842,35 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
         return runtime.invocations.startAgentsLean({ sessionId, inputId: requestId });
       }));
   },
+  'run.pause': async ({ requestId, runId, reason }, caller) => {
+    const status = await caller.engine('run.abort', ({ runtime }) => {
+      if (!runtime.runs.pause) throw engineFailure('method_not_found', 'Run pause is unavailable.');
+      return runtime.runs.pause(defined({ runId, requestId: `${caller.subject}:${requestId}`, reason }));
+    });
+    return { run: toRun(status) };
+  },
+  'run.resume': async ({ requestId, runId, note, attachments, localAttachments, leases }, caller) => {
+    const read = (): Promise<RuntimeRunStatus> => readRun(caller.engine, runId);
+    const status = await read();
+    const uploaded = attachments === undefined
+      ? []
+      : await Promise.all(attachments.map(attachment => uploadedImage(requireBlobs(caller), status.sessionId, attachment)));
+    const inputArtifacts = [...localAttachments ?? [], ...uploaded];
+    const chosen = await caller.engine('session.settings.get', async ({ runtime }) => {
+      await admittedSide(runtime, status.sessionId);
+      return runtime.sessions.getSettings(status.sessionId);
+    });
+    const params = defined({
+      runId,
+      requestId: `${caller.subject}:${requestId}`,
+      note,
+      inputArtifacts: inputArtifacts.length > 0 ? inputArtifacts : undefined,
+      options: defined({ provider: chosen.provider, model: chosen.model, reasoningMode: chosen.reasoningMode }),
+      authorization: await leaseAuthorization(caller, leases),
+    });
+    await productExecution(caller, 'run.recover', params, (host, connection) => resumeRun(host, connection, params));
+    return { run: toRun(await read()) };
+  },
   'run.recover': async ({ runId, leases }, caller) => {
     const read = (): Promise<RuntimeRunStatus> => readRun(caller.engine, runId);
     const status = await read();
@@ -905,7 +934,40 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     });
     return { items: items.map(interaction => toInteraction(interaction, workspaceRoot)) };
   },
-  'interaction.respond': async ({ requestId, interactionId, response }, { engine, actor }) => {
+  'interaction.respond': async ({ requestId, interactionId, response, leases }, caller) => {
+    const { engine, actor } = caller;
+    if (response.kind === 'handoff' || response.kind === 'dismiss') {
+      const asked = await engine('interaction.list', async ({ runtime }) =>
+        (await runtime.interactions.list()).find(item => item.requestId === interactionId));
+      if (asked?.kind === 'handoff') {
+        const uploaded = response.kind === 'handoff' && response.attachments !== undefined
+          ? await Promise.all(response.attachments.map(attachment => uploadedImage(requireBlobs(caller), asked.sessionId, attachment)))
+          : [];
+        const inputArtifacts = response.kind === 'handoff'
+          ? [...response.localAttachments ?? [], ...uploaded]
+          : [];
+        const answer = (response.kind === 'dismiss'
+          ? defined({ kind: 'cancel' as const, reason: response.reason })
+          : defined({
+              kind: 'handoff' as const,
+              status: response.status,
+              note: response.note,
+              inputArtifacts: inputArtifacts.length > 0 ? inputArtifacts : undefined,
+            })) as ClientInteractionResponse;
+        const chosen = await engine('session.settings.get', async ({ runtime }) => {
+          await admittedSide(runtime, asked.sessionId);
+          return runtime.sessions.getSettings(asked.sessionId);
+        });
+        const params = defined({
+          runId: asked.runId,
+          options: defined({ provider: chosen.provider, model: chosen.model, reasoningMode: chosen.reasoningMode }),
+          authorization: await leaseAuthorization(caller, leases),
+        });
+        const { status } = await productExecution(caller, 'run.recover', params, ({ runtime }) =>
+          respond(runtime, actor, interactionId, answer, requestId));
+        return { status };
+      }
+    }
     const answer = (response.kind === 'dismiss' ? { ...response, kind: 'cancel' } : response) as ClientInteractionResponse;
     const { status } = await engine('interaction.respond', ({ runtime }) => respond(runtime, actor, interactionId, answer, requestId));
     return { status };
@@ -1737,9 +1799,13 @@ function newestRunFirst(left: RuntimeRunStatus, right: RuntimeRunStatus): number
 
 const ENDED_RUN_PHASES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
 
-/** Whether the Run stopped at a point it can be continued from and nobody asked it to stop. */
+/** Whether the Run stopped at a context-capacity boundary it can be continued from and nobody asked it to stop. */
 function waitsToGoOn(status: RuntimeRunStatus): boolean {
-  return status.phase === 'recovering' && status.stop === undefined;
+  return (
+    status.phase === 'recovering'
+    && status.stop === undefined
+    && (status.contextRecovery?.suspensionKind === undefined || status.contextRecovery.suspensionKind === 'context')
+  );
 }
 
 /** A v1 Run in v2 terms: one outcome instead of a phase, a terminal fact, an error and a failure detail to combine. */

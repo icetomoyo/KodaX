@@ -32,7 +32,7 @@
  */
 
 import { approvalMissingToolResult, approvalUnavailableToolResult, CANCELLED_TOOL_RESULT_MESSAGE } from '../constants.js';
-import { isExtensionToolBeforeAsk, runActiveExtensionHook } from '../extensions/runtime.js';
+import { isExtensionToolBeforeAsk, isExtensionToolBeforeHandoff, runActiveExtensionHook } from '../extensions/runtime.js';
 import { isToolMutation } from '../tools/registry.js';
 import type { KodaXEvents } from '../types.js';
 import type { ToolResultRecovery } from '../tool-result-recovery.js';
@@ -109,6 +109,16 @@ export async function getToolExecutionOverride(
   if (extensionOverride === false) {
     recovery?.denyRead(name, input);
     return CANCELLED_TOOL_RESULT_MESSAGE;
+  }
+
+  if (isExtensionToolBeforeHandoff(extensionOverride)) {
+    events.onHandoffRequested?.({
+      reason: extensionOverride.reason,
+      ...(extensionOverride.instructions !== undefined ? { instructions: extensionOverride.instructions } : {}),
+      ...(extensionOverride.category !== undefined ? { category: extensionOverride.category } : {}),
+      ...(extensionOverride.target !== undefined ? { target: extensionOverride.target } : {}),
+    });
+    return `[Tool deferred for human handoff: ${extensionOverride.reason}]`;
   }
 
   if (isExtensionToolBeforeAsk(extensionOverride)) {

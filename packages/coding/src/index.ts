@@ -404,6 +404,10 @@ export type { ManagedProcessInput } from './extensions/managed-process.js';
 
 export {
   type ToolResult,
+  type ToolHandlerReturn,
+  type KodaXHandoffRequest,
+  type StructuredToolResult,
+  isStructuredToolResult,
   type ToolHandler,
   type ToolRegistry,
   type ToolSideEffect,
@@ -790,6 +794,7 @@ export type {
   ExtensionLoadSource,
   ExtensionLogger,
   ExtensionToolBeforeAsk,
+  ExtensionToolBeforeHandoff,
   ExtensionToolBeforeHookContext,
   ExtensionEventMap,
   ExtensionHookMap,
@@ -826,6 +831,8 @@ export {
   setActiveExtensionRuntime,
   getActiveExtensionRuntime,
   withExtensionRuntimeContext,
+  isExtensionToolBeforeAsk,
+  isExtensionToolBeforeHandoff,
   registerConfiguredMcpCapabilityProvider,
   replaceConfiguredMcpCapabilityProvider,
   buildMcpReverseCapabilities,

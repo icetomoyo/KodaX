@@ -169,7 +169,14 @@ api.registerTool({
 });
 ```
 
-- `handler` returns the text the model reads.
+- `handler` returns the text the model reads, or an array of `KodaXToolResultContentItem`
+  (`{ type: 'text', text }` and `{ type: 'image', path, mediaType?, retention? }`).
+  An image item with `retention: { slot, keepLatest, evictAt?, label? }` is automatically pinned
+  into the Session's `.media` store as a `VisualObservation` and folded to a text placeholder with
+  its `observationId` once that slot exceeds `evictAt` (default `max(keepLatest * 2, keepLatest + 2)`
+  to preserve prompt caches; set `evictAt: keepLatest` for strict sliding-window retention).
+  Canonical history keeps every original frame, and the model can inspect folded frames via
+  `visual_inspect`.
 - `sideEffect` says what the tool changes. Plan mode runs only `readonly` tools. Calls of
   other tools go through approval, as KodaX's own do.
 - `toClassifierInput` is one short line that says what a call does, for the Auto mode
@@ -440,6 +447,33 @@ something the user said.
   `delaySeconds` (at least 60). `schedule.list` and `schedule.delete` manage them. A schedule fires
   only while the Host runs; one missed while it was down fires once when it starts. `schedule.create`
   is never resent, because a second create is a second schedule.
+
+### Pause, resume and human handoff
+
+A Run can pause cleanly at an atomic tool boundary for human takeover — either initiated by a client
+or requested by a tool / policy hook — without aborting in-flight tools or losing state across Host
+restarts (protocol revision 3):
+
+- **Active takeover**: `run.pause({ requestId, runId, reason? })` requests a soft pause. Any tool
+  call already running finishes and commits its `tool_result` first, then the Run enters
+  `waiting: { kind: 'paused', since, reason? }`. Resume the same Run with
+  `run.resume({ requestId, runId, note?, attachments?, localAttachments?, leases? })`, optionally
+  attaching a human note and fresh screenshot (pinned as a `VisualObservation`).
+- **Passive handoff**: An in-process tool (`api.registerTool`) can return
+  `{ content, handoff: { reason, instructions?, category?, target? } }` (`StructuredToolResult`) to
+  commit its `tool_result` and immediately suspend with a pending `kind: 'handoff'` interaction.
+  Alternatively, a `tool:before` hook can return `{ decision: 'handoff', reason, instructions?, category?, target? }`
+  (precedence: `block > handoff > ask > allow`), which skips executing the tool and suspends so a
+  human can handle it without automatic tool replay afterward.
+- **Answering a handoff**: Call `interaction.respond` with
+  `{ kind: 'handoff', status: 'completed' | 'cancelled' | 'failed', note?, attachments?, localAttachments? }`.
+  Sending `dismiss` settles it as `cancelled`. Pending `handoff` interactions survive Host restarts
+  and reappear in `interaction.list` and the Session view.
+- **While suspended**: `maxDurationMs` countdown pauses, `run.wait` stays pending, `steer` fails
+  with `conflict`, `run.recover` leaves `paused`/`handoff` Runs suspended, and `run.stop` terminates
+  them cleanly. Remote `user` connections send `attachments` (`BlobAttachment` via `blob.*`);
+  `localAttachments` is restricted to local (`owner`) connections. `service` connections may call
+  `run.pause` and `run.resume`, but cannot answer `interaction.respond`.
 
 ### Read history
 

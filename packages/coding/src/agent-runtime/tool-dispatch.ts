@@ -380,11 +380,15 @@ export function createContextForToolCall(
       || events.askUser
       || events.askUserMulti
       || events.askUserInput
+      || events.onHandoffRequested
     ? {
         ...ctx,
         ...visualSource,
         toolCallId: toolCall.id,
         ...resultKeyedRecorders(ctx, toolCall),
+        ...(events.onHandoffRequested
+          ? { onHandoffRequested: events.onHandoffRequested }
+          : {}),
         ...(reportsProgress
           ? {
               reportToolProgress: (message: string) => {

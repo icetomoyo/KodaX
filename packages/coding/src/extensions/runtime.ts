@@ -69,6 +69,7 @@ import type {
   ExtensionRuntimeDiagnostics,
   ExtensionRuntimeController,
   ExtensionToolBeforeAsk,
+  ExtensionToolBeforeHandoff,
   KodaXExtensionAPI,
   KodaXExtensionActivationResult,
   KodaXExtensionModule,
@@ -148,10 +149,14 @@ interface ExtensionLoadOptions {
 let activeExtensionRuntime: KodaXExtensionRuntime | null = null;
 /** A `tool:before` policy handler that has not settled by then blocks the call. */
 export const TOOL_BEFORE_HOOK_TIMEOUT_MS = 10_000;
-type ToolPolicyVerdict = string | false | ExtensionToolBeforeAsk | undefined;
+type ToolPolicyVerdict = string | false | ExtensionToolBeforeAsk | ExtensionToolBeforeHandoff | undefined;
 
 export function isExtensionToolBeforeAsk(value: unknown): value is ExtensionToolBeforeAsk {
   return typeof value === 'object' && value !== null && (value as { decision?: unknown }).decision === 'ask';
+}
+
+export function isExtensionToolBeforeHandoff(value: unknown): value is ExtensionToolBeforeHandoff {
+  return typeof value === 'object' && value !== null && (value as { decision?: unknown }).decision === 'handoff';
 }
 
 /** Every asking extension is shown in the one approval request. */
@@ -162,6 +167,18 @@ function mergeToolPolicyAsks(asks: readonly ExtensionToolBeforeAsk[]): Extension
 
 function toToolPolicyVerdict(result: unknown, extensionLabel: string): ToolPolicyVerdict {
   if (typeof result === 'string' || result === false) return result;
+  if (isExtensionToolBeforeHandoff(result)) {
+    const reason = typeof result.reason === 'string' && result.reason.trim() !== ''
+      ? result.reason.trim()
+      : `Extension "${extensionLabel}" requested human handoff.`;
+    return {
+      decision: 'handoff',
+      reason,
+      ...(typeof result.instructions === 'string' && result.instructions.trim() !== '' ? { instructions: result.instructions } : {}),
+      ...(typeof result.category === 'string' && result.category.trim() !== '' ? { category: result.category } : {}),
+      ...(typeof result.target === 'string' && result.target.trim() !== '' ? { target: result.target } : {}),
+    };
+  }
   if (!isExtensionToolBeforeAsk(result)) return undefined;
   const reason = typeof result.reason === 'string' && result.reason.trim() !== ''
     ? result.reason
@@ -1083,11 +1100,14 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
     payload: Parameters<ExtensionHookMap['tool:before']>[0],
   ): Promise<ToolPolicyVerdict> {
     const asks: ExtensionToolBeforeAsk[] = [];
+    let handoff: ExtensionToolBeforeHandoff | undefined;
     for (const handler of handlers) {
       const verdict = await this.runToolPolicyHandler(handler, payload);
       if (isExtensionToolBeforeAsk(verdict)) asks.push(verdict);
+      else if (isExtensionToolBeforeHandoff(verdict)) handoff ??= verdict;
       else if (verdict !== undefined) return verdict;
     }
+    if (handoff !== undefined) return handoff;
     return mergeToolPolicyAsks(asks);
   }
 
@@ -1689,9 +1709,18 @@ export class CombinedExtensionRuntime implements ExtensionRuntimeContract {
     payload: Parameters<ExtensionHookMap[THook]>[0],
   ): Promise<Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined> {
     const secondaryResult = await this.secondary.runHook(hook, payload);
-    if (hook === 'tool:before' && isExtensionToolBeforeAsk(secondaryResult)) {
-      // A global ask must not hide a Session block, and both sides' asks are shown together.
+    if (hook === 'tool:before' && (isExtensionToolBeforeAsk(secondaryResult) || isExtensionToolBeforeHandoff(secondaryResult))) {
+      // Precedence across global + Session extensions: block > handoff > ask > allow.
       const primaryResult = await this.primary.runHook(hook, payload);
+      if (primaryResult === false || typeof primaryResult === 'string') {
+        return primaryResult as Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined;
+      }
+      if (isExtensionToolBeforeHandoff(secondaryResult)) {
+        return secondaryResult as Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined;
+      }
+      if (isExtensionToolBeforeHandoff(primaryResult)) {
+        return primaryResult as Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined;
+      }
       const merged = isExtensionToolBeforeAsk(primaryResult)
         ? mergeToolPolicyAsks([secondaryResult, primaryResult])
         : primaryResult ?? secondaryResult;

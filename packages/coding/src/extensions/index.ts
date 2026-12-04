@@ -16,6 +16,7 @@ export type {
   ExtensionLoadSource,
   ExtensionLogger,
   ExtensionToolBeforeAsk,
+  ExtensionToolBeforeHandoff,
   ExtensionToolBeforeHookContext,
   ExtensionEventMap,
   ExtensionHookMap,
@@ -44,6 +45,8 @@ export {
   withExtensionRuntimeContext,
   emitActiveExtensionEvent,
   runActiveExtensionHook,
+  isExtensionToolBeforeAsk,
+  isExtensionToolBeforeHandoff,
 } from './runtime.js';
 
 // FEATURE_082 (v0.7.24): MCP provider moved to `@kodax-ai/agent`; the coding

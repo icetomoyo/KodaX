@@ -9,6 +9,7 @@ import type {
   KodaXJsonValue,
 } from '../types.js';
 import type {
+  KodaXHandoffRequest,
   LocalToolDefinition,
   RegisteredToolDefinition,
 } from '../tools/types.js';
@@ -210,6 +211,15 @@ export interface ExtensionToolBeforeAsk {
   readonly extensionAsks?: readonly { readonly extension: string; readonly reason: string }[];
 }
 
+/**
+ * Defers this tool call and suspends the Run for human takeover (`FEATURE_326`).
+ * The intercepted tool is NOT executed and is never replayed automatically;
+ * precedence in `tool:before` is: block (`false` / `string`) > handoff > ask > allow.
+ */
+export interface ExtensionToolBeforeHandoff extends KodaXHandoffRequest {
+  readonly decision: 'handoff';
+}
+
 export interface ExtensionProviderBeforeHookContext {
   provider: string;
   model?: string;
@@ -380,12 +390,19 @@ export interface KodaXTodoItem {
 export interface ExtensionHookMap {
   /**
    * Policy check before a tool call. Return nothing to allow, a string or
-   * `false` to block, or an `ExtensionToolBeforeAsk` to have a person approve
-   * this one call. A block from any handler wins over an ask.
+   * `false` to block, `ExtensionToolBeforeHandoff` to hand off to a person
+   * without running the tool, or `ExtensionToolBeforeAsk` to ask approval.
+   * Precedence across handlers: block > handoff > ask > allow.
    */
   'tool:before': (
     context: ExtensionToolBeforeHookContext,
-  ) => Promise<void | string | false | ExtensionToolBeforeAsk> | void | string | false | ExtensionToolBeforeAsk;
+  ) =>
+    | Promise<void | string | false | ExtensionToolBeforeAsk | ExtensionToolBeforeHandoff>
+    | void
+    | string
+    | false
+    | ExtensionToolBeforeAsk
+    | ExtensionToolBeforeHandoff;
   'provider:before': (
     context: ExtensionProviderBeforeHookContext,
   ) => Promise<void> | void;

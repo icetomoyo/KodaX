@@ -610,7 +610,9 @@ export {
 export {
   cleanupIncompleteToolCalls,
   validateAndFixToolHistory,
+  foldRollingSlotImages,
 } from './runtime-middleware/index.js';
+export type { RollingImageFoldResult } from './runtime-middleware/index.js';
 
 // FEATURE_215 (v0.7.49) — Generic LLM-judged stop-hook primitive.
 // Domain-neutral consult kernel shared by coding's Sidecar Verifier +

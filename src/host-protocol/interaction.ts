@@ -8,6 +8,9 @@
 import { z } from 'zod/v4';
 
 import { hostCommandParams, hostList, hostParams, hostResult, type HostMethodRegistry } from './schema.js';
+import { BlobAttachment } from './blob.js';
+import { RunLeases } from './lease.js';
+import { LocalAttachment } from './run.js';
 import { SessionRef } from './session.js';
 
 const InteractionRef = z.string().min(1).max(256);
@@ -91,6 +94,14 @@ const Permission = z.object({
   })).optional(),
 });
 
+/** Why the Run suspended for human takeover and what the person is asked to do. */
+const Handoff = z.object({
+  reason: z.string(),
+  instructions: z.string().optional(),
+  category: z.string().optional(),
+  target: z.string().optional(),
+});
+
 /**
  * `kind` selects what `request` holds and which answer is valid. A later
  * revision may add kinds; a client that does not know one leaves it unanswered.
@@ -110,6 +121,7 @@ function interaction<Asked extends z.ZodType>(permission: Asked) {
     z.object({ ...pending, kind: z.literal('question_multi'), request: Questions }),
     z.object({ ...pending, kind: z.literal('question_input'), request: TextQuestion }),
     z.object({ ...pending, kind: z.literal('permission'), request: permission }),
+    z.object({ ...pending, kind: z.literal('handoff'), request: Handoff }),
   ]);
 }
 
@@ -135,15 +147,24 @@ const Decision = z.discriminatedUnion('type', [
 ]);
 
 /**
- * The first four answer the interaction of the same kind.
+ * The first five answer the interaction of the same kind.
  *   skip    — a question goes unanswered; `non_interactive` tells the model nobody is there to ask
- *   dismiss — the person closed it: a question goes unanswered, a permission is refused
+ *   dismiss — the person closed it: a question goes unanswered, a permission is refused, a handoff is cancelled
  */
 const Response = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('question'), answer: Answer }),
   z.strictObject({ kind: z.literal('question_multi'), answers: z.record(z.string(), Answer) }),
   z.strictObject({ kind: z.literal('question_input'), text: z.string() }),
   z.strictObject({ kind: z.literal('permission'), decision: Decision }),
+  z.strictObject({
+    kind: z.literal('handoff'),
+    status: z.enum(['completed', 'cancelled', 'failed']),
+    note: z.string().max(16384).optional(),
+    /** Images uploaded to this Session with `blob.*`, delivered to the resumed Run. */
+    attachments: z.array(BlobAttachment).min(1).max(32).optional(),
+    /** Files on the Host's own machine, restricted to local connections. */
+    localAttachments: z.array(LocalAttachment).min(1).max(32).optional(),
+  }),
   z.strictObject({ kind: z.literal('skip'), reason: z.literal('non_interactive').optional() }),
   z.strictObject({ kind: z.literal('dismiss'), reason: z.string().max(4096).optional() }),
 ]);
@@ -181,7 +202,13 @@ export const INTERACTION_METHODS = {
     primitive: 'command',
     resend: 'auto',
     plane: 'data',
-    params: hostCommandParams({ interactionId: InteractionRef, response: Response }),
+    params: hostCommandParams({
+      interactionId: InteractionRef,
+      response: Response,
+      /** Leases re-supplied when a `handoff` interaction resumes a Run after a Host restart. */
+      leases: RunLeases.optional(),
+    }),
+    restricted: { 'response.localAttachments': 'local', leases: 'trusted' },
     result: hostResult({ status: z.enum(['answered', 'unanswered', 'dismissed', 'already_resolved']) }),
   },
 

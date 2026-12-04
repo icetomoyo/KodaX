@@ -935,6 +935,9 @@ export async function answerClientPlaneInteraction(
       response = { kind: 'permission', decision };
       break;
     }
+    case 'handoff':
+      // REPL UI does not render handoff cards yet; leave unanswered for attached clients.
+      return false;
   }
   // Observation cleanup is not a user cancellation or permission decision.
   if (signal?.aborted) return false;

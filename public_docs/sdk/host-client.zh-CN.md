@@ -127,7 +127,7 @@ api.registerTool({
 });
 ```
 
-- `handler` 返回模型读到的文字。
+- `handler` 返回模型读到的文字，或者 `KodaXToolResultContentItem[]` 数组（`{ type: 'text', text }` 与 `{ type: 'image', path, mediaType?, retention? }`）。带 `retention: { slot, keepLatest, evictAt?, label? }` 的图片会被 Host 自动 pin 进 Session 的 `.media` 目录并登记 `VisualObservation`；同槽位图片超过滞回高水位 `evictAt`（默认 `max(keepLatest * 2, keepLatest + 2)` 以保护 Prompt Cache，传 `evictAt: keepLatest` 则为严格滑窗）时，更早的帧在发往模型前自动折叠为带 `observationId` 的占位文本，规范历史仍完整保留原图，模型需要时可用 `visual_inspect` 回看。
 - `sideEffect` 说明工具会改变什么。Plan 模式只运行 `readonly` 工具。其他工具的调用和 KodaX 自带工具一样要经过审批。
 - `toClassifierInput` 是一行简短说明，告诉 Auto 模式的审查器这次调用做什么。不要放文件内容和密钥。
 - 和 KodaX 工具同名的工具会取代它。
@@ -322,6 +322,15 @@ Session 可以在没有用户输入时开始一轮。后台命令结束、子 Ag
 - Stop 只结束这一轮和它的前台工作。`session.background.stop` 带 `shellId` 停一条命令，不带则停这个 Session 的全部后台工作。`session.archive` 也会停掉它们。
 - 想像 REPL 那样退出前询问：握手的 `lifecycle` 说明 Host 是否比客户端活得久（`persistent`）；上面的列表说明还有什么在跑；`session.background.stop` 停掉它们。
 - `schedule.create` 接收 `prompt`，以及五段 `cron`（Host 本地时间）或 `delaySeconds`（至少 60）之一；用 `schedule.list` 和 `schedule.delete` 管理。Host 运行时才触发；停机期间错过的在启动时补一次。`schedule.create` 不会重发，因为再发一次就是第二个定时任务。
+
+### 暂停、恢复与人工接管（Handoff）
+
+Run 支持在原子工具边界安全挂起等待人工操作，既支持客户端主动接管，也支持工具或策略钩子被动求助，不强杀在途工具，且支持 Host 冷重启恢复（协议 revision 3）：
+
+- **主动接管**：调用 `run.pause({ requestId, runId, reason? })` 请求软暂停。正在执行的工具批次会先自然完成并落盘 `tool_result`，随后 Run 进入 `waiting: { kind: 'paused', since, reason? }`。人类操作完成后调用 `run.resume({ requestId, runId, note?, attachments?, localAttachments?, leases? })` 在同一个 Run 上续跑，可附带人类备注与最新截图（自动入库为 `VisualObservation`）。
+- **被动接管**：进程内工具（`api.registerTool`）可返回 `{ content, handoff: { reason, instructions?, category?, target? } }`（`StructuredToolResult`），先落盘结果再挂起并生成一条 `kind: 'handoff'` interaction；或者在 `tool:before` 钩子中返回 `{ decision: 'handoff', reason, instructions?, category?, target? }`（优先级 `block > handoff > ask > allow`），跳过执行该工具并直接挂起请人接管，交还后不会自动重放被拦截工具。
+- **响应接管**：通过 `interaction.respond` 发送 `{ kind: 'handoff', status: 'completed' | 'cancelled' | 'failed', note?, attachments?, localAttachments? }` 续跑；发送 `dismiss` 等价于 `cancelled`。Host 重启后待答 `handoff` interaction 会自动重新出现在 `interaction.list` 与会话视图中。
+- **挂起期间行为**：Run 的 `maxDurationMs` 计时暂停，`run.wait` 不提前结束，`steer` 返回 `conflict`，`run.recover` 不会自动解挂 `paused` / `handoff`，`run.stop` 可随时干净终止。远程 `user` 连接通过 `blob.*` 传 `attachments`（`BlobAttachment`），`localAttachments` 仅限本机 `owner` 连接；`service` 连接可调 `run.pause`/`run.resume`，但不能应答 `interaction.respond`。
 
 ### 读取历史
 

@@ -2,6 +2,8 @@
 
 import type { ProposedFileChange } from '../../../tools/file-change.js';
 import type { KodaXToolDefinition } from '@kodax-ai/llm';
+import { admitSlottedToolResultImages } from '../../../tools/registry.js';
+import { isStructuredToolResult, type ToolHandlerReturn } from '../../../tools/types.js';
 import type {
   RunnableTool,
   RunnerToolContext,
@@ -158,7 +160,7 @@ export function wrapCodingToolAsRunnable(
   handler: (
     input: Record<string, unknown>,
     ctx: KodaXToolExecutionContext,
-  ) => Promise<RunnerToolResult['content']>,
+  ) => Promise<ToolHandlerReturn>,
   baseCtx: KodaXToolExecutionContext,
   budget?: ManagedTaskBudgetController,
   events?: KodaXEvents,
@@ -212,7 +214,27 @@ export function wrapCodingToolAsRunnable(
       try {
         // Mirrors the direct engine's dispatch: a failed read-only tool may
         // name a same-named MCP tool (CAP-025).
-        const execute = async () => withMcpFallbackHint(definition.name, ctxForCall, await handler(input, ctxForCall));
+        let structuredMeta: Readonly<Record<string, unknown>> | undefined;
+        let structuredIsError: boolean | undefined;
+        const execute = async (): Promise<RunnerToolResult['content']> => {
+          const raw = await handler(input, ctxForCall);
+          if (isStructuredToolResult(raw)) {
+            structuredMeta = raw.metadata;
+            structuredIsError = raw.isError;
+            const unwrapped = await admitSlottedToolResultImages(
+              await withMcpFallbackHint(definition.name, ctxForCall, raw.content),
+              ctxForCall,
+            );
+            if (raw.handoff) {
+              (events?.onHandoffRequested ?? ctxForCall.onHandoffRequested)?.(raw.handoff);
+            }
+            return unwrapped;
+          }
+          return admitSlottedToolResultImages(
+            await withMcpFallbackHint(definition.name, ctxForCall, raw),
+            ctxForCall,
+          );
+        };
         // Lazy import avoids the registry -> construction -> AMA module cycle.
         const content = ctxForCall.invokeCheckedTool && toolCallId
           ? await (await import('../../../agent-runtime/tool-dispatch.js')).executeInExtensionScope(
@@ -220,15 +242,18 @@ export function wrapCodingToolAsRunnable(
             events ?? {}, execute)
           : await execute();
         recordWrittenFile(baseCtx.writtenFiles, { name: definition.name, input }, content, resolveExecutionCwd(ctxForCall));
+        const mergedMetadata = structuredMeta || outputPath || fileChange
+          ? {
+              ...(structuredMeta ?? {}),
+              ...(outputPath ? { truncated: true, capacityFallback: true, outputPath } : {}),
+              ...(fileChange ? { fileChange } : {}),
+            }
+          : undefined;
+        const isError = structuredIsError ?? isToolResultErrorContent(content);
         return {
           content,
-          ...(isToolResultErrorContent(content) ? { isError: true } : {}),
-          ...(outputPath || fileChange
-            ? { metadata: {
-                ...(outputPath ? { truncated: true, capacityFallback: true, outputPath } : {}),
-                ...(fileChange ? { fileChange } : {}),
-              } }
-            : {}),
+          ...(isError ? { isError: true } : {}),
+          ...(mergedMetadata ? { metadata: mergedMetadata } : {}),
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

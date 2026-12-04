@@ -28,17 +28,55 @@ export interface ToolProgress {
  */
 export type ToolResult = string | readonly KodaXToolResultContentItem[];
 
-/** Standard tool handler — returns a final result (text or multimodal). */
+/**
+ * Declarative human takeover request emitted by a tool result or `tool:before`
+ * policy hook (FEATURE_326). The Host settles the current atomic tool batch and
+ * suspends the Run in `waiting: { kind: 'handoff' }` until a person responds.
+ */
+export interface KodaXHandoffRequest {
+  readonly reason: string;
+  readonly instructions?: string;
+  readonly category?: string;
+  readonly target?: string;
+}
+
+/**
+ * Structured return envelope for in-process tools (e.g. `api.registerTool`)
+ * that need to attach metadata or declare a post-batch human `handoff`
+ * alongside normal text or multimodal content.
+ */
+export interface StructuredToolResult {
+  readonly content: ToolResult;
+  readonly isError?: boolean;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  readonly handoff?: KodaXHandoffRequest;
+}
+
+/** Return value accepted from local/extension tool handlers. */
+export type ToolHandlerReturn = ToolResult | StructuredToolResult;
+
+export function isStructuredToolResult(value: unknown): value is StructuredToolResult {
+  return (
+    typeof value === 'object'
+    && value !== null
+    && !Array.isArray(value)
+    && 'content' in value
+    && (typeof (value as { content?: unknown }).content === 'string'
+      || Array.isArray((value as { content?: unknown }).content))
+  );
+}
+
+/** Standard tool handler — returns a final result (text, multimodal, or structured envelope). */
 export type ToolHandlerSync = (
   input: Record<string, unknown>,
   context: KodaXToolExecutionContext,
-) => Promise<ToolResult>;
+) => Promise<ToolHandlerReturn>;
 
 /** Streaming tool handler — yields progress updates, returns final result. */
 export type ToolHandlerStreaming = (
   input: Record<string, unknown>,
   context: KodaXToolExecutionContext,
-) => AsyncGenerator<ToolProgress, ToolResult, void>;
+) => AsyncGenerator<ToolProgress, ToolHandlerReturn, void>;
 
 /** Union of both handler types. Existing tools use ToolHandlerSync; new long-running tools may use ToolHandlerStreaming. */
 export type ToolHandler = ToolHandlerSync | ToolHandlerStreaming;

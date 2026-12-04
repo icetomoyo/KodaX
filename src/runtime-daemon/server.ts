@@ -2481,6 +2481,34 @@ export async function recoverRun(
   return { runId: handle.runId, sessionId: handle.sessionId, ...(handle.turnId ? { turnId: handle.turnId } : {}) };
 }
 
+export async function resumeRun(
+  host: ProductExecutionHost,
+  client: ProductExecutionClient & Pick<RuntimeDaemonConnectionState, 'runResults'>,
+  params: Record<string, unknown>,
+): Promise<{ readonly runId: string; readonly sessionId: string; readonly turnId?: string }> {
+  const { runtime } = host;
+  if (!runtime.runs.resume) throw daemonError('method_not_found', 'Run resume is unavailable.');
+  const { principalId, subject, clientName, clientVersion, reverseBridge, runResults } = client;
+  host.clientLifecycle?.assertAdmission(principalId);
+  const runId = requireStringField(params, 'runId');
+  const status = await runtime.runs.get(runId);
+  if (!sameRequester(status.origin, { principalId, subject })) throw daemonError('permission_denied', 'Run resume requires the original principal.');
+  const execution = currentProductExecution();
+  const authorization = execution?.authorization ?? optionalRecord(params.authorization);
+  const bound = await bindTrustedRunInput({ params: { ...params, ...authorization }, profile: execution?.profile,
+    sessionId: status.sessionId, trustedRunId: runId,
+    principalId, subject, clientName, clientVersion, reverseBridge });
+  const handle = await runtime.runs.resume({
+    ...bound,
+    runId,
+    ...(typeof params.requestId === 'string' ? { requestId: params.requestId } : {}),
+    ...(typeof params.note === 'string' ? { note: params.note } : {}),
+    ...(Array.isArray(params.inputArtifacts) ? { inputArtifacts: params.inputArtifacts } : {}),
+  } as Parameters<NonNullable<typeof runtime.runs.resume>>[0]);
+  runResults.remember(handle.runId, handle.result);
+  return { runId: handle.runId, sessionId: handle.sessionId, ...(handle.turnId ? { turnId: handle.turnId } : {}) };
+}
+
 /** Sends the bridge's calls, which have protocol v2's shape, as the v1 notifications a v1 client takes. */
 function v1ReverseCalls(
   notify: RuntimeDaemonNotificationSink, bridge: () => RuntimeDaemonReverseBridge,

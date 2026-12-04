@@ -147,6 +147,7 @@ import {
   collectGuardrails,
   createAgent,
   ContextCapacityError,
+  foldRollingSlotImages,
   GenerationSuspensionError,
   readRunnerRecoveryTranscript,
   createRuntimeDeliveryPredicate,
@@ -857,7 +858,7 @@ async function runSubstrateInContext(
     liveTurnScopeRef.current.turnId,
     options.session?.inputId,
   );
-  const initialImagePreparation = prepareHistoryImages(messages);
+  const initialImagePreparation = prepareHistoryImages(foldRollingSlotImages(messages).messages);
   if (initialImagePreparation) await initialImagePreparation;
   // FEATURE_308: notes opened by earlier runs of this session were counted when those runs ended.
   const noteEarlierCalls = isNoteMemoryEnabled() ? toolUseIds(messages) : undefined;
@@ -1590,7 +1591,7 @@ async function runSubstrateInContext(
       // Hooks/session settings may switch CLI to native; admit using the actual transport.
       setImagePreparation(streamProvider.getCapabilityProfile().transport === 'native-api');
       setImagePixelCap(streamProvider.getModelDescriptor(turnState.currentModelOverride)?.imagePixelCap);
-      const preparedProviderImages = prepareHistoryImages(messages);
+      const preparedProviderImages = prepareHistoryImages(foldRollingSlotImages(messages).messages);
       if (preparedProviderImages) await preparedProviderImages;
       contextWindow = resolveContextWindow(
         compactionConfig,
@@ -1676,7 +1677,7 @@ async function runSubstrateInContext(
       );
       const API_HARD_TIMEOUT_MS = resilienceCfg.requestTimeoutMs; // Issue 084: 10-min hard timeout
       const API_IDLE_TIMEOUT_MS = resilienceCfg.streamIdleTimeoutMs; // Issue 084: 60s idle, reset on delta
-      let providerMessages = messages;
+      let providerMessages = foldRollingSlotImages(messages).messages;
       let result!: KodaXStreamResult;
       let attempt = 0;
       const unlockedDeferredTools = getUnlockedDeferredTools(ctx);
@@ -1767,12 +1768,12 @@ async function runSubstrateInContext(
         messages: providerMessages,
       });
       const currentTokens = Math.max(
-        resolveContextTokenCount(messages, contextTokenSnapshot),
+        resolveContextTokenCount(providerMessages, contextTokenSnapshot),
         requestBudgetSnapshot.usedTokens,
       );
       let compactionBudget: import('./context-budget.js').RuntimeContextBudgetSnapshot['compactionBudget'];
       const needsCompact = shouldCompact({
-        messages,
+        messages: providerMessages,
         compactionConfig,
         contextWindow,
         currentTokens,
@@ -1807,7 +1808,7 @@ async function runSubstrateInContext(
       };
       const compactionLifecycle = await runCompactionLifecycle(compactionInput);
       messages = compactionLifecycle.messages;
-      providerMessages = messages;
+      providerMessages = foldRollingSlotImages(messages).messages;
       turnState.compactConsecutiveFailures = compactionLifecycle.nextCompactConsecutiveFailures;
       turnState.compactAntiThrash = compactionLifecycle.nextCompactionAntiThrash;
       if (compactionLifecycle.contextTokenSnapshot !== undefined) {
@@ -3106,6 +3107,7 @@ async function runSubstrateInContext(
             capacityRevision, { remainingIterations: iterationLimit - iter,
               remainingContinuationIterations: absoluteIterationLimit - iterationLimit })) {
             await consumeRuntimeInterruptInput(true);
+            await consumeSideMessages();
             contextTokenSnapshot = { currentTokens: estimateTokens(messages),
               baselineEstimatedTokens: estimateTokens(messages), source: 'estimate' };
             iter -= 1;

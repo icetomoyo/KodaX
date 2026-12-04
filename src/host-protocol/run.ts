@@ -36,7 +36,7 @@ const Input = z.object({
 export const Delivery = z.enum(['immediate', 'after_turn', 'steer', 'redirect']);
 
 /** A file on the Host's own machine that the input refers to. */
-const LocalAttachment = z.strictObject({
+export const LocalAttachment = z.strictObject({
   kind: z.enum(['image', 'file', 'video']),
   path: HostPath,
   mediaType: z.string().min(1).max(128).optional(),
@@ -116,16 +116,20 @@ const RunOutcome = z.object({
 });
 
 /**
- * Why a Run in progress does not go on. The one kind so far is `context`: the
- * context has no room for the next request, so the Run goes on once the Session
- * runs on a model with more room, or after `run.recover`, which continues it with
- * the model the Session has now. A client that does not know a kind shows the
- * Run as waiting.
+ * Why a Run in progress does not go on:
+ *   context — the context has no room for the next request (`run.recover` continues it)
+ *   paused  — suspended at an atomic tool boundary by `run.pause` (`run.resume` continues it)
+ *   handoff — suspended for human takeover (`interaction.respond` with `kind: "handoff"` continues it)
+ * A client that does not know a kind shows the Run as waiting.
  */
 export const RunWaiting = z.object({
   kind: z.string(),
   /** UTC milliseconds. */
   since: z.int().optional(),
+  /** Why the Run was paused or requested human takeover. */
+  reason: z.string().optional(),
+  /** The pending `handoff` interaction id when `kind` is `"handoff"`. */
+  interactionId: z.string().optional(),
   requiredTokens: z.int().nonnegative().optional(),
   availableTokens: z.int().nonnegative().optional(),
 });
@@ -263,6 +267,45 @@ export const RUN_METHODS = {
     plane: 'data',
     params: hostCommandParams({ runId: RunRef }),
     result: Done,
+  },
+  /**
+   * Asks an active Run to suspend at the next atomic tool boundary without
+   * aborting in-flight tool work. Once suspended, the Run reports
+   * `waiting.kind = "paused"` and survives Host restarts until `run.resume` or
+   * `run.stop`.
+   */
+  'run.pause': {
+    primitive: 'command',
+    resend: 'auto',
+    plane: 'data',
+    params: hostCommandParams({
+      runId: RunRef,
+      /** Optional human-readable pause reason shown in `run.waiting.reason`. */
+      reason: z.string().max(1024).optional(),
+    }),
+    result: hostResult({ run: Run }),
+  },
+  /**
+   * Resumes a Run suspended in `waiting.kind = "paused"`, optionally appending a
+   * human note and latest image attachments into the next turn before continuing
+   * from its durable checkpoint.
+   */
+  'run.resume': {
+    primitive: 'command',
+    resend: 'auto',
+    plane: 'data',
+    params: hostCommandParams({
+      runId: RunRef,
+      /** Optional note describing what the person did before handing control back. */
+      note: z.string().max(16_384).optional(),
+      /** Latest images uploaded with `blob.*`. */
+      attachments: z.array(BlobAttachment).min(1).max(8).optional(),
+      /** Latest files on the Host's own machine. Only owner may send it. */
+      localAttachments: z.array(LocalAttachment).min(1).max(8).optional(),
+      leases: RunLeases.optional(),
+    }),
+    restricted: { localAttachments: 'local', leases: 'trusted' },
+    result: hostResult({ run: Run }),
   },
   /**
    * Runs one tool a person named, without asking the model. The tool passes

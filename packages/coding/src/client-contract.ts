@@ -824,9 +824,11 @@ export interface ClientSessionWake {
  * with the model the Session has now.
  */
 export interface ClientRunWaiting {
-  readonly kind: 'context';
+  readonly kind: 'context' | 'paused' | 'handoff';
   /** ISO time the Run began to wait. */
   readonly since: string;
+  readonly reason?: string;
+  readonly interactionId?: string;
   readonly requiredTokens?: number;
   readonly availableTokens?: number;
 }
@@ -1233,6 +1235,13 @@ export interface ClientPermissionInteractionOptions {
   }[];
 }
 
+export interface ClientHandoffInteractionOptions {
+  readonly reason: string;
+  readonly instructions?: string;
+  readonly category?: string;
+  readonly target?: string;
+}
+
 /**
  * One pending answer the Host is waiting for. `kind` selects both the typed
  * payload and the typed response this request accepts.
@@ -1241,7 +1250,8 @@ export type ClientInteraction =
   | ClientInteractionBase & { readonly kind: 'question'; readonly options: AskUserQuestionOptions; readonly expiresAt?: string }
   | ClientInteractionBase & { readonly kind: 'question_multi'; readonly options: AskUserMultiOptions; readonly expiresAt?: string }
   | ClientInteractionBase & { readonly kind: 'question_input'; readonly options: { readonly question: string; readonly default?: string }; readonly expiresAt?: string }
-  | ClientInteractionBase & { readonly kind: 'permission'; readonly options: ClientPermissionInteractionOptions; readonly expiresAt?: string };
+  | ClientInteractionBase & { readonly kind: 'permission'; readonly options: ClientPermissionInteractionOptions; readonly expiresAt?: string }
+  | ClientInteractionBase & { readonly kind: 'handoff'; readonly options: ClientHandoffInteractionOptions; readonly expiresAt?: string };
 
 interface ClientInteractionBase {
   readonly requestId: string;
@@ -1256,6 +1266,12 @@ export type ClientInteractionResponse =
   | { readonly kind: 'question_multi'; readonly answers: Readonly<Record<string, AskUserAnswer>> }
   | { readonly kind: 'question_input'; readonly text: string }
   | { readonly kind: 'permission'; readonly decision: ClientPermissionDecision }
+  | {
+    readonly kind: 'handoff';
+    readonly status: 'completed' | 'cancelled' | 'failed';
+    readonly note?: string;
+    readonly inputArtifacts?: readonly KodaXInputArtifact[];
+  }
   | { readonly kind: 'skip'; readonly reason?: 'non_interactive' }
   /** Legacy question-dialog dismissal: treated as skip. Permission cancellation remains a rejection. */
   | { readonly kind: 'cancel'; readonly reason?: string };

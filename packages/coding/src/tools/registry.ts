@@ -1,16 +1,25 @@
-import type { KodaXToolDefinition } from '@kodax-ai/llm';
+import { readFile } from 'node:fs/promises';
+import {
+  prepareValidatedImageBlock,
+  validateImageBytesInRun,
+  type KodaXToolDefinition,
+  type KodaXToolResultContentItem,
+  type KodaXToolResultImageItem,
+} from '@kodax-ai/llm';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { withManagedChildProcessConfigHome } from '@kodax-ai/agent';
+import { emitKodaXDiagnostic, withManagedChildProcessConfigHome } from '@kodax-ai/agent';
 import type { KodaXToolExecutionContext, KodaXWorkMode } from '../types.js';
-import type {
-  LocalToolDefinition,
-  RegisteredToolDefinition,
-  ToolSideEffect,
-  ToolDefinitionSource,
-  ToolHandler,
-  ToolResult,
-  ToolRegistry,
-  ToolRegistrationOptions,
+import {
+  isStructuredToolResult,
+  type LocalToolDefinition,
+  type RegisteredToolDefinition,
+  type ToolSideEffect,
+  type ToolDefinitionSource,
+  type ToolHandler,
+  type ToolHandlerReturn,
+  type ToolResult,
+  type ToolRegistry,
+  type ToolRegistrationOptions,
 } from './types.js';
 import { BUILTIN_TOOL_DEFINITIONS } from './tool-definitions.js';
 import { safeFallbackToClassifierInput } from './classifier-projection.js';
@@ -525,9 +534,9 @@ function isAsyncGenerator(value: unknown): value is AsyncGenerator<unknown, unkn
  * We must use manual .next() iteration to capture `{ done: true, value }`.
  */
 async function consumeToolGenerator(
-  gen: AsyncGenerator<import('./types.js').ToolProgress, ToolResult, void>,
+  gen: AsyncGenerator<import('./types.js').ToolProgress, ToolHandlerReturn, void>,
   onProgress?: (message: string) => void,
-): Promise<ToolResult> {
+): Promise<ToolHandlerReturn> {
   let step = await gen.next();
   while (!step.done) {
     const progress = step.value;
@@ -569,15 +578,24 @@ async function executeScopedTool(
     const result = definition.handler(input, ctx);
 
     // Streaming tool (async generator): consume yields as progress, return final value
+    let rawOutput: ToolHandlerReturn;
     if (isAsyncGenerator(result)) {
-      return await consumeToolGenerator(
-        result as AsyncGenerator<import('./types.js').ToolProgress, ToolResult, void>,
+      rawOutput = await consumeToolGenerator(
+        result as AsyncGenerator<import('./types.js').ToolProgress, ToolHandlerReturn, void>,
         ctx.reportToolProgress,
       );
+    } else {
+      // Standard tool (Promise<ToolHandlerReturn>): await as before
+      rawOutput = await (result as Promise<ToolHandlerReturn>);
     }
-
-    // Standard tool (Promise<ToolResult>): await as before
-    return await (result as Promise<ToolResult>);
+    if (isStructuredToolResult(rawOutput)) {
+      const admitted = await admitSlottedToolResultImages(rawOutput.content, ctx);
+      if (rawOutput.handoff) {
+        ctx.onHandoffRequested?.(rawOutput.handoff);
+      }
+      return admitted;
+    }
+    return await admitSlottedToolResultImages(rawOutput, ctx);
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'text_mutation_policy_denied') {
       return `[Blocked] ${JSON.stringify({ ...error, message: error.message, retryable: false })}`;
@@ -594,4 +612,72 @@ async function executeScopedTool(
     }
     return `[Tool Error] ${name}: ${errorMsg}`;
   }
+}
+
+/**
+ * FEATURE_325 R2: auto-pin external-path images carrying `retention.slot` into
+ * the Session's `.media` store and stamp `observationId`, so temporary capture
+ * files can be cleaned up safely and folded historical frames remain inspectable
+ * via `visual_inspect`. Images already owned by `.media` skip duplicate pinning.
+ */
+export async function admitSlottedToolResultImages(
+  output: ToolResult,
+  ctx: KodaXToolExecutionContext,
+): Promise<ToolResult> {
+  if (!Array.isArray(output)) return output;
+  const owner = ctx.visualObservationOwner;
+  const admit = ctx.admitVisualObservation;
+  if (!owner || !admit) return output;
+
+  let changed = false;
+  let imageOrdinal = ctx.visualSource?.imageOrdinal ?? 0;
+  const next: KodaXToolResultContentItem[] = [];
+
+  for (const item of output) {
+    if (item.type !== 'image') {
+      next.push(item);
+      continue;
+    }
+    const slot = item.retention?.slot?.trim();
+    if (!slot || owner.expectedImageHash?.(item.path) !== undefined) {
+      next.push(item);
+      continue;
+    }
+    try {
+      const bytes = await readFile(item.path);
+      const validation = await validateImageBytesInRun(bytes);
+      if (validation.status === 'invalid') {
+        next.push(item);
+        continue;
+      }
+      const accepted = await admit(bytes, {
+        validation,
+        sourceKey: slot,
+        mediaType: item.mediaType ?? validation.mediaType ?? 'image/png',
+        signal: ctx.abortSignal,
+        source: { ...ctx.visualSource, imageOrdinal },
+      });
+      imageOrdinal += 1;
+      const admittedImage: KodaXToolResultImageItem = {
+        type: 'image',
+        path: owner.imagePath(accepted.observation),
+        mediaType: accepted.observation.mediaType,
+        retention: item.retention,
+        observationId: accepted.observation.observationId,
+      };
+      prepareValidatedImageBlock(admittedImage, bytes, validation);
+      next.push(admittedImage);
+      changed = true;
+    } catch (error) {
+      emitKodaXDiagnostic({
+        source: 'coding:rolling-image-retention',
+        level: 'warn',
+        message: 'Failed to auto-pin slotted tool image; retaining original item path.',
+        detail: { slot, reason: error instanceof Error ? error.message : String(error) },
+      });
+      next.push(item);
+    }
+  }
+
+  return changed ? next : output;
 }

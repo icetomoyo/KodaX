@@ -8,11 +8,13 @@ import type {
   AskUserQuestionOptions,
 } from '@kodax-ai/agent';
 import type {
+  ClientHandoffInteractionOptions,
   ClientInteraction,
   ClientInteractionResponse,
   ClientInteractionResult,
   ClientPermissionDecision,
 } from '@kodax-ai/coding/client-contract';
+import type { KodaXInputArtifact } from '@kodax-ai/agent/media';
 import type {
   RuntimeInteractionService,
   RuntimePermissionDecision,
@@ -22,10 +24,33 @@ import type {
   RuntimeUserInputService,
 } from './sdk-runtime.js';
 
+export interface RuntimeHandoffRequest {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly createdAt: string;
+  readonly expiresAt?: string;
+  readonly options: ClientHandoffInteractionOptions;
+}
+
+export interface RuntimeHandoffService {
+  listPending(filter?: { readonly sessionId?: string }): Promise<readonly RuntimeHandoffRequest[]>;
+  respond(
+    requestId: string,
+    response: {
+      readonly status: 'completed' | 'cancelled' | 'failed';
+      readonly note?: string;
+      readonly inputArtifacts?: readonly KodaXInputArtifact[];
+      readonly dismissed?: boolean;
+    },
+  ): Promise<ClientInteractionResult>;
+}
+
 /** Only the registry operations the Interaction surface needs. */
 export interface ClientInteractionRegistries {
   readonly userInputs: Pick<RuntimeUserInputService, 'listPending' | 'respond' | 'dismiss'>;
   readonly permissions: Pick<RuntimePermissionService, 'listPending' | 'respond'>;
+  readonly handoffs?: RuntimeHandoffService;
 }
 
 function invalidClientInteractionInput(
@@ -38,13 +63,15 @@ export async function listClientInteractions(
   registries: ClientInteractionRegistries,
   filter?: { readonly sessionId?: string },
 ): Promise<readonly ClientInteraction[]> {
-  const [questions, permissions] = await Promise.all([
+  const [questions, permissions, handoffs] = await Promise.all([
     registries.userInputs.listPending(filter),
     registries.permissions.listPending(filter),
+    registries.handoffs?.listPending(filter) ?? Promise.resolve([]),
   ]);
   return [
     ...questions.map(toQuestionInteraction),
     ...permissions.map(toPermissionInteraction),
+    ...handoffs.map(toHandoffInteraction),
   ];
 }
 
@@ -115,30 +142,51 @@ export async function respondToClientInteraction(
   }
   const pendingPermission = (await registries.permissions.listPending())
     .find((request) => request.id === requestId);
-  if (pendingPermission === undefined) {
+  if (pendingPermission !== undefined) {
+    if (response.kind === 'cancel') {
+      const cancelled = await registries.permissions.respond(requestId, {
+        type: 'reject',
+        reason: response.reason ?? 'Cancelled by user.',
+      });
+      return cancelled
+        ? { requestId, accepted: true, status: 'dismissed' }
+        : { requestId, accepted: false, status: 'already_resolved' };
+    }
+    if (response.kind !== 'permission') {
+      throw invalidClientInteractionInput(
+        `Response kind '${response.kind}' does not match pending permission request '${pendingPermission.toolName}'.`,
+      );
+    }
+    const accepted = await registries.permissions.respond(
+      requestId,
+      toRuntimePermissionDecision(response.decision),
+    );
+    return accepted
+      ? { requestId, accepted: true, status: 'answered' }
+      : { requestId, accepted: false, status: 'already_resolved' };
+  }
+  const pendingHandoff = (await registries.handoffs?.listPending() ?? [])
+    .find((request) => request.id === requestId);
+  if (pendingHandoff === undefined) {
     return { requestId, accepted: false, status: 'already_resolved' };
   }
   if (response.kind === 'cancel') {
-    const cancelled = await registries.permissions.respond(requestId, {
-      type: 'reject',
-      reason: response.reason ?? 'Cancelled by user.',
+    return registries.handoffs!.respond(requestId, {
+      status: 'cancelled',
+      ...(response.reason !== undefined ? { note: response.reason } : {}),
+      dismissed: true,
     });
-    return cancelled
-      ? { requestId, accepted: true, status: 'dismissed' }
-      : { requestId, accepted: false, status: 'already_resolved' };
   }
-  if (response.kind !== 'permission') {
+  if (response.kind !== 'handoff') {
     throw invalidClientInteractionInput(
-      `Response kind '${response.kind}' does not match pending permission request '${pendingPermission.toolName}'.`,
+      `Response kind '${response.kind}' does not match pending handoff request '${pendingHandoff.options.reason}'.`,
     );
   }
-  const accepted = await registries.permissions.respond(
-    requestId,
-    toRuntimePermissionDecision(response.decision),
-  );
-  return accepted
-    ? { requestId, accepted: true, status: 'answered' }
-    : { requestId, accepted: false, status: 'already_resolved' };
+  return registries.handoffs!.respond(requestId, {
+    status: response.status,
+    ...(response.note !== undefined ? { note: response.note } : {}),
+    ...(response.inputArtifacts !== undefined ? { inputArtifacts: response.inputArtifacts } : {}),
+  });
 }
 
 function toQuestionInteraction(request: RuntimeUserInputRequest): ClientInteraction {
@@ -187,6 +235,18 @@ function toPermissionInteraction(request: RuntimePermissionRequest): ClientInter
   };
 }
 
+function toHandoffInteraction(request: RuntimeHandoffRequest): ClientInteraction {
+  return {
+    requestId: request.id,
+    sessionId: request.sessionId,
+    runId: request.runId,
+    createdAt: request.createdAt,
+    ...(request.expiresAt !== undefined ? { expiresAt: request.expiresAt } : {}),
+    kind: 'handoff',
+    options: request.options,
+  };
+}
+
 function toRuntimePermissionDecision(
   decision: ClientPermissionDecision,
 ): RuntimePermissionDecision {
@@ -223,7 +283,7 @@ function toRuntimePermissionDecision(
 export function toRuntimeUserInputRequest(
   interaction: ClientInteraction,
 ): RuntimeUserInputRequest | null {
-  if (interaction.kind === 'permission') return null;
+  if (interaction.kind === 'permission' || interaction.kind === 'handoff') return null;
   const base = {
     id: interaction.requestId,
     // Synthetic: the interaction path carries no revision; the registry never

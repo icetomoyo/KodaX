@@ -5980,6 +5980,48 @@ describe('background work and schedules of a Session', () => {
     expect(await user.request('session.background.stop', stop)).toEqual({ stopped: 0 });
     expect(await user.request('session.background.stop', stop)).toEqual({ stopped: 0 });
   });
+
+  it('pauses and resumes a Run at an atomic tool boundary, each safe to repeat', async () => {
+    let modelCalls = 0;
+    const host = await makeModelHost((messages) => {
+      modelCalls += 1;
+      if (modelCalls === 1) {
+        return {
+          textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use',
+          toolBlocks: [{ type: 'tool_use', id: 'call-read-1', name: 'read', input: { path: 'notes.txt' } }],
+        };
+      }
+      return {
+        textBlocks: [{ type: 'text', text: JSON.stringify(messages).includes('Back from break') ? 'Resumed ok.' : 'Missing note.' }],
+        thinkingBlocks: [], toolBlocks: [],
+      };
+    });
+    const hold = host.hold();
+    const user = await connect('user', await host.start(), host.workspace);
+    await writeFile(path.join(host.workspaceRoot, 'app', 'notes.txt'), 'Notes for pause test.');
+    const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    const { input } = await user.request('input.submit', { requestId: 'input-1', sessionId: session.id, text: 'Read notes.' }) as InputAnswer;
+    const runId = input.runId!;
+
+    // Repeat run.pause unchanged while the first turn is in flight.
+    const pauseParams = { requestId: 'pause-1', runId, reason: 'Human takeover' };
+    await user.request('run.pause', pauseParams);
+    await user.request('run.pause', pauseParams);
+    hold.release();
+
+    await vi.waitFor(async () => {
+      const { run } = await user.request('run.get', { runId }) as RunAnswer;
+      expect(run.waiting?.kind).toBe('paused');
+    }, { timeout: 10_000 });
+
+    // Repeat run.resume unchanged once paused.
+    const resumeParams = { requestId: 'resume-1', runId, note: 'Back from break' };
+    await user.request('run.resume', resumeParams);
+    await user.request('run.resume', resumeParams);
+
+    const { run: finished } = await user.request('run.wait', { runId }) as RunAnswer;
+    expect(finished.outcome).toMatchObject({ status: 'completed', finalText: 'Resumed ok.' });
+  }, 30_000);
 });
 
 // Runs after every test above, which send through `connect`. Each test checks what its resend answers.

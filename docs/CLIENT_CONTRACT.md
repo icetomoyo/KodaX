@@ -284,6 +284,14 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
 - 归档：`session.archive` 先停掉这个 Session 的全部后台工作，归档后的 Session 不会再开一轮。
 - 退出：有后台工作时 REPL 的 `/exit` 列出它们并询问。daemon Host（握手 `lifecycle: 'persistent'`）可选“留在 Host 里继续跑并退出”“停掉并退出”“不退出”；REPL 自带的 Host 随它结束，只有后两项。daemon Host 后台命令在跑时不会空闲退出。其他客户端用握手 `lifecycle`、上面两个列表和 `session.background.stop` 就能做同样的询问。
 
+### 单次 Run 暂停/恢复与人工接管（FEATURE_326，ADR-098，协议 revision 3）
+
+- **挂起投影（`Run.waiting`）**：除既有 `kind: 'context'` 外，新增 `kind: 'paused'`（主动暂停，附可选 `reason`）与 `kind: 'handoff'`（被动人工接管，附 `reason` 与 `interactionId`）。挂起期间 `run.wait` 不提前结算，`maxDurationMs` 计时暂停，`input.submit({ delivery: 'steer' })` 返回 `conflict`，`run.recover` 与客户端自动重连恢复不自动解挂 `paused` / `handoff`。
+- **主动接管**：`run.pause({ requestId, runId, reason? })` 在原子工具边界软暂停（不触发 `abortSignal`，当前工具批次落盘后再进入 `waiting.kind = 'paused'`）；`run.resume({ requestId, runId, note?, attachments?, localAttachments?, leases? })` 注入可选人类备注与视觉帧（自动入库为 `VisualObservation`）并在同一 Run 上续跑。
+- **被动接管（`kind: 'handoff'`）**：工具返回 `StructuredToolResult.handoff`（先落盘 `tool_result` 再挂起）或 `tool:before` 返回 `{ decision: 'handoff', reason, instructions?, category?, target? }`（优先级 `block > handoff > ask > allow`，被拦截工具不执行也不在接管后重放）时，Host 生成标准 `kind: 'handoff'` interaction。用户通过 `interaction.respond({ kind: 'handoff', status: 'completed' | 'cancelled' | 'failed', note?, attachments?, localAttachments? })` 续跑；`dismiss` 等价于 `status: 'cancelled'`。
+- **冷重启与角色矩阵**：Host 重启时保留 `paused` / `handoff` 的 generation checkpoint，不标记为 `interrupted`，并自动重新水合待答 `handoff` interaction。`localAttachments` 仅限 `local`（`owner`）连接；远程 `user` 经 `blob.*` 传 `attachments`（`BlobAttachment`）；`service` 角色可调用 `run.pause`/`run.resume`，但仍被拒绝调用 `interaction.respond`。
+- **挂起态取消**：`run.stop` / `session.cancel` 立即清除挂起态与待答 `handoff` interaction，正常结算终态。
+
 ## 身份、状态与事实权威
 
 普通提问由 Host 默认无限等待，允许用户明确跳过，不设置 `required` 作答约束。

@@ -29,6 +29,11 @@ export {
 } from './history-cleanup.js';
 
 export {
+  foldRollingSlotImages,
+  type RollingImageFoldResult,
+} from './rolling-image-retention.js';
+
+export {
   editDistance,
   findFuzzyToolMatch,
   invokeLlmJudge,

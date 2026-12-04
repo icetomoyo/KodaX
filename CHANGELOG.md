@@ -90,6 +90,25 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Rolling visual slot retention for multimodal tool results (`FEATURE_325`,
+  ADR-098). `KodaXToolResultImageItem` now accepts optional
+  `retention: { slot, keepLatest, evictAt?, label? }` and `observationId`.
+  In-process tools returning slotted external-path images are auto-pinned into
+  Session `.media/` as `VisualObservation` records; pre-request projection
+  (`foldRollingSlotImages`) folds older frames per slot using a cache-friendly
+  hysteresis high-water mark by default (`evictAt: keepLatest` for strict
+  sliding window) while preserving canonical Session history and `visual_inspect`
+  lookback.
+- Run-level pause/resume and first-class `handoff` interactions (`FEATURE_326`,
+  ADR-098, protocol v2 revision 3). Added `run.pause` and `run.resume` for
+  active human takeover at atomic tool boundaries, plus `kind: 'handoff'` on
+  `interaction.list` / `interaction.respond` triggered by either
+  `StructuredToolResult.handoff` or `tool:before` returning
+  `{ decision: 'handoff', ... }` (precedence `block > handoff > ask > allow`,
+  zero replay). Suspended Runs pause `maxDurationMs` countdown, survive Host
+  cold restarts with rehydrated `handoff` interactions, and accept human notes
+  plus `attachments` (`BlobAttachment`) / `localAttachments` (local `owner`
+  only).
 - Goals for work outside the Session. Extension hook `goal:before-continue`
   ends a Run instead of letting an `active` goal continue it, as while work
   the model handed to other Sessions is open; the goal goes on in the next

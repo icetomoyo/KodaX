@@ -642,6 +642,8 @@ export interface KodaXEvents {
   /** Host shutdown wakes pure waits, then checkpoints before the next generation. */
   registerGenerationWait?: (wake: () => void) => () => void;
   isGenerationSuspensionRequested?: () => boolean;
+  /** Declarative human takeover requested by a tool result or `tool:before` policy hook (FEATURE_326). */
+  onHandoffRequested?: (request: import('./tools/types.js').KodaXHandoffRequest) => void;
   /** Canonical, post-commit compaction fact. Legacy callbacks are projections. */
   onContextCompactionFinished?: (
     event: KodaXContextCompactionFinishedEvent,
@@ -2718,6 +2720,8 @@ export interface KodaXToolExecutionContext {
   /** Trusted Runtime home for managed process registration; never model supplied. */
   configHome?: string;
   runtimeRunId?: string;
+  /** Declarative human takeover sink forwarded from KodaXEvents (FEATURE_326). */
+  onHandoffRequested?: (request: import('./tools/types.js').KodaXHandoffRequest) => void;
   extensionExecution?: ExtensionExecutionScope;
   /** Host callback re-entering the complete tool/guardrail dispatch route. */
   invokeCheckedTool?: (name: string, input: Record<string, unknown>, caller?: import('@kodax-ai/agent').RunnerToolContext) => Promise<ExtensionToolResult>;
