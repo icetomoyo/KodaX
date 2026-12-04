@@ -55,7 +55,18 @@ import {
 } from "./components/PromptFooter.js";
 import { PromptHelpMenu } from "./components/PromptHelpMenu.js";
 import { PromptSuggestionsSurface } from "./components/PromptSuggestionsSurface.js";
-import { DialogSurface } from "./components/DialogSurface.js";
+import { DialogSurface, type DialogSurfaceInputState } from "./components/DialogSurface.js";
+import {
+  buildConfirmCardModel,
+  buildMultiQuestionCardModel,
+  buildSingleQuestionCardModel,
+  createInteractionCardState,
+  measureInteractionCardRows,
+  reduceInteractionCardKey,
+  type InteractionCardModel,
+  type InteractionCardOutcome,
+  type InteractionCardState,
+} from "./components/interaction-card-model.js";
 import { ClipboardToastSurface } from "./components/ClipboardToastSurface.js";
 import { QueuedCommandsSurface } from "./components/QueuedCommandsSurface.js";
 import { NotificationsSurface } from "./components/NotificationsSurface.js";
@@ -202,11 +213,8 @@ import {
   estimateTokens,
   bootstrapTeamMode,
   setActiveUserInteraction,
-  ASK_USER_BACK_SIGNAL,
-  ASK_USER_CUSTOM_INPUT_SIGNAL,
   getAgentConfigPath,
   type AskUserAnswer,
-  type AskUserSelectionAnswer,
   type TeamModeHandle,
   type WorkflowProcessEvent,
 } from "@kodax-ai/agent";
@@ -235,7 +243,6 @@ import {
   type StandaloneExecPolicyOptions,
 } from "../permission/standalone-shell-boundary.js";
 import {
-  RUNTIME_PERMISSION_PENDING_NOTICE,
   toReplRuntimeAutoModeSettings,
   type ReplRuntimeAutoModeControl,
   type ReplRuntimeAutoModeSettings,
@@ -520,7 +527,6 @@ import {
 import { resolveTranscriptDragEdgeScrollDirection } from "../tui/core/scroll.js";
 import { getRendererInstance } from "../tui/core/root.js";
 import {
-  appendCustomInputOption,
   getAskUserDialogTitle,
   toSelectOptions,
   type SelectOption,
@@ -533,6 +539,7 @@ import {
   buildHintKeys,
   buildRunMeter,
   tildePath,
+  type HintInteractionMode,
 } from "./view-models/shell-chrome.js";
 import {
   buildPromptActivityViewModel,
@@ -3450,40 +3457,20 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     }
   }, [submitCounter, shouldReserveSuggestionsSpace]);
 
-  // Confirmation dialog state.
-  const [confirmRequest, setConfirmRequest] = useState<{
-    tool: string;
-    input: Record<string, unknown>;
-    prompt: string;
-    runtimeGrantSuggestions?: readonly ReplRuntimePermissionGrantSuggestion[];
+  // Unified interaction card state (FEATURE_324 U08): questions, multi-question
+  // tabs + Submit, permissions, exit_plan_mode, and AMA work-budget extensions.
+  const [interactionCard, setInteractionCard] = useState<{
+    model: InteractionCardModel;
+    state: InteractionCardState;
+    onConfirmSettle?: (result: ConfirmResult) => void;
   } | null>(null);
-  const confirmResolveRef = useRef<((result: ConfirmResult) => void) | null>(null);
+  const interactionCardRef = useRef(interactionCard);
+  interactionCardRef.current = interactionCard;
+  const interactionCardResolveRef = useRef<((outcome: InteractionCardOutcome) => void) | null>(null);
   const confirmationDialogQueueRef = useRef(createConfirmationDialogQueue());
-  const [uiRequest, setUiRequest] = useState<
-    | {
-      kind: "select";
-      title: string;
-      options: SelectOption[];
-      buffer: string;
-      error?: string;
-      focusedIndex: number;
-      selectedIndices: number[];
-      multiSelect?: boolean;
-      // FEATURE_222 — multi-select count bounds (host-enforced on confirm).
-      minSelections?: number;
-      maxSelections?: number;
-    }
-    | {
-      kind: "input";
-      prompt: string;
-      defaultValue?: string;
-      secret?: boolean;
-      buffer: string;
-      error?: string;
-    }
-    | null
-  >(null);
-  const uiResolveRef = useRef<((value: string | string[] | undefined) => void) | null>(null);
+  // Free-text / secret input card state (askUserInput, API key prompts, etc.).
+  const [uiRequest, setUiRequest] = useState<DialogSurfaceInputState | null>(null);
+  const uiResolveRef = useRef<((value: string | undefined) => void) | null>(null);
   // Fix: keep a synchronously-updated ref so the useKeypress handler always
   // reads the latest uiRequest (the registered handler captures a stale closure).
   const uiRequestRef = useRef(uiRequest);
@@ -3519,31 +3506,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     };
   }, [context.messages, context.contextTokenSnapshot, effectiveCompactionInfo, liveTokenCount, options.clientPlane, clientView?.contextBudget]);
 
-  const confirmInstruction = useMemo(() => {
-    if (!confirmRequest) return undefined;
-    const runtimeKinds = new Set(
-      confirmRequest.runtimeGrantSuggestions?.map((suggestion) => suggestion.kind) ?? [],
-    );
-    if (runtimeKinds.has('persistent')) return t("confirm.instruction.runtime_persistent");
-    if (runtimeKinds.has('session')) return t("confirm.instruction.runtime_session");
-    if (confirmRequest.runtimeGrantSuggestions !== undefined) {
-      return t("confirm.instruction.basic");
-    }
-    const isProtectedPath = !!confirmRequest.input._alwaysConfirm;
-    const canAlways = currentConfig.permissionMode === "accept-edits" && !isProtectedPath;
-
-    if (isProtectedPath) {
-      return t("confirm.instruction.protected");
-    }
-    if (canAlways) {
-      return t("confirm.instruction.always");
-    }
-    return t("confirm.instruction.basic");
-  }, [confirmRequest, currentConfig.permissionMode]);
-
   const isHistorySearchActive = transcriptDisplayState.searchMode === "history";
   const isTranscriptMode = transcriptDisplayState.surface === "transcript";
-  const isAwaitingUserInteraction = !!confirmRequest || !!uiRequest || isHistorySearchActive;
+  const hasInteractionSurface = Boolean(interactionCard || uiRequest);
+  const isAwaitingUserInteraction = hasInteractionSurface || isHistorySearchActive;
   // FEATURE_060 Track 3 (v0.7.30): replaced `Number.POSITIVE_INFINITY` with
   // `TRANSCRIPT_HARD_LINE_CAP` (100K lines, ~10MB of materialized rows) so
   // pathological show-all sessions can't reintroduce unbounded retained
@@ -4574,9 +4540,20 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const compactionNoteText = useMemo(() => buildCompactionNote(shellStatus), [shellStatus]);
   const composerLabel = useMemo(() => buildComposerLabel(shellStatus), [shellStatus]);
   const runMeterText = useMemo(() => buildRunMeter(shellStatus), [shellStatus]);
+  const hintInteractionMode: HintInteractionMode | undefined = interactionCard
+    ? interactionCard.state.editingCustom
+      ? "editing"
+      : interactionCard.model.mode === "confirm"
+        ? "confirm"
+        : interactionCard.model.showSubmitTab
+          ? (interactionCard.state.activeTab === interactionCard.model.questions.length ? "submit" : "question_multi")
+          : "question"
+    : uiRequest
+      ? "input"
+      : undefined;
   const hintKeys = useMemo(
-    () => buildHintKeys({ running: isLoading, binding: resolveShortcutBindingLabel }),
-    [isLoading],
+    () => buildHintKeys({ running: isLoading, binding: resolveShortcutBindingLabel, interaction: hintInteractionMode }),
+    [isLoading, hintInteractionMode],
   );
   const helpSections = useMemo(
     () => buildHelpMenuSections({
@@ -4586,17 +4563,30 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     }),
     [currentConfig.provider, currentConfig.model, context.sessionId],
   );
-  // The welcome screen stays bare; the chrome appears with the first turn.
-  const shellChromeVisible = effectivePromptDisplayItems.length > 0 || isLoading;
+  // The welcome screen stays bare; the chrome appears with the first turn or an active card.
+  const shellChromeVisible = effectivePromptDisplayItems.length > 0 || isLoading || hasInteractionSurface;
   // Only the renderer viewport shell has a top slot; elsewhere the count joins the key line.
   const showTopBar = useRendererViewportShell && fullscreenPolicy.enabled && shellChromeVisible;
   const shellStatusRows = isTranscriptMode
     ? 0
     : (shellChromeVisible ? 1 : 0) + (compactionNoteText ? 1 : 0);
 
-  const promptWaitingReason = confirmRequest
-    ? "confirm"
-    : uiRequest?.kind;
+  const promptWaitingReason = interactionCard
+    ? interactionCard.model.mode === "confirm"
+      ? "confirm"
+      : "select"
+    : uiRequest
+      ? "input"
+      : undefined;
+  const interactionWaitingText = interactionCard
+    ? interactionCard.model.mode === "confirm"
+      ? "Waiting for approval…"
+      : interactionCard.model.questions.length > 1
+        ? `Waiting for ${interactionCard.model.questions.length} answers…`
+        : "Waiting for your answer…"
+    : uiRequest
+      ? "Waiting for your input…"
+      : undefined;
   const hostStreamingActivity = hostActiveRunId && sessionView?.activity?.runId === hostActiveRunId
     ? sessionView.activity.streaming : undefined;
   const promptActivityViewModel = useMemo(
@@ -4610,6 +4600,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       workflowBuilderMessage: workflowBuilderMessage ?? undefined,
       backgroundWorkflowMessage: workflowActivityText,
       });
+      if (activity?.kind === "waiting" && interactionWaitingText) {
+        return { ...activity, text: interactionWaitingText };
+      }
       if (activity?.kind !== 'busy' || !hostActiveRunId || isLivePaused || workflowBuilderMessage) return activity;
       const step = hostActivityStep({
         compacting: sessionView?.activity?.compacting,
@@ -4634,6 +4627,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       isTranscriptMode,
       managedTaskStatus?.phase,
       promptWaitingReason,
+      interactionWaitingText,
       surfaceIsLoading,
       workflowBuilderMessage,
       workflowActivityText,
@@ -4837,32 +4831,17 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       showHelp: footerBudgetShowHelp,
       helpSections,
       statusRows: shellStatusRows,
-      confirmPrompt: confirmRequest?.prompt,
-      confirmInstruction,
+      interactionCardRows: isTranscriptMode
+        ? 0
+        : interactionCard
+          ? measureInteractionCardRows(interactionCard.model, interactionCard.state)
+          : uiRequest
+            ? (6 + (uiRequest.defaultValue !== undefined && !uiRequest.secret ? 1 : 0) + (uiRequest.error ? 2 : 0))
+            : 0,
       dialogMode: "inline",
       reviewHint: fullscreenPolicy.enabled && transcriptOwnsViewport
         ? undefined
         : transcriptChrome.browseHintText,
-      uiRequest: uiRequest
-        ? uiRequest.kind === "select"
-          ? {
-              kind: "select" as const,
-              title: uiRequest.title,
-              options: uiRequest.options.map((option) => ({
-                label: option.label,
-                description: option.description,
-              })),
-              buffer: uiRequest.buffer,
-              error: uiRequest.error,
-            }
-          : {
-              kind: "input" as const,
-              prompt: uiRequest.prompt,
-              defaultValue: uiRequest.secret ? undefined : uiRequest.defaultValue,
-              buffer: uiRequest.secret && uiRequest.buffer ? '••••' : uiRequest.buffer,
-              error: uiRequest.error,
-            }
-        : null,
     }),
     [
       budgetedTerminalRows,
@@ -4886,8 +4865,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       footerBudgetShowHelp,
       helpSections,
       shellStatusRows,
-      confirmRequest,
-      confirmInstruction,
+      interactionCard,
       fullscreenPolicy.enabled,
       transcriptChrome.browseHintText,
       transcriptOwnsViewport,
@@ -5535,7 +5513,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   ]);
 
   const openHistorySearchSurface = useCallback(() => {
-    if (!isTranscriptMode || !currentSurfaceItems.length || confirmRequest || uiRequest) {
+    if (!isTranscriptMode || !currentSurfaceItems.length || interactionCard || uiRequest) {
       return;
     }
     setShowAllInTranscript(true);
@@ -5562,7 +5540,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     setHistorySearchSelectedIndex(0);
     void loadCompleteTranscriptSnapshot();
   }, [
-    confirmRequest,
+    interactionCard,
     loadCompleteTranscriptSnapshot,
     currentSurfaceItems,
     expandedTranscriptItemIds,
@@ -5590,68 +5568,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     setHistorySearchSelectedIndex(-1);
   }, [historySearchMatches.length, isHistorySearchActive]);
 
-  const dialogConfirmState = useMemo(
-    () => {
-      if (!confirmRequest) return null;
-      // FEATURE_075: for exit_plan_mode, route the plan content into the
-      // scrollable DialogSurface panel and strip the plan lines out of the
-      // single-line prompt to avoid double-rendering. For other tools the
-      // full prompt (title + details) stays inline as before.
-      if (confirmRequest.tool === "exit_plan_mode") {
-        const planContent = typeof confirmRequest.input.plan === "string"
-          ? (confirmRequest.input.plan as string)
-          : undefined;
-        // confirmRequest.prompt = title + "\n" + details; keep only the title
-        // for exit_plan_mode so planContent owns the plan rendering.
-        const titleOnlyPrompt = confirmRequest.prompt.split("\n", 1)[0] ?? confirmRequest.prompt;
-        return {
-          prompt: titleOnlyPrompt,
-          instruction: confirmInstruction,
-          planContent,
-        };
-      }
-      return {
-        prompt: confirmRequest.prompt,
-        instruction: confirmInstruction,
-      };
-    },
-    [confirmInstruction, confirmRequest],
-  );
-
-  const dialogRequestState = useMemo(() => {
-    if (!uiRequest) {
-      return null;
-    }
-    if (uiRequest.kind === "select") {
-      return {
-        kind: "select" as const,
-        title: uiRequest.title,
-        options: uiRequest.options,
-        buffer: uiRequest.buffer,
-        error: uiRequest.error,
-        visibleSelectOptions: viewportBudget.visibleSelectOptions,
-        focusedIndex: uiRequest.focusedIndex,
-        selectedIndices: uiRequest.selectedIndices,
-        multiSelect: uiRequest.multiSelect,
-      };
-    }
-    return {
-      kind: "input" as const,
-      prompt: uiRequest.prompt,
-      defaultValue: uiRequest.defaultValue,
-      secret: uiRequest.secret,
-      buffer: uiRequest.buffer,
-      error: uiRequest.error,
-    };
-  }, [uiRequest, viewportBudget.visibleSelectOptions]);
   const dialogSurface = useMemo(
     () => (
       <DialogSurface
-        confirm={dialogConfirmState}
-        request={dialogRequestState}
+        card={interactionCard ? { model: interactionCard.model, state: interactionCard.state } : null}
+        input={uiRequest}
       />
     ),
-    [dialogConfirmState, dialogRequestState],
+    [interactionCard, uiRequest],
   );
   const { cycle: cycleHostEffort, cancel: cancelEffortShortcut, notice: effortShortcutNotice } = useEffortShortcut(
     selectNextHostEffort, publishCommandFeedback, context.sessionId,
@@ -6599,99 +6523,86 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     ]
   );
 
-  // Confirmation dialog keyboard handler.
+  // Unified interaction card keyboard handler (FEATURE_324 U08).
+  const showInteractionCard = useCallback((
+    model: InteractionCardModel,
+    signal?: AbortSignal,
+    onConfirmSettle?: (result: ConfirmResult) => void,
+  ): Promise<InteractionCardOutcome> => {
+    if (signal?.aborted) {
+      return Promise.resolve(
+        model.mode === "confirm"
+          ? { kind: "confirm", result: { confirmed: false } }
+          : { kind: "cancel" },
+      );
+    }
+    return new Promise((resolve) => {
+      const settle = (outcome: InteractionCardOutcome): void => {
+        signal?.removeEventListener("abort", onAbort);
+        if (interactionCardResolveRef.current === settle) interactionCardResolveRef.current = null;
+        resolve(outcome);
+      };
+      const onAbort = (): void => {
+        if (interactionCardResolveRef.current !== settle) return;
+        setInteractionCard(null);
+        settle(
+          model.mode === "confirm"
+            ? { kind: "confirm", result: { confirmed: false } }
+            : { kind: "cancel" },
+        );
+      };
+      interactionCardResolveRef.current = settle;
+      signal?.addEventListener("abort", onAbort, { once: true });
+      setInteractionCard({
+        model,
+        state: createInteractionCardState(model),
+        onConfirmSettle,
+      });
+    });
+  }, []);
+
   useKeypress(
     (key) => {
-      if (sideFocused.current || !confirmRequest) return false;
+      if (sideFocused.current) return false;
+      const active = interactionCardRef.current;
+      if (!active) return false;
 
-      const answer = key.sequence.trim().toLowerCase();
-      const runtimeSessionGrant = confirmRequest.runtimeGrantSuggestions
-        ?.find((suggestion) => suggestion.kind === 'session');
-      const runtimePersistentGrant = confirmRequest.runtimeGrantSuggestions
-        ?.find((suggestion) => suggestion.kind === 'persistent');
-      const isProtectedPath = !!confirmRequest.input._alwaysConfirm;
-      const isRuntimePermission = confirmRequest.runtimeGrantSuggestions !== undefined;
-      // Runtime prompts can only select a Runtime-issued persistent candidate.
-      const canAlways = runtimePersistentGrant !== undefined
-        || (!isRuntimePermission
-          && currentConfig.permissionMode === "accept-edits"
-          && !isProtectedPath);
+      // Let PlanScrollPanel handle PgUp/PgDn when a scrollable plan is open.
+      const currentQuestion = active.model.questions[active.state.activeTab];
+      if (currentQuestion?.planContent && (key.name === "pageup" || key.name === "pagedown")) {
+        return false;
+      }
 
-      // v0.7.26 parity: confirm-result history items must route through
-      // the managed-foreground ledger when an AMA worker is active —
-      // otherwise the "[Confirm] … → Approved" line renders below the
-      // user prompt instead of inline with the worker output. Mirrors
-      // the fix for onError (63330bc) and onRetry / onProviderRecovery
-      // (09cd7ae). Without this gating, bash tool confirmations appear
-      // "somewhere wrong on screen" while a managed task is running.
-      const recordConfirmResult = (
-        suffixKey: 'approved' | 'approved_session' | 'approved_always' | 'denied',
-      ) => {
-        const text = `${t("dialog.confirm")} ${confirmRequest.prompt}\n  → ${t(`confirm.result.${suffixKey}`)}`;
-        const inManagedForeground = !!managedForegroundOwnerRef.current.workerId;
-        if (inManagedForeground) {
-          appendManagedForegroundLedgerItem({
-            id: `confirm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            type: "info",
-            text,
-            timestamp: Date.now(),
-          } as HistoryItem);
-        } else {
-          addHistoryItem({ type: "info", text });
+      const reduction = reduceInteractionCardKey(active.model, active.state, key);
+      if (reduction.outcome) {
+        const settleConfirm = active.onConfirmSettle;
+        setInteractionCard(null);
+        if (reduction.outcome.kind === "confirm") {
+          settleConfirm?.(reduction.outcome.result);
         }
-      };
-
-      if (answer === "y" || answer === "yes") {
-        recordConfirmResult('approved');
-        setConfirmRequest(null);
-        confirmResolveRef.current?.({ confirmed: true });
-        confirmResolveRef.current = null;
+        interactionCardResolveRef.current?.(reduction.outcome);
+        interactionCardResolveRef.current = null;
         return true;
       }
-
-      if (runtimeSessionGrant && (answer === "s" || answer === "session")) {
-        recordConfirmResult('approved_session');
-        setConfirmRequest(null);
-        confirmResolveRef.current?.({ confirmed: true, runtimeGrantKind: 'session' });
-        confirmResolveRef.current = null;
+      if (reduction.consumed) {
+        setInteractionCard((prev) => (prev ? { ...prev, state: reduction.state } : prev));
         return true;
       }
-
-      if (canAlways && (answer === "a" || answer === "always")) {
-        recordConfirmResult('approved_always');
-        setConfirmRequest(null);
-        confirmResolveRef.current?.(
-          runtimePersistentGrant
-            ? { confirmed: true, runtimeGrantKind: 'persistent' }
-            : { confirmed: true, always: true },
-        );
-        confirmResolveRef.current = null;
-        return true;
-      }
-
-      if (answer === "n" || answer === "no" || key.name === "escape") {
-        recordConfirmResult('denied');
-        setConfirmRequest(null);
-        confirmResolveRef.current?.({ confirmed: false });
-        confirmResolveRef.current = null;
-        return true;
-      }
-
       return key.insertable || key.name === "return";
     },
     {
-      isActive: !!confirmRequest,
+      isActive: !!interactionCard,
       priority: KeypressHandlerPriority.Critical,
     },
   );
 
-  const resolveUIRequest = useCallback((value: string | string[] | undefined) => {
+  const resolveUIRequest = useCallback((value: string | undefined) => {
     setUiRequest(null);
     uiResolveRef.current?.(value);
     uiResolveRef.current = null;
   }, []);
 
-  const showSelectDialogWithOptions = useCallback((
+  const showSelectDialogWithOptions = useCallback(async (
     title: string,
     options: SelectOption[],
     multiSelect?: boolean,
@@ -6704,41 +6615,30 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     },
     signal?: AbortSignal,
   ): Promise<string | string[] | undefined> => {
-    if (options.length === 0) {
-      return Promise.resolve(undefined);
+    if (options.length === 0 || signal?.aborted) {
+      return undefined;
     }
-
-    if (signal?.aborted) return Promise.resolve(undefined);
-    return new Promise((resolve) => {
-      const settle = (value: string | string[] | undefined): void => {
-        signal?.removeEventListener('abort', onAbort);
-        if (uiResolveRef.current === settle) uiResolveRef.current = null;
-        resolve(value);
-      };
-      const onAbort = (): void => {
-        if (uiResolveRef.current !== settle) return;
-        setUiRequest(null);
-        settle(undefined);
-      };
-      uiResolveRef.current = settle;
-      signal?.addEventListener('abort', onAbort, { once: true });
-      const defaultIndex = constraints?.defaultValue === undefined
-        ? -1
-        : options.findIndex((option) => option.value === constraints.defaultValue);
-      setUiRequest({
-        kind: "select",
-        title,
-        options,
-        buffer: "",
-        focusedIndex: Math.max(0, defaultIndex),
-        selectedIndices:
-          multiSelect === true && defaultIndex >= 0 ? [defaultIndex] : [],
-        multiSelect,
-        minSelections: constraints?.minSelections,
-        maxSelections: constraints?.maxSelections,
-      });
+    const model = buildSingleQuestionCardModel({
+      question: title,
+      options: options.map((opt) => ({
+        label: opt.label,
+        value: opt.value,
+        description: opt.description,
+        recommended: opt.recommended,
+      })),
+      multiSelect,
+      minSelections: constraints?.minSelections,
+      maxSelections: constraints?.maxSelections,
+      default: constraints?.defaultValue,
+      allowCustomInput: false,
     });
-  }, []);
+    const outcome = await showInteractionCard(model, signal);
+    if (outcome.kind !== "submit_single") return undefined;
+    if (Array.isArray(outcome.answer)) {
+      return outcome.answer.map((item) => (typeof item === "string" ? item : item.value));
+    }
+    return typeof outcome.answer === "string" ? outcome.answer : outcome.answer.value;
+  }, [showInteractionCard]);
 
   const showSelectDialog = useCallback((title: string, options: string[]): Promise<string | undefined> => {
     // Single-select wrapper — never passes multiSelect, so the widened
@@ -6803,13 +6703,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   ): Promise<string | undefined> => {
     if (signal?.aborted) return Promise.resolve(undefined);
     return new Promise<string | undefined>((resolve) => {
-      // uiResolveRef is shared with the (now array-capable, FEATURE_222) select
-      // dialog, so it accepts string[]. Input mode never resolves an array;
-      // narrow defensively so the string-only Promise contract holds.
-      const settle = (value: string | string[] | undefined): void => {
+      const settle = (value: string | undefined): void => {
         signal?.removeEventListener('abort', onAbort);
         if (uiResolveRef.current === settle) uiResolveRef.current = null;
-        resolve(Array.isArray(value) ? value[0] : value);
+        resolve(value);
       };
       const onAbort = (): void => {
         if (uiResolveRef.current !== settle) return;
@@ -6819,7 +6716,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       uiResolveRef.current = settle;
       signal?.addEventListener('abort', onAbort, { once: true });
       setUiRequest({
-        kind: "input",
         prompt,
         defaultValue: secret ? undefined : defaultValue,
         secret,
@@ -6830,8 +6726,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
   useKeypress(
     (key) => {
-      // Read from ref to avoid stale closure — the registered handler is NOT
-      // re-created when uiRequest state changes (useKeypress deps don't include it).
       if (sideFocused.current) return false;
       const req = uiRequestRef.current;
       if (!req) return false;
@@ -6841,121 +6735,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         return true;
       }
 
-      if (req.kind === "select") {
-        const optionCount = req.options.length;
-
-        // Arrow-key / vim-style navigation
-        if (key.name === "up" || key.sequence === "k") {
-          setUiRequest((prev) =>
-            prev && prev.kind === "select"
-              ? { ...prev, focusedIndex: (prev.focusedIndex - 1 + optionCount) % optionCount, error: undefined }
-              : prev,
-          );
-          return true;
-        }
-
-        if (key.name === "down" || key.sequence === "j") {
-          setUiRequest((prev) =>
-            prev && prev.kind === "select"
-              ? { ...prev, focusedIndex: (prev.focusedIndex + 1) % optionCount, error: undefined }
-              : prev,
-          );
-          return true;
-        }
-
-        // Space: toggle selection in multiSelect mode
-        if (key.sequence === " " && req.multiSelect) {
-          setUiRequest((prev) => {
-            if (!prev || prev.kind !== "select") return prev;
-            const idx = prev.focusedIndex;
-            const selected = prev.selectedIndices.includes(idx)
-              ? prev.selectedIndices.filter((i) => i !== idx)
-              : [...prev.selectedIndices, idx];
-            return { ...prev, selectedIndices: selected, error: undefined };
-          });
-          return true;
-        }
-
-        // Enter: confirm selection — read latest state from ref, not stale closure.
-        if (key.name === "return") {
-          const latest = uiRequestRef.current;
-          if (!latest || latest.kind !== "select") return false;
-
-          if (latest.multiSelect) {
-            // FEATURE_222 — validate the selection count against the optional
-            // min/max bounds before resolving. Empty selection keeps its own
-            // message; a below-min or above-max count re-prompts with a range
-            // hint. All three reuse the existing inline `error` field.
-            const count = latest.selectedIndices.length;
-            const { minSelections, maxSelections } = latest;
-            // An explicit `minSelections: 0` means the selection is optional, so
-            // an empty confirm is valid — only reject empty when the min is unset
-            // (default: at least one) or positive.
-            const rangeError =
-              count === 0 && minSelections !== 0
-                ? t("select.multiselect_empty")
-                : minSelections !== undefined && count < minSelections
-                  ? t("select.multiselect_min", { min: String(minSelections) })
-                  : maxSelections !== undefined && count > maxSelections
-                    ? t("select.multiselect_max", { max: String(maxSelections) })
-                    : undefined;
-            if (rangeError !== undefined) {
-              setUiRequest((prev) =>
-                prev && prev.kind === "select" ? { ...prev, error: rangeError } : prev,
-              );
-              return true;
-            }
-            // Resolve the selected values as an ARRAY — no longer joined, so
-            // values containing ", " survive intact (FEATURE_222 R2).
-            const values = latest.selectedIndices
-              .slice()
-              .sort((a, b) => a - b)
-              .map((i) => latest.options[i]?.value)
-              .filter((v): v is string => typeof v === "string" && v.length > 0);
-            resolveUIRequest(values);
-          } else {
-            // Single select: return focused item's value
-            resolveUIRequest(latest.options[latest.focusedIndex]?.value);
-          }
-          return true;
-        }
-
-        // Number keys: jump focus to that index (no direct confirm — user must press Enter).
-        // In multiSelect mode, pressing a number key ALSO toggles the selection state for
-        // that index — this mirrors checkbox UX where clicking both focuses and toggles.
-        // Pressing the same number twice will toggle on → off → on.
-        if (/^[1-9]$/.test(key.sequence)) {
-          const idx = Number.parseInt(key.sequence, 10) - 1;
-          if (idx >= 0 && idx < optionCount) {
-            if (req.multiSelect) {
-              // multiSelect: jump focus + toggle selection (intentional dual action)
-              setUiRequest((prev) => {
-                if (!prev || prev.kind !== "select") return prev;
-                const selected = prev.selectedIndices.includes(idx)
-                  ? prev.selectedIndices.filter((i) => i !== idx)
-                  : [...prev.selectedIndices, idx];
-                return { ...prev, focusedIndex: idx, selectedIndices: selected, error: undefined };
-              });
-            } else {
-              // In single-select: only jump focus, require Enter to confirm
-              setUiRequest((prev) =>
-                prev && prev.kind === "select"
-                  ? { ...prev, focusedIndex: idx, error: undefined }
-                  : prev,
-              );
-            }
-            return true;
-          }
-        }
-
-        // Consume unhandled keys in select mode (no text buffer)
-        return false;
-      }
-
-      // Input mode handling — read latest state from ref for buffer/defaultValue.
       if (key.name === "return") {
         const latest = uiRequestRef.current;
-        if (!latest || latest.kind !== "input") return false;
+        if (!latest) return false;
         const trimmed = latest.buffer.trim();
         resolveUIRequest(trimmed === "" ? latest.defaultValue ?? undefined : trimmed);
         return true;
@@ -6963,7 +6745,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
       if (key.name === "backspace" || key.name === "delete") {
         setUiRequest((prev) =>
-          prev && prev.kind === "input"
+          prev
             ? { ...prev, buffer: prev.buffer.slice(0, -1), error: undefined }
             : prev,
         );
@@ -6972,7 +6754,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
       if ((key.insertable || key.isPasted === true) && !key.ctrl && !key.meta) {
         setUiRequest((prev) =>
-          prev && prev.kind === "input"
+          prev
             ? { ...prev, buffer: prev.buffer + key.sequence, error: undefined }
             : prev,
         );
@@ -8077,68 +7859,26 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
       return true;
     },
-    // Issue 069: Ask user a question interactively.
-    // Issue 114: ESC returns undefined → must signal cancellation, not silently fallback.
+    // Issue 069 / FEATURE_324 U08: Unified interaction card replaces composer.
+    // Issue 114: ESC cancels → signal cancellation, never silently fallback.
     askUser: async (
       options: import("@kodax-ai/coding").AskUserQuestionOptions,
       _meta?: KodaXToolEventMeta,
       interaction?: KodaXUserInputPromptContext,
     ): Promise<AskUserAnswer> => {
-      const selectOptions = appendCustomInputOption(
-        options.options ? toSelectOptions(options.options) : [],
-        options,
-      );
-      const selectedValue = await showSelectDialogWithOptions(
-        getAskUserDialogTitle(options),
-        selectOptions,
-        options.multiSelect,
-        // FEATURE_222 — forward multi-select count bounds for host enforcement.
-        {
-          minSelections: options.minSelections,
-          maxSelections: options.maxSelections,
-          defaultValue: options.default,
-        },
+      const outcome = await showInteractionCard(
+        buildSingleQuestionCardModel(options),
         interaction?.signal,
       );
-
-      // Issue 114: User pressed ESC → signal cancellation so the agent loop stops.
-      if (selectedValue === undefined) {
+      if (outcome.kind !== "submit_single") {
         return CANCELLED_TOOL_RESULT_MESSAGE;
       }
-
-      if (selectedValue === ASK_USER_CUSTOM_INPUT_SIGNAL) {
-        const customValue = await showInputDialog(
-          options.customInputPrompt ?? options.question,
-          options.customInputDefault,
-          interaction?.signal,
-        );
-        if (customValue === undefined) return CANCELLED_TOOL_RESULT_MESSAGE;
-        return { kind: "customInput", value: customValue };
-      }
-
-      if (Array.isArray(selectedValue) && selectedValue.includes(ASK_USER_CUSTOM_INPUT_SIGNAL)) {
-        const customValue = await showInputDialog(
-          options.customInputPrompt ?? options.question,
-          options.customInputDefault,
-          interaction?.signal,
-        );
-        if (customValue === undefined) return CANCELLED_TOOL_RESULT_MESSAGE;
-        return selectedValue.map((value): AskUserSelectionAnswer =>
-          value === ASK_USER_CUSTOM_INPUT_SIGNAL
-            ? { kind: "customInput", value: customValue }
-            : value,
-        );
-      }
-
-      // Multi-select resolves an array (FEATURE_222); single-select a string.
-      return selectedValue;
+      return outcome.answer;
     },
     // FEATURE_074: exit_plan_mode tool callback. Tri-state return:
     //   'not-in-plan-mode' if session isn't in plan mode (tool errors);
     //   true on user approval (mode flips to accept-edits);
     //   false on user rejection (mode stays plan).
-    // buildToolConfirmationDisplay has a dedicated case for 'exit_plan_mode'
-    // that renders input.plan line-by-line so the user actually sees the plan.
     exitPlanMode: async (plan: string): Promise<boolean | 'not-in-plan-mode'> => {
       if (permissionModeRef.current !== 'plan') return 'not-in-plan-mode';
       const result = await showConfirmDialog('exit_plan_mode', { plan });
@@ -8148,86 +7888,20 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       }
       return false;
     },
-    // Multi-question mode: present each question sequentially with back navigation.
+    // Multi-question mode: tabbed card with one tab per question + final Submit tab.
     askUserMulti: async (
       options: import("@kodax-ai/coding").AskUserMultiOptions,
       _meta?: KodaXToolEventMeta,
       interaction?: KodaXUserInputPromptContext,
     ): Promise<Record<string, AskUserAnswer> | undefined> => {
-      const questions = options.questions;
-      const answers: Record<string, AskUserAnswer> = {};
-      let i = 0;
-
-      while (i < questions.length) {
-        const q = questions[i]!;
-        const selectOptions = appendCustomInputOption(toSelectOptions(q.options), q);
-
-        // Non-first question: append "← Back" option (FEATURE_222 shared sentinel)
-        if (i > 0) {
-          selectOptions.push({
-            label: t("select.back_prev"),
-            value: ASK_USER_BACK_SIGNAL,
-          });
-        }
-
-        const title = `[${i + 1}/${questions.length}] ${q.question}`;
-        const selected = await showSelectDialogWithOptions(
-          title,
-          selectOptions,
-          q.multiSelect,
-          // FEATURE_222 — per-question multi-select bounds inherited from the item.
-          {
-            minSelections: q.minSelections,
-            maxSelections: q.maxSelections,
-            defaultValue: q.default,
-          },
-          interaction?.signal,
-        );
-
-        if (selected === undefined) {
-          return undefined; // ESC → cancel all
-        }
-
-        // Back navigation is only ever the string sentinel; an array (multi-select
-        // result) is never a back request, so guard the string case first.
-        if (!Array.isArray(selected) && selected === ASK_USER_BACK_SIGNAL) {
-          i--;
-          continue;
-        }
-
-        if (!Array.isArray(selected) && selected === ASK_USER_CUSTOM_INPUT_SIGNAL) {
-          const customValue = await showInputDialog(
-            q.customInputPrompt ?? q.question,
-            q.customInputDefault,
-            interaction?.signal,
-          );
-          if (customValue === undefined) return undefined;
-          answers[q.question] = { kind: "customInput", value: customValue };
-          i++;
-          continue;
-        }
-
-        if (Array.isArray(selected) && selected.includes(ASK_USER_CUSTOM_INPUT_SIGNAL)) {
-          const customValue = await showInputDialog(
-            q.customInputPrompt ?? q.question,
-            q.customInputDefault,
-            interaction?.signal,
-          );
-          if (customValue === undefined) return undefined;
-          answers[q.question] = selected.map((value): AskUserSelectionAnswer =>
-            value === ASK_USER_CUSTOM_INPUT_SIGNAL
-              ? { kind: "customInput", value: customValue }
-              : value,
-          );
-          i++;
-          continue;
-        }
-
-        answers[q.question] = selected;
-        i++;
+      const outcome = await showInteractionCard(
+        buildMultiQuestionCardModel(options),
+        interaction?.signal,
+      );
+      if (outcome.kind !== "submit_multi") {
+        return undefined;
       }
-
-      return answers;
+      return outcome.answers;
     },
     askUserInput: async (
       options: { question: string; default?: string },
@@ -8391,8 +8065,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     streamingState.currentTool,
   ]);
 
-  // Helper function to show confirmation dialog
-
+  // Helper function to show confirmation card (permission + exit_plan_mode).
   const showConfirmDialog = (
     tool: string,
     input: Record<string, unknown>,
@@ -8400,45 +8073,64 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     signal?: AbortSignal,
   ): Promise<ConfirmResult> => {
     const basePrompt = buildToolConfirmationPrompt(tool, input);
-    const scopeLabels = runtimeGrantSuggestions?.map((suggestion) => suggestion.label) ?? [];
-    const runtimeLines = runtimeGrantSuggestions === undefined
-      ? []
-      : [
-          RUNTIME_PERMISSION_PENDING_NOTICE,
-          ...scopeLabels.map((label) => `Runtime scope: ${label}`),
-        ];
-    const promptText = runtimeLines.length > 0
-      ? `${basePrompt}\n${runtimeLines.join('\n')}`
+    const planContent = tool === "exit_plan_mode" && typeof input.plan === "string"
+      ? (input.plan as string)
+      : undefined;
+    const promptForCard = tool === "exit_plan_mode"
+      ? (basePrompt.split("\n", 1)[0] ?? basePrompt)
       : basePrompt;
+    const runtimePersistentGrant = runtimeGrantSuggestions
+      ?.find((suggestion) => suggestion.kind === "persistent");
+    const isProtectedPath = !!input._alwaysConfirm;
+    const isRuntimePermission = runtimeGrantSuggestions !== undefined;
+    const canAlways = runtimePersistentGrant !== undefined
+      || (!isRuntimePermission
+        && currentConfig.permissionMode === "accept-edits"
+        && !isProtectedPath);
 
-    return confirmationDialogQueueRef.current(() => {
-      if (signal?.aborted) return Promise.resolve({ confirmed: false });
-      // FEATURE_203 (v0.7.45): commit any pending streamed text before raising
-      // the approval popup, so the popup never appears mid-sentence.
+    return confirmationDialogQueueRef.current(async () => {
+      if (signal?.aborted) return { confirmed: false };
       flushForegroundTextBuffer();
 
-      return new Promise<ConfirmResult>((resolve) => {
-        const settle = (result: ConfirmResult): void => {
-          signal?.removeEventListener('abort', onAbort);
-          if (confirmResolveRef.current === settle) {
-            confirmResolveRef.current = null;
-          }
-          resolve(result);
-        };
-        const onAbort = (): void => {
-          if (confirmResolveRef.current !== settle) return;
-          setConfirmRequest(null);
-          settle({ confirmed: false });
-        };
-        confirmResolveRef.current = settle;
-        signal?.addEventListener('abort', onAbort, { once: true });
-        setConfirmRequest({
-          tool,
-          input,
-          prompt: promptText,
-          ...(runtimeGrantSuggestions !== undefined ? { runtimeGrantSuggestions } : {}),
-        });
+      const model = buildConfirmCardModel({
+        tool,
+        prompt: promptForCard,
+        planContent,
+        runtimeGrantSuggestions,
+        canAlways,
       });
+
+      const outcome = await showInteractionCard(model, signal, (rawResult) => {
+        const suffixKey = !rawResult.confirmed
+          ? "denied"
+          : rawResult.runtimeGrantKind === "session"
+            ? "approved_session"
+            : rawResult.runtimeGrantKind === "persistent" || rawResult.always
+              ? "approved_always"
+              : "approved";
+        const reasonLine = !rawResult.confirmed && rawResult.reason ? ` (${rawResult.reason})` : "";
+        const text = `${promptForCard.split("\n", 1)[0] ?? promptForCard} → ${t(`confirm.result.${suffixKey}`)}${reasonLine}`;
+        const inManagedForeground = !!managedForegroundOwnerRef.current.workerId;
+        if (inManagedForeground) {
+          appendManagedForegroundLedgerItem({
+            id: `confirm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            type: "info",
+            text,
+            timestamp: Date.now(),
+          } as HistoryItem);
+        } else {
+          addHistoryItem({ type: "info", text });
+        }
+      });
+
+      if (outcome.kind !== "confirm") return { confirmed: false };
+      const { result } = outcome;
+      if (result.confirmed && (result.always || result.runtimeGrantKind === "persistent")) {
+        return runtimePersistentGrant
+          ? { confirmed: true, runtimeGrantKind: "persistent" }
+          : { confirmed: true, always: true };
+      }
+      return result;
     });
   };
 
@@ -9815,7 +9507,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       }
       // Prevent concurrent execution: ignore input if agent is busy or waiting for tool confirmation
       // Prevent concurrent execution while the agent is busy or awaiting confirmation.
-      if (!fullText.trim() || !replAlive || confirmRequest || uiRequest) return;
+      if (!fullText.trim() || !replAlive || hasInteractionSurface) return;
       promptBrowse.reset();
       clearTranscriptMouseSelection();
       scrollTranscriptToBottom();
@@ -11378,8 +11070,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       canQueueFollowUps,
       streamingState.pendingInputs.length,
       storage,
-      confirmRequest,
-      uiRequest,
+      hasInteractionSurface,
       exit,
       onExit,
       addHistoryItem,
@@ -11508,7 +11199,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         promptEmbeddedStatusSurface
       }
       compactionNote={compactionNoteText ? <CompactionNote text={compactionNoteText} /> : undefined}
-      composer={(
+      composer={hasInteractionSurface ? dialogSurface : (
         <PromptComposer
           key={sideDraftRestore}
           sessionId={context.sessionId}
@@ -11532,7 +11223,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             canQueueFollowUps,
             waitingReason: promptWaitingReason,
           })}
-          focus={!confirmRequest && !uiRequest && !isHistorySearchActive}
+          focus={!hasInteractionSurface && !isHistorySearchActive}
           cwd={process.cwd()}
           gitRoot={options.context?.gitRoot || context.gitRoot}
           onInputChange={handleInputChange}
@@ -11543,7 +11234,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       hintLine={shellChromeVisible ? (
         <HintLine keys={hintKeys} notice={shownSandboxNotice} usage={showTopBar ? undefined : contextUsageView} />
       ) : undefined}
-      inlineSuggestions={suggestionsSurface}
+      inlineSuggestions={hasInteractionSurface ? undefined : suggestionsSurface}
       helpSurface={showHelp ? (
         <PromptHelpMenu sections={helpSections} />
       ) : undefined}
@@ -11555,7 +11246,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           showSpinner={isLoading}
         />
       ) : undefined}
-      inlineDialogs={dialogSurface}
     />
   );
   const transcriptFooterSurface = (
@@ -11730,7 +11420,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const shouldFillShellHeight = fullscreenPolicy.enabled && useRendererViewportShell;
   const shellBody = sideFocus && options.clientPlane ? (
     <SideChatPanel key={sideFocus.id} session={sideFocus} plane={options.clientPlane} end={endSide}
-      parentNeedsInput={Boolean(confirmRequest || uiRequest || clientView?.interactions.length)}
+      parentNeedsInput={Boolean(hasInteractionSurface || clientView?.interactions.length)}
       draft={sideDrafts.current.get(sideFocus.id) ?? ''}
       saveDraft={value => sideDrafts.current.set(sideFocus.id, value)} close={closeSide} />
   ) : (
@@ -11762,8 +11452,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         }}
         onToggleTranscriptMode={toggleTranscriptMode}
         onOpenTranscriptSearch={openHistorySearchSurface}
-        canOpenTranscriptSearch={isTranscriptMode && !confirmRequest && !uiRequest}
-        isInteractiveDialogActive={Boolean(confirmRequest || uiRequest)}
+        canOpenTranscriptSearch={isTranscriptMode && !hasInteractionSurface}
+        isInteractiveDialogActive={hasInteractionSurface}
         onSetPermissionMode={(mode) => {
           setSessionPermissionMode(mode);
         }}

@@ -323,6 +323,25 @@ function summarizeToolDetails(toolName: string, input: ToolInputValue): string[]
   const baseToolName = stripRolePrefix(toolName).toLowerCase();
   const parts: string[] = [];
 
+  if (baseToolName === "ask_user_question") {
+    let count = 1;
+    if (Array.isArray(record?.questions) && record.questions.length > 0) {
+      count = record.questions.length;
+    } else if (preview) {
+      try {
+        const parsed = JSON.parse(preview) as { questions?: unknown };
+        if (Array.isArray(parsed.questions) && parsed.questions.length > 0) {
+          count = parsed.questions.length;
+        }
+      } catch {
+        const matches = preview.match(/"question"\s*:/g);
+        if (matches && matches.length > 0) count = matches.length;
+      }
+    }
+    parts.push(`${count} ${count === 1 ? "question" : "questions"}`);
+    return parts;
+  }
+
   if (baseToolName.includes("changed_diff_bundle")) {
     const paths = readStringArray(record?.paths) ?? extractPathsFromPreview(preview);
     if (paths?.length) {

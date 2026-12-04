@@ -90,6 +90,8 @@ export interface ViewportBudgetOptions {
   activityBarVisible?: boolean;
   /** Lines of running-command output shown under the activity line. */
   activityOutputLines?: number;
+  /** Rows of an active interaction card replacing the composer (FEATURE_324 U08). */
+  interactionCardRows?: number;
 }
 
 export type ViewportBudgetSlotName =
@@ -192,6 +194,7 @@ export function calculateViewportBudget(options: ViewportBudgetOptions): Viewpor
     childActivitySurfaceRows: childActivitySurfaceRowsRaw = 0,
     activityBarVisible = false,
     activityOutputLines = 0,
+    interactionCardRows = 0,
   } = options;
   const todoSurfaceRows = Math.max(0, Math.floor(todoSurfaceRowsRaw));
   const workflowSurfaceRows = Math.max(0, Math.floor(workflowSurfaceRowsRaw));
@@ -236,8 +239,11 @@ export function calculateViewportBudget(options: ViewportBudgetOptions): Viewpor
   const workStripRows = workStripText
     ? wrapLineCount(workStripText, Math.max(1, terminalWidth - 2))
     : 0;
-  const inputRows = calculateInputPromptRows(inputText, terminalWidth, inputPrompt);
-  const suggestionsRows = suggestionsReserved ? 8 : 0;
+  const normalizedCardRows = Math.max(0, Math.floor(interactionCardRows));
+  const inputRows = normalizedCardRows > 0
+    ? normalizedCardRows
+    : calculateInputPromptRows(inputText, terminalWidth, inputPrompt);
+  const suggestionsRows = normalizedCardRows > 0 ? 0 : (suggestionsReserved ? 8 : 0);
 
   const helpRows = showHelp
     ? (

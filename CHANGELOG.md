@@ -309,6 +309,16 @@ All notable changes to this project will be documented in this file.
     dim `◆` line in the transcript, and a sandbox notice leads the key
     line. A Run ends with `Worked for 4m 02s · model · ↓41k`, plus
     `interrupted` when it was stopped.
+  - Questions, permission approvals, plan approvals (`exit_plan_mode`),
+    AMA work-budget extensions and input prompts now share one blue-bordered
+    interaction card that replaces the composer instead of stacking under it.
+    Multi-question prompts show one tab per question and a final `Submit`
+    review tab (`←`/`→` and `Tab`/`Shift+Tab` switch tabs); options are
+    numbered `1`–`9` for direct pick with bold labels, dim descriptions,
+    optional `(Recommended)` marks and `z` for inline custom input.
+    Permission cards also support denying with an optional reason. In the
+    transcript, `ask_user_question` renders as a single `◆ Ask N questions`
+    line instead of raw JSON arguments.
   - The colours follow the terminal: a light background gets the light
     palette, 16-colour terminals get greys that stay visible, and
     `NO_COLOR` turns colour off while keeping bold.

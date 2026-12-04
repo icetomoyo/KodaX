@@ -402,4 +402,29 @@ describe("viewport-budget", () => {
     expect(noPlan.todoSurfaceRows).toBe(0);
     expect(noPlan.activityRows).toBe(0);
   });
+
+  it("replaces composer rows with interactionCardRows instead of stacking both", () => {
+    const idle = calculateViewportBudget({
+      terminalRows: 36,
+      terminalWidth: 120,
+      inputText: "",
+      suggestionsReserved: true,
+      showHelp: false,
+      statusRows: 1,
+    });
+    const withCard = calculateViewportBudget({
+      terminalRows: 36,
+      terminalWidth: 120,
+      inputText: "",
+      suggestionsReserved: true,
+      showHelp: false,
+      statusRows: 1,
+      interactionCardRows: 11,
+    });
+    expect(withCard.inputRows).toBe(11);
+    expect(withCard.suggestionsRows).toBe(0);
+    expect(withCard.footerRows).toBe(11);
+    expect(withCard.messageRows).toBe(36 - 11 - 1);
+    expect(withCard.messageRows).toBeGreaterThan(idle.messageRows - 11);
+  });
 });

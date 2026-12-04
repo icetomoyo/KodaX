@@ -97,6 +97,26 @@ describe("digestSummary", () => {
     const [many] = groupToolDigests([tool("bash", { command: "a" }), tool("bash", { command: "b" })]);
     expect(text(digestSummary(many!))).toBe("Ran 2 commands");
   });
+
+  it("summarizes ask_user_question as 'Ask N questions' without leaking raw JSON", () => {
+    const multiPayload = JSON.stringify({
+      questions: [
+        { header: "Difficulty", question: "How hard?", options: [{ label: "Easy" }] },
+        { header: "Map", question: "Map size?", options: [{ label: "13x13" }] },
+      ],
+    });
+    const [multi] = groupToolDigests([
+      tool("ask_user_question", { preview: multiPayload }, { inputText: multiPayload }),
+    ]);
+    const multiSpans = digestSummary(multi!);
+    expect(text(multiSpans)).toBe("Ask 2 questions");
+    expect(multiSpans[0]!.style).toEqual({ color: "text", bold: true });
+
+    const [single] = groupToolDigests([
+      tool("ask_user_question", { question: "Continue?", options: [{ label: "Yes" }] }),
+    ]);
+    expect(text(digestSummary(single!))).toBe("Ask 1 question");
+  });
 });
 
 describe("commandLabel", () => {
@@ -150,6 +170,10 @@ describe("toolActivity", () => {
     expect(toolActivity("read", { path: at("a.ts") })).toBe("Reading a.ts");
     expect(toolActivity("bash", { command: "npm test" })).toBe("Running npm test");
     expect(toolActivity("grep", { pattern: "astar" })).toBe('Searching "astar"');
+    expect(toolActivity("ask_user_question", JSON.stringify({ questions: [{ question: "A?" }, { question: "B?" }] })))
+      .toBe("Waiting for 2 answers");
+    expect(toolActivity("ask_user_question", JSON.stringify({ question: "Continue?" })))
+      .toBe("Waiting for your answer");
   });
 });
 

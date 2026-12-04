@@ -123,10 +123,10 @@ export const ActivityLine: React.FC<ActivityLineProps> = ({ waiting, text, start
   const line = (
     <Box paddingX={1} flexDirection="row">
       <Box flexShrink={0}>
-        {waiting ? <Text color={theme.colors.warning}>◆ </Text> : <Text><Spinner color={theme.colors.accent} /> </Text>}
+        {waiting ? <Text color={theme.colors.faint}>◆ </Text> : <Text><Spinner color={theme.colors.accent} /> </Text>}
       </Box>
       <Box flexShrink={1} overflow="hidden">
-        <Text color={waiting ? theme.colors.warning : theme.colors.hi} wrap="truncate">{waiting ? text : `${text.replace(/…$/, "")}…`}</Text>
+        <Text color={theme.colors.hi} wrap="truncate">{waiting ? text : `${text.replace(/…$/, "")}…`}</Text>
       </Box>
       {waiting ? null : (
         <Box flexShrink={0}><Text color={theme.colors.dim}> {formatActivityDuration(now - step.current.since)}</Text></Box>

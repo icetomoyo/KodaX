@@ -72,11 +72,6 @@ export function buildTranscriptChromeModel(
         visible: true,
         label: "Transcript Mode",
       };
-    } else if (isAwaitingUserInteraction) {
-      stickyHeader = {
-        visible: true,
-        label: "Interaction active",
-      };
     }
   }
 

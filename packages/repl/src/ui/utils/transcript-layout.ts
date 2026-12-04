@@ -515,7 +515,8 @@ function buildDigestRows(
     }
     pushDimLines(rows, `${keyPrefix}-${tool.id}-failure`, failureLines(tool), viewportWidth);
   }
-  if (digest.kind === "other" && digest.tools[0]!.status !== ToolCallStatus.Error) {
+  const isAskUser = digest.kind === "other" && digest.tools[0]!.name.replace(/^\[[^\]]+\]\s+/, "").trim().toLowerCase() === "ask_user_question";
+  if (digest.kind === "other" && !isAskUser && digest.tools[0]!.status !== ToolCallStatus.Error) {
     formatToolResultExplanation(digest.tools[0]!).forEach((line, index) => {
       pushWrappedRows(rows, `${keyPrefix}-explanation-${index}`, line, getBodyWidth(viewportWidth, 4), {
         color: resolveToolExplanationTone(line),

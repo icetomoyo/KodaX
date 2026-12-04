@@ -183,9 +183,38 @@ function changeTotals(changes: readonly FileChange[]): string {
   return [added > 0 ? `+${added}` : "", removed > 0 ? `-${removed}` : ""].filter(Boolean).join(" ");
 }
 
+function askQuestionCount(tool: ToolCall): number {
+  const tryObject = (value: unknown): number | undefined => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const record = value as Record<string, unknown>;
+    if (Array.isArray(record.questions) && record.questions.length > 0) return record.questions.length;
+    if (typeof record.question === "string" && record.question.trim().length > 0) return 1;
+    return undefined;
+  };
+  const fromInput = tryObject(tool.input);
+  if (fromInput !== undefined) return fromInput;
+  const raw = tool.inputText ?? (typeof tool.input?.preview === "string" ? tool.input.preview : tool.preview);
+  if (raw) {
+    try {
+      const parsed = tryObject(JSON.parse(raw));
+      if (parsed !== undefined) return parsed;
+    } catch {
+      const matches = raw.match(/"question"\s*:/g);
+      if (matches && matches.length > 0) return matches.length;
+    }
+  }
+  return 1;
+}
+
 /** The digest's one line: a bold verb, dim counts and, for edits, the line totals. */
 export function digestSummary(digest: ToolDigest): TranscriptSpan[] {
-  if (digest.kind === "other") return [detail(formatToolSummary(digest.tools[0]!.name, digest.tools[0]!.input))];
+  if (digest.kind === "other") {
+    const tool = digest.tools[0]!;
+    if (baseName(tool) === "ask_user_question") {
+      return [verb("Ask"), detail(` ${plural(askQuestionCount(tool), "question", "questions")}`)];
+    }
+    return [detail(formatToolSummary(tool.name, tool.input))];
+  }
   if (digest.kind === "explore") return [verb("Explored"), detail(` ${exploreCounts(digest.tools)}`)];
   const runs = digest.tools.filter(tool => classifyTool(tool.name) === "run");
   if (runs.length === digest.tools.length) {
@@ -204,6 +233,9 @@ export function digestSummary(digest: ToolDigest): TranscriptSpan[] {
 /** One tool as a short phrase: `Read src/a.ts`, `Search "foo"`, `Ran npm test`. */
 export function toolLabel(tool: ToolCall): TranscriptSpan[] {
   const base = baseName(tool);
+  if (base === "ask_user_question") {
+    return [detail(`Ask ${plural(askQuestionCount(tool), "question", "questions")}`)];
+  }
   const target = inputField(tool, "path", "file_path");
   if (base === "read" && target) return [detail("Read "), pathSpan(target)];
   if (classifyTool(tool.name) === "edit" && target) return [detail(base === "write" ? "Write " : "Edit "), pathSpan(target)];
@@ -220,6 +252,10 @@ export function toolActivity(name: string, input: ToolCall["input"] | string | u
   const tool: ToolCall = { id: "", name, status: ToolCallStatus.Executing, startTime: 0, input: typeof input === "string" ? undefined : input,
     ...(typeof input === "string" ? { inputText: input } : {}) };
   const base = baseName(tool);
+  if (base === "ask_user_question") {
+    const count = askQuestionCount(tool);
+    return count > 1 ? `Waiting for ${count} answers` : "Waiting for your answer";
+  }
   const target = inputField(tool, "path", "file_path");
   const shown = target ? displayPath(target).text : undefined;
   if (base === "read" && shown) return `Reading ${shown}`;

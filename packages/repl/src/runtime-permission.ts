@@ -40,7 +40,8 @@ export function resolveReplRuntimePermissionDecision(
   result: ConfirmResult,
 ): ReplRuntimePermissionDecision {
   if (!result.confirmed) {
-    return { type: 'reject', reason: 'User rejected the tool call.' };
+    const customReason = result.reason?.trim();
+    return { type: 'reject', reason: customReason || 'User rejected the tool call.' };
   }
   if (result.runtimeGrantKind === undefined) return { type: 'allow_once' };
   const suggestion = request.grantSuggestions

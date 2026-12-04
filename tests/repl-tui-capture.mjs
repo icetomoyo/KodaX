@@ -85,9 +85,9 @@ function createProvider(work) {
       return chunk({}, 'tool_calls');
     },
     async () => chunk(toolCall(0, 'q1', 'ask_user_question', { questions: [
-      { header: '关卡难度', question: '敌人强度要怎么递增？', options: [
+      { header: '关卡难度', question: '敌人强度要怎么递增？', default: '加数量也加速度', options: [
         { label: '每关加数量', description: '第 1 关 6 辆，之后每关 +4' },
-        { label: '加数量也加速度', description: '更有压迫感（推荐）' },
+        { label: '加数量也加速度', description: '更有压迫感（推荐）', recommended: true },
         { label: '出现装甲坦克', description: '第 3 关起要打两次' }], allow_custom_input: true },
       { header: '地图大小', question: '地图多大？', options: [{ label: '13×13' }, { label: '26×26' }] },
     ] }), 'tool_calls'),
@@ -251,6 +251,9 @@ async function runScript(pass, terminal, provider, workspace, htmlFiles) {
     await terminal.type('\r');
     await waitFor('second question', () => /地图多大/.test(terminal.screen()));
     await stage('ask-2');
+    await terminal.type('\r');
+    await waitFor('submit confirmation tab', () => /Review & submit|Submit answers/.test(terminal.screen()));
+    await stage('ask-submit');
     await terminal.type('\r');
     await waitFor('streaming answer', () => /做好了|玩法/.test(terminal.screen()));
     await stage('live');

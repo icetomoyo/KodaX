@@ -28,7 +28,7 @@ The script runs one scripted task against a local fake provider: reasoning, todo
 held reply, a write and an edit, two questions, then a streamed final answer. It runs twice, in
 fullscreen and with `KODAX_FULLSCREEN=0` (inline). Each run uses its own temporary Home.
 
-Stages, in order: `welcome`, `run`, `run-typing`, `ask`, `ask-2`, `live`, `done`. A failed run
+Stages, in order: `welcome`, `run`, `run-typing`, `ask`, `ask-2`, `ask-submit`, `live`, `done`. A failed run
 also saves `error`. Each stage writes `<mode>-<stage>.txt`, `.ansi` and `.html` into the
 `Artifacts:` directory printed at start and end. With `KODAX_CAPTURE_CHROME` set and
 `playwright-core` installed, it also writes a `.png` per stage. Without them it prints one
@@ -112,3 +112,33 @@ By hand:
    the keys. No separate notice row shows above the composer.
 6. Attach a second client to the Session, or page back through history: Runs it did not follow
    have no summary line.
+
+## Interaction card (questions, permissions, plan approval and work budget)
+
+In the capture, `ask`, `ask-2` and `ask-submit` replace the composer with one blue-bordered card in
+both fullscreen and inline modes:
+
+- In the transcript, `ask_user_question` renders as a single `● Ask 2 questions` (settled `◆ Ask 2
+  questions`) line with no raw JSON arguments.
+- Above the card, the activity line reads `◆ Waiting for 2 answers…` with no legacy `"Interaction
+  active"` overlay at the top of the screen.
+- Multi-question cards show one tab per question (`关卡难度`, `地图大小`) plus a trailing `Submit`
+  tab; answered tabs show `✓`. Options are numbered `1`–`9` with `(●)` / `(○)`, bold labels, dim
+  descriptions, highlight band on the focused option, and `z` (`Other…`) for inline custom input.
+- Answering the last question moves to `Submit` (`Review & submit`), which summarizes every answer
+  and submits on `Enter` or `1`; the key line updates to `Enter:submit │ ←→:review │ Esc:cancel`.
+
+By hand:
+
+1. Press `z` on a question option: an inline `❯ ` editor opens inside the card; `Esc` returns to the
+   option list without cancelling the question; `Enter` records the custom text and advances.
+2. Switch between question tabs with `←`/`→` and `Tab`/`Shift+Tab`; trying to submit with an
+   unanswered question displays an inline error naming the missing tab.
+3. Trigger a permission approval (e.g. a bash command requiring confirmation): the same card replaces
+   the composer with numbered `Allow once` (`y`), optional session/always grants (`s`/`a`), and
+   `Deny with reason…` (selecting it opens an optional inline reason input; `n` or `Esc` denies
+   immediately).
+4. Trigger `exit_plan_mode` in Plan mode: the plan scrolls with `PgUp`/`PgDn` inside the same card
+   while `Approve plan` / `Reject with feedback…` stay pinned below it.
+5. Trigger an AMA work-budget extension: the same card replaces the composer with `Continue` and
+   `Stop here` (no `z` custom row).

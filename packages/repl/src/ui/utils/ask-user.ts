@@ -5,6 +5,7 @@ export interface SelectOption {
   label: string;
   value: string;
   description?: string;
+  recommended?: boolean;
 }
 
 export const DEFAULT_CUSTOM_INPUT_LABEL = "Other...";
@@ -17,6 +18,7 @@ export function toSelectOptions(
     label: option.label,
     value: option.value,
     description: option.description,
+    ...(option.recommended === true ? { recommended: true } : {}),
   }));
 }
 

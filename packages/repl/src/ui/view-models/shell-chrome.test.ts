@@ -160,6 +160,39 @@ describe("buildHintKeys", () => {
     expect(buildHintKeys({ running: false, binding: (id) => id === "showHelp" ? undefined : bindings[id] }))
       .not.toContainEqual(expect.objectContaining({ label: "shortcuts" }));
   });
+
+  it("shows interaction card hints while a question, confirmation or input card is open", () => {
+    expect(buildHintKeys({ running: true, binding, interaction: "question_multi" })).toEqual([
+      { key: "Enter", label: "select" },
+      { key: "Tab", label: "next" },
+      { key: "←→", label: "switch" },
+      { key: "Esc", label: "cancel" },
+    ]);
+    expect(buildHintKeys({ running: true, binding, interaction: "submit" })).toEqual([
+      { key: "Enter", label: "submit" },
+      { key: "←→", label: "review" },
+      { key: "Esc", label: "cancel" },
+    ]);
+    expect(buildHintKeys({ running: true, binding, interaction: "question" })).toEqual([
+      { key: "Enter", label: "select" },
+      { key: "1-9", label: "pick" },
+      { key: "Esc", label: "cancel" },
+    ]);
+    expect(buildHintKeys({ running: true, binding, interaction: "confirm" })).toEqual([
+      { key: "Enter", label: "confirm" },
+      { key: "y", label: "allow" },
+      { key: "n", label: "deny" },
+      { key: "Esc", label: "cancel" },
+    ]);
+    expect(buildHintKeys({ running: true, binding, interaction: "editing" })).toEqual([
+      { key: "Enter", label: "submit" },
+      { key: "Esc", label: "back" },
+    ]);
+    expect(buildHintKeys({ running: true, binding, interaction: "input" })).toEqual([
+      { key: "Enter", label: "submit" },
+      { key: "Esc", label: "cancel" },
+    ]);
+  });
 });
 
 describe("tildePath", () => {

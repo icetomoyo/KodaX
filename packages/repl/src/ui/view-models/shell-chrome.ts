@@ -127,6 +127,41 @@ function displayKey(binding: string): string {
   return first.split("+").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join("+");
 }
 
+export type HintInteractionMode = "question" | "question_multi" | "submit" | "confirm" | "input" | "editing";
+
+const INTERACTION_HINTS: Record<HintInteractionMode, readonly HintKey[]> = {
+  question_multi: [
+    { key: "Enter", label: "select" },
+    { key: "Tab", label: "next" },
+    { key: "←→", label: "switch" },
+    { key: "Esc", label: "cancel" },
+  ],
+  submit: [
+    { key: "Enter", label: "submit" },
+    { key: "←→", label: "review" },
+    { key: "Esc", label: "cancel" },
+  ],
+  question: [
+    { key: "Enter", label: "select" },
+    { key: "1-9", label: "pick" },
+    { key: "Esc", label: "cancel" },
+  ],
+  confirm: [
+    { key: "Enter", label: "confirm" },
+    { key: "y", label: "allow" },
+    { key: "n", label: "deny" },
+    { key: "Esc", label: "cancel" },
+  ],
+  editing: [
+    { key: "Enter", label: "submit" },
+    { key: "Esc", label: "back" },
+  ],
+  input: [
+    { key: "Enter", label: "submit" },
+    { key: "Esc", label: "cancel" },
+  ],
+};
+
 /**
  * Keys the hint line offers. `binding` resolves an action to the user's current
  * binding, so a rebound key shows as rebound and an unbound one is left out.
@@ -134,7 +169,11 @@ function displayKey(binding: string): string {
 export function buildHintKeys(options: {
   running: boolean;
   binding: (id: (typeof RUNNING_HINTS)[number][0] | (typeof IDLE_HINTS)[number][0]) => string | undefined;
+  interaction?: HintInteractionMode;
 }): HintKey[] {
+  if (options.interaction) {
+    return [...INTERACTION_HINTS[options.interaction]];
+  }
   return (options.running ? RUNNING_HINTS : IDLE_HINTS).flatMap(([id, label]) => {
     const binding = options.binding(id);
     return binding ? [{ key: displayKey(binding), label }] : [];

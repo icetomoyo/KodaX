@@ -22,6 +22,7 @@ export interface AskUserQuestionItem {
     label: string;
     description?: string;
     value: string;
+    recommended?: boolean;
   }>;
   multiSelect?: boolean;
   /**
@@ -63,6 +64,7 @@ export interface AskUserQuestionOptions {
     label: string;
     description?: string;
     value: string;
+    recommended?: boolean;
   }>;
   multiSelect?: boolean;
   /** FEATURE_222 — see {@link AskUserQuestionItem.minSelections}. */

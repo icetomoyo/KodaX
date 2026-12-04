@@ -25,6 +25,7 @@ export interface AskUserQuestionOption {
   label: string;
   description?: string;
   value?: string;
+  recommended?: boolean;
 }
 
 /** A single question within a multi-question batch. */
@@ -80,12 +81,13 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
-function toHostOption(opt: AskUserQuestionOption): { label: string; description?: string; value: string } {
-  const hostOption: { label: string; description?: string; value: string } = {
+function toHostOption(opt: AskUserQuestionOption): { label: string; description?: string; value: string; recommended?: boolean } {
+  const hostOption: { label: string; description?: string; value: string; recommended?: boolean } = {
     label: opt.label || String(opt),
     value: opt.value || opt.label || String(opt),
   };
   if (opt.description !== undefined) hostOption.description = opt.description;
+  if (opt.recommended === true) hostOption.recommended = true;
   return hostOption;
 }
 
@@ -252,7 +254,8 @@ export async function toolAskUserQuestion(
           addIfDefined(item, 'header', q.header);
           addIfDefined(item, 'minSelections', toSelectionBound(q.min_selections));
           addIfDefined(item, 'maxSelections', toSelectionBound(q.max_selections));
-          addIfDefined(item, 'default', optionalString(q.default));
+          const recommendedOpt = q.options.find((opt) => opt.recommended === true);
+          addIfDefined(item, 'default', optionalString(q.default) ?? (recommendedOpt ? (recommendedOpt.value || recommendedOpt.label) : undefined));
           addIfDefined(item, 'customInputLabel', optionalString(q.custom_input_label ?? input.custom_input_label));
           addIfDefined(item, 'customInputPrompt', optionalString(q.custom_input_prompt ?? input.custom_input_prompt));
           addIfDefined(item, 'customInputDefault', optionalString(q.custom_input_default ?? input.custom_input_default));
@@ -352,7 +355,8 @@ export async function toolAskUserQuestion(
     };
     addIfDefined(askOptions, 'minSelections', toSelectionBound(input.min_selections));
     addIfDefined(askOptions, 'maxSelections', toSelectionBound(input.max_selections));
-    addIfDefined(askOptions, 'default', optionalString(input.default));
+    const recommendedOpt = options.find((opt) => opt.recommended === true);
+    addIfDefined(askOptions, 'default', optionalString(input.default) ?? (recommendedOpt ? (recommendedOpt.value || recommendedOpt.label) : undefined));
     addIfDefined(askOptions, 'customInputLabel', optionalString(input.custom_input_label));
     addIfDefined(askOptions, 'customInputPrompt', optionalString(input.custom_input_prompt));
     addIfDefined(askOptions, 'customInputDefault', optionalString(input.custom_input_default));

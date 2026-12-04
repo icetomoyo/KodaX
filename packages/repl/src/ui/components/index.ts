@@ -66,6 +66,8 @@ export type { PromptSuggestionsSurfaceProps } from "./PromptSuggestionsSurface.j
 export { DialogSurface } from "./DialogSurface.js";
 export type {
   DialogSurfaceProps,
+  DialogSurfaceCardState,
+  DialogSurfaceInputState,
   DialogSurfaceConfirmState,
   DialogSurfaceUIRequestState,
   DialogSelectOption,

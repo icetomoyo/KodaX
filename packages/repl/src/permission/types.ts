@@ -100,6 +100,7 @@ export interface ConfirmResult {
   confirmed: boolean;
   always?: boolean;
   runtimeGrantKind?: 'session' | 'persistent';
+  reason?: string;
 }
 
 // ============== Tool Categories ==============

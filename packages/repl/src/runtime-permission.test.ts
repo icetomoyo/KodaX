@@ -41,6 +41,13 @@ describe('resolveReplRuntimePermissionDecision', () => {
     expect(resolveReplRuntimePermissionDecision(request, { confirmed: true }))
       .toEqual({ type: 'allow_once' });
   });
+
+  it('forwards a user-provided denial reason when present', () => {
+    expect(resolveReplRuntimePermissionDecision(request, { confirmed: false, reason: 'Use npm run build instead' }))
+      .toEqual({ type: 'reject', reason: 'Use npm run build instead' });
+    expect(resolveReplRuntimePermissionDecision(request, { confirmed: false, reason: '   ' }))
+      .toEqual({ type: 'reject', reason: 'User rejected the tool call.' });
+  });
 });
 
 describe('toReplRuntimeAutoModeSettings', () => {
