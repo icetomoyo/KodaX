@@ -233,6 +233,17 @@ async function runScript(pass, terminal, provider, workspace, htmlFiles) {
   await waitFor('REPL ready', () => /deepseek-flash|acceptance-local/.test(terminal.screen()), 60_000);
   await delay(1500);
   await stage('welcome');
+  if (pass.name === 'fullscreen') {
+    // Navigate welcome action list with ↑/Enter to open Changelog, then Esc back to welcome.
+    await terminal.type('\x1b[A');
+    await terminal.type('\x1b[A');
+    await waitFor('changelog action highlighted', () => /› Changelog/.test(terminal.screen()));
+    await terminal.type('\r');
+    await waitFor('changelog overlay open', () => /◆ Changelog/.test(terminal.screen()));
+    await stage('changelog');
+    await terminal.type('\x1b');
+    await waitFor('returned to welcome', () => /Resume session/.test(terminal.screen()));
+  }
   await terminal.type(PROMPT);
   await terminal.type('\r');
   await waitFor('first answer text', () => /TypeScript \+ Vite 搭框架/.test(terminal.screen()));

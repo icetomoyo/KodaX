@@ -111,6 +111,12 @@ import { recoverCommand } from '../commands/recover-command.js';
 import { reviewCommand } from '../commands/review-command.js';
 import { agentsCommand } from '../commands/agents-command.js';
 import { workModeCommand } from '../commands/work-mode-command.js';
+import {
+  createGitWorktree,
+  listGitWorktrees,
+} from './worktree-command.js';
+import { loadCurrentVersionChangelog } from '../ui/components/changelog-viewer.js';
+import { KODAX_VERSION } from '../common/utils.js';
 import { getActivePasteStore } from '../ui/utils/paste-store.js';
 import { retrievePastedText } from '../ui/utils/paste-cache.js';
 import {
@@ -457,6 +463,56 @@ export const BUILTIN_COMMANDS: Command[] = [
     usage: '/side [question] | /side end',
     handler: async () => {
       console.log(chalk.yellow('\n[Side chat needs the fullscreen UI. Unset KODAX_FORCE_CLASSIC_REPL to use it.]'));
+    },
+  },
+  {
+    name: 'worktree',
+    category: 'Session',
+    aliases: ['wt'],
+    description: 'List or create a sibling git worktree',
+    usage: '/worktree [name] [base]',
+    handler: async (args, context) => {
+      const cwd = context.gitRoot ?? process.cwd();
+      const [sub, baseRef] = args;
+      if (!sub || sub === 'list' || sub === 'ls') {
+        try {
+          const entries = await listGitWorktrees(cwd);
+          console.log(chalk.cyan(`\nGit worktrees (${entries.length}):`));
+          for (const entry of entries) {
+            const branchLabel = entry.branch ? `[${entry.branch}]` : entry.detached ? '[detached]' : '';
+            console.log(`  ${entry.path} ${chalk.dim(`${entry.head} ${branchLabel}`.trim())}`);
+          }
+          console.log(chalk.dim('\nUsage: /worktree <name> [base]'));
+        } catch (error) {
+          console.log(chalk.red(`\nFailed to list git worktrees: ${error instanceof Error ? error.message : String(error)}`));
+        }
+        return;
+      }
+      try {
+        const result = await createGitWorktree(cwd, sub, baseRef);
+        const verb = result.createdBranch ? 'Created branch' : 'Checked out existing branch';
+        console.log(chalk.green(`\nWorktree ready: ${result.path}`));
+        console.log(chalk.dim(`  ${verb} "${result.branch}". Launch with: cd "${result.path}" && kodax`));
+      } catch (error) {
+        console.log(chalk.red(`\nWorktree failed: ${error instanceof Error ? error.message : String(error)}`));
+      }
+    },
+  },
+  {
+    // InkREPL intercepts /changelog to open the scrollable overlay; classic REPL prints it.
+    name: 'changelog',
+    category: 'General',
+    aliases: ['whatsnew', 'release-notes'],
+    description: 'View changelog for the current KodaX version',
+    usage: '/changelog',
+    handler: async () => {
+      const section = loadCurrentVersionChangelog(KODAX_VERSION);
+      console.log(chalk.cyan(`\nKodaX v${KODAX_VERSION} — ${section.heading}\n`));
+      for (const line of section.lines) {
+        if (line.kind === 'subheading') console.log(chalk.bold(line.text));
+        else console.log(line.text);
+      }
+      console.log();
     },
   },
   {

@@ -74,6 +74,21 @@ import {
   extractEditedDigestTools,
   type DiffViewerDocument,
 } from "./components/diff-viewer-model.js";
+import {
+  InlineWelcomeHeader,
+  WelcomeScreen,
+  buildInlineWelcomeTranscriptSection,
+  computeWelcomeContentWidth,
+} from "./components/WelcomeScreen.js";
+import {
+  WELCOME_ACTIONS,
+  resolveWelcomeMenuKeyAction,
+} from "./components/welcome-screen-model.js";
+import { ChangelogOverlay } from "./components/ChangelogOverlay.js";
+import {
+  loadCurrentVersionChangelog,
+  type ChangelogSection,
+} from "./components/changelog-viewer.js";
 import { QueuedCommandsSurface } from "./components/QueuedCommandsSurface.js";
 import { NotificationsSurface } from "./components/NotificationsSurface.js";
 import { StashNotice } from "./components/StashNotice.js";
@@ -3484,9 +3499,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   // Free-text / secret input card state (askUserInput, API key prompts, etc.).
   const [uiRequest, setUiRequest] = useState<DialogSurfaceInputState | null>(null);
   const [diffViewerDocument, setDiffViewerDocument] = useState<DiffViewerDocument | null>(null);
+  const [changelogSection, setChangelogSection] = useState<ChangelogSection | null>(null);
+  const [welcomeMenuIndex, setWelcomeMenuIndex] = useState<number | null>(null);
   const isDiffViewerOpen = diffViewerDocument !== null;
-  const diffViewerOpenRef = useRef(isDiffViewerOpen);
-  diffViewerOpenRef.current = isDiffViewerOpen;
+  const isChangelogOpen = changelogSection !== null;
+  const diffViewerOpenRef = useRef(false);
+  diffViewerOpenRef.current = isDiffViewerOpen || isChangelogOpen;
   const uiResolveRef = useRef<((value: string | undefined) => void) | null>(null);
   // Fix: keep a synchronously-updated ref so the useKeypress handler always
   // reads the latest uiRequest (the registered handler captures a stale closure).
@@ -3902,12 +3920,21 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     workingDir,
     terminalWidth,
   ]);
-  const fullscreenBannerSection = useMemo(
-    () => (fullscreenPolicy.enabled && showBanner && (isTranscriptMode || !promptBrowse.display
-      || (promptBrowse.display.window !== undefined && promptBrowse.display.window.nextCursor === undefined))
-      ? buildBannerTranscriptSection(bannerProps)
-      : undefined),
-    [bannerProps, fullscreenPolicy.enabled, showBanner, isTranscriptMode, promptBrowse.display],
+  // TUI v2: fullscreen opens on the centered WelcomeScreen (no banner in transcript);
+  // inline mode (KODAX_FULLSCREEN=0) commits the compact TUI v2 logo + action line once into scrollback.
+  const inlineWelcomeMode = clientView?.settings?.permissionMode;
+  const fullscreenBannerSection = useMemo<TranscriptSection | undefined>(
+    () => (useRendererViewportShell || !showBanner
+      ? undefined
+      : buildInlineWelcomeTranscriptSection({
+          version: KODAX_VERSION,
+          cwd: tildePath(workingDir, homedir()),
+          modelLabel: [
+            displayedConfig.model ?? getProviderModel(displayedConfig.provider) ?? displayedConfig.provider,
+            inlineWelcomeMode,
+          ].filter(Boolean).join(" · "),
+        })),
+    [useRendererViewportShell, showBanner, workingDir, displayedConfig.provider, displayedConfig.model, inlineWelcomeMode],
   );
   // FEATURE_214 — inline scrollback ledger. Active ONLY on the inline main-screen path
   // AND only when the live renderer handle actually exposes commitInlineScrollback;
@@ -4252,8 +4279,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       .filter((id) => id !== TRANSCRIPT_HIDDEN_DIVIDER_ID),
     [currentSurfaceItems],
   );
-  const isTranscriptFocused = focusRegion === "transcript" && !isTranscriptMode && !hasInteractionSurface && !isHistorySearchActive && !isDiffViewerOpen;
-  const composerFocused = focusRegion === "composer" && !hasInteractionSurface && !isHistorySearchActive && !isTranscriptMode && !isDiffViewerOpen;
+  const isTranscriptFocused = focusRegion === "transcript" && !isTranscriptMode && !hasInteractionSurface && !isHistorySearchActive && !isDiffViewerOpen && !isChangelogOpen;
+  const composerFocused = focusRegion === "composer" && welcomeMenuIndex === null && !hasInteractionSurface && !isHistorySearchActive && !isTranscriptMode && !isDiffViewerOpen && !isChangelogOpen;
   const transcriptSelectionCapabilities = useMemo(
     () => ({
       ...transcriptDisplayState,
@@ -4621,6 +4648,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   );
   // The welcome screen stays bare; the chrome appears with the first turn or an active card.
   const shellChromeVisible = effectivePromptDisplayItems.length > 0 || isLoading || hasInteractionSurface;
+  const isWelcomeScreen = fullscreenPolicy.enabled && useRendererViewportShell && !shellChromeVisible && !isTranscriptMode && !isHistorySearchActive && !showHelp && !isDiffViewerOpen && !isChangelogOpen;
   // Only the renderer viewport shell has a top slot; elsewhere the count joins the key line.
   const showTopBar = useRendererViewportShell && fullscreenPolicy.enabled && shellChromeVisible;
   const shellStatusRows = isTranscriptMode
@@ -6930,6 +6958,64 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       });
     });
   }, []);
+
+  useEffect(() => {
+    if (!isWelcomeScreen && welcomeMenuIndex !== null) {
+      setWelcomeMenuIndex(null);
+    }
+  }, [isWelcomeScreen, welcomeMenuIndex]);
+
+  // Welcome screen menu keyboard handling (FEATURE_324 U10): ↑/↓/Tab enter and navigate actions.
+  useKeypress(
+    (key) => {
+      if (sideFocused.current || diffViewerOpenRef.current || !isWelcomeScreen) return false;
+      if (welcomeMenuIndex === null) {
+        if (!isInputEmpty || key.ctrl || key.meta) return false;
+        if (key.name === "up") {
+          setWelcomeMenuIndex(WELCOME_ACTIONS.length - 1);
+          return true;
+        }
+        if (key.name === "down" || (key.name === "tab" && !key.shift)) {
+          setWelcomeMenuIndex(0);
+          return true;
+        }
+        return false;
+      }
+      const action = resolveWelcomeMenuKeyAction(key, welcomeMenuIndex);
+      switch (action.type) {
+        case "select":
+          setWelcomeMenuIndex(action.index);
+          return true;
+        case "focus-composer":
+          setWelcomeMenuIndex(null);
+          return true;
+        case "activate":
+          setWelcomeMenuIndex(null);
+          if (action.actionId === "resume") {
+            triggerSlashActionRef.current("/resume");
+          } else if (action.actionId === "changelog") {
+            setChangelogSection(loadCurrentVersionChangelog(KODAX_VERSION));
+          } else if (action.actionId === "quit") {
+            triggerSlashActionRef.current("/exit");
+          } else if (action.actionId === "worktree") {
+            void showInputDialog("New worktree name (e.g. feat-login):").then((name) => {
+              const trimmed = name?.trim();
+              if (trimmed) {
+                triggerSlashActionRef.current(`/worktree ${trimmed}`);
+              }
+            });
+          }
+          return true;
+        case "none":
+        default:
+          return false;
+      }
+    },
+    {
+      isActive: isWelcomeScreen,
+      priority: KeypressHandlerPriority.Critical,
+    },
+  );
 
   useKeypress(
     (key) => {
@@ -9684,6 +9770,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const handleSubmit = useCallback(
     async (payload: PromptSubmitPayload) => {
       const { displayText, fullText, pastedContents } = payload;
+      if (/^\/(?:changelog|whatsnew|release-notes)(?:\s|$)/i.test(fullText.trim())) {
+        setChangelogSection(loadCurrentVersionChangelog(KODAX_VERSION));
+        setInputText("");
+        setIsInputEmpty(true);
+        setSubmitCounter((n) => n + 1);
+        return;
+      }
       const sideCommandInput = sideCommand(fullText);
       if (sideCommandInput?.end && replAlive) {
         const reason = await endSide();
@@ -11663,6 +11756,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       height={terminalRows}
       onClose={() => setDiffViewerDocument(null)}
     />
+  ) : changelogSection ? (
+    <ChangelogOverlay
+      section={changelogSection}
+      version={KODAX_VERSION}
+      width={terminalWidth}
+      height={terminalRows}
+      onClose={() => setChangelogSection(null)}
+    />
   ) : (
     <Box
       flexDirection="column"
@@ -11692,9 +11793,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         }}
         onToggleTranscriptMode={toggleTranscriptMode}
         onOpenTranscriptSearch={openHistorySearchSurface}
-        canOpenTranscriptSearch={isTranscriptMode && !hasInteractionSurface && !isDiffViewerOpen}
-        isInteractiveDialogActive={hasInteractionSurface || isDiffViewerOpen}
-        isFocusOutsideComposer={focusRegion !== "composer"}
+        canOpenTranscriptSearch={isTranscriptMode && !hasInteractionSurface && !isDiffViewerOpen && !isChangelogOpen}
+        isInteractiveDialogActive={hasInteractionSurface || isDiffViewerOpen || isChangelogOpen}
+        isFocusOutsideComposer={focusRegion !== "composer" || welcomeMenuIndex !== null}
         onToggleSessions={() => {
           setFocusRegion("composer");
           triggerSlashActionRef.current("/sessions");
@@ -11718,19 +11819,46 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         onSavePermissionMode={savePermissionModeUser}
       />
 
-      {/* Banner - in non-fullscreen mode this remains part of scrollback history */}
-      {showBanner && (!fullscreenPolicy.enabled ? (
+      {/* Inline TUI v2 welcome header — committed once via <Static> so scrollback stays clean */}
+      {showBanner && !fullscreenPolicy.enabled ? (
         <Static items={[1]}>
           {() => (
-            <Banner
-              key="banner"
-              {...bannerProps}
-            />
+            <InlineWelcomeHeader key="inline-welcome" version={KODAX_VERSION} />
           )}
         </Static>
-      ) : null)}
+      ) : null}
 
-      {useRendererViewportShell ? (
+      {isWelcomeScreen ? (
+        <WelcomeScreen
+          width={terminalWidth}
+          height={terminalRows}
+          fullscreen={useRendererViewportShell && fullscreenPolicy.enabled}
+          version={KODAX_VERSION}
+          selectedActionIndex={welcomeMenuIndex}
+          composer={
+            <Box flexDirection="column" width={computeWelcomeContentWidth(terminalWidth)}>
+              <PromptComposer
+                key={`welcome-${sideDraftRestore}`}
+                sessionId={context.sessionId}
+                initialValue={inputText}
+                onSubmit={handleSubmit}
+                onHistoryRecall={handleHistoryRecall}
+                prompt=">"
+                placeholder='Ask anything… e.g. "What stack does this repo use?"'
+                focus={composerFocused}
+                canSteer={false}
+                width={computeWelcomeContentWidth(terminalWidth)}
+                cwd={process.cwd()}
+                gitRoot={options.context?.gitRoot || context.gitRoot}
+                onInputChange={handleInputChange}
+                onPasteFallback={showPasteFallbackNotice}
+                label={composerLabel}
+              />
+              {suggestionsSurface}
+            </Box>
+          }
+        />
+      ) : useRendererViewportShell ? (
         <FullscreenTranscriptLayout
           width={terminalWidth}
           top={showTopBar ? (

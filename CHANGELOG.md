@@ -90,6 +90,14 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Goals for work outside the Session. Extension hook `goal:before-continue`
+  ends a Run instead of letting an `active` goal continue it, as while work
+  the model handed to other Sessions is open; the goal goes on in the next
+  Run. `session.goal.create` works on a Session with no conversation yet, and
+  its first Run pursues the goal. `session.goal.resume` takes `tokenBudget`,
+  which also takes up a `budget_limited` goal. `session.goal.charge` adds
+  tokens spent elsewhere to the goal, also while the Session runs. To hold
+  completion while work is open, use `tool:before` on `update_goal`.
 - A thinking item carries `endedAt`, when the thinking ended: v1
   `ClientViewItem.endedAt` next to `timestamp`, v2 view item `endedAt` next to
   `at`. With the start time, a client can show how long the model thought.
@@ -335,6 +343,16 @@ All notable changes to this project will be documented in this file.
     with red/green lines, subtle background tints, line-number gutters,
     multi-file tabs (`←`/`→`, `Tab`, `1`–`9`), an all-files view (`a`), smooth
     scrolling (`↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`), and `Esc`/`q` to return.
+  - Welcome screen, changelog viewer and `/worktree`: fullscreen sessions now
+    open on a centered welcome screen with the KODAX pixel-art logo, keyboard-
+    navigable actions (`Resume session`, `New worktree`, `Changelog`, `Quit`
+    via `↑`/`↓`/`Tab`/`Enter`, without binding `Ctrl+W`), a centered bordered
+    composer (`model · mode`) and bottom-right version, hiding the top bar,
+    hint line and legacy banner until the first turn. Inline mode commits a
+    compact TUI v2 welcome header once into scrollback. Added `/changelog`
+    (opens a scrollable overlay reading the current version's section from the
+    packaged `CHANGELOG.md`) and `/worktree [name] [base]` (lists or creates a
+    sibling git worktree).
   - The colours follow the terminal: a light background gets the light
     palette, 16-colour terminals get greys that stay visible, and
     `NO_COLOR` turns colour off while keeping bold.

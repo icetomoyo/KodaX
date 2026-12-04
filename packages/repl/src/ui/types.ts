@@ -215,6 +215,8 @@ export interface InputPromptProps {
   label?: string;
   /** True while a Run is active so Ctrl+Enter / Alt+Enter steers instead of inserting a newline. */
   canSteer?: boolean;
+  /** Optional fixed outer width (used by centered WelcomeScreen composer). */
+  width?: number;
 }
 
 /** Session facts the shell chrome shows: top bar, composer corner, compaction note, activity tail. */

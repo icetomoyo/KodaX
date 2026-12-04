@@ -190,3 +190,27 @@ By hand:
 2. Switch files with `←`/`→`, `Tab`/`Shift+Tab`, or `1`–`9`; press `a` to toggle combined all-files
    view; scroll with `↑`/`↓`/`j`/`k`/`PgUp`/`PgDn`/`Home`/`End`; press `Esc` or `q` to return to
    the transcript with row selection preserved.
+
+## Welcome screen, changelog viewer and `/worktree` (U10)
+
+In the capture:
+
+- `fullscreen-welcome` centers the KODAX logo, four actions (`Resume session Ctrl+R`, `New worktree
+  /worktree`, `Changelog /changelog`, `Quit Ctrl+Q` — no `Ctrl+W`), the bordered composer with
+  `deepseek-flash · accept-edits`, and the version at bottom-right; no top bar, hint line, or legacy
+  session banner appears.
+- `fullscreen-changelog` (navigating `↑`/`↑`/`Enter` on `Changelog`) opens the scrollable changelog
+  overlay for the current version from the packaged `CHANGELOG.md`; `Esc` returns cleanly to the
+  welcome screen.
+- `inline-welcome` commits a compact TUI v2 logo + version + shortcut header once into scrollback
+  above the bordered composer, with no double-painting or leftover rows on `inline-run`.
+- `fullscreen-run` starts directly with the TopBar and user prompt band (no legacy metadata banner).
+
+By hand:
+
+1. On the welcome screen, press `↑`/`↓`/`Tab` to move through the four actions; `↓` past `Quit` or
+   `Esc` returns focus to the composer.
+2. Select `New worktree` (or run `/worktree` / `/worktree feat-test`): `/worktree` lists existing
+   git worktrees; supplying a name creates a sibling worktree safely via `git worktree add`.
+3. Run `/changelog` anywhere during a session: opens the scrollable current-version changelog
+   overlay (`↑`/`↓`/`PgUp`/`PgDn`, `Esc`/`q` to close).
