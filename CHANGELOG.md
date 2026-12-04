@@ -90,6 +90,13 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Subagent conversation view (`FEATURE_324` U13). Extended v2 `view.subscribe`
+  with `{ kind: 'actor', sessionId, actorPath }` (`ActorView` /
+  `LocalActorView`), projecting child actor turns, live progress, outputs,
+  errors, and mailbox messages into `ViewItem` streams over `view.patch`. Added
+  `client.observeActor`, `InkClientPlane.observeActor`, and the scrollable
+  `ActorConversationOverlay` opened with `Enter` on a subagent row in the Task
+  Panel or `/tasks` overlay (`↑↓` scroll, `x` stop while running, `Esc` back).
 - Right-side Task Panel, narrow/inline summaries, and `backgroundShells`
   lifecycle (`FEATURE_324` U12). In fullscreen terminals >=120 columns, a fixed
   36-column right Task Panel appears once a Session has todos, subagents, or

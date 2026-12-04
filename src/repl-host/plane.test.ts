@@ -244,6 +244,44 @@ describe('the REPL client plane over v2', () => {
     const afterPlan = await viewWhere(plane, sessionId, view => view.runs.some(run => run.runId === third.runId && run.phase === 'completed'));
     expect(afterPlan.suggestion).toBeUndefined();
   });
+
+  it('lists child subagents and observes a child actor conversation live over view.subscribe actor target', async () => {
+    const { client, sessionId, plane } = await replHost('answer');
+
+    const spawned = await client.call('actor.spawn', {
+      requestId: createRequestId(),
+      sessionId,
+      taskName: 'explorer',
+      objective: 'Find A* helpers',
+    });
+
+    const received: import('@kodax-ai/repl').ClientActorView[] = [];
+    const close = await plane.observeActor!(sessionId, spawned.actorPath, view => {
+      received.push(view);
+    });
+    try {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        const latest = received.at(-1);
+        if (latest && latest.status !== 'running' && latest.items.some(item => item.type === 'assistant')) {
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      const latest = received.at(-1);
+      expect(latest).toBeDefined();
+      expect(latest!.actor.path).toBe(spawned.actorPath);
+      expect(latest!.actor.taskName).toBe('explorer');
+      expect(latest!.items.some(item => item.type === 'user' && item.text.includes('Find A* helpers'))).toBe(true);
+      expect(latest!.items.some(item => item.type === 'assistant' && item.text.length > 0)).toBe(true);
+      expect(latest!.status).toBe('done');
+    } finally {
+      close();
+    }
+
+    const agents = await plane.listTaskAgents!(sessionId);
+    expect(agents.some(agent => agent.path === spawned.actorPath && agent.taskName === 'explorer' && agent.state === 'done')).toBe(true);
+  });
 });
 
 describe('the leases the REPL lends a v2 Host', () => {

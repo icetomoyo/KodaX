@@ -25,9 +25,11 @@ export {
   viewRunsActive,
 } from "./client-plane.js";
 export type {
+  ClientActorView,
   ClientBackgroundItem,
   ClientPlaneDialogSurface,
   ClientRoundOutcome,
+  ClientTaskAgent,
   ClientViewItemMemo,
   InkClientPlane,
 } from "./client-plane.js";

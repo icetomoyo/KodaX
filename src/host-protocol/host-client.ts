@@ -17,7 +17,7 @@ import type {
   HostMethodName,
   HostResult,
 } from './methods.js';
-import type { HostDocument, LocalHostDocument, LocalSessionView, SessionView, ViewPatch, ViewSnapshot } from './view.js';
+import type { ActorView, HostDocument, LocalActorView, LocalHostDocument, LocalSessionView, SessionView, ViewPatch, ViewSnapshot } from './view.js';
 import { HOST_NO_RESEND } from './no-resend.js';
 import { applyViewOps, viewPatchStep, type ViewPosition } from './view-sync.js';
 
@@ -49,6 +49,7 @@ export type HostCallResult<Method extends HostCallableMethod, Scope extends Host
 
 export type HostSessionView<Scope extends HostAnswerScope> = Scope extends 'local' ? LocalSessionView : SessionView;
 export type HostDocumentView<Scope extends HostAnswerScope> = Scope extends 'local' ? LocalHostDocument : HostDocument;
+export type HostActorView<Scope extends HostAnswerScope> = Scope extends 'local' ? LocalActorView : ActorView;
 
 export interface HostCallOptions {
   /** Aborting asks the Host to cancel and still waits for its answer, because only the Host knows what happened. */
@@ -95,6 +96,13 @@ export interface HostDocumentObserver<Scope extends HostAnswerScope> {
   readonly onClosed?: (reason: string) => void;
 }
 
+export interface HostActorObserver<Scope extends HostAnswerScope> {
+  /** The whole subagent view after every change. Also called with a fresh view after a reconnect. */
+  readonly onView: (view: HostActorView<Scope>, change: HostViewChange) => void;
+  /** The Host ended the observation, for example because the Session or actor is gone. */
+  readonly onClosed?: (reason: string) => void;
+}
+
 export interface HostSessionObservation {
   close(): void;
 }
@@ -126,6 +134,8 @@ export interface KodaXHostClient<Scope extends HostAnswerScope = 'shared'> {
    * on a person, and what it learned. Resolves once the first document arrived.
    */
   observeHost(observer: HostDocumentObserver<Scope>): Promise<HostSessionObservation>;
+  /** Follows one child actor's conversation and live progress. Resolves once the first view arrived. */
+  observeActor(sessionId: string, actorPath: string, observer: HostActorObserver<Scope>): Promise<HostSessionObservation>;
   /** Called at once with the current state. Returns the function that removes the listener. */
   onConnectionChange(listener: (state: HostConnectionState) => void): () => void;
   /**
@@ -186,6 +196,7 @@ export async function createKodaXHostClient<Scope extends HostAnswerScope = 'sha
       host.call(method, params, callOptions)) as KodaXHostClient<Scope>['call'],
     observeSession: (sessionId, observer) => host.observe({ kind: 'session', sessionId }, observer as AnyObserver),
     observeHost: observer => host.observe({ kind: 'host' }, observer as AnyObserver),
+    observeActor: (sessionId, actorPath, observer) => host.observe({ kind: 'actor', sessionId, actorPath }, observer as AnyObserver),
     onConnectionChange: host.onConnectionChange,
     answerLeaseRequests: host.answerLeaseRequests,
     answerToolCalls: host.answerToolCalls,
@@ -492,9 +503,12 @@ interface ObservationContext {
   forget(observation: Observation): void;
 }
 
-type AnyView = SessionView | LocalSessionView | HostDocument | LocalHostDocument;
+type AnyView = SessionView | LocalSessionView | HostDocument | LocalHostDocument | ActorView | LocalActorView;
 type AnyObserver = { readonly onView: (view: AnyView, change: HostViewChange) => void; readonly onClosed?: (reason: string) => void };
-type ViewTarget = { readonly kind: 'session'; readonly sessionId: string } | { readonly kind: 'host' };
+type ViewTarget =
+  | { readonly kind: 'session'; readonly sessionId: string }
+  | { readonly kind: 'host' }
+  | { readonly kind: 'actor'; readonly sessionId: string; readonly actorPath: string };
 
 /** One followed view, of a Session or of the Host: its copy and where that copy stands. */
 function createObservation(target: ViewTarget, observer: AnyObserver, context: ObservationContext): Observation {

@@ -103,6 +103,10 @@ import {
 import { TaskPanel, TaskPanelOverlay } from "./components/TaskPanel.js";
 import { ShellOutputOverlay } from "./components/ShellOutputOverlay.js";
 import {
+  ActorConversationOverlay,
+  buildActorConversationLines,
+} from "./components/ActorConversationOverlay.js";
+import {
   TASK_PANEL_WIDTH,
   buildTaskPanelModel,
   readShellOutputPreview,
@@ -652,6 +656,7 @@ import {
   viewCarriesInput,
   viewRunsActive,
   withPendingClientEcho,
+  type ClientActorView,
   type ClientPlaneDialogSurface,
   type ClientRoundOutcome,
   type ClientTaskAgent,
@@ -3533,6 +3538,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     preview: ShellOutputPreview;
     scrollOffset: number;
   } | null>(null);
+  const [actorViewer, setActorViewer] = useState<{
+    actorPath: string;
+    taskName: string;
+    view: ClientActorView | null;
+    error?: string;
+    scrollOffset: number;
+  } | null>(null);
   const [dismissedSuggestionRunId, setDismissedSuggestionRunId] = useState<string | null>(null);
   useEffect(() => {
     setDismissedSuggestionRunId(null);
@@ -3540,6 +3552,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     setPanelSelectedIndex(0);
     setTaskOverlayOpen(false);
     setShellOutputViewer(null);
+    setActorViewer(null);
   }, [context.sessionId]);
   const [welcomeMenuIndex, setWelcomeMenuIndex] = useState<number | null>(null);
   const [lastRunErrored, setLastRunErrored] = useState(false);
@@ -3548,7 +3561,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const isChangelogOpen = changelogSection !== null;
   const isTaskOverlayOpen = taskOverlayOpen;
   const isShellOutputOpen = shellOutputViewer !== null;
-  const isPanelOverlayOpen = isTaskOverlayOpen || isShellOutputOpen;
+  const isActorViewerOpen = actorViewer !== null;
+  const isPanelOverlayOpen = isTaskOverlayOpen || isShellOutputOpen || isActorViewerOpen;
   const diffViewerOpenRef = useRef(false);
   diffViewerOpenRef.current = isDiffViewerOpen || isChangelogOpen || isPanelOverlayOpen;
   const uiResolveRef = useRef<((value: string | undefined) => void) | null>(null);
@@ -6857,6 +6871,57 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   // Ref for slash-command dispatch from shortcuts and transcript focus actions.
   const triggerSlashActionRef = useRef<(commandText: string) => void>(() => undefined);
 
+  const activeActorPath = actorViewer?.actorPath;
+  useEffect(() => {
+    if (!activeActorPath) return;
+    const observeActor = options.clientPlane?.observeActor;
+    if (!observeActor) {
+      setActorViewer((prev) => prev ? { ...prev, error: "Subagent conversation view requires a v2 Host connection." } : null);
+      return;
+    }
+    let cancelled = false;
+    let closeSubscription: (() => void) | undefined;
+    void observeActor(
+      context.sessionId,
+      activeActorPath,
+      (view) => {
+        if (cancelled) return;
+        setActorViewer((prev) => {
+          if (!prev || prev.actorPath !== activeActorPath) return prev;
+          const bodyRows = Math.max(4, terminalRows - 6);
+          const lines = buildActorConversationLines(view, Math.max(24, terminalWidth - 4));
+          const maxOffset = Math.max(0, lines.length - bodyRows);
+          const nextOffset = prev.view === null ? maxOffset : Math.min(prev.scrollOffset, maxOffset);
+          return { ...prev, view, error: undefined, scrollOffset: nextOffset };
+        });
+      },
+      {
+        onClosed: (reason) => {
+          if (cancelled) return;
+          setActorViewer((prev) => prev && prev.actorPath === activeActorPath
+            ? { ...prev, error: `Subagent stream closed (${reason}).` }
+            : prev);
+        },
+      },
+    ).then((close) => {
+      if (cancelled) {
+        close();
+      } else {
+        closeSubscription = close;
+      }
+    }).catch((error: unknown) => {
+      if (cancelled) return;
+      const message = error instanceof Error ? error.message : String(error);
+      setActorViewer((prev) => prev && prev.actorPath === activeActorPath
+        ? { ...prev, error: `Could not open subagent conversation: ${message}` }
+        : prev);
+    });
+    return () => {
+      cancelled = true;
+      closeSubscription?.();
+    };
+  }, [activeActorPath, options.clientPlane, context.sessionId, terminalRows, terminalWidth]);
+
   const openTaskPanelRow = useCallback((row: TaskPanelRow | undefined) => {
     if (!row) return;
     if (row.kind === "shell") {
@@ -6867,7 +6932,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       return;
     }
     if (row.kind === "agent") {
-      // Subagent transcript viewer lands in FEATURE_324 U13.
+      setActorViewer({
+        actorPath: row.path,
+        taskName: row.taskName,
+        view: null,
+        scrollOffset: 0,
+      });
       return;
     }
   }, [terminalRows]);
@@ -7038,7 +7108,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   // Task-panel overlay keyboard handler (/tasks on narrow/inline terminals).
   useKeypress(
     (key) => {
-      if (sideFocused.current || !isTaskOverlayOpen || isShellOutputOpen) return false;
+      if (sideFocused.current || !isTaskOverlayOpen || isShellOutputOpen || isActorViewerOpen) return false;
       if (key.name === "escape" || key.sequence === "q") {
         setTaskOverlayOpen(false);
         return true;
@@ -7062,7 +7132,54 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       return true;
     },
     {
-      isActive: isTaskOverlayOpen && !isShellOutputOpen,
+      isActive: isTaskOverlayOpen && !isShellOutputOpen && !isActorViewerOpen,
+      priority: KeypressHandlerPriority.Critical,
+    },
+  );
+
+  // Subagent conversation overlay keyboard handler (FEATURE_324 U13).
+  useKeypress(
+    (key) => {
+      if (sideFocused.current || !actorViewer) return false;
+      const bodyRows = Math.max(4, terminalRows - 6);
+      const lines = buildActorConversationLines(actorViewer.view, Math.max(24, terminalWidth - 4));
+      const maxOffset = Math.max(0, lines.length - bodyRows);
+      if (key.name === "escape" || key.sequence === "q") {
+        setActorViewer(null);
+        return true;
+      }
+      if (key.name === "up" || key.sequence === "k") {
+        setActorViewer((prev) => prev ? { ...prev, scrollOffset: Math.max(0, prev.scrollOffset - 1) } : null);
+        return true;
+      }
+      if (key.name === "down" || key.sequence === "j") {
+        setActorViewer((prev) => prev ? { ...prev, scrollOffset: Math.min(maxOffset, prev.scrollOffset + 1) } : null);
+        return true;
+      }
+      if (key.name === "pageup") {
+        setActorViewer((prev) => prev ? { ...prev, scrollOffset: Math.max(0, prev.scrollOffset - bodyRows) } : null);
+        return true;
+      }
+      if (key.name === "pagedown") {
+        setActorViewer((prev) => prev ? { ...prev, scrollOffset: Math.min(maxOffset, prev.scrollOffset + bodyRows) } : null);
+        return true;
+      }
+      if (key.sequence === "x" && !key.ctrl && !key.meta && actorViewer.view?.status === "running") {
+        const stopBackground = options.clientPlane?.stopBackground;
+        if (stopBackground) {
+          void stopBackground(context.sessionId, {
+            id: actorViewer.actorPath,
+            kind: "agent",
+            label: actorViewer.view.actor.taskName,
+            ...(actorViewer.view.activeTurnId ? { turnId: actorViewer.view.activeTurnId } : {}),
+          }).catch(() => undefined);
+        }
+        return true;
+      }
+      return true;
+    },
+    {
+      isActive: isActorViewerOpen,
       priority: KeypressHandlerPriority.Critical,
     },
   );
@@ -12143,6 +12260,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       parentNeedsInput={Boolean(hasInteractionSurface || clientView?.interactions.length)}
       draft={sideDrafts.current.get(sideFocus.id) ?? ''}
       saveDraft={value => sideDrafts.current.set(sideFocus.id, value)} close={closeSide} />
+  ) : actorViewer ? (
+    <ActorConversationOverlay
+      actorPath={actorViewer.actorPath}
+      taskName={actorViewer.taskName}
+      view={actorViewer.view}
+      error={actorViewer.error}
+      scrollOffset={actorViewer.scrollOffset}
+      width={terminalWidth}
+      height={terminalRows}
+    />
   ) : shellOutputViewer ? (
     <ShellOutputOverlay
       shell={shellOutputViewer.shell}

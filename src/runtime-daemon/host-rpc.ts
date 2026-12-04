@@ -41,6 +41,7 @@ import type { HostBlobStore } from './host-blobs.js';
 import type { HostProviderKeys } from './host-provider-keys.js';
 import { contextWaiting } from '../run-waiting.js';
 import { createHostDocumentStreams, type HostDocumentStreams } from './host-document.js';
+import { createHostActorViewStreams, type HostActorViewStreams } from './host-actor-view.js';
 import { createNote, forgetNote, getNote, listNotes, updateNote, type HostNoteStores } from './host-notes.js';
 import { boundViewItem, type ItemBoundedSessionView } from '../session-view.js';
 import { runtimeAuthorizationSubject, runtimeRoleHasPlane, type RuntimeConnectionRole } from './access.js';
@@ -102,6 +103,8 @@ interface HostCaller {
   readonly views: HostViewStreams;
   /** The connection's subscriptions to the Host document. */
   readonly documents: HostDocumentStreams;
+  /** The connection's subscriptions to child actor conversation views. */
+  readonly actors: HostActorViewStreams;
   /** Aborted when the client cancels this call or the connection ends. */
   readonly signal: AbortSignal;
   /**
@@ -596,9 +599,24 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     let subscription;
     if (target.kind === 'host') {
       await caller.views.unsubscribe(subscriptionId);
+      caller.actors.unsubscribe(subscriptionId);
       subscription = await caller.documents.subscribe(subscriptionId, () => readHostDocument(caller));
+    } else if (target.kind === 'actor') {
+      caller.documents.unsubscribe(subscriptionId);
+      await caller.views.unsubscribe(subscriptionId);
+      const { sessionId, actorPath } = target;
+      subscription = await caller.actors.subscribe(subscriptionId, actorPath, {
+        read: () => sessionAgents(caller.engine, 'agents.detail', sessionId, agents => agents.detail(sessionId, actorPath)),
+        waitEvent: (afterSequence, timeoutMs, signal) => sessionAgents(
+          caller.engine,
+          'agents.wait',
+          sessionId,
+          agents => agents.wait(sessionId, afterSequence, timeoutMs, { signal }),
+        ),
+      });
     } else {
       caller.documents.unsubscribe(subscriptionId);
+      caller.actors.unsubscribe(subscriptionId);
       subscription = await caller.views.subscribe(subscriptionId, target.sessionId, workflowFeed(caller, target.sessionId), viewObserver(caller));
     }
     caller.afterAnswer(subscription.answered);
@@ -606,6 +624,7 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
   },
   'view.unsubscribe': async ({ subscriptionId }, caller) => {
     caller.documents.unsubscribe(subscriptionId);
+    caller.actors.unsubscribe(subscriptionId);
     await caller.views.unsubscribe(subscriptionId);
     return {};
   },
@@ -2242,6 +2261,7 @@ export function createRuntimeDaemonHostRpcPeer(
   /** The subscriptions of this connection, once it is admitted. */
   let views: HostViewStreams | undefined;
   let hostDocuments: HostDocumentStreams | undefined;
+  let actorViews: HostActorViewStreams | undefined;
   const connection = options.protocol.createHostConnection({
     methods: options.protocol.HOST_METHODS,
     send: options.send,
@@ -2308,6 +2328,14 @@ export function createRuntimeDaemonHostRpcPeer(
         follow: changed => followHost(options.dispatcher.runtime, changed),
         onInternalError,
       });
+      const actors = createHostActorViewStreams({
+        contract: runtimeRoleHasPlane(role, 'local')
+          ? options.protocol.LocalActorView
+          : options.protocol.ActorView,
+        send: options.send,
+        congested: options.congested,
+        onInternalError,
+      });
       const dispatcher = createRuntimeDaemonDispatcher({
         ...options.dispatcher,
         role,
@@ -2341,9 +2369,11 @@ export function createRuntimeDaemonHostRpcPeer(
         ...(options.providerKeys !== undefined ? { providerKeys: options.providerKeys } : {}),
         views: streams,
         documents,
+        actors,
       };
       views = streams;
       hostDocuments = documents;
+      actorViews = actors;
       expireAt(credential?.expiresAt);
       return {
         role,
@@ -2383,6 +2413,7 @@ export function createRuntimeDaemonHostRpcPeer(
           clearTimeout(expiry);
           streams.close();
           documents.close();
+          actors.close();
           dispatcher.close();
         },
       };
@@ -2433,6 +2464,7 @@ export function createRuntimeDaemonHostRpcPeer(
     drained: () => {
       views?.drained();
       hostDocuments?.drained();
+      actorViews?.drained();
     },
     admitted: () => views !== undefined,
     draining() {

@@ -105,6 +105,22 @@ export interface ClientTaskAgent {
   readonly summary?: string;
 }
 
+/** Live conversation view of one child Agent (`view.subscribe` actor target, FEATURE_324 U13). */
+export interface ClientActorView {
+  readonly actor: {
+    readonly path: string;
+    readonly taskName: string;
+    readonly kind: string;
+    readonly state: string;
+    readonly parentPath?: string;
+    readonly createdAt: number;
+    readonly updatedAt: number;
+  };
+  readonly status: 'running' | 'done' | 'failed' | 'stopped';
+  readonly activeTurnId?: string;
+  readonly items: readonly ClientViewItem[];
+}
+
 export interface InkClientPlane {
   openSide?(sessionId: string): Promise<import("@kodax-ai/coding/client-contract").ClientSession>;
   /** Rename the Session manually, or omit `title` to regenerate it from recent conversation. */
@@ -114,6 +130,13 @@ export interface InkClientPlane {
   }>;
   /** All child Agents of the Session (running first, then finished), for the task panel. */
   listTaskAgents?(sessionId: string): Promise<readonly ClientTaskAgent[]>;
+  /** Live conversation stream for one child Agent; resolves with the closer. */
+  observeActor?(
+    sessionId: string,
+    actorPath: string,
+    onView: (view: ClientActorView) => void,
+    options?: { readonly onClosed?: (reason: string) => void },
+  ): Promise<() => void>;
   /** Remove a Session the Host owns; an active Run must be stopped first. */
   delete?(sessionId: string): Promise<void>;
   executeTool(input: ClientToolInvocationInput): Promise<{ readonly runId: string; readonly sessionId: string }>;

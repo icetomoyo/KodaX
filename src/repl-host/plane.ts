@@ -276,6 +276,22 @@ export function createReplClientPlane(client: KodaXHostClient<'local'>, leases: 
         if (mappers.get(sessionId) === map) mappers.delete(sessionId);
       };
     },
+    async observeActor(sessionId, actorPath, onView, options) {
+      const observation = await client.observeActor(sessionId, actorPath, {
+        onView: (view) => {
+          onView({
+            actor: view.actor,
+            status: view.status,
+            ...(view.activeTurnId !== undefined ? { activeTurnId: view.activeTurnId } : {}),
+            items: view.items.map(item => toClientItem(item)),
+          });
+        },
+        ...(options?.onClosed ? { onClosed: options.onClosed } : {}),
+      });
+      return () => {
+        observation.close();
+      };
+    },
     readItem: (sessionId, itemId, options) => {
       const read = typeof options === 'number' ? { offset: options } : options ?? {};
       return reader.read(sessionId, itemId, read, mappers.get(sessionId)?.textVersion(itemId));

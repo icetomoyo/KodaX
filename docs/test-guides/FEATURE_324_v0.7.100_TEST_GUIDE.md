@@ -314,3 +314,22 @@ npm run test:repl-tui-capture:built
   - `narrow-done.png` & `narrow-tasks.png`: <120 columns hides the right panel, displays
     `Tasks 0/3 · /tasks` in the TopBar, and `/tasks` opens the Task Panel overlay.
   - `inline-done.png`: renders compact `◆ Tasks 0/3 · /tasks` above the composer.
+
+---
+
+## U13: Subagent Conversation View
+
+### Automated checks
+
+```bash
+npx vitest run src/runtime-daemon/host-actor-view.test.ts src/repl-host/plane.test.ts packages/repl/src/ui/components/ActorConversationOverlay.test.tsx src/host-protocol/methods.test.ts src/host-protocol/reference-doc.test.ts
+```
+
+- `src/runtime-daemon/host-actor-view.test.ts`: projects `AgentDetail` turns, live progress,
+  outputs, errors, and mailbox messages into `ViewItem` streams and pushes `view.patch` on actor
+  events.
+- `src/repl-host/plane.test.ts`: spawns a real child actor on a v2 Host, verifies `listTaskAgents`
+  and live `observeActor` (`view.subscribe` actor target) receive objective + assistant output and
+  transition to `done`.
+- `packages/repl/src/ui/components/ActorConversationOverlay.test.tsx`: renders subagent header,
+  actor path, wrapped conversation items, `x:stop` while running, and `Esc:back`.

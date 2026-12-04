@@ -1501,8 +1501,10 @@ Kind: subscription · Who: owner, user, service
 | --- | --- | --- | --- |
 | `subscriptionId` | string | yes | Chosen by the client, so it can end a subscription whose answer it never received. |
 | `target` | object | yes | One of the forms in the rows below. |
-| `target.kind` | "session" or "host" | yes | Names the form; the other fields depend on it. |
+| `target.kind` | "session" or "host" or "actor" | yes | Names the form; the other fields depend on it. |
 | `target.sessionId` | string | yes | With `kind: "session"`. |
+| `target.sessionId` | string | yes | With `kind: "actor"`. |
+| `target.actorPath` | string | yes | With `kind: "actor"`. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |

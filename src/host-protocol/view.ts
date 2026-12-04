@@ -357,6 +357,28 @@ export const LocalHostDocument = hostLocal.view;
 export type HostDocument = z.output<typeof HostDocument>;
 export type LocalHostDocument = z.output<typeof LocalHostDocument>;
 
+const ACTOR_VIEW_KEYS = {
+  actor: z.object({
+    path: z.string(),
+    taskName: z.string(),
+    kind: z.string(),
+    state: z.string(),
+    parentPath: z.string().optional(),
+    createdAt: z.int(),
+    updatedAt: z.int(),
+  }),
+  status: z.enum(['running', 'done', 'failed', 'stopped']),
+  activeTurnId: z.string().optional(),
+};
+
+const actorShared = viewDocument(ViewItem, ACTOR_VIEW_KEYS);
+const actorLocal = viewDocument(LocalViewItem, ACTOR_VIEW_KEYS);
+
+export const ActorView = actorShared.view;
+export const LocalActorView = actorLocal.view;
+export type ActorView = z.output<typeof ActorView>;
+export type LocalActorView = z.output<typeof LocalActorView>;
+
 export const SessionView = shared.view;
 export const LocalSessionView = local.view;
 
@@ -388,10 +410,11 @@ export const VIEW_METHODS = {
       target: z.discriminatedUnion('kind', [
         z.strictObject({ kind: z.literal('session'), sessionId: SessionRef }),
         z.strictObject({ kind: z.literal('host') }),
+        z.strictObject({ kind: z.literal('actor'), sessionId: SessionRef, actorPath: z.string().min(1).max(1024) }),
       ]),
     }),
-    result: z.union([shared.snapshot, hostShared.snapshot]),
-    localResult: z.union([local.snapshot, hostLocal.snapshot]),
+    result: z.union([shared.snapshot, hostShared.snapshot, actorShared.snapshot]),
+    localResult: z.union([local.snapshot, hostLocal.snapshot, actorLocal.snapshot]),
   },
   /** Succeeds whether or not the subscription still exists. */
   'view.unsubscribe': {
@@ -428,11 +451,14 @@ export const VIEW_METHODS = {
  */
 export const VIEW_NOTIFICATIONS = {
   /** The changes since the previous position. */
-  'view.patch': { params: z.union([shared.patch, hostShared.patch]), localParams: z.union([local.patch, hostLocal.patch]) },
+  'view.patch': {
+    params: z.union([shared.patch, hostShared.patch, actorShared.patch]),
+    localParams: z.union([local.patch, hostLocal.patch, actorLocal.patch]),
+  },
   /** The whole view again, in a new epoch: the Host restarted, or the Session was rewound or moved to another branch. */
   'view.reset': {
-    params: z.union([shared.snapshot, hostShared.snapshot]),
-    localParams: z.union([local.snapshot, hostLocal.snapshot]),
+    params: z.union([shared.snapshot, hostShared.snapshot, actorShared.snapshot]),
+    localParams: z.union([local.snapshot, hostLocal.snapshot, actorLocal.snapshot]),
   },
   /** The Host ended the subscription, for example because the Session is gone. The client may subscribe again. */
   'view.closed': { params: ViewClosed, localParams: ViewClosed },
