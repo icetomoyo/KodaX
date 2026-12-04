@@ -13,13 +13,18 @@
 
 import type { KeyInfo } from '../types.js';
 import {
+  normalizeBindingSteps,
   type ShortcutActionId,
   type KeyBinding,
+  type KeyChord,
   type ShortcutContext,
   type ShortcutDefinition,
   type ShortcutHandler,
   type RegisteredShortcut,
 } from './types.js';
+
+/** Only length-1 key sequences execute today; multi-chord sequences stay inert until enabled. */
+const ACTIVE_MAX_SEQUENCE_LENGTH = 1;
 
 /**
  * ShortcutsRegistry - Singleton class for managing keyboard shortcuts
@@ -93,39 +98,41 @@ export class ShortcutsRegistry {
   }
 
   /**
-   * Find matching shortcut for a key event
-   * 查找匹配按键事件的快捷键
-   *
-   * @param keyInfo - Key event info - 按键事件信息
-   * @param context - Current context - 当前上下文
-   * @returns Matching shortcut or null - 匹配的快捷键或 null
+   * Find matching shortcut for a single key event.
    */
   public findMatchingShortcut(
     keyInfo: KeyInfo,
     context: ShortcutContext
   ): RegisteredShortcut | null {
+    return this.findMatchingShortcutForSequence([keyInfo], context);
+  }
+
+  /**
+   * Find matching shortcut for a sequence of key events (FEATURE_324 U09).
+   * Only sequences up to `ACTIVE_MAX_SEQUENCE_LENGTH` (currently 1) execute.
+   */
+  public findMatchingShortcutForSequence(
+    sequence: readonly KeyInfo[],
+    context: ShortcutContext,
+  ): RegisteredShortcut | null {
+    if (sequence.length === 0 || sequence.length > ACTIVE_MAX_SEQUENCE_LENGTH) {
+      return null;
+    }
+
     let bestMatch: RegisteredShortcut | null = null;
     let bestPriority = -Infinity;
 
     for (const entry of this.shortcuts.values()) {
-      // Check context compatibility
-      // 'global' shortcuts work in all contexts
       const defContext = entry.definition.context;
       if (defContext !== 'global' && defContext !== context) {
         continue;
       }
-
-      // Check key binding match
-      if (!this.matchesBinding(keyInfo, entry.effectiveBindings)) {
+      if (!this.matchesSequenceBinding(sequence, entry.effectiveBindings)) {
         continue;
       }
-
-      // Check if handler is registered
       if (!entry.handler) {
         continue;
       }
-
-      // Priority comparison (higher wins)
       if (entry.definition.priority > bestPriority) {
         bestPriority = entry.definition.priority;
         bestMatch = entry;
@@ -136,23 +143,42 @@ export class ShortcutsRegistry {
   }
 
   /**
-   * Check if a key event matches a binding
-   * 检查按键事件是否匹配绑定
+   * True when at least one registered shortcut has a multi-chord binding whose
+   * leading chords match `prefix` (foundation for future chord sequences).
    */
-  private matchesBinding(keyInfo: KeyInfo, bindings: KeyBinding[]): boolean {
-    for (const binding of bindings) {
-      // Normalize key names
-      const eventKey = this.normalizeKeyName(keyInfo.name);
-      const bindingKey = this.normalizeKeyName(binding.key);
-
-      if (eventKey === bindingKey) {
-        const ctrlMatch = (binding.ctrl ?? false) === keyInfo.ctrl;
-        const shiftMatch = (binding.shift ?? false) === keyInfo.shift;
-        const metaMatch = (binding.meta ?? false) === keyInfo.meta;
-
-        if (ctrlMatch && shiftMatch && metaMatch) {
+  public hasSequencePrefix(
+    prefix: readonly KeyInfo[],
+    context: ShortcutContext,
+  ): boolean {
+    if (prefix.length === 0) return false;
+    for (const entry of this.shortcuts.values()) {
+      const defContext = entry.definition.context;
+      if (defContext !== 'global' && defContext !== context) continue;
+      for (const binding of entry.effectiveBindings) {
+        const steps = normalizeBindingSteps(binding);
+        if (steps.length > prefix.length && prefix.every((key, i) => this.matchesChord(key, steps[i]!))) {
           return true;
         }
+      }
+    }
+    return false;
+  }
+
+  private matchesChord(keyInfo: KeyInfo, chord: KeyChord): boolean {
+    const eventKey = this.normalizeKeyName(keyInfo.name);
+    const bindingKey = this.normalizeKeyName(chord.key);
+    if (eventKey !== bindingKey) return false;
+    return (chord.ctrl ?? false) === keyInfo.ctrl
+      && (chord.shift ?? false) === keyInfo.shift
+      && (chord.meta ?? false) === keyInfo.meta;
+  }
+
+  private matchesSequenceBinding(sequence: readonly KeyInfo[], bindings: readonly KeyBinding[]): boolean {
+    for (const binding of bindings) {
+      const steps = normalizeBindingSteps(binding);
+      if (steps.length !== sequence.length) continue;
+      if (steps.every((chord, idx) => this.matchesChord(sequence[idx]!, chord))) {
+        return true;
       }
     }
     return false;
@@ -221,27 +247,38 @@ export class ShortcutsRegistry {
   }
 
   /**
-   * Format key binding for display
-   * 格式化按键绑定用于显示
+   * Format a single chord or sequence binding for display.
    */
-  public formatBinding(binding: KeyBinding): string {
+  public formatChord(chord: KeyChord): string {
     const parts: string[] = [];
-    if (binding.ctrl) parts.push('Ctrl');
-    if (binding.meta) parts.push('Alt');
-    if (binding.shift) parts.push('Shift');
+    if (chord.ctrl) parts.push('Ctrl');
+    if (chord.meta) parts.push('Alt');
+    if (chord.shift) parts.push('Shift');
 
-    // Capitalize key name
-    const keyName = binding.key.length === 1 ? binding.key.toUpperCase() : binding.key;
+    const lower = chord.key.toLowerCase();
+    const specialLabels: Record<string, string> = {
+      enter: 'Enter',
+      return: 'Enter',
+      tab: 'Tab',
+      escape: 'Esc',
+      esc: 'Esc',
+    };
+    const keyName = specialLabels[lower]
+      ?? (chord.key.length === 1 ? chord.key.toUpperCase() : chord.key);
     parts.push(keyName);
 
     return parts.join('+');
+  }
+
+  public formatBinding(binding: KeyBinding): string {
+    return normalizeBindingSteps(binding).map((chord) => this.formatChord(chord)).join(' ');
   }
 
   /**
    * Format all bindings for a shortcut
    * 格式化快捷键的所有绑定
    */
-  public formatBindings(bindings: KeyBinding[]): string {
+  public formatBindings(bindings: readonly KeyBinding[]): string {
     return bindings.map((b) => this.formatBinding(b)).join(' or ');
   }
 }

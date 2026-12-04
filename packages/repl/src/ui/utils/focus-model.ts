@@ -1,0 +1,114 @@
+/**
+ * Focus model and transcript-focused keyboard navigation (FEATURE_324 U09).
+ *
+ * Focus moves cleanly across the available screen regions: composer, transcript
+ * and (from U12) the right-hand task panel. Every clickable action has a
+ * keyboard equivalent so SSH inline, tmux and main-screen sessions work without
+ * a mouse.
+ */
+import type { KeyInfo } from "../types.js";
+
+export type FocusRegion = "composer" | "transcript" | "panel";
+
+export interface FocusRegionsAvailability {
+  /** Transcript has selectable items to focus. */
+  readonly transcript: boolean;
+  /** Right-hand task panel is currently mounted and visible. */
+  readonly panel: boolean;
+}
+
+export function availableFocusRegions(availability: FocusRegionsAvailability): FocusRegion[] {
+  const regions: FocusRegion[] = ["composer"];
+  if (availability.transcript) regions.push("transcript");
+  if (availability.panel) regions.push("panel");
+  return regions;
+}
+
+export function cycleFocusRegion(
+  current: FocusRegion,
+  availability: FocusRegionsAvailability,
+  direction: "next" | "prev" = "next",
+): FocusRegion {
+  const regions = availableFocusRegions(availability);
+  const idx = regions.indexOf(current);
+  if (idx < 0) return "composer";
+  const step = direction === "next" ? 1 : -1;
+  return regions[(idx + step + regions.length) % regions.length] ?? "composer";
+}
+
+export function reconcileFocusRegion(
+  current: FocusRegion,
+  availability: FocusRegionsAvailability,
+): FocusRegion {
+  if (current === "transcript" && !availability.transcript) return "composer";
+  if (current === "panel" && !availability.panel) return "composer";
+  return current;
+}
+
+export type FocusedTranscriptKeyAction =
+  | { readonly kind: "none" }
+  | { readonly kind: "focus-composer" }
+  | { readonly kind: "cycle-focus"; readonly direction: "next" | "prev" }
+  | { readonly kind: "select-prev" }
+  | { readonly kind: "select-next" }
+  | { readonly kind: "scroll-page-up" }
+  | { readonly kind: "scroll-page-down" }
+  | { readonly kind: "scroll-home" }
+  | { readonly kind: "scroll-end" }
+  | { readonly kind: "toggle-detail" }
+  | { readonly kind: "copy" }
+  | { readonly kind: "fork" }
+  | { readonly kind: "rewind" };
+
+export interface FocusedTranscriptCapabilities {
+  readonly hasSelectedItem: boolean;
+  readonly canToggleDetail: boolean;
+  readonly canCopy: boolean;
+  readonly canFork: boolean;
+  readonly canRewind: boolean;
+}
+
+export function resolveFocusedTranscriptKeyAction(
+  key: KeyInfo,
+  caps: FocusedTranscriptCapabilities,
+): FocusedTranscriptKeyAction {
+  if (key.name === "escape") {
+    return { kind: "focus-composer" };
+  }
+  if (key.name === "tab" && !key.ctrl && !key.meta) {
+    return { kind: "cycle-focus", direction: key.shift ? "prev" : "next" };
+  }
+  if (key.name === "pageup") return { kind: "scroll-page-up" };
+  if (key.name === "pagedown") return { kind: "scroll-page-down" };
+  if (key.name === "home") return { kind: "scroll-home" };
+  if (key.name === "end") return { kind: "scroll-end" };
+
+  if (key.ctrl || key.meta) return { kind: "none" };
+
+  if (key.name === "up" || (!key.shift && key.name === "k")) {
+    return { kind: "select-prev" };
+  }
+  if (key.name === "down" || (!key.shift && key.name === "j")) {
+    return { kind: "select-next" };
+  }
+  if (
+    key.name === "return"
+    || key.name === "enter"
+    || key.name === "space"
+    || (!key.shift && key.name === "v")
+  ) {
+    return caps.hasSelectedItem && caps.canToggleDetail
+      ? { kind: "toggle-detail" }
+      : { kind: "none" };
+  }
+  if (!key.shift && key.name === "c") {
+    return caps.hasSelectedItem && caps.canCopy ? { kind: "copy" } : { kind: "none" };
+  }
+  if (!key.shift && key.name === "f") {
+    return caps.hasSelectedItem && caps.canFork ? { kind: "fork" } : { kind: "none" };
+  }
+  if (!key.shift && key.name === "r") {
+    return caps.hasSelectedItem && caps.canRewind ? { kind: "rewind" } : { kind: "none" };
+  }
+  return { kind: "none" };
+}

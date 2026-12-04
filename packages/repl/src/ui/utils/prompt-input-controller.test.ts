@@ -231,6 +231,39 @@ describe("prompt-input-controller", () => {
       isPasting: false,
     })).toBe("newline");
 
+    expect(resolvePromptEnterBehavior({
+      keyName: "return",
+      ctrl: true,
+      meta: false,
+      shift: false,
+      isAutocompleteVisible: false,
+      isLineContinuation: false,
+      isPasting: false,
+      canSteer: true,
+    })).toBe("steer");
+
+    expect(resolvePromptEnterBehavior({
+      keyName: "return",
+      ctrl: false,
+      meta: true,
+      shift: false,
+      isAutocompleteVisible: false,
+      isLineContinuation: false,
+      isPasting: false,
+      canSteer: true,
+    })).toBe("steer");
+
+    expect(resolvePromptEnterBehavior({
+      keyName: "return",
+      ctrl: true,
+      meta: false,
+      shift: false,
+      isAutocompleteVisible: false,
+      isLineContinuation: false,
+      isPasting: false,
+      canSteer: false,
+    })).toBe("newline");
+
     expect(resolvePromptEditingCommand({
       name: "k",
       ctrl: true,

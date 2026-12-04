@@ -35,6 +35,8 @@
 // === Types ===
 export type {
   ShortcutActionId,
+  KeyChord,
+  KeySequenceBinding,
   KeyBinding,
   ShortcutContext,
   ShortcutCategory,
@@ -44,6 +46,7 @@ export type {
   RegisteredShortcut,
   KeyMatchResult,
 } from './types.js';
+export { normalizeBindingSteps } from './types.js';
 
 // === Registry ===
 export { ShortcutsRegistry, getShortcutsRegistry } from './ShortcutsRegistry.js';

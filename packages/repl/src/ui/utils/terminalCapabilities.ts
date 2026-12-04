@@ -158,6 +158,40 @@ export function isScreenReader(): boolean {
   return Boolean(env.NO_COLOR || env.TERM === 'dumb' || env.CI);
 }
 
+/**
+ * Whether this terminal reliably distinguishes Ctrl+Enter from plain Enter
+ * (CSI u / kitty keyboard / win32-input-mode). Over SSH, inside tmux, or on
+ * legacy terminals, steer falls back to Alt+Enter (FEATURE_324 U09).
+ */
+export function supportsCtrlEnter(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) {
+    return false;
+  }
+  if (env.TMUX) {
+    return false;
+  }
+  const termProgram = (env.TERM_PROGRAM ?? '').toLowerCase();
+  if (
+    env.KITTY_WINDOW_ID
+    || env.TERM === 'xterm-kitty'
+    || env.WEZTERM_EXECUTABLE
+    || env.GHOSTTY_RESOURCES_DIR
+    || env.WT_SESSION
+    || termProgram === 'wezterm'
+    || termProgram === 'ghostty'
+    || termProgram === 'iterm.app'
+    || termProgram === 'vscode'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** The steering key label shown in the hint line for the current terminal. */
+export function steerKeyLabel(env: NodeJS.ProcessEnv = process.env): 'Ctrl+Enter' | 'Alt+Enter' {
+  return supportsCtrlEnter(env) ? 'Ctrl+Enter' : 'Alt+Enter';
+}
+
 function isTTY(): boolean {
   return process.stdout?.isTTY ?? false;
 }

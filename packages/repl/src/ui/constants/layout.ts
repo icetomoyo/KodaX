@@ -28,13 +28,16 @@ const HELP_MENU_CATEGORY_ORDER: ShortcutCategory[] = [
 ];
 
 const HELP_MENU_SHORTCUT_IDS_BY_CATEGORY: Record<ShortcutCategory, ShortcutActionId[]> = {
-  global: ["showHelp", "interrupt"],
+  global: ["showHelp", "interrupt", "newSession", "quit"],
   mode: [
     "toggleThinking",
     "toggleTranscriptMode",
     "togglePermissionMode",
   ],
   navigation: [
+    "cycleFocus",
+    "toggleSessions",
+    "resumeSession",
     "openTranscriptSearch",
     "historyUp",
     "historyDown",
@@ -42,6 +45,7 @@ const HELP_MENU_SHORTCUT_IDS_BY_CATEGORY: Record<ShortcutCategory, ShortcutActio
     "moveToEnd",
   ],
   editing: [
+    "steerInput",
     "acceptCompletion",
     "cancelInput",
     "newline",

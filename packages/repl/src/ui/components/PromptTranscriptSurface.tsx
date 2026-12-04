@@ -9,8 +9,6 @@ export interface PromptTranscriptSurfaceProps extends Omit<
   | "showFullThinking"
   | "showDetailedTools"
   | "showLiveProgressRows"
-  | "selectedItemId"
-  | "expandedItemKeys"
   | "isThinking"
   | "thinkingCharCount"
   | "thinkingContent"

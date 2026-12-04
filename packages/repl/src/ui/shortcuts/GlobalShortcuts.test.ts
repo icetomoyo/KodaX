@@ -522,4 +522,51 @@ describe('GlobalShortcuts', () => {
     expect(interrupt?.defaultBindings).toContainEqual({ key: 'c', ctrl: true });
     expect(interrupt?.defaultBindings).not.toContainEqual({ key: 'escape' });
   });
+
+  it('yields Shift+Tab when focus is outside composer and wires TUI v2 session/quit shortcuts', () => {
+    const currentConfig: CurrentConfig = {
+      provider: 'openai',
+      model: 'gpt-5.4',
+      thinking: false,
+      reasoningMode: 'off',
+      agentMode: 'ama',
+      permissionMode: 'accept-edits',
+    };
+    const setCurrentConfig = vi.fn();
+    const onToggleSessions = vi.fn();
+    const onNewSession = vi.fn();
+    const onResumeSession = vi.fn();
+    const onQuit = vi.fn();
+
+    GlobalShortcuts({
+      currentConfig,
+      setCurrentConfig,
+      isLoading: false,
+      abort: vi.fn(),
+      stopThinking: vi.fn(),
+      clearThinkingContent: vi.fn(),
+      setCurrentTool: vi.fn(),
+      setIsLoading: vi.fn(),
+      onToggleHelp: vi.fn(),
+      setShowHelp: vi.fn(),
+      isInputEmpty: true,
+      isFocusOutsideComposer: true,
+      onToggleSessions,
+      onNewSession,
+      onResumeSession,
+      onQuit,
+    });
+
+    expect(shortcutHandlers.get('togglePermissionMode')?.()).toBe(false);
+    expect(setCurrentConfig).not.toHaveBeenCalled();
+
+    expect(shortcutHandlers.get('toggleSessions')?.()).toBe(true);
+    expect(onToggleSessions).toHaveBeenCalledTimes(1);
+    expect(shortcutHandlers.get('newSession')?.()).toBe(true);
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+    expect(shortcutHandlers.get('resumeSession')?.()).toBe(true);
+    expect(onResumeSession).toHaveBeenCalledTimes(1);
+    expect(shortcutHandlers.get('quit')?.()).toBe(true);
+    expect(onQuit).toHaveBeenCalledTimes(1);
+  });
 });

@@ -570,12 +570,13 @@ export const TranscriptRowRenderer: React.FC<TranscriptRowRendererProps> = memo(
     : row.bg === "diffRemove"
       ? theme.colors.diffRemoveBackground
       : undefined;
-  // The user's band also covers the indent, so it is painted on the outer box.
-  const bandBg = row.bg === "band" ? theme.colors.band : undefined;
   const indent = row.indent ?? 0;
   const normalizedText = row.text === " " ? "" : row.text;
   const spans: readonly TranscriptSpan[] = row.spans ?? [{ text: normalizedText }];
-  const accentWholeRow = selectedItem && !selectionRange;
+  const isBlankRow = normalizedText === "" && !row.marker && !row.spinner && !row.aside;
+  const accentWholeRow = selectedItem && !selectionRange && !isBlankRow;
+  // The user's band also covers the indent, so it is painted on the outer box.
+  const bandBg = row.bg === "band" || accentWholeRow ? theme.colors.band : undefined;
   const dimColor = !accentWholeRow && row.color === "dim";
   const commonTextProps = {
     color: accentWholeRow ? theme.colors.accent : color,
@@ -594,7 +595,14 @@ export const TranscriptRowRenderer: React.FC<TranscriptRowRendererProps> = memo(
           <Text
             key={index}
             {...commonTextProps}
-            {...(segment.selected ? selectedTextProps(theme, row.italic) : spanTextProps(segment.style, theme))}
+            {...(segment.selected
+              ? selectedTextProps(theme, row.italic)
+              : accentWholeRow
+                ? {
+                    italic: segment.style?.italic ?? row.italic,
+                    underline: segment.style?.underline || Boolean(segment.style?.link),
+                  }
+                : spanTextProps(segment.style, theme))}
           >
             {segment.style?.link ? `${link(segment.style.link)}${segment.text}${LINK_END}` : segment.text}
           </Text>
@@ -604,7 +612,9 @@ export const TranscriptRowRenderer: React.FC<TranscriptRowRendererProps> = memo(
   );
   const lead = row.marker || bandBg ? (
     <Box width={indent} flexShrink={0}>
-      {row.marker ? <Text {...spanTextProps(row.marker.style, theme)}>{row.marker.text}</Text> : null}
+      {row.marker
+        ? <Text {...(accentWholeRow ? commonTextProps : spanTextProps(row.marker.style, theme))}>{row.marker.text}</Text>
+        : null}
     </Box>
   ) : null;
 
@@ -885,7 +895,7 @@ export const MessageList: React.FC<MessageListProps> = ({
           row={row}
           theme={theme}
           animateSpinners={animateSpinners}
-          selectedItem={selectedItemId ? row.key.startsWith(`${selectedItemId}-`) || row.itemIds?.includes(selectedItemId) : false}
+          selectedItem={selectedItemId ? row.itemId === selectedItemId || row.key.startsWith(`${selectedItemId}-`) || row.itemIds?.includes(selectedItemId) : false}
           selectionRange={selectedTextRanges?.get(row.key)}
         />
       ))}

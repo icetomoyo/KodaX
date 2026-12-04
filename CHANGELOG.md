@@ -319,6 +319,16 @@ All notable changes to this project will be documented in this file.
     Permission cards also support denying with an optional reason. In the
     transcript, `ask_user_question` renders as a single `◆ Ask N questions`
     line instead of raw JSON arguments.
+  - Shortcuts and focus: the shortcuts registry now supports key-sequence
+    bindings in its data shape (with length-1 bindings active today) and adds
+    `Ctrl+\` / `Ctrl+G` (sessions), `Ctrl+N` (new session), `Ctrl+R` (resume),
+    `Ctrl+Q` (quit), and `Ctrl+Enter` / `Alt+Enter` (steer while running,
+    showing `Alt+Enter` over SSH/tmux/legacy terminals), while keeping
+    `Ctrl+W`, `Ctrl+E`, `Ctrl+T` and `Shift+Tab` intact. In fullscreen mode,
+    `Tab` moves focus from the composer to the transcript (dimming the
+    composer border), where `↑`/`↓` select rows, `Enter` expands/collapses
+    digests, `c`/`f`/`r` run copy/fork/rewind, and `Esc` returns to the
+    composer; mouse single-click focuses and toggles the clicked digest row.
   - The colours follow the terminal: a light background gets the light
     palette, 16-colour terminals get greys that stay visible, and
     `NO_COLOR` turns colour off while keeping bold.

@@ -40,10 +40,14 @@ const ESCAPE_SEQUENCE_MAP: Record<string, Partial<KeyInfo>> = {
   "[1;2C": { name: "right", shift: true },
   "[1;2D": { name: "left", shift: true },
 
-  // Shift+Enter (CSI u format - modifyOtherKeys) - Shift+Enter (CSI u 格式 - modifyOtherKeys)
+  // Modified Enter (CSI u + xterm modifyOtherKeys)
   "[13;2u": { name: "return", shift: true },
   "[13;3u": { name: "return", meta: true },  // Alt+Enter
   "[13;5u": { name: "return", ctrl: true },  // Ctrl+Enter
+  "[27;2;13~": { name: "return", shift: true },
+  "[27;3;13~": { name: "return", meta: true },
+  "[27;5;13~": { name: "return", ctrl: true },
+  "[92;5u": { name: "\\", ctrl: true },      // Ctrl+\ (CSI u)
 
   // Home/End - Home/End
   "[H": { name: "home" },
@@ -233,10 +237,22 @@ export function parseKeypress(sequence: string, inBracketedPaste: boolean = fals
     return key;
   }
 
-  // Shift+Enter / Alt+Enter (some terminals send \x1b\r or \x1b\n) - Shift+Enter / Alt+Enter (某些终端发送 \x1b\r 或 \x1b\n)
-  if (sequence === "\x1b\r" || sequence === "\x1b\n") {
-    key.name = sequence === "\x1b\r" ? "return" : "enter";
-    key.shift = true; // Mark as Shift+Enter - 标记为 Shift+Enter
+  // Alt+Enter (\x1b\r) vs Alt+LF / Shift+Enter (\x1b\n)
+  if (sequence === "\x1b\r") {
+    key.name = "return";
+    key.meta = true;
+    return key;
+  }
+  if (sequence === "\x1b\n") {
+    key.name = "enter";
+    key.shift = true;
+    return key;
+  }
+
+  // Ctrl+\ (ASCII 28 / FS) — opens the session list (FEATURE_324 U09)
+  if (sequence === "\x1c") {
+    key.name = "\\";
+    key.ctrl = true;
     return key;
   }
 

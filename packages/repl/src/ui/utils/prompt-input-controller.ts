@@ -61,6 +61,8 @@ export interface PromptInputControllerOptions {
    * to normal history navigation when the queue is empty.
    */
   onPopPendingInputs?: () => string | undefined | Promise<string | undefined>;
+  /** True while a Run is active so Ctrl+Enter / Alt+Enter steers instead of inserting a newline. */
+  canSteer?: boolean;
 }
 
 export interface PromptInputControllerResult {
@@ -92,6 +94,7 @@ export type PromptEnterBehavior =
   | "accept-completion-and-submit"
   | "newline"
   | "line-continuation"
+  | "steer"
   | "submit";
 
 export type PromptEditingCommand =
@@ -140,11 +143,23 @@ export function resolvePromptEnterBehavior(options: {
   keyName: string;
   ctrl: boolean;
   shift: boolean;
+  meta?: boolean;
+  canSteer?: boolean;
   isAutocompleteVisible: boolean;
   isLineContinuation: boolean;
   isPasting: boolean;
 }): PromptEnterBehavior {
-  if (options.keyName === "newline" || (options.keyName === "return" && (options.ctrl || options.shift))) {
+  if (
+    options.canSteer
+    && !options.isPasting
+    && options.keyName === "return"
+    && (options.ctrl || options.meta === true)
+    && !options.shift
+  ) {
+    return "steer";
+  }
+
+  if (options.keyName === "newline" || (options.keyName === "return" && (options.ctrl || options.shift || options.meta === true))) {
     return "newline";
   }
 
@@ -207,6 +222,7 @@ export function usePromptInputController({
   onPasteFallback,
   onHistoryRecall,
   onPopPendingInputs,
+  canSteer = false,
 }: PromptInputControllerOptions): PromptInputControllerResult {
   const lastEscPressRef = useRef<number>(0);
   const draftGeneration = useRef(0);
@@ -344,7 +360,7 @@ export function usePromptInputController({
     return finalText;
   }, [buffer, replaceRange, text]);
 
-  const submitCurrentText = useCallback((submittedText?: string) => {
+  const submitCurrentText = useCallback((submittedText?: string, delivery?: "steer") => {
     const displayText = submittedText ?? text;
     if (!displayText.trim()) {
       return;
@@ -367,7 +383,7 @@ export function usePromptInputController({
     }
 
     addHistory(displayText, { pastedContents });
-    onSubmit({ displayText, fullText, pastedContents });
+    onSubmit({ displayText, fullText, pastedContents, ...(delivery ? { delivery } : {}) });
     clear();
   }, [addHistory, clear, onSubmit, pasteStore, text]);
 
@@ -690,6 +706,8 @@ export function usePromptInputController({
         keyName: key.name,
         ctrl: key.ctrl,
         shift: key.shift,
+        meta: key.meta,
+        canSteer,
         isAutocompleteVisible,
         isLineContinuation: Boolean(lines[cursor.row]?.endsWith("\\")),
         isPasting,
@@ -713,6 +731,9 @@ export function usePromptInputController({
           backspace();
           newline();
           return true;
+        case "steer":
+          submitCurrentText(undefined, "steer");
+          return true;
         case "submit":
         default:
           submitCurrentText();
@@ -731,6 +752,7 @@ export function usePromptInputController({
     autocompleteState.visible,
     backspace,
     buffer,
+    canSteer,
     clear,
     cursor.row,
     deleteChar,

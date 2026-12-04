@@ -219,3 +219,17 @@ describe("keypress-parser terminal reports", () => {
     expect(seen.keys).toEqual(["\x1b]", "x"]);
   });
 });
+
+describe("keypress-parser TUI v2 shortcuts (FEATURE_324 U09)", () => {
+  it("parses Ctrl+\\, Ctrl+Enter, Alt+Enter and Shift+Enter across protocols", () => {
+    expect(parseKeypress("\x1c")).toMatchObject({ name: "\\", ctrl: true, meta: false, shift: false });
+    expect(parseKeypress("\x1b[92;5u")).toMatchObject({ name: "\\", ctrl: true });
+    expect(parseKeypress("\x1b[13;5u")).toMatchObject({ name: "return", ctrl: true });
+    expect(parseKeypress("\x1b[27;5;13~")).toMatchObject({ name: "return", ctrl: true });
+    expect(parseKeypress("\x1b\r")).toMatchObject({ name: "return", meta: true, shift: false });
+    expect(parseKeypress("\x1b[13;3u")).toMatchObject({ name: "return", meta: true });
+    expect(parseKeypress("\x1b[27;3;13~")).toMatchObject({ name: "return", meta: true });
+    expect(parseKeypress("\x1b[13;2u")).toMatchObject({ name: "return", shift: true });
+    expect(parseKeypress("\x1b[27;2;13~")).toMatchObject({ name: "return", shift: true });
+  });
+});

@@ -24,7 +24,13 @@ export type ShortcutActionId =
   | 'openTranscriptSearch' // Ctrl+F - search transcript
   | 'togglePermissionMode' // Shift+Tab - 切换权限模式
   | 'toggleAgentMode' // Retired; retained for reading saved shortcut configurations.
+  | 'toggleSessions' // Ctrl+\ / Ctrl+G - open or close the session list
+  | 'newSession' // Ctrl+N - create a new session
+  | 'resumeSession' // Ctrl+R - resume a previous session
+  | 'quit' // Ctrl+Q - exit the REPL
+  | 'cycleFocus' // Tab - move focus between composer, transcript and panel
   | 'submitInput' // Enter - 提交输入
+  | 'steerInput' // Ctrl+Enter / Alt+Enter - steer the active Run
   // Input shortcuts - 输入快捷键
   | 'acceptCompletion' // Tab - 接受补全
   | 'historyUp' // Up - 历史上一条
@@ -46,18 +52,36 @@ export type ShortcutActionId =
 // === Key Binding ===
 
 /**
- * Key binding definition
- * 按键绑定定义
+ * Single chord (one keypress with optional modifiers).
  */
-export interface KeyBinding {
-  /** Key name (e.g., 'c', 'enter', 'escape') - 按键名称 */
+export interface KeyChord {
+  /** Key name (e.g., 'c', 'enter', 'escape', '\\') */
   key: string;
-  /** Ctrl key modifier - Ctrl 修饰键 */
+  /** Ctrl key modifier */
   ctrl?: boolean;
-  /** Shift key modifier - Shift 修饰键 */
+  /** Shift key modifier */
   shift?: boolean;
-  /** Meta/Alt key modifier - Meta/Alt 修饰键 */
+  /** Meta/Alt key modifier */
   meta?: boolean;
+}
+
+/**
+ * Multi-chord key sequence binding (FEATURE_324 U09).
+ * Currently only length-1 sequences execute; the data shape and matcher
+ * support arbitrary sequences without hardcoding one-key matching.
+ */
+export interface KeySequenceBinding {
+  readonly steps: readonly KeyChord[];
+}
+
+/**
+ * Key binding definition — either a single chord or an explicit chord sequence.
+ */
+export type KeyBinding = KeyChord | KeySequenceBinding;
+
+/** Normalize a legacy single-chord or sequence binding to its step array. */
+export function normalizeBindingSteps(binding: KeyBinding): readonly KeyChord[] {
+  return 'steps' in binding ? binding.steps : [binding];
 }
 
 // === Shortcut Context ===

@@ -142,3 +142,30 @@ By hand:
    while `Approve plan` / `Reject with feedback…` stay pinned below it.
 5. Trigger an AMA work-budget extension: the same card replaces the composer with `Continue` and
    `Stop here` (no `z` custom row).
+
+## Shortcuts, steer and focus model
+
+In the capture:
+
+- `run` shows `Enter:queue │ Alt+Enter:steer │ Shift+Tab:mode │ Ctrl+C:stop │ Ctrl+\:sessions` in
+  environments without Kitty/WT_SESSION `Ctrl+Enter` support (and `Ctrl+Enter:steer` in terminals
+  that report support).
+- `done` shows `Enter:send │ Tab:transcript │ Ctrl+\:sessions │ ?:shortcuts` in fullscreen, and omits
+  `Tab:transcript` in inline mode (committed scrollback cannot be modified in place).
+- `fullscreen-done-focus` (after pressing `Tab` on `done`) dims the composer border, highlights the
+  focused transcript row with accent text and full-width band, and updates the key line to
+  `↑↓:select │ Enter:expand │ c:copy │ f:fork │ r:rewind │ Esc:input`; pressing `Esc` returns focus
+  to the composer.
+
+By hand:
+
+1. During a running turn, type text and press `Ctrl+Enter` (or `Alt+Enter` over SSH/tmux): the text
+   submits with steer delivery immediately instead of waiting for the next turn.
+2. In fullscreen with transcript history, press `Tab` (when autocomplete is closed): composer dims,
+   transcript gains focus, `↑`/`↓` move row selection, `Enter` expands/collapses tool or thinking
+   digests, `c` copies the selected row, `f`/`r` trigger `/fork` or `/rewind`, and `Esc` returns
+   focus to the composer.
+3. Single-click a digest row in fullscreen: moves focus to the transcript, selects the row, and
+   toggles expansion.
+4. Verify `Ctrl+\` / `Ctrl+G`, `Ctrl+N`, `Ctrl+R`, `Ctrl+Q` invoke `/sessions`, `/new`, `/resume`,
+   `/exit` while `Ctrl+W`, `Ctrl+E`, `Ctrl+T` and composer `Shift+Tab` remain unchanged.

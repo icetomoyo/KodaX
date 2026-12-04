@@ -265,6 +265,13 @@ async function runScript(pass, terminal, provider, workspace, htmlFiles) {
       'The final answer must reach the Host view');
     await delay(1500);
     await stage('done');
+    if (pass.name === 'fullscreen') {
+      await terminal.type('\t');
+      await waitFor('transcript focus hints', () => /Esc:input/.test(terminal.screen()));
+      await stage('done-focus');
+      await terminal.type('\x1b');
+      await waitFor('composer focus restored', () => /Enter:send/.test(terminal.screen()));
+    }
   } finally {
     host.observation.close();
     host.client.close();

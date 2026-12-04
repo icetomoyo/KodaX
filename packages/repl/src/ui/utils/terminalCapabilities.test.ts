@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   resetTerminalCapabilityCachesForTest,
   setWindowsCodePageForTest,
+  steerKeyLabel,
+  supportsCtrlEnter,
   supportsUnicode,
 } from './terminalCapabilities.js';
 
@@ -56,5 +58,19 @@ describe('terminalCapabilities', () => {
       setWindowsCodePageForTest('936');
       expect(supportsUnicode()).toBe(false);
     });
+  });
+
+  it('detects Ctrl+Enter support on modern local terminals and falls back to Alt+Enter on SSH/tmux/legacy', () => {
+    expect(supportsCtrlEnter({ WT_SESSION: '1' })).toBe(true);
+    expect(steerKeyLabel({ WT_SESSION: '1' })).toBe('Ctrl+Enter');
+    expect(supportsCtrlEnter({ TERM_PROGRAM: 'iTerm.app' })).toBe(true);
+    expect(supportsCtrlEnter({ KITTY_WINDOW_ID: '1' })).toBe(true);
+    expect(supportsCtrlEnter({ TERM_PROGRAM: 'vscode' })).toBe(true);
+
+    // SSH and tmux fall back to Alt+Enter
+    expect(supportsCtrlEnter({ WT_SESSION: '1', SSH_TTY: '/dev/pts/0' })).toBe(false);
+    expect(steerKeyLabel({ WT_SESSION: '1', SSH_CONNECTION: '1 2 3 4' })).toBe('Alt+Enter');
+    expect(supportsCtrlEnter({ TERM_PROGRAM: 'iTerm.app', TMUX: '/tmp/tmux' })).toBe(false);
+    expect(steerKeyLabel({ TERM: 'xterm-256color' })).toBe('Alt+Enter');
   });
 });

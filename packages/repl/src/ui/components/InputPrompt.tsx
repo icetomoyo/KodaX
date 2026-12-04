@@ -42,6 +42,7 @@ export const InputPrompt: React.FC<InputPromptAutocompleteProps> = ({
   onInputChange,
   onPasteFallback,
   label,
+  canSteer,
 }) => {
   const { exit } = useApp();
   const {
@@ -64,6 +65,7 @@ export const InputPrompt: React.FC<InputPromptAutocompleteProps> = ({
     onPasteFallback,
     onHistoryRecall,
     onPopPendingInputs,
+    canSteer,
   });
 
   useKeypress(

@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import type { KeyInfo } from "../types.js";
+import {
+  availableFocusRegions,
+  cycleFocusRegion,
+  reconcileFocusRegion,
+  resolveFocusedTranscriptKeyAction,
+} from "./focus-model.js";
+
+function key(overrides: Partial<KeyInfo> = {}): KeyInfo {
+  return {
+    name: "",
+    sequence: "",
+    ctrl: false,
+    meta: false,
+    shift: false,
+    insertable: false,
+    ...overrides,
+  };
+}
+
+describe("focus-model", () => {
+  it("lists available focus regions in tab order and cycles forward/backward", () => {
+    expect(availableFocusRegions({ transcript: false, panel: false })).toEqual(["composer"]);
+    expect(availableFocusRegions({ transcript: true, panel: false })).toEqual(["composer", "transcript"]);
+    expect(availableFocusRegions({ transcript: true, panel: true })).toEqual(["composer", "transcript", "panel"]);
+
+    const both = { transcript: true, panel: true };
+    expect(cycleFocusRegion("composer", both, "next")).toBe("transcript");
+    expect(cycleFocusRegion("transcript", both, "next")).toBe("panel");
+    expect(cycleFocusRegion("panel", both, "next")).toBe("composer");
+    expect(cycleFocusRegion("composer", both, "prev")).toBe("panel");
+    expect(cycleFocusRegion("panel", both, "prev")).toBe("transcript");
+    expect(cycleFocusRegion("transcript", both, "prev")).toBe("composer");
+  });
+
+  it("reconciles focus back to composer when the active region disappears", () => {
+    expect(reconcileFocusRegion("panel", { transcript: true, panel: false })).toBe("composer");
+    expect(reconcileFocusRegion("transcript", { transcript: false, panel: false })).toBe("composer");
+    expect(reconcileFocusRegion("transcript", { transcript: true, panel: false })).toBe("transcript");
+  });
+
+  it("resolves row selection, expand, message actions, and focus exit while transcript is focused", () => {
+    const base = {
+      hasSelectedItem: true,
+      canToggleDetail: true,
+      canCopy: true,
+      canFork: true,
+      canRewind: true,
+    };
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "up" }), base)).toEqual({ kind: "select-prev" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "k", sequence: "k" }), base)).toEqual({ kind: "select-prev" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "down" }), base)).toEqual({ kind: "select-next" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "j", sequence: "j" }), base)).toEqual({ kind: "select-next" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "return" }), base)).toEqual({ kind: "toggle-detail" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "v", sequence: "v" }), base)).toEqual({ kind: "toggle-detail" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "c", sequence: "c" }), base)).toEqual({ kind: "copy" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "f", sequence: "f" }), base)).toEqual({ kind: "fork" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "r", sequence: "r" }), base)).toEqual({ kind: "rewind" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "escape" }), base)).toEqual({ kind: "focus-composer" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "tab" }), base)).toEqual({ kind: "cycle-focus", direction: "next" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "tab", shift: true }), base)).toEqual({ kind: "cycle-focus", direction: "prev" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "pageup" }), base)).toEqual({ kind: "scroll-page-up" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "pagedown" }), base)).toEqual({ kind: "scroll-page-down" });
+
+    // Disabled capabilities return none
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "f", sequence: "f" }), { ...base, canFork: false }))
+      .toEqual({ kind: "none" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "return" }), { ...base, canToggleDetail: false }))
+      .toEqual({ kind: "none" });
+  });
+});

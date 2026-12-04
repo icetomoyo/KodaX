@@ -40,6 +40,12 @@ export interface GlobalShortcutsProps {
   onSetPermissionMode?: (mode: PermissionMode) => void;
   isInputEmpty: boolean;
   onSavePermissionMode?: (mode: PermissionMode) => void;
+  /** True when focus is on transcript or panel rather than the composer. */
+  isFocusOutsideComposer?: boolean;
+  onToggleSessions?: () => void;
+  onNewSession?: () => void;
+  onResumeSession?: () => void;
+  onQuit?: () => void;
 }
 
 // Effort ladder ordering used to clamp an off-cycle label (e.g. a stale `xhigh`
@@ -114,6 +120,11 @@ export function GlobalShortcuts({
   onSetPermissionMode,
   isInputEmpty,
   onSavePermissionMode,
+  isFocusOutsideComposer = false,
+  onToggleSessions,
+  onNewSession,
+  onResumeSession,
+  onQuit,
 }: GlobalShortcutsProps): null {
   const isCtrlCInterrupt = (keyInfo: KeyInfo | undefined): boolean =>
     keyInfo?.name?.toLowerCase() === 'c' && keyInfo.ctrl === true;
@@ -239,7 +250,7 @@ export function GlobalShortcuts({
   });
 
   useShortcut('togglePermissionMode', () => {
-    if (isInteractiveDialogActive) {
+    if (isInteractiveDialogActive || isFocusOutsideComposer) {
       return false;
     }
     const modeCycle: PermissionMode[] = ['plan', 'accept-edits', 'auto', 'full-access'];
@@ -259,6 +270,33 @@ export function GlobalShortcuts({
     setShowHelp(false);
     return true;
   });
+
+  useShortcut('toggleSessions', () => {
+    if (isInteractiveDialogActive || !onToggleSessions) return false;
+    onToggleSessions();
+    setShowHelp(false);
+    return true;
+  }, { isActive: Boolean(onToggleSessions) });
+
+  useShortcut('newSession', () => {
+    if (isInteractiveDialogActive || isLoading || !onNewSession) return false;
+    onNewSession();
+    setShowHelp(false);
+    return true;
+  }, { isActive: Boolean(onNewSession) });
+
+  useShortcut('resumeSession', () => {
+    if (isInteractiveDialogActive || isLoading || !onResumeSession) return false;
+    onResumeSession();
+    setShowHelp(false);
+    return true;
+  }, { isActive: Boolean(onResumeSession) });
+
+  useShortcut('quit', () => {
+    if (isInteractiveDialogActive || !onQuit) return false;
+    onQuit();
+    return true;
+  }, { isActive: Boolean(onQuit) });
 
   return null;
 }

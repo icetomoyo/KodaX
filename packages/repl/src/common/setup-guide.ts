@@ -8,7 +8,7 @@ import {
   type ProviderSetupCatalogEntry,
 } from './provider-setup.js';
 import { DEFAULT_SHORTCUTS } from '../ui/shortcuts/defaultShortcuts.js';
-import type { KeyBinding } from '../ui/shortcuts/types.js';
+import { getShortcutsRegistry } from '../ui/shortcuts/ShortcutsRegistry.js';
 
 export interface RenderSetupGuideInput {
   readonly configHome?: string;
@@ -16,28 +16,10 @@ export interface RenderSetupGuideInput {
   readonly cliBridges?: readonly string[];
 }
 
-function formatBinding(binding: KeyBinding): string {
-  const parts: string[] = [];
-  if (binding.ctrl) parts.push('Ctrl');
-  if (binding.meta) parts.push('Alt');
-  if (binding.shift) parts.push('Shift');
-  const namedKeys: Readonly<Record<string, string>> = {
-    tab: 'Tab',
-    escape: 'Esc',
-    enter: 'Enter',
-    backspace: 'Backspace',
-  };
-  parts.push(
-    namedKeys[binding.key]
-      ?? (binding.key.length === 1 ? binding.key.toUpperCase() : binding.key),
-  );
-  return parts.join('+');
-}
-
 function shortcut(id: 'toggleThinking' | 'togglePermissionMode'): string {
   const definition = DEFAULT_SHORTCUTS.find((candidate) => candidate.id === id);
   const binding = definition?.defaultBindings[0];
-  return binding ? formatBinding(binding) : '<unavailable>';
+  return binding ? getShortcutsRegistry().formatBinding(binding) : '<unavailable>';
 }
 
 function defaultCliBridges(): readonly string[] {

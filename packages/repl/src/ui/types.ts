@@ -184,6 +184,8 @@ export interface PromptSubmitPayload {
   fullText: string;
   /** Paste contents referenced by displayText — for persistence / recall. */
   pastedContents: PastedContent[];
+  /** Explicit delivery override when triggered by Ctrl+Enter / Alt+Enter while running. */
+  delivery?: "steer";
 }
 
 export interface InputPromptProps {
@@ -211,6 +213,8 @@ export interface InputPromptProps {
   onPopPendingInputs?: () => string | undefined | Promise<string | undefined>;
   /** Shown at the right of the composer's bottom border. */
   label?: string;
+  /** True while a Run is active so Ctrl+Enter / Alt+Enter steers instead of inserting a newline. */
+  canSteer?: boolean;
 }
 
 /** Session facts the shell chrome shows: top bar, composer corner, compaction note, activity tail. */

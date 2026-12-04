@@ -533,6 +533,13 @@ import {
 } from "./utils/ask-user.js";
 import { buildHelpMenuSections, resolveShortcutBindingLabel } from "./constants/layout.js";
 import {
+  cycleFocusRegion,
+  reconcileFocusRegion,
+  resolveFocusedTranscriptKeyAction,
+  type FocusRegion,
+} from "./utils/focus-model.js";
+import { steerKeyLabel } from "./utils/terminalCapabilities.js";
+import {
   buildCompactionNote,
   buildComposerLabel,
   buildContextUsageView,
@@ -3510,6 +3517,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const isTranscriptMode = transcriptDisplayState.surface === "transcript";
   const hasInteractionSurface = Boolean(interactionCard || uiRequest);
   const isAwaitingUserInteraction = hasInteractionSurface || isHistorySearchActive;
+  const [focusRegion, setFocusRegion] = useState<FocusRegion>("composer");
+  const focusRegionRef = useRef(focusRegion);
+  focusRegionRef.current = focusRegion;
+  const steerKey = useMemo(() => steerKeyLabel(), []);
   // FEATURE_060 Track 3 (v0.7.30): replaced `Number.POSITIVE_INFINITY` with
   // `TRANSCRIPT_HARD_LINE_CAP` (100K lines, ~10MB of materialized rows) so
   // pathological show-all sessions can't reintroduce unbounded retained
@@ -4156,7 +4167,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           showDetailedTools: showAllInTranscript,
           showAllContent: showAllInTranscript,
           showLiveProgressRows: isTranscriptMode && !foregroundManagedLedgerHasContent,
-          expandedItemKeys: isTranscriptMode ? expandedTranscriptItemIds : undefined,
+          expandedItemKeys: expandedTranscriptItemIds,
         }),
         fullscreenBannerSection,
       );
@@ -4228,25 +4239,27 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       .filter((id) => id !== TRANSCRIPT_HIDDEN_DIVIDER_ID),
     [currentSurfaceItems],
   );
+  const isTranscriptFocused = focusRegion === "transcript" && !isTranscriptMode && !hasInteractionSurface && !isHistorySearchActive;
+  const composerFocused = focusRegion === "composer" && !hasInteractionSurface && !isHistorySearchActive && !isTranscriptMode;
+  const transcriptSelectionCapabilities = useMemo(
+    () => ({
+      ...transcriptDisplayState,
+      supportsSelection: isTranscriptFocused || (transcriptDisplayState.supportsSelection && transcriptOwnsViewport),
+      supportsCopyOnSelect: transcriptDisplayState.supportsCopyOnSelect && transcriptOwnsViewport,
+    }),
+    [isTranscriptFocused, transcriptDisplayState, transcriptOwnsViewport],
+  );
   const selectedTranscriptItemId = useMemo(
     () => resolveTranscriptSelectedItemId(
-      transcriptDisplayState,
+      transcriptSelectionCapabilities,
       selectableTranscriptItemIds,
       transcriptDisplayState.selectedItemId,
     ),
-    [selectableTranscriptItemIds, transcriptDisplayState],
+    [selectableTranscriptItemIds, transcriptDisplayState.selectedItemId, transcriptSelectionCapabilities],
   );
   const selectedTranscriptItem = useMemo(
     () => currentSurfaceItems.find((item) => item.id === selectedTranscriptItemId),
     [currentSurfaceItems, selectedTranscriptItemId],
-  );
-  const transcriptSelectionCapabilities = useMemo(
-    () => ({
-      ...transcriptDisplayState,
-      supportsSelection: transcriptDisplayState.supportsSelection && transcriptOwnsViewport,
-      supportsCopyOnSelect: transcriptDisplayState.supportsCopyOnSelect && transcriptOwnsViewport,
-    }),
-    [transcriptDisplayState, transcriptOwnsViewport],
   );
   const transcriptSelectionRuntime = useMemo(
     () => buildTranscriptSelectionRuntimeState({
@@ -4552,8 +4565,31 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       ? "input"
       : undefined;
   const hintKeys = useMemo(
-    () => buildHintKeys({ running: isLoading, binding: resolveShortcutBindingLabel, interaction: hintInteractionMode }),
-    [isLoading, hintInteractionMode],
+    () => buildHintKeys({
+      running: isLoading,
+      binding: resolveShortcutBindingLabel,
+      interaction: hintInteractionMode,
+      focusRegion: isTranscriptFocused ? "transcript" : focusRegion,
+      steerKey,
+      canFocusTranscript: transcriptOwnsViewport && rendererMode === "owned" && selectableTranscriptItemIds.length > 0,
+      selectedExpandable: canToggleSelectedTranscriptDetail,
+      selectedExpanded: isSelectedTranscriptItemExpanded,
+      selectedCanFork: !isLoading && Boolean(selectedTranscriptItem),
+      selectedCanRewind: !isLoading && Boolean(selectedTranscriptItem),
+    }),
+    [
+      transcriptOwnsViewport,
+      rendererMode,
+      isLoading,
+      hintInteractionMode,
+      isTranscriptFocused,
+      focusRegion,
+      steerKey,
+      selectableTranscriptItemIds.length,
+      canToggleSelectedTranscriptDetail,
+      isSelectedTranscriptItemExpanded,
+      selectedTranscriptItem,
+    ],
   );
   const helpSections = useMemo(
     () => buildHelpMenuSections({
@@ -5485,6 +5521,25 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
     if (!shouldKeepSelection) {
       clearTranscriptMouseSelection();
+      if (!isTranscriptMode && !hasInteractionSurface) {
+        const selectionRows = resolveTranscriptSelectionRows();
+        const clickedRow = selectionRows[
+          Math.max(0, Math.min(nextSelectionState.focus.modelRowIndex, selectionRows.length - 1))
+        ];
+        if (clickedRow?.itemId && selectableTranscriptItemIds.includes(clickedRow.itemId)) {
+          setFocusRegion("transcript");
+          setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, clickedRow.itemId));
+          const clickedItem = currentSurfaceItems.find((item) => item.id === clickedRow.itemId);
+          if (clickedItem && (clickedItem.type === "tool_group" || clickedItem.type === "thinking")) {
+            setExpandedTranscriptItemIds((prev) => {
+              const next = new Set(prev);
+              if (next.has(clickedItem.id)) next.delete(clickedItem.id);
+              else next.add(clickedItem.id);
+              return next;
+            });
+          }
+        }
+      }
       return undefined;
     }
 
@@ -5509,6 +5564,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   }, [
     clearTranscriptMouseSelection,
     copySelectedTranscriptText,
+    currentSurfaceItems,
+    hasInteractionSurface,
+    isTranscriptMode,
+    resolveTranscriptSelectionRows,
+    selectableTranscriptItemIds,
     updateTranscriptMouseSelection,
   ]);
 
@@ -6521,6 +6581,112 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       updateTranscriptMouseSelection,
       viewportBudget.messageRows,
     ]
+  );
+
+  // Reconcile focus back to composer when transcript empties or a modal/card takes over.
+  // In inline mode, committed scrollback cannot be modified in place (Decision 4), so
+  // transcript focus stays fullscreen-only (Ctrl+O handles inline browsing).
+  const hasSelectableTranscript = transcriptOwnsViewport && rendererMode === "owned" && selectableTranscriptItemIds.length > 0;
+  useEffect(() => {
+    if (hasInteractionSurface || isTranscriptMode || isHistorySearchActive) {
+      setFocusRegion("composer");
+      return;
+    }
+    setFocusRegion((prev) => reconcileFocusRegion(prev, { transcript: hasSelectableTranscript, panel: false }));
+  }, [hasInteractionSurface, isTranscriptMode, isHistorySearchActive, hasSelectableTranscript]);
+
+  // Ref for slash-command dispatch from shortcuts and transcript focus actions.
+  const triggerSlashActionRef = useRef<(commandText: string) => void>(() => undefined);
+
+  // Move focus out of the composer on Tab (only when autocomplete did not consume Tab).
+  useKeypress(
+    (key) => {
+      if (sideFocused.current || !composerFocused || !hasSelectableTranscript) return false;
+      if (key.name !== "tab" || key.shift || key.ctrl || key.meta) return false;
+      const next = cycleFocusRegion("composer", { transcript: hasSelectableTranscript, panel: false }, "next");
+      if (next === "composer") return false;
+      setFocusRegion(next);
+      if (next === "transcript") {
+        const lastId = selectableTranscriptItemIds.at(-1);
+        if (lastId) {
+          setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, lastId));
+        }
+      }
+      return true;
+    },
+    {
+      isActive: composerFocused && hasSelectableTranscript,
+      priority: KeypressHandlerPriority.Normal,
+    },
+  );
+
+  // Transcript-focus keyboard actions (FEATURE_324 U09): row select, expand, copy, fork, rewind, Esc.
+  useKeypress(
+    (key) => {
+      if (sideFocused.current || !isTranscriptFocused) return false;
+      const action = resolveFocusedTranscriptKeyAction(key, {
+        hasSelectedItem: Boolean(selectedTranscriptItemId),
+        canToggleDetail: canToggleSelectedTranscriptDetail,
+        canCopy: canCopySelectedTranscriptItem,
+        canFork: !isLoading && Boolean(selectedTranscriptItem),
+        canRewind: !isLoading && Boolean(selectedTranscriptItem),
+      });
+      switch (action.kind) {
+        case "focus-composer":
+          setFocusRegion("composer");
+          setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
+          return true;
+        case "cycle-focus": {
+          const next = cycleFocusRegion("transcript", { transcript: hasSelectableTranscript, panel: false }, action.direction);
+          setFocusRegion(next);
+          if (next === "composer") {
+            setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
+          }
+          return true;
+        }
+        case "select-prev":
+          cycleTranscriptSelection("prev");
+          return true;
+        case "select-next":
+          cycleTranscriptSelection("next");
+          return true;
+        case "scroll-page-up":
+          scrollSurfaceBy(reviewPageSize);
+          return true;
+        case "scroll-page-down":
+          scrollSurfaceBy(-reviewPageSize);
+          return true;
+        case "scroll-home":
+          scrollSurfaceBy(Math.max(1, effectiveTranscriptScrollHeight));
+          return true;
+        case "scroll-end":
+          scrollTranscriptToBottom();
+          return true;
+        case "toggle-detail":
+          void toggleSelectedTranscriptDetail();
+          return true;
+        case "copy":
+          void copySelectedTranscriptItem();
+          return true;
+        case "fork":
+          setFocusRegion("composer");
+          setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
+          triggerSlashActionRef.current("/fork");
+          return true;
+        case "rewind":
+          setFocusRegion("composer");
+          setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
+          triggerSlashActionRef.current("/rewind");
+          return true;
+        case "none":
+        default:
+          return false;
+      }
+    },
+    {
+      isActive: isTranscriptFocused,
+      priority: KeypressHandlerPriority.High,
+    },
   );
 
   // Unified interaction card keyboard handler (FEATURE_324 U08).
@@ -9246,12 +9412,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   // bounded preview — pull-all needs the complete text back.
   const submitHostQueuedFollowUp = useCallback(async (
     text: string,
-    delivery: 'after_turn' | 'redirect' = 'after_turn',
+    delivery: 'after_turn' | 'steer' | 'redirect' = 'after_turn',
     preserveSkillText = false,
   ): Promise<void> => {
     if (!clientInputQueue) return;
     const sessionId = context.sessionId;
-    const targetRunId = delivery === 'redirect' && clientViewRef.current
+    const targetRunId = (delivery === 'redirect' || delivery === 'steer') && clientViewRef.current
       ? viewRunsActive(clientViewRef.current) : undefined;
     try {
       await settingsWriteRef.current;
@@ -9598,10 +9764,22 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         // shows a cancel-class tool running, 'redirect' delivery queues the
         // follow-up AND cancels the old run Host-side (queue-then-cancel).
         if (options.clientPlane) {
+          const explicitSteer = payload.delivery === "steer";
           const activeToolName = newestRunningViewToolName();
-          const redirect = activeToolName !== undefined
+          const redirect = !explicitSteer && activeToolName !== undefined
             && getRegisteredToolDefinition(activeToolName)?.interruptBehavior === 'cancel';
-          void submitHostQueuedFollowUp(fullText, redirect ? 'redirect' : 'after_turn', Boolean(queuedSkillReference));
+          const delivery = explicitSteer ? 'steer' : redirect ? 'redirect' : 'after_turn';
+          void submitHostQueuedFollowUp(fullText, delivery, Boolean(queuedSkillReference));
+          setInputText("");
+          setIsInputEmpty(true);
+          setSubmitCounter(prev => prev + 1);
+          touchContext(context);
+          return;
+        }
+
+        if (payload.delivery === "steer") {
+          addPendingInput(fullText, pendingInputOptions);
+          abort({ preservePendingInputs: true });
           setInputText("");
           setIsInputEmpty(true);
           setSubmitCounter(prev => prev + 1);
@@ -11115,6 +11293,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     ]
   );
 
+  triggerSlashActionRef.current = (commandText: string) => {
+    void handleSubmit({
+      displayText: commandText,
+      fullText: commandText,
+      pastedContents: [],
+    });
+  };
+
   const workflowFooterSurface = workflowLiveViewModel.shouldRender ? (
     <Box paddingX={1}>
       <WorkflowRunSurface viewModel={workflowLiveViewModel} />
@@ -11223,7 +11409,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             canQueueFollowUps,
             waitingReason: promptWaitingReason,
           })}
-          focus={!hasInteractionSurface && !isHistorySearchActive}
+          focus={composerFocused}
+          canSteer={isLoading}
           cwd={process.cwd()}
           gitRoot={options.context?.gitRoot || context.gitRoot}
           onInputChange={handleInputChange}
@@ -11292,6 +11479,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       rendererWindow={options?.rendererWindow}
       transcriptModel={options?.rendererWindow ? ownedTranscriptRenderModel : inlineLedgerBoundedModel}
       maxLines={transcriptMaxLines}
+      selectedItemId={isTranscriptFocused ? selectedTranscriptItemId : undefined}
+      expandedItemKeys={expandedTranscriptItemIds}
       selectedTextRanges={useManagedSelection ? promptTextSelection?.rowRanges : undefined}
       onMetricsChange={handleTranscriptMetricsChange}
       onVisibleRowsChange={handleVisibleTranscriptRowsChange}
@@ -11300,10 +11489,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     bannerProps,
     effectivePromptDisplayItems,
     effectivePromptIsLoading,
+    expandedTranscriptItemIds,
     handleTranscriptMetricsChange,
     handleVisibleTranscriptRowsChange,
     historyScrollOffset,
     inlineLedgerBoundedModel,
+    isTranscriptFocused,
+    selectedTranscriptItemId,
     terminalWidth,
     transcriptMaxLines,
     promptTextSelection?.rowRanges,
@@ -11454,6 +11646,23 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         onOpenTranscriptSearch={openHistorySearchSurface}
         canOpenTranscriptSearch={isTranscriptMode && !hasInteractionSurface}
         isInteractiveDialogActive={hasInteractionSurface}
+        isFocusOutsideComposer={focusRegion !== "composer"}
+        onToggleSessions={() => {
+          setFocusRegion("composer");
+          triggerSlashActionRef.current("/sessions");
+        }}
+        onNewSession={() => {
+          setFocusRegion("composer");
+          triggerSlashActionRef.current("/new");
+        }}
+        onResumeSession={() => {
+          setFocusRegion("composer");
+          triggerSlashActionRef.current("/resume");
+        }}
+        onQuit={() => {
+          setFocusRegion("composer");
+          triggerSlashActionRef.current("/exit");
+        }}
         onSetPermissionMode={(mode) => {
           setSessionPermissionMode(mode);
         }}

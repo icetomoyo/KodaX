@@ -4,6 +4,7 @@
  * Pure functions over `ShellStatus`; the components in `ShellChrome.tsx` draw them.
  */
 import type { ShellStatus } from "../types.js";
+import type { FocusRegion } from "../utils/focus-model.js";
 import { resolveCompactionThresholdTokens } from "../../common/compaction-display.js";
 
 /** The compaction note appears once usage reaches this share of the trigger. */
@@ -116,6 +117,15 @@ export interface HintKey {
   label: string;
 }
 
+export type HintShortcutId =
+  | "submitInput"
+  | "toggleTranscriptMode"
+  | "showHelp"
+  | "togglePermissionMode"
+  | "interrupt"
+  | "toggleSessions"
+  | "cycleFocus";
+
 const IDLE_HINTS = [["submitInput", "send"], ["toggleTranscriptMode", "transcript"], ["showHelp", "shortcuts"]] as const;
 const RUNNING_HINTS = [
   ["submitInput", "queue"], ["togglePermissionMode", "mode"], ["interrupt", "stop"], ["toggleTranscriptMode", "transcript"],
@@ -168,11 +178,62 @@ const INTERACTION_HINTS: Record<HintInteractionMode, readonly HintKey[]> = {
  */
 export function buildHintKeys(options: {
   running: boolean;
-  binding: (id: (typeof RUNNING_HINTS)[number][0] | (typeof IDLE_HINTS)[number][0]) => string | undefined;
+  binding: (id: HintShortcutId) => string | undefined;
   interaction?: HintInteractionMode;
+  focusRegion?: FocusRegion;
+  /** The steer shortcut supported by this terminal (`Ctrl+Enter` or `Alt+Enter`). */
+  steerKey?: "Ctrl+Enter" | "Alt+Enter";
+  /** True when the conversation has items to inspect with Tab. */
+  canFocusTranscript?: boolean;
+  /** Transcript-focus affordances for the currently selected item. */
+  selectedExpandable?: boolean;
+  selectedExpanded?: boolean;
+  selectedCanFork?: boolean;
+  selectedCanRewind?: boolean;
 }): HintKey[] {
   if (options.interaction) {
     return [...INTERACTION_HINTS[options.interaction]];
+  }
+  if (options.focusRegion === "transcript") {
+    const hints: HintKey[] = [{ key: "↑↓", label: "select" }];
+    if (options.selectedExpandable) {
+      hints.push({ key: "Enter", label: options.selectedExpanded ? "collapse" : "expand" });
+    }
+    hints.push({ key: "c", label: "copy" });
+    if (options.selectedCanFork) hints.push({ key: "f", label: "fork" });
+    if (options.selectedCanRewind) hints.push({ key: "r", label: "rewind" });
+    hints.push({ key: "Esc", label: "input" });
+    return hints;
+  }
+  if (options.focusRegion === "panel") {
+    return [
+      { key: "↑↓", label: "select" },
+      { key: "Enter", label: "open" },
+      { key: "Esc", label: "input" },
+    ];
+  }
+  const addBound = (target: HintKey[], id: HintShortcutId, label: string): void => {
+    const resolved = options.binding(id);
+    if (resolved) target.push({ key: displayKey(resolved), label });
+  };
+  if (options.running) {
+    const hints: HintKey[] = [];
+    addBound(hints, "submitInput", "queue");
+    if (options.steerKey) hints.push({ key: options.steerKey, label: "steer" });
+    addBound(hints, "togglePermissionMode", "mode");
+    addBound(hints, "interrupt", "stop");
+    if (options.binding("toggleSessions")) addBound(hints, "toggleSessions", "sessions");
+    else addBound(hints, "toggleTranscriptMode", "transcript");
+    return hints;
+  }
+  if (options.canFocusTranscript || options.binding("toggleSessions")) {
+    const hints: HintKey[] = [];
+    addBound(hints, "submitInput", "send");
+    if (options.canFocusTranscript) addBound(hints, "cycleFocus", "transcript");
+    else addBound(hints, "toggleTranscriptMode", "transcript");
+    if (options.binding("toggleSessions")) addBound(hints, "toggleSessions", "sessions");
+    addBound(hints, "showHelp", "shortcuts");
+    return hints;
   }
   return (options.running ? RUNNING_HINTS : IDLE_HINTS).flatMap(([id, label]) => {
     const binding = options.binding(id);

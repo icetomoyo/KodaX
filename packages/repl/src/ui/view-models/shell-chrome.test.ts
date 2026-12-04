@@ -193,6 +193,49 @@ describe("buildHintKeys", () => {
       { key: "Esc", label: "cancel" },
     ]);
   });
+
+  it("shows steer key while running, Tab:transcript when idle with history, and transcript-focus actions", () => {
+    const v2Bindings: Record<string, string> = {
+      ...bindings,
+      toggleSessions: "Ctrl+\\ or Ctrl+G",
+      cycleFocus: "Tab",
+    };
+    const v2Binding = (id: string) => v2Bindings[id];
+
+    expect(buildHintKeys({ running: true, binding: v2Binding, steerKey: "Ctrl+Enter" })).toEqual([
+      { key: "Enter", label: "queue" },
+      { key: "Ctrl+Enter", label: "steer" },
+      { key: "Shift+Tab", label: "mode" },
+      { key: "Ctrl+C", label: "stop" },
+      { key: "Ctrl+\\", label: "sessions" },
+    ]);
+    expect(buildHintKeys({ running: true, binding: v2Binding, steerKey: "Alt+Enter" }))
+      .toContainEqual({ key: "Alt+Enter", label: "steer" });
+
+    expect(buildHintKeys({ running: false, binding: v2Binding, canFocusTranscript: true })).toEqual([
+      { key: "Enter", label: "send" },
+      { key: "Tab", label: "transcript" },
+      { key: "Ctrl+\\", label: "sessions" },
+      { key: "?", label: "shortcuts" },
+    ]);
+
+    expect(buildHintKeys({
+      running: false,
+      binding: v2Binding,
+      focusRegion: "transcript",
+      selectedExpandable: true,
+      selectedExpanded: false,
+      selectedCanFork: true,
+      selectedCanRewind: true,
+    })).toEqual([
+      { key: "↑↓", label: "select" },
+      { key: "Enter", label: "expand" },
+      { key: "c", label: "copy" },
+      { key: "f", label: "fork" },
+      { key: "r", label: "rewind" },
+      { key: "Esc", label: "input" },
+    ]);
+  });
 });
 
 describe("tildePath", () => {
