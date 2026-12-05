@@ -18,12 +18,13 @@ interface InvocationOutcome { readonly content: ToolResult; readonly success: bo
 
 /** Host-only `script_exec` input. `bindings` never appears in the model-facing schema. */
 export function parseScriptInvocationInput(input: Record<string, unknown>): ScriptInvocationInput {
-  const invalid = (message: string) => Object.assign(new Error(message), { code: 'invalid_params' });
+  const invalid = (message: string, cause?: unknown) =>
+    Object.assign(new Error(message, ...(cause === undefined ? [] : [{ cause }] as const)), { code: 'invalid_params' });
   const { code, bindings, ...rest } = input;
   if (Object.keys(rest).length > 0) throw invalid(`script_exec accepts only code and bindings, not ${Object.keys(rest).join(', ')}.`);
   if (typeof code !== 'string') throw invalid('script_exec code must be a string.');
   try { validateScriptCell(code, SCRIPT_MODEL_LIMITS, bindings); }
-  catch (error) { throw invalid(error instanceof Error ? error.message : String(error)); }
+  catch (error) { throw invalid(error instanceof Error ? error.message : String(error), error); }
   return { code, ...(bindings === undefined ? {} : { bindings: bindings as ScriptBindings }) };
 }
 

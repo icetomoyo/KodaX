@@ -30512,10 +30512,13 @@
                     "type": "object",
                     "properties": {
                       "name": {
-                        "type": "string"
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
                       },
                       "description": {
-                        "type": "string"
+                        "type": "string",
+                        "maxLength": 4096,
+                        "pattern": "\\S"
                       },
                       "inputSchema": {
                         "type": "object",
@@ -30660,10 +30663,13 @@
                     "type": "object",
                     "properties": {
                       "name": {
-                        "type": "string"
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
                       },
                       "description": {
-                        "type": "string"
+                        "type": "string",
+                        "maxLength": 4096,
+                        "pattern": "\\S"
                       },
                       "inputSchema": {
                         "type": "object",

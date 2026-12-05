@@ -36,6 +36,8 @@ export interface ScriptCellResult {
 /** Ephemeral Run-owned data; never serialized as a recovery checkpoint. */
 export interface ScriptCellScope {
   readonly cellId?: string;
+  /** The leaves the issuing request already described. Omitted means the live inventory. */
+  readonly callableToolNames?: readonly string[];
   readonly storedValues: Map<string, string>;
   readonly onReceipt?: (receipt: ScriptReceipt) => void;
   readonly onCall?: (call: Omit<ScriptReceipt, 'result'>) => void;

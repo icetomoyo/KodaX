@@ -79,7 +79,7 @@ export function restructuredContractInput(input: FrozenInput, eligibleManagedRoo
   const scriptEntry = input.tools.find(tool => tool.name === 'script_exec');
   if (scriptEntry || script) {
     if (!scriptEntry || !script || !isDeepStrictEqual(script.entry, scriptEntry)
-      || scriptEntry.description !== buildScriptModelDescription(script.leaves)
+      || scriptEntry.description !== buildScriptModelDescription(script.leaves, false, 'code_mode_only')
       || new Set(script.leaves.map(tool => tool.name)).size !== script.leaves.length) return input;
   }
   // The native bash contract owns background execution; its Script variant is

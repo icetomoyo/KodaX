@@ -99,15 +99,8 @@ const Lease = z.discriminatedUnion('kind', [
   z.object({
     id: z.string(),
     kind: z.literal('host_tool'),
-    tools: z.array(z.object({
-      name: z.string(),
-      description: z.string(),
-      inputSchema: JsonSchema,
-      outputSchema: JsonSchema.optional(),
-      sideEffect: SideEffect,
-      /** `false` keeps the tool out of the Script sandbox; the model still calls it directly. */
-      scriptCallable: z.boolean().optional(),
-    })),
+    /** The same tools the register described, so the two shapes cannot drift apart. */
+    tools: z.array(HostTool),
   }),
 ]);
 

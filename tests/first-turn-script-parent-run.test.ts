@@ -248,6 +248,23 @@ it('honors parent inventory replacement between cells and before leaf admission'
   });
 });
 
+it('binds a cell to the tools its request described, and keeps a later activation native-only', async () => {
+  const { root, options } = await fixture();
+  await withHostInvocation(options, 'Bind the described leaves', async parent => {
+    const controller = createExtensionRuntimeSessionController(parent.state);
+    const described = parent.state.activeTools.filter(name => name !== 'write');
+    controller.setActiveTools(described);
+    await withScriptCells(parent, limits, async runCell => {
+      controller.setActiveTools([...described, 'write']);
+      expect((await runCell('return typeof tools.write;')).value).toBe('undefined');
+      expect((await runCell("return await tools.read({path:'value.txt'});")).hadToolErrors).toBe(false);
+    }, { storedValues: new Map(), callableToolNames: described });
+    const native = wrapCodingToolAsRunnable(getToolDefinition('write')!, (input, ctx) => executeTool('write', input, ctx), parent.ctx);
+    expect((await native.execute({ path: 'value.txt', content: 'native' }, { agent: { name: 'fixture', instructions: '' } })).isError).not.toBe(true);
+  });
+  expect(await readFile(path.join(root, 'value.txt'), 'utf8')).toBe('native');
+});
+
 it('observes an abandoned cell rejection and propagates persistence failure through parent teardown', async () => {
   const { options, storage, budget } = await fixture();
   const failure = new Error('Fixture start persistence failed');

@@ -36,8 +36,8 @@ export async function closeScriptModelSession(agent: Agent): Promise<void> {
  * schemas where the model already reads them; the list is fixed when the entry binds,
  * which keeps an activation or a capacity reclaim from rewriting the prompt every turn.
  */
-export function buildScriptModelDescription(leaves: readonly KodaXToolDefinition[], nativeBridge = false,
-  toolMode: ScriptToolMode = 'code_mode_only'): string {
+export function buildScriptModelDescription(leaves: readonly KodaXToolDefinition[], nativeBridge: boolean,
+  toolMode: ScriptToolMode): string {
   const head = staticText("script.description") + ' '
     + (nativeBridge ? 'Native tool_call({name,input}) can call these same tools one at a time without a Script cell. ' : '')
     + `Use native bash for background commands. Limits: ${SCRIPT_MODEL_LIMITS.timeoutMs / 1000}s cell deadline (admitted host calls drain before return), ${SCRIPT_MODEL_LIMITS.maxCalls} attempted calls, ${SCRIPT_MODEL_LIMITS.memoryBytes / 1024 / 1024}MiB VM memory, ${SCRIPT_MODEL_LIMITS.maxTransferBytes / 1024 / 1024}MiB per transfer.\n`;
@@ -131,12 +131,13 @@ function serializeModelReceipt(cell: ScriptCellResult | ScriptObservation, selec
 /** Only changes the model presentation. Native execution and AMA capability teaching remain intact. */
 export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionContext,
   leaves: readonly KodaXToolDefinition[], run: ScriptModelRun,
-  readReceipt?: (cellId: string, callId: number, offset?: number) => unknown,
-  toolMode: ScriptToolMode = 'code_mode_only'): Agent {
+  readReceipt: ((cellId: string, callId: number, offset?: number) => unknown) | undefined,
+  toolMode: ScriptToolMode): Agent {
   if (agent.tools?.some(tool => SCRIPT_MODEL_TOOL_NAMES.includes(tool.name))) throw new Error('Script entry conflicts with a host tool.');
   const contracts = Object.freeze(leaves.map(tool => ({ ...tool, input_schema: structuredClone(tool.input_schema) })));
   let closed = false;
-  const session = createScriptModelSession(run);
+  const described = Object.freeze(contracts.map(tool => tool.name));
+  const session = createScriptModelSession((code, caller, scope) => run(code, caller, { ...scope, callableToolNames: described }));
   function render(result: ScriptCellResult | ScriptObservation, selected: boolean) {
     const images = result.receipts.flatMap(receipt => typeof receipt.result.content === 'string' ? []
       : receipt.result.content.filter(item => item.type === 'image'));
@@ -153,7 +154,7 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
   }
   const entry: RunnableTool = {
     name: SCRIPT_TOOL_NAME,
-    description: buildScriptModelDescription(contracts, agent.tools?.some(tool => tool.name === 'tool_call'), toolMode),
+    description: buildScriptModelDescription(contracts, agent.tools?.some(tool => tool.name === 'tool_call') === true, toolMode),
     input_schema: { type: 'object', properties: { code: { type: 'string', description: 'Async function body. Await or return async helper calls before the cell body finishes; return a JSON value.' },
       yield_time_ms: { type: 'integer', minimum: 0, maximum: 60000, description: 'Observation window only; a running cell continues until its independent deadline or cancellation.' },
       selected_output: { type: 'boolean', description: 'Return your selected value and mandatory notes; unclassified tool output remains complete.' } }, required: ['code'] },

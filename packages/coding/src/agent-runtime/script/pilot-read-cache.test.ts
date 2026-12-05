@@ -60,7 +60,7 @@ it('does not mark selected guest data as model-observed before a later native re
   const model = withScriptModelTool({ name: 'fixture', instructions: '' }, ctx, pilot.tools, async code => {
     cell = { ...await pilot.run(code, limits), cellId: 'selected-cache-cell' };
     return cell;
-  }, () => cell?.receipts[0]);
+  }, () => cell?.receipts[0], 'code_mode_only');
   try {
     const entry = model.tools?.find(tool => tool.name === 'script_exec');
     if (!entry || !isRunnableTool(entry)) throw new Error('Missing Script entry');

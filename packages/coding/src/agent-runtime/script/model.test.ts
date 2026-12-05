@@ -7,7 +7,7 @@ import type { ScriptCellResult } from './cell.js';
 
 it('discloses outer async helper lifetime in the callable code contract', async () => {
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [],
-    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }));
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), undefined, 'code_mode_only');
   try {
     const entry = agent.tools!.find(tool => tool.name === 'script_exec')!;
     expect(JSON.stringify(entry.input_schema)).toMatch(/await or return.*async helper calls.*cell body/i);
@@ -24,7 +24,7 @@ it.each([false, true])('references a displayed source copy without changing expl
   const before = structuredClone(cell);
   const run = vi.fn(async () => cell);
   const read = vi.fn(() => ({ status: 'settled', text: JSON.stringify({ result: leaf }) }));
-  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], run, read);
+  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], run, read, 'code_mode_only');
   try {
     const entry = agent.tools!.find(tool => tool.name === 'script_exec') as RunnableTool;
     const response = await entry.execute({ code: 'return suppliedSource;', selected_output: selected }, { agent });
@@ -59,7 +59,7 @@ it.each([
   const cell: ScriptCellResult = { cellId: 'source-boundary', status: 'completed', hadToolErrors: false,
     value: { copiedSource: test.source }, receipts: [{ id: 1, name: 'source.tool', input: {}, result: leaf }] };
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell,
-    test.readable ? () => ({ status: 'settled', text: JSON.stringify({ result: leaf }) }) : undefined);
+    test.readable ? () => ({ status: 'settled', text: JSON.stringify({ result: leaf }) }) : undefined, 'code_mode_only');
   try {
     const response = await (agent.tools![0] as RunnableTool).execute({ code: 'return suppliedSource;', selected_output: true }, { agent });
     const visible = JSON.parse(String(response.content));
@@ -79,7 +79,7 @@ it('rejects overlapping cells recoverably and separates cancellation request fro
     signal = caller.abortSignal;
     await new Promise<void>(resolve => { finish = resolve; });
     return { cellId: scope.cellId, status: 'cancelled', receipts: [], hadToolErrors: false };
-  });
+  }, undefined, 'code_mode_only');
   const exec = agent.tools!.find(tool => tool.name === 'script_exec') as RunnableTool;
   const wait = agent.tools!.find(tool => tool.name === 'script_wait') as RunnableTool;
   const first = JSON.parse(String((await exec.execute({ code: 'pending', yield_time_ms: 0 }, { agent })).content));
@@ -104,7 +104,7 @@ it('returns one complete copy of an identical guest value and leaf result withou
   const cell: ScriptCellResult = { status: 'completed', hadToolErrors: false, value: structuredClone(leaf),
     receipts: [{ id: 1, name: 'write', input: { path: 'generated.txt' }, result: leaf }] };
   const original = structuredClone(cell);
-  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell);
+  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell, undefined, 'code_mode_only');
   const output = await (agent.tools![0] as RunnableTool).execute({ code: 'return await tools.write(computedInput);' }, { agent });
   if (typeof output.content !== 'string') throw new Error('Expected text receipt');
   const visible = JSON.parse(output.content);
@@ -127,7 +127,7 @@ it.each([false, true])('omits only derived receipt text with readable originals,
     value: structuredClone(leaf), outputs: [text], receipts: [{ id: 1, name: 'read', input: { path: 'source.txt' }, result: leaf }] };
   const original = structuredClone(cell);
   const readOriginal = vi.fn(() => ({ status: 'settled', text: JSON.stringify({ result: leaf }) }));
-  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell, readOriginal);
+  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell, readOriginal, 'code_mode_only');
   try {
     const entry = agent.tools!.find(tool => tool.name === 'script_exec') as RunnableTool;
     const response = await entry.execute({ code: 'return result;', selected_output: selected }, { agent });
@@ -153,7 +153,7 @@ it.each([false, true])('keeps derived text when a usable original read path is u
   const cell: ScriptCellResult = { ...(reader ? {} : { cellId: 'no-reader' }), status: 'completed', hadToolErrors: false,
     receipts: [{ id: 1, name: 'read', input: {}, result: leaf }] };
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell,
-    reader ? () => ({ result: leaf }) : undefined);
+    reader ? () => ({ result: leaf }) : undefined, 'code_mode_only');
   try {
     const response = await (agent.tools![0] as RunnableTool).execute({ code: 'return null;', selected_output: true }, { agent });
     expect(JSON.parse(String(response.content)).receipts[0].result).toEqual(leaf);
@@ -166,7 +166,7 @@ it('keeps error bodies and mandatory evidence when derived text has a complete o
       next: { offset: 8, limit: 1 } }, metadata: { scriptModelContent: 'Do not hide the error' } };
   const cell: ScriptCellResult = { cellId: 'error-data', status: 'failed', hadToolErrors: true, error: 'Source unavailable',
     value: { selected: 'partial text' }, receipts: [{ id: 1, name: 'read', input: {}, result: leaf }] };
-  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell, () => ({ result: leaf }));
+  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell, () => ({ result: leaf }), 'code_mode_only');
   try {
     const response = await (agent.tools![0] as RunnableTool).execute({ code: 'return summary;', selected_output: true }, { agent });
     const visible = JSON.parse(String(response.content));
@@ -187,7 +187,7 @@ it.each([false, true])('omits displayed structured duplicates without changing o
     receipts: [{ id: 1, name: 'geometry.sample-grid', input: { scale: 2 }, result: leaf }] };
   const original = structuredClone(cell);
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell,
-    () => ({ status: 'settled', text: JSON.stringify({ result: leaf }) }));
+    () => ({ status: 'settled', text: JSON.stringify({ result: leaf }) }), 'code_mode_only');
   try {
     const response = await (agent.tools![0] as RunnableTool).execute({ code: 'return result;', selected_output: selected }, { agent });
     const visible = JSON.parse(String(response.content));
@@ -209,7 +209,7 @@ it('keeps a small displayed JSON value instead of increasing bytes with an origi
   const readOriginal = vi.fn(() => ({ result: leaf }));
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [],
     async () => ({ cellId: '84b24ad2-7e0f-4fb7-a395-5fe9a6c9ca70', status: 'completed', hadToolErrors: false,
-      receipts: [{ id: 1, name: 'lookup', input: {}, result: leaf }] }), readOriginal);
+      receipts: [{ id: 1, name: 'lookup', input: {}, result: leaf }] }), readOriginal, 'code_mode_only');
   try {
     const response = await (agent.tools![0] as RunnableTool).execute({ code: 'return null;' }, { agent });
     const data = JSON.parse(String(response.content)).receipts[0].result.data;
@@ -223,7 +223,7 @@ it.each([null, '', ' \t\n', { unseen: Array(80).fill(42) }])('retains structured
   const leaf = { content: 'Opaque caveat only.', data: { kind: 'json' as const, value } };
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [],
     async () => ({ cellId: 'not-displayed', status: 'completed', hadToolErrors: false,
-      receipts: [{ id: 1, name: 'lookup', input: {}, result: leaf }] }), () => ({ result: leaf }));
+      receipts: [{ id: 1, name: 'lookup', input: {}, result: leaf }] }), () => ({ result: leaf }), 'code_mode_only');
   try {
     const response = await (agent.tools![0] as RunnableTool).execute({ code: 'return null;', selected_output: true }, { agent });
     expect(JSON.parse(String(response.content)).receipts[0].result).toEqual(leaf);
@@ -235,7 +235,7 @@ it.each([false, 0, [], [1, 'two'], 'source value'].map(value => ({ value })))(
   const leaf = { content: `Structured content:\n${typeof value === 'string' ? value : JSON.stringify(value)}`, data: { kind: 'json' as const, value } };
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [],
     async () => ({ cellId: 'json-kinds', status: 'completed', hadToolErrors: false, value,
-      receipts: [{ id: 1, name: 'lookup', input: {}, result: leaf }] }), () => ({ result: leaf }));
+      receipts: [{ id: 1, name: 'lookup', input: {}, result: leaf }] }), () => ({ result: leaf }), 'code_mode_only');
   try {
     const response = await (agent.tools![0] as RunnableTool).execute({ code: 'return sourceValue;', selected_output: true }, { agent });
     const visible = JSON.parse(String(response.content));
@@ -252,7 +252,7 @@ it.each([Array.from({ length: 100 }, (_, index) => index), 'source value '.repea
   const leaf = { content: `Structured content:\n${typeof value === 'string' ? value : JSON.stringify(value)}`, data: { kind: 'json' as const, value } };
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [],
     async () => ({ cellId: 'utf8-data', status: 'completed', hadToolErrors: false, value,
-      receipts: [{ id: 1, name: 'lookup', input: {}, result: leaf }] }), () => ({ result: leaf }));
+      receipts: [{ id: 1, name: 'lookup', input: {}, result: leaf }] }), () => ({ result: leaf }), 'code_mode_only');
   try {
     const response = await (agent.tools![0] as RunnableTool).execute({ code: 'return sourceValue;', selected_output: true }, { agent });
     const visible = JSON.parse(String(response.content));
@@ -270,7 +270,7 @@ it('retains a structured duplicate when no original receipt reader exists', asyn
   const leaf = { content: `Structured content:\n${JSON.stringify(value)}`, data: { kind: 'json' as const, value } };
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [],
     async () => ({ cellId: 'no-json-reader', status: 'completed', hadToolErrors: false,
-      receipts: [{ id: 1, name: 'lookup', input: {}, result: leaf }] }));
+      receipts: [{ id: 1, name: 'lookup', input: {}, result: leaf }] }), undefined, 'code_mode_only');
   try {
     const response = await (agent.tools![0] as RunnableTool).execute({ code: 'return null;', selected_output: true }, { agent });
     expect(JSON.parse(String(response.content)).receipts[0].result).toEqual(leaf);
@@ -285,7 +285,7 @@ it('keeps multimodal error evidence intact alongside structured original referen
     data: { kind: 'json' as const, value } };
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [],
     async () => ({ cellId: 'json-image-error', status: 'failed', error: 'Source failed', hadToolErrors: true,
-      receipts: [{ id: 1, name: 'lookup', input: {}, result: leaf }] }), () => ({ result: leaf }));
+      receipts: [{ id: 1, name: 'lookup', input: {}, result: leaf }] }), () => ({ result: leaf }), 'code_mode_only');
   try {
     const response = await (agent.tools![0] as RunnableTool).execute({ code: 'return null;', selected_output: true }, { agent });
     if (typeof response.content === 'string') throw new Error('Image evidence must remain typed');
@@ -306,7 +306,7 @@ it('keeps a tiny selected text body hidden even when a reference costs more byte
     metadata: { scriptModelContent: '[End of file]' } };
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [],
     async () => ({ cellId: 'small-hidden-text', status: 'completed', hadToolErrors: false, value: 1,
-      receipts: [{ id: 1, name: 'read', input: {}, result: leaf }] }), () => ({ result: leaf }));
+      receipts: [{ id: 1, name: 'read', input: {}, result: leaf }] }), () => ({ result: leaf }), 'code_mode_only');
   try {
     const response = await (agent.tools![0] as RunnableTool).execute({ code: 'return 1;', selected_output: true }, { agent });
     const visible = JSON.parse(String(response.content));
@@ -325,7 +325,7 @@ it('shares an identical top-level output field while retaining independent retur
       { id: 4, name: 'write', input: { path: 'blocked.txt' }, result: { content: '[Tool Error] denied', isError: true } },
     ] };
   const original = structuredClone(cell);
-  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell);
+  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell, undefined, 'code_mode_only');
   const output = await (agent.tools![0] as RunnableTool).execute({ code: 'return {output: result.content, summary, count};' }, { agent });
   if (typeof output.content !== 'string') throw new Error('Expected text receipt');
   const visible = JSON.parse(output.content);
@@ -342,7 +342,7 @@ it.each([undefined, null, 42, '', 'ok', { output: 'ok' }, { nested: { output: 'o
   'preserves small, independent or nested return values (%j) without adding a larger reference', async value => {
     const cell: ScriptCellResult = { status: 'completed', hadToolErrors: false, value,
       receipts: [{ id: 1, name: 'read', input: {}, result: { content: 'ok' } }] };
-    const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell);
+    const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell, undefined, 'code_mode_only');
     const output = await (agent.tools![0] as RunnableTool).execute({ code: 'return value;' }, { agent });
     expect(output.content).toBe(JSON.stringify({ ...cell, receipts: [{ id: 1, name: 'read', result: { content: 'ok' } }] }));
   });
@@ -354,7 +354,7 @@ it('does not confuse a similar return result with an original receipt carrying d
     name: 'write', input: { path: 'requested.txt', content: 'requested content' } } } };
   const cell: ScriptCellResult = { status: 'completed', hadToolErrors: false, value,
     receipts: [{ id: 2, name: 'write', input: {}, result: leaf }] };
-  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell);
+  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell, undefined, 'code_mode_only');
   const output = await (agent.tools![0] as RunnableTool).execute({ code: 'return result;' }, { agent });
   if (typeof output.content !== 'string') throw new Error('Expected text receipt');
   const visible = JSON.parse(output.content);
@@ -373,7 +373,7 @@ it.each(['failed', 'cancelled', 'timed_out'] as const)('keeps %s status and all 
       { id: 4, name: 'edit', input: {}, result: leaf },
       { id: 5, name: 'edit', input: {}, result: structuredClone(leaf) },
     ] };
-  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell);
+  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell, undefined, 'code_mode_only');
   const output = await (agent.tools![0] as RunnableTool).execute({ code: 'return result;' }, { agent });
   if (typeof output.content !== 'string') throw new Error('Expected text receipt');
   const visible = JSON.parse(output.content);
@@ -387,7 +387,7 @@ it.each(['failed', 'cancelled', 'timed_out'] as const)('keeps %s status and all 
 it('keeps native shell available for background execution outside the foreground-only Script cell', () => {
   const tools = ['read', 'bash', 'undo'].map(name => getToolDefinition(name)!);
   const agent = withScriptModelTool({ name: 'worker', instructions: '', tools }, { backups: new Map() }, tools.slice(0, 2),
-    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }));
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), undefined, 'code_mode_only');
   const visible = projectScriptModelTools(agent, agent.tools!);
   expect(visible.map(tool => tool.name)).toEqual(['bash', 'undo', 'script_exec', 'script_wait']);
   expect(visible[0]).toEqual(tools[1]);
@@ -399,7 +399,7 @@ it('keeps native image receipts multimodal without treating guest-returned paths
     receipts: [{ id: 1, name: 'read', input: { path: 'trusted.png' }, result: {
       content: [{ type: 'text', text: 'Actual image' }, { type: 'image', path: 'trusted.png', mediaType: 'image/png' }],
     } }],
-  }));
+  }), undefined, 'code_mode_only');
   const tool = agent.tools?.find(tool => tool.name === 'script_exec') as RunnableTool;
   const result = await tool.execute({ code: 'return {};' }, { agent });
   expect(Array.isArray(result.content)).toBe(true);
@@ -411,7 +411,7 @@ it('keeps native image receipts multimodal without treating guest-returned paths
 
 it('closes the parent model binding after a host persistence failure but permits invalid argument correction', async () => {
   const run = vi.fn(async () => { throw new Error('receipt persistence failed'); });
-  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], run);
+  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], run, undefined, 'code_mode_only');
   const tool = agent.tools![0] as RunnableTool;
   expect((await tool.execute({ code: 1 }, { agent })).isError).toBe(true);
   expect(run).not.toHaveBeenCalled();
@@ -431,7 +431,7 @@ it('does not advertise an uncallable bridge when Script contracts exceed a small
 
 it('recognizes paged read only when a real Script read binding is in the presented menu', () => {
   const worker = { name: 'worker', instructions: '', tools: [getToolDefinition('read')!] };
-  const script = withScriptModelTool(worker, { backups: new Map() }, worker.tools, async () => ({ status: 'completed', receipts: [], hadToolErrors: false }));
+  const script = withScriptModelTool(worker, { backups: new Map() }, worker.tools, async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), undefined, 'code_mode_only');
   const menu = projectScriptModelTools(script, script.tools!);
   expect(menu.map(tool => tool.name)).toEqual(['script_exec', 'script_wait']);
   expect(canReadWithModelTools(script, menu)).toBe(true);
@@ -444,7 +444,7 @@ it('tells the shared Worker prompt where leaf tools run only when the Script ent
   const tools = ['read', 'bash', 'tool_call'].map(name => getToolDefinition(name)!);
   const worker = { name: 'worker', instructions: '', tools };
   const script = withScriptModelTool(worker, { backups: new Map() }, tools.slice(0, 2),
-    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }));
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), undefined, 'code_mode_only');
   const menu = projectScriptModelTools(script, script.tools!);
   const system = withScriptModeGuidance(script, menu, 'BASE');
   expect(system).toMatch(/^BASE\n\nSCRIPT MODE\n/);
@@ -460,11 +460,11 @@ it('exposes structured leaf contracts only behind the unchanged visible Script e
   const leaves = [{ ...getToolDefinition('read')!, input_schema: structuredClone(getToolDefinition('read')!.input_schema) }];
   const worker = { name: 'worker', instructions: '', tools: leaves };
   const script = withScriptModelTool(worker, { backups: new Map() }, leaves,
-    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }));
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), undefined, 'code_mode_only');
   const menu = projectScriptModelTools(script, script.tools!);
   const bound = getScriptModelContracts(script, menu)!;
   expect(bound.leaves).toEqual(leaves);
-  expect(bound.entry.description).toBe(buildScriptModelDescription(bound.leaves));
+  expect(bound.entry.description).toBe(buildScriptModelDescription(bound.leaves, false, 'code_mode_only'));
   expect(getScriptModelContracts(worker, menu)).toBeUndefined();
   expect(getScriptModelContracts(script, [])).toBeUndefined();
   const replaced = [{ ...menu[0]!, description: 'Host custom script entry' }];
@@ -482,7 +482,7 @@ it('pairs each unchanged leaf schema with its exact executable namespace path', 
     input_schema: { type: 'object' as const, properties: { key: { type: 'string' } }, required: ['key'] },
   }));
   const original = structuredClone(leaves);
-  const description = buildScriptModelDescription(leaves);
+  const description = buildScriptModelDescription(leaves, false, 'code_mode_only');
   for (const leaf of leaves) {
     expect(description).toContain(`tools[${JSON.stringify(leaf.name)}](input): ${JSON.stringify(leaf)}`);
   }
@@ -498,7 +498,7 @@ it('retains native evidence including warnings that are only encoded in the body
       { id: 2, name: 'edit', input: { path: 'file.ts' }, result: { content: 'unique anchor not found', isError: true } },
       { id: 3, name: 'web_fetch', input: { url: 'https://fixture.invalid' }, result: { content: 'HTTP 503 non-success status' } },
     ],
-  }));
+  }), undefined, 'code_mode_only');
   const result = await (agent.tools![0] as RunnableTool).execute({ code: 'return {}' }, { agent });
   expect(result.content).toContain('useful evidence');
   expect(result.content).toContain('unique anchor not found');
@@ -530,11 +530,11 @@ it('keeps the hidden-leaf contract of code_mode_only when no tool mode is named'
   const tools = ['read', 'grep'].map(name => getToolDefinition(name)!);
   const worker = { name: 'worker', instructions: '', tools };
   const script = withScriptModelTool(worker, { backups: new Map() }, tools,
-    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }));
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), undefined, 'code_mode_only');
   const menu = projectScriptModelTools(script, script.tools!);
   expect(menu.map(tool => tool.name)).toEqual(['script_exec', 'script_wait']);
   const entry = menu.find(tool => tool.name === 'script_exec')!;
-  expect(entry.description).toBe(buildScriptModelDescription(tools));
+  expect(entry.description).toBe(buildScriptModelDescription(tools, false, 'code_mode_only'));
   expect(entry.description).toContain('Callable contracts (JSON Schema):');
   expect(entry.description).toContain(JSON.stringify(tools[0]));
 });

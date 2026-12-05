@@ -3542,7 +3542,7 @@ Kind: command · Resend: auto · Who: owner, service
 | `lease.id` | string | yes |  |
 | `lease.providers` | string[] | yes | With `kind: "credential"`. The providers whose keys the client lends. |
 | `lease.expiresAt` | integer | no | With `kind: "credential"`. When the lease ends, in UTC milliseconds. Absent when it lasts until it is revoked. |
-| `lease.tools` | object[] | yes | With `kind: "host_tool"`. |
+| `lease.tools` | object[] | yes | With `kind: "host_tool"`. The same tools the register described, so the two shapes cannot drift apart. |
 
 ### `lease.resume`
 
@@ -3562,7 +3562,7 @@ Kind: query · Who: owner, service
 | `lease.id` | string | yes |  |
 | `lease.providers` | string[] | yes | With `kind: "credential"`. The providers whose keys the client lends. |
 | `lease.expiresAt` | integer | no | With `kind: "credential"`. When the lease ends, in UTC milliseconds. Absent when it lasts until it is revoked. |
-| `lease.tools` | object[] | yes | With `kind: "host_tool"`. |
+| `lease.tools` | object[] | yes | With `kind: "host_tool"`. The same tools the register described, so the two shapes cannot drift apart. |
 
 ### `lease.revoke`
 

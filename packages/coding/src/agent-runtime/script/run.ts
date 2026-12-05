@@ -99,7 +99,12 @@ export async function withScriptCells<T>(
       events: options.events ?? {}, runtimeSessionState: state,
       // Borrowed Runner cells retain tracking, but the parent owns review policy.
       mutationScopeReflection: host.agent === undefined,
-      get activeToolNames() { return state.activeTools; },
+      // A cell calls exactly the leaves its request described; a tool activated afterwards
+      // stays natively callable, because the model was never given its cell binding.
+      get activeToolNames() {
+        const described = scope.callableToolNames;
+        return described ? state.activeTools.filter(name => described.includes(name)) : state.activeTools;
+      },
       abortSignal: signal, toolObserver: host.toolObserver, toolGuardrails: collectGuardrails(options.guardrails).tool,
       guardrailContext: { agent: host.agent ?? createAgent({ name: 'Host Script invocation', instructions: 'Execute the explicitly requested Script cell.' }),
         messages, abortSignal: signal, permissionIntent: options.context?.permissionIntent },

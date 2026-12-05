@@ -92,7 +92,7 @@ describe('unified tool text on every managed entry', () => {
     expect(usesManagedToolView(makeWorker({}, false))).toBe(true);
     expect(usesManagedToolView(Object.freeze({ ...worker }))).toBe(false);
     const script = withScriptModelTool(worker, { backups: new Map() }, worker.tools!,
-      async () => ({ status: 'completed', receipts: [], hadToolErrors: false }));
+      async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), undefined, 'code_mode_only');
     expect(usesManagedToolView(script)).toBe(true);
     expect(usesManagedToolView(makeWorker({ currentAgentId: 'child' }))).toBe(false);
     expect(usesManagedToolView(worker, { currentAgentId: 'child' })).toBe(false);

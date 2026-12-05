@@ -5,7 +5,7 @@ import type { FrozenInput } from './first-turn-eval-support.js';
 
 const input: FrozenInput = { system: 'Host instructions', messages: [{ role: 'user', content: 'Fix the reported symptom.' }], tools: [] };
 const leaf = { name: 'read', description: 'Read the file.', input_schema: { type: 'object' as const, properties: { path: { type: 'string' } } } };
-const entry = { name: 'script_exec', description: buildScriptModelDescription([leaf]), input_schema: { type: 'object' as const, properties: { code: { type: 'string' } } } };
+const entry = { name: 'script_exec', description: buildScriptModelDescription([leaf], false, 'code_mode_only'), input_schema: { type: 'object' as const, properties: { code: { type: 'string' } } } };
 const capture = () => ({ externalCalls: 0, checkpoints: ['agent', 'coding', 'script'].flatMap(mode => ['symptom-repair', 'verification-followup'].map(id => ({
   id: `${mode}-${id}`, input: { ...input, tools: mode === 'script' ? [entry] : [] },
   ...(mode === 'script' ? { scriptContracts: { entry, leaves: [leaf] } } : {}),
