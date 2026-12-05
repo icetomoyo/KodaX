@@ -42,6 +42,8 @@ export {
   loadSkillMetadata,
   loadFullSkill,
   loadSkillFileContent,
+  assertPathWithinSkillRoot,
+  enforceSkillBoundary,
 } from './skill-loader.js';
 
 // Discovery

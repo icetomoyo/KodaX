@@ -5,8 +5,8 @@
  * Implements fallback sanitization for non-standard YAML formats.
  */
 
-import { readFile, readdir } from 'fs/promises';
-import { join, relative } from 'path';
+import { readFile, readdir, realpath, stat } from 'fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { emitKodaXDiagnostic } from '../../diagnostics.js';
 import type {
   Skill,
@@ -64,6 +64,176 @@ export function parseSkillMarkdown(content: string): {
   return { frontmatter, body };
 }
 
+// === Skill Boundary Guard ===
+
+const skillFileRoots = new WeakMap<SkillFile, string>();
+
+function stripWindowsVerbatimPrefix(value: string): string {
+  if (process.platform !== 'win32') return value;
+  if (value.startsWith('\\\\?\\UNC\\')) return `\\\\${value.slice(8)}`;
+  if (value.startsWith('\\\\?\\')) return value.slice(4);
+  return value;
+}
+
+function normalizeBoundaryPath(value: string): string {
+  const resolved = resolve(stripWindowsVerbatimPrefix(value));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isRealPathWithinRoot(
+  realRoot: string,
+  realTarget: string,
+  allowEqual = false,
+): boolean {
+  const rootNorm = normalizeBoundaryPath(realRoot);
+  const targetNorm = normalizeBoundaryPath(realTarget);
+  const rel = relative(rootNorm, targetNorm);
+  if (rel === '') return allowEqual;
+  return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`);
+}
+
+async function assertPathWithinRealRoot(
+  skillRootReal: string,
+  targetPath: string,
+): Promise<string> {
+  const targetReal = await realpath(targetPath);
+  if (!isRealPathWithinRoot(skillRootReal, targetReal, false)) {
+    throw new Error(`Skill path escapes skill root: ${targetPath}`);
+  }
+  return targetReal;
+}
+
+/**
+ * Verify that `targetPath` resolves via `realpath` strictly inside `realpath(skillRoot)`.
+ * Throws if either path cannot be resolved or if the resolved target escapes `skillRoot`.
+ */
+export async function assertPathWithinSkillRoot(
+  skillRoot: string,
+  targetPath: string,
+): Promise<string> {
+  const skillRootReal = await realpath(skillRoot);
+  return assertPathWithinRealRoot(skillRootReal, targetPath);
+}
+
+async function filterSupportFilesWithinRealRoot(
+  skillRootReal: string,
+  files: SkillFile[] | undefined,
+): Promise<SkillFile[] | undefined> {
+  if (!files || files.length === 0) return undefined;
+  const kept: SkillFile[] = [];
+  for (const file of files) {
+    try {
+      const targetReal = await realpath(file.path);
+      if (isRealPathWithinRoot(skillRootReal, targetReal, false) && (await stat(targetReal)).isFile()) {
+        kept.push(file);
+      } else {
+        emitKodaXDiagnostic({
+          source: 'agent:skills',
+          level: 'warn',
+          message: `Skipped skill resource outside skill root: ${file.path}.`,
+        });
+      }
+    } catch (error) {
+      emitKodaXDiagnostic({
+        source: 'agent:skills',
+        level: 'warn',
+        message: `Skipped unreadable skill resource ${file.path}.`,
+        detail: error,
+      });
+    }
+  }
+  return kept.length > 0 ? kept : undefined;
+}
+
+/**
+ * Validate a loaded Skill against its real skill root directory.
+ * Throws if `skill.skillFilePath` cannot be resolved or escapes `realpath(skill.path)`,
+ * and filters out support files whose resolved paths escape `realpath(skill.path)`.
+ */
+export async function enforceSkillBoundary(skill: Skill): Promise<Skill> {
+  const skillRootReal = await realpath(skill.path);
+  const skillFileReal = await assertPathWithinRealRoot(skillRootReal, skill.skillFilePath);
+  if (!(await stat(skillFileReal)).isFile()) {
+    throw new Error(`Skill file is not a regular file: ${skill.skillFilePath}`);
+  }
+
+  const [scripts, references, assets, templates, resources, otherFiles] = await Promise.all([
+    filterSupportFilesWithinRealRoot(skillRootReal, skill.scripts),
+    filterSupportFilesWithinRealRoot(skillRootReal, skill.references),
+    filterSupportFilesWithinRealRoot(skillRootReal, skill.assets),
+    filterSupportFilesWithinRealRoot(skillRootReal, skill.templates),
+    filterSupportFilesWithinRealRoot(skillRootReal, skill.resources),
+    filterSupportFilesWithinRealRoot(skillRootReal, skill.otherFiles),
+  ]);
+
+  const bounded: Skill = { ...skill };
+  if (scripts) bounded.scripts = scripts;
+  else delete bounded.scripts;
+  if (references) bounded.references = references;
+  else delete bounded.references;
+  if (assets) bounded.assets = assets;
+  else delete bounded.assets;
+  if (templates) bounded.templates = templates;
+  else delete bounded.templates;
+  if (resources) bounded.resources = resources;
+  else delete bounded.resources;
+  if (otherFiles) bounded.otherFiles = otherFiles;
+  else delete bounded.otherFiles;
+
+  return bounded;
+}
+
+function trackSkillFile(skillDir: string, file: SkillFile): SkillFile {
+  skillFileRoots.set(file, skillDir);
+  return file;
+}
+
+async function classifyBoundedEntry(
+  skillRootReal: string,
+  entryPath: string,
+  entry: { isDirectory(): boolean; isFile(): boolean; isSymbolicLink(): boolean },
+): Promise<'file' | 'directory' | null> {
+  let realEntry: string;
+  try {
+    realEntry = await realpath(entryPath);
+  } catch (error) {
+    emitKodaXDiagnostic({
+      source: 'agent:skills',
+      level: 'warn',
+      message: `Skipped unreadable skill resource ${entryPath}.`,
+      detail: error,
+    });
+    return null;
+  }
+
+  if (!isRealPathWithinRoot(skillRootReal, realEntry, false)) {
+    emitKodaXDiagnostic({
+      source: 'agent:skills',
+      level: 'warn',
+      message: `Skipped skill resource outside skill root: ${entryPath}.`,
+    });
+    return null;
+  }
+
+  if (entry.isDirectory()) return 'directory';
+  if (entry.isFile()) return 'file';
+  if (entry.isSymbolicLink()) {
+    try {
+      const targetStat = await stat(realEntry);
+      if (targetStat.isDirectory()) return 'directory';
+      if (targetStat.isFile()) return 'file';
+    } catch (error) {
+      emitKodaXDiagnostic({
+        source: 'agent:skills',
+        level: 'warn',
+        message: `Skipped unreadable skill resource ${entryPath}.`,
+        detail: error,
+      });
+    }
+  }
+  return null;
+}
+
 // === Skill Loading ===
 
 /**
@@ -76,6 +246,7 @@ export async function loadSkillMetadata(
   const skillFilePath = join(skillDir, 'SKILL.md');
 
   try {
+    await assertPathWithinSkillRoot(skillDir, skillFilePath);
     const content = await readFile(skillFilePath, 'utf-8');
     const { frontmatter } = parseSkillMarkdown(content);
 
@@ -109,18 +280,20 @@ export async function loadFullSkill(
   const skillFilePath = join(skillDir, 'SKILL.md');
 
   try {
+    const skillRootReal = await realpath(skillDir);
+    await assertPathWithinRealRoot(skillRootReal, skillFilePath);
     const rawContent = await readFile(skillFilePath, 'utf-8');
     const { frontmatter, body } = parseSkillMarkdown(rawContent);
 
     // Load support files. Support both Agent Skills-style folders
     // (`references`, `assets`) and KodaX's older compatibility folders.
     const [scripts, references, assets, templates, resources, otherFiles] = await Promise.all([
-      loadSkillFiles(join(skillDir, 'scripts')),
-      loadSkillFiles(join(skillDir, 'references')),
-      loadSkillFiles(join(skillDir, 'assets')),
-      loadSkillFiles(join(skillDir, 'templates')),
-      loadSkillFiles(join(skillDir, 'resources')),
-      loadOtherSkillFiles(skillDir),
+      loadSkillFiles(join(skillDir, 'scripts'), skillDir, skillRootReal),
+      loadSkillFiles(join(skillDir, 'references'), skillDir, skillRootReal),
+      loadSkillFiles(join(skillDir, 'assets'), skillDir, skillRootReal),
+      loadSkillFiles(join(skillDir, 'templates'), skillDir, skillRootReal),
+      loadSkillFiles(join(skillDir, 'resources'), skillDir, skillRootReal),
+      loadOtherSkillFiles(skillDir, skillDir, skillRootReal),
     ]);
 
     const skill: Skill = {
@@ -159,35 +332,63 @@ export async function loadFullSkill(
  */
 async function loadSkillFiles(
   dirPath: string,
-  rootDir: string = dirPath
+  skillDir: string,
+  skillRootReal: string,
+  rootDir: string = dirPath,
+  visitedRealDirs: Set<string> = new Set([normalizeBoundaryPath(skillRootReal)]),
 ): Promise<SkillFile[]> {
   const files: SkillFile[] = [];
 
   try {
+    const realDir = await realpath(dirPath);
+    if (!isRealPathWithinRoot(skillRootReal, realDir, false)) {
+      emitKodaXDiagnostic({
+        source: 'agent:skills',
+        level: 'warn',
+        message: `Skipped skill support directory outside skill root: ${dirPath}.`,
+      });
+      return files;
+    }
+
+    const dirKey = normalizeBoundaryPath(realDir);
+    if (visitedRealDirs.has(dirKey)) {
+      return files;
+    }
+    visitedRealDirs.add(dirKey);
+
     const entries = await readdir(dirPath, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
 
     for (const entry of entries) {
       const filePath = join(dirPath, entry.name);
+      const kind = await classifyBoundedEntry(skillRootReal, filePath, entry);
 
-      if (entry.isDirectory()) {
-        files.push(...await loadSkillFiles(filePath, rootDir));
+      if (kind === 'directory') {
+        files.push(...await loadSkillFiles(filePath, skillDir, skillRootReal, rootDir, visitedRealDirs));
         continue;
       }
 
-      if (!entry.isFile()) {
+      if (kind !== 'file') {
         continue;
       }
 
-      files.push({
+      files.push(trackSkillFile(skillDir, {
         name: entry.name,
         path: filePath,
         relativePath: relative(rootDir, filePath).replace(/\\/g, '/'),
         // Content loaded on demand
+      }));
+    }
+  } catch (error) {
+    // Directory doesn't exist, return empty; report non-ENOENT boundary/read failures.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      emitKodaXDiagnostic({
+        source: 'agent:skills',
+        level: 'warn',
+        message: `Skipped unreadable skill support directory ${dirPath}.`,
+        detail: error,
       });
     }
-  } catch {
-    // Directory doesn't exist, return empty
   }
 
   return files;
@@ -200,7 +401,43 @@ const CONVENTIONAL_SUPPORT_FOLDERS = new Set(['scripts', 'references', 'assets',
  * `node_modules` are skipped because they are tooling state, not content the
  * skill asks the model to use. Files are listed before subfolders at each level.
  */
-async function loadOtherSkillFiles(skillDir: string, dirPath: string = skillDir): Promise<SkillFile[]> {
+async function loadOtherSkillFiles(
+  skillDir: string,
+  dirPath: string,
+  skillRootReal: string,
+  visitedRealDirs: Set<string> = new Set(),
+): Promise<SkillFile[]> {
+  const isRoot = dirPath === skillDir;
+  let realDir: string;
+  try {
+    realDir = await realpath(dirPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      emitKodaXDiagnostic({
+        source: 'agent:skills',
+        level: 'warn',
+        message: `Skipped unreadable skill folder ${dirPath}.`,
+        detail: error,
+      });
+    }
+    return [];
+  }
+
+  if (!isRoot && !isRealPathWithinRoot(skillRootReal, realDir, false)) {
+    emitKodaXDiagnostic({
+      source: 'agent:skills',
+      level: 'warn',
+      message: `Skipped skill folder outside skill root: ${dirPath}.`,
+    });
+    return [];
+  }
+
+  const dirKey = normalizeBoundaryPath(realDir);
+  if (visitedRealDirs.has(dirKey)) {
+    return [];
+  }
+  visitedRealDirs.add(dirKey);
+
   let entries;
   try {
     entries = await readdir(dirPath, { withFileTypes: true });
@@ -213,25 +450,62 @@ async function loadOtherSkillFiles(skillDir: string, dirPath: string = skillDir)
     return [];
   }
   entries.sort((a, b) => a.name.localeCompare(b.name));
-  const isRoot = dirPath === skillDir;
   const visible = entries.filter((entry) => !entry.name.startsWith('.') && entry.name !== 'node_modules'
     && !(isRoot && (entry.name === 'SKILL.md' || CONVENTIONAL_SUPPORT_FOLDERS.has(entry.name))));
 
-  const files: SkillFile[] = visible.filter((entry) => entry.isFile()).map((entry) => {
+  const files: SkillFile[] = [];
+  const subdirs: string[] = [];
+  for (const entry of visible) {
     const filePath = join(dirPath, entry.name);
-    return { name: entry.name, path: filePath, relativePath: relative(skillDir, filePath).replace(/\\/g, '/') };
-  });
-  for (const entry of visible.filter((item) => item.isDirectory())) {
-    files.push(...await loadOtherSkillFiles(skillDir, join(dirPath, entry.name)));
+    const kind = await classifyBoundedEntry(skillRootReal, filePath, entry);
+    if (kind === 'file') {
+      files.push(trackSkillFile(skillDir, {
+        name: entry.name,
+        path: filePath,
+        relativePath: relative(skillDir, filePath).replace(/\\/g, '/'),
+      }));
+    } else if (kind === 'directory') {
+      subdirs.push(filePath);
+    }
+  }
+  for (const subdir of subdirs) {
+    files.push(...await loadOtherSkillFiles(skillDir, subdir, skillRootReal, visitedRealDirs));
   }
   return files;
+}
+
+function inferSkillFileBaseDir(file: SkillFile): string | null {
+  if (!file.relativePath || isAbsolute(file.relativePath)) {
+    return null;
+  }
+  const segments = file.relativePath.split(/[\\/]/);
+  if (segments.length === 0 || segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    return null;
+  }
+  const resolvedFile = resolve(file.path);
+  let baseDir = resolvedFile;
+  for (let i = 0; i < segments.length; i++) {
+    const parent = dirname(baseDir);
+    if (parent === baseDir) return null;
+    baseDir = parent;
+  }
+  if (normalizeBoundaryPath(join(baseDir, ...segments)) !== normalizeBoundaryPath(resolvedFile)) {
+    return null;
+  }
+  return baseDir;
 }
 
 /**
  * Load a specific support file's content
  */
-export async function loadSkillFileContent(file: SkillFile): Promise<string> {
-  if (file.content) return file.content;
+export async function loadSkillFileContent(file: SkillFile, skillRoot?: string): Promise<string> {
+  if (file.content !== undefined) return file.content;
+
+  const rootDir = skillRoot ?? skillFileRoots.get(file) ?? inferSkillFileBaseDir(file);
+  if (!rootDir) {
+    throw new Error(`Skill path escapes skill root: ${file.path}`);
+  }
+  await assertPathWithinSkillRoot(rootDir, file.path);
 
   const content = await readFile(file.path, 'utf-8');
   file.content = content;

@@ -26,7 +26,12 @@
  * authoritative; fork execution requires an explicit Host invocation.
  */
 
-import { expandSkillForLLM, getSkillRegistry, initializeSkillRegistry } from '@kodax-ai/agent';
+import {
+  enforceSkillBoundary,
+  expandSkillForLLM,
+  getSkillRegistry,
+  initializeSkillRegistry,
+} from '@kodax-ai/agent';
 import type { KodaXToolExecutionContext } from '../types.js';
 import { TOOL_CALL_NAME } from './tool-bridge.js';
 
@@ -77,7 +82,7 @@ export async function toolSkill(
   }
 
   try {
-    const fullSkill = await registry.loadFull(skillName);
+    const fullSkill = await enforceSkillBoundary(await registry.loadFull(skillName));
     if (fullSkill.disableModelInvocation) {
       return `[Tool Error] skill ${skillName}: Skill "${skillName}" has model invocation disabled`;
     }
