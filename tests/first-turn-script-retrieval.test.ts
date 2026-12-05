@@ -281,7 +281,10 @@ it('preserves native capacity fallback and the complete acquired evidence in its
   expect(await readFile(String(nativeOutputPath), 'utf8')).toBe(baseline);
   expect(String(result.receipts[0]?.result.content).replaceAll(String(outputPath), '<ARTIFACT>'))
     .toBe(String(native.toolResults[0]?.content).replaceAll(String(nativeOutputPath), '<ARTIFACT>'));
-  expect(result.value).toEqual(result.receipts[0]?.result);
+  // Display truncation keeps the acquired text, so the receipt outgrows one transfer and reaches the guest by reference.
+  const sourceContent = result.receipts[0]?.result.sourceContent;
+  expect(typeof sourceContent === 'string' && sourceContent.length > 400 * 1024).toBe(true);
+  expect(result.value).toMatchObject({ result_ref: expect.anything(), isError: false });
   expect(budget.spentBudget).toBe(1);
 });
 
