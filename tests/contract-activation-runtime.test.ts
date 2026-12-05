@@ -172,7 +172,9 @@ async function captureActivation(mode: WorkMode, entryScoped = false) {
   let captureCompleted = false;
   try {
     sessionId = (await runtime.sessions.create({ projectPath: workspace })).id;
-    await runtime.sessions.updateSettings(sessionId, { provider: providerName, model: 'fixture', permissionMode: 'full-access', workMode: mode, executionCwd: workspace });
+    await runtime.sessions.updateSettings(sessionId, { provider: providerName, model: 'fixture', permissionMode: 'full-access',
+      workMode: mode === 'script' ? 'coding' : mode,
+      ...(mode === 'script' ? { toolMode: 'code_mode_only' as const } : {}), executionCwd: workspace });
     const run = async (next: Phase, prompt: string) => {
       phase = next; step = 0;
       const started = Date.now();

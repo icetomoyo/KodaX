@@ -240,7 +240,9 @@ it('inventories first serialized requests for isolated content and real Runtime 
                 const session = await runtime.sessions.create({ title: 'Wire inventory', surface: 'repl', projectPath: workspace });
                 runtimeSessionId = session.id;
                 await runtime.sessions.updateSettings(session.id, { agentMode: 'ama',
-                  ...(mode === 'script' || mode === 'agent' ? { workMode: mode } : {}), executionCwd: workspace, permissionMode: 'full-access' });
+                  ...(mode === 'agent' ? { workMode: 'agent' as const } : {}),
+                  ...(mode === 'script' ? { workMode: 'coding' as const, toolMode: 'code_mode_only' as const } : {}),
+                  executionCwd: workspace, permissionMode: 'full-access' });
                 const result = await runClientPlaneRound({ plane, sessionId: session.id, prompt: TASK });
                 expect(result.success).toBe(true);
               } finally { await served.close(); }

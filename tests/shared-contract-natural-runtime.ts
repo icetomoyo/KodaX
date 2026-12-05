@@ -209,6 +209,7 @@ export async function runNaturalRuntime(directory: string, id: NaturalCaseId | P
     }
   }
   const unregister = registerModelProvider(providerName, () => new Wrapped());
+  const modes = migrateLegacyWorkMode(options.workMode ?? 'coding');
   try {
     runtime = await createKodaXRuntime({ mode: 'embedded', homeDir: path.join(directory, 'home'), defaultProvider: providerName, defaultModel: options.model ?? 'fixture' });
     const session = await runtime.sessions.create({ projectPath: workspace });
@@ -219,12 +220,13 @@ export async function runNaturalRuntime(directory: string, id: NaturalCaseId | P
         await runtime.close();
         runtime = await createKodaXRuntime({ mode: 'embedded', homeDir: path.join(directory, 'home'), defaultProvider: providerName, defaultModel: options.model ?? 'fixture' });
       }
-      await runtime.sessions.updateSettings(session.id, { permissionMode: turn.permissionMode, executionCwd: workspace });
+      // The tool mode is a Session selection; a Run cannot carry its own.
+      await runtime.sessions.updateSettings(session.id, { permissionMode: turn.permissionMode, executionCwd: workspace, toolMode: modes.toolMode });
       const startRequests = counts.requests;
       const active = runtime;
       const handle = await runWithProviderRequestAttribution({ kind: 'actor_turn', actorPath: '/root', turnId: `natural-fixture-${randomUUID()}` }, () => active.runs.start({
         sessionId: session.id, mode: 'managed_task', prompt: turn.prompt,
-        options: { provider: providerName, model: options.model ?? 'fixture', agentMode: 'ama', ...migrateLegacyWorkMode(options.workMode ?? 'coding'),
+        options: { provider: providerName, model: options.model ?? 'fixture', agentMode: 'ama', workMode: modes.workMode,
           lsp: false, reasoningMode: options.reasoning ?? 'off', effort: options.effort ?? 'none', maxIter: limits.calls + 1, maxOutputTokens: options.maxOutputTokens ?? 4096, abortSignal: signal, disablePromptCache: true,
           guardrails: [boundary],
           learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }),

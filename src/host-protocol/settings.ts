@@ -13,6 +13,7 @@
  * outside the project a Session may write to: they are paths on the Host.
  */
 import { z } from 'zod/v4';
+import type { KodaXToolMode, KodaXWorkMode } from '@kodax-ai/coding';
 
 import { hostCommandParams, hostParams, hostResult, type HostMethodRegistry } from './schema.js';
 import { SessionRef } from './session.js';
@@ -20,6 +21,12 @@ import { SessionRef } from './session.js';
 const PermissionMode = z.enum(['plan', 'accept-edits', 'auto', 'full-access']);
 const WorkMode = z.enum(['agent', 'coding']);
 const ToolMode = z.enum(['direct', 'code_mode', 'code_mode_only']);
+// The wire schema stays a zod enum this layer owns, but it must still name exactly the
+// product's modes; a mismatch here would accept or refuse a mode the Runtime disagrees with.
+type SameMembers<A extends string, B extends string> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const _workModeMembers: SameMembers<z.infer<typeof WorkMode>, KodaXWorkMode> = true;
+const _toolModeMembers: SameMembers<z.infer<typeof ToolMode>, KodaXToolMode> = true;
+void _workModeMembers; void _toolModeMembers;
 const RepoIntelligenceMode = z.enum(['auto', 'off', 'light', 'full']);
 
 export const Settings = z.object({

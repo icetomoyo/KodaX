@@ -106,16 +106,18 @@ export async function runComplexRuntime(route:Pick<EditRoute,'id'|'env'|'model'|
  // Semantic repo tools are opt-in; a fixture that exercises them sets KODAX_REPO_INTELLIGENCE=full.
  const repoIntelligenceMode=process.env.KODAX_REPO_INTELLIGENCE==='full'?'full' as const:'auto' as const;
  const unregister=registerModelProvider(name,()=>new Wrapped());let runtime:KodaXRuntime|undefined;
+ // The tool mode is a Session selection; a Run cannot carry its own.
+ const modes=migrateLegacyWorkMode(workMode);
  try{
   runtime=await createKodaXRuntime({mode:'embedded',homeDir:path.join(directory,'home'),defaultProvider:name,defaultModel:route.model});
-  const session=await runtime.sessions.create({projectPath:workspace});await fs.mkdir(path.join(workspace,'.agent/tmp/sessions',session.id),{recursive:true});await runtime.sessions.updateSettings(session.id,{permissionMode:'full-access',executionCwd:workspace});
+  const session=await runtime.sessions.create({projectPath:workspace});await fs.mkdir(path.join(workspace,'.agent/tmp/sessions',session.id),{recursive:true});await runtime.sessions.updateSettings(session.id,{permissionMode:'full-access',executionCwd:workspace,toolMode:modes.toolMode});
   // Observational eval label, not a Runtime-owned turn id or permission authority.
   // Real child Actor execution replaces this ALS attribution with its own turn.
   const rootAttribution={kind:'actor_turn' as const,actorPath:'/root',turnId:'eval-root-'+randomUUID()};
   events.push({kind:'eval-root-attribution',attribution:rootAttribution,synthetic:true});
   const activeRuntime=runtime;
   const handle=await runWithProviderRequestAttribution(rootAttribution,()=>activeRuntime.runs.start({sessionId:session.id,mode:'managed_task',prompt:taskPrompt+(collaboration?'\n另外，请派一个只读子 Agent 核对 README 和旧测试中的兼容约束；它只做检查与报告、不修改文件。主 Agent 负责修复、运行测试，并整合其结论。最多创建一个子 Agent，使用继承的模型设置。':'\n可按需要使用至多一个只读子 Agent，使用继承的模型设置；主 Agent 负责实际修复和验证。'),options:{provider:name,model:route.model,agentMode:'ama',reasoningMode:'off',effort:route.provider==='kimi-code'?'low':'none',lsp:false,maxIter:24,maxOutputTokens:limits.output??4096,abortSignal:abort.signal,disablePromptCache:true,
-   ...migrateLegacyWorkMode(workMode),guardrails:[executionBoundary,createComplexReadBoundary(workspace),...additionalGuardrails],
+   workMode:modes.workMode,guardrails:[executionBoundary,createComplexReadBoundary(workspace),...additionalGuardrails],
    learningReviewer:async()=>{reviewBypasses++;return{memoryPlan:{actions:[],warnings:[]}};},
    context:{executionCwd:workspace,gitRoot:workspace,skillsPrompt:'',skillRegistry:new SkillRegistry(workspace),repoIntelligenceMode,resolveShellPermissionMode:()=> 'full-access'},
    events:{

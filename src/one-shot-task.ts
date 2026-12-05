@@ -120,6 +120,8 @@ function settingsPatch(options: KodaXOptions): SettingsPatch {
     ...(options.model !== undefined ? { model: options.model } : {}),
     ...(effort !== undefined ? { effort } : {}),
     ...(options.workMode !== undefined ? { workMode: options.workMode } : {}),
+    // The tool mode reaches the Run the same way the work mode does: as a Session setting.
+    ...(options.toolMode !== undefined ? { toolMode: options.toolMode } : {}),
     ...(options.maxIter !== undefined ? { maxIter: options.maxIter } : {}),
     ...(options.context?.repoIntelligenceMode !== undefined ? { repoIntelligenceMode: options.context.repoIntelligenceMode } : {}),
     ...(options.context?.repoIntelligenceTrace !== undefined ? { repoIntelligenceTrace: options.context.repoIntelligenceTrace } : {}),

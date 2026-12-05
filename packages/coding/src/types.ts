@@ -2226,11 +2226,17 @@ export interface KodaXSkillExecutionPolicy {
   readonly hooks?: boolean;
 }
 
-/** Product work surface. Coding remains the default. */
-export type KodaXWorkMode = 'agent' | 'coding';
+const WORK_MODE_VALUES = ['agent', 'coding'] as const;
+const TOOL_MODE_VALUES = ['direct', 'code_mode', 'code_mode_only'] as const;
 
+/** Product work surface. Coding remains the default. */
+export type KodaXWorkMode = (typeof WORK_MODE_VALUES)[number];
 /** How the same work surface is offered to the model: natively, alongside Script, or only through Script. */
-export type KodaXToolMode = 'direct' | 'code_mode' | 'code_mode_only';
+export type KodaXToolMode = (typeof TOOL_MODE_VALUES)[number];
+
+/** The one spelling of each mode list, so a validator and its message cannot drift from the type. */
+export const KODAX_WORK_MODES: readonly string[] = WORK_MODE_VALUES;
+export const KODAX_TOOL_MODES: readonly string[] = TOOL_MODE_VALUES;
 
 export interface KodaXOptions {
   /** Root work surface; omitted means Coding. SDK profiles opt in via context.workModePolicy. */

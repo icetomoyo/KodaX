@@ -97,6 +97,27 @@ it('probes the script executor without a work mode so explicit Script calls fail
   await expect(assertScriptExecutorAvailable()).resolves.toBeUndefined();
 });
 
+it('re-probes until the executor works, then stops paying for the proof', async () => {
+  let probes = 0;
+  let broken = true;
+  vi.doMock('./agent-runtime/script/cell.js', () => ({
+    runScriptCell: async () => {
+      probes += 1;
+      return broken ? { status: 'failed', error: 'quickjs wasm is missing' } : { status: 'completed', value: true };
+    },
+  }));
+  const { assertScriptExecutorAvailable, assertWorkModeAvailable } = await import('./work-mode.js');
+  await expect(assertScriptExecutorAvailable()).rejects.toMatchObject({ code: 'script_executor_unavailable' });
+  await expect(assertScriptExecutorAvailable()).rejects.toMatchObject({ code: 'script_executor_unavailable' });
+  expect(probes).toBe(2);
+  broken = false;
+  await expect(assertScriptExecutorAvailable()).resolves.toBeUndefined();
+  await expect(assertScriptExecutorAvailable()).resolves.toBeUndefined();
+  await expect(assertWorkModeAvailable({ toolMode: 'code_mode_only' })).resolves.toBeUndefined();
+  expect(probes).toBe(3);
+  vi.doUnmock('./agent-runtime/script/cell.js');
+});
+
 it('keeps the leaf Agent entry on direct calls whichever script tool mode was requested', async () => {
   const { runLeafAgent } = await import('./agent.js');
   for (const toolMode of ['code_mode', 'code_mode_only'] as const) {

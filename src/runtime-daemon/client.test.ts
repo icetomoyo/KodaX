@@ -133,7 +133,7 @@ describe('runtime daemon client proxy', () => {
       .rejects.toMatchObject({ code: 'daemon_upgrade_required', capability: 'sharedSessionSettings' });
     await expect(client.sessions.updateSettingsVersioned('session', { planModeEffort: null }, { expectedRevision: 0 }))
       .rejects.toMatchObject({ code: 'daemon_upgrade_required', capability: 'sharedSessionSettings' });
-    await expect(client.sessions.updateSettings('session', { workMode: 'script' }))
+    await expect(client.sessions.updateSettings('session', { workMode: 'script' as 'coding' }))
       .rejects.toMatchObject({ code: 'daemon_upgrade_required', capability: 'sharedSessionSettings' });
     await expect(client.sessions.updateSettingsVersioned('session', { workMode: null }, { expectedRevision: 0 }))
       .rejects.toMatchObject({ code: 'daemon_upgrade_required', capability: 'sharedSessionSettings' });

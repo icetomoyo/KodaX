@@ -231,7 +231,7 @@ Learning/Workflow 订阅的 `ready` 只表示 Host 已完成注册，不表示�
 
 Session 可选 `planModeEffort` 表达明确的计划模式默认：Host 仅在模式为 `plan` 且没有 Session `effort` 覆盖时采用它；离开计划模式后恢复原有 effort 解析，客户端无需回写缓存。`null` 清除覆盖。既有 `sharedSessionSettings.keys` 声明支持；旧 Host 未列出该键时，新 SDK 在发送包含该字段的设置 mutation 前返回 `daemon_upgrade_required`，其他设置仍可使用，不提升整个 productClient 版本。ACP 初始化只提交明确的选项/环境意图，普通 prompt 不回写缓存设置；显式 prompt effort 和模式切换仍提交对应的窄设置意图。计划批准使用完整 `options.plan`，Host 模式变化通过 ACP `current_mode_update` 显示。
 
-Session 可选 `workMode` 为 `agent | coding`，缺失或 `null` 清除后采用 Coding；它不是权限或 AMA 模式，也不是全局 config 字段。`script` 自 revision 5 起不再是工作面，v2 入参与返回都拒绝它（`invalid_params`）；CLI `--work-mode script` 与 REPL `/work-mode script` 在入口映射为 `{ workMode: 'coding', toolMode: 'code_mode_only' }` 后才调用 v2，遗留会话文件与 Run 恢复点在读取时做同一映射。
+Session 可选 `workMode` 为 `agent | coding`，缺失或 `null` 清除后采用 Coding；它不是权限或 AMA 模式，也不是全局 config 字段。`script` 自 revision 5 起不再是工作面，v2 与进程内 Runtime API 的入参与返回都拒绝它（`invalid_params`）；CLI `--work-mode script` 与 REPL `/work-mode script` 在入口映射为 `{ workMode: 'coding', toolMode: 'code_mode_only' }` 后才调用 v2，遗留会话文件与 Run 恢复点在读取时做同一映射。
 仅首次 Run 被接纳前经同一 Session owner 选择；之后普通、versioned mutation 和单次 Run 参数均拒绝改成其他模式（同值写入允许）。版本化设置快照返回只读 `workModeLocked`；Host 持久化该事实，重启、历史清理或 Run 索引淘汰不会解锁，已有完整 lineage 的会话同样锁定。
 选择随 Session 重启恢复，模型切换不修改它。旧 Host 未在 `sharedSessionSettings.keys` 声明 workMode 时，客户端在 mutation 前明确拒绝并要求升级。
 新版 Host 仅为新会话显式记录首轮前状态；旧版或导入会话缺少该事实时保持原模式，需新建会话才能另选。不在启动时读取、改写所有历史正文。

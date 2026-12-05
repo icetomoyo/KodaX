@@ -158,6 +158,9 @@ describe('createKodaXOptions', () => {
     for (const workMode of ['agent', 'coding'] as const) {
       expect(parseWorkModeOption(` ${workMode.toUpperCase()} `)).toBe(workMode);
       expect(createKodaXOptions(createCliOptions({ workMode })).workMode).toBe(workMode);
+      // A surface flag names no tool mode, so the settings patch the CLI sends carries one
+      // only when the retired `script` alias named it, and a resumed Session keeps its own.
+      expect(createKodaXOptions(createCliOptions({ workMode })).toolMode).toBeUndefined();
     }
     // `script` still parses: it named the coding surface reached only through Script.
     expect(parseWorkModeOption(' SCRIPT ')).toBe('script');

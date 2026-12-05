@@ -1,10 +1,9 @@
+import { migrateLegacyWorkMode } from '@kodax-ai/coding';
 import type { Command, CurrentConfig } from './types.js';
 
 /** What the Session actually runs as: the work surface, and the tool mode when it is not the plain one. */
 function describeModes(current: CurrentConfig): string {
-  const chosen = current.workMode === 'script'
-    ? { workMode: 'coding', toolMode: 'code_mode_only' }
-    : { workMode: current.workMode, toolMode: current.toolMode };
+  const chosen = migrateLegacyWorkMode(current.workMode, current.toolMode);
   const workMode = current.hostSettings?.workMode ?? chosen.workMode ?? 'coding';
   const toolMode = current.hostSettings?.toolMode ?? chosen.toolMode ?? 'direct';
   return toolMode === 'direct' ? workMode : `${workMode} (tool mode: ${toolMode})`;
@@ -26,7 +25,8 @@ export const workModeCommand: Command = {
     if (!callbacks.setWorkMode) return { success: false, message: 'Session work mode control unavailable.' };
     try {
       await callbacks.setWorkMode(mode);
-      const applied = mode === 'script' ? 'coding (tool mode: code_mode_only)' : mode;
+      const modes = migrateLegacyWorkMode(mode);
+      const applied = modes.toolMode === undefined ? mode : `${modes.workMode} (tool mode: ${modes.toolMode})`;
       return { success: true, message: `Work mode: ${applied}. Applied to this Session; other Sessions and saved defaults are unchanged.` };
     } catch (error) { return { success: false, message: `Work mode was not changed: ${String(error)}` }; }
   },

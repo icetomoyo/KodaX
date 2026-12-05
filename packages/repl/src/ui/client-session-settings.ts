@@ -1,3 +1,4 @@
+import { migrateLegacyWorkMode } from '@kodax-ai/coding';
 import type { ClientSessionSettingsPatch, ClientSessionView } from '@kodax-ai/coding/client-contract';
 import type { CurrentConfig } from '../commands/types.js';
 import { canonicalizePermissionMode } from '../permission/types.js';
@@ -37,6 +38,7 @@ export function clientSessionSettings(
   config: CurrentConfig,
   maxIter?: number,
 ): ClientSessionSettingsPatch {
+  const modes = config.workMode === undefined ? undefined : migrateLegacyWorkMode(config.workMode);
   return {
     provider: config.provider,
     model: config.model ?? null,
@@ -46,10 +48,7 @@ export function clientSessionSettings(
     agentMode: config.agentMode,
     // The Host retired `script` as a work mode: it is sent as the surface and the tool mode it stood for,
     // and any other selection clears that tool mode, or the Session would keep answering through Script.
-    ...(config.workMode === undefined ? {}
-      : config.workMode === 'script'
-        ? { workMode: 'coding' as const, toolMode: 'code_mode_only' as const }
-        : { workMode: config.workMode, toolMode: null }),
+    ...(modes === undefined ? {} : { workMode: modes.workMode, toolMode: modes.toolMode ?? null }),
     permissionMode: canonicalizePermissionMode(config.permissionMode),
     maxIter: maxIter ?? null,
     repoIntelligenceMode: config.repoIntelligenceMode ?? null,

@@ -18,6 +18,18 @@ import { createKodaXHost } from './kodax-host.js';
 
 // FEATURE_330 C5, Seam 1: the work surface and the tool mode are separate choices over the v2 contract.
 const PROVIDER = 'tool-mode-host-test';
+
+/** Where the Agent surface is paid for: repository intelligence is never built for it. */
+const repoIntelligenceCalls: string[] = [];
+vi.mock('../packages/coding/src/repo-intelligence/index.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../packages/coding/src/repo-intelligence/index.js')>();
+  return { ...actual,
+    buildRepoIntelligenceContext: (context: Parameters<typeof actual.buildRepoIntelligenceContext>[0],
+      options: Parameters<typeof actual.buildRepoIntelligenceContext>[1]) => {
+      repoIntelligenceCalls.push(context.gitRoot ?? context.executionCwd ?? 'unknown');
+      return actual.buildRepoIntelligenceContext(context, options);
+    } };
+});
 const cleanup: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
@@ -70,7 +82,7 @@ async function openHost() {
   const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: workspace });
   await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id,
     patch: { workMode: 'agent', permissionMode: 'full-access', provider: PROVIDER, model: PROVIDER } });
-  return { client, sessionId: session.id, leaseId: lease.id, lease };
+  return { client, sessionId: session.id, leaseId: lease.id, lease, workspace };
 }
 
 it('keeps the tool mode selectable after the work surface is locked, and never takes the retired mode', async () => {
@@ -116,6 +128,28 @@ it('keeps the tool mode selectable after the work surface is locked, and never t
     await expect(client.call('session.settings.update', { requestId: createRequestId(), sessionId, patch: patch as never }))
       .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
   }
+}, 120_000);
+
+it('builds no repository intelligence for an Agent Session, where a Coding one builds it', async () => {
+  const { client, sessionId, leaseId, workspace } = await openHost();
+  const say = async (id: string) => {
+    const { input } = await client.call('input.submit', { requestId: createRequestId(), sessionId: id,
+      text: 'Say done.', leases: { hostTools: leaseId } });
+    const { run } = await client.call('run.wait', { runId: input.runId! });
+    expect(run.outcome?.status, JSON.stringify(run.outcome)).toBe('completed');
+    await awaitLatestCodingMemoryReviewDrain(5_000);
+  };
+
+  repoIntelligenceCalls.length = 0;
+  await say(sessionId);
+  expect(repoIntelligenceCalls).toEqual([]);
+
+  // The same Host, the same project: only the surface differs, so the cost is the surface's.
+  const { session: coder } = await client.call('session.create', { requestId: createRequestId(), projectRoot: workspace });
+  await client.call('session.settings.update', { requestId: createRequestId(), sessionId: coder.id,
+    patch: { workMode: 'coding', permissionMode: 'full-access', provider: PROVIDER, model: PROVIDER } });
+  await say(coder.id);
+  expect(repoIntelligenceCalls.length).toBeGreaterThan(0);
 }, 120_000);
 
 it('tells the client back which of its tools a Script cell may call', async () => {

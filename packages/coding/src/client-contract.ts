@@ -23,7 +23,7 @@ import type {
   KodaXSessionEntry,
   KodaXTaskResultReport,
 } from '@kodax-ai/agent';
-import type { KodaXResult } from './types.js';
+import type { KodaXResult, KodaXToolMode, KodaXWorkMode } from './types.js';
 import type { ProposedFileChange } from './tools/proposed-change.js';
 import type { KodaXShellSandboxObservation } from './types.js';
 import type { RuntimeContextBudgetSnapshot } from './agent-runtime/context-budget.js';
@@ -1166,7 +1166,7 @@ export interface ClientRunStatus {
   /** Last actual assembly; absent before execution and on older Hosts. */
   readonly effectiveConfig?: import('./execution-profile-contract.js').KodaXEffectiveTaskConfig;
   /** Actual Run work surface, distinct from the Session's selected value. */
-  readonly workMode?: 'agent' | 'coding';
+  readonly workMode?: KodaXWorkMode;
   readonly failureDetail?: ClientRunFailureDetail;
   readonly terminal?: ClientRunTerminal;
   readonly runId: string;
@@ -1359,9 +1359,9 @@ export interface ClientSessionSettings {
   /** `sa` and `amaw` are deprecated inputs; the Host runs AMA for both. */
   readonly agentMode?: 'ama' | 'sa' | 'amaw';
   /** The work surface. Fixed once the Session has history. */
-  readonly workMode?: 'agent' | 'coding';
+  readonly workMode?: KodaXWorkMode;
   /** How that surface reaches tools: one call at a time, beside a script, or only through one. Selectable while idle. */
-  readonly toolMode?: 'direct' | 'code_mode' | 'code_mode_only';
+  readonly toolMode?: KodaXToolMode;
   readonly autoModeClassifierModel?: string;
   readonly compactionTriggerPercent?: number;
   readonly compactionTriggerTokens?: number;

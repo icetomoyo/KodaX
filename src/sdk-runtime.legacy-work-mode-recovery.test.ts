@@ -24,11 +24,15 @@ const scenarios = {
   'callback-effective': 'uses the saved callback declaration to retain Coding mode and invokes only fresh authority',
   'fresh-mode-drift': 'refuses fresh authorization context that changes the admitted effective Agent mode',
   'checkpoint-repeat': 'resumes the same legacy Agent checkpoint after two real Host close and restart cycles',
+  'legacy-script': 'resumes a Run recorded as the retired script mode on the coding surface through Script',
 } as const;
 for (const scenario of Object.keys(scenarios) as Array<keyof typeof scenarios>) {
 const modernLocked = scenario === 'modern-locked';
-const effectiveMode = scenario === 'profile-effective' || scenario === 'callback-effective' ? 'coding' : 'agent';
+const legacyScript = scenario === 'legacy-script';
+const effectiveMode = scenario === 'profile-effective' || scenario === 'callback-effective' || legacyScript ? 'coding' : 'agent';
 const statusMode = scenario === 'missing-status' ? undefined : scenario === 'status-mismatch' ? 'coding' : effectiveMode;
+// What the old Host wrote, which this Host reads as the pair that single mode stood for.
+const recordedMode = legacyScript ? 'script' : statusMode;
 it(scenarios[scenario], async ({ onTestFailed, signal }) => {
   const temporaryRoot = resolve(tmpdir());
   const homeDir = await mkdtemp(join(temporaryRoot, 'kodax-legacy-work-mode-'));
@@ -54,9 +58,11 @@ it(scenarios[scenario], async ({ onTestFailed, signal }) => {
     async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[]): Promise<KodaXStreamResult> {
       calls++;
       received = messages;
-      expect(tools.some(tool => tool.name === 'read')).toBe(true);
+      // A `script` Run resumes as the coding surface reached only through cells, so its leaves
+      // are callable in code and withdrawn from the native inventory.
+      expect(tools.some(tool => tool.name === 'read')).toBe(!legacyScript);
       expect(tools.some(tool => tool.name === 'relationship_scan')).toBe(false);
-      expect(tools.some(tool => tool.name === 'script_exec')).toBe(false);
+      expect(tools.some(tool => tool.name === 'script_exec')).toBe(legacyScript);
       if (scenario === 'checkpoint-repeat' && calls <= 2) {
         throw new ContextCapacityError({ contextWindow: 64_000, currentTokens: 128_000 }, 'Offline repeated checkpoint');
       }
@@ -84,13 +90,13 @@ it(scenarios[scenario], async ({ onTestFailed, signal }) => {
     const runDir = join(configHome, 'runtime', 'runs', runId);
     await mkdir(runDir, { recursive: true });
     await writeFile(join(runDir, 'status.json'), JSON.stringify({ runId, sessionId, phase: 'recovering',
-      mode: 'managed_task', workMode: statusMode, provider: providerName, model: 'fixture', startedAt: '2026-11-01T00:00:00Z',
+      mode: 'managed_task', workMode: recordedMode, provider: providerName, model: 'fixture', startedAt: '2026-11-01T00:00:00Z',
       contextRecovery: { waitingSince: '2026-11-01T00:00:00Z', checkpoint },
       _runtime: { revision: 1, owner: { ownerId: 'dead-legacy-owner', runtimeId: 'dead-legacy-runtime',
         pid: 2147483647, startedAt: '2026-11-01T00:00:00Z' } } }));
     await writeFile(join(runDir, 'generation-recovery.json'), JSON.stringify({ version: 1, checkpoint,
       start: { prompt: 'Continue the original Agent task without repeating EDIT019.', options: {
-        provider: providerName, model: 'fixture', workMode: 'agent', agentMode: 'sa', lsp: false, reasoningMode: 'off',
+        provider: providerName, model: 'fixture', workMode: legacyScript ? 'script' : 'agent', agentMode: 'sa', lsp: false, reasoningMode: 'off',
         context: { gitRoot: homeDir, executionCwd: homeDir, repoIntelligenceMode: 'off',
           ...(scenario === 'profile-effective' ? { agentProfile: { instructions: 'Keep the admitted SDK Coding surface.' } } : {}),
           ...(scenario === 'fresh-mode-drift' ? { workModePolicy: 'intersect' } : {}) },
@@ -159,6 +165,8 @@ it(scenarios[scenario], async ({ onTestFailed, signal }) => {
     expect(JSON.stringify(received)).toContain('EDIT019 completed and verified.');
     expect(await readFile(marker, 'utf8')).toBe(currentMarker);
     expect((await runtime.sessions.getSettings(sessionId)).workMode).toBeUndefined();
+    // Resuming an old Run reports the modes it ran with; it selects neither for the Session.
+    expect((await runtime.sessions.getSettings(sessionId)).toolMode).toBeUndefined();
     expect(await runtime.sessions.getSettingsVersioned(sessionId)).toMatchObject({ workModeLocked: true });
     const saved = await new FileSessionStorage({ sessionsDir: join(configHome, 'sessions'), configHome }).load(sessionId);
     expect(saved?.runtimeInfo).not.toHaveProperty('workModeLocked');

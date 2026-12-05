@@ -1,16 +1,14 @@
+import { KODAX_TOOL_MODES, KODAX_WORK_MODES } from './types.js';
 import type { KodaXOptions, KodaXToolMode, KodaXWorkMode } from './types.js';
 
 type ModeOptions = Pick<KodaXOptions, 'workMode' | 'toolMode' | 'context'>;
 
-const WORK_MODES: readonly string[] = ['agent', 'coding'];
-const TOOL_MODES: readonly string[] = ['direct', 'code_mode', 'code_mode_only'];
-
 function assertModeInputs(options: ModeOptions): void {
-  if (options.workMode !== undefined && !WORK_MODES.includes(options.workMode)) {
-    throw new Error(`Unsupported work mode: ${String(options.workMode)}. Supported modes: agent, coding.`);
+  if (options.workMode !== undefined && !KODAX_WORK_MODES.includes(options.workMode)) {
+    throw new Error(`Unsupported work mode: ${String(options.workMode)}. Supported modes: ${KODAX_WORK_MODES.join(', ')}.`);
   }
-  if (options.toolMode !== undefined && !TOOL_MODES.includes(options.toolMode)) {
-    throw new Error(`Unsupported tool mode: ${String(options.toolMode)}. Supported modes: direct, code_mode, code_mode_only.`);
+  if (options.toolMode !== undefined && !KODAX_TOOL_MODES.includes(options.toolMode)) {
+    throw new Error(`Unsupported tool mode: ${String(options.toolMode)}. Supported modes: ${KODAX_TOOL_MODES.join(', ')}.`);
   }
   const policy = options.context?.workModePolicy;
   if (policy !== undefined && policy !== 'intersect') {
@@ -52,8 +50,8 @@ export function migrateLegacyWorkMode(workMode: unknown, toolMode?: unknown): {
 } {
   if (workMode === 'script') return { workMode: 'coding', toolMode: 'code_mode_only' };
   return {
-    ...(typeof workMode === 'string' && WORK_MODES.includes(workMode) ? { workMode: workMode as KodaXWorkMode } : {}),
-    ...(typeof toolMode === 'string' && TOOL_MODES.includes(toolMode) ? { toolMode: toolMode as KodaXToolMode } : {}),
+    ...(typeof workMode === 'string' && KODAX_WORK_MODES.includes(workMode) ? { workMode: workMode as KodaXWorkMode } : {}),
+    ...(typeof toolMode === 'string' && KODAX_TOOL_MODES.includes(toolMode) ? { toolMode: toolMode as KodaXToolMode } : {}),
   };
 }
 
@@ -62,15 +60,23 @@ export async function assertWorkModeAvailable(options: ModeOptions): Promise<voi
   if (resolveToolMode(options) !== 'direct') await assertScriptExecutorAvailable();
 }
 
+/** The executor that already ran a cell in this process, so the same one is not re-proven. */
+let provenExecutor: unknown;
+
 /** Mode-free QuickJS executor probe, with no tool authority. Fails closed with `script_executor_unavailable`. */
 export async function assertScriptExecutorAvailable(): Promise<void> {
   const { runScriptCell } = await import('./agent-runtime/script/cell.js');
+  // One Run reaches this up to three times — the mode gate, the Host's pre-Run refusal and the
+  // invocation itself — and a working WASM executor does not stop working mid-process. A failure
+  // is never remembered: the next call must say why it is still broken.
+  if (provenExecutor === runScriptCell) return;
   const { SCRIPT_MODEL_LIMITS } = await import('./agent-runtime/script/model.js');
   try {
     const result = await runScriptCell({ code: 'return true;', toolNames: [],
       limits: { ...SCRIPT_MODEL_LIMITS, timeoutMs: 5_000 },
       invoke: async () => { throw new Error('Script readiness check has no tool authority.'); } });
     if (result.status !== 'completed' || result.value !== true) throw new Error(result.error ?? result.status);
+    provenExecutor = runScriptCell;
   } catch (error) {
     // The code lets a Host answer `unavailable` with the cause, not an internal incident.
     throw Object.assign(new Error(`Script executor unavailable: ${error instanceof Error ? error.message : String(error)}`, { cause: error }),

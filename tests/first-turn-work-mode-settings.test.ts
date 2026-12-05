@@ -32,14 +32,19 @@ it('persists the selected work mode across restart and model changes without cha
     for (const toolMode of ['code_mode', 'code_mode_only', 'direct'] as const) {
       await expect(runtime.sessions.updateSettings(first.id, { toolMode })).resolves.toMatchObject({ workMode: 'coding', toolMode });
     }
-    // A client that still names the retired script mode selects the pair it stood for.
-    await expect(runtime.sessions.updateSettings(first.id, { workMode: 'script' }))
-      .resolves.toMatchObject({ workMode: 'coding', toolMode: 'code_mode_only' });
+    // The retired script mode is a record the Host reads, never an input it accepts:
+    // a client names the surface and the tool mode it stood for.
+    await expect(runtime.sessions.updateSettings(first.id, { workMode: 'script' as 'coding' })).rejects.toThrow(/workMode/i);
+    await runtime.sessions.updateSettings(first.id, { toolMode: 'code_mode' });
+    // Naming only the surface leaves the Session's own tool mode where it was.
+    await expect(runtime.sessions.updateSettings(first.id, { workMode: 'coding' }))
+      .resolves.toMatchObject({ workMode: 'coding', toolMode: 'code_mode' });
+    await runtime.sessions.updateSettings(first.id, { toolMode: 'code_mode_only' });
     await runtime.sessions.updateSettings(first.id, { provider: 'deepseek', model: 'offline-model' });
     expect(await runtime.sessions.getSettings(first.id)).toMatchObject({ workMode: 'coding', toolMode: 'code_mode_only' });
     expect((await runtime.sessions.getSettings(second.id)).workMode ?? 'coding').toBe('coding');
     expect(await effectiveMode(second.id)).toBe('coding');
-    await expect(runtime.sessions.updateSettings(first.id, { workMode: 'invalid' as 'script' })).rejects.toThrow(/workMode/i);
+    await expect(runtime.sessions.updateSettings(first.id, { workMode: 'invalid' as 'coding' })).rejects.toThrow(/workMode/i);
     await expect(runtime.sessions.updateSettings(first.id, { toolMode: 'invalid' as 'direct' })).rejects.toThrow(/toolMode/i);
     await runtime.close();
     runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true });
@@ -66,19 +71,22 @@ it('rejects an unavailable Script executor before changing settings or starting 
   try {
     const session = await runtime.sessions.create({ projectPath: homeDir });
     await runtime.sessions.updateSettings(session.id, { workMode: 'agent' });
+    // A Run reads the Session's own tool mode, so one is selected here while the executor still works.
+    const scripted = await runtime.sessions.create({ projectPath: homeDir });
+    await runtime.sessions.updateSettings(scripted.id, { toolMode: 'code_mode' });
     const vm = await import('../packages/coding/src/agent-runtime/script/cell.js');
     const construct = vi.spyOn(vm, 'runScriptCell').mockRejectedValue(new Error('Fixture executor unavailable'));
     try {
       for (const toolMode of ['code_mode', 'code_mode_only'] as const) {
         await expect(runtime.sessions.updateSettings(session.id, { toolMode })).rejects.toThrow(/unavailable/i);
       }
-      // The retired script mode is probed as the tool mode it is read as.
-      await expect(runtime.sessions.updateSettings(session.id, { workMode: 'script' })).rejects.toThrow(/unavailable/i);
+      // The retired script mode is refused as an input before any probe runs.
+      await expect(runtime.sessions.updateSettings(session.id, { workMode: 'script' as 'coding' })).rejects.toThrow(/workMode/i);
       const snapshot = await runtime.sessions.getSettingsVersioned(session.id);
       await expect(runtime.sessions.updateSettingsVersioned(session.id, { toolMode: 'code_mode_only' }, { expectedRevision: snapshot.revision })).rejects.toThrow(/unavailable/i);
       expect((await runtime.sessions.getSettings(session.id)).workMode).toBe('agent');
       expect((await runtime.sessions.getSettings(session.id)).toolMode).toBeUndefined();
-      await expect(runtime.runs.start({ sessionId: session.id, mode: 'managed_task', prompt: 'Do not generate.', options: { toolMode: 'code_mode' } }))
+      await expect(runtime.runs.start({ sessionId: scripted.id, mode: 'managed_task', prompt: 'Do not generate.' }))
         .rejects.toThrow(/unavailable/i);
       expect(fetcher).not.toHaveBeenCalled();
     } finally { construct.mockRestore(); }

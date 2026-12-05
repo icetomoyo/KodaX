@@ -23,9 +23,10 @@ import type { ScriptCellResult } from '../packages/coding/src/agent-runtime/scri
 const executor = vi.hoisted(() => ({ broken: false }));
 vi.mock('../packages/coding/src/agent-runtime/script/cell.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../packages/coding/src/agent-runtime/script/cell.js')>();
-  return { ...actual, runScriptCell: (input: Parameters<typeof actual.runScriptCell>[0]) => executor.broken
-    ? Promise.resolve({ status: 'failed', error: 'script-worker.cjs is missing', receipts: [], hadToolErrors: false })
-    : actual.runScriptCell(input) };
+  const broken: typeof actual.runScriptCell = () =>
+    Promise.resolve({ status: 'failed', error: 'script-worker.cjs is missing', receipts: [], hadToolErrors: false });
+  // A broken install is a different executor, so the proof the working one earned does not cover it.
+  return { ...actual, get runScriptCell() { return executor.broken ? broken : actual.runScriptCell; } };
 });
 
 const PROVIDER = 'script-exec-host-test';
