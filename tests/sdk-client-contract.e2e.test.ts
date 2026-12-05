@@ -142,7 +142,7 @@ it('preserves Partner ceilings and Coder work modes across an independent Host p
   const calls: string[] = [];
   const denied = ['bash', 'write', 'edit', 'spawn_agent', 'send_message', 'followup_task', 'wait_agent', 'list_agents', 'interrupt_agent', 'agent_output'];
   const spaceTools = ['space_artifact', 'space_connector_search', 'space_expert_verify'];
-  const coderRuns: Array<{ workMode: 'agent' | 'coding' | 'script'; runId: string; names: string[] }> = [];
+  const coderRuns: Array<{ workMode: 'agent' | 'coding'; script: boolean; runId: string; names: string[] }> = [];
   let partnerRunId = '';
   let partnerTools: string[] = [];
   try { try {
@@ -203,18 +203,22 @@ it('preserves Partner ceilings and Coder work modes across an independent Host p
       entries: { maxOutputTokens: { value: 1234, applied: true } }, application: { maxOutputTokens: 'next_run', extensions: 'extension_reload' } } });
     expect(requests[0]!.max_tokens ?? requests[0]!.max_completion_tokens).toBe(1234);
     partner = false;
-    for (const workMode of ['agent', 'coding', 'script'] as const) {
+    // The work surface and the tool mode are separate selections: the last pair is what `script` used to name.
+    for (const { workMode, toolMode } of [{ workMode: 'agent' }, { workMode: 'coding' },
+      { workMode: 'coding', toolMode: 'code_mode_only' }] as const) {
+      const script = toolMode === 'code_mode_only';
       const { session: coder } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir, surface: 'code', policy: { leases } });
-      await client.call('session.settings.update', { requestId: createRequestId(), sessionId: coder.id, patch: { workMode, permissionMode: 'full-access' } });
+      await client.call('session.settings.update', { requestId: createRequestId(), sessionId: coder.id,
+        patch: { workMode, ...(toolMode ? { toolMode } : {}), permissionMode: 'full-access' } });
       const before = requests.length;
       const { input } = await client.call('input.submit', { requestId: createRequestId(), sessionId: coder.id, text: 'Reply briefly.' });
       expect(await runStatus(client, input.runId!)).toBe('completed');
       const names = requests[before]!.tools!.map(tool => tool.function.name);
-      coderRuns.push({ workMode, runId: input.runId!, names });
-      expect(names.includes('script_exec'), JSON.stringify({ workMode, names })).toBe(workMode === 'script');
-      expect(names.includes('repo_overview')).toBe(workMode === 'coding');
+      coderRuns.push({ workMode, script, runId: input.runId!, names });
+      expect(names.includes('script_exec'), JSON.stringify({ workMode, toolMode, names })).toBe(script);
+      expect(names.includes('repo_overview')).toBe(workMode === 'coding' && !script);
       expect(names).toContain('spawn_agent');
-      if (workMode === 'script') {
+      if (script) {
         const cellResult = requests.slice(before).flatMap(value => value.messages)
           .find(message => message.role === 'tool' && message.tool_call_id === 'coder-script-read');
         expect(cellResult).toBeDefined();
@@ -246,10 +250,9 @@ it('preserves Partner ceilings and Coder work modes across an independent Host p
       agentProfile: { id: 'space-partner' }, verification: { requiredChecks: ['EXPERT_VERIFICATION_REQUIRED'] } });
     for (const { workMode, runId, names } of coderRuns) {
       const run = await engine.runs.get(runId);
-      // A client may still select the retired script mode; the Run reports the surface it ran on.
-      const surface = workMode === 'script' ? 'coding' : workMode;
-      expect(run.workMode).toBe(surface);
-      expect(run.effectiveConfig).toMatchObject({ workMode: surface, modelToolScope: names });
+      // The Run reports the work surface it ran on; the tool mode shaped the scope, not the surface.
+      expect(run.workMode).toBe(workMode);
+      expect(run.effectiveConfig).toMatchObject({ workMode, modelToolScope: names });
     }
   } finally { await engine.close(); }
   } finally {

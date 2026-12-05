@@ -435,7 +435,10 @@ export async function runKodaXRootCommand(
           ...(program.getOptionValueSource('reasoning') === 'cli' || program.getOptionValueSource('thinking') === 'cli'
             ? { reasoningMode: options.reasoningMode, thinking: options.thinking } : {}),
           agentMode: 'ama' as const,
-          ...(options.workMode !== undefined ? { workMode: options.workMode } : {}),
+          // `--work-mode script` named the coding surface with its script-only tool mode, and the
+          // entry layer already split the two; any other selection clears the tool mode it set.
+          ...(options.workMode !== undefined
+            ? { workMode: kodaXOptions.workMode, toolMode: kodaXOptions.toolMode ?? null } : {}),
           ...(program.getOptionValueSource('maxIter') === 'cli' ? { maxIter: options.maxIter } : {}),
           ...(program.getOptionValueSource('repoIntelligence') === 'cli'
             ? { repoIntelligenceMode: parseRepoIntelligenceModeOption(opts.repoIntelligence) } : {}),
@@ -458,6 +461,7 @@ export async function runKodaXRootCommand(
           reasoningMode: kodaXOptions.reasoningMode,
           agentMode: kodaXOptions.agentMode,
           workMode: kodaXOptions.workMode,
+          toolMode: kodaXOptions.toolMode,
           maxIter: kodaXOptions.maxIter,
           sandbox: kodaXOptions.sandbox,
           extensionRuntime: kodaXOptions.extensionRuntime,

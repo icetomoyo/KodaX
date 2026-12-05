@@ -52,6 +52,12 @@ const HostTool = z.strictObject({
   /** The shape of `structuredContent` in the result, which the model may look up. */
   outputSchema: JsonSchema.optional(),
   sideEffect: SideEffect,
+  /**
+   * `false` keeps the tool out of the Script sandbox, where calls are composed
+   * in code: the model still calls it one call at a time. Absent means a Script
+   * cell may call it, as a client's tools otherwise do.
+   */
+  scriptCallable: z.boolean().optional(),
 });
 
 const Lease = z.discriminatedUnion('kind', [
@@ -72,6 +78,8 @@ const Lease = z.discriminatedUnion('kind', [
       inputSchema: JsonSchema,
       outputSchema: JsonSchema.optional(),
       sideEffect: SideEffect,
+      /** `false` keeps the tool out of the Script sandbox; the model still calls it directly. */
+      scriptCallable: z.boolean().optional(),
     })),
   }),
 ]);

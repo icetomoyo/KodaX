@@ -3419,6 +3419,7 @@ function runtimeDaemonCapabilities(
         "executionCwd",
         "agentMode",
         "workMode",
+        "toolMode",
         "autoModeClassifierModel",
       ],
     },

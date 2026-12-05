@@ -13,6 +13,19 @@ it.each(['agent', 'coding', 'script'] as const)('applies %s through the Session 
   expect(config).toEqual({ agentMode: 'ama', workMode: 'coding' });
 });
 
+// FEATURE_330 C5: the retired name is an entry alias, so what the Session runs as is reported as the pair.
+it('reports the retired script selection as the surface and the tool mode it means', async () => {
+  const applied = await workModeCommand.handler(['script'], {} as never,
+    { setWorkMode: async () => undefined } as never, { agentMode: 'ama' } as never);
+  expect(applied).toMatchObject({ success: true, message: expect.stringContaining('coding (tool mode: code_mode_only)') });
+  const readback = await workModeCommand.handler([], {} as never, {} as never,
+    { hostSettings: { workMode: 'coding', toolMode: 'code_mode_only' } } as never);
+  expect(readback).toMatchObject({ message: expect.stringContaining('Work mode: coding (tool mode: code_mode_only)') });
+  const plain = await workModeCommand.handler([], {} as never, {} as never,
+    { hostSettings: { workMode: 'agent', toolMode: 'direct' } } as never);
+  expect(plain).toMatchObject({ message: expect.stringContaining('Work mode: agent\n') });
+});
+
 it('reports a busy owner refusal without claiming a mode change', async () => {
   const result = await workModeCommand.handler(['script'], {} as never,
     { setWorkMode: async () => { throw new Error('Run active'); } } as never, {} as never);

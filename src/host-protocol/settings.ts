@@ -18,7 +18,8 @@ import { hostCommandParams, hostParams, hostResult, type HostMethodRegistry } fr
 import { SessionRef } from './session.js';
 
 const PermissionMode = z.enum(['plan', 'accept-edits', 'auto', 'full-access']);
-const WorkMode = z.enum(['agent', 'coding', 'script']);
+const WorkMode = z.enum(['agent', 'coding']);
+const ToolMode = z.enum(['direct', 'code_mode', 'code_mode_only']);
 const RepoIntelligenceMode = z.enum(['auto', 'off', 'light', 'full']);
 
 export const Settings = z.object({
@@ -35,6 +36,12 @@ export const Settings = z.object({
   permissionMode: PermissionMode,
   /** The kind of work the Session does. It cannot change once the Session has history. */
   workMode: WorkMode,
+  /**
+   * How that work reaches the tools: `direct` offers them to the model one call
+   * at a time, `code_mode` offers a script beside them, and `code_mode_only`
+   * offers the script alone. It may change whenever the Session is idle.
+   */
+  toolMode: ToolMode,
   /** The model that judges tool calls in `auto`. */
   autoModeClassifierModel: z.string(),
   /** How full the context gets, in percent, before the Host summarises the older part. */
@@ -101,6 +108,8 @@ const SettingsPatch = z.strictObject({
   planModeEffort: Effort.nullable(),
   permissionMode: PermissionMode.nullable(),
   workMode: WorkMode.nullable(),
+  /** `null` goes back to `direct`. The Session's work surface stays as it is. */
+  toolMode: ToolMode.nullable(),
   autoModeClassifierModel: Model.nullable(),
   compactionTriggerPercent: z.number().min(0).max(100).nullable(),
   compactionTriggerTokens: z.int().min(0).nullable(),
@@ -120,7 +129,7 @@ const SettingsState = {
   settings: Settings,
   /** Changes whenever a setting does. */
   revision: z.string(),
-  /** The Session has history, so `workMode` can no longer change. */
+  /** The Session has history, so `workMode` can no longer change. `toolMode` still can. */
   workModeLocked: z.boolean(),
 };
 

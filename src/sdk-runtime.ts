@@ -4664,6 +4664,7 @@ async function createKodaXRuntimeInternal(
         "executionCwd",
         "agentMode",
         "workMode",
+        "toolMode",
         "autoModeClassifierModel",
       ],
     },

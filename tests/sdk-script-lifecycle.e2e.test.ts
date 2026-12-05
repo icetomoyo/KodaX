@@ -67,7 +67,7 @@ it('stops a yielded Script on an independent Host and lets two clients immediate
     const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
     const sessionId = session.id;
     await client.call('session.settings.update', { requestId: createRequestId(), sessionId,
-      patch: { workMode: 'script', permissionMode: 'full-access' } });
+      patch: { workMode: 'coding', toolMode: 'code_mode_only', permissionMode: 'full-access' } });
     const { input } = await client.call('input.submit', { requestId: 'script-stop', sessionId,
       text: 'Run the long Script and wait for Stop.', leases: { credential: lease.id } });
     const runId = input.runId!;

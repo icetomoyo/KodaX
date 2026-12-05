@@ -84,18 +84,22 @@ async function fixture(options: { holdFirst?: boolean; defaultSkill?: boolean; s
   } };
 }
 
-it.each(['coding', 'script'] as const)('rejects a trusted Agent requirement in %s before model requests or Skill hooks, then admits Agent', async wrongMode => {
+// FEATURE_330: the retired script mode is the coding surface with its script-only tool mode.
+it.each([
+  { label: 'coding', patch: { workMode: 'coding' as const } },
+  { label: 'the coding surface with its script tool mode', patch: { workMode: 'coding' as const, toolMode: 'code_mode_only' as const } },
+])('rejects a trusted Agent requirement in $label before model requests or Skill hooks, then admits Agent', async ({ patch }) => {
   const state = await fixture();
   try {
     const probe = await connectKodaXRuntime({ homeDir: state.homeDir, endpoint: state.endpoint });
     try { expect(probe.capabilities?.productExecutionModeConstraint).toEqual({ version: 1 }); }
     finally { await probe.close(); }
-    await state.client.sessions.updateSettings(state.session.id, { workMode: wrongMode, permissionMode: 'full-access' });
+    await state.client.sessions.updateSettings(state.session.id, { ...patch, permissionMode: 'full-access' });
     await expect(state.client.inputs.submit({ sessionId: state.session.id, inputId: 'wrong-mode', text: 'Do the Partner task.' }))
       .rejects.toMatchObject({ code: 'execution_mode_mismatch' });
     expect(state.requests).toHaveLength(0);
     await expect(readFile(join(state.homeDir, 'mode-hook.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
-    await state.peer.sessions.updateSettings(state.session.id, { workMode: 'agent' });
+    await state.peer.sessions.updateSettings(state.session.id, { workMode: 'agent', toolMode: null });
     const accepted = await state.client.inputs.submit({ sessionId: state.session.id, inputId: 'right-mode', text: 'Do the Partner task.' });
     expect((await state.client.runs.await(accepted.runId!)).phase).toBe('completed');
     expect(state.requests).toHaveLength(1);

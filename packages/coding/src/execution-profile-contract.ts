@@ -5,7 +5,7 @@ import type { ToolSideEffect } from './tools/side-effect.js';
 export interface KodaXEffectiveTaskConfig {
   /** New Runs report `ama`; `sa` and `amaw` appear only in records stored by older Hosts. */
   readonly agentMode: 'sa' | 'ama' | 'amaw';
-  readonly workMode: 'agent' | 'coding' | 'script';
+  readonly workMode: 'agent' | 'coding';
   readonly agentProfile?: KodaXAgentProfile;
   /** Executable targets, including deferred/Script leaf tools. */
   readonly toolScope: readonly string[];

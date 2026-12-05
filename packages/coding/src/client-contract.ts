@@ -1166,7 +1166,7 @@ export interface ClientRunStatus {
   /** Last actual assembly; absent before execution and on older Hosts. */
   readonly effectiveConfig?: import('./execution-profile-contract.js').KodaXEffectiveTaskConfig;
   /** Actual Run work surface, distinct from the Session's selected value. */
-  readonly workMode?: 'agent' | 'coding' | 'script';
+  readonly workMode?: 'agent' | 'coding';
   readonly failureDetail?: ClientRunFailureDetail;
   readonly terminal?: ClientRunTerminal;
   readonly runId: string;
@@ -1358,7 +1358,10 @@ export interface ClientSessionSettings {
   readonly permissionMode?: 'plan' | 'accept-edits' | 'auto' | 'full-access';
   /** `sa` and `amaw` are deprecated inputs; the Host runs AMA for both. */
   readonly agentMode?: 'ama' | 'sa' | 'amaw';
-  readonly workMode?: 'agent' | 'coding' | 'script';
+  /** The work surface. Fixed once the Session has history. */
+  readonly workMode?: 'agent' | 'coding';
+  /** How that surface reaches tools: one call at a time, beside a script, or only through one. Selectable while idle. */
+  readonly toolMode?: 'direct' | 'code_mode' | 'code_mode_only';
   readonly autoModeClassifierModel?: string;
   readonly compactionTriggerPercent?: number;
   readonly compactionTriggerTokens?: number;

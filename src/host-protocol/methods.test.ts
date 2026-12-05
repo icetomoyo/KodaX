@@ -92,6 +92,49 @@ describe('host method definitions', () => {
     expect(fieldPaths(z.toJSONSchema(spec.result!)).filter(path => !local.has(path))).toEqual([]);
   });
 
+  // FEATURE_330 C5: the work surface and the tool orchestration shape are separate choices on revision 5.
+  describe('the work surface and the tool mode', () => {
+    const update = HOST_METHODS['session.settings.update'].params;
+    const read = HOST_METHODS['session.settings.get'].result!;
+    const patch = (value: Record<string, unknown>) => update.safeParse({ requestId: 'r', sessionId: 's', patch: value });
+
+    it('takes only a work surface, so the retired script mode names none', () => {
+      for (const workMode of ['agent', 'coding', null]) expect(patch({ workMode }).success).toBe(true);
+      expect(patch({ workMode: 'script' }).success).toBe(false);
+    });
+
+    it('takes the tool mode beside it, and clears it back to the default', () => {
+      for (const toolMode of ['direct', 'code_mode', 'code_mode_only', null]) expect(patch({ toolMode }).success).toBe(true);
+      expect(patch({ toolMode: 'script' }).success).toBe(false);
+    });
+
+    it('answers with the pair, and never with the retired mode', () => {
+      const answered = read.safeParse({ settings: { workMode: 'coding', toolMode: 'code_mode_only' }, revision: '2', workModeLocked: true });
+      expect(answered.success && answered.data).toMatchObject({ settings: { workMode: 'coding', toolMode: 'code_mode_only' } });
+      expect(read.safeParse({ settings: { workMode: 'script' }, revision: '2', workModeLocked: true }).success).toBe(false);
+    });
+  });
+
+  // FEATURE_330 C5: a client says which of its tools a Script cell may call.
+  describe('what a lease says about Script', () => {
+    const tool = { name: 'open_ticket', description: 'Open a ticket.', inputSchema: { type: 'object' }, sideEffect: 'none' as const };
+    const register = (scriptCallable?: boolean) => HOST_METHODS['lease.register'].params.safeParse({
+      requestId: 'r', kind: 'host_tool', tools: [scriptCallable === undefined ? tool : { ...tool, scriptCallable }],
+    });
+
+    it('takes the flag on each tool and leaves it out when the client says nothing', () => {
+      for (const value of [true, false, undefined]) expect(register(value).success).toBe(true);
+      expect(register('no' as unknown as boolean).success).toBe(false);
+    });
+
+    it('tells the client back what it registered', () => {
+      const lease = HOST_METHODS['lease.register'].result!.safeParse({
+        lease: { id: 'l', kind: 'host_tool', tools: [{ ...tool, scriptCallable: false }] },
+      });
+      expect(lease.success && lease.data).toMatchObject({ lease: { tools: [{ name: 'open_ticket', scriptCallable: false }] } });
+    });
+  });
+
   it('hands the SDK the commands it must not send again', async () => {
     // Generated so the SDK, which loads no schemas, needs no copy kept by hand. Update it with vitest -u.
     const never = entries.filter(([, spec]) => spec.resend === 'never').map(([name]) => `  '${name}',`).sort();

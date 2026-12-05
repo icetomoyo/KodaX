@@ -8099,8 +8099,15 @@
               "type": "string",
               "enum": [
                 "agent",
-                "coding",
-                "script"
+                "coding"
+              ]
+            },
+            "toolMode": {
+              "type": "string",
+              "enum": [
+                "direct",
+                "code_mode",
+                "code_mode_only"
               ]
             },
             "autoModeClassifierModel": {
@@ -8202,8 +8209,15 @@
               "type": "string",
               "enum": [
                 "agent",
-                "coding",
-                "script"
+                "coding"
+              ]
+            },
+            "toolMode": {
+              "type": "string",
+              "enum": [
+                "direct",
+                "code_mode",
+                "code_mode_only"
               ]
             },
             "autoModeClassifierModel": {
@@ -8389,8 +8403,22 @@
                   "type": "string",
                   "enum": [
                     "agent",
-                    "coding",
-                    "script"
+                    "coding"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "toolMode": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "direct",
+                    "code_mode",
+                    "code_mode_only"
                   ]
                 },
                 {
@@ -8606,8 +8634,15 @@
               "type": "string",
               "enum": [
                 "agent",
-                "coding",
-                "script"
+                "coding"
+              ]
+            },
+            "toolMode": {
+              "type": "string",
+              "enum": [
+                "direct",
+                "code_mode",
+                "code_mode_only"
               ]
             },
             "autoModeClassifierModel": {
@@ -8709,8 +8744,15 @@
               "type": "string",
               "enum": [
                 "agent",
-                "coding",
-                "script"
+                "coding"
+              ]
+            },
+            "toolMode": {
+              "type": "string",
+              "enum": [
+                "direct",
+                "code_mode",
+                "code_mode_only"
               ]
             },
             "autoModeClassifierModel": {
@@ -9953,8 +9995,15 @@
                       "type": "string",
                       "enum": [
                         "agent",
-                        "coding",
-                        "script"
+                        "coding"
+                      ]
+                    },
+                    "toolMode": {
+                      "type": "string",
+                      "enum": [
+                        "direct",
+                        "code_mode",
+                        "code_mode_only"
                       ]
                     },
                     "autoModeClassifierModel": {
@@ -12629,8 +12678,15 @@
                       "type": "string",
                       "enum": [
                         "agent",
-                        "coding",
-                        "script"
+                        "coding"
+                      ]
+                    },
+                    "toolMode": {
+                      "type": "string",
+                      "enum": [
+                        "direct",
+                        "code_mode",
+                        "code_mode_only"
                       ]
                     },
                     "autoModeClassifierModel": {
@@ -30374,6 +30430,9 @@
                       "idempotent",
                       "non_idempotent"
                     ]
+                  },
+                  "scriptCallable": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -30479,6 +30538,9 @@
                           "idempotent",
                           "non_idempotent"
                         ]
+                      },
+                      "scriptCallable": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -30624,6 +30686,9 @@
                           "idempotent",
                           "non_idempotent"
                         ]
+                      },
+                      "scriptCallable": {
+                        "type": "boolean"
                       }
                     },
                     "required": [

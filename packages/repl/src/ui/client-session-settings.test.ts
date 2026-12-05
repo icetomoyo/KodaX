@@ -6,12 +6,21 @@ const initial: CurrentConfig = { provider: 'anthropic', model: 'startup-model', 
   agentMode: 'ama', thinking: false, reasoningMode: 'off' };
 
 it('restores or clears the work mode independently of model, permission and AMA settings', () => {
-  const selected = applyClientSessionViewSettings(initial, { settings: { workMode: 'script' } });
-  expect(selected.workMode).toBe('script');
+  const selected = applyClientSessionViewSettings(initial, { settings: { workMode: 'coding', toolMode: 'code_mode_only' } });
+  expect(selected).toMatchObject({ workMode: 'coding', toolMode: 'code_mode_only' });
   expect(changedClientSessionSettings(clientSessionSettings(selected), clientSessionSettings({ ...selected, model: 'next' })))
     .toEqual({ model: 'next' });
-  expect(applyClientSessionViewSettings(selected, { settings: {} }).workMode).toBe('coding');
-  expect(applyClientSessionViewSettings(selected, { settings: { workMode: 'agent' } }, { workMode: 'script' }).workMode).toBe('script');
+  expect(applyClientSessionViewSettings(selected, { settings: {} })).toMatchObject({ workMode: 'coding', toolMode: 'direct' });
+  expect(applyClientSessionViewSettings(selected, { settings: { workMode: 'agent' } }, { workMode: 'coding' }).workMode).toBe('coding');
+});
+
+// FEATURE_330 C5: the Host no longer takes the retired name, so the entry layer sends the pair it stood for.
+it('sends the retired script selection as the work surface and the tool mode it meant', () => {
+  expect(clientSessionSettings({ ...initial, workMode: 'script' }))
+    .toMatchObject({ workMode: 'coding', toolMode: 'code_mode_only' });
+  // Moving off it must take the script tool surface with it, or the Session would keep running through Script.
+  expect(clientSessionSettings({ ...initial, workMode: 'agent' })).toMatchObject({ workMode: 'agent', toolMode: null });
+  expect(clientSessionSettings(initial)).not.toHaveProperty('toolMode');
 });
 
 it('retains unknown Host defaults for display without writing stale local modes on another selection', () => {

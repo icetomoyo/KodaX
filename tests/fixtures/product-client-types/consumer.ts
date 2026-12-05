@@ -62,7 +62,7 @@ const methods: readonly string[] = host.handshake.methods;
 void methods;
 const { session: hostSession } = await host.call('session.create', { requestId: createRequestId(), title: 'v2 consumer' });
 const settings = await host.call('session.settings.update', { requestId: createRequestId(), sessionId: hostSession.id,
-  patch: { workMode: 'script', permissionMode: 'full-access' }, ifRevision: 'revision' });
+  patch: { workMode: 'coding', toolMode: 'code_mode_only', permissionMode: 'full-access' }, ifRevision: 'revision' });
 const workModeLocked: boolean = settings.workModeLocked;
 void workModeLocked;
 const { input } = await host.call('input.submit', { requestId: createRequestId(), sessionId: hostSession.id, text: 'Hello' });
@@ -123,7 +123,7 @@ const partnerProfile = createExecutionProfile({
 });
 void partnerProfile;
 async function readAppliedMode(runId: string) {
-  const mode: 'agent' | 'coding' | 'script' | undefined = (await client.runs.read(runId)).workMode;
+  const mode: 'agent' | 'coding' | undefined = (await client.runs.read(runId)).workMode;
   const boundary: 'immediate' | 'next_run' | 'extension_reload' | 'restart' | undefined = (await client.config.readEffective()).application?.maxOutputTokens;
   const scope: readonly string[] | undefined = (await client.runs.read(runId)).effectiveConfig?.toolScope;
   return { mode, boundary, scope };

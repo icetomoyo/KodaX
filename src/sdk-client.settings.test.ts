@@ -63,9 +63,12 @@ it('applies Session settings to the next actual request without changing another
       await update(first.id, { workMode });
       expect((await settingsOf(first.id)).workMode).toBe(workMode);
     }
-    // A client that still sends the retired script mode is stored on the surface it meant.
-    await update(first.id, { workMode: 'script' });
-    expect((await settingsOf(first.id)).workMode).toBe('coding');
+    // FEATURE_330 C5: the retired script mode names no work surface, and the tool mode is its own selection.
+    await expect(update(first.id, { workMode: 'script' } as never)).rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    await update(first.id, { toolMode: 'code_mode' });
+    expect(await settingsOf(first.id)).toMatchObject({ workMode: 'coding', toolMode: 'code_mode' });
+    await update(first.id, { toolMode: null });
+    expect(await settingsOf(first.id)).not.toHaveProperty('toolMode');
     await update(first.id, { workMode: null });
     expect(await settingsOf(first.id)).not.toHaveProperty('workMode');
     const savedDefaults = await client.call('config.get', {});

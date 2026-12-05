@@ -1423,7 +1423,8 @@ Kind: query · Who: owner, user, service
 | `settings.effort` | string | no |  |
 | `settings.planModeEffort` | string | no |  |
 | `settings.permissionMode` | "plan" or "accept-edits" or "auto" or "full-access" | no |  |
-| `settings.workMode` | "agent" or "coding" or "script" | no |  |
+| `settings.workMode` | "agent" or "coding" | no |  |
+| `settings.toolMode` | "direct" or "code_mode" or "code_mode_only" | no |  |
 | `settings.autoModeClassifierModel` | string | no |  |
 | `settings.compactionTriggerPercent` | number | no |  |
 | `settings.compactionTriggerTokens` | number | no |  |
@@ -1452,7 +1453,8 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `patch.effort` | string or null | no |  |
 | `patch.planModeEffort` | string or null | no |  |
 | `patch.permissionMode` | "plan" or "accept-edits" or "auto" or "full-access" or null | no |  |
-| `patch.workMode` | "agent" or "coding" or "script" or null | no |  |
+| `patch.workMode` | "agent" or "coding" or null | no |  |
+| `patch.toolMode` | "direct" or "code_mode" or "code_mode_only" or null | no |  |
 | `patch.autoModeClassifierModel` | string or null | no |  |
 | `patch.compactionTriggerPercent` | number or null | no |  |
 | `patch.compactionTriggerTokens` | integer or null | no |  |
@@ -1473,7 +1475,8 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `settings.effort` | string | no |  |
 | `settings.planModeEffort` | string | no |  |
 | `settings.permissionMode` | "plan" or "accept-edits" or "auto" or "full-access" | no |  |
-| `settings.workMode` | "agent" or "coding" or "script" | no |  |
+| `settings.workMode` | "agent" or "coding" | no |  |
+| `settings.toolMode` | "direct" or "code_mode" or "code_mode_only" | no |  |
 | `settings.autoModeClassifierModel` | string | no |  |
 | `settings.compactionTriggerPercent` | number | no |  |
 | `settings.compactionTriggerTokens` | number | no |  |
@@ -3530,6 +3533,7 @@ Kind: command · Resend: auto · Who: owner, service
 | `tools[].inputSchema` | object | yes | A JSON Schema of an object. |
 | `tools[].outputSchema` | object | no | The shape of `structuredContent` in the result, which the model may look up. |
 | `tools[].sideEffect` | "none" or "idempotent" or "non_idempotent" | yes |  |
+| `tools[].scriptCallable` | boolean | no | `false` keeps the tool out of the Script sandbox, where calls are composed in code: the model still calls it one call at a time. Absent means a Script cell may call it, as a client's tools otherwise do. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |

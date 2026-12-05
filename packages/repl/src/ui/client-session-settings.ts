@@ -20,6 +20,7 @@ export function applyClientSessionViewSettings(
     reasoningMode: settings.reasoningMode,
     agentMode: settings.agentMode,
     workMode: settings.workMode ?? 'coding',
+    toolMode: settings.toolMode ?? 'direct',
     permissionMode: settings.permissionMode,
     repoIntelligenceMode: settings.repoIntelligenceMode,
     repoIntelligenceTrace: settings.repoIntelligenceTrace,
@@ -43,7 +44,12 @@ export function clientSessionSettings(
     thinking: config.thinking,
     reasoningMode: config.reasoningMode,
     agentMode: config.agentMode,
-    ...(config.workMode !== undefined ? { workMode: config.workMode } : {}),
+    // The Host retired `script` as a work mode: it is sent as the surface and the tool mode it stood for,
+    // and any other selection clears that tool mode, or the Session would keep answering through Script.
+    ...(config.workMode === undefined ? {}
+      : config.workMode === 'script'
+        ? { workMode: 'coding' as const, toolMode: 'code_mode_only' as const }
+        : { workMode: config.workMode, toolMode: null }),
     permissionMode: canonicalizePermissionMode(config.permissionMode),
     maxIter: maxIter ?? null,
     repoIntelligenceMode: config.repoIntelligenceMode ?? null,
