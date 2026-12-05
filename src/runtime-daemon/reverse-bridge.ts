@@ -1114,6 +1114,9 @@ function validateHostToolDescriptor(tool: RuntimeHostToolDescriptor): void {
   if (!['none', 'idempotent', 'non_idempotent'].includes(tool.sideEffect)) {
     throw bridgeError('invalid_params', `Invalid host tool sideEffect for ${tool.name}.`);
   }
+  if (tool.scriptCallable !== undefined && typeof tool.scriptCallable !== 'boolean') {
+    throw bridgeError('invalid_params', `Host tool scriptCallable must be a boolean: ${tool.name}.`);
+  }
   if (!/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(tool.name)) {
     throw bridgeError('invalid_params', 'Host tool name is invalid.');
   }
@@ -1171,6 +1174,7 @@ function hostToolToRunScopedDefinition(
     capabilityId: hostToolCapabilityId(leaseId, tool.name),
     sideEffect: hostToolSideEffect(tool.sideEffect),
     planModeAllowed: tool.sideEffect === 'none',
+    ...(tool.scriptCallable !== undefined ? { scriptCallable: tool.scriptCallable } : {}),
   };
 }
 

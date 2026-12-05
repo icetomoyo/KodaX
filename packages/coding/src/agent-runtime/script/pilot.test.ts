@@ -2,7 +2,9 @@ import { expect, it } from 'vitest';
 import { createScriptPilot } from './pilot.js';
 import { buildRuntimeSessionState } from '../runtime-session-state.js';
 import { markRegistryManagedAgent } from '../../tools/model-tool-definition.js';
-import { getRegisteredToolDefinition, getToolDefinition, registerTool } from '../../tools/registry.js';
+import { getRegisteredToolDefinition, getToolDefinition, listBuiltinToolDefinitions, listToolDefinitions, registerTool } from '../../tools/registry.js';
+import { isToolDiscoverable } from '../../tools/tool-search.js';
+import type { ExtensionRuntimeContract, RunScopedToolDefinition } from '../../extensions/runtime-contract.js';
 import type { KodaXToolExecutionContext } from '../../types.js';
 
 it('shares canonical leaf text before serialization only for an explicitly supplied ordinary root', () => {
@@ -36,4 +38,58 @@ it('shares canonical leaf text before serialization only for an explicitly suppl
   const unregister = registerTool({ ...getRegisteredToolDefinition('glob')!, description: 'Host-defined glob', handler: async () => 'host' }, { source: { kind: 'extension' } });
   try { expect(createScriptPilot(dispatch, budget, root).tools.map(tool => tool.name)).toEqual(['bash']); }
   finally { unregister(); }
+});
+
+const SCRIPT_CALLABLE_BUILTINS = ['read', 'grep', 'glob', 'edit', 'write', 'insert_after_anchor', 'bash', 'changed_scope', 'changed_diff',
+  'repo_overview', 'semantic_lookup', 'cyclic_dependencies', 'relationship_scan', 'module_context',
+  'symbol_context', 'process_context', 'impact_estimate',
+  'lsp_definition', 'lsp_hover', 'lsp_references', 'lsp_document_symbols', 'lsp_workspace_symbols',
+  'lsp_implementation', 'lsp_incoming_calls', 'lsp_outgoing_calls', 'memory_recall',
+  'session_history_search', 'session_history_read', 'kodax_manual', 'web_search', 'web_fetch',
+  'mcp_search', 'mcp_describe', 'mcp_call', 'mcp_read_resource', 'mcp_get_prompt'];
+
+function pilotFor(activeToolNames: string[], ctx: KodaXToolExecutionContext = { backups: new Map() }) {
+  return createScriptPilot({ ctx, activeToolNames, events: {},
+    runtimeSessionState: buildRuntimeSessionState({ activeTools: activeToolNames, modelSelection: {} }) },
+  { totalBudget: 4, spentBudget: 0, currentHarness: 'H0_DIRECT' as const });
+}
+
+it('admits exactly the builtins that declare scriptCallable', () => {
+  const builtins = listBuiltinToolDefinitions();
+  expect(SCRIPT_CALLABLE_BUILTINS).toHaveLength(36);
+  expect(builtins.filter(tool => tool.scriptCallable === true).map(tool => tool.name).sort())
+    .toEqual([...SCRIPT_CALLABLE_BUILTINS].sort());
+  expect(builtins.filter(tool => tool.scriptCallable !== undefined && tool.scriptCallable !== true)).toEqual([]);
+  const ctx: KodaXToolExecutionContext = { backups: new Map() };
+  const leaves = pilotFor(builtins.map(tool => tool.name), ctx).tools.map(tool => tool.name);
+  expect([...leaves].sort()).toEqual(SCRIPT_CALLABLE_BUILTINS.filter(name => isToolDiscoverable(name, ctx)).sort());
+  for (const outside of ['scaffold_tool', 'activate_tool', 'stage_self_modify', 'todo_create', 'tool_call', 'spawn_agent']) {
+    expect(leaves).not.toContain(outside);
+  }
+});
+
+it('keeps an extension tool marked scriptCallable false directly callable but out of cells', () => {
+  const handler = async () => 'ok';
+  const disposers = [
+    registerTool({ name: 'host_inline_probe', description: 'Probe.', input_schema: { type: 'object', properties: {} },
+      sideEffect: 'readonly', toClassifierInput: () => '', handler }),
+    registerTool({ name: 'host_direct_probe', description: 'Probe.', input_schema: { type: 'object', properties: {} },
+      sideEffect: 'readonly', toClassifierInput: () => '', scriptCallable: false, handler }),
+  ];
+  try {
+    expect(pilotFor(['read', 'host_inline_probe', 'host_direct_probe']).tools.map(tool => tool.name))
+      .toEqual(['read', 'host_inline_probe']);
+    expect(getToolDefinition('host_direct_probe')).not.toHaveProperty('scriptCallable');
+    expect(listToolDefinitions().some(tool => 'scriptCallable' in tool)).toBe(false);
+  } finally { for (const dispose of disposers) dispose(); }
+});
+
+it('keeps a run-scoped host tool marked scriptCallable false out of cells', () => {
+  const tool = (name: string, scriptCallable?: boolean): RunScopedToolDefinition => ({ name, description: 'Host probe.',
+    inputSchema: { type: 'object', properties: {} }, capabilityId: `fixture:${name}`, sideEffect: 'readonly', planModeAllowed: true,
+    ...(scriptCallable === undefined ? {} : { scriptCallable }) });
+  const extensionRuntime = { listRunTools: () => [tool('lease_inline'), tool('lease_explicit', true), tool('lease_direct', false)] } as unknown as ExtensionRuntimeContract;
+  const leaves = pilotFor(['lease_inline', 'lease_explicit', 'lease_direct'], { backups: new Map(), extensionRuntime }).tools;
+  expect(leaves.map(leaf => leaf.name)).toEqual(['lease_inline', 'lease_explicit']);
+  expect(leaves.some(leaf => 'scriptCallable' in leaf)).toBe(false);
 });

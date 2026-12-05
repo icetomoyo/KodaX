@@ -8,6 +8,8 @@ import { validateScriptCell, type ScriptCellResult } from './cell.js';
 import { createScriptModelSession, type ScriptModelRun, type ScriptObservation } from './model-session.js';
 
 export const SCRIPT_TOOL_NAME = 'script_exec';
+/** The Script entry and its companions; their leaf calls carry the tool gates, not the entries. */
+export const SCRIPT_MODEL_TOOL_NAMES: readonly string[] = [SCRIPT_TOOL_NAME, 'script_read', 'script_wait'];
 // Safety bounds for one isolated cell, separate from the existing parent work budget.
 export const SCRIPT_MODEL_LIMITS = { timeoutMs: 60_000, memoryBytes: 32 * 1024 * 1024,
   maxCalls: 64, maxTransferBytes: 1024 * 1024 };
@@ -116,7 +118,7 @@ function serializeModelReceipt(cell: ScriptCellResult | ScriptObservation, selec
 export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionContext,
   leaves: readonly KodaXToolDefinition[], run: ScriptModelRun,
   readReceipt?: (cellId: string, callId: number, offset?: number) => unknown): Agent {
-  if (agent.tools?.some(tool => [SCRIPT_TOOL_NAME, 'script_read', 'script_wait'].includes(tool.name))) throw new Error('Script entry conflicts with a host tool.');
+  if (agent.tools?.some(tool => SCRIPT_MODEL_TOOL_NAMES.includes(tool.name))) throw new Error('Script entry conflicts with a host tool.');
   const contracts = Object.freeze(leaves.map(tool => ({ ...tool, input_schema: structuredClone(tool.input_schema) })));
   let closed = false;
   const session = createScriptModelSession(run);

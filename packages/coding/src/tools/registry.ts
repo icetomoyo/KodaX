@@ -116,7 +116,7 @@ function extractRequiredParams(
 
 function toToolDefinition(definition: RegisteredToolDefinition): KodaXToolDefinition {
   const { handler: _handler, registrationId: _registrationId, requiredParams: _requiredParams, source: _source,
-    workSurface: _workSurface, ...tool } = definition;
+    workSurface: _workSurface, scriptCallable: _scriptCallable, ...tool } = definition;
   return tool;
 }
 
@@ -228,7 +228,7 @@ for (const definition of BUILTIN_TOOL_DEFINITIONS) {
 }
 
 export const KODAX_TOOLS: KodaXToolDefinition[] = BUILTIN_TOOL_DEFINITIONS.map((definition) => {
-  const { handler: _handler, workSurface: _workSurface, ...tool } = definition;
+  const { handler: _handler, workSurface: _workSurface, scriptCallable: _scriptCallable, ...tool } = definition;
   return tool;
 });
 
@@ -262,6 +262,11 @@ export function isToolInWorkMode(name: string, mode: KodaXWorkMode | undefined):
   return mode !== 'agent' || definition?.source.kind !== 'builtin' || definition.workSurface !== 'coding';
 }
 
+/** Builtins opt in to Script cells explicitly; host-owned tools opt out explicitly. */
+export function isToolScriptCallable(definition: RegisteredToolDefinition): boolean {
+  return definition.source.kind === 'builtin' ? definition.scriptCallable === true : definition.scriptCallable !== false;
+}
+
 export function getToolRegistrations(name: string): RegisteredToolDefinition[] {
   return [...(TOOL_REGISTRY.get(name) ?? [])];
 }
@@ -271,7 +276,7 @@ export function getBuiltinToolDefinition(name: string): KodaXToolDefinition | un
   if (!definition) {
     return undefined;
   }
-  const { handler: _handler, workSurface: _workSurface, ...tool } = definition;
+  const { handler: _handler, workSurface: _workSurface, scriptCallable: _scriptCallable, ...tool } = definition;
   return tool;
 }
 

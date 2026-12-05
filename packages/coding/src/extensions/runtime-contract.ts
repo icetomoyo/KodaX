@@ -133,6 +133,8 @@ export interface RunScopedToolDefinition {
     | 'mutates-network'
     | 'mutates-state';
   readonly planModeAllowed: boolean;
+  /** `false` keeps the tool out of Script cells while it stays directly callable. Absent means callable. */
+  readonly scriptCallable?: boolean;
 }
 export interface ExtensionRuntimeContract extends CapabilityRuntimeContract {
   pinExecutionContributions?(): void;

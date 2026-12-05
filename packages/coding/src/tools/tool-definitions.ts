@@ -234,6 +234,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.read.input_schema'),
     handler: toolRead,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -242,6 +243,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: MEMORY_RECALL_TOOL_SCHEMA,
     handler: toolMemoryRecall,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -272,6 +274,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: SESSION_HISTORY_SEARCH_SCHEMA,
     handler: toolSessionHistorySearch,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -280,6 +283,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: SESSION_HISTORY_READ_SCHEMA,
     handler: toolSessionHistoryRead,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -291,6 +295,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.kodax_manual.input_schema'),
     handler: toolKodaxManual,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -338,6 +343,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     },
     handler: toolWrite,
     sideEffect: 'mutates-fs',
+    scriptCallable: true,
     toClassifierInput: (input) => {
       const i = input as { path?: string; content?: string };
       const size = typeof i?.content === 'string' ? i.content.length : 0;
@@ -350,6 +356,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.edit.input_schema'),
     handler: toolEdit,
     sideEffect: 'mutates-fs',
+    scriptCallable: true,
     toClassifierInput: (input) => {
       const i = input as { path?: string; replace_all?: boolean };
       return `Edit ${i?.path ?? '<unknown>'}${i?.replace_all ? ' [replace_all]' : ''}`;
@@ -373,6 +380,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.insert_after_anchor.input_schema'),
     handler: toolInsertAfterAnchor,
     sideEffect: 'mutates-fs',
+    scriptCallable: true,
     toClassifierInput: (input) => {
       const i = input as { path?: string; anchor?: string; content?: string };
       return `InsertAfterAnchor ${i?.path ?? '<unknown>'} anchor_chars=${i.anchor?.length ?? 0} content_chars=${i.content?.length ?? 0}`;
@@ -384,6 +392,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.bash.input_schema'),
     handler: toolBashStructured,
     sideEffect: 'mutates-shell',
+    scriptCallable: true,
     // FEATURE_149 (v0.7.38) — `interruptBehavior` is intentionally LEFT
     // UNSET (defaults to 'wait'). KodaX mirrors Claude Code's conservative
     // posture here: SIGTERM-mid-bash leaves half-written files, half-pushed
@@ -412,6 +421,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     },
     handler: toolGlob,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -420,6 +430,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.grep.input_schema'),
     handler: toolGrep,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -633,6 +644,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     handler: toolWebSearch,
     // FEATURE_247: read-only network research.
     sideEffect: 'reads-network',
+    scriptCallable: true,
     // Plan mode permits web_search: it's functionally a query (no remote
     // mutation), common in planning workflows ("research the API before
     // I propose the change"). web_fetch remains outside plan mode by its
@@ -649,6 +661,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.web_fetch.input_schema'),
     handler: toolWebFetchStructured,
     sideEffect: 'reads-network',
+    scriptCallable: true,
     toClassifierInput: (input) => {
       const i = input as Record<string, unknown>;
       return [
@@ -686,6 +699,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     // which the classifier projection surfaces; plan mode permits the read
     // path and the handler can gate refresh internally if needed.
     sideEffect: 'readonly',
+    scriptCallable: true,
     // refresh: true rebuilds the repo-intel snapshot (disk side effect),
     // so this is not strictly Tier 1 — surface name + truncated input via
     // the helper so the classifier can see when refresh is requested.
@@ -701,6 +715,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.mcp_search.input_schema'),
     handler: toolMcpSearch,
     sideEffect: 'readonly',
+    scriptCallable: true,
     planModeAllowed: true,
     toClassifierInput: () => '',
   },
@@ -721,6 +736,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     },
     handler: toolMcpDescribe,
     sideEffect: 'readonly',
+    scriptCallable: true,
     planModeAllowed: true,
     toClassifierInput: () => '',
   },
@@ -740,6 +756,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     },
     handler: toolMcpCall,
     sideEffect: 'mutates-network',
+    scriptCallable: true,
     toClassifierInput: (input) => {
       const i = input as { id?: string; args?: unknown };
       const capability = typeof i?.id === 'string' ? i.id : '<no-id>';
@@ -759,6 +776,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     handler: toolMcpReadResource,
     // FEATURE_247: read against the remote MCP server, no remote mutation.
     sideEffect: 'reads-network',
+    scriptCallable: true,
     // Plan mode permits MCP read-resource: it's a read against the
     // remote server, functionally a query. mcp_call is NOT
     // planModeAllowed because it can invoke arbitrary MCP tools that
@@ -786,6 +804,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     handler: toolMcpGetPrompt,
     // FEATURE_247: read of a server-side prompt definition, no remote mutation.
     sideEffect: 'reads-network',
+    scriptCallable: true,
     // Plan mode permits MCP get-prompt: it's a read of a server-side
     // prompt definition, functionally a query.
     planModeAllowed: true,
@@ -966,6 +985,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.repo_overview.input_schema'),
     handler: toolRepoOverview,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -975,6 +995,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.changed_scope.input_schema'),
     handler: toolChangedScope,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -984,6 +1005,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.changed_diff.input_schema'),
     handler: toolChangedDiff,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1002,6 +1024,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.module_context.input_schema'),
     handler: toolModuleContext,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1029,6 +1052,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.lsp_definition.input_schema'),
     handler: toolLspDefinition,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1038,6 +1062,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.lsp_hover.input_schema'),
     handler: toolLspHover,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1047,6 +1072,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.lsp_references.input_schema'),
     handler: toolLspReferences,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1056,6 +1082,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.lsp_document_symbols.input_schema'),
     handler: toolLspDocumentSymbols,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1065,6 +1092,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.lsp_workspace_symbols.input_schema'),
     handler: toolLspWorkspaceSymbols,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1074,6 +1102,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.lsp_implementation.input_schema'),
     handler: toolLspImplementation,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1092,6 +1121,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.lsp_incoming_calls.input_schema'),
     handler: toolLspIncomingCalls,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1101,6 +1131,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.lsp_outgoing_calls.input_schema'),
     handler: toolLspOutgoingCalls,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1110,6 +1141,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.relationship_scan.input_schema'),
     handler: toolRelationshipScan,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1119,6 +1151,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.symbol_context.input_schema'),
     handler: toolSymbolContext,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1128,6 +1161,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.process_context.input_schema'),
     handler: toolProcessContext,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1137,6 +1171,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     input_schema: toolInputSchema('tool.impact_estimate.input_schema'),
     handler: toolImpactEstimate,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   {
@@ -1149,6 +1184,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     },
     handler: toolCyclicDependencies,
     sideEffect: 'readonly',
+    scriptCallable: true,
     toClassifierInput: () => '',
   },
   // ====================================================================

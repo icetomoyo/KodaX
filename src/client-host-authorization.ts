@@ -177,6 +177,8 @@ export interface RuntimeHostToolDescriptor {
   /** Optional declared return shape, disclosed on demand through mcp_describe. */
   readonly outputSchema?: Readonly<Record<string, unknown>>;
   readonly sideEffect: "none" | "idempotent" | "non_idempotent";
+  /** `false` keeps the tool out of Script cells while the model can still call it directly. Absent means callable. */
+  readonly scriptCallable?: boolean;
 }
 
 export interface RuntimeHostToolInvocation {

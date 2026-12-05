@@ -150,7 +150,7 @@ it.each(['native', 'parallel', 'host', 'selected'] as const)('supports the %s to
           await Promise.race([readsReady, new Promise(resolve => setTimeout(resolve, 2_000))]);
           expect(independentReads).toBe(2);
         }
-        return ['read', 'write', 'tool_call', 'host_extract', 'script_read'].includes(name);
+        return ['read', 'write', 'tool_call', 'host_extract'].includes(name);
       } },
     }, 'Read native.txt using the native tool path.');
     expect(result.success).toBe(true);
@@ -169,7 +169,8 @@ it.each(['native', 'parallel', 'host', 'selected'] as const)('supports the %s to
       expect(records.filter(record => record.type === 'call.settled')).toHaveLength(2);
     } else {
       expect(JSON.stringify(records.filter(record => record.type === 'call.settled'))).toContain('private payload for selection');
-      expect(executed.filter(name => name !== 'script_read')).toEqual(['read']);
+      // The outer script_read is exempt from tool:before; only the inner leaf is gated.
+      expect(executed).toEqual(['read']);
     }
   } finally {
     clearRuntimeModelProviders();

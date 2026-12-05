@@ -6,6 +6,7 @@ import type { KodaXManagedWorkBudget, ToolResultProjection } from '../../types.j
 import type { ToolResult } from '../../tools/types.js';
 import { getRegisteredToolDefinition, getToolDefinition, getBuiltinToolDefinition, isToolMutation } from '../../tools/index.js';
 import { isToolDiscoverable } from '../../tools/tool-search.js';
+import { isToolScriptCallable } from '../../tools/registry.js';
 import { projectModelToolDefinition } from '../../tools/model-tool-definition.js';
 import { shellToolDescription } from '../../tools/tool-definitions.js';
 import { emitActiveExtensionEvent } from '../../extensions/runtime.js';
@@ -58,24 +59,15 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
     clear: () => parentReadCache.clear(),
     size: () => parentReadCache.size(),
   };
-  const registrations = new Map(['read', 'grep', 'glob', 'edit', 'write', 'insert_after_anchor', 'bash', 'changed_scope', 'changed_diff',
-    'repo_overview', 'semantic_lookup', 'cyclic_dependencies', 'relationship_scan', 'module_context',
-    'symbol_context', 'process_context', 'impact_estimate',
-    'lsp_definition', 'lsp_hover', 'lsp_references', 'lsp_document_symbols', 'lsp_workspace_symbols',
-    'lsp_implementation', 'lsp_incoming_calls', 'lsp_outgoing_calls', 'memory_recall',
-    'session_history_search', 'session_history_read', 'kodax_manual', 'web_search', 'web_fetch',
-    'mcp_search', 'mcp_describe', 'mcp_call', 'mcp_read_resource', 'mcp_get_prompt'].flatMap(name => {
+  // A host tool reusing a builtin name is not the builtin the Script contract was qualified for.
+  const registrations = new Map((dispatch.activeToolNames ?? []).flatMap(name => {
     const registration = getRegisteredToolDefinition(name);
-    return registration?.source.kind === 'builtin'
-      && dispatch.activeToolNames?.includes(name) && isToolDiscoverable(name, dispatch.ctx)
+    const shadowsBuiltin = registration?.source.kind !== 'builtin' && getBuiltinToolDefinition(name) !== undefined;
+    return registration && !shadowsBuiltin && isToolScriptCallable(registration) && isToolDiscoverable(name, dispatch.ctx)
       ? [[name, registration] as const] : [];
   }));
-  for (const name of dispatch.activeToolNames ?? []) {
-    const registration = getRegisteredToolDefinition(name);
-    if (registration && !getBuiltinToolDefinition(name) && isToolDiscoverable(name, dispatch.ctx)) registrations.set(name, registration);
-  }
-  const scoped = runScopedToolMap(listRunScopedTools(dispatch.ctx.extensionRuntime).filter(tool =>
-    !getRegisteredToolDefinition(tool.name) && dispatch.activeToolNames?.includes(tool.name) && isToolDiscoverable(tool.name, dispatch.ctx)));
+  const scoped = runScopedToolMap(listRunScopedTools(dispatch.ctx.extensionRuntime).filter(tool => tool.scriptCallable !== false
+    && !getRegisteredToolDefinition(tool.name) && dispatch.activeToolNames?.includes(tool.name) && isToolDiscoverable(tool.name, dispatch.ctx)));
   const tools = [...registrations].map(([name, registration]) => {
     const tool = projectModelToolDefinition(getToolDefinition(name)!, registration.source);
     if (name !== 'bash') return tool;

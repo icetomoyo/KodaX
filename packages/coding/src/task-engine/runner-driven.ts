@@ -26,7 +26,7 @@ import { resolveWorkMode, assertWorkModeAvailable } from '../work-mode.js';
 import { runInSessionScope } from '../run-scoped-config.js';
 import { createScriptPilot } from '../agent-runtime/script/pilot.js';
 import { withScriptCells, createScriptReceiptReader } from '../agent-runtime/script/run.js';
-import { SCRIPT_MODEL_LIMITS, SCRIPT_TOOL_NAME, withScriptModelTool, projectScriptModelTools, canReadWithModelTools, closeScriptModelSession } from '../agent-runtime/script/model.js';
+import { SCRIPT_MODEL_LIMITS, SCRIPT_MODEL_TOOL_NAMES, SCRIPT_TOOL_NAME, withScriptModelTool, projectScriptModelTools, canReadWithModelTools, closeScriptModelSession } from '../agent-runtime/script/model.js';
 import {
   Runner,
   ContextCapacityError,
@@ -2472,7 +2472,8 @@ async function runManagedTaskViaRunnerInner(
     // with that string as the synthesized tool_result content.
     beforeTool: async (call) => {
       if (skillLoadBatch && !isSkillToolCall(call)) return SKILL_ACTION_DEFERRED;
-      if (scriptMode && call.name === SCRIPT_TOOL_NAME) return true;
+      // Each leaf inside a cell passes tool:before itself; gating the entry too would ask twice.
+      if (scriptMode && SCRIPT_MODEL_TOOL_NAMES.includes(call.name)) return true;
       // Like direct-engine dispatch, the bridge gates its concrete target; gating the
       // wrapper too would ask twice for one operation.
       if (call.name === TOOL_CALL_NAME || call.name === TOOL_DESCRIBE_NAME) return true;

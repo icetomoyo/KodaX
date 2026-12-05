@@ -23,8 +23,10 @@ afterAll(() => shutdownDefaultLspService());
 
 it('keeps internal work-surface metadata out of every public model-tool definition export', () => {
   for (const tool of [...KODAX_TOOLS, ...listToolDefinitions()]) {
-    expect(tool).not.toHaveProperty('workSurface');
-    expect(getBuiltinToolDefinition(tool.name)).not.toHaveProperty('workSurface');
+    for (const key of ['workSurface', 'scriptCallable']) {
+      expect(tool).not.toHaveProperty(key);
+      expect(getBuiltinToolDefinition(tool.name)).not.toHaveProperty(key);
+    }
   }
 });
 
@@ -61,7 +63,7 @@ it('keeps Coding wire contracts unchanged and removes only the 18 specialist ent
   expect(baseline.filter(tool => specialized.includes(tool.name))).toHaveLength(18);
   const agent = await menu({ ...semanticSurface, workMode: 'agent' });
   expect(agent).toEqual(baseline.filter(tool => !specialized.includes(tool.name)));
-  expect(agent.some(tool => 'workSurface' in tool)).toBe(false);
+  expect(agent.some(tool => 'workSurface' in tool || 'scriptCallable' in tool)).toBe(false);
   expect(agent.map(tool => tool.name)).toEqual(expect.arrayContaining([
     'read', 'write', 'edit', 'bash', 'grep', 'glob', 'undo', 'insert_after_anchor',
     'ask_user_question', 'exit_plan_mode', 'todo_create', 'todo_update', 'todo_list',

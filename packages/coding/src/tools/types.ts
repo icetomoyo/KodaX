@@ -148,6 +148,13 @@ export interface LocalToolDefinition extends KodaXToolDefinition {
   workSurface?: 'coding';
 
   /**
+   * Whether a Script cell may call this tool; never a model schema field.
+   * Builtins are admitted only when they set `true`. Any other tool is admitted
+   * unless it sets `false`, which keeps it callable only at the top level.
+   */
+  scriptCallable?: boolean;
+
+  /**
    * v0.7.42 — Required declarative side-effect class. See
    * {@link ToolSideEffect} for category definitions and rationale. Plan
    * mode and SDK embedders' permission brokers consume this; failure to

@@ -26,6 +26,7 @@ it('observes a yielded Script cell, rereads its cursor and shares bounded data o
   let firstWait = '';
   let newRun = false;
   let learningRequests = 0;
+  const gated: string[] = [];
   vi.stubEnv('KODAX_SCRIPT_LIFECYCLE_KEY', 'offline');
   vi.stubEnv('KODAX_HOME', root);
   class Fixture extends KodaXBaseProvider {
@@ -84,7 +85,7 @@ it('observes a yielded Script cell, rereads its cursor and shares bounded data o
   registerModelProvider('script-lifecycle-offline', () => new Fixture());
   const options = { provider: 'script-lifecycle-offline', workMode: 'script' as const, agentMode: 'ama' as const,
     reasoningMode: 'off' as const, lsp: false, extensionRuntime, session: { id: 'lifecycle-session', storage },
-    context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off' as const }, events: { beforeToolExecute: async () => true,
+    context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off' as const }, events: { beforeToolExecute: async (name: string) => { gated.push(name); return true; },
       onProviderRecovery: () => { release(); throw new Error('Unexpected fixture provider recovery'); } } };
   try {
     expect((await runManagedTask(options, 'Observe the long task and retain its data within this Run.')).success).toBe(true);
@@ -93,6 +94,8 @@ it('observes a yielded Script cell, rereads its cursor and shares bounded data o
     const records = (await storage.load('lifecycle-session'))?.extensionRecords ?? [];
     expect(records.filter(record => record.type === 'cell.settled')).toHaveLength(2);
     expect(records.filter(record => record.type === 'cell.output')).toHaveLength(2);
+    // Outer script_exec and script_wait skip tool:before; the inner leaf is gated.
+    expect(gated).toEqual(['host_delay']);
     newRun = true; requests = 0;
     expect((await runManagedTask(options, 'Check that the new Run has fresh temporary storage.')).success).toBe(true);
     expect(requests).toBe(2);

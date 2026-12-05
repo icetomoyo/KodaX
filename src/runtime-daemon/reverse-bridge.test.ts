@@ -707,6 +707,23 @@ describe('runtime daemon reverse bridge', () => {
       .resolves.toBeUndefined();
     bridge.close();  });
 
+  it('threads scriptCallable from a host tool descriptor onto its run-scoped definition', () => {
+    const bridge = createRuntimeDaemonReverseBridge(() => {});
+    const tool = (name: string, scriptCallable?: boolean) => ({ name, description: 'Host probe', inputSchema: { type: 'object' },
+      sideEffect: 'none' as const, ...(scriptCallable === undefined ? {} : { scriptCallable }) });
+    expect(() => bridge.registerHostTools({ leaseId: 'bad-flag',
+      tools: [{ ...tool('space_bad'), scriptCallable: 'no' as unknown as boolean }] })).toThrow(/scriptCallable/);
+    bridge.registerHostTools({ leaseId: 'flagged', tools: [tool('space_default'), tool('space_cell', true), tool('space_direct', false)] });
+    const definitions = bridge.createHostToolRuntime({ leaseId: 'flagged', sessionId: 's', runId: 'r' }).listRunTools?.('mcp') ?? [];
+    expect(definitions.map(({ name, scriptCallable }) => ({ name, scriptCallable }))).toEqual([
+      { name: 'space_default', scriptCallable: undefined },
+      { name: 'space_cell', scriptCallable: true },
+      { name: 'space_direct', scriptCallable: false },
+    ]);
+    expect(definitions[0]).not.toHaveProperty('scriptCallable');
+    bridge.close();
+  });
+
   it('advertises a content-stable host capability catalog line', async () => {
     const bridge = createRuntimeDaemonReverseBridge(() => {});
     const register = () => bridge.registerHostTools({
