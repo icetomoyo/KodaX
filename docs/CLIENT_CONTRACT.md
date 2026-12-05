@@ -292,6 +292,20 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
 - **冷重启与角色矩阵**：Host 重启时保留 `paused` / `handoff` 的 generation checkpoint，不标记为 `interrupted`，并自动重新水合待答 `handoff` interaction。`localAttachments` 仅限 `local`（`owner`）连接；远程 `user` 经 `blob.*` 传 `attachments`（`BlobAttachment`）；`service` 角色可调用 `run.pause`/`run.resume`，但仍被拒绝调用 `interaction.respond`。
 - **挂起态取消**：`run.stop` / `session.cancel` 立即清除挂起态与待答 `handoff` interaction，正常结算终态。
 
+### 会话只读根与临时会话可见性（FEATURE_327，ADR-099，协议 revision 3）
+
+- **会话级 `readOnlyRoots`（`session.settings.get` / `session.settings.update`）**：
+  - 与 `writableRoots` 对称，仅限 `local`（本机 `owner`）连接读写，远程 `user` / `service` 不可见且不可设置；不写入全局 `config.json`，也不从 profile 默认继承。
+  - 上限 16 条，每条必须为已存在的绝对目录路径（最长 4096 字符），拒绝文件系统根、用户家目录或其祖先、`KODAX_HOME` 根、KodaX 受保护/凭据目录及 native text state；允许 `<KODAX_HOME>` 内开放子目录（如 `wikis/<id>`、`wikis/<id>/raw`）以及 `workspaceRoot` 内子目录（如 `<project>/.agent/wiki`）。
+  - **跨字段冲突校验**：`session.settings.update` 合并 `writableRoots`、`readOnlyRoots` 与会话 `workspaceRoot` 后检查，若任意 `writableRoot` 等于或位于某 `readOnlyRoot` 内，或任意 `readOnlyRoot` 等于或包含 `workspaceRoot`，立即返回 `invalid_params`（满足 Windows 沙箱 `acl.rs` 约束）；反向嵌套（`readOnlyRoot` 严格位于 `workspaceRoot` 或 `writableRoot` 内）允许通过。Run 启动时 `usableReadOnlyRoots` 自动过滤已失效、变为受保护或产生冲突的条目。
+  - **文本写入与 Shell 沙箱边界**：
+    - `write`、`edit`、`undo` 对落入 `readOnlyRoots` 的目标（同时检查词法路径与 symlink 解析后的规范路径，解析失败按 fail-closed 拒绝）在**所有权限模式（含 `full-access`）**下硬拒绝（`text_mutation_policy_denied` / `session_read_only_root`），不可由审批或 `full-access` 绕过；`read`、`glob`、`grep` 不受影响。
+    - `plan`、`accept-edits`、`auto` 模式下，`bash`（含 Skill 动态上下文）通过 POSIX/Windows OS 沙箱 `denyWrite` 拦截对 `readOnlyRoots` 的写入（Auto 模式将命中 `readOnlyRoots` 的写操作保留在沙箱内由内核拦截，不升级为无沙箱执行）；在 Windows 沙箱中，位于 `workspaceRoot`/`USERPROFILE`/`KODAX_HOME` 之外的 `readOnlyRoots` 同步加入 `allowRead`（不进 `allowWrite`）以保证只读可读。
+    - **`full-access` `bash` 边界**：`full-access` 下 `bash` 保持现有直连宿主机语义，不强制启用 OS 沙箱，也不附加脆弱的 shell 字符串启发式拦截。
+- **临时会话可见性（`session.list` / `host.view`）**：
+  - `session.list` 新增可选参数 `includeTemporary?: boolean`（默认 `false`，与 `includeArchived` 对称）。缺省或为 `false` 时，`session.list`、`host.view`（`observeHost`）及跨会话同行列表均隐藏 `temporary: true` 会话；显式传 `includeTemporary: true` 可列出存活的临时会话。
+  - 按 `sessionId` 的直接操作（`session.get`、`view.subscribe`、`run.stop`、`session.settings.update` 等）不受默认隐藏影响。
+
 ## 身份、状态与事实权威
 
 普通提问由 Host 默认无限等待，允许用户明确跳过，不设置 `required` 作答约束。

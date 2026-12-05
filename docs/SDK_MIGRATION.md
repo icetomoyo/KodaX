@@ -17,7 +17,7 @@ Markdown Agent / SDK profile 的行为指令通过 `agentProfile.instructions` �
 `systemPromptOverride` 在根运行上的语义见[统一提示词链路](#统一提示词链路随-v0797-beta12-发布)。
 `sa` 和 `amaw` 都是已弃用的输入，见 [SA 模式退役](#sa-模式退役随-v0797-beta12-发布)。
 进程内入口不传 `events.beforeToolExecute` 时只运行只读工具，见[工具调用默认只读](#工具调用默认只读未发布)。
-直接调用 Host 协议的客户端从 v1 换到 v2 时见[协议 v2：v1 方法对照](#协议-v2v1-方法对照未发布)；要让 Agent 只归自己应用所有的见[自己的 Host](#自己的-host未发布)。
+直接调用 Host 协议的客户端从 v1 换到 v2 时见[协议 v2：v1 方法对照](#协议-v2v1-方法对照未发布)；要让 Agent 只归自己应用所有的见[自己的 Host](#自己的-host未发布)；升级到 `v0.8.0` 并使用 `temporary: true` 会话、只读目录挂载或 `<KODAX_HOME>` 开放子目录的嵌入方见[会话只读根、临时会话过滤与 ADR-091 顶层收紧](#会话只读根临时会话过滤与-adr-091-顶层收紧v080未发布)。
 调用 `kodax daemon …` 的脚本见 [`kodax host` 命令与健康状态](#kodax-host-命令与健康状态未发布)；解析其他 CLI 命令输出或检查退出码的脚本见 [CLI 输出、退出码与旧开关](#cli-输出退出码与旧开关未发布)。
 读写学到的 Skill（`runtime.learning`、`client.learning`、Host `learning.*`）的客户端见[自动 Skill 学习删除](#自动-skill-学习删除未发布)。
 
@@ -267,6 +267,14 @@ Markdown Agent / SDK profile 的行为指令通过 `agentProfile.instructions` �
 - 以前 `/runtime` 一导入就加载 Ink 和 React；现在不会。只从 `/runtime` 取用东西的程序不受影响，打包体积会变小。
 
 契约细节见 [客户端契约：自己的 Host](CLIENT_CONTRACT.md#自己的-hostv2未发布)，用法见 [A Host of your own](../public_docs/sdk/host-client.md#a-host-of-your-own)。
+
+## 会话只读根、临时会话过滤与 ADR-091 顶层收紧（v0.8.0，未发布）
+
+面向 v2 / `v0.8.0` 嵌入方（Space、CLI 与第三方 SDK，对应 `FEATURE_327`、ADR-099 与 ADR-091 修订）：
+
+- **会话级 `readOnlyRoots`**：本机 `owner`（`local` 平面）可在 `session.settings.update` 中设置 `patch.readOnlyRoots`（上限 16 个已存在绝对目录，与 `writableRoots` 对称，不落盘到全局 `config.json`）。若 `writableRoot` 等于或嵌套于 `readOnlyRoot` 内，或 `readOnlyRoot` 等于或包含 `workspaceRoot`，更新会以 `invalid_params` 拒绝（反过来在 `workspaceRoot` 或 `writableRoot` 内打只读洞是被允许的）。文本工具（`write`/`edit`/`undo`，含 symlink）在所有模式（含 `full-access`）硬拒绝写入 `readOnlyRoots`；`plan`/`accept-edits`/`auto` 下的 `bash` 由 OS 沙箱 `denyWrite` 拦截（Windows 上外部 `readOnlyRoots` 同时获得 `allowRead`）；**`full-access` 下 `bash` 仍为直连宿主机执行，不强制套沙箱**。
+- **`session.list` 与 `host.view` 默认隐藏临时会话**：`session.list` 新增 `includeTemporary?: boolean`（默认 `false`）。此前在运行期间可从 `session.list` 或 `observeHost`（`host.view`）看到 `temporary: true` 会话的客户端，如确需列出存活的临时会话需显式传 `includeTemporary: true`；按 `sessionId` 调用 `session.get`、`view.subscribe`、`run.stop`、`session.settings.update` 均不受影响。
+- **ADR-091 顶层状态目录收紧与保留名复用**：KodaX 自身 7 个顶层状态目录（`runtime`、`processes`、`learned`、`integrations`、`sandbox-runtime`、`mcp-tokens`、`mcp-clients`）现在仅匹配相对 `KODAX_HOME` 的首段 `parts[0]`，因此 `<KODAX_HOME>` 开放子目录（如 `wikis/<id>/wiki/runtime/`）不再被误判为受保护状态；通用凭据/敏感路径保护不变。上层应用如需判断 `<KODAX_HOME>` 下路径是否可自动写入，应直接复用 `@kodax-ai/kodax/coding` 导出的 `isAutoWritableAgentHomePath`，无需在应用侧重复维护保留名列表。
 
 ## `kodax host` 命令与健康状态（未发布）
 

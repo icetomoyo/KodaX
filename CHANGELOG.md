@@ -90,6 +90,24 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Session-level read-only roots (`readOnlyRoots`), temporary session list
+  filtering (`includeTemporary`), and ADR-091 top-level state directory
+  tightening (`FEATURE_327`, ADR-099, ADR-091 amended, protocol v2 revision 3):
+  - `session.settings.update` / `session.settings.get` now accept and return
+    `local`-only (`owner`) `readOnlyRoots` (up to 16 existing absolute
+    directories, session-local only, never written to global `config.json`),
+    with cross-field conflict validation against `writableRoots` and
+    `workspaceRoot`. `write`, `edit`, and `undo` (including symlinks) hard-deny
+    targets inside `readOnlyRoots` across all permission modes including
+    `full-access`, while `read`/`glob`/`grep` remain allowed. In `plan`,
+    `accept-edits`, and `auto`, POSIX and Windows shell sandboxes enforce
+    `denyWrite` on `readOnlyRoots` (and grant Windows `allowRead` for external
+    read-only directories); `full-access` keeps its existing direct-host `bash`
+    semantics.
+  - `session.list` adds `includeTemporary?: boolean` (default `false`), hiding
+    live `temporary: true` sessions from `session.list`, `host.view`
+    (`observeHost`), and cross-session peer lists by default while keeping
+    direct per-`sessionId` calls unaffected.
 - Side chat left-pane placement (`FEATURE_324` U18). `/side` now renders
   `SideChatPanel` inside the left main pane on fullscreen terminals (keeping
   TopBar and the right Task Panel fixed, matching `SessionListPane`), displays
@@ -378,6 +396,13 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- ADR-091 protection for KodaX's seven own top-level state directories
+  (`runtime`, `processes`, `learned`, `integrations`, `sandbox-runtime`,
+  `mcp-tokens`, `mcp-clients`) now matches only the first path segment under
+  `KODAX_HOME` (`FEATURE_327`, ADR-091 amended), avoiding false positives on
+  nested user subtrees such as `<KODAX_HOME>/wikis/<id>/wiki/runtime/`. Generic
+  external credential/tool directories and sensitive filenames remain protected
+  at every depth.
 - The REPL transcript has a new look (FEATURE_324):
   - Your message sits on a shaded band with its time at the right; an answer
     has no header line.

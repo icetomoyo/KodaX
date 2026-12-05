@@ -9276,6 +9276,8 @@ like GLM would compact image-heavy Anthropic sessions far too early.
 **Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7. Amended on
 2026-12-01: Full Access writes `extensions/` and `integrations/` directly.
 Amended on 2026-12-03: text tools read credentials only under Full Access.
+Amended on 2026-12-05: KodaX's seven top-level state directory names match only
+the first path segment under `KODAX_HOME` (`FEATURE_327`).
 
 **Context**: Text tool writes to KodaX's own state followed four unrelated
 rules. Edits asked for `config.json` but Auto let its reviewer approve it.
@@ -9340,6 +9342,20 @@ secrets in `mcp-tokens/` and `mcp-clients/`. They now get the treatment
 sandbox, and on Windows each directory gets an owner-only DACL when KodaX
 writes to it and before the first sandboxed command, which also covers
 directories older versions left with their parent's permissions.
+
+**2026-12-05 amendment, top-level state directories (`FEATURE_327`)**: KodaX's
+seven own state directory names (`runtime`, `processes`, `learned`,
+`integrations`, `sandbox-runtime`, `mcp-tokens`, `mcp-clients`) live directly
+under `KODAX_HOME`. Matching them at every depth caused false positives when
+users or embedders stored content under open subtrees such as
+`<KODAX_HOME>/wikis/<id>/wiki/runtime/`. Those seven names now match only
+`parts[0]` relative to `KODAX_HOME` (while keeping existing `runtime/` prefix
+handling for reads). Generic external tool/credential directories (`.ssh`,
+`.aws`, `.azure`, `.gnupg`, `.kube`, `.docker`, `.agents`, `.codex`, `.claude`,
+`.gemini`, `.direnv`, `.terraform.d`, `.password-store`) and sensitive filenames
+(`config.json`, `auth.json*`, `.env*`, `credentials*`, etc.) remain matched at
+every depth. Tier 1 hard refusals (`agentHomeWriteRefusal`) and credential read
+boundaries (`isAgentHomeCredentialPath`) are unchanged.
 
 **Rejected alternatives**:
 
@@ -9954,4 +9970,89 @@ virtual displays, and browser drivers belong outside `@kodax-ai/kodax`.
 - **Cross-process `host_tool` multimodal/Blob returns in this round.** Confirmed
   unneeded for current in-process `createKodaXHost({ extensions })` embedders;
   deferred until remote daemon tool leases require it.
+
+## ADR-099: Session Read-Only Roots and Default Hiding of Temporary Sessions
+
+**Status**: Accepted (2026-12-05), `FEATURE_327` (protocol v2 revision 3,
+additive).
+
+**Context**: KodaX already supported widening writes outside the project via
+session `writableRoots`, but had no mechanical way to lock a directory read-only
+— especially when carving a read-only subtree inside `workspaceRoot` (e.g.
+`<project>/.agent/wiki/`) or inside a `writableRoot` (e.g. `<wiki>/raw/`), or
+granting Windows sandboxed `bash` read-only access to a directory outside
+`workspaceRoot`, `USERPROFILE`, and `KODAX_HOME`. Separately, background
+`temporary: true` sessions flickered in `session.list` and `host.view`
+(`observeHost`) while alive. At the same time, application-specific knowledge
+base / Wiki protocols belong in upper-layer apps (such as Space), not in
+`@kodax-ai/kodax` Core.
+
+**Decision**:
+
+- **Session-level `readOnlyRoots` (`local`-only, symmetric to `writableRoots`)**:
+  - `session.settings.update` / `session.settings.get` accept and return
+    `readOnlyRoots` on the `local` (`owner`) plane only (at most 16 existing
+    absolute directories, max 4096 characters each, deduplicated and
+    normalized). Like `writableRoots`, `readOnlyRoots` is session-local only: it
+    is never written to global `config.json` or inherited from profile defaults.
+  - Protected-location validation mirrors `writableRoots` (rejecting filesystem
+    root, user home or ancestors, `KODAX_HOME` root, protected/credential KodaX
+    state, and native text state; open subtrees under `KODAX_HOME` such as
+    `wikis/<id>` or `wikis/<id>/raw` and subdirectories of `workspaceRoot`
+    qualify).
+  - **Cross-field conflict validation**: on `session.settings.update`, after
+    merging `next.writableRoots`, `next.readOnlyRoots`, and the session's
+    `workspaceRoot`, KodaX rejects with `invalid_params` if any `writableRoot`
+    equals or lies inside a `readOnlyRoot`, or if any `readOnlyRoot` equals or
+    contains `workspaceRoot` (satisfying Windows `acl.rs`, which cannot grant
+    write inside a denied ancestor). Carving a `readOnlyRoot` strictly inside
+    `workspaceRoot` or a `writableRoot` is allowed. At Run start,
+    `usableReadOnlyRoots` filters entries that were deleted, became protected,
+    or now conflict.
+  - **Text-mutation hard-deny in all modes**: `assertTrustedTextMutationPolicy`
+    (via `sessionReadOnlyRootRefusal`), `createTrustedTextMutationHost`, and
+    runtime permission / Auto guardrails check both lexical and canonical
+    (symlink-resolved) spellings and hard-deny `write`/`edit`/`undo` targeting
+    any `readOnlyRoot` in **every** permission mode including `full-access`
+    (`code: 'text_mutation_policy_denied'`, `matchedRule: 'session_read_only_root'`),
+    failing closed if an active root or target cannot be resolved. `read`,
+    `glob`, and `grep` remain unaffected.
+  - **Shell sandbox integration (`plan`, `accept-edits`, `auto`)**:
+    `createAsrtShellSandbox` (including skill dynamic context) adds
+    `readOnlyRoots` to `filesystem.denyWrite` (directly in POSIX ASRT; filtered
+    by `boundedWindowsWorkspaceDenies` to entries overlapping `allowWrite` on
+    Windows). Auto-mode sandbox containment (`workspaceSandboxCanContainReview`)
+    keeps mutations targeting `readOnlyRoots` inside the sandbox so the OS
+    kernel blocks them instead of escalating to unsandboxed host execution. On
+    Windows, existing non-protected `readOnlyRoots` are also added to
+    `allowRead` (never `allowWrite`) so directories outside `workspaceRoot`,
+    `USERPROFILE`, and `KODAX_HOME` remain readable by `bash`.
+  - **`full-access` `bash` boundary**: `full-access` keeps its existing
+    direct-host `bash` semantics without forcing an OS sandbox or adding brittle
+    shell-command string heuristics; text-mutation tools still hard-deny
+    `readOnlyRoots` under `full-access`.
+- **Default hiding of `temporary: true` sessions (`includeTemporary`)**:
+  - `session.list` (and `RuntimeSessionFilter` / `runtime.sessions.list`) adds
+    `includeTemporary?: boolean` defaulting to `false`, symmetric to
+    `includeArchived`.
+  - `host.view` (`readHostDocument`) inherits this default automatically, and
+    cross-session peer listing (`sessions` tool) also excludes `temporary: true`
+    sessions. Direct per-session operations by `sessionId` (`session.get`,
+    `view.subscribe`, `run.stop`, `session.settings.update`) and explicit
+    `session.list({ includeTemporary: true })` continue to work normally.
+- **ADR-091 top-level tightening**: see the 2026-12-05 amendment in ADR-091.
+
+**Rejected alternatives & explicit non-goals**:
+
+- **Adding Wiki business logic to `@kodax-ai/kodax` Core.** `.wiki/` manifest
+  and policy schemas, snapshots/undo, lint, prompt assembly, `wiki_*` tools,
+  built-in `wiki` skills, and `wiki.*` RPCs stay in upper-layer applications.
+- **Windows `denyRead` enforcement.** Not implemented due to platform sandbox
+  constraints; existing read-boundary guarantees remain unchanged.
+- **Forcing OS sandbox or adding shell-text heuristics in `full-access`.**
+  Contradicts `full-access` direct-host expectations and creates brittle false
+  positives/negatives; the boundary is documented explicitly instead.
+- **Persisting `readOnlyRoots` in global `config.json`.** Read-only mounts are
+  per-session host paths and stay strictly session-local on the `local` plane.
+
 

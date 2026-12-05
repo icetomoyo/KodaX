@@ -216,7 +216,7 @@ const { session } = await host.call('session.create', {
 ```
 
 - `project` 是 Host 工作区里的路径。本地 owner 改用 `projectRoot`。
-- `session.list` 用 `limit` 和 `cursor` 分页，按 `project`、`tag`、`surface` 和 `includeArchived` 过滤。`session.get` 读取一个 Session。
+- `session.list` 用 `limit` 和 `cursor` 分页，按 `project`、`tag`、`surface`、`includeArchived` 和 `includeTemporary` 过滤。`temporary: true` 会话在 `session.list` 和 `host.observeHost` 中默认隐藏；传入 `includeTemporary: true` 可列出存活的临时会话。`session.get` 读取一个 Session（按 id 访问不受隐藏影响）。
 - `session.archive`、`session.unarchive` 和 `session.delete` 各自指定一个状态，所以重复发送不会改变什么。
 
 ### 跟随 Session 视图
@@ -367,6 +367,7 @@ await host.call('session.settings.update', {
 - 被锁定的设置会以 `forbidden`（reason 为 `locked`）拒绝。
 - `provider.list` 和 `provider.reasoning.efforts` 用来填充模型和推理强度的选择器。
 - `patch.shellExecution` 只有 `owner` 能发，设置这个 Session 的命令用什么 shell 和环境，和[进程内](in-process.zh-CN.md#shell-执行)的 `context.shellExecution` 一样。`environment.inherit: 'none'` 只给命令留下操作系统需要的变量，`denyPatterns` 按名字去掉变量，比如你的应用放在环境里的密钥。
+- `patch.writableRoots` 和 `patch.readOnlyRoots` 同样只限 `owner` 设置，各最多 16 个已存在的绝对目录（仅会话级生效，不写入 `config.json`）。`readOnlyRoots` 允许在项目目录或 `writableRoots` 内打只读洞，但不能等于或包含项目根或任意 `writableRoot`（否则报 `invalid_params`）。`write`/`edit`/`undo`（含符号链接）在所有权限模式（含 `full-access`）下均硬拒绝写入 `readOnlyRoots`；`plan`/`accept-edits`/`auto` 模式下 Shell 沙箱通过 `denyWrite` 拦截写入（Windows 上同时为外部只读目录补充 `allowRead`），而 `full-access` 保持直连宿主机 `bash` 执行。
 
 ## 对话的更多能力
 

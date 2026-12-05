@@ -284,8 +284,10 @@ const { session } = await host.call('session.create', {
 ```
 
 - `project` is a path inside the Host's workspace. The local owner uses `projectRoot` instead.
-- `session.list` pages with `limit` and `cursor`, and filters by `project`, `tag`, `surface` and
-  `includeArchived`. `session.get` reads one Session.
+- `session.list` pages with `limit` and `cursor`, and filters by `project`, `tag`, `surface`,
+  `includeArchived` and `includeTemporary`. `temporary: true` Sessions are hidden by default in both
+  `session.list` and `host.observeHost`; pass `includeTemporary: true` to list live temporary
+  Sessions. `session.get` reads one Session (including by id when hidden).
 - `session.archive`, `session.unarchive` and `session.delete` each name a state, so sending one
   again changes nothing.
 
@@ -520,6 +522,13 @@ await host.call('session.settings.update', {
   commands get, as `context.shellExecution` does [in process](in-process.md#shell-execution).
   `environment.inherit: 'none'` gives commands only what the OS needs, and `denyPatterns` removes
   variables by name, such as keys your app keeps in its environment.
+- `patch.writableRoots` and `patch.readOnlyRoots` are also `owner`-only session-local lists of up to
+  16 existing absolute directories (never saved to `config.json`). A `readOnlyRoot` may sit inside
+  the project or a `writableRoot`, but may not equal or contain the project root or any
+  `writableRoot` (`invalid_params`). Text writes (`write`, `edit`, `undo`, including symlinks) are
+  refused inside `readOnlyRoots` in every permission mode including `full-access`; in `plan`,
+  `accept-edits` and `auto`, the shell sandbox enforces `denyWrite` (and grants Windows `allowRead`
+  for external read-only roots), while `full-access` keeps direct-host `bash` execution.
 
 ## More of a conversation
 
