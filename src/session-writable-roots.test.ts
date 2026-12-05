@@ -10,6 +10,7 @@ import {
   normalizeReadOnlyRoots,
   normalizeWritableRoots,
   usableReadOnlyRoots,
+  usableSessionRoots,
   usableWritableRoots,
 } from './session-writable-roots.js';
 
@@ -221,4 +222,30 @@ it('drops removed, protected, or now-conflicting readOnlyRoots at Run start', ()
     { workspaceRoot, writableRoots: [writable, writableInsideConflict] },
   )).toEqual([validInWs, validInWritable]);
   expect(usableReadOnlyRoots(undefined)).toEqual([]);
+});
+
+it('resolves both usable writableRoots and readOnlyRoots together via usableSessionRoots', () => {
+  const workspaceRoot = dir('combined-ws');
+  const validInWs = dir(path.join('combined-ws', '.agent', 'wiki'));
+  const writable = homeDir('wikis/combined-demo');
+  const validInWritable = homeDir('wikis/combined-demo/raw');
+  const gone = dir('combined-gone');
+  rmSync(gone, { recursive: true });
+  const conflictWithWritable = homeDir('wikis/combined-conflict');
+  const writableInsideConflict = homeDir('wikis/combined-conflict/sub');
+
+  expect(usableSessionRoots(
+    {
+      writableRoots: [writable, writableInsideConflict, gone, agentHome],
+      readOnlyRoots: [validInWs, validInWritable, gone, workspaceRoot, conflictWithWritable],
+    },
+    workspaceRoot,
+  )).toEqual({
+    writableRoots: [writable, writableInsideConflict],
+    readOnlyRoots: [validInWs, validInWritable],
+  });
+  expect(usableSessionRoots({}, workspaceRoot)).toEqual({
+    writableRoots: [],
+    readOnlyRoots: [],
+  });
 });

@@ -169,6 +169,7 @@ import {
   breakerShouldFallback,
   analyzeAutoModeCall,
   assertTrustedTextMutationPolicy,
+  canonicalizeAgentHomePolicyPath,
   sessionReadOnlyRootRefusal,
   isSameFilesystemPath,
   assertWorkModeAvailable,
@@ -489,8 +490,7 @@ import {
   assertSessionRootsCompatible,
   normalizeReadOnlyRoots,
   normalizeWritableRoots,
-  usableReadOnlyRoots,
-  usableWritableRoots,
+  usableSessionRoots,
 } from "./session-writable-roots.js";
 import type {
   RuntimeAgentBindingService,
@@ -5638,14 +5638,10 @@ async function createKodaXRuntimeInternal(
         throw Object.assign(new Error('Skill project must match the Session workspace.'), { code: 'session_not_admitted' });
       }
       const cwd = settings.executionCwd ?? session.runtimeInfo?.executionCwd ?? workspace;
-      const skillWritableRoots = usableWritableRoots(settings.writableRoots);
-      const skillReadOnlyRoots = usableReadOnlyRoots(settings.readOnlyRoots, {
-        workspaceRoot: workspace,
-        writableRoots: skillWritableRoots,
-      });
+      const { readOnlyRoots: skillReadOnlyRoots } = usableSessionRoots(settings, workspace);
       const shellSandbox = createAsrtShellSandbox({
         workspaceRoot: workspace,
-        readOnlyRoots: () => skillReadOnlyRoots,
+        readOnlyRoots: skillReadOnlyRoots,
         shouldSandbox: () => true,
       });
       return {
@@ -6095,12 +6091,9 @@ async function createKodaXRuntimeInternal(
           effective.context?.executionCwd ??
           session.runtimeInfo?.workspaceRoot ??
           session.gitRoot;
-        const actorWritableRoots = usableWritableRoots(settings.writableRoots);
-        record.writableRoots = actorWritableRoots;
-        record.readOnlyRoots = usableReadOnlyRoots(settings.readOnlyRoots, {
-          workspaceRoot: actorWorkspaceRoot,
-          writableRoots: actorWritableRoots,
-        });
+        const actorRoots = usableSessionRoots(settings, actorWorkspaceRoot);
+        record.writableRoots = actorRoots.writableRoots;
+        record.readOnlyRoots = actorRoots.readOnlyRoots;
         record.permissionBroker = 'runtime';
         record.abortController = new AbortController();
         const signal = AbortSignal.any([execution.signal, record.abortController.signal]);
@@ -10355,16 +10348,7 @@ function createRuntimeSessionService(
           sessionId,
           patch,
           undefined,
-          (settings) => {
-            assertSessionSettingsAllowed(sessionData, settings);
-            if (patch.writableRoots !== undefined || patch.readOnlyRoots !== undefined) {
-              assertSessionRootsCompatible({
-                workspaceRoot: sessionData.runtimeInfo?.workspaceRoot ?? sessionData.gitRoot,
-                writableRoots: settings.writableRoots,
-                readOnlyRoots: settings.readOnlyRoots,
-              });
-            }
-          },
+          (settings) => validatePatchedSessionSettings(sessionData, patch, settings),
         )).value;
       });
     },
@@ -10390,16 +10374,7 @@ function createRuntimeSessionService(
             sessionId,
             patch,
             options.expectedRevision,
-            (settings) => {
-              assertSessionSettingsAllowed(sessionData, settings);
-              if (patch.writableRoots !== undefined || patch.readOnlyRoots !== undefined) {
-                assertSessionRootsCompatible({
-                  workspaceRoot: sessionData.runtimeInfo?.workspaceRoot ?? sessionData.gitRoot,
-                  writableRoots: settings.writableRoots,
-                  readOnlyRoots: settings.readOnlyRoots,
-                });
-              }
-            },
+            (settings) => validatePatchedSessionSettings(sessionData, patch, settings),
           ), workModeLocked };
         },
       );
@@ -13756,11 +13731,10 @@ async function createRuntimeRunService(deps: {
       options.context?.executionCwd ??
       admittedSessionContext?.runtimeInfo?.workspaceRoot ??
       admittedSessionContext?.gitRoot;
-    const runWritableRoots = usableWritableRoots(settings.writableRoots);
-    const runReadOnlyRoots = usableReadOnlyRoots(settings.readOnlyRoots, {
-      workspaceRoot: runWorkspaceRoot,
+    const {
       writableRoots: runWritableRoots,
-    });
+      readOnlyRoots: runReadOnlyRoots,
+    } = usableSessionRoots(settings, runWorkspaceRoot);
     const record: RuntimeRunRecord = {
       ...(wake?.ids.some(id => id.startsWith('schedule:')) ? { startedBySchedule: true as const } : {}),
       ...(typedByUser && !recovery ? { typedByUser: true as const } : {}),
@@ -17398,7 +17372,7 @@ function buildRunOptions(input: {
   const runtimeWorkspaceShellSandbox = createAsrtShellSandbox({
     workspaceRoot,
     additionalWorkspaceRoots: () => [...workspaceSandboxRoots.list(), ...writableRoots],
-    readOnlyRoots: () => readOnlyRoots,
+    readOnlyRoots,
     ...(record.trustedProjectExecPolicySnapshotPath === undefined
       ? {}
       : {
@@ -25463,6 +25437,21 @@ function assertSessionSettingsAllowed(
   assertPathWithinRoot(settings.executionCwd, root, "executionCwd");
 }
 
+function validatePatchedSessionSettings(
+  sessionData: RuntimeAdmittedSessionContext,
+  patch: RuntimeSessionSettingsPatch,
+  settings: RuntimeSessionSettings,
+): void {
+  assertSessionSettingsAllowed(sessionData, settings);
+  if (patch.writableRoots !== undefined || patch.readOnlyRoots !== undefined) {
+    assertSessionRootsCompatible({
+      workspaceRoot: sessionData.runtimeInfo?.workspaceRoot ?? sessionData.gitRoot,
+      writableRoots: settings.writableRoots,
+      readOnlyRoots: settings.readOnlyRoots,
+    });
+  }
+}
+
 function assertPathWithinRoot(
   candidate: string,
   root: string,
@@ -28465,6 +28454,12 @@ function workspaceSandboxCanContainReview(
   // Keeping mutations that target read-only roots inside the sandbox lets the
   // OS kernel mechanically block them instead of escalating to unsandboxed
   // host execution.
+  const spellings = (candidate: string, baseDir?: string): readonly string[] => {
+    const lexical = baseDir === undefined ? path.resolve(candidate) : path.resolve(baseDir, candidate);
+    const canonical = canonicalizeAgentHomePolicyPath(candidate, baseDir);
+    return canonical === undefined || canonical === lexical ? [lexical] : [lexical, canonical];
+  };
+  const rootSpellings = [...writableRoots, ...readOnlyRoots].flatMap(root => spellings(root));
   const contained = (target: AutoModePermissionTarget): boolean => {
     if (target.boundary === "workspace" || target.boundary === "system-temp") {
       return true;
@@ -28472,9 +28467,10 @@ function workspaceSandboxCanContainReview(
     if (target.boundary !== "outside-workspace" && target.boundary !== "agent-home") {
       return false;
     }
-    const resolved = path.resolve(executionCwd, target.path);
-    return writableRoots.some(root => isPathInsideDirectory(resolved, root))
-      || readOnlyRoots.some(root => isPathInsideDirectory(resolved, root));
+    const targetSpellings = spellings(target.path, executionCwd);
+    return targetSpellings.some(candidate =>
+      rootSpellings.some(root => isPathInsideDirectory(candidate, root)),
+    );
   };
   return review.operations.every((operation) => {
     if (operation.options?.whatIf === true) return true;

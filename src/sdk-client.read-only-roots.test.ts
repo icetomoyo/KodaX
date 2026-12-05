@@ -406,10 +406,7 @@ it.each(['plan', 'accept-edits', 'auto'] as const)(
       });
       const sessionSandbox = capturedInputs.find((entry) => entry.workspaceRoot === projectRoot);
       expect(sessionSandbox).toBeDefined();
-      const passedReadOnly = typeof sessionSandbox?.readOnlyRoots === 'function'
-        ? sessionSandbox.readOnlyRoots()
-        : sessionSandbox?.readOnlyRoots;
-      expect(passedReadOnly).toEqual(expect.arrayContaining([wikiDir, externalRawDir, externalRefDir]));
+      expect(sessionSandbox?.readOnlyRoots).toEqual(expect.arrayContaining([wikiDir, externalRawDir, externalRefDir]));
       expect(sessionSandbox?.additionalWorkspaceRoots?.()).toContain(externalWikiRoot);
 
       // Mutations targeting readOnlyRoots stay inside the sandbox instead of escalating to host

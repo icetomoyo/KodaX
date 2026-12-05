@@ -319,7 +319,7 @@ export interface CreateAsrtShellSandboxInput {
   /** Exact Runtime-owned linked-worktree roots that share this workspace policy. */
   readonly additionalWorkspaceRoots?: () => readonly string[];
   /** Directories mounted read-only for this Session (denyWrite; readable on Windows). */
-  readonly readOnlyRoots?: readonly string[] | (() => readonly string[]);
+  readonly readOnlyRoots?: readonly string[];
   /** Existing trusted project Exec Policy from the Run admission snapshot. */
   readonly trustedProjectExecPolicyPath?: string;
   readonly shouldSandbox: (
@@ -6243,9 +6243,7 @@ export function createAsrtShellSandbox(
           ? ['/d', '/s', '/c', shellInput.command]
           : ['-c', shellInput.command]);
       const commandEnvironment = normalizedSandboxEnvironment(shellInput.env);
-      const readOnlyRoots = typeof input.readOnlyRoots === 'function'
-        ? input.readOnlyRoots()
-        : input.readOnlyRoots ?? [];
+      const readOnlyRoots = input.readOnlyRoots ?? [];
       const trustedProjectExecPolicyPath = input.trustedProjectExecPolicyPath
         ?? shellInput.trustedProjectExecPolicyPath;
       if (process.platform === 'win32') {

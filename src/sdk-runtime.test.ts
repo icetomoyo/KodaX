@@ -15901,10 +15901,7 @@ describe("createKodaXRuntime", () => {
         options: { context: { executionCwd: projectRoot, gitRoot: projectRoot } },
       })).runId;
       const selection = factory.mock.calls.find(([input]) => input.workspaceRoot === projectRoot)?.[0];
-      const passedReadOnly = typeof selection?.readOnlyRoots === "function"
-        ? selection.readOnlyRoots()
-        : selection?.readOnlyRoots;
-      expect(passedReadOnly).toEqual(expect.arrayContaining([workspaceWiki, externalRaw, externalRef]));
+      expect(selection?.readOnlyRoots).toEqual(expect.arrayContaining([workspaceWiki, externalRaw, externalRef]));
       expect(selection?.additionalWorkspaceRoots?.()).toContain(externalWiki);
 
       // Writes targeting readOnlyRoots stay inside the OS sandbox so kernel denyWrite blocks them
@@ -15950,6 +15947,94 @@ describe("createKodaXRuntime", () => {
       await runtime.close();
       await fs.rm(externalWiki, { recursive: true, force: true });
       await fs.rm(externalRef, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps tilde-prefixed and symlinked readOnlyRoots targets inside the shell sandbox", async () => {
+    const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
+    const projectRoot = path.join(tempRoot, "ro-roots-alias-project");
+    const fakeHome = await fs.mkdtemp(path.join(process.cwd(), ".ro-fake-home-"));
+    const kodaxHome = path.join(fakeHome, ".kodax");
+    const wikiRoot = path.join(kodaxHome, "wikis", "demo");
+    const wikiRaw = path.join(wikiRoot, "raw");
+    const externalRef = await fs.mkdtemp(path.join(process.cwd(), ".ro-ref-alias-"));
+    const externalLinkRoot = await fs.mkdtemp(path.join(process.cwd(), ".ro-ext-link-"));
+    await fs.mkdir(projectRoot, { recursive: true });
+    await fs.mkdir(wikiRaw, { recursive: true });
+    const symlinkType = process.platform === "win32" ? "junction" : "dir";
+    const workspaceLinkToExternalRef = path.join(projectRoot, "ext-ro-link");
+    const outsideLinkToExternalRef = path.join(externalLinkRoot, "ro-link");
+    await fs.symlink(externalRef, workspaceLinkToExternalRef, symlinkType);
+    await fs.symlink(externalRef, outsideLinkToExternalRef, symlinkType);
+
+    vi.stubEnv("HOME", fakeHome);
+    vi.stubEnv("USERPROFILE", fakeHome);
+    vi.stubEnv("KODAX_HOME", kodaxHome);
+
+    const runtime = await createKodaXRuntime({
+      homeDir: kodaxHome,
+      sessionsDir: path.join(tempRoot, "sessions-alias"),
+      defaultProvider: "mock-provider",
+      sharedDaemonHost: true,
+    });
+    const session = await runtime.sessions.create({ title: "Read-only roots aliases", projectPath: projectRoot });
+    await runtime.sessions.updateSettings(session.id, {
+      permissionMode: "auto",
+      executionCwd: projectRoot,
+      writableRoots: [wikiRoot],
+      readOnlyRoots: [wikiRaw, externalRef],
+    });
+    codingMock.runManagedTask.mockImplementation(() => new Promise<KodaXResult>(() => undefined));
+    const sandboxModule = await import("./sandbox-runtime.js");
+    const factory = vi.spyOn(sandboxModule, "createAsrtShellSandbox").mockReturnValue({ prepare: async () => undefined });
+    let runId: string | undefined;
+    try {
+      runId = (await runtime.runs.start({
+        sessionId: session.id,
+        prompt: "wait",
+        options: { context: { executionCwd: projectRoot, gitRoot: projectRoot } },
+      })).runId;
+      const selection = factory.mock.calls.find(([input]) => input.workspaceRoot === projectRoot)?.[0];
+      expect(selection).toBeDefined();
+
+      // Unexpanded ~ targeting a readOnlyRoot or writableRoot under KODAX_HOME stays in sandbox
+      await expect(selection?.shouldSandbox({
+        id: "bash_tilde_ro",
+        name: "bash",
+        input: { command: "echo hack > ~/.kodax/wikis/demo/raw/a.md" },
+      })).resolves.toBe(true);
+      await expect(selection?.shouldSandbox({
+        id: "bash_tilde_writable",
+        name: "bash",
+        input: { command: "echo ok > ~/.kodax/wikis/demo/note.md" },
+      })).resolves.toBe(true);
+
+      // Symlinks (inside or outside workspace) pointing into a readOnlyRoot stay in sandbox
+      await expect(selection?.shouldSandbox({
+        id: "bash_ws_symlink_ro",
+        name: "bash",
+        input: { command: `echo hack > "${path.join(workspaceLinkToExternalRef, "a.md")}"` },
+      })).resolves.toBe(true);
+      await expect(selection?.shouldSandbox({
+        id: "bash_outside_symlink_ro",
+        name: "bash",
+        input: { command: `echo hack > "${path.join(outsideLinkToExternalRef, "a.md")}"` },
+      })).resolves.toBe(true);
+
+      // Unrelated ~ path outside workspace, writableRoots, and readOnlyRoots still escalates
+      await expect(selection?.shouldSandbox({
+        id: "bash_tilde_unrelated",
+        name: "bash",
+        input: { command: "echo x > ~/unrelated/out.txt" },
+      })).resolves.toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      factory.mockRestore();
+      if (runId !== undefined) await runtime.runs.abort(runId);
+      await runtime.close();
+      await fs.rm(fakeHome, { recursive: true, force: true });
+      await fs.rm(externalRef, { recursive: true, force: true });
+      await fs.rm(externalLinkRoot, { recursive: true, force: true });
     }
   });
 

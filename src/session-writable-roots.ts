@@ -25,6 +25,16 @@ export interface SessionRootConflictOptions {
   readonly readOnlyRoots?: readonly string[];
 }
 
+export interface SessionRootSettings {
+  readonly writableRoots?: readonly string[];
+  readonly readOnlyRoots?: readonly string[];
+}
+
+export interface UsableSessionRoots {
+  readonly writableRoots: string[];
+  readonly readOnlyRoots: string[];
+}
+
 function canonical(target: string): string {
   try {
     return realpathSync.native(target);
@@ -140,4 +150,17 @@ export function usableReadOnlyRoots(
   return (roots ?? []).filter(
     root => sessionRootRefusal(root) === undefined && readOnlyRootConflict(root, options) === undefined,
   );
+}
+
+/** Resolves both stored Session root lists for a Run, dropping removed, protected, or conflicting entries. */
+export function usableSessionRoots(
+  settings: SessionRootSettings,
+  workspaceRoot?: string,
+): UsableSessionRoots {
+  const writableRoots = usableWritableRoots(settings.writableRoots);
+  const readOnlyRoots = usableReadOnlyRoots(settings.readOnlyRoots, {
+    workspaceRoot,
+    writableRoots,
+  });
+  return { writableRoots, readOnlyRoots };
 }

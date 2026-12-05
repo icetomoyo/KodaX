@@ -1816,7 +1816,7 @@ describe.skipIf(process.platform === 'win32')('portable ASRT shell adapter', () 
     const sandbox = createAsrtShellSandbox({
       workspaceRoot: workspace,
       additionalWorkspaceRoots: () => [writableWiki],
-      readOnlyRoots: () => [workspaceWiki, writableRaw, externalRef, workspaceWiki],
+      readOnlyRoots: [workspaceWiki, writableRaw, externalRef, workspaceWiki],
       shouldSandbox: () => true,
     });
     const prepared = await sandbox.prepare({
@@ -1852,30 +1852,6 @@ describe.skipIf(process.platform === 'win32')('portable ASRT shell adapter', () 
     expect(request.config.filesystem.denyRead).not.toContain(canonicalWritableRaw);
     expect(request.config.filesystem.denyRead).not.toContain(canonicalExternalRef);
     await prepared.cleanup({ execution: 'not_started' });
-
-    // Static array readOnlyRoots is accepted symmetrically with the callback form
-    const staticSandbox = createAsrtShellSandbox({
-      workspaceRoot: workspace,
-      readOnlyRoots: [workspaceWiki, externalRef],
-      shouldSandbox: () => true,
-    });
-    const staticPrepared = await staticSandbox.prepare({
-      toolCallId: 'portable-ro-roots-static',
-      toolInput: { command: 'echo ok' },
-      command: 'echo ok',
-      executable: '/bin/sh',
-      args: ['-c', 'echo ok'],
-      cwd: workspace,
-      env: process.env,
-      fallbackToNormalExecution: false,
-    });
-    if (staticPrepared?.stdinPrefix === undefined) throw new Error('expected a portable broker');
-    const staticRequest = JSON.parse(Buffer.from(staticPrepared.stdinPrefix).toString('utf8')) as {
-      readonly config: { readonly filesystem: { readonly denyWrite: readonly string[] } };
-    };
-    expect(staticRequest.config.filesystem.denyWrite).toContain(canonicalWorkspaceWiki);
-    expect(staticRequest.config.filesystem.denyWrite).toContain(canonicalExternalRef);
-    await staticPrepared.cleanup({ execution: 'not_started' });
   });
 });
 
@@ -3006,7 +2982,7 @@ describe.runIf(process.platform === 'win32')('Windows v2 account cutover', () =>
     const sandbox = createAsrtShellSandbox({
       workspaceRoot: workspace,
       additionalWorkspaceRoots: () => [writableWiki],
-      readOnlyRoots: () => [workspaceWiki, writableRaw, externalRef, missingReadOnly, workspaceWiki],
+      readOnlyRoots: [workspaceWiki, writableRaw, externalRef, missingReadOnly, workspaceWiki],
       shouldSandbox: () => true,
     });
     const invocation = await sandbox.prepare({
@@ -3054,33 +3030,6 @@ describe.runIf(process.platform === 'win32')('Windows v2 account cutover', () =>
     // denyRead is never populated on Windows
     expect(request.denyRead).toEqual([]);
     await invocation.cleanup();
-
-    // Static array readOnlyRoots works identically to the callback form
-    const staticSandbox = createAsrtShellSandbox({
-      workspaceRoot: workspace,
-      readOnlyRoots: [workspaceWiki, externalRef],
-      shouldSandbox: () => true,
-    });
-    const staticInvocation = await staticSandbox.prepare({
-      toolCallId: 'windows-ro-roots-static',
-      toolInput: { command: 'node --version' },
-      command: 'node --version',
-      executable: process.execPath,
-      args: ['--version'],
-      cwd: workspace,
-      env: process.env,
-      fallbackToNormalExecution: false,
-    });
-    if (staticInvocation === undefined) throw new Error('expected a Windows v2 invocation');
-    const staticRequestFile = staticInvocation.args.at(-1);
-    if (staticRequestFile === undefined) throw new Error('expected a native request file');
-    const staticRequest = JSON.parse(readFileSync(staticRequestFile, 'utf8')) as {
-      readonly allowRead: readonly string[];
-      readonly denyWrite: readonly string[];
-    };
-    expect(normalize(staticRequest.denyWrite)).toContain(canonicalWorkspaceWiki);
-    expect(normalize(staticRequest.allowRead)).toContain(canonicalExternalRef);
-    await staticInvocation.cleanup();
   });
 
   it('keeps setup-owned profile roots fixed to the published setup generation', async () => {
