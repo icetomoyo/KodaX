@@ -7,6 +7,7 @@ import {
   formatSize,
   formatDiffPreview,
   persistToolOutput,
+  resolveToolOutputDir,
   TOOL_OUTPUT_DIR_ENV,
   trimBufferStartToUtf8Boundary,
   truncateHead,
@@ -135,5 +136,41 @@ describe('truncate helpers', () => {
   it('formats byte sizes', () => {
     expect(formatSize(512)).toBe('512B');
     expect(formatSize(2048)).toBe('2.0KB');
+  });
+
+  it('resolves tool output dir with precedence KODAX_TOOL_OUTPUT_DIR > configHome > global fallback', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-output-dir-precedence-'));
+    tempPaths.push(root);
+    const envDir = path.join(root, 'env-override');
+    const explicitHome = path.join(root, 'explicit-home');
+    const globalHome = path.join(root, 'global-home');
+    setAgentConfigHome(globalHome);
+
+    process.env[TOOL_OUTPUT_DIR_ENV] = envDir;
+    expect(resolveToolOutputDir(explicitHome)).toBe(envDir);
+
+    process.env[TOOL_OUTPUT_DIR_ENV] = '   ';
+    expect(resolveToolOutputDir(explicitHome)).toBe(path.join(explicitHome, 'tool-results'));
+
+    delete process.env[TOOL_OUTPUT_DIR_ENV];
+    expect(resolveToolOutputDir(explicitHome)).toBe(path.join(explicitHome, 'tool-results'));
+    expect(resolveToolOutputDir('   ')).toBe(path.join(globalHome, 'tool-results'));
+    expect(resolveToolOutputDir()).toBe(path.join(globalHome, 'tool-results'));
+  });
+
+  it('persists tool output under ctx.configHome rather than the global agent home', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-persist-config-home-'));
+    tempPaths.push(root);
+    const explicitHome = path.join(root, 'explicit-home');
+    const globalHome = path.join(root, 'global-home');
+    setAgentConfigHome(globalHome);
+
+    const filePath = await persistToolOutput('bash', 'isolated-output', {
+      executionCwd: root,
+      configHome: explicitHome,
+    });
+
+    expect(path.dirname(filePath)).toBe(path.join(explicitHome, 'tool-results'));
+    await expect(fs.readFile(filePath, 'utf-8')).resolves.toBe('isolated-output');
   });
 });

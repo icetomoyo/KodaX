@@ -250,8 +250,16 @@ export function truncateLine(
   };
 }
 
-export function resolveToolOutputDir(): string {
-  return process.env[TOOL_OUTPUT_DIR_ENV] || getAgentConfigPath('tool-results');
+export function resolveToolOutputDir(configHome?: string): string {
+  const envDir = process.env[TOOL_OUTPUT_DIR_ENV]?.trim();
+  if (envDir) {
+    return envDir;
+  }
+  const explicitHome = configHome?.trim();
+  if (explicitHome) {
+    return path.join(explicitHome, 'tool-results');
+  }
+  return getAgentConfigPath('tool-results');
 }
 
 function sanitizePathSegment(value: string): string {
@@ -261,10 +269,10 @@ function sanitizePathSegment(value: string): string {
 export async function persistToolOutput(
   toolName: string,
   content: string,
-  ctx?: Pick<KodaXToolExecutionContext, 'gitRoot' | 'executionCwd'>,
+  ctx?: Pick<KodaXToolExecutionContext, 'gitRoot' | 'executionCwd' | 'configHome'>,
   outputDirectory?: string,
 ): Promise<string> {
-  const outputDir = outputDirectory ?? resolveToolOutputDir();
+  const outputDir = outputDirectory ?? resolveToolOutputDir(ctx?.configHome);
   const scope = sanitizePathSegment(
     path.basename(ctx?.gitRoot ?? ctx?.executionCwd ?? 'session'),
   );

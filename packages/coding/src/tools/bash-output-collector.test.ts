@@ -1,18 +1,35 @@
+import fs from 'node:fs/promises';
 import { readFileSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import os from 'node:os';
+import path, { join } from 'node:path';
+import iconv from 'iconv-lite';
+import { setAgentConfigHome } from '@kodax-ai/agent';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   BASH_CAPTURE_COMPLETE_MARKER,
   BASH_CAPTURE_INCOMPLETE_MARKER,
   appendBashOutputChunk,
   createBashOutputCollector,
+  decodeBashOutputBuffer,
   disposeBashOutputCollector,
   finishBashOutputCollector,
   finishBashOutputRecovery,
+  readBashCaptureArtifact,
   startBashOutputRecovery,
 } from './bash-output-collector.js';
+import { TOOL_OUTPUT_DIR_ENV } from './truncate.js';
 
 describe('Bash output collector', () => {
+  const tempPaths: string[] = [];
+
+  afterEach(async () => {
+    delete process.env[TOOL_OUTPUT_DIR_ENV];
+    setAgentConfigHome(undefined);
+    await Promise.all(
+      tempPaths.splice(0).map((entry) => fs.rm(entry, { recursive: true, force: true })),
+    );
+  });
+
   it('returns an explicit recoverable marker instead of throwing when a spool cannot be read', () => {
     const collector = createBashOutputCollector();
     const missingSpool = join(process.cwd(), `missing-bash-spool-${Date.now()}.output`);
@@ -43,4 +60,152 @@ describe('Bash output collector', () => {
     disposeBashOutputCollector(collector);
     unlinkSync(recoveryPath);
   });
+
+  it('spools recovery files under explicit configHome rather than global agent home', async () => {
+    const root = await fs.mkdtemp(join(os.tmpdir(), 'kodax-bash-collector-home-'));
+    tempPaths.push(root);
+    const explicitHome = join(root, 'explicit-home');
+    const globalHome = join(root, 'global-home');
+    setAgentConfigHome(globalHome);
+
+    const collector = createBashOutputCollector({
+      spoolThresholdBytes: 16,
+      configHome: explicitHome,
+    });
+    appendBashOutputChunk(collector, Buffer.from('0123456789abcdef0123456789'));
+    const recoveryPath = startBashOutputRecovery(collector);
+    expect(finishBashOutputRecovery(collector)).toBe(true);
+    disposeBashOutputCollector(collector);
+
+    expect(path.dirname(recoveryPath)).toBe(join(explicitHome, 'tool-results'));
+    await expect(readBashCaptureArtifact(recoveryPath)).resolves.toEqual({
+      content: '0123456789abcdef0123456789',
+      complete: true,
+    });
+  });
+
+  it('reads sealed capture artifacts with the internal seal stripped while preserving body text', async () => {
+    const root = await fs.mkdtemp(join(os.tmpdir(), 'kodax-bash-read-artifact-'));
+    tempPaths.push(root);
+    const configHome = join(root, 'home');
+
+    const bodyWithLiteralMarker = `line-1\n[${BASH_CAPTURE_COMPLETE_MARKER}]\nline-2\n`;
+    const collector = createBashOutputCollector({ configHome });
+    appendBashOutputChunk(collector, Buffer.from(bodyWithLiteralMarker, 'utf-8'));
+    const artifactPath = startBashOutputRecovery(collector);
+    expect(finishBashOutputRecovery(collector)).toBe(true);
+    disposeBashOutputCollector(collector);
+
+    await expect(readBashCaptureArtifact(artifactPath)).resolves.toEqual({
+      content: bodyWithLiteralMarker,
+      complete: true,
+    });
+
+    const emptyCollector = createBashOutputCollector({ configHome });
+    const emptyPath = startBashOutputRecovery(emptyCollector);
+    expect(finishBashOutputRecovery(emptyCollector)).toBe(true);
+    disposeBashOutputCollector(emptyCollector);
+
+    await expect(readBashCaptureArtifact(emptyPath)).resolves.toEqual({
+      content: '',
+      complete: true,
+    });
+  });
+
+  it('reports complete=false when an artifact is unsealed or truncated', async () => {
+    const root = await fs.mkdtemp(join(os.tmpdir(), 'kodax-bash-unsealed-'));
+    tempPaths.push(root);
+    const configHome = join(root, 'home');
+
+    const collector = createBashOutputCollector({ configHome });
+    appendBashOutputChunk(
+      collector,
+      Buffer.from(`partial\n[${BASH_CAPTURE_COMPLETE_MARKER}]\nstill-streaming`, 'utf-8'),
+    );
+    const artifactPath = startBashOutputRecovery(collector);
+
+    await expect(readBashCaptureArtifact(artifactPath)).resolves.toEqual({
+      content: `partial\n[${BASH_CAPTURE_COMPLETE_MARKER}]\nstill-streaming`,
+      complete: false,
+    });
+
+    disposeBashOutputCollector(collector);
+  });
+
+  it('preserves valid multi-byte UTF-8 characters split across chunk boundaries without fallback', async () => {
+    const root = await fs.mkdtemp(join(os.tmpdir(), 'kodax-bash-utf8-split-'));
+    tempPaths.push(root);
+    const configHome = join(root, 'home');
+    const text = '前缀-你好世界-🚀-后缀\n';
+    const utf8Bytes = Buffer.from(text, 'utf-8');
+
+    const collector = createBashOutputCollector({
+      spoolThresholdBytes: 4,
+      configHome,
+    });
+    // Feed 1 byte at a time so every multi-byte UTF-8 character straddles chunk boundaries.
+    for (let index = 0; index < utf8Bytes.length; index += 1) {
+      appendBashOutputChunk(collector, utf8Bytes.subarray(index, index + 1));
+    }
+    const artifactPath = startBashOutputRecovery(collector);
+    expect(finishBashOutputRecovery(collector)).toBe(true);
+    disposeBashOutputCollector(collector);
+
+    const rawOnDisk = await fs.readFile(artifactPath, 'utf-8');
+    expect(rawOnDisk).toBe(`${text}\n[${BASH_CAPTURE_COMPLETE_MARKER}]\n`);
+    await expect(readBashCaptureArtifact(artifactPath)).resolves.toEqual({
+      content: text,
+      complete: true,
+    });
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'normalizes Windows GBK spooled output to UTF-8 on disk matching inline decoding',
+    async () => {
+      const root = await fs.mkdtemp(join(os.tmpdir(), 'kodax-bash-gbk-spool-'));
+      tempPaths.push(root);
+      const configHome = join(root, 'home');
+
+      // Construct an input > 64KB where:
+      // 1. An ASCII prefix immediately triggers spooling before any GBK bytes arrive,
+      // 2. A 2-byte GBK char sits directly across the 64KB (65536-byte) streaming boundary,
+      // 3. Another GBK char is split across consecutive appendBashOutputChunk calls.
+      const prefix = 'A'.repeat(65_535);
+      const chineseText = '你好世界，Windows GBK 溢出落盘编码一致性测试！\n';
+      const expectedText = `${prefix}${chineseText}`;
+      const gbkBytes = iconv.encode(expectedText, 'gbk');
+
+      // Confirm inline decode baseline matches expectedText.
+      expect(decodeBashOutputBuffer(gbkBytes)).toEqual({
+        text: expectedText,
+        encodingFallback: true,
+      });
+
+      const collector = createBashOutputCollector({
+        spoolThresholdBytes: 1024,
+        configHome,
+      });
+      // Chunk 1: pure ASCII > spoolThresholdBytes (spools before GBK is seen)
+      appendBashOutputChunk(collector, gbkBytes.subarray(0, 4096));
+      // Chunk 2: remaining prefix + first byte of first GBK char (offset 65535..65536)
+      appendBashOutputChunk(collector, gbkBytes.subarray(4096, 65_536));
+      // Chunk 3: second byte of first GBK char + rest of GBK payload
+      appendBashOutputChunk(collector, gbkBytes.subarray(65_536));
+
+      const artifactPath = startBashOutputRecovery(collector);
+      expect(finishBashOutputRecovery(collector)).toBe(true);
+      disposeBashOutputCollector(collector);
+
+      // File on disk must itself be valid UTF-8 (no U+FFFD replacement chars).
+      const onDiskUtf8 = await fs.readFile(artifactPath, 'utf-8');
+      expect(onDiskUtf8).not.toContain('\uFFFD');
+      expect(onDiskUtf8).toBe(`${expectedText}\n[${BASH_CAPTURE_COMPLETE_MARKER}]\n`);
+
+      // Official reader strips seal and returns identical UTF-8 content.
+      await expect(readBashCaptureArtifact(artifactPath)).resolves.toEqual({
+        content: expectedText,
+        complete: true,
+      });
+    },
+  );
 });

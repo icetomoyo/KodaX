@@ -3,7 +3,6 @@ import { createWriteStream, type WriteStream } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter as pathDelimiter, dirname, join as pathJoin } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import iconv from 'iconv-lite';
 import {
   emitKodaXDiagnostic,
   isCurrentProcessWindowsJobContained,
@@ -27,11 +26,13 @@ import {
   BASH_CAPTURE_INCOMPLETE_MARKER,
   appendBashOutputChunk,
   createBashOutputCollector,
+  decodeBashOutputBuffer,
   disposeBashOutputCollector,
   finishBashOutputCollector,
   finishBashOutputRecovery,
   startBashOutputRecovery,
   type BashOutputCollector,
+  type BashOutputDecodeResult,
 } from './bash-output-collector.js';
 import { filterBashOutputBodies } from './output-filters/registry.js';
 import {
@@ -431,32 +432,10 @@ function killChildProcessTreeBestEffort(
     .catch(() => {});
 }
 
-type DecodeResult = {
-  text: string;
-  /** True when Windows UTF-8 decode produced replacement chars and GBK fallback was used. */
-  encodingFallback: boolean;
-};
-
-function decodeCollector(collector: BashOutputCollector): DecodeResult {
+function decodeCollector(collector: BashOutputCollector): BashOutputDecodeResult {
   const buffer = finishBashOutputCollector(collector);
   try {
-    if (buffer.length === 0) {
-      return { text: '', encodingFallback: false };
-    }
-
-    if (process.platform === 'win32') {
-      try {
-        const text = buffer.toString('utf-8');
-        if (!/[\uFFFD]/.test(text)) {
-          return { text, encodingFallback: false };
-        }
-      } catch {
-        // Fall through to GBK decoding on Windows.
-      }
-      return { text: iconv.decode(buffer, 'gbk'), encodingFallback: true };
-    }
-
-    return { text: buffer.toString('utf-8'), encodingFallback: false };
+    return decodeBashOutputBuffer(buffer);
   } finally {
     // The decoded string is the canonical in-memory representation from here;
     // retaining the raw Buffer would double steady-state memory for large output.
@@ -1250,6 +1229,7 @@ async function executePreparedShellCommand(
   const collectorOptions = {
     spoolThresholdBytes: bashOutputPolicy.maxBytes,
     spoolThresholdLines: bashOutputPolicy.maxLines,
+    configHome: ctx.configHome,
   };
   const stdout = createBashOutputCollector(collectorOptions);
   const stderr = createBashOutputCollector(collectorOptions);
@@ -1597,8 +1577,8 @@ async function executePreparedShellCommand(
         const code = result.code;
         markProcessClosed();
         void (async () => {
-        let stdoutDecoded: DecodeResult | undefined;
-        let stderrDecoded: DecodeResult | undefined;
+        let stdoutDecoded: BashOutputDecodeResult | undefined;
+        let stderrDecoded: BashOutputDecodeResult | undefined;
         try {
           if (timer) clearTimeout(timer);
           if (stopReason && stoppedOutputRecovery) {

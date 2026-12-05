@@ -3,15 +3,65 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
+  renameSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import iconv from 'iconv-lite';
 import { resolveToolOutputDir } from './truncate.js';
 
 export const BASH_CAPTURE_SPOOL_THRESHOLD_BYTES = 512 * 1024;
 export const BASH_CAPTURE_INCOMPLETE_MARKER = 'KODAX_CAPTURE_INCOMPLETE';
 export const BASH_CAPTURE_COMPLETE_MARKER = 'KODAX_CAPTURE_COMPLETE';
+
+const BASH_CAPTURE_COMPLETE_SEAL_BYTES = Buffer.from(
+  `\n[${BASH_CAPTURE_COMPLETE_MARKER}]\n`,
+  'utf-8',
+);
+const STREAM_TRANSCODE_CHUNK_BYTES = 64 * 1024;
+
+export interface BashOutputDecodeResult {
+  readonly text: string;
+  /** True when Windows UTF-8 decode produced replacement chars and GBK fallback was used. */
+  readonly encodingFallback: boolean;
+}
+
+export interface BashCaptureArtifactReadResult {
+  readonly content: string;
+  readonly complete: boolean;
+}
+
+export function decodeBashOutputBuffer(buffer: Buffer): BashOutputDecodeResult {
+  if (buffer.length === 0) {
+    return { text: '', encodingFallback: false };
+  }
+
+  if (process.platform === 'win32') {
+    const text = buffer.toString('utf-8');
+    if (!text.includes('\uFFFD')) {
+      return { text, encodingFallback: false };
+    }
+    return { text: iconv.decode(buffer, 'gbk'), encodingFallback: true };
+  }
+
+  return { text: buffer.toString('utf-8'), encodingFallback: false };
+}
+
+export async function readBashCaptureArtifact(
+  artifactPath: string,
+): Promise<BashCaptureArtifactReadResult> {
+  const raw = await readFile(artifactPath);
+  const sealLength = BASH_CAPTURE_COMPLETE_SEAL_BYTES.length;
+  const complete = raw.length >= sealLength
+    && raw.subarray(raw.length - sealLength).equals(BASH_CAPTURE_COMPLETE_SEAL_BYTES);
+  const body = complete ? raw.subarray(0, raw.length - sealLength) : raw;
+  const { text } = decodeBashOutputBuffer(body);
+  return { content: text, complete };
+}
 
 export interface BashOutputCollector {
   chunks: Buffer[];
@@ -20,17 +70,22 @@ export interface BashOutputCollector {
   totalLines: number;
   spoolThresholdBytes: number;
   spoolThresholdLines: number;
+  configHome?: string;
   spoolPath?: string;
   spoolFd?: number;
   spoolDisabled: boolean;
   preserveSpoolOnDispose: boolean;
   closed: boolean;
   finalBuffer?: Buffer;
+  detectWindowsGbkFallback: boolean;
+  detectedInvalidUtf8: boolean;
+  utf8Probe?: StringDecoder;
 }
 
 export interface BashOutputCollectorOptions {
   readonly spoolThresholdBytes?: number;
   readonly spoolThresholdLines?: number;
+  readonly configHome?: string;
 }
 
 export function createBashOutputCollector(
@@ -44,15 +99,18 @@ export function createBashOutputCollector(
     spoolThresholdBytes:
       options.spoolThresholdBytes ?? BASH_CAPTURE_SPOOL_THRESHOLD_BYTES,
     spoolThresholdLines: options.spoolThresholdLines ?? Number.MAX_SAFE_INTEGER,
+    configHome: options.configHome,
     spoolDisabled: false,
     preserveSpoolOnDispose: false,
     closed: false,
+    detectWindowsGbkFallback: process.platform === 'win32',
+    detectedInvalidUtf8: false,
   };
 }
 
-function createSpoolPath(): string {
+function createSpoolPath(configHome?: string): string {
   const suffix = Math.random().toString(36).slice(2, 10);
-  const outputDir = resolveToolOutputDir();
+  const outputDir = resolveToolOutputDir(configHome);
   mkdirSync(outputDir, { recursive: true });
   return join(outputDir, `kodax-bash-${process.pid}-${Date.now()}-${suffix}.txt`);
 }
@@ -71,6 +129,123 @@ function writeBuffer(fd: number, buffer: Buffer): number {
   return offset;
 }
 
+function probeUtf8Chunk(collector: BashOutputCollector, chunk: Buffer): void {
+  if (!collector.detectWindowsGbkFallback || collector.detectedInvalidUtf8 || chunk.length === 0) {
+    return;
+  }
+  const decoder = collector.utf8Probe ?? (collector.utf8Probe = new StringDecoder('utf8'));
+  for (let offset = 0; offset < chunk.length; offset += STREAM_TRANSCODE_CHUNK_BYTES) {
+    const slice = chunk.subarray(offset, Math.min(offset + STREAM_TRANSCODE_CHUNK_BYTES, chunk.length));
+    if (decoder.write(slice).includes('\uFFFD')) {
+      collector.detectedInvalidUtf8 = true;
+      collector.utf8Probe = undefined;
+      return;
+    }
+  }
+}
+
+function finalizeUtf8Probe(collector: BashOutputCollector): boolean {
+  if (!collector.detectWindowsGbkFallback) {
+    return false;
+  }
+  if (!collector.detectedInvalidUtf8 && collector.utf8Probe) {
+    if (collector.utf8Probe.end().includes('\uFFFD')) {
+      collector.detectedInvalidUtf8 = true;
+    }
+    collector.utf8Probe = undefined;
+  }
+  return collector.detectedInvalidUtf8;
+}
+
+function writeAllSync(fd: number, buffer: Buffer): boolean {
+  return writeBuffer(fd, buffer) === buffer.length;
+}
+
+function copyFileSyncBounded(srcPath: string, dstPath: string): boolean {
+  let srcFd: number | undefined;
+  let dstFd: number | undefined;
+  try {
+    srcFd = openSync(srcPath, 'r');
+    dstFd = openSync(dstPath, 'w', 0o600);
+    const chunk = Buffer.allocUnsafe(STREAM_TRANSCODE_CHUNK_BYTES);
+    while (true) {
+      const bytesRead = readSync(srcFd, chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      if (!writeAllSync(dstFd, chunk.subarray(0, bytesRead))) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (srcFd !== undefined) {
+      try { closeSync(srcFd); } catch { /* Best-effort cleanup. */ }
+    }
+    if (dstFd !== undefined) {
+      try { closeSync(dstFd); } catch { /* Best-effort cleanup. */ }
+    }
+  }
+}
+
+function transcodeSpoolGbkToUtf8AndSeal(spoolPath: string): boolean {
+  const suffix = Math.random().toString(36).slice(2, 10);
+  const tmpPath = `${spoolPath}.${suffix}.utf8.tmp`;
+  let srcFd: number | undefined;
+  let dstFd: number | undefined;
+  let tmpCreated = false;
+  try {
+    srcFd = openSync(spoolPath, 'r');
+    dstFd = openSync(tmpPath, 'wx', 0o600);
+    tmpCreated = true;
+
+    const decoder = iconv.getDecoder('gbk');
+    const readBuf = Buffer.allocUnsafe(STREAM_TRANSCODE_CHUNK_BYTES);
+    while (true) {
+      const bytesRead = readSync(srcFd, readBuf, 0, readBuf.length, null);
+      if (bytesRead === 0) break;
+      const decoded = decoder.write(readBuf.subarray(0, bytesRead));
+      if (decoded.length > 0 && !writeAllSync(dstFd, Buffer.from(decoded, 'utf-8'))) {
+        return false;
+      }
+    }
+    const trailing = decoder.end();
+    if (trailing && trailing.length > 0 && !writeAllSync(dstFd, Buffer.from(trailing, 'utf-8'))) {
+      return false;
+    }
+    if (!writeAllSync(dstFd, BASH_CAPTURE_COMPLETE_SEAL_BYTES)) {
+      return false;
+    }
+
+    closeSync(srcFd);
+    srcFd = undefined;
+    closeSync(dstFd);
+    dstFd = undefined;
+
+    try {
+      renameSync(tmpPath, spoolPath);
+      tmpCreated = false;
+      return true;
+    } catch {
+      // On Windows, a concurrent reader polling spoolPath can cause renameSync
+      // to fail transiently. Fall back to bounded overwrite-in-place.
+      return copyFileSyncBounded(tmpPath, spoolPath);
+    }
+  } catch {
+    return false;
+  } finally {
+    if (srcFd !== undefined) {
+      try { closeSync(srcFd); } catch { /* Best-effort cleanup. */ }
+    }
+    if (dstFd !== undefined) {
+      try { closeSync(dstFd); } catch { /* Best-effort cleanup. */ }
+    }
+    if (tmpCreated) {
+      try { unlinkSync(tmpPath); } catch { /* Best-effort cleanup. */ }
+    }
+  }
+}
+
 function closeSpool(collector: BashOutputCollector): void {
   if (collector.spoolFd === undefined) return;
   try {
@@ -85,7 +260,7 @@ function tryStartSpool(collector: BashOutputCollector): void {
   let spoolPath: string | undefined;
   let fd: number | undefined;
   try {
-    spoolPath = createSpoolPath();
+    spoolPath = createSpoolPath(collector.configHome);
     fd = openSync(spoolPath, 'wx', 0o600);
     for (const chunk of collector.chunks) {
       if (writeBuffer(fd, chunk) !== chunk.length) {
@@ -123,6 +298,7 @@ export function appendBashOutputChunk(collector: BashOutputCollector, chunk: Buf
   for (let index = 0; index < copy.length; index += 1) {
     if (copy[index] === 10) collector.totalLines += 1;
   }
+  probeUtf8Chunk(collector, copy);
 
   if (collector.spoolFd !== undefined) {
     const written = writeBuffer(collector.spoolFd, copy);
@@ -159,7 +335,7 @@ export function startBashOutputRecovery(collector: BashOutputCollector): string 
   }
 
   const existingPath = collector.spoolPath;
-  const spoolPath = existingPath ?? createSpoolPath();
+  const spoolPath = existingPath ?? createSpoolPath(collector.configHome);
   const fd = openSync(spoolPath, existingPath ? 'a' : 'wx', 0o600);
   try {
     for (const chunk of collector.chunks) {
@@ -197,9 +373,15 @@ export function finishBashOutputRecovery(collector: BashOutputCollector): boolea
   let complete = false;
   try {
     startBashOutputRecovery(collector);
-    const marker = Buffer.from(`\n[${BASH_CAPTURE_COMPLETE_MARKER}]\n`, 'utf-8');
-    complete = collector.spoolFd !== undefined
-      && writeBuffer(collector.spoolFd, marker) === marker.length;
+    const shouldTranscodeGbk = finalizeUtf8Probe(collector);
+    if (shouldTranscodeGbk && collector.spoolPath) {
+      closeSpool(collector);
+      complete = transcodeSpoolGbkToUtf8AndSeal(collector.spoolPath);
+    } else {
+      complete = collector.spoolFd !== undefined
+        && writeBuffer(collector.spoolFd, BASH_CAPTURE_COMPLETE_SEAL_BYTES)
+          === BASH_CAPTURE_COMPLETE_SEAL_BYTES.length;
+    }
   } catch {
     complete = false;
   }
@@ -207,6 +389,7 @@ export function finishBashOutputRecovery(collector: BashOutputCollector): boolea
   closeSpool(collector);
   collector.chunks = [];
   collector.memoryBytes = 0;
+  collector.utf8Probe = undefined;
   return complete;
 }
 
@@ -224,6 +407,7 @@ export function finishBashOutputCollector(collector: BashOutputCollector): Buffe
   if (collector.finalBuffer) return collector.finalBuffer;
   collector.closed = true;
   closeSpool(collector);
+  collector.utf8Probe = undefined;
 
   let spooled = Buffer.alloc(0);
   if (collector.spoolPath) {
@@ -267,4 +451,5 @@ export function disposeBashOutputCollector(collector: BashOutputCollector): void
   collector.chunks = [];
   collector.memoryBytes = 0;
   collector.finalBuffer = undefined;
+  collector.utf8Probe = undefined;
 }

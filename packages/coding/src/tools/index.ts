@@ -70,6 +70,10 @@ export {
 export { toolInsertAfterAnchor } from './insert-after-anchor.js';
 export { proposeFileChange, type ProposedFileChange } from './proposed-change.js';
 export { toolBash } from './bash.js';
+export {
+  readBashCaptureArtifact,
+  type BashCaptureArtifactReadResult,
+} from './bash-output-collector.js';
 export { toolRunSkillScript } from './skill-script.js';
 export { toolGlob } from './glob.js';
 export { toolGrep } from './grep.js';

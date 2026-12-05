@@ -2,8 +2,10 @@ import { ChildProcess, spawnSync } from 'node:child_process';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import iconv from 'iconv-lite';
 import { cleanupRegisteredManagedChildren, setAgentConfigHome, setKodaXDiagnosticSink, type KodaXDiagnostic } from '@kodax-ai/agent';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readBashCaptureArtifact } from '../index.js';
 import type { KodaXShellSandbox, KodaXToolExecutionContext } from '../types.js';
 import { toolBash } from './bash.js';
 import { toolEdit } from './edit.js';
@@ -1279,6 +1281,75 @@ describe('toolBash', () => {
     await expect(fs.readFile(manifestPath!, 'utf-8')).resolves.toContain('stderr recovery:');
     expect(recordToolResultArtifact).toHaveBeenCalledWith('bash-oversize', manifestPath);
   });
+
+  it('isolates oversized Bash spillover and manifest artifacts under ctx.configHome', async () => {
+    const isolatedHome = path.join(tempDir, 'isolated-host-home');
+    const globalToolResults = path.join(tempDir, 'agent-home', 'tool-results');
+    const expectedDir = path.join(isolatedHome, 'tool-results');
+    const command = 'node -e "process.stdout.write(\'isolated-head\\n\'+\'x\'.repeat(40*1024)+\'\\nisolated-tail\')"';
+
+    const result = await toolBash({ command }, {
+      backups: new Map(),
+      executionCwd: tempDir,
+      configHome: isolatedHome,
+      shellSandbox: passthroughShellSandbox(),
+    });
+
+    expect(result).toContain('KODAX_RESULT_INCOMPLETE');
+    const stdoutPath = parseRecoveryOutputPath(result, 'stdout');
+    const stderrPath = parseRecoveryOutputPath(result, 'stderr');
+    const manifestPath = /Full output saved to: (.+?)\.\]/.exec(result)?.[1];
+    expect(manifestPath).toBeDefined();
+    expect(path.dirname(stdoutPath)).toBe(expectedDir);
+    expect(path.dirname(stderrPath)).toBe(expectedDir);
+    expect(path.dirname(manifestPath!)).toBe(expectedDir);
+    await expect(fs.access(globalToolResults)).rejects.toThrow();
+
+    const parsed = await readBashCaptureArtifact(stdoutPath);
+    expect(parsed.complete).toBe(true);
+    expect(parsed.content).toContain('isolated-head');
+    expect(parsed.content).toContain('isolated-tail');
+    expect(parsed.content).not.toContain('KODAX_CAPTURE_COMPLETE');
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'matches inline Windows GBK decoding when oversized Bash output spills to disk',
+    async () => {
+      const isolatedHome = path.join(tempDir, 'gbk-host-home');
+      const chineseSample = '中文输出测试：编码一致性检查-12345';
+      const inlineGbkHex = iconv.encode(`${chineseSample}\n`, 'gbk').toString('hex');
+      const inlineResult = await toolBash({
+        command: `node -e "process.stdout.write(Buffer.from('${inlineGbkHex}','hex'))"`,
+      }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        configHome: isolatedHome,
+        shellSandbox: passthroughShellSandbox(),
+      });
+      expect(completedCommandBody(inlineResult)).toContain(chineseSample);
+
+      // Emit > 40KB of GBK bytes so stdout spills past the 32KB policy threshold.
+      const gbkLineHex = iconv.encode(`${chineseSample}\n`, 'gbk').toString('hex');
+      const spillResult = await toolBash({
+        command: `node -e "const b=Buffer.from('${gbkLineHex}','hex'); for(let i=0;i<1200;i++) process.stdout.write(b)"`,
+      }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        configHome: isolatedHome,
+        shellSandbox: passthroughShellSandbox(),
+      });
+
+      expect(spillResult).toContain('KODAX_RESULT_INCOMPLETE');
+      const stdoutPath = parseRecoveryOutputPath(spillResult, 'stdout');
+      const rawUtf8OnDisk = await fs.readFile(stdoutPath, 'utf-8');
+      expect(rawUtf8OnDisk).not.toContain('\uFFFD');
+      expect(rawUtf8OnDisk).toContain(chineseSample);
+
+      const artifact = await readBashCaptureArtifact(stdoutPath);
+      expect(artifact.complete).toBe(true);
+      expect(artifact.content).toBe(`${chineseSample}\n`.repeat(1200));
+    },
+  );
 
   it.each(['inline', 'oversized', 'artifact-registration-failed', 'recovery-unavailable'] as const)('preserves completed stdout and stderr when owner cleanup settlement is deferred: %s', async mode => {
     let retryCleanup: (() => Promise<void>) | undefined;

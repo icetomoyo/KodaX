@@ -452,6 +452,7 @@ export {
   toolEdit,
   toolInsertAfterAnchor,
   toolBash,
+  readBashCaptureArtifact,
   toolGlob,
   toolGrep,
   toolUndo,
@@ -502,6 +503,7 @@ export {
 } from './tools/index.js';
 
 export type {
+  BashCaptureArtifactReadResult,
   EditRecoveryDiagnostic,
   EditToolErrorCode,
   GuardedToolResultBatch,
