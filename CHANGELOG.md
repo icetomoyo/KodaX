@@ -90,6 +90,46 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Embedded Host extension contracts, meta-tool Session policies, provider
+  verification, and tool runtime security hardening (`FEATURE_328`,
+  `FEATURE_329`, ADR-100, protocol v2 revision `3 -> 4`):
+  - **Tool runtime hardening & Bash spool parity (`FEATURE_328`)**:
+    - `isBashReadCommandAutoAllowed` now blocks Windows `PATHEXT` current-directory
+      script shadowing, dangerous `GIT_*`/`SSH_ASKPASS` env overrides,
+      `git submodule`, symlinked `.git`/`.git/config`/`.gitmodules`,
+      `config.worktree`, and external-execution keys in `.git/config` /
+      `.gitmodules` (while preserving auto-allow for `git status`/`git diff`/`git log`
+      in clean submodule repositories).
+    - `toolGlob` (and `toolGrep` `glob`) rejects escaping absolute, UNC, home,
+      and `..` patterns before enumeration. Added `KodaXExtensionAPI`
+      `path:read` hook (`{ sessionId?, path, kind: 'file' | 'directory' }`,
+      zero-allocation sync fast-path, `10s` async timeout, fail-closed) enforced
+      before directory expansion and file admission across `glob`, `grep`,
+      `read`, and `ctx.assertReadablePath`.
+    - Bash overflow spillover now normalizes Windows GBK output to UTF-8
+      (matching inline decoding), exports `readBashCaptureArtifact(artifactPath)`
+      from `@kodax-ai/coding` / `@kodax-ai/kodax`, and respects
+      `KODAX_TOOL_OUTPUT_DIR > ctx.configHome > global` in `resolveToolOutputDir`.
+    - Skill discovery, loading, and resource reads now reject symlinks and
+      Windows NTFS junctions resolving outside the Skill root directory.
+  - **Extension `tool:after`, structured metadata, meta-tool policy & `provider.verify` (`FEATURE_329`, protocol rev 4)**:
+    - Added fail-closed `tool:after` extension hook (`30s` timeout + immediate
+      `abortSignal` cancellation, covering both built-in tools and `host_tool`
+      leases with identical `toolCallId` to `tool:before`, rewriting `content`
+      and `isError` before canonical history commit and provider send); added
+      `targetPath` on `tool:before` for `undo`; threaded minimal
+      `StructuredToolResult.metadata` on `bash` (`exitCode`, `interrupted`,
+      `hasStderr`, `outputPath?`) and `web_fetch` (`url`, `statusCode?`).
+    - Extended `session.policy` with narrow-only `mcpServers`, `skills`, and
+      `skillExecution: { dynamicContext?, hooks? }` enforced across MCP/Skill
+      catalogs, `mcp_search` cursor validation, `mcp_describe`/`mcp_call`/`mcp_read_resource`/`mcp_get_prompt`,
+      `skill`, `run_skill_script`, and explicit `/skill:<name>`.
+    - Added zero-persistence `provider.verify` RPC (`HOST_NO_RESEND`,
+      `plane: 'settings'`, `restricted: { leases: 'trusted' }`), made
+      `apiKeyEnv` optional in `provider.custom.upsert`, added `protocol` to
+      `provider.list` and local-only `baseUrl`/`apiKeyEnv` via `localResult`,
+      and added structured `ViewItem.notice.code` (`output_limit`, `rate_limit`,
+      `network`, `provider_declined`, `compaction`).
 - Session-level read-only roots (`readOnlyRoots`), temporary session list
   filtering (`includeTemporary`), and ADR-091 top-level state directory
   tightening (`FEATURE_327`, ADR-099, ADR-091 amended, protocol v2 revision 3):

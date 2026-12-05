@@ -10055,4 +10055,105 @@ base / Wiki protocols belong in upper-layer apps (such as Space), not in
 - **Persisting `readOnlyRoots` in global `config.json`.** Read-only mounts are
   per-session host paths and stay strictly session-local on the `local` plane.
 
+## ADR-100: Tool Runtime Hardening, Extension Read/Post-Process Guards, Meta-Tool Session Policy, and Provider Verification
+
+**Status**: Accepted (2026-12-05), `FEATURE_328` (zero protocol revision bump)
+and `FEATURE_329` (protocol v2 revision `3 -> 4`, additive).
+
+**Context**: Embedded in-process Hosts (`createKodaXHost({ home, extensions })`)
+such as desktop workbenches had to work around four internal-detail leaks and
+runtime gaps:
+1. `isBashReadCommandAutoAllowed` did not block Windows `PATHEXT`
+   current-directory script shadowing or malicious `.git` symlinks,
+   `config.worktree`, dangerous `.git/config` / `.gitmodules` execution keys,
+   and `GIT_*` env overrides; `toolGlob` did not validate escaping absolute/`..`
+   patterns before enumeration; Bash overflow spillover wrote raw undecoded GBK
+   bytes with private filename/seal conventions; and Skill discovery/reading did
+   not block symlinks escaping the Skill root directory.
+2. Extensions had `tool:before` but no post-processing hook (`tool:result`
+   lacked `sessionId`/`isError`/`metadata` and could not rewrite output), `undo`
+   did not expose its target path in `tool:before`, and `bash`/`web_fetch`
+   returned plain text only — forcing hosts to override every built-in tool,
+   hold global registration locks, peek `ctx.backups`, and regex-parse text.
+3. `session.policy` could only filter top-level tool names, not the multiplexed
+   meta-tools (`mcp_*`, `skill`, `run_skill_script`), forcing hosts to decode
+   opaque `mcp_search` cursors and poke internal `ctx.skillDynamicContext`.
+4. Hosts lacked a zero-persistence `provider.verify` RPC, had to fabricate fake
+   `apiKeyEnv` values in `provider.custom.upsert`, lacked `protocol` and local
+   connection metadata in `provider.list`, and regex-matched English
+   `ViewItem.notice` text for `output_limit` and related conditions.
+
+**Decision**:
+
+- **Zero-API runtime security & spool parity (`FEATURE_328`)**:
+  - Harden `isBashReadCommandAutoAllowed` internally for Windows `PATHEXT` CWD
+    shadowing, dangerous `GIT_*`/`SSH_ASKPASS` env overrides, `git submodule`,
+    symlinked `.git`/`.git/config`/`.gitmodules`, `config.worktree`, and
+    external-execution keys in `.git/config` / `.gitmodules`. Clean standard
+    submodule repositories (including KodaX itself) remain auto-allowed for
+    `git status` / `git diff` / `git log`.
+  - Validate `toolGlob` (and `toolGrep` `glob`) patterns before enumeration to
+    reject absolute, UNC, home, and escaping `..` patterns.
+  - Place the lightweight read-path guard (`path:read`, `{ sessionId?, path,
+    kind: 'file' | 'directory' }`) on `KodaXExtensionAPI` rather than
+    `CreateKodaXHostOptions` so in-process and daemon Host configuration stays
+    symmetric. Use a **zero-allocation sync fast-path** (no `setTimeout` when
+    synchronous; `10_000ms` timeout only on Promise return), fail-closed,
+    enforced before directory expansion and file admission in `glob`/`grep` and
+    via `ctx.assertReadablePath` / `read`.
+  - Normalize Bash overflow spillover to UTF-8 (64 KiB streaming Windows GBK
+    transcoding when non-UTF-8 bytes appear), export official
+    `readBashCaptureArtifact(artifactPath)` (encapsulating seal verification and
+    manifest artifacts), and give `resolveToolOutputDir(configHome?)`
+    backwards-compatible precedence: `KODAX_TOOL_OUTPUT_DIR` >
+    `path.join(configHome, 'tool-results')` > global `getAgentConfigPath`.
+  - Enforce canonical `realpath` containment inside `realpath(skillDir)` across
+    Skill discovery, loading, and resource reading (preserving legitimately
+    symlinked skill directories while rejecting internal escaping symlinks and
+    NTFS junctions).
+- **Minimal embedded-host contracts (`FEATURE_329`, protocol v2 revision 4)**:
+  - Add fail-closed `tool:after` to `ExtensionHookMap` (`30_000ms` default
+    timeout matching `turn:complete`/`goal:before-continue`, zero new timeout
+    config option, plus immediate `abortSignal` cancellation). Runs serially
+    after result normalization and before canonical transcript commit and
+    provider send across **both built-in tools and `host_tool` leases** with the
+    exact same `toolCallId` as `tool:before`. Allows rewriting `content` and
+    `isError` only; preserves `metadata` and `handoff` on success and suppresses
+    output + `handoff` on fail-closed failure.
+  - Add `targetPath?: string` to `ExtensionToolBeforeHookContext` for `undo`
+    (top of `ctx.backups` stack).
+  - Thread minimal `StructuredToolResult.metadata` on `bash` (`exitCode`,
+    `interrupted`, `hasStderr`, `outputPath?`) and `web_fetch` (`url`,
+    `statusCode?`), readable directly in `tool:after`.
+  - Extend `session.policy` with narrow-only `mcpServers`, `skills`, and
+    `skillExecution: { dynamicContext?, hooks? }` enforced across catalogs,
+    `mcp_search` cursor validation, `mcp_describe`/`mcp_call`/`mcp_read_resource`/`mcp_get_prompt`,
+    `skill`, `run_skill_script`, and explicit `/skill:<name>`.
+  - Add zero-persistence, zero-registry-mutation `provider.verify` RPC
+    (`plane: 'settings'`, `resend: 'never'`, `restricted: { leases: 'trusted' }`),
+    allow omitting `apiKeyEnv` in `provider.custom.upsert`, split `provider.list`
+    planes (`protocol` public; `baseUrl`/`apiKeyEnv` in `localResult` for local
+    `owner` only), and add open string `ViewItem.notice.code` (`output_limit`,
+    `rate_limit`, `network`, `provider_declined`, `compaction`).
+
+**Rejected alternatives & explicit non-goals**:
+
+- **Exposing `assertReadablePath` on `CreateKodaXHostOptions`.** Creates
+  asymmetry between in-process and daemon Host options; `KodaXExtensionAPI`
+  `path:read` already serves in-process hosts cleanly.
+- **Adding `toClassifierInput` to `host_tool` lease descriptors.** JSON-RPC
+  cannot serialize functions, and template DSLs introduce prompt-injection
+  surface; `host_tool` continues using `safeFallbackToClassifierInput`.
+- **Blanket-rejecting every repository containing `.gitmodules`.** Breaks normal
+  read-only auto-allow in clean submodule repositories (including KodaX itself);
+  inspect `.gitmodules` for symlink/command directives and reject `git submodule`
+  instead.
+- **Adding a configurable `tool:after` timeout option or per-session
+  `api.registerTool` / declarative `filesystemPolicy` / parallel `connection.*`
+  entities / plaintext API key readback / product retry orchestration.** Violates
+  minimalism and pulls application policy into the SDK core; full multi-Host
+  `setAgentConfigHome` singleton removal remains scoped to `FEATURE_322`
+  (ADR-094).
+
+
 

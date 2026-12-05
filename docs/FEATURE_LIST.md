@@ -24,8 +24,8 @@
 | Artifact SDK | `2026-10-15` — complete preparation/evidence-read SDK and existing Host bridge shipped in `v0.7.97-alpha.5`; PDF/image/SVG, candidate DOCX, local HTML/SMIL backends; bundle acceptance requires prepared Chromium; [actual contract/support](ARTIFACT_SDK.md), [design](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) |
 | Total tracked features | `113` |
 | InProgress | `2` |
-| Planned | `29` |
-| Completed | `75` |
+| Planned | `27` |
+| Completed | `77` |
 | Reviewed out of active roadmap | `7` (`108, 231, 232, 235, 238, 244`; `279` absorbed into `323`) |
 | Tracked feature IDs | `007, 030, 093, 105, 108, 113, 139, 174, 211, 221, 224, 225, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329` |
 | Archive cutoff | Shipped / canceled / absorbed / shelved items through `v0.7.49` are archived. |
@@ -34,11 +34,11 @@
 
 | Status | Count | Feature IDs | Next checkpoint |
 |---|---:|---|---|
-| Completed | 75 | `327, 326, 325, 320, 318, 307, 317, 311, 310, 308, 306, 305, 304, 303, 302, 301, 299, 297, 295, 296, 294, 293, 292, 291, 290, 289, 286, 284, 281, 277, 276, 263, 275, 274, 273, 272, 271, 270, 266, 269, 268, 267, 260, 261, 259, 258, 253, 254, 255, 256, 257, 228, 251, 252, 250, 248, 249, 247, 246, 245, 243, 242, 241, 233, 240, 239, 224, 221, 174, 211, 237, 229, 230, 234, 236` | `327` completed on `KodaX-next-dev` (2026-12-05, ADR-099 / ADR-091 amendment, R1–R5), unreleased; `325` and `326` completed on `KodaX-next-dev` (2026-12-04, ADR-098, protocol v2 revision 3), unreleased; `299` shipped in beta.9 and is extended by the rc.1 trusted-text authority unification; `297` is implemented and Issue 326 is stabilized through v0.7.96; `295` and `296` shipped in alpha.1. npm publication remains manual. |
+| Completed | 77 | `329, 328, 327, 326, 325, 320, 318, 307, 317, 311, 310, 308, 306, 305, 304, 303, 302, 301, 299, 297, 295, 296, 294, 293, 292, 291, 290, 289, 286, 284, 281, 277, 276, 263, 275, 274, 273, 272, 271, 270, 266, 269, 268, 267, 260, 261, 259, 258, 253, 254, 255, 256, 257, 228, 251, 252, 250, 248, 249, 247, 246, 245, 243, 242, 241, 233, 240, 239, 224, 221, 174, 211, 237, 229, 230, 234, 236` | `328` and `329` completed on `KodaX-next-dev` (2026-12-05, ADR-100, protocol v2 revision 4, S1–S4 & E1–E5), unreleased; `327` completed on `KodaX-next-dev` (2026-12-05, ADR-099 / ADR-091 amendment, R1–R5), unreleased; `325` and `326` completed on `KodaX-next-dev` (2026-12-04, ADR-098, protocol v2 revision 3), unreleased; `299` shipped in beta.9 and is extended by the rc.1 trusted-text authority unification; `297` is implemented and Issue 326 is stabilized through v0.7.96; `295` and `296` shipped in alpha.1. npm publication remains manual. |
 | InProgress | 2 | `298, 225` | `298`: cross-platform/manual release verification pending. `225` remains the bounded cleanup. |
 | Planned, SDK v2 | 6 | `312, 313, 316, 319, 321, 323` | `312`, `313`, `316`, `321` and `323` are implemented on `KodaX-next-dev`, unreleased; they ship with the SDK v2 (`v0.8.0`) work. `319` starts after the v2 protocol work settles. `321` (Host library with memory and stdio transports, ADR-094) ships in the release that ships protocol v2, by owner decision 2026-12-01, so that release waits for it; design in [v0.8.0](features/v0.8.0.md). `313`, including its stall limit, is built wholly on `KodaX-next-dev`; mainline adds nothing. `323` (Session wake: one Host wake entry for background shells, child Agents, Monitor, schedules and cross-Session messages; absorbs `279`) ships in the same release by owner decision 2026-12-02; spec and tickets in [v0.8.0](features/v0.8.0.md#feature_323-session-wake-background-notifications-monitor-schedules-and-cross-session-messages). |
 | Planned, 0.7.99 | 1 | `300` | Consolidate ordinary Git execution in coding; preserve specialized executors and share only the macOS platform check across layers. |
-| Planned, 0.8.0 | 4 | `314, 324, 328, 329` | Active `KodaX-next-dev` release track (promoted from `v0.7.100` on 2026-12-05). `314`: remove Host protocol v1 as a layer; v2 handlers move onto the engine domain by domain and the launcher moves to v2 first (`src/host-protocol-v1-removal.test.ts` gates the removal). `324`: TUI v2 interface; U01–U19 implemented on `KodaX-next-dev` 2026-12-05, unreleased, manual checklist pending. `328`: Tool runtime security hardening (`isBashReadCommandAutoAllowed`, `toolGlob` + `path:read` hook, Bash overflow spool UTF-8 parity & `ctx.configHome`, Skill symlink guard); spec & tickets S1–S4 approved 2026-12-05. `329`: Embedded Host extension `tool:after` (fail-closed, 30s + abortSignal), `undo.targetPath`, `bash`/`web_fetch` `StructuredToolResult.metadata`, `session.policy` meta-tool allowlists, `provider.verify` & plane-safe metadata, `ViewItem.notice.code` (protocol rev 4); spec & tickets E1–E5 approved 2026-12-05. |
+| Planned, 0.8.0 | 2 | `314, 324` | Active `KodaX-next-dev` release track (promoted from `v0.7.100` on 2026-12-05). `314`: remove Host protocol v1 as a layer; v2 handlers move onto the engine domain by domain and the launcher moves to v2 first (`src/host-protocol-v1-removal.test.ts` gates the removal). `324`: TUI v2 interface; U01–U19 implemented on `KodaX-next-dev` 2026-12-05, unreleased, manual checklist pending. |
 | Planned, after v1 removal | 1 | `322` | Host package and engine file split; starts when v1 is deleted and `KodaX-next-dev` has merged into mainline. |
 | Planned, on demand | 1 | `315` | AG-UI adapter in front of the v2 Host; starts when a real AG-UI client needs it. |
 | Planned, 0.8.x | 10 | `278, 282, 283, 285, 280, 309, 287, 288, 265, 105` | `v0.8.10` -> `v0.8.11` -> `v0.8.13` -> `v0.8.14` -> `v0.8.15` -> `v0.8.20` -> `v0.8.25` |
@@ -95,7 +95,7 @@
 | `v0.7.97` | `1` |
 | `v0.7.98` | `0` |
 | `v0.7.99` | `1` |
-| `v0.8.0` | `6` |
+| `v0.8.0` | `4` |
 | `v0.7.105` | `0` |
 | `v0.8.10` | `4` |
 | `v0.8.11` | `2` |
@@ -2739,8 +2739,6 @@ fixed GitHub binary archive sidecar omission before tagging.
 | `316` | Prompt Cache Warming | LLM Cost / Runtime | High | SDK v2 | [Addition](#2026-11-23-feature_316-addition) — Implemented on `KodaX-next-dev` 2026-11-23, unreleased |
 | `323` | Session Wake, Background Notifications, Monitor, Schedules and Cross-Session Messages | SDK / Host + Agent Collaboration | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_323-session-wake-background-notifications-monitor-schedules-and-cross-session-messages) and [Addition](#2026-12-02-feature_323-addition) — Implemented on `KodaX-next-dev` 2026-12-03, unreleased, manual checklist pending; ships with protocol v2 (owner decision 2026-12-02); absorbs FEATURE_279 |
 | `324` | TUI v2 Interface | REPL / TUI + SDK / Host Protocol | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_324-tui-v2-interface) and [Addition](#2026-12-03-feature_324-addition) — Implemented on `KodaX-next-dev` 2026-12-05 (U01–U19), unreleased, manual checklist pending (SSH real-terminal pass, by-hand checks, bundle re-measure) |
-| `328` | Tool Runtime Security Hardening, Read-Path Guard & Bash Spool Parity | Core / Security + Tool Runtime | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_328-tool-runtime-security-hardening-read-path-guard--bash-spool-parity) and [Addition](#2026-12-05-feature_328-addition) — Planned (2026-12-05); spec & tickets S1–S4 approved |
-| `329` | Embedded Host Extension `tool:after`, Meta-Tool Session Policy & `provider.verify` | SDK / Host Protocol + Extensions | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_329-embedded-host-extension-toolafter-meta-tool-session-policy--providerverify) and [Addition](#2026-12-05-feature_329-addition) — Planned (2026-12-05); spec & tickets E1–E5 approved (protocol rev 4) |
 | `319` | MCP Tool Call Progress | MCP / Host Protocol | Medium | After SDK v2 | [Addition](#2026-11-25-feature_319-addition) — Planned; starts after the v2 protocol work on `KodaX-next-dev` settles |
 | `300` | Git Execution Consolidation with Shared macOS Preflight | Refactor | Medium | `v0.7.99` | [v0.7.99](features/v0.7.99.md#feature_300-git-execution-consolidation-with-shared-macos-preflight) — Planned; design only |
 | `287` | Advisor Mode Virtual Provider | Enhancement / LLM Provider + Session Quality | High | `v0.8.13` | [v0.8.13](features/v0.8.13.md#feature_287-advisor-mode-virtual-provider) |
@@ -2765,20 +2763,22 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 ## 2026-12-05 FEATURE_328 Addition
 
-- Status: Planned for `v0.8.0` (2026-12-05). Spec:
+- Status: Completed on `KodaX-next-dev` (2026-12-05, unreleased for `v0.8.0`, ADR-100, S1–S4 + review fix). Spec:
   [v0.8.0](features/v0.8.0.md#feature_328-tool-runtime-security-hardening-read-path-guard--bash-spool-parity);
-  design record: [embedded-host-hardening-and-contracts-2026-12-05.md](designs/embedded-host-hardening-and-contracts-2026-12-05.md).
+  decision record: [ADR-100](ADR.md#adr-100-tool-runtime-hardening-extension-readpost-process-guards-meta-tool-session-policy-and-provider-verification);
+  test guide: [v0.8.0_TEST_GUIDE.md#FEATURE_328](test-guides/v0.8.0_TEST_GUIDE.md#feature_328-v080-test-guide--tool-runtime-security-hardening-read-path-guard--bash-spool-parity).
 - Goal: close internal tool-runtime security and encoding gaps without adding protocol surface:
-  1. `isBashReadCommandAutoAllowed`: block Windows `PATHEXT` current-directory shadowing and `.git` symlink / `.git/config` external-execution keys & dangerous `GIT_*` env vars.
-  2. `toolGlob` pre-enumeration boundary guard (reject escaping absolute/`..` patterns) + lightweight `KodaXExtensionAPI` `path:read` guard hook (`{ sessionId?, path, kind }`) enforced before directory expansion and file admission in `glob`/`grep`/`read`.
-  3. Bash overflow spool UTF-8/GBK parity + SDK-encapsulated artifact reading (no external parsing of private filenames/seals) + `resolveToolOutputDir` preferring `ctx.configHome`.
+  1. `isBashReadCommandAutoAllowed`: block Windows `PATHEXT` current-directory shadowing and `.git` symlink / `.git/config` external-execution keys & dangerous `GIT_*` env vars (clean submodule repos preserved).
+  2. `toolGlob` pre-enumeration boundary guard (reject escaping absolute/`..` patterns) + lightweight `KodaXExtensionAPI` `path:read` guard hook (`{ sessionId?, path, kind }`, zero-allocation sync fast-path, fail-closed) enforced before directory expansion and file admission in `glob`/`grep`/`read`/`ctx.assertReadablePath`.
+  3. Bash overflow spool UTF-8/GBK parity + SDK-encapsulated `readBashCaptureArtifact` (no external parsing of private filenames/seals) + `resolveToolOutputDir` (`KODAX_TOOL_OUTPUT_DIR > ctx.configHome > global`).
   4. Default Skill directory symlink traversal guard.
 
 ## 2026-12-05 FEATURE_329 Addition
 
-- Status: Planned for `v0.8.0` (2026-12-05, protocol v2 revision `3 -> 4`). Spec:
+- Status: Completed on `KodaX-next-dev` (2026-12-05, unreleased for `v0.8.0`, ADR-100, protocol v2 revision `3 -> 4`, E1–E5 + review fix). Spec:
   [v0.8.0](features/v0.8.0.md#feature_329-embedded-host-extension-toolafter-meta-tool-session-policy--providerverify);
-  design record: [embedded-host-hardening-and-contracts-2026-12-05.md](designs/embedded-host-hardening-and-contracts-2026-12-05.md).
+  decision record: [ADR-100](ADR.md#adr-100-tool-runtime-hardening-extension-readpost-process-guards-meta-tool-session-policy-and-provider-verification);
+  test guide: [v0.8.0_TEST_GUIDE.md#FEATURE_329](test-guides/v0.8.0_TEST_GUIDE.md#feature_329-v080-test-guide--embedded-host-extension-toolafter-meta-tool-session-policy--providerverify).
 - Goal: eliminate embedded-host private-detail coupling with minimal, transport-clean contracts:
   1. Fail-closed `tool:after` extension hook (30s default timeout + `abortSignal` cancellation, covers built-ins & `host_tool` leases with consistent `toolCallId`), `tool:before` `targetPath` for `undo`, and `StructuredToolResult.metadata` on `bash` & `web_fetch`.
   2. `session.policy` optional `mcpServers`, `skills`, and `skillExecution: { dynamicContext?, hooks? }` (narrow-only invariant).
@@ -3525,6 +3525,8 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 | ID | Title | Version | Design | Notes |
 |---|---|---|---|---|
+| `329` | Embedded Host Extension `tool:after`, Meta-Tool Session Policy & `provider.verify` | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_329-embedded-host-extension-toolafter-meta-tool-session-policy--providerverify) and [Addition](#2026-12-05-feature_329-addition) | Completed (2026-12-05, ADR-100, protocol rev 4, E1–E5); [test guide](test-guides/v0.8.0_TEST_GUIDE.md#feature_329-v080-test-guide--embedded-host-extension-toolafter-meta-tool-session-policy--providerverify) |
+| `328` | Tool Runtime Security Hardening, Read-Path Guard & Bash Spool Parity | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_328-tool-runtime-security-hardening-read-path-guard--bash-spool-parity) and [Addition](#2026-12-05-feature_328-addition) | Completed (2026-12-05, ADR-100, S1–S4); [test guide](test-guides/v0.8.0_TEST_GUIDE.md#feature_328-v080-test-guide--tool-runtime-security-hardening-read-path-guard--bash-spool-parity) |
 | `327` | Session Read-Only Roots, Temporary Session Visibility, and ADR-091 Top-Level Policy Tightening | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_327-session-read-only-roots-temporary-session-visibility-and-adr-091-top-level-policy-tightening) and [Addition](#2026-12-05-feature_327-addition) | Completed (2026-12-05, ADR-099 / ADR-091 amendment, R1–R5); [test guide](test-guides/v0.8.0_TEST_GUIDE.md#feature_327-v080-test-guide--session-read-only-roots-temporary-session-visibility-and-adr-091-top-level-policy-tightening) |
 | `326` | Run-Level Pause/Resume and Handoff Interaction | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_326-run-level-pauseresume-and-handoff-interaction) and [Addition](#2026-12-04-feature_326-addition) | Completed (2026-12-04, ADR-098, protocol rev 3, H1–H6); [test guide](test-guides/v0.8.0_TEST_GUIDE.md#feature_326-v080-test-guide--run-level-pauseresume-and-handoff-interaction) |
 | `325` | Rolling Image Retention | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_325-rolling-image-retention) and [Addition](#2026-12-04-feature_325-addition) | Completed (2026-12-04, ADR-098, R1–R3); [test guide](test-guides/v0.8.0_TEST_GUIDE.md#feature_325-v080-test-guide--rolling-image-retention) |

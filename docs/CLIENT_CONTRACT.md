@@ -306,6 +306,21 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
   - `session.list` 新增可选参数 `includeTemporary?: boolean`（默认 `false`，与 `includeArchived` 对称）。缺省或为 `false` 时，`session.list`、`host.view`（`observeHost`）及跨会话同行列表均隐藏 `temporary: true` 会话；显式传 `includeTemporary: true` 可列出存活的临时会话。
   - 按 `sessionId` 的直接操作（`session.get`、`view.subscribe`、`run.stop`、`session.settings.update` 等）不受默认隐藏影响。
 
+### 嵌入式宿主扩展守卫、元工具会话策略与 Provider 探活（FEATURE_328 / FEATURE_329，ADR-100，协议 revision 4）
+
+- **进程内扩展钩子（`KodaXExtensionAPI`）**：
+  - **`path:read`**：`{ sessionId?, path, kind: 'file' | 'directory' }`，在 `glob`/`grep` 目录展开与候选接纳前以及 `read`/`ctx.assertReadablePath` 路径上 fail-closed 生效；同步返回走零 timer 快路径，异步 Promise 享 `10_000ms` 超时保护。
+  - **`tool:after`**：`{ sessionId?, runId?, toolCallId?, name, input, result: StructuredToolResult }`，按注册顺序串行执行，仅允许改写 `content` 与 `isError`（不伪造/抹除 `handoff`），覆盖内置工具与 `host_tool` 租约且与 `tool:before` 共享同一 `toolCallId`；严格 fail-closed（默认 `30_000ms` 超时 + `abortSignal` 即时取消，抛错/超时/取消时扣留原始输出并标记 `isError: true`，绝不进入 canonical history 或发往模型）。
+  - **`tool:before` 的 `undo.targetPath`**：调用 `undo` 时由备份栈顶自动解析 `targetPath`（无备份时为 `undefined`）。
+  - **结构化工具元数据与 Bash 溢出读取**：`bash`（`exitCode`/`interrupted`/`hasStderr`/`outputPath?`）与 `web_fetch`（`url`/`statusCode?`）通过 `StructuredToolResult.metadata` 透传至 `tool:after`；SDK 导出 `readBashCaptureArtifact(artifactPath)` 读取干净 UTF-8 正文与完整性标志（兼容流式文件与 manifest 溢出产物）。
+- **元工具 Session 策略（`session.policy`，协议 revision 4）**：
+  - 新增可选 `mcpServers`（≤128）、`skills`（≤256）、`skillExecution: { dynamicContext?, hooks? }`，遵守“只缩窄不放宽”规则（白名单取交集，`[]` 表示全禁用，`false` 不可放宽回 `true`）；统一贯穿 MCP/Skill 目录投影、`mcp_search` cursor 校验、`mcp_describe`/`mcp_call`/`mcp_read_resource`/`mcp_get_prompt`、`skill`、`run_skill_script` 与显式 `/skill:<name>`。
+- **Provider 探活、分平面目录与通知事件码（协议 revision 4）**：
+  - **`provider.verify`**（`command`、`resend: 'never'`、`plane: 'settings'`、`restricted: { leases: 'trusted' }`）：支持已注册 `provider` 或临时 `draft`、可选 `model`/`apiKey`/`leases`，零磁盘持久化、不修改全局 Provider 表，返回 `{ ok, latencyMs?, error?: { code, message, httpStatus? } }`。
+  - **`provider.custom.upsert`**：允许省略 `apiKeyEnv`（可配合 `provider.key.set` 或 `leases.credential` 运行与探活）。
+  - **`provider.list`**：公开 `result` 新增 `protocol?`；`baseUrl?` 与 `apiKeyEnv?` 仅通过 `localResult` 返回给本机 `owner`，远程 `user`/`service` 不可见。
+  - **`ViewItem.notice.code`**：新增开放字符串事件码，覆盖 `output_limit`、`rate_limit`、`network`、`provider_declined`、`compaction`。
+
 ## 身份、状态与事实权威
 
 普通提问由 Host 默认无限等待，允许用户明确跳过，不设置 `required` 作答约束。
