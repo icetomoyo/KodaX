@@ -42,7 +42,7 @@ function configuredTarget(config: Record<string, unknown>, name: string) {
   const matches: unknown[] = candidates.filter((value: unknown) => value && typeof value === 'object' && 'name' in value && value.name === name);
   if (matches.length !== 1) throw new ProviderCredentialError('unknown_provider', 'Unknown or duplicate configured provider.');
   const connection = matches[0] as KodaXCustomProviderConfig; validateCustomProviderConfig(connection);
-  return { provider: createCustomProvider(connection), apiKeyEnv: connection.apiKeyEnv,
+  return { provider: createCustomProvider(connection), apiKeyEnv: connection.apiKeyEnv ?? '',
     kind: connection.oauth ? 'oauth' as const : connection.cloud ? 'cloud' as const : 'key' as const };
 }
 /** Trusted Main facade: UI may write a Key and inspect status, never read its original value. */
@@ -59,7 +59,7 @@ export function createProviderCredentialManager(input: { readonly configPath?: s
   };
   const describe = async (name: string): Promise<ProviderCredentialStatus> => {
     const selected = await target(name), saved = await store.describeApiKey(selected.binding);
-    const environment = (input.environment?.() ?? process.env)[selected.apiKeyEnv]?.trim();
+    const environment = selected.apiKeyEnv ? (input.environment?.() ?? process.env)[selected.apiKeyEnv]?.trim() : undefined;
     const source = selected.kind === 'oauth' || selected.kind === 'external' ? selected.kind : saved.configured ? 'file'
       : environment ? 'environment' : selected.kind === 'cloud' ? 'cloud' : 'missing';
     return { binding: selected.binding, configRevision: selected.configRevision, revision: saved.revision ?? null,

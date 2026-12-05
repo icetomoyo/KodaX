@@ -173,6 +173,9 @@ export function getCustomProviderList(): Array<{
   model: string;
   models: string[];
   configured: boolean;
+  protocol: string;
+  baseUrl: string;
+  apiKeyEnv?: string;
   reasoningCapability: string;
   capabilityProfile: import('../types.js').KodaXProviderCapabilityProfile;
   custom: true;
@@ -182,12 +185,16 @@ export function getCustomProviderList(): Array<{
     model: string;
     models: string[];
     configured: boolean;
+    protocol: string;
+    baseUrl: string;
+    apiKeyEnv?: string;
     reasoningCapability: string;
     capabilityProfile: import('../types.js').KodaXProviderCapabilityProfile;
     custom: true;
   }> = [];
   for (const [name, config] of customProviders) {
-    const configured = !config.oauth && !config.cloud && !!ambientProviderKey(name, process.env[config.apiKeyEnv],
+    const envKey = config.apiKeyEnv ? process.env[config.apiKeyEnv] : undefined;
+    const configured = !config.oauth && !config.cloud && !!ambientProviderKey(name, envKey,
       () => getCustomProvider(name)!.getCredentialConnectionFingerprint());
     const reasoningProfile = resolveCustomProviderReasoningProfile(config);
     const modelIds = (config.models ?? []).map(entry =>
@@ -201,6 +208,9 @@ export function getCustomProviderList(): Array<{
       model: config.model,
       models,
       configured,
+      protocol: config.protocol,
+      baseUrl: config.baseUrl,
+      ...(config.apiKeyEnv ? { apiKeyEnv: config.apiKeyEnv } : {}),
       // supportsThinking:false ignores any configured capability at runtime (reasoning
       // resolves to 'none'); report 'none' so the list matches getCustomModelCapabilities
       // and the runtime instead of advertising a phantom tunable capability.
@@ -384,7 +394,7 @@ export function getCustomModelCapabilities(
  */
 export function getCustomProviderVerifyMetadata(
   name: string,
-): { apiKeyEnv: string; verifyStrategy: KodaXVerifyStrategy } | undefined {
+): { apiKeyEnv?: string; verifyStrategy: KodaXVerifyStrategy } | undefined {
   const config = customProviders.get(name);
   if (!config) return undefined;
   const verifyStrategy: KodaXVerifyStrategy =

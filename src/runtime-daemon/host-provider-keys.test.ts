@@ -100,3 +100,26 @@ it('leaves the saved keys unused when the key file cannot be read, and says so o
   expect(getProvider('openai').isConfigured()).toBe(false);
   expect(warn).toHaveBeenCalledTimes(1);
 });
+
+it('stores and resolves keys for a custom provider that omits apiKeyEnv', async () => {
+  const file = await configPath();
+  await writeFile(file, JSON.stringify({
+    customProviders: [{
+      name: 'no-env-custom',
+      protocol: 'openai',
+      baseUrl: 'https://no-env.example/v1',
+      model: 'gpt-custom',
+    }],
+  }));
+  const keys = createHostProviderKeys(hostFiles(file), () => ({ '': 'must-not-match' }));
+  cleanups.push(useHostStoredProviderKeys(keyFile(file)));
+
+  const before = await keys.get('no-env-custom');
+  expect(before).toMatchObject({ provider: 'no-env-custom', apiKeyEnv: '', stored: false, source: 'missing' });
+
+  const saved = await keys.set('no-env-custom', 'sk-custom-stored', before.revision);
+  expect(saved).toMatchObject({ provider: 'no-env-custom', apiKeyEnv: '', stored: true, source: 'file' });
+
+  const removed = await keys.remove('no-env-custom', saved.revision);
+  expect(removed).toMatchObject({ provider: 'no-env-custom', apiKeyEnv: '', stored: false, source: 'missing' });
+});

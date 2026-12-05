@@ -286,7 +286,8 @@ export abstract class KodaXBaseProvider {
   protected getRequestCredentialFingerprint(): string | undefined {
     const identity = getScopedProviderReplayIdentity(this.name);
     if (identity) return credentialFingerprint(['trusted-registration', identity], requestIdentity());
-    const plain = resolveProviderCredential(this.name, this.config.credentialSource === 'broker' ? undefined : this.ambientApiKey(requestEnvironment(this.config.apiKeyEnv)));
+    const envKey = this.config.apiKeyEnv ? requestEnvironment(this.config.apiKeyEnv) : undefined;
+    const plain = resolveProviderCredential(this.name, this.config.credentialSource === 'broker' ? undefined : this.ambientApiKey(envKey));
     const credential = plain ?? getScopedCloudCredential(this.name);
     if (!credential) return undefined;
     return credentialFingerprint(credential, requestIdentity());
@@ -460,9 +461,10 @@ export abstract class KodaXBaseProvider {
     const scopedAuthority = hasScopedProviderCredentialAuthority(this.name);
     if (scopedAuthority !== undefined) return scopedAuthority;
     if (this.config.credentialSource === 'broker') return false;
+    const envKey = this.config.apiKeyEnv ? process.env[this.config.apiKeyEnv] : undefined;
     return resolveProviderCredential(
       this.name,
-      this.ambientApiKey(process.env[this.config.apiKeyEnv]),
+      this.ambientApiKey(envKey),
     ) !== undefined;
   }
 
@@ -482,6 +484,7 @@ export abstract class KodaXBaseProvider {
   async verifyCredential(_opts?: {
     timeoutMs?: number;
     signal?: AbortSignal;
+    model?: string;
   }): Promise<KodaXVerifyCredentialResult> {
     return {
       ok: false,
@@ -545,6 +548,9 @@ export abstract class KodaXBaseProvider {
   getBaseUrl(): string | undefined {
     return this.config.baseUrl;
   }
+  getProtocol(): string | undefined {
+    return undefined;
+  }
   getToolCapabilities(model?: string): import('../types.js').KodaXToolCapabilities {
     return structuredClone(this.getModelDescriptor(model)?.toolCapabilities ?? this.config.toolCapabilities ?? {});
   }
@@ -554,7 +560,7 @@ export abstract class KodaXBaseProvider {
   }
 
   getApiKeyEnv(): string {
-    return this.config.apiKeyEnv;
+    return this.config.apiKeyEnv ?? '';
   }
 
   getCapabilityProfile(modelOverride?: string): KodaXProviderCapabilityProfile {
@@ -718,8 +724,13 @@ export abstract class KodaXBaseProvider {
   }
 
   protected getApiKey(): string {
-    const key = resolveProviderCredential(this.name, this.config.credentialSource === 'broker' ? undefined : this.ambientApiKey(requestEnvironment(this.config.apiKeyEnv)));
-    if (!key) throw new Error(`${this.config.apiKeyEnv} not set`);
+    const envKey = this.config.apiKeyEnv ? requestEnvironment(this.config.apiKeyEnv) : undefined;
+    const key = resolveProviderCredential(this.name, this.config.credentialSource === 'broker' ? undefined : this.ambientApiKey(envKey));
+    if (!key) {
+      throw new Error(this.config.apiKeyEnv
+        ? `${this.config.apiKeyEnv} not set`
+        : `No API key configured for provider "${this.name}"`);
+    }
     return key;
   }
 

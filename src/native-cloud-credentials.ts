@@ -11,7 +11,7 @@ export function createNativeCloudCredentialResolver(connection: KodaXCustomProvi
   return async signal => {
     signal.throwIfAborted();
     try {
-      const key = environment()[connection.apiKeyEnv];
+      const key = connection.apiKeyEnv ? environment()[connection.apiKeyEnv] : undefined;
       if (key?.trim()) return connection.cloud!.service === 'bedrock' ? { type: 'bearer', token: key } : { type: 'api-key', key };
       let credential: KodaXCloudCredential;
       switch (connection.cloud!.service) {

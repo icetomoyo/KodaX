@@ -100,8 +100,9 @@ const ConfigGetResult = hostResult({
 
 /**
  * A provider a person added, as the Host keeps it: at least `name`,
- * `protocol`, `baseUrl`, `apiKeyEnv` (the Host environment variable that holds
- * its key) and `model`. The Host checks the rest.
+ * `protocol`, `baseUrl` and `model`; `apiKeyEnv` (the Host environment
+ * variable that holds its key) is optional when keys come from
+ * `provider.key.set` or a credential lease. The Host checks the rest.
  */
 const CustomProvider = z.record(z.string(), z.unknown());
 
@@ -119,6 +120,11 @@ const ProviderKeyStatus = hostResult({
 });
 const KeyRevision = z.string().min(1).max(128);
 const ProviderKey = z.string().min(1).max(65_536).regex(/^[^\r\n]+$/);
+const ProviderVerifyError = z.object({
+  code: z.string(),
+  message: z.string(),
+  httpStatus: z.int().optional(),
+});
 
 export const CONFIG_METHODS = {
   /** The Host's saved configuration with its `revision`, and what is in effect. */
@@ -168,6 +174,31 @@ export const CONFIG_METHODS = {
       status: z.string(),
       error: z.string().optional(),
     })),
+  },
+  /**
+   * Checks connectivity and credentials for a registered provider or an unsaved
+   * custom provider `draft`, without writing to disk or modifying the global
+   * provider registry. Sends one minimal probe request to the upstream.
+   */
+  'provider.verify': {
+    primitive: 'command',
+    // Each verification makes an upstream provider request.
+    resend: 'never',
+    plane: 'settings',
+    params: hostCommandParams({
+      provider: Name.optional(),
+      draft: CustomProvider.optional(),
+      model: Name.optional(),
+      /** One-shot API key used only for this verification request; never saved. */
+      apiKey: ProviderKey.optional(),
+      leases: CredentialLeases.optional(),
+    }),
+    restricted: { leases: 'trusted' },
+    result: hostResult({
+      ok: z.boolean(),
+      latencyMs: z.int().nonnegative().optional(),
+      error: ProviderVerifyError.optional(),
+    }),
   },
   /** Whether the Host keeps a key for a provider, and where it takes the key from. */
   'provider.key.get': { primitive: 'query', plane: 'settings', params: hostParams({ provider: Name }), result: ProviderKeyStatus },

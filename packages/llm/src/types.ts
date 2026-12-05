@@ -836,7 +836,7 @@ export interface KodaXCustomProviderConfig {
   /** Non-secret native cloud route; credentials are acquired from a request broker. */
   cloud?: KodaXCloudConnection;
   baseUrl: string;
-  apiKeyEnv: string;
+  apiKeyEnv?: string;
   /** Explicit non-default native authentication. Secrets remain outside config. */
   authentication?: 'bearer' | 'cloudflare-gateway';
   model: string;
@@ -931,7 +931,7 @@ export interface KodaXCustomProviderConfig {
 export interface KodaXProviderConfig {
   cacheCapabilities?: KodaXCacheCapabilities;
   toolCapabilities?: KodaXToolCapabilities;
-  apiKeyEnv: string;
+  apiKeyEnv?: string;
   authentication?: KodaXCustomProviderConfig['authentication'];
   /** Internal lowering of OAuth connections; never read ambient credentials. */
   credentialSource?: 'broker';

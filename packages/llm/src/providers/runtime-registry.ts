@@ -102,7 +102,9 @@ export function getRuntimeModelProviderCredentialEnvironmentNames(): string[] {
         const provider = registration.factory();
         registration.credentialEnvironmentName = provider.getApiKeyEnv();
       }
-      names.add(registration.credentialEnvironmentName);
+      if (registration.credentialEnvironmentName) {
+        names.add(registration.credentialEnvironmentName);
+      }
     }
   }
   return [...names];

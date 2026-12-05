@@ -349,6 +349,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
   }
 
   override getBaseUrl(): string { return this.config.baseUrl ?? requestEnvironment('ANTHROPIC_BASE_URL') ?? 'https://api.anthropic.com'; }
+  override getProtocol(): string { return 'anthropic'; }
 
   protected buildClient(): Anthropic | Promise<Anthropic> {
     const defaultHeaders = getAnthropicCompatDefaultHeaders(this.config);
@@ -685,8 +686,9 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
   override async verifyCredential(opts?: {
     timeoutMs?: number;
     signal?: AbortSignal;
+    model?: string;
   }): Promise<KodaXVerifyCredentialResult> {
-    const model = this.config.model;
+    const model = this.getWireModelId(opts?.model ?? this.config.model);
     const runners: VerifyPrimitiveRunner[] = [
       {
         strategy: 'count-tokens',

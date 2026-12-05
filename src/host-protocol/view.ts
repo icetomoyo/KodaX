@@ -81,12 +81,15 @@ export const ViewItem = z.object({
   tool: ToolCall.optional(),
   /**
    * What a notice the Host wrote is about, so a client can show it its own way:
-   * `retry` (a rate limit, a wait or a stream recovery) or `compaction`. A client
-   * that does not know a kind shows the text. A `compaction` notice carries the
-   * context size after it, and before it when the compaction reported that.
+   * `retry` (a rate limit, a wait or a stream recovery), `compaction`, or `output`.
+   * `code` is an open structured identifier (such as `output_limit`, `rate_limit`,
+   * `network`, `provider_declined`, `compaction`). A client that does not know a
+   * kind or code shows the text. A `compaction` notice carries the context size
+   * after it, and before it when the compaction reported that.
    */
   notice: z.object({
     kind: z.string(),
+    code: z.string().min(1).max(64).optional(),
     tokensBefore: z.int().nonnegative().optional(),
     tokensAfter: z.int().nonnegative().optional(),
   }).optional(),

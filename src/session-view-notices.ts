@@ -1,6 +1,7 @@
-import type { KodaXEvents, KodaXActivityEventMeta } from '@kodax-ai/coding';
+import { randomUUID } from 'node:crypto';
+import type { KodaXEvents, KodaXActivityEventMeta, ProviderRecoveryEvent } from '@kodax-ai/coding';
 import type { ClientViewItem } from '@kodax-ai/coding/client-contract';
-import { createRecoveryHistoryItem } from '@kodax-ai/repl/headless';
+import { createRecoveryHistoryItem, createRetryHistoryItem } from '@kodax-ai/repl/headless';
 
 /**
  * The icon the Host gives each kind of notice it writes. A v1 item carries the
@@ -10,12 +11,37 @@ import { createRecoveryHistoryItem } from '@kodax-ai/repl/headless';
 export const NOTICE_ICONS = { retry: '⏳', compaction: '✨' } as const;
 export type NoticeKind = keyof typeof NOTICE_ICONS;
 
+export type NoticeCode = 'output_limit' | 'rate_limit' | 'network' | 'provider_declined' | 'compaction';
+
 /** The kind of a notice the Host wrote; undefined for any other item, such as one with an icon an old client chose. */
 export function noticeKind(icon: string | undefined): NoticeKind | undefined {
   return (Object.keys(NOTICE_ICONS) as NoticeKind[]).find(kind => NOTICE_ICONS[kind] === icon);
 }
 
-type DisplayNotice = Pick<ClientViewItem, 'type' | 'text' | 'icon' | 'compaction'> & { readonly id?: string };
+function recoveryNoticeCode(event: ProviderRecoveryEvent): NoticeCode | undefined {
+  switch (event.errorClass) {
+    case 'rate_limit':
+    case 'provider_overloaded':
+      return 'rate_limit';
+    case 'connection_failure':
+    case 'request_timeout':
+    case 'stream_idle_timeout':
+    case 'chunk_timeout':
+    case 'incomplete_stream':
+      return 'network';
+    default:
+      return undefined;
+  }
+}
+
+function retryNoticeCode(reason: string): NoticeCode | undefined {
+  if (/\b(?:max_tokens|output token limit|output budget reached)\b/i.test(reason)) return 'output_limit';
+  if (/\b(?:rate[- ]?limit|overload(?:ed)?|429|529)\b/i.test(reason)) return 'rate_limit';
+  if (/\b(?:connection|network|timeout|timed out|stream interrupted|econnreset|enotfound|etimedout)\b/i.test(reason)) return 'network';
+  return undefined;
+}
+
+type DisplayNotice = Pick<ClientViewItem, 'type' | 'text' | 'icon' | 'compaction' | 'noticeCode'> & { readonly id?: string };
 type AppendNotice = (notice: DisplayNotice, meta?: KodaXActivityEventMeta) => void;
 
 /** Retained display facts, including ones which begin and end between two view deliveries. */
@@ -26,9 +52,19 @@ export function createSessionNoticeEvents(
   return {
     ...rateLimitNotices(append),
     ...compactionNotices(append),
+    onRetry: (reason, attempt, maxAttempts, meta) => {
+      const code = retryNoticeCode(reason);
+      append({
+        ...createRetryHistoryItem(reason, attempt, maxAttempts),
+        id: `retry:${randomUUID()}`,
+        ...(code !== undefined ? { noticeCode: code } : {}),
+      }, meta);
+    },
     onOutputNotice: (notice, meta) => append({
       id: `output:${meta?.providerRequestId ?? 'legacy'}:${notice.code}`,
-      type: 'info', text: '[Model] The provider declined to answer.',
+      type: 'info',
+      text: '[Model] The provider declined to answer.',
+      ...(notice.code === 'model_refused' ? { noticeCode: 'provider_declined' } : {}),
     }, meta),
     onReasoningEffortRejected: event => append({
       id: `reasoning:${event.providerRequestId ?? 'legacy'}:rejected:${event.provider}:${event.model}:${event.effort}`,
@@ -46,7 +82,11 @@ export function createSessionNoticeEvents(
       // The CLI's manual_continue prompt names commands no SDK client handles;
       // the failed Run's error item carries the failure instead.
       if (event.recoveryAction === 'manual_continue') return;
-      append(createRecoveryHistoryItem(event), meta);
+      const code = recoveryNoticeCode(event);
+      append({
+        ...createRecoveryHistoryItem(event),
+        ...(code !== undefined ? { noticeCode: code } : {}),
+      }, meta);
     },
     onMemoryNotice: (notice) => {
       if (notice.sessionId !== undefined && notice.sessionId !== sessionId) return;
@@ -66,14 +106,14 @@ function rateLimitNotices(append: AppendNotice): KodaXEvents {
       pending.set(identity(meta), event);
       const source = event.source === 'exponential-backoff' ? 'no-header → backoff' : event.source;
       const reason = event.reason === 'overloaded' ? 'Overloaded' : 'Rate limited';
-      append({ type: 'info', icon: NOTICE_ICONS.retry, text: `[${reason}] (${event.provider}) — retrying in ${Math.round(event.waitMs / 1000)}s [${source}] (${event.attempt}/${event.maxAttempts})` }, meta);
+      append({ type: 'info', icon: NOTICE_ICONS.retry, noticeCode: 'rate_limit', text: `[${reason}] (${event.provider}) — retrying in ${Math.round(event.waitMs / 1000)}s [${source}] (${event.attempt}/${event.maxAttempts})` }, meta);
     },
     onProviderRateLimit: (attempt, maxAttempts, delayMs, meta) => {
       const key = identity(meta);
       const previous = pending.get(key);
       pending.delete(key);
       if (previous?.attempt === attempt && previous.maxAttempts === maxAttempts && previous.waitMs === delayMs) return;
-      append({ type: 'info', icon: NOTICE_ICONS.retry, text: `[Rate Limit] Retrying in ${delayMs / 1000}s (${attempt}/${maxAttempts})...` }, meta);
+      append({ type: 'info', icon: NOTICE_ICONS.retry, noticeCode: 'rate_limit', text: `[Rate Limit] Retrying in ${delayMs / 1000}s (${attempt}/${maxAttempts})...` }, meta);
     },
   };
 }
@@ -89,7 +129,7 @@ function compactionNotices(append: (notice: DisplayNotice) => void): KodaXEvents
         ? `Context auto-compacted (was ~${now}k tokens)`
         : `Context auto-compacted (was ~${Math.round(tokensBefore / 1000)}k tokens, now ~${now}k)`;
       const tokensAfter = Math.max(0, Math.round(estimatedTokens));
-      append({ type: 'info', icon: NOTICE_ICONS.compaction, text,
+      append({ type: 'info', icon: NOTICE_ICONS.compaction, noticeCode: 'compaction', text,
         compaction: tokensBefore === undefined ? { tokensAfter } : { tokensBefore, tokensAfter } });
       tokensBefore = undefined;
     },

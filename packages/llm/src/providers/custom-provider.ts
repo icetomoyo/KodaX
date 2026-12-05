@@ -363,9 +363,14 @@ export function validateCustomProviderConfig(
     && !['none', 'image-input', 'full'].includes(model.multimodalSupport)) throw new Error('Invalid model multimodalSupport.');
   const grammarRoute = custom.protocol === 'pi-messages' || (custom.protocol === 'openai' && custom.api === 'responses');
   if (!grammarRoute && (custom.toolCapabilities?.grammar?.length || custom.models?.some(model => typeof model !== 'string' && model.toolCapabilities?.grammar?.length))) throw new Error('Grammar tools require Responses or Pi Messages.');
-  if (!custom.name || !custom.baseUrl || !custom.apiKeyEnv || !custom.model) {
+  if (!custom.name || !custom.baseUrl || !custom.model) {
     throw new Error(
-      `Custom provider requires name, baseUrl, apiKeyEnv, and model. Got: ${JSON.stringify({ name: custom.name, baseUrl: custom.baseUrl, apiKeyEnv: custom.apiKeyEnv, model: custom.model })}`,
+      `Custom provider requires name, baseUrl, and model. Got: ${JSON.stringify({ name: custom.name, baseUrl: custom.baseUrl, model: custom.model })}`,
+    );
+  }
+  if (custom.apiKeyEnv !== undefined && (typeof custom.apiKeyEnv !== 'string' || custom.apiKeyEnv.trim().length === 0)) {
+    throw new Error(
+      `Custom provider "${custom.name}": apiKeyEnv, when provided, must be a non-empty string.`,
     );
   }
 

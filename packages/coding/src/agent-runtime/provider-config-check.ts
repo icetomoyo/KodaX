@@ -36,8 +36,11 @@ export function assertProviderConfigured(
   providerName: string,
 ): void {
   if (!provider.isConfigured()) {
+    const apiKeyEnv = provider.getApiKeyEnv();
     throw new Error(
-      `Provider "${providerName}" not configured. Set ${provider.getApiKeyEnv()}`,
+      apiKeyEnv
+        ? `Provider "${providerName}" not configured. Set ${apiKeyEnv}`
+        : `Provider "${providerName}" not configured. Supply an API key via provider.key.set or a credential lease.`,
     );
   }
 }

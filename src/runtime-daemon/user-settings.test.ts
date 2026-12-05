@@ -29,6 +29,7 @@ describe('userSettingsRefusal', () => {
       ['provider.custom.upsert', 'providers'],
       ['provider.custom.remove', 'providers'],
       ['provider.reasoning.probe', 'providers'],
+      ['provider.verify', 'providers'],
       ['mcp.server.upsert', 'mcp'],
       ['mcp.server.remove', 'mcp'],
       ['mcp.server.reload', 'mcp'],
@@ -78,6 +79,12 @@ describe('userSettingsRefusal', () => {
       .toEqual({ code: 'forbidden', reason: 'host_environment' });
     expect(refusal('provider.custom.upsert', { provider: { ...provider, cloud: { kind: 'aws' } } }))
       .toEqual({ code: 'forbidden', reason: 'host_environment' });
+    expect(refusal('provider.verify', { draft: provider }, [], { MINE_KEY: 'host secret' }))
+      .toEqual({ code: 'forbidden', reason: 'host_environment' });
+    expect(refusal('provider.verify', { draft: { ...provider, cloud: { kind: 'aws' } } }))
+      .toEqual({ code: 'forbidden', reason: 'host_environment' });
+    expect(refusal('provider.verify', { draft: { name: 'mine', protocol: 'openai', baseUrl: 'https://llm.example.com', model: 'm' } }))
+      .toBeUndefined();
   });
 
   it('refuses a command-line MCP server when the Host may not run commands', () => {

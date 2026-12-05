@@ -6,7 +6,7 @@ import type { KodaXMessage, KodaXSessionUiHistoryItem, KodaXSessionData } from '
 import { createOutputSegmentProjection, reduceOutputSegmentProjection, effectiveOutputSegmentText } from '@kodax-ai/coding';
 import type { KodaXEvents, KodaXOutputSegmentProjection, KodaXActivityEventMeta, KodaXShellSandboxObservation } from '@kodax-ai/coding';
 import type { CreatableHistoryItem } from '@kodax-ai/repl/headless';
-import { createRetryHistoryItem, buildManagedLiveEventDrafts, restoreHistoryItemsFromSession,
+import { buildManagedLiveEventDrafts, restoreHistoryItemsFromSession,
   childActivityId, childActivityLabel, childActivitySource, truncateChildActivityDetail, suppressesChurnOverToolAction,
   toolActivityDetail, formatManagedTaskBreadcrumb, formatWorkflowAgentDigest, inferWorkflowLocaleFromParts } from '@kodax-ai/repl/headless';
 import type {
@@ -420,11 +420,6 @@ export class SessionViewOwner {
             ...('icon' in item ? { icon: item.icon } : {}), ...('compactText' in item ? { compactText: item.compactText } : {}) });
         }
         this.changed(sessionId);
-        this.checkpoint(sessionId);
-      },
-      onRetry: (reason, attempt, maxAttempts, meta) => {
-        if (!isPrimary(meta)) { childActivity('progress', createRetryHistoryItem(reason, attempt, maxAttempts).text, meta); return; }
-        upsert({ ...createRetryHistoryItem(reason, attempt, maxAttempts), id: `${runId}:retry:${randomUUID()}`, timestamp: Date.now() });
         this.checkpoint(sessionId);
       },
       onChildActivityEnd: (meta) => { childActivity('stream', '', meta, true); },
@@ -992,7 +987,8 @@ function restorePersistedViewItems(history: readonly KodaXSessionUiHistoryItem[]
         ...(verdict ? { verdict } : {}), ...(delivery ? { delivery } : {}),
       } } : {}),
       ...(item.icon !== undefined ? { icon: item.icon } : {}), ...(item.compactText !== undefined ? { compactText: item.compactText } : {}),
-      ...(item.compaction !== undefined ? { compaction: item.compaction } : {}) }];
+      ...(item.compaction !== undefined ? { compaction: item.compaction } : {}),
+      ...(item.noticeCode !== undefined ? { noticeCode: item.noticeCode } : {}) }];
   });
 }
 

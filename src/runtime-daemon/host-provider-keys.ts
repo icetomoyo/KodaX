@@ -95,7 +95,7 @@ export function createHostProviderKeys(files: HostProviderKeyFiles, environment:
   const store = createFileProviderCredentialStore(files.keyFile);
   const view = (provider: string, status: ProviderCredentialStatus): HostProviderKeyStatus => {
     const external = status.source === 'oauth' || status.source === 'external';
-    const source = !external && environment()[status.apiKeyEnv]?.trim() ? 'environment' : status.source;
+    const source = !external && status.apiKeyEnv && environment()[status.apiKeyEnv]?.trim() ? 'environment' : status.source;
     const revision = createHash('sha256')
       .update(JSON.stringify([status.configRevision, status.binding.connectionFingerprint, status.revision]))
       .digest('hex');

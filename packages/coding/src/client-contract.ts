@@ -426,6 +426,9 @@ export interface ClientProviderInfo {
   readonly models: readonly string[];
   readonly configured: boolean;
   readonly source: 'builtin' | 'config' | 'runtime';
+  readonly protocol?: string;
+  readonly baseUrl?: string;
+  readonly apiKeyEnv?: string;
   readonly reasoningCapability: string;
   readonly capabilityProfile: {
     readonly transport: 'native-api' | 'cli-bridge';
@@ -972,6 +975,8 @@ export interface ClientViewItem {
   readonly compactText?: string;
   /** Token counts of a compaction notice; `tokensBefore` is absent when the compaction did not report it. */
   readonly compaction?: { readonly tokensBefore?: number; readonly tokensAfter: number };
+  /** Structured notice event code (`output_limit`, `rate_limit`, `network`, `provider_declined`, `compaction`). */
+  readonly noticeCode?: string;
   /** Verifier facts, independent of the consumer's label, icon or color. */
   readonly sidecar?: {
     readonly verdict?: 'revise' | 'blocked';

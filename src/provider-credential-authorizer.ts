@@ -10,7 +10,7 @@ import { cloudRequestCredential } from './cloud-request-credential.js';
 export type ProviderCredentialSource = { readonly provider: string; readonly connectionFingerprint?: string; readonly profile?: string } & (
   | { readonly kind: 'external' }
   | { readonly kind: 'environment'; readonly apiKeyEnv: string }
-  | { readonly kind: 'api-key'; readonly apiKeyEnv: string; readonly store: FileProviderCredentialStore; readonly binding: ProviderCredentialFileBinding; readonly connectionFingerprint: string }
+  | { readonly kind: 'api-key'; readonly apiKeyEnv?: string; readonly store: FileProviderCredentialStore; readonly binding: ProviderCredentialFileBinding; readonly connectionFingerprint: string }
   | { readonly kind: 'oauth'; readonly session: Pick<OAuthCredentialSession, 'service' | 'profile' | 'issuer' | 'acquire' | 'onInvalidate' | 'replayIdentity' | 'recoverRejectedCredential'>; readonly service: NonNullable<KodaXCustomProviderConfig['oauth']>; readonly profile?: string; readonly issuer?: string }
   | { readonly kind: 'cloud'; readonly connection: KodaXCustomProviderConfig; readonly resolve: (request: RuntimeScopedCredentialRequest, signal: AbortSignal) => Promise<KodaXCloudCredentialResolution> }
 );
@@ -59,7 +59,8 @@ function validateSource(source: ProviderCredentialSource): void {
   if (!['environment', 'api-key', 'oauth', 'cloud', 'external'].includes(source.kind)) throw new Error('Unknown provider credential source.');
   if (source.connectionFingerprint !== undefined && !/^[a-f0-9]{64}$/.test(source.connectionFingerprint)) throw new Error('Invalid approved connection fingerprint.');
   if (!source.provider.trim()) throw new Error('Credential source requires a provider.');
-  if ((source.kind === 'environment' || source.kind === 'api-key') && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(source.apiKeyEnv)) throw new Error('Invalid approved environment variable.');
+  if (source.kind === 'environment' && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(source.apiKeyEnv)) throw new Error('Invalid approved environment variable.');
+  if (source.kind === 'api-key' && source.apiKeyEnv !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(source.apiKeyEnv)) throw new Error('Invalid approved environment variable.');
   if (source.profile !== undefined && !source.profile.trim()) throw new Error('Invalid approved credential profile.');
   if (source.kind === 'api-key' && (source.binding.provider !== source.provider || source.binding.connectionFingerprint !== source.connectionFingerprint
     || !source.binding.profile.trim() || (source.profile !== undefined && source.profile !== source.binding.profile))) throw new Error('Invalid approved stored credential binding.');
@@ -79,7 +80,7 @@ async function acquire(source: ProviderCredentialSource, request: RuntimeScopedC
   if (source.kind === 'oauth') return acquireOAuthRequestCredential(source.session, request, signal);
   if (source.kind === 'api-key') { const saved = await source.store.readApiKey(source.binding); signal.throwIfAborted(); if (saved) return saved.key; }
   if (source.kind === 'environment' || source.kind === 'api-key') {
-    const key = (environment?.() ?? process.env)[source.apiKeyEnv];
+    const key = source.apiKeyEnv ? (environment?.() ?? process.env)[source.apiKeyEnv] : undefined;
     if (!key?.trim()) throw new Error('Approved provider credential is unavailable.');
     return key;
   }

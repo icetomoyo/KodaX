@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,7 +14,7 @@ import {
 } from '@kodax-ai/agent';
 import { awaitLatestCodingMemoryReviewDrain, getActiveExtensionRuntime, getTool, registerTool, type KodaXShellExecutionContract } from '@kodax-ai/coding';
 import {
-  KodaXBaseProvider, KodaXProviderError, createCloudProviderConfig, createCustomProvider, createOAuthProviderConfig, openOAuthSession,
+  KodaXBaseProvider, KodaXProviderError, createCloudProviderConfig, createCustomProvider, createOAuthProviderConfig, isKnownProvider, openOAuthSession,
   registerModelProvider, runWithProviderCredential,
   type KodaXCustomProviderConfig, type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult, type OAuthSessionRecord, type OAuthSessionStore,
 } from '@kodax-ai/llm';
@@ -62,6 +63,9 @@ function fakeRuntime(): KodaXRuntime {
       models: ['claude-sonnet', 'claude-opus'],
       configured: true,
       source: 'builtin',
+      protocol: 'anthropic',
+      baseUrl: 'https://api.anthropic.com',
+      apiKeyEnv: 'ANTHROPIC_API_KEY',
       reasoningCapability: 'native-effort',
       capabilityProfile: { transport: 'native-api', conversationSemantics: 'full-history', mcpSupport: 'native' },
     }],
@@ -173,7 +177,7 @@ function recordingResends(client: HostRpcClient, sender: string): HostRpcClient 
 }
 
 describe('v2 catalogs served by the v1 implementation', () => {
-  it('lists providers', async () => {
+  it('lists providers with local connection metadata for owner only', async () => {
     const owner = await connect('owner');
     expect(await owner.request('provider.list')).toEqual({
       items: [{
@@ -182,6 +186,9 @@ describe('v2 catalogs served by the v1 implementation', () => {
         models: ['claude-sonnet', 'claude-opus'],
         configured: true,
         source: 'builtin',
+        protocol: 'anthropic',
+        baseUrl: 'https://api.anthropic.com',
+        apiKeyEnv: 'ANTHROPIC_API_KEY',
         reasoningCapability: 'native-effort',
         capabilityProfile: { transport: 'native-api', conversationSemantics: 'full-history', mcpSupport: 'native' },
       }],
@@ -209,6 +216,18 @@ describe('v2 catalogs served by the v1 implementation', () => {
     for (const method of ['provider.list', 'command.list', 'skill.list']) {
       expect(JSON.stringify(await client.request(method))).not.toContain(HOME);
     }
+    expect(await client.request('provider.list')).toEqual({
+      items: [{
+        name: 'anthropic',
+        model: 'claude-sonnet',
+        models: ['claude-sonnet', 'claude-opus'],
+        configured: true,
+        source: 'builtin',
+        protocol: 'anthropic',
+        reasoningCapability: 'native-effort',
+        capabilityProfile: { transport: 'native-api', conversationSemantics: 'full-history', mcpSupport: 'native' },
+      }],
+    });
     expect(await client.request('skill.list')).toEqual({
       items: [{ name: 'deploy', description: 'Deploy everything', source: 'user', disableModelInvocation: false }],
     });
@@ -4668,6 +4687,126 @@ describe('v2 user settings served by the v1 implementation', () => {
       .rejects.toMatchObject({ kodaxCode: 'unavailable', message: expect.stringContaining('outside the credential binding') });
     await expect(owner.request('provider.reasoning.probe', { ...probe, requestId: 'probe-4', leases: { credential: 'missing' } }))
       .rejects.toMatchObject({ kodaxCode: 'not_found', reason: 'lease_not_found' });
+  });
+
+  it('verifies registered and draft providers without persisting files or mutating the global registry', async () => {
+    const requests: Array<{ url?: string; auth?: string; body?: string }> = [];
+    const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const body = Buffer.concat(chunks).toString('utf8');
+      const auth = req.headers.authorization;
+      requests.push({ url: req.url, auth, body });
+      if (auth === 'Bearer valid-secret-token' || auth === 'Bearer leased-secret-token') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 'chatcmpl-1', choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] }));
+        return;
+      }
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: `Invalid token ${auth ?? 'missing'}` } }));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
+    cleanup.push(() => new Promise<void>(resolve => server.close(() => resolve())));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected TCP port');
+    const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+
+    const host = await makeHost();
+    const runtime = await host.start();
+    const owner = await connect('owner', runtime, host.workspace);
+    const configPath = path.join(host.homeDir, '.kodax', 'config.json');
+    const authPath = path.join(host.homeDir, '.kodax', 'auth.json');
+    const configBefore = existsSync(configPath) ? await readFile(configPath, 'utf8') : undefined;
+    const authBefore = existsSync(authPath) ? await readFile(authPath, 'utf8') : undefined;
+
+    const draft = {
+      name: 'ephemeral-draft-provider',
+      protocol: 'openai',
+      baseUrl,
+      model: 'draft-model',
+      verifyStrategy: 'minimal-message',
+    };
+
+    // 1. Ephemeral draft with one-shot apiKey succeeds with latencyMs, zero persistence, zero registry mutation.
+    const okDraft = await owner.request('provider.verify', {
+      requestId: 'verify-1',
+      draft,
+      model: 'draft-override-model',
+      apiKey: 'valid-secret-token',
+    });
+    expect(okDraft).toEqual({ ok: true, latencyMs: expect.any(Number) });
+    expect((okDraft as { latencyMs: number }).latencyMs).toBeGreaterThanOrEqual(0);
+    expect(isKnownProvider('ephemeral-draft-provider')).toBe(false);
+    expect(JSON.parse(requests.at(-1)?.body ?? '{}')).toMatchObject({ model: 'draft-override-model' });
+
+    // 2. Ephemeral draft with bad one-shot apiKey returns structured error with httpStatus and scrubs the raw secret.
+    const badSecret = 'raw-non-sk-secret-xyz987';
+    const badDraft = await owner.request('provider.verify', {
+      requestId: 'verify-2',
+      draft,
+      apiKey: badSecret,
+    }) as { ok: boolean; latencyMs?: number; error?: { code: string; message: string; httpStatus?: number } };
+    expect(badDraft).toMatchObject({
+      ok: false,
+      latencyMs: expect.any(Number),
+      error: { code: 'unauthorized', httpStatus: 401 },
+    });
+    expect(badDraft.error?.message).not.toContain(badSecret);
+
+    // 3. Ephemeral draft with credential lease (trusted plane).
+    await owner.request('lease.register', { requestId: 'verify-lease-1', kind: 'credential', providers: ['ephemeral-draft-provider'] });
+    const asked: Record<string, unknown>[] = [];
+    owner.onNotification((method, params) => {
+      if (method !== 'lease.request') return;
+      const request = params as { readonly callId: string };
+      asked.push(request);
+      void owner.request('lease.complete', {
+        requestId: `complete-${request.callId}`,
+        kind: 'credential',
+        callId: request.callId,
+        credential: 'leased-secret-token',
+      });
+    });
+    const leasedDraft = await owner.request('provider.verify', {
+      requestId: 'verify-3',
+      draft,
+      leases: { credential: 'verify-lease-1' },
+    });
+    expect(leasedDraft).toEqual({ ok: true, latencyMs: expect.any(Number) });
+    expect(asked[0]).toMatchObject({ kind: 'credential', leaseId: 'verify-lease-1', target: { kind: 'operation', operation: 'provider.verify' } });
+
+    // 4. Zero disk writes to config.json / auth.json and zero global registry mutation.
+    expect(existsSync(configPath) ? await readFile(configPath, 'utf8') : undefined).toBe(configBefore);
+    expect(existsSync(authPath) ? await readFile(authPath, 'utf8') : undefined).toBe(authBefore);
+    expect(isKnownProvider('ephemeral-draft-provider')).toBe(false);
+    expect(await owner.request('provider.custom.list')).toEqual({ items: [] });
+
+    // 5. Validation errors: neither provider nor draft, both provider and draft, unknown provider, and leases from user role.
+    await expect(owner.request('provider.verify', { requestId: 'verify-4' }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    await expect(owner.request('provider.verify', { requestId: 'verify-5', provider: 'openai', draft }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    await expect(owner.request('provider.verify', { requestId: 'verify-6', provider: 'no-such-provider' }))
+      .rejects.toMatchObject({ kodaxCode: 'not_found' });
+    const user = await connect('user', runtime, host.workspace);
+    await expect(user.request('provider.verify', { requestId: 'verify-7', draft, leases: { credential: 'verify-lease-1' } }))
+      .rejects.toMatchObject({ kodaxCode: 'forbidden', reason: 'param_not_allowed' });
+
+    // 6. Registered custom provider without apiKeyEnv verifies with one-shot apiKey.
+    const savedProvider = {
+      name: 'registered-no-env',
+      protocol: 'openai',
+      baseUrl,
+      model: 'reg-model',
+      verifyStrategy: 'minimal-message',
+    };
+    expect(await owner.request('provider.custom.upsert', { requestId: 'upsert-reg', provider: savedProvider }))
+      .toEqual({ provider: savedProvider });
+    expect(await owner.request('provider.verify', {
+      requestId: 'verify-8',
+      provider: 'registered-no-env',
+      apiKey: 'valid-secret-token',
+    })).toEqual({ ok: true, latencyMs: expect.any(Number) });
   });
 
   it('offers a service none of it: a backend sets what it needs on each Run', async () => {

@@ -56,8 +56,11 @@ export function resolvePerTurnProvider(
   const thinkingLevel = sessionState.thinkingLevel;
   const provider = resolveProvider(providerName);
   if (!provider.isConfigured()) {
+    const apiKeyEnv = provider.getApiKeyEnv();
     throw new Error(
-      `Provider "${providerName}" not configured. Set ${provider.getApiKeyEnv()}`,
+      apiKeyEnv
+        ? `Provider "${providerName}" not configured. Set ${apiKeyEnv}`
+        : `Provider "${providerName}" not configured. Supply an API key via provider.key.set or a credential lease.`,
     );
   }
   const contextWindow = resolveContextWindow(compactionConfig, provider, modelOverride);

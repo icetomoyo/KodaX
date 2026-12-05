@@ -438,7 +438,8 @@ export function toViewItem(
   item: ClientViewItem, id: string = item.id, writing?: ReadonlyMap<string, string | undefined>, workspaceRoot?: string,
 ): Readonly<Record<string, unknown>> {
   const { tool } = item;
-  const notice = noticeKind(item.icon);
+  const kind = noticeKind(item.icon) ?? (item.noticeCode === 'provider_declined' ? 'output' : item.noticeCode !== undefined ? 'notice' : undefined);
+  const code = item.noticeCode ?? (kind === 'compaction' ? 'compaction' : undefined);
   const live = writing !== undefined && (tool !== undefined
     ? tool.status === 'running' || tool.status === 'awaiting_approval'
     : stillWritten(item, writing));
@@ -466,7 +467,7 @@ export function toViewItem(
       startedAt: wholeNumber(tool.startedAt),
       endedAt: wholeNumber(tool.endedAt),
     },
-    notice: notice === undefined ? undefined : { kind: notice, ...item.compaction },
+    notice: kind === undefined ? undefined : { kind, ...(code !== undefined ? { code } : {}), ...item.compaction },
     task: item.taskResult === undefined ? undefined : {
       source: item.taskResult.source,
       status: item.taskResult.status,

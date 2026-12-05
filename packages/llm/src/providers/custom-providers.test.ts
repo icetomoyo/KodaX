@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { KodaXCustomProviderConfig, KodaXMessage, KodaXReasoningProfile } from '../types.js';
 import { KodaXProviderError } from '../errors.js';
 import { createCustomProvider } from './custom-provider.js';
+import { runWithProviderCredential } from '../provider-credential-context.js';
+import { setAmbientProviderKeySource } from '../ambient-provider-key.js';
 import {
   getCustomProvider,
   getCustomProviderCapabilityProfile,
@@ -420,7 +422,7 @@ describe('custom providers', () => {
         ...cloneConfig(OPENAI_CUSTOM),
         model: '',
       }),
-    ).toThrowError(/requires name, baseUrl, apiKeyEnv, and model/i);
+    ).toThrowError(/requires name, baseUrl, and model/i);
 
     expect(() =>
       createCustomProvider({
@@ -486,6 +488,9 @@ describe('custom providers', () => {
         model: 'custom-main',
         models: ['custom-main', 'custom-alt'],
         configured: true,
+        protocol: 'openai',
+        baseUrl: 'https://example.test/v1',
+        apiKeyEnv: 'CUSTOM_OPENAI_API_KEY',
         reasoningCapability: 'native-toggle',
         capabilityProfile: EXPECTED_NATIVE_CUSTOM_PROFILE,
         custom: true,
@@ -495,6 +500,9 @@ describe('custom providers', () => {
         model: 'claude-custom',
         models: ['claude-custom', 'claude-custom-fast'],
         configured: false,
+        protocol: 'anthropic',
+        baseUrl: 'https://example.test/anthropic',
+        apiKeyEnv: 'CUSTOM_ANTHROPIC_API_KEY',
         reasoningCapability: 'native-budget',
         capabilityProfile: EXPECTED_NATIVE_DEFAULT_PROFILE,
         custom: true,
@@ -1271,5 +1279,41 @@ describe('non-adjacent results reach custom providers (cross-provider switching)
       content: 'real-b',
     });
     expect(JSON.stringify(wire)).not.toContain('[Tool Error]');
+  });
+
+  it('allows omitting apiKeyEnv and resolves keys via credential scope or stored ambient source', () => {
+    const config: KodaXCustomProviderConfig = {
+      name: 'keyless-custom',
+      protocol: 'openai',
+      baseUrl: 'https://keyless.example/v1',
+      model: 'gpt-keyless',
+    };
+    registerCustomProviders([config]);
+
+    const provider = createCustomProvider(config);
+    expect(provider.getApiKeyEnv()).toBe('');
+    expect(provider.isConfigured()).toBe(false);
+    expect(getCustomProviderList().find((p) => p.name === 'keyless-custom')?.configured).toBe(false);
+
+    // Scoped credential (e.g. one-shot apiKey or credential lease) marks it configured.
+    const scopedConfigured = runWithProviderCredential('keyless-custom', 'sk-leased', () => provider.isConfigured());
+    expect(scopedConfigured).toBe(true);
+
+    // Ambient stored key (e.g. provider.key.set / auth.json) marks it configured without env var.
+    const uninstall = setAmbientProviderKeySource((name) => (name === 'keyless-custom' ? 'sk-stored' : undefined));
+    try {
+      expect(provider.isConfigured()).toBe(true);
+      expect(getCustomProviderList().find((p) => p.name === 'keyless-custom')?.configured).toBe(true);
+    } finally {
+      uninstall();
+    }
+
+    // Explicitly passing empty apiKeyEnv is rejected.
+    expect(() =>
+      createCustomProvider({
+        ...config,
+        apiKeyEnv: '   ',
+      }),
+    ).toThrowError(/apiKeyEnv/i);
   });
 });

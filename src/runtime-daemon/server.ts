@@ -29,9 +29,18 @@ import {
   ExternalAgentRegistrationConflictError,
   isCurrentProcessWindowsJobContained,
 } from "@kodax-ai/agent";
-import type {
-  ProviderCredentialAttribution,
-  ProviderCredentialLeaseAccess,
+import {
+  createCustomProvider,
+  createProviderCredentialLeaseScope,
+  isKnownProvider,
+  runWithProviderCredential,
+  runWithProviderCredentialLeaseScope,
+  validateCustomProviderConfig,
+  verifyProviderCredential,
+  type KodaXCustomProviderConfig,
+  type KodaXVerifyCredentialResult,
+  type ProviderCredentialAttribution,
+  type ProviderCredentialLeaseAccess,
 } from "@kodax-ai/llm";
 
 import type {
@@ -2578,6 +2587,139 @@ export function probeReasoningEfforts(
     ...(binding ? { credential: binding } : {}), ...(access ? { providerCredentialAccess: access } : {}) } as Parameters<KodaXRuntime['catalog']['probeReasoningEfforts']>[0]);
 }
 
+export interface VerifyProviderParams {
+  readonly provider?: string;
+  readonly draft?: Readonly<Record<string, unknown>>;
+  readonly model?: string;
+  readonly apiKey?: string;
+  readonly credential?: Readonly<Record<string, unknown>>;
+  readonly signal?: AbortSignal;
+}
+
+export interface VerifyProviderResult {
+  readonly ok: boolean;
+  readonly latencyMs: number;
+  readonly error?: {
+    readonly code: string;
+    readonly message: string;
+    readonly httpStatus?: number;
+  };
+}
+
+function scrubVerifySecret(message: string, secret: string | undefined): string {
+  if (!secret) return message;
+  const escaped = secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return message.replace(new RegExp(escaped, 'g'), '[REDACTED_CREDENTIAL]');
+}
+
+function toVerifyProviderResult(
+  result: KodaXVerifyCredentialResult,
+  apiKey: string | undefined,
+): VerifyProviderResult {
+  const latencyMs = Math.max(0, Math.round(result.durationMs));
+  if (result.ok) return { ok: true, latencyMs };
+  const message = scrubVerifySecret(result.message ?? 'Provider verification failed.', apiKey);
+  return {
+    ok: false,
+    latencyMs,
+    error: {
+      code: result.error ?? 'unknown',
+      message,
+      ...(result.status !== undefined && Number.isInteger(result.status) ? { httpStatus: result.status } : {}),
+    },
+  };
+}
+
+/**
+ * Verifies a registered provider or an ephemeral custom provider draft without
+ * persisting to disk or mutating global provider registries.
+ */
+export async function verifyProvider(
+  reverseBridge: RuntimeDaemonReverseBridge,
+  params: VerifyProviderParams,
+): Promise<VerifyProviderResult> {
+  if ((params.provider === undefined) === (params.draft === undefined)) {
+    throw daemonError('invalid_params', 'Send either provider or draft, and not both.');
+  }
+  if (params.apiKey !== undefined && params.credential !== undefined) {
+    throw daemonError('invalid_params', 'Send either apiKey or leases.credential, and not both.');
+  }
+  const binding = optionalRecord(params.credential);
+  if (binding && binding.mode !== 'scoped') {
+    throw daemonError('client_upgrade_required', 'Provider verification requires a scoped v2 credential binding.');
+  }
+
+  let targetName: string;
+  let runVerify: (signal: AbortSignal | undefined) => Promise<KodaXVerifyCredentialResult>;
+
+  if (params.draft !== undefined) {
+    const draftConfig = params.draft as unknown as KodaXCustomProviderConfig;
+    try {
+      validateCustomProviderConfig(draftConfig);
+    } catch (error: unknown) {
+      throw daemonError('invalid_params', error instanceof Error ? error.message : String(error));
+    }
+    const ephemeral = createCustomProvider(draftConfig);
+    targetName = ephemeral.name;
+    runVerify = async (signal) => {
+      if (params.apiKey === undefined && binding === undefined
+        && draftConfig.verifyStrategy !== 'unsupported'
+        && !ephemeral.isConfigured()) {
+        return {
+          ok: false,
+          error: 'unconfigured',
+          strategy: draftConfig.verifyStrategy ?? (draftConfig.protocol === 'anthropic' ? 'count-tokens' : draftConfig.protocol === 'openai' ? 'models-list' : 'minimal-message'),
+          durationMs: 0,
+          approxTokensSpent: 0,
+          message: draftConfig.apiKeyEnv
+            ? `Environment variable "${draftConfig.apiKeyEnv}" is not set for provider "${targetName}"`
+            : `No API key is configured for provider "${targetName}"`,
+        };
+      }
+      return ephemeral.verifyCredential({
+        ...(params.model !== undefined ? { model: params.model } : {}),
+        ...(signal !== undefined ? { signal } : {}),
+      });
+    };
+  } else {
+    targetName = params.provider!;
+    if (!isKnownProvider(targetName)) {
+      throw daemonError('not_found', `Unknown provider: "${targetName}".`, { reason: 'provider_not_found' });
+    }
+    runVerify = (signal) => verifyProviderCredential(targetName, {
+      ...(params.model !== undefined ? { model: params.model } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    });
+  }
+
+  const operationId = `verify_${randomUUID().replace(/-/g, '')}`;
+  const access = binding ? bindTrustedScopedCredentialAccess({
+    binding,
+    sessionId: operationId,
+    target: { kind: 'operation', operation: 'provider.verify', operationId },
+    reverseBridge,
+  }) : undefined;
+  if (access && !access.allowedProviders.includes(targetName)) {
+    throw daemonError('credential_unavailable', 'Verify provider is outside the credential binding.');
+  }
+
+  const combinedSignal = params.signal && access?.signal
+    ? AbortSignal.any([params.signal, access.signal])
+    : (params.signal ?? access?.signal);
+
+  const scope = access ? createProviderCredentialLeaseScope(access) : undefined;
+  try {
+    const raw = params.apiKey !== undefined
+      ? await runWithProviderCredential(targetName, params.apiKey, () => runVerify(combinedSignal))
+      : scope !== undefined
+        ? await runWithProviderCredentialLeaseScope(scope, () => runVerify(combinedSignal))
+        : await runVerify(combinedSignal);
+    return toVerifyProviderResult(raw, params.apiKey);
+  } finally {
+    scope?.close();
+  }
+}
+
 /**
  * Checks that this connection holds the leases a policy binds, and records
  * which client instance that is. Only an instance that can come back may bind,
@@ -3293,7 +3435,7 @@ function runtimeDaemonCapabilities(
       credentialLifetime: "provider_request",
       lazyProviderResolution: true,
       providerAllowlist: true,
-      operationTargets: ["run", "session.compact", "provider.reasoning.probe", "actor_turn", "workflow"],
+      operationTargets: ["run", "session.compact", "provider.reasoning.probe", "provider.verify", "actor_turn", "workflow"],
       revocationAbortsPendingRequests: true,
       detachedWorkflowScope: "derived_revocable_lease",
       requestTimeoutMs: reverseBridgeLimits.callTimeoutMs,

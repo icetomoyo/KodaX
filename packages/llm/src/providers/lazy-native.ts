@@ -7,6 +7,7 @@ export class KodaXLazyNativeProvider extends KodaXNativeProvider {
   constructor(name: string, config: KodaXProviderConfig, private readonly protocol: 'mistral' | 'pi-messages') {
     super(name, config, protocol === 'mistral' ? 'mistral-chat' : 'pi-messages');
   }
+  override getProtocol(): string { return this.protocol; }
   override supportsNonStreamingFallback(): boolean { return this.protocol === 'mistral'; }
   override getCacheCapabilities(model?: string) { return super.getCacheCapabilities(model) ?? (this.protocol === 'pi-messages' ? { dialect: 'pi' as const } : undefined); }
   override usesPromptCacheAffinity(): boolean { return this.protocol === 'mistral' && this.config.promptCacheAffinity === true; }
@@ -19,6 +20,7 @@ export class KodaXLazyNativeProvider extends KodaXNativeProvider {
 }
 export class KodaXLazyCloudProvider extends KodaXNativeCloudProvider {
   constructor(name: string, config: KodaXProviderConfig, cloud: KodaXCloudConnection) { super(name, config, cloud); }
+  override getProtocol(): string { return this.cloud.service === 'bedrock' ? 'bedrock' : 'google'; }
   protected async invoke(request: NativeRequest): Promise<KodaXStreamResult> {
     const provider = this.cloud.service === 'bedrock'
       ? new (await import('./bedrock-native.js')).KodaXBedrockProvider(this.name, this.config, this.cloud)

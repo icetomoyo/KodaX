@@ -176,6 +176,10 @@ export abstract class KodaXAcpProvider extends KodaXBaseProvider {
         return true;
     }
 
+    override getProtocol(): string {
+        return 'cli-bridge';
+    }
+
     /**
      * FEATURE_216 v0.7.45 — CLI-bridge providers manage credentials in
      * the CLI binary's own token store (gemini CLI / codex CLI OAuth

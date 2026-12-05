@@ -167,7 +167,7 @@ export async function runKodaXRootCommand(
     });
     const credentialEnvironmentNames = [
       ...getProviderSetupCatalog().map((provider) => provider.apiKeyEnv),
-      ...(config.customProviders ?? []).map((provider) => provider.apiKeyEnv),
+      ...(config.customProviders ?? []).flatMap((provider) => provider.apiKeyEnv ? [provider.apiKeyEnv] : []),
     ];
     if (readiness.status === 'needs-provider') {
       startupProgress?.stop();

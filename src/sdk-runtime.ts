@@ -16485,7 +16485,13 @@ function createRuntimeCatalogService(
         .map((provider) => ({ ...provider, source: provider.custom ? "config" as const : "builtin" as const }));
       for (const name of getRuntimeModelProviderNames()) {
         const provider = resolveProvider(name);
+        const protocol = provider.getProtocol();
+        const baseUrl = provider.getBaseUrl();
+        const apiKeyEnv = provider.getApiKeyEnv() || undefined;
         providers.push({ name, model: provider.getModel(), models: [provider.getModel()], configured: provider.isConfigured(), source: "runtime",
+          ...(protocol !== undefined ? { protocol } : {}),
+          ...(baseUrl !== undefined ? { baseUrl } : {}),
+          ...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}),
           reasoningCapability: provider.getReasoningCapability(), capabilityProfile: provider.getCapabilityProfile() });
       }
       return providers;

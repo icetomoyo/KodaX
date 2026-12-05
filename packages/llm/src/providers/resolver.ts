@@ -101,10 +101,10 @@ export function getProviderCredentialEnvironmentNames(): string[] {
   }
   for (const name of getCustomProviderNames()) {
     const metadata = getCustomProviderVerifyMetadata(name);
-    if (metadata !== undefined) names.add(metadata.apiKeyEnv);
+    if (metadata?.apiKeyEnv) names.add(metadata.apiKeyEnv);
   }
   for (const name of getRuntimeModelProviderCredentialEnvironmentNames()) {
-    names.add(name);
+    if (name) names.add(name);
   }
   return [...names].sort();
 }
@@ -163,7 +163,7 @@ export function listAllModelCapabilities(): KodaXModelCapabilities[] {
 // ============== FEATURE_216 v0.7.45 — Credential Verification ==============
 
 interface ProviderVerifyMetadata {
-  readonly apiKeyEnv: string;
+  readonly apiKeyEnv?: string;
   readonly verifyStrategy: KodaXVerifyStrategy;
 }
 
@@ -206,7 +206,7 @@ function getProviderVerifyMetadata(
  */
 export async function verifyProviderCredential(
   name: string,
-  opts?: { timeoutMs?: number; signal?: AbortSignal },
+  opts?: { timeoutMs?: number; signal?: AbortSignal; model?: string },
 ): Promise<KodaXVerifyCredentialResult> {
   const meta = getProviderVerifyMetadata(name);
 
@@ -244,15 +244,18 @@ export async function verifyProviderCredential(
     };
   }
 
+  const envKey = meta?.apiKeyEnv ? process.env[meta.apiKeyEnv] : undefined;
   if (meta && scopedCredentialAuthority !== true
-    && !ambientProviderKey(name, process.env[meta.apiKeyEnv], () => resolveProvider(name).getCredentialConnectionFingerprint())) {
+    && !ambientProviderKey(name, envKey, () => resolveProvider(name).getCredentialConnectionFingerprint())) {
     return {
       ok: false,
       error: 'unconfigured',
       strategy: meta.verifyStrategy,
       durationMs: 0,
       approxTokensSpent: 0,
-      message: `Environment variable "${meta.apiKeyEnv}" is not set for provider "${name}"`,
+      message: meta.apiKeyEnv
+        ? `Environment variable "${meta.apiKeyEnv}" is not set for provider "${name}"`
+        : `No API key is configured for provider "${name}"`,
     };
   }
 

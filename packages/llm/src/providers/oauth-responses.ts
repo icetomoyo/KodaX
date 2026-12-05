@@ -67,12 +67,13 @@ export class KodaXOAuthResponsesProvider extends KodaXOpenAIResponsesProvider {
       || (block.type === 'tool_result' && Array.isArray(block.content) && block.content.some(part => part.type === 'image'))));
     return { 'X-Initiator': initiator, 'Openai-Intent': 'conversation-edits', ...(images ? { 'Copilot-Vision-Request': 'true' } : {}) };
   }
-  override verifyCredential(opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<KodaXVerifyCredentialResult> {
+  override verifyCredential(opts?: { timeoutMs?: number; signal?: AbortSignal; model?: string }): Promise<KodaXVerifyCredentialResult> {
     if (this.config.verifyStrategy === 'unsupported') return super.verifyCredential(opts);
     return runVerifyCredential({ strategy: 'minimal-message', providerName: this.name, ...opts, runners: [{
       strategy: 'minimal-message', approxTokensSpent: 22,
       run: signal => withProviderRequestCredential(this, 'utility', signal, async requestSignal => {
-        await this.complete([{ role: 'user', content: 'hi' }], [], '', false, { singleAttempt: true, maxOutputTokensOverride: 16 }, requestSignal);
+        await this.complete([{ role: 'user', content: 'hi' }], [], '', false,
+          { singleAttempt: true, maxOutputTokensOverride: 16, ...(opts?.model ? { modelOverride: opts.model } : {}) }, requestSignal);
       }),
     }] });
   }

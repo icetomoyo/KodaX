@@ -53,7 +53,7 @@ import { isRuntimeDaemonDrainingSensitiveMethod, type RuntimeDaemonMethod } from
 import type { RuntimeDaemonReverseBridge } from './reverse-bridge.js';
 import {
   bindSessionLeases, compactSession, createRuntimeDaemonDispatcher, followupActor, probeReasoningEfforts, recoverRun, resumeRun, runProductExecution,
-  sameSecret, sessionAgentContext, spawnActor, startRun, startWorkflow, stopHost,
+  sameSecret, sessionAgentContext, spawnActor, startRun, startWorkflow, stopHost, verifyProvider,
   type RuntimeDaemonConnectionState, type RuntimeDaemonDispatcherOptions, type RuntimeDaemonManagedLifecycle, type RuntimeDaemonRunResultStore,
 } from './server.js';
 import { isSideId } from '../side-chat.js';
@@ -1140,6 +1140,11 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     const credential = await credentialBinding(caller, leases);
     return { items: await caller.engine('provider.reasoning.probe', ({ runtime }, { reverseBridge }) =>
       probeReasoningEfforts(runtime, reverseBridge, defined({ provider, model, efforts, credential }))) };
+  },
+  'provider.verify': async ({ provider, draft, model, apiKey, leases }, caller) => {
+    const credential = await credentialBinding(caller, leases);
+    return caller.engine('provider.reasoning.probe', (_host, { reverseBridge }) =>
+      verifyProvider(reverseBridge, defined({ provider, draft, model, apiKey, credential, signal: caller.signal })));
   },
   'provider.key.get': async ({ provider }, caller) => keptProviderKeys(caller).get(provider),
   'provider.key.set': async ({ provider, key, ifRevision }, caller) => keptProviderKeys(caller).set(provider, key, ifRevision),

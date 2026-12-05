@@ -678,6 +678,7 @@ export function buildRunnerLlmAdapter(
         | KodaXRedactedThinkingBlock
       )[];
       usage?: KodaXTokenUsage;
+      stopReason?: string;
     };
     if (overrideStream) {
       emitEffectiveTaskConfig(options, { agentMode: 'ama',
@@ -1593,6 +1594,7 @@ export function buildRunnerLlmAdapter(
         toolBlocks: raw.toolBlocks,
         thinkingBlocks: accumulatedThinking ?? raw.thinkingBlocks,
         usage: raw.usage,
+        stopReason: raw.stopReason,
       };
     }
 
@@ -1637,6 +1639,12 @@ export function buildRunnerLlmAdapter(
     const remainingText = outputTextFilter.finish();
     if (remainingText && activeProviderRequestId) {
       options.events?.onTextDelta?.(remainingText, { providerRequestId: activeProviderRequestId });
+    }
+    if (classifyStopReason(streamResult.stopReason) === 'refused') {
+      options.events?.onOutputNotice?.(
+        { code: 'model_refused' },
+        activeProviderRequestId ? { providerRequestId: activeProviderRequestId } : undefined,
+      );
     }
     if (options.events) emitStreamEnd(options.events,
       activeProviderRequestId ? { providerRequestId: activeProviderRequestId } : undefined);

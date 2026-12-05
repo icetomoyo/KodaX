@@ -474,6 +474,9 @@ export function getProviderList(): Array<{
   model: string;
   models: string[];
   configured: boolean;
+  protocol?: string;
+  baseUrl?: string;
+  apiKeyEnv?: string;
   reasoningCapability: KodaXReasoningCapability;
   reasoningProfile?: KodaXReasoningProfile;
   capabilityProfile: KodaXProviderCapabilityProfile;
@@ -483,17 +486,28 @@ export function getProviderList(): Array<{
     model: string;
     models: string[];
     configured: boolean;
+    protocol?: string;
+    baseUrl?: string;
+    apiKeyEnv?: string;
     reasoningCapability: KodaXReasoningCapability;
     reasoningProfile?: KodaXReasoningProfile;
     capabilityProfile: KodaXProviderCapabilityProfile;
   }> = [];
   for (const name of Object.keys(KODAX_PROVIDERS) as ProviderName[]) {
     const snapshot = KODAX_PROVIDER_SNAPSHOTS[name];
+    const isCliBridge = snapshot.capabilityProfile.transport === 'cli-bridge';
+    const instance = isCliBridge ? undefined : getProvider(name);
+    const protocol = isCliBridge ? 'cli-bridge' : instance?.getProtocol();
+    const baseUrl = isCliBridge ? undefined : instance?.getBaseUrl();
+    const apiKeyEnv = isCliBridge ? undefined : snapshot.apiKeyEnv;
     result.push({
       name,
       model: snapshot.model,
       models: getProviderModels(name),
-      configured: !!ambientProviderKey(name, process.env[snapshot.apiKeyEnv], () => getProvider(name).getCredentialConnectionFingerprint()),
+      configured: !!ambientProviderKey(name, process.env[snapshot.apiKeyEnv], () => (instance ?? getProvider(name)).getCredentialConnectionFingerprint()),
+      ...(protocol !== undefined ? { protocol } : {}),
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
+      ...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}),
       reasoningCapability: snapshot.reasoningCapability,
       reasoningProfile: snapshot.reasoningProfile,
       capabilityProfile: cloneCapabilityProfile(snapshot.capabilityProfile),

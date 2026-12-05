@@ -84,7 +84,7 @@ export interface ProviderSetupCustomProviderMetadata extends Pick<KodaXCustomPro
   readonly cloud?: KodaXCustomProviderConfig['cloud'];
   readonly authentication?: KodaXCustomProviderConfig['authentication'];
   readonly baseUrl: string;
-  readonly apiKeyEnv: string;
+  readonly apiKeyEnv?: string;
   readonly model: string;
 }
 
@@ -430,7 +430,7 @@ function toValidCustomProvider(value: unknown): KodaXCustomProviderConfig | unde
     typeof name !== 'string'
     || !['openai', 'anthropic', 'google', 'bedrock', 'mistral', 'pi-messages'].includes(String(protocol))
     || typeof baseUrl !== 'string'
-    || typeof apiKeyEnv !== 'string'
+    || (apiKeyEnv !== undefined && typeof apiKeyEnv !== 'string')
     || typeof model !== 'string'
   ) {
     return undefined;
@@ -440,12 +440,12 @@ function toValidCustomProvider(value: unknown): KodaXCustomProviderConfig | unde
     name,
     protocol: protocol as KodaXCustomProviderConfig['protocol'],
     baseUrl,
-    apiKeyEnv,
+    ...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}),
     model,
   };
   try {
     validateCustomProviderConfig(provider);
-    return ENVIRONMENT_VARIABLE_NAME.test(provider.apiKeyEnv) ? provider : undefined;
+    return provider.apiKeyEnv === undefined || ENVIRONMENT_VARIABLE_NAME.test(provider.apiKeyEnv) ? provider : undefined;
   } catch {
     return undefined;
   }
@@ -491,7 +491,7 @@ function normalizeProviderSetupChoice(
   return {
     provider: customProvider.name,
     model: customProvider.model,
-    apiKeyEnv: customProvider.apiKeyEnv,
+    apiKeyEnv: customProvider.apiKeyEnv ?? '',
     customProviders,
   };
 }
@@ -511,7 +511,7 @@ export function validateProviderSetupCustomMetadata(
     ...(provider.cloud !== undefined ? { cloud: provider.cloud } : {}),
     ...(provider.authentication !== undefined ? { authentication: provider.authentication } : {}),
     baseUrl: provider.baseUrl.trim(),
-    apiKeyEnv: provider.apiKeyEnv.trim(),
+    ...(provider.apiKeyEnv !== undefined ? { apiKeyEnv: provider.apiKeyEnv.trim() } : {}),
     model: provider.model.trim(),
   };
   for (const key of ['oauthRegistration', 'models', 'toolCapabilities', 'cacheCapabilities', 'reasoningProfile', 'reasoningCapability', 'reasoningPreset', 'reasoning',
@@ -522,7 +522,7 @@ export function validateProviderSetupCustomMetadata(
   const endpointError = customProviderEndpointError(normalized.baseUrl);
   if (endpointError) throw new Error(endpointError);
   validateCustomProviderConfig(normalized);
-  if (!ENVIRONMENT_VARIABLE_NAME.test(normalized.apiKeyEnv)) {
+  if (normalized.apiKeyEnv !== undefined && !ENVIRONMENT_VARIABLE_NAME.test(normalized.apiKeyEnv)) {
     throw new Error('Custom provider API key environment variable name is invalid.');
   }
   return normalized;

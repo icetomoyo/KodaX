@@ -451,6 +451,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
   }
 
   override getBaseUrl(): string { return this.config.baseUrl ?? requestEnvironment('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1'; }
+  override getProtocol(): string { return 'openai'; }
 
   protected buildClient(): OpenAI | Promise<OpenAI> {
     const defaultHeaders = getOpenAICompatDefaultHeaders(this.config);
@@ -501,8 +502,9 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
   override async verifyCredential(opts?: {
     timeoutMs?: number;
     signal?: AbortSignal;
+    model?: string;
   }): Promise<KodaXVerifyCredentialResult> {
-    const model = this.config.model;
+    const model = opts?.model ?? this.config.model;
     const wireModel = this.getWireModelId(model);
     const runners: VerifyPrimitiveRunner[] = [
       {

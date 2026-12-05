@@ -63,13 +63,13 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
       ...(fingerprint ? { credentialScope: fingerprint } : this.config.credentialSource === 'broker' ? { credentialScope: 'unavailable' } : {}) };
   }
 
-  override async verifyCredential(opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<KodaXVerifyCredentialResult> {
+  override async verifyCredential(opts?: { timeoutMs?: number; signal?: AbortSignal; model?: string }): Promise<KodaXVerifyCredentialResult> {
     if (this.config.verifyStrategy !== 'minimal-message') return super.verifyCredential(opts);
     return runVerifyCredential({ strategy: 'minimal-message', providerName: this.name, ...opts, runners: [{
       strategy: 'minimal-message', approxTokensSpent: 22,
       run: signal => withProviderRequestCredential(this, 'utility', signal, async requestSignal => {
         const client = await this.getClient();
-        await client.responses.create({ model: this.getWireModelId(), input: 'hi', store: false,
+        await client.responses.create({ model: this.getWireModelId(opts?.model), input: 'hi', store: false,
           max_output_tokens: 16, stream: false }, { signal: requestSignal, maxRetries: 0 });
       }),
     }] });

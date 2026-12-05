@@ -45,12 +45,13 @@ export abstract class KodaXNativeProvider extends KodaXBaseProvider {
     options?: KodaXProviderStreamOptions, signal?: AbortSignal): Promise<KodaXStreamResult> {
     return this.run(false, messages, tools, system, reasoning, options, signal);
   }
-  override verifyCredential(opts?: { timeoutMs?: number; signal?: AbortSignal }) {
+  override verifyCredential(opts?: { timeoutMs?: number; signal?: AbortSignal; model?: string }) {
     if (this.config.verifyStrategy === 'unsupported') return super.verifyCredential(opts);
     return runVerifyCredential({ strategy: 'minimal-message', providerName: this.name, ...opts, runners: [{
       strategy: 'minimal-message', approxTokensSpent: 22,
       run: signal => withProviderRequestCredential(this, 'utility', signal, requestSignal =>
-        this.complete([{ role: 'user', content: 'hi' }], [], '', undefined, { singleAttempt: true, maxOutputTokensOverride: 16 }, requestSignal).then(() => undefined)),
+        this.complete([{ role: 'user', content: 'hi' }], [], '', undefined,
+          { singleAttempt: true, maxOutputTokensOverride: 16, ...(opts?.model ? { modelOverride: opts.model } : {}) }, requestSignal).then(() => undefined)),
     }] });
   }
   protected protocolError(message: string, retryable = false): KodaXProviderError {

@@ -876,6 +876,9 @@ export function getProviderList(providerModelsConfig?: Record<string, string[]>)
   model: string;
   models: string[];
   configured: boolean;
+  protocol?: string;
+  baseUrl?: string;
+  apiKeyEnv?: string;
   reasoningCapability: string;
   capabilityProfile: KodaXProviderCapabilityProfile;
   custom?: boolean;
@@ -885,6 +888,9 @@ export function getProviderList(providerModelsConfig?: Record<string, string[]>)
     model: string;
     models: string[];
     configured: boolean;
+    protocol?: string;
+    baseUrl?: string;
+    apiKeyEnv?: string;
     reasoningCapability: string;
     capabilityProfile: KodaXProviderCapabilityProfile;
     custom?: boolean;
@@ -900,6 +906,9 @@ export function getProviderList(providerModelsConfig?: Record<string, string[]>)
       configured: provider.capabilityProfile.transport === 'cli-bridge'
         ? true
         : provider.configured,
+      ...(provider.protocol !== undefined ? { protocol: provider.protocol } : {}),
+      ...(provider.baseUrl !== undefined ? { baseUrl: provider.baseUrl } : {}),
+      ...(provider.apiKeyEnv !== undefined ? { apiKeyEnv: provider.apiKeyEnv } : {}),
       reasoningCapability: provider.reasoningCapability,
       capabilityProfile: provider.capabilityProfile,
     });

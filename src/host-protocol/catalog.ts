@@ -16,6 +16,8 @@ const Provider = z.object({
   /** Whether the Host holds what it needs to call this provider. */
   configured: z.boolean(),
   source: z.string(),
+  /** Wire protocol family this provider speaks, such as `anthropic` or `openai`. */
+  protocol: z.string().optional(),
   reasoningCapability: z.string(),
   capabilityProfile: z.object({
     transport: z.string(),
@@ -28,6 +30,12 @@ const Provider = z.object({
     multimodalSupport: z.string().optional(),
     evidenceSupport: z.string().optional(),
   }),
+});
+
+/** The owner on the Host's own machine also sees default connection metadata. */
+const LocalProvider = Provider.extend({
+  baseUrl: z.string().optional(),
+  apiKeyEnv: z.string().optional(),
 });
 
 const Command = z.object({
@@ -99,7 +107,13 @@ const PROJECT_SCOPE_RESTRICTED = PROJECT_CHOICE_RESTRICTED;
 
 export const CATALOG_METHODS = {
   /** The providers the Host knows, with their models and whether the Host can call them. */
-  'provider.list': { primitive: 'query', plane: 'data', params: hostParams({}), result: hostList(Provider) },
+  'provider.list': {
+    primitive: 'query',
+    plane: 'data',
+    params: hostParams({}),
+    result: hostList(Provider),
+    localResult: hostList(LocalProvider),
+  },
   /** The efforts a Session on this model can be set to. A provider the Host does not know gets the efforts every model takes. */
   'provider.reasoning.efforts': {
     primitive: 'query',

@@ -518,12 +518,51 @@ describe('a v1 view in v2 terms', () => {
     events.onCompact?.(30_000);
     const live = SessionView.parse(toSessionView(v1View(notices))).items.map(item => item.notice);
     expect(live).toEqual([
-      { kind: 'compaction', tokensBefore: 90_000, tokensAfter: 42_000 },
-      { kind: 'compaction', tokensAfter: 30_000 },
+      { kind: 'compaction', code: 'compaction', tokensBefore: 90_000, tokensAfter: 42_000 },
+      { kind: 'compaction', code: 'compaction', tokensAfter: 30_000 },
     ]);
     const saved = restoreSessionViewItems('session-1',
       { title: 'View', gitRoot: '', messages: [], uiHistory: persistSessionViewItems(notices) }, []);
     expect(SessionView.parse(toSessionView(v1View(saved))).items.map(item => item.notice)).toEqual(live);
+  });
+
+  it('populates ViewItem.notice.code for output_limit, rate_limit, network, provider_declined, and compaction', () => {
+    const notices: ClientViewItem[] = [];
+    const events = createSessionNoticeEvents('session-1', notice => { notices.push({ id: `n${notices.length}`, ...notice }); });
+    events.onRetry?.('output token limit hit, continuing…', 1, 3);
+    events.onRetry?.('max_tokens truncation limit reached (3/3)', 3, 3);
+    events.onRetryAfter?.({ provider: 'anthropic', waitMs: 2000, attempt: 1, maxAttempts: 3, source: 'retry-after-seconds', reason: 'rate-limit' });
+    events.onProviderRateLimit?.(2, 3, 4000);
+    events.onProviderRecovery?.({
+      stage: 'mid_stream_text', errorClass: 'provider_overloaded', attempt: 1, maxAttempts: 3,
+      delayMs: 1000, recoveryAction: 'stable_boundary_retry', ladderStep: 1, fallbackUsed: false,
+    });
+    events.onProviderRecovery?.({
+      stage: 'mid_stream_text', errorClass: 'stream_idle_timeout', attempt: 1, maxAttempts: 3,
+      delayMs: 1000, recoveryAction: 'stable_boundary_retry', ladderStep: 1, fallbackUsed: false,
+    });
+    events.onOutputNotice?.({ code: 'model_refused' }, { providerRequestId: 'req-1' });
+    events.onCompactStats?.({ tokensBefore: 80_000, tokensAfter: 25_000, contextKind: 'root' });
+    events.onCompact?.(25_000);
+
+    const view = SessionView.parse(toSessionView(v1View(notices)));
+    expect(view.items.map(item => item.notice)).toEqual([
+      { kind: 'retry', code: 'output_limit' },
+      { kind: 'retry', code: 'output_limit' },
+      { kind: 'retry', code: 'rate_limit' },
+      { kind: 'retry', code: 'rate_limit' },
+      { kind: 'retry', code: 'rate_limit' },
+      { kind: 'retry', code: 'network' },
+      { kind: 'output', code: 'provider_declined' },
+      { kind: 'compaction', code: 'compaction', tokensBefore: 80_000, tokensAfter: 25_000 },
+    ]);
+
+    // Persistence round-trip preserves notice codes.
+    const saved = restoreSessionViewItems('session-1',
+      { title: 'View', gitRoot: '', messages: [], uiHistory: persistSessionViewItems(notices) }, []);
+    expect(SessionView.parse(toSessionView(v1View(saved))).items.map(item => item.notice)).toEqual(
+      view.items.map(item => item.notice),
+    );
   });
 
   it('says which task a report is about and how it ended', () => {

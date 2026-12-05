@@ -95,7 +95,7 @@ export type RuntimeScopedCredentialTarget =
   | {
       readonly kind: "operation";
       readonly operationId: string;
-      readonly operation: "session.compact" | "provider.reasoning.probe";
+      readonly operation: "session.compact" | "provider.reasoning.probe" | "provider.verify";
     }
   | {
       readonly kind: "actor_turn";

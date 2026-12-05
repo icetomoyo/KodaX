@@ -221,7 +221,8 @@ export function isKodaXSessionUiHistoryItem(value: unknown): value is KodaXSessi
       || value.sidecarDelivery === 'budget-exhausted' || value.sidecarDelivery === 'terminal-block')
     && (value.icon === undefined || typeof value.icon === 'string')
     && (value.compactText === undefined || typeof value.compactText === 'string')
-    && (value.compaction === undefined || isCompactionCounts(value.compaction));
+    && (value.compaction === undefined || isCompactionCounts(value.compaction))
+    && (value.noticeCode === undefined || typeof value.noticeCode === 'string');
 }
 
 function isCompactionCounts(value: unknown): boolean {

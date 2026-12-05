@@ -17,6 +17,7 @@ const METHOD_LOCKS: Readonly<Record<string, HostUserLock>> = {
   'provider.custom.remove': 'providers',
   'provider.reasoning.probe': 'providers',
   'provider.reasoning.forget': 'providers',
+  'provider.verify': 'providers',
   'provider.key.get': 'providers',
   'provider.key.set': 'providers',
   'provider.key.remove': 'providers',
@@ -53,6 +54,8 @@ export function userSettingsRefusal(
     case 'interaction.respond':
       return record(record(params.response).decision).type === 'allow_always' && context.locks.has('permissions') ? locked('permissions') : undefined;
     case 'provider.custom.upsert': return providerRefusal(record(params.provider), context.environment);
+    case 'provider.verify':
+      return params.draft !== undefined ? providerRefusal(record(params.draft), context.environment) : undefined;
     case 'mcp.server.upsert': return mcpRefusal(record(params.config), context.locks);
     default: return undefined;
   }
