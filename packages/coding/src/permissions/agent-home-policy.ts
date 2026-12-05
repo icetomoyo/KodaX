@@ -4,9 +4,13 @@ import path from 'node:path';
 
 import { getActiveAgentHomes, getAgentConfigHome, isPathInsideDirectory } from '@kodax-ai/agent';
 
-const PROTECTED_DIRECTORIES = new Set([
+// KodaX's own top-level state directories live directly under KODAX_HOME;
+// matching only parts[0] avoids false positives on nested user subtrees like wikis/.
+const TOP_LEVEL_PROTECTED_DIRECTORIES = new Set([
   'runtime', 'mcp-tokens', 'mcp-clients', 'integrations',
   'sandbox-runtime', 'processes', 'learned',
+]);
+const PROTECTED_DIRECTORIES = new Set([
   '.ssh', '.aws', '.azure', '.gnupg', '.kube', '.docker', '.agents',
   '.codex', '.claude', '.gemini', '.direnv', '.terraform.d', '.password-store',
 ]);
@@ -77,6 +81,7 @@ function normalizedRelative(target: string, agentHome: string): string | undefin
 function isProtectedRelativePath(relative: string): boolean {
   const parts = relative.split('/');
   const basename = parts.at(-1) ?? '';
+  if (TOP_LEVEL_PROTECTED_DIRECTORIES.has(parts[0] ?? '')) return true;
   if (parts.some((part) => PROTECTED_DIRECTORIES.has(part))) return true;
   if (parts.some((part) => PROTECTED_FILES.has(part) || /^\.?auth\.json(?:[.-].*)?$/.test(part))) return true;
   if (!ENV_TEMPLATES.has(basename) && (basename === '.env' || basename.startsWith('.env.'))) {

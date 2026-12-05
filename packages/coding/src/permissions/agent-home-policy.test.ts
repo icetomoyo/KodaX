@@ -97,3 +97,91 @@ it('applies the Agent Home write tiers to a registered Runtime agent home', () =
   expect(isAgentHomeHostLoadedTarget(planted)).toBe(false);
   expect(isAgentHomeHardMutationTarget(grants)).toBe(false);
 });
+
+// KodaX's own top-level state directory names only identify KodaX state at the
+// root of KODAX_HOME; nested subdirectories under open areas like wikis/ remain open.
+it.each([
+  'wikis/demo/wiki/runtime',
+  'wikis/demo/wiki/runtime/v8.md',
+  'wikis/demo/wiki/integrations',
+  'wikis/demo/wiki/integrations/stripe.md',
+  'wikis/demo/wiki/processes',
+  'wikis/demo/wiki/processes/worker.md',
+  'wikis/demo/wiki/learned',
+  'wikis/demo/wiki/learned/patterns.md',
+  'wikis/demo/wiki/sandbox-runtime/notes.md',
+  'wikis/demo/wiki/mcp-tokens/guide.md',
+  'wikis/demo/wiki/mcp-clients/guide.md',
+  'wikis/demo/.env.example',
+])('allows nested open Agent Home path %s that reuses a KodaX top-level state name', relative => {
+  const home = path.join(tmpdir(), 'kodax-nested-open-fixture'); vi.stubEnv('KODAX_HOME', home);
+  const file = path.join(home, relative);
+  expect(isAutoWritableAgentHomePath(file, home)).toBe(true);
+  expect(isAutoReadableAgentHomePath(file, home)).toBe(true);
+  expect(isProtectedAgentHomeMutationTarget(file)).toBe(false);
+  expect(isProtectedAgentHomeReadTarget(file)).toBe(false);
+  expect(isAgentHomeHardMutationTarget(file)).toBe(false);
+  expect(isAgentHomeHostLoadedTarget(file)).toBe(false);
+  expect(agentHomeWriteRefusal(file)).toBeUndefined();
+});
+
+it.each([
+  'runtime',
+  'runtime/daemon.json',
+  'runtime/permission-grants.json',
+  'runtime/daemon/default/daemon.token',
+  'runtime/processes/children/1.json',
+  'processes/worker.json',
+  'learned/index.json',
+  'integrations/mcp.json',
+  'sandbox-runtime/state.json',
+  'mcp-tokens/server.json',
+  'mcp-clients/server.json',
+])('keeps top-level KodaX state path %s protected from automatic writes', relative => {
+  const home = path.join(tmpdir(), 'kodax-top-level-state-fixture'); vi.stubEnv('KODAX_HOME', home);
+  const file = path.join(home, relative);
+  expect(isAutoWritableAgentHomePath(file, home)).toBe(false);
+  expect(isProtectedAgentHomeMutationTarget(file)).toBe(true);
+});
+
+it('preserves runtime/ read exceptions while keeping sensitive runtime subpaths protected', () => {
+  const home = path.join(tmpdir(), 'kodax-runtime-read-fixture'); vi.stubEnv('KODAX_HOME', home);
+  expect(isAutoReadableAgentHomePath(path.join(home, 'runtime', 'sessions', 'info.json'), home)).toBe(true);
+  for (const relative of [
+    'runtime',
+    'runtime/permission-grants.json',
+    'runtime/daemon/default/daemon.token',
+    'runtime/processes/children/1.json',
+    'runtime/config.json',
+    'processes/worker.json',
+    'learned/index.json',
+    'integrations/mcp.json',
+    'sandbox-runtime/state.json',
+    'mcp-tokens/server.json',
+    'mcp-clients/server.json',
+  ]) {
+    expect(isAutoReadableAgentHomePath(path.join(home, relative), home)).toBe(false);
+  }
+});
+
+it.each([
+  'wikis/config.json',
+  'wikis/demo/config.json',
+  'wikis/auth.json.md',
+  'wikis/demo/auth.json',
+  'wikis/demo/.auth.json.tmp',
+  'wikis/.ssh',
+  'wikis/demo/.ssh/id_rsa',
+  'wikis/credentials',
+  'wikis/demo/credentials.json',
+  'wikis/demo/.env',
+  'wikis/demo/.aws/config',
+  'wikis/demo/.claude/settings.json',
+])('keeps generic sensitive path %s protected at any depth', relative => {
+  const home = path.join(tmpdir(), 'kodax-nested-sensitive-fixture'); vi.stubEnv('KODAX_HOME', home);
+  const file = path.join(home, relative);
+  expect(isAutoWritableAgentHomePath(file, home)).toBe(false);
+  expect(isAutoReadableAgentHomePath(file, home)).toBe(false);
+  expect(isProtectedAgentHomeMutationTarget(file)).toBe(true);
+  expect(isProtectedAgentHomeReadTarget(file)).toBe(true);
+});

@@ -58,7 +58,18 @@ function homeDir(relative: string): string {
   return created;
 }
 
-it.each(['wikis/team-wiki', 'wikis', 'artifacts/report'])('allows %s, a KodaX home directory the agent writes on its own', (relative) => {
+it.each([
+  'wikis/team-wiki',
+  'wikis',
+  'artifacts/report',
+  'wikis/demo/wiki/runtime',
+  'wikis/demo/wiki/integrations',
+  'wikis/demo/wiki/processes',
+  'wikis/demo/wiki/learned',
+  'wikis/demo/wiki/sandbox-runtime',
+  'wikis/demo/wiki/mcp-tokens',
+  'wikis/demo/wiki/mcp-clients',
+])('allows %s, a KodaX home directory the agent writes on its own', (relative) => {
   const open = homeDir(relative);
   expect(normalizeWritableRoots([open])).toEqual([open]);
   expect(usableWritableRoots([open])).toEqual([open]);
@@ -68,7 +79,7 @@ it.each([
   'runtime', 'runtime/daemon', 'processes', 'sandbox-runtime', 'learned',
   'extensions', 'extensions/tool', 'integrations', 'mcp-tokens', 'mcp-clients',
   'memory-scopes', 'notes', 'projects', 'projects/repo', 'projects/repo/memory', 'projects/repo/notes',
-  'wikis/config.json', 'wikis/credentials', 'wikis/.ssh', 'exec-policy.jsonc',
+  'wikis/config.json', 'wikis/auth.json.md', 'wikis/credentials', 'wikis/.ssh', 'exec-policy.jsonc',
 ])('refuses %s in the KodaX home, which only KodaX or the user may change', (relative) => {
   const closed = homeDir(relative);
   expect(() => normalizeWritableRoots([closed])).toThrow(expect.objectContaining({
