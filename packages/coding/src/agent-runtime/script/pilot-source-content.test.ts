@@ -224,12 +224,13 @@ it('pages the complete source, display and JSON receipt without repeating the Ho
   expect(budget.spentBudget).toBe(1);
 });
 
-it('does not extend the source projection into the resource renderer path', async () => {
-  const { dispatch, executeCapability } = fixture({ kind: 'tool', content: 'Original outside the projected paths' });
+it('projects the provider body through the resource renderer path without inventing structured data', async () => {
+  const source = 'Original behind the display wrapping';
+  const { dispatch, executeCapability } = fixture({ kind: 'tool', content: source, structuredContent: { samples: [2, 3] } });
   const projection = vi.fn();
-  const ctx = { ...dispatch.ctx, toolCallId: 'unprojected', recordToolResultProjection: projection };
+  const ctx = { ...dispatch.ctx, toolCallId: 'provider-fetch', recordToolResultProjection: projection };
   const display = await toolWebFetch({ provider_id: 'mcp', capability_id: 'mcp:fixture:resource:sample' }, ctx);
-  expect(display).toContain('Original outside the projected paths');
-  expect(projection).not.toHaveBeenCalled();
+  expect(display).toContain(source);
+  expect(projection).toHaveBeenCalledWith('provider-fetch', { content: display, sourceContent: source });
   expect(executeCapability).not.toHaveBeenCalled();
 });

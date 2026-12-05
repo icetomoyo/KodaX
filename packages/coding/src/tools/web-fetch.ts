@@ -86,6 +86,7 @@ export async function toolWebFetchStructured(
             `Fetched provider capability ${capabilityId} from ${providerId}.`,
           ),
         ),
+        ctx,
       );
       const capabilityUrl = resolvedUrl ?? readStructuredUrl(providerResult.structuredContent);
       const isError = (providerResult.isError ?? providerResult.metadata?.isError) === true;
@@ -152,6 +153,12 @@ export async function toolWebFetchStructured(
         truncated,
       },
     }, ctx);
+
+    // The fetched text the display is built from, kept verbatim for Script
+    // guests; it is never parsed or classified here.
+    if (ctx.toolCallId) {
+      ctx.recordToolResultProjection?.(ctx.toolCallId, { content: rendered, sourceContent: content });
+    }
 
     const metadata: WebFetchToolMetadata = {
       url: finalUrl,

@@ -1013,9 +1013,22 @@ export interface PostToolProcessingInput {
   readonly toolFileChanges?: ReadonlyMap<string, ProposedFileChange>;
 }
 
+/**
+ * What the display guardrail admitted for one visible result, captured before
+ * `events.onToolResult` observers run. Observers receive the live result block
+ * and may rewrite it in place; without this snapshot a caller cannot tell an
+ * observer rewrite apart from the guardrail's own truncation.
+ */
+export interface AdmittedToolResult {
+  readonly content: KodaXToolResultBlock['content'];
+  readonly isError: boolean;
+}
+
 export interface PostToolProcessingOutput {
   readonly toolResults: KodaXToolResultBlock[];
   readonly editRecoveryMessages: string[];
+  /** Index-aligned with `toolResults`. */
+  readonly admittedResults: readonly AdmittedToolResult[];
 }
 
 /**
@@ -1089,22 +1102,28 @@ export async function applyPostToolProcessing(
     }
   }
 
-  const finalToolResults = await admitAndEmitVisibleToolResults(
+  const admission = await admitAndEmitVisibleToolResults(
     input,
     toolResults,
     editRecoveryMessages,
   );
   return {
-    toolResults: finalToolResults,
+    toolResults: admission.results,
     editRecoveryMessages,
+    admittedResults: admission.admitted,
   };
+}
+
+/** Shallow per-item copy: enough to detect an observer rewriting a block in place. */
+function snapshotAdmittedContent(content: KodaXToolResultBlock['content']): KodaXToolResultBlock['content'] {
+  return typeof content === 'string' ? content : content.map(item => ({ ...item }));
 }
 
 async function admitAndEmitVisibleToolResults(
   input: PostToolProcessingInput,
   toolResults: readonly KodaXToolResultBlock[],
   editRecoveryMessages: readonly string[],
-): Promise<KodaXToolResultBlock[]> {
+): Promise<{ results: KodaXToolResultBlock[]; admitted: readonly AdmittedToolResult[] }> {
   const visibleBlocks = input.toolBlocks.filter(block => isVisibleToolName(block.name));
   toolResults.forEach((result, index) => {
     input.ctx.toolResultRecovery?.observeResult(visibleBlocks[index]!, result.is_error === true);
@@ -1152,6 +1171,8 @@ async function admitAndEmitVisibleToolResults(
       },
     };
   });
+  const admitted = finalResults.map((result): AdmittedToolResult => ({
+    content: snapshotAdmittedContent(result.content), isError: result.is_error === true }));
   for (const [index, result] of finalResults.entries()) {
     const toolBlock = visibleBlocks[index];
     if (!toolBlock) continue;
@@ -1166,5 +1187,5 @@ async function admitAndEmitVisibleToolResults(
       createToolEventMeta(input.events, toolBlock.id, toolExecution(toolBlock).id),
     );
   }
-  return finalResults;
+  return { results: finalResults, admitted };
 }

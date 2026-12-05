@@ -119,6 +119,23 @@ describe('toolWebFetch', () => {
     expect(result).toContain('Content:\n  leading\nmiddle\ntrailing  \n\nArtifacts:');
   });
 
+  it('projects the fetched text as source evidence beside the retrieval display', async () => {
+    const body = '  leading\n{"not":"parsed"}\ntrailing  ';
+    ({ server, url: baseUrl } = await createFetchHttpFixture((_, response) => {
+      response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+      response.end(body);
+    }));
+    const recordToolResultProjection = vi.fn();
+
+    const result = await toolWebFetch({ url: `${baseUrl}/plain` }, {
+      backups: new Map(), executionCwd: process.cwd(),
+      toolCallId: 'fetch-call', recordToolResultProjection,
+    });
+
+    expect(recordToolResultProjection).toHaveBeenCalledWith('fetch-call',
+      { content: result, sourceContent: body });
+  });
+
   it('uses provider-backed fetch when requested', async () => {
     const result = await toolWebFetch({
       provider_id: 'provider-1',

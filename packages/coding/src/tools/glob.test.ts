@@ -13,6 +13,27 @@ describe('toolGlob', () => {
     if (tempDir) rmSync(tempDir, { recursive: true, force: true });
   });
 
+  it('projects the matched paths as a structured file list beside the display text', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'kodax-glob-projection-'));
+    mkdirSync(join(tempDir, 'src'), { recursive: true });
+    writeFileSync(join(tempDir, 'src', 'first.ts'), '', 'utf8');
+    writeFileSync(join(tempDir, 'src', 'second.ts'), '', 'utf8');
+    const recordToolResultProjection = vi.fn();
+
+    const result = await toolGlob({ pattern: 'src/*.ts' }, {
+      backups: new Map(), executionCwd: tempDir, toolCallId: 'glob-call', recordToolResultProjection,
+    });
+    const empty = await toolGlob({ pattern: 'src/*.missing' }, {
+      backups: new Map(), executionCwd: tempDir, toolCallId: 'glob-empty', recordToolResultProjection,
+    });
+
+    expect(recordToolResultProjection).toHaveBeenCalledWith('glob-call',
+      { content: result, data: { kind: 'json', value: { files: result.split('\n') } } });
+    expect(empty).toBe('No files found');
+    expect(recordToolResultProjection).toHaveBeenCalledWith('glob-empty',
+      { content: empty, data: { kind: 'json', value: { files: [] } } });
+  });
+
   it('returns every exact path and leaves capacity admission to the outer owner', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'kodax-glob-'));
     mkdirSync(join(tempDir, 'src'), { recursive: true });

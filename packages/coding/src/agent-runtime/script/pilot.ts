@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isRunnableTool, type Agent, type RunnerToolObserver } from '@kodax-ai/agent';
-import type { KodaXToolUseBlock } from '@kodax-ai/llm';
+import type { KodaXToolResultBlock, KodaXToolUseBlock } from '@kodax-ai/llm';
 import type { KodaXManagedWorkBudget, ToolResultProjection } from '../../types.js';
+import type { ToolResult } from '../../tools/types.js';
 import { getRegisteredToolDefinition, getToolDefinition, getBuiltinToolDefinition, isToolMutation } from '../../tools/index.js';
 import { isToolDiscoverable } from '../../tools/tool-search.js';
 import { projectModelToolDefinition } from '../../tools/model-tool-definition.js';
@@ -10,11 +11,33 @@ import { shellToolDescription } from '../../tools/tool-definitions.js';
 import { emitActiveExtensionEvent } from '../../extensions/runtime.js';
 import { incrementManagedBudgetUsage } from '../../task-engine/_internal/managed-task/budget.js';
 import { recordMutationForTool } from '../../task-engine/_internal/managed-task/tool-wrappers.js';
-import { applyPostToolProcessing, runToolDispatch, type RunToolDispatchInput } from '../tool-dispatch.js';
+import { applyPostToolProcessing, runToolDispatch,
+  type AdmittedToolResult, type RunToolDispatchInput } from '../tool-dispatch.js';
 import { readOnlyWithoutApproval } from '../permission-gate.js';
 import { runScriptCell, type ScriptCellLimits, type ScriptCellInput } from './cell.js';
 import { listRunScopedTools, lookupRunScopedTool, runScopedToolMap, toModelToolDefinition } from '../run-scoped-tools.js';
 import type { ReadFileStateCache } from '../../multi-instance/read-file-state-cache.js';
+
+function sameToolResultContent(left: ToolResult, right: ToolResult): boolean {
+  return typeof left === 'string' || typeof right === 'string' ? left === right : isDeepStrictEqual(left, right);
+}
+
+/**
+ * The guest reads the producer's own evidence only while the model-visible copy
+ * still derives from it. A `tool:after` rewrite or an in-place `onToolResult`
+ * edit may have redacted that copy, so the original is withdrawn instead of
+ * handing the sandbox what the hooks removed. Display-guardrail truncation is
+ * the one accepted difference: the guest still receives the full source under
+ * `maxTransferBytes` and `read_result` paging.
+ */
+function faithfulProjection(projection: ToolResultProjection | undefined, dispatched: ToolResult | undefined,
+  result: KodaXToolResultBlock, admitted: AdmittedToolResult | undefined): ToolResultProjection | undefined {
+  if (!projection || dispatched === undefined || !sameToolResultContent(dispatched, projection.content)) return undefined;
+  if (!admitted || admitted.isError || result.is_error === true
+    || !sameToolResultContent(result.content, admitted.content)) return undefined;
+  const truncatedForDisplay = result.metadata?.truncated === true && result.metadata.capacityFallback === true;
+  return sameToolResultContent(result.content, projection.content) || truncatedForDisplay ? projection : undefined;
+}
 
 type PilotDispatch = Omit<RunToolDispatchInput, 'toolBlocks' | 'abortSignal'> & {
   readonly abortSignal?: AbortSignal;
@@ -103,7 +126,9 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
             }
           },
           recordToolResultProjection: (id: string, value: ToolResultProjection) => {
-            projection = value;
+            // A nested `invokeCheckedTool` reports under its own id; adopting it
+            // would hand the guest a view of evidence this leaf never returned.
+            if (id === block.id) projection = value;
             dispatch.ctx.recordToolResultProjection?.(id, value);
           },
           reportShellExecutionOutcome: (outcome: { success: boolean }) => {
@@ -160,17 +185,18 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
           },
         });
         const canonical = finalToolBlocks.get(block.id) ?? block;
+        // One block per dispatch, so this leaf's result key is its own call id.
+        const dispatched = resultMap.get(block.id);
         const processed = await applyPostToolProcessing({ toolBlocks: [canonical], resultMap, events,
           emitActiveExtensionEvent, ctx, runtimeSessionState: dispatch.runtimeSessionState, toolResultArtifactPaths: artifacts,
           mutationScopeReflection: dispatch.mutationScopeReflection });
         const result = processed.toolResults[0];
         if (!result) throw new Error('Script leaf produced no visible result.');
-        const matchedProjection = projection && (typeof projection.content === 'string'
-          ? result.content === projection.content : isDeepStrictEqual(result.content, projection.content)) ? projection : undefined;
+        const matchedProjection = faithfulProjection(projection, dispatched, result, processed.admittedResults[0]);
         const settled = { content: result.content, isError: result.is_error === true
           || (canonical.name === 'bash' && shellExecutionOutcome?.success !== true),
-          ...(matchedProjection?.sourceContent !== undefined && !result.is_error ? { sourceContent: matchedProjection.sourceContent } : {}),
-          ...(matchedProjection?.data && !result.is_error ? { data: matchedProjection.data } : {}),
+          ...(matchedProjection?.sourceContent !== undefined ? { sourceContent: matchedProjection.sourceContent } : {}),
+          ...(matchedProjection?.data ? { data: matchedProjection.data } : {}),
           metadata: { ...result.metadata, toolCall: canonical, editRecoveryMessages: processed.editRecoveryMessages,
             ...(typeof matchedProjection?.modelContent === 'string' ? { scriptModelContent: matchedProjection.modelContent } : {}),
             ...(shellExecutionOutcome ? { shellExecutionOutcome } : {}) } };

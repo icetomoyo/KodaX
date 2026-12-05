@@ -21,6 +21,9 @@ export async function toolGlob(input: Record<string, unknown>, ctx: KodaXToolExe
     ctx,
     admitFiles: true,
   });
-  if (files.length === 0) return 'No files found';
-  return files.join('\n');
+  const output = files.length === 0 ? 'No files found' : files.join('\n');
+  if (ctx.toolCallId) {
+    ctx.recordToolResultProjection?.(ctx.toolCallId, { content: output, data: { kind: 'json', value: { files } } });
+  }
+  return output;
 }
