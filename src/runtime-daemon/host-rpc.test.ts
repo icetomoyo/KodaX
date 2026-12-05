@@ -1695,6 +1695,43 @@ describe('v2 Session settings served by the v1 implementation', () => {
     expect(JSON.stringify([(await user.read()).settings, await user.watch()])).not.toContain('writableRoots');
   });
 
+  it('lets only the owner choose readOnlyRoots, checks conflicts, and sends them back only to it', async () => {
+    const owner = await sessionWithSettings('owner');
+    const wiki = path.join(owner.host.workspaceRoot, '.agent', 'wiki');
+    const externalWritable = path.join(owner.host.homeDir, 'wikis', 'demo');
+    const externalReadOnly = path.join(externalWritable, 'raw');
+    const nestedHole = path.join(externalReadOnly, 'hole');
+    await mkdir(wiki, { recursive: true });
+    await mkdir(nestedHole, { recursive: true });
+
+    const chosen = await owner.change('ro-1', { writableRoots: [externalWritable], readOnlyRoots: [wiki, externalReadOnly] });
+    expect(chosen.settings).toMatchObject({ writableRoots: [externalWritable], readOnlyRoots: [wiki, externalReadOnly] });
+    expect((await owner.read()).settings).toMatchObject({ writableRoots: [externalWritable], readOnlyRoots: [wiki, externalReadOnly] });
+
+    await expect(owner.change('ro-2', { readOnlyRoots: [path.join(owner.host.workspaceRoot, 'missing')] }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    await expect(owner.change('ro-3', { readOnlyRoots: [path.parse(wiki).root] }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    await expect(owner.change('ro-4', { readOnlyRoots: [owner.host.workspaceRoot] }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    await expect(owner.change('ro-5', { writableRoots: [externalReadOnly] }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    await expect(owner.change('ro-6', { writableRoots: [nestedHole] }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+
+    expect((await owner.change('ro-7', { readOnlyRoots: null })).settings).not.toHaveProperty('readOnlyRoots');
+
+    for (const role of ['user', 'service'] as const) {
+      const remote = await sessionWithSettings(role);
+      const remoteWiki = path.join(remote.host.workspaceRoot, '.agent', 'wiki');
+      await mkdir(remoteWiki, { recursive: true });
+      await expect(remote.change(`ro-${role}-1`, { readOnlyRoots: [remoteWiki] }))
+        .rejects.toMatchObject({ kodaxCode: 'forbidden', reason: 'param_not_allowed' });
+      await remote.runtime.sessions.updateSettings(remote.sessionId, { readOnlyRoots: [remoteWiki] });
+      expect(JSON.stringify([(await remote.read()).settings, await remote.watch()])).not.toContain('readOnlyRoots');
+    }
+  });
+
   it.each(['owner', 'user'] as const)('sends a %s no Host path the Session was given', async (role) => {
     const { host, runtime, sessionId, read, watch } = await sessionWithSettings(role);
     await runtime.sessions.updateSettings(sessionId, { executionCwd: path.join(host.workspaceRoot, 'app'), effort: 'high' });

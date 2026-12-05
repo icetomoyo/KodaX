@@ -70,10 +70,24 @@ const ShellExecution = z.record(z.string(), z.unknown());
  */
 const WritableRoots = z.array(z.string().min(1).max(4096)).max(16);
 
-/** What the owner on the Host's own machine is sent: the settings, plus the shell and the writable roots it chose. */
+/**
+ * Directories mounted read-only for this Session: text writes (`write`, `edit`,
+ * etc.) are refused in every permission mode including Full Access, and the
+ * shell sandbox denies writes there in Plan, Accept Edits and Auto. Each is an
+ * existing absolute directory on the Host that is not the filesystem root and
+ * does not hold the user home or a KodaX home. Inside a KodaX home only an
+ * open directory qualifies, such as `wikis/<id>` or `wikis/<id>/raw`; it may
+ * live inside the project or a writable root, but may not equal or hold the
+ * project root or any writable root. At most 16. A Run reads them when it
+ * starts and leaves out any that no longer qualify.
+ */
+const ReadOnlyRoots = z.array(z.string().min(1).max(4096)).max(16);
+
+/** What the owner on the Host's own machine is sent: the settings, plus the shell, writable roots and read-only roots it chose. */
 const LocalSettings = Settings.extend({
   shellExecution: ShellExecution.optional(),
   writableRoots: WritableRoots.optional(),
+  readOnlyRoots: ReadOnlyRoots.optional(),
 });
 
 const Model = z.string().min(1).max(256);
@@ -98,6 +112,8 @@ const SettingsPatch = z.strictObject({
   shellExecution: ShellExecution.nullable(),
   /** Directories outside the project the Session may write to. Owner only: they are paths on the Host. */
   writableRoots: WritableRoots.nullable(),
+  /** Directories mounted read-only for this Session. Owner only: they are paths on the Host. */
+  readOnlyRoots: ReadOnlyRoots.nullable(),
 }).partial();
 
 const SettingsState = {
@@ -131,7 +147,7 @@ export const SETTINGS_METHODS = {
       patch: SettingsPatch,
       ifRevision: z.string().min(1).max(64).optional(),
     }),
-    restricted: { 'patch.shellExecution': 'local', 'patch.writableRoots': 'local' },
+    restricted: { 'patch.shellExecution': 'local', 'patch.writableRoots': 'local', 'patch.readOnlyRoots': 'local' },
     result: hostResult(SettingsState),
     localResult: hostResult({ ...SettingsState, settings: LocalSettings }),
   },

@@ -1,5 +1,7 @@
 import path from 'node:path';
 
+import { isPathInsideDirectory } from '@kodax-ai/agent';
+
 import {
   agentHomeWriteRefusal,
   canonicalizeAgentHomePolicyPath,
@@ -92,10 +94,44 @@ export function targetsProtectedPath(target: string, protectedPath: string): boo
 }
 
 /**
+ * Why a text mutation target is refused by the Session's `readOnlyRoots`, or
+ * undefined when it falls outside all configured read-only roots. Checks both
+ * lexical and canonical spellings of target and roots, failing closed if a
+ * configured root or target cannot be resolved while read-only roots are active.
+ */
+export function sessionReadOnlyRootRefusal(
+  filePath: string,
+  executionCwd = process.cwd(),
+  readOnlyRoots: readonly string[] = [],
+): string | undefined {
+  if (readOnlyRoots.length === 0) return undefined;
+  const lexicalTarget = path.resolve(executionCwd, filePath);
+  const resolvedTarget = canonicalizeAgentHomePolicyPath(filePath, executionCwd);
+  if (resolvedTarget === undefined) {
+    return `Target path cannot be resolved while Session read-only roots are active, so writes are refused: ${filePath}`;
+  }
+  const targetSpellings = [...new Set([lexicalTarget, resolvedTarget])];
+  for (const root of readOnlyRoots) {
+    if (!root.trim() || !path.isAbsolute(root)) {
+      return `A directory mounted read-only for this Session is invalid (${root}), so writes are refused: ${filePath}`;
+    }
+    const rootSpellings = pathSpellings(root);
+    if (rootSpellings === undefined) {
+      return `A directory mounted read-only for this Session cannot be resolved (${root}), so writes are refused: ${filePath}`;
+    }
+    if (targetSpellings.some((target) => rootSpellings.some((rootSpelling) => isPathInsideDirectory(target, rootSpelling)))) {
+      return `Directory is mounted read-only for this Session (${root}); writes are refused: ${filePath}`;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Shared lexical/canonical policy for trusted main-process text mutations.
  * `approvedRequest` is the path the user approved for this one call. It admits
  * Host-loaded code and protected control files only when that spelling itself
- * names them, so an approval cannot travel through a link.
+ * names them, so an approval cannot travel through a link. Session `readOnlyRoots`
+ * are enforced unconditionally and cannot be bypassed by `fullAccess` or `approvedRequest`.
  */
 export function assertTrustedTextMutationPolicy(
   filePath: string,
@@ -103,6 +139,7 @@ export function assertTrustedTextMutationPolicy(
   protectedPaths: readonly string[] = [],
   fullAccess = false,
   approvedRequest?: string,
+  readOnlyRoots: readonly string[] = [],
 ): void {
   const windowsPath = filePath.replaceAll('/', '\\');
   if (
@@ -129,6 +166,17 @@ export function assertTrustedTextMutationPolicy(
       denialSource: 'runtime_integrity',
       matchedRule: 'protected_agent_home_state',
       remediation: 'No approval applies to this path, and Shell or a link to it is refused too.',
+    });
+  }
+  const readOnlyRefusal = sessionReadOnlyRootRefusal(filePath, executionCwd, readOnlyRoots);
+  if (readOnlyRefusal !== undefined) {
+    throw new KodaXTrustedTextMutationError({
+      code: 'text_mutation_policy_denied',
+      path: filePath,
+      message: readOnlyRefusal,
+      denialSource: 'runtime_integrity',
+      matchedRule: 'session_read_only_root',
+      remediation: 'This directory is mounted read-only for this Session. Read operations remain allowed; remove the directory from session readOnlyRoots if writes should be permitted.',
     });
   }
   const approvedHostLoaded = approvedRequest !== undefined

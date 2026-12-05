@@ -1422,6 +1422,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `patch.compactionReasoning` | boolean or object or null | no |  |
 | `patch.shellExecution` | object or null | no | Only owner may send it. |
 | `patch.writableRoots` | string[] or null | no | Only owner may send it. |
+| `patch.readOnlyRoots` | string[] or null | no | Only owner may send it. |
 | `ifRevision` | string | no |  |
 
 | Result field | Type | Always | Notes |

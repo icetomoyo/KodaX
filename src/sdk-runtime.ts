@@ -169,6 +169,7 @@ import {
   breakerShouldFallback,
   analyzeAutoModeCall,
   assertTrustedTextMutationPolicy,
+  sessionReadOnlyRootRefusal,
   isSameFilesystemPath,
   assertWorkModeAvailable,
   resolveWorkMode,
@@ -484,7 +485,13 @@ import {
 } from "./sandbox-runtime.js";
 import { createTrustedTextMutationHost } from "./windows-text-transaction.js";
 import { createTrustedTextApprovals } from "./trusted-text-approvals.js";
-import { normalizeWritableRoots, usableWritableRoots } from "./session-writable-roots.js";
+import {
+  assertSessionRootsCompatible,
+  normalizeReadOnlyRoots,
+  normalizeWritableRoots,
+  usableReadOnlyRoots,
+  usableWritableRoots,
+} from "./session-writable-roots.js";
 import type {
   RuntimeAgentBindingService,
   RuntimeAgentOwnerSession,
@@ -1635,6 +1642,8 @@ export interface RuntimeSessionSettings {
   readonly shellExecution?: KodaXShellExecutionContract;
   /** Directories outside the project this Session writes to as if they were in it. */
   readonly writableRoots?: readonly string[];
+  /** Directories mounted read-only for this Session. */
+  readonly readOnlyRoots?: readonly string[];
   readonly agentMode?: KodaXOptions["agentMode"];
   readonly workMode?: KodaXOptions["workMode"];
   readonly autoModeClassifierModel?: string;
@@ -1660,6 +1669,7 @@ export interface RuntimeSessionSettingsPatch {
   readonly executionCwd?: string | null;
   readonly shellExecution?: KodaXShellExecutionContract | null;
   readonly writableRoots?: readonly string[] | null;
+  readonly readOnlyRoots?: readonly string[] | null;
   readonly agentMode?: KodaXOptions["agentMode"] | null;
   readonly workMode?: KodaXOptions["workMode"] | null;
   readonly autoModeClassifierModel?: string | null;
@@ -3917,6 +3927,8 @@ interface RuntimeRunRecord {
   trustedTextApprovals?: ReturnType<typeof createTrustedTextApprovals>;
   /** The Session's writable roots as they were when this Run started. */
   writableRoots?: readonly string[];
+  /** The Session's read-only roots as they were when this Run started. */
+  readOnlyRoots?: readonly string[];
   reasoning?: KodaXReasoningMode;
   error?: string;
   failureDetail?: RuntimeFailureDetail;
@@ -6069,7 +6081,17 @@ async function createKodaXRuntimeInternal(
         Object.assign(record, { independentActorRef: { actorPath: execution.actor.path, turnId: execution.turn.turnId, createdAt: execution.turn.createdAt },
           admittedSessionContext: { gitRoot: session.gitRoot, runtimeInfo: session.runtimeInfo } });
         record.permissionMode = settings.permissionMode;
-        record.writableRoots = usableWritableRoots(settings.writableRoots);
+        const actorWorkspaceRoot =
+          effective.context?.gitRoot ??
+          effective.context?.executionCwd ??
+          session.runtimeInfo?.workspaceRoot ??
+          session.gitRoot;
+        const actorWritableRoots = usableWritableRoots(settings.writableRoots);
+        record.writableRoots = actorWritableRoots;
+        record.readOnlyRoots = usableReadOnlyRoots(settings.readOnlyRoots, {
+          workspaceRoot: actorWorkspaceRoot,
+          writableRoots: actorWritableRoots,
+        });
         record.permissionBroker = 'runtime';
         record.abortController = new AbortController();
         const signal = AbortSignal.any([execution.signal, record.abortController.signal]);
@@ -10324,7 +10346,16 @@ function createRuntimeSessionService(
           sessionId,
           patch,
           undefined,
-          (settings) => assertSessionSettingsAllowed(sessionData, settings),
+          (settings) => {
+            assertSessionSettingsAllowed(sessionData, settings);
+            if (patch.writableRoots !== undefined || patch.readOnlyRoots !== undefined) {
+              assertSessionRootsCompatible({
+                workspaceRoot: sessionData.runtimeInfo?.workspaceRoot ?? sessionData.gitRoot,
+                writableRoots: settings.writableRoots,
+                readOnlyRoots: settings.readOnlyRoots,
+              });
+            }
+          },
         )).value;
       });
     },
@@ -10350,7 +10381,16 @@ function createRuntimeSessionService(
             sessionId,
             patch,
             options.expectedRevision,
-            (settings) => assertSessionSettingsAllowed(sessionData, settings),
+            (settings) => {
+              assertSessionSettingsAllowed(sessionData, settings);
+              if (patch.writableRoots !== undefined || patch.readOnlyRoots !== undefined) {
+                assertSessionRootsCompatible({
+                  workspaceRoot: sessionData.runtimeInfo?.workspaceRoot ?? sessionData.gitRoot,
+                  writableRoots: settings.writableRoots,
+                  readOnlyRoots: settings.readOnlyRoots,
+                });
+              }
+            },
           ), workModeLocked };
         },
       );
@@ -13702,6 +13742,16 @@ async function createRuntimeRunService(deps: {
     const isQueued =
       requiredAfterRun !== undefined || activeRunBySession.has(input.sessionId)
       || stoppingSessions.has(input.sessionId);
+    const runWorkspaceRoot =
+      options.context?.gitRoot ??
+      options.context?.executionCwd ??
+      admittedSessionContext?.runtimeInfo?.workspaceRoot ??
+      admittedSessionContext?.gitRoot;
+    const runWritableRoots = usableWritableRoots(settings.writableRoots);
+    const runReadOnlyRoots = usableReadOnlyRoots(settings.readOnlyRoots, {
+      workspaceRoot: runWorkspaceRoot,
+      writableRoots: runWritableRoots,
+    });
     const record: RuntimeRunRecord = {
       ...(wake?.ids.some(id => id.startsWith('schedule:')) ? { startedBySchedule: true as const } : {}),
       ...(typedByUser && !recovery ? { typedByUser: true as const } : {}),
@@ -13741,7 +13791,8 @@ async function createRuntimeRunService(deps: {
       ...(settings.permissionMode !== undefined
         ? { permissionMode: settings.permissionMode }
         : {}),
-      writableRoots: usableWritableRoots(settings.writableRoots),
+      writableRoots: runWritableRoots,
+      readOnlyRoots: runReadOnlyRoots,
       ...(settings.autoModeClassifierModel !== undefined
         ? { autoModeClassifierModel: settings.autoModeClassifierModel }
         : {}),
@@ -17296,6 +17347,7 @@ function buildRunOptions(input: {
     workspaceRoot,
   });
   const writableRoots = record.writableRoots ?? [];
+  const readOnlyRoots = record.readOnlyRoots ?? [];
   // Every mode issues receipts for the calls its user approves.
   const textApprovals = createTrustedTextApprovals(executionCwd, () => (
     replApi.normalizePermissionMode(record.permissionMode) !== undefined
@@ -17314,6 +17366,7 @@ function buildRunOptions(input: {
       [trustedProjectExecPolicyPath],
       resolveShellPermissionMode() === "full-access",
       approvedRequest,
+      readOnlyRoots,
     ),
     () => resolveShellPermissionMode() === "full-access",
     textApprovals.authorize,
@@ -23898,6 +23951,8 @@ function wrapKodaXEvents(input: {
       const permissionMode = replApi.normalizePermissionMode(record.permissionMode);
       const kodaxState = classifyRuntimeKodaXStateWrite(record, tool, toolInput);
       if (kodaxState.refusal !== undefined) return kodaxState.refusal;
+      const readOnlyRefusal = runtimeReadOnlyRootRefusal(record, tool, toolInput);
+      if (readOnlyRefusal !== undefined) return readOnlyRefusal;
       const catastrophic = permissionMode === "full-access"
         ? runtimeCatastrophicShellCommand(record, tool, toolInput)
         : undefined;
@@ -25426,6 +25481,8 @@ function applySessionSettingsPatch(
   applyNullableShellExecutionPatch(next, patch.shellExecution);
   if (patch.writableRoots === null) deleteMutableSetting(next, "writableRoots");
   else if (patch.writableRoots !== undefined) setMutableSetting(next, "writableRoots", normalizeWritableRoots(patch.writableRoots));
+  if (patch.readOnlyRoots === null) deleteMutableSetting(next, "readOnlyRoots");
+  else if (patch.readOnlyRoots !== undefined) setMutableSetting(next, "readOnlyRoots", normalizeReadOnlyRoots(patch.readOnlyRoots));
   applyNullableStringPatch(
     next,
     "autoModeClassifierModel",
@@ -25703,8 +25760,13 @@ function resolveEffectiveRuntimeSessionSettings(config: unknown, overrides: Runt
   const defaults = capturedSessionDefaults(overrides);
   const retainDefaults = (value: RuntimeSessionSettings): RuntimeSessionSettings => defaults === undefined
     ? value : withCapturedSessionDefaults(value, defaults);
-  // Writable roots are a Session's own choice; config.json sets none for every Session.
-  const { workMode: _profileWorkMode, writableRoots: _profileWritableRoots, ...profileSettings } = withCanonicalAgentMode(
+  // Writable and read-only roots are a Session's own choice; config.json sets none for every Session.
+  const {
+    workMode: _profileWorkMode,
+    writableRoots: _profileWritableRoots,
+    readOnlyRoots: _profileReadOnlyRoots,
+    ...profileSettings
+  } = withCanonicalAgentMode(
     defaults ?? parseRuntimeConfigSessionDefaults(config));
   const settings: RuntimeSessionSettings = { ...(productSession ? { permissionMode: 'accept-edits' as const, agentMode: 'ama' as const } : {}),
     ...profileSettings, ...withCanonicalAgentMode(overrides) };
@@ -25777,6 +25839,9 @@ function parseRuntimeSessionSettings(value: unknown): RuntimeSessionSettings {
   }
   if (Array.isArray(value.writableRoots) && value.writableRoots.every(root => typeof root === "string")) {
     setMutableSetting(settings, "writableRoots", [...value.writableRoots]);
+  }
+  if (Array.isArray(value.readOnlyRoots) && value.readOnlyRoots.every(root => typeof root === "string")) {
+    setMutableSetting(settings, "readOnlyRoots", [...value.readOnlyRoots]);
   }
   setStringIfPresent(
     settings,
@@ -26665,6 +26730,8 @@ function serializeSessionSettings(
   }
   if (settings.writableRoots !== undefined)
     setMutableSetting(result, "writableRoots", [...settings.writableRoots]);
+  if (settings.readOnlyRoots !== undefined)
+    setMutableSetting(result, "readOnlyRoots", [...settings.readOnlyRoots]);
   if (settings.agentMode !== undefined)
     setMutableSetting(result, "agentMode", settings.agentMode);
   if (settings.workMode !== undefined)
@@ -28206,6 +28273,23 @@ function classifyRuntimeKodaXStateWrite(
   return { userOwned: isUserOwnedKodaXStatePath(target, projectRoot) };
 }
 
+/** Refusal when a file-mutation tool targets a Session read-only root, or undefined. */
+function runtimeReadOnlyRootRefusal(
+  record: RuntimeRunRecord,
+  tool: string,
+  input: Readonly<Record<string, unknown>>,
+): string | undefined {
+  const readOnlyRoots = record.readOnlyRoots;
+  if (readOnlyRoots === undefined || readOnlyRoots.length === 0) return undefined;
+  const executionCwd = resolveRuntimeExecutionCwd(record);
+  const target = runtimeFileToolTarget(record, tool, input)
+    ?? (tool === "undo" && typeof input.path === "string"
+      ? resolveToolTargetPath(input.path, { executionCwd })
+      : undefined);
+  if (target === undefined) return undefined;
+  return sessionReadOnlyRootRefusal(target, executionCwd, readOnlyRoots);
+}
+
 /** Why a bash call can do damage nobody can undo, or undefined. */
 function runtimeCatastrophicShellCommand(
   record: RuntimeRunRecord,
@@ -28553,6 +28637,8 @@ function createRuntimeSessionAutoModeGuardrail(input: {
         const concreteCall = bridgeTarget?.ok ? bridgeTarget.call : call;
         const kodaxState = classifyRuntimeKodaXStateWrite(record, concreteCall.name, concreteCall.input);
         if (kodaxState.refusal !== undefined) return { action: "block", reason: kodaxState.refusal };
+        const readOnlyRefusal = runtimeReadOnlyRootRefusal(record, concreteCall.name, concreteCall.input);
+        if (readOnlyRefusal !== undefined) return { action: "block", reason: readOnlyRefusal };
         // Admission asks the user for this call, so the reviewer never sees it.
         if (kodaxState.userOwned) return { action: "allow" };
       }
@@ -28744,6 +28830,8 @@ function resolveRuntimePermissionPolicy(
   facts: RuntimePermissionPolicyFacts = {},
 ): RuntimePermissionToolDecision | undefined {
   if (RUNTIME_PERMISSION_BRIDGE_TOOLS.has(tool)) return true;
+  const readOnlyRefusal = runtimeReadOnlyRootRefusal(record, tool, input);
+  if (readOnlyRefusal !== undefined) return readOnlyRefusal;
   const mode = replApi.normalizePermissionMode(record.permissionMode);
   if (mode === undefined) return undefined;
   if (mode === "full-access") {

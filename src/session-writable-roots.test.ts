@@ -1,11 +1,15 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import {
+  assertSessionRootsCompatible,
+  MAX_READ_ONLY_ROOTS,
   MAX_WRITABLE_ROOTS,
+  normalizeReadOnlyRoots,
   normalizeWritableRoots,
+  usableReadOnlyRoots,
   usableWritableRoots,
 } from './session-writable-roots.js';
 
@@ -105,4 +109,116 @@ it('drops at Run start a root that was removed or became protected', () => {
   rmSync(gone, { recursive: true });
   expect(usableWritableRoots([docs, gone, agentHome])).toEqual([docs]);
   expect(usableWritableRoots(undefined)).toEqual([]);
+});
+
+it('normalizes and deduplicates existing readOnlyRoots up to the cap', () => {
+  const project = dir('project');
+  const wiki = dir(path.join('project', '.agent', 'wiki'));
+  const raw = homeDir('wikis/demo/raw');
+  const runtimeSub = homeDir('wikis/demo/wiki/runtime');
+  expect(normalizeReadOnlyRoots([wiki, raw, runtimeSub, wiki])).toEqual([wiki, raw, runtimeSub]);
+  expect(normalizeReadOnlyRoots([project])).toEqual([project]);
+
+  const overCap = Array.from({ length: MAX_READ_ONLY_ROOTS + 1 }, (_, index) => dir(`ro${index}`));
+  expect(() => normalizeReadOnlyRoots(overCap)).toThrow(expect.objectContaining({ code: 'invalid_params' }));
+  expect(() => normalizeReadOnlyRoots('wiki')).toThrow(expect.objectContaining({ code: 'invalid_params' }));
+  expect(() => normalizeReadOnlyRoots([42])).toThrow(expect.objectContaining({ code: 'invalid_params' }));
+});
+
+it.each([
+  ['a relative path', (): string => '.agent/wiki', 'absolute'],
+  ['a missing directory', (): string => path.join(root, 'missing-ro'), 'existing directory'],
+  ['a file', (): string => { const file = path.join(root, 'ro-note.txt'); writeFileSync(file, 'x'); return file; }, 'existing directory'],
+  ['the filesystem root', (): string => path.parse(root).root, 'protected'],
+  ['the user home', (): string => os.homedir(), 'protected'],
+  ['the KodaX home', (): string => agentHome, 'protected'],
+  ['a directory holding the KodaX home', (): string => root, 'protected'],
+  ['a protected KodaX runtime directory', (): string => homeDir('runtime'), 'protected'],
+  ['a protected KodaX credentials path', (): string => homeDir('wikis/.ssh'), 'protected'],
+] as const)('refuses %s in readOnlyRoots as invalid params', (_name, candidate, message) => {
+  const value = candidate();
+  expect(() => normalizeReadOnlyRoots([value])).toThrow(expect.objectContaining({
+    code: 'invalid_params',
+    message: expect.stringContaining(message),
+  }));
+});
+
+it('allows readOnlyRoot strictly inside workspaceRoot or writableRoot, and refuses reverse nesting or equality', () => {
+  const workspaceRoot = dir('workspace');
+  const projectWiki = dir(path.join('workspace', '.agent', 'wiki'));
+  const wikiRoot = homeDir('wikis/demo');
+  const wikiRaw = homeDir('wikis/demo/raw');
+  const siblingWorkspace = dir('workspace-other');
+
+  expect(() => assertSessionRootsCompatible({
+    workspaceRoot,
+    writableRoots: [wikiRoot],
+    readOnlyRoots: [projectWiki, wikiRaw],
+  })).not.toThrow();
+
+  expect(() => assertSessionRootsCompatible({
+    workspaceRoot,
+    writableRoots: [siblingWorkspace],
+    readOnlyRoots: [projectWiki],
+  })).not.toThrow();
+
+  // readOnlyRoot equal to workspaceRoot -> refused
+  expect(() => assertSessionRootsCompatible({
+    workspaceRoot,
+    readOnlyRoots: [workspaceRoot],
+  })).toThrow(expect.objectContaining({ code: 'invalid_params' }));
+
+  // readOnlyRoot ancestor of workspaceRoot -> refused
+  const parentWorkspace = dir('parent');
+  const nestedWorkspace = dir(path.join('parent', 'repo'));
+  expect(() => assertSessionRootsCompatible({
+    workspaceRoot: nestedWorkspace,
+    readOnlyRoots: [parentWorkspace],
+  })).toThrow(expect.objectContaining({ code: 'invalid_params' }));
+
+  // writableRoot equal to readOnlyRoot -> refused
+  expect(() => assertSessionRootsCompatible({
+    workspaceRoot,
+    writableRoots: [wikiRaw],
+    readOnlyRoots: [wikiRaw],
+  })).toThrow(expect.objectContaining({ code: 'invalid_params' }));
+
+  // writableRoot strictly inside readOnlyRoot -> refused
+  const nestedWritable = homeDir('wikis/demo/raw/writable-hole');
+  expect(() => assertSessionRootsCompatible({
+    workspaceRoot,
+    writableRoots: [nestedWritable],
+    readOnlyRoots: [wikiRaw],
+  })).toThrow(expect.objectContaining({ code: 'invalid_params' }));
+});
+
+it('detects symlinked conflicts between writableRoots, readOnlyRoots, and workspaceRoot', () => {
+  const workspaceRoot = dir('ws-sym');
+  const roDir = dir('ro-target');
+  const subInsideRo = dir(path.join('ro-target', 'nested'));
+  const linkToNested = path.join(root, 'link-to-nested');
+  symlinkSync(subInsideRo, linkToNested, process.platform === 'win32' ? 'junction' : 'dir');
+
+  expect(() => assertSessionRootsCompatible({
+    workspaceRoot,
+    writableRoots: [linkToNested],
+    readOnlyRoots: [roDir],
+  })).toThrow(expect.objectContaining({ code: 'invalid_params' }));
+});
+
+it('drops removed, protected, or now-conflicting readOnlyRoots at Run start', () => {
+  const workspaceRoot = dir('run-ws');
+  const validInWs = dir(path.join('run-ws', '.agent', 'wiki'));
+  const writable = homeDir('wikis/run-demo');
+  const validInWritable = homeDir('wikis/run-demo/raw');
+  const gone = dir('run-gone');
+  rmSync(gone, { recursive: true });
+  const conflictWithWritable = homeDir('wikis/run-conflict');
+  const writableInsideConflict = homeDir('wikis/run-conflict/sub');
+
+  expect(usableReadOnlyRoots(
+    [validInWs, validInWritable, gone, agentHome, workspaceRoot, conflictWithWritable],
+    { workspaceRoot, writableRoots: [writable, writableInsideConflict] },
+  )).toEqual([validInWs, validInWritable]);
+  expect(usableReadOnlyRoots(undefined)).toEqual([]);
 });

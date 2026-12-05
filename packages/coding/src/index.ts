@@ -286,6 +286,7 @@ export {
   assertTrustedTextMutationPolicy,
   isSameFilesystemPath,
   KodaXTrustedTextMutationError,
+  sessionReadOnlyRootRefusal,
   targetsProtectedPath,
 } from './trusted-text-mutation.js';
 export type {
