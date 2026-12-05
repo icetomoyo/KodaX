@@ -99,7 +99,9 @@ All notable changes to this project will be documented in this file.
       `git submodule`, symlinked `.git`/`.git/config`/`.gitmodules`,
       `config.worktree`, and external-execution keys in `.git/config` /
       `.gitmodules` (while preserving auto-allow for `git status`/`git diff`/`git log`
-      in clean submodule repositories).
+      in clean submodule repositories). Bare repositories found from the start
+      directory and submodule git dirs under `.git/modules` are checked too;
+      `alias.*` and merge-driver keys no longer block auto-allow.
     - `toolGlob` (and `toolGrep` `glob`) rejects escaping absolute, UNC, home,
       and `..` patterns before enumeration. Added `KodaXExtensionAPI`
       `path:read` hook (`{ sessionId?, path, kind: 'file' | 'directory' }`,
@@ -116,14 +118,18 @@ All notable changes to this project will be documented in this file.
     - Added fail-closed `tool:after` extension hook (`30s` timeout + immediate
       `abortSignal` cancellation, covering both built-in tools and `host_tool`
       leases with identical `toolCallId` to `tool:before`, rewriting `content`
-      and `isError` before canonical history commit and provider send); added
+      and `isError` before canonical history commit and provider send; a
+      cancelled tool skips it, and a cancel during it returns the cancelled
+      result instead of an extension failure); added
       `targetPath` on `tool:before` for `undo`; threaded minimal
       `StructuredToolResult.metadata` on `bash` (`exitCode`, `interrupted`,
       `hasStderr`, `outputPath?`) and `web_fetch` (`url`, `statusCode?`).
     - Extended `session.policy` with narrow-only `mcpServers`, `skills`, and
       `skillExecution: { dynamicContext?, hooks? }` enforced across MCP/Skill
       catalogs, `mcp_search` cursor validation, `mcp_describe`/`mcp_call`/`mcp_read_resource`/`mcp_get_prompt`,
-      `skill`, `run_skill_script`, and explicit `/skill:<name>`.
+      `skill`, `run_skill_script`, and explicit `/skill:<name>`. The MCP
+      catalog in the system prompt keeps its format and still lists lent Host
+      tools under a server policy.
     - Added zero-persistence `provider.verify` RPC (`HOST_NO_RESEND`,
       `plane: 'settings'`, `restricted: { leases: 'trusted' }`), made
       `apiKeyEnv` optional in `provider.custom.upsert`, added `protocol` to
@@ -136,8 +142,8 @@ All notable changes to this project will be documented in this file.
   - `session.settings.update` / `session.settings.get` now accept and return
     `local`-only (`owner`) `readOnlyRoots` (up to 16 existing absolute
     directories, session-local only, never written to global `config.json`),
-    with cross-field conflict validation against `writableRoots` and
-    `workspaceRoot`. `write`, `edit`, and `undo` (including symlinks) hard-deny
+    with cross-field conflict validation against `writableRoots`,
+    `workspaceRoot` and the sandbox temp directory. `write`, `edit`, and `undo` (including symlinks) hard-deny
     targets inside `readOnlyRoots` across all permission modes including
     `full-access`, while `read`/`glob`/`grep` remain allowed. In `plan`,
     `accept-edits`, and `auto`, POSIX and Windows shell sandboxes enforce

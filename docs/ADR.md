@@ -10055,6 +10055,14 @@ base / Wiki protocols belong in upper-layer apps (such as Space), not in
 - **Persisting `readOnlyRoots` in global `config.json`.** Read-only mounts are
   per-session host paths and stay strictly session-local on the `local` plane.
 
+**Amendment (2026-12-05, review)**: a `readOnlyRoot` may not equal or contain
+the temporary directory the shell sandbox writes to (`<tmp>/kodax-sandbox` on
+Windows, the temp dirs on POSIX). A write deny over it would break every
+sandboxed command, so the update is refused with `invalid_params` and a stored
+entry is dropped at Run start. Linked worktrees need no rule: they are siblings
+of the repository, so a root containing one also contains the workspace. The v1
+daemon `session.list` schema now accepts `includeTemporary` as well.
+
 ## ADR-100: Tool Runtime Hardening, Extension Read/Post-Process Guards, Meta-Tool Session Policy, and Provider Verification
 
 **Status**: Accepted (2026-12-05), `FEATURE_328` (zero protocol revision bump)
@@ -10154,6 +10162,36 @@ runtime gaps:
   minimalism and pulls application policy into the SDK core; full multi-Host
   `setAgentConfigHome` singleton removal remains scoped to `FEATURE_322`
   (ADR-094).
+
+**Amendment (2026-12-05, review)**:
+
+- Git read safety also covers a bare repository found while walking up from the
+  start directory, and every git dir under `.git/modules` (submodule configs that
+  `git status` reads), with a 256-directory scan budget that fails closed.
+  `alias.*` and `merge.*.driver` keys no longer block auto-allow: git never lets
+  an alias shadow a built-in command, and no auto-allowed command merges, so they
+  only denied repositories that use tools like npm-merge-driver.
+- The read-path guard resolves Windows 8.3 short names with native `realpath`,
+  falling back to the JS resolver where the native call fails.
+- `glob` refuses brace patterns that expand past its alternative cap with an
+  actionable tool error instead of enumerating.
+- A sealed Bash capture artifact is decoded as UTF-8 directly, since the seal is
+  written only after the body is UTF-8.
+- Digest and repair child requests carry the parent's `mcpServers`, `skills`
+  and `skillExecution` policy.
+- `tool:after` is skipped for the exact cancelled-tool marker, and a cancel
+  during the hook returns that marker without recording an extension failure.
+  A hook-only extension runtime gets the same timeout and abort as the built-in
+  one. A `[Cancelled]` prefix alone does not skip the hook, so command output
+  cannot evade redaction.
+- The MCP prompt catalog is filtered by server in the capability provider
+  (`getPromptContext({ servers })`), not by parsing rendered text. Without a
+  policy the bytes are unchanged, so the prompt cache holds; with one, the
+  allowed servers render in the existing format. Lease-bound Host tools are not
+  MCP servers and stay listed. No paid eval: no instruction text changed
+  (Layer 1 of `benchmark/EVAL_GUIDELINES.md`).
+- v1 daemon `provider.list` keeps `baseUrl`/`apiKeyEnv` for roles with the
+  `local` plane, matching v2.
 
 
 
