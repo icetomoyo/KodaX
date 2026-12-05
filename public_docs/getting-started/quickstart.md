@@ -50,8 +50,9 @@ kodax -c "Give me concrete fix suggestions"
 
 ## Basic workflow
 
-Current unreleased sources also support `kodax --work-mode agent`,
-`kodax --work-mode coding` (default), and experimental `kodax --work-mode script`.
+Current unreleased sources also support `kodax --work-mode agent` and
+`kodax --work-mode coding` (default). `--work-mode script` is kept as the old
+name for coding with the experimental script-only tool mode.
 In the REPL, `/work-mode` shows the choice and `/work-mode agent` changes it while
 idle. This is separate from `/mode` permission profiles; it does not grant tool
 authority. Shared-session applications use the SDK Session setting described in

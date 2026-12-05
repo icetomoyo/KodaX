@@ -10193,5 +10193,91 @@ runtime gaps:
 - v1 daemon `provider.list` keeps `baseUrl`/`apiKeyEnv` for roles with the
   `local` plane, matching v2.
 
+## ADR-101: The Work Surface and the Tool Orchestration Shape Are Separate Selections
 
+**Status**: Accepted (2026-12-05), `FEATURE_330` (protocol v2 revision `4 -> 5`,
+additive on the wire, narrowing for `workMode`).
 
+**Context**: `workMode` carried two unrelated decisions in one enum of three.
+`'agent'` and `'coding'` chose a work surface: `'agent'` hides the built-in
+tools marked `workSurface: 'coding'` and skips repo-intelligence prewarm.
+`'script'` chose nothing about the surface and everything about how the model
+reaches its tools: it withdrew every leaf tool and served them from inside one
+`script_exec` cell, with the full JSON Schema of each hidden leaf in the entry's
+description. That contradicts ADR-072, which keeps capability, presentation and
+call shape independent.
+
+Three consequences followed. A Host that wanted script composition on a general
+Agent surface could not have it, because `'script'` dragged in the coding
+surface and its prewarm. The schema-heavy `code_mode_only` presentation is the
+only one a `'script'` Session could get, and models not trained for it degrade
+on single-step work. And `workModeLocked` fixes the choice at the first Run, so
+a long-lived Session could never move between direct calls and script
+composition even though nothing about its history prevents it. Host-registered
+tools also had no way to say "call me directly, never from a cell", and the
+outer `script_wait` / `script_read` calls did not share `script_exec`'s
+`tool:before` exemption.
+
+**Decision**:
+
+- **`workMode` is the work surface and nothing else**: `'agent' | 'coding'`. It
+  still locks at the first Run. `toolMode: 'direct' | 'code_mode' |
+  'code_mode_only'` is a separate Session selection, defaults to `'direct'`, and
+  is available on both surfaces.
+- **The tool mode is not locked.** It may change at any idle Session boundary
+  through `session.settings.update`, because nothing in a transcript stops the
+  next turn from being composed differently. The cost is a prompt-cache miss,
+  which is the caller's to weigh; there is no second per-Run override layer.
+- **Assembly runs in three stages.** Capability and policy pick the tools a Run
+  may use at all; script eligibility picks which of those a cell may call; the
+  tool mode alone decides what the model sees. `direct` shows the tools.
+  `code_mode` shows the tools and `script_exec` beside them, with the entry's
+  description listing only the callable names — no schemas, so an activated or
+  reclaimed deferred tool does not rewrite the description every turn and break
+  the prompt cache. `code_mode_only` withdraws those leaves and embeds their
+  schemas, which is what `'script'` did.
+- **Script eligibility is declared per tool.** `scriptCallable` is `false` by
+  default for built-ins, with the 36 that the pilot allow-list already named
+  opting in, so the sandbox surface does not grow. Extension-registered and
+  lease-registered Host tools default to callable and may opt out with `false`,
+  which keeps a tool that drives the client's own window or state out of
+  composed cells while leaving it directly callable.
+- **The protocol narrows rather than translating.** v2 `Settings.workMode` and
+  `SettingsPatch.workMode` take only `'agent' | 'coding'`; `'script'` over the
+  wire is `invalid_params`. One migration helper reads the retired name as
+  `{ workMode: 'coding', toolMode: 'code_mode_only' }` at the three places it
+  can still be found — the session-settings file, Run status and
+  `effectiveConfig`, and `generation-recovery.json`. `--work-mode script` and
+  `/work-mode script` map at the CLI/REPL boundary before any v2 call, so the
+  compatibility alias lives in one layer instead of in the contract.
+- **The v2 `effectiveConfig` shape is unchanged.** `toolMode` appears only on
+  `session.settings.get`/`update`; a Run keeps reporting the work surface it
+  ran on, and the tool mode shows in the assembled tool scope it already
+  reports.
+
+**Rejected**:
+
+- **A per-model default tool mode in the model catalog.** The SDK default stays
+  `'direct'` for every model. Which model wants composed cells is a routing
+  decision the product above makes with its own traffic; a catalog hint would
+  make the SDK own a judgment it cannot measure.
+- **Silently falling back to `'direct'` when the QuickJS worker is missing.**
+  Selecting a script tool mode runs a tool-free, model-free availability check
+  and fails closed with `script_executor_unavailable`. A silent fallback would
+  let a Host believe it is composing work while every turn runs one call at a
+  time.
+- **A `run.startScript` RPC, a history-less silent `startTool`, scheduling,
+  cursor persistence, or stored named scripts.** `run.startTool('script_exec')`
+  already carries Session policy, MCP connections, hooks and receipts, and its
+  result is in the transcript where a user can read it.
+- **`selected_output` on `run.startTool('script_exec')`, and raised cell
+  limits.** The defaults stay `60s / 64 calls / 1MiB`; a Host with a large sweep
+  splits it into shorter cells, which also keeps one failure small.
+- **A CLI `--tool-mode` flag and a REPL `/tool-mode` command this round.** The
+  compatibility aliases cover what a terminal user can already express, and a
+  new selector would need its own status surface and readback before it earns
+  its place.
+- **Heuristically `JSON.parse`-ing plain-text MCP results, Lark Freeform
+  syntax, replacing tool schemas with TypeScript declarations, and a
+  Codex-style multi-layer namespace configuration matrix.** Each guesses at
+  structure or adds a configuration surface for which there is no caller.

@@ -8,6 +8,16 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking
 
+- A Session's work mode is `agent` or `coding`. `script` was never a work
+  surface: it was one way of reaching the tools, and it is now the separate
+  `toolMode: 'code_mode_only'` (FEATURE_330, ADR-101, protocol v2 revision
+  `4 -> 5`). `session.settings.update` over the v2 Host protocol refuses
+  `workMode: 'script'` with `invalid_params`; send
+  `{ workMode: 'coding', toolMode: 'code_mode_only' }` instead. CLI
+  `--work-mode script` and REPL `/work-mode script` keep working as the old
+  name for that pair, and a Session or recovery file written before the split
+  is read as it. `ClientSessionSettings.workMode` and
+  `ClientRunStatus.workMode` no longer include `'script'`.
 - `@kodax-ai/kodax/repl` no longer exports `App`, `SimpleApp`, `AppHandle`,
   `AppProps`, `AppState`, `StatusBar`, `SimpleStatusBar` and
   `StatusBarProps`. Nothing in KodaX rendered them; build a terminal UI on
@@ -90,6 +100,29 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- The work surface and the tool orchestration shape are separate Session
+  selections (`FEATURE_330`, ADR-101, protocol v2 revision `4 -> 5`):
+  - `toolMode: 'direct' | 'code_mode' | 'code_mode_only'` joins `workMode` on
+    `session.settings.get`/`update`. It defaults to `direct`, works on both the
+    `agent` and `coding` surfaces, and `null` clears it back to the default. A
+    general Agent Session can now compose work in a script without pulling in
+    the Coding built-ins or repo-intelligence prewarm.
+  - `toolMode` is not fixed by `workModeLocked`: it may change at any idle
+    Session boundary, so a long-lived Session can move between direct calls and
+    composed cells as its model or its work changes. The switch invalidates the
+    prompt cache.
+  - `code_mode` offers `script_exec` beside the native tools and lists only the
+    callable tool names in its description, without their JSON Schemas;
+    `code_mode_only` withdraws those tools and embeds the schemas, which is what
+    the retired `script` work mode did.
+  - `lease.register` host tools take an optional `scriptCallable`. A tool that
+    drives the client's own window or state can set `false` to stay directly
+    callable while never being reachable from a script cell. Host and extension
+    tools default to callable; built-ins stay out of the sandbox unless KodaX
+    declares them in.
+  - Selecting a script tool mode runs a tool-free, model-free availability
+    check and fails closed with `script_executor_unavailable` instead of
+    quietly running every turn one call at a time.
 - Embedded Host extension contracts, meta-tool Session policies, provider
   verification, and tool runtime security hardening (`FEATURE_328`,
   `FEATURE_329`, ADR-100, protocol v2 revision `3 -> 4`):

@@ -19,10 +19,19 @@ every supported core setting.
 ## Core config example
 
 `workMode` is a Session selection, not a global `config.json` field. Current
-unreleased sources expose `agent | coding | script` through `--work-mode`,
-`/work-mode` or `client.sessions.updateSettings`. Coding is the default, Script
-is experimental, and switching requires an idle Session. Clearing the override
-returns to Coding; provider/model and permission settings remain independent.
+unreleased sources expose `agent | coding` through `--work-mode`, `/work-mode`
+or `client.sessions.updateSettings`. Coding is the default, it is fixed once the
+Session has run a turn, and switching requires an idle Session. Clearing the
+override returns to Coding; provider/model and permission settings remain
+independent.
+
+How that work reaches the tools is a second, separate Session selection,
+`toolMode`: `direct` (the default, one call at a time), `code_mode` (a script
+beside the tools) or `code_mode_only` (the script alone). It is experimental, it
+works on either work mode, and unlike `workMode` it stays selectable whenever the
+Session is idle. There is no CLI flag for it yet; set it through
+`client.sessions.updateSettings`. `--work-mode script` and `/work-mode script`
+are kept as the old name for coding with `code_mode_only`.
 
 ```json
 {
