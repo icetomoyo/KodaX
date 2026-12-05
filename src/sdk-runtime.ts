@@ -9484,9 +9484,12 @@ function createRuntimeSessionService(
     async list(filter) {
       ensureOpen();
       admission.assertFilter(filter);
-      const summaries = await manager.listSessions({ ...filter, limit: Number.MAX_SAFE_INTEGER });
+      const { includeTemporary, ...sessionFilter } = filter ?? {};
+      const summaries = await manager.listSessions({ ...sessionFilter, limit: Number.MAX_SAFE_INTEGER });
       return summaries
-        .filter(summary => admission.admitsSummary(summary) && !isSideId(summary.id))
+        .filter(summary => admission.admitsSummary(summary)
+          && !isSideId(summary.id)
+          && (includeTemporary === true || summary.runtimeInfo?.temporary !== true))
         .slice(0, filter?.limit ?? 50)
         .map(summary => recoveries.attach(attachLastRun(toRuntimeSessionSummary(summary))));
     },
@@ -14375,7 +14378,10 @@ async function createRuntimeRunService(deps: {
     list: async () => {
       const summaries = await deps.sessionManager.listSessions({ limit: Number.MAX_SAFE_INTEGER });
       return summaries
-        .filter(summary => summary.id !== record.sessionId && !isSideId(summary.id) && deps.sessionAdmission.admitsSummary(summary))
+        .filter(summary => summary.id !== record.sessionId
+          && !isSideId(summary.id)
+          && summary.runtimeInfo?.temporary !== true
+          && deps.sessionAdmission.admitsSummary(summary))
         .slice(0, MAX_LISTED_PEERS)
         .map(summary => sessionPeer(summary, activeRunBySession.has(summary.id)));
     },

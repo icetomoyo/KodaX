@@ -183,6 +183,7 @@ export interface SessionSummary {
     surface?: string;
     profileId?: string;
     titleSource?: 'first_input' | 'generated' | 'custom';
+    temporary?: boolean;
   };
   /**
    * FEATURE_219 (v0.7.46) — the per-project directory key this session lives
@@ -647,7 +648,7 @@ async function listSessionsImpl(
 
 function extractRuntimeInfoSummary(
   ri: KodaXSessionRuntimeInfo,
-): { workspaceRoot?: string; gitRoot?: string; surface?: string; profileId?: string; titleSource?: 'first_input' | 'generated' | 'custom' } | undefined {
+): { workspaceRoot?: string; gitRoot?: string; surface?: string; profileId?: string; titleSource?: 'first_input' | 'generated' | 'custom'; temporary?: boolean } | undefined {
   // FEATURE_247 (R5): include surface + profileId so a Partner session is
   // identifiable from the list without a full load, even when it has no
   // workspace root.
@@ -657,6 +658,7 @@ function extractRuntimeInfoSummary(
     ...(ri.surface ? { surface: ri.surface } : {}),
     ...(ri.profileId ? { profileId: ri.profileId } : {}),
     ...(ri.titleSource ? { titleSource: ri.titleSource } : {}),
+    ...(ri.temporary === true ? { temporary: true } : {}),
   };
   return Object.keys(out).length > 0 ? out : undefined;
 }

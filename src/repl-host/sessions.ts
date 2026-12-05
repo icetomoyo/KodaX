@@ -80,6 +80,7 @@ export function createReplSessionBindings(client: KodaXHostClient<'local'>, leas
       const page = await client.call('session.list', {
         ...(filter.projectRoot !== undefined ? { projectRoot: filter.projectRoot } : {}),
         ...(filter.includeArchived !== undefined ? { includeArchived: filter.includeArchived } : {}),
+        ...(filter.includeTemporary !== undefined ? { includeTemporary: filter.includeTemporary } : {}),
         ...(filter.tag !== undefined ? { tag: filter.tag } : {}),
         ...(filter.surface !== undefined ? { surface: filter.surface } : {}),
         ...(cursor !== undefined ? { cursor } : {}),

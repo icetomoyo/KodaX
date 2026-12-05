@@ -1413,6 +1413,9 @@
         "includeArchived": {
           "type": "boolean"
         },
+        "includeTemporary": {
+          "type": "boolean"
+        },
         "tag": {
           "type": "string",
           "minLength": 1,

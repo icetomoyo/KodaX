@@ -163,6 +163,7 @@ export interface ClientSessionFilter {
   readonly projectRoot?: string;
   readonly scope?: 'user' | 'managed-task-worker' | 'all';
   readonly includeArchived?: boolean;
+  readonly includeTemporary?: boolean;
   readonly limit?: number;
   readonly before?: string;
   readonly tag?: string;

@@ -664,6 +664,7 @@ Kind: query · Who: owner, user, service
 | `project` | string | no |  |
 | `projectRoot` | string | no | Only owner may send it. |
 | `includeArchived` | boolean | no |  |
+| `includeTemporary` | boolean | no | Include `temporary` Sessions while they are still alive. Absent or `false` hides them. |
 | `tag` | string | no |  |
 | `surface` | string | no |  |
 | `limit` | integer | no |  |

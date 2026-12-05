@@ -289,6 +289,8 @@ export const SESSION_METHODS = {
     params: hostParams({
       ...ProjectChoice,
       includeArchived: z.boolean().optional(),
+      /** Include `temporary` Sessions while they are still alive. Absent or `false` hides them. */
+      includeTemporary: z.boolean().optional(),
       tag: z.string().min(1).max(128).optional(),
       surface: z.string().min(1).max(64).optional(),
       limit: z.int().min(1).max(200).optional(),
