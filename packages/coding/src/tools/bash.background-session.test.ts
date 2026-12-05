@@ -43,7 +43,8 @@ describe('a background command in a Session that outlives its Run', () => {
     const log = await fs.readFile(ended.shell.outputFile, 'utf8');
     expect(log).toContain('built');
     expect(log).toContain('[Exit: 3]');
-    expect(shells.list()).toEqual([]);
+    expect(shells.listRunning()).toEqual([]);
+    expect(shells.list()).toMatchObject([{ command: 'build', status: 'failed', exitCode: 3 }]);
   }, 30_000);
 
   it('ends when the Session stops it', async () => {

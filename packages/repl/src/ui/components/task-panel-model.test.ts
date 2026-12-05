@@ -6,7 +6,9 @@ import {
   TASK_PANEL_MIN_TERMINAL_WIDTH,
   TASK_PANEL_WIDTH,
   buildTaskPanelModel,
+  moveTaskPanelSelection,
   readShellOutputPreview,
+  resolveTaskPanelSelection,
   shouldShowRightTaskPanel,
 } from "./task-panel-model.js";
 
@@ -85,5 +87,66 @@ describe("task-panel-model", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("strips terminal control sequences so command output cannot retitle the terminal or write the clipboard", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "kodax-task-panel-"));
+    try {
+      const logFile = path.join(dir, "evil.log");
+      writeFileSync(
+        logFile,
+        "\x1b]0;pwned\x07title\n\x1b]52;c;aGk=\x1b\\clip\n\x9d0;c1\x9c\x1b[31mred\x1b[0m\tend\x07\n",
+        "utf8",
+      );
+      expect(readShellOutputPreview(logFile)).toEqual({
+        exists: true,
+        lines: ["title", "clip", "red  end"],
+        truncated: false,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads only the tail of a large output file", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "kodax-task-panel-"));
+    try {
+      const logFile = path.join(dir, "big.log");
+      const lines = Array.from({ length: 200_000 }, (_, index) => `line ${index}`);
+      writeFileSync(logFile, `${lines.join("\n")}\n`, "utf8");
+      const preview = readShellOutputPreview(logFile, 3, 64);
+      expect(preview).toEqual({ exists: true, lines: ["line 199997", "line 199998", "line 199999"], truncated: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names the error when the output file cannot be read for another reason", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "kodax-task-panel-"));
+    try {
+      const preview = readShellOutputPreview(dir);
+      expect(preview.exists).toBe(false);
+      expect(preview.exists ? "" : preview.message).toMatch(/^Output file could not be read: /);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the selection on the same task when the rows reorder", () => {
+    const shell = (id: string, status: "running" | "done", startedAt: number) => ({
+      id, command: id, outputFile: `/tmp/${id}.log`, startedAt, status, ...(status === "done" ? { endedAt: startedAt + 1 } : {}),
+    });
+    const before = buildTaskPanelModel({ todos: [], agents: [], backgroundShells: [shell("a", "running", 1), shell("b", "running", 2)] }).rows;
+    // Newest running first: rows are [b, a]; moving up from "a" selects "b".
+    const onB = moveTaskPanelSelection(before, { index: 1 }, -1);
+    expect(before[resolveTaskPanelSelection(before, onB)]!.id).toBe("b");
+
+    // "b" finishing moves it below a running "c"; the selection follows "b".
+    const after = buildTaskPanelModel({ todos: [], agents: [], backgroundShells: [shell("a", "running", 1), shell("b", "done", 2), shell("c", "running", 3)] }).rows;
+    expect(after[resolveTaskPanelSelection(after, onB)]!.id).toBe("b");
+
+    // When the row goes away the selection stays in place, within the rows left.
+    const gone = buildTaskPanelModel({ todos: [], agents: [], backgroundShells: [shell("a", "running", 1)] }).rows;
+    expect(resolveTaskPanelSelection(gone, onB)).toBe(0);
   });
 });

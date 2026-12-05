@@ -62,6 +62,11 @@ afterAll(() => {
 // Child CLI/probe processes inherit the original worker PID unchanged.
 process.env.KODAX_INTERNAL_DAEMON_TEST_PARENT_PID = String(process.pid);
 
+// The automatic session title is one more Provider request after the first
+// input. Scripted test Providers answer requests in order, so it would take a
+// reply meant for the test. Tests of the title itself unset this.
+process.env.KODAX_INTERNAL_TEST_AUTO_TITLE_OFF = '1';
+
 beforeEach(() => {
   _resetMessageQueueForTests();
 });

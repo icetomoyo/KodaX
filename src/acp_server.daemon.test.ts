@@ -126,11 +126,12 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
     let enterWriter!: () => void;
     const writerEntered = new Promise<void>(resolve => { enterWriter = resolve; });
     const writerGate = new Promise<void>(resolve => { releaseWriter = resolve; });
-    const backgroundTitle = 'Controlled ACP background commit';
+    // Marked by tag: a save keeps the Host-owned title, and ACP titles its Sessions.
+    const backgroundTag = 'controlled-acp-background-commit';
     const renameProbe = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
       if (String(to).endsWith(`${path.sep}${hostId}.jsonl`)) {
         const meta: unknown = JSON.parse((await fs.readFile(from, 'utf8')).split('\n', 1)[0]!);
-        if (meta !== null && typeof meta === 'object' && 'title' in meta && meta.title === backgroundTitle) {
+        if (meta !== null && typeof meta === 'object' && 'tag' in meta && meta.tag === backgroundTag) {
           enterWriter();
           await writerGate;
         }
@@ -148,7 +149,7 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
         // Start real background persistence after the display checkpoint wait.
         // Its commit outlasts the old polling window; only known-write
         // coordination should allow the next ACP prompt to proceed.
-        writer = this.save(id, { ...data, title: backgroundTitle });
+        writer = this.save(id, { ...data, tag: backgroundTag });
         void writer.catch(() => undefined); // observed by the test and cleanup below
         await Promise.race([writerEntered, writer.then(() => { throw new Error('Expected to hold the background commit.'); })]);
         writerTimer = setTimeout(releaseWriter, 1_200);

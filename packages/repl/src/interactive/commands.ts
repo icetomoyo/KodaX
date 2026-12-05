@@ -114,6 +114,7 @@ import { workModeCommand } from '../commands/work-mode-command.js';
 import {
   createGitWorktree,
   listGitWorktrees,
+  type CreateGitWorktreeResult,
 } from './worktree-command.js';
 import { loadCurrentVersionChangelog } from '../ui/components/changelog-viewer.js';
 import { KODAX_VERSION } from '../common/utils.js';
@@ -303,6 +304,34 @@ function printWorkspaceUnchangedNote(context: InteractiveContext): void {
   }
 }
 
+/** A new worktree is made to work in, so the REPL moves there in a new session; the old one stays resumable. */
+async function continueInWorktree(
+  worktree: CreateGitWorktreeResult,
+  context: InteractiveContext,
+  callbacks: CommandCallbacks,
+): Promise<void> {
+  const verb = worktree.createdBranch ? 'Created branch' : 'Checked out existing branch';
+  const launch = `cd "${worktree.path}" && kodax`;
+  if (!callbacks.startNewSession) {
+    console.log(chalk.green(`\nWorktree ready: ${worktree.path}`));
+    console.log(chalk.dim(`  ${verb} "${worktree.branch}". Launch with: ${launch}`));
+    return;
+  }
+  const previousId = context.sessionId;
+  const hadMessages = await currentMessageCount(context, callbacks) !== 0;
+  try {
+    await moveToNewSession(context, callbacks, worktree.path);
+  } catch (error) {
+    console.log(chalk.green(`\nWorktree ready: ${worktree.path}`));
+    console.log(chalk.yellow(`  Could not switch to it: ${error instanceof Error ? error.message : String(error)}`));
+    console.log(chalk.dim(`  Launch with: ${launch}`));
+    return;
+  }
+  console.log(chalk.green(`\nNow working in ${worktree.path} (new session).`));
+  console.log(chalk.dim(`  ${verb} "${worktree.branch}".`));
+  if (hadMessages) console.log(chalk.dim(`  Previous conversation: /resume ${previousId}`));
+}
+
 export const BUILTIN_COMMANDS: Command[] = [
   workModeCommand,
   {
@@ -482,22 +511,17 @@ export const BUILTIN_COMMANDS: Command[] = [
         }
         return;
       }
-      if (!requested) {
-        console.log(chalk.yellow('\nUsage: /rename <new title> (regenerating a title requires a connected Host).'));
-        return;
-      }
-      context.title = requested.slice(0, 80);
-      await callbacks.saveSession?.();
-      console.log(chalk.green(`\nSession renamed: ${context.title}`));
+      // Without a Host the title is derived from the first message on every save, so a local rename would not stick.
+      console.log(chalk.yellow('\nRenaming a session requires a connected Host; the title was not changed.'));
     },
   },
   {
     name: 'worktree',
     category: 'Session',
     aliases: ['wt'],
-    description: 'List or create a sibling git worktree',
+    description: 'List sibling git worktrees, or create one and continue in it',
     usage: '/worktree [name] [base]',
-    handler: async (args, context) => {
+    handler: async (args, context, callbacks) => {
       const cwd = context.gitRoot ?? process.cwd();
       const [sub, baseRef] = args;
       if (!sub || sub === 'list' || sub === 'ls') {
@@ -514,14 +538,14 @@ export const BUILTIN_COMMANDS: Command[] = [
         }
         return;
       }
+      let result: CreateGitWorktreeResult;
       try {
-        const result = await createGitWorktree(cwd, sub, baseRef);
-        const verb = result.createdBranch ? 'Created branch' : 'Checked out existing branch';
-        console.log(chalk.green(`\nWorktree ready: ${result.path}`));
-        console.log(chalk.dim(`  ${verb} "${result.branch}". Launch with: cd "${result.path}" && kodax`));
+        result = await createGitWorktree(cwd, sub, baseRef);
       } catch (error) {
         console.log(chalk.red(`\nWorktree failed: ${error instanceof Error ? error.message : String(error)}`));
+        return;
       }
+      await continueInWorktree(result, context, callbacks);
     },
   },
   {

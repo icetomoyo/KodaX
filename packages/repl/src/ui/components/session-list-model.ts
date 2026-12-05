@@ -13,6 +13,7 @@ import type {
 } from "@kodax-ai/coding/client-contract";
 import type { ClientHostDocument } from "../client-plane.js";
 import { tildePath, truncateTopBarTitle } from "../view-models/shell-chrome.js";
+import { toPlainTextLine } from "../utils/strip-ansi.js";
 
 export type SessionListGroup = "needs_you" | "running" | "idle";
 
@@ -27,6 +28,8 @@ export interface SessionInteractionPreview {
   readonly kind: ClientInteraction["kind"];
   readonly headline: string;
   readonly detail?: string;
+  /** What is being approved (the plan, the command), shown whole above the actions. */
+  readonly body?: readonly string[];
   readonly actions: readonly SessionQuickAction[];
   /** True when the preview accepts direct free-text replies into this interaction. */
   readonly acceptsTextReply: boolean;
@@ -76,10 +79,50 @@ export function formatRelativeTime(timestampMs: number | undefined, now: number)
   return `${Math.floor(diffHr / 24)}d`;
 }
 
+/**
+ * Decision 16: a session can be approved from the list only while the preview shows what is
+ * being approved. Content longer than this opens in the full card instead.
+ */
+export const SESSION_PREVIEW_BODY_MAX_LINES = 8;
+
+/** Another Session's request is untrusted text; only plain lines reach the terminal. */
+function plainPreview(preview: SessionInteractionPreview): SessionInteractionPreview {
+  return {
+    ...preview,
+    headline: toPlainTextLine(preview.headline),
+    ...(preview.detail !== undefined ? { detail: toPlainTextLine(preview.detail) } : {}),
+    ...(preview.body !== undefined ? { body: preview.body.map(toPlainTextLine) } : {}),
+    actions: preview.actions.map(action => ({ ...action, label: toPlainTextLine(action.label) })),
+  };
+}
+
 function buildInteractionPreview(interaction: ClientInteraction): SessionInteractionPreview {
   if (interaction.kind === "permission") {
     const opts = interaction.options;
-    const target = opts.inputPreview ? `${opts.toolName}: ${opts.inputPreview}` : opts.toolName;
+    const content = (opts.plan ?? opts.inputPreview ?? "").replace(/\r\n?/g, "\n").trimEnd();
+    const lines = content ? content.split("\n") : [];
+    if (lines.length > SESSION_PREVIEW_BODY_MAX_LINES) {
+      return {
+        requestId: interaction.requestId,
+        kind: "permission",
+        headline: `Approve ${opts.toolName}?`,
+        detail: "Too long to approve here; press Enter to open it in full.",
+        body: [...lines.slice(0, SESSION_PREVIEW_BODY_MAX_LINES), "…"],
+        actions: [],
+        acceptsTextReply: false,
+      };
+    }
+    // Approving from here means approving what is shown; with nothing shown, the full card decides.
+    if (lines.length === 0) {
+      return {
+        requestId: interaction.requestId,
+        kind: "permission",
+        headline: `Approve ${opts.toolName}?`,
+        detail: "Nothing to review here; press Enter to open it in full.",
+        actions: [],
+        acceptsTextReply: false,
+      };
+    }
     const actions: SessionQuickAction[] = [
       { key: "1", label: "Allow once", response: { kind: "permission", decision: { type: "allow_once" } } },
     ];
@@ -99,8 +142,9 @@ function buildInteractionPreview(interaction: ClientInteraction): SessionInterac
     return {
       requestId: interaction.requestId,
       kind: "permission",
-      headline: `Approve ${target}?`,
+      headline: `Approve ${opts.toolName}?`,
       ...(opts.reason ? { detail: opts.reason } : {}),
+      ...(lines.length > 0 ? { body: lines } : {}),
       actions,
       acceptsTextReply: false,
     };
@@ -108,10 +152,21 @@ function buildInteractionPreview(interaction: ClientInteraction): SessionInterac
 
   if (interaction.kind === "question") {
     const opts = interaction.options;
+    // A multi-select answer needs the full card; one key press cannot pick several options.
+    if (opts.multiSelect) {
+      return {
+        requestId: interaction.requestId,
+        kind: "question",
+        headline: opts.question,
+        detail: "Press Enter to open and answer in full card.",
+        actions: [],
+        acceptsTextReply: false,
+      };
+    }
     const actions: SessionQuickAction[] = (opts.options ?? []).slice(0, 9).map((opt, idx) => ({
       key: String(idx + 1),
       label: opt.label,
-      response: { kind: "question", answer: opt.label },
+      response: { kind: "question", answer: opt.value },
     }));
     return {
       requestId: interaction.requestId,
@@ -217,11 +272,11 @@ export function buildSessionListModel(input: {
     const rawCwd = session.executionCwd || session.workspaceRoot || session.gitRoot || "";
     const cwdLabel = rawCwd ? tildePath(rawCwd, input.homeDir) : "";
     const timeLabel = isCurrent ? "current" : formatRelativeTime(sessionTimestamp(session), now);
-    const interactionPreview = pending[0] ? buildInteractionPreview(pending[0]) : undefined;
+    const interactionPreview = pending[0] ? plainPreview(buildInteractionPreview(pending[0])) : undefined;
 
     let summaryText = "";
     if (interactionPreview) {
-      summaryText = interactionPreview.headline;
+      summaryText = interactionPreview.body?.[0] ? `${interactionPreview.headline} ${interactionPreview.body[0]}` : interactionPreview.headline;
     } else if (group === "running") {
       summaryText = "Working…";
     } else if (session.lastRun?.summary) {
@@ -287,8 +342,17 @@ export function countOtherPendingSessions(
     if (session.archived === true || session.sideChat !== undefined) continue;
     if (!pendingIds.has(session.id)) continue;
     const project = sessionProjectRoot(session);
-    if (normalizedProject && project && project !== normalizedProject) continue;
+    // Same rule as the list itself, so the badge never counts a session the list hides.
+    if (project === "" || project !== normalizedProject) continue;
     count += 1;
   }
   return count;
+}
+
+/**
+ * `r` answers the selected session's pending question in place. It never starts a Run there:
+ * talking to an idle session means switching to it first (Enter).
+ */
+export function canQuickReplyTo(item: SessionListItem | undefined): boolean {
+  return Boolean(item && !item.isCurrent && item.interactionPreview?.acceptsTextReply);
 }

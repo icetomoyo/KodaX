@@ -103,6 +103,9 @@
   // Keep prompt cache entries warm: "off", "run" (while a Run is active) or
   // "idle" (also while a Session waits for its next Run, only for large prompts).
   // "cacheWarming": "idle",
+  // After a Run ends, show a one-line guess of your next prompt in the input box.
+  // It reuses the prompt cache of the last request; false turns it off.
+  // "nextStepSuggestion": true,
   // "lsp": true,
   // "lspAutoDownload": false,
   // "acpLogLevel": "info",

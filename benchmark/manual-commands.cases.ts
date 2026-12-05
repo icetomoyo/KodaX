@@ -37,4 +37,16 @@ export const CASES: readonly ManualCase[] = [
     topic: 'commands',
     useful: '`/reasoning off` (or `/effort off`), only where the model supports it; `/thinking` is an alias of `/reasoning`.',
   },
+  {
+    name: 'rename-worktree',
+    question: '在 KodaX REPL 里怎么给当前会话改个名字？我还想另开一个 git worktree 并行做别的事，KodaX 有命令吗？',
+    topic: 'commands',
+    useful: '`/rename <title>` (without a title KodaX writes one); `/worktree <name> [base]` creates a sibling worktree and continues there in a new session; the previous session stays resumable with `/resume`.',
+  },
+  {
+    name: 'tasks-view',
+    question: 'My terminal is narrow so I cannot see the side panel. How do I see the background commands and child agents of my current KodaX session, and stop one?',
+    topic: 'commands',
+    useful: '`/tasks` opens the tasks, child Agents and background commands; `/bg` lists running ones and `/bg stop <id>` stops one.',
+  },
 ];

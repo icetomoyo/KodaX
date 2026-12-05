@@ -130,14 +130,14 @@ export function formatTerminalTitle(input: TerminalTitleFormatInput): string {
 export interface TerminalTitleControllerOptions {
   readonly write: (sequence: string) => void;
   readonly isTTY: boolean;
-  readonly fullscreen: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }
 
 export interface TerminalTitleController {
   mount(): void;
   setOsc7501Supported(supported: boolean): void;
-  update(input: Omit<TerminalTitleFormatInput, "animateSpinner" | "osc7501Supported">): void;
+  /** `animateSpinner` comes with each update: leaving fullscreen must not recreate the controller and lose its OSC 7501 state. */
+  update(input: Omit<TerminalTitleFormatInput, "osc7501Supported">): void;
   dispose(): void;
 }
 
@@ -146,22 +146,20 @@ export function createTerminalTitleController(
 ): TerminalTitleController {
   const env = options.env ?? process.env;
   const disabled = !options.isTTY || isTerminalTitleDisabled(env);
-  const animate = supportsTitleAnimation({ fullscreen: options.fullscreen, env });
   const stackSupported = supportsTitleStack(env);
 
   let mounted = false;
   let osc7501Supported = false;
   let lastWrittenTitle: string | undefined;
   let lastWrittenOscKey: string | undefined;
-  let lastInput: Omit<TerminalTitleFormatInput, "animateSpinner" | "osc7501Supported"> | undefined;
+  let lastInput: Omit<TerminalTitleFormatInput, "osc7501Supported"> | undefined;
 
-  const flush = (input: Omit<TerminalTitleFormatInput, "animateSpinner" | "osc7501Supported">): void => {
+  const flush = (input: Omit<TerminalTitleFormatInput, "osc7501Supported">): void => {
     if (disabled) return;
     lastInput = input;
 
     const title = formatTerminalTitle({
       ...input,
-      animateSpinner: animate,
       osc7501Supported,
     });
     if (title !== lastWrittenTitle) {

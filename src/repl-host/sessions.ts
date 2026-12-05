@@ -140,10 +140,20 @@ export function createReplSessionBindings(client: KodaXHostClient<'local'>, leas
     setLabel: ({ sessionId, selector, label }) => onEntry(() => client.call('session.lineage.label', {
       ...fresh(), sessionId, entry: selector, ...(text(label) !== undefined ? { label } : {}),
     })),
-    fork: async ({ sessionId, selector }) => (await client.call('session.fork', {
-      ...fresh(), sessionId, ...(selector !== undefined ? { entry: selector } : {}),
+    async resolveTurn({ sessionId, itemId }) {
+      const { turn, unavailable } = await client.call('history.resolveTurn', { sessionId, turn: { kind: 'item', itemId } });
+      return turn !== undefined
+        ? { status: 'ready', ...turn }
+        : { status: 'unavailable', reason: unavailable ?? 'turn_not_found' };
+    },
+    fork: async ({ sessionId, selector, turn }) => (await client.call('session.fork', {
+      ...fresh(), sessionId, ...(turn !== undefined ? { turn } : selector !== undefined ? { entry: selector } : {}),
     })).session.id,
-    async rewind({ sessionId, selector, expectedHead }) {
+    async rewind({ sessionId, selector, expectedHead, turn }) {
+      if (turn !== undefined) {
+        await client.call('session.rewind', { ...fresh(), sessionId, turn });
+        return true;
+      }
       if (selector === undefined) {
         // Without a place named, the REPL takes back the newest turn: the conversation goes back to the end of the one before.
         for (let attempt = 1; ; attempt += 1) {

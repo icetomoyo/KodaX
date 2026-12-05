@@ -1,5 +1,35 @@
+import os from 'node:os';
 import { describe, expect, it } from 'vitest';
-import { formatWorkspaceTruth, isSameCanonicalRepo, resolveSessionRuntimeInfo } from './workspace-runtime.js';
+import {
+  formatWorkspaceTruth,
+  isSameCanonicalRepo,
+  newSessionRuntime,
+  resolveSessionRuntimeInfo,
+} from './workspace-runtime.js';
+
+describe('where a new session works', () => {
+  const startup = { workspaceRoot: '/repo', executionCwd: '/repo' };
+  const worktree = { workspaceRoot: os.tmpdir(), executionCwd: os.tmpdir() };
+
+  it('stays where the current session works, so /new after /worktree keeps the worktree', async () => {
+    expect(await newSessionRuntime(undefined, worktree, startup)).toBe(worktree);
+  });
+
+  it('falls back to where the REPL started', async () => {
+    expect(await newSessionRuntime(undefined, undefined, startup)).toBe(startup);
+  });
+
+  it('does not start in a worktree that has been removed', async () => {
+    const removed = { workspaceRoot: '/kodax-removed-worktree-test', executionCwd: '/kodax-removed-worktree-test' };
+    expect(await newSessionRuntime(undefined, removed, startup)).toBe(startup);
+  });
+
+  it('works in the directory asked for', async () => {
+    const dir = os.tmpdir();
+    const runtime = await newSessionRuntime(dir, worktree, startup);
+    expect(runtime.executionCwd?.toLowerCase()).toBe(dir.replace(/\\/g, '/').toLowerCase());
+  });
+});
 
 describe('workspace-runtime helpers', () => {
   it('resolves runtime info from persisted legacy gitRoot data', () => {

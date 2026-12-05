@@ -49,7 +49,7 @@ overrides:
 |---|---|---|
 | `provider` | `KODAX_PROVIDER` | — (prompted on first run) |
 | `effort` | `KODAX_EFFORT` | `auto` |
-| `nextStepSuggestion` | `KODAX_NEXT_STEP_SUGGESTION` | `true` |
+| `nextStepSuggestion` | — | `true` |
 | (home dir) | `KODAX_HOME` | `<OS user home>/.kodax` |
 | (inline REPL) | `KODAX_FULLSCREEN` | `1` (set `0` for inline scrollback mode) |
 | (terminal title) | `KODAX_DISABLE_TERMINAL_TITLE` | unset (set `1` to disable OSC 0 / OSC 7501 title writes) |

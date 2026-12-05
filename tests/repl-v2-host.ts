@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { vi } from 'vitest';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitLatestCodingMemoryReviewDrain, NEXT_STEP_SUGGESTION_PROMPT, SESSION_TITLE_SYSTEM_PROMPT } from '@kodax-ai/coding';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 import { KodaXBaseProvider, KodaXProviderError, registerModelProvider, type KodaXProviderConfig, type KodaXStreamResult } from '@kodax-ai/llm';
 import type { InkClientPlane } from '@kodax-ai/repl';
@@ -27,8 +27,9 @@ export const LONG_REPLY = `${'a long reply '.repeat(1_200)}END`;
 /**
  * `reject`: answers the first input, then the provider rejects every request with HTTP 400.
  * `background`: starts a shell command in the background that runs until it is stopped.
+ * `stall`: like `suggest`, but title and suggestion requests wait until released or aborted.
  */
-type ModelMode = 'answer' | 'ask' | 'hold' | 'reject' | 'background' | 'suggest';
+type ModelMode = 'answer' | 'ask' | 'hold' | 'reject' | 'background' | 'suggest' | 'stall';
 
 const cleanup: Array<() => Promise<void> | void> = [];
 
@@ -40,25 +41,36 @@ export async function disposeReplHosts(): Promise<void> {
 interface ScriptedModel {
   readonly provider: () => KodaXBaseProvider;
   readonly releaseAll: () => void;
+  /** What each waiting request is: `turn`, `title`, `conversation-title` or `suggestion`. */
+  readonly heldKinds: () => string[];
 }
 
 function scriptedModel(mode: ModelMode): ScriptedModel {
-  const held = new Set<() => void>();
+  const held = new Map<() => void, string>();
+  const hold = (kind: string, signal: AbortSignal | undefined) => new Promise<void>((resolve, reject) => {
+    const release = (): void => { held.delete(release); resolve(); };
+    held.set(release, kind);
+    if (signal?.aborted) reject(signal.reason);
+    signal?.addEventListener('abort', () => { held.delete(release); reject(signal.reason); }, { once: true });
+  });
   class ScriptedProvider extends KodaXBaseProvider {
     readonly name = MODEL;
     readonly supportsThinking = false;
     protected readonly config: KodaXProviderConfig = { apiKeyEnv: 'KODAX_REPL_V2_KEY', model: MODEL, supportsThinking: false };
     async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
       const [messages, tools, system, , , signal] = args;
-      if (tools.length === 0 && typeof system === 'string' && system.includes('descriptive title')) {
+      if (tools.length === 0 && system === SESSION_TITLE_SYSTEM_PROMPT) {
         const prompt = typeof messages[0]?.content === 'string' ? messages[0].content : '';
-        const text = prompt.includes('<conversation>')
+        const conversation = prompt.includes('<conversation>');
+        if (mode === 'stall') await hold(conversation ? 'conversation-title' : 'title', signal);
+        const text = conversation
           ? 'Regenerated Conversation Title'
           : '"Scripted Session Title."';
         return { textBlocks: [{ type: 'text', text }], toolBlocks: [], thinkingBlocks: [] };
       }
       const lastUser = messages.at(-1);
-      if (lastUser?.role === 'user' && typeof lastUser.content === 'string' && lastUser.content.includes('most likely next prompt')) {
+      if (lastUser?.role === 'user' && lastUser.content === NEXT_STEP_SUGGESTION_PROMPT) {
+        if (mode === 'stall') await hold('suggestion', signal);
         return { textBlocks: [{ type: 'text', text: '把关卡做成可编辑的 JSON' }], toolBlocks: [], thinkingBlocks: [] };
       }
       if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
@@ -67,14 +79,7 @@ function scriptedModel(mode: ModelMode): ScriptedModel {
           input: { memoryPlan: { actions: [], warnings: [] } },
         }] };
       }
-      if (mode === 'hold') {
-        await new Promise<void>((resolve, reject) => {
-          const release = (): void => { held.delete(release); resolve(); };
-          held.add(release);
-          if (signal?.aborted) reject(signal.reason);
-          signal?.addEventListener('abort', () => { held.delete(release); reject(signal.reason); }, { once: true });
-        });
-      }
+      if (mode === 'hold') await hold('turn', signal);
       if (mode === 'reject' && messages.some(message => message.role === 'assistant')) {
         throw new KodaXProviderError('Invalid request: content rejected', MODEL, { httpStatus: 400 });
       }
@@ -96,13 +101,17 @@ function scriptedModel(mode: ModelMode): ScriptedModel {
         textBlocks: [{ type: 'text', text: LONG_REPLY }],
         toolBlocks: [],
         thinkingBlocks: [],
-        ...(mode === 'suggest'
+        ...(mode === 'suggest' || mode === 'stall'
           ? { usage: { inputTokens: 10_000, outputTokens: 200, totalTokens: 10_200, cachedReadTokens: 8_000 } }
           : {}),
       };
     }
   }
-  return { provider: () => new ScriptedProvider(), releaseAll: () => { for (const release of [...held]) release(); } };
+  return {
+    provider: () => new ScriptedProvider(),
+    releaseAll: () => { for (const release of [...held.keys()]) release(); },
+    heldKinds: () => [...held.values()],
+  };
 }
 
 /** A v2 client of a test Host, as the owner on this machine. */
@@ -147,7 +156,7 @@ export async function replHost(mode: ModelMode) {
   const client = await connectTestHost(host, paths);
   cleanup.push(() => client.close());
   const { session } = await client.call('session.create', { requestId: createRequestId(), title: 'REPL', projectRoot: homeDir });
-  return { client, model, homeDir, sessionId: session.id, plane: createReplClientPlane(client, async () => undefined) };
+  return { client, model, homeDir, runtime, sessionId: session.id, plane: createReplClientPlane(client, async () => undefined) };
 }
 
 /** Follows the Session until `done` holds for a view. */

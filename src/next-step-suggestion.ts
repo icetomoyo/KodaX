@@ -20,16 +20,8 @@ export const SUGGESTION_BACKOFF_INTERVAL = 3;
 /** Maximum stored character length of a single-line suggestion. */
 export const MAX_SUGGESTION_CHARS = 120;
 
-/**
- * Short instruction appended after the last completed turn to reuse its prompt cache.
- * Follows ADR-033: concise, qualitative, single-concept sentences with explicit rationale.
- */
-export const NEXT_STEP_SUGGESTION_PROMPT = [
-  'Predict the single most likely next prompt the user will type in this coding session.',
-  'Only suggest a prompt when there is a clear, actionable follow-up to the work just done; for greetings, trivial Q&A, or finished conversations with no obvious next action, reply NONE so the input box stays quiet.',
-  'Write from the user\'s perspective in the user\'s language, concise (about 4-12 words, or 6-20 characters in Chinese or Japanese).',
-  'Output only the plain suggested prompt on one line with no prefix, quotes, or explanation, because it is shown directly as ghost text in the input box.',
-].join('\n');
+/** A guess that arrives later than this is stale; the user has likely started typing. */
+export const SUGGESTION_TIMEOUT_MS = 15_000;
 
 const ANSI_ESCAPE_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
 const CONTROL_AND_BIDI_RE = /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;

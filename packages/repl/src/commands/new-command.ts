@@ -20,8 +20,12 @@ export async function currentMessageCount(
     : context.messages.length;
 }
 
-/** Saves the current conversation, then continues under a fresh session id. */
-export async function moveToNewSession(context: InteractiveContext, callbacks: CommandCallbacks): Promise<void> {
+/** Saves the current conversation, then continues under a fresh session id, in `workspace` when given. */
+export async function moveToNewSession(
+  context: InteractiveContext,
+  callbacks: CommandCallbacks,
+  workspace?: string,
+): Promise<void> {
   try {
     await callbacks.saveSession();
     console.log(chalk.dim('\n[Previous session saved]'));
@@ -29,7 +33,7 @@ export async function moveToNewSession(context: InteractiveContext, callbacks: C
     // The new session can still start; the user learns the old one may be incomplete.
     console.log(chalk.yellow(`\n[Warning: Failed to save previous session: ${error instanceof Error ? error.message : String(error)}]`));
   }
-  await callbacks.startNewSession?.();
+  await callbacks.startNewSession?.(workspace);
   context.messages = [];
   callbacks.clearHistory();
 }

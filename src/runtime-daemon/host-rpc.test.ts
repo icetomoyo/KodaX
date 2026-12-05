@@ -427,11 +427,15 @@ describe('v2 Sessions served by the v1 implementation', () => {
     expect([...first.items, ...second.items].map(item => item.id).sort()).toEqual([...created].sort());
   });
 
-  it('archives, restores and deletes, each safe to repeat', async () => {
+  it('renames, archives, restores and deletes, each safe to repeat', async () => {
     const host = await makeHost();
     const user = await connect('user', await host.start(), host.workspace);
     const { session } = await user.request('session.create', { requestId: 'create-1', title: 'Old' }) as SessionAnswer;
     const target = { sessionId: session.id };
+
+    const renamed = await user.request('session.rename', { requestId: 'rename-1', ...target, title: 'New' }) as SessionAnswer;
+    expect(renamed.session).toMatchObject({ title: 'New', titleSource: 'custom' });
+    expect(await user.request('session.rename', { requestId: 'rename-1', ...target, title: 'New' })).toEqual(renamed);
 
     expect(await user.request('session.archive', { requestId: 'archive-1', ...target })).toEqual({});
     expect(await user.request('session.archive', { requestId: 'archive-1', ...target })).toEqual({});
@@ -761,7 +765,7 @@ describe('v2 inputs and Runs served by the v1 implementation', () => {
 
     const { input } = await user.request('input.submit', { requestId: 'input-1', sessionId: session.id, text: 'Say done.' }) as InputAnswer;
     const { run } = await user.request('run.wait', { runId: input.runId }) as RunAnswer;
-    const lastRun = { id: run.id, status: 'completed', endedAt: run.endedAt };
+    const lastRun = { id: run.id, status: 'completed', endedAt: run.endedAt, summary: 'done' };
     expect(lastRun.endedAt).toEqual(expect.any(Number));
     // The Host document is read again when a Run ends.
     await expect.poll(() => (shown(sent, 'sessions') as readonly SessionFacts[] | undefined)?.[0]?.lastRun, { timeout: 5000 })

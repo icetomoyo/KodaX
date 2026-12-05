@@ -8,13 +8,15 @@ function makeDetail(overrides: Partial<AgentDetail> = {}): AgentDetail {
     actor: {
       path: '/root/explorer-1',
       taskName: 'explorer',
-      kind: 'internal',
-      state: 'active',
+      kind: 'native',
+      state: 'running',
       parentPath: '/root',
       mailboxCursor: 0,
       createdAt: '2026-12-05T00:00:00.000Z',
       updatedAt: '2026-12-05T00:00:10.000Z',
       revision: 2,
+      capabilities: { tools: ['read'], filesystem: 'read', network: false, providers: ['mock'], canAskUser: false },
+      turnIds: ['turn-1'],
     },
     turns: [
       {

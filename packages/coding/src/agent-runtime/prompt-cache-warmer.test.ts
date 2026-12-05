@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runWithProviderCredential, runWithProviderRequestObserver, runWithScopedConfig, withProviderRequestCredential,
   type KodaXBaseProvider, type KodaXProviderStreamOptions, type ProviderRequestObservation } from '@kodax-ai/llm';
 import type { KodaXOptions } from '../types.js';
-import { cancelPromptCacheWarming, runWithPromptCacheWarming, streamKeepingCacheWarm } from './prompt-cache-warmer.js';
+import { MAX_RECORDED_SESSION_REQUESTS, cancelPromptCacheWarming, runWithPromptCacheWarming, streamKeepingCacheWarm,
+  takeLastSessionModelRequest } from './prompt-cache-warmer.js';
 
 const MINUTE = 60_000;
 
@@ -210,5 +211,23 @@ describe('prompt cache warming after a Run, while the Session is idle', () => {
     await vi.advanceTimersByTimeAsync(60 * MINUTE);
     expect(calls).toHaveLength(1);
     expect(facts.filter(fact => fact.state === 'failed')).toEqual([]);
+  });
+});
+
+describe('last request of a Session, kept for the next-step suggestion', () => {
+  it('hands the request over once', async () => {
+    const { provider } = fakeProvider();
+    await runWithGap(provider, 0, { session: { id: 'session-1' } } as Partial<KodaXOptions>);
+    expect(takeLastSessionModelRequest('session-1')?.system).toBe('system');
+    expect(takeLastSessionModelRequest('session-1')).toBeUndefined();
+  });
+
+  it('keeps only the most recent Sessions when nobody takes their requests', async () => {
+    const { provider } = fakeProvider();
+    for (let index = 0; index <= MAX_RECORDED_SESSION_REQUESTS; index += 1) {
+      await runWithGap(provider, 0, { session: { id: `session-${index}` } } as Partial<KodaXOptions>);
+    }
+    expect(takeLastSessionModelRequest('session-0')).toBeUndefined();
+    expect(takeLastSessionModelRequest(`session-${MAX_RECORDED_SESSION_REQUESTS}`)).toBeDefined();
   });
 });

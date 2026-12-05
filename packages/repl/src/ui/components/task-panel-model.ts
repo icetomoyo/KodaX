@@ -1,11 +1,12 @@
 /**
  * Pure view-model for the right Task Panel and narrow/inline Task Overlay (FEATURE_324 U12).
  */
-import { readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import type { TodoItem } from "@kodax-ai/coding";
 import type { ClientBackgroundShell } from "@kodax-ai/coding/client-contract";
 import type { ClientTaskAgent } from "../client-plane.js";
 import { formatActivityDuration } from "../view-models/shell-chrome.js";
+import { toPlainTextLine } from "../utils/strip-ansi.js";
 
 /** Fixed width of the right task panel in columns (Decision 15). */
 export const TASK_PANEL_WIDTH = 36;
@@ -136,6 +137,36 @@ export function buildTaskPanelModel(input: {
   };
 }
 
+/**
+ * The selected row is held by identity: rows reorder as tasks finish, and a
+ * selection held by position would make Enter or `x` act on a different task.
+ * `index` is where the selection sits when its row goes away.
+ */
+export interface TaskPanelSelection {
+  readonly key?: string;
+  readonly index: number;
+}
+
+function taskPanelRowKey(row: TaskPanelRow): string {
+  return `${row.kind}:${row.id}`;
+}
+
+export function resolveTaskPanelSelection(rows: readonly TaskPanelRow[], selection: TaskPanelSelection): number {
+  if (rows.length === 0) return 0;
+  const found = selection.key === undefined ? -1 : rows.findIndex(row => taskPanelRowKey(row) === selection.key);
+  return found >= 0 ? found : Math.min(selection.index, rows.length - 1);
+}
+
+export function moveTaskPanelSelection(
+  rows: readonly TaskPanelRow[],
+  selection: TaskPanelSelection,
+  delta: number,
+): TaskPanelSelection {
+  if (rows.length === 0) return { index: 0 };
+  const index = Math.max(0, Math.min(rows.length - 1, resolveTaskPanelSelection(rows, selection) + delta));
+  return { key: taskPanelRowKey(rows[index]!), index };
+}
+
 export function shouldShowRightTaskPanel(options: {
   readonly isFullscreenViewport: boolean;
   readonly isWelcomeScreen: boolean;
@@ -152,19 +183,45 @@ export type ShellOutputPreview =
   | { readonly exists: true; readonly lines: readonly string[]; readonly truncated: boolean }
   | { readonly exists: false; readonly message: string };
 
-/** Reads the tail of a local background shell's outputFile safely for viewing. */
-export function readShellOutputPreview(outputFile: string, maxLines = 400): ShellOutputPreview {
+/** How much of the file's end the viewer reads; a dev-server log can grow to gigabytes. */
+const SHELL_OUTPUT_TAIL_BYTES = 512 * 1024;
+
+function readFileTail(outputFile: string, tailBytes: number): { text: string; cut: boolean } {
+  const fd = openSync(outputFile, "r");
   try {
-    const raw = readFileSync(outputFile, "utf8");
-    const allLines = raw.replace(/\r\n?/g, "\n").split("\n");
-    if (allLines.length > 0 && allLines[allLines.length - 1] === "") {
-      allLines.pop();
-    }
-    if (allLines.length <= maxLines) {
-      return { exists: true, lines: allLines, truncated: false };
-    }
-    return { exists: true, lines: allLines.slice(-maxLines), truncated: true };
-  } catch {
-    return { exists: false, message: "Output file was cleaned up or is unavailable." };
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`${outputFile} is not a regular file`);
+    const size = stat.size;
+    const length = Math.min(size, tailBytes);
+    const buffer = Buffer.alloc(length);
+    readSync(fd, buffer, 0, length, size - length);
+    return { text: buffer.toString("utf8"), cut: length < size };
+  } finally {
+    closeSync(fd);
   }
+}
+
+/** Reads the tail of a local background shell's outputFile safely for viewing. */
+export function readShellOutputPreview(
+  outputFile: string,
+  maxLines = 400,
+  tailBytes = SHELL_OUTPUT_TAIL_BYTES,
+): ShellOutputPreview {
+  let tail: { text: string; cut: boolean };
+  try {
+    tail = readFileTail(outputFile, tailBytes);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT"
+      ? { exists: false, message: "Output file was cleaned up or is unavailable." }
+      : { exists: false, message: `Output file could not be read: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  const allLines = tail.text.replace(/\r\n?/g, "\n").split("\n");
+  // A byte cut lands mid-line; that first fragment is not a real line.
+  if (tail.cut) allLines.shift();
+  if (allLines.length > 0 && allLines[allLines.length - 1] === "") {
+    allLines.pop();
+  }
+  const truncated = tail.cut || allLines.length > maxLines;
+  return { exists: true, lines: allLines.slice(-maxLines).map(toPlainTextLine), truncated };
 }

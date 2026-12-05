@@ -10,7 +10,7 @@ import React from "react";
 import { Box, Text } from "../tui.js";
 import { useTheme } from "../themes/index.js";
 import { Spinner } from "./LoadingIndicator.js";
-import type { SessionListItem, SessionListModel } from "./session-list-model.js";
+import { canQuickReplyTo, type SessionListItem, type SessionListModel } from "./session-list-model.js";
 
 export interface SessionListPaneProps {
   readonly model: SessionListModel;
@@ -88,6 +88,12 @@ const SessionRowCard: React.FC<{
           <Box paddingLeft={2}>
             <Text color={theme.colors.hi} bold wrap="truncate">│ {preview.headline}</Text>
           </Box>
+          {/* Wrapped, not truncated: approving from here needs the whole content in view. */}
+          {preview.body?.map((line, index) => (
+            <Box key={index} paddingLeft={4}>
+              <Text color={theme.colors.text} wrap="wrap">{line || " "}</Text>
+            </Box>
+          ))}
           {preview.actions.length > 0 ? (
             <Box paddingLeft={2}>
               <Text wrap="truncate">
@@ -130,11 +136,7 @@ export const SessionListPane: React.FC<SessionListPaneProps> = ({
   const idleStart = runningStart + model.running.length;
 
   const canDirectApprove = Boolean(selectedItem?.interactionPreview && selectedItem.interactionPreview.actions.length > 0);
-  const canQuickReply = Boolean(
-    selectedItem
-    && !selectedItem.isCurrent
-    && (selectedItem.interactionPreview?.acceptsTextReply || selectedItem.group !== "needs_you"),
-  );
+  const canQuickReply = canQuickReplyTo(selectedItem);
   const backLabel = currentSessionTitle ? `back to ${currentSessionTitle}` : "back";
 
   return (

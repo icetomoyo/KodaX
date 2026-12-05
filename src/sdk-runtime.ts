@@ -7,18 +7,18 @@
  */
 
 import {
-  NEXT_STEP_SUGGESTION_PROMPT,
   createSuggestionBackoffTracker,
   isSuggestionCacheHitSufficient,
   sanitizeNextStepSuggestion,
+  SUGGESTION_TIMEOUT_MS,
   type SessionSuggestion,
 } from './next-step-suggestion.js';
 import {
-  SESSION_TITLE_SYSTEM_PROMPT,
   buildConversationTitlePrompt,
   buildFirstTurnTitlePrompt,
   resolveTitleModelSelection,
   sanitizeSessionTitle,
+  TITLE_TIMEOUT_MS,
 } from './session-title.js';
 import { sameRequester, type RuntimeRequester } from './requester-identity.js';
 import { SIDE_INSTRUCTIONS, SideChats, type SideBinding, isSideId, sideRequester, sideBranch, sideCanDeliver, sideLetterRejection, sideMessage, sideToolRuntime } from './side-chat.js';
@@ -225,7 +225,9 @@ import {
   parseInlineSkillReferences,
   parseBareInlineSlashReferences,
   cancelPromptCacheWarming,
-  getLastSessionModelRequest,
+  takeLastSessionModelRequest,
+  NEXT_STEP_SUGGESTION_PROMPT,
+  SESSION_TITLE_SYSTEM_PROMPT,
   isReadOnlyMcpCall,
   isHistoryRejected,
   type KodaXShellPermissionMode,
@@ -3860,6 +3862,8 @@ interface RuntimeAdmittedSessionContext {
 interface RuntimeRunRecord {
   /** A schedule started this turn, so it may not create schedules. */
   readonly startedBySchedule?: true;
+  /** A person typed the input this turn answers, so their next prompt may be guessed; wake, tool and SDK turns have none. */
+  readonly typedByUser?: true;
   readonly requiredWorkMode?: RuntimeExecutionProfile['requiredWorkMode'];
   readonly executionBinding?: RuntimeExecutionBindingSnapshot;
   effectiveConfig?: import('@kodax-ai/coding').KodaXEffectiveTaskConfig;
@@ -3876,8 +3880,6 @@ interface RuntimeRunRecord {
   generationWaiters?: Set<() => void>;
   generationSuspensionPrepared?: () => void;
   contextRecovery?: RuntimeRunStatus['contextRecovery'];
-  /** Single-line summary of the final assistant reply (<=160 chars), surfaced on `Session.lastRun.summary`. */
-  summary?: string;
   resumeContextCapacity?: () => void;
   contextCapacityWaiters?: Map<string, { readonly state: RuntimeContextRecoveryWait; readonly resume: () => void }>;
   contextRecoveryRevision?: number;
@@ -4055,7 +4057,6 @@ interface RuntimeRunServiceInternal extends RuntimeRunService {
   queuedInputs(sessionId: string): ClientSessionView['queue'];
   wakeSummary(sessionId: string): ClientSessionView['wake'];
   suggestion(sessionId: string): SessionSuggestion | undefined;
-  clearAllSuggestions(): void;
   readonly wakes: RuntimeSessionWakeService;
   /** The background shell commands this Host keeps for the Session. */
   backgroundShells(sessionId: string): SessionBackgroundShells;
@@ -7632,12 +7633,15 @@ function createRuntimeSessionService(
   };
 
   const scheduleAutoTitle = (sessionId: string, userText: string): void => {
+    // The Vitest setup sets this so a scripted test Provider sees only the requests its test makes.
+    if (process.env.KODAX_INTERNAL_TEST_AUTO_TITLE_OFF === '1') return;
     if (closingTitles || isSideId(sessionId) || attemptedAutoTitles.has(sessionId)) return;
     if (!userText.trim()) return;
     attemptedAutoTitles.add(sessionId);
     const controller = new AbortController();
     activeTitleControllers.set(sessionId, controller);
-    const timeout = setTimeout(() => controller.abort(), 20_000);
+    let timedOut = false;
+    const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, TITLE_TIMEOUT_MS);
     timeout.unref?.();
     const task = (async () => {
       try {
@@ -7660,15 +7664,25 @@ function createRuntimeSessionService(
           sessionListChanged();
         }
       } catch (error: unknown) {
-        if (controller.signal.aborted || closingTitles) return;
+        // Fail open: the first-input title stays. Closing the Host cancels on purpose.
+        if (timedOut) return;
+        const cancelled = controller.signal.aborted || closingTitles;
         emitKodaXDiagnostic({
           source: 'runtime.session-title',
-          level: 'warn',
-          message: 'Automatic session title generation failed; keeping first-input title.',
+          level: cancelled ? 'debug' : 'warn',
+          message: cancelled ? 'Automatic session title was cancelled.' : 'Automatic session title generation failed; keeping first-input title.',
           detail: { sessionId, error: normalizeError(error).message },
         });
       } finally {
         clearTimeout(timeout);
+        if (timedOut) {
+          emitKodaXDiagnostic({
+            source: 'runtime.session-title',
+            level: 'warn',
+            message: `Automatic session title timed out after ${TITLE_TIMEOUT_MS} ms; keeping first-input title.`,
+            detail: { sessionId },
+          });
+        }
         if (activeTitleControllers.get(sessionId) === controller) {
           activeTitleControllers.delete(sessionId);
         }
@@ -10784,9 +10798,10 @@ function createRuntimeSessionService(
         throw sessionCommandError('conflict', 'Session has no conversation to summarize yet.');
       }
       cancelSessionTitleGeneration(input.sessionId);
+      const before = { title: data.title, titleSource: data.runtimeInfo?.titleSource ?? 'first_input' };
       const promptText = buildConversationTitlePrompt(data.messages);
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 20_000);
+      const timeout = setTimeout(() => controller.abort(), TITLE_TIMEOUT_MS);
       timeout.unref?.();
       let generated = '';
       try {
@@ -10806,10 +10821,12 @@ function createRuntimeSessionService(
         ensureOpen();
         await admission.loadRequired(input.sessionId);
         if (await manager.storage.isArchived(input.sessionId)) throw createSessionArchivedError(input.sessionId);
-        const outcome = await mutateTitle.call(manager.storage, input.sessionId, () => ({
-          title: generated,
-          titleSource: 'custom',
-        }));
+        // A title the user typed while the model was working wins over the generated one.
+        const outcome = await mutateTitle.call(manager.storage, input.sessionId, (current) => (
+          current.titleSource === 'custom' && (current.title !== before.title || before.titleSource !== 'custom')
+            ? undefined
+            : { title: generated, titleSource: 'custom' }
+        ));
         if (!outcome.found) throw new Error(`Session not found while renaming: ${input.sessionId}`);
       });
       sessionViews.changed(input.sessionId, true);
@@ -10902,6 +10919,15 @@ function createRuntimeSessionService(
 /** A canonical user message consumes its head input and every input merged into its batch. */
 function messageConsumesInput(message: KodaXMessage, inputId: string): boolean {
   return message.role === 'user' && (message.inputId === inputId || message.inputIds?.includes(inputId) === true);
+}
+
+/** Read before the opening input is saved: an empty, user-facing Session still on its first-input title. */
+function isUntitledUserSession(session: KodaXSessionData, sessionId: string): boolean {
+  return !isSideId(sessionId)
+    && session.messages.length === 0
+    && session.scope !== 'managed-task-worker'
+    && session.runtimeInfo?.temporary !== true
+    && (session.runtimeInfo?.titleSource ?? 'first_input') === 'first_input';
 }
 
 async function createRuntimeRunService(deps: {
@@ -11224,25 +11250,21 @@ async function createRuntimeRunService(deps: {
     if (changed) deps.sessionViews.changed(sessionId, true);
   };
 
-  const isNextStepSuggestionEnabled = (): boolean => {
-    const envVal = process.env.KODAX_NEXT_STEP_SUGGESTION?.trim().toLowerCase();
-    if (envVal === '0' || envVal === 'false' || envVal === 'off') return false;
-    if (envVal === '1' || envVal === 'true' || envVal === 'on') return true;
-    const raw = readRuntimeConfig(path.join(deps.defaultConfigHome, 'config.json'));
-    const clientCfg = toClientConfig(raw);
-    return clientCfg.nextStepSuggestion !== false;
-  };
+  // Read on every settled Run, so a config.update reaches the next one.
+  const isNextStepSuggestionEnabled = (): boolean =>
+    toClientConfig(readRuntimeConfig(path.join(deps.defaultConfigHome, 'config.json'))).nextStepSuggestion !== false;
 
   const maybeScheduleNextStepSuggestion = (record: RuntimeRunRecord): void => {
-    if (deps.isClosed()) return;
+    if (deps.isClosed() || record.independentActorRef !== undefined) return;
+    // Taken on every root settlement, so the recorded conversation is not held after this Run.
+    const recorded = takeLastSessionModelRequest(record.sessionId);
     if (record.phase !== 'completed' || record.stop !== undefined) return;
+    if (record.typedByUser !== true) return;
     if (isSideId(record.sessionId)) return;
     if (record.admittedSessionContext?.runtimeInfo?.temporary === true) return;
-    if (record.independentActorRef !== undefined) return;
     if (!isNextStepSuggestionEnabled()) return;
     if (productQueue.list(record.sessionId).length > 0 || activeRunBySession.has(record.sessionId)) return;
 
-    const recorded = getLastSessionModelRequest(record.sessionId);
     const runStartedAt = record.startedAt ? Date.parse(record.startedAt) : 0;
     if (!recorded || (Number.isFinite(runStartedAt) && recorded.completedAt < runStartedAt)) return;
     if (!isSuggestionCacheHitSufficient(recorded.usage)) return;
@@ -11252,7 +11274,8 @@ async function createRuntimeRunService(deps: {
     cancelSessionSuggestionRequest(sessionId);
     const controller = new AbortController();
     activeSuggestionControllers.set(sessionId, controller);
-    const timeout = setTimeout(() => controller.abort(), 15_000);
+    let timedOut = false;
+    const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, SUGGESTION_TIMEOUT_MS);
     timeout.unref?.();
 
     void (async () => {
@@ -11309,15 +11332,25 @@ async function createRuntimeRunService(deps: {
         suggestionTracker.set(sessionId, { text: suggestionText, runId });
         deps.sessionViews.changed(sessionId, true);
       } catch (error: unknown) {
-        if (controller.signal.aborted || deps.isClosed()) return;
+        // Fail open: the input box just stays empty. A newer input or closing cancels on purpose.
+        if (timedOut) return;
+        const cancelled = controller.signal.aborted || deps.isClosed();
         emitKodaXDiagnostic({
           source: 'runtime.next-step-suggestion',
-          level: 'warn',
-          message: 'Next-step suggestion generation failed.',
+          level: cancelled ? 'debug' : 'warn',
+          message: cancelled ? 'Next-step suggestion was cancelled.' : 'Next-step suggestion generation failed.',
           detail: { sessionId, runId, error: normalizeError(error).message },
         });
       } finally {
         clearTimeout(timeout);
+        if (timedOut) {
+          emitKodaXDiagnostic({
+            source: 'runtime.next-step-suggestion',
+            level: 'warn',
+            message: `Next-step suggestion timed out after ${SUGGESTION_TIMEOUT_MS} ms.`,
+            detail: { sessionId, runId },
+          });
+        }
         if (activeSuggestionControllers.get(sessionId) === controller) {
           activeSuggestionControllers.delete(sessionId);
         }
@@ -11367,10 +11400,6 @@ async function createRuntimeRunService(deps: {
       return result;
     }
     record.settlementFinished = true;
-    if (record.summary === undefined) {
-      const summary = summarizeLastRunReply(result.result?.lastText);
-      if (summary !== undefined) record.summary = summary;
-    }
     delete record.unconfirmedResult;
     delete record.unconfirmedFailure;
     releaseAbortSignalSubscription(record);
@@ -13306,6 +13335,7 @@ async function createRuntimeRunService(deps: {
     let trustedInput = input as RuntimeTrustedStartRunInput;
     // Read before an execution binding rebuilds the input from the fields it knows.
     const wake = trustedInput.wake;
+    const typedByUser = trustedInput.productInput !== undefined && input.options?.toolInvocation === undefined;
     const execution = currentProductExecution();
     if (input.inputId !== undefined && (!input.inputId.trim() || input.options?.toolInvocation === undefined || typeof input.prompt !== 'string' || !input.prompt.trim())) {
       throw new Error('A tool inputId requires a tool invocation and nonempty raw prompt.');
@@ -13671,6 +13701,7 @@ async function createRuntimeRunService(deps: {
       || stoppingSessions.has(input.sessionId);
     const record: RuntimeRunRecord = {
       ...(wake?.ids.some(id => id.startsWith('schedule:')) ? { startedBySchedule: true as const } : {}),
+      ...(typedByUser && !recovery ? { typedByUser: true as const } : {}),
       ...(input.options?.executionWorkMode === undefined ? {} : { requiredWorkMode: input.options.executionWorkMode }),
       ...(input.options?.executionBinding === undefined ? {} : { executionBinding: structuredClone(input.options.executionBinding) }),
       recoveryRequiresExtensionRuntime: input.options?.extensionRuntime !== undefined,
@@ -13774,8 +13805,12 @@ async function createRuntimeRunService(deps: {
     };
     const canonicalInputId = productInput?.inputId
       ?? (sideWake || wake || deps.sessionManager.storage.isDraft(input.sessionId) ? runId : undefined);
+    let firstUserInputText: string | undefined;
     if (canonicalInputId !== undefined && !recovery) {
       const session = await deps.sessionAdmission.loadExecutable(input.sessionId);
+      if (typedByUser && productInput !== undefined && isUntitledUserSession(session, input.sessionId)) {
+        firstUserInputText = productInput.text;
+      }
       const originalContent = buildPromptMessageContent(normalizedInput.prompt, effectiveOptions.context?.inputArtifacts);
       const visualInput = await prepareRuntimeVisualInput({ sessionId: input.sessionId, inputId: canonicalInputId,
         sessionsDir: deps.sessionManager.storage.getSessionsDir(), content: originalContent, session, runId,
@@ -13902,6 +13937,7 @@ async function createRuntimeRunService(deps: {
       const launchFailure = startRecord(record);
       if (launchFailure !== undefined) throw launchFailure.error;
     }
+    if (firstUserInputText !== undefined) deps.onFirstUserInputAccepted?.(input.sessionId, firstUserInputText);
 
     return {
       runId,
@@ -15351,14 +15387,6 @@ async function createRuntimeRunService(deps: {
           return productQueue.enqueue(productInput, activeMethod || currentProductExecution()?.defaultSkill !== undefined
             || explicit !== undefined, explicit?.skill.name);
         }
-        const beforeData = !isSideId(input.sessionId)
-          ? await deps.sessionAdmission.loadExecutable(input.sessionId).catch(() => null)
-          : null;
-        const shouldScheduleAutoTitle = beforeData !== null
-          && beforeData.scope !== 'managed-task-worker'
-          && beforeData.runtimeInfo?.temporary !== true
-          && beforeData.messages.length === 0
-          && (beforeData.runtimeInfo?.titleSource ?? 'first_input') === 'first_input';
         const execution = await resolveProductExecution(productInput, currentProductExecution());
         return withProductExecution(execution, async () => {
           const preparedSkill = await prepareSkillInput(input.sessionId, productInput.text);
@@ -15374,9 +15402,6 @@ async function createRuntimeRunService(deps: {
           productInput, permissionBroker: "runtime",
           ...(preparedSkill ? { prepare: preparedSkill.prepare } : {}),
         } as RuntimeTrustedStartRunInput, "runtime.runs.start");
-          if (shouldScheduleAutoTitle) {
-            deps.onFirstUserInputAccepted?.(productInput.sessionId, productInput.text);
-          }
           return { sessionId: handle.sessionId, inputId: productInput.inputId, runId: handle.runId, state: "submitted" as const };
         });
       });
@@ -15817,12 +15842,6 @@ async function createRuntimeRunService(deps: {
     },
     wakeSummary: sessionId => wakeInbox.summary(sessionId),
     suggestion: sessionId => suggestionTracker.get(sessionId),
-    clearAllSuggestions() {
-      cancelSessionSuggestionRequest();
-      for (const sessionId of [...deps.runs.values()].map(run => run.sessionId)) {
-        if (suggestionTracker.clear(sessionId)) deps.sessionViews.changed(sessionId, true);
-      }
-    },
     backgroundShells: backgroundShellsOf,
     runningBackgroundShells: () => [...backgroundShells.values()].reduce((count, shells) => count + shells.listRunning().length, 0),
 
@@ -21744,6 +21763,7 @@ function recordFromPersistedStatus(
       ? { lifecycleError: status.lifecycleError }
       : {}),
     ...(status.terminal !== undefined ? { terminal: status.terminal } : {}),
+    ...(status.answer !== undefined ? { answer: status.answer } : {}),
     ...(status.stop !== undefined ? { stop: status.stop } : {}),
     ...(status.continuation !== undefined
       ? {
@@ -26728,11 +26748,13 @@ function withLastRun<Session extends ClientSession>(runs: Iterable<RuntimeRunRec
   }
   if (last === undefined) return rest as Session;
   const { run, status } = last;
+  // Read from the saved answer, so the summary is the same after a Host restart.
+  const summary = summarizeLastRunReply(run.answer?.finalText);
   const lastRun: ClientSessionLastRun = {
     runId: run.runId,
     status,
     ...(run.endedAt !== undefined ? { endedAt: run.endedAt } : {}),
-    ...(run.summary !== undefined ? { summary: run.summary } : {}),
+    ...(summary !== undefined ? { summary } : {}),
   };
   return { ...rest, lastRun } as Session;
 }

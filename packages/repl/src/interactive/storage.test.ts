@@ -202,6 +202,25 @@ describe('FileSessionStorage', () => {
     expect(reader.knownCreatedAt('dated')).toBe(created);
   });
 
+  it('keeps a renamed title and its source across a restart and a save from an older snapshot', async () => {
+    const { FileSessionStorage } = await import('./storage.js');
+    const base = {
+      messages: [{ role: 'user' as const, content: 'build a tank game' }],
+      title: 'build a tank game',
+      gitRoot: path.resolve(KODAX_REPO_ROOT).replace(/\\/g, '/'),
+    };
+    const writer = new FileSessionStorage({ sessionsDir: testSessionsDir() });
+    await writer.save('renamed', base);
+    expect(await writer.mutateTitle('renamed', () => ({ title: 'Tank Game', titleSource: 'custom' })))
+      .toMatchObject({ found: true, updated: true });
+
+    const restarted = new FileSessionStorage({ sessionsDir: testSessionsDir() });
+    expect(await restarted.load('renamed')).toMatchObject({ title: 'Tank Game', runtimeInfo: { titleSource: 'custom' } });
+    await restarted.save('renamed', { ...base, messages: [...base.messages, { role: 'assistant' as const, content: 'Sure.' }] });
+    expect(await new FileSessionStorage({ sessionsDir: testSessionsDir() }).load('renamed'))
+      .toMatchObject({ title: 'Tank Game', runtimeInfo: { titleSource: 'custom' } });
+  });
+
   it('persists the Runtime-owned Actor snapshot without a private sidecar journal', async () => {
     const { FileSessionStorage } = await import('./storage.js');
     const storage = new FileSessionStorage({ sessionsDir: testSessionsDir() });

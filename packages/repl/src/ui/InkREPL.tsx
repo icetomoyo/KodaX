@@ -35,7 +35,6 @@ import {
   Box,
   useApp,
   Text,
-  Static,
   useStdout,
   useStdin,
   useTerminalWrite,
@@ -86,7 +85,6 @@ import {
   type DiffViewerDocument,
 } from "./components/diff-viewer-model.js";
 import {
-  InlineWelcomeHeader,
   WelcomeScreen,
   buildInlineWelcomeTranscriptSection,
   computeWelcomeContentWidth,
@@ -109,15 +107,19 @@ import {
 import { SessionListPane } from "./components/SessionListPane.js";
 import {
   buildSessionListModel,
+  canQuickReplyTo,
   countOtherPendingSessions,
 } from "./components/session-list-model.js";
 import {
   TASK_PANEL_WIDTH,
   buildTaskPanelModel,
+  moveTaskPanelSelection,
   readShellOutputPreview,
+  resolveTaskPanelSelection,
   shouldShowRightTaskPanel,
   type ShellOutputPreview,
   type TaskPanelRow,
+  type TaskPanelSelection,
   type TaskPanelShellRow,
 } from "./components/task-panel-model.js";
 import { QueuedCommandsSurface } from "./components/QueuedCommandsSurface.js";
@@ -330,6 +332,7 @@ import {
 import { formatSessionTree, formatClientSessionTree } from "../interactive/session-tree.js";
 import {
   inspectWorkspaceRuntime,
+  newSessionRuntime,
   resolveSessionRuntimeInfo,
   workspaceExists,
 } from "../interactive/workspace-runtime.js";
@@ -662,6 +665,7 @@ import {
   viewRunsActive,
   withPendingClientEcho,
   type ClientActorView,
+  type ClientBackgroundItem,
   type ClientHostDocument,
   type ClientPlaneDialogSurface,
   type ClientRoundOutcome,
@@ -3517,7 +3521,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       if (shouldReserveSuggestionsSpace) {
         setShouldReserveSuggestionsSpace(false);
       }
-      setLastRunErrored(false);
+      setClearedFailedRunId(latestFailedRunIdRef.current);
     }
   }, [submitCounter, shouldReserveSuggestionsSpace]);
 
@@ -3532,12 +3536,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   interactionCardRef.current = interactionCard;
   const interactionCardResolveRef = useRef<((outcome: InteractionCardOutcome) => void) | null>(null);
   const confirmationDialogQueueRef = useRef(createConfirmationDialogQueue());
+  // The card has one slot. Requests that arrive together (several pending Host
+  // interactions, a question during a permission) wait their turn instead of
+  // replacing the open card and leaving its caller unanswered.
+  const interactionCardQueueRef = useRef(createConfirmationDialogQueue());
   // Free-text / secret input card state (askUserInput, API key prompts, etc.).
   const [uiRequest, setUiRequest] = useState<DialogSurfaceInputState | null>(null);
   const [diffViewerDocument, setDiffViewerDocument] = useState<DiffViewerDocument | null>(null);
   const [changelogSection, setChangelogSection] = useState<ChangelogSection | null>(null);
   const [taskAgents, setTaskAgents] = useState<readonly ClientTaskAgent[]>([]);
-  const [panelSelectedIndex, setPanelSelectedIndex] = useState(0);
+  const [panelSelection, setPanelSelection] = useState<TaskPanelSelection>({ index: 0 });
   const [taskOverlayOpen, setTaskOverlayOpen] = useState(false);
   const [shellOutputViewer, setShellOutputViewer] = useState<{
     shell: TaskPanelShellRow;
@@ -3562,7 +3570,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   useEffect(() => {
     setDismissedSuggestionRunId(null);
     setTaskAgents([]);
-    setPanelSelectedIndex(0);
+    setPanelSelection({ index: 0 });
     setTaskOverlayOpen(false);
     setShellOutputViewer(null);
     setActorViewer(null);
@@ -3572,7 +3580,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     setSessionListFeedback(undefined);
   }, [context.sessionId]);
   const [welcomeMenuIndex, setWelcomeMenuIndex] = useState<number | null>(null);
-  const [lastRunErrored, setLastRunErrored] = useState(false);
+  // A new submit clears the failed status the last Run left in the title.
+  const [clearedFailedRunId, setClearedFailedRunId] = useState<string | undefined>(undefined);
+  const latestFailedRunIdRef = useRef<string | undefined>(undefined);
   const terminalSignals = useTerminalSignals();
   const isDiffViewerOpen = diffViewerDocument !== null;
   const isChangelogOpen = changelogSection !== null;
@@ -3662,12 +3672,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     }).then((close) => {
       if (cancelled) close();
       else closeHost = close;
-    }).catch(() => undefined);
+    }).catch((error: unknown) => {
+      if (!cancelled) pushClientPlaneNotice("observe-host", `Other sessions are not live: ${error instanceof Error ? error.message : String(error)}`);
+    });
     return () => {
       cancelled = true;
       closeHost?.();
     };
-  }, [options.clientPlane]);
+  }, [options.clientPlane, pushClientPlaneNotice]);
   const currentProjectRoot = options.context?.gitRoot || context.gitRoot || process.cwd();
   const otherPendingSessions = useMemo(
     () => countOtherPendingSessions(hostDocument, context.sessionId, currentProjectRoot),
@@ -3699,14 +3711,15 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       .then((agents) => {
         if (!cancelled) setTaskAgents(agents);
       })
-      .catch(() => {
-        // Ignore transient disconnect while reconnecting to Host.
+      .catch((error: unknown) => {
+        if (!cancelled) pushClientPlaneNotice("list-task-agents", `Subagents could not be listed: ${error instanceof Error ? error.message : String(error)}`);
       });
     return () => {
       cancelled = true;
     };
   }, [
     options.clientPlane,
+    pushClientPlaneNotice,
     context.sessionId,
     clientView?.items.length,
     clientView?.runs.length,
@@ -3721,12 +3734,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     }),
     [todoItems, taskAgents, clientView?.backgroundShells],
   );
-  useEffect(() => {
-    setPanelSelectedIndex((prev) => {
-      if (taskPanelModel.rows.length === 0) return 0;
-      return Math.min(prev, taskPanelModel.rows.length - 1);
-    });
-  }, [taskPanelModel.rows.length]);
+  const panelSelectedIndex = resolveTaskPanelSelection(taskPanelModel.rows, panelSelection);
   const showTaskPanel = !isTranscriptMode && shouldShowRightTaskPanel({
     isFullscreenViewport: fullscreenPolicy.enabled && useRendererViewportShell,
     isWelcomeScreen: false,
@@ -4790,8 +4798,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       selectedExpandable: canToggleSelectedTranscriptDetail,
       selectedExpanded: isSelectedTranscriptItemExpanded,
       selectedHasDiff,
-      selectedCanFork: !isLoading && Boolean(selectedTranscriptItem),
-      selectedCanRewind: !isLoading && Boolean(selectedTranscriptItem),
+      selectedCanFork: !isLoading && Boolean(selectedTranscriptItem) && Boolean(options.sessionCommands?.resolveTurn),
+      selectedCanRewind: !isLoading && Boolean(selectedTranscriptItem) && Boolean(options.sessionCommands?.resolveTurn),
       panelSelectedOpenable,
       panelSelectedStoppable,
     }),
@@ -4828,17 +4836,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
   // Terminal title, OSC 7501 status, and out-of-focus desktop notifications (FEATURE_324 U15).
   const latestClientRun = clientView?.runs.at(-1);
-  const lastSeenFailedRunIdRef = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (isLoading) {
-      setLastRunErrored(false);
-      return;
-    }
-    if (latestClientRun?.phase === "failed" && latestClientRun.runId !== lastSeenFailedRunIdRef.current) {
-      lastSeenFailedRunIdRef.current = latestClientRun.runId;
-      setLastRunErrored(true);
-    }
-  }, [isLoading, latestClientRun?.runId, latestClientRun?.phase]);
+  // Derived in the render that ends the Run, so the status goes working -> error and never
+  // passes through idle (which would send a "Completed" notification for a failed Run).
+  const latestFailedRunId = !isLoading && latestClientRun?.phase === "failed" ? latestClientRun.runId : undefined;
+  latestFailedRunIdRef.current = latestFailedRunId;
+  const lastRunErrored = latestFailedRunId !== undefined && latestFailedRunId !== clearedFailedRunId;
 
   const titleWaiting = hasInteractionSurface || Boolean(clientView?.interactions.length);
   const titleWaitingKind: TerminalWaitingKind | undefined = titleWaiting
@@ -4862,18 +4864,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
   const titleControllerRef = useRef<TerminalTitleController | null>(null);
   const notificationControllerRef = useRef<TerminalNotificationController | null>(null);
-  const isFullscreenShell = fullscreenPolicy.enabled && useRendererViewportShell;
 
   useEffect(() => {
     const isTTY = Boolean(stdout?.isTTY);
     const write = (sequence: string) => {
       writeTerminal(sequence);
     };
-    const titleController = createTerminalTitleController({
-      write,
-      isTTY,
-      fullscreen: isFullscreenShell,
-    });
+    const titleController = createTerminalTitleController({ write, isTTY });
     const notificationController = createTerminalNotificationController({
       write,
       isTTY,
@@ -4887,7 +4884,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       notificationControllerRef.current = null;
       titleControllerRef.current = null;
     };
-  }, [isFullscreenShell, stdout, writeTerminal]);
+  }, [stdout, writeTerminal]);
 
   useEffect(() => {
     titleControllerRef.current?.setOsc7501Supported(terminalSignals.osc7501Supported);
@@ -4906,9 +4903,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       projectName: projectDisplayName,
       otherPendingCount: otherPendingSessions,
       spinnerFrame: titleSpinnerFrame,
+      animateSpinner: canAnimateTitle,
       waitingKind: titleWaitingKind,
     });
-  }, [titleStatus, titleSessionLabel, projectDisplayName, otherPendingSessions, titleSpinnerFrame, titleWaitingKind]);
+  }, [titleStatus, titleSessionLabel, projectDisplayName, otherPendingSessions, titleSpinnerFrame, canAnimateTitle, titleWaitingKind]);
 
   const prevTitleStatusRef = useRef<TerminalTitleStatus>(titleStatus);
   useEffect(() => {
@@ -6930,8 +6928,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
   // Ref for slash-command dispatch from shortcuts and transcript focus actions.
   const triggerSlashActionRef = useRef<(commandText: string) => void>(() => undefined);
+  const selectedTurnActionRef = useRef<(kind: "fork" | "rewind", itemId: string) => Promise<void>>(async () => undefined);
 
   const activeActorPath = actorViewer?.actorPath;
+  // Read the size through a ref so a resize re-lays out lines without reopening the subscription.
+  const actorViewportRef = useRef({ rows: terminalRows, width: terminalWidth });
+  actorViewportRef.current = { rows: terminalRows, width: terminalWidth };
   useEffect(() => {
     if (!activeActorPath) return;
     const observeActor = options.clientPlane?.observeActor;
@@ -6948,8 +6950,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         if (cancelled) return;
         setActorViewer((prev) => {
           if (!prev || prev.actorPath !== activeActorPath) return prev;
-          const bodyRows = Math.max(4, terminalRows - 6);
-          const lines = buildActorConversationLines(view, Math.max(24, terminalWidth - 4));
+          const { rows, width } = actorViewportRef.current;
+          const bodyRows = Math.max(4, rows - 6);
+          const lines = buildActorConversationLines(view, Math.max(24, width - 4));
           const maxOffset = Math.max(0, lines.length - bodyRows);
           const nextOffset = prev.view === null ? maxOffset : Math.min(prev.scrollOffset, maxOffset);
           return { ...prev, view, error: undefined, scrollOffset: nextOffset };
@@ -6980,7 +6983,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       cancelled = true;
       closeSubscription?.();
     };
-  }, [activeActorPath, options.clientPlane, context.sessionId, terminalRows, terminalWidth]);
+  }, [activeActorPath, options.clientPlane, context.sessionId]);
 
   const openTaskPanelRow = useCallback((row: TaskPanelRow | undefined) => {
     if (!row) return;
@@ -7002,26 +7005,31 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     }
   }, [terminalRows]);
 
-  const stopTaskPanelRow = useCallback((row: TaskPanelRow | undefined) => {
-    if (!row) return;
+  const stopBackgroundTask = useCallback((task: ClientBackgroundItem) => {
     const stopBackground = options.clientPlane?.stopBackground;
     if (!stopBackground) return;
-    if (row.kind === "shell" && row.status === "running") {
-      void stopBackground(context.sessionId, {
+    void stopBackground(context.sessionId, task).catch((error: unknown) => {
+      pushClientPlaneNotice(`stop-${task.id}`, `Could not stop ${task.label}: ${error instanceof Error ? error.message : String(error)}`);
+    });
+  }, [options.clientPlane, context.sessionId, pushClientPlaneNotice]);
+
+  const stopTaskPanelRow = useCallback((row: TaskPanelRow | undefined) => {
+    if (row?.kind === "shell" && row.status === "running") {
+      stopBackgroundTask({
         id: row.id,
         kind: row.monitor ? "monitor" : "shell",
         label: row.command,
         outputFile: row.outputFile,
-      }).catch(() => undefined);
-    } else if (row.kind === "agent" && row.state === "running") {
-      void stopBackground(context.sessionId, {
+      });
+    } else if (row?.kind === "agent" && row.state === "running") {
+      stopBackgroundTask({
         id: row.path,
         kind: "agent",
         label: row.taskName,
         turnId: row.turnId,
-      }).catch(() => undefined);
+      });
     }
-  }, [options.clientPlane, context.sessionId]);
+  }, [stopBackgroundTask]);
 
   // Move focus out of the composer on Tab (only when autocomplete did not consume Tab).
   useKeypress(
@@ -7055,8 +7063,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         canOpenDiff: selectedHasDiff,
         isExpanded: isSelectedTranscriptItemExpanded,
         canCopy: canCopySelectedTranscriptItem,
-        canFork: !isLoading && Boolean(selectedTranscriptItem),
-        canRewind: !isLoading && Boolean(selectedTranscriptItem),
+        canFork: !isLoading && Boolean(selectedTranscriptItem) && Boolean(options.sessionCommands?.resolveTurn),
+        canRewind: !isLoading && Boolean(selectedTranscriptItem) && Boolean(options.sessionCommands?.resolveTurn),
       });
       switch (action.kind) {
         case "open-diff":
@@ -7099,14 +7107,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           void copySelectedTranscriptItem();
           return true;
         case "fork":
-          setFocusRegion("composer");
-          setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
-          triggerSlashActionRef.current("/fork");
-          return true;
         case "rewind":
+          if (!selectedTranscriptItemId) return true;
           setFocusRegion("composer");
           setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
-          triggerSlashActionRef.current("/rewind");
+          void selectedTurnActionRef.current(action.kind, selectedTranscriptItemId);
           return true;
         case "none":
         default:
@@ -7137,11 +7142,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         return true;
       }
       if (key.name === "up" || key.sequence === "k") {
-        setPanelSelectedIndex((prev) => Math.max(0, prev - 1));
+        setPanelSelection((prev) => moveTaskPanelSelection(taskPanelModel.rows, prev, -1));
         return true;
       }
       if (key.name === "down" || key.sequence === "j") {
-        setPanelSelectedIndex((prev) => Math.min(Math.max(0, taskPanelModel.rows.length - 1), prev + 1));
+        setPanelSelection((prev) => moveTaskPanelSelection(taskPanelModel.rows, prev, 1));
         return true;
       }
       if (key.name === "return" || key.name === "enter") {
@@ -7174,11 +7179,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         return true;
       }
       if (key.name === "up" || key.sequence === "k") {
-        setPanelSelectedIndex((prev) => Math.max(0, prev - 1));
+        setPanelSelection((prev) => moveTaskPanelSelection(taskPanelModel.rows, prev, -1));
         return true;
       }
       if (key.name === "down" || key.sequence === "j") {
-        setPanelSelectedIndex((prev) => Math.min(Math.max(0, taskPanelModel.rows.length - 1), prev + 1));
+        setPanelSelection((prev) => moveTaskPanelSelection(taskPanelModel.rows, prev, 1));
         return true;
       }
       if (key.name === "return" || key.name === "enter") {
@@ -7202,11 +7207,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     (key) => {
       if (sideFocused.current || !isSessionListOpen || isActorViewerOpen || isShellOutputOpen) return false;
       const selected = sessionListModel.rows[sessionListSelectedIndex];
-      const canQuickReply = Boolean(
-        selected
-        && !selected.isCurrent
-        && (selected.interactionPreview?.acceptsTextReply || selected.group !== "needs_you"),
-      );
+      const canQuickReply = canQuickReplyTo(selected);
 
       if (sessionListReplyMode) {
         if (key.name === "escape") {
@@ -7229,20 +7230,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
               ? { kind: "question_input" as const, text }
               : { kind: "question" as const, answer: { kind: "customInput" as const, value: text } };
             void options.clientPlane.respondInteraction(preview.requestId, response)
-              .then(() => setSessionListFeedback(`Replied to ${selected.title}`))
-              .catch((err: unknown) => setSessionListFeedback(`Failed: ${err instanceof Error ? err.message : String(err)}`));
-          } else if (options.clientPlane?.submit) {
-            void options.clientPlane.submit({
-              sessionId: selected.session.id,
-              text,
-              inputId: mintInkInputId(),
-            })
-              .then(() => setSessionListFeedback(`Sent message to ${selected.title}`))
+              .then((accepted) => setSessionListFeedback(accepted
+                ? `Replied to ${selected.title}`
+                : `${selected.title} was already answered elsewhere`))
               .catch((err: unknown) => setSessionListFeedback(`Failed: ${err instanceof Error ? err.message : String(err)}`));
           }
           return true;
         }
-        if (key.sequence && !key.ctrl && !key.meta && key.sequence.length >= 1 && key.name !== "tab") {
+        // Only printable text: arrow keys and other escape sequences must not land in the reply.
+        // eslint-disable-next-line no-control-regex
+        if (key.sequence && !key.ctrl && !key.meta && !/[\u0000-\u001f\u007f]/.test(key.sequence)) {
           setSessionListReplyDraft((prev) => prev + key.sequence);
           return true;
         }
@@ -7299,7 +7296,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         const action = selected.interactionPreview.actions.find((a) => a.key === key.sequence);
         if (action) {
           void options.clientPlane.respondInteraction(selected.interactionPreview.requestId, action.response)
-            .then(() => setSessionListFeedback(`Sent "${action.label}" to ${selected.title}`))
+            .then((accepted) => setSessionListFeedback(accepted
+              ? `Sent "${action.label}" to ${selected.title}`
+              : `${selected.title} was already answered elsewhere`))
             .catch((err: unknown) => setSessionListFeedback(`Failed: ${err instanceof Error ? err.message : String(err)}`));
           return true;
         }
@@ -7340,15 +7339,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         return true;
       }
       if (key.sequence === "x" && !key.ctrl && !key.meta && actorViewer.view?.status === "running") {
-        const stopBackground = options.clientPlane?.stopBackground;
-        if (stopBackground) {
-          void stopBackground(context.sessionId, {
-            id: actorViewer.actorPath,
-            kind: "agent",
-            label: actorViewer.view.actor.taskName,
-            ...(actorViewer.view.activeTurnId ? { turnId: actorViewer.view.activeTurnId } : {}),
-          }).catch(() => undefined);
-        }
+        stopBackgroundTask({
+          id: actorViewer.actorPath,
+          kind: "agent",
+          label: actorViewer.view.actor.taskName,
+          ...(actorViewer.view.activeTurnId ? { turnId: actorViewer.view.activeTurnId } : {}),
+        });
         return true;
       }
       return true;
@@ -7413,7 +7409,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     model: InteractionCardModel,
     signal?: AbortSignal,
     onConfirmSettle?: (result: ConfirmResult) => void,
-  ): Promise<InteractionCardOutcome> => {
+  ): Promise<InteractionCardOutcome> => interactionCardQueueRef.current(() => {
     if (signal?.aborted) {
       return Promise.resolve(
         model.mode === "confirm"
@@ -7421,7 +7417,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           : { kind: "cancel" },
       );
     }
-    return new Promise((resolve) => {
+    return new Promise<InteractionCardOutcome>((resolve) => {
       const settle = (outcome: InteractionCardOutcome): void => {
         signal?.removeEventListener("abort", onAbort);
         if (interactionCardResolveRef.current === settle) interactionCardResolveRef.current = null;
@@ -7444,7 +7440,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         onConfirmSettle,
       });
     });
-  }, []);
+  }), []);
 
   useKeypress(
     (key) => {
@@ -9971,6 +9967,52 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     teamModeHandle?.writer.update({ sessionId: id });
   };
 
+  /**
+   * `f` / `r` on a selected transcript row (FEATURE_324 U09): the Host names the row's turn,
+   * then forks or rewinds to the end of it. Rewinding drops the later turns, so it asks first.
+   */
+  selectedTurnActionRef.current = async (kind, itemId) => {
+    const commands = options.sessionCommands;
+    if (!commands?.resolveTurn) return;
+    const sessionId = context.sessionId;
+    const action = kind === "fork" ? "Forking a session branch" : "Rewinding session";
+    if (!enforceSessionTransitionGuard(currentConfigRef.current, action, logSessionTransitionGuard)) return;
+    try {
+      const turn = await commands.resolveTurn({ sessionId, itemId });
+      if (turn.status !== "ready") {
+        await publishCommandFeedback(`[This row is not part of a saved turn (${turn.reason}); use /tree and /${kind} <entry-id>]`);
+        return;
+      }
+      const excerpt = turn.excerpt.replace(/\s+/g, " ").trim();
+      if (kind === "fork") {
+        const forkedId = await commands.fork({ sessionId, turn: turn.ref });
+        if (forkedId === undefined) throw new Error("the Host returned no Session");
+        await refreshHostSession(forkedId);
+        await publishCommandFeedback(`Session forked after turn ${turn.index + 1} ("${excerpt}"): ${forkedId}`);
+        return;
+      }
+      if (!turn.hasLaterTurn) {
+        await publishCommandFeedback(`[Turn ${turn.index + 1} is already the latest; nothing to rewind]`);
+        return;
+      }
+      const confirmed = await showConfirmDialog("confirm", {
+        _alwaysConfirm: true,
+        _message: `Rewind to the end of turn ${turn.index + 1} ("${excerpt}")? Later turns leave the conversation; use /fork first to keep a copy.`,
+      });
+      if (!confirmed.confirmed) return;
+      await commands.rewind({ sessionId, turn: turn.ref });
+      await refreshHostSession(sessionId);
+      await publishCommandFeedback(`Session rewound to the end of turn ${turn.index + 1}`);
+    } catch (error: unknown) {
+      const stale = typeof error === "object" && error !== null
+        && "kodaxCode" in error && error.kodaxCode === "resync_required";
+      const reason = stale
+        ? "the conversation changed meanwhile; select the row and try again"
+        : error instanceof Error ? error.message : String(error);
+      await publishCommandFeedback(`[Unable to ${kind}: ${reason}]`);
+    }
+  };
+
   const recoverCurrentSession = useCallback(async (prompt?: string): Promise<SessionRecoverStatus> => {
     if (!options.sessionCommands && context.messages.length === 0) {
       return "empty";
@@ -10974,13 +11016,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
               context.sessionSnapshotDirty = false;
             }
           },
-          startNewSession: async () => {
+          startNewSession: async (workspace?: string) => {
+            const runtime = await newSessionRuntime(workspace, context.runtimeInfo, startupRuntimeInfo);
             let nextSessionId = generateSessionId();
             if (options.sessionCommands) {
               nextSessionId = await options.sessionCommands.create({
                 title: '',
-                gitRoot: startupRuntimeInfo.workspaceRoot ?? undefined,
-                projectPath: startupRuntimeInfo.executionCwd ?? startupRuntimeInfo.workspaceRoot ?? process.cwd(),
+                gitRoot: runtime.workspaceRoot ?? undefined,
+                projectPath: runtime.executionCwd ?? runtime.workspaceRoot ?? workspace ?? process.cwd(),
                 surface: 'repl',
               });
               await options.clientPlane?.updateSettings?.(nextSessionId,
@@ -11001,7 +11044,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             persistedUiHistoryRef.current = [];
             context.createdAt = now;
             context.lastAccessed = now;
-            applyInteractiveRuntimeInfo(startupRuntimeInfo);
+            applyInteractiveRuntimeInfo(runtime);
             currentOptionsRef.current.session = {
               ...currentOptionsRef.current.session,
               id: nextSessionId,
@@ -12551,15 +12594,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         onSavePermissionMode={savePermissionModeUser}
       />
 
-      {/* Inline TUI v2 welcome header — committed once via <Static> so scrollback stays clean */}
-      {showBanner && !fullscreenPolicy.enabled ? (
-        <Static items={[1]}>
-          {() => (
-            <InlineWelcomeHeader key="inline-welcome" version={KODAX_VERSION} />
-          )}
-        </Static>
-      ) : null}
-
       {isWelcomeScreen ? (
         <WelcomeScreen
           width={terminalWidth}
@@ -12610,6 +12644,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
               focused={isPanelFocused}
               selectedIndex={panelSelectedIndex}
               width={TASK_PANEL_WIDTH}
+              height={Math.max(1, terminalRows - (showTopBar ? 1 : 0))}
               otherPendingSessions={otherPendingSessions}
             />
           ) : undefined}

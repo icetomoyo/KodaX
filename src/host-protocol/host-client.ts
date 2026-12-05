@@ -532,8 +532,9 @@ function createObservation(target: ViewTarget, observer: AnyObserver, context: O
     const change = { epoch, reset: delivered !== undefined && delivered !== epoch };
     delivered = epoch;
     // Only a Session view asks for its Runs to go on; the Host document lists every Session's.
-    if (recoverRuns && target.kind === 'session' && 'session' in next) {
-      for (const run of next.runs) {
+    // A Session target is only ever given a Session view.
+    if (recoverRuns && target.kind === 'session') {
+      for (const run of (next as SessionView | LocalSessionView).runs) {
         if (run.phase === 'recovering' && (run.waiting?.kind === undefined || run.waiting.kind === 'context')) {
           context.recover(run.id);
         }

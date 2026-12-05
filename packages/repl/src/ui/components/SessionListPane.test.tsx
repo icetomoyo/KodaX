@@ -75,7 +75,8 @@ describe("SessionListPane", () => {
     expect(frame).toContain("Needs you 1");
     expect(frame).toContain("Running 1");
     expect(frame).toContain("Idle 1");
-    expect(frame).toContain("Approve bash: rm -rf dist?");
+    expect(frame).toContain("Approve bash?");
+    expect(frame).toContain("rm -rf dist");
     expect(frame).toContain("Allow once");
     expect(frame).toContain("Allow in session");
     expect(frame).toContain("1-3:approve");

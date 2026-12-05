@@ -275,6 +275,7 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     return {};
   },
   'session.rename': async ({ sessionId, title }, caller) => {
+    // v1 has no rename; it runs as the Session write it is closest to, so a draining Host waits for it.
     const session = await caller.engine('session.archive', async ({ runtime }) => {
       await admittedSide(runtime, sessionId);
       return runtime.sessions.rename(defined({ sessionId, title }));

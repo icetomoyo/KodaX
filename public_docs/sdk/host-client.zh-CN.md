@@ -251,7 +251,14 @@ Run，只有 Session 视图会。
 
 `host.observeActor(sessionId, actorPath, { onView })` 通过 `view.subscribe`（`target.kind: 'actor'`）
 订阅单个子 Agent 的轮次、实时进度、输出与错误，条目形状与 Session 视图复用同一 `ViewItem`。
+它给的是子 Agent 最近的进度和输出，不是完整对话：Host 对运行中的子 Agent 只保留有限的窗口，
+长时间运行的子 Agent 不会让视图无限增长。
 调用 `session.rename`（`{ requestId, sessionId, title? }`）可手动重命名或重新生成 Session 标题。
+
+用户亲自输入的 Run 完成后，Session 视图可能带 `suggestion`（`{ text, runId }`），即对用户下一句话的猜测。
+把它作为输入框里的灰色提示显示，只在用户按明确的键时填入（REPL 用 `Tab` 或 `→`）。
+空输入框按 Enter 什么都不发，没看提示的用户不会误发出去。下一条输入被接受时 Host 清掉 `suggestion`。
+`config.update({ nextStepSuggestion: false })` 关闭。
 
 ### 提交输入
 
@@ -324,7 +331,7 @@ async function waitForOutcome(runId: string) {
 Session 可以在没有用户输入时开始一轮。后台命令结束、子 Agent 或 Workflow 报告、Monitor 输出、定时任务到点、别的 Session 发来消息，都会唤醒它：空闲的 Session 开一轮，正在跑的一轮在下一步收到。视图和历史里，这样的一轮以 `task_completed` 类型的条目开始，文本说明发生了什么；子 Agent 或 Workflow 的报告还带 `task`。把它显示成事件，不要当作用户说的话。
 
 - 视图的 `wake` 说明有几条在等（`pending`），`held` 说明为什么现在不开一轮：`stop`（用户停过一轮，Session 自己的后台工作等用户下一次输入）、`limit`（连续 20 轮没有用户，用户下一次输入放行）或 `client`（`waitingFor` 说明客户端要借出什么）。不认识的原因按暂停显示。
-- 视图的 `backgroundShells` 列出还在跑的命令。还在干活的子 Agent 是 `actor.tree` 里带 `parentPath`、`state: 'running'` 和 `currentTurnId` 的条目；以它的 `path` 作 `actorPath`、带这个 `turnId` 调 `actor.interrupt` 停一个。
+- 视图的 `backgroundShells` 列出本 Session 的后台命令：运行中的排前面，结束的保留至多 50 条供回看。每条带 `status`（`running`、`done`、`failed` 或 `stopped`；缺省按 `running` 读），结束的带 `endedAt`，通常还有 `exitCode`。还在干活的子 Agent 是 `actor.tree` 里带 `parentPath`、`state: 'running'` 和 `currentTurnId` 的条目；以它的 `path` 作 `actorPath`、带这个 `turnId` 调 `actor.interrupt` 停一个。
 - Stop 只结束这一轮和它的前台工作。`session.background.stop` 带 `shellId` 停一条命令，不带则停这个 Session 的全部后台工作。`session.archive` 也会停掉它们。
 - 想像 REPL 那样退出前询问：握手的 `lifecycle` 说明 Host 是否比客户端活得久（`persistent`）；上面的列表说明还有什么在跑；`session.background.stop` 停掉它们。
 - `schedule.create` 接收 `prompt`，以及五段 `cron`（Host 本地时间）或 `delaySeconds`（至少 60）之一；用 `schedule.list` 和 `schedule.delete` 管理。Host 运行时才触发；停机期间错过的在启动时补一次。`schedule.create` 不会重发，因为再发一次就是第二个定时任务。

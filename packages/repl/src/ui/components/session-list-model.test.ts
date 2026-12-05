@@ -4,6 +4,7 @@ import {
   buildSessionListModel,
   countOtherPendingSessions,
   formatRelativeTime,
+  SESSION_PREVIEW_BODY_MAX_LINES,
 } from "./session-list-model.js";
 
 const NOW = Date.parse("2026-12-05T02:00:00.000Z");
@@ -105,7 +106,9 @@ describe("session-list-model", () => {
 
     const pending = model.needsYou[0]!;
     expect(pending.timeLabel).toBe("2m");
-    expect(pending.interactionPreview?.headline).toBe("Approve bash: rm -rf dist?");
+    expect(pending.interactionPreview?.headline).toBe("Approve bash?");
+    expect(pending.interactionPreview?.body).toEqual(["rm -rf dist"]);
+    expect(pending.summaryText).toBe("Approve bash? rm -rf dist");
     expect(pending.interactionPreview?.actions.map(a => `${a.key}:${a.label}`)).toEqual([
       "1:Allow once",
       "2:Allow in session",
@@ -133,6 +136,69 @@ describe("session-list-model", () => {
     expect(countOtherPendingSessions(DOC, "s-current", "/home/dev/tank")).toBe(1);
     expect(countOtherPendingSessions(DOC, "s-pending", "/home/dev/tank")).toBe(0);
     expect(countOtherPendingSessions(DOC, "s-current", "/home/dev/api")).toBe(0);
+  });
+
+  function previewFor(interaction: ClientHostDocument["interactions"][number]) {
+    const model = buildSessionListModel({
+      doc: { ...DOC, interactions: [interaction] },
+      currentSessionId: "s-current",
+      currentProjectRoot: "/home/dev/tank",
+      showAllProjects: false,
+      homeDir: "/home/dev",
+      now: NOW,
+    });
+    return model.needsYou[0]!.interactionPreview!;
+  }
+  const base = { requestId: "req-2", sessionId: "s-pending", runId: "r-pend", createdAt: "2026-12-05T01:58:00.000Z" };
+
+  it("shows the whole plan before it can be approved, and sends long ones to the full card", () => {
+    const short = previewFor({ ...base, kind: "permission", options: { toolName: "exit_plan_mode", plan: "1. Add tests\r\n2. Fix bug" } });
+    expect(short.body).toEqual(["1. Add tests", "2. Fix bug"]);
+    expect(short.actions.length).toBeGreaterThan(0);
+
+    const plan = Array.from({ length: SESSION_PREVIEW_BODY_MAX_LINES + 1 }, (_, i) => `step ${i}`).join("\n");
+    const long = previewFor({ ...base, kind: "permission", options: { toolName: "exit_plan_mode", plan } });
+    expect(long.actions).toEqual([]);
+    expect(long.body).toHaveLength(SESSION_PREVIEW_BODY_MAX_LINES + 1);
+    expect(long.body?.at(-1)).toBe("…");
+  });
+
+  it("offers no approval when there is nothing to review here", () => {
+    const empty = previewFor({ ...base, kind: "permission", options: { toolName: "bash" } });
+    expect(empty.actions).toEqual([]);
+    expect(empty.detail).toMatch(/Enter/);
+  });
+
+  it("drops terminal control sequences from what another Session shows", () => {
+    const preview = previewFor({
+      ...base,
+      kind: "permission",
+      options: { toolName: "bash\x1b]0;x\x07", reason: "why\x9d0;c1\x9c", inputPreview: "\x1b]52;c;aGk=\x1b\\rm dist" },
+    });
+    expect(preview.headline).toBe("Approve bash?");
+    expect(preview.detail).toBe("why");
+    expect(preview.body).toEqual(["rm dist"]);
+  });
+
+  it("answers a question with the option value, and leaves multi-select to the full card", () => {
+    const options = [{ label: "Use Vite", value: "vite" }, { label: "Use Webpack", value: "webpack" }];
+    const single = previewFor({ ...base, kind: "question", options: { question: "Bundler?", options } });
+    expect(single.actions.map(a => a.response)).toEqual([
+      { kind: "question", answer: "vite" },
+      { kind: "question", answer: "webpack" },
+    ]);
+    const multi = previewFor({ ...base, kind: "question", options: { question: "Bundlers?", options, multiSelect: true } });
+    expect(multi.actions).toEqual([]);
+    expect(multi.acceptsTextReply).toBe(false);
+  });
+
+  it("does not count a pending session that has no project in the badge", () => {
+    const doc: ClientHostDocument = {
+      ...DOC,
+      sessions: [...DOC.sessions, { id: "s-loose", title: "Loose", archived: false }],
+      interactions: [...DOC.interactions, { ...DOC.interactions[0]!, requestId: "req-loose", sessionId: "s-loose" }],
+    };
+    expect(countOtherPendingSessions(doc, "s-current", "/home/dev/tank")).toBe(1);
   });
 
   it("formats relative time labels cleanly", () => {

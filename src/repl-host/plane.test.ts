@@ -4,7 +4,8 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { addKodaXDiagnosticSink, type KodaXDiagnostic } from '@kodax-ai/agent';
 import { readClientItemRange } from '@kodax-ai/coding';
 
 import { preparePromptInputArtifacts } from '../../packages/repl/src/common/input-artifacts.js';
@@ -12,9 +13,14 @@ import { createClientInputQueue } from '../../packages/repl/src/ui/client-input-
 import { listBackgroundWork, readClientPlaneHistory } from '../../packages/repl/src/ui/client-plane.js';
 import { disposeReplHosts, LONG_REPLY, MODEL, replHost, viewWhere } from '../../tests/repl-v2-host.js';
 import { createRequestId } from '../host-protocol/host-client.js';
+import { SUGGESTION_TIMEOUT_MS } from '../next-step-suggestion.js';
+import { TITLE_TIMEOUT_MS } from '../session-title.js';
 import { createReplLeases } from './leases.js';
 
+// The Vitest setup turns the automatic title off; these tests cover it.
+beforeEach(() => { vi.stubEnv('KODAX_INTERNAL_TEST_AUTO_TITLE_OFF', ''); });
 afterEach(disposeReplHosts, 60_000);
+afterEach(() => { vi.unstubAllEnvs(); });
 
 describe('the REPL client plane over v2', () => {
   it('submits an input, follows its Run to the end and reads the whole reply', async () => {
@@ -243,6 +249,59 @@ describe('the REPL client plane over v2', () => {
     await new Promise(resolve => setTimeout(resolve, 150));
     const afterPlan = await viewWhere(plane, sessionId, view => view.runs.some(run => run.runId === third.runId && run.phase === 'completed'));
     expect(afterPlan.suggestion).toBeUndefined();
+  });
+
+  it('suggests a next step only after a Run the user started by typing, not after an SDK Run', async () => {
+    const { plane, runtime, sessionId } = await replHost('suggest');
+    const typed = await plane.submit({ sessionId, text: 'Build tank game', inputId: createRequestId() });
+    await plane.awaitRun(sessionId, typed.runId!);
+    expect((await viewWhere(plane, sessionId, view => view.suggestion !== undefined)).suggestion?.runId).toBe(typed.runId);
+
+    // The Run start clears the shown suggestion; the SDK Run may not bring a new one.
+    const sdkRun = await runtime.runs.start({ sessionId, prompt: 'Summarize the repository', mode: 'coding' });
+    expect((await sdkRun.result).phase).toBe('completed');
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect((await viewWhere(plane, sessionId, () => true)).suggestion).toBeUndefined();
+  });
+
+  it('keeps a title the user types while a regenerated title is still on its way', async () => {
+    const { client, model, plane, sessionId } = await replHost('stall');
+    const first = await plane.submit({ sessionId, text: 'Build a tank game', inputId: createRequestId() });
+    await plane.awaitRun(sessionId, first.runId!);
+    const regenerating = plane.renameSession!(sessionId);
+    await vi.waitFor(() => expect(model.heldKinds()).toContain('conversation-title'));
+    expect(await plane.renameSession!(sessionId, 'Typed Name')).toEqual({ title: 'Typed Name', titleSource: 'custom' });
+    model.releaseAll();
+    expect(await regenerating).toEqual({ title: 'Typed Name', titleSource: 'custom' });
+    expect((await client.call('session.get', { sessionId })).session).toMatchObject({ title: 'Typed Name', titleSource: 'custom' });
+  });
+
+  it('logs a title or suggestion request that times out and leaves the Session as it was', async () => {
+    const { client, homeDir, plane } = await replHost('stall');
+    const diagnostics: KodaXDiagnostic[] = [];
+    const removeSink = addKodaXDiagnosticSink(diagnostic => { diagnostics.push(diagnostic); });
+    // Only the two request deadlines fire early; every other timer keeps its delay.
+    const realSetTimeout = globalThis.setTimeout;
+    const shorten = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+      const deadline = (ms === TITLE_TIMEOUT_MS || ms === SUGGESTION_TIMEOUT_MS) && String(handler).includes('timedOut');
+      return realSetTimeout(() => handler(...rest), deadline ? 100 : ms);
+    }) as unknown as typeof setTimeout);
+    const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir, draft: true });
+    try {
+      const submitted = await plane.submit({ sessionId: session.id, text: 'Build a tank game', inputId: createRequestId() });
+      await plane.awaitRun(session.id, submitted.runId!);
+      await vi.waitFor(() => expect(diagnostics.map(diagnostic => diagnostic.message)).toEqual(expect.arrayContaining([
+        expect.stringMatching(/session title timed out/i),
+        expect.stringMatching(/suggestion timed out/i),
+      ])), { timeout: 10_000 });
+    } finally {
+      shorten.mockRestore();
+      removeSink();
+    }
+    expect(diagnostics.filter(diagnostic => /timed out/.test(diagnostic.message)).map(diagnostic => diagnostic.level))
+      .toEqual(['warn', 'warn']);
+    expect((await client.call('session.get', { sessionId: session.id })).session.titleSource).not.toBe('generated');
+    expect((await viewWhere(plane, session.id, () => true)).suggestion).toBeUndefined();
   });
 
   it('lists child subagents and observes a child actor conversation live over view.subscribe actor target', async () => {

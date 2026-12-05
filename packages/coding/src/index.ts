@@ -621,6 +621,12 @@ export {
 } from './prompts/index.js';
 
 export { PROMPT_SPEC_TEXT_LIMIT, assertKodaXPromptSpec, assertPromptSpecOnManagedRun } from './prompts/prompt-spec.js';
+export {
+  NEXT_STEP_SUGGESTION_PROMPT,
+  SESSION_TITLE_CONVERSATION_LEAD,
+  SESSION_TITLE_FIRST_TURN_LEAD,
+  SESSION_TITLE_SYSTEM_PROMPT,
+} from './prompts/session-assist.js';
 export type {
   KodaXPromptSectionSlot,
   KodaXPromptSectionStability,
@@ -777,7 +783,7 @@ export {
 } from './task-engine.js';
 export {
   cancelPromptCacheWarming,
-  getLastSessionModelRequest,
+  takeLastSessionModelRequest,
   type RecordedSessionModelRequest,
 } from './agent-runtime/prompt-cache-warmer.js';
 

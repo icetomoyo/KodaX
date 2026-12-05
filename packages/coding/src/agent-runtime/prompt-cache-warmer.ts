@@ -214,12 +214,27 @@ const warmerStorage = new AsyncLocalStorage<PromptCacheWarmer>();
 /** Warmers that outlive their root Run, one per Session, while they keep an entry warm. */
 const sessionWarmers = new Map<string, PromptCacheWarmer>();
 
-/** Last completed root model request per Session, recorded even when cache warming is off. */
+/**
+ * Last completed root model request per Session, recorded even when cache warming is off.
+ * Each entry holds a whole conversation, so the map forgets the oldest Sessions past a few.
+ */
 const lastSessionRequests = new Map<string, RecordedSessionModelRequest>();
+export const MAX_RECORDED_SESSION_REQUESTS = 16;
 
-/** Read the last completed root model request recorded for a Session, if still valid. */
-export function getLastSessionModelRequest(sessionId: string): RecordedSessionModelRequest | undefined {
-  return lastSessionRequests.get(sessionId);
+function recordSessionRequest(sessionId: string, request: RecordedSessionModelRequest): void {
+  lastSessionRequests.delete(sessionId);
+  lastSessionRequests.set(sessionId, request);
+  for (const oldest of lastSessionRequests.keys()) {
+    if (lastSessionRequests.size <= MAX_RECORDED_SESSION_REQUESTS) break;
+    lastSessionRequests.delete(oldest);
+  }
+}
+
+/** Hand over the last completed root model request of a Session and forget it. */
+export function takeLastSessionModelRequest(sessionId: string): RecordedSessionModelRequest | undefined {
+  const request = lastSessionRequests.get(sessionId);
+  lastSessionRequests.delete(sessionId);
+  return request;
 }
 
 /** Stop warming a Session's entry, or every Session's: its conversation or model changed, or it closed. */
@@ -285,7 +300,7 @@ export async function streamKeepingCacheWarm(
       const assistantContent: KodaXContentBlock[] = result.contentBlocks
         ? [...result.contentBlocks]
         : [...result.thinkingBlocks, ...result.textBlocks, ...result.toolBlocks];
-      lastSessionRequests.set(warmer.sessionId, {
+      recordSessionRequest(warmer.sessionId, {
         ...request,
         usage: result.usage,
         sentAt,

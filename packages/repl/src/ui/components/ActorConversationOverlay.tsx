@@ -10,6 +10,7 @@ import { useTheme } from "../themes/index.js";
 import { Spinner } from "./LoadingIndicator.js";
 import { formatActivityDuration } from "../view-models/shell-chrome.js";
 import type { ClientActorView } from "../client-plane.js";
+import { toPlainTextLine } from "../utils/strip-ansi.js";
 
 export interface ActorConversationOverlayProps {
   readonly actorPath: string;
@@ -31,7 +32,8 @@ interface DisplayLine {
 function wrapSegment(text: string, maxWidth: number): string[] {
   const safeWidth = Math.max(16, maxWidth);
   const out: string[] = [];
-  for (const rawLine of text.split(/\r?\n/)) {
+  // A child Agent's text is untrusted; it reaches the terminal only as plain lines.
+  for (const rawLine of text.split(/\r?\n/).map(toPlainTextLine)) {
     if (rawLine.length <= safeWidth) {
       out.push(rawLine);
       continue;

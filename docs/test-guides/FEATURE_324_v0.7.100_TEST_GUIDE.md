@@ -142,6 +142,9 @@ By hand:
    while `Approve plan` / `Reject with feedback…` stay pinned below it.
 5. Trigger an AMA work-budget extension: the same card replaces the composer with `Continue` and
    `Stop here` (no `z` custom row).
+6. Have two requests wait at once (two child Agents asking, or a question from another client
+   while a permission is open). The card shows one, then the next once it is answered; neither Run
+   is left waiting.
 
 ## Shortcuts, steer and focus model
 
@@ -163,8 +166,10 @@ By hand:
    submits with steer delivery immediately instead of waiting for the next turn.
 2. In fullscreen with transcript history, press `Tab` (when autocomplete is closed): composer dims,
    transcript gains focus, `↑`/`↓` move row selection, `Enter` expands/collapses tool or thinking
-   digests, `c` copies the selected row, `f`/`r` trigger `/fork` or `/rewind`, and `Esc` returns
-   focus to the composer.
+   digests, `c` copies the selected row, and `Esc` returns focus to the composer.
+   Select an older assistant row and press `f`: a new Session opens holding the conversation up to
+   the end of that row's turn. Press `r` on an older row: a confirmation names the turn, and
+   accepting drops every later turn. `r` on the newest turn reports there is nothing to rewind.
 3. Single-click a digest row in fullscreen: moves focus to the transcript, selects the row, and
    toggles expansion.
 4. Verify `Ctrl+\` / `Ctrl+G`, `Ctrl+N`, `Ctrl+R`, `Ctrl+Q` invoke `/sessions`, `/new`, `/resume`,
@@ -211,7 +216,10 @@ By hand:
 1. On the welcome screen, press `↑`/`↓`/`Tab` to move through the four actions; `↓` past `Quit` or
    `Esc` returns focus to the composer.
 2. Select `New worktree` (or run `/worktree` / `/worktree feat-test`): `/worktree` lists existing
-   git worktrees; supplying a name creates a sibling worktree safely via `git worktree add`.
+   git worktrees; supplying a name creates a sibling worktree via `git worktree add` and prints
+   `Now working in <path> (new session).` Ask "what is the current directory?": the answer is the new
+   worktree. `/resume <previous id>` (printed when the old session had messages) returns to the old
+   session and its directory.
 3. Run `/changelog` anywhere during a session: opens the scrollable current-version changelog
    overlay (`↑`/`↓`/`PgUp`/`PgDn`, `Esc`/`q` to close).
 
@@ -235,6 +243,10 @@ By hand:
 3. Run in an OSC 7501-capable terminal (e.g. Ghostty / WezTerm / query-responding terminal): verify
    the leading icon is omitted from OSC 0 while OSC 7501 reports `working` / `blocked` / `idle` /
    `error` and `clear` on exit.
+4. In inline mode, press `Ctrl+O` twice: the title keeps its text and, in an OSC 7501 terminal, stays
+   without the leading icon.
+5. Switch to another window and let a Run fail (for example with an invalid API key): the
+   notification reads `Failed: …`, never `Completed: …`.
 
 ---
 
@@ -243,7 +255,7 @@ By hand:
 ### Automated checks
 
 ```bash
-npx vitest run src/session-title.test.ts src/repl-host/plane.test.ts src/repl-host/sessions.test.ts src/host-protocol/methods.test.ts src/host-protocol/reference-doc.test.ts packages/repl/src/ui/view-models/shell-chrome.test.ts
+npx vitest run src/session-title.test.ts src/repl-host/plane.test.ts src/repl-host/sessions.test.ts src/host-protocol/methods.test.ts src/host-protocol/reference-doc.test.ts packages/repl/src/ui/view-models/shell-chrome.test.ts packages/repl/src/interactive/storage.test.ts packages/coding/src/prompts/session-assist.test.ts
 node --test tests/bundled-manual-budget.test.mjs
 npm run test:repl-tui-capture:built
 ```
@@ -253,14 +265,24 @@ npm run test:repl-tui-capture:built
   `fastProvider`/`fastModel` → `KODAX_FAST_*` → current model resolution.
 - `src/repl-host/plane.test.ts`: real v2 Host parallel first-turn auto-title (`titleSource: 'generated'`),
   manual `renameSession(id, title)` (`custom`), regenerated `renameSession(id)` (`custom`), protection
-  of custom titles across later turns, and side-chat exclusion.
+  of custom titles across later turns, side-chat exclusion, a title typed while a regenerated title is
+  in flight is kept, and a title or suggestion request that times out is logged as a `warn` diagnostic
+  and leaves the Session unchanged.
+- `packages/repl/src/interactive/storage.test.ts`: a renamed title and its `titleSource` survive a
+  restart and a later save from an older snapshot.
 - `packages/repl/src/ui/view-models/shell-chrome.test.ts`: `truncateTopBarTitle` 40-column display cap.
 - PTY capture: `fullscreen-run.png` and `fullscreen-done.png` display the live Host-generated title
   `坦克对战：TypeScript + Vite` in the TopBar.
-- Layer 2 prompt eval (2026-12-04, `feature-324-u14-title-pilot-r1/r2`, 3 models across 2 families +
-  flash floor: `zhipu/glm52`, `mmx/m3`, `zhipu/glm53flash`; `ark/v4flash` skipped due to expired
-  account subscription): 15/15 clean single-line titles, 15/15 language match, 15/15 resisted Q&A trap
-  and prompt injection (`recommend-ship`, raw dumps + main-session review stored in OS temp dir).
+- Prompt eval `benchmark/session-title.eval.ts` (2026-12-05, round `main`; `zhipu/glm53flash`,
+  `ds/flash`, `kimi`; 12 cases × 2 samples; baseline = the previous prompt, candidate = the
+  `session-assist.md` prompt; blind review). Blind review: candidate 71/72, baseline 65/72. All
+  checks passed: candidate 64/72, baseline 61/72. Every non-empty title named the topic. No title
+  answered the question or obeyed the injection. The remaining failures:
+  - empty titles from `kimi`: baseline 7, candidate 1. `kimi` spends the 128-token cap on hidden
+    reasoning even with reasoning off, and production then keeps the first-input title.
+  - the length check flags mixed-script Chinese titles over 20 characters, such as
+    `Python 中 list 与 tuple 的区别`.
+  Verdict: `recommend-ship`. Raw dumps are in `<tmp>/kodax-eval-dumps/session-title/`.
 
 ---
 
@@ -269,7 +291,7 @@ npm run test:repl-tui-capture:built
 ### Automated checks
 
 ```bash
-npx vitest run src/next-step-suggestion.test.ts src/repl-host/plane.test.ts src/repl-host/view.test.ts src/host-protocol/methods.test.ts src/host-protocol/reference-doc.test.ts packages/repl/src/ui/utils/prompt-input-controller.test.ts packages/repl/src/ui/components/InputPrompt.test.tsx
+npx vitest run src/next-step-suggestion.test.ts src/repl-host/plane.test.ts src/repl-host/view.test.ts packages/coding/src/agent-runtime/prompt-cache-warmer.test.ts src/host-protocol/methods.test.ts src/host-protocol/reference-doc.test.ts packages/repl/src/ui/utils/prompt-input-controller.test.ts packages/repl/src/ui/components/InputPrompt.test.tsx
 npm run test:repl-tui-capture:built
 ```
 
@@ -277,17 +299,28 @@ npm run test:repl-tui-capture:built
   bidi stripping), prompt-cache hit-rate sufficiency (`>= 50%` cached read/write), acceptance
   detection, and ignore backoff + reset on accept.
 - `src/repl-host/plane.test.ts`: real v2 Host cache-reusing suggestion after a completed Run,
-  immediate clear on next input, `config.update({ nextStepSuggestion: false })` toggle, and `plan`
-  mode skip.
+  immediate clear on next input, `config.update({ nextStepSuggestion: false })` toggle, `plan`
+  mode skip, and no suggestion after an SDK Run (`runtime.runs.start`) the user did not type.
+- `packages/coding/src/agent-runtime/prompt-cache-warmer.test.ts`: the captured request is handed over
+  once and only the 16 most recent Sessions are kept.
 - `packages/repl/src/ui/utils/prompt-input-controller.test.ts`: `Tab` and `→` fill ghost suggestion
   on empty input, empty `Enter` does not submit, typing dismisses ghost text.
 - PTY capture: `fullscreen-done.png` and `inline-done.png` render `把关卡做成可编辑的 JSON` as dim
   ghost text inside the composer; `→` fills it into the buffer.
-- Layer 2 prompt eval (2026-12-04, `feature-324-u16-suggestion-pilot-r1/r2`, 3 models:
-  `zhipu/glm52`, `zhipu/glm53flash`, `mmx/m3`): moving the qualitative `NONE` skip rule upfront and
-  raising `maxOutputTokensOverride` from 80 to 160 lifted trivial-Q&A `NONE` compliance from 0/3 to
-  3/3 and eliminated `mmx/m3` truncation (11/12 ideal outputs, `recommend-ship`, raw dumps +
-  main-session review stored in OS temp dir).
+- Prompt eval `benchmark/next-step-suggestion.eval.ts` (2026-12-05, round `main`; `zhipu/glm53flash`,
+  `ds/flash`, `kimi`; 10 cases × 2 samples). Each request carries the real worker system prompt, the
+  production tools and the prior turns, followed by the instruction. Baseline is the previous
+  instruction and candidate is the `session-assist.md` instruction. The review was blind.
+  - Overall: both arms pass 52/60.
+  - Follow-up cases: 35/36 in each arm.
+  - `NONE` cases: 17/24 in each arm.
+  - Model shifts: `zhipu/glm53flash` went from 14/20 to 16/20 and `ds/flash` from 18/20 to 16/20. `kimi`
+    scored 20/20 in both arms.
+  - No reply called a tool or ran onto several lines.
+  - Weak spot in both arms: after a quick factual answer (`S4` en, `S9` zh), models often still
+    suggest a plausible follow-up question.
+  Verdict: `recommend-ship`, because the ADR-033 rewrite performs the same as the previous
+  instruction. Raw dumps are in `<tmp>/kodax-eval-dumps/next-step-suggestion/`.
 
 ---
 
@@ -314,6 +347,15 @@ npm run test:repl-tui-capture:built
   - `narrow-done.png` & `narrow-tasks.png`: <120 columns hides the right panel, displays
     `Tasks 0/3 · /tasks` in the TopBar, and `/tasks` opens the Task Panel overlay.
   - `inline-done.png`: renders compact `◆ Tasks 0/3 · /tasks` above the composer.
+
+By hand:
+
+1. Start two background commands, select the older one in the panel, and let the newer one finish:
+   the selection stays on the same command, and `x` stops that one.
+2. Make the list taller than the panel (many todos): moving with `↓` scrolls the list so the
+   selected row stays in view, in the right panel and in `/tasks`.
+3. A background command printing OSC title or clipboard sequences shows as plain text in the
+   output viewer and does not retitle the terminal.
 
 ---
 
@@ -354,6 +396,16 @@ npm run test:repl-tui-capture:built
 - PTY capture: `fullscreen-sessions.png` verifies `Ctrl+G` opens `SessionListPane` in the left
   main pane while TopBar and the right 36-col Task Panel remain fixed, displaying the current
   session card with `lastRun.summary`.
+
+By hand (two Sessions in one project, the other one waiting):
+
+1. A permission whose command or plan fits in 8 lines shows it in the preview with `1-3` actions.
+   A longer plan shows its first 8 lines, no actions, and opens the full card on `Enter`.
+2. A single-choice question answers with the option's value; a multi-select question has no number
+   keys and opens the full card on `Enter`.
+3. `r` appears only for a pending question that takes text. On an idle Session it does nothing;
+   switching there takes `Enter`. An answer another client already gave reports that.
+4. Run `kodax host restart`. Each Session card still shows the summary of its last Run.
 
 ---
 

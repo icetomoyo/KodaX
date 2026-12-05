@@ -406,7 +406,7 @@ Interaction 的 kind 决定 options 和 response：单选问题、多问题、�
 | `contextBudget?` | Host 解析当前父 Session 选择对应的有效配置，见下方预算规则 | 缺失表示预算未知；不能从客户端 Provider 或启动快照补算 |
 | `parentContextTokens?` | Host 对已保存父会话 data.messages 的 token 估计；非历史重读时可沿用上次值 | 空闲/resume 时也可显示；不是账单用量或 transcript 总长度 |
 | `activity?` | Host 收集到的最近 Run 的显示活动（其中 `todos` 在 Run 结束后保留，直到被新计划覆盖或会话清空） | 可缺失、可保留最近终态活动；存在不证明仍在运行 |
-| `suggestion?` | Run 成功结束后 Host 复用上一轮 prompt cache 生成的单行下一步提示 `{ text, runId }`（可通过 `nextStepSuggestion` 配置或 `KODAX_NEXT_STEP_SUGGESTION` 关闭） | 下次输入、Run 启动或配置关闭时清除；客户端不得在空输入按 Enter 时自动提交 |
+| `suggestion?` | Run 成功结束后 Host 复用上一轮 prompt cache 生成的单行下一步提示 `{ text, runId }`（Host 配置 `nextStepSuggestion: false` 关闭，从下一个 Run 起生效） | 下次输入或 Run 启动时清除；客户端不得在空输入按 Enter 时自动提交 |
 | `sandbox?` | 本 Session 最近一次 Shell 沙箱健康观测（`applied`/`fallback`），跨 Run 保留，`not_selected` 不覆盖 | 只在状态变化时推送；`fallback` 表示命令以宿主权限执行，`applied.degradedReadRoots` 列出本次不可读的 setup 目录。缺失表示尚未观测，不等于健康 |
 
 ### 显示项、流式文本与工具

@@ -767,7 +767,7 @@
     "summary": "REPL slash commands, CLI commands and flags (including the Host), Agent/Coding/Script work modes, and doctor.",
     "body": [
       "All built-in REPL slash commands, grouped by purpose:",
-      "- basics: /help, /status, /cost, /clear, /new, /exit, /copy, /paste.",
+      "- basics: /help, /status, /cost, /clear, /new, /exit, /copy, /paste, /changelog.",
       "`/clear` saves the current conversation, starts a new empty Session, and prints the",
       "previous session id so /resume <id> returns to it; `/new` does the same behind a",
       "confirmation.",
@@ -780,6 +780,9 @@
       "Older shortcuts still work: `on` means `auto`, and `quick/balanced/deep` mean `low/medium/high` (`med` is `medium`).",
       "- context/session: /compact, /recover, /save, /load, /history, /sessions, /tree,",
       "  /fork, /rewind, /delete, /side (alias /btw: private side chat, fullscreen UI only; /side end discards it).",
+      "`/rename [title]` renames the current session; without a title it writes a new one.",
+      "`/worktree [name] [base]` lists sibling git worktrees, or creates one and continues there in a new session; the previous session stays resumable with /resume.",
+      "`/tasks` shows the session's tasks, child Agents and background commands.",
       "- capabilities: /mcp, /repo-intel, /skill, /extensions,",
       "  /reload, /agents.",
       "Enabled Skills are also invoked with `/<name>` or `/skill:<name>` at the query head or middle.",

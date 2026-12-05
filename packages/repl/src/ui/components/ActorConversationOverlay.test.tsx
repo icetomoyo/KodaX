@@ -30,6 +30,15 @@ describe("ActorConversationOverlay", () => {
     expect(lines.some(l => l.kind === "assistant" && l.text.includes("Found 2"))).toBe(true);
   });
 
+  it("drops terminal control sequences a child Agent wrote, so its output cannot retitle the terminal", () => {
+    const view: ClientActorView = {
+      ...SAMPLE_VIEW,
+      items: [{ id: "x1", type: "assistant", text: "\x1b]0;pwned\x07done\n\x1b]52;c;aGk=\x1b\\next" }],
+    };
+    expect(buildActorConversationLines(view, 80).filter(l => l.kind === "assistant").map(l => l.text))
+      .toEqual(["done", "next"]);
+  });
+
   it("renders header, path, conversation items, and footer controls", () => {
     const { lastFrame } = render(
       <ActorConversationOverlay

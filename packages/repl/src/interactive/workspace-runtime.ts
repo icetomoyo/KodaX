@@ -189,6 +189,17 @@ export async function inspectWorkspaceRuntime(options: {
   };
 }
 
+/** Where a new session works: the directory asked for, else where the current session works, else where the REPL started. */
+export async function newSessionRuntime(
+  workspace: string | undefined,
+  current: KodaXSessionRuntimeInfo | undefined,
+  startup: KodaXSessionRuntimeInfo,
+): Promise<KodaXSessionRuntimeInfo> {
+  if (workspace !== undefined) return inspectWorkspaceRuntime({ cwd: workspace });
+  // A worktree removed since the session was saved is no place to start.
+  return current !== undefined && workspaceExists(current) ? current : startup;
+}
+
 export function isSameCanonicalRepo(
   left: KodaXSessionRuntimeInfo | undefined,
   right: KodaXSessionRuntimeInfo | undefined,

@@ -4,7 +4,6 @@ import type { KodaXMessage } from '@kodax-ai/llm';
 import {
   MAX_TITLE_INPUT_CHARS,
   MAX_TITLE_STORAGE_CHARS,
-  SESSION_TITLE_SYSTEM_PROMPT,
   buildConversationTitlePrompt,
   buildFirstTurnTitlePrompt,
   formatRecentConversationForTitle,
@@ -25,7 +24,6 @@ describe('session-title', () => {
     const prompt = buildFirstTurnTitlePrompt('帮我用 TypeScript + Vite 做一个坦克对战小游戏');
     expect(prompt).toContain('<message>');
     expect(prompt).toContain('帮我用 TypeScript + Vite 做一个坦克对战小游戏');
-    expect(SESSION_TITLE_SYSTEM_PROMPT).not.toMatch(/FEATURE_\d+|v0\.\d+/);
   });
 
   it('formats recent conversation turns while skipping tool results and thinking blocks', () => {

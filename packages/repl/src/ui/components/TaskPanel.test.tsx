@@ -1,7 +1,7 @@
 import React from "react";
 import { describe, expect, it } from "vitest";
 import { render } from "ink-testing-library";
-import { TaskPanel, TaskPanelOverlay } from "./TaskPanel.js";
+import { TaskPanel, TaskPanelOverlay, windowTaskPanelLines } from "./TaskPanel.js";
 import { ShellOutputOverlay } from "./ShellOutputOverlay.js";
 import { buildTaskPanelModel } from "./task-panel-model.js";
 
@@ -35,6 +35,29 @@ describe("TaskPanel and ShellOutputOverlay", () => {
     expect(frame).toContain("Background 2");
     expect(frame).toContain("npm run dev");
     expect(frame).toContain("exit 1");
+  });
+
+  it("scrolls a list taller than the panel so the selected row stays in view", () => {
+    const many = buildTaskPanelModel({
+      todos: Array.from({ length: 30 }, (_, i) => ({ id: String(i), subject: `step ${i}`, status: "pending" as const })),
+      agents: [],
+      backgroundShells: [],
+    });
+    const { lastFrame } = render(<TaskPanel model={many} focused selectedIndex={25} height={12} />);
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("› □ step 25");
+    expect(frame).not.toContain("step 0");
+  });
+
+  it("windows lines around the selected row and keeps all of a multi-line row", () => {
+    const lines = [
+      { key: "h" }, { key: "a", rowIndex: 0 }, { key: "b", rowIndex: 1 }, { key: "b2", rowIndex: 1 },
+      { key: "c", rowIndex: 2 }, { key: "d", rowIndex: 3 },
+    ];
+    expect(windowTaskPanelLines(lines, 1, 10)).toBe(lines);
+    expect(windowTaskPanelLines(lines, 1, 3).map(line => line.key)).toEqual(["b", "b2", "c"]);
+    expect(windowTaskPanelLines(lines, 3, 3).map(line => line.key)).toEqual(["b2", "c", "d"]);
+    expect(windowTaskPanelLines(lines, undefined, 2).map(line => line.key)).toEqual(["h", "a"]);
   });
 
   it("renders TaskPanelOverlay for narrow/inline terminals with stop/open hints", () => {

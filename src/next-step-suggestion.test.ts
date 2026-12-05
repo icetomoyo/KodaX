@@ -3,7 +3,6 @@ import type { KodaXTokenUsage } from '@kodax-ai/llm';
 
 import {
   MIN_SUGGESTION_CACHE_HIT_RATE,
-  NEXT_STEP_SUGGESTION_PROMPT,
   SUGGESTION_BACKOFF_AFTER_IGNORED,
   SUGGESTION_BACKOFF_INTERVAL,
   createSuggestionBackoffTracker,
@@ -13,11 +12,6 @@ import {
 } from './next-step-suggestion.js';
 
 describe('next-step-suggestion', () => {
-  it('keeps prompt ADR-033 clean (no version markers)', () => {
-    expect(NEXT_STEP_SUGGESTION_PROMPT).not.toMatch(/FEATURE_\d+|v0\.\d+/);
-    expect(NEXT_STEP_SUGGESTION_PROMPT.length).toBeGreaterThan(40);
-  });
-
   it('sanitizes suggestion text and rejects empty or NONE replies', () => {
     expect(sanitizeNextStepSuggestion('下一步：把关卡做成可编辑的 JSON')).toBe('把关卡做成可编辑的 JSON');
     expect(sanitizeNextStepSuggestion('"Add unit tests for clock drift"')).toBe('Add unit tests for clock drift');

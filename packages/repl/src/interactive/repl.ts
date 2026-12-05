@@ -167,6 +167,7 @@ import { formatSessionTree, formatClientSessionTree } from './session-tree.js';
 import {
   formatWorkspaceTruth,
   inspectWorkspaceRuntime,
+  newSessionRuntime,
   resolveSessionRuntimeInfo,
   workspaceExists,
 } from './workspace-runtime.js';
@@ -1389,13 +1390,14 @@ Keyboard Shortcuts:
       if (hostOwnsWrites) return;
       await saveClassicSession(context, storage, currentOptions.session?.tag, compactionLineage);
     },
-    startNewSession: async () => {
+    startNewSession: async (workspace?: string) => {
+      const runtime = await newSessionRuntime(workspace, context.runtimeInfo, startupRuntime);
       let nextSessionId = generateInteractiveSessionId();
       if (options.sessionCommands) {
         nextSessionId = await options.sessionCommands.create({
           title: '',
-          gitRoot: startupRuntime.workspaceRoot ?? undefined,
-          projectPath: startupRuntime.executionCwd ?? startupRuntime.workspaceRoot ?? process.cwd(),
+          gitRoot: runtime.workspaceRoot ?? undefined,
+          projectPath: runtime.executionCwd ?? runtime.workspaceRoot ?? workspace ?? process.cwd(),
           surface: 'repl',
         });
         await options.clientPlane?.updateSettings?.(nextSessionId, {
@@ -1413,7 +1415,7 @@ Keyboard Shortcuts:
       context.extensionRecordsDirty = false;
       context.createdAt = new Date().toISOString();
       context.lastAccessed = context.createdAt;
-      applyRuntimeContext(context, currentOptions, startupRuntime);
+      applyRuntimeContext(context, currentOptions, runtime);
       currentOptions.session = {
         ...currentOptions.session,
         id: context.sessionId,

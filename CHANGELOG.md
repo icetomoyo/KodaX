@@ -104,10 +104,13 @@ All notable changes to this project will be documented in this file.
   (leaving TopBar and the right Task Panel fixed) or as an overlay in inline
   mode. Excludes side chats and archived Sessions, defaults to the current
   project (`a` toggles all projects), groups into `Needs you` / `Running` /
-  `Idle` with relative times, previews on `↑↓`, switches on `Enter`, allows
-  direct approval (`1-9`) or quick reply (`r`) only when the preview shows the
-  pending interaction, and surfaces same-project pending counts in TopBar,
-  TaskPanel, and the terminal title (`· 另有 N 个待处理`).
+  `Idle` with relative times, previews on `↑↓`, switches on `Enter`, and
+  surfaces same-project pending counts in TopBar, TaskPanel, and the terminal
+  title (`· 另有 N 个待处理`). A pending approval can be answered with `1-9`
+  only while the preview shows the whole command or plan (up to 8 lines);
+  longer ones and multi-select questions open the full card on `Enter`. `r`
+  answers another Session's pending question in place and never starts a
+  Run there.
 - Subagent conversation view (`FEATURE_324` U13). Extended v2 `view.subscribe`
   with `{ kind: 'actor', sessionId, actorPath }` (`ActorView` /
   `LocalActorView`), projecting child actor turns, live progress, outputs,
@@ -129,16 +132,19 @@ All notable changes to this project will be documented in this file.
   and `backgroundShells` retain finished entries (capped at 50 per Session) with
   `status` (`running | done | failed | stopped`), `exitCode`, and `endedAt`.
 - Host-generated next-step prompt suggestions (`FEATURE_324` U16). After a
-  Session Run completes cleanly, the Host reuses the last completed root model
+  Run the user started by typing completes cleanly (not wake, schedule, or SDK
+  Runs), the Host reuses the last completed root model
   request captured by `prompt-cache-warmer` (same provider, system prompt,
   tools, and message prefix) to request a one-line next prompt with reasoning
   off and a separate `next_step_suggestion` usage purpose, writing
   `suggestion: { text, runId }` onto the v2 Session view. Skips on error,
   interruption, pending interactions, `plan` mode, side/worker/temporary
   Sessions, queued inputs, or low prompt cache hit rate (<50%), and backs off
-  after consecutive ignored suggestions (resetting on acceptance). Added Host
-  config toggle `nextStepSuggestion` (default `true`, env
-  `KODAX_NEXT_STEP_SUGGESTION`). In the REPL composer, suggestions render as
+  after consecutive ignored suggestions (resetting on acceptance). Timeouts
+  (15 s) and failures are logged as diagnostics and leave no suggestion. Added
+  Host config toggle `nextStepSuggestion` (default `true`), read from the
+  Host's config at each Run so `config.update` applies to the next Run. In the
+  REPL composer, suggestions render as
   dim ghost text; `Tab` or `→` fills the buffer, empty `Enter` does not submit,
   and typing or switching Sessions clears it.
 - Host-generated Session titles, `titleSource`, `session.rename`, and `/rename`
@@ -147,10 +153,14 @@ All notable changes to this project will be documented in this file.
   `fastProvider`/`fastModel` or `KODAX_FAST_PROVIDER`/`KODAX_FAST_MODEL`,
   otherwise the current model with reasoning off), sanitizes and caps it at 80
   characters (TopBar truncates at 40 display columns), and writes it via CAS
-  only while `titleSource` is still `first_input`. Added `Session.titleSource`
-  (`first_input | generated | custom`), v2 `session.rename` (`{ sessionId,
-  title? }`, manual or regenerated as `custom`), `InkClientPlane.renameSession`,
-  and REPL `/rename [new title]`.
+  only while `titleSource` is still `first_input`. Timeouts (20 s) and failures
+  are logged as diagnostics and keep the first-input title. Added
+  `Session.titleSource` (`first_input | generated | custom`), v2
+  `session.rename` (`{ sessionId, title? }`, manual or regenerated as
+  `custom`; a regenerated title never overwrites a title the user typed while
+  it was generating), `InkClientPlane.renameSession`, and REPL
+  `/rename [new title]` (without a connected Host it reports that the title
+  was not changed).
 - Rolling visual slot retention for multimodal tool results (`FEATURE_325`,
   ADR-098). `KodaXToolResultImageItem` now accepts optional
   `retention: { slot, keepLatest, evictAt?, label? }` and `observationId`.
@@ -415,7 +425,8 @@ All notable changes to this project will be documented in this file.
     `Ctrl+W`, `Ctrl+E`, `Ctrl+T` and `Shift+Tab` intact. In fullscreen mode,
     `Tab` moves focus from the composer to the transcript (dimming the
     composer border), where `↑`/`↓` select rows, `Enter` expands/collapses
-    digests, `c`/`f`/`r` run copy/fork/rewind, and `Esc` returns to the
+    digests, `c` copies, `f` forks at the end of the selected row's turn,
+    `r` rewinds to it after a confirmation, and `Esc` returns to the
     composer; mouse single-click focuses and toggles the clicked digest row.
   - Fullscreen diff viewer: expanding an `Edited` digest now scopes to that
     digest and shows an `Enter for fullscreen diff` hint; pressing `Enter`
@@ -431,8 +442,9 @@ All notable changes to this project will be documented in this file.
     hint line and legacy banner until the first turn. Inline mode commits a
     compact TUI v2 welcome header once into scrollback. Added `/changelog`
     (opens a scrollable overlay reading the current version's section from the
-    packaged `CHANGELOG.md`) and `/worktree [name] [base]` (lists or creates a
-    sibling git worktree).
+    packaged `CHANGELOG.md`) and `/worktree [name] [base]` (lists sibling git
+    worktrees, or creates one and continues there in a new session; the
+    previous session stays resumable).
   - Terminal title, OSC 7501 status and out-of-focus notifications: REPL now
     manages the terminal title (`<status> <session> · <project>`) from a single
     controller with control/bidi character sanitization, deduplicated writes,

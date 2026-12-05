@@ -337,8 +337,16 @@ in any Session. It never continues a Run it lists; only a Session view does.
 
 `host.observeActor(sessionId, actorPath, { onView })` follows a single child subagent's turns,
 live progress, outputs, and errors over `view.subscribe` (`target.kind: 'actor'`), using the
-same `ViewItem` shape as Session views. Use `session.rename` (`{ requestId, sessionId, title? }`)
+same `ViewItem` shape as Session views. It carries the child's recent progress and its outputs,
+not a full transcript: the Host keeps only a bounded window of a running child, so a long child
+cannot grow the view without limit. Use `session.rename` (`{ requestId, sessionId, title? }`)
 to rename a Session manually or regenerate its title.
+
+After a Run the user typed completes, a Session view may carry `suggestion` (`{ text, runId }`):
+a guess of the user's next message. Show it as ghost text in the input box, and fill it in only on
+an explicit key (the REPL uses `Tab` or `→`). Enter on an empty input sends nothing, so a user who
+did not read the guess never sends it by accident. The Host drops `suggestion` when the next
+input is accepted. `config.update({ nextStepSuggestion: false })` turns it off.
 
 ### Submit input
 
@@ -441,7 +449,9 @@ something the user said.
   now: `stop` (the user stopped a turn, so the Session's own background work waits for their next
   input), `limit` (20 turns ran without the user; their next input releases the rest) or `client`
   (`waitingFor` names what a client must lend). Show an unknown reason as held.
-- `backgroundShells` in the view lists the commands still running. Child Agents still at work are
+- `backgroundShells` in the view lists the Session's background commands: running ones first, then up to
+  50 that ended, kept for review. Each has a `status` (`running`, `done`, `failed` or `stopped`; absent
+  reads as `running`), and an ended one has `endedAt` and usually `exitCode`. Child Agents still at work are
   the `actor.tree` entries that have a `parentPath`, `state: 'running'` and a `currentTurnId`;
   `actor.interrupt` with its `path` as `actorPath` and that `turnId` stops one.
 - A Stop ends only the turn and its foreground work. `session.background.stop` with a `shellId` stops

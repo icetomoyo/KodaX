@@ -91,15 +91,14 @@ describe("terminal-title", () => {
     const ctrl = createTerminalTitleController({
       write: (seq) => writes.push(seq),
       isTTY: true,
-      fullscreen: true,
       env: { TERM_PROGRAM: "WezTerm" },
     });
 
     ctrl.mount();
     expect(writes).toEqual([CSI_PUSH_TITLE]);
 
-    ctrl.update({ status: "working", sessionTitle: "Build", projectName: "app", spinnerFrame: 0 });
-    ctrl.update({ status: "working", sessionTitle: "Build", projectName: "app", spinnerFrame: 0 });
+    ctrl.update({ status: "working", sessionTitle: "Build", projectName: "app", spinnerFrame: 0, animateSpinner: true });
+    ctrl.update({ status: "working", sessionTitle: "Build", projectName: "app", spinnerFrame: 0, animateSpinner: true });
     expect(writes).toHaveLength(2);
     expect(writes[1]).toBe(`\x1b]0;${BRAILLE_SPINNER_FRAMES[0]} Build · app\x07`);
 
@@ -119,7 +118,6 @@ describe("terminal-title", () => {
     const ctrl = createTerminalTitleController({
       write,
       isTTY: true,
-      fullscreen: true,
       env: { KODAX_DISABLE_TERMINAL_TITLE: "1" },
     });
     ctrl.mount();

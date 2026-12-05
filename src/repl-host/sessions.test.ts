@@ -3,7 +3,8 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { disposeReplHosts, replHost } from '../../tests/repl-v2-host.js';
+import { listBackgroundWork } from '../../packages/repl/src/ui/client-plane.js';
+import { disposeReplHosts, replHost, viewWhere } from '../../tests/repl-v2-host.js';
 import { createRequestId } from '../host-protocol/host-client.js';
 import { createReplSessionBindings } from './sessions.js';
 
@@ -90,6 +91,49 @@ describe('the REPL session commands over v2', () => {
     expect(await sessions.rewind({ sessionId, selector: 'no-such-entry', expectedHead: tree.activeEntryId })).toBe(false);
     expect(await sessions.rewind({ sessionId, selector: first.id, expectedHead: tree.activeEntryId })).toBe(true);
     expect((await sessions.readLineage!(sessionId))!.activeEntryId).toBe(first.id);
+  });
+
+  it('names the turn of a transcript row, then forks and rewinds to the end of it', async () => {
+    const { sessions, sessionId, client } = await hostWithTurns(3);
+    const page = await client.call('history.read', { sessionId });
+    const firstReply = page.items.find(item => item.type === 'assistant')!;
+    const turn = await sessions.resolveTurn!({ sessionId, itemId: firstReply.id });
+    expect(turn).toMatchObject({ status: 'ready', index: 0, excerpt: 'turn 0', hasLaterTurn: true });
+    if (turn.status !== 'ready') throw new Error('unreachable');
+
+    const forked = await sessions.fork({ sessionId, turn: turn.ref });
+    expect((await sessions.read!(forked!)).msgCount).toBe(2);
+
+    // A write after the turn was named makes the ref stale; the REPL names the turn again.
+    const head = (await sessions.readLineage!(sessionId))!.activeEntryId!;
+    await client.call('session.lineage.label', { requestId: createRequestId(), sessionId, entry: head, label: 'moved' });
+    await expect(sessions.rewind({ sessionId, turn: turn.ref })).rejects.toMatchObject({ kodaxCode: 'resync_required' });
+
+    const named = await sessions.resolveTurn!({ sessionId, itemId: firstReply.id });
+    if (named.status !== 'ready') throw new Error('unreachable');
+    expect(await sessions.rewind({ sessionId, turn: named.ref })).toBe(true);
+    const kept = (await sessions.readLineage!(sessionId))!.entries.filter(entry => entry.type === 'message');
+    expect((await sessions.readLineage!(sessionId))!.activeEntryId).toBe(kept[1]!.id);
+    expect(await sessions.resolveTurn!({ sessionId, itemId: 'no-such-item' })).toMatchObject({ status: 'unavailable' });
+  });
+
+  it('names the turn of a tool row, the row a folded "Explored" summary selects', async () => {
+    const { plane, client, sessionId } = await replHost('background');
+    await plane.updateSettings!(sessionId, { permissionMode: 'full-access' });
+    const accepted = await plane.submit({ sessionId, text: 'serve', inputId: createRequestId() });
+    await plane.awaitRun(sessionId, accepted.runId!);
+    const { sessions } = createReplSessionBindings(client, async () => undefined);
+    try {
+      const page = await client.call('history.read', { sessionId });
+      const toolRow = page.items.find(item => item.type === 'tool')!;
+      const turn = await sessions.resolveTurn!({ sessionId, itemId: toolRow.id });
+      expect(turn).toMatchObject({ status: 'ready', index: 0, excerpt: 'serve' });
+      if (turn.status !== 'ready') throw new Error('unreachable');
+      expect(await sessions.fork({ sessionId, turn: turn.ref })).toEqual(expect.any(String));
+    } finally {
+      const view = await viewWhere(plane, sessionId, current => (current.backgroundShells?.length ?? 0) > 0);
+      for (const shell of await listBackgroundWork(plane, sessionId, view)) await plane.stopBackground!(sessionId, shell);
+    }
   });
 
   it('forks, recovers and deletes', async () => {

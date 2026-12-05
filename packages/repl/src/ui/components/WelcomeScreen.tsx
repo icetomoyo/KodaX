@@ -63,38 +63,6 @@ export function buildInlineWelcomeTranscriptSection(
   };
 }
 
-/**
- * Compact TUI v2 welcome header for inline/scrollback mode (KODAX_FULLSCREEN=0).
- * Rendered once via `<Static>` so scrollback never flickers or double-paints.
- */
-export const InlineWelcomeHeader: React.FC<{
-  readonly version: string;
-  readonly actions?: readonly WelcomeAction[];
-}> = ({ version, actions = WELCOME_ACTIONS }) => {
-  const theme = useTheme();
-  const versionText = version.startsWith("v") ? version : `v${version}`;
-  return (
-    <Box flexDirection="column" marginBottom={1}>
-      {KODAX_BANNER_LOGO_LINES.map((line, index) => (
-        <Text key={index} color={theme.colors.accent} bold>
-          {line.trimEnd()}
-        </Text>
-      ))}
-      <Box marginTop={1} paddingLeft={2}>
-        <Text color={theme.colors.faint}>{versionText}</Text>
-        <Text color={theme.colors.faint}>  ·  </Text>
-        {actions.map((action, index) => (
-          <React.Fragment key={action.id}>
-            {index > 0 && <Text color={theme.colors.faint}> · </Text>}
-            <Text color={theme.colors.hi} bold>{action.shortcut ?? action.label}</Text>
-            <Text color={theme.colors.dim}> {action.label.toLowerCase()}</Text>
-          </React.Fragment>
-        ))}
-      </Box>
-    </Box>
-  );
-};
-
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   width,
   height,

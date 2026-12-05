@@ -114,6 +114,10 @@ export interface SessionGoalBinding {
   clear(sessionId: string): Promise<void>;
 }
 
+export type SessionTurnResolution =
+  | { readonly status: 'ready'; readonly ref: string; readonly index: number; readonly excerpt: string; readonly hasLaterTurn: boolean }
+  | { readonly status: 'unavailable'; readonly reason: string };
+
 /**
  * FEATURE_298 T34 — session-command mutations are Host-owned: the surface
  * sends ids/selectors only and reads the resulting Host projections;
@@ -138,16 +142,25 @@ export interface SessionCommandBinding {
     readonly selector: string;
     readonly label?: string;
   }): Promise<boolean>;
+  /** Names the turn a transcript row belongs to, for fork and rewind on a selected row. */
+  resolveTurn?(input: {
+    readonly sessionId: string;
+    readonly itemId: string;
+  }): Promise<SessionTurnResolution>;
   /** Returns the new session id, or undefined when the fork failed. */
   fork(input: {
     readonly sessionId: string;
     readonly selector?: string;
+    /** A ref from resolveTurn: keeps the conversation up to the end of that turn. */
+    readonly turn?: string;
   }): Promise<string | undefined>;
-  /** Returns false when the rewind failed. */
+  /** Returns false when the rewind failed. A stale `turn` throws `resync_required`. */
   rewind(input: {
     readonly sessionId: string;
     readonly selector?: string;
     readonly expectedHead?: string | null;
+    /** A ref from resolveTurn: goes back to the end of that turn. */
+    readonly turn?: string;
   }): Promise<boolean>;
   /** Recovers into a fresh Host-derived seed session; returns its id. */
   recover(input: {
@@ -221,7 +234,8 @@ export interface CommandCallbacks {
   readonly refreshSessionLineage?: () => Promise<KodaXSessionLineage | undefined>;
   /** FEATURE_298 T34 — Host-owned manual compaction; unbound compacts locally. */
   readonly compactSession?: SessionCompactBinding;
-  startNewSession?: () => void | Promise<void>;
+  /** Starts an empty session where the current one works, or in `workspace` when given. */
+  startNewSession?: (workspace?: string) => void | Promise<void>;
   loadSession: (id: string) => Promise<SessionLoadStatus>;
   listSessions: () => Promise<void | CommandResultData>;
   /** Clear presentation only. Commands own changes to messages/token state. */
