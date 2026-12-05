@@ -382,6 +382,9 @@
               "source": {
                 "type": "string"
               },
+              "protocol": {
+                "type": "string"
+              },
               "reasoningCapability": {
                 "type": "string"
               },
@@ -422,6 +425,112 @@
                   "mcpSupport"
                 ],
                 "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "model",
+              "models",
+              "configured",
+              "source",
+              "reasoningCapability",
+              "capabilityProfile"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "nextCursor": {
+          "type": "string"
+        },
+        "_meta": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "localResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "models": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "configured": {
+                "type": "boolean"
+              },
+              "source": {
+                "type": "string"
+              },
+              "protocol": {
+                "type": "string"
+              },
+              "reasoningCapability": {
+                "type": "string"
+              },
+              "capabilityProfile": {
+                "type": "object",
+                "properties": {
+                  "transport": {
+                    "type": "string"
+                  },
+                  "conversationSemantics": {
+                    "type": "string"
+                  },
+                  "mcpSupport": {
+                    "type": "string"
+                  },
+                  "contextFidelity": {
+                    "type": "string"
+                  },
+                  "toolCallingFidelity": {
+                    "type": "string"
+                  },
+                  "sessionSupport": {
+                    "type": "string"
+                  },
+                  "longRunningSupport": {
+                    "type": "string"
+                  },
+                  "multimodalSupport": {
+                    "type": "string"
+                  },
+                  "evidenceSupport": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "transport",
+                  "conversationSemantics",
+                  "mcpSupport"
+                ],
+                "additionalProperties": false
+              },
+              "baseUrl": {
+                "type": "string"
+              },
+              "apiKeyEnv": {
+                "type": "string"
               }
             },
             "required": [
@@ -2190,6 +2299,36 @@
                 "pattern": "\\S"
               }
             },
+            "mcpServers": {
+              "maxItems": 128,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "\\S"
+              }
+            },
+            "skills": {
+              "maxItems": 256,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "\\S"
+              }
+            },
+            "skillExecution": {
+              "type": "object",
+              "properties": {
+                "dynamicContext": {
+                  "type": "boolean"
+                },
+                "hooks": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
             "budget": {
               "type": "object",
               "properties": {
@@ -2915,6 +3054,36 @@
                 "pattern": "\\S"
               }
             },
+            "mcpServers": {
+              "maxItems": 128,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "\\S"
+              }
+            },
+            "skills": {
+              "maxItems": 256,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "\\S"
+              }
+            },
+            "skillExecution": {
+              "type": "object",
+              "properties": {
+                "dynamicContext": {
+                  "type": "boolean"
+                },
+                "hooks": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
             "budget": {
               "type": "object",
               "properties": {
@@ -3280,6 +3449,36 @@
                 "pattern": "\\S"
               }
             },
+            "mcpServers": {
+              "maxItems": 128,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "\\S"
+              }
+            },
+            "skills": {
+              "maxItems": 256,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "\\S"
+              }
+            },
+            "skillExecution": {
+              "type": "object",
+              "properties": {
+                "dynamicContext": {
+                  "type": "boolean"
+                },
+                "hooks": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
             "budget": {
               "type": "object",
               "properties": {
@@ -3632,6 +3831,36 @@
                 "maxLength": 256,
                 "pattern": "\\S"
               }
+            },
+            "mcpServers": {
+              "maxItems": 128,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "\\S"
+              }
+            },
+            "skills": {
+              "maxItems": 256,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "\\S"
+              }
+            },
+            "skillExecution": {
+              "type": "object",
+              "properties": {
+                "dynamicContext": {
+                  "type": "boolean"
+                },
+                "hooks": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
             },
             "budget": {
               "type": "object",
@@ -8846,6 +9075,11 @@
                           "kind": {
                             "type": "string"
                           },
+                          "code": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64
+                          },
                           "tokensBefore": {
                             "type": "integer",
                             "minimum": 0,
@@ -11173,6 +11407,11 @@
                           "kind": {
                             "type": "string"
                           },
+                          "code": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64
+                          },
                           "tokensBefore": {
                             "type": "integer",
                             "minimum": 0,
@@ -11491,6 +11730,11 @@
                         "properties": {
                           "kind": {
                             "type": "string"
+                          },
+                          "code": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64
                           },
                           "tokensBefore": {
                             "type": "integer",
@@ -13869,6 +14113,11 @@
                           "kind": {
                             "type": "string"
                           },
+                          "code": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64
+                          },
                           "tokensBefore": {
                             "type": "integer",
                             "minimum": 0,
@@ -14325,6 +14574,11 @@
                   "kind": {
                     "type": "string"
                   },
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
                   "tokensBefore": {
                     "type": "integer",
                     "minimum": 0,
@@ -14600,6 +14854,11 @@
                 "properties": {
                   "kind": {
                     "type": "string"
+                  },
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
                   },
                   "tokensBefore": {
                     "type": "integer",
@@ -27124,6 +27383,115 @@
       },
       "required": [
         "items"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "provider.verify": {
+    "primitive": "command",
+    "resend": "never",
+    "plane": "settings",
+    "params": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "draft": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "apiKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "pattern": "^[^\\r\\n]+$"
+        },
+        "leases": {
+          "type": "object",
+          "properties": {
+            "credential": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "additionalProperties": false
+        },
+        "_meta": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "restricted": {
+      "leases": "trusted"
+    },
+    "result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "latencyMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "httpStatus": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        "_meta": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "ok"
       ],
       "additionalProperties": false
     }

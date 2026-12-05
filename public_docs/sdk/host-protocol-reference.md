@@ -47,7 +47,7 @@ Node client uses `spawnKodaXHostClient` from `@kodax-ai/kodax/client` instead.
 - **connection**: [`initialize`](#initialize), [`ping`](#ping)
 - **auth**: [`auth.renew`](#authrenew)
 - **request**: [`request.cancel`](#requestcancel)
-- **provider**: [`provider.list`](#providerlist), [`provider.reasoning.efforts`](#providerreasoningefforts), [`provider.custom.list`](#providercustomlist), [`provider.custom.upsert`](#providercustomupsert), [`provider.custom.remove`](#providercustomremove), [`provider.reasoning.probe`](#providerreasoningprobe), [`provider.key.get`](#providerkeyget), [`provider.key.set`](#providerkeyset), [`provider.key.remove`](#providerkeyremove), [`provider.reasoning.forget`](#providerreasoningforget)
+- **provider**: [`provider.list`](#providerlist), [`provider.reasoning.efforts`](#providerreasoningefforts), [`provider.custom.list`](#providercustomlist), [`provider.custom.upsert`](#providercustomupsert), [`provider.custom.remove`](#providercustomremove), [`provider.reasoning.probe`](#providerreasoningprobe), [`provider.verify`](#providerverify), [`provider.key.get`](#providerkeyget), [`provider.key.set`](#providerkeyset), [`provider.key.remove`](#providerkeyremove), [`provider.reasoning.forget`](#providerreasoningforget)
 - **command**: [`command.list`](#commandlist), [`command.readPrompt`](#commandreadprompt), [`command.execute`](#commandexecute)
 - **skill**: [`skill.list`](#skilllist), [`skill.get`](#skillget)
 - **tool**: [`tool.list`](#toollist)
@@ -178,9 +178,12 @@ No params.
 | `items[].models` | string[] | yes |  |
 | `items[].configured` | boolean | yes |  |
 | `items[].source` | string | yes |  |
+| `items[].protocol` | string | no |  |
 | `items[].reasoningCapability` | string | yes |  |
 | `items[].capabilityProfile` | object | yes |  |
 | `nextCursor` | string | no |  |
+
+The owner on the Host's own machine also receives paths on that machine.
 
 ### `provider.reasoning.efforts`
 
@@ -261,6 +264,31 @@ Kind: command · Resend: never · Who: owner, user
 | `items[].status` | string | yes |  |
 | `items[].error` | string | no |  |
 | `nextCursor` | string | no |  |
+
+### `provider.verify`
+
+Checks connectivity and credentials for a registered provider or an unsaved custom provider `draft`, without writing to disk or modifying the global provider registry. Sends one minimal probe request to the upstream.
+
+Kind: command · Resend: never · Who: owner, user
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `provider` | string | no |  |
+| `draft` | object | no |  |
+| `model` | string | no |  |
+| `apiKey` | string | no | One-shot API key used only for this verification request; never saved. |
+| `leases` | object | no | Only owner and service may send it. |
+| `leases.credential` | string | no | The model calls get their provider keys from this lease. |
+
+| Result field | Type | Always | Notes |
+| --- | --- | --- | --- |
+| `ok` | boolean | yes |  |
+| `latencyMs` | integer | no |  |
+| `error` | object | no |  |
+| `error.code` | string | yes |  |
+| `error.message` | string | yes |  |
+| `error.httpStatus` | integer | no |  |
 
 ### `provider.key.get`
 
@@ -744,6 +772,9 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `profileId` | string | no |  |
 | `policy` | object | no | Binds every Run of the Session, and a fork of it keeps it. Only `session.policy.update` changes it. Only owner and service may send it. |
 | `policy.tools` | string[] | no | The only tools a Run may use, by name. Absent leaves the Host's own limit. |
+| `policy.mcpServers` | string[] | no | The only MCP servers a Run may see or call. Absent leaves all configured servers visible; `[]` blocks all MCP servers. |
+| `policy.skills` | string[] | no | The only Skills a Run may see or invoke (via the `skill` tool or `/skill:<name>`). Absent leaves all discovered Skills available; `[]` blocks all Skills. |
+| `policy.skillExecution` | object | no | Controls Skill dynamic execution (`!`cmd`` blocks and frontmatter command hooks). Setting either to `false` cannot be widened by a child Run. |
 | `policy.budget` | object | no |  |
 | `policy.agentProfile` | object | no | Who the model is in this Session. |
 | `policy.prompt` | object | no | What every Run starts with. A Run adds its own entries after these. |
@@ -792,6 +823,9 @@ Kind: query · Who: owner, user, service
 | --- | --- | --- | --- |
 | `policy` | object | yes |  |
 | `policy.tools` | string[] | no | The only tools a Run may use, by name. Absent leaves the Host's own limit. |
+| `policy.mcpServers` | string[] | no | The only MCP servers a Run may see or call. Absent leaves all configured servers visible; `[]` blocks all MCP servers. |
+| `policy.skills` | string[] | no | The only Skills a Run may see or invoke (via the `skill` tool or `/skill:<name>`). Absent leaves all discovered Skills available; `[]` blocks all Skills. |
+| `policy.skillExecution` | object | no | Controls Skill dynamic execution (`!`cmd`` blocks and frontmatter command hooks). Setting either to `false` cannot be widened by a child Run. |
 | `policy.budget` | object | no |  |
 | `policy.agentProfile` | object | no | Who the model is in this Session. |
 | `policy.prompt` | object | no | What every Run starts with. A Run adds its own entries after these. |
@@ -812,6 +846,9 @@ Kind: command · Resend: auto · Who: owner, service
 | `sessionId` | string | yes |  |
 | `policy` | object | yes |  |
 | `policy.tools` | string[] | no | The only tools a Run may use, by name. Absent leaves the Host's own limit. |
+| `policy.mcpServers` | string[] | no | The only MCP servers a Run may see or call. Absent leaves all configured servers visible; `[]` blocks all MCP servers. |
+| `policy.skills` | string[] | no | The only Skills a Run may see or invoke (via the `skill` tool or `/skill:<name>`). Absent leaves all discovered Skills available; `[]` blocks all Skills. |
+| `policy.skillExecution` | object | no | Controls Skill dynamic execution (`!`cmd`` blocks and frontmatter command hooks). Setting either to `false` cannot be widened by a child Run. |
 | `policy.budget` | object | no |  |
 | `policy.agentProfile` | object | no | Who the model is in this Session. |
 | `policy.prompt` | object | no | What every Run starts with. A Run adds its own entries after these. |
@@ -824,6 +861,9 @@ Kind: command · Resend: auto · Who: owner, service
 | --- | --- | --- | --- |
 | `policy` | object | yes |  |
 | `policy.tools` | string[] | no | The only tools a Run may use, by name. Absent leaves the Host's own limit. |
+| `policy.mcpServers` | string[] | no | The only MCP servers a Run may see or call. Absent leaves all configured servers visible; `[]` blocks all MCP servers. |
+| `policy.skills` | string[] | no | The only Skills a Run may see or invoke (via the `skill` tool or `/skill:<name>`). Absent leaves all discovered Skills available; `[]` blocks all Skills. |
+| `policy.skillExecution` | object | no | Controls Skill dynamic execution (`!`cmd`` blocks and frontmatter command hooks). Setting either to `false` cannot be widened by a child Run. |
 | `policy.budget` | object | no |  |
 | `policy.agentProfile` | object | no | Who the model is in this Session. |
 | `policy.prompt` | object | no | What every Run starts with. A Run adds its own entries after these. |

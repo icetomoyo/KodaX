@@ -154,10 +154,16 @@ describe('host connection handshake', () => {
   });
 
   it('settles on the lower of the two revisions', async () => {
-    const h = harness();
-    const reply = await h.request('i', 'initialize', { ...INITIALIZE, revision: HOST_PROTOCOL_REVISION + 7 }) as HostRpcSuccess;
+    expect(HOST_PROTOCOL_REVISION).toBe(4);
+    const higher = harness();
+    const reply = await higher.request('i', 'initialize', { ...INITIALIZE, revision: HOST_PROTOCOL_REVISION + 7 }) as HostRpcSuccess;
     expect(reply.result.revision).toBe(HOST_PROTOCOL_REVISION);
-    expect(h.admitted[0]?.revision).toBe(HOST_PROTOCOL_REVISION);
+    expect(higher.admitted[0]?.revision).toBe(HOST_PROTOCOL_REVISION);
+
+    const older = harness();
+    const olderReply = await older.request('i', 'initialize', { ...INITIALIZE, revision: 3 }) as HostRpcSuccess;
+    expect(olderReply.result.revision).toBe(3);
+    expect(older.admitted[0]?.revision).toBe(3);
   });
 
   it('refuses every other method until the handshake is done', async () => {

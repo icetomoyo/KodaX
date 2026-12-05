@@ -9,7 +9,7 @@ export const HOST_PROTOCOL = 'kodax/2';
  * of the two sides' revisions, so raise it only together with the change that
  * needs it.
  */
-export const HOST_PROTOCOL_REVISION = 3;
+export const HOST_PROTOCOL_REVISION = 4;
 
 /**
  * What a client should do about a failure. The set is closed: a new code needs

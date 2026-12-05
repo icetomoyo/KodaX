@@ -162,6 +162,26 @@ describe('a Host client that outlives its connections', () => {
     expect(sequence.hosts.map(connection => connection.sent.map(sent => sent.params.provider))).toEqual([['p1', 'p2'], ['p2']]);
   });
 
+  it('does not resend provider.verify after link loss when it may have arrived', async () => {
+    const sequence = hostSequence((_method, params, connection) => {
+      if (connection !== sequence.hosts[0]) return { ok: true, latencyMs: 12 };
+      if (params.provider === 'p1') return hang();
+      setTimeout(() => connection.drop(), 0);
+      return Promise.reject(new HostProtocolError('unavailable', 'Not sent.', { reason: 'send_failed' }));
+    });
+    const host = await client(sequence.open);
+    const verify = (provider: string) => host.call('provider.verify', {
+      requestId: createRequestId(), provider,
+    });
+    const received = verify('p1');
+    await vi.waitFor(() => expect(sequence.hosts[0]!.sent).toHaveLength(1));
+    const unsent = verify('p2');
+
+    await expect(received).rejects.toMatchObject({ kodaxCode: 'unknown_outcome' });
+    await expect(unsent).resolves.toEqual({ ok: true, latencyMs: 12 });
+    expect(sequence.hosts.map(connection => connection.sent.map(sent => sent.params.provider))).toEqual([['p1', 'p2'], ['p2']]);
+  });
+
   it('holds calls made while it reconnects, and lets a caller give up waiting', async () => {
     vi.useFakeTimers();
     const sequence = hostSequence(() => ({}));

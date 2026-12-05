@@ -525,7 +525,7 @@ Only `llm`, `agent`, `coding`, and `repl` are workspace package build roots.
 ### CLI bundle budget
 
 `scripts/build-bundle.mjs` fails the build when `dist/kodax_cli.js` exceeds
-`5 * 1024 * 1024 + 206 * 1024` bytes (5,326 KiB = 5,453,824 bytes). The builder
+`5 * 1024 * 1024 + 312 * 1024` bytes (5,432 KiB = 5,562,368 bytes). The builder
 and `tests/bundled-manual-budget.test.mjs` use the same expression. There is no
 environment override and no automatic growth. The ceiling is a regression
 tripwire, not a capacity cap ([ADR-086](ADR.md#adr-086-the-cli-bundle-ceiling-is-a-regression-tripwire-with-a-64-kib-reserve)):
@@ -567,6 +567,16 @@ the tripwire was reset to 5,262 + 64 = 5,326 KiB (`5 * 1024 * 1024 + 206 * 1024`
 After FEATURE_324 U16, U12, U13, U17 and U18 landed, the CLI bundle measures
 5,309 kB (17 KiB free under the 5,326 KiB tripwire), to be lowered again when
 FEATURE_314 T15 removes Host Protocol v1.
+
+On 2026-12-05 (after FEATURE_327, FEATURE_328 S1–S4, and FEATURE_329 E1–E5
+landed on `KodaX-next-dev`), the local Windows CLI build measured
+5,496,362 bytes (5,368 KiB, +59 KiB over the post-U18 baseline: session
+`readOnlyRoots` & `includeTemporary`, bash/glob/skill security hardening &
+`path:read` hook, fail-closed `tool:after` hook, meta-tool `session.policy`
+scoping, `provider.verify` / plane-split `provider.list`, and structured
+`ViewItem.notice.code`; heavy-import and single-credential boundaries pass).
+Per ADR-086, the tripwire was reset to 5,368 + 64 = 5,432 KiB
+(`5 * 1024 * 1024 + 312 * 1024`).
 
 History of this line's growth. On 2026-11-22 the outer limit was raised from
 5 MiB to 5.25 MiB, with 49 KiB kept free below it; ADR-086 replaces that rule.
