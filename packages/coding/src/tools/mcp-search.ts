@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { countTokens, type CapabilitySearchSnapshot } from '@kodax-ai/agent';
 import type { KodaXToolExecutionContext } from '../types.js';
 import { readOptionalString } from './internal.js';
-import { isMcpCapabilityVisible } from './mcp-visibility.js';
+import { isMcpCapabilityVisible, isMcpServerAllowed } from './mcp-visibility.js';
 
 const DEFAULT_SEARCH_LIMIT = 8;
 const DEFAULT_INVENTORY_LIMIT = Number.MAX_SAFE_INTEGER;
@@ -19,6 +19,7 @@ interface McpSearchRequest {
   limit: number;
   offset: number;
   revision?: string;
+  fromCursor?: boolean;
 }
 
 interface McpIdGroup {
@@ -58,7 +59,8 @@ function compactText(value: string, tokenLimit: number): string {
 }
 
 function encodeCursor(request: McpSearchRequest): string {
-  return Buffer.from(JSON.stringify({ v: 1, ...request }), 'utf8').toString('base64url');
+  const { fromCursor: _fromCursor, ...payload } = request;
+  return Buffer.from(JSON.stringify({ v: 1, ...payload }), 'utf8').toString('base64url');
 }
 
 function resolveSnapshotRevision(snapshot: CapabilitySearchSnapshot): string {
@@ -97,6 +99,7 @@ function decodeCursor(cursor: string): McpSearchRequest {
     limit: record.limit as number,
     offset: record.offset as number,
     revision: record.revision,
+    fromCursor: true,
   };
 }
 
@@ -329,32 +332,81 @@ function renderSearchPage(
   return formatSearchPage(snapshot, request, revision, best, true);
 }
 
+function isSearchItemAllowed(item: unknown, ctx: KodaXToolExecutionContext): boolean {
+  const record = asRecord(item);
+  const server = readString(record?.serverId) ?? readString(record?.server);
+  if (server !== undefined && !isMcpServerAllowed(server, ctx.allowedMcpServers)) {
+    return false;
+  }
+  const id = readString(record?.id);
+  if (id !== undefined) return isMcpCapabilityVisible(id, ctx);
+  return ctx.allowedMcpServers === undefined;
+}
+
+function emptyPolicySnapshot(allowedMcpServers: readonly string[]): CapabilitySearchSnapshot {
+  return {
+    items: [],
+    revision: createHash('sha256').update(JSON.stringify(['empty-policy', [...allowedMcpServers].sort()])).digest('hex'),
+    complete: true,
+    freshness: 'live',
+  };
+}
+
 async function searchCapabilitySnapshot(
   ctx: KodaXToolExecutionContext,
   request: McpSearchRequest,
 ): Promise<CapabilitySearchSnapshot> {
   const runtime = ctx.extensionRuntime;
   if (!runtime) throw new Error('mcp_search requires an active extension runtime.');
+  const allowedServers = ctx.allowedMcpServers;
+  if (allowedServers !== undefined) {
+    if (allowedServers.length === 0) {
+      if (request.fromCursor) {
+        throw new Error('cursor is not allowed by the current Session policy.');
+      }
+      return emptyPolicySnapshot(allowedServers);
+    }
+    if (request.server !== undefined && !isMcpServerAllowed(request.server, allowedServers)) {
+      if (request.fromCursor) {
+        throw new Error(`cursor references MCP server "${request.server}", which is not allowed by the current Session policy.`);
+      }
+      return emptyPolicySnapshot(allowedServers);
+    }
+  }
   if (runtime.searchCapabilitySnapshot) {
     const snapshot = await runtime.searchCapabilitySnapshot('mcp', request.query, {
       kind: request.kind,
       server: request.server,
     });
-    const items = snapshot.items.filter(item => {
-      const id = readString(asRecord(item)?.id);
-      return id === undefined || isMcpCapabilityVisible(id, ctx);
-    });
-    return items.length === snapshot.items.length ? snapshot : { ...snapshot, items,
-      revision: createHash('sha256').update(JSON.stringify([snapshot.revision, items])).digest('hex') };
+    const items = snapshot.items.filter(item => isSearchItemAllowed(item, ctx));
+    const failures = allowedServers === undefined
+      ? snapshot.failures
+      : snapshot.failures?.filter(failure => isMcpServerAllowed(failure.source, allowedServers));
+    const scopeKey = allowedServers === undefined ? undefined : [...allowedServers].sort();
+    const changed = items.length !== snapshot.items.length
+      || (failures?.length ?? 0) !== (snapshot.failures?.length ?? 0)
+      || scopeKey !== undefined;
+    if (!changed) return snapshot;
+    return {
+      ...snapshot,
+      items,
+      ...(failures && failures.length > 0 ? { failures } : { failures: undefined }),
+      revision: createHash('sha256').update(JSON.stringify([snapshot.revision, items, scopeKey])).digest('hex'),
+    };
   }
   const items = await runtime.searchCapabilities('mcp', request.query, {
     kind: request.kind,
     server: request.server,
   });
-  return { items: items.filter(item => {
-    const id = readString(asRecord(item)?.id);
-    return id === undefined || isMcpCapabilityVisible(id, ctx);
-  }), complete: false, freshness: 'unknown' };
+  const filtered = items.filter(item => isSearchItemAllowed(item, ctx));
+  return {
+    items: filtered,
+    ...(allowedServers !== undefined ? {
+      revision: createHash('sha256').update(JSON.stringify([filtered, [...allowedServers].sort()])).digest('hex'),
+    } : {}),
+    complete: false,
+    freshness: 'unknown',
+  };
 }
 
 export async function toolMcpSearch(

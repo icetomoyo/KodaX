@@ -1489,6 +1489,9 @@ async function runReadChildBody(
           hostMemory: scope.ctx.hostMemory,
           ...inheritHostedMemoryIdentity(scope.ctx),
           skillRegistry: scope.ctx.skillRegistry,
+          allowedMcpServers: scope.ctx.allowedMcpServers,
+          allowedSkills: scope.ctx.allowedSkills,
+          skillExecution: scope.ctx.skillExecution,
           skillScriptRunner: scope.ctx.skillScriptRunner,
           ...inheritRepoIntelligenceContext(options, scope.ctx),
           ...(options.parentOptions.contextDiagnostics !== undefined
@@ -1807,6 +1810,9 @@ async function runWriteChildBody(
           hostMemory: childCtx.hostMemory,
           ...inheritHostedMemoryIdentity(childCtx),
           skillRegistry: childCtx.skillRegistry,
+          allowedMcpServers: childCtx.allowedMcpServers,
+          allowedSkills: childCtx.allowedSkills,
+          skillExecution: childCtx.skillExecution,
           skillScriptRunner: childCtx.skillScriptRunner,
           ...inheritRepoIntelligenceContext(options, childCtx),
           ...(options.parentOptions.contextDiagnostics !== undefined

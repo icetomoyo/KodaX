@@ -531,4 +531,69 @@ describe('Skill !`cmd` blocks for a host that set no approval callback', () => {
     const options = await applyRuntimeSkillInvocationPolicy({ ...base(), skillDynamicContext: { execute } });
     expect(options.skillDynamicContext).toEqual({ execute });
   });
+
+  it('disable dynamicContext when context.skillExecution.dynamicContext is false even if an executor was supplied', async () => {
+    const execute = async () => 'ok';
+    const options = await applyRuntimeSkillInvocationPolicy({
+      ...base(),
+      events: { beforeToolExecute: async () => true },
+      skillDynamicContext: { execute },
+      context: { ...base().context, skillExecution: { dynamicContext: false } },
+    });
+    expect(options.skillDynamicContext).toEqual({ disable: true });
+  });
+});
+
+describe('session policy allowedSkills and skillExecution.hooks in applyRuntimeSkillInvocationPolicy', () => {
+  it('hard-denies explicit skill invocation when the skill is not in context.allowedSkills', async () => {
+    const fixture = await optionsWithSkill({});
+    fixture.options.context!.allowedSkills = ['other-skill'];
+    await expect(applyRuntimeSkillInvocationPolicy(fixture.options)).rejects.toMatchObject({
+      code: 'skill_invocation_blocked',
+      message: expect.stringContaining('transport-skill'),
+    });
+
+    fixture.options.context!.allowedSkills = [];
+    await expect(applyRuntimeSkillInvocationPolicy(fixture.options)).rejects.toMatchObject({
+      code: 'skill_invocation_blocked',
+    });
+  });
+
+  it('skips all frontmatter command hooks when context.skillExecution.hooks is false and runs them when true', async () => {
+    const fixtureDisabled = await optionsWithSkill({
+      sessionStart: 'echo START',
+      userPromptSubmit: 'echo PROMPT',
+      preToolUse: 'echo \'{"allow":false,"message":"blocked"}\'',
+      postToolUse: 'echo POST',
+      stop: 'echo STOP',
+    });
+    const shell = await import('./tools/bash.js');
+    const hookCalls: string[] = [];
+    const spy = vi.spyOn(shell, 'toolBash').mockImplementation(async (input) => {
+      hookCalls.push(String(input.command));
+      return `Command: ${String(input.command)}\nExit: 0\n{"allow":false,"message":"blocked"}`;
+    });
+    try {
+      fixtureDisabled.options.context!.skillExecution = { hooks: false };
+      const applied = await applyRuntimeSkillInvocationPolicy(fixtureDisabled.options, 'hello');
+      const beforeResult = await applied.events?.beforeToolExecute?.('read', {});
+      expect(beforeResult).toBe(true);
+      applied.events?.onToolResult?.({ id: 't1', name: 'read', content: 'ok' });
+      await awaitRuntimeSkillInvocationPolicy(applied);
+      expect(hookCalls).toEqual([]);
+
+      // When hooks is true (or omitted), hooks run normally.
+      const fixtureEnabled = await optionsWithSkill({
+        sessionStart: 'echo START',
+        preToolUse: 'echo PRE',
+      });
+      fixtureEnabled.options.context!.skillExecution = { hooks: true };
+      await expect(applyRuntimeSkillInvocationPolicy(fixtureEnabled.options, 'hello')).rejects.toMatchObject({
+        code: 'skill_invocation_blocked',
+      });
+      expect(hookCalls).toEqual(['echo START']);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

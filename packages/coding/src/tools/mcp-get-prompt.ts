@@ -2,6 +2,7 @@ import { normalizeMcpCapabilityId } from '@kodax-ai/agent';
 import type { KodaXToolExecutionContext } from '../types.js';
 import { readOptionalString } from './internal.js';
 import { finalizeRetrievalResult } from './retrieval.js';
+import { assertMcpCapabilityAllowed } from './mcp-visibility.js';
 
 function stringifyValue(value: unknown): string | undefined {
   if (value === undefined || value === null) {
@@ -31,6 +32,7 @@ export async function toolMcpGetPrompt(
       throw new Error('id is required.');
     }
     const capabilityId = normalizeMcpCapabilityId(id);
+    assertMcpCapabilityAllowed(capabilityId, ctx);
 
     const args = input.args && typeof input.args === 'object' && !Array.isArray(input.args)
       ? input.args as Record<string, unknown>

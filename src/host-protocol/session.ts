@@ -160,14 +160,25 @@ export const TaskVerification = z.strictObject({
   }).optional(),
 });
 
+const PolicyName = z.string().regex(/\S/).max(256);
+
 /**
  * What the creator of a Session fixes for every Run of it, whoever submits the
  * Run. A Run can narrow each of these and widen none. A Session that fixes
  * nothing has the empty policy.
  */
-const SessionPolicy = z.strictObject({
+export const SessionPolicy = z.strictObject({
   /** The only tools a Run may use, by name. Absent leaves the Host's own limit. */
-  tools: z.array(z.string().regex(/\S/).max(256)).max(512).optional(),
+  tools: z.array(PolicyName).max(512).optional(),
+  /** The only MCP servers a Run may see or call. Absent leaves all configured servers visible; `[]` blocks all MCP servers. */
+  mcpServers: z.array(PolicyName).max(128).optional(),
+  /** The only Skills a Run may see or invoke (via the `skill` tool or `/skill:<name>`). Absent leaves all discovered Skills available; `[]` blocks all Skills. */
+  skills: z.array(PolicyName).max(256).optional(),
+  /** Controls Skill dynamic execution (`!`cmd`` blocks and frontmatter command hooks). Setting either to `false` cannot be widened by a child Run. */
+  skillExecution: z.strictObject({
+    dynamicContext: z.boolean().optional(),
+    hooks: z.boolean().optional(),
+  }).optional(),
   budget: RunBudget.optional(),
   /** Who the model is in this Session. */
   agentProfile: z.strictObject({

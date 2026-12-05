@@ -104,7 +104,19 @@ export const __checkpointTestables = {
 export async function ensureManagedSkillCatalog(
   options: KodaXOptions,
 ): Promise<KodaXOptions> {
-  if (options.context?.skillsPrompt !== undefined) return options;
+  const allowedSkills = options.context?.allowedSkills;
+  if (allowedSkills !== undefined && allowedSkills.length === 0) {
+    return options.context?.skillsPrompt === ''
+      ? options
+      : {
+          ...options,
+          context: {
+            ...options.context,
+            skillsPrompt: '',
+          },
+        };
+  }
+  if (options.context?.skillsPrompt !== undefined && allowedSkills === undefined) return options;
 
   const boundRegistry = options.context?.skillRegistry;
   const projectRoot = options.context?.gitRoot
@@ -130,7 +142,11 @@ export async function ensureManagedSkillCatalog(
     context: {
       ...options.context,
       skillRegistry: registry,
-      skillsPrompt: formatSkillsSystemPrompt(registry.list()),
+      skillsPrompt: formatSkillsSystemPrompt(
+        allowedSkills === undefined
+          ? registry.list()
+          : registry.list().filter((skill) => allowedSkills.includes(skill.name)),
+      ),
     },
   };
 }

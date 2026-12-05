@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { resetSkillRegistry, SkillRegistry } from '@kodax-ai/agent';
+import { ensureManagedSkillCatalog } from '../task-engine.js';
 import { toolSkill } from './skill.js';
 
 const DIR_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
@@ -523,5 +524,101 @@ describe('toolSkill (claudecode-parity skill invocation)', () => {
     expect(result).toContain('Linked skill body.');
     expect(result).toContain('references/ok.md:');
     expect(result).not.toContain('escape/secret.md');
+  });
+
+  it('enforces allowedSkills and skillExecution in toolSkill and ensureManagedSkillCatalog', async () => {
+    await writeSkillMd(
+      tempDir,
+      'policy-skills',
+      'alpha-skill',
+      'Alpha allowed skill',
+      'Alpha body: !`echo DYNAMIC_RAN`',
+      'alpha-skill',
+      'hooks:\n  SessionStart:\n    - command: "echo SHOULD_NOT_RUN"\n',
+    );
+    await writeSkillMd(
+      tempDir,
+      'policy-skills',
+      'beta-skill',
+      'Beta forbidden skill',
+      'Beta secret body',
+    );
+
+    const registry = new SkillRegistry(tempDir, {
+      projectPaths: [path.join(tempDir, 'policy-skills')],
+      userPaths: [],
+      pluginPaths: [],
+      builtinPath: path.join(tempDir, 'none'),
+    });
+    await registry.discover();
+
+    // Model-visible catalog projection filters strictly to allowedSkills.
+    const alphaCatalog = await ensureManagedSkillCatalog({
+      provider: 'mock',
+      context: { executionCwd: tempDir, skillRegistry: registry, allowedSkills: ['alpha-skill'] },
+    });
+    expect(alphaCatalog.context?.skillsPrompt).toContain('alpha-skill');
+    expect(alphaCatalog.context?.skillsPrompt).not.toContain('beta-skill');
+
+    const emptyCatalog = await ensureManagedSkillCatalog({
+      provider: 'mock',
+      context: {
+        executionCwd: tempDir,
+        skillRegistry: registry,
+        skillsPrompt: 'prepopulated prompt with alpha-skill',
+        allowedSkills: [],
+      },
+    });
+    expect(emptyCatalog.context?.skillsPrompt).toBe('');
+
+    // toolSkill hard-denies disallowed skills (both plain name and /skill:<name> form).
+    const deniedBeta = await toolSkill({ skill: 'beta-skill' }, {
+      backups: new Map(),
+      executionCwd: tempDir,
+      skillRegistry: registry,
+      allowedSkills: ['alpha-skill'],
+    });
+    expect(deniedBeta).toContain('[Tool Error] skill:');
+    expect(deniedBeta).toContain('beta-skill');
+    expect(deniedBeta).not.toContain('Beta secret body');
+
+    const deniedSlash = await toolSkill({ skill: '/skill:beta-skill' }, {
+      backups: new Map(),
+      executionCwd: tempDir,
+      skillRegistry: registry,
+      allowedSkills: ['alpha-skill'],
+    });
+    expect(deniedSlash).toContain('[Tool Error] skill:');
+    expect(deniedSlash).not.toContain('Beta secret body');
+
+    const deniedEmpty = await toolSkill({ skill: 'alpha-skill' }, {
+      backups: new Map(),
+      executionCwd: tempDir,
+      skillRegistry: registry,
+      allowedSkills: [],
+    });
+    expect(deniedEmpty).toContain('[Tool Error] skill:');
+    expect(deniedEmpty).not.toContain('Alpha body');
+
+    // skillExecution.dynamicContext: false disables !`cmd` even if skillDynamicContext.execute is supplied;
+    // skillExecution.hooks: false allows loading a skill with frontmatter hooks without activateModelSkill.
+    let dynamicCalled = false;
+    const allowedAlpha = await toolSkill({ skill: 'alpha-skill' }, {
+      backups: new Map(),
+      executionCwd: tempDir,
+      skillRegistry: registry,
+      allowedSkills: ['alpha-skill'],
+      skillDynamicContext: {
+        execute: async () => {
+          dynamicCalled = true;
+          return 'DYNAMIC_RAN';
+        },
+      },
+      skillExecution: { dynamicContext: false, hooks: false },
+    });
+    expect(allowedAlpha).not.toContain('[Tool Error]');
+    expect(allowedAlpha).toContain('Dynamic context disabled by host');
+    expect(allowedAlpha).not.toContain('DYNAMIC_RAN');
+    expect(dynamicCalled).toBe(false);
   });
 });

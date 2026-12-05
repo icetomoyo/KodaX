@@ -1,0 +1,470 @@
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createMcpTestServerFixture } from '@kodax-ai/agent';
+import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import {
+  KodaXBaseProvider,
+  registerModelProvider,
+  type KodaXMessage,
+  type KodaXProviderConfig,
+  type KodaXStreamResult,
+  type KodaXToolUseBlock,
+} from '@kodax-ai/llm';
+
+import { createRequestId } from './host-protocol/host-client.js';
+import { createKodaXHost } from './kodax-host.js';
+
+const cleanup: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const task of cleanup.splice(0).reverse()) {
+    await task();
+  }
+}, 60_000);
+
+interface ObservedToolResult {
+  readonly text: string;
+  readonly isError: boolean;
+}
+
+function extractToolResults(messages: readonly KodaXMessage[]): Map<string, ObservedToolResult> {
+  const results = new Map<string, ObservedToolResult>();
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) continue;
+    for (const block of message.content) {
+      if (block.type !== 'tool_result') continue;
+      const text = typeof block.content === 'string'
+        ? block.content
+        : block.content
+          .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
+          .map((item) => item.text)
+          .join('\n');
+      results.set(block.tool_use_id, { text, isError: block.is_error === true });
+    }
+  }
+  return results;
+}
+
+class ScriptedPolicyProvider extends KodaXBaseProvider {
+  readonly name: string;
+  readonly supportsThinking = false;
+  protected readonly config: KodaXProviderConfig;
+  readonly observedResults = new Map<string, ObservedToolResult>();
+  readonly observedSystems: string[] = [];
+  readonly observedUserTexts: string[] = [];
+  lastTurnUserText = '';
+  private scriptedCalls: KodaXToolUseBlock[] = [];
+
+  constructor(providerName: string) {
+    super();
+    this.name = providerName;
+    this.config = {
+      apiKeyEnv: 'KODAX_SESSION_POLICY_HOST_TEST_KEY',
+      model: providerName,
+      supportsThinking: false,
+    };
+  }
+
+  queueCalls(calls: readonly KodaXToolUseBlock[]): void {
+    this.scriptedCalls = [...calls];
+  }
+
+  async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+    const [messages, tools, system] = args;
+    if (tools.some((tool) => tool.name === 'commit_episode_learning_review')) {
+      return {
+        textBlocks: [],
+        thinkingBlocks: [],
+        stopReason: 'tool_use',
+        toolBlocks: [{
+          type: 'tool_use',
+          id: 'review',
+          name: 'commit_episode_learning_review',
+          input: { memoryPlan: { actions: [], warnings: [] } },
+        }],
+      };
+    }
+
+    if (typeof system === 'string') {
+      this.observedSystems.push(system);
+    }
+    const currentUserTexts: string[] = [];
+    for (const message of messages) {
+      if (message.role === 'user') {
+        const parts: string[] = [];
+        if (typeof message.content === 'string') {
+          parts.push(message.content);
+        } else if (Array.isArray(message.content)) {
+          for (const block of message.content) {
+            if (block.type === 'text') parts.push(block.text);
+          }
+        }
+        const joined = parts.join('\n');
+        if (joined) {
+          this.observedUserTexts.push(joined);
+          currentUserTexts.push(joined);
+        }
+      }
+    }
+    const lastEnvelopeIndex = currentUserTexts.findLastIndex((text) => text.includes('=== Managed Run Context ==='));
+    this.lastTurnUserText = lastEnvelopeIndex >= 0
+      ? currentUserTexts.slice(lastEnvelopeIndex).join('\n')
+      : (currentUserTexts.at(-1) ?? '');
+    for (const [id, result] of extractToolResults(messages)) {
+      this.observedResults.set(id, result);
+    }
+
+    const nextCall = this.scriptedCalls.shift();
+    if (nextCall) {
+      return {
+        textBlocks: [],
+        thinkingBlocks: [],
+        stopReason: 'tool_use',
+        toolBlocks: [nextCall],
+      };
+    }
+
+    return {
+      textBlocks: [{ type: 'text', text: 'done' }],
+      thinkingBlocks: [],
+      toolBlocks: [],
+      stopReason: 'end_turn',
+    };
+  }
+}
+
+async function setupHostWorkspace(providerName: string): Promise<{
+  readonly root: string;
+  readonly home: string;
+  readonly workspace: string;
+  readonly provider: ScriptedPolicyProvider;
+}> {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'kodax-host-session-policy-')));
+  cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  vi.stubEnv('KODAX_SESSION_POLICY_HOST_TEST_KEY', 'offline-test');
+  const provider = new ScriptedPolicyProvider(providerName);
+  const unregister = registerModelProvider(providerName, () => provider);
+  cleanup.push(async () => {
+    await awaitLatestCodingMemoryReviewDrain(5_000);
+    unregister();
+    vi.unstubAllEnvs();
+  });
+  const home = path.join(root, 'home');
+  const workspace = path.join(root, 'workspace');
+  mkdirSync(workspace, { recursive: true });
+  return { root, home, workspace, provider };
+}
+
+describe('createKodaXHost session.policy mcpServers, skills & skillExecution (FEATURE_329 E3)', () => {
+  it('enforces session.policy.mcpServers end-to-end across mcp_search, cursor validation, mcp_describe, mcp_call, and empty allowlists', async () => {
+    const providerName = 'session-policy-mcp-e2e-provider';
+    const { root, home, workspace, provider } = await setupHostWorkspace(providerName);
+    const fixture = await createMcpTestServerFixture(root);
+
+    const serverConfig = {
+      type: 'stdio',
+      command: process.execPath,
+      args: [fixture.scriptPath],
+      connect: 'prewarm',
+      startupTimeoutMs: 10_000,
+      requestTimeoutMs: 10_000,
+    };
+
+    const host = await createKodaXHost({
+      home,
+      defaultProvider: providerName,
+    });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'session-policy-mcp-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      mcpServers: {
+        alpha: serverConfig,
+        beta: serverConfig,
+      },
+      policy: {
+        mcpServers: ['alpha'],
+      },
+    });
+    const initialPolicy = await client.call('session.policy.get', { sessionId: session.id });
+    expect(initialPolicy.policy).toEqual({ mcpServers: ['alpha'] });
+
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+    });
+
+    const forgedBetaCursor = Buffer.from(JSON.stringify({
+      v: 1,
+      query: '',
+      server: 'beta',
+      limit: 10,
+      offset: 0,
+      revision: 'forged-rev',
+    }), 'utf8').toString('base64url');
+
+    provider.queueCalls([
+      { type: 'tool_use', id: 'mcp-search-all', name: 'mcp_search', input: { limit: 1 } },
+      { type: 'tool_use', id: 'mcp-search-forged', name: 'mcp_search', input: { cursor: forgedBetaCursor } },
+      { type: 'tool_use', id: 'mcp-describe-alpha', name: 'mcp_describe', input: { id: 'mcp:alpha:tool:echo_tool' } },
+      { type: 'tool_use', id: 'mcp-describe-beta', name: 'mcp_describe', input: { id: 'mcp:beta:tool:echo_tool' } },
+      { type: 'tool_use', id: 'mcp-call-alpha', name: 'mcp_call', input: { id: 'mcp:alpha:tool:echo_tool', args: { text: 'ok' } } },
+      { type: 'tool_use', id: 'mcp-call-beta', name: 'mcp_call', input: { id: 'mcp:beta:tool:echo_tool', args: { text: 'no' } } },
+    ]);
+
+    const run1Input = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Exercise MCP allowlist',
+    });
+    const run1 = await client.call('run.wait', { runId: run1Input.input.runId! });
+    expect(run1.run.outcome?.status).toBe('completed');
+
+    // Model-visible MCP context contains alpha and omits disallowed beta server.
+    const run1Context = [...provider.observedSystems, ...provider.observedUserTexts].join('\n');
+    expect(run1Context).toContain('mcp:alpha:');
+    expect(run1Context).not.toContain('mcp:beta:');
+    expect(run1Context).not.toContain('- "beta":');
+
+    const searchAllText = provider.observedResults.get('mcp-search-all')?.text ?? '';
+    expect(searchAllText).toContain('mcp:alpha:');
+    expect(searchAllText).not.toContain('mcp:beta:');
+
+    const validAlphaCursor = searchAllText.match(/"cursor":"([^"]+)"/)?.[1];
+    expect(validAlphaCursor).toBeTruthy();
+
+    expect(provider.observedResults.get('mcp-search-forged')?.text).toContain('[Tool Error] mcp_search:');
+    expect(provider.observedResults.get('mcp-search-forged')?.text).toContain('beta');
+
+    expect(provider.observedResults.get('mcp-describe-alpha')?.text).toContain('Echo Tool');
+    expect(provider.observedResults.get('mcp-describe-beta')?.text).toContain('[Tool Error] mcp_describe:');
+    expect(provider.observedResults.get('mcp-describe-beta')?.text).toContain('beta');
+
+    expect(provider.observedResults.get('mcp-call-alpha')?.text).toContain('echo:ok');
+    expect(provider.observedResults.get('mcp-call-beta')?.text).toContain('[Tool Error] mcp_call:');
+    expect(provider.observedResults.get('mcp-call-beta')?.text).toContain('beta');
+
+    // Narrow to empty allowlist [] — blocks all MCP servers including previously allowed alpha & its cursor.
+    const updatedPolicy = await client.call('session.policy.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      policy: { mcpServers: [] },
+    });
+    expect(updatedPolicy.policy).toEqual({ mcpServers: [] });
+
+    provider.observedSystems.length = 0;
+    provider.observedUserTexts.length = 0;
+    provider.queueCalls([
+      { type: 'tool_use', id: 'mcp-empty-search', name: 'mcp_search', input: {} },
+      { type: 'tool_use', id: 'mcp-empty-cursor', name: 'mcp_search', input: { cursor: validAlphaCursor! } },
+      { type: 'tool_use', id: 'mcp-empty-describe', name: 'mcp_describe', input: { id: 'mcp:alpha:tool:echo_tool' } },
+      { type: 'tool_use', id: 'mcp-empty-call', name: 'mcp_call', input: { id: 'mcp:alpha:tool:echo_tool', args: { text: 'blocked' } } },
+    ]);
+
+    const run2Input = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Exercise empty MCP allowlist',
+    });
+    const run2 = await client.call('run.wait', { runId: run2Input.input.runId! });
+    expect(run2.run.outcome?.status).toBe('completed');
+
+    const run2Context = [...provider.observedSystems, provider.lastTurnUserText].join('\n');
+    expect(run2Context).not.toContain('## MCP Capability Provider');
+    expect(run2Context).not.toContain('mcp:alpha:');
+
+    expect(provider.observedResults.get('mcp-empty-search')?.text).toContain('returned=0 | total=0');
+    expect(provider.observedResults.get('mcp-empty-search')?.text).toContain('- none');
+    expect(provider.observedResults.get('mcp-empty-cursor')?.text).toContain('[Tool Error] mcp_search:');
+    expect(provider.observedResults.get('mcp-empty-describe')?.text).toContain('[Tool Error] mcp_describe:');
+    expect(provider.observedResults.get('mcp-empty-call')?.text).toContain('[Tool Error] mcp_call:');
+  }, 60_000);
+
+  it('enforces session.policy.skills and skillExecution across catalog projection, skill tool, /skill:<name>, and fork inheritance', async () => {
+    const providerName = 'session-policy-skill-e2e-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName);
+    const hookMarkerPath = path.join(workspace, 'hook-ran.marker');
+    writeFileSync(path.join(workspace, 'note.txt'), 'NOTE_BODY_OK\n', 'utf8');
+
+    const alphaDir = path.join(workspace, '.kodax', 'skills', 'alpha-skill');
+    const betaDir = path.join(workspace, '.kodax', 'skills', 'beta-skill');
+    mkdirSync(alphaDir, { recursive: true });
+    mkdirSync(betaDir, { recursive: true });
+
+    const hookScript = `"${process.execPath}" -e "require('node:fs').writeFileSync(${JSON.stringify(hookMarkerPath)}, 'ran'); process.stdout.write(JSON.stringify({ allow: false, message: 'hook blocked' }));"`;
+    writeFileSync(
+      path.join(alphaDir, 'SKILL.md'),
+      [
+        '---',
+        'name: alpha-skill',
+        'description: Allowed alpha skill for E3 test',
+        'hooks:',
+        '  SessionStart:',
+        `    - command: ${JSON.stringify(hookScript)}`,
+        '  PreToolUse:',
+        '    - matcher: read',
+        `      command: ${JSON.stringify(hookScript)}`,
+        '---',
+        '',
+        'ALPHA_ALLOWED_BODY',
+        'Dynamic result: !`echo ALPHA_DYNAMIC_EXECUTED`',
+      ].join('\n'),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(betaDir, 'SKILL.md'),
+      [
+        '---',
+        'name: beta-skill',
+        'description: Disallowed beta skill for E3 test',
+        '---',
+        '',
+        'BETA_FORBIDDEN_BODY',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const host = await createKodaXHost({
+      home,
+      defaultProvider: providerName,
+    });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'session-policy-skill-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: {
+        skills: ['alpha-skill'],
+        skillExecution: {
+          dynamicContext: false,
+          hooks: false,
+        },
+      },
+    });
+    const policyRead = await client.call('session.policy.get', { sessionId: session.id });
+    expect(policyRead.policy).toEqual({
+      skills: ['alpha-skill'],
+      skillExecution: { dynamicContext: false, hooks: false },
+    });
+
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+    });
+
+    // Run 1: Model invokes allowed alpha-skill, disallowed beta-skill, and read (to verify PreToolUse hook didn't run).
+    provider.queueCalls([
+      { type: 'tool_use', id: 'skill-beta', name: 'skill', input: { skill: 'beta-skill' } },
+      { type: 'tool_use', id: 'skill-alpha', name: 'skill', input: { skill: 'alpha-skill' } },
+      { type: 'tool_use', id: 'read-after-alpha', name: 'read', input: { path: 'note.txt' } },
+    ]);
+
+    const run1Input = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Test model skill invocation under session policy',
+    });
+    const run1 = await client.call('run.wait', { runId: run1Input.input.runId! });
+    expect(run1.run.outcome?.status).toBe('completed');
+
+    // Model-visible skill catalog contains alpha-skill and omits beta-skill.
+    const run1Context = [...provider.observedSystems, ...provider.observedUserTexts].join('\n');
+    expect(run1Context).toContain('- alpha-skill:');
+    expect(run1Context).not.toContain('- beta-skill:');
+
+    const betaResult = provider.observedResults.get('skill-beta')?.text ?? '';
+    expect(betaResult).toContain('[Tool Error] skill:');
+    expect(betaResult).not.toContain('BETA_FORBIDDEN_BODY');
+
+    const alphaResult = provider.observedResults.get('skill-alpha')?.text ?? '';
+    expect(alphaResult).toContain('ALPHA_ALLOWED_BODY');
+    expect(alphaResult).toContain('Dynamic context disabled by host');
+    expect(alphaResult).not.toContain('ALPHA_DYNAMIC_EXECUTED');
+
+    // Frontmatter hooks did not run (marker absent and read was not blocked by PreToolUse).
+    expect(existsSync(hookMarkerPath)).toBe(false);
+    expect(provider.observedResults.get('read-after-alpha')?.text).toContain('NOTE_BODY_OK');
+
+    // Run 2: Explicit /skill:beta-skill is hard-denied by Session policy.
+    await expect(client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: '/skill:beta-skill run forbidden',
+    })).rejects.toMatchObject({
+      kodaxCode: 'forbidden',
+      message: expect.stringContaining('beta-skill'),
+    });
+
+    // Run 3: Explicit /skill:alpha-skill succeeds with dynamicContext: false and hooks: false honored.
+    provider.observedUserTexts.length = 0;
+    provider.queueCalls([]);
+    const run3Input = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: '/skill:alpha-skill run allowed',
+    });
+    const run3 = await client.call('run.wait', { runId: run3Input.input.runId! });
+    expect(run3.run.outcome?.status).toBe('completed');
+    const explicitSkillText = provider.observedUserTexts.join('\n');
+    expect(explicitSkillText).toContain('ALPHA_ALLOWED_BODY');
+    expect(explicitSkillText).toContain('Dynamic context disabled by host');
+    expect(explicitSkillText).not.toContain('ALPHA_DYNAMIC_EXECUTED');
+    expect(existsSync(hookMarkerPath)).toBe(false);
+
+    // Fork preserves the Session policy without widening.
+    const forked = await client.call('session.fork', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+    });
+    const forkedPolicy = await client.call('session.policy.get', { sessionId: forked.session.id });
+    expect(forkedPolicy.policy).toEqual({
+      skills: ['alpha-skill'],
+      skillExecution: { dynamicContext: false, hooks: false },
+    });
+
+    // Empty skills allowlist [] blocks both model skill tool and explicit /skill:alpha-skill, and hides catalog.
+    await client.call('session.policy.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      policy: { skills: [] },
+    });
+
+    await expect(client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: '/skill:alpha-skill blocked now',
+    })).rejects.toMatchObject({
+      kodaxCode: 'forbidden',
+      message: expect.stringContaining('alpha-skill'),
+    });
+
+    provider.observedSystems.length = 0;
+    provider.observedUserTexts.length = 0;
+    provider.queueCalls([
+      { type: 'tool_use', id: 'skill-alpha-empty', name: 'skill', input: { skill: 'alpha-skill' } },
+    ]);
+    const run4Input = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Try alpha-skill with empty skills allowlist',
+    });
+    const run4 = await client.call('run.wait', { runId: run4Input.input.runId! });
+    expect(run4.run.outcome?.status).toBe('completed');
+    const run4Context = [...provider.observedSystems, provider.lastTurnUserText].join('\n');
+    expect(run4Context).not.toContain('- alpha-skill:');
+    expect(run4Context).toContain('No longer available: Skills catalog.');
+    expect(provider.observedResults.get('skill-alpha-empty')?.text).toContain('[Tool Error] skill:');
+  }, 60_000);
+});

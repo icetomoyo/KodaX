@@ -996,6 +996,13 @@ export interface ClientViewItem {
   };
 }
 
+export interface ClientSessionSkillExecutionPolicy {
+  /** When `false`, Skill `!`cmd`` dynamic-context commands are disabled. */
+  readonly dynamicContext?: boolean;
+  /** When `false`, Skill frontmatter command hooks are disabled. */
+  readonly hooks?: boolean;
+}
+
 /**
  * What the creator of a Session fixes for every Run of it, whoever submits the
  * Run. A Run can narrow each of these and widen none.
@@ -1003,6 +1010,12 @@ export interface ClientViewItem {
 export interface ClientSessionPolicy {
   /** The only tools a Run may use, by name. Absent leaves the Host's own limit. */
   readonly tools?: readonly string[];
+  /** The only MCP servers a Run may see or call. Absent leaves all configured servers visible; `[]` blocks all MCP servers. */
+  readonly mcpServers?: readonly string[];
+  /** The only Skills a Run may see or invoke. Absent leaves all discovered Skills available; `[]` blocks all Skills. */
+  readonly skills?: readonly string[];
+  /** Controls Skill dynamic execution (`!`cmd`` blocks and frontmatter command hooks). `false` cannot be widened. */
+  readonly skillExecution?: ClientSessionSkillExecutionPolicy;
   readonly budget?: {
     /** The most model turns one Run may take. */
     readonly maxIter?: number;

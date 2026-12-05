@@ -7,8 +7,14 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { assertKodaXPromptSpec, resolveWorkMode } from '@kodax-ai/coding';
 import type {
-  ClientRunOptions, ClientSessionLeases, ClientSessionPolicy, KodaXAgentProfile, KodaXPromptSpec,
+  ClientRunOptions,
+  ClientSessionLeases,
+  ClientSessionPolicy,
+  ClientSessionSkillExecutionPolicy,
+  KodaXAgentProfile,
+  KodaXPromptSpec,
 } from '@kodax-ai/coding/client-contract';
+import type { KodaXSkillExecutionPolicy } from '@kodax-ai/coding';
 
 import { createExecutionToolPolicy, intersectExecutionToolCeilings } from './execution-profile.js';
 import type { RuntimeKodaXOptions } from './sdk-runtime.js';
@@ -16,6 +22,10 @@ import type { RuntimeKodaXOptions } from './sdk-runtime.js';
 const PROFILE_FIELDS = ['surface', 'id', 'version', 'name', 'instructions'] as const;
 const BUDGET_FIELDS = ['maxIter', 'maxDurationMs'] as const;
 const LEASE_FIELDS = ['credential', 'hostTools', 'holder'] as const;
+const SKILL_EXECUTION_FIELDS = ['dynamicContext', 'hooks'] as const;
+const LONGEST_POLICY_NAME = 256;
+const MAX_MCP_SERVERS = 128;
+const MAX_SKILLS = 256;
 /** As long as a Skill name may be, and as the Host checks it when it loads the Skill. */
 const LONGEST_SKILL_NAME = 128;
 /** The longest wait a timer of the platform holds. */
@@ -42,6 +52,30 @@ function parseTools(value: unknown): readonly string[] {
     throw invalid('tools must be a list of tool names');
   }
   return [...new Set(value)];
+}
+
+function parseNameAllowlist(value: unknown, field: string, maxItems: number): readonly string[] {
+  if (!Array.isArray(value)) throw invalid(`${field} must be a list of names`);
+  if (value.length > maxItems) throw invalid(`${field} must have at most ${maxItems} entries`);
+  for (const name of value) {
+    if (typeof name !== 'string' || name.trim().length === 0 || name.length > LONGEST_POLICY_NAME) {
+      throw invalid(`${field} entries must be non-empty names of at most ${LONGEST_POLICY_NAME} characters`);
+    }
+  }
+  return [...new Set(value)];
+}
+
+function parseSkillExecution(value: unknown): ClientSessionSkillExecutionPolicy | undefined {
+  if (!isRecord(value)) throw invalid('skillExecution must be an object');
+  assertKnownFields(value, SKILL_EXECUTION_FIELDS, 'skillExecution.');
+  const execution: { -readonly [Field in typeof SKILL_EXECUTION_FIELDS[number]]?: boolean } = {};
+  for (const name of SKILL_EXECUTION_FIELDS) {
+    const flag = value[name];
+    if (flag === undefined) continue;
+    if (typeof flag !== 'boolean') throw invalid(`skillExecution.${name} must be a boolean`);
+    execution[name] = flag;
+  }
+  return Object.keys(execution).length > 0 ? execution : undefined;
 }
 
 function parseBudget(value: unknown, what?: string): NonNullable<ClientSessionPolicy['budget']> | undefined {
@@ -172,8 +206,13 @@ function parseVerification(value: unknown): NonNullable<ClientSessionPolicy['ver
 export function parseSessionPolicy(value: unknown): ClientSessionPolicy | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) throw invalid('must be an object');
-  assertKnownFields(value, ['tools', 'budget', 'agentProfile', 'prompt', 'interactions', 'leases', 'defaultSkill', 'verification'], '');
+  assertKnownFields(
+    value,
+    ['tools', 'mcpServers', 'skills', 'skillExecution', 'budget', 'agentProfile', 'prompt', 'interactions', 'leases', 'defaultSkill', 'verification'],
+    '',
+  );
   const budget = value.budget === undefined ? undefined : parseBudget(value.budget);
+  const skillExecution = value.skillExecution === undefined ? undefined : parseSkillExecution(value.skillExecution);
   if (value.prompt !== undefined) assertKodaXPromptSpec(value.prompt);
   const leases = value.leases === undefined ? undefined : parseLeases(value.leases);
   const { interactions } = value;
@@ -182,6 +221,9 @@ export function parseSessionPolicy(value: unknown): ClientSessionPolicy | undefi
   }
   const policy: ClientSessionPolicy = {
     ...(value.tools === undefined ? {} : { tools: parseTools(value.tools) }),
+    ...(value.mcpServers === undefined ? {} : { mcpServers: parseNameAllowlist(value.mcpServers, 'mcpServers', MAX_MCP_SERVERS) }),
+    ...(value.skills === undefined ? {} : { skills: parseNameAllowlist(value.skills, 'skills', MAX_SKILLS) }),
+    ...(skillExecution === undefined ? {} : { skillExecution }),
     ...(budget === undefined ? {} : { budget }),
     ...(value.agentProfile === undefined ? {} : { agentProfile: parseAgentProfile(value.agentProfile) }),
     ...(value.prompt === undefined ? {} : { prompt: structuredClone(value.prompt) }),
@@ -232,6 +274,36 @@ function lower(limit: number | undefined, own: number | undefined): number | und
   return limit === undefined ? own : Math.min(limit, own ?? limit);
 }
 
+function intersectAllowlists(
+  existing: readonly string[] | undefined,
+  incoming: readonly string[] | undefined,
+): readonly string[] | undefined {
+  if (existing === undefined && incoming === undefined) return undefined;
+  if (existing === undefined) return [...new Set(incoming!)];
+  if (incoming === undefined) return [...new Set(existing)];
+  const allowed = new Set(incoming);
+  return [...new Set(existing.filter((name) => allowed.has(name)))];
+}
+
+function narrowFlag(existing: boolean | undefined, incoming: boolean | undefined): boolean | undefined {
+  if (existing === false || incoming === false) return false;
+  return existing ?? incoming;
+}
+
+function narrowSkillExecution(
+  existing: KodaXSkillExecutionPolicy | undefined,
+  incoming: ClientSessionSkillExecutionPolicy | undefined,
+): KodaXSkillExecutionPolicy | undefined {
+  if (existing === undefined && incoming === undefined) return undefined;
+  const dynamicContext = narrowFlag(existing?.dynamicContext, incoming?.dynamicContext);
+  const hooks = narrowFlag(existing?.hooks, incoming?.hooks);
+  if (dynamicContext === undefined && hooks === undefined) return undefined;
+  return {
+    ...(dynamicContext === undefined ? {} : { dynamicContext }),
+    ...(hooks === undefined ? {} : { hooks }),
+  };
+}
+
 /**
  * What a Run that is continued takes from the policy its Session has now: the
  * limits, which can only get lower. It goes on as the persona it started as,
@@ -242,6 +314,9 @@ export function sessionPolicyLimits(policy: ClientSessionPolicy | undefined): Cl
   if (policy === undefined) return undefined;
   return {
     ...(policy.tools === undefined ? {} : { tools: policy.tools }),
+    ...(policy.mcpServers === undefined ? {} : { mcpServers: policy.mcpServers }),
+    ...(policy.skills === undefined ? {} : { skills: policy.skills }),
+    ...(policy.skillExecution === undefined ? {} : { skillExecution: { ...policy.skillExecution } }),
     ...(policy.budget === undefined ? {} : { budget: policy.budget }),
     ...(policy.interactions === undefined ? {} : { interactions: policy.interactions }),
   };
@@ -252,6 +327,16 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
   if (policy === undefined) return options;
   const ceiling = policy.tools === undefined ? undefined : { tools: [...policy.tools] };
   const executionToolCeiling = intersectExecutionToolCeilings(options.executionToolCeiling, ceiling);
+  const allowedMcpServers = intersectAllowlists(options.context?.allowedMcpServers, policy.mcpServers);
+  const allowedSkills = intersectAllowlists(options.context?.allowedSkills, policy.skills);
+  const existingSkillExecution: KodaXSkillExecutionPolicy | undefined =
+    options.context?.skillExecution !== undefined || options.skillDynamicContext?.disable === true
+      ? {
+          ...options.context?.skillExecution,
+          ...(options.skillDynamicContext?.disable === true ? { dynamicContext: false } : {}),
+        }
+      : undefined;
+  const skillExecution = narrowSkillExecution(existingSkillExecution, policy.skillExecution);
   const maxIter = lower(policy.budget?.maxIter, options.maxIter);
   const maxDurationMs = lower(policy.budget?.maxDurationMs, options.maxDurationMs);
   // The engine reads a persona or a tool limit as a request for the coding mode.
@@ -264,8 +349,12 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
     ...(maxDurationMs === undefined ? {} : { maxDurationMs }),
     ...(policy.interactions === 'reject' ? { interactions: 'reject' as const } : {}),
     ...(executionToolCeiling === undefined ? {} : { executionToolCeiling }),
+    ...(skillExecution?.dynamicContext === false ? { skillDynamicContext: { disable: true } } : {}),
     context: {
       ...options.context,
+      ...(allowedMcpServers === undefined ? {} : { allowedMcpServers }),
+      ...(allowedSkills === undefined ? {} : { allowedSkills }),
+      ...(skillExecution === undefined ? {} : { skillExecution }),
       ...(policy.agentProfile === undefined ? {} : { agentProfile: structuredClone(policy.agentProfile) }),
       ...(policy.prompt === undefined ? {} : { prompt: joinPrompts(policy.prompt, options.context?.prompt) }),
       ...(policy.verification === undefined ? {} : { taskVerification: structuredClone(policy.verification) }),

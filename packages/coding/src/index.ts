@@ -231,6 +231,7 @@ export type {
   KodaXCompactionOverride,
   KodaXSelfManualConfig,
   KodaXSkillDynamicContextPolicy,
+  KodaXSkillExecutionPolicy,
   KodaXResult,
   KodaXWrittenFile,
   KodaXExecutionFailure,

@@ -63,6 +63,11 @@ export async function toolSkill(
   // Strip a leading slash if present — users sometimes type `/commit`
   // out of slash-command muscle memory. Stay forgiving.
   const skillName = normalizeSkillToolName(rawSkill);
+  if (ctx.allowedSkills !== undefined && !ctx.allowedSkills.includes(skillName)) {
+    const displayName = skillName.length <= 128 ? skillName
+      : `${skillName.slice(0, 127).replace(/[\uD800-\uDBFF]$/, '')}…`;
+    return `[Tool Error] skill: Skill ${JSON.stringify(displayName)} is not allowed by the current Session policy.`;
+  }
 
   const args = typeof input.args === 'string' ? input.args : '';
   const cwd = ctx.executionCwd ?? process.cwd();
@@ -89,10 +94,13 @@ export async function toolSkill(
     if (fullSkill.context === 'fork') {
       return `[Tool Error] skill ${skillName}: context: fork requires explicit invocation so the Host can create its execution boundary.`;
     }
-    if (!ctx.activateModelSkill && (fullSkill.hooks || fullSkill.model || fullSkill.agent)) {
+    const hasActiveHooks = ctx.skillExecution?.hooks !== false && Boolean(fullSkill.hooks);
+    if (!ctx.activateModelSkill && (hasActiveHooks || fullSkill.model || fullSkill.agent)) {
       return `[Tool Error] skill ${skillName}: runtime Skill activation is unavailable.`;
     }
     const activation = await ctx.activateModelSkill?.(fullSkill, args, registry);
+    const dynamicContextDisabled = ctx.skillDynamicContext?.disable === true
+      || ctx.skillExecution?.dynamicContext === false;
     const expanded = await expandSkillForLLM(fullSkill, args, {
       workingDirectory: cwd,
       projectRoot,
@@ -100,8 +108,8 @@ export async function toolSkill(
       // dynamic-context must go through the host's permission policy, not the
       // built-in execSync fallback. Absent policy ⇒ resolver's Tier-3 default
       // (unchanged for the trusted standalone CLI).
-      executeDynamicContext: ctx.skillDynamicContext?.execute,
-      disableDynamicContext: ctx.skillDynamicContext?.disable,
+      executeDynamicContext: dynamicContextDisabled ? undefined : ctx.skillDynamicContext?.execute,
+      disableDynamicContext: dynamicContextDisabled,
     });
 
     return [expanded.content, activation?.additionalContext].filter(Boolean).join('\n\n');

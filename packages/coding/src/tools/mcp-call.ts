@@ -5,7 +5,7 @@ import { readOptionalString } from './internal.js';
 import { renderRetrievalResult } from './retrieval.js';
 import { renderCapabilityToolResult } from './capability-result.js';
 import type { ToolResult } from './types.js';
-import { isMcpCapabilityVisible } from './mcp-visibility.js';
+import { assertMcpCapabilityAllowed, extractMcpServerId, isMcpServerAllowed } from './mcp-visibility.js';
 
 function omitRepeatedMetadata(
   metadata: Record<string, unknown> | undefined,
@@ -23,12 +23,20 @@ function omitRepeatedMetadata(
 export async function isReadOnlyMcpCall(
   input: Record<string, unknown>,
   runtime: Pick<CapabilityRuntimeContract, 'describeCapability'> | undefined,
+  allowedMcpServers?: readonly string[],
 ): Promise<boolean> {
   const id = readOptionalString(input, 'id');
   if (!id || !runtime) return false;
+  const capabilityId = normalizeMcpCapabilityId(id);
+  if (allowedMcpServers !== undefined && !capabilityId.startsWith('host:')) {
+    const serverId = extractMcpServerId(capabilityId);
+    if (serverId === undefined || !isMcpServerAllowed(serverId, allowedMcpServers)) {
+      return false;
+    }
+  }
   let descriptor: unknown;
   try {
-    descriptor = await runtime.describeCapability('mcp', normalizeMcpCapabilityId(id));
+    descriptor = await runtime.describeCapability('mcp', capabilityId);
   } catch {
     // Fail closed: an unknown target keeps the mutating gate, and the call
     // itself reports the real lookup error to the model.
@@ -54,7 +62,7 @@ export async function toolMcpCall(
       throw new Error('id is required.');
     }
     const capabilityId = normalizeMcpCapabilityId(id);
-    if (!isMcpCapabilityVisible(capabilityId, ctx)) throw new Error('Tool is not active in the current execution scope.');
+    assertMcpCapabilityAllowed(capabilityId, ctx);
 
     const args = input.args && typeof input.args === 'object' && !Array.isArray(input.args)
       ? input.args as Record<string, unknown>

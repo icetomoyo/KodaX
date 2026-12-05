@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { resolveWorkMode } from '@kodax-ai/coding';
 
 import { executionToolPolicyCeiling } from './execution-profile.js';
-import { TaskVerification } from './host-protocol/session.js';
+import { SessionPolicy, TaskVerification } from './host-protocol/session.js';
 import type { RuntimeKodaXOptions } from './sdk-runtime.js';
 import { applySessionPolicy, parseRunOptions, parseSessionPolicy, sessionPolicyLimits } from './session-policy.js';
 
@@ -12,6 +12,9 @@ describe('reading a Session policy', () => {
   it('keeps what it enforces and reads an empty policy as none', () => {
     const policy = {
       tools: ['read', 'grep', 'read'],
+      mcpServers: ['github', 'linear', 'github'],
+      skills: ['review', 'deploy', 'review'],
+      skillExecution: { dynamicContext: false, hooks: false },
       budget: { maxIter: 12, maxDurationMs: 60_000 },
       agentProfile: { name: 'Clerk', instructions: 'You are the release clerk.' },
       prompt: { kodaxGuidance: 'omit', context: [{ key: 'tone', kind: 'rule', text: 'Answer in one sentence.' }] },
@@ -24,9 +27,19 @@ describe('reading a Session policy', () => {
         runtime: { startupCommand: 'npm run dev', baseUrl: 'http://localhost:3000' },
       },
     };
-    expect(parseSessionPolicy(policy)).toEqual({ ...policy, tools: ['read', 'grep'] });
+    expect(parseSessionPolicy(policy)).toEqual({
+      ...policy,
+      tools: ['read', 'grep'],
+      mcpServers: ['github', 'linear'],
+      skills: ['review', 'deploy'],
+    });
     expect(parseSessionPolicy({ interactions: 'wait' })).toEqual({ interactions: 'wait' });
     expect(parseSessionPolicy({ tools: [] })).toEqual({ tools: [] });
+    expect(parseSessionPolicy({ mcpServers: [] })).toEqual({ mcpServers: [] });
+    expect(parseSessionPolicy({ skills: [] })).toEqual({ skills: [] });
+    expect(parseSessionPolicy({ skillExecution: { dynamicContext: true } })).toEqual({ skillExecution: { dynamicContext: true } });
+    expect(parseSessionPolicy({ skillExecution: { hooks: false } })).toEqual({ skillExecution: { hooks: false } });
+    expect(parseSessionPolicy({ skillExecution: {} })).toBeUndefined();
     expect(parseSessionPolicy(undefined)).toBeUndefined();
     expect(parseSessionPolicy({})).toBeUndefined();
     expect(parseSessionPolicy({ budget: {} })).toBeUndefined();
@@ -37,6 +50,18 @@ describe('reading a Session policy', () => {
     ['a field it does not know', { leases: [] }],
     ['a tool without a name', { tools: ['read', ' '] }],
     ['tools that are not a list', { tools: 'read' }],
+    ['mcpServers that are not a list', { mcpServers: 'github' }],
+    ['an MCP server without a name', { mcpServers: ['github', ' '] }],
+    ['more than 128 MCP servers', { mcpServers: Array.from({ length: 129 }, (_, i) => `s${i}`) }],
+    ['an MCP server name past 256 characters', { mcpServers: ['x'.repeat(257)] }],
+    ['skills that are not a list', { skills: 'review' }],
+    ['a skill without a name', { skills: ['review', ''] }],
+    ['more than 256 skills', { skills: Array.from({ length: 257 }, (_, i) => `sk${i}`) }],
+    ['a skill name past 256 characters', { skills: ['x'.repeat(257)] }],
+    ['skillExecution that is not an object', { skillExecution: false }],
+    ['a skillExecution field it does not know', { skillExecution: { dynamicContext: false, scripts: false } }],
+    ['a non-boolean skillExecution.dynamicContext', { skillExecution: { dynamicContext: 'no' } }],
+    ['a non-boolean skillExecution.hooks', { skillExecution: { hooks: 0 } }],
     ['a token budget, which no Run enforces yet', { budget: { tokenBudget: 1000 } }],
     ['an iteration limit below one', { budget: { maxIter: 0 } }],
     ['an iteration limit that is not a whole number', { budget: { maxIter: 1.5 } }],
@@ -255,5 +280,82 @@ describe('binding a Run to its Session policy', () => {
     expect(() => applySessionPolicy(
       { context: { prompt: { context: [{ key: 'tone', kind: 'rule', text: 'Answer at length.' }] } } }, policy,
     )).toThrow(expect.objectContaining({ code: 'invalid_params' }));
+  });
+
+  it('agrees with the protocol SessionPolicy schema on mcpServers, skills, and skillExecution', () => {
+    expect(SessionPolicy.safeParse({
+      mcpServers: ['github', 'linear'],
+      skills: ['review'],
+      skillExecution: { dynamicContext: false, hooks: false },
+    }).success).toBe(true);
+    expect(SessionPolicy.safeParse({ mcpServers: [], skills: [] }).success).toBe(true);
+    expect(SessionPolicy.safeParse({ mcpServers: Array.from({ length: 129 }, (_, i) => `s${i}`) }).success).toBe(false);
+    expect(SessionPolicy.safeParse({ skills: Array.from({ length: 257 }, (_, i) => `k${i}`) }).success).toBe(false);
+    expect(SessionPolicy.safeParse({ skillExecution: { unknownFlag: false } }).success).toBe(false);
+  });
+
+  it('narrows mcpServers and skills strictly by intersection and preserves empty allowlists', () => {
+    const first = applySessionPolicy({}, { mcpServers: ['github', 'linear'], skills: ['review', 'deploy'] });
+    expect(first.context?.allowedMcpServers).toEqual(['github', 'linear']);
+    expect(first.context?.allowedSkills).toEqual(['review', 'deploy']);
+
+    // Child/outer narrowing intersects; cannot widen to include 'slack' or 'triage'.
+    const narrowed = applySessionPolicy(first, { mcpServers: ['linear', 'slack'], skills: ['deploy', 'triage'] });
+    expect(narrowed.context?.allowedMcpServers).toEqual(['linear']);
+    expect(narrowed.context?.allowedSkills).toEqual(['deploy']);
+
+    // Omitting the field keeps the existing allowlist.
+    const unchanged = applySessionPolicy(narrowed, { budget: { maxIter: 5 } });
+    expect(unchanged.context?.allowedMcpServers).toEqual(['linear']);
+    expect(unchanged.context?.allowedSkills).toEqual(['deploy']);
+
+    // Empty allowlist blocks everything and cannot be widened back.
+    const blocked = applySessionPolicy(narrowed, { mcpServers: [], skills: [] });
+    expect(blocked.context?.allowedMcpServers).toEqual([]);
+    expect(blocked.context?.allowedSkills).toEqual([]);
+    const cannotWiden = applySessionPolicy(blocked, { mcpServers: ['linear'], skills: ['deploy'] });
+    expect(cannotWiden.context?.allowedMcpServers).toEqual([]);
+    expect(cannotWiden.context?.allowedSkills).toEqual([]);
+  });
+
+  it('narrows skillExecution flags so false always wins and wires dynamicContext: false into skillDynamicContext', () => {
+    const disabled = applySessionPolicy({}, { skillExecution: { dynamicContext: false, hooks: false } });
+    expect(disabled.context?.skillExecution).toEqual({ dynamicContext: false, hooks: false });
+    expect(disabled.skillDynamicContext).toEqual({ disable: true });
+
+    // A later layer setting true or omitting cannot widen false back to true.
+    const attemptedWiden = applySessionPolicy(disabled, { skillExecution: { dynamicContext: true, hooks: true } });
+    expect(attemptedWiden.context?.skillExecution).toEqual({ dynamicContext: false, hooks: false });
+    expect(attemptedWiden.skillDynamicContext).toEqual({ disable: true });
+
+    // Existing skillDynamicContext.disable: true cannot be widened by skillExecution.dynamicContext: true.
+    const preDisabled = applySessionPolicy(
+      { skillDynamicContext: { disable: true } },
+      { skillExecution: { dynamicContext: true, hooks: false } },
+    );
+    expect(preDisabled.context?.skillExecution).toEqual({ dynamicContext: false, hooks: false });
+    expect(preDisabled.skillDynamicContext).toEqual({ disable: true });
+
+    // Setting dynamicContext: true alone does not disable skillDynamicContext.
+    const enabled = applySessionPolicy({}, { skillExecution: { dynamicContext: true, hooks: true } });
+    expect(enabled.context?.skillExecution).toEqual({ dynamicContext: true, hooks: true });
+    expect(enabled.skillDynamicContext).toBeUndefined();
+  });
+
+  it('includes mcpServers, skills, and skillExecution in sessionPolicyLimits for continued runs', () => {
+    expect(sessionPolicyLimits({
+      tools: ['read'],
+      mcpServers: ['github'],
+      skills: ['review'],
+      skillExecution: { dynamicContext: false, hooks: false },
+      budget: { maxIter: 4 },
+      verification: { summary: 'keep original' },
+    })).toEqual({
+      tools: ['read'],
+      mcpServers: ['github'],
+      skills: ['review'],
+      skillExecution: { dynamicContext: false, hooks: false },
+      budget: { maxIter: 4 },
+    });
   });
 });

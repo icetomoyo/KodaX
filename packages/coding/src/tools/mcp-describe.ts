@@ -2,7 +2,7 @@ import { normalizeMcpCapabilityId } from '@kodax-ai/agent';
 import type { KodaXToolExecutionContext } from '../types.js';
 import { readOptionalString } from './internal.js';
 import { finalizeRetrievalResult } from './retrieval.js';
-import { isMcpCapabilityVisible } from './mcp-visibility.js';
+import { assertMcpCapabilityAllowed } from './mcp-visibility.js';
 
 function formatValue(label: string, value: unknown): string | undefined {
   if (value === undefined || value === null || value === '') {
@@ -58,7 +58,7 @@ async function describeOne(id: string, ctx: KodaXToolExecutionContext): Promise<
       throw new Error('mcp_describe requires an active extension runtime.');
     }
     const capabilityId = normalizeMcpCapabilityId(id);
-    if (!isMcpCapabilityVisible(capabilityId, ctx)) throw new Error('Tool is not active in the current execution scope.');
+    assertMcpCapabilityAllowed(capabilityId, ctx);
 
     const descriptor = await ctx.extensionRuntime.describeCapability('mcp', capabilityId) as Record<string, unknown> | undefined;
     if (!descriptor) {

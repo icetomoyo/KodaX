@@ -176,6 +176,9 @@ export function buildToolExecutionContext(
     // so the LLM-triggered `skill` tool routes `!`cmd`` through the host broker
     // (or refuses) instead of the built-in execSync fallback.
     skillDynamicContext: options.skillDynamicContext,
+    allowedMcpServers: options.context?.allowedMcpServers,
+    allowedSkills: options.context?.allowedSkills,
+    skillExecution: options.context?.skillExecution,
     skillRegistry: options.context?.skillRegistry,
     activateModelSkill: options.context?.activateModelSkill,
     skillScriptRunner: options.context?.skillScriptRunner,

@@ -5632,12 +5632,22 @@ async function createKodaXRuntimeInternal(
       ensureOpen();
       if (input.sessionId === undefined) return { workingDirectory: input.projectRoot, disableDynamicContext: true };
       const session = await sessionAdmission.loadExecutable(input.sessionId);
+      const sessionPolicy = parseSessionPolicy(session.runtimeInfo?.policy);
+      if (sessionPolicy?.skills !== undefined && !sessionPolicy.skills.includes(input.name)) {
+        throw Object.assign(
+          new Error(`Skill "${input.name}" is not allowed by the current Session policy.`),
+          { code: 'permission_denied' as const },
+        );
+      }
       const settings = (await settingsOwner.read(input.sessionId)).value;
       const workspace = resolveSessionPreparationRoot(session, settings);
       if (!sameHostPath(fs.realpathSync.native(workspace), fs.realpathSync.native(input.projectRoot))) {
         throw Object.assign(new Error('Skill project must match the Session workspace.'), { code: 'session_not_admitted' });
       }
       const cwd = settings.executionCwd ?? session.runtimeInfo?.executionCwd ?? workspace;
+      if (sessionPolicy?.skillExecution?.dynamicContext === false) {
+        return { workingDirectory: cwd, projectRoot: workspace, sessionId: input.sessionId, disableDynamicContext: true };
+      }
       const { readOnlyRoots: skillReadOnlyRoots } = usableSessionRoots(settings, workspace);
       const shellSandbox = createAsrtShellSandbox({
         workspaceRoot: workspace,
@@ -14007,8 +14017,8 @@ async function createRuntimeRunService(deps: {
       return undefined;
     }
     const references = [
-      ...parseInlineSkillReferences(text),
-      ...parseBareInlineSlashReferences(text),
+      ...parseInlineSkillReferences(text).map((reference) => ({ ...reference, explicitSkillSyntax: true as const })),
+      ...parseBareInlineSlashReferences(text).map((reference) => ({ ...reference, explicitSkillSyntax: false as const })),
     ].sort((left, right) => left.start - right.start);
     if (legacyExplicit) {
       const names = [...new Set(references.map(reference => reference.name))];
@@ -14017,14 +14027,30 @@ async function createRuntimeRunService(deps: {
     }
     if (references.length === 0 && defaultSkill === undefined && expectedSkill === undefined) return undefined;
     const session = await deps.sessionAdmission.loadRequired(sessionId);
+    const sessionPolicy = parseSessionPolicy(session.runtimeInfo?.policy);
+    const allowedSkills = sessionPolicy?.skills;
     const settings = (await deps.settingsOwner.read(sessionId)).value;
     const projectRoot = resolveSessionPreparationRoot(session, settings);
     // Registry reads only: unknown slash tokens never manufacture a Skill
     // boundary, and queued input cannot execute hooks or dynamic commands.
     const known = [];
     for (const reference of references) {
+      if (reference.explicitSkillSyntax && allowedSkills !== undefined && !allowedSkills.includes(reference.name)) {
+        throw Object.assign(
+          new Error(`Skill "${reference.name}" is not allowed by the current Session policy.`),
+          { code: 'permission_denied' as const },
+        );
+      }
       const skill = await loadRuntimeSkill(projectRoot, reference.name, deps.defaultConfigHome);
-      if (skill) known.push({ skill, argumentsText: text.slice(reference.end).trim() });
+      if (skill) {
+        if (allowedSkills !== undefined && !allowedSkills.includes(skill.name)) {
+          throw Object.assign(
+            new Error(`Skill "${skill.name}" is not allowed by the current Session policy.`),
+            { code: 'permission_denied' as const },
+          );
+        }
+        known.push({ skill, argumentsText: text.slice(reference.end).trim() });
+      }
     }
     if (expectedSkill !== undefined && !known.some(item => item.skill.name === expectedSkill)) {
       throw Object.assign(new Error(`Queued Skill is no longer available: ${expectedSkill}`), { code: 'default_skill_unavailable' });
@@ -14033,6 +14059,12 @@ async function createRuntimeRunService(deps: {
       const name = defaultSkill.name;
       if (typeof name !== 'string' || !name.trim() || name.length > 128 || /[\x00-\x1f]/.test(name)) {
         throw Object.assign(new Error('Invalid default Skill reference.'), { code: 'invalid_params' });
+      }
+      if (allowedSkills !== undefined && !allowedSkills.includes(name)) {
+        throw Object.assign(
+          new Error(`Default Skill "${name}" is not allowed by the current Session policy.`),
+          { code: 'permission_denied' as const },
+        );
       }
       const skill = await loadRuntimeSkill(projectRoot, name, deps.defaultConfigHome);
       if (!skill) throw Object.assign(new Error(`Default Skill is unavailable: ${name}`), { code: 'default_skill_unavailable' });
@@ -14067,12 +14099,14 @@ async function createRuntimeRunService(deps: {
       skillInvocation: prepared.invocation.skillInvocation,
       async prepare(options, signal) {
         signal.throwIfAborted();
+        const dynamicContextDisabled = options.skillDynamicContext?.disable === true
+          || options.context?.skillExecution?.dynamicContext === false
+          || options.skillDynamicContext?.execute === undefined;
         const expanded = await expandRuntimeSkill(skill, preparationInput, {
           workingDirectory: options.context?.executionCwd ?? projectRoot,
           projectRoot, sessionId,
-          disableDynamicContext: options.skillDynamicContext?.disable === true
-            || options.skillDynamicContext?.execute === undefined,
-          executeDynamicContext: options.skillDynamicContext?.execute,
+          disableDynamicContext: dynamicContextDisabled,
+          executeDynamicContext: dynamicContextDisabled ? undefined : options.skillDynamicContext?.execute,
         });
         signal.throwIfAborted();
         Object.assign(options.context!.skillInvocation!, expanded.invocation.skillInvocation);
@@ -24003,7 +24037,13 @@ function wrapKodaXEvents(input: {
       // wherever mcp_call is not otherwise auto-allowed.
       const policyFacts: RuntimePermissionPolicyFacts = tool === "mcp_call"
         && (permissionMode === "plan" || permissionMode === "accept-edits")
-        ? { mcpReadOnly: await isReadOnlyMcpCall(toolInput, record.start?.options.extensionRuntime) }
+        ? {
+            mcpReadOnly: await isReadOnlyMcpCall(
+              toolInput,
+              record.start?.options.extensionRuntime,
+              record.start?.options.context?.allowedMcpServers,
+            ),
+          }
         : {};
       if (permissionMode === "accept-edits" && tool === "bash") {
         // Edits also attempts the OS sandbox before creating user permission

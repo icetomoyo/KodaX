@@ -4,6 +4,7 @@ import { readOptionalString } from './internal.js';
 import { renderRetrievalResult } from './retrieval.js';
 import { renderCapabilityToolResult } from './capability-result.js';
 import type { ToolResult } from './types.js';
+import { assertMcpCapabilityAllowed } from './mcp-visibility.js';
 
 function omitRepeatedMetadata(
   metadata: Record<string, unknown> | undefined,
@@ -27,6 +28,7 @@ export async function toolMcpReadResource(
       throw new Error('id is required.');
     }
     const capabilityId = normalizeMcpCapabilityId(id);
+    assertMcpCapabilityAllowed(capabilityId, ctx);
 
     const {
       id: _id,

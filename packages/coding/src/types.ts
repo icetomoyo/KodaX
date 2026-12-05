@@ -1982,6 +1982,12 @@ export interface KodaXContextOptions {
   skillsPrompt?: string;
   /** Optional run-scoped registry used to pin and restrict Skill invocation. */
   skillRegistry?: ISkillRegistry;
+  /** Allowlist of MCP server names visible/callable in this Run. Absent leaves all configured servers visible; `[]` blocks all. */
+  allowedMcpServers?: readonly string[];
+  /** Allowlist of Skill names visible/invocable in this Run. Absent leaves all discovered Skills available; `[]` blocks all. */
+  allowedSkills?: readonly string[];
+  /** Skill dynamic execution controls (`dynamicContext`, `hooks`). `false` disables execution and cannot be widened. */
+  skillExecution?: KodaXSkillExecutionPolicy;
   /** @internal Run-owned model activation; never accepted from the product wire. */
   activateModelSkill?: (skill: import('@kodax-ai/agent').Skill, args: string, registry: ISkillRegistry, provider?: string) => Promise<{
     readonly modelOverride?: string;
@@ -2210,6 +2216,14 @@ export interface KodaXSkillDynamicContextPolicy {
   execute?: SkillDynamicContextExecutor;
   /** When true, every `!`cmd`` token is refused without executing anything. */
   disable?: boolean;
+}
+
+/** Controls Skill dynamic execution (`!`cmd`` blocks and frontmatter command hooks). */
+export interface KodaXSkillExecutionPolicy {
+  /** When `false`, Skill `!`cmd`` dynamic-context commands are disabled. */
+  readonly dynamicContext?: boolean;
+  /** When `false`, Skill frontmatter command hooks are disabled. */
+  readonly hooks?: boolean;
 }
 
 /** Product work surface and invocation preset. Coding remains the default. */
@@ -2880,6 +2894,12 @@ export interface KodaXToolExecutionContext {
   /** FEATURE_222 skill security — host policy for skill `!`cmd`` dynamic-context,
    *  forwarded from `KodaXOptions.skillDynamicContext`. Consumed by the `skill` tool. */
   skillDynamicContext?: KodaXSkillDynamicContextPolicy;
+  /** Allowlist of MCP server names visible/callable in this Run. Absent = unrestricted; `[]` = none. */
+  allowedMcpServers?: readonly string[];
+  /** Allowlist of Skill names visible/invocable in this Run. Absent = unrestricted; `[]` = none. */
+  allowedSkills?: readonly string[];
+  /** Skill dynamic execution controls (`dynamicContext`, `hooks`). */
+  skillExecution?: KodaXSkillExecutionPolicy;
   /** Runtime-bound Skill registry; avoids process-global cross-session drift. */
   skillRegistry?: ISkillRegistry;
   /** @internal Activates the same run policies used by explicit Skill invocation. */

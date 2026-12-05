@@ -30,7 +30,7 @@ const OPTION_KEYS = new Set(['provider', 'model', 'modelOverride', 'effort', 'th
 const CONTEXT_KEYS = new Set(['gitRoot', 'executionCwd', 'shellExecution', 'contextTokenSnapshot',
   'projectSnapshot', 'longRunning', 'providerPolicyHints', 'repoRoutingSignals', 'repoIntelligenceMode',
   'repoIntelligenceTrace', 'contextDiagnostics', 'disableAutoTaskReroute', 'toolConstructionMode',
-  'skillsPrompt', 'rawUserInput', 'skillInvocation', 'commandInvocation', 'repoIntelligenceContext',
+  'skillsPrompt', 'allowedMcpServers', 'allowedSkills', 'skillExecution', 'rawUserInput', 'skillInvocation', 'commandInvocation', 'repoIntelligenceContext',
   'inputArtifacts', 'promptOverlay', 'taskSurface', 'liveTurn', 'managedTaskWorkspaceDir',
   'managedProtocolEmission', 'excludeTools', 'systemPromptOverride', 'taskMetadata', 'taskVerification',
   'agentProfile', 'prompt', 'workModePolicy', 'currentAgentId', 'parentAgentId', 'workflowIntent']);

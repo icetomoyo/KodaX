@@ -25,6 +25,7 @@ import { listConstructedAgents, type KodaXAgentScope } from '../construction/age
 import { resolveExecutionCwd } from '../runtime-paths.js';
 import type { KodaXOptions } from '../types.js';
 import { isToolDiscoverable } from '../tools/tool-search.js';
+import { extractMcpServerId, isMcpServerAllowed } from '../tools/mcp-visibility.js';
 import { getModelSkillCatalog } from '../agent-runtime/tool-resolution.js';
 
 import { buildMemoryRulesSection, buildWorkerMemoryRules } from './memory-rules.js';
@@ -81,7 +82,11 @@ export async function buildCapabilityContextSections(
     }
   }
 
-  const mcpCapabilityContext = await options.extensionRuntime?.getCapabilityPromptContext('mcp');
+  const allowedMcpServers = options.context?.allowedMcpServers;
+  const rawMcpCapabilityContext = allowedMcpServers !== undefined && allowedMcpServers.length === 0
+    ? undefined
+    : await options.extensionRuntime?.getCapabilityPromptContext('mcp');
+  const mcpCapabilityContext = filterMcpCapabilityPromptContext(rawMcpCapabilityContext, allowedMcpServers);
   if (mcpCapabilityContext?.trim()) {
     sections.push(
       createPromptSection(
@@ -467,4 +472,81 @@ export function workerStableCapabilityContent(
     return buildWorkerSelfKnowledgeRoutingRule(productName);
   }
   return section.content;
+}
+
+function parseQuotedPrefix(line: string): { readonly value: string; readonly rest: string } | undefined {
+  if (!line.startsWith('- "')) return undefined;
+  let end = 2;
+  let escaped = false;
+  for (let index = 3; index < line.length; index += 1) {
+    const ch = line[index]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      end = index;
+      break;
+    }
+  }
+  if (end <= 2) return undefined;
+  try {
+    const value = JSON.parse(line.slice(2, end + 1));
+    if (typeof value !== 'string') return undefined;
+    return { value, rest: line.slice(end + 1) };
+  } catch {
+    return undefined;
+  }
+}
+
+function filterMcpCapabilityPromptContext(
+  raw: string | undefined,
+  allowedMcpServers: readonly string[] | undefined,
+): string | undefined {
+  if (!raw?.trim()) return undefined;
+  if (allowedMcpServers === undefined) return raw;
+  if (allowedMcpServers.length === 0) return undefined;
+  if (!raw.startsWith('## MCP Capability Provider')) return raw;
+
+  const kept: string[] = [];
+  let keptServerOrCapabilityLines = 0;
+  let sawFleetSummary = false;
+  for (const line of raw.split('\n')) {
+    if (line.startsWith('- servers=')) {
+      sawFleetSummary = true;
+      continue;
+    }
+    const quoted = parseQuotedPrefix(line);
+    if (quoted !== undefined) {
+      if (quoted.rest === '') {
+        const serverId = extractMcpServerId(quoted.value);
+        if (serverId !== undefined && isMcpServerAllowed(serverId, allowedMcpServers)) {
+          kept.push(line);
+          keptServerOrCapabilityLines += 1;
+        }
+        continue;
+      }
+      if (quoted.rest.startsWith(': ') || /^\/(?:tool|resource|prompt): /.test(quoted.rest)) {
+        if (isMcpServerAllowed(quoted.value, allowedMcpServers)) {
+          kept.push(line);
+          keptServerOrCapabilityLines += 1;
+        }
+        continue;
+      }
+    }
+    kept.push(line);
+  }
+  if (keptServerOrCapabilityLines === 0) {
+    if (!sawFleetSummary) return undefined;
+    kept.push(`- allowed_servers=${JSON.stringify([...allowedMcpServers])} | catalog=summary (use mcp_search to inspect allowed servers)`);
+  }
+  // Drop trailing blank lines or empty section headers (e.g., "Exact cached capability ids:") when all entries were filtered out.
+  while (kept.length > 0 && (kept[kept.length - 1] === '' || kept[kept.length - 1]!.endsWith(':'))) {
+    kept.pop();
+  }
+  return kept.join('\n').trim() || undefined;
 }

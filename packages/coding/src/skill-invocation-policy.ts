@@ -245,14 +245,18 @@ export async function applyRuntimeSkillInvocationPolicy(options: KodaXOptions, p
   const initial = invocationWork.get(explicit)?.trustedSkill;
   const identities = new Map<string, string>(initial ? [[initial.name, policyIdentity(initial)]] : []);
   let activationTail: Promise<unknown> = Promise.resolve();
+  const dynamicContextDisabled = explicit.skillDynamicContext?.disable === true
+    || explicit.context?.skillExecution?.dynamicContext === false;
   const scoped: KodaXOptions = {
     ...explicit,
     // A host that set no approval callback has nobody to approve the commands
     // in a skill's !`cmd` blocks, so they are refused and the skill tool can run
     // (readOnlyWithoutApproval). Read the host's own events: the wrappers below
     // always set beforeToolExecute.
-    skillDynamicContext: explicit.skillDynamicContext
-      ?? (options.events?.beforeToolExecute === undefined ? { disable: true } : undefined),
+    skillDynamicContext: dynamicContextDisabled
+      ? { disable: true }
+      : explicit.skillDynamicContext
+        ?? (options.events?.beforeToolExecute === undefined ? { disable: true } : undefined),
     context: { ...explicit.context,
       toolResultRecovery: recovery,
       isPagedContentRecoveryAllowed: () => recovery.available()
@@ -261,6 +265,10 @@ export async function applyRuntimeSkillInvocationPolicy(options: KodaXOptions, p
       activateModelSkill: (requested, args, registry, provider = explicit.provider) => {
       const activation = activationTail.then(async () => {
         const name = requested.name;
+        const allowedSkills = explicit.context?.allowedSkills;
+        if (allowedSkills !== undefined && !allowedSkills.includes(name)) {
+          throw new Error(`Skill "${name}" is not allowed by the current Session policy.`);
+        }
         const skill = await registry.loadFull(name);
         if (policyIdentity(skill) !== policyIdentity(requested)) {
           throw new Error(`Skill "${name}" changed while loading; load it again before taking task actions.`);
@@ -326,14 +334,22 @@ async function applyExplicitSkillInvocationPolicy(options: KodaXOptions, prompt?
   const commandInvocation = options.context?.commandInvocation;
   if (!skillInvocation?.runtimePolicy?.enforceAtRuntime && !commandInvocation?.runtimePolicy?.enforceAtRuntime) return options;
   const invocation = commandInvocation?.runtimePolicy?.enforceAtRuntime ? commandInvocation : skillInvocation!;
+  const allowedSkills = options.context?.allowedSkills;
+  if (invocation === skillInvocation && allowedSkills !== undefined && !allowedSkills.includes(invocation.name)) {
+    throw Object.assign(
+      new Error(`[Blocked] Skill "${invocation.name}" is not allowed by the current Session policy.`),
+      { code: 'skill_invocation_blocked' as const },
+    );
+  }
   const trustedSkill = invocation === skillInvocation ? await loadTrustedInvokedSkill(options, invocation.name) : undefined;
+  const hooksDisabled = invocation === skillInvocation && options.context?.skillExecution?.hooks === false;
   const policy = trustedSkill ? {
     source: 'skill', path: trustedSkill.skillFilePath, allowedTools: trustedSkill.allowedTools,
-    hooks: trustedSkill.hooks, model: trustedSkill.model, context: trustedSkill.context, agent: trustedSkill.agent,
+    hooks: hooksDisabled ? undefined : trustedSkill.hooks, model: trustedSkill.model, context: trustedSkill.context, agent: trustedSkill.agent,
   } : commandInvocation!;
   const policyFingerprint = createHash('sha256').update(JSON.stringify(trustedSkill
     ? [trustedSkill.skillFilePath, trustedSkill.rawContent, trustedSkill.allowedTools,
-      trustedSkill.hooks, trustedSkill.model, trustedSkill.context, trustedSkill.agent]
+      policy.hooks, trustedSkill.model, trustedSkill.context, trustedSkill.agent]
     : [policy.path, policy.allowedTools, policy.hooks, policy.model, policy.context, policy.agent])).digest('hex');
   const admission = options.session?.generationCheckpoint ? invocation.runtimePolicy?.admission : undefined;
   if (options.session?.generationCheckpoint && (admission !== undefined
