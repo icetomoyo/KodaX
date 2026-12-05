@@ -532,7 +532,7 @@ export {
   toModelToolDefinition,
   executeRunScopedTool,
 } from './agent-runtime/run-scoped-tools.js';
-export type { RunScopedToolDefinition } from './extensions/runtime-contract.js';
+export type { RunScopedToolControl, RunScopedToolDefinition } from './extensions/runtime-contract.js';
 export { parseScriptInvocationInput, runToolInvocation } from './agent-runtime/tool-invocation.js';
 // ============== Repo Intelligence ==============
 

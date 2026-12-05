@@ -52,7 +52,7 @@ it('keeps exact producer content independently usable beside display and typed J
   const { pilot, call, definition, dispatch, executeCapability, budget } = fixture({
     kind: 'tool', content: source, structuredContent: { samples: [2, 3] },
   });
-  const native = await executeRunScopedTool(dispatch.ctx, definition, {});
+  const native = (await executeRunScopedTool(dispatch.ctx, definition, {})).content;
   executeCapability.mockClear();
   const cell = await pilot.run(`const r=await ${call};return {source:r.sourceContent,total:r.data.value.samples.reduce((a,b)=>a+b,0)};`, limits);
   expect(cell.status, cell.error).toBe('completed');
@@ -161,7 +161,7 @@ it('does not validate or clone original blocks on the native path without a list
   const { dispatch, definition } = fixture({ kind: 'tool', content: [{ type: 'text', text: 'Native source' }] });
   const clone = vi.spyOn(globalThis, 'structuredClone');
   try {
-    expect(await executeRunScopedTool(dispatch.ctx, definition, {})).toEqual(expect.arrayContaining([{ type: 'text', text: 'Native source' }]));
+    expect((await executeRunScopedTool(dispatch.ctx, definition, {})).content).toEqual(expect.arrayContaining([{ type: 'text', text: 'Native source' }]));
     expect(clone).not.toHaveBeenCalled();
   } finally { clone.mockRestore(); }
 });

@@ -114,13 +114,27 @@ describe('run-scoped tool helpers', () => {
     }));
     const result = await executeRunScopedTool(ctx, definition, { title: 'Report' });
     expect(calls).toEqual([{ id: 'host:lease-1:space_artifact_create', input: { title: 'Report' } }]);
-    expect(result).toContain('artifact-1');
+    expect(result.content).toContain('artifact-1');
+    expect(result).not.toHaveProperty('endRun');
+    expect(result).not.toHaveProperty('handoff');
+  });
+
+  it('keeps the Run control a lent tool answered with', async () => {
+    const definition = hostDefinition();
+    const ctx = ctxWith(fakeRuntime([definition], async () => ({
+      kind: 'tool',
+      content: 'Marked quiet.',
+      endRun: { reason: 'quiet' },
+      handoff: { reason: 'Approve the assignment' },
+    } as Awaited<ReturnType<ExtensionRuntimeContract['executeCapability']>>)));
+    const result = await executeRunScopedTool(ctx, definition, {});
+    expect(result).toMatchObject({ endRun: { reason: 'quiet' }, handoff: { reason: 'Approve the assignment' } });
   });
 
   it('fail-closes when the run carries no capability runtime', async () => {
     const definition = hostDefinition();
     const result = await executeRunScopedTool(ctxWith(undefined), definition, {});
-    expect(result).toMatch(/^\[Tool Error\]/);
+    expect(result.content).toMatch(/^\[Tool Error\]/);
   });
 
   it('surfaces capability failures as tool errors', async () => {
@@ -129,8 +143,8 @@ describe('run-scoped tool helpers', () => {
       throw new Error('lease revoked');
     }));
     const result = await executeRunScopedTool(ctx, definition, {});
-    expect(result).toMatch(/^\[Tool Error\]/);
-    expect(result).toContain('lease revoked');
+    expect(result.content).toMatch(/^\[Tool Error\]/);
+    expect(result.content).toContain('lease revoked');
   });
 });
 

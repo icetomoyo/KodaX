@@ -97,7 +97,7 @@ it('retains an Array subclass native serializer without granting a conflicting o
   const value = new ScaledSeries(1, 2);
   const { pilot, dispatch, definition, executeCapability } = fixture({ kind: 'tool', structuredContent: value,
     content: 'WARNING: custom provider representation' });
-  const native = await executeRunScopedTool(dispatch.ctx, { ...definition, sideEffect: 'readonly' }, {});
+  const native = (await executeRunScopedTool(dispatch.ctx, { ...definition, sideEffect: 'readonly' }, {})).content;
   expect(native).toContain('[100,200]');
   executeCapability.mockClear();
   const cell = await pilot.run(`return await tools['${name}']({});`, limits);
@@ -164,7 +164,7 @@ it('preserves unmodified multimodal content alongside its JSON data', async () =
 it('keeps existing native failure semantics for cyclic structured content without replay', async () => {
   const cycle: Record<string, unknown> = {}; cycle.self = cycle;
   const { pilot, dispatch, definition, executeCapability } = fixture({ kind: 'tool', structuredContent: cycle });
-  const native = await executeRunScopedTool(dispatch.ctx, { ...definition, sideEffect: 'readonly' }, {});
+  const native = (await executeRunScopedTool(dispatch.ctx, { ...definition, sideEffect: 'readonly' }, {})).content;
   executeCapability.mockClear();
   const cell = await pilot.run(`return await tools['${name}']({});`, limits);
   expect(cell.hadToolErrors).toBe(true);
@@ -177,7 +177,7 @@ it('preserves native evidence when an optional deep JSON snapshot exceeds local 
   const value = deepValue(depthExceedingCloneCapacity());
   const { pilot, dispatch, definition } = fixture({ kind: 'tool', structuredContent: value,
     content: 'WARNING: deeply nested provider evidence' });
-  const native = await executeRunScopedTool(dispatch.ctx, { ...definition, sideEffect: 'readonly' }, {});
+  const native = (await executeRunScopedTool(dispatch.ctx, { ...definition, sideEffect: 'readonly' }, {})).content;
   expect(native).toContain('WARNING: deeply nested provider evidence');
   const diagnostics = vi.fn();
   const restore = setKodaXDiagnosticSink(diagnostics);
@@ -214,7 +214,7 @@ it('does not walk an opaque native structured value beyond its existing display 
   let reads = 0;
   const value = { get measure() { reads++; return 7; } };
   const { dispatch, definition } = fixture({ kind: 'tool', structuredContent: value });
-  const native = await executeRunScopedTool(dispatch.ctx, { ...definition, sideEffect: 'readonly' }, {});
+  const native = (await executeRunScopedTool(dispatch.ctx, { ...definition, sideEffect: 'readonly' }, {})).content;
   expect(native).toContain('"measure":7');
   expect(reads).toBe(1);
 });

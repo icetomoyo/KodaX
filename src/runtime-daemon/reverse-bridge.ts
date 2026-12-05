@@ -7,6 +7,7 @@ import type { CapabilityResult } from '@kodax-ai/agent';
 import { getTool } from '@kodax-ai/coding';
 import type {
   ExtensionRuntimeContract,
+  RunScopedToolControl,
   RunScopedToolDefinition,
 } from '@kodax-ai/coding';
 import type {
@@ -729,6 +730,7 @@ export function createRuntimeDaemonReverseBridge(
         if (input.result.isError !== undefined && typeof input.result.isError !== 'boolean') {
           throw bridgeError('invalid_params', 'Host tool result isError must be a boolean.');
         }
+        assertHostToolRunControl(input.result);
         assertJsonByteLimit(input.result, limits.maxResultBytes, 'Host tool result');
       }
       pendingHostTools.delete(input.invocationId);
@@ -805,7 +807,8 @@ export function createRuntimeDaemonReverseBridge(
             runId: input.runId,
             toolInput,
           });
-          return result as unknown as CapabilityResult;
+          // The answer's endRun/handoff ride through to the Run (validated in completeHostTool).
+          return result as unknown as CapabilityResult & RunScopedToolControl;
         },
         async readCapability() {
           throw bridgeError('host_tool_unavailable', 'Host tools do not expose resource reads.');
@@ -1161,6 +1164,25 @@ function hostToolSideEffect(
   sideEffect: RuntimeHostToolDescriptor['sideEffect'],
 ): RunScopedToolDefinition['sideEffect'] {
   return sideEffect === 'none' ? 'readonly' : 'mutates-state';
+}
+
+/** A malformed `endRun` or `handoff` must fail the answer, not silently drop the Run control it asked for. */
+function assertHostToolRunControl(result: RuntimeHostToolResult): void {
+  const optionalString = (value: unknown): boolean => value === undefined || typeof value === 'string';
+  const isRecord = (value: unknown): value is Record<string, unknown> => (
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+  );
+  const { endRun, handoff } = result as { readonly endRun?: unknown; readonly handoff?: unknown };
+  if (endRun !== undefined && !(isRecord(endRun) && optionalString(endRun.reason))) {
+    throw bridgeError('invalid_params', 'Host tool result endRun must be an object with an optional string reason.');
+  }
+  if (handoff !== undefined && !(
+    isRecord(handoff)
+    && typeof handoff.reason === 'string' && handoff.reason.trim() !== ''
+    && optionalString(handoff.instructions) && optionalString(handoff.category) && optionalString(handoff.target)
+  )) {
+    throw bridgeError('invalid_params', 'Host tool result handoff must name a reason.');
+  }
 }
 
 function hostToolToRunScopedDefinition(

@@ -195,6 +195,15 @@ export interface RuntimeHostToolResult {
   readonly structuredContent?: unknown;
   /** The tool ran and failed: the model reads `content` as the error. */
   readonly isError?: boolean;
+  /** Ends the Run once its tool batch settles, as `StructuredToolResult.endRun` does. */
+  readonly endRun?: { readonly reason?: string };
+  /** Hands the Run to a person once its tool batch settles, as `StructuredToolResult.handoff` does. */
+  readonly handoff?: {
+    readonly reason: string;
+    readonly instructions?: string;
+    readonly category?: string;
+    readonly target?: string;
+  };
 }
 
 export type RuntimeHostToolHandler = (

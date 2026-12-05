@@ -30849,6 +30849,42 @@
                 "structuredContent": {},
                 "isError": {
                   "type": "boolean"
+                },
+                "endRun": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "maxLength": 512
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "handoff": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "maxLength": 512,
+                      "pattern": "\\S"
+                    },
+                    "instructions": {
+                      "type": "string",
+                      "maxLength": 4096
+                    },
+                    "category": {
+                      "type": "string",
+                      "maxLength": 128
+                    },
+                    "target": {
+                      "type": "string",
+                      "maxLength": 512
+                    }
+                  },
+                  "required": [
+                    "reason"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [

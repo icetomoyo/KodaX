@@ -18,14 +18,14 @@
  *     same retrieval pipeline as `mcp_call`.
  */
 
-import type { KodaXToolDefinition } from '@kodax-ai/llm';
+import type { CapabilityResult, KodaXToolDefinition } from '@kodax-ai/llm';
 import type {
   ExtensionRuntimeContract,
   RunScopedToolDefinition,
 } from '../extensions/runtime-contract.js';
 import { renderRetrievalResult } from '../tools/retrieval.js';
 import { renderCapabilityToolResult } from '../tools/capability-result.js';
-import type { ToolResult } from '../tools/types.js';
+import type { StructuredToolResult, ToolResult } from '../tools/types.js';
 import type { KodaXToolExecutionContext } from '../types.js';
 
 export function listRunScopedTools(
@@ -80,13 +80,14 @@ export function toModelToolDefinition(definition: RunScopedToolDefinition): Koda
   };
 }
 
+/** Runs one call; an `endRun` or `handoff` in the tool's result is kept for the Run. */
 export async function executeRunScopedTool(
   ctx: KodaXToolExecutionContext,
   definition: RunScopedToolDefinition,
   input: Record<string, unknown>,
-): Promise<ToolResult> {
+): Promise<StructuredToolResult> {
   if (!ctx.extensionRuntime) {
-    return `[Tool Error] ${definition.name}: Tool is not active in the current runtime.`;
+    return { content: `[Tool Error] ${definition.name}: Tool is not active in the current runtime.` };
   }
   try {
     const result = await ctx.extensionRuntime.executeCapability(
@@ -95,19 +96,31 @@ export async function executeRunScopedTool(
       input,
       { signal: ctx.abortSignal, ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}) },
     );
-    return renderCapabilityToolResult(result, (content) => renderRetrievalResult({
-      tool: 'mcp_call',
-      scope: 'remote',
-      trust: 'provider',
-      freshness: 'unknown',
-      provider: 'mcp',
-      summary: `Executed MCP tool ${definition.capabilityId}.`,
-      content,
-      items: [],
-      metadata: { ...result.metadata, capabilityKind: result.kind },
-    }), ctx);
+    return {
+      content: renderRunScopedContent(ctx, definition, result),
+      ...(result.endRun ? { endRun: result.endRun } : {}),
+      ...(result.handoff ? { handoff: result.handoff } : {}),
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return `[Tool Error] ${definition.name}: ${message}`;
+    return { content: `[Tool Error] ${definition.name}: ${message}` };
   }
+}
+
+function renderRunScopedContent(
+  ctx: KodaXToolExecutionContext,
+  definition: RunScopedToolDefinition,
+  result: CapabilityResult,
+): ToolResult {
+  return renderCapabilityToolResult(result, (content) => renderRetrievalResult({
+    tool: 'mcp_call',
+    scope: 'remote',
+    trust: 'provider',
+    freshness: 'unknown',
+    provider: 'mcp',
+    summary: `Executed MCP tool ${definition.capabilityId}.`,
+    content,
+    items: [],
+    metadata: { ...result.metadata, capabilityKind: result.kind },
+  }), ctx);
 }

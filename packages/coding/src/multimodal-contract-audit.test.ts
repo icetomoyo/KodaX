@@ -90,9 +90,9 @@ it.each(['mcp_call', 'run-scoped'])('AUDIT: %s propagates upstream MCP isError',
       content: [{ type: 'text', text: 'Operation denied by server.' }], metadata: { isError: true } }) },
   } as unknown as KodaXToolExecutionContext;
   const result = route === 'mcp_call' ? await toolMcpCall({ id: 'mcp:test:tool:read' }, ctx)
-    : await executeRunScopedTool(ctx, { name: 'host_read', description: 'test',
+    : (await executeRunScopedTool(ctx, { name: 'host_read', description: 'test',
       inputSchema: { type: 'object', properties: {} }, capabilityId: 'mcp:test:tool:read',
-      sideEffect: 'readonly', planModeAllowed: true }, {});
+      sideEffect: 'readonly', planModeAllowed: true }, {})).content;
   expect(isToolResultErrorContent(result)).toBe(true);
 });
 

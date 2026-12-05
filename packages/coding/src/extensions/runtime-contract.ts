@@ -83,7 +83,7 @@ export interface CapabilityRuntimeContract {
     input: Record<string, unknown>,
     /** `toolCallId` names the model's call; run-scoped tools such as side chats key on it. */
     options?: CapabilityExecuteOptions & { readonly toolCallId?: string },
-  ): Promise<CapabilityResult>;
+  ): Promise<CapabilityResult & RunScopedToolControl>;
 
   readCapability(
     providerId: string,
@@ -135,6 +135,21 @@ export interface RunScopedToolDefinition {
   readonly planModeAllowed: boolean;
   /** `false` keeps the tool out of Script cells while it stays directly callable. Absent means callable. */
   readonly scriptCallable?: boolean;
+}
+
+/**
+ * Run control a run-scoped tool's result may carry, with the meaning of
+ * `StructuredToolResult.endRun` and `.handoff`. The shapes are repeated here
+ * for the header's import invariant.
+ */
+export interface RunScopedToolControl {
+  readonly endRun?: { readonly reason?: string };
+  readonly handoff?: {
+    readonly reason: string;
+    readonly instructions?: string;
+    readonly category?: string;
+    readonly target?: string;
+  };
 }
 export interface ExtensionRuntimeContract extends CapabilityRuntimeContract {
   pinExecutionContributions?(): void;

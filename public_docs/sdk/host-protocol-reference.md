@@ -3595,6 +3595,8 @@ Kind: command · Resend: auto · Who: owner, service
 | `result.content` | string | yes | What the model reads. |
 | `result.structuredContent` | any | no | Data for the application, shaped by the tool's `outputSchema`. |
 | `result.isError` | boolean | no | The tool ran and failed: the model reads `content` as the error. |
+| `result.endRun` | object | no | Ends the Run once the calls made with this one return, without asking the model again. The Run completes, with `signalReason` set to `reason`. Input that arrived meanwhile, a `handoff` and a pause go first. |
+| `result.handoff` | object | no | Suspends the Run once the calls made with this one return, until a person answers the `handoff` interaction it opens. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |

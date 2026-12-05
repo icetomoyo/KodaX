@@ -22,9 +22,9 @@ it.each(['mcp_call', 'run-scoped', 'resource', 'mcp_resource'])(
     const actual = route === 'mcp_call' ? await toolMcpCall({ id: 'mcp:test:tool:read' }, ctx)
       : route === 'mcp_resource' ? await toolMcpReadResource({ id: 'mcp:test:resource:image' }, ctx)
       : route === 'resource' ? await toolWebFetch({ provider_id: 'mcp', capability_id: 'image://test' }, ctx)
-      : await executeRunScopedTool(ctx, { name: 'host_read', description: 'read',
+      : (await executeRunScopedTool(ctx, { name: 'host_read', description: 'read',
         inputSchema: { type: 'object' }, capabilityId: 'mcp:test:tool:read', sideEffect: 'readonly',
-        planModeAllowed: true }, {});
+        planModeAllowed: true }, {})).content;
     expect(actual).toBeDefined();
     expect(isToolResultErrorContent(actual!)).toBe(true);
     expect(Array.isArray(actual)).toBe(true);

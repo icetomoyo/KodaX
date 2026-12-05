@@ -72,18 +72,30 @@ describe('a tool result that ends the Run (Host)', () => {
     cleanups.push(() => host.close());
     const client = await host.connect({ client: { name: 'end-run-test', version: '1.0.0' } });
     cleanups.push(() => client.close());
+    // The same two tools, lent by the client through a lease.
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(),
+      kind: 'host_tool',
+      tools: ['lent_quiet', 'lent_ask'].map((name) => ({
+        name, description: name, inputSchema: { type: 'object', properties: {} }, sideEffect: 'none' as const,
+      })),
+    });
+    client.answerToolCalls(async (call) => call.tool === 'lent_quiet'
+      ? { content: 'Marked quiet.', endRun: { reason: 'quiet' } }
+      : { content: 'Needs a person.', handoff: { reason: 'Approve the assignment' } });
     const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: rootDir });
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
       patch: { permissionMode: 'full-access', provider: 'end-run-host', model: 'fixture' },
     });
-    const { input } = await client.call('input.submit', { requestId: createRequestId(), sessionId: session.id, text: 'Check for work' });
+    const { input } = await client.call('input.submit', { requestId: createRequestId(), sessionId: session.id, text: 'Check for work',
+      leases: { hostTools: lease.id } });
     return { client, sessionId: session.id, runId: input.runId!, sampled };
   }
 
-  it('completes the Run after the batch, with the reason and no further model call', async () => {
-    const { client, runId, sampled } = await startHost([{ id: 'quiet-1', name: 'mark_quiet' }]);
+  it.each(['mark_quiet', 'lent_quiet'])('completes the Run after the batch, with the reason and no further model call (%s)', async (name) => {
+    const { client, runId, sampled } = await startHost([{ id: 'quiet-1', name }]);
 
     const { run } = await client.call('run.wait', { runId, timeoutMs: 8000 });
 
@@ -91,10 +103,13 @@ describe('a tool result that ends the Run (Host)', () => {
     expect(sampled.count).toBe(1);
   });
 
-  it('lets a handoff in the same batch suspend the Run instead of ending it', async () => {
+  it.each([
+    ['mark_quiet', 'ask_person'],
+    ['lent_quiet', 'lent_ask'],
+  ])('lets a handoff in the same batch suspend the Run instead of ending it (%s, %s)', async (quiet, ask) => {
     const { client, sessionId, runId, sampled } = await startHost([
-      { id: 'quiet-1', name: 'mark_quiet' },
-      { id: 'ask-1', name: 'ask_person' },
+      { id: 'quiet-1', name: quiet },
+      { id: 'ask-1', name: ask },
     ]);
 
     const waiting = await vi.waitFor(async () => {

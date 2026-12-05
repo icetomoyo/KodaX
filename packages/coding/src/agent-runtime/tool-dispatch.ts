@@ -202,12 +202,8 @@ async function executeWithToolAfter(params: ExecuteWithToolAfterParams): Promise
     );
     raw = structured ?? { content: value };
   } else {
-    raw = {
-      content: await admitSlottedToolResultImages(
-        await executeRunScopedTool(params.ctx, params.runScopedDefinition, params.input),
-        params.ctx,
-      ),
-    };
+    const result = await executeRunScopedTool(params.ctx, params.runScopedDefinition, params.input);
+    raw = { ...result, content: await admitSlottedToolResultImages(result.content, params.ctx) };
   }
   const withHint = params.allowMcpFallback
     ? await withMcpFallbackHint(params.name, params.ctx, raw.content)

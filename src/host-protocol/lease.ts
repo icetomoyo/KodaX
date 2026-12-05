@@ -60,6 +60,33 @@ const HostTool = z.strictObject({
   scriptCallable: z.boolean().optional(),
 });
 
+/** What one call of a lent tool returned. */
+const HostToolResult = z.strictObject({
+  /** What the model reads. */
+  content: z.string(),
+  /** Data for the application, shaped by the tool's `outputSchema`. */
+  structuredContent: z.unknown().optional(),
+  /** The tool ran and failed: the model reads `content` as the error. */
+  isError: z.boolean().optional(),
+  /**
+   * Ends the Run once the calls made with this one return, without asking the
+   * model again. The Run completes, with `signalReason` set to `reason`. Input
+   * that arrived meanwhile, a `handoff` and a pause go first.
+   */
+  endRun: z.strictObject({ reason: z.string().max(512).optional() }).optional(),
+  /**
+   * Suspends the Run once the calls made with this one return, until a person
+   * answers the `handoff` interaction it opens.
+   */
+  handoff: z.strictObject({
+    reason: z.string().regex(/\S/).max(512),
+    instructions: z.string().max(4096).optional(),
+    category: z.string().max(128).optional(),
+    target: z.string().max(512).optional(),
+  }).optional(),
+});
+export type HostToolResult = z.input<typeof HostToolResult>;
+
 const Lease = z.discriminatedUnion('kind', [
   z.object({
     id: z.string(),
@@ -173,14 +200,7 @@ export const LEASE_METHODS = {
       hostCommandParams({
         kind: z.literal('host_tool'),
         callId: HostId,
-        result: z.strictObject({
-          /** What the model reads. */
-          content: z.string(),
-          /** Data for the application, shaped by the tool's `outputSchema`. */
-          structuredContent: z.unknown().optional(),
-          /** The tool ran and failed: the model reads `content` as the error. */
-          isError: z.boolean().optional(),
-        }).optional(),
+        result: HostToolResult.optional(),
         error: z.string().min(1).max(512).optional(),
       }),
     ]),

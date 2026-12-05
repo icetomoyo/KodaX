@@ -550,6 +550,34 @@ describe('runtime daemon reverse bridge', () => {
     await expect(uncertain).rejects.toMatchObject({ code: 'host_tool_unknown' });
   });
 
+  it('carries a host tool answer\'s endRun and handoff to the Run, and rejects malformed ones', async () => {
+    const notifications: RuntimeDaemonReverseCall[] = [];
+    const bridge = createRuntimeDaemonReverseBridge((notification) => notifications.push(notification));
+    bridge.registerHostTools({
+      leaseId: 'duty-tools',
+      tools: [{ name: 'duty_mark_quiet', description: 'Mark the duty quiet', inputSchema: { type: 'object' }, sideEffect: 'none' }],
+    });
+    const runtime = bridge.createHostToolRuntime({ leaseId: 'duty-tools', sessionId: 'session-duty', runId: 'run-duty' });
+    const [descriptor] = await runtime.searchCapabilities('mcp', 'duty_mark_quiet', { kind: 'tool' }) as Array<{ readonly id: string }>;
+    if (!descriptor) throw new Error('expected host tool descriptor');
+
+    const executed = runtime.executeCapability('mcp', descriptor.id, {});
+    const invocationId = readString(notifications.find((item) => item.method === 'lease.request')?.params, 'callId');
+    expect(() => bridge.completeHostTool({ invocationId, result: { content: 'x', endRun: 'quiet' } as never }))
+      .toThrow(/endRun/);
+    expect(() => bridge.completeHostTool({ invocationId, result: { content: 'x', handoff: { reason: ' ' } } }))
+      .toThrow(/handoff/);
+    expect(bridge.completeHostTool({
+      invocationId,
+      result: { content: 'Marked quiet.', endRun: { reason: 'quiet' }, handoff: { reason: 'Approve the assignment' } },
+    })).toBe(true);
+    await expect(executed).resolves.toMatchObject({
+      endRun: { reason: 'quiet' },
+      handoff: { reason: 'Approve the assignment' },
+    });
+    bridge.close();
+  });
+
   it('rejects lease replacement and classifies post-dispatch transport failures as unknown', async () => {
     const bridge = createRuntimeDaemonReverseBridge(() => {
       throw new Error('transport closed');
