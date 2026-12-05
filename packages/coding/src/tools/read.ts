@@ -3,7 +3,8 @@ import path from 'node:path';
 import type { KodaXToolResultContentItem } from '@kodax-ai/llm';
 import { prepareValidatedImageBlock, validateImageBytesInRun } from '@kodax-ai/llm';
 import type { KodaXToolExecutionContext } from '../types.js';
-import { resolveExecutionPath } from '../runtime-paths.js';
+import { resolveExecutionCwd, resolveExecutionPath } from '../runtime-paths.js';
+import { checkReadablePathEntry } from './readable-path-guard.js';
 import { buildReadFileUnchangedStub } from '../multi-instance/read-file-state-cache.js';
 import { readTransientTextArtifact, recordTransientPageRead, transientPageTokenBudget } from '../transient-text-artifacts.js';
 import { countTokens } from '../tokenizer.js';
@@ -324,9 +325,10 @@ export async function toolRead(
     return readTransientText(transientContent, input, requestedPath);
   }
   const filePath = resolveExecutionPath(requestedPath, ctx);
-  try {
-    ctx.assertReadablePath?.(filePath);
-  } catch {
+  const readable = await checkReadablePathEntry(ctx, filePath, 'file', {
+    baseDir: resolveExecutionCwd(ctx),
+  });
+  if (!readable) {
     return '[Tool Error] File is unavailable under the active read policy.';
   }
   let stat;

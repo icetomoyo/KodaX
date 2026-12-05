@@ -1,8 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { linkSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import fs from 'fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createExtensionRuntime, withExtensionRuntimeContext } from '../extensions/runtime.js';
+import { buildToolExecutionContext } from '../agent-runtime/tool-execution-context.js';
 import { toolGrep } from './grep.js';
 
 function ctx(cwd?: string) {
@@ -492,5 +494,83 @@ describe('toolGrep', () => {
     expect(result).toContain('needle public');
     expect(result).not.toContain('needle secret');
     expect(result).not.toContain('credentials');
+  });
+
+  it('prunes denied subtrees before recursion and blocks symlinks, hardlinks, and escaping globs via path:read', async () => {
+    const dir = realpathSync(setup({
+      'public/visible.txt': 'needle visible\n',
+      'private/deep/secret.txt': 'needle secret\n',
+    }));
+    const privateDir = join(dir, 'private');
+    const deepPrivateDir = join(privateDir, 'deep');
+    const secretFile = join(deepPrivateDir, 'secret.txt');
+    symlinkSync(privateDir, join(dir, 'public', 'link-private'), process.platform === 'win32' ? 'junction' : 'dir');
+    linkSync(secretFile, join(dir, 'public', 'hardlink-secret.txt'));
+    const secretStat = statSync(secretFile);
+
+    const visited: Array<{ sessionId?: string; path: string; kind: 'file' | 'directory' }> = [];
+    const runtime = createExtensionRuntime();
+    runtime.registerHook('path:read', (hookCtx) => {
+      visited.push(hookCtx);
+      if (hookCtx.path === privateDir || hookCtx.path.startsWith(`${privateDir}${process.platform === 'win32' ? '\\' : '/'}`)) {
+        return 'private subtree blocked';
+      }
+      if (hookCtx.kind === 'file') {
+        const st = statSync(hookCtx.path);
+        if (st.dev === secretStat.dev && st.ino === secretStat.ino) return false;
+      }
+    });
+    const grepCtx = buildToolExecutionContext({
+      options: { provider: 'offline-fixture', context: { executionCwd: dir } },
+      sessionId: 'sess-grep-1',
+      runtime,
+      managedProtocolPayloadRef: { current: undefined },
+    });
+
+    try {
+      const result = await withExtensionRuntimeContext(
+        () => toolGrep({ pattern: 'needle', path: dir, head_limit: 0 }, grepCtx),
+        runtime,
+      );
+      expect(result).toContain('needle visible');
+      expect(result).not.toContain('needle secret');
+      expect(result).not.toContain('hardlink-secret.txt');
+      expect(visited.some((entry) => entry.kind === 'directory' && entry.path === privateDir)).toBe(true);
+      expect(visited.some((entry) => entry.path === deepPrivateDir)).toBe(false);
+      expect(visited.every((entry) => entry.sessionId === 'sess-grep-1')).toBe(true);
+
+      const escaped = await withExtensionRuntimeContext(
+        () => toolGrep({ pattern: 'needle', path: dir, glob: '../**' }, grepCtx),
+        runtime,
+      );
+      expect(escaped).toMatch(/^\[Tool Error\]/);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('fails closed when a path:read hook throws during grep', async () => {
+    const dir = realpathSync(setup({
+      'public.txt': 'needle secret\n',
+    }));
+    const runtime = createExtensionRuntime();
+    runtime.registerHook('path:read', () => {
+      throw new Error('grep guard crash');
+    });
+    const grepCtx = buildToolExecutionContext({
+      options: { provider: 'offline-fixture', context: { executionCwd: dir } },
+      runtime,
+      managedProtocolPayloadRef: { current: undefined },
+    });
+    try {
+      const result = await withExtensionRuntimeContext(
+        () => toolGrep({ pattern: 'needle', path: dir }, grepCtx),
+        runtime,
+      );
+      expect(result).not.toContain('needle secret');
+      expect(result).toContain('No matches');
+    } finally {
+      await runtime.dispose();
+    }
   });
 });

@@ -48,6 +48,11 @@ import type {
   WorkflowToolHostResult,
 } from '../types.js';
 import type { CapabilityRuntimeContract } from '../extensions/runtime-contract.js';
+import type { ExtensionPathReadHookContext } from '../extensions/types.js';
+import {
+  runActivePathReadHook,
+  type PathReadPolicyVerdict,
+} from '../extensions/runtime.js';
 import { mergeManagedProtocolPayload } from '../managed-protocol.js';
 import { resolveExecutionCwd } from '../runtime-paths.js';
 import { getSessionScratchDir } from '../session-scratch.js';
@@ -124,6 +129,12 @@ export function buildToolExecutionContext(
     ),
     options.context?.toolVisibilityPolicy,
   );
+  const hookSessionId = options.context?.contextIdentitySessionId ?? sessionId;
+  const assertReadablePathEntry = createReadablePathEntryGuard(
+    options.context?.assertReadablePath,
+    runtime,
+    hookSessionId,
+  );
   const loadSessionHistory = SESSION_HISTORY_TOOL_NAMES.every((name) => (
     visibleSessionHistoryTools.includes(name)
   ))
@@ -171,6 +182,7 @@ export function buildToolExecutionContext(
     isPagedContentRecoveryAllowed: options.context?.isPagedContentRecoveryAllowed,
     toolResultRecovery: options.context?.toolResultRecovery,
     assertReadablePath: options.context?.assertReadablePath,
+    assertReadablePathEntry,
     projectRulesRoot: options.context?.projectRulesRoot,
     toolVisibilityPolicy: options.context?.toolVisibilityPolicy,
     hostMemory: options.context?.hostMemory,
@@ -480,5 +492,72 @@ function buildWorkflowToolHost(
       if (s.kind === 'declined') return { kind: 'declined', reason: s.reason };
       return await s.done;
     },
+  };
+}
+
+interface PathReadCapableRuntime {
+  runPathReadHook?: (
+    payload: ExtensionPathReadHookContext,
+  ) => PathReadPolicyVerdict | Promise<PathReadPolicyVerdict>;
+  runHook?: (
+    hook: 'path:read',
+    payload: ExtensionPathReadHookContext,
+  ) => Promise<PathReadPolicyVerdict | undefined>;
+}
+
+function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
+  return (
+    (typeof value === 'object' || typeof value === 'function')
+    && value !== null
+    && typeof (value as { then?: unknown }).then === 'function'
+  );
+}
+
+function runPathReadForRuntime(
+  runtime: CapabilityRuntimeContract | undefined,
+  payload: ExtensionPathReadHookContext,
+): PathReadPolicyVerdict | Promise<PathReadPolicyVerdict> {
+  const hookRuntime = runtime as PathReadCapableRuntime | undefined;
+  if (typeof hookRuntime?.runPathReadHook === 'function') {
+    return hookRuntime.runPathReadHook(payload);
+  }
+  if (typeof hookRuntime?.runHook === 'function') {
+    return hookRuntime.runHook('path:read', payload);
+  }
+  return runActivePathReadHook(payload);
+}
+
+function createReadablePathEntryGuard(
+  baseAssertReadablePath: ((candidate: string) => void) | undefined,
+  runtime: CapabilityRuntimeContract | undefined,
+  sessionId: string | undefined,
+): (candidate: string, kind: 'file' | 'directory') => void | Promise<void> {
+  return (candidate, kind) => {
+    if (kind === 'file' && baseAssertReadablePath !== undefined) {
+      baseAssertReadablePath(candidate);
+    }
+    const payload: ExtensionPathReadHookContext = {
+      ...(sessionId !== undefined ? { sessionId } : {}),
+      path: candidate,
+      kind,
+    };
+    const verdict = runPathReadForRuntime(runtime, payload);
+    if (verdict === undefined) return;
+    if (isPromiseLike<PathReadPolicyVerdict>(verdict)) {
+      return Promise.resolve(verdict).then((resolved) => {
+        if (resolved !== undefined) {
+          throw new Error(
+            typeof resolved === 'string'
+              ? resolved
+              : 'Path read denied by extension policy.',
+          );
+        }
+      });
+    }
+    throw new Error(
+      typeof verdict === 'string'
+        ? verdict
+        : 'Path read denied by extension policy.',
+    );
   };
 }

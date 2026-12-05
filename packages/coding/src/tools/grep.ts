@@ -1,8 +1,10 @@
 import fs from 'fs/promises';
 import nodePath from 'node:path';
-import { glob as globAsync } from 'glob';
 import type { KodaXToolExecutionContext } from '../types.js';
-import { resolveExecutionPathOrCwd } from '../runtime-paths.js';
+import { resolveExecutionCwd, resolveExecutionPathOrCwd } from '../runtime-paths.js';
+import { validateGlobPattern } from './glob-pattern.js';
+import { admitGuardedCandidateFile, globGuardedFiles, type DirectoryDecisionCache } from './guarded-glob.js';
+import { checkReadablePathEntry } from './readable-path-guard.js';
 
 /* ---------- Constants ---------- */
 
@@ -356,6 +358,12 @@ export async function toolGrep(
   if (!VALID_OUTPUT_MODES.has(outputMode)) {
     return `[Tool Error] grep: Unsupported output mode "${outputMode}"`;
   }
+  if (fileGlob !== undefined) {
+    const globError = validateGlobPattern(fileGlob);
+    if (globError !== null) {
+      return globError.replace('[Tool Error] glob:', '[Tool Error] grep:');
+    }
+  }
 
   let typeExtensions: readonly string[] | null = null;
   if (fileType) {
@@ -394,13 +402,18 @@ export async function toolGrep(
   let candidateFiles = 0;
   let policyExcludedFiles = 0;
 
+  let scanBaseDir: string | undefined;
+  let scanRealBaseDir: string | undefined;
+  let scanDirCache: DirectoryDecisionCache | undefined;
+
   const processFile = async (filePath: string): Promise<void> => {
     if (allEntries.length >= collectLimit) return;
     if (typeExtensions && !fileMatchesType(filePath, typeExtensions)) return;
     scannedFiles += 1;
-    try {
-      ctx.assertReadablePath?.(filePath);
-    } catch {
+    const readable = scanBaseDir !== undefined && scanRealBaseDir !== undefined && scanDirCache !== undefined
+      ? await admitGuardedCandidateFile(ctx, filePath, scanBaseDir, scanRealBaseDir, scanDirCache)
+      : await checkReadablePathEntry(ctx, filePath, 'file', { baseDir: resolveExecutionCwd(ctx) });
+    if (!readable) {
       policyExcludedFiles += 1;
       return;
     }
@@ -441,16 +454,20 @@ export async function toolGrep(
     if (scanOffset === 0) await processFile(resolvedPath);
   } else {
     const globPattern = fileGlob ?? '**/*';
-    const files = await globAsync(globPattern, {
+    const guarded = await globGuardedFiles({
+      pattern: globPattern,
       cwd: resolvedPath,
-      nodir: true,
-      absolute: true,
       ignore: ['**/node_modules/**', '**/.*'],
+      ctx,
+      admitFiles: false,
     });
+    scanBaseDir = guarded.baseDir;
+    scanRealBaseDir = guarded.realBaseDir;
+    scanDirCache = guarded.dirDecisionCache;
 
     const eligibleFiles = typeExtensions
-      ? files.filter((file) => fileMatchesType(file, typeExtensions))
-      : files;
+      ? guarded.files.filter((file) => fileMatchesType(file, typeExtensions))
+      : guarded.files;
     eligibleFiles.sort((left, right) => left.localeCompare(right));
     candidateFiles = eligibleFiles.length;
     for (const file of eligibleFiles.slice(scanOffset, scanOffset + MAX_SCAN_FILES_PER_CALL)) {

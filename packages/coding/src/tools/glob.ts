@@ -4,22 +4,23 @@
  * 文件搜索工具
  */
 
-import { glob as globAsync } from 'glob';
 import type { KodaXToolExecutionContext } from '../types.js';
 import { resolveExecutionPathOrCwd } from '../runtime-paths.js';
+import { validateGlobPattern } from './glob-pattern.js';
+import { globGuardedFiles } from './guarded-glob.js';
 
 export async function toolGlob(input: Record<string, unknown>, ctx: KodaXToolExecutionContext): Promise<string> {
+  const patternError = validateGlobPattern(input.pattern);
+  if (patternError !== null) return patternError;
   const pattern = input.pattern as string;
   const cwd = resolveExecutionPathOrCwd(input.path as string | undefined, ctx);
-  const files = await globAsync(pattern, { cwd, nodir: true, absolute: true, ignore: ['**/node_modules/**', '**/dist/**', '**/.*'] });
-  const admitted = files.filter((file) => {
-    try {
-      ctx.assertReadablePath?.(file);
-      return true;
-    } catch {
-      return false;
-    }
+  const { files } = await globGuardedFiles({
+    pattern,
+    cwd,
+    ignore: ['**/node_modules/**', '**/dist/**', '**/.*'],
+    ctx,
+    admitFiles: true,
   });
-  if (admitted.length === 0) return 'No files found';
-  return admitted.join('\n');
+  if (files.length === 0) return 'No files found';
+  return files.join('\n');
 }

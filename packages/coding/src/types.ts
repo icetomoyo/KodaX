@@ -2909,6 +2909,16 @@ export interface KodaXToolExecutionContext {
   registerShellCleanup?: KodaXEvents['registerShellCleanup'];
   /** Fail-closed host policy applied to every concrete file a read tool opens. */
   assertReadablePath?: (candidate: string) => void;
+  /**
+   * Fail-closed read-path guard (sync fast-path or async) composing
+   * `assertReadablePath` with active extension `path:read` hooks for both
+   * directory traversal (`kind: 'directory'`) and candidate admission/read
+   * (`kind: 'file'`). Throws or rejects on denial.
+   */
+  assertReadablePathEntry?: (
+    candidate: string,
+    kind: 'file' | 'directory',
+  ) => void | Promise<void>;
   /** Host tool visibility ceiling inherited by child agents. */
   toolVisibilityPolicy?: KodaXToolVisibilityPolicy;
   /** A Run without Host memory passes that on to its child agents. */

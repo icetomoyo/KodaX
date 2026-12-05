@@ -66,6 +66,7 @@ import type {
   ExtensionLoadSource,
   ExtensionLogger,
   ExtensionModelSelection,
+  ExtensionPathReadHookContext,
   ExtensionRuntimeDiagnostics,
   ExtensionRuntimeController,
   ExtensionToolBeforeAsk,
@@ -75,6 +76,7 @@ import type {
   KodaXExtensionModule,
   ModelProviderRegistration,
 } from './types.js';
+import { registerActivePathReadBridge } from './path-read-bridge.js';
 
 function combineSearchFreshness(
   values: readonly CapabilitySearchFreshness[],
@@ -149,7 +151,24 @@ interface ExtensionLoadOptions {
 let activeExtensionRuntime: KodaXExtensionRuntime | null = null;
 /** A `tool:before` policy handler that has not settled by then blocks the call. */
 export const TOOL_BEFORE_HOOK_TIMEOUT_MS = 10_000;
+/** An async `path:read` guard handler that has not settled by then denies access. */
+export const PATH_READ_HOOK_TIMEOUT_MS = 10_000;
+export type PathReadPolicyVerdict = void | string | false;
 type ToolPolicyVerdict = string | false | ExtensionToolBeforeAsk | ExtensionToolBeforeHandoff | undefined;
+
+function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
+  return (
+    (typeof value === 'object' || typeof value === 'function')
+    && value !== null
+    && typeof (value as { then?: unknown }).then === 'function'
+  );
+}
+
+function toPathReadVerdict(result: unknown): PathReadPolicyVerdict {
+  if (result === false) return false;
+  if (typeof result === 'string' && result.trim().length > 0) return result;
+  return undefined;
+}
 
 export function isExtensionToolBeforeAsk(value: unknown): value is ExtensionToolBeforeAsk {
   return typeof value === 'object' && value !== null && (value as { decision?: unknown }).decision === 'ask';
@@ -197,6 +216,10 @@ interface ActiveExtensionExecutionRuntime {
     hook: THook,
     payload: Parameters<ExtensionHookMap[THook]>[0],
   ): Promise<Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined>;
+  runPathReadHook?(
+    payload: ExtensionPathReadHookContext,
+  ): PathReadPolicyVerdict | Promise<PathReadPolicyVerdict>;
+  hasPathReadHandlers?(): boolean;
 }
 
 function isActiveExtensionExecutionRuntime(
@@ -1071,6 +1094,10 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
       const policyPayload = payload as Parameters<ExtensionHookMap['tool:before']>[0];
       return await this.runToolPolicy(handlers, policyPayload) as Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined;
     }
+    if (hook === 'path:read') {
+      const pathReadPayload = payload as ExtensionPathReadHookContext;
+      return await this.runPathReadHandlers(handlers, pathReadPayload) as Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined;
+    }
 
     for (const handler of handlers) {
       try {
@@ -1088,6 +1115,116 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
     }
 
     return undefined;
+  }
+
+  hasPathReadHandlers(): boolean {
+    const handlers = (executionFrames.getStore()?.snapshots.get(this)?.hooks ?? this.hookHandlers).get('path:read');
+    return handlers !== undefined && handlers.length > 0;
+  }
+
+  /**
+   * Sync fast-path + fail-closed runner for `path:read` hooks.
+   * Returns synchronously with zero `setTimeout` allocation whenever handlers
+   * return synchronously; only attaches a `10_000ms` timeout when a handler
+   * returns a Promise/thenable.
+   */
+  runPathReadHook(
+    payload: ExtensionPathReadHookContext,
+  ): PathReadPolicyVerdict | Promise<PathReadPolicyVerdict> {
+    const handlers = (executionFrames.getStore()?.snapshots.get(this)?.hooks ?? this.hookHandlers).get('path:read');
+    if (!handlers || handlers.length === 0) {
+      return undefined;
+    }
+    return this.runPathReadHandlers(handlers, payload);
+  }
+
+  private runPathReadHandlers(
+    handlers: readonly RuntimeRecord<(payload: unknown) => Promise<unknown> | unknown>[],
+    payload: ExtensionPathReadHookContext,
+  ): PathReadPolicyVerdict | Promise<PathReadPolicyVerdict> {
+    for (let index = 0; index < handlers.length; index += 1) {
+      const handler = handlers[index]!;
+      let raw: unknown;
+      try {
+        raw = handler.value(payload);
+      } catch (error) {
+        return this.failClosedPathRead(handler, error);
+      }
+      if (isPromiseLike<unknown>(raw)) {
+        return this.finishAsyncPathRead(handlers, index, raw, payload);
+      }
+      const verdict = toPathReadVerdict(raw);
+      if (verdict !== undefined) {
+        return verdict;
+      }
+    }
+    return undefined;
+  }
+
+  private async finishAsyncPathRead(
+    handlers: readonly RuntimeRecord<(payload: unknown) => Promise<unknown> | unknown>[],
+    index: number,
+    pending: PromiseLike<unknown>,
+    payload: ExtensionPathReadHookContext,
+  ): Promise<PathReadPolicyVerdict> {
+    const firstVerdict = await this.awaitPathReadHandler(handlers[index]!, pending);
+    if (firstVerdict !== undefined) {
+      return firstVerdict;
+    }
+    for (let next = index + 1; next < handlers.length; next += 1) {
+      const handler = handlers[next]!;
+      let raw: unknown;
+      try {
+        raw = handler.value(payload);
+      } catch (error) {
+        return this.failClosedPathRead(handler, error);
+      }
+      if (isPromiseLike<unknown>(raw)) {
+        const verdict = await this.awaitPathReadHandler(handler, raw);
+        if (verdict !== undefined) {
+          return verdict;
+        }
+      } else {
+        const verdict = toPathReadVerdict(raw);
+        if (verdict !== undefined) {
+          return verdict;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  private async awaitPathReadHandler(
+    handler: RuntimeRecord<(payload: unknown) => Promise<unknown> | unknown>,
+    pending: PromiseLike<unknown>,
+  ): Promise<PathReadPolicyVerdict> {
+    const timedOut = Symbol('timed-out');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<typeof timedOut>((resolve) => {
+      timer = setTimeout(() => resolve(timedOut), PATH_READ_HOOK_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    try {
+      const result = await Promise.race([Promise.resolve(pending), timeout]);
+      if (result === timedOut) {
+        throw new Error(`timed out after ${PATH_READ_HOOK_TIMEOUT_MS / 1000}s.`);
+      }
+      return toPathReadVerdict(result);
+    } catch (error) {
+      return this.failClosedPathRead(handler, error);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private failClosedPathRead(
+    handler: RuntimeRecord<(payload: unknown) => Promise<unknown> | unknown>,
+    error: unknown,
+  ): string {
+    const message = error instanceof Error ? error.message : String(error);
+    this.recordFailure('hook', 'path:read', handler.source, error);
+    this.runtimeLogger.warn('Extension path:read policy failed; denying path access:', message);
+    return `Extension "${handler.source.label}" path:read policy check failed: ${message}`;
   }
 
   /**
@@ -1704,6 +1841,25 @@ export class CombinedExtensionRuntime implements ExtensionRuntimeContract {
     await this.primary.hydrateSession(sessionId);
   }
 
+  hasPathReadHandlers(): boolean {
+    return this.secondary.hasPathReadHandlers() || this.primary.hasPathReadHandlers();
+  }
+
+  runPathReadHook(
+    payload: ExtensionPathReadHookContext,
+  ): PathReadPolicyVerdict | Promise<PathReadPolicyVerdict> {
+    const secondaryResult = this.secondary.runPathReadHook(payload);
+    if (isPromiseLike<PathReadPolicyVerdict>(secondaryResult)) {
+      return secondaryResult.then((verdict) => (
+        verdict !== undefined ? verdict : this.primary.runPathReadHook(payload)
+      ));
+    }
+    if (secondaryResult !== undefined) {
+      return secondaryResult;
+    }
+    return this.primary.runPathReadHook(payload);
+  }
+
   async runHook<THook extends keyof ExtensionHookMap>(
     hook: THook,
     payload: Parameters<ExtensionHookMap[THook]>[0],
@@ -1994,6 +2150,38 @@ export async function runActiveExtensionHook<THook extends keyof ExtensionHookMa
   const frame = executionFrames.getStore();
   return (frame ? frame.activeExecutionRuntime ?? frame.activeRuntime : activeExtensionExecutionRuntime ?? activeExtensionRuntime)?.runHook(hook, payload);
 }
+
+function getCurrentActiveHookRuntime(): ActiveExtensionExecutionRuntime | null {
+  const frame = executionFrames.getStore();
+  return frame
+    ? frame.activeExecutionRuntime ?? frame.activeRuntime
+    : activeExtensionExecutionRuntime ?? activeExtensionRuntime;
+}
+
+export function hasActivePathReadHookHandlers(): boolean {
+  const runtime = getCurrentActiveHookRuntime();
+  if (!runtime) return false;
+  if (typeof runtime.hasPathReadHandlers === 'function') {
+    return runtime.hasPathReadHandlers();
+  }
+  return true;
+}
+
+export function runActivePathReadHook(
+  payload: ExtensionPathReadHookContext,
+): PathReadPolicyVerdict | Promise<PathReadPolicyVerdict> {
+  const runtime = getCurrentActiveHookRuntime();
+  if (!runtime) return undefined;
+  if (typeof runtime.runPathReadHook === 'function') {
+    return runtime.runPathReadHook(payload);
+  }
+  return runtime.runHook('path:read', payload);
+}
+
+registerActivePathReadBridge({
+  hasHandlers: hasActivePathReadHookHandlers,
+  run: runActivePathReadHook,
+});
 
 interface ExecutionFrame {
   closed?: boolean;

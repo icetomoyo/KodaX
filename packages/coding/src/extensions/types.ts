@@ -201,6 +201,18 @@ export interface ExtensionToolBeforeHookContext {
 }
 
 /**
+ * Context passed to the `path:read` read-path guard hook (`FEATURE_328`).
+ * Invoked before directory expansion (`kind: 'directory'`) and candidate
+ * admission or file read (`kind: 'file'`).
+ */
+export interface ExtensionPathReadHookContext {
+  /** The Session the user started, also for calls made by its child Agents. */
+  readonly sessionId?: string;
+  readonly path: string;
+  readonly kind: 'file' | 'directory';
+}
+
+/**
  * Asks a person to approve this one call. A block from any handler still wins,
  * and the call runs only after an explicit approval.
  */
@@ -403,6 +415,14 @@ export interface ExtensionHookMap {
     | false
     | ExtensionToolBeforeAsk
     | ExtensionToolBeforeHandoff;
+  /**
+   * Fail-closed read-path guard invoked by `glob`, `grep`, and `read`.
+   * Return nothing to allow, or `false` / a non-empty reason string to deny.
+   * Throwing, rejecting, or timing out (10s for async handlers) also denies.
+   */
+  'path:read': (
+    context: ExtensionPathReadHookContext,
+  ) => Promise<void | string | false> | void | string | false;
   'provider:before': (
     context: ExtensionProviderBeforeHookContext,
   ) => Promise<void> | void;

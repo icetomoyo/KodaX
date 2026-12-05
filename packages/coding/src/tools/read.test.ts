@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -9,6 +10,8 @@ import { toolRead } from './read.js';
 import { getToolDefinition } from './registry.js';
 import { countTokens } from '../tokenizer.js';
 import { createReadFileStateCache } from '../multi-instance/read-file-state-cache.js';
+import { createExtensionRuntime, withExtensionRuntimeContext } from '../extensions/runtime.js';
+import { buildToolExecutionContext } from '../agent-runtime/tool-execution-context.js';
 import {
   createTransientTextArtifact,
   deleteTransientTextArtifact,
@@ -577,6 +580,92 @@ describe('toolRead', () => {
       // File > 5 MB threshold → recordRead skipped → no hash captured.
       expect(cache.getRecordedHash(filePath)).toBeUndefined();
       expect(cache.checkStale(filePath).kind).toBe('no-read');
+    });
+  });
+
+  describe('extension path:read guard', () => {
+    it('blocks protected files, symlinks/junctions, hardlinks, and fails closed on hook error', async () => {
+      const rootDir = await fs.realpath(tempDir);
+      const privateDir = path.join(rootDir, 'private');
+      const publicDir = path.join(rootDir, 'public');
+      await fs.mkdir(privateDir, { recursive: true });
+      await fs.mkdir(publicDir, { recursive: true });
+      const secretFile = path.join(privateDir, 'secret.txt');
+      const publicFile = path.join(publicDir, 'ok.txt');
+      await fs.writeFile(secretFile, 'classified content', 'utf-8');
+      await fs.writeFile(publicFile, 'public content', 'utf-8');
+
+      const linkedPrivateDir = path.join(publicDir, 'linked-private');
+      await fs.symlink(privateDir, linkedPrivateDir, process.platform === 'win32' ? 'junction' : 'dir');
+      const hardlinkFile = path.join(publicDir, 'hardlink.txt');
+      await fs.link(secretFile, hardlinkFile);
+      const secretStat = await fs.stat(secretFile);
+
+      const seen: Array<{ sessionId?: string; path: string; kind: 'file' | 'directory' }> = [];
+      const runtime = createExtensionRuntime();
+      runtime.registerHook('path:read', (hookCtx) => {
+        seen.push(hookCtx);
+        if (hookCtx.path.startsWith(privateDir)) return 'denied private';
+        if (hookCtx.kind === 'file') {
+          const st = statSync(hookCtx.path);
+          if (st.dev === secretStat.dev && st.ino === secretStat.ino) return false;
+        }
+      });
+
+      const ctx = buildToolExecutionContext({
+        options: { provider: 'offline-fixture', context: { executionCwd: rootDir } },
+        sessionId: 'sess-read-1',
+        runtime,
+        managedProtocolPayloadRef: { current: undefined },
+      });
+
+      try {
+        const directDenied = await withExtensionRuntimeContext(
+          () => toolRead({ path: secretFile }, ctx),
+          runtime,
+        );
+        expect(directDenied).toBe('[Tool Error] File is unavailable under the active read policy.');
+
+        const symlinkDenied = await withExtensionRuntimeContext(
+          () => toolRead({ path: path.join(linkedPrivateDir, 'secret.txt') }, ctx),
+          runtime,
+        );
+        expect(symlinkDenied).toBe('[Tool Error] File is unavailable under the active read policy.');
+
+        const hardlinkDenied = await withExtensionRuntimeContext(
+          () => toolRead({ path: hardlinkFile }, ctx),
+          runtime,
+        );
+        expect(hardlinkDenied).toBe('[Tool Error] File is unavailable under the active read policy.');
+
+        const allowed = await withExtensionRuntimeContext(
+          () => toolRead({ path: publicFile }, ctx),
+          runtime,
+        );
+        expect(allowed).toContain('public content');
+        expect(seen.every((entry) => entry.kind === 'file' && entry.sessionId === 'sess-read-1')).toBe(true);
+      } finally {
+        await runtime.dispose();
+      }
+
+      const throwingRuntime = createExtensionRuntime();
+      throwingRuntime.registerHook('path:read', () => {
+        throw new Error('read guard error');
+      });
+      const throwingCtx = buildToolExecutionContext({
+        options: { provider: 'offline-fixture', context: { executionCwd: rootDir } },
+        runtime: throwingRuntime,
+        managedProtocolPayloadRef: { current: undefined },
+      });
+      try {
+        const failClosed = await withExtensionRuntimeContext(
+          () => toolRead({ path: publicFile }, throwingCtx),
+          throwingRuntime,
+        );
+        expect(failClosed).toBe('[Tool Error] File is unavailable under the active read policy.');
+      } finally {
+        await throwingRuntime.dispose();
+      }
     });
   });
 });

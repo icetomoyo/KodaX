@@ -17,7 +17,7 @@ import {
   registerOfficialSandboxExtension,
   runActiveExtensionHook,
 } from './index.js';
-import { TOOL_BEFORE_HOOK_TIMEOUT_MS } from './runtime.js';
+import { PATH_READ_HOOK_TIMEOUT_MS, TOOL_BEFORE_HOOK_TIMEOUT_MS } from './runtime.js';
 import { CANCELLED_TOOL_RESULT_MESSAGE } from '../constants.js';
 import {
   _resetAgentResolverForTesting,
@@ -1349,5 +1349,128 @@ describe('extension given as a function', () => {
     expect(runtime.getDiagnostics().hooks.filter((hook) => hook.hook === 'tool:before')).toHaveLength(1);
     await runtime.dispose();
     expect(cleaned).toEqual([1, 2]);
+  });
+});
+
+describe('path:read policy hook', () => {
+  const source = (label: string) => ({ source: { kind: 'runtime' as const, id: `test:${label}`, label } });
+  const payload = { sessionId: 'sess-1', path: '/workspace/private/secret.txt', kind: 'file' as const };
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('runs handlers in registration order and short-circuits on first false or non-empty string rejection', async () => {
+    const runtime = createExtensionRuntime();
+    const order: string[] = [];
+    runtime.registerHook('path:read', (ctx) => {
+      order.push(`first:${ctx.sessionId}:${ctx.kind}:${ctx.path}`);
+      return undefined;
+    }, source('allow'));
+    runtime.registerHook('path:read', () => {
+      order.push('second');
+      return 'Restricted path';
+    }, source('deny-string'));
+    runtime.registerHook('path:read', () => {
+      order.push('third');
+      return false;
+    }, source('never-reached'));
+
+    expect(runtime.runPathReadHook(payload)).toBe('Restricted path');
+    expect(order).toEqual(['first:sess-1:file:/workspace/private/secret.txt', 'second']);
+    await expect(runtime.runHook('path:read', payload)).resolves.toBe('Restricted path');
+
+    const falseRuntime = createExtensionRuntime();
+    const calls: string[] = [];
+    falseRuntime.registerHook('path:read', () => {
+      calls.push('first');
+      return false;
+    }, source('deny-false'));
+    falseRuntime.registerHook('path:read', () => {
+      calls.push('second');
+      return 'ignored';
+    }, source('second'));
+    expect(falseRuntime.runPathReadHook(payload)).toBe(false);
+    expect(calls).toEqual(['first']);
+
+    await runtime.dispose();
+    await falseRuntime.dispose();
+  });
+
+  it('uses a zero-setTimeout sync fast-path when handlers return synchronously', async () => {
+    const runtime = createExtensionRuntime();
+    runtime.registerHook('path:read', () => undefined, source('sync-allow'));
+    runtime.registerHook('path:read', (ctx) => (ctx.kind === 'directory' ? false : undefined), source('sync-dir-guard'));
+
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+    const fileResult = runtime.runPathReadHook(payload);
+    expect(fileResult).toBeUndefined();
+    const dirResult = runtime.runPathReadHook({ sessionId: 'sess-1', path: '/workspace/private', kind: 'directory' });
+    expect(dirResult).toBe(false);
+    await expect(runtime.runHook('path:read', payload)).resolves.toBeUndefined();
+
+    expect(setTimeoutSpy).not.toHaveBeenCalled();
+    await runtime.dispose();
+  });
+
+  it('fails closed on sync throw, async rejection, and 10s async timeout', async () => {
+    const syncThrowRuntime = createExtensionRuntime();
+    syncThrowRuntime.registerHook('path:read', () => {
+      throw new Error('sync boom');
+    }, source('sync-throw'));
+    const syncDenied = syncThrowRuntime.runPathReadHook(payload);
+    expect(typeof syncDenied).toBe('string');
+    expect(syncDenied).toContain('sync boom');
+    expect(syncThrowRuntime.getDiagnostics().failures).toEqual([
+      expect.objectContaining({ stage: 'hook', target: 'path:read', message: 'sync boom' }),
+    ]);
+    await syncThrowRuntime.dispose();
+
+    const asyncRejectRuntime = createExtensionRuntime();
+    asyncRejectRuntime.registerHook('path:read', async () => {
+      throw new Error('async boom');
+    }, source('async-reject'));
+    const asyncDenied = await asyncRejectRuntime.runPathReadHook(payload);
+    expect(typeof asyncDenied).toBe('string');
+    expect(asyncDenied).toContain('async boom');
+    expect(asyncRejectRuntime.getDiagnostics().failures).toEqual([
+      expect.objectContaining({ stage: 'hook', target: 'path:read', message: 'async boom' }),
+    ]);
+    await asyncRejectRuntime.dispose();
+
+    vi.useFakeTimers();
+    const timeoutRuntime = createExtensionRuntime();
+    timeoutRuntime.registerHook('path:read', () => new Promise<void>(() => {}), source('slow-guard'));
+    const pending = Promise.resolve(timeoutRuntime.runPathReadHook(payload));
+    await vi.advanceTimersByTimeAsync(PATH_READ_HOOK_TIMEOUT_MS);
+    const timedOut = await pending;
+    expect(typeof timedOut).toBe('string');
+    expect(timedOut).toContain(`timed out after ${PATH_READ_HOOK_TIMEOUT_MS / 1000}s`);
+    await timeoutRuntime.dispose();
+  });
+
+  it('preserves sync fast-path and fail-closed ordering across CombinedExtensionRuntime', async () => {
+    const sessionRuntime = createExtensionRuntime();
+    const globalRuntime = createExtensionRuntime();
+    const combined = combineExtensionRuntimes(sessionRuntime, globalRuntime);
+
+    globalRuntime.registerHook('path:read', () => undefined, source('global-allow'));
+    sessionRuntime.registerHook('path:read', () => 'Denied by session', source('session-deny'));
+
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    expect(combined.runPathReadHook(payload)).toBe('Denied by session');
+    expect(setTimeoutSpy).not.toHaveBeenCalled();
+
+    globalRuntime.registerHook('path:read', () => {
+      throw new Error('global crash');
+    }, source('global-crash'));
+    const globalDenied = combined.runPathReadHook(payload);
+    expect(typeof globalDenied).toBe('string');
+    expect(globalDenied).toContain('global crash');
+
+    await sessionRuntime.dispose();
+    await globalRuntime.dispose();
   });
 });

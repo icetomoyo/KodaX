@@ -15,6 +15,7 @@ export type {
   ExtensionContributionSource,
   ExtensionLoadSource,
   ExtensionLogger,
+  ExtensionPathReadHookContext,
   ExtensionToolBeforeAsk,
   ExtensionToolBeforeHandoff,
   ExtensionToolBeforeHookContext,
@@ -44,7 +45,9 @@ export {
   getActiveExtensionRuntime,
   withExtensionRuntimeContext,
   emitActiveExtensionEvent,
+  PATH_READ_HOOK_TIMEOUT_MS,
   runActiveExtensionHook,
+  runActivePathReadHook,
   isExtensionToolBeforeAsk,
   isExtensionToolBeforeHandoff,
 } from './runtime.js';

@@ -21,6 +21,7 @@ import type {
   CapabilitySearchSnapshot,
   CodingActorCredentialAccessFactory,
   ExtensionRuntimeContract,
+  KodaXExtensionRuntime,
 } from "@kodax-ai/coding";
 import type { ClientInteractionResponse, ClientSessionLeases, ClientSessionPolicy, ClientSessionView } from "@kodax-ai/coding/client-contract";
 import {
@@ -4028,6 +4029,17 @@ function mergeExtensionRuntimeContracts(
     ...(base.hydrateSession !== undefined
       ? { hydrateSession: (sessionId) => base.hydrateSession!(sessionId) }
       : {}),
+    ...(() => {
+      const hookBase = base as Partial<Pick<KodaXExtensionRuntime, 'runPathReadHook' | 'hasPathReadHandlers'>>;
+      return {
+        ...(hookBase.runPathReadHook !== undefined
+          ? { runPathReadHook: hookBase.runPathReadHook.bind(base) }
+          : {}),
+        ...(hookBase.hasPathReadHandlers !== undefined
+          ? { hasPathReadHandlers: hookBase.hasPathReadHandlers.bind(base) }
+          : {}),
+      };
+    })(),
   };
 }
 
