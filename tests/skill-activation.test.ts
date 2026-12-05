@@ -285,7 +285,7 @@ it.each(['skill', 'tool_call'] as const)('defers a Script cell beside %s loading
   ], cell]);
   const authorize = vi.fn(async (_tool: string) => true);
   const results: string[] = [];
-  await runManagedTask({ provider: provider.provider, agentMode: 'ama', workMode: 'script', maxIter: 3,
+  await runManagedTask({ provider: provider.provider, agentMode: 'ama', workMode: 'coding', toolMode: 'code_mode_only', maxIter: 3,
     reasoningMode: 'off', context: f.context, session: { id: 'skill-script-session', storage },
     events: { beforeToolExecute: authorize, onToolResult: result => { results.push(result.content); } } }, 'Inspect project code.');
   expect(results[0]).toContain('deferred until after Skill loading');

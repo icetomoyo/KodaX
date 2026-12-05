@@ -60,7 +60,8 @@ it('audit: Script selected with a retired SA setting executes via the managed en
     await runtime.sessions.updateSettings(session.id, { workMode: 'script', permissionMode: 'full-access' });
     const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'script-sa-audit', text: 'Reply briefly.' });
     if (!accepted.runId) throw new Error('Expected an admitted Run');
-    expect(await runtime.runs.get(accepted.runId)).toMatchObject({ mode: 'managed_task', workMode: 'script' });
+    // The retired mode names the coding surface; the Run status reports the surface it ran on.
+    expect(await runtime.runs.get(accepted.runId)).toMatchObject({ mode: 'managed_task', workMode: 'coding' });
     const result = await runtime.runs.await(accepted.runId);
     expect(modelCalls).toBeGreaterThan(0);
     expect({ phase: result.phase, error: String(result.error) }).toEqual({ phase: 'completed', error: 'undefined' });

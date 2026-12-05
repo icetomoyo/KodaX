@@ -155,10 +155,15 @@ describe('normalizeCliSessionFlags', () => {
 describe('createKodaXOptions', () => {
   it('keeps Coding implicit by default and forwards each explicit work mode', () => {
     expect(createKodaXOptions(createCliOptions()).workMode).toBeUndefined();
-    for (const workMode of ['agent', 'coding', 'script'] as const) {
+    for (const workMode of ['agent', 'coding'] as const) {
       expect(parseWorkModeOption(` ${workMode.toUpperCase()} `)).toBe(workMode);
       expect(createKodaXOptions(createCliOptions({ workMode })).workMode).toBe(workMode);
     }
+    // `script` still parses: it named the coding surface reached only through Script.
+    expect(parseWorkModeOption(' SCRIPT ')).toBe('script');
+    const migrated = createKodaXOptions(createCliOptions({ workMode: 'script' }));
+    expect({ workMode: migrated.workMode, toolMode: migrated.toolMode })
+      .toEqual({ workMode: 'coding', toolMode: 'code_mode_only' });
     expect(() => parseWorkModeOption('sa')).toThrow(/agent, coding or script/);
   });
 

@@ -11,6 +11,7 @@ import { SkillRegistry, type ToolGuardrail } from '@kodax-ai/agent';
 import { createKodaXRuntime, type KodaXRuntime } from "./runtime-fixture.js";
 import { resolveToolBridgeTarget } from '../packages/coding/src/tools/tool-bridge.js';
 import type { KodaXOptions } from '../packages/coding/src/types.js';
+import { migrateLegacyWorkMode } from '../packages/coding/src/work-mode.js';
 import { parseBashCommand } from '../packages/coding/src/permissions/bash-ast.js';
 import { checkComplexTool } from './first-turn-complex-guard.js';
 import { prepareNaturalCase, RECOVERY_FILES } from '../benchmark/datasets/shared-contract-natural/fixture.js';
@@ -223,7 +224,7 @@ export async function runNaturalRuntime(directory: string, id: NaturalCaseId | P
       const active = runtime;
       const handle = await runWithProviderRequestAttribution({ kind: 'actor_turn', actorPath: '/root', turnId: `natural-fixture-${randomUUID()}` }, () => active.runs.start({
         sessionId: session.id, mode: 'managed_task', prompt: turn.prompt,
-        options: { provider: providerName, model: options.model ?? 'fixture', agentMode: 'ama', workMode: options.workMode ?? 'coding',
+        options: { provider: providerName, model: options.model ?? 'fixture', agentMode: 'ama', ...migrateLegacyWorkMode(options.workMode ?? 'coding'),
           lsp: false, reasoningMode: options.reasoning ?? 'off', effort: options.effort ?? 'none', maxIter: limits.calls + 1, maxOutputTokens: options.maxOutputTokens ?? 4096, abortSignal: signal, disablePromptCache: true,
           guardrails: [boundary],
           learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }),

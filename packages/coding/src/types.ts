@@ -2226,12 +2226,17 @@ export interface KodaXSkillExecutionPolicy {
   readonly hooks?: boolean;
 }
 
-/** Product work surface and invocation preset. Coding remains the default. */
-export type KodaXWorkMode = 'agent' | 'coding' | 'script';
+/** Product work surface. Coding remains the default. */
+export type KodaXWorkMode = 'agent' | 'coding';
+
+/** How the same work surface is offered to the model: natively, alongside Script, or only through Script. */
+export type KodaXToolMode = 'direct' | 'code_mode' | 'code_mode_only';
 
 export interface KodaXOptions {
   /** Root work surface; omitted means Coding. SDK profiles opt in via context.workModePolicy. */
   workMode?: KodaXWorkMode;
+  /** Tool orchestration shape, independent of workMode; omitted means direct calls only. */
+  toolMode?: KodaXToolMode;
   /** Explicit host request; Runtime runs it through ordinary tool permissions without an LLM. */
   toolInvocation?: { readonly name: string; readonly input: Record<string, unknown> };
   provider: string;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { captureGenerationResume, parseGenerationCheckpoint, rebindGenerationOptions, resolveGenerationRecoveryWorkMode } from './runtime-generation-recovery.js';
+import { captureGenerationResume, parseGenerationCheckpoint, rebindGenerationOptions, resolveGenerationRecoveryModes } from './runtime-generation-recovery.js';
 import { createExecutionToolPolicy } from './execution-profile.js';
 import type { KodaXToolVisibilityPolicy } from '@kodax-ai/coding/client-contract';
 
@@ -9,23 +9,36 @@ describe('generation recovery admission', () => {
       workMode: 'agent', context: { toolVisibilityPolicy: () => false },
     } });
     expect(resume.options.context).not.toHaveProperty('toolVisibilityPolicy');
-    expect(resolveGenerationRecoveryWorkMode(resume, 'coding')).toBe('coding');
-    expect(() => resolveGenerationRecoveryWorkMode(resume, 'agent')).toThrow(/persisted Run/);
+    expect(resolveGenerationRecoveryModes(resume, 'coding')).toEqual({ workMode: 'coding', toolMode: 'direct' });
+    expect(() => resolveGenerationRecoveryModes(resume, 'agent')).toThrow(/persisted Run/);
   });
 
   it('preserves an intersected Agent mode and rejects contradictory persisted effective facts', () => {
     const resume = captureGenerationResume({ prompt: 'Keep the Agent capability intersection.', options: {
       workMode: 'agent', context: { workModePolicy: 'intersect', toolVisibilityPolicy: () => false },
     } });
-    expect(resolveGenerationRecoveryWorkMode(resume, 'agent')).toBe('agent');
-    expect(() => resolveGenerationRecoveryWorkMode(resume, 'coding')).toThrow(/persisted Run/);
+    expect(resolveGenerationRecoveryModes(resume, 'agent')).toEqual({ workMode: 'agent', toolMode: 'direct' });
+    expect(() => resolveGenerationRecoveryModes(resume, 'coding')).toThrow(/persisted Run/);
   });
 
-  it.each(['agent', 'coding', 'script'] as const)('preserves %s across generation recovery without rebinding it as authority', workMode => {
-    const resume = captureGenerationResume({ prompt: 'Continue', options: { workMode } });
-    expect(resume.options.workMode).toBe(workMode);
-    expect(resume.requiredBindings).toEqual([]);
-    expect(rebindGenerationOptions(resume, undefined)).toEqual({});
+  it.each(['agent', 'coding'] as const)('preserves %s across generation recovery without rebinding it as authority', workMode => {
+    for (const toolMode of ['direct', 'code_mode', 'code_mode_only'] as const) {
+      const resume = captureGenerationResume({ prompt: 'Continue', options: { workMode, toolMode } });
+      expect(resume.options).toMatchObject({ workMode, toolMode });
+      expect(resume.requiredBindings).toEqual([]);
+      expect(rebindGenerationOptions(resume, undefined)).toEqual({});
+      expect(resolveGenerationRecoveryModes(resume, workMode)).toEqual({ workMode, toolMode });
+    }
+  });
+
+  it('reads a Run recovered from before the split as the coding surface it actually ran', () => {
+    const resume = captureGenerationResume({ prompt: 'Continue', options: { workMode: 'script' as 'coding' } });
+    expect(resume.options.workMode).toBe('script');
+    expect(resolveGenerationRecoveryModes(resume, 'script' as 'coding'))
+      .toEqual({ workMode: 'coding', toolMode: 'code_mode_only' });
+    // The persisted Run recorded the legacy name; its migrated surface still matches.
+    expect(resolveGenerationRecoveryModes(resume, 'coding')).toEqual({ workMode: 'coding', toolMode: 'code_mode_only' });
+    expect(() => resolveGenerationRecoveryModes(resume, 'agent')).toThrow(/persisted Run/);
   });
 
   it('retains the thread concurrency limit as configuration without requiring a new authority binding', () => {

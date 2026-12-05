@@ -7,5 +7,14 @@ References identify identical return data in this response: value_from_receipt r
 <!-- @key script.mode-guidance.cells -->
 File, search, repository and web tools that these instructions name but this request does not list natively, such as `read`, `edit` and `grep`, run inside `script_exec` as tools["NAME"](input). Use a cell when several calls feed each other or when only a summary of their output is worth keeping, because the cell keeps raw output out of the conversation.
 
+<!-- @key script.mode-guidance.dispatch -->
+Call a native tool directly when one call answers the question. Reach for `script_exec` when several calls feed each other, when you are filtering or aggregating their output, or when only a summary of that output is worth keeping, because the cell keeps raw output out of the conversation.
+
+<!-- @key script.code-mode.callable-tools -->
+Callable tools, with the same input contracts as the native tools of the same name:
+
+<!-- @key script.code-mode.unlisted-tools -->
+A tool outside this list is reachable natively through tool_search and tool_describe. A cell binds its callable tools when this request is built, so a tool activated later is callable natively but not inside a cell.
+
 <!-- @key script.mode-guidance.bridge -->
 `tool_call` reaches the same tools one call at a time. Use it for a single call whose full result you need.

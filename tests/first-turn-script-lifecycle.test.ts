@@ -83,7 +83,7 @@ it('observes a yielded Script cell, rereads its cursor and shares bounded data o
     }
   }
   registerModelProvider('script-lifecycle-offline', () => new Fixture());
-  const options = { provider: 'script-lifecycle-offline', workMode: 'script' as const, agentMode: 'ama' as const,
+  const options = { provider: 'script-lifecycle-offline', workMode: 'coding' as const, toolMode: 'code_mode_only' as const, agentMode: 'ama' as const,
     reasoningMode: 'off' as const, lsp: false, extensionRuntime, session: { id: 'lifecycle-session', storage },
     context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off' as const }, events: { beforeToolExecute: async (name: string) => { gated.push(name); return true; },
       onProviderRecovery: () => { release(); throw new Error('Unexpected fixture provider recovery'); } } };

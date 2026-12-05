@@ -6,6 +6,7 @@ import {
   type KodaXRepoIntelligenceMode,
   KodaXReasoningMode,
   KODAX_REASONING_MODE_SEQUENCE,
+  migrateLegacyWorkMode,
   normalizeReasoningEffortValue,
   parseReasoningEffortEnv,
 } from '@kodax-ai/coding';
@@ -59,7 +60,8 @@ export interface CliOptions {
   thinking: boolean;
   reasoningMode: KodaXReasoningMode;
   agentMode: KodaXAgentMode;
-  workMode?: KodaXOptions['workMode'];
+  /** `script` stays accepted as the legacy name of coding plus the script-only tool surface. */
+  workMode?: KodaXOptions['workMode'] | 'script';
   outputMode: CliOutputMode;
   extensionRuntime?: KodaXExtensionRuntime;
   session?: string;
@@ -197,7 +199,7 @@ export function parsePermissionModeOption(value: string): AcpPermissionMode {
   );
 }
 
-export function parseWorkModeOption(value: string): NonNullable<KodaXOptions['workMode']> {
+export function parseWorkModeOption(value: string): NonNullable<KodaXOptions['workMode']> | 'script' {
   const mode = value.trim().toLowerCase();
   if (mode === 'agent' || mode === 'coding' || mode === 'script') return mode;
   throw new InvalidArgumentError('Expected agent, coding or script.');
@@ -385,7 +387,7 @@ export function createKodaXOptions(cliOptions: CliOptions, isPrintMode = false):
     thinking: cliOptions.effort === 'none' ? false : cliOptions.thinking,
     reasoningMode: cliOptions.effort === 'none' ? 'off' : cliOptions.reasoningMode,
     agentMode: cliOptions.agentMode,
-    ...(cliOptions.workMode !== undefined ? { workMode: cliOptions.workMode } : {}),
+    ...(cliOptions.workMode !== undefined ? migrateLegacyWorkMode(cliOptions.workMode) : {}),
     maxIter: cliOptions.maxIter,
     extensionRuntime: cliOptions.extensionRuntime,
     session: buildSessionOptions(cliOptions),

@@ -22,7 +22,7 @@ import type {
 } from '@kodax-ai/agent';
 import { generateSessionIdSync } from '@kodax-ai/agent';
 import { waitForContextRecovery } from '../context-recovery-wait.js';
-import { resolveWorkMode, assertWorkModeAvailable } from '../work-mode.js';
+import { resolveToolMode, assertWorkModeAvailable } from '../work-mode.js';
 import { runInSessionScope } from '../run-scoped-config.js';
 import { createScriptPilot } from '../agent-runtime/script/pilot.js';
 import { withScriptCells, createScriptReceiptReader } from '../agent-runtime/script/run.js';
@@ -2332,7 +2332,9 @@ async function runManagedTaskViaRunnerInner(
   // missed the threshold by the system + tools schema overhead.
   // FEATURE_193 (v0.7.43): V1 chain (Scout/Planner/Generator) retired. The
   // Worker single-loop is the only entry path.
-  const scriptMode = resolveWorkMode(options) === 'script';
+  // The Script entry and its companions are assembled by toolMode; workMode only picks the work surface.
+  const toolMode = resolveToolMode(options);
+  const scriptMode = toolMode !== 'direct';
   const scriptRunId = scriptMode ? options.context?.runtimeRunId ?? randomUUID() : undefined;
   if (scriptMode && (!options.session?.storage || (options.session.persistedByHost === true && !options.session.storage.appendSessionRecords))) {
     throw new Error('Script requires writable canonical Session storage.');
@@ -2348,6 +2350,7 @@ async function runManagedTaskViaRunnerInner(
       messages: [...caller.transcript ?? runnerInput], agent: caller.agent, toolObserver: scriptLeafObserver,
       save: () => persistManagedBoundary(caller.transcript ?? runnerInput),
     }, SCRIPT_MODEL_LIMITS, runCell => runCell(code), scope), createScriptReceiptReader(runtimeSessionState),
+    toolMode,
   ) : chain.worker;
   const persistManagedBoundary = async (
     messages: readonly KodaXMessage[],

@@ -1,5 +1,5 @@
 export { parseGenerationCheckpoint } from '@kodax-ai/coding';
-import { resolveWorkMode } from '@kodax-ai/coding';
+import { migrateLegacyWorkMode, resolveToolMode, resolveWorkMode } from '@kodax-ai/coding';
 import type { RuntimeKodaXOptions } from './sdk-runtime.js';
 import { createExecutionToolPolicy, executionToolPolicyCeiling, intersectExecutionToolCeilings } from './execution-profile.js';
 
@@ -9,22 +9,29 @@ export interface RuntimeGenerationResume {
   readonly requiredBindings: readonly { readonly path: string; readonly type: string }[];
 }
 
-/** Recover the admitted effective mode, including callbacks omitted from JSON. */
-export function resolveGenerationRecoveryWorkMode(resume: RuntimeGenerationResume,
-  persistedMode?: RuntimeKodaXOptions['workMode']): ReturnType<typeof resolveWorkMode> {
+/** Recover the admitted effective modes, including callbacks omitted from JSON. */
+export function resolveGenerationRecoveryModes(resume: RuntimeGenerationResume,
+  persistedMode?: RuntimeKodaXOptions['workMode'] | 'script'): {
+    readonly workMode: ReturnType<typeof resolveWorkMode>;
+    readonly toolMode: ReturnType<typeof resolveToolMode>;
+  } {
   const hadToolPolicy = resume.requiredBindings.some(binding => binding.path === 'context.toolVisibilityPolicy');
-  const mode = resolveWorkMode({ ...resume.options, context: { ...resume.options.context,
-    // The resolver tests presence only. Never execute or return this placeholder.
-    ...(hadToolPolicy ? { toolVisibilityPolicy: () => false } : {}),
-  } });
-  if (persistedMode !== undefined && persistedMode !== mode) {
+  // A recovery record written before the split carries one `'script'` mode; read it as the pair it meant.
+  const options = { ...resume.options, ...migrateLegacyWorkMode(resume.options.workMode, resume.options.toolMode),
+    context: { ...resume.options.context,
+      // The resolver tests presence only. Never execute or return this placeholder.
+      ...(hadToolPolicy ? { toolVisibilityPolicy: () => false } : {}),
+    } };
+  const modes = { workMode: resolveWorkMode(options), toolMode: resolveToolMode(options) };
+  const persisted = persistedMode === undefined ? undefined : migrateLegacyWorkMode(persistedMode).workMode;
+  if (persisted !== undefined && persisted !== modes.workMode) {
     throw Object.assign(new Error('Generation recovery mode does not match the persisted Run.'), { code: 'conflict' });
   }
-  return mode;
+  return modes;
 }
 
 const OPTION_KEYS = new Set(['provider', 'model', 'modelOverride', 'effort', 'thinking', 'reasoningMode',
-  'agentMode', 'workMode', 'maxIter', 'maxDurationMs', 'soleInput', 'workflowHostPolicy', 'workflowRunsBaseDir', 'modelTiers', 'maxOutputTokens',
+  'agentMode', 'workMode', 'toolMode', 'maxIter', 'maxDurationMs', 'soleInput', 'workflowHostPolicy', 'workflowRunsBaseDir', 'modelTiers', 'maxOutputTokens',
   'disablePromptCache', 'cacheWarming', 'lsp', 'workflow', 'selfManual', 'compaction', 'timeouts', 'sandbox', 'maxConcurrentThreadsPerSession',
   'executionToolCeiling', 'executionBinding', 'executionWorkMode']);
 const CONTEXT_KEYS = new Set(['gitRoot', 'executionCwd', 'shellExecution', 'contextTokenSnapshot',

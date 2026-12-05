@@ -95,7 +95,8 @@ it.each(['agent', 'coding', 'script'] as const)('keeps %s URL/report work direct
   const started = Date.now();
   try {
     const session = await runtime.sessions.create({ projectPath: workspace });
-    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', workMode: mode, executionCwd: workspace });
+    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', ...(mode === 'script'
+      ? { workMode: 'coding' as const, toolMode: 'code_mode_only' as const } : { workMode: mode }), executionCwd: workspace });
     const run = async (prompt: string) => {
       const handle = await runtime.runs.start({ sessionId: session.id, mode: 'managed_task', prompt,
         options: { agentMode: 'ama', reasoningMode: 'off', lsp: false,
@@ -131,8 +132,8 @@ it.each(['agent', 'coding', 'script'] as const)('keeps %s URL/report work direct
       return { after: measureModelFields(input).estimatedTokens, before: measureModelFields(restored).estimatedTokens, inputHash: inputHash(input) };
     });
     expect(measured.reduce((sum, row) => sum + row.before - row.after, 0)).toBeGreaterThan(0);
-    // Work mode is locked after the first Run; the follow-up stays in the same mode.
-    await expect(runtime.sessions.updateSettings(session.id, { workMode: initialMode === 'script' ? 'agent' : 'script' }))
+    // The work surface is locked after the first Run; the follow-up stays on it.
+    await expect(runtime.sessions.updateSettings(session.id, { workMode: initialMode === 'agent' ? 'coding' : 'agent' }))
       .rejects.toMatchObject({ code: 'conflict' });
     await run('请再核对已保存的报告，不需要重新访问网页。');
     expect(step).toBe(7);

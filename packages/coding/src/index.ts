@@ -27,7 +27,7 @@
 // New code should import directly from @kodax-ai/llm
 
 export { readClientItemRange } from './client-item-reader.js';
-export { assertScriptExecutorAvailable, assertWorkModeAvailable, resolveWorkMode } from './work-mode.js';
+export { assertScriptExecutorAvailable, assertWorkModeAvailable, migrateLegacyWorkMode, resolveToolMode, resolveWorkMode } from './work-mode.js';
 
 export type {
   KodaXImageBlock,
@@ -227,6 +227,7 @@ export type {
   KodaXManagedTaskStatusEvent,
   KodaXOptions,
   KodaXWorkMode,
+  KodaXToolMode,
   KodaXSandboxOptions,
   KodaXCompactionOverride,
   KodaXSelfManualConfig,

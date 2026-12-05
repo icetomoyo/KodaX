@@ -145,7 +145,7 @@ it(scenarios[scenario], async ({ onTestFailed, signal }) => {
       }
     }
     const recovered = await runtime.runs.recover({ runId,
-      ...(scenario === 'caller-override' ? { options: { workMode: 'script' } }
+      ...(scenario === 'caller-override' ? { options: { workMode: 'coding' as const } }
         : scenario === 'callback-effective' ? { options: { context: { toolVisibilityPolicy: () => { policyCalls++; return true; } } } } : {}) });
     expect(recovered.runId).toBe(runId);
     const result = await recovered.result;

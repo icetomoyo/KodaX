@@ -5,7 +5,7 @@
  */
 import { isDeepStrictEqual } from 'node:util';
 
-import { assertKodaXPromptSpec, resolveWorkMode } from '@kodax-ai/coding';
+import { assertKodaXPromptSpec, resolveToolMode, resolveWorkMode } from '@kodax-ai/coding';
 import type {
   ClientRunOptions,
   ClientSessionLeases,
@@ -339,12 +339,12 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
   const skillExecution = narrowSkillExecution(existingSkillExecution, policy.skillExecution);
   const maxIter = lower(policy.budget?.maxIter, options.maxIter);
   const maxDurationMs = lower(policy.budget?.maxDurationMs, options.maxDurationMs);
-  // The engine reads a persona or a tool limit as a request for the coding mode.
-  // The policy fixes neither, so the Run keeps the mode it had without them.
+  // The engine reads a persona or a tool limit as a request for the coding mode with direct calls.
+  // The policy fixes neither, so the Run keeps the modes it had without them.
   const keepsWorkMode = ceiling !== undefined || policy.agentProfile !== undefined;
   return {
     ...options,
-    ...(keepsWorkMode ? { workMode: resolveWorkMode(options) } : {}),
+    ...(keepsWorkMode ? { workMode: resolveWorkMode(options), toolMode: resolveToolMode(options) } : {}),
     ...(maxIter === undefined ? {} : { maxIter }),
     ...(maxDurationMs === undefined ? {} : { maxDurationMs }),
     ...(policy.interactions === 'reject' ? { interactions: 'reject' as const } : {}),

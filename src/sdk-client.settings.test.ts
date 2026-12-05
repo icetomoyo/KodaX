@@ -59,10 +59,13 @@ it('applies Session settings to the next actual request without changing another
     await update(first.id, initial);
     await update(second.id, initial);
     // Work mode uses the same Session owner, including clearing an override.
-    for (const workMode of ['agent', 'coding', 'script'] as const) {
+    for (const workMode of ['agent', 'coding'] as const) {
       await update(first.id, { workMode });
       expect((await settingsOf(first.id)).workMode).toBe(workMode);
     }
+    // A client that still sends the retired script mode is stored on the surface it meant.
+    await update(first.id, { workMode: 'script' });
+    expect((await settingsOf(first.id)).workMode).toBe('coding');
     await update(first.id, { workMode: null });
     expect(await settingsOf(first.id)).not.toHaveProperty('workMode');
     const savedDefaults = await client.call('config.get', {});

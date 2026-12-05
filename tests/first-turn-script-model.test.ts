@@ -47,7 +47,7 @@ it('preserves the original VM error and settled effects when reporting an unavai
   }
   registerModelProvider('script-error-offline', () => new ErrorFixture());
   try {
-    const result = await runManagedTask({ provider: 'script-error-offline', workMode: 'script', agentMode: 'ama',
+    const result = await runManagedTask({ provider: 'script-error-offline', workMode: 'coding', toolMode: 'code_mode_only', agentMode: 'ama',
       reasoningMode: 'off', lsp: false, maxIter: 4, session: { id: 'error-session', storage },
       context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off' },
       events: { beforeToolExecute: async name => { executed.push(name); return ['write', 'read'].includes(name); } },
@@ -137,7 +137,7 @@ it.each(['native', 'parallel', 'host', 'selected'] as const)('supports the %s to
   }
   registerModelProvider('script-native-offline', () => new NativeFixture());
   try {
-    const result = await runManagedTask({ provider: 'script-native-offline', workMode: 'script', agentMode: 'ama',
+    const result = await runManagedTask({ provider: 'script-native-offline', workMode: 'coding', toolMode: 'code_mode_only', agentMode: 'ama',
       reasoningMode: 'off', lsp: false, session: { id: 'native-script-session', storage },
       ...(scenario === 'host' ? { extensionRuntime } : {}),
       context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off' },
@@ -259,7 +259,7 @@ it.each([false, true].flatMap(persistedByHost => ['success', 'projected', 'denie
   }
   registerModelProvider('script-model-offline', () => new Fixture());
   try {
-    const running = runManagedTask({ provider: 'script-model-offline', workMode: 'script', agentMode: 'ama',
+    const running = runManagedTask({ provider: 'script-model-offline', workMode: 'coding', toolMode: 'code_mode_only', agentMode: 'ama',
       reasoningMode: 'off', lsp: false, abortSignal: controller.signal, session: { id: 'script-session', storage, persistedByHost },
       context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off', managedWorkBudget: budget },
       events: { beforeToolExecute: async name => { executed.push(name); return ['read', 'edit', 'bash', ...(scenario === 'projected' ? ['write'] : [])].includes(name); },

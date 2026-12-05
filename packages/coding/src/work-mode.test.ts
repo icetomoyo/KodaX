@@ -1,8 +1,10 @@
 import { expect, it, vi } from 'vitest';
-import { resolveWorkMode } from './index.js';
-import type { KodaXContextOptions } from './types.js';
+import { migrateLegacyWorkMode, resolveToolMode, resolveWorkMode } from './index.js';
+import type { KodaXContextOptions, KodaXToolMode } from './types.js';
 
-it.each(['agent', 'coding', 'script'] as const)('resolves %s without changing Coder defaults or specialist children', workMode => {
+const toolModes = ['direct', 'code_mode', 'code_mode_only'] as const;
+
+it.each(['agent', 'coding'] as const)('resolves %s without changing Coder defaults or specialist children', workMode => {
   expect(resolveWorkMode({})).toBe('coding');
   expect(resolveWorkMode({ workMode })).toBe(workMode);
   const declarations: KodaXContextOptions[] = [
@@ -19,10 +21,53 @@ it.each(['agent', 'coding', 'script'] as const)('resolves %s without changing Co
   }
 });
 
+it.each(toolModes)('resolves %s on either work surface and withdraws it from a surface that owns its tools', toolMode => {
+  expect(resolveToolMode({})).toBe('direct');
+  for (const workMode of ['agent', 'coding'] as const) {
+    expect(resolveToolMode({ workMode, toolMode })).toBe(toolMode);
+    // The orthogonal pair: selecting a tool mode never moves the work surface.
+    expect(resolveWorkMode({ workMode, toolMode })).toBe(workMode);
+  }
+  const declarations: KodaXContextOptions[] = [
+    { agentProfile: { id: 'partner' } },
+    { toolVisibilityPolicy: () => true },
+    { systemPromptOverride: 'Host instructions' },
+  ];
+  for (const context of declarations) {
+    expect(resolveToolMode({ toolMode, context })).toBe('direct');
+    expect(resolveToolMode({ toolMode, context: { ...context, workModePolicy: 'intersect' } })).toBe(toolMode);
+    expect(resolveToolMode({ toolMode, context: {
+      ...context, workModePolicy: 'intersect', currentAgentId: '/root/expert',
+    } })).toBe('direct');
+  }
+  // A child Agent runs its own leaf loop and has no Script entry to fall back to.
+  expect(resolveToolMode({ toolMode, context: { currentAgentId: '/root/expert' } })).toBe('direct');
+});
+
+it('refuses the retired script work mode and unknown tool modes instead of guessing one', () => {
+  expect(() => resolveWorkMode({ workMode: 'script' as 'coding' })).toThrow('Supported modes: agent, coding.');
+  expect(() => resolveToolMode({ workMode: 'script' as 'coding' })).toThrow('Supported modes: agent, coding.');
+  expect(() => resolveToolMode({ toolMode: 'script' as KodaXToolMode }))
+    .toThrow('Supported modes: direct, code_mode, code_mode_only.');
+});
+
 it('rejects unknown composition policies instead of silently retaining Coding', () => {
   expect(() => resolveWorkMode({ workMode: 'agent', context: {
     workModePolicy: 'replace' as 'intersect',
   } })).toThrow('Unsupported work mode policy');
+  expect(() => resolveToolMode({ toolMode: 'code_mode', context: {
+    workModePolicy: 'replace' as 'intersect',
+  } })).toThrow('Unsupported work mode policy');
+});
+
+it('reads a stored script work mode as the coding surface with the script-only tool surface', () => {
+  expect(migrateLegacyWorkMode('script')).toEqual({ workMode: 'coding', toolMode: 'code_mode_only' });
+  expect(migrateLegacyWorkMode('script', 'direct')).toEqual({ workMode: 'coding', toolMode: 'code_mode_only' });
+  expect(migrateLegacyWorkMode('agent')).toEqual({ workMode: 'agent' });
+  expect(migrateLegacyWorkMode('coding', 'code_mode')).toEqual({ workMode: 'coding', toolMode: 'code_mode' });
+  expect(migrateLegacyWorkMode(undefined, 'code_mode_only')).toEqual({ toolMode: 'code_mode_only' });
+  expect(migrateLegacyWorkMode(undefined, undefined)).toEqual({});
+  expect(migrateLegacyWorkMode('nonsense', 'nonsense')).toEqual({});
 });
 
 it('names a script executor that cannot run so the Host can answer unavailable', async () => {
@@ -30,9 +75,13 @@ it('names a script executor that cannot run so the Host can answer unavailable',
     runScriptCell: async () => ({ status: 'failed', error: 'script-worker.cjs is missing' }),
   }));
   const { assertWorkModeAvailable } = await import('./work-mode.js');
-  await expect(assertWorkModeAvailable({ workMode: 'script' })).rejects.toMatchObject({
-    code: 'script_executor_unavailable', message: expect.stringContaining('script-worker.cjs is missing'),
-  });
+  for (const toolMode of ['code_mode', 'code_mode_only'] as const) {
+    await expect(assertWorkModeAvailable({ toolMode })).rejects.toMatchObject({
+      code: 'script_executor_unavailable', message: expect.stringContaining('script-worker.cjs is missing'),
+    });
+  }
+  // Direct calls never reach the executor, so an unavailable Worker does not block them.
+  await expect(assertWorkModeAvailable({ workMode: 'agent' })).resolves.toBeUndefined();
   vi.doUnmock('./agent-runtime/script/cell.js');
 });
 
@@ -46,4 +95,12 @@ it('probes the script executor without a work mode so explicit Script calls fail
   });
   vi.doUnmock('./agent-runtime/script/cell.js');
   await expect(assertScriptExecutorAvailable()).resolves.toBeUndefined();
+});
+
+it('keeps the leaf Agent entry on direct calls whichever script tool mode was requested', async () => {
+  const { runLeafAgent } = await import('./agent.js');
+  for (const toolMode of ['code_mode', 'code_mode_only'] as const) {
+    await expect(runLeafAgent({ provider: 'fixture', toolMode }, 'work'))
+      .rejects.toThrow('Script requires the managed Run entry');
+  }
 });

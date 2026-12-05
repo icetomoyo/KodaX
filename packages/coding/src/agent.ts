@@ -9,7 +9,7 @@
  */
 
 import { Runner } from '@kodax-ai/agent';
-import { resolveWorkMode } from './work-mode.js';
+import { resolveToolMode } from './work-mode.js';
 import { runWithScopedConfig } from '@kodax-ai/llm';
 
 import { runSubstrate } from './agent-runtime/run-substrate.js';
@@ -33,7 +33,7 @@ export async function runLeafAgent(
   options: KodaXOptions,
   prompt: string,
 ): Promise<KodaXResult> {
-  if (resolveWorkMode(options) === 'script') throw new Error('Script requires the managed Run entry: use runManagedTask with Session storage.');
+  if (resolveToolMode(options) !== 'direct') throw new Error('Script requires the managed Run entry: use runManagedTask with Session storage.');
   assertPromptSpecOnManagedRun(options.context?.prompt);
   const policyOptions = await applyRuntimeSkillInvocationPolicy(options, prompt);
   const normalizedOptions: KodaXOptions = policyOptions.agentMode === undefined

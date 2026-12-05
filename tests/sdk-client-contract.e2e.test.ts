@@ -246,8 +246,10 @@ it('preserves Partner ceilings and Coder work modes across an independent Host p
       agentProfile: { id: 'space-partner' }, verification: { requiredChecks: ['EXPERT_VERIFICATION_REQUIRED'] } });
     for (const { workMode, runId, names } of coderRuns) {
       const run = await engine.runs.get(runId);
-      expect(run.workMode).toBe(workMode);
-      expect(run.effectiveConfig).toMatchObject({ workMode, modelToolScope: names });
+      // A client may still select the retired script mode; the Run reports the surface it ran on.
+      const surface = workMode === 'script' ? 'coding' : workMode;
+      expect(run.workMode).toBe(surface);
+      expect(run.effectiveConfig).toMatchObject({ workMode: surface, modelToolScope: names });
     }
   } finally { await engine.close(); }
   } finally {

@@ -246,6 +246,7 @@ import {
   resolveProvider,
   prewarmRepoIntelligenceCaches,
   actorQueueId,
+  migrateLegacyWorkMode,
 } from "@kodax-ai/coding";
 import type {
   AgentsFile,
@@ -6102,7 +6103,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     reasoningMode: currentConfig.reasoningMode,
     effort: runtimeEffort,
     agentMode: currentConfig.agentMode,
-    workMode: currentConfig.workMode,
+    ...migrateLegacyWorkMode(currentConfig.workMode),
     // FEATURE_246 A5 (ADR-047): carry the workflow runs dir on the live session
     // options that flow to runAgentRound so the Worker's run_workflow tool is
     // active on NL turns (not just the /workflow command path). The mid-session
@@ -11234,7 +11235,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             if (isLoading) throw new Error('Wait for the active Run to settle before switching work mode.');
             if (!options.clientPlane?.updateSettings) throw new Error('Work mode switching requires a Session settings host.');
             await selectClientConfig({ ...currentConfigRef.current, workMode: mode }, ['workMode']);
-            currentOptionsRef.current.workMode = mode;
+            // `script` named one mode; the engine reads it as the surface and the tool shape it stood for.
+            const modes = migrateLegacyWorkMode(mode);
+            currentOptionsRef.current.workMode = modes.workMode;
+            // Leaving the previous shape behind would keep Script after a move back to another surface.
+            currentOptionsRef.current.toolMode = modes.toolMode;
           },
           setPermissionMode: setSessionPermissionMode,
           setRepoIntelligenceRuntime: async (update) => {

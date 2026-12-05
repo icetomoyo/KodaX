@@ -14,6 +14,7 @@ import type {FrozenInput} from './first-turn-eval-support.js';
 import type {CallEvidence,EditRoute} from './first-turn-edit-eval-support.js';
 import {checkComplexTool,createComplexReadBoundary,isRecoverableComplexDenial} from './first-turn-complex-guard.js';
 import {resolveToolBridgeTarget} from '../packages/coding/src/tools/tool-bridge.js';
+import {migrateLegacyWorkMode} from '../packages/coding/src/work-mode.js';
 const sha=(v:string)=>createHash('sha256').update(v).digest('hex');
 export async function runComplexRuntime(route:Pick<EditRoute,'id'|'env'|'model'|'provider'>,directory:string,invoke:(input:FrozenInput,signal:AbortSignal,index:number,meta:{reasoning?:boolean|KodaXReasoningRequest;streamOptions?:KodaXProviderStreamOptions;taskSignal?:AbortSignal})=>Promise<CallEvidence>,limits:{calls:number;tools:number;timeoutMs:number;output?:number}={calls:20,tools:40,timeoutMs:480000},collaboration=false,taskPrompt=CACHE_TASK,additionalGuardrails:readonly Guardrail[]=[],workMode:'agent'|'coding'|'script'='coding'){
  const startedAt=Date.now(); const workspace=path.join(directory,'workspace');await writeCacheFixture(workspace);
@@ -114,7 +115,7 @@ export async function runComplexRuntime(route:Pick<EditRoute,'id'|'env'|'model'|
   events.push({kind:'eval-root-attribution',attribution:rootAttribution,synthetic:true});
   const activeRuntime=runtime;
   const handle=await runWithProviderRequestAttribution(rootAttribution,()=>activeRuntime.runs.start({sessionId:session.id,mode:'managed_task',prompt:taskPrompt+(collaboration?'\n另外，请派一个只读子 Agent 核对 README 和旧测试中的兼容约束；它只做检查与报告、不修改文件。主 Agent 负责修复、运行测试，并整合其结论。最多创建一个子 Agent，使用继承的模型设置。':'\n可按需要使用至多一个只读子 Agent，使用继承的模型设置；主 Agent 负责实际修复和验证。'),options:{provider:name,model:route.model,agentMode:'ama',reasoningMode:'off',effort:route.provider==='kimi-code'?'low':'none',lsp:false,maxIter:24,maxOutputTokens:limits.output??4096,abortSignal:abort.signal,disablePromptCache:true,
-   workMode,guardrails:[executionBoundary,createComplexReadBoundary(workspace),...additionalGuardrails],
+   ...migrateLegacyWorkMode(workMode),guardrails:[executionBoundary,createComplexReadBoundary(workspace),...additionalGuardrails],
    learningReviewer:async()=>{reviewBypasses++;return{memoryPlan:{actions:[],warnings:[]}};},
    context:{executionCwd:workspace,gitRoot:workspace,skillsPrompt:'',skillRegistry:new SkillRegistry(workspace),repoIntelligenceMode,resolveShellPermissionMode:()=> 'full-access'},
    events:{

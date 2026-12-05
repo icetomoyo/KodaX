@@ -248,7 +248,7 @@ it('inventories first serialized requests for isolated content and real Runtime 
               const options: KodaXOptions = { provider, ...(mode === 'direct' ? {} : { agentMode: 'ama' as const }), maxIter: 1, reasoningMode: 'off', lsp: false,
                 abortSignal: captureController.signal,
                 ...(mode === 'agent' ? { workMode: 'agent' as const } : {}),
-                ...(mode === 'script' ? { workMode: 'script' as const, session: {
+                ...(mode === 'script' ? { workMode: 'coding' as const, toolMode: 'code_mode_only' as const, session: {
                   storage: new FileSessionStorage({ sessionsDir: path.join(home, 'sessions'), configHome: home, cwd: workspace }),
                 } } : {}),
                 ...(scenario === 'catalogs' ? { extensionRuntime: extension } : {}),

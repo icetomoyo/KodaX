@@ -87,7 +87,7 @@ import { createSessionVisualObservationOwner, isAgentHomeCredentialPath } from '
 import { SessionBackgroundShells, backgroundShellEndNotice, monitorLinesNotice, type BackgroundShell } from '@kodax-ai/coding';
 import type { KodaXSessionMessages, KodaXSessionPeer, KodaXSessionScheduleInfo, KodaXSessionSchedules } from '@kodax-ai/coding';
 import { sessionVisualMediaDirectory } from '@kodax-ai/agent/media';
-import { captureGenerationResume, parseGenerationCheckpoint, rebindGenerationOptions, resolveGenerationRecoveryWorkMode, type RuntimeGenerationResume } from './runtime-generation-recovery.js';
+import { captureGenerationResume, parseGenerationCheckpoint, rebindGenerationOptions, resolveGenerationRecoveryModes, type RuntimeGenerationResume } from './runtime-generation-recovery.js';
 import { clearRemovedExecutionConfig, resolveExecutionConfig, RUN_CONFIG_KEYS } from './execution-config.js';
 import type {
   ClientSession,
@@ -174,6 +174,8 @@ import {
   isSameFilesystemPath,
   assertScriptExecutorAvailable,
   assertWorkModeAvailable,
+  migrateLegacyWorkMode,
+  resolveToolMode,
   resolveWorkMode,
   bashSignalCollector,
   CANCELLED_TOOL_RESULT_MESSAGE,
@@ -1648,6 +1650,8 @@ export interface RuntimeSessionSettings {
   readonly readOnlyRoots?: readonly string[];
   readonly agentMode?: KodaXOptions["agentMode"];
   readonly workMode?: KodaXOptions["workMode"];
+  /** Tool orchestration shape; absent means direct calls. Not fixed by the work-mode lock. */
+  readonly toolMode?: KodaXOptions["toolMode"];
   readonly autoModeClassifierModel?: string;
   /** Auto-compaction percentage threshold, normalized to the inclusive 15-90 range. */
   readonly compactionTriggerPercent?: number;
@@ -1673,7 +1677,9 @@ export interface RuntimeSessionSettingsPatch {
   readonly writableRoots?: readonly string[] | null;
   readonly readOnlyRoots?: readonly string[] | null;
   readonly agentMode?: KodaXOptions["agentMode"] | null;
-  readonly workMode?: KodaXOptions["workMode"] | null;
+  /** `'script'` is a legacy input; it is canonicalized to coding plus `code_mode_only`. */
+  readonly workMode?: KodaXOptions["workMode"] | "script" | null;
+  readonly toolMode?: KodaXOptions["toolMode"] | null;
   readonly autoModeClassifierModel?: string | null;
   readonly compactionTriggerPercent?: number | null;
   readonly compactionTriggerTokens?: number | null;
@@ -7415,7 +7421,7 @@ function createRuntimeSessionSettingsOwner(
 
   const initialize = (sessionId: string, loaded: RuntimeVersionedValue<RuntimeSessionSettings>) => {
     if (SESSION_DEFAULTS_CAPTURED in loaded.value) return loaded;
-    const { workMode: _workMode, ...defaults } = withCanonicalAgentMode(
+    const { workMode: _workMode, toolMode: _toolMode, ...defaults } = withCanonicalAgentMode(
       parseRuntimeConfigSessionDefaults(readDefaults()));
     const initialized = { revision: loaded.revision,
       value: withCapturedSessionDefaults({ ...loaded.value }, defaults) };
@@ -10277,7 +10283,10 @@ function createRuntimeSessionService(
           side.boundary = await manager.storage.saveSideSnapshot(parent, side.id, source);
           const settings = await settingsOwner.read(parent);
           const { agentMode: _parentMode, ...sideSettings } = settings.value;
-          persistence.saveSessionSettingsVersioned(side.id, { ...settings, value: { ...sideSettings, workMode: "coding" } });
+          // A side chat answers one question on the coding surface and makes its own tool-mode choice.
+          persistence.saveSessionSettingsVersioned(side.id, {
+            ...settings, value: { ...sideSettings, workMode: "coding", toolMode: "direct" },
+          });
           persistence.sideChats.save(side);
         } catch (error) {
           await discardSide(side);
@@ -10344,49 +10353,41 @@ function createRuntimeSessionService(
     async updateSettings(sessionId, patch) {
       // Its prompt cache entry no longer matches the next request.
       cancelPromptCacheWarming(sessionId);
+      const canonicalPatch = canonicalizeRuntimeSessionSettingsPatch(patch);
       return mutateActiveSession(sessionId, async (sessionData) => {
-        if (patch.workMode !== undefined) {
-          const current = await settingsOwner.read(sessionId);
-          if ((current.value.workMode ?? 'coding') !== (patch.workMode ?? 'coding')) {
-            assertSessionMutationAllowed(sessionId, activeRunOwner);
-          }
-          assertWorkModeUnchanged(
-            sessionHasWorkModeHistory(sessionData),
-            current.value.workMode ?? 'coding', patch.workMode ?? 'coding',
-          );
-        }
-        if (patch.workMode === 'script') await assertWorkModeAvailable({ workMode: patch.workMode });
+        await assertModePatchAllowed(
+          canonicalPatch,
+          async () => (await settingsOwner.read(sessionId)).value,
+          sessionHasWorkModeHistory(sessionData),
+          () => assertSessionMutationAllowed(sessionId, activeRunOwner),
+        );
         return (await settingsOwner.update(
           sessionId,
-          patch,
+          canonicalPatch,
           undefined,
-          (settings) => validatePatchedSessionSettings(sessionData, patch, settings),
+          (settings) => validatePatchedSessionSettings(sessionData, canonicalPatch, settings),
         )).value;
       });
     },
 
     async updateSettingsVersioned(sessionId, patch, options) {
       cancelPromptCacheWarming(sessionId);
+      const canonicalPatch = canonicalizeRuntimeSessionSettingsPatch(patch);
       return mutateActiveSession(
         sessionId,
         async (sessionData) => {
           const workModeLocked = sessionHasWorkModeHistory(sessionData);
-          if (patch.workMode !== undefined) {
-            const current = await settingsOwner.read(sessionId);
-            if ((current.value.workMode ?? 'coding') !== (patch.workMode ?? 'coding')) {
-              assertSessionMutationAllowed(sessionId, activeRunOwner);
-            }
-            assertWorkModeUnchanged(
-              workModeLocked,
-              current.value.workMode ?? 'coding', patch.workMode ?? 'coding',
-            );
-          }
-          if (patch.workMode === 'script') await assertWorkModeAvailable({ workMode: patch.workMode });
+          await assertModePatchAllowed(
+            canonicalPatch,
+            async () => (await settingsOwner.read(sessionId)).value,
+            workModeLocked,
+            () => assertSessionMutationAllowed(sessionId, activeRunOwner),
+          );
           return { ...await settingsOwner.update(
             sessionId,
-            patch,
+            canonicalPatch,
             options.expectedRevision,
-            (settings) => validatePatchedSessionSettings(sessionData, patch, settings),
+            (settings) => validatePatchedSessionSettings(sessionData, canonicalPatch, settings),
           ), workModeLocked };
         },
       );
@@ -13366,6 +13367,7 @@ async function createRuntimeRunService(deps: {
     operation: RuntimeRunInputOperation,
     recovery?: { readonly persisted: PersistedRuntimeRunStatus; readonly data: RuntimeGenerationRecovery;
       readonly workMode: ReturnType<typeof resolveWorkMode>;
+      readonly toolMode: ReturnType<typeof resolveToolMode>;
       readonly initialSuspensionMessages?: readonly KodaXMessage[] },
     sideWake = false,
   ): Promise<RuntimeRunHandle> => {
@@ -13550,7 +13552,7 @@ async function createRuntimeRunService(deps: {
       }), options.extensionRuntime);
       // A side chat runs without Actors: actor control and the workflow host attach only to 'ama' Run options.
       const { agentMode: _parentMode, ...sideOptions } = options;
-      options = { ...sideOptions, extensionRuntime, workMode: 'coding', context: { ...options.context,
+      options = { ...sideOptions, extensionRuntime, workMode: 'coding', toolMode: 'direct', context: { ...options.context,
         systemPromptOverride: SIDE_INSTRUCTIONS,
         toolVisibilityPolicy: createExecutionToolPolicy({ tools: allowed }, options.context?.toolVisibilityPolicy),
         excludeTools: [...new Set([...(options.context?.excludeTools ?? []), ...excluded])],
@@ -13560,7 +13562,7 @@ async function createRuntimeRunService(deps: {
     await protectRuntimeWorkflowProject(options.context?.executionCwd);
     assertExecutionWorkMode(options.executionWorkMode, resolveWorkMode(options));
     const selectedWorkMode = resolveWorkMode(options);
-    if (recovery && selectedWorkMode !== recovery.workMode) {
+    if (recovery && (selectedWorkMode !== recovery.workMode || resolveToolMode(options) !== recovery.toolMode)) {
       throw createRuntimeConflictError('Generation recovery must retain the admitted Run mode.', recovery.persisted.revision);
     }
     // Continuing a verified old Run does not select a mode for its Session.
@@ -15084,14 +15086,14 @@ async function createRuntimeRunService(deps: {
         ? await options.prepareMessages(record.sessionId)
         : undefined;
       const bindings = rebindGenerationOptions(recovery.start, input.options);
-      const workMode = resolveGenerationRecoveryWorkMode(recovery.start, persisted.status.workMode);
+      const { workMode, toolMode } = resolveGenerationRecoveryModes(recovery.start, persisted.status.workMode);
       const selected = input.options;
       const executionToolCeiling = intersectExecutionToolCeilings(
         recovery.start.options.executionToolCeiling, selected?.executionToolCeiling,
       );
       const freshPolicy = bindings.context?.toolVisibilityPolicy;
       const runOptions: RuntimeKodaXOptions = { ...bindings, ...recovery.start.options,
-        workMode,
+        workMode, toolMode,
         ...(executionToolCeiling === undefined ? {} : { executionToolCeiling }),
         provider: selected?.provider ?? persisted.status.provider,
         model: selected?.model ?? persisted.status.model,
@@ -15103,7 +15105,7 @@ async function createRuntimeRunService(deps: {
       };
       return startRun({ ...trusted, sessionId: record.sessionId, prompt: recovery.start.prompt,
         options: runOptions, permissionBroker: 'runtime' }, 'runtime.runs.start', {
-        persisted, data: recovery, workMode,
+        persisted, data: recovery, workMode, toolMode,
         ...(initialSuspensionMessages?.length ? { initialSuspensionMessages } : {}),
       });
     });
@@ -21216,7 +21218,9 @@ function parseEffectiveTaskConfig(value: unknown): import('@kodax-ai/coding').Ko
     || !Array.isArray(value.toolScope) || !value.toolScope.every(item => typeof item === 'string')
     || (value.modelToolScope !== undefined && (!Array.isArray(value.modelToolScope)
       || !value.modelToolScope.every(item => typeof item === 'string')))) return undefined;
-  const config = { agentMode: value.agentMode, workMode: value.workMode, toolScope: value.toolScope,
+  // A Run recorded before the split reports the coding surface it actually assembled.
+  const workMode = migrateLegacyWorkMode(value.workMode).workMode;
+  const config = { agentMode: value.agentMode, workMode, toolScope: value.toolScope,
     ...(value.modelToolScope === undefined ? {} : { modelToolScope: value.modelToolScope }),
     ...(isRecord(value.agentProfile) ? { agentProfile: value.agentProfile } : {}),
     ...(isRecord(value.verification) ? { verification: value.verification } : {}) };
@@ -21291,7 +21295,9 @@ function parseRuntimeRunStatus(value: unknown): RuntimeRunStatus | undefined {
       && typeof value.productInput.digest === "string"
       ? { productInput: { inputId: value.productInput.inputId, digest: value.productInput.digest } }
       : {}),
-    ...(value.workMode === 'agent' || value.workMode === 'coding' || value.workMode === 'script' ? { workMode: value.workMode } : {}),
+    // The Run surface is reported on the current pair; its tool mode lives in its recovery record.
+    ...(migrateLegacyWorkMode(value.workMode).workMode === undefined
+      ? {} : { workMode: migrateLegacyWorkMode(value.workMode).workMode }),
     ...(parseEffectiveTaskConfig(value.effectiveConfig) ? { effectiveConfig: parseEffectiveTaskConfig(value.effectiveConfig) } : {}),
     runId: value.runId,
     sessionId: value.sessionId,
@@ -23844,7 +23850,7 @@ function wrapKodaXEvents(input: {
       const snapshot = parseEffectiveTaskConfig(config);
       const changed = JSON.stringify(record.effectiveConfig) !== JSON.stringify(snapshot);
       record.effectiveConfig = snapshot;
-      record.workMode = config.workMode;
+      record.workMode = migrateLegacyWorkMode(config.workMode).workMode;
       if (changed) input.onEffectiveConfigChanged();
       emit("config.effective", config, config);
       externalCallbacks()?.onEffectiveConfig?.(config);
@@ -24537,6 +24543,7 @@ function buildEffectiveRuntimeOptions(
   const requestedAgentMode = options.agentMode ?? settings.agentMode;
   const agentMode = normalizeKodaXAgentMode(requestedAgentMode);
   const workMode = options.workMode ?? settings.workMode;
+  const toolMode = options.toolMode ?? settings.toolMode;
   const maxIter = options.maxIter ?? settings.maxIter;
   const compaction =
     options.compaction !== undefined ||
@@ -24564,6 +24571,7 @@ function buildEffectiveRuntimeOptions(
     ...(reasoningMode !== undefined ? { reasoningMode } : {}),
     ...(agentMode !== undefined ? { agentMode } : {}),
     ...(workMode !== undefined ? { workMode } : {}),
+    ...(toolMode !== undefined ? { toolMode } : {}),
     ...(maxIter !== undefined ? { maxIter } : {}),
     ...(compaction !== undefined ? { compaction } : {}),
     ...(Object.keys(context).length > 0 ? { context } : {}),
@@ -25546,7 +25554,8 @@ function applySessionSettingsPatch(
   applyNullablePatch(next, "thinking", patch.thinking);
   applyNullablePatch(next, "reasoningMode", patch.reasoningMode);
   applyNullablePatch(next, "agentMode", patch.agentMode);
-  applyNullablePatch(next, "workMode", patch.workMode);
+  applyNullablePatch(next, "workMode", patch.workMode as KodaXOptions["workMode"] | null | undefined);
+  applyNullablePatch(next, "toolMode", patch.toolMode);
   applyNullableCompactionPercentPatch(next, patch.compactionTriggerPercent);
   applyNullableCompactionTokensPatch(next, patch.compactionTriggerTokens);
   applyNullablePatch(next, "maxIter", patch.maxIter);
@@ -25580,6 +25589,14 @@ function canonicalizeRuntimeSessionSettingsPatch(
 ): RuntimeSessionSettingsPatch {
   if (patch.workMode !== undefined && patch.workMode !== null && !['agent', 'coding', 'script'].includes(patch.workMode)) {
     throw createRuntimeInvalidInputError('workMode must be one of: agent, coding, script');
+  }
+  if (patch.toolMode !== undefined && patch.toolMode !== null
+    && !['direct', 'code_mode', 'code_mode_only'].includes(patch.toolMode)) {
+    throw createRuntimeInvalidInputError('toolMode must be one of: direct, code_mode, code_mode_only');
+  }
+  // A client that still selects the retired script mode is selecting the pair it stood for.
+  if (patch.workMode === 'script') {
+    patch = { ...patch, ...migrateLegacyWorkMode(patch.workMode) };
   }
   if (patch.planModeEffort !== undefined && patch.planModeEffort !== null
     && (typeof patch.planModeEffort !== 'string' || patch.planModeEffort.trim().length === 0)) {
@@ -25809,13 +25826,14 @@ function resolveEffectiveRuntimeSessionSettings(config: unknown, overrides: Runt
   productSession = false): RuntimeSessionSettings {
   // Product defaults are effective facts only; raw overrides and low-level Run
   // callers retain their existing semantics when no permission was specified.
-  // Work mode is a Session choice; stale profile fields must not alter the Coding default.
+  // Work mode and tool mode are Session choices; stale profile fields must not alter their defaults.
   const defaults = capturedSessionDefaults(overrides);
   const retainDefaults = (value: RuntimeSessionSettings): RuntimeSessionSettings => defaults === undefined
     ? value : withCapturedSessionDefaults(value, defaults);
   // Writable and read-only roots are a Session's own choice; config.json sets none for every Session.
   const {
     workMode: _profileWorkMode,
+    toolMode: _profileToolMode,
     writableRoots: _profileWritableRoots,
     readOnlyRoots: _profileReadOnlyRoots,
     ...profileSettings
@@ -25908,9 +25926,10 @@ function parseRuntimeSessionSettings(value: unknown): RuntimeSessionSettings {
   }
   setStringIfPresent(settings, "reasoningMode", value.reasoningMode);
   setStringIfPresent(settings, "agentMode", value.agentMode);
-  if (value.workMode === 'agent' || value.workMode === 'coding' || value.workMode === 'script') {
-    setMutableSetting(settings, 'workMode', value.workMode);
-  }
+  // A Session saved before the orthogonal split stored one `'script'` mode; read it as the pair it meant.
+  const modes = migrateLegacyWorkMode(value.workMode, value.toolMode);
+  if (modes.workMode !== undefined) setMutableSetting(settings, 'workMode', modes.workMode);
+  if (modes.toolMode !== undefined) setMutableSetting(settings, 'toolMode', modes.toolMode);
   if (value.compactionReasoning !== undefined) {
     setMutableSetting(settings, "compactionReasoning", parseRuntimeCompactionReasoning(value.compactionReasoning));
   }
@@ -26789,6 +26808,8 @@ function serializeSessionSettings(
     setMutableSetting(result, "agentMode", settings.agentMode);
   if (settings.workMode !== undefined)
     setMutableSetting(result, "workMode", settings.workMode);
+  if (settings.toolMode !== undefined)
+    setMutableSetting(result, "toolMode", settings.toolMode);
   if (settings.autoModeClassifierModel !== undefined) {
     setMutableSetting(
       result,
@@ -29408,6 +29429,31 @@ function assertWorkModeUnchanged(locked: boolean, current: string, requested: st
   if (locked && current !== requested) {
     throw Object.assign(new Error('Work mode is fixed after the first run. Start a new session to choose another mode.'),
       { code: 'conflict' });
+  }
+}
+
+/**
+ * The work surface is fixed after the first run; the tool mode stays selectable at any idle
+ * boundary, so a Session can move between direct calls and Script without being restarted.
+ */
+async function assertModePatchAllowed(
+  patch: RuntimeSessionSettingsPatch,
+  readCurrent: () => Promise<RuntimeSessionSettings>,
+  locked: boolean,
+  requireIdle: () => void,
+): Promise<void> {
+  if (patch.workMode !== undefined || patch.toolMode !== undefined) {
+    const current = await readCurrent();
+    if (patch.workMode !== undefined && (current.workMode ?? 'coding') !== (patch.workMode ?? 'coding')) {
+      requireIdle();
+      assertWorkModeUnchanged(locked, current.workMode ?? 'coding', patch.workMode ?? 'coding');
+    }
+    if (patch.toolMode !== undefined && (current.toolMode ?? 'direct') !== (patch.toolMode ?? 'direct')) {
+      requireIdle();
+    }
+  }
+  if (patch.toolMode !== undefined && patch.toolMode !== null && patch.toolMode !== 'direct') {
+    await assertWorkModeAvailable({ toolMode: patch.toolMode });
   }
 }
 

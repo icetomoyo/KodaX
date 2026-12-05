@@ -506,3 +506,53 @@ it('retains native evidence including warnings that are only encoded in the body
   expect(result.content).toContain('HTTP 503');
   expect(result.isError).toBe(true);
 });
+
+it('lists only callable names in the coexisting code_mode entry and keeps the leaves natively callable', () => {
+  const tools = ['read', 'bash', 'grep'].map(name => getToolDefinition(name)!);
+  const worker = { name: 'worker', instructions: '', tools };
+  const script = withScriptModelTool(worker, { backups: new Map() }, tools, async () => ({
+    status: 'completed', receipts: [], hadToolErrors: false }), undefined, 'code_mode');
+  const menu = projectScriptModelTools(script, script.tools!);
+  expect(menu.map(tool => tool.name)).toEqual(['read', 'bash', 'grep', 'script_exec', 'script_wait']);
+  expect(menu.slice(0, 3)).toEqual(tools);
+  const entry = menu.find(tool => tool.name === 'script_exec')!;
+  expect(entry.description).toContain('read, bash, grep');
+  // Schemas stay where the model already reads them; repeating them would double the request.
+  for (const tool of tools) expect(entry.description).not.toContain(JSON.stringify(tool.input_schema));
+  expect(entry.description).not.toContain('JSON Schema');
+  expect(entry.description).toContain('tool_search and tool_describe');
+  // A deferred tool is not bound to the cell, so it must not appear as callable there.
+  expect(entry.description).not.toContain('lsp_definition');
+  expect(getScriptModelContracts(script, menu)!.toolMode).toBe('code_mode');
+});
+
+it('keeps the hidden-leaf contract of code_mode_only when no tool mode is named', () => {
+  const tools = ['read', 'grep'].map(name => getToolDefinition(name)!);
+  const worker = { name: 'worker', instructions: '', tools };
+  const script = withScriptModelTool(worker, { backups: new Map() }, tools,
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }));
+  const menu = projectScriptModelTools(script, script.tools!);
+  expect(menu.map(tool => tool.name)).toEqual(['script_exec', 'script_wait']);
+  const entry = menu.find(tool => tool.name === 'script_exec')!;
+  expect(entry.description).toBe(buildScriptModelDescription(tools));
+  expect(entry.description).toContain('Callable contracts (JSON Schema):');
+  expect(entry.description).toContain(JSON.stringify(tools[0]));
+});
+
+it('teaches the direct-or-cell choice in code_mode and where hidden leaves live in code_mode_only', () => {
+  const tools = ['read', 'tool_call'].map(name => getToolDefinition(name)!);
+  const worker = { name: 'worker', instructions: '', tools };
+  const bind = (toolMode: 'code_mode' | 'code_mode_only') => withScriptModelTool(worker, { backups: new Map() },
+    tools.slice(0, 1), async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), undefined, toolMode);
+  const coexisting = bind('code_mode');
+  const coexistingSystem = withScriptModeGuidance(coexisting, projectScriptModelTools(coexisting, coexisting.tools!), 'BASE');
+  expect(coexistingSystem).toMatch(/^BASE\n\nSCRIPT MODE\n/);
+  expect(coexistingSystem).toContain('Call a native tool directly when one call answers the question.');
+  expect(coexistingSystem).toContain('because the cell keeps raw output out of the conversation');
+  expect(coexistingSystem).not.toContain('this request does not list natively');
+  expect(coexistingSystem).toContain('`tool_call` reaches the same tools one call at a time.');
+  const only = bind('code_mode_only');
+  const onlySystem = withScriptModeGuidance(only, projectScriptModelTools(only, only.tools!), 'BASE');
+  expect(onlySystem).toContain('this request does not list natively');
+  expect(onlySystem).not.toContain('Call a native tool directly when one call answers the question.');
+});

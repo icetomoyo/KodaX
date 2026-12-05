@@ -42,6 +42,7 @@ import {
   actorQueueId,
   decideWorkflowInvocation,
   workflowStartOutcomeConsumesTurn,
+  migrateLegacyWorkMode,
 } from '@kodax-ai/coding';
 import {
   appendSessionLineageLabel,
@@ -1588,7 +1589,11 @@ Keyboard Shortcuts:
       if (!options.clientPlane?.updateSettings) throw new Error('Work mode switching requires a Session settings host.');
       await syncClientSettings({ ...currentConfig, workMode: mode }, ['workMode']);
       currentConfig.workMode = mode;
-      currentOptions.workMode = mode;
+      // `script` named one mode; the engine reads it as the surface and the tool shape it stood for.
+      const modes = migrateLegacyWorkMode(mode);
+      currentOptions.workMode = modes.workMode;
+      // Leaving the previous shape behind would keep Script after a move back to another surface.
+      currentOptions.toolMode = modes.toolMode;
     },
     setPermissionMode: async (mode: PermissionMode) => {
       const canonicalMode = canonicalizePermissionMode(mode);

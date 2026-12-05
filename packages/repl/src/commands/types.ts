@@ -15,7 +15,7 @@ import type {
   KodaXReasoningMode,
   KodaXSkillInvocationContext,
 } from '@kodax-ai/coding';
-import type { ClientLoadedExtension, KodaXProductClient } from '@kodax-ai/coding/client-contract';
+import type { ClientLoadedExtension, ClientSessionSettings, KodaXProductClient } from '@kodax-ai/coding/client-contract';
 import type * as readline from 'readline';
 import type { InteractiveContext } from '../interactive/context.js';
 import type { PermissionMode } from '../permission/types.js';
@@ -63,7 +63,8 @@ export interface CurrentConfig {
   thinking: boolean;
   reasoningMode: KodaXReasoningMode;
   agentMode: KodaXAgentMode;
-  workMode?: KodaXOptions['workMode'];
+  /** `script` remains a legacy selection the Host reads as coding plus its script-only tool surface. */
+  workMode?: ClientSessionSettings['workMode'];
   permissionMode: PermissionMode;
   repoIntelligenceMode?: KodaXRepoIntelligenceMode;
   repoIntelligenceTrace?: boolean;
@@ -245,7 +246,7 @@ export interface CommandCallbacks {
   setEffort?: (effort?: string) => void | Promise<void>;
   setReasoningMode?: (mode: KodaXReasoningMode) => void | Promise<void>;
   setAgentMode?: (mode: KodaXAgentMode) => void | Promise<void>;
-  setWorkMode?: (mode: NonNullable<KodaXOptions['workMode']>) => void | Promise<void>;
+  setWorkMode?: (mode: NonNullable<ClientSessionSettings['workMode']>) => void | Promise<void>;
   setPermissionMode?: (mode: PermissionMode) => void | Promise<void>;
   setRepoIntelligenceRuntime?: (update: {
     mode?: KodaXRepoIntelligenceMode;
