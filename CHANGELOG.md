@@ -642,6 +642,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A Session schedule no longer fires late after the machine sleeps or its
+  clock moves forward. It fires at most a minute after its time
+  (Issue 471).
+
 - A Session whose `policy.tools` leaves out the memory tools no longer uses
   the Host owner's memory. Its prompt has no memory index, and no reflection
   or review runs after its Runs. A2A Runs and their child Agents no longer

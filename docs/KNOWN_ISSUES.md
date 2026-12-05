@@ -47,6 +47,36 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 471: A Session schedule fires late after the machine sleeps
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `3c00658c4` (Session wake, `FEATURE_323`)
+- Created / Resolved: 2026-12-05 / 2026-12-05
+- Fixed: unreleased (`KodaX-next-dev`)
+
+### Original Problem
+
+The Host kept one timer for the soonest schedule, up to 24.8 days long. A
+Node timer counts only time the machine is awake (the monotonic clock stops
+during suspend on Linux and macOS). A laptop that slept past a schedule's
+time fired it late by up to the time it slept: a weekly cron could fire days
+late. A wall clock moved forward (an NTP correction after a long time
+offline, a manual change) made the same delay on every platform. Reported by
+an embedder (KBot).
+
+### Resolution
+
+A single wait is at most 60 seconds. Each wake compares the wall clock again,
+so a due schedule fires at most a minute after its time, once, and a cron
+schedule moves to its next time after now. With no schedule the Host still
+sets no timer. A wake with nothing due writes nothing.
+
+Files changed: `src/session-schedules.ts`.
+
+Tests: `session-schedules.test.ts` "fires once within a minute when the wall
+clock passes a schedule the timer has not reached".
+
 ## Issue 470: Child agents of a hosted tenant use the machine's note store
 
 - Priority: Medium

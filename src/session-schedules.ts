@@ -14,8 +14,12 @@ export const MAX_SCHEDULES = 20;
 export const MIN_SCHEDULE_DELAY_SECONDS = 60;
 /** Longest prompt a schedule keeps: it is read again at every firing. */
 export const MAX_SCHEDULE_PROMPT_CHARS = 10_000;
-/** Longest wait a Node timer takes; a later firing re-arms when this one ends. */
-const MAX_TIMER_MS = 2_147_483_647;
+/**
+ * Longest single wait. A Node timer counts only time the machine is awake, so
+ * after sleep or a wall-clock jump it would fire late; each wake compares the
+ * wall clock again, so a due schedule fires at most this long after it passes.
+ */
+const MAX_ARM_MS = 60_000;
 
 export interface SessionSchedule {
   readonly id: string;
@@ -233,7 +237,7 @@ export class SessionSchedules {
     if (this.closed) return;
     const soonest = Math.min(...[...this.bySession.values()].flat().map(schedule => schedule.next));
     if (!Number.isFinite(soonest)) return;
-    this.timer = setTimeout(() => this.fireDue(), Math.min(MAX_TIMER_MS, Math.max(0, soonest - Date.now())));
+    this.timer = setTimeout(() => this.fireDue(), Math.min(MAX_ARM_MS, Math.max(0, soonest - Date.now())));
     this.timer.unref?.();
   }
 

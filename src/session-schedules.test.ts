@@ -86,6 +86,17 @@ describe('SessionSchedules', () => {
     expect(schedules.list('s1')).toEqual([{ ...missed, next: local(2026, 12, 3, 9) }]);
   });
 
+  it('fires once within a minute when the wall clock passes a schedule the timer has not reached', () => {
+    // A machine asleep keeps the wall clock moving while a Node timer stands still.
+    const created = schedules.create('s1', { prompt: 'check CI', cron: '0 9 * * *' });
+    vi.setSystemTime(local(2026, 12, 3, 14, 30));
+    vi.advanceTimersByTime(60_000);
+    expect(fired).toEqual([{ sessionId: 's1', schedule: created }]);
+    expect(schedules.list('s1')).toEqual([{ ...created, next: local(2026, 12, 4, 9) }]);
+    vi.advanceTimersByTime(60_000);
+    expect(fired).toHaveLength(1);
+  });
+
   it('refuses a request it cannot keep and says why', () => {
     const refused = (request: Parameters<SessionSchedules['create']>[1]) => {
       try { schedules.create('s1', request); } catch (error) {
