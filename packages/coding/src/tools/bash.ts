@@ -19,6 +19,7 @@ import type {
   KodaXPreparedShellSandboxInvocation,
   KodaXToolExecutionContext,
 } from '../types.js';
+import type { StructuredToolResult } from './types.js';
 import { resolveExecutionCwd } from '../runtime-paths.js';
 import { getManagedProcessInvocation } from '../extensions/managed-process.js';
 import {
@@ -232,6 +233,36 @@ function sandboxLifecycleErrorDetail(error: unknown): string {
   return String(error);
 }
 
+export interface BashToolMetadata extends Readonly<Record<string, unknown>> {
+  readonly exitCode: number | null;
+  readonly interrupted: boolean;
+  readonly hasStderr: boolean;
+  readonly outputPath?: string;
+}
+
+function bashResult(
+  content: string,
+  meta: {
+    readonly isError: boolean;
+    readonly exitCode: number | null;
+    readonly interrupted: boolean;
+    readonly hasStderr: boolean;
+    readonly outputPath?: string;
+  },
+): StructuredToolResult {
+  const metadata: BashToolMetadata = {
+    exitCode: meta.exitCode,
+    interrupted: meta.interrupted,
+    hasStderr: meta.hasStderr,
+    ...(meta.outputPath !== undefined ? { outputPath: meta.outputPath } : {}),
+  };
+  return {
+    content,
+    isError: meta.isError,
+    metadata,
+  };
+}
+
 function cancelledCommandResult(command: string): string {
   return `Command: ${command}\n[Cancelled] Operation cancelled by user`;
 }
@@ -338,7 +369,7 @@ async function buildGuaranteedOversizeResult(
   stdout: BashOutputCollector,
   stderr: BashOutputCollector,
   ctx: KodaXToolExecutionContext,
-): Promise<string | undefined> {
+): Promise<{ readonly content: string; readonly outputPath?: string } | undefined> {
   const policy = getToolResultPolicy('bash');
   const totalBytes = stdout.totalBytes + stderr.totalBytes;
   const totalLines = stdout.totalLines + stderr.totalLines;
@@ -351,14 +382,18 @@ async function buildGuaranteedOversizeResult(
   const recovery = startForegroundOutputRecovery(stdout, stderr);
   if (!recovery.stdout.path || !recovery.stderr.path) {
     finishForegroundOutputRecovery(recovery, stdout, stderr);
-    return [
-      `Command: ${command}`,
-      `Exit: ${exitCode}`,
-      ...(['stdout', 'stderr'] as const).map(stream => recovery[stream].path
-        ? `${stream} recovery: ${recovery[stream].path}`
-        : `${stream} recovery unavailable: ${recovery[stream].error ?? 'Recovery file could not be created.'}`),
-      `[${TOOL_RESULT_INCOMPLETE_MARKER}. Raw Bash output exceeded its capture budget and recovery creation failed; output was not materialized inline.]`,
-    ].join('\n');
+    const availablePath = recovery.stdout.path ?? recovery.stderr.path;
+    return {
+      content: [
+        `Command: ${command}`,
+        `Exit: ${exitCode}`,
+        ...(['stdout', 'stderr'] as const).map(stream => recovery[stream].path
+          ? `${stream} recovery: ${recovery[stream].path}`
+          : `${stream} recovery unavailable: ${recovery[stream].error ?? 'Recovery file could not be created.'}`),
+        `[${TOOL_RESULT_INCOMPLETE_MARKER}. Raw Bash output exceeded its capture budget and recovery creation failed; output was not materialized inline.]`,
+      ].join('\n'),
+      ...(availablePath !== undefined ? { outputPath: availablePath } : {}),
+    };
   }
   const stdoutComplete = finishBashOutputRecovery(stdout);
   const stderrComplete = finishBashOutputRecovery(stderr);
@@ -384,17 +419,20 @@ async function buildGuaranteedOversizeResult(
     const detail = error instanceof Error ? error.message : String(error);
     registrationWarning = `[warn] Bash recovery artifact registration failed: ${detail}`;
   }
-  return [
-    `Command: ${command}`,
-    `Exit: ${exitCode}`,
-    `stdout recovery: ${recovery.stdout.path}`,
-    `stderr recovery: ${recovery.stderr.path}`,
-    completion,
-    ...(registrationWarning ? [registrationWarning] : []),
-    `[${TOOL_RESULT_INCOMPLETE_MARKER}. Raw Bash output exceeded `
-      + `${exceedsPolicy ? `the ${policy.maxBytes}-byte/${policy.maxLines}-line policy` : 'the active request capacity'} `
-      + `and was not materialized inline. Full output saved to: ${recoveryPath}.]`,
-  ].join('\n');
+  return {
+    content: [
+      `Command: ${command}`,
+      `Exit: ${exitCode}`,
+      `stdout recovery: ${recovery.stdout.path}`,
+      `stderr recovery: ${recovery.stderr.path}`,
+      completion,
+      ...(registrationWarning ? [registrationWarning] : []),
+      `[${TOOL_RESULT_INCOMPLETE_MARKER}. Raw Bash output exceeded `
+        + `${exceedsPolicy ? `the ${policy.maxBytes}-byte/${policy.maxLines}-line policy` : 'the active request capacity'} `
+        + `and was not materialized inline. Full output saved to: ${recoveryPath}.]`,
+    ].join('\n'),
+    outputPath: recoveryPath,
+  };
 }
 
 function openBackgroundLog(outputFile: string): Promise<WriteStream> {
@@ -494,14 +532,25 @@ interface PreparedShellCommand {
   readonly usesWindowsCmd: boolean;
 }
 
+export async function toolBashStructured(
+  input: Record<string, unknown>,
+  ctx: KodaXToolExecutionContext,
+): Promise<StructuredToolResult> {
+  return withManagedChildProcessConfigHome(ctx.configHome, () => toolBashInHome(input, ctx));
+}
+
 export async function toolBash(
   input: Record<string, unknown>,
   ctx: KodaXToolExecutionContext,
 ): Promise<string> {
-  return withManagedChildProcessConfigHome(ctx.configHome, () => toolBashInHome(input, ctx));
+  const result = await toolBashStructured(input, ctx);
+  return result.content as string;
 }
 
-async function toolBashInHome(input: Record<string, unknown>, ctx: KodaXToolExecutionContext): Promise<string> {
+async function toolBashInHome(
+  input: Record<string, unknown>,
+  ctx: KodaXToolExecutionContext,
+): Promise<StructuredToolResult> {
   const toolInput = { ...input };
   const permissionMode = ctx.resolveShellPermissionMode?.();
   const directHostExecution = permissionMode === 'full-access';
@@ -516,8 +565,11 @@ async function toolBashInHome(input: Record<string, unknown>, ctx: KodaXToolExec
   const runInBackground = fixedProcess === undefined
     ? monitor || ((toolInput.run_in_background as boolean) ?? false) : false;
   if (monitor && ctx.backgroundShells === undefined) {
-    return '[Tool Error] monitor is unavailable here: nothing keeps this Session running to hear the lines. '
-      + 'Run the command with run_in_background and read its output file instead.';
+    return bashResult(
+      '[Tool Error] monitor is unavailable here: nothing keeps this Session running to hear the lines. '
+        + 'Run the command with run_in_background and read its output file instead.',
+      { isError: true, exitCode: null, interrupted: false, hasStderr: false },
+    );
   }
   const cwd = resolveExecutionCwd(ctx);
   const usesWindowsCmd =
@@ -554,7 +606,11 @@ async function toolBashInHome(input: Record<string, unknown>, ctx: KodaXToolExec
     | ReturnType<typeof createShellCommandInvocation>
     | undefined;
   if (ctx.shellExecution !== undefined) {
-    if (ctx.abortSignal?.aborted) return cancelledCommandResult(command);
+    if (ctx.abortSignal?.aborted) {
+      return bashResult(cancelledCommandResult(command), {
+        isError: true, exitCode: null, interrupted: true, hasStderr: false,
+      });
+    }
     try {
       const resolved = await resolveShellExecution(
         ctx.shellExecution,
@@ -567,10 +623,15 @@ async function toolBashInHome(input: Record<string, unknown>, ctx: KodaXToolExec
         : { executable: fixedProcess.executable, args: [...fixedProcess.args], env: resolved.env };
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') {
-        return cancelledCommandResult(command);
+        return bashResult(cancelledCommandResult(command), {
+          isError: true, exitCode: null, interrupted: true, hasStderr: false,
+        });
       }
       const message = error instanceof Error ? error.message : String(error);
-      return `[Error] Command was not started because the configured shell environment could not be resolved: ${message}`;
+      return bashResult(
+        `[Error] Command was not started because the configured shell environment could not be resolved: ${message}`,
+        { isError: true, exitCode: null, interrupted: false, hasStderr: false },
+      );
     }
   }
   let sandboxInvocation:
@@ -599,9 +660,15 @@ async function toolBashInHome(input: Record<string, unknown>, ctx: KodaXToolExec
         reportObservation: ctx.reportToolSandboxObservation,
       });
     } catch (error: unknown) {
-      if (ctx.abortSignal?.aborted) return cancelledCommandResult(command);
+      if (ctx.abortSignal?.aborted) {
+        return bashResult(cancelledCommandResult(command), {
+          isError: true, exitCode: null, interrupted: true, hasStderr: false,
+        });
+      }
       if (Date.now() >= deadlineAt) {
-        return commandPreparationTimeoutResult(command, timeout);
+        return bashResult(commandPreparationTimeoutResult(command, timeout), {
+          isError: true, exitCode: null, interrupted: true, hasStderr: false,
+        });
       }
       sandboxPreparationDiagnostic = error instanceof Error ? error.message : String(error);
     }
@@ -624,11 +691,19 @@ async function toolBashInHome(input: Record<string, unknown>, ctx: KodaXToolExec
     reason: 'direct-host' | 'sandbox_unavailable' | 'sandbox_denied',
     diagnostic?: string,
     observationReason?: 'not_ready' | 'prepare_failed' | 'backend_failed',
-  ): Promise<string> => {
-    if (ctx.abortSignal?.aborted) return cancelledCommandResult(command);
+  ): Promise<StructuredToolResult> => {
+    if (ctx.abortSignal?.aborted) {
+      return bashResult(cancelledCommandResult(command), {
+        isError: true, exitCode: null, interrupted: true, hasStderr: false,
+      });
+    }
     const { getGovernedMemoryShellWriteDenial } = await import('../permissions/permission.js');
     const memoryDenial = getGovernedMemoryShellWriteDenial(command, cwd, ctx.configHome);
-    if (memoryDenial) return memoryDenial;
+    if (memoryDenial) {
+      return bashResult(memoryDenial, {
+        isError: true, exitCode: null, interrupted: false, hasStderr: false,
+      });
+    }
     if (reason !== 'direct-host' && diagnostic !== undefined) {
       emitKodaXDiagnostic({ source: 'coding:bash', level: 'warn',
         message: 'Sandbox target did not start; requesting host-boundary authorization.',
@@ -636,11 +711,14 @@ async function toolBashInHome(input: Record<string, unknown>, ctx: KodaXToolExec
     }
     const authorize = ctx.authorizeShellHostExecution;
     if (authorize === undefined) {
-      return reason === 'direct-host'
-        ? '[Blocked] Direct host execution requires a host policy decision.'
-        : '[Sandbox boundary] Command was not started because the selected OS sandbox '
-          + 'was unavailable. Host execution requires a new permission decision.'
-          + (diagnostic === undefined ? '' : ` Diagnostic: ${diagnostic}`);
+      return bashResult(
+        reason === 'direct-host'
+          ? '[Blocked] Direct host execution requires a host policy decision.'
+          : '[Sandbox boundary] Command was not started because the selected OS sandbox '
+            + 'was unavailable. Host execution requires a new permission decision.'
+            + (diagnostic === undefined ? '' : ` Diagnostic: ${diagnostic}`),
+        { isError: true, exitCode: null, interrupted: false, hasStderr: false },
+      );
     }
     const decision = await authorize({
       toolCallId: ctx.toolCallId,
@@ -653,13 +731,20 @@ async function toolBashInHome(input: Record<string, unknown>, ctx: KodaXToolExec
       ...(permissionMode === undefined ? {} : { permissionMode }),
       ...(diagnostic === undefined ? {} : { diagnostic }),
     });
-    if (ctx.abortSignal?.aborted) return cancelledCommandResult(command);
+    if (ctx.abortSignal?.aborted) {
+      return bashResult(cancelledCommandResult(command), {
+        isError: true, exitCode: null, interrupted: true, hasStderr: false,
+      });
+    }
     if (decision !== true) {
-      return typeof decision === 'string'
-        ? decision
-        : reason === 'direct-host'
-          ? '[Blocked] Direct host execution was not authorized.'
-          : '[Denied] Host execution was not authorized after the sandbox boundary.';
+      return bashResult(
+        typeof decision === 'string'
+          ? decision
+          : reason === 'direct-host'
+            ? '[Blocked] Direct host execution was not authorized.'
+            : '[Denied] Host execution was not authorized after the sandbox boundary.',
+        { isError: true, exitCode: null, interrupted: false, hasStderr: false },
+      );
     }
     if (observationReason !== undefined) {
       ctx.reportToolSandboxObservation?.({
@@ -678,8 +763,16 @@ async function toolBashInHome(input: Record<string, unknown>, ctx: KodaXToolExec
   };
   if (directHostExecution) return executeAtHostBoundary('direct-host');
   if (ctx.shellSandbox !== undefined && sandboxInvocation === undefined) {
-    if (ctx.abortSignal?.aborted) return cancelledCommandResult(command);
-    if (Date.now() >= deadlineAt) return commandPreparationTimeoutResult(command, timeout);
+    if (ctx.abortSignal?.aborted) {
+      return bashResult(cancelledCommandResult(command), {
+        isError: true, exitCode: null, interrupted: true, hasStderr: false,
+      });
+    }
+    if (Date.now() >= deadlineAt) {
+      return bashResult(commandPreparationTimeoutResult(command, timeout), {
+        isError: true, exitCode: null, interrupted: true, hasStderr: false,
+      });
+    }
     return executeAtHostBoundary(
       sandboxPreparationDiagnostic === undefined ? 'sandbox_denied' : 'sandbox_unavailable',
       sandboxPreparationDiagnostic,
@@ -698,7 +791,7 @@ async function executePreparedShellCommand(
   prepared: PreparedShellCommand,
   ctx: KodaXToolExecutionContext,
   sandboxInvocation?: KodaXPreparedShellSandboxInvocation,
-): Promise<string> {
+): Promise<StructuredToolResult> {
   const {
     command, cwd, timeout, deadlineAt, capped, runInBackground, monitor, usesWindowsCmd,
     invocation: ordinaryInvocation,
@@ -797,11 +890,15 @@ async function executePreparedShellCommand(
   };
   if (ctx.abortSignal?.aborted) {
     await cleanupSandbox();
-    return withSandboxCleanupFailure(cancelledCommandResult(command));
+    return bashResult(withSandboxCleanupFailure(cancelledCommandResult(command)), {
+      isError: true, exitCode: null, interrupted: true, hasStderr: false,
+    });
   }
   if (Date.now() >= deadlineAt) {
     await cleanupSandbox();
-    return withSandboxCleanupFailure(commandPreparationTimeoutResult(command, timeout));
+    return bashResult(withSandboxCleanupFailure(commandPreparationTimeoutResult(command, timeout)), {
+      isError: true, exitCode: null, interrupted: true, hasStderr: false,
+    });
   }
   const resolvedInvocation = sandboxInvocation ?? ordinaryInvocation;
   const directEnvironment = directShellEnvironment(
@@ -1087,8 +1184,11 @@ async function executePreparedShellCommand(
     } catch (error) {
       await cleanupSandbox();
       const message = error instanceof Error ? error.message : String(error);
-      return withSandboxCleanupFailure(
-        `[Error] Background command was not started because its output file could not be created: ${message}`,
+      return bashResult(
+        withSandboxCleanupFailure(
+          `[Error] Background command was not started because its output file could not be created: ${message}`,
+        ),
+        { isError: true, exitCode: null, interrupted: false, hasStderr: false },
       );
     }
 
@@ -1136,10 +1236,14 @@ async function executePreparedShellCommand(
       logStream.destroy();
       await cleanupSandbox();
       if (error instanceof Error && error.name === 'TimeoutError') {
-        return withSandboxCleanupFailure(commandPreparationTimeoutResult(command, timeout));
+        return bashResult(withSandboxCleanupFailure(commandPreparationTimeoutResult(command, timeout)), {
+          isError: true, exitCode: null, interrupted: true, hasStderr: false,
+        });
       }
       if (error instanceof Error && error.name === 'AbortError') {
-        return withSandboxCleanupFailure(cancelledCommandResult(command));
+        return bashResult(withSandboxCleanupFailure(cancelledCommandResult(command)), {
+          isError: true, exitCode: null, interrupted: true, hasStderr: false,
+        });
       }
       throw error;
     }
@@ -1216,13 +1320,14 @@ async function executePreparedShellCommand(
     }
 
     ctx.reportShellExecutionOutcome?.({ success: true });
-    if (sessionShell !== undefined && monitor) {
-      return `Monitor started as ${sessionShell.id}.\nPID: ${proc.pid}\nOutput: ${outputFile}\n\nEach line it prints to stdout reaches you as a <monitor-event>, also after this turn ends, so there is no need to poll it. You are told when it ends. Stop it with background_shells once you no longer need it.`;
-    }
-    if (sessionShell !== undefined) {
-      return `Command started in background as ${sessionShell.id}.\nPID: ${proc.pid}\nOutput: ${outputFile}\n\nIt keeps running after this turn ends. You are told how it ended when it ends, so there is no need to poll it. Read the output file when you need what it has written so far. Stop it with background_shells.`;
-    }
-    return `Command started in background.\nPID: ${proc.pid}\nOutput: ${outputFile}\n\nUse the read tool to check output when done. A final [Exit: ...] footer confirms capture completed; if it is absent, the command is still running or capture failed.`;
+    const bgContent = sessionShell !== undefined && monitor
+      ? `Monitor started as ${sessionShell.id}.\nPID: ${proc.pid}\nOutput: ${outputFile}\n\nEach line it prints to stdout reaches you as a <monitor-event>, also after this turn ends, so there is no need to poll it. You are told when it ends. Stop it with background_shells once you no longer need it.`
+      : sessionShell !== undefined
+        ? `Command started in background as ${sessionShell.id}.\nPID: ${proc.pid}\nOutput: ${outputFile}\n\nIt keeps running after this turn ends. You are told how it ended when it ends, so there is no need to poll it. Read the output file when you need what it has written so far. Stop it with background_shells.`
+        : `Command started in background.\nPID: ${proc.pid}\nOutput: ${outputFile}\n\nUse the read tool to check output when done. A final [Exit: ...] footer confirms capture completed; if it is absent, the command is still running or capture failed.`;
+    return bashResult(bgContent, {
+      isError: false, exitCode: null, interrupted: false, hasStderr: false, outputPath: outputFile,
+    });
   }
 
   const bashOutputPolicy = getToolResultPolicy('bash');
@@ -1251,14 +1356,18 @@ async function executePreparedShellCommand(
   } catch (error) {
     disposeCollectors();
     if (error instanceof Error && error.name === 'TimeoutError') {
-      return withSandboxCleanupFailure(commandPreparationTimeoutResult(command, timeout));
+      return bashResult(withSandboxCleanupFailure(commandPreparationTimeoutResult(command, timeout)), {
+        isError: true, exitCode: null, interrupted: true, hasStderr: false,
+      });
     }
     if (error instanceof Error && error.name === 'AbortError') {
-      return withSandboxCleanupFailure(cancelledCommandResult(command));
+      return bashResult(withSandboxCleanupFailure(cancelledCommandResult(command)), {
+        isError: true, exitCode: null, interrupted: true, hasStderr: false,
+      });
     }
     throw error;
   }
-  return new Promise((resolve, reject) => {
+  return new Promise<StructuredToolResult>((resolve, reject) => {
     const cleanupOnProcessExit = (): void => { killChildProcessTreeSync(proc); };
     if (
       sandboxInvocation?.processControl === undefined
@@ -1335,7 +1444,7 @@ async function executePreparedShellCommand(
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const settle = (result: string) => {
+    const settle = (result: StructuredToolResult) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
@@ -1433,12 +1542,20 @@ async function executePreparedShellCommand(
     const settleStoppedCommand = async (reason: 'cancelled' | 'timeout'): Promise<void> => {
       await finishForeground();
       const streamsClosed = await waitForProcessClose();
+      const hasStderr = stderr.totalBytes > 0;
 
       const lifecycleWarnings: string[] = [];
       if (!streamsClosed && !closeObserved) {
         const recovery = startForegroundOutputRecovery(stdout, stderr);
         stoppedOutputRecovery = recovery;
-        settle(buildRecoveryResult(reason, recovery, lifecycleWarnings));
+        const recoveryPath = recovery.stdout.path ?? recovery.stderr.path;
+        settle(bashResult(buildRecoveryResult(reason, recovery, lifecycleWarnings), {
+          isError: true,
+          exitCode: null,
+          interrupted: true,
+          hasStderr,
+          ...(recoveryPath !== undefined ? { outputPath: recoveryPath } : {}),
+        }));
         return;
       }
 
@@ -1453,15 +1570,18 @@ async function executePreparedShellCommand(
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         disposeCollectors();
-        settle(
+        settle(bashResult(
           `Command: ${command}\n[${reason === 'timeout' ? 'Timeout' : 'Cancelled'}] ` +
           `Command stopped, but captured output could not be decoded: ${message}`,
-        );
+          { isError: true, exitCode: null, interrupted: true, hasStderr },
+        ));
         return;
       }
 
       disposeCollectors();
-      settle(buildStoppedResult(reason, partial, lifecycleWarnings));
+      settle(bashResult(buildStoppedResult(reason, partial, lifecycleWarnings), {
+        isError: true, exitCode: null, interrupted: true, hasStderr,
+      }));
     };
 
     const requestStop = (reason: 'cancelled' | 'timeout'): void => {
@@ -1471,6 +1591,7 @@ async function executePreparedShellCommand(
       if (timer) clearTimeout(timer);
       void settleStoppedCommand(reason).catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
+        const hasStderr = stderr.totalBytes > 0;
         if (foregroundCommandRegistered) {
           const warnings = [
             `[Unknown] Shell cleanup could not be verified: ${message}`,
@@ -1479,29 +1600,46 @@ async function executePreparedShellCommand(
           ];
           if (!closeObserved) {
             stoppedOutputRecovery = startForegroundOutputRecovery(stdout, stderr);
-            settle(buildRecoveryResult(reason, stoppedOutputRecovery, warnings));
+            const recoveryPath = stoppedOutputRecovery.stdout.path ?? stoppedOutputRecovery.stderr.path;
+            settle(bashResult(buildRecoveryResult(reason, stoppedOutputRecovery, warnings), {
+              isError: true,
+              exitCode: null,
+              interrupted: true,
+              hasStderr,
+              ...(recoveryPath !== undefined ? { outputPath: recoveryPath } : {}),
+            }));
           } else {
             let partial: string;
             try { partial = decodePartialOutput(); }
             catch (captureError: unknown) {
               partial = `[warn] Partial output unavailable: ${sandboxLifecycleErrorDetail(captureError)}`;
             } finally { disposeCollectors(); }
-            settle(buildStoppedResult(reason, partial, warnings));
+            settle(bashResult(buildStoppedResult(reason, partial, warnings), {
+              isError: true, exitCode: null, interrupted: true, hasStderr,
+            }));
           }
           return;
         }
         if (!closeObserved) {
           const recovery = startForegroundOutputRecovery(stdout, stderr);
           stoppedOutputRecovery = recovery;
-          settle(buildRecoveryResult(reason, recovery, [
+          const recoveryPath = recovery.stdout.path ?? recovery.stderr.path;
+          settle(bashResult(buildRecoveryResult(reason, recovery, [
             `[warn] Failed to settle stopped command: ${message}`,
-          ]));
+          ]), {
+            isError: true,
+            exitCode: null,
+            interrupted: true,
+            hasStderr,
+            ...(recoveryPath !== undefined ? { outputPath: recoveryPath } : {}),
+          }));
           return;
         }
         disposeCollectors();
-        settle(
+        settle(bashResult(
           `Command: ${command}\n[warn] Failed to settle stopped command: ${message}`,
-        );
+          { isError: true, exitCode: null, interrupted: true, hasStderr },
+        ));
       });
     };
 
@@ -1603,6 +1741,7 @@ async function executePreparedShellCommand(
           }
           if (sandboxCleanupError !== undefined) {
             const detail = sandboxLifecycleErrorDetail(sandboxCleanupError);
+            const hasStderr = stderr.totalBytes > 0;
             let capturedProcessOutput = '';
             try {
               capturedProcessOutput = decodePartialOutput();
@@ -1611,12 +1750,13 @@ async function executePreparedShellCommand(
               capturedProcessOutput = `[warn] Captured sandbox process output could not be decoded: ${captureDetail}`;
             }
             disposeCollectors();
-            settle(
+            settle(bashResult(
               `Command: ${command}\n[Error] Required OS sandbox execution could not be verified: ${detail}\n`
               + '[Safety] The command was not retried because it may have started.\n'
               + `[Sandbox process exit: ${code}]`
               + (capturedProcessOutput ? `\n${capturedProcessOutput}` : ''),
-            );
+              { isError: true, exitCode: code, interrupted: false, hasStderr },
+            ));
             return;
           }
           // Trailing flush of live progress so the final tail (often the most
@@ -1626,6 +1766,7 @@ async function executePreparedShellCommand(
           // only the first throttled fire wins so the tail (e.g. last
           // "epsilon"-style line) is silently dropped.
           reportLiveProgress(true);
+          const hasStderr = stderr.totalBytes > 0;
           const oversizedResult = await buildGuaranteedOversizeResult(
             command,
             code,
@@ -1635,7 +1776,13 @@ async function executePreparedShellCommand(
           );
           if (oversizedResult) {
             ctx.reportShellExecutionOutcome?.({ success: code === 0 });
-            settle(oversizedResult);
+            settle(bashResult(oversizedResult.content, {
+              isError: code !== 0,
+              exitCode: code,
+              interrupted: false,
+              hasStderr,
+              ...(oversizedResult.outputPath !== undefined ? { outputPath: oversizedResult.outputPath } : {}),
+            }));
             return;
           }
           stdoutDecoded = decodeCollector(stdout);
@@ -1672,17 +1819,26 @@ async function executePreparedShellCommand(
 
           disposeCollectors();
           ctx.reportShellExecutionOutcome?.({ success: code === 0 });
-          settle(out);
+          settle(bashResult(out, {
+            isError: code !== 0,
+            exitCode: code,
+            interrupted: false,
+            hasStderr,
+          }));
         } catch (error) {
           if (stopReason) return; // The stop result owns partial output and recovery artifacts.
           const message = error instanceof Error ? error.message : String(error);
+          const hasStderr = stderr.totalBytes > 0;
           if (foregroundCommandRegistered) {
             let captured = `Command: ${command}\nExit: ${code}`;
+            let outputPath: string | undefined;
             try {
               // Process streams have closed even when owner cleanup has not settled.
               const oversized = await buildGuaranteedOversizeResult(command, code, stdout, stderr, ctx);
-              if (oversized) captured = oversized;
-              else {
+              if (oversized) {
+                captured = oversized.content;
+                outputPath = oversized.outputPath;
+              } else {
                 const stdoutText = stdoutDecoded?.text ?? decodeCollector(stdout).text;
                 const stderrText = stderrDecoded?.text ?? decodeCollector(stderr).text;
                 if (stdoutText) captured += `\n${stdoutText}`;
@@ -1693,10 +1849,17 @@ async function executePreparedShellCommand(
               captured += `\n[warn] Captured shell output could not be delivered: ${detail}`;
             }
             disposeCollectors();
-            settle(
+            settle(bashResult(
               captured
               + `\n[Unknown] Shell cleanup could not be verified: ${message}`,
-            );
+              {
+                isError: true,
+                exitCode: code,
+                interrupted: false,
+                hasStderr,
+                ...(outputPath !== undefined ? { outputPath } : {}),
+              },
+            ));
             return;
           }
           const stdoutText = stdoutDecoded?.text ?? decodeCollector(stdout).text;
@@ -1707,15 +1870,22 @@ async function executePreparedShellCommand(
           }
           out += `\n[warn] Bash output post-processing failed; returned raw captured output instead: ${message}`;
           disposeCollectors();
-          settle(out);
+          settle(bashResult(out, {
+            isError: code !== 0,
+            exitCode: code,
+            interrupted: false,
+            hasStderr: hasStderr || Boolean(stderrText),
+          }));
         }
         })().catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
+          const hasStderr = stderr.totalBytes > 0;
           disposeCollectors();
-          settle(
+          settle(bashResult(
             `Command: ${command}\nExit: ${code}\n` +
               `[warn] Bash output post-processing failed before raw fallback could render: ${message}`,
-          );
+            { isError: true, exitCode: code, interrupted: false, hasStderr },
+          ));
         });
         return;
       }
@@ -1738,21 +1908,27 @@ async function executePreparedShellCommand(
         } else {
           await finishForeground();
         }
+        const hasStderr = stderr.totalBytes > 0;
         disposeCollectors();
         // Y-1/Y-2: Same hints on spawn-level errors — a malformed command
         // string (newlines in `-c`, heredoc not understood by cmd) can surface
         // as a spawn error on some platforms.
         const gotchaHints = detectWindowsCmdGotchas(command, usesWindowsCmd);
         const gotchaNote = gotchaHints.length > 0 ? `\n${gotchaHints.join('\n')}` : '';
-        settle(withSandboxCleanupFailure(
-          `Command: ${command}\n[Error] ${error.message}${gotchaNote}`,
+        settle(bashResult(
+          withSandboxCleanupFailure(`Command: ${command}\n[Error] ${error.message}${gotchaNote}`),
+          { isError: true, exitCode: null, interrupted: false, hasStderr },
         ));
       })().catch((cleanupError: unknown) => {
         const message = cleanupError instanceof Error
           ? cleanupError.message
           : String(cleanupError);
+        const hasStderr = stderr.totalBytes > 0;
         disposeCollectors();
-        settle(`Command: ${command}\n[Error] ${error.message}\n[warn] Sandbox diagnostics cleanup failed: ${message}`);
+        settle(bashResult(
+          `Command: ${command}\n[Error] ${error.message}\n[warn] Sandbox diagnostics cleanup failed: ${message}`,
+          { isError: true, exitCode: null, interrupted: false, hasStderr },
+        ));
       });
     });
   });

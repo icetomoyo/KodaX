@@ -2,7 +2,7 @@ import type { CapabilityResult } from '../extensions/types.js';
 import type { KodaXToolExecutionContext } from '../types.js';
 import { readOptionalString } from './internal.js';
 import { renderCapabilityToolResult } from './capability-result.js';
-import type { ToolResult } from './types.js';
+import type { StructuredToolResult, ToolResult } from './types.js';
 import { guardedHttpGet } from './_internal/guarded-http-get.js';
 import {
   convertCapabilityReadResult,
@@ -16,10 +16,15 @@ import {
 const FETCH_TIMEOUT_MS = 12_000;
 const FETCH_MAX_BYTES = 512 * 1024;
 
-function createFetchTimeoutSignal(timeoutMs: number): AbortSignal {
+export interface WebFetchToolMetadata extends Readonly<Record<string, unknown>> {
+  readonly url?: string;
+  readonly statusCode?: number;
+}
+
+function createFetchTimeoutSignal(timeoutMs: number, abortSignal?: AbortSignal): AbortSignal {
   const controller = new AbortController();
   setTimeout(() => controller.abort(), timeoutMs).unref?.();
-  return controller.signal;
+  return abortSignal ? AbortSignal.any([controller.signal, abortSignal]) : controller.signal;
 }
 
 function isSupportedUrl(value: string): boolean {
@@ -38,10 +43,20 @@ function readCapabilityContent(result: CapabilityResult): string | undefined {
   return undefined;
 }
 
-export async function toolWebFetch(
+function readStructuredUrl(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  const url = (value as { readonly url?: unknown }).url;
+  return typeof url === 'string' && url.trim().length > 0 ? url.trim() : undefined;
+}
+
+export async function toolWebFetchStructured(
   input: Record<string, unknown>,
   ctx: KodaXToolExecutionContext,
-): Promise<ToolResult> {
+): Promise<StructuredToolResult> {
+  let resolvedUrl = readOptionalString(input, 'url');
+  let statusCode: number | undefined;
   try {
     const providerId = readOptionalString(input, 'provider_id');
     const capabilityId = readOptionalString(input, 'capability_id');
@@ -60,7 +75,7 @@ export async function toolWebFetch(
         capabilityId,
         providerInput,
       );
-      return renderCapabilityToolResult(
+      const rendered = renderCapabilityToolResult(
         { ...providerResult, structuredContent: undefined },
         (content) => renderRetrievalResult(
           convertCapabilityReadResult(
@@ -72,9 +87,19 @@ export async function toolWebFetch(
           ),
         ),
       );
+      const capabilityUrl = resolvedUrl ?? readStructuredUrl(providerResult.structuredContent);
+      const isError = (providerResult.isError ?? providerResult.metadata?.isError) === true;
+      const metadata: WebFetchToolMetadata = {
+        ...(capabilityUrl !== undefined ? { url: capabilityUrl } : {}),
+      };
+      return {
+        content: rendered,
+        isError,
+        metadata,
+      };
     }
 
-    const url = readOptionalString(input, 'url');
+    const url = resolvedUrl;
     if (!url) {
       throw new Error('url is required unless provider_id + capability_id are supplied.');
     }
@@ -82,21 +107,23 @@ export async function toolWebFetch(
       throw new Error('url must use http or https.');
     }
 
-    const response = await guardedHttpGet(url, createFetchTimeoutSignal(FETCH_TIMEOUT_MS), {
+    const response = await guardedHttpGet(url, createFetchTimeoutSignal(FETCH_TIMEOUT_MS, ctx.abortSignal), {
       'user-agent': 'KodaX/0.7 retrieval',
       accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.8',
     });
+    const finalUrl = response.url;
+    resolvedUrl = finalUrl;
+    statusCode = response.status;
     const contentType = response.contentType ?? 'unknown';
     const { text: body, truncated, bytesRead } = await readResponseTextLimited(response.body, FETCH_MAX_BYTES);
     const isHtml = contentType.includes('text/html');
     const title = isHtml ? extractHtmlTitle(body) : undefined;
     const content = isHtml ? stripHtmlToText(body) : body;
-    const finalUrl = response.url;
     const sourceStatus = truncated
       ? `[SOURCE_INCOMPLETE: response exceeded the ${FETCH_MAX_BYTES / 1024} KiB network acquisition safety limit.] `
       : '';
 
-    return finalizeRetrievalResult({
+    const rendered = await finalizeRetrievalResult({
       tool: 'web_fetch',
       scope: 'remote',
       trust: 'open-world',
@@ -125,8 +152,33 @@ export async function toolWebFetch(
         truncated,
       },
     }, ctx);
+
+    const metadata: WebFetchToolMetadata = {
+      url: finalUrl,
+      statusCode: response.status,
+    };
+    return {
+      content: rendered,
+      isError: response.status < 200 || response.status >= 400,
+      metadata,
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return `[Tool Error] web_fetch: ${message}`;
+    const metadata: WebFetchToolMetadata = {
+      ...(resolvedUrl !== undefined ? { url: resolvedUrl } : {}),
+      ...(statusCode !== undefined ? { statusCode } : {}),
+    };
+    return {
+      content: `[Tool Error] web_fetch: ${message}`,
+      isError: true,
+      metadata,
+    };
   }
+}
+
+export async function toolWebFetch(
+  input: Record<string, unknown>,
+  ctx: KodaXToolExecutionContext,
+): Promise<ToolResult> {
+  return (await toolWebFetchStructured(input, ctx)).content;
 }

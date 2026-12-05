@@ -71,7 +71,11 @@ export {
 } from './edit.js';
 export { toolInsertAfterAnchor } from './insert-after-anchor.js';
 export { proposeFileChange, type ProposedFileChange } from './proposed-change.js';
-export { toolBash } from './bash.js';
+export {
+  toolBash,
+  toolBashStructured,
+  type BashToolMetadata,
+} from './bash.js';
 export {
   readBashCaptureArtifact,
   type BashCaptureArtifactReadResult,
@@ -98,7 +102,11 @@ export { toolSymbolContext } from './symbol-context.js';
 export { toolProcessContext } from './process-context.js';
 export { toolImpactEstimate } from './impact-estimate.js';
 export { toolWebSearch } from './web-search.js';
-export { toolWebFetch } from './web-fetch.js';
+export {
+  toolWebFetch,
+  toolWebFetchStructured,
+  type WebFetchToolMetadata,
+} from './web-fetch.js';
 export { toolCodeSearch } from './code-search.js';
 export { toolSemanticLookup } from './semantic-lookup.js';
 export { toolMcpSearch } from './mcp-search.js';

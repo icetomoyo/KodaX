@@ -208,4 +208,57 @@ describe('Bash output collector', () => {
       });
     },
   );
+
+  it('reads combined clean stdout and stderr from a bash-recovery-manifest artifact in the same directory', async () => {
+    const root = await fs.mkdtemp(join(os.tmpdir(), 'kodax-bash-manifest-read-'));
+    tempPaths.push(root);
+    const configHome = join(root, 'home');
+
+    const stdoutCollector = createBashOutputCollector({ spoolThresholdBytes: 4, configHome });
+    const stderrCollector = createBashOutputCollector({ spoolThresholdBytes: 4, configHome });
+    appendBashOutputChunk(stdoutCollector, Buffer.from('stdout-body-line\n', 'utf-8'));
+    appendBashOutputChunk(stderrCollector, Buffer.from('stderr-body-line\n', 'utf-8'));
+    const stdoutPath = startBashOutputRecovery(stdoutCollector);
+    const stderrPath = startBashOutputRecovery(stderrCollector);
+    expect(finishBashOutputRecovery(stdoutCollector)).toBe(true);
+    expect(finishBashOutputRecovery(stderrCollector)).toBe(true);
+    disposeBashOutputCollector(stdoutCollector);
+    disposeBashOutputCollector(stderrCollector);
+
+    const manifestPath = join(configHome, 'tool-results', 'bash-recovery-manifest-test.txt');
+    await fs.writeFile(manifestPath, [
+      'Command: test-cmd',
+      'Exit: 0',
+      `stdout recovery: ${stdoutPath}`,
+      `stderr recovery: ${stderrPath}`,
+      'Both artifacts are sealed with KODAX_CAPTURE_COMPLETE.',
+    ].join('\n'), 'utf-8');
+
+    await expect(readBashCaptureArtifact(manifestPath)).resolves.toEqual({
+      content: 'stdout-body-line\n\n[stderr]\nstderr-body-line\n',
+      complete: true,
+    });
+  });
+
+  it('does not follow manifest paths outside the manifest directory', async () => {
+    const root = await fs.mkdtemp(join(os.tmpdir(), 'kodax-bash-manifest-guard-'));
+    tempPaths.push(root);
+    const outsideSecret = join(root, 'secret.txt');
+    await fs.writeFile(outsideSecret, 'TOP_SECRET_OUTSIDE', 'utf-8');
+
+    const manifestDir = join(root, 'tool-results');
+    await fs.mkdir(manifestDir, { recursive: true });
+    const manifestPath = join(manifestDir, 'bash-recovery-manifest-escape.txt');
+    const rawManifest = [
+      'Command: fake',
+      'Exit: 0',
+      `stdout recovery: ${outsideSecret}`,
+      `stderr recovery: ${outsideSecret}`,
+    ].join('\n');
+    await fs.writeFile(manifestPath, rawManifest, 'utf-8');
+
+    const result = await readBashCaptureArtifact(manifestPath);
+    expect(result.complete).toBe(false);
+    expect(result.content).not.toContain('TOP_SECRET_OUTSIDE');
+  });
 });

@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -10,6 +11,7 @@ import {
 } from '@kodax-ai/agent';
 import {
   awaitLatestCodingMemoryReviewDrain,
+  readBashCaptureArtifact,
   type ExtensionToolAfterHookContext,
   type ExtensionToolBeforeHookContext,
   type KodaXExtensionAPI,
@@ -455,5 +457,168 @@ describe('createKodaXHost extension tool:after & undo targetPath (FEATURE_329 E1
       { toolId: 'call-undo-populated', targetPath: canonicalTarget },
     ]);
     expect(readFileSync(targetFile, 'utf8')).toBe('original\n');
+  }, 30_000);
+});
+
+describe('createKodaXHost bash & web_fetch StructuredToolResult metadata in tool:after (FEATURE_329 E2)', () => {
+  it('delivers bash metadata (including spillover outputPath readable via readBashCaptureArtifact) and web_fetch metadata to tool:after', async () => {
+    const server = createServer((req, res) => {
+      if (req.url === '/redirect') {
+        res.writeHead(302, { location: '/final' });
+        res.end();
+        return;
+      }
+      if (req.url === '/final') {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('host-fetch-ok');
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('host-fetch-missing');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing local HTTP server address');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const providerName = 'tool-after-structured-meta-e2e-provider';
+    const provider = new ScriptedToolProvider(providerName, [
+      {
+        type: 'tool_use',
+        id: 'call-bash-ok',
+        name: 'bash',
+        input: { command: 'node -e "process.stdout.write(\'bash-ok-line\\n\')"' },
+      },
+      {
+        type: 'tool_use',
+        id: 'call-bash-fail',
+        name: 'bash',
+        input: { command: 'node -e "process.stderr.write(\'bash-err-line\\n\'); process.exit(3)"' },
+      },
+      {
+        type: 'tool_use',
+        id: 'call-bash-spill',
+        name: 'bash',
+        input: {
+          command: 'node -e "process.stdout.write(\'E2_SPILL_START\\n\'+\'z\'.repeat(40*1024)+\'\\nE2_SPILL_END\\n\')"',
+        },
+      },
+      {
+        type: 'tool_use',
+        id: 'call-fetch-ok',
+        name: 'web_fetch',
+        input: { url: `${baseUrl}/redirect` },
+      },
+      {
+        type: 'tool_use',
+        id: 'call-fetch-404',
+        name: 'web_fetch',
+        input: { url: `${baseUrl}/nope` },
+      },
+    ]);
+
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+
+    const observed = new Map<string, {
+      readonly name: string;
+      readonly isError: boolean | undefined;
+      readonly metadata: Readonly<Record<string, unknown>> | undefined;
+    }>();
+    const observerExtension = (api: KodaXExtensionAPI) => {
+      api.hook('tool:after', (ctx) => {
+        if (ctx.toolCallId) {
+          observed.set(ctx.toolCallId, {
+            name: ctx.name,
+            isError: ctx.result.isError,
+            metadata: ctx.result.metadata,
+          });
+        }
+      });
+    };
+
+    const host = await createKodaXHost({
+      home,
+      defaultProvider: providerName,
+      extensions: [observerExtension],
+    });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'tool-after-e2-meta', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Verify bash and web_fetch structured metadata in tool:after',
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId! });
+    expect(run.outcome?.status).toBe('completed');
+
+    expect(observed.get('call-bash-ok')).toEqual({
+      name: 'bash',
+      isError: false,
+      metadata: {
+        exitCode: 0,
+        interrupted: false,
+        hasStderr: false,
+      },
+    });
+
+    expect(observed.get('call-bash-fail')).toEqual({
+      name: 'bash',
+      isError: true,
+      metadata: {
+        exitCode: 3,
+        interrupted: false,
+        hasStderr: true,
+      },
+    });
+
+    const spill = observed.get('call-bash-spill');
+    expect(spill?.name).toBe('bash');
+    expect(spill?.isError).toBe(false);
+    expect(spill?.metadata).toMatchObject({
+      exitCode: 0,
+      interrupted: false,
+      hasStderr: false,
+    });
+    const spillOutputPath = spill?.metadata?.outputPath;
+    expect(typeof spillOutputPath).toBe('string');
+    expect(path.dirname(spillOutputPath as string)).toBe(path.join(home, 'tool-results'));
+    const captured = await readBashCaptureArtifact(spillOutputPath as string);
+    expect(captured.complete).toBe(true);
+    expect(captured.content).toContain('E2_SPILL_START');
+    expect(captured.content).toContain('E2_SPILL_END');
+    expect(captured.content).not.toContain('KODAX_CAPTURE_COMPLETE');
+
+    expect(observed.get('call-fetch-ok')).toEqual({
+      name: 'web_fetch',
+      isError: false,
+      metadata: {
+        url: `${baseUrl}/final`,
+        statusCode: 200,
+      },
+    });
+
+    expect(observed.get('call-fetch-404')).toEqual({
+      name: 'web_fetch',
+      isError: true,
+      metadata: {
+        url: `${baseUrl}/nope`,
+        statusCode: 404,
+      },
+    });
+    expect(provider.observedResults.get('call-bash-fail')?.isError).toBe(true);
+    expect(provider.observedResults.get('call-fetch-404')?.isError).toBe(true);
   }, 30_000);
 });

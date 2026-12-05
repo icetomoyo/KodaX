@@ -436,4 +436,92 @@ describe('CAP-024: executeToolCall — tool:after and undo targetPath (FEATURE_3
       await runtime.dispose();
     }
   });
+
+  it('delivers bash and web_fetch StructuredToolResult metadata and isError intact to tool:after (FEATURE_329 E2)', async () => {
+    const { createServer } = await import('node:http');
+    const server = createServer((req, res) => {
+      if (req.url === '/ok') {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('direct-dispatch-ok');
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('missing');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing server address');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const runtime = createExtensionRuntime();
+    const observed: Array<{
+      readonly name: string;
+      readonly isError: boolean | undefined;
+      readonly metadata: Readonly<Record<string, unknown>> | undefined;
+    }> = [];
+    runtime.registerHook('tool:after', (ctx) => {
+      observed.push({
+        name: ctx.name,
+        isError: ctx.result.isError,
+        metadata: ctx.result.metadata,
+      });
+    });
+
+    try {
+      const ctx: KodaXToolExecutionContext = {
+        ...makeCtx(),
+        executionCwd: process.cwd(),
+        sessionId: 'sess-e2-direct',
+        runtimeRunId: 'run-e2-direct',
+      };
+      await withExtensionRuntimeContext(
+        async () => {
+          await executeToolCall(
+            { beforeToolExecute: allowAll },
+            { id: 'bash-direct-fail', name: 'bash', input: { command: 'node -e "process.stderr.write(\'e2-err\\n\'); process.exit(2)"' } } as RunnableToolCall,
+            ctx,
+            freshState(),
+            ['bash', 'web_fetch'],
+          );
+          await executeToolCall(
+            { beforeToolExecute: allowAll },
+            { id: 'fetch-direct-ok', name: 'web_fetch', input: { url: `${baseUrl}/ok` } } as RunnableToolCall,
+            ctx,
+            freshState(),
+            ['bash', 'web_fetch'],
+          );
+          await executeToolCall(
+            { beforeToolExecute: allowAll },
+            { id: 'fetch-direct-404', name: 'web_fetch', input: { url: `${baseUrl}/missing` } } as RunnableToolCall,
+            ctx,
+            freshState(),
+            ['bash', 'web_fetch'],
+          );
+        },
+        runtime,
+        'run-e2-direct',
+      );
+
+      expect(observed).toEqual([
+        {
+          name: 'bash',
+          isError: true,
+          metadata: { exitCode: 2, interrupted: false, hasStderr: true },
+        },
+        {
+          name: 'web_fetch',
+          isError: false,
+          metadata: { url: `${baseUrl}/ok`, statusCode: 200 },
+        },
+        {
+          name: 'web_fetch',
+          isError: true,
+          metadata: { url: `${baseUrl}/missing`, statusCode: 404 },
+        },
+      ]);
+    } finally {
+      await runtime.dispose();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

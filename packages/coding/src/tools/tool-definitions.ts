@@ -53,7 +53,7 @@ import { toolWrite } from './write.js';
 import { toolEdit } from './edit.js';
 import { toolMultiEdit } from './multi-edit.js';
 import { toolInsertAfterAnchor } from './insert-after-anchor.js';
-import { toolBash } from './bash.js';
+import { toolBashStructured } from './bash.js';
 import { toolGlob } from './glob.js';
 import { toolGrep } from './grep.js';
 import { toolUndo } from './undo.js';
@@ -81,7 +81,7 @@ import {
   toolLspOutgoingCalls,
 } from './lsp-navigation.js';
 import { toolWebSearch } from './web-search.js';
-import { toolWebFetch } from './web-fetch.js';
+import { toolWebFetchStructured } from './web-fetch.js';
 import { toolCodeSearch } from './code-search.js';
 import { toolSemanticLookup } from './semantic-lookup.js';
 import { toolMcpSearch } from './mcp-search.js';
@@ -382,7 +382,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     name: 'bash',
     description: shellToolDescription('native'),
     input_schema: toolInputSchema('tool.bash.input_schema'),
-    handler: toolBash,
+    handler: toolBashStructured,
     sideEffect: 'mutates-shell',
     // FEATURE_149 (v0.7.38) — `interruptBehavior` is intentionally LEFT
     // UNSET (defaults to 'wait'). KodaX mirrors Claude Code's conservative
@@ -647,7 +647,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     name: 'web_fetch',
     description: staticText("tool.web_fetch.description"),
     input_schema: toolInputSchema('tool.web_fetch.input_schema'),
-    handler: toolWebFetch,
+    handler: toolWebFetchStructured,
     sideEffect: 'reads-network',
     toClassifierInput: (input) => {
       const i = input as Record<string, unknown>;

@@ -9,7 +9,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import iconv from 'iconv-lite';
 import { resolveToolOutputDir } from './truncate.js';
@@ -51,7 +51,28 @@ export function decodeBashOutputBuffer(buffer: Buffer): BashOutputDecodeResult {
   return { text: buffer.toString('utf-8'), encodingFallback: false };
 }
 
-export async function readBashCaptureArtifact(
+const BASH_CAPTURE_FILENAME_PATTERN = /^kodax-bash-[^/\\]+\.txt$/;
+const BASH_RECOVERY_MANIFEST_FILENAME_PATTERN = /(?:^|-)bash-recovery-manifest-[^/\\]+\.txt$/;
+
+function isSameDirectory(leftDir: string, rightDir: string): boolean {
+  const left = resolve(leftDir);
+  const right = resolve(rightDir);
+  return process.platform === 'win32'
+    ? left.toLowerCase() === right.toLowerCase()
+    : left === right;
+}
+
+function resolveSameDirectoryCapturePath(manifestPath: string, candidate: string): string | undefined {
+  const trimmed = candidate.trim();
+  if (!trimmed) return undefined;
+  const manifestDir = dirname(manifestPath);
+  const candidateName = basename(trimmed);
+  if (!BASH_CAPTURE_FILENAME_PATTERN.test(candidateName)) return undefined;
+  if (!isSameDirectory(dirname(trimmed), manifestDir)) return undefined;
+  return join(manifestDir, candidateName);
+}
+
+async function readSingleBashCaptureArtifact(
   artifactPath: string,
 ): Promise<BashCaptureArtifactReadResult> {
   const raw = await readFile(artifactPath);
@@ -61,6 +82,35 @@ export async function readBashCaptureArtifact(
   const body = complete ? raw.subarray(0, raw.length - sealLength) : raw;
   const { text } = decodeBashOutputBuffer(body);
   return { content: text, complete };
+}
+
+export async function readBashCaptureArtifact(
+  artifactPath: string,
+): Promise<BashCaptureArtifactReadResult> {
+  const single = await readSingleBashCaptureArtifact(artifactPath);
+  if (single.complete || !BASH_RECOVERY_MANIFEST_FILENAME_PATTERN.test(basename(artifactPath))) {
+    return single;
+  }
+  const stdoutMatch = /^stdout recovery:\s+(.+)$/m.exec(single.content);
+  const stderrMatch = /^stderr recovery:\s+(.+)$/m.exec(single.content);
+  const stdoutPath = stdoutMatch?.[1]
+    ? resolveSameDirectoryCapturePath(artifactPath, stdoutMatch[1])
+    : undefined;
+  const stderrPath = stderrMatch?.[1]
+    ? resolveSameDirectoryCapturePath(artifactPath, stderrMatch[1])
+    : undefined;
+  if (!stdoutPath && !stderrPath) {
+    return single;
+  }
+  const stdout = stdoutPath ? await readSingleBashCaptureArtifact(stdoutPath) : { content: '', complete: true };
+  const stderr = stderrPath ? await readSingleBashCaptureArtifact(stderrPath) : { content: '', complete: true };
+  const content = stderr.content
+    ? `${stdout.content}${stdout.content ? '\n' : ''}[stderr]\n${stderr.content}`
+    : stdout.content;
+  return {
+    content,
+    complete: stdout.complete && stderr.complete,
+  };
 }
 
 export interface BashOutputCollector {

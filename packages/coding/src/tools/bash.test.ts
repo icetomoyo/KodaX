@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readBashCaptureArtifact } from '../index.js';
 import type { KodaXShellSandbox, KodaXToolExecutionContext } from '../types.js';
 import { toolBash } from './bash.js';
+import { executeToolStructured } from './registry.js';
 import { toolEdit } from './edit.js';
 import { toolWrite } from './write.js';
 import { withFileMutation } from './_internal/file-mutation-queue.js';
@@ -2425,6 +2426,98 @@ describe('toolBash', () => {
       expect(result).toContain('done');
       const allEvents = progressEvents.join('\n');
       expect(allEvents).toMatch(/warn-msg|done/);
+    });
+  });
+
+  describe('StructuredToolResult metadata (FEATURE_329 E2)', () => {
+    it('returns exitCode=0, interrupted=false, hasStderr=false, isError=false on clean success', async () => {
+      const command = nodeOutputCommand('structured-ok');
+      const result = await executeToolStructured('bash', { command }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+      });
+
+      expect(result.content).toContain('Exit: 0');
+      expect(result.content).toContain('structured-ok');
+      expect(result.isError).toBe(false);
+      expect(result.metadata).toEqual({
+        exitCode: 0,
+        interrupted: false,
+        hasStderr: false,
+      });
+    });
+
+    it('returns exitCode, hasStderr=true, isError=true on non-zero exit with stderr', async () => {
+      const command = 'node -e "process.stderr.write(\'boom-err\\n\'); process.exit(3)"';
+      const result = await executeToolStructured('bash', { command }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+      });
+
+      expect(result.content).toContain('Exit: 3');
+      expect(result.content).toContain('boom-err');
+      expect(result.isError).toBe(true);
+      expect(result.metadata).toEqual({
+        exitCode: 3,
+        interrupted: false,
+        hasStderr: true,
+      });
+    });
+
+    it('returns interrupted=true, exitCode=null, isError=true on abort and timeout', async () => {
+      const abortController = new AbortController();
+      abortController.abort();
+      const aborted = await executeToolStructured('bash', { command: nodeOutputCommand('never') }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        abortSignal: abortController.signal,
+      });
+
+      expect(aborted.isError).toBe(true);
+      expect(aborted.metadata).toEqual({
+        exitCode: null,
+        interrupted: true,
+        hasStderr: false,
+      });
+
+      const timedOut = await executeToolStructured('bash', {
+        command: 'node -e "setTimeout(() => {}, 5000)"',
+        timeout: 0.1,
+      }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+      });
+
+      expect(timedOut.content).toContain('[Timeout]');
+      expect(timedOut.isError).toBe(true);
+      expect(timedOut.metadata?.interrupted).toBe(true);
+      expect(timedOut.metadata?.exitCode).toBeNull();
+      expect(timedOut.metadata?.hasStderr).toBe(false);
+    });
+
+    it('returns outputPath on oversized spillover and readBashCaptureArtifact reads clean output from it', async () => {
+      const isolatedHome = path.join(tempDir, 'structured-spill-home');
+      const command = 'node -e "process.stdout.write(\'SPILL_HEAD\\n\'+\'y\'.repeat(40*1024)+\'\\nSPILL_TAIL\'); process.stderr.write(\'SPILL_ERR\\n\')"';
+      const result = await executeToolStructured('bash', { command }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        configHome: isolatedHome,
+      });
+
+      expect(result.isError).toBe(false);
+      expect(result.metadata?.exitCode).toBe(0);
+      expect(result.metadata?.interrupted).toBe(false);
+      expect(result.metadata?.hasStderr).toBe(true);
+      const outputPath = result.metadata?.outputPath;
+      expect(typeof outputPath).toBe('string');
+      expect(path.dirname(outputPath as string)).toBe(path.join(isolatedHome, 'tool-results'));
+
+      const artifact = await readBashCaptureArtifact(outputPath as string);
+      expect(artifact.complete).toBe(true);
+      expect(artifact.content).toContain('SPILL_HEAD');
+      expect(artifact.content).toContain('SPILL_TAIL');
+      expect(artifact.content).toContain('SPILL_ERR');
+      expect(artifact.content).not.toContain('KODAX_CAPTURE_COMPLETE');
     });
   });
 });

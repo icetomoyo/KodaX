@@ -4,7 +4,7 @@ import { connect } from 'node:net';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toolWebFetch } from './web-fetch.js';
-import { getToolDefinition } from './registry.js';
+import { executeToolStructured, getToolDefinition } from './registry.js';
 import { DEFERRED_TOOL_HINTS } from './deferred-tools.js';
 import { createFetchHttpFixture } from '../../../../tests/fetch-http-fixture.js';
 
@@ -303,5 +303,68 @@ describe('toolWebFetch', () => {
     const result = await toolWebFetch({ url: `${base}/blocked` }, ctx());
     expect(result).toContain('non-success status 999');
     expect(result).toContain('denied by the site');
+  });
+
+  describe('StructuredToolResult metadata (FEATURE_329 E2)', () => {
+    it('returns final url, statusCode=200, and isError=false after redirect', async () => {
+      ({ server, url: baseUrl } = await createFetchHttpFixture((request, response) => {
+        if (request.url === '/go') {
+          response.writeHead(302, { location: '/dest' });
+          response.end();
+          return;
+        }
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('destination ok');
+      }));
+
+      const result = await executeToolStructured('web_fetch', { url: `${baseUrl}/go` }, ctx());
+      expect(result.content).toContain('destination ok');
+      expect(result.isError).toBe(false);
+      expect(result.metadata).toEqual({
+        url: `${baseUrl}/dest`,
+        statusCode: 200,
+      });
+    });
+
+    it.each([404, 500])('returns isError=true and statusCode=%d on HTTP error responses', async (status) => {
+      ({ server, url: baseUrl } = await createFetchHttpFixture((_, response) => {
+        response.writeHead(status, { 'content-type': 'text/plain' });
+        response.end(`error body ${status}`);
+      }));
+
+      const result = await executeToolStructured('web_fetch', { url: `${baseUrl}/err-${status}` }, ctx());
+      expect(result.content).toContain(`non-success status ${status}`);
+      expect(result.isError).toBe(true);
+      expect(result.metadata).toEqual({
+        url: `${baseUrl}/err-${status}`,
+        statusCode: status,
+      });
+    });
+
+    it('returns isError=true with url and no statusCode on validation, SSRF refusal, or abort', async () => {
+      const invalidScheme = await executeToolStructured('web_fetch', { url: 'ftp://example.test/file' }, ctx());
+      expect(invalidScheme.content).toMatch(/^\[Tool Error\] web_fetch:/);
+      expect(invalidScheme.isError).toBe(true);
+      expect(invalidScheme.metadata).toEqual({ url: 'ftp://example.test/file' });
+
+      const ssrf = await executeToolStructured('web_fetch', { url: 'http://169.254.169.254/latest/meta-data/' }, ctx());
+      expect(ssrf.content).toMatch(/^\[Tool Error\] web_fetch: .*cloud metadata/);
+      expect(ssrf.isError).toBe(true);
+      expect(ssrf.metadata).toEqual({ url: 'http://169.254.169.254/latest/meta-data/' });
+
+      ({ server, url: baseUrl } = await createFetchHttpFixture((_, response) => {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('should not reach');
+      }));
+      const abortController = new AbortController();
+      abortController.abort();
+      const aborted = await executeToolStructured('web_fetch', { url: `${baseUrl}/aborted` }, {
+        ...ctx(),
+        abortSignal: abortController.signal,
+      });
+      expect(aborted.content).toMatch(/^\[Tool Error\] web_fetch:/);
+      expect(aborted.isError).toBe(true);
+      expect(aborted.metadata).toEqual({ url: `${baseUrl}/aborted` });
+    });
   });
 });
