@@ -10281,3 +10281,67 @@ outer `script_wait` / `script_read` calls did not share `script_exec`'s
   syntax, replacing tool schemas with TypeScript declarations, and a
   Codex-style multi-layer namespace configuration matrix.** Each guesses at
   structure or adds a configuration surface for which there is no caller.
+
+## ADR-102: A Tool Result Can End the Run
+
+**Status**: Accepted (2026-12-05), `FEATURE_331`. The in-process tool part needs
+no protocol revision. The `host_tool` part rides protocol v2 revision 5
+(`FEATURE_330`).
+
+**Context**: Some embedder tools mean "this Run has nothing left to do". KBot's
+duty tools are the case: `duty_mark_quiet` (no work this round) and
+`request_assignment_input` (the user must add to the assignment). After such a
+tool, the model still gets one more sample. That sample costs tokens, and the
+model may call more tools. The Host had no clean way to stop:
+- `run.stop()` or an abort records the Run as cancelled.
+- `handoff` suspends the Run for a person, and no person is needed here.
+
+The Runner primitive did have a `metadata.isTerminal` signal, but nothing in the
+product produced it, and Runs from the coding layer never reached that path.
+
+**Decision**:
+
+- `StructuredToolResult` gains `endRun?: { reason?: string }`.
+  - The current tool batch settles first. Every call in it returns, and its
+    `tool_result` is committed to history.
+  - Then the Run completes without another model call: `success: true`,
+    `signal: 'COMPLETE'`, with `signalReason` set to `reason`.
+  - On the Host, the outcome is `status: 'completed'`, `signal: 'complete'` and
+    `signalReason`.
+  - The text the model wrote beside the call becomes the final text.
+- Precedence, checked in order:
+  1. Input accepted during the batch is handled first, and the Run continues.
+     This is the same rule as at any terminal candidate.
+  2. A pending `handoff` or `run.pause` suspends the Run as usual. A Run that
+     ends drops its pending handoff, so ending must yield.
+  3. A call a handler or Script made itself (`invokeCheckedTool`) never ends
+     the outer Run. Only top-level calls carry the signal.
+  4. `tool:after` keeps `endRun` like `handoff`. A fail-closed hook drops both,
+     because a failed hook must not control the Run.
+- Both engines implement it:
+  - The managed engine (root and Host Runs) carries it as
+    `RunnerToolResult.endRun`. The Runner returns `RunResult.endedByTool`. The
+    caller vetoes through the `holdRunOpen` Runner option.
+  - The direct engine (child Agents) finishes at the end of the iteration.
+- The orphaned `metadata.isTerminal` Runner signal and
+  `detectTerminalToolSignal` are deleted. `endRun` replaces them.
+- `host_tool` lease results (`lease.complete(kind: 'host_tool').result`, the
+  `HostToolHandler` return) get the same control fields as in-process tools:
+  `endRun` and `handoff`. A tool's process location should not limit what it
+  can do.
+  - The Host validates both shapes when the client answers and rejects a
+    malformed one with `invalid_params`, so a bad answer fails instead of
+    silently dropping the control it asked for.
+  - Only a lent tool the model calls by name carries them. A call routed
+    through `mcp_call` keeps only the content.
+
+**Rejected alternatives**:
+
+- **Host calls `run.stop()` when the tool returns.** The Run would be recorded
+  as cancelled. It would also race the next model sample.
+- **Use `handoff` for these tools.** That suspends the Run until a person
+  responds, and these tools need no person.
+- **Revive `metadata.isTerminal`.** It hides a control signal inside free-form
+  metadata. It also fired only for agents with no handoff targets.
+- **A prompt rule telling the model to stop.** The extra sample is the cost
+  this decision removes, and a prompt cannot guarantee it.

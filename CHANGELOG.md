@@ -8,6 +8,13 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking
 
+- The `@kodax-ai/kodax/agent` Runner no longer ends a run when a tool result
+  carries `metadata.isTerminal: true`. Nothing in KodaX produced that signal.
+  Return `endRun: {}` from the tool instead (`FEATURE_331`, ADR-102).
+- `executeRunScopedTool` from `@kodax-ai/coding` resolves to a
+  `StructuredToolResult` instead of the bare content, so a lent tool's
+  `endRun` and `handoff` reach the Run. Read `.content` for what it returned
+  before (`FEATURE_331`).
 - A Session's work mode is `agent` or `coding`. `script` was never a work
   surface: it was one way of reaching the tools, and it is now the separate
   `toolMode: 'code_mode_only'` (FEATURE_330, ADR-101, protocol v2 revision
@@ -100,6 +107,22 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- A tool result can end the Run (`FEATURE_331`, ADR-102).
+  - `StructuredToolResult.endRun?: { reason?: string }` completes the Run once
+    the tool batch settles, without another model call. The Run is not marked
+    cancelled: the outcome is `completed` / `complete`, and `signalReason` is
+    set to `reason`.
+  - Input that arrived during the batch takes precedence, and so do a
+    `handoff` and a pause.
+  - A call a handler or Script made itself never ends the Run.
+  - `tool:after` keeps `endRun`, and a fail-closed hook drops it.
+  - For direct Runner users, the same signal is `RunnerToolResult.endRun`.
+    `RunResult.endedByTool` reports it, and the caller can veto it with the
+    `holdRunOpen` option.
+  - A `host_tool` lease answer carries the same control:
+    `lease.complete(kind: 'host_tool').result` and the `HostToolHandler`
+    return accept `endRun` and `handoff`. A malformed one is rejected with
+    `invalid_params`. The fields ride protocol revision 5.
 - The work surface and the tool orchestration shape are separate Session
   selections (`FEATURE_330`, ADR-101, protocol v2 revision `4 -> 5`):
   - `toolMode: 'direct' | 'code_mode' | 'code_mode_only'` joins `workMode` on
