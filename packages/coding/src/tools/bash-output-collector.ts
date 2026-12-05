@@ -80,8 +80,10 @@ async function readSingleBashCaptureArtifact(
   const complete = raw.length >= sealLength
     && raw.subarray(raw.length - sealLength).equals(BASH_CAPTURE_COMPLETE_SEAL_BYTES);
   const body = complete ? raw.subarray(0, raw.length - sealLength) : raw;
-  const { text } = decodeBashOutputBuffer(body);
-  return { content: text, complete };
+  // The seal is written only after the body is UTF-8 (raw or transcoded), so
+  // guessing again would turn a stray U+FFFD into whole-file mojibake.
+  const content = complete ? body.toString('utf-8') : decodeBashOutputBuffer(body).text;
+  return { content, complete };
 }
 
 export async function readBashCaptureArtifact(

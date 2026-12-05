@@ -5,7 +5,7 @@ import { pathToFileURL } from 'url';
 import { createHash } from 'node:crypto';
 import { getExtensionExecutionScope, withExtensionExecutionScope } from './execution-scope.js';
 import type { ExtensionExecutionScope } from './execution-contract.js';
-import type { KodaXMessage, KodaXWireReasoningEffort } from '@kodax-ai/llm';
+import type { CapabilityPromptContextOptions, KodaXMessage, KodaXWireReasoningEffort } from '@kodax-ai/llm';
 import { exec as extensionExec, webhook as extensionWebhook } from './helpers.js';
 import {
   dedupeExtensionPathsByEntrypoint,
@@ -81,6 +81,8 @@ import type {
   ModelProviderRegistration,
 } from './types.js';
 import { isPromiseLike, registerActivePathReadBridge } from './path-read-bridge.js';
+import { CANCELLED_TOOL_RESULT_MESSAGE } from '../constants.js';
+import { toolResultText } from '../tools/tool-result-content.js';
 
 function combineSearchFreshness(
   values: readonly CapabilitySearchFreshness[],
@@ -208,6 +210,54 @@ function applyToolAfterRewrite(
     },
     changed: true,
   };
+}
+
+/** The Run was cancelled while post-processing ran; not the extension's fault. */
+class ToolAfterAbortedError extends Error {
+  constructor() {
+    super('aborted while post-processing tool output.');
+  }
+}
+
+/**
+ * Cancellation still withholds the raw output, since it was never
+ * post-processed, but reports it as the cancellation it is.
+ */
+function toolAfterCancelledOutcome(): ToolAfterHookOutcome {
+  return {
+    result: { content: CANCELLED_TOOL_RESULT_MESSAGE, isError: true },
+    failedClosed: true,
+    modified: true,
+  };
+}
+
+/** Runs one `tool:after` step under the shared timeout and the Run's abort. */
+async function raceToolAfterStep(run: () => unknown, abortSignal?: AbortSignal): Promise<unknown> {
+  if (abortSignal?.aborted) throw new ToolAfterAbortedError();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    const step = Promise.resolve().then(run);
+    // Suppress unhandledRejection if timeout or abort settles before a failing handler rejects.
+    step.catch(() => {});
+    const races: Promise<unknown>[] = [step, new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`timed out after ${TOOL_AFTER_HOOK_TIMEOUT_MS / 1000}s.`)),
+        TOOL_AFTER_HOOK_TIMEOUT_MS,
+      );
+      timer.unref?.();
+    })];
+    if (abortSignal) {
+      races.push(new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(new ToolAfterAbortedError());
+        abortSignal.addEventListener('abort', onAbort, { once: true });
+      }));
+    }
+    return await Promise.race(races);
+  } finally {
+    clearTimeout(timer);
+    if (abortSignal && onAbort) abortSignal.removeEventListener('abort', onAbort);
+  }
 }
 
 function buildToolAfterWithheldResult(name: string, label: string): StructuredToolResult {
@@ -1021,12 +1071,13 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
 
   async getCapabilityPromptContext(
     providerId: string,
+    options?: CapabilityPromptContextOptions,
   ): Promise<string | undefined> {
     const provider = this.getCapabilityProvider(providerId);
     if (!provider?.getPromptContext) {
       return undefined;
     }
-    return this.withCapabilityProvider(provider, () => provider.getPromptContext!());
+    return this.withCapabilityProvider(provider, () => provider.getPromptContext!(options));
   }
 
   async refreshCapabilityProviders(providerId?: string): Promise<void> {
@@ -1226,35 +1277,8 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
     payload: ExtensionToolAfterHookContext,
     abortSignal?: AbortSignal,
   ): Promise<ToolAfterHookOutcome> {
-    const timedOut = Symbol('timed-out');
-    const aborted = Symbol('aborted');
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let onAbort: (() => void) | undefined;
     try {
-      if (abortSignal?.aborted) {
-        throw new Error('aborted while post-processing tool output.');
-      }
-      const timeout = new Promise<typeof timedOut>((resolve) => {
-        timer = setTimeout(() => resolve(timedOut), TOOL_AFTER_HOOK_TIMEOUT_MS);
-        timer.unref?.();
-      });
-      const handlerPromise = Promise.resolve().then(() => handler.value(payload));
-      // Suppress unhandledRejection if timeout or abort settles before a failing handler rejects.
-      handlerPromise.catch(() => {});
-      const races: Promise<unknown>[] = [handlerPromise, timeout];
-      if (abortSignal) {
-        races.push(new Promise<typeof aborted>((resolve) => {
-          onAbort = () => resolve(aborted);
-          abortSignal.addEventListener('abort', onAbort, { once: true });
-        }));
-      }
-      const raw = await Promise.race(races);
-      if (raw === timedOut) {
-        throw new Error(`timed out after ${TOOL_AFTER_HOOK_TIMEOUT_MS / 1000}s.`);
-      }
-      if (raw === aborted) {
-        throw new Error('aborted while post-processing tool output.');
-      }
+      const raw = await raceToolAfterStep(() => handler.value(payload), abortSignal);
       const applied = applyToolAfterRewrite(payload.result, raw);
       return {
         result: applied.next,
@@ -1262,6 +1286,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
         modified: applied.changed,
       };
     } catch (error) {
+      if (error instanceof ToolAfterAbortedError) return toolAfterCancelledOutcome();
       const message = error instanceof Error ? error.message : String(error);
       this.recordFailure('hook', 'tool:after', handler.source, error);
       this.runtimeLogger.warn(
@@ -1273,11 +1298,6 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
         failedClosed: true,
         modified: true,
       };
-    } finally {
-      clearTimeout(timer);
-      if (abortSignal && onAbort) {
-        abortSignal.removeEventListener('abort', onAbort);
-      }
     }
   }
 
@@ -2196,10 +2216,13 @@ export class CombinedExtensionRuntime implements ExtensionRuntimeContract {
     ]);
   }
 
-  async getCapabilityPromptContext(providerId: string): Promise<string | undefined> {
+  async getCapabilityPromptContext(
+    providerId: string,
+    options?: CapabilityPromptContextOptions,
+  ): Promise<string | undefined> {
     const contexts = await Promise.all([
-      this.secondary.getCapabilityPromptContext(providerId),
-      this.primary.getCapabilityPromptContext(providerId),
+      this.secondary.getCapabilityPromptContext(providerId, options),
+      this.primary.getCapabilityPromptContext(providerId, options),
     ]);
     const content = contexts
       .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
@@ -2358,17 +2381,15 @@ export async function runActiveToolAfterHook(
   abortSignal?: AbortSignal,
 ): Promise<ToolAfterHookOutcome> {
   const runtime = getCurrentActiveHookRuntime();
-  if (!runtime) {
+  // The fixed cancelled marker carries no tool output to post-process.
+  if (!runtime || toolResultText(payload.result.content) === CANCELLED_TOOL_RESULT_MESSAGE) {
     return { result: payload.result, failedClosed: false, modified: false };
   }
   if (typeof runtime.runToolAfterHook === 'function') {
     return runtime.runToolAfterHook(payload, abortSignal);
   }
   try {
-    if (abortSignal?.aborted) {
-      throw new Error('aborted while post-processing tool output.');
-    }
-    const raw = await runtime.runHook('tool:after', payload);
+    const raw = await raceToolAfterStep(() => runtime.runHook('tool:after', payload), abortSignal);
     const applied = applyToolAfterRewrite(payload.result, raw);
     return {
       result: applied.next,
@@ -2376,6 +2397,7 @@ export async function runActiveToolAfterHook(
       modified: applied.changed,
     };
   } catch (error) {
+    if (error instanceof ToolAfterAbortedError) return toolAfterCancelledOutcome();
     emitExtensionDiagnostic('coding:extension', 'warn', [
       `Extension tool:after post-processing failed for "${payload.name}"; withholding raw output:`,
       error instanceof Error ? error.message : String(error),

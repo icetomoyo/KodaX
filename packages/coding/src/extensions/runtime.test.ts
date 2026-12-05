@@ -18,7 +18,10 @@ import {
   runActiveExtensionHook,
 } from './index.js';
 import {
+  bindActiveExtensionExecutionRuntime,
   PATH_READ_HOOK_TIMEOUT_MS,
+  runActiveToolAfterHook,
+  setActiveExtensionRuntime,
   TOOL_AFTER_HOOK_TIMEOUT_MS,
   TOOL_BEFORE_HOOK_TIMEOUT_MS,
 } from './runtime.js';
@@ -1620,7 +1623,7 @@ describe('tool:after post-processing hook', () => {
     await timeoutRuntime.dispose();
   });
 
-  it('cancels immediately and fails closed when abortSignal fires while pending or pre-aborted', async () => {
+  it('withholds output as cancelled, not as an extension failure, when abortSignal fires while pending or pre-aborted', async () => {
     const runtime = createExtensionRuntime();
     const neverSettles = vi.fn(() => new Promise<void>(() => {}));
     runtime.registerHook('tool:after', neverSettles, source('pending-dlp'));
@@ -1630,11 +1633,9 @@ describe('tool:after post-processing hook', () => {
     controller.abort();
     const abortedOutcome = await pending;
     expect(abortedOutcome.failedClosed).toBe(true);
-    expect(abortedOutcome.result).toEqual({
-      content: '[Tool Error] read: Extension "pending-dlp" post-processing failed (output withheld).',
-      isError: true,
-    });
+    expect(abortedOutcome.result).toEqual({ content: CANCELLED_TOOL_RESULT_MESSAGE, isError: true });
     expect(abortedOutcome.result.handoff).toBeUndefined();
+    expect(runtime.getDiagnostics().failures).toEqual([]);
 
     // Pre-aborted signal must fail closed immediately without invoking the handler.
     const preAbortedController = new AbortController();
@@ -1647,6 +1648,58 @@ describe('tool:after post-processing hook', () => {
     expect(neverSettles.mock.calls.length).toBe(callsBefore);
 
     await runtime.dispose();
+  });
+
+  it('passes the cancelled marker through without running post-processing', async () => {
+    const runtime = createExtensionRuntime();
+    const redactor = vi.fn(() => ({ content: 'rewritten' }));
+    runtime.registerHook('tool:after', redactor, source('dlp'));
+    setActiveExtensionRuntime(runtime);
+    try {
+      const outcome = await runActiveToolAfterHook({
+        ...basePayload,
+        result: { content: CANCELLED_TOOL_RESULT_MESSAGE, isError: true },
+      });
+      expect(outcome).toEqual({
+        result: { content: CANCELLED_TOOL_RESULT_MESSAGE, isError: true },
+        failedClosed: false,
+        modified: false,
+      });
+      expect(redactor).not.toHaveBeenCalled();
+      expect(runtime.getDiagnostics().failures).toEqual([]);
+    } finally {
+      setActiveExtensionRuntime(null);
+      await runtime.dispose();
+    }
+  });
+
+  it('bounds a hook-only execution runtime by the same timeout and abort as the built-in runtime', async () => {
+    const hookOnly = {
+      emit: async () => undefined,
+      runHook: () => new Promise<undefined>(() => {}),
+    };
+    const unbind = bindActiveExtensionExecutionRuntime(hookOnly);
+    try {
+      vi.useFakeTimers();
+      const pending = runActiveToolAfterHook(basePayload);
+      await vi.advanceTimersByTimeAsync(TOOL_AFTER_HOOK_TIMEOUT_MS);
+      const timedOut = await pending;
+      expect(timedOut.failedClosed).toBe(true);
+      expect(String(timedOut.result.content)).toContain('post-processing failed (output withheld)');
+      vi.useRealTimers();
+
+      const controller = new AbortController();
+      const abortable = runActiveToolAfterHook(basePayload, controller.signal);
+      controller.abort();
+      expect(await abortable).toEqual({
+        result: { content: CANCELLED_TOOL_RESULT_MESSAGE, isError: true },
+        failedClosed: true,
+        modified: true,
+      });
+    } finally {
+      vi.useRealTimers();
+      unbind();
+    }
   });
 
   it('chains across CombinedExtensionRuntime and stops fail-closed when secondary fails', async () => {

@@ -10,6 +10,8 @@ import { expandHomePath } from '../runtime-paths.js';
 
 const MAX_GIT_CONFIG_BYTES = 1024 * 1024;
 const MAX_GITFILE_BYTES = 64 * 1024;
+// Past this many submodule directories the check stops and asks instead.
+const MAX_MODULE_SCAN_DIRS = 256;
 
 const ALWAYS_DANGEROUS_GIT_ENV_KEYS = new Set([
   'GIT_SSH_COMMAND',
@@ -137,11 +139,7 @@ export function hasDangerousProcessGitEnv(
   return false;
 }
 
-function isDangerousGitConfigEntry(
-  sectionLower: string,
-  keyLower: string,
-  value: string,
-): boolean {
+function isDangerousGitConfigEntry(sectionLower: string, keyLower: string): boolean {
   if (sectionLower === 'include' || sectionLower === 'includeif' || sectionLower === 'filter') {
     return true;
   }
@@ -151,9 +149,9 @@ function isDangerousGitConfigEntry(
   if (sectionLower === 'credential') return keyLower === 'helper' || keyLower === 'askpass';
   if (sectionLower === 'pager') return true;
   if (sectionLower === 'sequence') return keyLower === 'editor';
-  if (sectionLower === 'alias') return value.trimStart().startsWith('!');
   if (sectionLower === 'gpg') return keyLower === 'program';
-  if (sectionLower === 'merge') return keyLower === 'driver';
+  // Shell aliases and merge drivers stay allowed: git never lets an alias
+  // shadow a built-in, and no auto-allowed command performs a merge.
   return false;
 }
 
@@ -302,7 +300,7 @@ function isDangerousEntryForMode(
   keyLower: string,
   value: string,
 ): boolean {
-  if (isDangerousGitConfigEntry(section, keyLower, value)) {
+  if (isDangerousGitConfigEntry(section, keyLower)) {
     return true;
   }
   if (mode !== 'gitmodules') {
@@ -405,7 +403,7 @@ function hasNoWorktreeConfigOverride(gitDir: string): boolean {
   }
 }
 
-function isLinkedCommonDirSafe(gitDir: string, visited: Set<string>): boolean {
+function isLinkedCommonDirSafe(gitDir: string, scan: GitDirScan): boolean {
   const file = readRegularFileBounded(path.join(gitDir, 'commondir'), MAX_GITFILE_BYTES);
   if (file.status === 'missing') return true;
   if (file.status === 'invalid') return false;
@@ -414,10 +412,64 @@ function isLinkedCommonDirSafe(gitDir: string, visited: Set<string>): boolean {
   if (!path.isAbsolute(rawCommon) && hasRelativeSymlinkHop(gitDir, rawCommon)) {
     return false;
   }
-  return isGitDirectorySafe(path.resolve(gitDir, rawCommon), visited);
+  return isGitDirectorySafe(path.resolve(gitDir, rawCommon), scan);
 }
 
-function isGitDirectorySafe(gitDir: string, visited = new Set<string>()): boolean {
+/** Shared across one check so nested module trees cannot multiply the work. */
+interface GitDirScan {
+  readonly visited: Set<string>;
+  remainingModuleDirs: number;
+}
+
+function newGitDirScan(): GitDirScan {
+  return { visited: new Set<string>(), remainingModuleDirs: MAX_MODULE_SCAN_DIRS };
+}
+
+function statKind(target: string): 'file' | 'dir' | 'other' | 'missing' {
+  try {
+    const stat = fs.statSync(target);
+    if (stat.isFile()) return 'file';
+    return stat.isDirectory() ? 'dir' : 'other';
+  } catch {
+    return 'missing';
+  }
+}
+
+/** Git's own test for "this directory is a repository": HEAD plus objects/ and refs/. */
+function looksLikeGitDir(dir: string): boolean {
+  return statKind(path.join(dir, 'HEAD')) === 'file'
+    && statKind(path.join(dir, 'objects')) === 'dir'
+    && statKind(path.join(dir, 'refs')) === 'dir';
+}
+
+/**
+ * `git status` descends into submodules, and each child git reads its own
+ * config under `<gitDir>/modules/<name>`. Names may contain `/`, so a
+ * directory that is not itself a git dir is a namespace level to walk.
+ */
+function areModuleGitDirsSafe(dir: string, scan: GitDirScan): boolean {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) return false;
+    if (!entry.isDirectory()) continue;
+    scan.remainingModuleDirs -= 1;
+    if (scan.remainingModuleDirs < 0) return false;
+    const child = path.join(dir, entry.name);
+    const safe = looksLikeGitDir(child)
+      ? isGitDirectorySafe(child, scan)
+      : areModuleGitDirsSafe(child, scan);
+    if (!safe) return false;
+  }
+  return true;
+}
+
+function isGitDirectorySafe(gitDir: string, scan: GitDirScan = newGitDirScan()): boolean {
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(gitDir);
@@ -432,12 +484,13 @@ function isGitDirectorySafe(gitDir: string, visited = new Set<string>()): boolea
   } catch {
     return false;
   }
-  if (visited.has(canonicalDir)) return true;
-  visited.add(canonicalDir);
+  if (scan.visited.has(canonicalDir)) return true;
+  scan.visited.add(canonicalDir);
 
   return hasNoWorktreeConfigOverride(gitDir)
     && isOptionalGitConfigSafe(path.join(gitDir, 'config'), 'config')
-    && isLinkedCommonDirSafe(gitDir, visited);
+    && isLinkedCommonDirSafe(gitDir, scan)
+    && areModuleGitDirsSafe(path.join(gitDir, 'modules'), scan);
 }
 
 function isGitfileRepoSafe(worktreeDir: string, dotGitPath: string): boolean {
@@ -473,6 +526,9 @@ function isGitRepoAtStartDirSafe(startDir: string): boolean {
       }
       return stat.isFile() && isGitfileRepoSafe(current, dotGitPath);
     }
+    // Git also accepts the directory itself as a (bare) repository, and a
+    // committed bare repo carries an attacker-chosen config.
+    if (looksLikeGitDir(current)) return isGitDirectorySafe(current);
 
     const parent = path.dirname(current);
     if (parent === current) return true;

@@ -22,6 +22,7 @@ import type {
   KodaXJsonValue,
 } from '@kodax-ai/agent';
 import type {
+  CapabilityPromptContextOptions,
   KodaXMessage,
   KodaXWireReasoningEffort,
 } from '@kodax-ai/llm';
@@ -96,7 +97,10 @@ export interface CapabilityRuntimeContract {
     args?: Record<string, unknown>,
   ): Promise<unknown>;
 
-  getCapabilityPromptContext(providerId: string): Promise<string | undefined>;
+  getCapabilityPromptContext(
+    providerId: string,
+    options?: CapabilityPromptContextOptions,
+  ): Promise<string | undefined>;
 
   /**
    * Run-scoped tools materialized into the model-visible tool table for the

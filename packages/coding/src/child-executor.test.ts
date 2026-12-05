@@ -816,7 +816,7 @@ describe('executeChildAgents — workflow accounting and isolation cleanup', () 
     const goalUsageSink = vi.fn();
     const result = await executeChildAgents(
       [createBundle({ id: 'cb-digest', readOnly: true })],
-      { ...createCtx(), sessionId: 'test-session', goalUsageSink },
+      { ...createCtx(), sessionId: 'test-session', goalUsageSink, allowedMcpServers: ['docs'], allowedSkills: ['review'], skillExecution: { hooks: false } },
       // FEATURE_217: digest gates on `workflowChild`, NOT parentHarness — the
       // workflow runner keeps parentHarness:'tool-dispatch' for write children.
       createOptions({
@@ -863,6 +863,7 @@ describe('executeChildAgents — workflow accounting and isolation cleanup', () 
     };
     expect(digestOptions.context?.goalUsageSink).toBe(goalUsageSink);
     expect(digestOptions.maxIter).toBe(1);
+    expect(digestOptions.context).toMatchObject({ allowedMcpServers: ['docs'], allowedSkills: ['review'], skillExecution: { hooks: false } });
     expect(digestOptions.disablePromptCache).toBe(true);
     expect(digestOptions.context?.contextDiagnostics).toBe(true);
     expect(digestOptions.events?.onContextBudgetSnapshot).toBe(onContextBudgetSnapshot);
@@ -1032,7 +1033,7 @@ describe('executeChildAgents — workflow accounting and isolation cleanup', () 
           properties: { summary: { type: 'string' } },
         },
       })],
-      { ...createCtx(), sessionId: 'test-session', goalUsageSink },
+      { ...createCtx(), sessionId: 'test-session', goalUsageSink, allowedMcpServers: ['docs'], allowedSkills: ['review'], skillExecution: { hooks: false } },
       createOptions({
         actorControl: {} as NonNullable<ChildExecutorOptions['actorControl']>,
         actorParentAgentId: '/root/repair-parent',
@@ -1070,6 +1071,7 @@ describe('executeChildAgents — workflow accounting and isolation cleanup', () 
       };
     };
     expect(repairOptions.context?.goalUsageSink).toBe(goalUsageSink);
+    expect(repairOptions.context).toMatchObject({ allowedMcpServers: ['docs'], allowedSkills: ['review'], skillExecution: { hooks: false } });
     expect(repairOptions.disablePromptCache).toBe(true);
     expect(repairOptions.context?.contextDiagnostics).toBe(true);
     expect(repairOptions.events?.onContextBudgetSnapshot).toBe(onContextBudgetSnapshot);

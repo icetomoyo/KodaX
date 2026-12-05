@@ -38,10 +38,24 @@ function isInsideDirectory(target: string, directory: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !nodePath.isAbsolute(relative));
 }
 
+/**
+ * The native call expands Windows 8.3 short names, which the JS walk keeps,
+ * so policy sees the long name. Some filesystems reject the native call; the
+ * JS walk then answers rather than failing closed on a readable path.
+ */
+function realpathPreferNative(target: string): string {
+  try {
+    return nodeFs.realpathSync.native(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') throw error;
+    return nodeFs.realpathSync(target);
+  }
+}
+
 export function resolveRealBaseDir(baseDir: string): string {
   const resolved = nodePath.resolve(baseDir);
   try {
-    return nodeFs.realpathSync(resolved);
+    return realpathPreferNative(resolved);
   } catch {
     return resolved;
   }
@@ -110,7 +124,7 @@ function resolveSymlinkTargetsToCheck(
 ): { readonly deny: true } | { readonly deny: false; readonly extraPaths: readonly string[] } {
   let realTarget: string;
   try {
-    realTarget = nodeFs.realpathSync(resolvedPath);
+    realTarget = realpathPreferNative(resolvedPath);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (code === 'ENOENT') {

@@ -207,6 +207,20 @@ it('detects symlinked conflicts between writableRoots, readOnlyRoots, and worksp
   })).toThrow(expect.objectContaining({ code: 'invalid_params' }));
 });
 
+it('refuses a readOnlyRoot over the temporary directory sandboxed commands write to', () => {
+  const outer = dir('host');
+  const temp = dir(path.join('host', 'temp'));
+  const hole = dir(path.join('host', 'temp', 'notes'));
+  for (const name of ['TEMP', 'TMP', 'TMPDIR']) vi.stubEnv(name, temp);
+
+  expect(() => assertSessionRootsCompatible({ readOnlyRoots: [outer] })).toThrow(expect.objectContaining({
+    code: 'invalid_params',
+    message: expect.stringContaining('temporary directory'),
+  }));
+  expect(() => assertSessionRootsCompatible({ readOnlyRoots: [hole] })).not.toThrow();
+  expect(usableReadOnlyRoots([outer, hole])).toEqual([hole]);
+});
+
 it('drops removed, protected, or now-conflicting readOnlyRoots at Run start', () => {
   const workspaceRoot = dir('run-ws');
   const validInWs = dir(path.join('run-ws', '.agent', 'wiki'));

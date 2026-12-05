@@ -46,6 +46,12 @@ export interface CapabilityResult {
   metadata?: Record<string, unknown>;
 }
 
+/** Per-call options for {@link CapabilityProvider.getPromptContext}. */
+export interface CapabilityPromptContextOptions {
+  /** When set, only these servers appear; the rest are not callable in this scope. */
+  readonly servers?: readonly string[];
+}
+
 /** Per-call options for {@link CapabilityProvider.execute}. */
 export interface CapabilityExecuteOptions {
   /** Aborting cancels the in-flight execution; providers should reject promptly. */
@@ -73,7 +79,9 @@ export interface CapabilityProvider {
   ): Promise<CapabilityResult>;
   read?: (id: string, options?: Record<string, unknown>) => Promise<CapabilityResult>;
   getPrompt?: (id: string, args?: Record<string, unknown>) => Promise<unknown>;
-  getPromptContext?: () => Promise<string | undefined> | string | undefined;
+  getPromptContext?: (
+    options?: CapabilityPromptContextOptions,
+  ) => Promise<string | undefined> | string | undefined;
   getDiagnostics?: () => Record<string, unknown> | undefined;
   refresh?: () => Promise<void>;
   dispose?: () => Promise<void>;

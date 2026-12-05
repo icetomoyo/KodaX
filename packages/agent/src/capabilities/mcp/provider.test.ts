@@ -114,6 +114,28 @@ describe('McpCapabilityProvider disclosure', () => {
     expect(countTokens(context ?? '')).toBeLessThanOrEqual(320);
   });
 
+  it('renders only the servers a policy allows, in the unrestricted format', async () => {
+    const cacheDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-mcp-prompt-allowed-'));
+    tempDirs.push(cacheDir);
+    const docs = descriptor('docs', 'lookup', 'Look up docs.');
+    const secret = descriptor('secret', 'dump', 'Dump secrets.');
+    await writeMcpServerCatalog(cacheDir, snapshot('docs', [docs]));
+    await writeMcpServerCatalog(cacheDir, snapshot('secret', [secret]));
+    const missing = path.join(cacheDir, 'missing.exe');
+    const both = new McpCapabilityProvider({
+      docs: { type: 'stdio', command: missing },
+      secret: { type: 'stdio', command: missing },
+    }, { cacheDir });
+    const docsOnly = new McpCapabilityProvider({ docs: { type: 'stdio', command: missing } }, { cacheDir });
+
+    const unrestricted = await both.getPromptContext();
+    expect(unrestricted).toContain(secret.id);
+    await expect(both.getPromptContext({ servers: undefined })).resolves.toBe(unrestricted);
+    await expect(both.getPromptContext({ servers: ['docs'] })).resolves.toBe(await docsOnly.getPromptContext());
+    await expect(both.getPromptContext({ servers: [] })).resolves.toBeUndefined();
+    await expect(both.getPromptContext({ servers: ['other'] })).resolves.toBeUndefined();
+  });
+
   it('shows a cached server purpose without letting it push the id list out', async () => {
     const cacheDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-mcp-prompt-purpose-'));
     tempDirs.push(cacheDir);

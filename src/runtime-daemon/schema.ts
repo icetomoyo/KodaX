@@ -1121,6 +1121,7 @@ function sessionFilterSchema(): RuntimeDaemonJsonSchema {
     projectRoot: stringSchema,
     scope: { enum: ['user', 'managed-task-worker', 'all'] },
     includeArchived: booleanSchema,
+    includeTemporary: booleanSchema,
     limit: integerSchema,
     before: stringSchema,
     tag: stringSchema,

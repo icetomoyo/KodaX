@@ -11,6 +11,7 @@
 
 import type {
   CapabilityKind,
+  CapabilityPromptContextOptions,
   CapabilityProvider,
   CapabilityExecuteOptions,
   CapabilityResult,
@@ -260,12 +261,15 @@ export class McpCapabilityProvider implements CapabilityProvider {
     return runtime.getPrompt(name, args);
   }
 
-  async getPromptContext(): Promise<string | undefined> {
-    if (!this.hasActiveServers()) {
+  async getPromptContext(options: CapabilityPromptContextOptions = {}): Promise<string | undefined> {
+    const { servers } = options;
+    const runtimes = [...this.runtimes.entries()]
+      .filter(([serverId]) => servers === undefined || servers.includes(serverId));
+    if (runtimes.length === 0) {
       return undefined;
     }
 
-    const cached = await Promise.all([...this.runtimes.entries()]
+    const cached = await Promise.all(runtimes
       .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
       .map(async ([serverId, runtime]) => ({ serverId, catalog: await runtime.getCachedCatalog() })));
     return this.formatPromptContext(cached);

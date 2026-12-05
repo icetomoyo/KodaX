@@ -50,6 +50,24 @@ function restoreEnvironment(name: string, value: string | undefined): void {
 describe('runtime daemon dispatcher', () => {
   afterEach(() => setActiveExtensionRuntime(null));
 
+  it('keeps default provider connection metadata with the owner, as v2 does', async () => {
+    const providerList = () => [{ name: 'acme', model: 'm', models: ['m'], configured: true,
+      baseUrl: 'https://internal.example/v1', apiKeyEnv: 'ACME_KEY' }];
+    for (const [role, tokenSubject, sees] of [
+      ['owner', undefined, true], ['user', undefined, false], ['service', 'svc', false],
+    ] as const) {
+      const dispatcher = createRuntimeDaemonDispatcher({ role, tokenSubject, runtime: makeRuntime(), providerList });
+      try {
+        await initializeDispatcher(dispatcher);
+        const response = await dispatcher.handle(createRuntimeDaemonRequest(`list-${role}`, 'provider.list', {}));
+        if (!isRuntimeDaemonSuccessResponse(response)) throw new Error(JSON.stringify(response));
+        const [entry] = response.result as Array<Record<string, unknown>>;
+        expect(entry).toMatchObject({ name: 'acme', configured: true });
+        expect('baseUrl' in entry! && 'apiKeyEnv' in entry!, role).toBe(sees);
+      } finally { dispatcher.close(); }
+    }
+  });
+
   it('preserves optional Host output schemas at the public registration boundary', async () => {
     const dispatcher = createRuntimeDaemonDispatcher({ role: 'owner', runtime: makeRuntime() });
     try {

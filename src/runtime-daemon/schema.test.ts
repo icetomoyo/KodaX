@@ -453,6 +453,11 @@ describe('runtime daemon protocol schema', () => {
     })).toEqual([]);
   });
 
+  it('accepts includeTemporary on session.list, as the Runtime filter does', () => {
+    const schema = RUNTIME_DAEMON_METHOD_SCHEMAS['session.list'].params;
+    expect(validateRuntimeDaemonJsonSchema(schema, { includeTemporary: true })).toEqual([]);
+  });
+
   it('accepts optional Session correlation on observation invalidation', () => {
     const schema =
       RUNTIME_DAEMON_NOTIFICATION_SCHEMAS['observation.invalidated'];

@@ -84,6 +84,24 @@ describe('Bash output collector', () => {
     });
   });
 
+  it('reads a sealed artifact as UTF-8 even when the body carries replacement characters', async () => {
+    const root = await fs.mkdtemp(join(os.tmpdir(), 'kodax-bash-sealed-utf8-'));
+    tempPaths.push(root);
+    // A sealed body is already UTF-8; a lone U+FFFD from transcoding must not
+    // send the whole file back through the GBK fallback.
+    const body = '构建完成 � 警告\n';
+    const artifactPath = join(root, 'kodax-bash-sealed.txt');
+    await fs.writeFile(artifactPath, Buffer.concat([
+      Buffer.from(body, 'utf-8'),
+      Buffer.from(`\n[${BASH_CAPTURE_COMPLETE_MARKER}]\n`, 'utf-8'),
+    ]));
+
+    await expect(readBashCaptureArtifact(artifactPath)).resolves.toEqual({
+      content: body,
+      complete: true,
+    });
+  });
+
   it('reads sealed capture artifacts with the internal seal stripped while preserving body text', async () => {
     const root = await fs.mkdtemp(join(os.tmpdir(), 'kodax-bash-read-artifact-'));
     tempPaths.push(root);

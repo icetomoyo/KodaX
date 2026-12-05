@@ -974,6 +974,9 @@ async function createWorkflowChildDigest(
           hostMemory: input.scopeCtx.hostMemory,
           ...inheritHostedMemoryIdentity(input.scopeCtx),
           skillRegistry: input.scopeCtx.skillRegistry,
+          allowedMcpServers: input.scopeCtx.allowedMcpServers,
+          allowedSkills: input.scopeCtx.allowedSkills,
+          skillExecution: input.scopeCtx.skillExecution,
           skillScriptRunner: input.scopeCtx.skillScriptRunner,
           ...inheritRepoIntelligenceContext(input.options, input.scopeCtx),
           ...(input.options.parentOptions.contextDiagnostics !== undefined
@@ -1134,6 +1137,9 @@ async function resolveChildStructuredOutput(input: {
           hostMemory: input.scopeCtx.hostMemory,
           ...inheritHostedMemoryIdentity(input.scopeCtx),
           skillRegistry: input.scopeCtx.skillRegistry,
+          allowedMcpServers: input.scopeCtx.allowedMcpServers,
+          allowedSkills: input.scopeCtx.allowedSkills,
+          skillExecution: input.scopeCtx.skillExecution,
           skillScriptRunner: input.scopeCtx.skillScriptRunner,
           ...inheritRepoIntelligenceContext(input.options, input.scopeCtx),
           ...(input.options.parentOptions.contextDiagnostics !== undefined

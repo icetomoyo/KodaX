@@ -364,6 +364,7 @@ export type {
 export type {
   CapabilityExecuteOptions,
   CapabilityKind,
+  CapabilityPromptContextOptions,
   CapabilityProvider,
   CapabilityResult,
   CapabilitySearchFailure,

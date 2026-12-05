@@ -106,10 +106,10 @@ export function normalizeReadOnlyRoots(value: unknown): string[] {
 }
 
 /**
- * Why a read-only root conflicts with the Session workspace or writable roots,
- * or undefined when compatible. Windows sandbox ACLs cannot grant write inside a
- * denied ancestor, so neither `workspaceRoot` nor any `writableRoot` may equal
- * or lie inside a `readOnlyRoot`; the reverse (carving a read-only hole inside
+ * Why a read-only root conflicts with the Session workspace, writable roots, or
+ * sandbox temp directory, or undefined when compatible. Sandbox write denies win
+ * over grants inside them, so none of those may equal or lie inside a
+ * `readOnlyRoot`; the reverse (carving a read-only hole inside
  * `workspaceRoot` or a `writableRoot`) is allowed.
  */
 function readOnlyRootConflict(
@@ -125,7 +125,21 @@ function readOnlyRootConflict(
       return `writableRoots entry ${writableRoot} cannot equal or be inside readOnlyRoots entry ${readOnlyRoot}.`;
     }
   }
+  const temp = sandboxTempWriteRoots().find(candidate => isPathInsideDirectory(candidate, canonicalReadOnly));
+  if (temp !== undefined) {
+    return `readOnlyRoots entry ${readOnlyRoot} cannot equal or contain the temporary directory (${temp}) that sandboxed commands write to.`;
+  }
   return undefined;
+}
+
+/**
+ * The temporary directories the shell sandbox grants write to, mirroring its
+ * setup: one KodaX directory under the temp dir on Windows, the temp dirs on POSIX.
+ */
+function sandboxTempWriteRoots(): string[] {
+  if (process.platform === 'win32') return [path.join(canonical(os.tmpdir()), 'kodax-sandbox')];
+  const candidates = [os.tmpdir(), process.env.TEMP, process.env.TMP, process.env.TMPDIR, '/tmp', '/var/tmp'];
+  return [...new Set(candidates.filter((entry): entry is string => !!entry && path.isAbsolute(entry)).map(canonical))];
 }
 
 /** Rejects conflicting combinations of `readOnlyRoots`, `writableRoots`, and `workspaceRoot` with `invalid_params`. */

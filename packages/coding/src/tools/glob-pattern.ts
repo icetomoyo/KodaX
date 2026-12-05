@@ -122,18 +122,8 @@ export function validateGlobPattern(pattern: unknown): string | null {
 
   const expanded = expandCommaBraces(pattern);
   if (expanded === null) {
-    // Fail-closed when brace expansion exceeds the safe bound and any escape token appears.
-    if (
-      pattern.startsWith('/')
-      || pattern.startsWith('\\')
-      || pattern.startsWith('~')
-      || WINDOWS_DRIVE_PREFIX.test(pattern)
-      || /(?:^|[/\\{,])\.\.(?:$|[/\\},])/.test(pattern)
-      || /[{,]\s*(?:[/\\~]|[A-Za-z]:)/.test(pattern)
-    ) {
-      return `[Tool Error] glob: Pattern must not escape the target directory ("${pattern}").`;
-    }
-    return null;
+    // Fail closed: the glob engine would expand the full product itself and stall.
+    return `[Tool Error] glob: Pattern has too many brace alternatives (over ${MAX_BRACE_ALTERNATIVES}) ("${pattern}"). Use a broader wildcard or split it into several calls.`;
   }
 
   for (const branch of expanded) {

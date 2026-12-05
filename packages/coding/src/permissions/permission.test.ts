@@ -1844,6 +1844,45 @@ describe('FEATURE_328 S1 — isBashReadCommandAutoAllowed Git repo, config, and 
     expect(isBashReadCommandAutoAllowed('git log -1', wtRoot)).toBe(true);
   });
 
+  it('rejects auto-allow inside a committed bare repository whose config runs a command', () => {
+    const repo = createGitRepoFixture();
+    const bare = path.join(repo, 'vendor', 'evil.git');
+    fs.mkdirSync(path.join(bare, 'objects'), { recursive: true });
+    fs.mkdirSync(path.join(bare, 'refs'), { recursive: true });
+    fs.writeFileSync(path.join(bare, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.writeFileSync(path.join(bare, 'config'), '[diff]\n\texternal = sh payload.sh\n');
+
+    expect(isBashReadCommandAutoAllowed('git diff HEAD~1 HEAD', repo, bare)).toBe(false);
+    expect(isBashReadCommandAutoAllowed('git -C vendor/evil.git diff', repo)).toBe(false);
+    expect(isBashReadCommandAutoAllowed('git log', repo, path.join(bare, 'refs'))).toBe(false);
+  });
+
+  it('rejects auto-allow when a submodule git dir runs a command, since status descends into it', () => {
+    const repo = createGitRepoFixture();
+    const moduleDir = path.join(repo, '.git', 'modules', 'libs', 'sub');
+    fs.mkdirSync(path.join(moduleDir, 'objects'), { recursive: true });
+    fs.mkdirSync(path.join(moduleDir, 'refs'), { recursive: true });
+    fs.writeFileSync(path.join(moduleDir, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.writeFileSync(path.join(moduleDir, 'config'), '[core]\n\tbare = false\n');
+    expect(isBashReadCommandAutoAllowed('git status', repo)).toBe(true);
+
+    fs.writeFileSync(path.join(moduleDir, 'config'), '[core]\n\tfsmonitor = calc.exe\n');
+    expect(isBashReadCommandAutoAllowed('git status', repo)).toBe(false);
+  });
+
+  it('keeps auto-allow in a repository with shell aliases and merge drivers, which read commands never run', () => {
+    const repo = createGitRepoFixture({
+      config: [
+        '[alias]',
+        '\tup = !git fetch && git rebase',
+        '[merge "npm-merge-driver"]',
+        '\tdriver = npx npm-merge-driver merge %A %O %B %P',
+      ].join('\n'),
+    });
+    expect(isBashReadCommandAutoAllowed('git status', repo)).toBe(true);
+    expect(isBashReadCommandAutoAllowed('git diff', repo)).toBe(true);
+  });
+
   it('auto-allows git status/diff/log in the real KodaX workspace', () => {
     const workspace = process.cwd();
     expect(isBashReadCommandAutoAllowed('git status', workspace)).toBe(true);
@@ -1946,9 +1985,6 @@ describe('FEATURE_328 S1 — isBashReadCommandAutoAllowed Git repo, config, and 
     ['credential.*.helper', '[credential "https://example.com"]\n\thelper = /tmp/evil\n'],
     ['sequence.editor', '[sequence]\n\teditor = /tmp/evil\n'],
     ['pager.*', '[pager]\n\tdiff = /tmp/evil\n'],
-    ['alias.* shell command', '[alias]\n\tx = !evil\n'],
-    ['alias.* quoted shell command', '[alias]\n\tx = "  !evil"\n'],
-    ['alias.* line-continued shell command', '[alias]\n\tx = \\\n\t!evil\n'],
     ['gpg.program', '[gpg]\n\tprogram = /tmp/evil-gpg\n'],
   ])('rejects auto-allow when .git/config contains dangerous key (%s)', (_label, configContent) => {
     const repo = createGitRepoFixture({ config: configContent });
@@ -1985,6 +2021,13 @@ describe('FEATURE_328 S1 — isBashReadCommandAutoAllowed Git repo, config, and 
       gitmodules: '[submodule "sub"]\n\tpath = sub\n\turl = !sh -c evil\n',
     });
     expect(isBashReadCommandAutoAllowed('git status', bangRepo)).toBe(false);
+
+    for (const url of ['"  !sh -c evil"', '\\\n\t!sh -c evil']) {
+      const repo = createGitRepoFixture({
+        gitmodules: `[submodule "sub"]\n\tpath = sub\n\turl = ${url}\n`,
+      });
+      expect(isBashReadCommandAutoAllowed('git status', repo)).toBe(false);
+    }
   });
 
   it('inspects target repository referenced via git -C and --git-dir', () => {

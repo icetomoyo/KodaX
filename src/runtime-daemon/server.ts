@@ -4,7 +4,7 @@ import { randomUUID, timingSafeEqual, createHash } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
 import { runtimeClientPrincipal, type RuntimeClientLifecycleController } from './client-lifecycle.js';
 import { isSideId } from '../side-chat.js';
-import { runtimeAccessDenial, runtimeAuthorizationSubject, type RuntimeConnectionRole } from './access.js';
+import { runtimeAccessDenial, runtimeAuthorizationSubject, runtimeRoleHasPlane, type RuntimeConnectionRole } from './access.js';
 import { agentRegistrationAdmin } from './agent-registration-admin.js';
 import { attachHostClient, raceCancellation, runHostCall, type HostCallContext } from './connection-steps.js';
 import { reportHostSecurityEvent, type HostSecurityActor } from './security-log.js';
@@ -1214,9 +1214,10 @@ async function dispatchRuntimeDaemonRequest(
     case "config.reload":
       return runtime.config.reload();
     case "provider.list":
-      return options.providerList
-        ? options.providerList()
-        : runtime.catalog.providers();
+      return providerListForRole(
+        await (options.providerList ? options.providerList() : runtime.catalog.providers()),
+        options.role,
+      );
     case "provider.reasoning.efforts":
       return runtime.catalog.reasoningEfforts({
         provider: requireStringParam(request.params, "provider"),
@@ -3655,6 +3656,16 @@ async function setRunReasoning(
   return { ok: true };
 }
 
+/** Default connection metadata stays with the owner on the Host's machine, as in v2. */
+function providerListForRole(list: unknown, role: RuntimeConnectionRole): unknown {
+  if (runtimeRoleHasPlane(role, 'local') || !Array.isArray(list)) return list;
+  return list.map((entry: unknown) => {
+    if (!isRecord(entry)) return entry;
+    const { baseUrl: _baseUrl, apiKeyEnv: _apiKeyEnv, ...shared } = entry;
+    return shared;
+  });
+}
+
 function listRuntimeModels(
   providerList: unknown,
   params: Record<string, unknown> | undefined,
@@ -4163,9 +4174,10 @@ function mergeExtensionRuntimeContracts(
     getCapabilityPrompt(providerId, capabilityId, args) {
       return base.getCapabilityPrompt(providerId, capabilityId, args);
     },
-    getCapabilityPromptContext(providerId) {
+    getCapabilityPromptContext(providerId, options) {
       return Promise.all([
-        base.getCapabilityPromptContext(providerId),
+        base.getCapabilityPromptContext(providerId, options),
+        // Lease-bound Host tools are not MCP servers, so a server policy leaves them visible.
         host.getCapabilityPromptContext(providerId),
       ]).then((contexts) => {
         const content = contexts
