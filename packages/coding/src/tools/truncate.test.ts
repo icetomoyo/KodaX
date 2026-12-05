@@ -49,9 +49,19 @@ describe('truncate helpers', () => {
     expect(result.content).not.toContain('\uFFFD');
   });
 
-  it('reports when the first line exceeds the head byte limit', () => {
+  it('keeps a bounded head of a first line that exceeds the byte limit', () => {
     const result = truncateHead(`你${'好'.repeat(40)}`, { maxLines: 10, maxBytes: 8 });
     expect(result.truncated).toBe(true);
+    expect(result.firstLineExceedsLimit).toBe(true);
+    expect(result.lastLinePartial).toBe(true);
+    expect(result.content).toBe('你好');
+    expect(result.content).not.toContain('�');
+    expect(result.outputBytes).toBeLessThanOrEqual(8);
+    expect(result.outputLines).toBe(1);
+  });
+
+  it('still reports an empty head preview when no byte at all is allowed', () => {
+    const result = truncateHead('a'.repeat(40), { maxLines: 0, maxBytes: 0 });
     expect(result.firstLineExceedsLimit).toBe(true);
     expect(result.content).toBe('');
   });

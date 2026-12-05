@@ -47,6 +47,27 @@ describe('tool result guardrail', () => {
     expect(await fs.readFile(result.outputPath!, 'utf8')).toBe(content);
   });
 
+  // FEATURE_330 E1: a completed Script cell is one JSON line, and an oversized one used to
+  // reach the model as the marker alone, which read as "Script returned nothing".
+  it('previews the head of an oversized single-line Script result instead of omitting it', async () => {
+    const cell = JSON.stringify({ status: 'completed', cellId: 'cell-1', hadToolErrors: false,
+      receipts: Array.from({ length: 400 }, (_, index) => ({ id: index + 1, name: 'read',
+        result: { content: `row-${index + 1} ${'payload '.repeat(16)}` } })) });
+    expect(cell.includes('\n')).toBe(false);
+    expect(Buffer.byteLength(cell, 'utf8')).toBeGreaterThan(40 * 1024);
+    const result = await applyToolResultGuardrail('script_exec', cell, {
+      backups: new Map(),
+      executionCwd: process.cwd(),
+    });
+
+    expect(result.truncated).toBe(true);
+    expect(result.content).not.toContain('Output preview omitted');
+    expect(result.content.startsWith('{"status":"completed","cellId":"cell-1"')).toBe(true);
+    expect(result.content).toContain('KODAX_RESULT_INCOMPLETE');
+    expect(result.content).toContain(result.outputPath!);
+    expect(await fs.readFile(result.outputPath!, 'utf8')).toBe(cell);
+  });
+
   it('applies the bash line policy without capacity pressure', async () => {
     const content = Array.from({ length: 1200 }, (_, index) => `line-${index + 1}`).join('\n');
     const result = await applyToolResultGuardrail('bash', content, {

@@ -79,15 +79,20 @@ export function truncateHead(content: string, options: TruncationOptions = {}): 
 
   const firstLine = lines[0] ?? '';
   if (Buffer.byteLength(firstLine, 'utf-8') > maxBytes) {
+    // One oversized line used to leave no preview at all, so a single-line result —
+    // a settled Script cell is one JSON line — reached the model as the marker alone
+    // and read as "the tool returned nothing". Cut the line like the tail direction does.
+    const preview = truncateStringToBytesFromStart(firstLine, maxBytes);
+    const outputBytes = Buffer.byteLength(preview, 'utf-8');
     return {
-      content: '',
+      content: preview,
       truncated: true,
       truncatedBy: 'bytes',
       totalLines,
       totalBytes,
-      outputLines: 0,
-      outputBytes: 0,
-      lastLinePartial: false,
+      outputLines: preview ? 1 : 0,
+      outputBytes,
+      lastLinePartial: preview.length > 0,
       firstLineExceedsLimit: true,
       maxLines,
       maxBytes,
@@ -225,6 +230,16 @@ export function truncateMiddle(content: string, options: TruncationOptions = {})
   const preview = `${head}${gap}${tail}`;
   return { ...result, content: preview, outputLines: preview.split('\n').length,
     outputBytes: Buffer.byteLength(preview, 'utf8'), firstLineExceedsLimit: false, lastLinePartial: true };
+}
+
+function truncateStringToBytesFromStart(content: string, maxBytes: number): string {
+  const buffer = Buffer.from(content, 'utf-8');
+  if (buffer.length <= maxBytes) {
+    return content;
+  }
+  let end = Math.max(0, Math.min(maxBytes, buffer.length));
+  while (end > 0 && (buffer[end]! & 0xc0) === 0x80) end--;
+  return buffer.subarray(0, end).toString('utf-8');
 }
 
 function truncateStringToBytesFromEnd(content: string, maxBytes: number): string {
