@@ -75,7 +75,7 @@ Every tracked `.md` belongs to one of these categories:
 - **`docs/` SDK contracts (shipped in the npm package)**: `CLIENT_CONTRACT.md`, `SDK_MIGRATION.md`, `SPACE_SDK_SEAMS.md`, `ARTIFACT_SDK.md`, `LLM_INTEGRATION.md`; plus `release.md` for the release and binary pipeline
 - **`docs/designs/*.md`**: design and eval records for work in flight. When the work ships or is rejected, move the decision and rejected alternatives to ADR, the current design to HLD/DD, open problems to KNOWN_ISSUES and verification steps to a test guide, then delete the record. Git keeps the history.
 - **`docs/patches/*`**: upstream dependency patches and their notes
-- **Test guide naming**: `FEATURE_{ID}_{VERSION}_TEST_GUIDE.md` / `ISSUE_{ID}_{VERSION}_REGRESSION_GUIDE.md`
+- **Test guide naming**: prefer one consolidated guide per release (`v{VERSION}_TEST_GUIDE.md`, sectioned by feature/issue); historical `FEATURE_{ID}_{VERSION}_TEST_GUIDE.md` / `ISSUE_{ID}_{VERSION}_REGRESSION_GUIDE.md` files are kept as-is.
 
 `docs/research/` is local-only and ignored by Git. Do not commit research drafts,
 scratch probes, or raw experiment outputs. Before a tracked document depends on

@@ -118,7 +118,7 @@ Every tracked `.md` belongs to one of the categories below. Anything else (resea
 
 **Design record lifecycle**: a `designs/` record lives only while its work is in flight. When the work ships or is rejected, move the decision and the rejected alternatives to ADR, the current design to HLD/DD, open problems to KNOWN_ISSUES and verification steps to a test guide, then delete the record. Git keeps the history.
 
-**Test guide naming**: `FEATURE_{ID}_{VERSION}_TEST_GUIDE.md` / `ISSUE_{ID}_{VERSION}_REGRESSION_GUIDE.md`
+**Test guide naming**: prefer one consolidated guide per release (`v{VERSION}_TEST_GUIDE.md`, sectioned by feature/issue); historical `FEATURE_{ID}_{VERSION}_TEST_GUIDE.md` / `ISSUE_{ID}_{VERSION}_REGRESSION_GUIDE.md` files are kept as-is.
 
 ## Test Requirements
 

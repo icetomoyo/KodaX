@@ -500,7 +500,7 @@ packages/llm -> packages/agent -> packages/coding            (unchanged)
   moves the engine and the Host into `packages/host` and splits the engine
   file; until then the "not a fifth workspace package" rule above holds.
 
-Design blocks and tickets: [v0.7.100](features/v0.7.100.md).
+Design blocks and tickets: [v0.8.0](features/v0.8.0.md).
 
 ## 3. Runtime Shape
 
