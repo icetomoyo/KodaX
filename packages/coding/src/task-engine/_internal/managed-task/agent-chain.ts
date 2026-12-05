@@ -293,11 +293,7 @@ function buildManagedToolCallBridge(
         if (overrideRunnable) {
           // Role overrides already charge through their coding-tool wrapper.
           const targetResult = await overrideRunnable.execute(parsed.input, targetRunnerCtx);
-          return {
-            content: targetResult.content,
-            isError: targetResult.isError === true,
-            metadata: targetResult.metadata,
-          };
+          return bridgedTargetResult(targetResult);
         }
 
         // Registry-first mirrors tool-dispatch and the model-facing table
@@ -320,11 +316,7 @@ function buildManagedToolCallBridge(
             events,
           );
           const targetResult = await runnable.execute(parsed.input, targetRunnerCtx);
-          return {
-            content: targetResult.content,
-            isError: targetResult.isError === true,
-            metadata: targetResult.metadata,
-          };
+          return bridgedTargetResult(targetResult);
         }
 
         const runScopedTarget = lookupRunScopedTool(ctx.extensionRuntime, parsed.name);
@@ -337,11 +329,7 @@ function buildManagedToolCallBridge(
             events,
           );
           const targetResult = await runnable.execute(parsed.input, targetRunnerCtx);
-          return {
-            content: targetResult.content,
-            isError: targetResult.isError === true,
-            metadata: targetResult.metadata,
-          };
+          return bridgedTargetResult(targetResult);
         }
 
         return rejectCall(`[Tool Error] ${parsed.name}: Tool is not registered or bound to this run.`);
@@ -349,6 +337,16 @@ function buildManagedToolCallBridge(
         events?.onToolExecutionEnd?.({ id: targetToolId, name: parsed.name }, targetMeta);
       }
     },
+  };
+}
+
+/** The bridge call stands for its target, so the target result passes through whole. */
+function bridgedTargetResult(result: RunnerToolResult): RunnerToolResult {
+  return {
+    content: result.content,
+    isError: result.isError === true,
+    metadata: result.metadata,
+    ...(result.endRun ? { endRun: result.endRun } : {}),
   };
 }
 

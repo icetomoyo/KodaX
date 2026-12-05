@@ -61,7 +61,6 @@ import {
 import type { GuardrailPermissionIntent } from './guardrail.js';
 import {
   detectHandoffSignal,
-  detectTerminalToolSignal,
   emitHandoffSpan,
   replaceSystemMessage,
 } from './runner-handoff.js';
@@ -289,7 +288,7 @@ export interface RunOptions {
    * against a specific in-flight run.
    *
    * Unlike `beforeNextTurn`, this hook is consulted at a terminal candidate:
-   * a no-tool model response or a terminal tool signal. Runner synchronously
+   * a no-tool model response or a tool result that ends the run. Runner synchronously
    * closes admission as soon as it recognizes the candidate, then drains input
    * that was already accepted. A non-empty drain is committed to the
    * transcript, admission reopens, and the same run continues.
@@ -310,6 +309,11 @@ export interface RunOptions {
       readonly lastTurnToolNames: readonly string[];
     }) => Promise<readonly AgentMessage[]>;
   };
+  /**
+   * Asked when a tool result asks to end the run. Returning true keeps the
+   * run going to its next turn, as when a person must act before it can end.
+   */
+  readonly holdRunOpen?: () => boolean;
   /**
    * FEATURE_166 (v0.7.41 follow-up) — agent-switch hook.
    *
@@ -438,6 +442,8 @@ export interface RunResult<TData = unknown> {
    *  abort reason is in `output`. Sidecar Verifier sets this when it
    *  outputs a `blocked` verdict (halt + surface to user). */
   readonly stoppedByHook?: boolean;
+  /** Set when a tool result ended the run (`RunnerToolResult.endRun`). */
+  readonly endedByTool?: { readonly reason?: string };
 }
 
 /** Non-enumerable recovery payload carried across Runner error boundaries. */
@@ -1551,19 +1557,12 @@ async function genericRun<TData>(
       }
     }
 
-    // FEATURE_184 (v0.7.45) — terminal tool signal: a tool result carrying
-    // isTerminal:true without a handoffTarget signals the agent is done
-    // without transferring ownership (e.g. Generator post-C.1 calls
-    // emit_handoff with no in-chain Evaluator, or Worker post-C.1 calls
-    // emit_handoff with the Evaluator removed from chain). Return so the
-    // caller sees a clean run result and can inspect the snapshot
-    // (hasEmittedHandoff / pendingChildTaskCount).
-    // A bare `break` would fall through to the MAX_TOOL_LOOP_ITERATIONS
-    // throw at the end of genericRun — never correct here.
-    // Extract any inline text the LLM put alongside the terminal tool call
-    // so extractUserFacingText (status-derivation.ts) can surface it as
-    // lastText even though the final transcript message is a tool_result.
-    if (!handoffSignal && detectTerminalToolSignal(currentAgent, results)) {
+    // A tool result asked to end the run (ADR-102). Input accepted during the
+    // batch still gets its turn, and a caller holding the run open (a pending
+    // human handoff or pause) keeps it going. The text the model wrote beside
+    // the call is the run's output, as the transcript ends in a tool_result.
+    const endRun = handoffSignal ? undefined : results.find((result) => result.endRun)?.endRun;
+    if (endRun && opts.holdRunOpen?.() !== true) {
       opts.terminalContinuation?.closeInputWindow();
       if (await consumeTerminalContinuation({
         agent: currentAgent,
@@ -1576,6 +1575,7 @@ async function genericRun<TData>(
         output: extractLastText(assistantMessage),
         messages: transcript,
         sessionId: opts.session?.id,
+        endedByTool: endRun,
       };
     }
 

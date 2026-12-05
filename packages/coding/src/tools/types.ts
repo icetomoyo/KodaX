@@ -50,6 +50,13 @@ export interface StructuredToolResult {
   readonly isError?: boolean;
   readonly metadata?: Readonly<Record<string, unknown>>;
   readonly handoff?: KodaXHandoffRequest;
+  /**
+   * Ends the Run once the current tool batch settles, without another model
+   * call. The Run completes with `signalReason` set to `reason`. Input that
+   * arrived during the batch, a `handoff` and a pause all take precedence.
+   * A call a handler or Script made itself does not end the Run.
+   */
+  readonly endRun?: { readonly reason?: string };
 }
 
 /** Return value accepted from local/extension tool handlers. */

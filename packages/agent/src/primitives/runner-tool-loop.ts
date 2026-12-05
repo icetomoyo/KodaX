@@ -155,6 +155,11 @@ export interface RunnerToolResult {
   readonly content: string | readonly KodaXToolResultContentItem[];
   readonly isError?: boolean;
   readonly metadata?: Record<string, unknown>;
+  /**
+   * Ends the run once this batch settles, without another model call. The
+   * run completes; `reason` reaches `RunResult.endedByTool`.
+   */
+  readonly endRun?: { readonly reason?: string };
 }
 
 /** Complete settled batch presented once before the tool_result message. */

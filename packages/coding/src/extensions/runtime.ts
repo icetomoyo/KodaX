@@ -207,6 +207,7 @@ function applyToolAfterRewrite(
       ...(nextIsError !== undefined ? { isError: nextIsError } : {}),
       ...(current.metadata !== undefined ? { metadata: current.metadata } : {}),
       ...(current.handoff !== undefined ? { handoff: current.handoff } : {}),
+      ...(current.endRun !== undefined ? { endRun: current.endRun } : {}),
     },
     changed: true,
   };

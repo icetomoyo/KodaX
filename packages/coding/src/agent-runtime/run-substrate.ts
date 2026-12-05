@@ -311,6 +311,7 @@ import {
 import {
   runToolDispatch,
   applyPostToolProcessing,
+  toolExecution,
 } from './tool-dispatch.js';
 import { buildToolResultBudgetFromUsage } from '../tools/tool-result-budget.js';
 import { repairToolBlockNames } from './tool-name-repair.js';
@@ -3051,7 +3052,12 @@ async function runSubstrateInContext(
         });
         continue;
       }
-      const shouldYieldToQueuedFollowUp = hasQueuedFollowUp(
+      // A tool asked to end the Run (ADR-102). A pending handoff or pause
+      // suspends at the next generation instead; ending first would drop it.
+      const endRun = events.isGenerationSuspensionRequested?.() === true
+        ? undefined
+        : result.toolBlocks.map((block) => toolExecution(block).endRun).find(Boolean);
+      const shouldYieldToQueuedFollowUp = !endRun && hasQueuedFollowUp(
         events,
         messageQueueAgentId,
       );
@@ -3096,8 +3102,22 @@ async function runSubstrateInContext(
         iteration: iter + 1,
         lastText: turnState.lastText,
         hadToolCalls: true,
-        signal: undefined,
+        signal: endRun ? 'COMPLETE' : undefined,
       });
+      if (endRun) {
+        await emitActiveExtensionEvent('complete', { success: true, signal: 'COMPLETE' });
+        return finalizeCompletedProtocolResult({
+          success: true,
+          lastText: turnState.lastText,
+          signal: 'COMPLETE',
+          ...(endRun.reason !== undefined ? { signalReason: endRun.reason } : {}),
+          messages,
+          sessionId,
+          routingDecision: currentRoutingDecision(),
+          contextTokenSnapshot,
+          limitReached: false,
+        });
+      }
     } catch (e) {
       if (generationPending) {
         const committed = e instanceof Error ? readRunnerRecoveryTranscript(e) : undefined;

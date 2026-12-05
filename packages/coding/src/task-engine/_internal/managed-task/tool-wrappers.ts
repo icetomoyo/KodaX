@@ -220,6 +220,7 @@ export function wrapCodingToolAsRunnable(
       let structuredMeta: Readonly<Record<string, unknown>> | undefined;
       let structuredIsError: boolean | undefined;
       let structuredHandoff: KodaXHandoffRequest | undefined;
+      let structuredEndRun: StructuredToolResult['endRun'];
       let content: RunnerToolResult['content'];
       let handlerThrew = false;
       try {
@@ -231,6 +232,7 @@ export function wrapCodingToolAsRunnable(
             structuredMeta = raw.metadata;
             structuredIsError = raw.isError;
             structuredHandoff = raw.handoff;
+            structuredEndRun = raw.endRun;
             return admitSlottedToolResultImages(
               await withMcpFallbackHint(definition.name, ctxForCall, raw.content),
               ctxForCall,
@@ -266,6 +268,7 @@ export function wrapCodingToolAsRunnable(
         isError: structuredIsError ?? isToolResultErrorContent(content),
         ...(mergedMetadata ? { metadata: mergedMetadata } : {}),
         ...(structuredHandoff ? { handoff: structuredHandoff } : {}),
+        ...(structuredEndRun ? { endRun: structuredEndRun } : {}),
       };
       const sessionId = baseCtx.contextIdentitySessionId ?? baseCtx.sessionId;
       const effectiveToolCallId = toolCallId ?? call.id;
@@ -296,6 +299,7 @@ export function wrapCodingToolAsRunnable(
         content: afterOutcome.result.content,
         ...(isError ? { isError: true } : {}),
         ...(afterOutcome.result.metadata ? { metadata: afterOutcome.result.metadata } : {}),
+        ...(!afterOutcome.failedClosed && afterOutcome.result.endRun ? { endRun: afterOutcome.result.endRun } : {}),
       };
     },
   };

@@ -1385,14 +1385,14 @@ describe('Runner', () => {
       expect(inputWindowOpen).toBe(false);
     });
 
-    it('reserves a generation turn for a terminal tool signal at the iteration cap', async () => {
+    it('reserves a generation turn for a tool that ends the run at the iteration cap', async () => {
       const terminalTool: RunnableTool = {
         name: 'finish',
         description: 'Finish the current step',
         input_schema: { type: 'object', properties: {} },
         execute: async () => ({
           content: 'finished',
-          metadata: { isTerminal: true },
+          endRun: {},
         }),
       };
       const agent = createAgent({
@@ -1428,6 +1428,45 @@ describe('Runner', () => {
 
       expect(llm).toHaveBeenCalledTimes(2);
       expect(result.output).toBe('follow-up answer');
+    });
+
+    const quietTool: RunnableTool = {
+      name: 'mark_quiet',
+      description: 'Nothing to do until the next assignment',
+      input_schema: { type: 'object', properties: {} },
+      execute: async () => ({ content: 'marked quiet', endRun: { reason: 'quiet' } }),
+    };
+    const quietThenAnswer = () => {
+      let turn = 0;
+      return vi.fn(async (): Promise<RunnerLlmResult> => {
+        turn += 1;
+        return turn === 1
+          ? { text: 'Nothing to do.', toolCalls: [{ id: 'quiet-1', name: 'mark_quiet', input: {} }] }
+          : { text: 'answered after all', toolCalls: [] };
+      });
+    };
+
+    it('ends the run after a batch whose tool result asks to end it, without another model call', async () => {
+      const agent = createAgent({ name: 'end-run', instructions: 'sys', tools: [quietTool] });
+      const llm = quietThenAnswer();
+
+      const result = await Runner.run(agent, 'hi', { llm });
+
+      expect(llm).toHaveBeenCalledTimes(1);
+      expect(result.output).toBe('Nothing to do.');
+      expect(result.endedByTool).toEqual({ reason: 'quiet' });
+      expect(result.messages.at(-1)?.role).toBe('user');
+    });
+
+    it('keeps the run going when the caller holds it open', async () => {
+      const agent = createAgent({ name: 'end-run-held', instructions: 'sys', tools: [quietTool] });
+      const llm = quietThenAnswer();
+
+      const result = await Runner.run(agent, 'hi', { llm, holdRunOpen: () => true });
+
+      expect(llm).toHaveBeenCalledTimes(2);
+      expect(result.output).toBe('answered after all');
+      expect(result.endedByTool).toBeUndefined();
     });
 
     it('persists injected messages to the Session when configured', async () => {

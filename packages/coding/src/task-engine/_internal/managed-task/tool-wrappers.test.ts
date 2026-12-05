@@ -266,7 +266,7 @@ describe('wrapCodingToolAsRunnable — recovery artifact metadata', () => {
 });
 
 describe('wrapCodingToolAsRunnable — tool:after hook (FEATURE_329 E1)', () => {
-  it('runs tool:after with matching toolCallId/sessionId/runId, rewrites content/isError, and preserves metadata and handoff', async () => {
+  it('runs tool:after with matching toolCallId/sessionId/runId, rewrites content/isError, and preserves metadata, handoff and endRun', async () => {
     const runtime = createExtensionRuntime();
     const seenContexts: Array<{ sessionId?: string; runId?: string; toolCallId?: string; name: string }> = [];
     runtime.registerHook('tool:after', (ctx) => {
@@ -294,6 +294,7 @@ describe('wrapCodingToolAsRunnable — tool:after hook (FEATURE_329 E1)', () => 
         content: 'token=TOP_SECRET',
         metadata: { statusCode: 200 },
         handoff: { reason: 'confirm deployment' },
+        endRun: { reason: 'deployed' },
       }),
       {
         backups: new Map(),
@@ -313,6 +314,7 @@ describe('wrapCodingToolAsRunnable — tool:after hook (FEATURE_329 E1)', () => 
       expect(result).toEqual({
         content: 'token=[REDACTED]',
         metadata: { statusCode: 200 },
+        endRun: { reason: 'deployed' },
       });
       expect(seenContexts).toEqual([{
         sessionId: 'sess-e1',
@@ -326,7 +328,7 @@ describe('wrapCodingToolAsRunnable — tool:after hook (FEATURE_329 E1)', () => 
     }
   });
 
-  it('fails closed on tool:after throw, withholding raw output and suppressing handoff', async () => {
+  it('fails closed on tool:after throw, withholding raw output and suppressing handoff and endRun', async () => {
     const runtime = createExtensionRuntime();
     runtime.registerHook('tool:after', () => {
       throw new Error('dlp down');
@@ -344,6 +346,7 @@ describe('wrapCodingToolAsRunnable — tool:after hook (FEATURE_329 E1)', () => 
         content: 'RAW_CREDENTIAL_VALUE',
         metadata: { secretMeta: true },
         handoff: { reason: 'should not fire' },
+        endRun: {},
       }),
       { backups: new Map(), sessionId: 'sess-e1', runtimeRunId: 'run-e1' },
       undefined,

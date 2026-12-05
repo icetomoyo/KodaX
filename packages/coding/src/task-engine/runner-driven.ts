@@ -2852,6 +2852,9 @@ async function runManagedTaskViaRunnerInner(
         error, transcript, options.events, options.abortSignal, capacityRevision, budget,
       ),
       toolResultBatchTransform,
+      // A pending handoff or pause suspends at the next generation; ending
+      // the Run first would drop it.
+      holdRunOpen: () => options.events?.isGenerationSuspensionRequested?.() === true,
       toolObserver: runnerToolObserver,
       onMessageCommitted: (message, transcript) => {
         if (message.role === 'assistant') {
@@ -3053,7 +3056,7 @@ async function runManagedTaskViaRunnerInner(
     success: signal !== 'BLOCKED',
     lastText: resolvedText,
     signal,
-    signalReason: reason,
+    signalReason: reason ?? effectiveRunResult.endedByTool?.reason,
     messages: resultMessages,
     // FEATURE_173 (v0.7.42) Part A — kill `runner-${epoch}` ghost-session
     // double-write. Caller-supplied `options.session.id` (the REPL session

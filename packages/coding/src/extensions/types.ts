@@ -220,8 +220,8 @@ export interface ExtensionToolAfterHookContext {
 
 /**
  * Optional rewrite returned by a `tool:after` handler (`FEATURE_329`).
- * Only `content` and `isError` may be rewritten; `metadata` and `handoff`
- * from the original tool result are always preserved intact.
+ * Only `content` and `isError` may be rewritten; `metadata`, `handoff` and
+ * `endRun` from the original tool result are always preserved intact.
  */
 export interface ExtensionToolAfterResult {
   readonly content?: ToolResult;

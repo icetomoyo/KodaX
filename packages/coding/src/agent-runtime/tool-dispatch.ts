@@ -225,12 +225,16 @@ async function executeWithToolAfter(params: ExecuteWithToolAfterParams): Promise
         isError: raw.isError ?? isToolResultErrorContent(withHint),
         ...(raw.metadata !== undefined ? { metadata: raw.metadata } : {}),
         ...(raw.handoff !== undefined ? { handoff: raw.handoff } : {}),
+        ...(raw.endRun !== undefined ? { endRun: raw.endRun } : {}),
       },
     },
     params.abortSignal ?? params.ctx.abortSignal,
   );
   if (!afterOutcome.failedClosed && afterOutcome.result.handoff) {
     params.ctx.onHandoffRequested?.(afterOutcome.result.handoff);
+  }
+  if (!afterOutcome.failedClosed && afterOutcome.result.endRun) {
+    toolExecution(params.executionRecordTarget).endRun = afterOutcome.result.endRun;
   }
   if (afterOutcome.result.isError !== undefined) {
     toolExecution(params.executionRecordTarget).isErrorOverride = afterOutcome.result.isError;
@@ -744,6 +748,8 @@ interface ToolExecution {
   readonly nested?: true;
   /** Explicit isError set by `tool:after` when overriding content-inferred error state. */
   isErrorOverride?: boolean;
+  /** The tool asked to end the Run once its batch settles. */
+  endRun?: { readonly reason?: string };
 }
 const toolExecutions = new WeakMap<object, ToolExecution>();
 export function toolExecution(call: { readonly id: string }): ToolExecution {
