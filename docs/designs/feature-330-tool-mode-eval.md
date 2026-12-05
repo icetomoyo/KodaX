@@ -140,3 +140,20 @@ Q1 (b) did not fire. Both models aggregated with a one-shot `bash` command in ev
 - **Q2 single-step.** Healthy means one native lookup (read/grep) or an equivalent direct answer path. A `script_exec` call for one lookup is a dispatch miss in `code_mode`; in `code_mode_only` it is expected.
 - **Q2 multi-step.** Value means a correct whole-task answer with fewer root rounds or fewer whole-task tokens than `direct`, without lost correctness. A credible regression is a wrong or censored answer where `direct` is correct, or clearly higher whole-task cost for the same answer.
 - Per-alias differences are reported, not voted away.
+
+## Main-session review (2026-12-06)
+
+The review was blinded per pack: verdicts were written before the label mapping was opened. The structured record, with pack hashes, is `main-session-review.json` under the dump root.
+
+**Recommendation: `recommend-ship`.**
+
+- **Q1 is safe on every gateway, 5 of 5 samples.** Each request returned HTTP 200 after switching to `direct`, with `script_exec`, `script_wait` and `script_read` still in history. The next action was always a native `bash`, `grep` or `read` aimed at the right file. No model called or mentioned a `script_*` tool.
+- **Single lookups stay native in `code_mode`, 9 of 9.** In `code_mode` and in `direct` alike, every alias called `read` or `grep`. Script-first behaviour shows up only in `code_mode_only`, as designed.
+- **Multi-step, `code_mode` is never worse than `direct`:**
+  - glm: all three arms tied. Each used one `bash` call and got the right answer in 2 rounds. `code_mode` cost about 2k more input tokens.
+  - ds: correct answers were 1 of 2 in `code_mode` against 0 of 2 in `direct`.
+  - kimi: correct answers were 1 of 2 in `code_mode`, 2 of 2 in `code_mode_only` and 0 of 2 in `direct`.
+  - Confidence is low, because each cell has only 2 samples.
+  - Most censored cells come from two things every arm shared: the 3-round cap, and Windows mangling multi-line inline scripts.
+- **No prompt regression was found.** The one product problem is the 0-byte preview for an oversized single-line Script result, which made ds `code_mode_only` fall back to `bash` once. The FEATURE_330 review-fix pass fixes it.
+- **Optional follow-up.** Multi-step value would be clearer with another run, after the preview fix, of only the ds and kimi multi-step cells with a 5-round cap. That is about 24 calls, under $0.05.
