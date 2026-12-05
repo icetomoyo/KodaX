@@ -11,6 +11,8 @@ it('discloses outer async helper lifetime in the callable code contract', async 
   try {
     const entry = agent.tools!.find(tool => tool.name === 'script_exec')!;
     expect(JSON.stringify(entry.input_schema)).toMatch(/await or return.*async helper calls.*cell body/i);
+    // Host bindings are an embedder input only; the model never sees or sends them.
+    expect(Object.keys((entry.input_schema as { properties: object }).properties)).not.toContain('bindings');
   } finally { await closeScriptModelSession(agent); }
 });
 

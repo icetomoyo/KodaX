@@ -172,6 +172,7 @@ import {
   canonicalizeAgentHomePolicyPath,
   sessionReadOnlyRootRefusal,
   isSameFilesystemPath,
+  assertScriptExecutorAvailable,
   assertWorkModeAvailable,
   resolveWorkMode,
   bashSignalCollector,
@@ -201,6 +202,7 @@ import {
   reduceOutputSegmentProjection,
   runManagedTask,
   assertKodaXPromptSpec,
+  parseScriptInvocationInput,
   runToolInvocation,
   runScopedToolMap,
   normalizeShellExecutionContract,
@@ -13571,6 +13573,11 @@ async function createRuntimeRunService(deps: {
       );
     }
     await assertWorkModeAvailable(options);
+    // A Host-started Script cell is refused before its Run exists, not failed after it starts.
+    if (options.toolInvocation?.name === 'script_exec') {
+      parseScriptInvocationInput(options.toolInvocation.input);
+      await assertScriptExecutorAvailable();
+    }
     if (trustedInput.productSession === true || productInput !== undefined) {
       // Product Runs use the same Host-owned directory as declarative starts.
       options.workflowRunsBaseDir = path.join(deps.defaultConfigHome, 'workflow-runs',

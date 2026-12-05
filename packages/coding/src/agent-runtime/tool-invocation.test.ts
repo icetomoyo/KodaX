@@ -7,6 +7,8 @@ import { runToolInvocation } from './tool-invocation.js';
 import type { KodaXMessage } from '@kodax-ai/llm';
 import { withHostInvocation } from './host-invocation.js';
 import { allowAll } from './permission-gate.js';
+import type { KodaXSessionData } from '../types.js';
+import type { ScriptCellResult } from './script/cell.js';
 
 it('restores durable history before allowing invocation hooks to execute', async () => {
   const beforeToolExecute = vi.fn(async () => '[Blocked] test authorization');
@@ -102,4 +104,58 @@ it('keeps a Shell cancellation interrupted when no natural outcome was reported'
     events: { beforeToolExecute: async () => { controller.abort(new Error('stop before execution')); return false; } },
   }, { name: 'bash', input: { command: 'node -e "process.exit(0)"' } });
   expect(result).toMatchObject({ interrupted: true, success: false, lastText: expect.stringContaining('[Cancelled]') });
+});
+
+function memoryStorage() {
+  const saved = new Map<string, KodaXSessionData>();
+  return { saved, save: vi.fn(async (id: string, data: KodaXSessionData) => { saved.set(id, structuredClone(data)); }),
+    load: async (id: string) => saved.get(id) ?? null };
+}
+
+it('runs script_exec through the explicit Run with read-only bindings and leaf permission checks', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-direct-script-'));
+  await writeFile(path.join(root, 'notes.txt'), 'script leaf content');
+  try {
+    const storage = memoryStorage();
+    const beforeToolExecute = vi.fn(async () => true);
+    const onToolResult = vi.fn();
+    const result = await runToolInvocation({ provider: 'unconfigured-provider', session: { id: 'script-tool', storage },
+      context: { executionCwd: root }, events: { beforeToolExecute, onToolResult } },
+    { name: 'script_exec', input: { code: 'bindings.path = "changed"; const r = await tools.read({ path: bindings.path }); return { path: bindings.path, read: r.content.includes(bindings.marker) };',
+      bindings: { path: 'notes.txt', marker: 'script leaf content' } } }, 'Run collection script');
+    expect(result.success, result.lastText).toBe(true);
+    // Only the leaf asks for permission; script_exec itself never reaches the tool gate.
+    expect(beforeToolExecute.mock.calls.map(call => (call as unknown[])[0])).toEqual(['read']);
+    const cell = JSON.parse(result.lastText) as ScriptCellResult;
+    expect(cell).toMatchObject({ status: 'completed', value: { path: 'notes.txt', read: true }, hadToolErrors: false });
+    expect(cell.receipts.map(receipt => receipt.name)).toEqual(['read']);
+    const [call, answer] = result.messages.slice(-2);
+    expect(call).toMatchObject({ role: 'assistant', content: [{ type: 'tool_use', name: 'script_exec' }] });
+    expect(answer).toMatchObject({ role: 'user', content: [{ type: 'tool_result', content: result.lastText }] });
+    expect(onToolResult).toHaveBeenCalledWith(expect.objectContaining({ name: 'script_exec', content: result.lastText }));
+    expect(storage.saved.get('script-tool')?.messages.slice(-2)).toEqual(result.messages.slice(-2));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('keeps the complete failed cell diagnostics in the tool result', async () => {
+  const storage = memoryStorage();
+  const result = await runToolInvocation({ provider: 'unconfigured-provider', session: { id: 'script-failure', storage },
+    events: { beforeToolExecute: async () => true } },
+  { name: 'script_exec', input: { code: "text('before failure'); throw new Error('collector broke');" } });
+  expect(result.success).toBe(false);
+  const cell = JSON.parse(result.lastText) as ScriptCellResult;
+  expect(cell).toMatchObject({ status: 'failed', outputs: ['before failure'], error: expect.stringContaining('collector broke') });
+  expect(result.messages.at(-1)).toMatchObject({ content: [{ type: 'tool_result', is_error: true, content: result.lastText }] });
+});
+
+it.each([
+  ['an unknown field', { code: 'return 1;', selected_output: true }, 'accepts only code and bindings'],
+  ['a missing code string', { bindings: {} }, 'code must be a string'],
+  ['non-JSON bindings', { code: 'return 1;', bindings: { at: new Date(0) } }, 'Script bindings'],
+  ['array bindings', { code: 'return 1;', bindings: [1] }, 'Script bindings'],
+])('rejects script_exec input with %s before writing history', async (_label, input, message) => {
+  const storage = memoryStorage();
+  await expect(runToolInvocation({ provider: 'unconfigured-provider', session: { id: 'script-invalid', storage } },
+    { name: 'script_exec', input })).rejects.toMatchObject({ code: 'invalid_params', message: expect.stringContaining(message) });
+  expect(storage.save).not.toHaveBeenCalled();
 });

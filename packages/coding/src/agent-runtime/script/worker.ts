@@ -9,6 +9,7 @@ export async function scriptWorkerMain(): Promise<void> {
   const data = workerData as {
     code: string; toolNames: string[];
     storedValues?: [string, string][];
+    bindings?: string;
     memoryBytes: number; timeoutMs: number; maxTransferBytes: number; maxCalls: number;
   };
   // The library's PromisedDefault contract handles both Node CJS wrapping and bundled imports.
@@ -118,6 +119,11 @@ export async function scriptWorkerMain(): Promise<void> {
       globalThis.load = key => { const value = __load(String(key)); return value ? JSON.parse(value) : undefined; };
       globalThis.text = value => __emit(typeof value === 'string' ? value : JSON.stringify(value) ?? String(value));
     `)).dispose();
+    // Before tool aliases, so a tool named `bindings` stays reachable only through tools.
+    if (data.bindings !== undefined) vm.unwrapResult(vm.evalCode(`(() => {
+      const freeze = value => { if (value && typeof value === 'object') { for (const child of Object.values(value)) freeze(child); Object.freeze(value); } return value; };
+      Object.defineProperty(globalThis, 'bindings', { value: freeze(JSON.parse(${JSON.stringify(data.bindings)})), enumerable: true });
+    })();`)).dispose();
     const call = vm.newFunction('__hostCall', (name, input) => {
       if (++sequence > data.maxCalls) throw new Error(`Script tool-call limit (${data.maxCalls}) exceeded. Calls before the limit kept their effects; continue the remaining calls in a new cell.`);
       const nameText = vm.getString(name);

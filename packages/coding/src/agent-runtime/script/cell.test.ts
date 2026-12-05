@@ -304,6 +304,46 @@ it('rejects invalid limits and oversized source before creating a worker', async
   await expect(runScriptCell({ ...input, limits: { ...limits, maxTransferBytes: 1 } })).rejects.toThrow('source exceeds');
 });
 
+it('exposes Host bindings as a deep-frozen read-only global the guest cannot replace', async () => {
+  const bindings = { since: '2026-12-01', accounts: [{ id: 'a1', tags: ['x'] }], nested: { limit: 3 } };
+  const result = await runScriptCell({ limits, toolNames: [], invoke: vi.fn(), bindings, code: `
+    bindings.since = 'changed'; bindings.accounts[0].id = 'changed'; bindings.nested.limit = 9;
+    globalThis.bindings = 'replaced'; delete globalThis.bindings;
+    let strictFailure = false;
+    try { (() => { 'use strict'; bindings.nested.limit = 10; })(); } catch (error) { strictFailure = error instanceof TypeError; }
+    return { bindings, frozen: [Object.isFrozen(bindings), Object.isFrozen(bindings.accounts[0].tags), Object.isFrozen(bindings.nested)],
+      strictFailure };
+  ` });
+  expect(result.status, result.error).toBe('completed');
+  expect(result.value).toEqual({ bindings, frozen: [true, true, true], strictFailure: true });
+});
+
+it('leaves bindings undefined when the Host passes none', async () => {
+  const result = await runScriptCell({ limits, toolNames: [], invoke: vi.fn(), code: 'return typeof bindings;' });
+  expect(result).toMatchObject({ status: 'completed', value: 'undefined' });
+});
+
+it.each([
+  ['an array', [1]],
+  ['a function value', { run: () => 1 }],
+  ['a Date', { at: new Date(0) }],
+  ['a non-finite number', { ratio: Number.NaN }],
+  ['an undefined value', { missing: undefined }],
+])('rejects bindings that are not a JSON object DTO: %s', async (_label, bindings) => {
+  await expect(runScriptCell({ code: 'return 1;', toolNames: [], invoke: vi.fn(), limits,
+    bindings: bindings as unknown as Record<string, never> })).rejects.toThrow('Script bindings');
+});
+
+it('counts bindings against the transfer limit together with the source', async () => {
+  const code = 'return bindings.text.length;';
+  const fits = { text: 'x'.repeat(1_000) };
+  const transfer = Buffer.byteLength(code) + Buffer.byteLength(JSON.stringify(fits));
+  await expect(runScriptCell({ code, toolNames: [], invoke: vi.fn(), bindings: fits,
+    limits: { ...limits, maxTransferBytes: transfer } })).resolves.toMatchObject({ status: 'completed', value: 1_000 });
+  await expect(runScriptCell({ code, toolNames: [], invoke: vi.fn(), bindings: fits,
+    limits: { ...limits, maxTransferBytes: transfer - 1 } })).rejects.toThrow('source and bindings exceed');
+});
+
 it('resolves package, root, SDK chunk and executable sidecars according to their distribution layout', () => {
   const root = path.resolve('fixture-dist');
   const resolve = (relative: string) => fileURLToPath(resolveScriptWorkerUrl(pathToFileURL(path.join(root, relative)).href));

@@ -20,7 +20,11 @@ export function resolveWorkMode(options: Pick<KodaXOptions, 'workMode' | 'contex
 
 /** Local admission check, with no tools, effects or model requests. Never changes the selected mode. */
 export async function assertWorkModeAvailable(options: Pick<KodaXOptions, 'workMode' | 'context'>): Promise<void> {
-  if (resolveWorkMode(options) !== 'script') return;
+  if (resolveWorkMode(options) === 'script') await assertScriptExecutorAvailable();
+}
+
+/** Mode-free QuickJS executor probe, with no tool authority. Fails closed with `script_executor_unavailable`. */
+export async function assertScriptExecutorAvailable(): Promise<void> {
   const { runScriptCell } = await import('./agent-runtime/script/cell.js');
   const { SCRIPT_MODEL_LIMITS } = await import('./agent-runtime/script/model.js');
   try {

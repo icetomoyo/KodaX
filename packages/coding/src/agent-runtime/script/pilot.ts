@@ -97,7 +97,7 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
   }
   return {
     tools,
-    run: (code: string, limits: ScriptCellLimits, durability: Pick<ScriptCellInput, 'onCall' | 'onPrepared' | 'onReceipt' | 'storedValues' | 'onStore' | 'onOutput' | 'onYield'> = {}) => runScriptCell({
+    run: (code: string, limits: ScriptCellLimits, durability: Pick<ScriptCellInput, 'bindings' | 'onCall' | 'onPrepared' | 'onReceipt' | 'storedValues' | 'onStore' | 'onOutput' | 'onYield'> = {}) => runScriptCell({
       code, limits, toolNames: tools.map(tool => tool.name), signal, ...durability, concurrentPreparation: true,
       invoke: async (name, input, signal, sequence, admit, prepare) => {
         assertActive(name);

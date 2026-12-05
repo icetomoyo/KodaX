@@ -27,7 +27,7 @@
 // New code should import directly from @kodax-ai/llm
 
 export { readClientItemRange } from './client-item-reader.js';
-export { assertWorkModeAvailable, resolveWorkMode } from './work-mode.js';
+export { assertScriptExecutorAvailable, assertWorkModeAvailable, resolveWorkMode } from './work-mode.js';
 
 export type {
   KodaXImageBlock,
@@ -532,7 +532,7 @@ export {
   executeRunScopedTool,
 } from './agent-runtime/run-scoped-tools.js';
 export type { RunScopedToolDefinition } from './extensions/runtime-contract.js';
-export { runToolInvocation } from './agent-runtime/tool-invocation.js';
+export { parseScriptInvocationInput, runToolInvocation } from './agent-runtime/tool-invocation.js';
 // ============== Repo Intelligence ==============
 
 export type {

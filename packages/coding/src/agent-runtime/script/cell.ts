@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import type { RunnerToolResult } from '@kodax-ai/agent';
-import type { ToolResultData, ToolResultProjection } from '../../types.js';
+import type { KodaXJsonValue, ToolResultData, ToolResultProjection } from '../../types.js';
 import { createScriptControlBudget } from './control.js';
 
 export interface ScriptCellLimits {
@@ -42,8 +42,11 @@ export interface ScriptCellScope {
   readonly onOutput?: (text: string) => void;
   readonly onYield?: () => void;
 }
+/** Host-only read-only inputs, deep-frozen as `globalThis.bindings`; never part of a model schema. */
+export type ScriptBindings = Readonly<Record<string, KodaXJsonValue>>;
 export interface ScriptCellInput {
   readonly code: string;
+  readonly bindings?: ScriptBindings;
   readonly toolNames: readonly string[];
   readonly limits: ScriptCellLimits;
   readonly signal?: AbortSignal;
@@ -63,16 +66,23 @@ export interface ScriptCellInput {
   readonly onReceipt?: (receipt: ScriptReceipt) => Promise<void>;
 }
 
-export function validateScriptCell(code: string, limits: ScriptCellLimits): void {
+export function validateScriptCell(code: string, limits: ScriptCellLimits, bindings?: unknown): void {
   for (const value of Object.values(limits)) {
     if (!Number.isSafeInteger(value) || value <= 0) throw new Error('Script limits must be positive safe integers.');
   }
   if (Buffer.byteLength(code) > limits.maxTransferBytes) throw new Error('Script source exceeds the transfer limit.');
+  if (bindings === undefined) return;
+  // Bindings enter the VM with the source, so both share one transfer budget.
+  if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) throw new Error('Script bindings must be a JSON object.');
+  const encoded = encodeJsonDto(bindings, 'Script bindings must be acyclic JSON values.');
+  if (Buffer.byteLength(code) + Buffer.byteLength(encoded) > limits.maxTransferBytes) {
+    throw new Error('Script source and bindings exceed the transfer limit.');
+  }
 }
 
 /** Internal VM primitive; the host owns Session persistence and Run activation. */
 export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellResult> {
-  validateScriptCell(input.code, input.limits);
+  validateScriptCell(input.code, input.limits, input.bindings);
   const receipts: ScriptReceipt[] = [];
   const outputs: string[] = [];
   const started: Omit<ScriptReceipt, 'result'>[] = [];
@@ -91,6 +101,7 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
     })().catch(error => { throw error; });`, {
     eval: true, env: { TSX_DISABLE_CACHE: '1' }, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 64 },
     workerData: { ...input.limits, code: input.code, toolNames: input.toolNames, storedValues: [...input.storedValues ?? []],
+      bindings: input.bindings === undefined ? undefined : JSON.stringify(input.bindings),
       workerUrl: resolveScriptWorkerUrl().href,
       loaderUrl: sourceMode ? pathToFileURL(require.resolve('tsx/esm/api')).href : undefined },
   });
@@ -260,19 +271,23 @@ export function resolveScriptWorkerUrl(moduleUrl = import.meta.url): URL {
   return pathToFileURL(join(basename(directory) === 'chunks' ? dirname(directory) : directory, 'script-worker.cjs'));
 }
 
-/** Do not let JSON silently erase process-local metadata or turn non-finite numbers into null. */
 function encodeScriptResult(result: RunnerToolResult): string {
+  return encodeJsonDto(result, 'Script tool results must be acyclic JSON DTOs.');
+}
+
+/** Do not let JSON silently erase process-local metadata or turn non-finite numbers into null. */
+function encodeJsonDto(dto: unknown, message: string): string {
   const ancestors = new Set<object>();
   function check(value: unknown): void {
     if (value === null || typeof value === 'string' || typeof value === 'boolean'
       || (typeof value === 'number' && Number.isFinite(value))) return;
     if (typeof value !== 'object' || ancestors.has(value)
       || (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)
-      || Object.getOwnPropertySymbols(value).length > 0) throw new Error('Script tool results must be acyclic JSON DTOs.');
+      || Object.getOwnPropertySymbols(value).length > 0) throw new Error(message);
     ancestors.add(value);
     for (const child of Object.values(value)) check(child);
     ancestors.delete(value);
   }
-  check(result);
-  return JSON.stringify(result);
+  check(dto);
+  return JSON.stringify(dto);
 }

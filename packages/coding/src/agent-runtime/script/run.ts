@@ -5,7 +5,7 @@ import { withHostInvocation, type HostInvocation } from '../host-invocation.js';
 import { createExtensionRuntimeSessionController } from '../middleware/extension-queue.js';
 import { snapshotRuntimeSessionState, type RuntimeSessionState } from '../runtime-session-state.js';
 import { createScriptPilot } from './pilot.js';
-import { validateScriptCell, type ScriptCellLimits, type ScriptCellResult, type ScriptCellScope } from './cell.js';
+import { validateScriptCell, type ScriptBindings, type ScriptCellLimits, type ScriptCellResult, type ScriptCellScope } from './cell.js';
 
 // The whole string must be the data URL; text that only starts like one is content.
 // Line breaks are allowed, for MIME-folded base64 and a trailing newline.
@@ -51,7 +51,7 @@ export function runScriptInvocation(
  */
 export async function withScriptCells<T>(
   host: HostInvocation, limits: ScriptCellLimits,
-  execute: (runCell: (code: string) => Promise<ScriptCellResult>) => Promise<T>,
+  execute: (runCell: (code: string, bindings?: ScriptBindings) => Promise<ScriptCellResult>) => Promise<T>,
   scope: ScriptCellScope = { storedValues: new Map() },
 ): Promise<T> {
   const { options, runId, ctx, state, messages, save } = host;
@@ -68,21 +68,21 @@ export async function withScriptCells<T>(
   let closed = false;
   let busy = false;
   let pending: Promise<ScriptCellResult> | undefined;
-  const runCell = (code: string): Promise<ScriptCellResult> => {
+  const runCell = (code: string, bindings?: ScriptBindings): Promise<ScriptCellResult> => {
     try {
       if (closed) throw new Error('Script parent scope is closed.');
       signal.throwIfAborted();
       if (busy) throw new Error('Script parent already has an active cell; await it before starting another.');
-      validateScriptCell(code, limits);
+      validateScriptCell(code, limits, bindings);
     } catch (error) { return Promise.reject(error); }
     busy = true;
-    pending = executeCell(code);
+    pending = executeCell(code, bindings);
     // Observe the same promise returned to the caller, even if it abandons the cell.
     // Its error still propagates through that promise and the scope's final drain.
     void pending.then(() => { busy = false; }, () => { busy = false; });
     return pending;
   };
-  async function executeCell(code: string): Promise<ScriptCellResult> {
+  async function executeCell(code: string, bindings?: ScriptBindings): Promise<ScriptCellResult> {
     const cellId = scope.cellId ?? randomUUID();
     const persist = async (type: string, data: KodaXJsonValue): Promise<void> => {
       const record = records.appendSessionRecord('kodax.script', type, { runId, cellId, data });
@@ -94,7 +94,7 @@ export async function withScriptCells<T>(
       }
       catch (error) { closed = true; throw error; }
     };
-    await persist('cell.started', { code });
+    await persist('cell.started', { code, ...(bindings ? { bindings } : {}) });
     const pilot = createScriptPilot({ ctx: { ...ctx, visualSource: { imageOrdinal: 0, runId, cellId, inputId: options.session?.inputId } },
       events: options.events ?? {}, runtimeSessionState: state,
       // Borrowed Runner cells retain tracking, but the parent owns review policy.
@@ -105,7 +105,7 @@ export async function withScriptCells<T>(
         messages, abortSignal: signal, permissionIntent: options.context?.permissionIntent },
     }, budget);
     const scriptCell = await pilot.run(code, limits, {
-      storedValues: scope.storedValues,
+      bindings, storedValues: scope.storedValues,
       onStore: (key, value) => { if (value === undefined) scope.storedValues.delete(key); else scope.storedValues.set(key, value); },
       onOutput: async text => { await persist('cell.output', { text }); scope.onOutput?.(text); },
       onYield: async () => { await persist('cell.yielded', {}); scope.onYield?.(); },

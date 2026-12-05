@@ -35,3 +35,15 @@ it('names a script executor that cannot run so the Host can answer unavailable',
   });
   vi.doUnmock('./agent-runtime/script/cell.js');
 });
+
+it('probes the script executor without a work mode so explicit Script calls fail closed', async () => {
+  vi.doMock('./agent-runtime/script/cell.js', () => ({
+    runScriptCell: async () => ({ status: 'failed', error: 'quickjs wasm is missing' }),
+  }));
+  const { assertScriptExecutorAvailable } = await import('./work-mode.js');
+  await expect(assertScriptExecutorAvailable()).rejects.toMatchObject({
+    code: 'script_executor_unavailable', message: expect.stringContaining('quickjs wasm is missing'),
+  });
+  vi.doUnmock('./agent-runtime/script/cell.js');
+  await expect(assertScriptExecutorAvailable()).resolves.toBeUndefined();
+});
