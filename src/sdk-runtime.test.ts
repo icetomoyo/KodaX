@@ -15870,6 +15870,89 @@ describe("createKodaXRuntime", () => {
     }
   });
 
+  it("wires Session readOnlyRoots into the shell sandbox and keeps read-only target mutations inside the sandbox", async () => {
+    const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
+    const projectRoot = path.join(tempRoot, "ro-roots-project");
+    const workspaceWiki = path.join(projectRoot, ".agent", "wiki");
+    const externalWiki = await fs.mkdtemp(path.join(process.cwd(), ".ro-wiki-test-"));
+    const externalRaw = path.join(externalWiki, "raw");
+    const externalRef = await fs.mkdtemp(path.join(process.cwd(), ".ro-ref-test-"));
+    await fs.mkdir(workspaceWiki, { recursive: true });
+    await fs.mkdir(externalRaw, { recursive: true });
+    const runtime = await createKodaXRuntime({
+      homeDir: tempRoot, sessionsDir: path.join(tempRoot, "sessions"),
+      defaultProvider: "mock-provider", sharedDaemonHost: true,
+    });
+    const session = await runtime.sessions.create({ title: "Read-only roots", projectPath: projectRoot });
+    await runtime.sessions.updateSettings(session.id, {
+      permissionMode: "auto",
+      executionCwd: projectRoot,
+      writableRoots: [externalWiki],
+      readOnlyRoots: [workspaceWiki, externalRaw, externalRef],
+    });
+    codingMock.runManagedTask.mockImplementation(() => new Promise<KodaXResult>(() => undefined));
+    const sandboxModule = await import("./sandbox-runtime.js");
+    const factory = vi.spyOn(sandboxModule, "createAsrtShellSandbox").mockReturnValue({ prepare: async () => undefined });
+    let runId: string | undefined;
+    try {
+      runId = (await runtime.runs.start({
+        sessionId: session.id,
+        prompt: "wait",
+        options: { context: { executionCwd: projectRoot, gitRoot: projectRoot } },
+      })).runId;
+      const selection = factory.mock.calls.find(([input]) => input.workspaceRoot === projectRoot)?.[0];
+      const passedReadOnly = typeof selection?.readOnlyRoots === "function"
+        ? selection.readOnlyRoots()
+        : selection?.readOnlyRoots;
+      expect(passedReadOnly).toEqual(expect.arrayContaining([workspaceWiki, externalRaw, externalRef]));
+      expect(selection?.additionalWorkspaceRoots?.()).toContain(externalWiki);
+
+      // Writes targeting readOnlyRoots stay inside the OS sandbox so kernel denyWrite blocks them
+      await expect(selection?.shouldSandbox({
+        id: "bash_ro_workspace",
+        name: "bash",
+        input: { command: `echo hack > "${path.join(workspaceWiki, "pwned.md")}"` },
+      })).resolves.toBe(true);
+      await expect(selection?.shouldSandbox({
+        id: "bash_ro_raw",
+        name: "bash",
+        input: { command: `echo hack > "${path.join(externalRaw, "pwned.md")}"` },
+      })).resolves.toBe(true);
+      await expect(selection?.shouldSandbox({
+        id: "bash_ro_external_write",
+        name: "bash",
+        input: { command: `echo hack > "${path.join(externalRef, "pwned.md")}"` },
+      })).resolves.toBe(true);
+      await expect(selection?.shouldSandbox({
+        id: "bash_ro_external_rm",
+        name: "bash",
+        input: { command: `rm "${path.join(externalRef, "doc.md")}"` },
+      })).resolves.toBe(true);
+      await expect(selection?.shouldSandbox({
+        id: "bash_ro_external_mv",
+        name: "bash",
+        input: { command: `mv "${path.join(externalRef, "doc.md")}" "${path.join(projectRoot, "moved.md")}"` },
+      })).resolves.toBe(true);
+      await expect(selection?.shouldSandbox({
+        id: "bash_ro_external_read",
+        name: "bash",
+        input: { command: `cat "${path.join(externalRef, "doc.md")}"` },
+      })).resolves.toBe(true);
+      // Unrelated outside-workspace writes still escalate out of the workspace sandbox
+      await expect(selection?.shouldSandbox({
+        id: "bash_unrelated_outside",
+        name: "bash",
+        input: { command: `echo x > "${path.join(process.cwd(), ".kodax-never-written", "out.txt")}"` },
+      })).resolves.toBe(false);
+    } finally {
+      factory.mockRestore();
+      if (runId !== undefined) await runtime.runs.abort(runId);
+      await runtime.close();
+      await fs.rm(externalWiki, { recursive: true, force: true });
+      await fs.rm(externalRef, { recursive: true, force: true });
+    }
+  });
+
   it("carries exact Auto approvals into external text transactions without granting sibling targets", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
     const externalRoot = await fs.mkdtemp(path.join(process.cwd(), ".runtime-text-test-"));

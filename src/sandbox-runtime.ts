@@ -318,6 +318,8 @@ export interface CreateAsrtShellSandboxInput {
   readonly workspaceRoot: string;
   /** Exact Runtime-owned linked-worktree roots that share this workspace policy. */
   readonly additionalWorkspaceRoots?: () => readonly string[];
+  /** Directories mounted read-only for this Session (denyWrite; readable on Windows). */
+  readonly readOnlyRoots?: readonly string[] | (() => readonly string[]);
   /** Existing trusted project Exec Policy from the Run admission snapshot. */
   readonly trustedProjectExecPolicyPath?: string;
   readonly shouldSandbox: (
@@ -4639,6 +4641,7 @@ function workspaceShellSandboxConfig(
     workspaceShellExecutable(),
   ),
   trustedProjectExecPolicyPath?: string,
+  readOnlyRoots: readonly string[] = [],
 ): SandboxRuntimeConfig {
   const agentHome = process.platform === 'win32'
     ? canonicalExistingPath(getAgentConfigHome()) : path.resolve(getAgentConfigHome());
@@ -4695,9 +4698,18 @@ function workspaceShellSandboxConfig(
     }
   }
   const linkedGit = windowsLinkedWorktreeGitAccess(workspaceRoot);
+  const normalizedReadOnlyRoots = process.platform === 'win32'
+    ? [...new Set(
+        readOnlyRoots
+          .filter((root) => statSync(root, { throwIfNoEntry: false }) !== undefined)
+          .map(canonicalExistingPath),
+      )]
+    : [...new Set(
+        readOnlyRoots.flatMap((root) => [path.resolve(root), canonicalExistingPath(root)]),
+      )];
   const allowReadCandidates = [
       ...(process.platform === 'win32'
-        ? [...windowsSandboxProfileReadRoots(home), agentHome]
+        ? [...windowsSandboxProfileReadRoots(home), agentHome, ...normalizedReadOnlyRoots]
         : []),
       ...runtimeReadScopes,
       ...scopedAgentHomeAccess.read,
@@ -4728,13 +4740,14 @@ function workspaceShellSandboxConfig(
       allowRead,
       allowWrite: process.platform === 'win32'
         ? windowsSandboxAclRoots(writeRoots, home, windowsSandboxAclExclusions(home)) : writeRoots,
-      denyWrite: [
+      denyWrite: [...new Set([
         ...protectedAgentHomeWriteRoots,
         ...trustedTextNativeArtifactStateRoots(),
         ...trustedProjectExecPolicyDenyWrite(trustedProjectExecPolicyPath),
         ...existingWorkspaceDenyWrites(workspaceRoot),
         ...(linkedGit.gitfile !== undefined ? [linkedGit.gitfile] : []),
-      ],
+        ...normalizedReadOnlyRoots,
+      ])],
     },
   };
 }
@@ -4752,7 +4765,7 @@ function boundedWindowsWorkspaceDenies(
       // SID. No glob expansion or child enumeration occurs; explicit denies
       // remain authoritative over any overlapping grant.
       denyRead: config.filesystem.denyRead,
-      denyWrite: config.filesystem.denyWrite.map(canonicalExistingPath).filter((denied) => (
+      denyWrite: [...new Set(config.filesystem.denyWrite.map(canonicalExistingPath))].filter((denied) => (
         writeRoots.some((granted) => isInside(granted, denied) || isInside(denied, granted))
       )),
     },
@@ -4766,6 +4779,7 @@ function workspaceShellCommandSandboxConfig(
   filesystemAccess?: AsrtShellSandboxSelection['filesystemAccess'],
   runtimeReadScopes?: readonly string[],
   trustedProjectExecPolicyPath?: string,
+  readOnlyRoots?: readonly string[],
 ): SandboxRuntimeConfig {
   const config = workspaceShellSandboxConfig(
     workspaceRoot,
@@ -4774,6 +4788,7 @@ function workspaceShellCommandSandboxConfig(
     filesystemAccess,
     runtimeReadScopes,
     trustedProjectExecPolicyPath,
+    readOnlyRoots,
   );
   return process.platform === 'win32'
     ? boundedWindowsWorkspaceDenies(config)
@@ -5732,6 +5747,7 @@ async function prepareWindowsV2ShellInvocation(input: {
   readonly workspaceRoot: string;
   readonly agentHomeAccess: AsrtShellAgentHomeAccess | undefined;
   readonly filesystemAccess: AsrtShellSandboxSelection['filesystemAccess'];
+  readonly readOnlyRoots: readonly string[];
   readonly trustedProjectExecPolicyPath: string | undefined;
   readonly executable: string;
   readonly args: readonly string[];
@@ -5756,6 +5772,7 @@ async function prepareWindowsV2ShellInvocation(input: {
       input.filesystemAccess,
       runtimeReadScopes,
       input.trustedProjectExecPolicyPath,
+      input.readOnlyRoots,
     );
     const prepared = await prepareWindowsV2Invocation({
       shellPolicy,
@@ -6076,6 +6093,7 @@ async function preparePortableAsrtShellInvocation(input: {
   readonly workspaceRoot: string;
   readonly agentHomeAccess: AsrtShellAgentHomeAccess | undefined;
   readonly filesystemAccess: AsrtShellSandboxSelection['filesystemAccess'];
+  readonly readOnlyRoots: readonly string[];
   readonly trustedProjectExecPolicyPath: string | undefined;
   readonly executable: string;
   readonly args: readonly string[];
@@ -6092,6 +6110,7 @@ async function preparePortableAsrtShellInvocation(input: {
       input.filesystemAccess,
       runtimeReadScopes,
       input.trustedProjectExecPolicyPath,
+      input.readOnlyRoots,
     ),
     command: input.executable,
     args: input.args,
@@ -6224,6 +6243,9 @@ export function createAsrtShellSandbox(
           ? ['/d', '/s', '/c', shellInput.command]
           : ['-c', shellInput.command]);
       const commandEnvironment = normalizedSandboxEnvironment(shellInput.env);
+      const readOnlyRoots = typeof input.readOnlyRoots === 'function'
+        ? input.readOnlyRoots()
+        : input.readOnlyRoots ?? [];
       const trustedProjectExecPolicyPath = input.trustedProjectExecPolicyPath
         ?? shellInput.trustedProjectExecPolicyPath;
       if (process.platform === 'win32') {
@@ -6232,6 +6254,7 @@ export function createAsrtShellSandbox(
             workspaceRoot,
             agentHomeAccess,
             filesystemAccess,
+            readOnlyRoots,
             trustedProjectExecPolicyPath,
             executable,
             args,
@@ -6264,6 +6287,7 @@ export function createAsrtShellSandbox(
           workspaceRoot,
           agentHomeAccess,
           filesystemAccess,
+          readOnlyRoots,
           trustedProjectExecPolicyPath,
           executable,
           args,

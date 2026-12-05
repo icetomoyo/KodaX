@@ -9,6 +9,7 @@ import {
 import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
 import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
 import { createKodaXHost, type KodaXHost } from './kodax-host.js';
+import * as sandboxRuntime from './sandbox-runtime.js';
 import { MAX_READ_ONLY_ROOTS } from './session-writable-roots.js';
 
 class ScriptedToolProvider extends KodaXBaseProvider {
@@ -71,6 +72,7 @@ let wikiDir: string;
 let wikiLink: string;
 let externalWikiRoot: string;
 let externalRawDir: string;
+let externalRefDir: string;
 let scriptedCalls: () => KodaXToolUseBlock[] = () => [];
 let toolResults: Map<string, string>;
 let host: KodaXHost | undefined;
@@ -84,11 +86,13 @@ beforeEach(async () => {
   wikiLink = path.join(projectRoot, 'wiki-link');
   externalWikiRoot = path.join(home, 'wikis', 'demo');
   externalRawDir = path.join(externalWikiRoot, 'raw');
+  externalRefDir = await realpath(await mkdtemp(path.join(process.cwd(), '.kodax-ro-ext-')));
 
   await mkdir(wikiDir, { recursive: true });
   await mkdir(path.join(projectRoot, 'src'), { recursive: true });
   await mkdir(externalRawDir, { recursive: true });
   await writeFile(path.join(wikiDir, 'existing.md'), 'Original wiki entry: ALPHA_TOKEN\n', 'utf8');
+  await writeFile(path.join(externalRefDir, 'ref.txt'), 'EXTERNAL_REF_TOKEN\n', 'utf8');
   await writeFile(path.join(projectRoot, 'src', 'ok.ts'), 'export const value = 1;\n', 'utf8');
   await symlink(wikiDir, wikiLink, process.platform === 'win32' ? 'junction' : 'dir');
 
@@ -113,6 +117,9 @@ afterEach(async () => {
   clearRuntimeModelProviders();
   vi.unstubAllEnvs();
   await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  if (externalRefDir) {
+    await rm(externalRefDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 }, 30_000);
 
 async function runTool(sessionId: string, block: KodaXToolUseBlock): Promise<string> {
@@ -362,3 +369,180 @@ it.each(['accept-edits', 'auto', 'full-access'] as const)(
   },
   90_000,
 );
+
+it.each(['plan', 'accept-edits', 'auto'] as const)(
+  'wires readOnlyRoots into shell sandbox and enforces read-only bash boundaries under %s',
+  async (permissionMode) => {
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot,
+      policy: { interactions: 'reject' },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: {
+        permissionMode,
+        writableRoots: [externalWikiRoot],
+        readOnlyRoots: [wikiDir, externalRawDir, externalRefDir],
+      },
+    });
+
+    const capturedInputs: sandboxRuntime.CreateAsrtShellSandboxInput[] = [];
+    const originalCreate = sandboxRuntime.createAsrtShellSandbox;
+    const factory = vi.spyOn(sandboxRuntime, 'createAsrtShellSandbox').mockImplementation((input) => {
+      capturedInputs.push(input);
+      return originalCreate(input);
+    });
+    try {
+      const readCommand = process.platform === 'win32'
+        ? `type "${path.join(externalRefDir, 'ref.txt')}"`
+        : `cat "${path.join(externalRefDir, 'ref.txt')}"`;
+      const readOutput = await runTool(session.id, {
+        type: 'tool_use',
+        id: `bash-read-ext-${permissionMode}`,
+        name: 'bash',
+        input: { command: readCommand },
+      });
+      const sessionSandbox = capturedInputs.find((entry) => entry.workspaceRoot === projectRoot);
+      expect(sessionSandbox).toBeDefined();
+      const passedReadOnly = typeof sessionSandbox?.readOnlyRoots === 'function'
+        ? sessionSandbox.readOnlyRoots()
+        : sessionSandbox?.readOnlyRoots;
+      expect(passedReadOnly).toEqual(expect.arrayContaining([wikiDir, externalRawDir, externalRefDir]));
+      expect(sessionSandbox?.additionalWorkspaceRoots?.()).toContain(externalWikiRoot);
+
+      // Mutations targeting readOnlyRoots stay inside the sandbox instead of escalating to host
+      await expect(sessionSandbox?.shouldSandbox({
+        id: `select-wiki-${permissionMode}`,
+        name: 'bash',
+        input: { command: `echo hack > "${path.join(wikiDir, 'pwned.md')}"` },
+      })).resolves.toBe(true);
+      await expect(sessionSandbox?.shouldSandbox({
+        id: `select-raw-${permissionMode}`,
+        name: 'bash',
+        input: { command: `echo hack > "${path.join(externalRawDir, 'pwned.md')}"` },
+      })).resolves.toBe(true);
+      await expect(sessionSandbox?.shouldSandbox({
+        id: `select-ext-${permissionMode}`,
+        name: 'bash',
+        input: { command: `echo hack > "${path.join(externalRefDir, 'pwned.md')}"` },
+      })).resolves.toBe(true);
+
+      const doctor = await sandboxRuntime.doctorSandboxRuntime({ refresh: true });
+      if (doctor.ready) {
+        // Real OS sandbox verification: external readOnlyRoot is readable
+        expect(readOutput).toContain('EXTERNAL_REF_TOKEN');
+
+        const wikiBlockedTarget = path.join(wikiDir, `bash-blocked-${permissionMode}.txt`);
+        const rawBlockedTarget = path.join(externalRawDir, `bash-blocked-${permissionMode}.txt`);
+        const extBlockedTarget = path.join(externalRefDir, `bash-blocked-${permissionMode}.txt`);
+        const writeScript = (target: string) => (
+          `node -e "require('node:fs').writeFileSync(process.argv[1], 'mutated')" "${target}"`
+        );
+
+        const wikiWriteOut = await runTool(session.id, {
+          type: 'tool_use',
+          id: `bash-write-wiki-${permissionMode}`,
+          name: 'bash',
+          input: { command: writeScript(wikiBlockedTarget) },
+        });
+        expect(wikiWriteOut).toMatch(/EACCES|EPERM|Access is denied|Permission denied|Plan mode|blocked/i);
+        await expect(readFile(wikiBlockedTarget, 'utf8')).rejects.toThrow();
+
+        const rawWriteOut = await runTool(session.id, {
+          type: 'tool_use',
+          id: `bash-write-raw-${permissionMode}`,
+          name: 'bash',
+          input: { command: writeScript(rawBlockedTarget) },
+        });
+        expect(rawWriteOut).toMatch(/EACCES|EPERM|Access is denied|Permission denied|Plan mode|blocked/i);
+        await expect(readFile(rawBlockedTarget, 'utf8')).rejects.toThrow();
+
+        const extWriteOut = await runTool(session.id, {
+          type: 'tool_use',
+          id: `bash-write-ext-${permissionMode}`,
+          name: 'bash',
+          input: { command: writeScript(extBlockedTarget) },
+        });
+        expect(extWriteOut).toMatch(/EACCES|EPERM|Access is denied|Permission denied|Plan mode|blocked/i);
+        await expect(readFile(extBlockedTarget, 'utf8')).rejects.toThrow();
+
+        if (permissionMode !== 'plan') {
+          // Shell redirect targeting readOnlyRoots stays inside the OS sandbox (not escalated to host)
+          const rawRedirectTarget = path.join(externalRawDir, `bash-redir-${permissionMode}.txt`);
+          const rawRedirOut = await runTool(session.id, {
+            type: 'tool_use',
+            id: `bash-redir-raw-${permissionMode}`,
+            name: 'bash',
+            input: { command: `echo hack > "${rawRedirectTarget}"` },
+          });
+          expect(rawRedirOut).toMatch(/Exit:\s*[1-9]/);
+          await expect(readFile(rawRedirectTarget, 'utf8')).rejects.toThrow();
+
+          const workspaceOkTarget = path.join(projectRoot, 'src', `bash-ok-${permissionMode}.txt`);
+          const wikiOkTarget = path.join(externalWikiRoot, `bash-ok-${permissionMode}.txt`);
+          await runTool(session.id, {
+            type: 'tool_use',
+            id: `bash-write-ws-ok-${permissionMode}`,
+            name: 'bash',
+            input: { command: writeScript(workspaceOkTarget) },
+          });
+          await expect(readFile(workspaceOkTarget, 'utf8')).resolves.toBe('mutated');
+
+          await runTool(session.id, {
+            type: 'tool_use',
+            id: `bash-write-wiki-ok-${permissionMode}`,
+            name: 'bash',
+            input: { command: writeScript(wikiOkTarget) },
+          });
+          await expect(readFile(wikiOkTarget, 'utf8')).resolves.toBe('mutated');
+        }
+      }
+    } finally {
+      factory.mockRestore();
+    }
+  },
+  90_000,
+);
+
+it('preserves direct-host bash execution under full-access while write/edit remain hard-denied on readOnlyRoots', async () => {
+  const { session } = await client.call('session.create', {
+    requestId: createRequestId(),
+    projectRoot,
+    policy: { interactions: 'reject' },
+  });
+  await client.call('session.settings.update', {
+    requestId: createRequestId(),
+    sessionId: session.id,
+    patch: {
+      permissionMode: 'full-access',
+      writableRoots: [externalWikiRoot],
+      readOnlyRoots: [wikiDir, externalRawDir],
+    },
+  });
+
+  // write tool remains hard-denied under full-access
+  const deniedWriteTarget = path.join(wikiDir, 'full-access-write-denied.md');
+  const writeDenied = await runTool(session.id, {
+    type: 'tool_use',
+    id: 'full-access-write-denied',
+    name: 'write',
+    input: { path: deniedWriteTarget, content: 'must not write' },
+  });
+  expect(writeDenied).toMatch(/mounted read-only/i);
+  await expect(readFile(deniedWriteTarget, 'utf8')).rejects.toThrow();
+
+  // bash keeps direct-host semantics under full-access (does not force OS sandbox)
+  const directBashTarget = path.join(wikiDir, 'full-access-direct-bash.txt');
+  const bashResult = await runTool(session.id, {
+    type: 'tool_use',
+    id: 'full-access-direct-bash',
+    name: 'bash',
+    input: {
+      command: `node -e "require('node:fs').writeFileSync(process.argv[1], 'direct-host-ok')" "${directBashTarget}"`,
+    },
+  });
+  expect(bashResult).not.toMatch(/Sandbox boundary|Denied|Blocked/i);
+  await expect(readFile(directBashTarget, 'utf8')).resolves.toBe('direct-host-ok');
+}, 90_000);

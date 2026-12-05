@@ -5638,7 +5638,16 @@ async function createKodaXRuntimeInternal(
         throw Object.assign(new Error('Skill project must match the Session workspace.'), { code: 'session_not_admitted' });
       }
       const cwd = settings.executionCwd ?? session.runtimeInfo?.executionCwd ?? workspace;
-      const shellSandbox = createAsrtShellSandbox({ workspaceRoot: workspace, shouldSandbox: () => true });
+      const skillWritableRoots = usableWritableRoots(settings.writableRoots);
+      const skillReadOnlyRoots = usableReadOnlyRoots(settings.readOnlyRoots, {
+        workspaceRoot: workspace,
+        writableRoots: skillWritableRoots,
+      });
+      const shellSandbox = createAsrtShellSandbox({
+        workspaceRoot: workspace,
+        readOnlyRoots: () => skillReadOnlyRoots,
+        shouldSandbox: () => true,
+      });
       return {
         workingDirectory: cwd, projectRoot: workspace, sessionId: input.sessionId,
         executeDynamicContext: async (command) => {
@@ -17379,7 +17388,8 @@ function buildRunOptions(input: {
         executionCwd,
         signals: [],
       });
-      return review === undefined || workspaceSandboxCanContainReview(review, executionCwd, writableRoots);
+      return review === undefined
+        || workspaceSandboxCanContainReview(review, executionCwd, writableRoots, readOnlyRoots);
     } catch {
       // The sandbox remains selected with workspace-only writes and broad reads.
       return true;
@@ -17388,6 +17398,7 @@ function buildRunOptions(input: {
   const runtimeWorkspaceShellSandbox = createAsrtShellSandbox({
     workspaceRoot,
     additionalWorkspaceRoots: () => [...workspaceSandboxRoots.list(), ...writableRoots],
+    readOnlyRoots: () => readOnlyRoots,
     ...(record.trustedProjectExecPolicySnapshotPath === undefined
       ? {}
       : {
@@ -28447,24 +28458,34 @@ function workspaceSandboxCanContainReview(
   review: AutoModePermissionReview,
   executionCwd: string,
   writableRoots: readonly string[],
+  readOnlyRoots: readonly string[] = [],
 ): boolean {
-  // The sandbox also grants the Session's writable roots; it, not this lexical
-  // check, keeps a command inside them.
-  const writable = (target: AutoModePermissionTarget): boolean => (
-    target.boundary === "workspace" || target.boundary === "system-temp"
-    || (target.boundary === "outside-workspace" && writableRoots.some(root => (
-      isPathInsideDirectory(path.resolve(executionCwd, target.path), root))))
-  );
+  // The sandbox grants the Session's writable roots and masks its read-only
+  // roots with OS denyWrite (and non-writable allowRead for external roots).
+  // Keeping mutations that target read-only roots inside the sandbox lets the
+  // OS kernel mechanically block them instead of escalating to unsandboxed
+  // host execution.
+  const contained = (target: AutoModePermissionTarget): boolean => {
+    if (target.boundary === "workspace" || target.boundary === "system-temp") {
+      return true;
+    }
+    if (target.boundary !== "outside-workspace" && target.boundary !== "agent-home") {
+      return false;
+    }
+    const resolved = path.resolve(executionCwd, target.path);
+    return writableRoots.some(root => isPathInsideDirectory(resolved, root))
+      || readOnlyRoots.some(root => isPathInsideDirectory(resolved, root));
+  };
   return review.operations.every((operation) => {
     if (operation.options?.whatIf === true) return true;
     if (operation.kind === "execute" || operation.kind === "unknown") return true;
     if ("target" in operation) {
-      return operation.kind === "read" || writable(operation.target);
+      return operation.kind === "read" || contained(operation.target);
     }
-    if (operation.kind === "copy") return writable(operation.destination);
+    if (operation.kind === "copy") return contained(operation.destination);
     return "source" in operation
-      && writable(operation.source)
-      && writable(operation.destination);
+      && contained(operation.source)
+      && contained(operation.destination);
   });
 }
 
