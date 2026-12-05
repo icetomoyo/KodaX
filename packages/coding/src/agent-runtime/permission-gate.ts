@@ -76,6 +76,17 @@ export const readOnlyWithoutApproval: NonNullable<KodaXEvents['beforeToolExecute
   return approvalMissingToolResult(name);
 };
 
+export function resolveUndoTargetPath(
+  backups: ReadonlyMap<string, string> | undefined,
+): string | undefined {
+  if (!backups || backups.size === 0) return undefined;
+  let lastPath: string | undefined;
+  for (const key of backups.keys()) {
+    lastPath = key;
+  }
+  return lastPath;
+}
+
 export async function getToolExecutionOverride(
   events: KodaXEvents,
   name: string,
@@ -85,6 +96,7 @@ export async function getToolExecutionOverride(
   gitRoot?: string,
   recovery?: ToolResultRecovery,
   sessionId?: string,
+  targetPath?: string,
 ): Promise<string | undefined> {
   const approve = events.beforeToolExecute ?? readOnlyWithoutApproval;
   const allowed = await approve(name, input, { toolId });
@@ -105,6 +117,7 @@ export async function getToolExecutionOverride(
     executionCwd,
     gitRoot,
     ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(targetPath !== undefined ? { targetPath } : {}),
   });
   if (extensionOverride === false) {
     recovery?.denyRead(name, input);

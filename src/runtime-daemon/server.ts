@@ -4030,13 +4030,25 @@ function mergeExtensionRuntimeContracts(
       ? { hydrateSession: (sessionId) => base.hydrateSession!(sessionId) }
       : {}),
     ...(() => {
-      const hookBase = base as Partial<Pick<KodaXExtensionRuntime, 'runPathReadHook' | 'hasPathReadHandlers'>>;
+      const hookBase = base as Partial<Pick<
+        KodaXExtensionRuntime,
+        'emit' | 'runHook' | 'runPathReadHook' | 'hasPathReadHandlers' | 'runToolAfterHook'
+      >>;
       return {
+        ...(hookBase.emit !== undefined
+          ? { emit: hookBase.emit.bind(base) }
+          : {}),
+        ...(hookBase.runHook !== undefined
+          ? { runHook: hookBase.runHook.bind(base) }
+          : {}),
         ...(hookBase.runPathReadHook !== undefined
           ? { runPathReadHook: hookBase.runPathReadHook.bind(base) }
           : {}),
         ...(hookBase.hasPathReadHandlers !== undefined
           ? { hasPathReadHandlers: hookBase.hasPathReadHandlers.bind(base) }
+          : {}),
+        ...(hookBase.runToolAfterHook !== undefined
+          ? { runToolAfterHook: hookBase.runToolAfterHook.bind(base) }
           : {}),
       };
     })(),

@@ -44,7 +44,9 @@ import {
 import type { AgentArtifact } from '../construction/types.js';
 import type {
   LocalToolDefinition,
+  StructuredToolResult,
   ToolRegistrationOptions,
+  ToolResult,
 } from '../tools/types.js';
 import type {
   KodaXExtensionSessionRecord,
@@ -69,6 +71,8 @@ import type {
   ExtensionPathReadHookContext,
   ExtensionRuntimeDiagnostics,
   ExtensionRuntimeController,
+  ExtensionToolAfterHookContext,
+  ExtensionToolAfterResult,
   ExtensionToolBeforeAsk,
   ExtensionToolBeforeHandoff,
   KodaXExtensionAPI,
@@ -151,10 +155,67 @@ interface ExtensionLoadOptions {
 let activeExtensionRuntime: KodaXExtensionRuntime | null = null;
 /** A `tool:before` policy handler that has not settled by then blocks the call. */
 export const TOOL_BEFORE_HOOK_TIMEOUT_MS = 10_000;
+/** A `tool:after` post-processing handler that has not settled by then fails closed. */
+export const TOOL_AFTER_HOOK_TIMEOUT_MS = 30_000;
 /** An async `path:read` guard handler that has not settled by then denies access. */
 export const PATH_READ_HOOK_TIMEOUT_MS = 10_000;
 export type PathReadPolicyVerdict = void | string | false;
+export interface ToolAfterHookOutcome {
+  readonly result: StructuredToolResult;
+  readonly failedClosed: boolean;
+  readonly modified: boolean;
+}
 type ToolPolicyVerdict = string | false | ExtensionToolBeforeAsk | ExtensionToolBeforeHandoff | undefined;
+
+function applyToolAfterRewrite(
+  current: StructuredToolResult,
+  raw: unknown,
+): { readonly next: StructuredToolResult; readonly changed: boolean } {
+  if (raw === undefined || raw === null) {
+    return { next: current, changed: false };
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new TypeError('tool:after handler must return void or an object with optional content/isError.');
+  }
+  const candidate = raw as Record<string, unknown>;
+  let nextContent: ToolResult = current.content;
+  let nextIsError: boolean | undefined = current.isError;
+  let changed = false;
+
+  if ('content' in candidate && candidate.content !== undefined) {
+    if (typeof candidate.content !== 'string' && !Array.isArray(candidate.content)) {
+      throw new TypeError('tool:after handler returned invalid content.');
+    }
+    nextContent = candidate.content as ToolResult;
+    changed = true;
+  }
+  if ('isError' in candidate && candidate.isError !== undefined) {
+    if (typeof candidate.isError !== 'boolean') {
+      throw new TypeError('tool:after handler returned invalid isError.');
+    }
+    nextIsError = candidate.isError;
+    changed = true;
+  }
+  if (!changed) {
+    return { next: current, changed: false };
+  }
+  return {
+    next: {
+      content: nextContent,
+      ...(nextIsError !== undefined ? { isError: nextIsError } : {}),
+      ...(current.metadata !== undefined ? { metadata: current.metadata } : {}),
+      ...(current.handoff !== undefined ? { handoff: current.handoff } : {}),
+    },
+    changed: true,
+  };
+}
+
+function buildToolAfterWithheldResult(name: string, label: string): StructuredToolResult {
+  return {
+    content: `[Tool Error] ${name}: Extension "${label}" post-processing failed (output withheld).`,
+    isError: true,
+  };
+}
 
 function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
   return (
@@ -220,6 +281,10 @@ interface ActiveExtensionExecutionRuntime {
     payload: ExtensionPathReadHookContext,
   ): PathReadPolicyVerdict | Promise<PathReadPolicyVerdict>;
   hasPathReadHandlers?(): boolean;
+  runToolAfterHook?(
+    payload: ExtensionToolAfterHookContext,
+    abortSignal?: AbortSignal,
+  ): Promise<ToolAfterHookOutcome>;
 }
 
 function isActiveExtensionExecutionRuntime(
@@ -1094,6 +1159,15 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
       const policyPayload = payload as Parameters<ExtensionHookMap['tool:before']>[0];
       return await this.runToolPolicy(handlers, policyPayload) as Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined;
     }
+    if (hook === 'tool:after') {
+      const afterPayload = payload as ExtensionToolAfterHookContext;
+      const outcome = await this.runToolAfterHandlers(handlers, afterPayload);
+      if (!outcome.modified) return undefined;
+      return {
+        content: outcome.result.content,
+        ...(outcome.result.isError !== undefined ? { isError: outcome.result.isError } : {}),
+      } as Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined;
+    }
     if (hook === 'path:read') {
       const pathReadPayload = payload as ExtensionPathReadHookContext;
       return await this.runPathReadHandlers(handlers, pathReadPayload) as Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined;
@@ -1115,6 +1189,104 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
     }
 
     return undefined;
+  }
+
+  /**
+   * Fail-closed serial post-processing runner for `tool:after` hooks.
+   * Each handler sees the rewritten `result` from earlier handlers; only
+   * `content` and `isError` may change (`metadata` and `handoff` stay intact).
+   * Any throw, rejection, 30s timeout, or `abortSignal` cancellation fails
+   * closed and withholds the raw tool output.
+   */
+  async runToolAfterHook(
+    payload: ExtensionToolAfterHookContext,
+    abortSignal?: AbortSignal,
+  ): Promise<ToolAfterHookOutcome> {
+    const handlers = (executionFrames.getStore()?.snapshots.get(this)?.hooks ?? this.hookHandlers).get('tool:after');
+    if (!handlers || handlers.length === 0) {
+      return { result: payload.result, failedClosed: false, modified: false };
+    }
+    return this.runToolAfterHandlers(handlers, payload, abortSignal);
+  }
+
+  private async runToolAfterHandlers(
+    handlers: readonly RuntimeRecord<(payload: unknown) => Promise<unknown> | unknown>[],
+    payload: ExtensionToolAfterHookContext,
+    abortSignal?: AbortSignal,
+  ): Promise<ToolAfterHookOutcome> {
+    let currentResult: StructuredToolResult = payload.result;
+    let modified = false;
+    for (const handler of handlers) {
+      const step = await this.runToolAfterHandler(handler, { ...payload, result: currentResult }, abortSignal);
+      if (step.failedClosed) {
+        return step;
+      }
+      if (step.modified) {
+        currentResult = step.result;
+        modified = true;
+      }
+    }
+    return { result: currentResult, failedClosed: false, modified };
+  }
+
+  private async runToolAfterHandler(
+    handler: RuntimeRecord<(payload: unknown) => Promise<unknown> | unknown>,
+    payload: ExtensionToolAfterHookContext,
+    abortSignal?: AbortSignal,
+  ): Promise<ToolAfterHookOutcome> {
+    const timedOut = Symbol('timed-out');
+    const aborted = Symbol('aborted');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      if (abortSignal?.aborted) {
+        throw new Error('aborted while post-processing tool output.');
+      }
+      const timeout = new Promise<typeof timedOut>((resolve) => {
+        timer = setTimeout(() => resolve(timedOut), TOOL_AFTER_HOOK_TIMEOUT_MS);
+        timer.unref?.();
+      });
+      const handlerPromise = Promise.resolve().then(() => handler.value(payload));
+      // Suppress unhandledRejection if timeout or abort settles before a failing handler rejects.
+      handlerPromise.catch(() => {});
+      const races: Promise<unknown>[] = [handlerPromise, timeout];
+      if (abortSignal) {
+        races.push(new Promise<typeof aborted>((resolve) => {
+          onAbort = () => resolve(aborted);
+          abortSignal.addEventListener('abort', onAbort, { once: true });
+        }));
+      }
+      const raw = await Promise.race(races);
+      if (raw === timedOut) {
+        throw new Error(`timed out after ${TOOL_AFTER_HOOK_TIMEOUT_MS / 1000}s.`);
+      }
+      if (raw === aborted) {
+        throw new Error('aborted while post-processing tool output.');
+      }
+      const applied = applyToolAfterRewrite(payload.result, raw);
+      return {
+        result: applied.next,
+        failedClosed: false,
+        modified: applied.changed,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.recordFailure('hook', 'tool:after', handler.source, error);
+      this.runtimeLogger.warn(
+        `Extension tool:after post-processing failed for "${payload.name}" (${handler.source.label}); withholding raw output:`,
+        message,
+      );
+      return {
+        result: buildToolAfterWithheldResult(payload.name, handler.source.label),
+        failedClosed: true,
+        modified: true,
+      };
+    } finally {
+      clearTimeout(timer);
+      if (abortSignal && onAbort) {
+        abortSignal.removeEventListener('abort', onAbort);
+      }
+    }
   }
 
   hasPathReadHandlers(): boolean {
@@ -1860,10 +2032,41 @@ export class CombinedExtensionRuntime implements ExtensionRuntimeContract {
     return this.primary.runPathReadHook(payload);
   }
 
+  async runToolAfterHook(
+    payload: ExtensionToolAfterHookContext,
+    abortSignal?: AbortSignal,
+  ): Promise<ToolAfterHookOutcome> {
+    const secondaryOutcome = await this.secondary.runToolAfterHook(payload, abortSignal);
+    if (secondaryOutcome.failedClosed) {
+      return secondaryOutcome;
+    }
+    const primaryOutcome = await this.primary.runToolAfterHook(
+      secondaryOutcome.modified ? { ...payload, result: secondaryOutcome.result } : payload,
+      abortSignal,
+    );
+    if (primaryOutcome.failedClosed) {
+      return primaryOutcome;
+    }
+    return {
+      result: primaryOutcome.result,
+      failedClosed: false,
+      modified: secondaryOutcome.modified || primaryOutcome.modified,
+    };
+  }
+
   async runHook<THook extends keyof ExtensionHookMap>(
     hook: THook,
     payload: Parameters<ExtensionHookMap[THook]>[0],
   ): Promise<Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined> {
+    if (hook === 'tool:after') {
+      const afterPayload = payload as ExtensionToolAfterHookContext;
+      const outcome = await this.runToolAfterHook(afterPayload);
+      if (!outcome.modified) return undefined;
+      return {
+        content: outcome.result.content,
+        ...(outcome.result.isError !== undefined ? { isError: outcome.result.isError } : {}),
+      } as Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined;
+    }
     const secondaryResult = await this.secondary.runHook(hook, payload);
     if (hook === 'tool:before' && (isExtensionToolBeforeAsk(secondaryResult) || isExtensionToolBeforeHandoff(secondaryResult))) {
       // Precedence across global + Session extensions: block > handoff > ask > allow.
@@ -2156,6 +2359,41 @@ function getCurrentActiveHookRuntime(): ActiveExtensionExecutionRuntime | null {
   return frame
     ? frame.activeExecutionRuntime ?? frame.activeRuntime
     : activeExtensionExecutionRuntime ?? activeExtensionRuntime;
+}
+
+export async function runActiveToolAfterHook(
+  payload: ExtensionToolAfterHookContext,
+  abortSignal?: AbortSignal,
+): Promise<ToolAfterHookOutcome> {
+  const runtime = getCurrentActiveHookRuntime();
+  if (!runtime) {
+    return { result: payload.result, failedClosed: false, modified: false };
+  }
+  if (typeof runtime.runToolAfterHook === 'function') {
+    return runtime.runToolAfterHook(payload, abortSignal);
+  }
+  try {
+    if (abortSignal?.aborted) {
+      throw new Error('aborted while post-processing tool output.');
+    }
+    const raw = await runtime.runHook('tool:after', payload);
+    const applied = applyToolAfterRewrite(payload.result, raw);
+    return {
+      result: applied.next,
+      failedClosed: false,
+      modified: applied.changed,
+    };
+  } catch (error) {
+    emitExtensionDiagnostic('coding:extension', 'warn', [
+      `Extension tool:after post-processing failed for "${payload.name}"; withholding raw output:`,
+      error instanceof Error ? error.message : String(error),
+    ]);
+    return {
+      result: buildToolAfterWithheldResult(payload.name, 'runtime'),
+      failedClosed: true,
+      modified: true,
+    };
+  }
 }
 
 export function hasActivePathReadHookHandlers(): boolean {

@@ -19,6 +19,7 @@ import {
   MUTATES_FS_TOOL_NAMES,
   wrapCodingToolAsRunnable,
 } from './tool-wrappers.js';
+import { createExtensionRuntime, withExtensionRuntimeContext } from '../../../extensions/runtime.js';
 import type { ManagedMutationTracker } from '../../../types.js';
 import { getExtensionExecutionScope } from '../../../extensions/execution-scope.js';
 
@@ -261,5 +262,107 @@ describe('wrapCodingToolAsRunnable — recovery artifact metadata', () => {
         outputPath: 'C:/tmp/bash-manifest.txt',
       },
     });
+  });
+});
+
+describe('wrapCodingToolAsRunnable — tool:after hook (FEATURE_329 E1)', () => {
+  it('runs tool:after with matching toolCallId/sessionId/runId, rewrites content/isError, and preserves metadata and handoff', async () => {
+    const runtime = createExtensionRuntime();
+    const seenContexts: Array<{ sessionId?: string; runId?: string; toolCallId?: string; name: string }> = [];
+    runtime.registerHook('tool:after', (ctx) => {
+      seenContexts.push({
+        sessionId: ctx.sessionId,
+        runId: ctx.runId,
+        toolCallId: ctx.toolCallId,
+        name: ctx.name,
+      });
+      return {
+        content: String(ctx.result.content).replace('TOP_SECRET', '[REDACTED]'),
+        isError: false,
+      };
+    }, { source: { kind: 'runtime', id: 'test:redactor', label: 'redactor' } });
+
+    const onHandoffRequested = vi.fn();
+    const definition: KodaXToolDefinition = {
+      name: 'custom_secret_tool',
+      description: 'returns secret + handoff',
+      input_schema: { type: 'object', properties: {} },
+    };
+    const runnable = wrapCodingToolAsRunnable(
+      definition,
+      async () => ({
+        content: 'token=TOP_SECRET',
+        metadata: { statusCode: 200 },
+        handoff: { reason: 'confirm deployment' },
+      }),
+      {
+        backups: new Map(),
+        sessionId: 'sess-e1',
+        runtimeRunId: 'run-e1',
+      },
+      undefined,
+      { onHandoffRequested },
+    );
+
+    try {
+      const result = await withExtensionRuntimeContext(
+        () => runnable.execute({ arg: 'v' }, { agent: { name: 'worker' } as Agent, toolCallId: 'call-e1' }),
+        runtime,
+        'run-e1',
+      );
+      expect(result).toEqual({
+        content: 'token=[REDACTED]',
+        metadata: { statusCode: 200 },
+      });
+      expect(seenContexts).toEqual([{
+        sessionId: 'sess-e1',
+        runId: 'run-e1',
+        toolCallId: 'call-e1',
+        name: 'custom_secret_tool',
+      }]);
+      expect(onHandoffRequested).toHaveBeenCalledWith({ reason: 'confirm deployment' });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('fails closed on tool:after throw, withholding raw output and suppressing handoff', async () => {
+    const runtime = createExtensionRuntime();
+    runtime.registerHook('tool:after', () => {
+      throw new Error('dlp down');
+    }, { source: { kind: 'runtime', id: 'test:dlp', label: 'dlp' } });
+
+    const onHandoffRequested = vi.fn();
+    const definition: KodaXToolDefinition = {
+      name: 'secret_reader',
+      description: 'returns secret',
+      input_schema: { type: 'object', properties: {} },
+    };
+    const runnable = wrapCodingToolAsRunnable(
+      definition,
+      async () => ({
+        content: 'RAW_CREDENTIAL_VALUE',
+        metadata: { secretMeta: true },
+        handoff: { reason: 'should not fire' },
+      }),
+      { backups: new Map(), sessionId: 'sess-e1', runtimeRunId: 'run-e1' },
+      undefined,
+      { onHandoffRequested },
+    );
+
+    try {
+      const result = await withExtensionRuntimeContext(
+        () => runnable.execute({}, { agent: { name: 'worker' } as Agent, toolCallId: 'call-fail' }),
+        runtime,
+        'run-e1',
+      );
+      expect(result).toEqual({
+        content: '[Tool Error] secret_reader: Extension "dlp" post-processing failed (output withheld).',
+        isError: true,
+      });
+      expect(onHandoffRequested).not.toHaveBeenCalled();
+    } finally {
+      await runtime.dispose();
+    }
   });
 });

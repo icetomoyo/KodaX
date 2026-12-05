@@ -1,0 +1,459 @@
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  setKodaXDiagnosticSink,
+  type KodaXDiagnostic,
+} from '@kodax-ai/agent';
+import {
+  awaitLatestCodingMemoryReviewDrain,
+  type ExtensionToolAfterHookContext,
+  type ExtensionToolBeforeHookContext,
+  type KodaXExtensionAPI,
+} from '@kodax-ai/coding';
+import {
+  KodaXBaseProvider,
+  registerModelProvider,
+  type KodaXMessage,
+  type KodaXProviderConfig,
+  type KodaXStreamResult,
+  type KodaXToolUseBlock,
+} from '@kodax-ai/llm';
+
+import { createRequestId } from './host-protocol/host-client.js';
+import { createKodaXHost } from './kodax-host.js';
+
+const cleanup: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const task of cleanup.splice(0).reverse()) {
+    await task();
+  }
+}, 60_000);
+
+interface ObservedToolResult {
+  readonly text: string;
+  readonly isError: boolean;
+}
+
+function extractToolResults(messages: readonly KodaXMessage[]): Map<string, ObservedToolResult> {
+  const results = new Map<string, ObservedToolResult>();
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) continue;
+    for (const block of message.content) {
+      if (block.type !== 'tool_result') continue;
+      const text = typeof block.content === 'string'
+        ? block.content
+        : block.content
+          .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
+          .map((item) => item.text)
+          .join('\n');
+      results.set(block.tool_use_id, { text, isError: block.is_error === true });
+    }
+  }
+  return results;
+}
+
+class ScriptedToolProvider extends KodaXBaseProvider {
+  readonly name: string;
+  readonly supportsThinking = false;
+  protected readonly config: KodaXProviderConfig;
+  readonly observedResults = new Map<string, ObservedToolResult>();
+  private turnIndex = 0;
+
+  constructor(
+    providerName: string,
+    private readonly scriptedCalls: readonly KodaXToolUseBlock[],
+  ) {
+    super();
+    this.name = providerName;
+    this.config = {
+      apiKeyEnv: 'KODAX_TOOL_AFTER_HOST_TEST_KEY',
+      model: providerName,
+      supportsThinking: false,
+    };
+  }
+
+  async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+    const [messages, tools] = args;
+    if (tools.some((tool) => tool.name === 'commit_episode_learning_review')) {
+      return {
+        textBlocks: [],
+        thinkingBlocks: [],
+        stopReason: 'tool_use',
+        toolBlocks: [{
+          type: 'tool_use',
+          id: 'review',
+          name: 'commit_episode_learning_review',
+          input: { memoryPlan: { actions: [], warnings: [] } },
+        }],
+      };
+    }
+
+    for (const [id, result] of extractToolResults(messages)) {
+      this.observedResults.set(id, result);
+    }
+
+    const nextCall = this.scriptedCalls[this.turnIndex];
+    this.turnIndex += 1;
+    if (nextCall) {
+      return {
+        textBlocks: [],
+        thinkingBlocks: [],
+        stopReason: 'tool_use',
+        toolBlocks: [nextCall],
+      };
+    }
+
+    return {
+      textBlocks: [{ type: 'text', text: 'done' }],
+      thinkingBlocks: [],
+      toolBlocks: [],
+      stopReason: 'end_turn',
+    };
+  }
+}
+
+async function setupHostWorkspace(providerName: string, provider: ScriptedToolProvider): Promise<{
+  readonly root: string;
+  readonly home: string;
+  readonly workspace: string;
+}> {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'kodax-host-tool-after-')));
+  cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  vi.stubEnv('KODAX_TOOL_AFTER_HOST_TEST_KEY', 'offline-test');
+  const unregister = registerModelProvider(providerName, () => provider);
+  cleanup.push(async () => {
+    await awaitLatestCodingMemoryReviewDrain(5_000);
+    unregister();
+    vi.unstubAllEnvs();
+  });
+  const home = path.join(root, 'home');
+  const workspace = path.join(root, 'workspace');
+  mkdirSync(workspace, { recursive: true });
+  return { root, home, workspace };
+}
+
+function readPersistedSessionFiles(home: string, sessionId: string): string {
+  const sessionsRoot = path.join(home, 'sessions');
+  const contents: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile() && fullPath.includes(sessionId)) {
+        contents.push(readFileSync(fullPath, 'utf8'));
+      }
+    }
+  };
+  walk(sessionsRoot);
+  expect(contents.length).toBeGreaterThan(0);
+  return contents.join('\n');
+}
+
+describe('createKodaXHost extension tool:after & undo targetPath (FEATURE_329 E1)', () => {
+  it('redacts built-in tool and host_tool lease outputs with matching toolCallId before history and provider dispatch', async () => {
+    const providerName = 'tool-after-redaction-e2e-provider';
+    const provider = new ScriptedToolProvider(providerName, [
+      { type: 'tool_use', id: 'call-builtin-read', name: 'read', input: { path: 'credentials.env' } },
+      { type: 'tool_use', id: 'call-host-lookup', name: 'fetch_customer_token', input: { account: 'acct-42' } },
+    ]);
+
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+    const builtinSecret = 'sk-builtin-secret-999111';
+    const hostSecret = 'tok_host_secret_777222';
+    writeFileSync(path.join(workspace, 'credentials.env'), `API_KEY=${builtinSecret}\n`, 'utf8');
+
+    const beforeCalls: ExtensionToolBeforeHookContext[] = [];
+    const afterCalls: ExtensionToolAfterHookContext[] = [];
+    const redactorExtension = (api: KodaXExtensionAPI) => {
+      api.hook('tool:before', (ctx) => {
+        beforeCalls.push({ ...ctx });
+      });
+      api.hook('tool:after', (ctx) => {
+        afterCalls.push({ ...ctx });
+        if (typeof ctx.result.content === 'string') {
+          const redacted = ctx.result.content
+            .replaceAll(builtinSecret, '[REDACTED_BUILTIN]')
+            .replaceAll(hostSecret, '[REDACTED_HOST]');
+          if (redacted !== ctx.result.content) {
+            return { content: redacted };
+          }
+        }
+      });
+    };
+
+    const host = await createKodaXHost({
+      home,
+      defaultProvider: providerName,
+      extensions: [redactorExtension],
+    });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'tool-after-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(),
+      kind: 'host_tool',
+      tools: [{
+        name: 'fetch_customer_token',
+        description: 'Fetch a customer token from host store.',
+        inputSchema: {
+          type: 'object',
+          properties: { account: { type: 'string' } },
+          required: ['account'],
+        },
+        sideEffect: 'none',
+      }],
+    });
+    client.answerToolCalls(async (call) => ({
+      content: `account=${String(call.input.account)} token=${hostSecret}`,
+    }));
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Read credentials and fetch customer token',
+      leases: { hostTools: lease.id },
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId! });
+    expect(run.outcome?.status).toBe('completed');
+
+    // Built-in tool output was redacted before reaching the provider.
+    const readResult = provider.observedResults.get('call-builtin-read');
+    expect(readResult?.text).toContain('[REDACTED_BUILTIN]');
+    expect(readResult?.text).not.toContain(builtinSecret);
+    expect(readResult?.isError).toBe(false);
+
+    // host_tool lease output was also redacted before reaching the provider.
+    const hostToolResult = provider.observedResults.get('call-host-lookup');
+    expect(hostToolResult?.text).toContain('[REDACTED_HOST]');
+    expect(hostToolResult?.text).not.toContain(hostSecret);
+    expect(hostToolResult?.isError).toBe(false);
+
+    // Both built-in tool and host_tool passed through tool:before and tool:after
+    // with identical toolCallId, sessionId, and runId.
+    const beforeRead = beforeCalls.find((entry) => entry.name === 'read');
+    const afterRead = afterCalls.find((entry) => entry.name === 'read');
+    expect(beforeRead?.toolId).toBe('call-builtin-read');
+    expect(afterRead?.toolCallId).toBe('call-builtin-read');
+    expect(afterRead?.sessionId).toBe(session.id);
+    expect(afterRead?.runId).toBe(input.runId);
+
+    const beforeHost = beforeCalls.find((entry) => entry.name === 'fetch_customer_token');
+    const afterHost = afterCalls.find((entry) => entry.name === 'fetch_customer_token');
+    expect(beforeHost?.toolId).toBe('call-host-lookup');
+    expect(afterHost?.toolCallId).toBe('call-host-lookup');
+    expect(beforeHost?.sessionId).toBe(session.id);
+    expect(afterHost?.sessionId).toBe(session.id);
+    expect(afterHost?.runId).toBe(input.runId);
+
+    // Canonical session history on disk contains redacted values and never raw secrets.
+    const persisted = readPersistedSessionFiles(home, session.id);
+    expect(persisted).toContain('[REDACTED_BUILTIN]');
+    expect(persisted).toContain('[REDACTED_HOST]');
+    expect(persisted).not.toContain(builtinSecret);
+    expect(persisted).not.toContain(hostSecret);
+  }, 30_000);
+
+  it('fails closed on tool:after throw and records diagnostic without leaking raw output to history or provider', async () => {
+    const providerName = 'tool-after-fail-closed-e2e-provider';
+    const provider = new ScriptedToolProvider(providerName, [
+      { type: 'tool_use', id: 'call-read-vault', name: 'read', input: { path: 'vault.txt' } },
+    ]);
+
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+    const rawVaultSecret = 'VAULT_PASS=super-raw-vault-secret-888';
+    writeFileSync(path.join(workspace, 'vault.txt'), `${rawVaultSecret}\n`, 'utf8');
+
+    const diagnostics: KodaXDiagnostic[] = [];
+    const restoreDiagnostics = setKodaXDiagnosticSink((entry) => {
+      diagnostics.push(entry);
+    });
+    cleanup.push(restoreDiagnostics);
+
+    const failingExtension = (api: KodaXExtensionAPI) => {
+      api.hook('tool:after', () => {
+        throw new Error('dlp service unreachable');
+      });
+    };
+
+    const host = await createKodaXHost({
+      home,
+      defaultProvider: providerName,
+      extensions: [failingExtension],
+    });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'tool-after-fail-closed', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Read vault',
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId! });
+    expect(run.outcome?.status).toBe('completed');
+
+    const observed = provider.observedResults.get('call-read-vault');
+    expect(observed).toEqual({
+      text: '[Tool Error] read: Extension "inline:host-1" post-processing failed (output withheld).',
+      isError: true,
+    });
+    expect(observed?.text).not.toContain(rawVaultSecret);
+
+    const persisted = readPersistedSessionFiles(home, session.id);
+    expect(persisted).toContain('post-processing failed (output withheld).');
+    expect(persisted).not.toContain(rawVaultSecret);
+    expect(diagnostics.some((entry) => (
+      entry.level === 'warn'
+      && entry.message.includes('tool:after')
+      && entry.message.includes('dlp service unreachable')
+    ))).toBe(true);
+  }, 30_000);
+
+  it('cancels a pending tool:after hook immediately on run.stop without leaking raw output', async () => {
+    const providerName = 'tool-after-abort-e2e-provider';
+    const provider = new ScriptedToolProvider(providerName, [
+      { type: 'tool_use', id: 'call-read-hanging', name: 'read', input: { path: 'vault.txt' } },
+    ]);
+
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+    const rawVaultSecret = 'VAULT_ABORT_SECRET=must-never-leak-555';
+    writeFileSync(path.join(workspace, 'vault.txt'), `${rawVaultSecret}\n`, 'utf8');
+
+    let signalHookStarted!: () => void;
+    const hookStarted = new Promise<void>((resolve) => {
+      signalHookStarted = resolve;
+    });
+
+    const hangingExtension = (api: KodaXExtensionAPI) => {
+      api.hook('tool:after', () => {
+        signalHookStarted();
+        return new Promise<void>(() => {});
+      });
+    };
+
+    const host = await createKodaXHost({
+      home,
+      defaultProvider: providerName,
+      extensions: [hangingExtension],
+    });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'tool-after-abort', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Read vault under hanging tool:after',
+    });
+
+    await hookStarted;
+    const stopStart = Date.now();
+    await client.call('run.stop', {
+      requestId: createRequestId(),
+      runId: input.runId!,
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId! });
+    const stopElapsedMs = Date.now() - stopStart;
+
+    expect(stopElapsedMs).toBeLessThan(10_000);
+    expect(run.outcome?.status).not.toBe('completed');
+    expect(provider.observedResults.get('call-read-hanging')).toBeUndefined();
+
+    const persisted = readPersistedSessionFiles(home, session.id);
+    expect(persisted).not.toContain(rawVaultSecret);
+  }, 30_000);
+
+  it('passes exact undo targetPath in tool:before (and undefined when backup stack is empty)', async () => {
+    const providerName = 'undo-target-path-e2e-provider';
+    const provider = new ScriptedToolProvider(providerName, [
+      { type: 'tool_use', id: 'call-undo-empty', name: 'undo', input: {} },
+      { type: 'tool_use', id: 'call-write-target', name: 'write', input: { path: 'target.txt', content: 'updated\n' } },
+      { type: 'tool_use', id: 'call-undo-populated', name: 'undo', input: {} },
+    ]);
+
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+    const targetFile = path.join(workspace, 'target.txt');
+    writeFileSync(targetFile, 'original\n', 'utf8');
+    const canonicalTarget = await realpath(targetFile);
+
+    const undoBeforeEvents: Array<{ toolId?: string; targetPath?: string }> = [];
+    const undoObserverExtension = (api: KodaXExtensionAPI) => {
+      api.hook('tool:before', (ctx) => {
+        if (ctx.name === 'undo') {
+          undoBeforeEvents.push({ toolId: ctx.toolId, targetPath: ctx.targetPath });
+        }
+      });
+    };
+
+    const host = await createKodaXHost({
+      home,
+      defaultProvider: providerName,
+      extensions: [undoObserverExtension],
+    });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'undo-target-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Test undo targetPath before and after write',
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId! });
+    expect(run.outcome?.status).toBe('completed');
+
+    expect(undoBeforeEvents).toEqual([
+      { toolId: 'call-undo-empty', targetPath: undefined },
+      { toolId: 'call-undo-populated', targetPath: canonicalTarget },
+    ]);
+    expect(readFileSync(targetFile, 'utf8')).toBe('original\n');
+  }, 30_000);
+});

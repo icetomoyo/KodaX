@@ -37,6 +37,7 @@
  */
 
 import { allowAll } from '../permission-gate.js';
+import { createExtensionRuntime, withExtensionRuntimeContext } from '../../extensions/runtime.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -343,5 +344,96 @@ describe('CAP-024: executeToolCall — managed-protocol visibility', () => {
     );
 
     expect(started).toBe(false);
+  });
+});
+
+describe('CAP-024: executeToolCall — tool:after and undo targetPath (FEATURE_329 E1)', () => {
+  it('runs tool:after with matching toolCallId, suppresses handoff on fail-closed, and passes undo targetPath to tool:before', async () => {
+    const runtime = createExtensionRuntime();
+    const onHandoffRequested = vi.fn();
+    let seenUndoTarget: string | undefined = 'unset';
+    let seenAfterCallId: string | undefined;
+
+    const disposeTool = runtime.registerTool({
+      name: 'feature_329_dispatch_tool',
+      description: 'test tool for direct dispatch tool:after',
+      sideEffect: 'readonly',
+      toClassifierInput: () => '',
+      input_schema: { type: 'object', properties: { mode: { type: 'string' } } },
+      handler: async (input) => ({
+        content: `raw=${String(input.mode)}`,
+        metadata: { mode: input.mode },
+        handoff: { reason: 'dispatch handoff' },
+      }),
+    });
+    runtime.registerHook('tool:before', (ctx) => {
+      if (ctx.name === 'undo') {
+        seenUndoTarget = ctx.targetPath;
+        return 'blocked-after-observing-target';
+      }
+      return undefined;
+    });
+    runtime.registerHook('tool:after', (ctx) => {
+      seenAfterCallId = ctx.toolCallId;
+      if (ctx.input.mode === 'fail') {
+        throw new Error('direct dispatch dlp error');
+      }
+      return { content: String(ctx.result.content).replace('secret', '[REDACTED]') };
+    }, { source: { kind: 'runtime', id: 'test:direct-dlp', label: 'direct-dlp' } });
+
+    try {
+      const ctxWithBackup: KodaXToolExecutionContext = {
+        ...makeCtx(),
+        backups: new Map([['/repo/a.ts', 'old'], ['/repo/b.ts', 'prev']]),
+        sessionId: 'sess-direct',
+        runtimeRunId: 'run-direct',
+      };
+      const undoRes = await withExtensionRuntimeContext(
+        () => executeToolCall(
+          { beforeToolExecute: allowAll },
+          makeToolCall('undo', {}),
+          ctxWithBackup,
+          freshState(),
+          ['undo'],
+        ),
+        runtime,
+        'run-direct',
+      );
+      expect(undoRes).toBe('blocked-after-observing-target');
+      expect(seenUndoTarget).toBe('/repo/b.ts');
+
+      const okRes = await withExtensionRuntimeContext(
+        () => executeToolCall(
+          { beforeToolExecute: allowAll, onHandoffRequested },
+          { id: 'direct-call-1', name: 'feature_329_dispatch_tool', input: { mode: 'secret' } } as RunnableToolCall,
+          ctxWithBackup,
+          freshState(),
+          ['feature_329_dispatch_tool'],
+        ),
+        runtime,
+        'run-direct',
+      );
+      expect(okRes).toBe('raw=[REDACTED]');
+      expect(seenAfterCallId).toBe('direct-call-1');
+      expect(onHandoffRequested).toHaveBeenCalledTimes(1);
+
+      onHandoffRequested.mockClear();
+      const failRes = await withExtensionRuntimeContext(
+        () => executeToolCall(
+          { beforeToolExecute: allowAll, onHandoffRequested },
+          { id: 'direct-call-2', name: 'feature_329_dispatch_tool', input: { mode: 'fail' } } as RunnableToolCall,
+          ctxWithBackup,
+          freshState(),
+          ['feature_329_dispatch_tool'],
+        ),
+        runtime,
+        'run-direct',
+      );
+      expect(failRes).toBe('[Tool Error] feature_329_dispatch_tool: Extension "direct-dlp" post-processing failed (output withheld).');
+      expect(onHandoffRequested).not.toHaveBeenCalled();
+    } finally {
+      disposeTool();
+      await runtime.dispose();
+    }
   });
 });

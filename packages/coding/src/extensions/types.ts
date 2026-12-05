@@ -12,6 +12,8 @@ import type {
   KodaXHandoffRequest,
   LocalToolDefinition,
   RegisteredToolDefinition,
+  StructuredToolResult,
+  ToolResult,
 } from '../tools/types.js';
 import type { AgentContent } from '../construction/types.js';
 import type { ExtensionExecutionScope } from './execution-contract.js';
@@ -198,6 +200,32 @@ export interface ExtensionToolBeforeHookContext {
   gitRoot?: string;
   /** The Session the user started, also for calls made by its child Agents. */
   sessionId?: string;
+  /** Resolved target file path when not present in input (e.g. `undo` top of backup stack). */
+  readonly targetPath?: string;
+}
+
+/**
+ * Context passed to the fail-closed `tool:after` post-processing hook (`FEATURE_329`).
+ * Runs after the tool handler returns (both built-in tools and `host_tool` leases)
+ * and strictly before canonical history persistence or provider dispatch.
+ */
+export interface ExtensionToolAfterHookContext {
+  readonly sessionId?: string;
+  readonly runId?: string;
+  readonly toolCallId?: string;
+  readonly name: string;
+  readonly input: Record<string, unknown>;
+  readonly result: StructuredToolResult;
+}
+
+/**
+ * Optional rewrite returned by a `tool:after` handler (`FEATURE_329`).
+ * Only `content` and `isError` may be rewritten; `metadata` and `handoff`
+ * from the original tool result are always preserved intact.
+ */
+export interface ExtensionToolAfterResult {
+  readonly content?: ToolResult;
+  readonly isError?: boolean;
 }
 
 /**
@@ -415,6 +443,17 @@ export interface ExtensionHookMap {
     | false
     | ExtensionToolBeforeAsk
     | ExtensionToolBeforeHandoff;
+  /**
+   * Fail-closed post-processing hook invoked after a tool handler returns
+   * (covering both built-in tools and `host_tool` leases) and strictly before
+   * committing to canonical history or sending to the model.
+   * Handlers chain serially in registration order; only `content` and `isError`
+   * may be rewritten. Throwing, rejecting, timing out (30s), or aborting fails
+   * closed and withholds raw output.
+   */
+  'tool:after': (
+    context: ExtensionToolAfterHookContext,
+  ) => Promise<ExtensionToolAfterResult | void> | ExtensionToolAfterResult | void;
   /**
    * Fail-closed read-path guard invoked by `glob`, `grep`, and `read`.
    * Return nothing to allow, or `false` / a non-empty reason string to deny.

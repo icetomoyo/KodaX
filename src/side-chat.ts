@@ -82,13 +82,17 @@ export function sideToolRuntime(send: (id: string, text: string, wake: boolean) 
     async getCapabilityPromptContext() { return undefined; },
     async readCapability() { throw new Error('No side chat resource provider.'); },
   };
-  const hooks = policy as Partial<Pick<KodaXExtensionRuntime, 'emit' | 'runHook' | 'runPathReadHook' | 'hasPathReadHandlers'>> | undefined;
+  const hooks = policy as Partial<Pick<
+    KodaXExtensionRuntime,
+    'emit' | 'runHook' | 'runPathReadHook' | 'hasPathReadHandlers' | 'runToolAfterHook'
+  >> | undefined;
   return hooks?.emit && hooks.runHook
     ? Object.assign(runtime, {
         emit: hooks.emit.bind(policy),
         runHook: hooks.runHook.bind(policy),
         ...(hooks.runPathReadHook ? { runPathReadHook: hooks.runPathReadHook.bind(policy) } : {}),
         ...(hooks.hasPathReadHandlers ? { hasPathReadHandlers: hooks.hasPathReadHandlers.bind(policy) } : {}),
+        ...(hooks.runToolAfterHook ? { runToolAfterHook: hooks.runToolAfterHook.bind(policy) } : {}),
       })
     : runtime;
 }

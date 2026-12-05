@@ -69,7 +69,7 @@ import {
 } from './role-prompts.js';
 import { getAmaRoleEffectiveExclude } from './role-exclude.js';
 import { wrapCodingToolAsRunnable } from './tool-wrappers.js';
-import { getToolExecutionOverride } from '../../../agent-runtime/permission-gate.js';
+import { getToolExecutionOverride, resolveUndoTargetPath } from '../../../agent-runtime/permission-gate.js';
 import { NULL_OBSERVER } from './observer-bridge.js';
 import type { AmaRole, ObserverBridge, RunnerChainPromptContext } from './types.js';
 import type { ExtensionRuntimeContract } from '../../../extensions/runtime-contract.js';
@@ -273,6 +273,7 @@ function buildManagedToolCallBridge(
         ctx.gitRoot,
         ctx.toolResultRecovery,
         ctx.contextIdentitySessionId ?? ctx.sessionId,
+        parsed.name === 'undo' ? resolveUndoTargetPath(ctx.backups) : undefined,
       );
       throwIfManagedToolAborted(runnerCtx.abortSignal);
       if (permissionOverride !== undefined) {
@@ -283,11 +284,10 @@ function buildManagedToolCallBridge(
         };
       }
 
-      const { toolExecution, createToolEventMeta, createContextForToolCall, bindBridgeTarget } = await import('../../../agent-runtime/tool-dispatch.js');
+      const { toolExecution, createToolEventMeta, bindBridgeTarget } = await import('../../../agent-runtime/tool-dispatch.js');
       bindBridgeTarget(targetCall, runnerCtx.toolCall ?? { id: runnerCtx.toolCallId ?? targetToolId });
       const targetMeta = createToolEventMeta(events ?? {}, targetToolId, toolExecution(targetCall).id);
       const liveCtx = { ...ctx, discoveryToolNames: [...active.keys()] };
-      const targetCtx = createContextForToolCall(events ?? {}, targetCall, liveCtx);
       events?.onToolExecutionStart?.({ id: targetToolId, name: parsed.name }, targetMeta);
       try {
         const overrideRunnable = overrides.get(parsed.name);
@@ -332,12 +332,19 @@ function buildManagedToolCallBridge(
 
         const runScopedTarget = lookupRunScopedTool(ctx.extensionRuntime, parsed.name);
         if (runScopedTarget !== undefined) {
-          // This branch dispatches directly, without the native coding wrapper.
-          if (budget) incrementManagedBudgetUsage(budget, 1);
-          const content = await executeRunScopedTool(targetCtx, runScopedTarget, parsed.input);
+          const runnable = wrapCodingToolAsRunnable(
+            toModelToolDefinition(runScopedTarget),
+            (targetInput, execCtx) => executeRunScopedTool(execCtx, runScopedTarget, targetInput),
+            liveCtx,
+            budget,
+            events,
+          );
+          const targetResult = await runnable.execute(parsed.input, targetRunnerCtx);
+          const content = targetResult.content;
           return {
             content,
-            isError: isToolResultErrorContent(content),
+            isError: targetResult.isError === true || isToolResultErrorContent(content),
+            metadata: targetResult.metadata,
           };
         }
 

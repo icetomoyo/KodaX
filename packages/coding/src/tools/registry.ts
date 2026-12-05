@@ -13,6 +13,7 @@ import {
   isStructuredToolResult,
   type LocalToolDefinition,
   type RegisteredToolDefinition,
+  type StructuredToolResult,
   type ToolSideEffect,
   type ToolDefinitionSource,
   type ToolHandler,
@@ -554,24 +555,42 @@ export async function executeTool(
   input: Record<string, unknown>,
   ctx: KodaXToolExecutionContext,
 ): Promise<ToolResult> {
-  return withManagedChildProcessConfigHome(ctx.configHome, () => executeScopedTool(name, input, ctx));
+  const result = await executeToolStructured(name, input, ctx);
+  if (result.handoff) {
+    ctx.onHandoffRequested?.(result.handoff);
+  }
+  return result.content;
 }
 
-async function executeScopedTool(
+export async function executeToolStructured(
   name: string,
   input: Record<string, unknown>,
   ctx: KodaXToolExecutionContext,
-): Promise<ToolResult> {
+): Promise<StructuredToolResult> {
+  return withManagedChildProcessConfigHome(ctx.configHome, () => executeScopedToolStructured(name, input, ctx));
+}
+
+async function executeScopedToolStructured(
+  name: string,
+  input: Record<string, unknown>,
+  ctx: KodaXToolExecutionContext,
+): Promise<StructuredToolResult> {
   const definition = getRegisteredToolDefinition(name);
   if (!definition) {
-    return `[Tool Error] Unknown tool: ${name}. Available tools: ${listTools().join(', ')}`;
+    return {
+      content: `[Tool Error] Unknown tool: ${name}. Available tools: ${listTools().join(', ')}`,
+      isError: true,
+    };
   }
 
   const missing = definition.requiredParams.filter(
     (param) => input[param] === undefined || input[param] === null,
   );
   if (missing.length > 0) {
-    return `[Tool Error] ${name}: Missing required parameter(s): ${missing.join(', ')}`;
+    return {
+      content: `[Tool Error] ${name}: Missing required parameter(s): ${missing.join(', ')}`,
+      isError: true,
+    };
   }
 
   try {
@@ -590,27 +609,33 @@ async function executeScopedTool(
     }
     if (isStructuredToolResult(rawOutput)) {
       const admitted = await admitSlottedToolResultImages(rawOutput.content, ctx);
-      if (rawOutput.handoff) {
-        ctx.onHandoffRequested?.(rawOutput.handoff);
-      }
-      return admitted;
+      return {
+        content: admitted,
+        ...(rawOutput.isError !== undefined ? { isError: rawOutput.isError } : {}),
+        ...(rawOutput.metadata !== undefined ? { metadata: rawOutput.metadata } : {}),
+        ...(rawOutput.handoff !== undefined ? { handoff: rawOutput.handoff } : {}),
+      };
     }
-    return await admitSlottedToolResultImages(rawOutput, ctx);
+    const admitted = await admitSlottedToolResultImages(rawOutput, ctx);
+    return { content: admitted };
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'text_mutation_policy_denied') {
-      return `[Blocked] ${JSON.stringify({ ...error, message: error.message, retryable: false })}`;
+      return {
+        content: `[Blocked] ${JSON.stringify({ ...error, message: error.message, retryable: false })}`,
+        isError: true,
+      };
     }
     const errorMsg = error instanceof Error ? error.message : String(error);
     if (errorMsg.includes('ENOENT')) {
-      return `[Tool Error] ${name}: File or directory not found`;
+      return { content: `[Tool Error] ${name}: File or directory not found`, isError: true };
     }
     if (errorMsg.includes('EACCES') || errorMsg.includes('EPERM')) {
-      return `[Tool Error] ${name}: Permission denied`;
+      return { content: `[Tool Error] ${name}: Permission denied`, isError: true };
     }
     if (errorMsg.includes('ENOSPC')) {
-      return `[Tool Error] ${name}: No space left on device`;
+      return { content: `[Tool Error] ${name}: No space left on device`, isError: true };
     }
-    return `[Tool Error] ${name}: ${errorMsg}`;
+    return { content: `[Tool Error] ${name}: ${errorMsg}`, isError: true };
   }
 }
 

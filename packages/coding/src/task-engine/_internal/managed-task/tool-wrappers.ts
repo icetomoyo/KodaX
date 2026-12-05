@@ -3,7 +3,13 @@
 import type { ProposedFileChange } from '../../../tools/file-change.js';
 import type { KodaXToolDefinition } from '@kodax-ai/llm';
 import { admitSlottedToolResultImages } from '../../../tools/registry.js';
-import { isStructuredToolResult, type ToolHandlerReturn } from '../../../tools/types.js';
+import {
+  isStructuredToolResult,
+  type KodaXHandoffRequest,
+  type StructuredToolResult,
+  type ToolHandlerReturn,
+} from '../../../tools/types.js';
+import { runActiveToolAfterHook } from '../../../extensions/runtime.js';
 import type {
   RunnableTool,
   RunnerToolContext,
@@ -211,24 +217,24 @@ export function wrapCodingToolAsRunnable(
       if (baseCtx.invokeCheckedTool) {
         ctxForCall.invokeCheckedTool = (name, parameters) => baseCtx.invokeCheckedTool!(name, parameters, runnerCtx);
       }
+      let structuredMeta: Readonly<Record<string, unknown>> | undefined;
+      let structuredIsError: boolean | undefined;
+      let structuredHandoff: KodaXHandoffRequest | undefined;
+      let content: RunnerToolResult['content'];
+      let handlerThrew = false;
       try {
         // Mirrors the direct engine's dispatch: a failed read-only tool may
         // name a same-named MCP tool (CAP-025).
-        let structuredMeta: Readonly<Record<string, unknown>> | undefined;
-        let structuredIsError: boolean | undefined;
         const execute = async (): Promise<RunnerToolResult['content']> => {
           const raw = await handler(input, ctxForCall);
           if (isStructuredToolResult(raw)) {
             structuredMeta = raw.metadata;
             structuredIsError = raw.isError;
-            const unwrapped = await admitSlottedToolResultImages(
+            structuredHandoff = raw.handoff;
+            return admitSlottedToolResultImages(
               await withMcpFallbackHint(definition.name, ctxForCall, raw.content),
               ctxForCall,
             );
-            if (raw.handoff) {
-              (events?.onHandoffRequested ?? ctxForCall.onHandoffRequested)?.(raw.handoff);
-            }
-            return unwrapped;
           }
           return admitSlottedToolResultImages(
             await withMcpFallbackHint(definition.name, ctxForCall, raw),
@@ -236,29 +242,61 @@ export function wrapCodingToolAsRunnable(
           );
         };
         // Lazy import avoids the registry -> construction -> AMA module cycle.
-        const content = ctxForCall.invokeCheckedTool && toolCallId
+        content = ctxForCall.invokeCheckedTool && toolCallId
           ? await (await import('../../../agent-runtime/tool-dispatch.js')).executeInExtensionScope(
             call, ctxForCall, runnerCtx?.abortSignal,
             events ?? {}, execute)
           : await execute();
-        recordWrittenFile(baseCtx.writtenFiles, { name: definition.name, input }, content, resolveExecutionCwd(ctxForCall));
-        const mergedMetadata = structuredMeta || outputPath || fileChange
-          ? {
-              ...(structuredMeta ?? {}),
-              ...(outputPath ? { truncated: true, capacityFallback: true, outputPath } : {}),
-              ...(fileChange ? { fileChange } : {}),
-            }
-          : undefined;
-        const isError = structuredIsError ?? isToolResultErrorContent(content);
-        return {
-          content,
-          ...(isError ? { isError: true } : {}),
-          ...(mergedMetadata ? { metadata: mergedMetadata } : {}),
-        };
       } catch (err) {
+        handlerThrew = true;
         const message = err instanceof Error ? err.message : String(err);
-        return { content: `[Tool Error] ${definition.name}: ${message}`, isError: true };
+        content = `[Tool Error] ${definition.name}: ${message}`;
+        structuredIsError = true;
       }
+
+      const mergedMetadata = !handlerThrew && (structuredMeta || outputPath || fileChange)
+        ? {
+            ...(structuredMeta ?? {}),
+            ...(outputPath ? { truncated: true, capacityFallback: true, outputPath } : {}),
+            ...(fileChange ? { fileChange } : {}),
+          }
+        : undefined;
+      const initialResult: StructuredToolResult = {
+        content,
+        isError: structuredIsError ?? isToolResultErrorContent(content),
+        ...(mergedMetadata ? { metadata: mergedMetadata } : {}),
+        ...(structuredHandoff ? { handoff: structuredHandoff } : {}),
+      };
+      const sessionId = baseCtx.contextIdentitySessionId ?? baseCtx.sessionId;
+      const effectiveToolCallId = toolCallId ?? call.id;
+      const afterOutcome = await runActiveToolAfterHook(
+        {
+          ...(sessionId !== undefined ? { sessionId } : {}),
+          ...(baseCtx.runtimeRunId !== undefined ? { runId: baseCtx.runtimeRunId } : {}),
+          ...(effectiveToolCallId !== undefined ? { toolCallId: effectiveToolCallId } : {}),
+          name: definition.name,
+          input,
+          result: initialResult,
+        },
+        runnerCtx?.abortSignal ?? baseCtx.abortSignal,
+      );
+      if (!afterOutcome.failedClosed && afterOutcome.result.handoff) {
+        (events?.onHandoffRequested ?? ctxForCall.onHandoffRequested)?.(afterOutcome.result.handoff);
+      }
+      if (!handlerThrew) {
+        recordWrittenFile(
+          baseCtx.writtenFiles,
+          { name: definition.name, input },
+          afterOutcome.result.content,
+          resolveExecutionCwd(ctxForCall),
+        );
+      }
+      const isError = afterOutcome.result.isError ?? isToolResultErrorContent(afterOutcome.result.content);
+      return {
+        content: afterOutcome.result.content,
+        ...(isError ? { isError: true } : {}),
+        ...(afterOutcome.result.metadata ? { metadata: afterOutcome.result.metadata } : {}),
+      };
     },
   };
 }

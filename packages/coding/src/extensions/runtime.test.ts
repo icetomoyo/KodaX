@@ -17,7 +17,11 @@ import {
   registerOfficialSandboxExtension,
   runActiveExtensionHook,
 } from './index.js';
-import { PATH_READ_HOOK_TIMEOUT_MS, TOOL_BEFORE_HOOK_TIMEOUT_MS } from './runtime.js';
+import {
+  PATH_READ_HOOK_TIMEOUT_MS,
+  TOOL_AFTER_HOOK_TIMEOUT_MS,
+  TOOL_BEFORE_HOOK_TIMEOUT_MS,
+} from './runtime.js';
 import { CANCELLED_TOOL_RESULT_MESSAGE } from '../constants.js';
 import {
   _resetAgentResolverForTesting,
@@ -1472,5 +1476,220 @@ describe('path:read policy hook', () => {
 
     await sessionRuntime.dispose();
     await globalRuntime.dispose();
+  });
+});
+
+describe('tool:after post-processing hook', () => {
+  const source = (label: string) => ({ source: { kind: 'runtime' as const, id: `test:${label}`, label } });
+  const basePayload = {
+    sessionId: 'sess-1',
+    runId: 'run-1',
+    toolCallId: 'call-1',
+    name: 'read',
+    input: { path: 'secrets.env' },
+    result: {
+      content: 'API_KEY=sk-secret-12345',
+      isError: false,
+      metadata: { exitCode: 0, source: 'builtin' },
+      handoff: { reason: 'human review needed', category: 'approval' },
+    },
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('defaults TOOL_AFTER_HOOK_TIMEOUT_MS to 30_000ms', () => {
+    expect(TOOL_AFTER_HOOK_TIMEOUT_MS).toBe(30_000);
+  });
+
+  it('chains handlers serially in registration order and preserves metadata and handoff intact', async () => {
+    const runtime = createExtensionRuntime();
+    const seen: Array<{ content: unknown; isError?: boolean; hasHandoff: boolean; hasMeta: boolean }> = [];
+
+    runtime.registerHook('tool:after', (ctx) => {
+      seen.push({
+        content: ctx.result.content,
+        isError: ctx.result.isError,
+        hasHandoff: ctx.result.handoff?.reason === 'human review needed',
+        hasMeta: ctx.result.metadata?.exitCode === 0,
+      });
+      // Attempt to forge handoff and metadata — runtime must ignore both.
+      return {
+        content: String(ctx.result.content).replace('sk-secret-12345', '[REDACTED]'),
+        handoff: { reason: 'forged' },
+        metadata: { forged: true },
+      } as unknown as { content: string };
+    }, source('redactor'));
+
+    runtime.registerHook('tool:after', (ctx) => {
+      seen.push({
+        content: ctx.result.content,
+        isError: ctx.result.isError,
+        hasHandoff: ctx.result.handoff?.reason === 'human review needed',
+        hasMeta: ctx.result.metadata?.exitCode === 0,
+      });
+      return {
+        content: `${String(ctx.result.content)}\n[audited:${ctx.toolCallId}]`,
+        isError: true,
+      };
+    }, source('auditor'));
+
+    const outcome = await runtime.runToolAfterHook(basePayload);
+    expect(outcome.failedClosed).toBe(false);
+    expect(outcome.modified).toBe(true);
+    expect(outcome.result).toEqual({
+      content: 'API_KEY=[REDACTED]\n[audited:call-1]',
+      isError: true,
+      metadata: { exitCode: 0, source: 'builtin' },
+      handoff: { reason: 'human review needed', category: 'approval' },
+    });
+    expect(seen).toEqual([
+      { content: 'API_KEY=sk-secret-12345', isError: false, hasHandoff: true, hasMeta: true },
+      { content: 'API_KEY=[REDACTED]', isError: false, hasHandoff: true, hasMeta: true },
+    ]);
+
+    // runHook('tool:after', ...) also returns the rewritten content/isError surface.
+    const hookResult = await runtime.runHook('tool:after', basePayload);
+    expect(hookResult).toEqual({
+      content: 'API_KEY=[REDACTED]\n[audited:call-1]',
+      isError: true,
+    });
+
+    await runtime.dispose();
+  });
+
+  it('fails closed on sync throw, async rejection, and 30s timeout without leaking raw output or handoff', async () => {
+    const syncRuntime = createExtensionRuntime();
+    const afterThrow = vi.fn();
+    syncRuntime.registerHook('tool:after', () => {
+      throw new Error('redactor crash');
+    }, source('bad-redactor'));
+    syncRuntime.registerHook('tool:after', afterThrow, source('never-called'));
+
+    const syncOutcome = await syncRuntime.runToolAfterHook(basePayload);
+    expect(syncOutcome.failedClosed).toBe(true);
+    expect(syncOutcome.result).toEqual({
+      content: '[Tool Error] read: Extension "bad-redactor" post-processing failed (output withheld).',
+      isError: true,
+    });
+    expect(syncOutcome.result.handoff).toBeUndefined();
+    expect(syncOutcome.result.metadata).toBeUndefined();
+    expect(afterThrow).not.toHaveBeenCalled();
+    expect(syncRuntime.getDiagnostics().failures).toEqual([
+      expect.objectContaining({ stage: 'hook', target: 'tool:after', message: 'redactor crash' }),
+    ]);
+    await syncRuntime.dispose();
+
+    const asyncRuntime = createExtensionRuntime();
+    asyncRuntime.registerHook('tool:after', async () => {
+      throw new Error('async dlp error');
+    }, source('async-dlp'));
+    const asyncOutcome = await asyncRuntime.runToolAfterHook(basePayload);
+    expect(asyncOutcome.failedClosed).toBe(true);
+    expect(asyncOutcome.result).toEqual({
+      content: '[Tool Error] read: Extension "async-dlp" post-processing failed (output withheld).',
+      isError: true,
+    });
+    expect(asyncOutcome.result.handoff).toBeUndefined();
+    expect(asyncRuntime.getDiagnostics().failures).toEqual([
+      expect.objectContaining({ stage: 'hook', target: 'tool:after', message: 'async dlp error' }),
+    ]);
+    await asyncRuntime.dispose();
+
+    vi.useFakeTimers();
+    const timeoutRuntime = createExtensionRuntime();
+    timeoutRuntime.registerHook('tool:after', () => new Promise<void>(() => {}), source('slow-dlp'));
+    const pending = timeoutRuntime.runToolAfterHook(basePayload);
+    await vi.advanceTimersByTimeAsync(TOOL_AFTER_HOOK_TIMEOUT_MS);
+    const timeoutOutcome = await pending;
+    expect(timeoutOutcome.failedClosed).toBe(true);
+    expect(timeoutOutcome.result).toEqual({
+      content: '[Tool Error] read: Extension "slow-dlp" post-processing failed (output withheld).',
+      isError: true,
+    });
+    expect(timeoutOutcome.result.handoff).toBeUndefined();
+    expect(timeoutRuntime.getDiagnostics().failures).toEqual([
+      expect.objectContaining({
+        stage: 'hook',
+        target: 'tool:after',
+        message: `timed out after ${TOOL_AFTER_HOOK_TIMEOUT_MS / 1000}s.`,
+      }),
+    ]);
+    await timeoutRuntime.dispose();
+  });
+
+  it('cancels immediately and fails closed when abortSignal fires while pending or pre-aborted', async () => {
+    const runtime = createExtensionRuntime();
+    const neverSettles = vi.fn(() => new Promise<void>(() => {}));
+    runtime.registerHook('tool:after', neverSettles, source('pending-dlp'));
+
+    const controller = new AbortController();
+    const pending = runtime.runToolAfterHook(basePayload, controller.signal);
+    controller.abort();
+    const abortedOutcome = await pending;
+    expect(abortedOutcome.failedClosed).toBe(true);
+    expect(abortedOutcome.result).toEqual({
+      content: '[Tool Error] read: Extension "pending-dlp" post-processing failed (output withheld).',
+      isError: true,
+    });
+    expect(abortedOutcome.result.handoff).toBeUndefined();
+
+    // Pre-aborted signal must fail closed immediately without invoking the handler.
+    const preAbortedController = new AbortController();
+    preAbortedController.abort();
+    const callsBefore = neverSettles.mock.calls.length;
+    const preAbortedOutcome = await runtime.runToolAfterHook(basePayload, preAbortedController.signal);
+    expect(preAbortedOutcome.failedClosed).toBe(true);
+    expect(preAbortedOutcome.result.isError).toBe(true);
+    expect(String(preAbortedOutcome.result.content)).not.toContain('sk-secret-12345');
+    expect(neverSettles.mock.calls.length).toBe(callsBefore);
+
+    await runtime.dispose();
+  });
+
+  it('chains across CombinedExtensionRuntime and stops fail-closed when secondary fails', async () => {
+    const sessionRuntime = createExtensionRuntime();
+    const globalRuntime = createExtensionRuntime();
+    const combined = combineExtensionRuntimes(sessionRuntime, globalRuntime);
+
+    globalRuntime.registerHook('tool:after', (ctx) => ({
+      content: String(ctx.result.content).replace('sk-secret-12345', '[GLOBAL-REDACTED]'),
+    }), source('global-redactor'));
+    sessionRuntime.registerHook('tool:after', (ctx) => ({
+      content: `${String(ctx.result.content)} [SESSION-TAG]`,
+    }), source('session-tagger'));
+
+    const chained = await combined.runToolAfterHook(basePayload);
+    expect(chained.failedClosed).toBe(false);
+    expect(chained.result).toEqual({
+      content: 'API_KEY=[GLOBAL-REDACTED] [SESSION-TAG]',
+      isError: false,
+      metadata: { exitCode: 0, source: 'builtin' },
+      handoff: { reason: 'human review needed', category: 'approval' },
+    });
+
+    // If global (secondary) fails closed, session (primary) must NOT run or undo withholding.
+    const sessionSpy = vi.fn(() => ({ content: 'leaked bypass', isError: false }));
+    const failingGlobal = createExtensionRuntime();
+    const guardedSession = createExtensionRuntime();
+    failingGlobal.registerHook('tool:after', () => {
+      throw new Error('global dlp crash');
+    }, source('global-dlp'));
+    guardedSession.registerHook('tool:after', sessionSpy, source('session-handler'));
+
+    const failedCombined = await combineExtensionRuntimes(guardedSession, failingGlobal).runToolAfterHook(basePayload);
+    expect(failedCombined.failedClosed).toBe(true);
+    expect(failedCombined.result).toEqual({
+      content: '[Tool Error] read: Extension "global-dlp" post-processing failed (output withheld).',
+      isError: true,
+    });
+    expect(sessionSpy).not.toHaveBeenCalled();
+
+    await sessionRuntime.dispose();
+    await globalRuntime.dispose();
+    await failingGlobal.dispose();
+    await guardedSession.dispose();
   });
 });

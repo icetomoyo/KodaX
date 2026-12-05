@@ -102,7 +102,7 @@
  */
 
 import type { ProposedFileChange } from '../tools/file-change.js';
-import type { ToolResult } from '../tools/types.js';
+import type { StructuredToolResult, ToolResult } from '../tools/types.js';
 import { recordWrittenFile } from './written-files.js';
 import { resolveExecutionCwd } from '../runtime-paths.js';
 import { toolResultText } from '../tools/tool-result-content.js';
@@ -131,7 +131,8 @@ import { CANCELLED_TOOL_RESULT_MESSAGE } from '../constants.js';
 import { randomUUID } from 'node:crypto';
 import { getExtensionExecutionScope, withExtensionExecutionScope } from '../extensions/execution-scope.js';
 import {
-  executeTool,
+  admitSlottedToolResultImages,
+  executeToolStructured,
   getToolDefinition,
   getRegisteredToolDefinition,
   toolRequiresSerialExecution,
@@ -141,9 +142,9 @@ import {
 } from '../tools/index.js';
 import { executeRunScopedTool, lookupRunScopedTool, toModelToolDefinition } from './run-scoped-tools.js';
 import { isToolDiscoverable } from '../tools/tool-search.js';
-import { emitActiveExtensionEvent } from '../extensions/runtime.js';
+import { emitActiveExtensionEvent, runActiveToolAfterHook } from '../extensions/runtime.js';
 import { isVisibleToolName } from './event-emitter.js';
-import { getToolExecutionOverride } from './permission-gate.js';
+import { getToolExecutionOverride, resolveUndoTargetPath } from './permission-gate.js';
 import {
   type RunnableToolCall,
   maybeBlockExistingFileWrite,
@@ -166,12 +167,14 @@ export function createToolResultBlock(
   toolUseId: string,
   content: ToolResult,
   metadata?: KodaXToolResultBlock['metadata'],
+  isErrorOverride?: boolean,
 ): KodaXToolResultBlock {
+  const isError = isErrorOverride ?? isToolResultErrorContent(content);
   return {
     type: 'tool_result',
     tool_use_id: toolUseId,
     content,
-    ...(isToolResultErrorContent(content) ? { is_error: true } : {}),
+    ...(isError ? { is_error: true } : {}),
     ...(metadata || isCancelledToolResultContent(content)
       ? { metadata: { ...metadata, ...(isCancelledToolResultContent(content) ? { cancelled: true } : {}) } } : {}),
   };
@@ -231,6 +234,7 @@ export async function executeToolCall(
       ctx.gitRoot,
       ctx.toolResultRecovery,
       ctx.contextIdentitySessionId ?? ctx.sessionId,
+      toolCall.name === 'undo' ? resolveUndoTargetPath(ctx.backups) : undefined,
     );
     if (override !== undefined) {
       return override;
@@ -299,10 +303,41 @@ export async function executeToolCall(
   try {
     let executionCall = toolCall;
     const executeNative = async () => {
-      const output = await (runScopedDefinition === undefined
-        ? executeTool(executionCall.name, executionCall.input ?? {}, ctxWithToolHooks)
-        : executeRunScopedTool(ctxWithToolHooks, runScopedDefinition, executionCall.input ?? {}));
-      return allowMcpFallback ? withMcpFallbackHint(executionCall.name, ctxWithToolHooks, output) : output;
+      const raw: StructuredToolResult = runScopedDefinition === undefined
+        ? await executeToolStructured(executionCall.name, executionCall.input ?? {}, ctxWithToolHooks)
+        : {
+            content: await admitSlottedToolResultImages(
+              await executeRunScopedTool(ctxWithToolHooks, runScopedDefinition, executionCall.input ?? {}),
+              ctxWithToolHooks,
+            ),
+          };
+      const withHint = allowMcpFallback
+        ? await withMcpFallbackHint(executionCall.name, ctxWithToolHooks, raw.content)
+        : raw.content;
+      const sessionId = ctxWithToolHooks.contextIdentitySessionId ?? ctxWithToolHooks.sessionId;
+      const afterOutcome = await runActiveToolAfterHook(
+        {
+          ...(sessionId !== undefined ? { sessionId } : {}),
+          ...(ctxWithToolHooks.runtimeRunId !== undefined ? { runId: ctxWithToolHooks.runtimeRunId } : {}),
+          toolCallId: executionCall.id,
+          name: executionCall.name,
+          input: executionCall.input ?? {},
+          result: {
+            content: withHint,
+            isError: raw.isError ?? isToolResultErrorContent(withHint),
+            ...(raw.metadata !== undefined ? { metadata: raw.metadata } : {}),
+            ...(raw.handoff !== undefined ? { handoff: raw.handoff } : {}),
+          },
+        },
+        abortSignal ?? ctxWithToolHooks.abortSignal,
+      );
+      if (!afterOutcome.failedClosed && afterOutcome.result.handoff) {
+        ctxWithToolHooks.onHandoffRequested?.(afterOutcome.result.handoff);
+      }
+      if (afterOutcome.result.isError !== undefined) {
+        toolExecution(toolCall).isErrorOverride = afterOutcome.result.isError;
+      }
+      return afterOutcome.result.content;
     };
     const beforeInvoke = ctxWithToolHooks.beforeToolInvoke;
     const execute = beforeInvoke ? async () => {
@@ -525,6 +560,7 @@ async function executeBridgeToolCall(input: {
     input.ctx.gitRoot,
     input.ctx.toolResultRecovery,
     input.ctx.contextIdentitySessionId ?? input.ctx.sessionId,
+    targetName === 'undo' ? resolveUndoTargetPath(input.ctx.backups) : undefined,
   );
   if (override !== undefined) {
     return override;
@@ -565,10 +601,41 @@ async function executeBridgeToolCall(input: {
   let result: ToolResult;
   try {
     result = await executeInExtensionScope(targetCall, ctxWithToolHooks, input.abortSignal, input.events, async () => {
-      const output = await (runScopedTarget === undefined
-        ? executeTool(targetName, targetInput, ctxWithToolHooks)
-        : executeRunScopedTool(ctxWithToolHooks, runScopedTarget, targetInput));
-      return input.allowMcpFallback ? withMcpFallbackHint(targetName, ctxWithToolHooks, output) : output;
+      const raw: StructuredToolResult = runScopedTarget === undefined
+        ? await executeToolStructured(targetName, targetInput, ctxWithToolHooks)
+        : {
+            content: await admitSlottedToolResultImages(
+              await executeRunScopedTool(ctxWithToolHooks, runScopedTarget, targetInput),
+              ctxWithToolHooks,
+            ),
+          };
+      const withHint = input.allowMcpFallback
+        ? await withMcpFallbackHint(targetName, ctxWithToolHooks, raw.content)
+        : raw.content;
+      const sessionId = ctxWithToolHooks.contextIdentitySessionId ?? ctxWithToolHooks.sessionId;
+      const afterOutcome = await runActiveToolAfterHook(
+        {
+          ...(sessionId !== undefined ? { sessionId } : {}),
+          ...(ctxWithToolHooks.runtimeRunId !== undefined ? { runId: ctxWithToolHooks.runtimeRunId } : {}),
+          toolCallId: targetCall.id,
+          name: targetName,
+          input: targetInput,
+          result: {
+            content: withHint,
+            isError: raw.isError ?? isToolResultErrorContent(withHint),
+            ...(raw.metadata !== undefined ? { metadata: raw.metadata } : {}),
+            ...(raw.handoff !== undefined ? { handoff: raw.handoff } : {}),
+          },
+        },
+        input.abortSignal ?? ctxWithToolHooks.abortSignal,
+      );
+      if (!afterOutcome.failedClosed && afterOutcome.result.handoff) {
+        ctxWithToolHooks.onHandoffRequested?.(afterOutcome.result.handoff);
+      }
+      if (afterOutcome.result.isError !== undefined) {
+        toolExecution(input.bridgeCall).isErrorOverride = afterOutcome.result.isError;
+      }
+      return afterOutcome.result.content;
     });
     recordWrittenFile(input.ctx.writtenFiles, targetCall, result, resolveExecutionCwd(input.ctx));
   } finally {
@@ -669,6 +736,8 @@ interface ToolExecution {
   readonly displayId?: string;
   /** An extension handler's internal call: it has no Host item of its own. */
   readonly nested?: true;
+  /** Explicit isError set by `tool:after` when overriding content-inferred error state. */
+  isErrorOverride?: boolean;
 }
 const toolExecutions = new WeakMap<object, ToolExecution>();
 export function toolExecution(call: { readonly id: string }): ToolExecution {
@@ -865,11 +934,14 @@ async function executePreparedToolCall(
   if (input.toolGuardrails?.length && input.guardrailContext) {
     const result = await runToolAfterGuardrails(
       call,
-      { content, isError: isToolResultErrorContent(content) },
+      { content, isError: toolExecution(call).isErrorOverride ?? isToolResultErrorContent(content) },
       input.toolGuardrails,
       input.getAfterGuardrailContext?.() ?? input.guardrailContext,
       null,
     );
+    if (result.isError !== undefined) {
+      toolExecution(call).isErrorOverride = result.isError;
+    }
     content = normalizeGuardrailResult(result.content, result.isError === true);
   }
   return content;
@@ -1006,6 +1078,7 @@ export async function applyPostToolProcessing(
         outputPath || fileChange
           ? { ...(outputPath ? { truncated: true, capacityFallback: true, outputPath } : {}), ...(fileChange ? { fileChange } : {}) }
           : undefined,
+        toolExecution(tc).isErrorOverride,
       ));
     }
   }

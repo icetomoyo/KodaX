@@ -30,7 +30,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { CANCELLED_TOOL_RESULT_MESSAGE } from '../../constants.js';
 import { createExtensionRuntime, withExtensionRuntimeContext } from '../../extensions/runtime.js';
-import { allowAll, getToolExecutionOverride } from '../permission-gate.js';
+import { allowAll, getToolExecutionOverride, resolveUndoTargetPath } from '../permission-gate.js';
 import type { KodaXEvents } from '../../types.js';
 
 describe('CAP-010: tri-state permission gate contract', () => {
@@ -206,6 +206,57 @@ describe('CAP-010: tri-state permission gate contract', () => {
       } finally {
         warn.mockRestore();
       }
+    });
+  });
+
+  describe('FEATURE_329 E1: undo targetPath in tool:before', () => {
+    it('resolves top of backups stack and passes targetPath into tool:before hook context', async () => {
+      const backups = new Map<string, string>([
+        ['/workspace/first.ts', 'v1'],
+        ['/workspace/second.ts', 'v2'],
+      ]);
+      expect(resolveUndoTargetPath(backups)).toBe('/workspace/second.ts');
+      expect(resolveUndoTargetPath(new Map())).toBeUndefined();
+
+      const runtime = createExtensionRuntime();
+      const seenTargets: Array<string | undefined> = [];
+      runtime.registerHook('tool:before', (ctx) => {
+        seenTargets.push(ctx.targetPath);
+        return undefined;
+      });
+      try {
+        await withExtensionRuntimeContext(
+          () => getToolExecutionOverride(
+            { beforeToolExecute: allowAll },
+            'undo',
+            {},
+            'undo-1',
+            '/workspace',
+            '/workspace',
+            undefined,
+            'sess-1',
+            resolveUndoTargetPath(backups),
+          ),
+          runtime,
+        );
+        await withExtensionRuntimeContext(
+          () => getToolExecutionOverride(
+            { beforeToolExecute: allowAll },
+            'undo',
+            {},
+            'undo-2',
+            '/workspace',
+            '/workspace',
+            undefined,
+            'sess-1',
+            resolveUndoTargetPath(new Map()),
+          ),
+          runtime,
+        );
+      } finally {
+        await runtime.dispose();
+      }
+      expect(seenTargets).toEqual(['/workspace/second.ts', undefined]);
     });
   });
 });

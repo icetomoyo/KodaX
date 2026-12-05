@@ -56,7 +56,9 @@ export {
   REPO_INTELLIGENCE_SEMANTIC_TOOL_NAMES,
   filterMcpToolNames,
   MCP_TOOL_NAMES,
+  admitSlottedToolResultImages,
   executeTool,
+  executeToolStructured,
 } from './registry.js';
 export { toolRead } from './read.js';
 export { toolWrite } from './write.js';
