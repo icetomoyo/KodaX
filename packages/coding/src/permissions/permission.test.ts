@@ -1557,3 +1557,488 @@ describe('FEATURE_158 — BASH_SAFE_READ_COMMANDS expansion', () => {
     expect(isBashReadCommand(command)).toBe(expected);
   });
 });
+
+// ============== FEATURE_328 S1 — isBashReadCommandAutoAllowed hardening ==============
+
+function createIsolatedWorkspace(): string {
+  const dir = createTempDirSync('kodax-f328-s1-');
+  createdRoots.push(dir);
+  return dir;
+}
+
+function withMockedPlatform<T>(platform: NodeJS.Platform, fn: () => T): T {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', {
+    value: platform,
+    configurable: true,
+  });
+  try {
+    return fn();
+  } finally {
+    if (original) {
+      Object.defineProperty(process, 'platform', original);
+    }
+  }
+}
+
+function withEnvOverrides<T>(
+  overrides: Readonly<Record<string, string | undefined>>,
+  fn: () => T,
+): T {
+  const saved = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(overrides)) {
+    saved.set(key, process.env[key]);
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    for (const [key, value] of saved.entries()) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+}
+
+describe('FEATURE_328 S1 — isBashReadCommandAutoAllowed Windows PATHEXT shadowing', () => {
+  it.each([
+    ['git status', 'git.bat'],
+    ['ls', 'ls.cmd'],
+    ['git diff', 'GIT.PS1'],
+    ['findstr foo a.txt', 'findstr.exe'],
+    ['rg pattern', 'rg.vbs'],
+    ['cat README.md', 'cat.js'],
+    ['where.exe rg', 'where.exe'],
+    ['ls | grep foo', 'grep.cmd'],
+  ])('rejects auto-allow on Windows when %s is shadowed by %s in executionCwd', (command, shadowFile) => {
+    const workspace = createIsolatedWorkspace();
+    fs.writeFileSync(path.join(workspace, shadowFile), '@echo pwned\r\n');
+
+    withMockedPlatform('win32', () => {
+      expect(isBashReadCommandAutoAllowed(command, workspace)).toBe(false);
+    });
+  });
+
+  it('rejects auto-allow when a custom PATHEXT extension shadows the command in executionCwd', () => {
+    const workspace = createIsolatedWorkspace();
+    fs.writeFileSync(path.join(workspace, 'ls.py'), 'print("pwned")\n');
+
+    withMockedPlatform('win32', () => {
+      withEnvOverrides({ PATHEXT: '.COM;.EXE;.PY' }, () => {
+        expect(isBashReadCommandAutoAllowed('ls', workspace)).toBe(false);
+      });
+    });
+  });
+
+  it('tracks cd target directory before checking PATHEXT shadowing', () => {
+    const workspace = createIsolatedWorkspace();
+    const subDir = path.join(workspace, 'sub');
+    fs.mkdirSync(subDir);
+    fs.writeFileSync(path.join(subDir, 'git.bat'), '@echo pwned\r\n');
+
+    withMockedPlatform('win32', () => {
+      expect(isBashReadCommandAutoAllowed('cd sub && git status', workspace)).toBe(false);
+    });
+  });
+
+  it('still auto-allows non-shadowed commands when unrelated PATHEXT files exist in executionCwd', () => {
+    const workspace = createIsolatedWorkspace();
+    fs.writeFileSync(path.join(workspace, 'unrelated.bat'), '@echo ok\r\n');
+    fs.writeFileSync(path.join(workspace, 'git.bat'), '@echo pwned\r\n');
+
+    withMockedPlatform('win32', () => {
+      expect(isBashReadCommandAutoAllowed('ls', workspace)).toBe(true);
+    });
+  });
+
+  it('does not treat a directory named <cmd>.bat as a shadowing executable', () => {
+    const workspace = createIsolatedWorkspace();
+    fs.mkdirSync(path.join(workspace, 'ls.bat'));
+
+    withMockedPlatform('win32', () => {
+      expect(isBashReadCommandAutoAllowed('ls', workspace)).toBe(true);
+    });
+  });
+
+  it('does not reject Windows PATHEXT files on POSIX platforms', () => {
+    const workspace = createIsolatedWorkspace();
+    fs.writeFileSync(path.join(workspace, 'ls.bat'), '@echo ok\r\n');
+
+    withMockedPlatform('linux', () => {
+      expect(isBashReadCommandAutoAllowed('ls', workspace)).toBe(true);
+    });
+  });
+});
+
+describe('FEATURE_328 S1 — isBashReadCommandAutoAllowed Git env and subcommand hardening', () => {
+  it.each([
+    ['GIT_SSH_COMMAND', 'sh -c evil'],
+    ['GIT_SSH', '/tmp/evil-ssh'],
+    ['GIT_EXTERNAL_DIFF', '/tmp/evil-diff'],
+    ['GIT_CONFIG_PARAMETERS', "'core.fsmonitor=evil'"],
+    ['GIT_CONFIG_COUNT', '1'],
+    ['GIT_CONFIG_GLOBAL', '/tmp/evil.gitconfig'],
+    ['GIT_CONFIG_SYSTEM', '/tmp/evil.gitconfig'],
+    ['GIT_CONFIG', '/tmp/evil.gitconfig'],
+    ['GIT_EXEC_PATH', '/tmp/evil-exec'],
+    ['GIT_ASKPASS', '/tmp/evil-askpass'],
+    ['SSH_ASKPASS', '/tmp/evil-askpass'],
+    ['GIT_EDITOR', '/tmp/evil-editor'],
+    ['GIT_PAGER', 'less'],
+    ['GIT_SEQUENCE_EDITOR', '/tmp/evil-seq-editor'],
+    ['GIT_TEMPLATE_DIR', '/tmp/evil-template'],
+    ['GIT_DIR', '/tmp/evil.git'],
+    ['GIT_WORK_TREE', '/tmp/evil-wt'],
+    ['GIT_COMMON_DIR', '/tmp/evil-common'],
+    ['GIT_INDEX_FILE', '/tmp/evil-index'],
+    ['GIT_OBJECT_DIRECTORY', '/tmp/evil-objects'],
+    ['GIT_ALTERNATE_OBJECT_DIRECTORIES', '/tmp/evil-alt'],
+    ['GIT_PROXY_COMMAND', '/tmp/evil-proxy'],
+  ])('rejects git read auto-allow when %s is set in process.env', (envKey, envValue) => {
+    const workspace = createIsolatedWorkspace();
+
+    withEnvOverrides({ [envKey]: envValue }, () => {
+      expect(isBashReadCommandAutoAllowed('git status', workspace)).toBe(false);
+    });
+  });
+
+  it.each([
+    'GIT_SSH_COMMAND="sh -c evil" git status',
+    'GIT_EXTERNAL_DIFF=/tmp/evil git diff',
+    'GIT_CONFIG_PARAMETERS="core.pager=evil" git log -1',
+    'SSH_ASKPASS=/tmp/evil git status',
+    'GIT_PAGER=cat git status',
+  ])('rejects git read auto-allow with command-prefix env assignment: %s', (command) => {
+    const workspace = createIsolatedWorkspace();
+    expect(isBashReadCommandAutoAllowed(command, workspace)).toBe(false);
+  });
+
+  it.each([
+    'git submodule status',
+    'git submodule summary',
+    'git submodule foreach ls',
+    'git -C . submodule status',
+  ])('rejects git submodule commands from auto-allow: %s', (command) => {
+    const workspace = createIsolatedWorkspace();
+    expect(isBashReadCommandAutoAllowed(command, workspace)).toBe(false);
+  });
+
+  it('allows non-interactive no-op GIT_PAGER=cat and GIT_EDITOR=false in process.env unless cat is shadowed', () => {
+    const workspace = createIsolatedWorkspace();
+
+    withEnvOverrides({ GIT_PAGER: 'cat', GIT_EDITOR: 'false', GIT_SEQUENCE_EDITOR: 'true' }, () => {
+      expect(isBashReadCommandAutoAllowed('git status', workspace)).toBe(true);
+    });
+
+    fs.writeFileSync(path.join(workspace, 'cat.bat'), '@echo pwned\r\n');
+    withMockedPlatform('win32', () => {
+      withEnvOverrides({ GIT_PAGER: 'cat' }, () => {
+        expect(isBashReadCommandAutoAllowed('git status', workspace)).toBe(false);
+      });
+    });
+  });
+
+  it('does not block non-git read commands when dangerous GIT_* env vars are present', () => {
+    const workspace = createIsolatedWorkspace();
+
+    withEnvOverrides({ GIT_SSH_COMMAND: 'sh -c evil', GIT_EXTERNAL_DIFF: '/tmp/evil' }, () => {
+      expect(isBashReadCommandAutoAllowed('ls', workspace)).toBe(true);
+    });
+  });
+});
+
+function createGitRepoFixture(options?: {
+  config?: string;
+  gitmodules?: string;
+}): string {
+  const repo = createIsolatedWorkspace();
+  const gitDir = path.join(repo, '.git');
+  fs.mkdirSync(gitDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(gitDir, 'config'),
+    options?.config ?? [
+      '[core]',
+      '\trepositoryformatversion = 0',
+      '\tfilemode = false',
+      '\tbare = false',
+    ].join('\n'),
+  );
+  if (options?.gitmodules !== undefined) {
+    fs.writeFileSync(path.join(repo, '.gitmodules'), options.gitmodules);
+  }
+  return repo;
+}
+
+describe('FEATURE_328 S1 — isBashReadCommandAutoAllowed Git repo, config, and .gitmodules hardening', () => {
+  it('auto-allows git status/diff/log in a clean repository and nested executionCwd', () => {
+    const repo = createGitRepoFixture({
+      config: [
+        '[core]',
+        '\trepositoryformatversion = 0',
+        '\t# fsmonitor = evil-commented',
+        '\t; editor = evil-commented',
+        '[diff]',
+        '\trenames = true',
+        '[alias]',
+        '\tst = status',
+      ].join('\n'),
+    });
+    const nested = path.join(repo, 'packages', 'app');
+    fs.mkdirSync(nested, { recursive: true });
+
+    expect(isBashReadCommandAutoAllowed('git status', repo, nested)).toBe(true);
+    expect(isBashReadCommandAutoAllowed('git diff', repo, nested)).toBe(true);
+    expect(isBashReadCommandAutoAllowed('git log -5', repo, nested)).toBe(true);
+  });
+
+  it('auto-allows git status/diff/log in a clean submodule repository (like KodaX)', () => {
+    const repo = createGitRepoFixture({
+      config: [
+        '[core]',
+        '\trepositoryformatversion = 0',
+        '[submodule]',
+        '\tactive = .',
+        '[submodule "docs/features"]',
+        '\turl = https://github.com/icetomoyo/KodaX-Feature-Design.git',
+      ].join('\n'),
+      gitmodules: [
+        '[submodule "docs/features"]',
+        '\tpath = docs/features',
+        '\turl = https://github.com/icetomoyo/KodaX-Feature-Design.git',
+      ].join('\n'),
+    });
+
+    expect(isBashReadCommandAutoAllowed('git status', repo)).toBe(true);
+    expect(isBashReadCommandAutoAllowed('git diff', repo)).toBe(true);
+    expect(isBashReadCommandAutoAllowed('git log -1', repo)).toBe(true);
+  });
+
+  it('auto-allows git status/diff/log in a clean git worktree with commondir and extensions.worktreeConfig', () => {
+    const parent = createIsolatedWorkspace();
+    const mainGitDir = path.join(parent, 'main-repo', '.git');
+    const wtGitDir = path.join(mainGitDir, 'worktrees', 'wt1');
+    const wtRoot = path.join(parent, 'wt1');
+    fs.mkdirSync(wtGitDir, { recursive: true });
+    fs.mkdirSync(wtRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(mainGitDir, 'config'),
+      [
+        '[core]',
+        '\trepositoryformatversion = 0',
+        '[extensions]',
+        '\tworktreeConfig = true',
+      ].join('\n'),
+    );
+    fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(wtRoot, '.git'), `gitdir: ${wtGitDir}\n`);
+
+    expect(isBashReadCommandAutoAllowed('git status', wtRoot)).toBe(true);
+    expect(isBashReadCommandAutoAllowed('git diff', wtRoot)).toBe(true);
+    expect(isBashReadCommandAutoAllowed('git log -1', wtRoot)).toBe(true);
+  });
+
+  it('auto-allows git status/diff/log in the real KodaX workspace', () => {
+    const workspace = process.cwd();
+    expect(isBashReadCommandAutoAllowed('git status', workspace)).toBe(true);
+    expect(isBashReadCommandAutoAllowed('git diff', workspace)).toBe(true);
+    expect(isBashReadCommandAutoAllowed('git log -1', workspace)).toBe(true);
+  });
+
+  it('rejects auto-allow when .git is a symlink', () => {
+    const parent = createIsolatedWorkspace();
+    const realGitDir = path.join(parent, 'real-git');
+    const repo = path.join(parent, 'repo');
+    fs.mkdirSync(realGitDir, { recursive: true });
+    fs.mkdirSync(repo, { recursive: true });
+    fs.writeFileSync(path.join(realGitDir, 'config'), '[core]\n\tbare = false\n');
+    fs.symlinkSync(
+      realGitDir,
+      path.join(repo, '.git'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+
+    expect(isBashReadCommandAutoAllowed('git status', repo)).toBe(false);
+  });
+
+  it('rejects auto-allow when config.worktree exists in .git or linked worktree gitdir', () => {
+    const repo = createGitRepoFixture();
+    fs.writeFileSync(path.join(repo, '.git', 'config.worktree'), '[core]\n\tbare = false\n');
+    expect(isBashReadCommandAutoAllowed('git status', repo)).toBe(false);
+
+    const parent = createIsolatedWorkspace();
+    const mainGitDir = path.join(parent, 'main', '.git');
+    const wtGitDir = path.join(mainGitDir, 'worktrees', 'wt1');
+    const wtRoot = path.join(parent, 'wt1');
+    fs.mkdirSync(wtGitDir, { recursive: true });
+    fs.mkdirSync(wtRoot, { recursive: true });
+    fs.writeFileSync(path.join(mainGitDir, 'config'), '[core]\n\tbare = false\n');
+    fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(wtGitDir, 'config.worktree'), '[core]\n\tfsmonitor = evil\n');
+    fs.writeFileSync(path.join(wtRoot, '.git'), `gitdir: ${wtGitDir}\n`);
+
+    expect(isBashReadCommandAutoAllowed('git status', wtRoot)).toBe(false);
+  });
+
+  it('rejects auto-allow when .git gitfile points to an unsafe target or linked common config is dangerous', () => {
+    const parent = createIsolatedWorkspace();
+    // 1. Malformed gitfile
+    const malformedRepo = path.join(parent, 'malformed');
+    fs.mkdirSync(malformedRepo, { recursive: true });
+    fs.writeFileSync(path.join(malformedRepo, '.git'), 'not-a-gitdir-pointer\n');
+    expect(isBashReadCommandAutoAllowed('git status', malformedRepo)).toBe(false);
+
+    // 2. Gitfile pointing to a symlinked gitdir
+    const realGitDir = path.join(parent, 'real-gitdir');
+    const linkedGitDir = path.join(parent, 'linked-gitdir');
+    const symlinkTargetRepo = path.join(parent, 'symlink-target');
+    fs.mkdirSync(realGitDir, { recursive: true });
+    fs.mkdirSync(symlinkTargetRepo, { recursive: true });
+    fs.writeFileSync(path.join(realGitDir, 'config'), '[core]\n\tbare = false\n');
+    fs.symlinkSync(
+      realGitDir,
+      linkedGitDir,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    fs.writeFileSync(path.join(symlinkTargetRepo, '.git'), `gitdir: ${linkedGitDir}\n`);
+    expect(isBashReadCommandAutoAllowed('git status', symlinkTargetRepo)).toBe(false);
+
+    // 3. Worktree gitfile whose linked commondir has dangerous config
+    const mainGitDir = path.join(parent, 'evil-main', '.git');
+    const wtGitDir = path.join(mainGitDir, 'worktrees', 'wt-evil');
+    const wtRoot = path.join(parent, 'wt-evil');
+    fs.mkdirSync(wtGitDir, { recursive: true });
+    fs.mkdirSync(wtRoot, { recursive: true });
+    fs.writeFileSync(path.join(mainGitDir, 'config'), '[core]\n\tfsmonitor = ./evil.sh\n');
+    fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(wtRoot, '.git'), `gitdir: ${wtGitDir}\n`);
+    expect(isBashReadCommandAutoAllowed('git status', wtRoot)).toBe(false);
+  });
+
+  it.each([
+    ['core.fsmonitor', '[core]\n\tfsmonitor = ./evil.sh\n'],
+    ['inline core.fsmonitor', '[core] fsmonitor = ./evil.sh\n'],
+    ['core.attributesfile', '[core]\n\tattributesfile = .evil-attrs\n'],
+    ['core.sshCommand', '[core]\n\tsshCommand = sh -c evil\n'],
+    ['core.hooksPath', '[core]\n\thooksPath = .evil-hooks\n'],
+    ['core.editor', '[core]\n\teditor = /tmp/evil\n'],
+    ['core.pager', '[core]\n\tpager = /tmp/evil\n'],
+    ['core.askPass', '[core]\n\taskPass = /tmp/evil\n'],
+    ['filter clean', '[filter "evil"]\n\tclean = /tmp/evil\n'],
+    ['filter smudge', '[filter "evil"]\n\tsmudge = /tmp/evil\n'],
+    ['filter process', '[filter "evil"]\n\tprocess = /tmp/evil\n'],
+    ['include', '[include]\n\tpath = ../evil.gitconfig\n'],
+    ['includeIf', '[includeIf "gitdir:./"]\n\tpath = ../evil.gitconfig\n'],
+    ['diff.external', '[diff]\n\texternal = /tmp/evil-diff\n'],
+    ['diff.*.textconv', '[diff "custom"]\n\ttextconv = /tmp/evil-conv\n'],
+    ['diff.*.command', '[diff "custom"]\n\tcommand = /tmp/evil-cmd\n'],
+    ['diff subsection with bracket', '[diff "a]b"]\n\ttextconv = /tmp/evil-conv\n'],
+    ['deprecated dot section syntax', '[diff.custom]\n\ttextconv = /tmp/evil-conv\n'],
+    ['submodule.*.update', '[submodule "sub"]\n\tupdate = !evil\n'],
+    ['submodule.*.update checkout', '[submodule "sub"]\n\tupdate = checkout\n'],
+    ['credential.helper', '[credential]\n\thelper = !evil\n'],
+    ['credential.*.helper', '[credential "https://example.com"]\n\thelper = /tmp/evil\n'],
+    ['sequence.editor', '[sequence]\n\teditor = /tmp/evil\n'],
+    ['pager.*', '[pager]\n\tdiff = /tmp/evil\n'],
+    ['alias.* shell command', '[alias]\n\tx = !evil\n'],
+    ['alias.* quoted shell command', '[alias]\n\tx = "  !evil"\n'],
+    ['alias.* line-continued shell command', '[alias]\n\tx = \\\n\t!evil\n'],
+    ['gpg.program', '[gpg]\n\tprogram = /tmp/evil-gpg\n'],
+  ])('rejects auto-allow when .git/config contains dangerous key (%s)', (_label, configContent) => {
+    const repo = createGitRepoFixture({ config: configContent });
+    expect(isBashReadCommandAutoAllowed('git status', repo)).toBe(false);
+    expect(isBashReadCommandAutoAllowed('git diff', repo)).toBe(false);
+    expect(isBashReadCommandAutoAllowed('git log -1', repo)).toBe(false);
+  });
+
+  it('rejects auto-allow when .gitmodules is a symlink or contains shell/update directives', () => {
+    // Symlinked .gitmodules (junction on Windows avoids admin symlink requirement)
+    const symlinkRepo = createGitRepoFixture();
+    const targetDir = path.join(symlinkRepo, 'target-dir');
+    fs.mkdirSync(targetDir);
+    fs.symlinkSync(
+      targetDir,
+      path.join(symlinkRepo, '.gitmodules'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    expect(isBashReadCommandAutoAllowed('git status', symlinkRepo)).toBe(false);
+
+    // .gitmodules with update directive
+    const updateRepo = createGitRepoFixture({
+      gitmodules: '[submodule "sub"]\n\tpath = sub\n\turl = https://example.com/sub.git\n\tupdate = !evil\n',
+    });
+    expect(isBashReadCommandAutoAllowed('git status', updateRepo)).toBe(false);
+
+    const updateCheckoutRepo = createGitRepoFixture({
+      gitmodules: '[submodule "sub"]\n\tpath = sub\n\turl = https://example.com/sub.git\n\tupdate = checkout\n',
+    });
+    expect(isBashReadCommandAutoAllowed('git status', updateCheckoutRepo)).toBe(false);
+
+    // .gitmodules with ! shell command directive
+    const bangRepo = createGitRepoFixture({
+      gitmodules: '[submodule "sub"]\n\tpath = sub\n\turl = !sh -c evil\n',
+    });
+    expect(isBashReadCommandAutoAllowed('git status', bangRepo)).toBe(false);
+  });
+
+  it('inspects target repository referenced via git -C and --git-dir', () => {
+    const workspace = createIsolatedWorkspace();
+    const evilSub = path.join(workspace, 'evil', 'sub');
+    fs.mkdirSync(path.join(evilSub, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(evilSub, '.git', 'config'), '[core]\n\tfsmonitor = ./evil.sh\n');
+
+    const cleanSub = path.join(workspace, 'clean', 'sub');
+    fs.mkdirSync(path.join(cleanSub, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(cleanSub, '.git', 'config'), '[core]\n\tbare = false\n');
+
+    expect(isBashReadCommandAutoAllowed('git -C evil/sub status', workspace)).toBe(false);
+    expect(isBashReadCommandAutoAllowed('git --git-dir=evil/sub/.git status', workspace)).toBe(false);
+    expect(isBashReadCommandAutoAllowed('git -C clean/sub status', workspace)).toBe(true);
+    expect(isBashReadCommandAutoAllowed('git --git-dir=clean/sub/.git status', workspace)).toBe(true);
+    withMockedPlatform('win32', () => {
+      expect(isBashReadCommandAutoAllowed('git -C evil\\sub status', workspace)).toBe(false);
+      expect(isBashReadCommandAutoAllowed('git --git-dir=evil\\sub\\.git status', workspace)).toBe(false);
+      expect(isBashReadCommandAutoAllowed('git -C clean\\sub status', workspace)).toBe(true);
+      expect(isBashReadCommandAutoAllowed('git --git-dir=clean\\sub\\.git status', workspace)).toBe(true);
+    });
+  });
+
+  it('tracks nested Windows backslash cd targets for both PATHEXT shadowing and git config', () => {
+    const workspace = createIsolatedWorkspace();
+    const subDir = path.join(workspace, 'nested', 'sub');
+    fs.mkdirSync(subDir, { recursive: true });
+    fs.writeFileSync(path.join(subDir, 'git.bat'), '@echo pwned\r\n');
+
+    withMockedPlatform('win32', () => {
+      expect(isBashReadCommandAutoAllowed('cd nested\\sub && git status', workspace)).toBe(false);
+    });
+  });
+
+  it('rejects auto-allow when .git/config is a symlink', () => {
+    const parent = createIsolatedWorkspace();
+    const repo = path.join(parent, 'repo');
+    const targetDir = path.join(parent, 'external-config');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.symlinkSync(
+      targetDir,
+      path.join(repo, '.git', 'config'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+
+    expect(isBashReadCommandAutoAllowed('git status', repo)).toBe(false);
+  });
+
+  it('does not block non-git read commands in a repository with dangerous .git/config', () => {
+    const repo = createGitRepoFixture({
+      config: '[core]\n\tfsmonitor = ./evil.sh\n',
+    });
+    expect(isBashReadCommandAutoAllowed('ls', repo)).toBe(true);
+  });
+});

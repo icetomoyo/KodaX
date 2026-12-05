@@ -32,6 +32,7 @@ import {
   FILE_MODIFICATION_TOOLS,
 } from './shell-command-sets.js';
 import { isNullDevice, parseBashCommand } from './bash-ast.js';
+import { isBashReadCommandRuntimeSafe } from './bash-read-safety.js';
 import { analyzePowerShellMutation } from './powershell-mutation.js';
 import {
   agentHomeWriteRefusal,
@@ -1939,7 +1940,8 @@ export function isBashReadCommandAutoAllowed(
   executionCwd = projectRoot,
 ): boolean {
   return isBashReadCommand(command)
-    && !isCommandOnProtectedPath(command, projectRoot, executionCwd);
+    && !isCommandOnProtectedPath(command, projectRoot, executionCwd)
+    && isBashReadCommandRuntimeSafe(command, executionCwd);
 }
 
 function normalizePathForComparison(targetPath: string): string {
