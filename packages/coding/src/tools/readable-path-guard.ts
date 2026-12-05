@@ -11,6 +11,7 @@ import type { KodaXToolExecutionContext } from '../types.js';
 import {
   hasActivePathReadHandlers,
   invokeActivePathReadBridge,
+  isPromiseLike,
   type PathReadBridgeVerdict,
 } from '../extensions/path-read-bridge.js';
 
@@ -19,14 +20,6 @@ export type ReadablePathKind = 'file' | 'directory';
 export interface ReadablePathCheckOptions {
   readonly baseDir?: string;
   readonly realBaseDir?: string;
-}
-
-function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
-  return (
-    (typeof value === 'object' || typeof value === 'function')
-    && value !== null
-    && typeof (value as { then?: unknown }).then === 'function'
-  );
 }
 
 function normalizeForComparison(targetPath: string): string {
@@ -229,4 +222,42 @@ export function checkReadablePathEntry(
     return lexicalDecision.then(continueAfterLexical);
   }
   return continueAfterLexical(lexicalDecision);
+}
+
+/**
+ * Throw when a file path is denied by host `assertReadablePath` or active
+ * extension `path:read` hooks. Preserves sync completion when no async hook runs.
+ */
+export function assertReadableFilePath(
+  ctx: KodaXToolExecutionContext,
+  candidate: string,
+): void | Promise<void> {
+  const resolved = nodePath.resolve(candidate);
+  if (ctx.assertReadablePathEntry !== undefined) {
+    return ctx.assertReadablePathEntry(resolved, 'file');
+  }
+  ctx.assertReadablePath?.(resolved);
+  const sessionId = ctx.contextIdentitySessionId ?? ctx.sessionId;
+  const verdict = invokeActivePathReadBridge({
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    path: resolved,
+    kind: 'file',
+  });
+  if (verdict === undefined) return;
+  if (isPromiseLike<PathReadBridgeVerdict>(verdict)) {
+    return Promise.resolve(verdict).then((resolvedVerdict) => {
+      if (resolvedVerdict !== undefined) {
+        throw new Error(
+          typeof resolvedVerdict === 'string'
+            ? resolvedVerdict
+            : 'Path read denied by extension policy.',
+        );
+      }
+    });
+  }
+  throw new Error(
+    typeof verdict === 'string'
+      ? verdict
+      : 'Path read denied by extension policy.',
+  );
 }

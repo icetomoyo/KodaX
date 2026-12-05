@@ -59,6 +59,7 @@ export {
   admitSlottedToolResultImages,
   executeTool,
   executeToolStructured,
+  withStructuredToolResultCapture,
 } from './registry.js';
 export { toolRead } from './read.js';
 export { toolWrite } from './write.js';

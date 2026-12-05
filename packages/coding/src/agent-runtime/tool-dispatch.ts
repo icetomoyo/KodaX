@@ -132,14 +132,16 @@ import { randomUUID } from 'node:crypto';
 import { getExtensionExecutionScope, withExtensionExecutionScope } from '../extensions/execution-scope.js';
 import {
   admitSlottedToolResultImages,
-  executeToolStructured,
+  executeTool,
   getToolDefinition,
   getRegisteredToolDefinition,
   toolRequiresSerialExecution,
   resolveToolBridgeTarget,
   TOOL_CALL_NAME,
   TOOL_DESCRIBE_NAME,
+  withStructuredToolResultCapture,
 } from '../tools/index.js';
+import type { RunScopedToolDefinition } from '../extensions/runtime-contract.js';
 import { executeRunScopedTool, lookupRunScopedTool, toModelToolDefinition } from './run-scoped-tools.js';
 import { isToolDiscoverable } from '../tools/tool-search.js';
 import { emitActiveExtensionEvent, runActiveToolAfterHook } from '../extensions/runtime.js';
@@ -178,6 +180,62 @@ export function createToolResultBlock(
     ...(metadata || isCancelledToolResultContent(content)
       ? { metadata: { ...metadata, ...(isCancelledToolResultContent(content) ? { cancelled: true } : {}) } } : {}),
   };
+}
+
+interface ExecuteWithToolAfterParams {
+  readonly name: string;
+  readonly input: Record<string, unknown>;
+  readonly toolCallId: string;
+  readonly ctx: KodaXToolExecutionContext;
+  readonly runScopedDefinition: RunScopedToolDefinition | undefined;
+  readonly allowMcpFallback: boolean;
+  readonly abortSignal: AbortSignal | undefined;
+  readonly executionRecordTarget: RunnableToolCall;
+}
+
+async function executeWithToolAfter(params: ExecuteWithToolAfterParams): Promise<ToolResult> {
+  let raw: StructuredToolResult;
+  if (params.runScopedDefinition === undefined) {
+    const { value, structured } = await withStructuredToolResultCapture(
+      params.ctx,
+      (captureCtx) => executeTool(params.name, params.input, captureCtx),
+    );
+    raw = structured ?? { content: value };
+  } else {
+    raw = {
+      content: await admitSlottedToolResultImages(
+        await executeRunScopedTool(params.ctx, params.runScopedDefinition, params.input),
+        params.ctx,
+      ),
+    };
+  }
+  const withHint = params.allowMcpFallback
+    ? await withMcpFallbackHint(params.name, params.ctx, raw.content)
+    : raw.content;
+  const sessionId = params.ctx.contextIdentitySessionId ?? params.ctx.sessionId;
+  const afterOutcome = await runActiveToolAfterHook(
+    {
+      ...(sessionId !== undefined ? { sessionId } : {}),
+      ...(params.ctx.runtimeRunId !== undefined ? { runId: params.ctx.runtimeRunId } : {}),
+      toolCallId: params.toolCallId,
+      name: params.name,
+      input: params.input,
+      result: {
+        content: withHint,
+        isError: raw.isError ?? isToolResultErrorContent(withHint),
+        ...(raw.metadata !== undefined ? { metadata: raw.metadata } : {}),
+        ...(raw.handoff !== undefined ? { handoff: raw.handoff } : {}),
+      },
+    },
+    params.abortSignal ?? params.ctx.abortSignal,
+  );
+  if (!afterOutcome.failedClosed && afterOutcome.result.handoff) {
+    params.ctx.onHandoffRequested?.(afterOutcome.result.handoff);
+  }
+  if (afterOutcome.result.isError !== undefined) {
+    toolExecution(params.executionRecordTarget).isErrorOverride = afterOutcome.result.isError;
+  }
+  return afterOutcome.result.content;
 }
 
 export async function executeToolCall(
@@ -302,43 +360,16 @@ export async function executeToolCall(
   let result: ToolResult;
   try {
     let executionCall = toolCall;
-    const executeNative = async () => {
-      const raw: StructuredToolResult = runScopedDefinition === undefined
-        ? await executeToolStructured(executionCall.name, executionCall.input ?? {}, ctxWithToolHooks)
-        : {
-            content: await admitSlottedToolResultImages(
-              await executeRunScopedTool(ctxWithToolHooks, runScopedDefinition, executionCall.input ?? {}),
-              ctxWithToolHooks,
-            ),
-          };
-      const withHint = allowMcpFallback
-        ? await withMcpFallbackHint(executionCall.name, ctxWithToolHooks, raw.content)
-        : raw.content;
-      const sessionId = ctxWithToolHooks.contextIdentitySessionId ?? ctxWithToolHooks.sessionId;
-      const afterOutcome = await runActiveToolAfterHook(
-        {
-          ...(sessionId !== undefined ? { sessionId } : {}),
-          ...(ctxWithToolHooks.runtimeRunId !== undefined ? { runId: ctxWithToolHooks.runtimeRunId } : {}),
-          toolCallId: executionCall.id,
-          name: executionCall.name,
-          input: executionCall.input ?? {},
-          result: {
-            content: withHint,
-            isError: raw.isError ?? isToolResultErrorContent(withHint),
-            ...(raw.metadata !== undefined ? { metadata: raw.metadata } : {}),
-            ...(raw.handoff !== undefined ? { handoff: raw.handoff } : {}),
-          },
-        },
-        abortSignal ?? ctxWithToolHooks.abortSignal,
-      );
-      if (!afterOutcome.failedClosed && afterOutcome.result.handoff) {
-        ctxWithToolHooks.onHandoffRequested?.(afterOutcome.result.handoff);
-      }
-      if (afterOutcome.result.isError !== undefined) {
-        toolExecution(toolCall).isErrorOverride = afterOutcome.result.isError;
-      }
-      return afterOutcome.result.content;
-    };
+    const executeNative = () => executeWithToolAfter({
+      name: executionCall.name,
+      input: executionCall.input ?? {},
+      toolCallId: executionCall.id,
+      ctx: ctxWithToolHooks,
+      runScopedDefinition,
+      allowMcpFallback,
+      abortSignal,
+      executionRecordTarget: toolCall,
+    });
     const beforeInvoke = ctxWithToolHooks.beforeToolInvoke;
     const execute = beforeInvoke ? async () => {
       executionCall = { ...toolCall, input: structuredClone(toolCall.input ?? {}) };
@@ -600,43 +631,18 @@ async function executeBridgeToolCall(input: {
   );
   let result: ToolResult;
   try {
-    result = await executeInExtensionScope(targetCall, ctxWithToolHooks, input.abortSignal, input.events, async () => {
-      const raw: StructuredToolResult = runScopedTarget === undefined
-        ? await executeToolStructured(targetName, targetInput, ctxWithToolHooks)
-        : {
-            content: await admitSlottedToolResultImages(
-              await executeRunScopedTool(ctxWithToolHooks, runScopedTarget, targetInput),
-              ctxWithToolHooks,
-            ),
-          };
-      const withHint = input.allowMcpFallback
-        ? await withMcpFallbackHint(targetName, ctxWithToolHooks, raw.content)
-        : raw.content;
-      const sessionId = ctxWithToolHooks.contextIdentitySessionId ?? ctxWithToolHooks.sessionId;
-      const afterOutcome = await runActiveToolAfterHook(
-        {
-          ...(sessionId !== undefined ? { sessionId } : {}),
-          ...(ctxWithToolHooks.runtimeRunId !== undefined ? { runId: ctxWithToolHooks.runtimeRunId } : {}),
-          toolCallId: targetCall.id,
-          name: targetName,
-          input: targetInput,
-          result: {
-            content: withHint,
-            isError: raw.isError ?? isToolResultErrorContent(withHint),
-            ...(raw.metadata !== undefined ? { metadata: raw.metadata } : {}),
-            ...(raw.handoff !== undefined ? { handoff: raw.handoff } : {}),
-          },
-        },
-        input.abortSignal ?? ctxWithToolHooks.abortSignal,
-      );
-      if (!afterOutcome.failedClosed && afterOutcome.result.handoff) {
-        ctxWithToolHooks.onHandoffRequested?.(afterOutcome.result.handoff);
-      }
-      if (afterOutcome.result.isError !== undefined) {
-        toolExecution(input.bridgeCall).isErrorOverride = afterOutcome.result.isError;
-      }
-      return afterOutcome.result.content;
-    });
+    result = await executeInExtensionScope(targetCall, ctxWithToolHooks, input.abortSignal, input.events, () => (
+      executeWithToolAfter({
+        name: targetName,
+        input: targetInput,
+        toolCallId: targetCall.id,
+        ctx: ctxWithToolHooks,
+        runScopedDefinition: runScopedTarget,
+        allowMcpFallback: input.allowMcpFallback,
+        abortSignal: input.abortSignal,
+        executionRecordTarget: input.bridgeCall,
+      })
+    ));
     recordWrittenFile(input.ctx.writtenFiles, targetCall, result, resolveExecutionCwd(input.ctx));
   } finally {
     input.events.onToolExecutionEnd?.(

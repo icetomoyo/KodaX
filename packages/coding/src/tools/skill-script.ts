@@ -1,5 +1,13 @@
 import type { KodaXToolExecutionContext } from '../types.js';
 
+function normalizeSkillName(rawSkill: string): string {
+  const trimmed = rawSkill.trim();
+  if (trimmed.startsWith('/skill:')) return trimmed.slice('/skill:'.length);
+  if (trimmed.startsWith('skill:')) return trimmed.slice('skill:'.length);
+  if (trimmed.startsWith('/')) return trimmed.slice(1);
+  return trimmed;
+}
+
 function requiredText(value: unknown, label: string): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
     throw new Error(`${label} must be a non-empty string.`);
@@ -42,6 +50,14 @@ export async function toolRunSkillScript(
   if (!context.skillScriptRunner || !context.executionCwd) {
     throw new Error('Skill script execution is unavailable in this runtime.');
   }
+  const skill = requiredText(input.skill, 'skill');
+  const normalizedSkill = normalizeSkillName(skill);
+  if (context.allowedSkills !== undefined && !context.allowedSkills.includes(normalizedSkill)) {
+    const displayName = normalizedSkill.length <= 128
+      ? normalizedSkill
+      : `${normalizedSkill.slice(0, 127).replace(/[\uD800-\uDBFF]$/, '')}…`;
+    return `[Tool Error] run_skill_script: Skill ${JSON.stringify(displayName)} is not allowed by the current Session policy.`;
+  }
   const inputs = fileMappings(input.inputs, 'inputs', ['path', 'as'])
     .map((item) => {
       if (!item.path) throw new Error('Every input requires path.');
@@ -53,7 +69,7 @@ export async function toolRunSkillScript(
       return { path: item.path, target: item.target };
     });
   return context.skillScriptRunner.run({
-    skill: requiredText(input.skill, 'skill'),
+    skill,
     script: requiredText(input.script, 'script'),
     args: strings(input.args, 'args'),
     inputs,

@@ -10,6 +10,7 @@ import type {
   KodaXToolExecutionContext,
 } from '../types.js';
 import { resolveExecutionPath } from '../runtime-paths.js';
+import { assertReadableFilePath } from '../tools/readable-path-guard.js';
 import {
   COLLABORATION_PATTERN_CATALOG,
   type CollaborationPatternId,
@@ -158,7 +159,7 @@ export async function assertPatternEvidenceRefVisible(
       );
     }
     const resolved = resolveExecutionPath(candidate, ctx);
-    ctx.assertReadablePath?.(resolved);
+    await assertReadableFilePath(ctx, resolved);
     try {
       await access(resolved);
     } catch {

@@ -341,7 +341,7 @@ describe('toolWebFetch', () => {
       });
     });
 
-    it('returns isError=true with url and no statusCode on validation, SSRF refusal, or abort', async () => {
+    it('returns isError=true with url and no statusCode on validation, SSRF refusal, or transport failure', async () => {
       const invalidScheme = await executeToolStructured('web_fetch', { url: 'ftp://example.test/file' }, ctx());
       expect(invalidScheme.content).toMatch(/^\[Tool Error\] web_fetch:/);
       expect(invalidScheme.isError).toBe(true);
@@ -353,18 +353,12 @@ describe('toolWebFetch', () => {
       expect(ssrf.metadata).toEqual({ url: 'http://169.254.169.254/latest/meta-data/' });
 
       ({ server, url: baseUrl } = await createFetchHttpFixture((_, response) => {
-        response.writeHead(200, { 'content-type': 'text/plain' });
-        response.end('should not reach');
+        response.socket?.destroy();
       }));
-      const abortController = new AbortController();
-      abortController.abort();
-      const aborted = await executeToolStructured('web_fetch', { url: `${baseUrl}/aborted` }, {
-        ...ctx(),
-        abortSignal: abortController.signal,
-      });
-      expect(aborted.content).toMatch(/^\[Tool Error\] web_fetch:/);
-      expect(aborted.isError).toBe(true);
-      expect(aborted.metadata).toEqual({ url: `${baseUrl}/aborted` });
+      const failed = await executeToolStructured('web_fetch', { url: `${baseUrl}/reset` }, ctx());
+      expect(failed.content).toMatch(/^\[Tool Error\] web_fetch:/);
+      expect(failed.isError).toBe(true);
+      expect(failed.metadata).toEqual({ url: `${baseUrl}/reset` });
     });
   });
 });

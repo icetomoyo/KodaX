@@ -19,6 +19,7 @@ vi.mock('../workflows/run-manager.js', () => ({
 }));
 
 import { buildToolExecutionContext, resolveResumeFromRunDir } from './tool-execution-context.js';
+import { createExtensionRuntime } from '../extensions/runtime.js';
 import { makeDisabledGoalToolsContext } from '../goal/tools-context.js';
 import { CodingActorSession } from './actor-runtime.js';
 
@@ -435,5 +436,67 @@ describe('F270 actor principal wiring', () => {
     expect(ctx.contextIdentitySessionId).toBe('logical-root-session');
     expect(ctx.currentAgentId).toBe('/root/injected');
     expect(ctx.parentAgentId).toBe('/root');
+  });
+
+  it('composes path:read into ctx.assertReadablePath and unwraps cleanly for child contexts', async () => {
+    const runtime = createExtensionRuntime();
+    runtime.registerHook('path:read', (payload) => (
+      payload.path.includes('secret.env') ? 'blocked by path:read policy' : undefined
+    ));
+    try {
+      const baseGuard = vi.fn((candidate: string) => {
+        if (candidate.includes('host-denied')) {
+          throw new Error('blocked by host base guard');
+        }
+      });
+      const parentCtx = buildToolExecutionContext({
+        options: {
+          provider: 'mock',
+          context: { assertReadablePath: baseGuard },
+        },
+        sessionId: 'sess-path-read',
+        runtime,
+        managedProtocolPayloadRef: { current: undefined },
+      });
+
+      expect(() => parentCtx.assertReadablePath?.('/workspace/ok.txt')).not.toThrow();
+      expect(() => parentCtx.assertReadablePath?.('/workspace/host-denied.txt')).toThrow('blocked by host base guard');
+      expect(() => parentCtx.assertReadablePath?.('/workspace/secret.env')).toThrow('blocked by path:read policy');
+
+      // Async path:read fails closed synchronously on assertReadablePath, while child
+      // assertReadablePathEntry unwraps the parent guard so async path:read still works.
+      const asyncRuntime = createExtensionRuntime();
+      asyncRuntime.registerHook('path:read', async (payload) => (
+        payload.path.includes('async-secret') ? 'async denied' : undefined
+      ));
+      try {
+        const asyncParent = buildToolExecutionContext({
+          options: {
+            provider: 'mock',
+            context: { assertReadablePath: baseGuard },
+          },
+          sessionId: 'sess-async',
+          runtime: asyncRuntime,
+          managedProtocolPayloadRef: { current: undefined },
+        });
+        expect(() => asyncParent.assertReadablePath?.('/workspace/any.txt')).toThrow(/async path:read/);
+
+        const asyncChild = buildToolExecutionContext({
+          options: {
+            provider: 'mock',
+            context: { assertReadablePath: asyncParent.assertReadablePath },
+          },
+          sessionId: 'sess-async',
+          runtime: asyncRuntime,
+          managedProtocolPayloadRef: { current: undefined },
+        });
+        await expect(asyncChild.assertReadablePathEntry?.('/workspace/ok.txt', 'file')).resolves.toBeUndefined();
+        await expect(asyncChild.assertReadablePathEntry?.('/workspace/async-secret.txt', 'file')).rejects.toThrow('async denied');
+      } finally {
+        await asyncRuntime.dispose();
+      }
+    } finally {
+      await runtime.dispose();
+    }
   });
 });

@@ -1,6 +1,5 @@
 
 
-import { isToolResultErrorContent } from '../../../agent-runtime/tool-result-classify.js';
 import type {
   Agent,
   Handoff,
@@ -294,10 +293,9 @@ function buildManagedToolCallBridge(
         if (overrideRunnable) {
           // Role overrides already charge through their coding-tool wrapper.
           const targetResult = await overrideRunnable.execute(parsed.input, targetRunnerCtx);
-          const content = targetResult.content;
           return {
-            content,
-            isError: targetResult.isError === true || isToolResultErrorContent(content),
+            content: targetResult.content,
+            isError: targetResult.isError === true,
             metadata: targetResult.metadata,
           };
         }
@@ -322,10 +320,9 @@ function buildManagedToolCallBridge(
             events,
           );
           const targetResult = await runnable.execute(parsed.input, targetRunnerCtx);
-          const content = targetResult.content;
           return {
-            content,
-            isError: targetResult.isError === true || isToolResultErrorContent(content),
+            content: targetResult.content,
+            isError: targetResult.isError === true,
             metadata: targetResult.metadata,
           };
         }
@@ -340,10 +337,9 @@ function buildManagedToolCallBridge(
             events,
           );
           const targetResult = await runnable.execute(parsed.input, targetRunnerCtx);
-          const content = targetResult.content;
           return {
-            content,
-            isError: targetResult.isError === true || isToolResultErrorContent(content),
+            content: targetResult.content,
+            isError: targetResult.isError === true,
             metadata: targetResult.metadata,
           };
         }

@@ -7,6 +7,14 @@
  * creating static import cycles.
  */
 
+export function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
+  return (
+    (typeof value === 'object' || typeof value === 'function')
+    && value !== null
+    && typeof (value as { then?: unknown }).then === 'function'
+  );
+}
+
 export interface PathReadBridgeContext {
   readonly sessionId?: string;
   readonly path: string;

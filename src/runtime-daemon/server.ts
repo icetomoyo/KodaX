@@ -2630,6 +2630,78 @@ function toVerifyProviderResult(
   };
 }
 
+interface ResolvedVerifyTarget {
+  readonly targetName: string;
+  readonly runVerify: (signal: AbortSignal | undefined) => Promise<KodaXVerifyCredentialResult>;
+}
+
+function buildUnconfiguredDraftResult(
+  draftConfig: KodaXCustomProviderConfig,
+  targetName: string,
+): KodaXVerifyCredentialResult {
+  const strategy = draftConfig.verifyStrategy
+    ?? (draftConfig.protocol === 'anthropic'
+      ? 'count-tokens'
+      : draftConfig.protocol === 'openai'
+        ? 'models-list'
+        : 'minimal-message');
+  return {
+    ok: false,
+    error: 'unconfigured',
+    strategy,
+    durationMs: 0,
+    approxTokensSpent: 0,
+    message: draftConfig.apiKeyEnv
+      ? `Environment variable "${draftConfig.apiKeyEnv}" is not set for provider "${targetName}"`
+      : `No API key is configured for provider "${targetName}"`,
+  };
+}
+
+function resolveVerifyTarget(
+  params: VerifyProviderParams,
+  hasCredentialBinding: boolean,
+): ResolvedVerifyTarget {
+  if (params.draft !== undefined) {
+    const draftConfig = params.draft as unknown as KodaXCustomProviderConfig;
+    try {
+      validateCustomProviderConfig(draftConfig);
+    } catch (error: unknown) {
+      throw daemonError('invalid_params', error instanceof Error ? error.message : String(error));
+    }
+    const ephemeral = createCustomProvider(draftConfig);
+    const targetName = ephemeral.name;
+    return {
+      targetName,
+      runVerify: async (signal) => {
+        if (
+          params.apiKey === undefined
+          && !hasCredentialBinding
+          && draftConfig.verifyStrategy !== 'unsupported'
+          && !ephemeral.isConfigured()
+        ) {
+          return buildUnconfiguredDraftResult(draftConfig, targetName);
+        }
+        return ephemeral.verifyCredential({
+          ...(params.model !== undefined ? { model: params.model } : {}),
+          ...(signal !== undefined ? { signal } : {}),
+        });
+      },
+    };
+  }
+
+  const targetName = params.provider!;
+  if (!isKnownProvider(targetName)) {
+    throw daemonError('not_found', `Unknown provider: "${targetName}".`, { reason: 'provider_not_found' });
+  }
+  return {
+    targetName,
+    runVerify: (signal) => verifyProviderCredential(targetName, {
+      ...(params.model !== undefined ? { model: params.model } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    }),
+  };
+}
+
 /**
  * Verifies a registered provider or an ephemeral custom provider draft without
  * persisting to disk or mutating global provider registries.
@@ -2649,49 +2721,7 @@ export async function verifyProvider(
     throw daemonError('client_upgrade_required', 'Provider verification requires a scoped v2 credential binding.');
   }
 
-  let targetName: string;
-  let runVerify: (signal: AbortSignal | undefined) => Promise<KodaXVerifyCredentialResult>;
-
-  if (params.draft !== undefined) {
-    const draftConfig = params.draft as unknown as KodaXCustomProviderConfig;
-    try {
-      validateCustomProviderConfig(draftConfig);
-    } catch (error: unknown) {
-      throw daemonError('invalid_params', error instanceof Error ? error.message : String(error));
-    }
-    const ephemeral = createCustomProvider(draftConfig);
-    targetName = ephemeral.name;
-    runVerify = async (signal) => {
-      if (params.apiKey === undefined && binding === undefined
-        && draftConfig.verifyStrategy !== 'unsupported'
-        && !ephemeral.isConfigured()) {
-        return {
-          ok: false,
-          error: 'unconfigured',
-          strategy: draftConfig.verifyStrategy ?? (draftConfig.protocol === 'anthropic' ? 'count-tokens' : draftConfig.protocol === 'openai' ? 'models-list' : 'minimal-message'),
-          durationMs: 0,
-          approxTokensSpent: 0,
-          message: draftConfig.apiKeyEnv
-            ? `Environment variable "${draftConfig.apiKeyEnv}" is not set for provider "${targetName}"`
-            : `No API key is configured for provider "${targetName}"`,
-        };
-      }
-      return ephemeral.verifyCredential({
-        ...(params.model !== undefined ? { model: params.model } : {}),
-        ...(signal !== undefined ? { signal } : {}),
-      });
-    };
-  } else {
-    targetName = params.provider!;
-    if (!isKnownProvider(targetName)) {
-      throw daemonError('not_found', `Unknown provider: "${targetName}".`, { reason: 'provider_not_found' });
-    }
-    runVerify = (signal) => verifyProviderCredential(targetName, {
-      ...(params.model !== undefined ? { model: params.model } : {}),
-      ...(signal !== undefined ? { signal } : {}),
-    });
-  }
-
+  const { targetName, runVerify } = resolveVerifyTarget(params, binding !== undefined);
   const operationId = `verify_${randomUUID().replace(/-/g, '')}`;
   const access = binding ? bindTrustedScopedCredentialAccess({
     binding,

@@ -21,10 +21,10 @@ export interface WebFetchToolMetadata extends Readonly<Record<string, unknown>> 
   readonly statusCode?: number;
 }
 
-function createFetchTimeoutSignal(timeoutMs: number, abortSignal?: AbortSignal): AbortSignal {
+function createFetchTimeoutSignal(timeoutMs: number): AbortSignal {
   const controller = new AbortController();
   setTimeout(() => controller.abort(), timeoutMs).unref?.();
-  return abortSignal ? AbortSignal.any([controller.signal, abortSignal]) : controller.signal;
+  return controller.signal;
 }
 
 function isSupportedUrl(value: string): boolean {
@@ -107,7 +107,7 @@ export async function toolWebFetchStructured(
       throw new Error('url must use http or https.');
     }
 
-    const response = await guardedHttpGet(url, createFetchTimeoutSignal(FETCH_TIMEOUT_MS, ctx.abortSignal), {
+    const response = await guardedHttpGet(url, createFetchTimeoutSignal(FETCH_TIMEOUT_MS), {
       'user-agent': 'KodaX/0.7 retrieval',
       accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.8',
     });

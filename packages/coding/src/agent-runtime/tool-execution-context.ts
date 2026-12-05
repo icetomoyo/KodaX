@@ -49,6 +49,7 @@ import type {
 } from '../types.js';
 import type { CapabilityRuntimeContract } from '../extensions/runtime-contract.js';
 import type { ExtensionPathReadHookContext } from '../extensions/types.js';
+import { isPromiseLike } from '../extensions/path-read-bridge.js';
 import {
   runActivePathReadHook,
   type PathReadPolicyVerdict,
@@ -130,10 +131,15 @@ export function buildToolExecutionContext(
     options.context?.toolVisibilityPolicy,
   );
   const hookSessionId = options.context?.contextIdentitySessionId ?? sessionId;
+  const baseAssertReadablePath = unwrapBaseReadablePathGuard(options.context?.assertReadablePath);
   const assertReadablePathEntry = createReadablePathEntryGuard(
-    options.context?.assertReadablePath,
+    baseAssertReadablePath,
     runtime,
     hookSessionId,
+  );
+  const assertReadablePath = createSyncReadablePathGuard(
+    assertReadablePathEntry,
+    baseAssertReadablePath,
   );
   const loadSessionHistory = SESSION_HISTORY_TOOL_NAMES.every((name) => (
     visibleSessionHistoryTools.includes(name)
@@ -184,7 +190,7 @@ export function buildToolExecutionContext(
     skillScriptRunner: options.context?.skillScriptRunner,
     isPagedContentRecoveryAllowed: options.context?.isPagedContentRecoveryAllowed,
     toolResultRecovery: options.context?.toolResultRecovery,
-    assertReadablePath: options.context?.assertReadablePath,
+    assertReadablePath,
     assertReadablePathEntry,
     projectRulesRoot: options.context?.projectRulesRoot,
     toolVisibilityPolicy: options.context?.toolVisibilityPolicy,
@@ -508,12 +514,31 @@ interface PathReadCapableRuntime {
   ) => Promise<PathReadPolicyVerdict | undefined>;
 }
 
-function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
-  return (
-    (typeof value === 'object' || typeof value === 'function')
-    && value !== null
-    && typeof (value as { then?: unknown }).then === 'function'
-  );
+const composedReadablePathBase = new WeakMap<
+  (candidate: string) => void,
+  ((candidate: string) => void) | undefined
+>();
+
+function unwrapBaseReadablePathGuard(
+  guard: ((candidate: string) => void) | undefined,
+): ((candidate: string) => void) | undefined {
+  if (guard === undefined) return undefined;
+  return composedReadablePathBase.has(guard) ? composedReadablePathBase.get(guard) : guard;
+}
+
+function createSyncReadablePathGuard(
+  assertReadablePathEntry: (candidate: string, kind: 'file' | 'directory') => void | Promise<void>,
+  baseAssertReadablePath: ((candidate: string) => void) | undefined,
+): (candidate: string) => void {
+  const guard = (candidate: string): void => {
+    const outcome = assertReadablePathEntry(candidate, 'file');
+    if (isPromiseLike<void>(outcome)) {
+      void Promise.resolve(outcome).catch(() => undefined);
+      throw new Error('Path read denied: async path:read hook cannot be evaluated synchronously.');
+    }
+  };
+  composedReadablePathBase.set(guard, baseAssertReadablePath);
+  return guard;
 }
 
 function runPathReadForRuntime(

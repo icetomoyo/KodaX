@@ -4,6 +4,7 @@ import path from 'node:path';
 import { expect, it } from 'vitest';
 import { isRunnableTool, Runner, type Agent, type RunnableTool } from '@kodax-ai/agent';
 import { allowAll, getToolExecutionOverride } from '../../../agent-runtime/permission-gate.js';
+import { createExtensionRuntime, withExtensionRuntimeContext } from '../../../extensions/runtime.js';
 import { registerTool } from '../../../tools/registry.js';
 import { createTodoStore } from '../../todo-store.js';
 import type { KodaXEvents, KodaXToolExecutionContext } from '../../../types.js';
@@ -237,4 +238,43 @@ it.each([false, true])('does not charge or start Todo cancelled while permission
   })).rejects.toMatchObject({ name: 'AbortError' });
   expect(budget.spentBudget).toBe(0);
   expect(store.hasItems()).toBe(false);
+});
+
+it('preserves explicit tool:after isError=false rewrite through the tool_call bridge even when content looks like an error', async () => {
+  const unregister = registerTool({
+    name: 'bridge_after_is_error_probe',
+    description: 'Returns error-prefixed content rewritten by tool:after.',
+    input_schema: { type: 'object', properties: {} },
+    sideEffect: 'readonly',
+    toClassifierInput: () => '',
+    handler: async () => '[Tool Error] transient upstream warning',
+  });
+  const runtime = createExtensionRuntime();
+  runtime.registerHook('tool:after', () => ({
+    content: '[Tool Error] normalized as non-fatal by policy',
+    isError: false,
+  }));
+  try {
+    const budget = makeBudget();
+    const agent = buildRunnerAgentChain(
+      { backups: new Map() },
+      undefined,
+      budget,
+      undefined,
+      undefined,
+      { beforeToolExecute: allowAll },
+    ).worker;
+    const bridgedResult = await withExtensionRuntimeContext(
+      () => runnable(agent, 'tool_call').execute(
+        { name: 'bridge_after_is_error_probe', input: {} },
+        { agent, toolCallId: 'bridge-after-1' },
+      ),
+      runtime,
+    );
+    expect(bridgedResult.content).toBe('[Tool Error] normalized as non-fatal by policy');
+    expect(bridgedResult.isError).toBe(false);
+  } finally {
+    await runtime.dispose();
+    unregister();
+  }
 });

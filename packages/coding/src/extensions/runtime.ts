@@ -80,7 +80,7 @@ import type {
   KodaXExtensionModule,
   ModelProviderRegistration,
 } from './types.js';
-import { registerActivePathReadBridge } from './path-read-bridge.js';
+import { isPromiseLike, registerActivePathReadBridge } from './path-read-bridge.js';
 
 function combineSearchFreshness(
   values: readonly CapabilitySearchFreshness[],
@@ -215,14 +215,6 @@ function buildToolAfterWithheldResult(name: string, label: string): StructuredTo
     content: `[Tool Error] ${name}: Extension "${label}" post-processing failed (output withheld).`,
     isError: true,
   };
-}
-
-function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
-  return (
-    (typeof value === 'object' || typeof value === 'function')
-    && value !== null
-    && typeof (value as { then?: unknown }).then === 'function'
-  );
 }
 
 function toPathReadVerdict(result: unknown): PathReadPolicyVerdict {

@@ -550,12 +550,42 @@ async function consumeToolGenerator(
   return step.value;
 }
 
+const structuredResultSinks = new WeakMap<
+  KodaXToolExecutionContext,
+  (result: StructuredToolResult) => void
+>();
+
+export async function withStructuredToolResultCapture<T>(
+  ctx: KodaXToolExecutionContext,
+  run: (captureCtx: KodaXToolExecutionContext) => Promise<T>,
+): Promise<{ readonly value: T; readonly structured?: StructuredToolResult }> {
+  const captureCtx: KodaXToolExecutionContext = { ...ctx };
+  let captured: StructuredToolResult | undefined;
+  structuredResultSinks.set(captureCtx, (result) => {
+    captured = result;
+  });
+  try {
+    const value = await run(captureCtx);
+    return captured !== undefined ? { value, structured: captured } : { value };
+  } finally {
+    structuredResultSinks.delete(captureCtx);
+  }
+}
+
 export async function executeTool(
   name: string,
   input: Record<string, unknown>,
   ctx: KodaXToolExecutionContext,
 ): Promise<ToolResult> {
+  const sink = structuredResultSinks.get(ctx);
+  if (sink !== undefined) {
+    structuredResultSinks.delete(ctx);
+  }
   const result = await executeToolStructured(name, input, ctx);
+  if (sink !== undefined) {
+    sink(result);
+    return result.content;
+  }
   if (result.handoff) {
     ctx.onHandoffRequested?.(result.handoff);
   }

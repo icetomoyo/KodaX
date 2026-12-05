@@ -12,6 +12,7 @@ import {
   truncateTail,
 } from './truncate.js';
 import type { ToolResultCapacity } from './tool-result-budget.js';
+import { assertReadableFilePath } from './readable-path-guard.js';
 
 export interface ToolResultPolicy {
   maxLines: number;
@@ -337,7 +338,7 @@ export async function applyToolResultGuardrail(
   if (existingGuard && existingOutputPath) {
     const outputPath = existingOutputPath;
     try {
-      if (!hasTransientTextArtifact(outputPath)) ctx.assertReadablePath?.(outputPath);
+      if (!hasTransientTextArtifact(outputPath)) await assertReadableFilePath(ctx, outputPath);
     } catch (error: unknown) {
       emitKodaXDiagnostic({ source: 'coding:tool-result-policy', level: 'warn',
         message: `Recovery path unavailable for ${toolName}; retaining the current preview without further truncation.`,
@@ -398,7 +399,7 @@ export async function applyToolResultGuardrail(
       outputPath = options?.persistOutput
         ? await options.persistOutput(toolName, content)
         : await persistToolOutput(toolName, content, ctx, options?.outputDirectory);
-      if (!hasTransientTextArtifact(outputPath)) ctx.assertReadablePath?.(outputPath);
+      if (!hasTransientTextArtifact(outputPath)) await assertReadableFilePath(ctx, outputPath);
     } catch (err) {
       outputPath = undefined;
       spillFailed = true;

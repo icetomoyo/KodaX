@@ -9,6 +9,7 @@ import {
 import type { KodaXMessage, KodaXToolResultBlock } from '@kodax-ai/llm';
 import type { KodaXEvents, KodaXToolExecutionContext } from './types.js';
 import { applyToolResultGuardrail, TOOL_RESULT_INCOMPLETE_MARKER } from './tools/tool-result-policy.js';
+import { assertReadableFilePath } from './tools/readable-path-guard.js';
 import { toolResultText } from './tools/tool-result-content.js';
 import { persistToolOutput } from './tools/truncate.js';
 import { cleanupUserInputDegradationCache, createUserInputDegradationCache,
@@ -55,9 +56,9 @@ function persistHistoryArtifact(tool: string, content: string, ctx: KodaXToolExe
   });
 }
 
-function canReadSavedArtifact(outputPath: string, ctx: KodaXToolExecutionContext): boolean {
+async function canReadSavedArtifact(outputPath: string, ctx: KodaXToolExecutionContext): Promise<boolean> {
   try {
-    ctx.assertReadablePath?.(outputPath);
+    await assertReadableFilePath(ctx, outputPath);
     return true;
   } catch {
     emitKodaXDiagnostic({ source: 'coding:capacity-recovery', level: 'warn',
@@ -84,7 +85,7 @@ async function shrinkResult(
   });
   ctx.abortSignal?.throwIfAborted();
   if (guarded.spillFailed || !guarded.outputPath || guarded.content === block.content) return block;
-  if (!canReadSavedArtifact(guarded.outputPath, ctx)) return block;
+  if (!(await canReadSavedArtifact(guarded.outputPath, ctx))) return block;
   return { ...block, content: guarded.content, metadata: { ...block.metadata,
     truncated: true, capacityFallback: true, outputPath: guarded.outputPath } };
 }
