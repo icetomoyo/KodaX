@@ -115,10 +115,16 @@ function estimateTouchedLines(input: Record<string, unknown>): number {
   return Math.max(lineCount(input.old_string), lineCount(input.new_string)) || 1;
 }
 
+export interface RecordMutationOptions {
+  readonly viaScript?: boolean;
+  readonly isNewFile?: boolean;
+}
+
 export function recordMutationForTool(
   tracker: ManagedMutationTracker | undefined,
   toolName: string,
   input: Record<string, unknown>,
+  options?: RecordMutationOptions,
 ): void {
   if (!tracker) return;
   const normalized = toolName.toLowerCase();
@@ -130,13 +136,18 @@ export function recordMutationForTool(
         : undefined;
     if (filePath) {
       tracker.files.set(filePath, (tracker.files.get(filePath) ?? 0) + estimateTouchedLines(input));
+      if (options?.isNewFile) {
+        (tracker.createdFiles ??= new Set<string>()).add(filePath);
+      }
     } else if (UNATTRIBUTED_WRITE_TOOL_NAMES.has(normalized)) {
       tracker.unattributedWriteOps = (tracker.unattributedWriteOps ?? 0) + 1;
     }
+    if (options?.viaScript) tracker.viaScript = true;
     tracker.totalOps += 1;
   } else if (normalized === 'bash') {
     const cmd = typeof input.command === 'string' ? input.command : '';
     if (matchesRiskyShellMutation(cmd)) {
+      if (options?.viaScript) tracker.viaScript = true;
       tracker.totalOps += 1;
       tracker.riskyShellOps = (tracker.riskyShellOps ?? 0) + 1;
     }

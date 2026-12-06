@@ -174,7 +174,7 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
           if (budget.spentBudget >= budget.totalBudget) throw new Error('Script work budget exhausted.');
           incrementManagedBudgetUsage(budget);
           const call = finalToolBlocks.get(block.id) ?? block;
-          if (ctx.mutationTracker) recordMutationForTool(ctx.mutationTracker, call.name, call.input ?? {});
+          if (ctx.mutationTracker) recordMutationForTool(ctx.mutationTracker, call.name, call.input ?? {}, { viaScript: true });
           dispatch.toolObserver?.onToolExecutionStart?.(call);
           dispatch.events.onToolExecutionStart?.(...args);
         } };

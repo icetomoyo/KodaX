@@ -1507,6 +1507,10 @@ export interface ManagedMutationTracker {
   unattributedWriteOps?: number;
   /** Set to true after scope reflection has been injected once. Prevents repeated injection. */
   reflectionInjected?: boolean;
+  /** Paths newly created during this run (recorded on successful `write` to a missing file). */
+  createdFiles?: Set<string>;
+  /** True once any tracked mutation executed inside a `script_exec` cell. */
+  viaScript?: boolean;
 }
 
 export interface KodaXSkillScriptInputFile {

@@ -7,6 +7,7 @@
 
 import type {
   KodaXBaseProvider,
+  KodaXEphemeralSuffix,
   KodaXMessage,
   KodaXTaskResultMetadata,
   KodaXToolResultContentItem,
@@ -345,6 +346,10 @@ import {
   resolveManagedProviderReasoning,
   type RunnerAdapterTokenState,
 } from './_internal/managed-task/llm-adapter.js';
+import {
+  composeEphemeralSuffixes,
+  consumeCodeCraftReflectionSuffix,
+} from './_internal/managed-task/craft-reflection.js';
 import { buildManagedTaskPayload } from './_internal/managed-task/payload-builder.js';
 import {
   buildResumePreamble,
@@ -2107,6 +2112,23 @@ async function runManagedTaskViaRunnerInner(
     managedRuntimeContextBaseline = currentRuntimeFingerprint;
     return runtimeContextMessage;
   };
+  const resolveCraftReflectionEffort = (): KodaXOptions['effort'] => {
+    const live = runtimeSessionState.thinkingLevel;
+    if (live !== undefined) return live;
+    if (options.effort !== undefined) return options.effort;
+    if (options.reasoningMode !== undefined || options.thinking !== undefined) {
+      return mapLegacyReasoningModeToEffortIntent(resolveReasoningMode(options));
+    }
+    return undefined;
+  };
+  const getEphemeralSuffix = (): KodaXEphemeralSuffix | undefined =>
+    composeEphemeralSuffixes(
+      consumeCodeCraftReflectionSuffix({
+        tracker: mutationTracker,
+        effort: resolveCraftReflectionEffort(),
+        omitKodaxGuidance,
+      }),
+    );
   const userInputDegradationCache = createUserInputDegradationCache();
   const llm = buildRunnerLlmAdapter(
     options,
@@ -2126,7 +2148,7 @@ async function runManagedTaskViaRunnerInner(
       mcpCatalogText: amaMcpCatalogText,
       contextWindow: resolvedContextCapacity.contextWindow,
     },
-    undefined,
+    getEphemeralSuffix,
     userInputDegradationCache,
     () => options.context?.interruptInput?.hasPendingInputs?.() === true
       || hasQueuedFollowUp(options.events ?? {}, messageQueueAgentId),
