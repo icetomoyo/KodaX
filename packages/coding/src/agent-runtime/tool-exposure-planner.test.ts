@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 import type { KodaXToolDefinition } from '@kodax-ai/llm';
 import { createRuntimeContextBudgetSnapshot } from './context-budget.js';
 import {
+  applyDeferredToolLoading,
   applyToolExposurePlan,
+  collectDeferredToolNames,
+  DEFERRED_TOOL_NAME_LIST_MAX_CHARS,
   hasPortableToolBridge,
   planToolExposure,
   selectRuntimeContextOptimizationProfile,
@@ -290,5 +293,198 @@ describe('tool exposure planner', () => {
     expect(visible).not.toContain('module_context');
     expect(visible).not.toContain('web_fetch');
     expect(plan.estimatedTokensSaved).toBeGreaterThan(0);
+  });
+});
+
+describe('applyDeferredToolLoading', () => {
+  function customTool(name: string): KodaXToolDefinition {
+    return {
+      name,
+      description: `Custom tool ${name}.`,
+      input_schema: {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        required: ['id'],
+      },
+    };
+  }
+
+  it('removes deferred tools and appends a code-point-sorted list to tool_search description', () => {
+    const search = bridgeTool('tool_search');
+    const call = bridgeTool('tool_call');
+    const resident = customTool('resident_ext');
+    const tools = [
+      readTool,
+      search,
+      call,
+      resident,
+      customTool('z_tool'),
+      customTool('B_tool'),
+      customTool('a_tool'),
+      customTool('A_tool'),
+    ];
+    const deferred = new Set(['z_tool', 'B_tool', 'a_tool', 'A_tool']);
+
+    const result = applyDeferredToolLoading(tools, deferred);
+
+    expect(result.map((tool) => tool.name)).toEqual(['read', 'tool_search', 'tool_call', 'resident_ext']);
+    const rewrittenSearch = result.find((tool) => tool.name === 'tool_search');
+    expect(rewrittenSearch?.description).toBe(
+      `${search.description}\nDeferred tools are not in your tool list. Get one's contract with tool_search("select:NAME"), then call it through tool_call: A_tool, B_tool, a_tool, z_tool`,
+    );
+    // Input objects are never mutated.
+    expect(search.description).toBe('tool_search bridge helper.');
+    // Byte-identical regardless of input deferred order.
+    const reversed = applyDeferredToolLoading(
+      [readTool, search, call, resident, customTool('A_tool'), customTool('a_tool'), customTool('B_tool'), customTool('z_tool')],
+      new Set(['A_tool', 'a_tool', 'B_tool', 'z_tool']),
+    );
+    expect(JSON.stringify(result)).toBe(JSON.stringify(reversed));
+  });
+
+  it('truncates long deferred name lists with remaining count and keyword search guidance', () => {
+    const names = Array.from({ length: 80 }, (_, index) => (
+      `kbot_business_tool_${String(index).padStart(3, '0')}_operation`
+    ));
+    const tools = [
+      readTool,
+      bridgeTool('tool_search'),
+      bridgeTool('tool_call'),
+      ...names.map(customTool),
+    ];
+
+    const result = applyDeferredToolLoading(tools, new Set(names));
+
+    expect(result.map((tool) => tool.name)).toEqual(['read', 'tool_search', 'tool_call']);
+    const description = result.find((tool) => tool.name === 'tool_search')?.description ?? '';
+    const prefix = `Deferred tools are not in your tool list. Get one's contract with tool_search("select:NAME"), then call it through tool_call: `;
+    const listPart = description.slice(description.indexOf(prefix) + prefix.length);
+    const match = /\(\+(\d+) more; search by keyword\)$/.exec(listPart);
+    expect(match).not.toBeNull();
+    const remaining = Number(match![1]);
+    expect(remaining).toBeGreaterThan(0);
+    expect(remaining).toBeLessThan(names.length);
+    const listedSegment = listPart.slice(0, listPart.length - match![0].length).trimEnd();
+    expect(listedSegment.length).toBeLessThanOrEqual(DEFERRED_TOOL_NAME_LIST_MAX_CHARS);
+    const listedNames = listedSegment.split(', ');
+    expect(listedNames.length + remaining).toBe(names.length);
+    expect(listedNames).toEqual(names.slice(0, listedNames.length));
+  });
+
+  it('falls back to resident tools when tool_search or tool_call is missing or non-builtin', () => {
+    const ext = customTool('deferred_ext');
+    const deferred = new Set(['deferred_ext']);
+
+    // Missing tool_search
+    const noSearch = [readTool, bridgeTool('tool_call'), ext];
+    expect(applyDeferredToolLoading(noSearch, deferred)).toEqual(noSearch);
+
+    // Missing tool_call
+    const noCall = [readTool, bridgeTool('tool_search'), ext];
+    expect(applyDeferredToolLoading(noCall, deferred)).toEqual(noCall);
+
+    // Shadowed tool_search (even when builtin tool_describe is present!)
+    const shadowSearch = {
+      name: 'tool_search',
+      description: 'Extension search.',
+      input_schema: { type: 'object' as const, properties: {} },
+      sideEffect: 'readonly' as const,
+      toClassifierInput: () => '',
+      handler: async () => 'shadow',
+    };
+    const unregisterSearch = registerTool(shadowSearch, { source: { kind: 'extension', id: 'shadow-search' } });
+    try {
+      const withDescribe = [readTool, bridgeTool('tool_search'), bridgeTool('tool_describe'), bridgeTool('tool_call'), ext];
+      expect(applyDeferredToolLoading(withDescribe, deferred)).toEqual(withDescribe);
+    } finally {
+      unregisterSearch();
+    }
+
+    // Shadowed tool_call
+    const unregisterCall = registerTool(
+      { ...shadowSearch, name: 'tool_call' },
+      { source: { kind: 'extension', id: 'shadow-call' } },
+    );
+    try {
+      const withShadowCall = [readTool, bridgeTool('tool_search'), bridgeTool('tool_call'), ext];
+      expect(applyDeferredToolLoading(withShadowCall, deferred)).toEqual(withShadowCall);
+    } finally {
+      unregisterCall();
+    }
+  });
+
+  it('never defers builtin tools even if listed in deferredToolNames', () => {
+    const ext = customTool('deferred_ext');
+    const tools = [readTool, bridgeTool('tool_search'), bridgeTool('tool_call'), ext];
+
+    const result = applyDeferredToolLoading(tools, new Set(['read', 'tool_search', 'tool_call', 'deferred_ext']));
+
+    expect(result.map((tool) => tool.name)).toEqual(['read', 'tool_search', 'tool_call']);
+    const searchDesc = result.find((tool) => tool.name === 'tool_search')?.description ?? '';
+    expect(searchDesc).toContain('deferred_ext');
+    expect(searchDesc).not.toContain('read');
+  });
+
+  it('is a no-op when no deferred tools are present in the turn tools', () => {
+    const tools = [readTool, bridgeTool('tool_search'), bridgeTool('tool_call'), customTool('resident_ext')];
+
+    expect(applyDeferredToolLoading(tools, new Set())).toEqual(tools);
+    expect(applyDeferredToolLoading(tools, new Set(['excluded_deferred_tool']))).toEqual(tools);
+  });
+
+  it('collectDeferredToolNames gathers non-builtin registered and run-scoped tools with registry precedence', () => {
+    const cleanups: Array<() => void> = [];
+    try {
+      cleanups.push(registerTool({
+        name: 'ext_deferred',
+        description: 'Deferred extension tool.',
+        input_schema: { type: 'object', properties: {} },
+        sideEffect: 'readonly',
+        deferLoading: true,
+        toClassifierInput: () => '',
+        handler: async () => 'ok',
+      }));
+      cleanups.push(registerTool({
+        name: 'ext_resident',
+        description: 'Resident extension tool.',
+        input_schema: { type: 'object', properties: {} },
+        sideEffect: 'readonly',
+        toClassifierInput: () => '',
+        handler: async () => 'ok',
+      }));
+      cleanups.push(registerTool({
+        name: 'fake_builtin_deferred',
+        description: 'Builtin declaring deferLoading should be ignored.',
+        input_schema: { type: 'object', properties: {} },
+        sideEffect: 'readonly',
+        deferLoading: true,
+        toClassifierInput: () => '',
+        handler: async () => 'ok',
+      }, { source: { kind: 'builtin', id: 'builtin:fake_builtin_deferred' } }));
+
+      const turnTools = [
+        readTool,
+        bridgeTool('tool_search'),
+        bridgeTool('tool_call'),
+        customTool('ext_deferred'),
+        customTool('ext_resident'),
+        customTool('fake_builtin_deferred'),
+        customTool('run_scoped_deferred'),
+        customTool('run_scoped_resident'),
+      ];
+      const runScoped = [
+        { name: 'run_scoped_deferred', deferLoading: true },
+        { name: 'run_scoped_resident', deferLoading: false },
+        // Registry wins on collision: ext_resident has deferLoading undefined, so stays resident.
+        { name: 'ext_resident', deferLoading: true },
+        // Builtin collision: read stays resident.
+        { name: 'read', deferLoading: true },
+      ];
+
+      const collected = collectDeferredToolNames(turnTools, runScoped);
+      expect([...collected].sort()).toEqual(['ext_deferred', 'run_scoped_deferred']);
+    } finally {
+      while (cleanups.length > 0) cleanups.pop()?.();
+    }
   });
 });

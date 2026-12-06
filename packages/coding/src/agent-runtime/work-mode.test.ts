@@ -10,7 +10,7 @@ import { buildToolExecutionContext } from './tool-execution-context.js';
 import { buildRunnerAgentChain } from '../task-engine/_internal/managed-task/agent-chain.js';
 import { buildRunnerLlmAdapter } from '../task-engine/_internal/managed-task/llm-adapter.js';
 import { LspService, shutdownDefaultLspService } from '../lsp/service.js';
-import { executeTool, getRegisteredToolDefinition, listToolDefinitions, registerTool } from '../tools/index.js';
+import { executeTool, getRegisteredToolDefinition, getToolDefinition, listToolDefinitions, registerTool } from '../tools/index.js';
 import { getBuiltinToolDefinition, KODAX_TOOLS } from '../tools/registry.js';
 import { buildWorkerStableInstructions } from '../agents/worker-role-prompt.js';
 import type { KodaXManagedWorkBudget, KodaXOptions } from '../types.js';
@@ -22,11 +22,27 @@ import type { ExtensionRuntimeContract, RunScopedToolDefinition } from '../exten
 afterAll(() => shutdownDefaultLspService());
 
 it('keeps internal work-surface metadata out of every public model-tool definition export', () => {
-  for (const tool of [...KODAX_TOOLS, ...listToolDefinitions()]) {
-    for (const key of ['workSurface', 'scriptCallable']) {
-      expect(tool).not.toHaveProperty(key);
-      expect(getBuiltinToolDefinition(tool.name)).not.toHaveProperty(key);
+  const unregister = registerTool({
+    name: 'deferred_metadata_probe',
+    description: 'Probe tool verifying deferLoading stays internal.',
+    input_schema: { type: 'object', properties: {} },
+    sideEffect: 'readonly',
+    deferLoading: true,
+    toClassifierInput: () => '',
+    handler: async () => 'ok',
+  });
+  try {
+    expect(getRegisteredToolDefinition('deferred_metadata_probe')?.deferLoading).toBe(true);
+    expect(getToolDefinition('deferred_metadata_probe')).not.toHaveProperty('deferLoading');
+    for (const tool of [...KODAX_TOOLS, ...listToolDefinitions()]) {
+      const builtin = getBuiltinToolDefinition(tool.name);
+      for (const key of ['workSurface', 'scriptCallable', 'deferLoading']) {
+        expect(tool).not.toHaveProperty(key);
+        if (builtin) expect(builtin).not.toHaveProperty(key);
+      }
     }
+  } finally {
+    unregister();
   }
 });
 
@@ -63,7 +79,7 @@ it('keeps Coding wire contracts unchanged and removes only the 18 specialist ent
   expect(baseline.filter(tool => specialized.includes(tool.name))).toHaveLength(18);
   const agent = await menu({ ...semanticSurface, workMode: 'agent' });
   expect(agent).toEqual(baseline.filter(tool => !specialized.includes(tool.name)));
-  expect(agent.some(tool => 'workSurface' in tool || 'scriptCallable' in tool)).toBe(false);
+  expect(agent.some(tool => 'workSurface' in tool || 'scriptCallable' in tool || 'deferLoading' in tool)).toBe(false);
   expect(agent.map(tool => tool.name)).toEqual(expect.arrayContaining([
     'read', 'write', 'edit', 'bash', 'grep', 'glob', 'undo', 'insert_after_anchor',
     'ask_user_question', 'exit_plan_mode', 'todo_create', 'todo_update', 'todo_list',

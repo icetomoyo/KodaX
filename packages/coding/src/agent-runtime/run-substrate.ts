@@ -275,7 +275,9 @@ import {
 } from './prompt-cache-diagnostics.js';
 import { derivePromptCacheAffinityKey } from './prompt-cache-affinity.js';
 import {
+  applyDeferredToolLoading,
   applyToolExposurePlan,
+  collectDeferredToolNames,
   fitToolSchemasToContext,
   hasPortableToolBridge,
   planToolExposure,
@@ -1744,11 +1746,19 @@ async function runSubstrateInContext(
         nativeDeferredAvailable: false,
         unlockedDeferredTools,
       });
-      const activeToolDefinitions = fitToolSchemasToContext(applyToolExposurePlan(
+      const exposedToolDefinitions = applyToolExposurePlan(
         fullActiveToolDefinitions,
         exposurePlan,
-      ), { contextWindow, systemTokens: countTokens(effectiveSystemPrompt),
-        reservedResponseTokens: streamProvider.getEffectiveMaxOutputTokens(turnState.currentModelOverride) });
+      );
+      const deferredAdjustedToolDefinitions = applyDeferredToolLoading(
+        exposedToolDefinitions,
+        collectDeferredToolNames(exposedToolDefinitions, runScopedToolDefs),
+      );
+      const activeToolDefinitions = fitToolSchemasToContext(deferredAdjustedToolDefinitions, {
+        contextWindow,
+        systemTokens: countTokens(effectiveSystemPrompt),
+        reservedResponseTokens: streamProvider.getEffectiveMaxOutputTokens(turnState.currentModelOverride),
+      });
       const reservedResponseTokens = streamProvider.getEffectiveMaxOutputTokens(
         turnState.currentModelOverride,
       );

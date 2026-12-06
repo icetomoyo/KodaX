@@ -117,7 +117,7 @@ function extractRequiredParams(
 /** The model-facing face of a tool: every registry-only field is dropped here and nowhere else. */
 function toToolDefinition(definition: LocalToolDefinition & Partial<RegisteredToolDefinition>): KodaXToolDefinition {
   const { handler: _handler, registrationId: _registrationId, requiredParams: _requiredParams, source: _source,
-    workSurface: _workSurface, scriptCallable: _scriptCallable, ...tool } = definition;
+    workSurface: _workSurface, scriptCallable: _scriptCallable, deferLoading: _deferLoading, ...tool } = definition;
   return tool;
 }
 

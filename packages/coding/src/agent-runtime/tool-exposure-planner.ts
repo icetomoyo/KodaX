@@ -133,6 +133,90 @@ export function hasPortableToolBridge(tools: readonly KodaXToolDefinition[]): bo
       && getRegisteredToolDefinition(name)?.source.kind === 'builtin');
 }
 
+/** Character budget for the sorted deferred-tool name list appended to `tool_search`. */
+export const DEFERRED_TOOL_NAME_LIST_MAX_CHARS = 1_500;
+
+export interface DeferredToolCandidate {
+  readonly name: string;
+  readonly deferLoading?: boolean;
+}
+
+function hasBuiltinDeferredToolBridge(tools: readonly KodaXToolDefinition[]): boolean {
+  let hasSearch = false;
+  let hasCall = false;
+  for (const tool of tools) {
+    if (tool.name === 'tool_search') hasSearch = true;
+    else if (tool.name === 'tool_call') hasCall = true;
+  }
+  return hasSearch
+    && hasCall
+    && getRegisteredToolDefinition('tool_search')?.source.kind === 'builtin'
+    && getRegisteredToolDefinition('tool_call')?.source.kind === 'builtin';
+}
+
+function formatDeferredToolNames(names: readonly string[], maxChars: number): string {
+  const full = names.join(', ');
+  if (full.length <= maxChars) return full;
+  const kept: string[] = [];
+  let used = 0;
+  for (const name of names) {
+    const addition = kept.length === 0 ? name.length : name.length + 2;
+    if (used + addition > maxChars) break;
+    kept.push(name);
+    used += addition;
+  }
+  const suffix = `(+${names.length - kept.length} more; search by keyword)`;
+  return kept.length > 0 ? `${kept.join(', ')} ${suffix}` : suffix;
+}
+
+/** Collect non-builtin tools declaring `deferLoading: true` for this turn (registry wins on collision). */
+export function collectDeferredToolNames(
+  tools: readonly KodaXToolDefinition[],
+  runScopedTools?: readonly DeferredToolCandidate[],
+): ReadonlySet<string> {
+  const runScopedByName = runScopedTools?.length
+    ? new Map(runScopedTools.map((tool) => [tool.name, tool]))
+    : undefined;
+  const deferred = new Set<string>();
+  for (const tool of tools) {
+    const registered = getRegisteredToolDefinition(tool.name);
+    if (registered !== undefined) {
+      if (registered.source.kind !== 'builtin' && registered.deferLoading === true) {
+        deferred.add(tool.name);
+      }
+      continue;
+    }
+    if (runScopedByName?.get(tool.name)?.deferLoading === true) {
+      deferred.add(tool.name);
+    }
+  }
+  return deferred;
+}
+
+/** Remove deferred tools from the model's tool list and advertise their names on `tool_search`. */
+export function applyDeferredToolLoading(
+  tools: readonly KodaXToolDefinition[],
+  deferredToolNames: ReadonlySet<string>,
+): KodaXToolDefinition[] {
+  if (deferredToolNames.size === 0 || !hasBuiltinDeferredToolBridge(tools)) return [...tools];
+  const deferredSet = new Set<string>();
+  for (const tool of tools) {
+    if (deferredToolNames.has(tool.name) && getRegisteredToolDefinition(tool.name)?.source.kind !== 'builtin') {
+      deferredSet.add(tool.name);
+    }
+  }
+  if (deferredSet.size === 0) return [...tools];
+  const sortedNames = [...deferredSet].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  const notice = `Deferred tools are not in your tool list. Get one's contract with tool_search("select:NAME"), then call it through tool_call: ${formatDeferredToolNames(sortedNames, DEFERRED_TOOL_NAME_LIST_MAX_CHARS)}`;
+  return tools
+    .filter((tool) => !deferredSet.has(tool.name))
+    .map((tool) => (
+      tool.name === 'tool_search'
+        ? { ...tool, description: tool.description ? `${tool.description}\n${notice}` : notice }
+        : tool
+    ));
+}
+
 /** Recover an impossible fixed envelope without removing executable capabilities. */
 export function fitToolSchemasToContext(
   tools: readonly KodaXToolDefinition[],

@@ -179,6 +179,9 @@ export interface LocalToolDefinition extends KodaXToolDefinition {
    */
   scriptCallable?: boolean;
 
+  /** Keep this tool out of the model's tool list; the model finds it with tool_search and calls it through tool_call. Ignored for built-in tools and when those two tools are not offered. */
+  readonly deferLoading?: boolean;
+
   /**
    * v0.7.42 — Required declarative side-effect class. See
    * {@link ToolSideEffect} for category definitions and rationale. Plan
