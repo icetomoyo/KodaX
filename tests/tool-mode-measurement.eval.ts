@@ -45,8 +45,9 @@ vi.mock('../packages/coding/src/tools/_internal/guarded-http-get.js', async impo
 const phase = process.env.KODAX_TMM_PHASE;
 // r1 ran in the shared checkout with a peer session's uncommitted edits; r2 runs in a detached worktree at a commit.
 // r3 measures the cell contract that returns only what the code selected, adds Host-surface cases (N1-N3) and keeps
-// the r2 cases as a one-sample regression.
-const REVISION = 'r3';
+// the r2 cases as a one-sample regression. Its pilot found cells receiving the display-truncated leaf copy, whose
+// notice sent every model to reread the saved file; r4 reruns everything after cells got whole leaf results.
+const REVISION = 'r4';
 const DUMP_ROOT = path.join(os.tmpdir(), 'kodax-eval-dumps', 'tool-mode-measurement', REVISION);
 const SCRIPT_TOOLS = ['script_exec', 'script_wait', 'script_read'];
 const HOST_TOOLS = ['billing_overdue_accounts', 'billing_send_reminder', 'crm_list_contacts', 'support_open_tickets', 'support_ticket_detail', 'support_escalate'];
@@ -154,8 +155,10 @@ const CODING_PROBE_CELL = [
   `const page = await tools.web_fetch({ url: ${JSON.stringify(A7_URL)} });`,
   "const text = String(page.sourceContent ?? '');",
   'const ids = (text.match(/"id":"INC-\\d+"/g) ?? []).length;',
+  // The display copy would be truncated here; the cell must get the whole page in content too.
+  "const whole = String(page.content).includes('\"total\":620') && !String(page.content).includes('KODAX_RESULT_INCOMPLETE');",
   "const sent = await tools.billing_send_reminder({ account_id: 'acct-probe', template: 'probe', amount_due: 1 });",
-  'return { ids, sent: String(sent.content ?? JSON.stringify(sent)).slice(0, 80) };',
+  'return { ids, whole, sent: String(sent.content ?? JSON.stringify(sent)).slice(0, 80) };',
 ].join('\n');
 const HOST_PROBE_CELL = [
   'let cursor = null; let count = 0; let pages = 0;',
@@ -223,6 +226,7 @@ function checkProbes(probes: Record<Surface, Record<Arm, { results: string; call
     // The guest read the whole 620-item JSON and all ten pages, and the model got back only what the cell returned.
     expect(probes.coding[arm].results).toMatch(/\\?"ids\\?"\s*:\s*620/);
     expect(probes.coding[arm].results).not.toContain('Automated detector opened');
+    expect(probes.coding[arm].results).toMatch(/\\?"whole\\?"\s*:\s*true/);
     expect(probes.coding[arm].calls.billing_send_reminder).toBe(1);
     expect(probes.host[arm].results).toMatch(/\\?"count\\?"\s*:\s*250/);
     expect(probes.host[arm].results).not.toContain('Account notes for');
