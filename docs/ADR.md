@@ -10488,12 +10488,63 @@ first one's conclusion about `code_mode_only`.
   - It hurt the large-response case, which dropped from 15 to 12 of 21.
   - On top of TS signatures it changed almost nothing.
 
+**Fourth measurement (r7).**
+
+- **Why r7.** r6 only ever removed `bash` from the Script surfaces, so two
+  claims were untested: that the gain comes from removing the shell, and that
+  code mode suits multi-step research. r7 keeps `bash` on the Script surface
+  and adds a mechanical research case.
+- **Models and arms.** The three flash models against `direct`, `code_mode`
+  and `code_mode_only` with TypeScript signatures.
+- **Cases.** 3 samples each.
+  - `N1b`, `N2b`, `N3b` are the three r4 script-shaped cases on a Host surface
+    that keeps `bash`.
+  - `R1` is mechanical research on that surface: count the 2026 stable
+    releases and list the breaking versions, across 11 monthly changelog
+    pages, against a stale blog roundup that counts preview builds and a
+    release note whose prose says "breaking change" without the tag.
+  - `R1c` is the same research task on the coding surface.
+- **Fixture.** The driver serves the pages from a loopback origin, so `curl`
+  in a `bash` tool call reaches exactly what the in-process web tools reach.
+  Without it the `.test` hosts are unreachable from a shell and the comparison
+  would be rigged.
+- **Run.** 135 cells, no interruptions, about $0.56. The blinded review
+  overrode one oracle verdict, where the final line was labelled `答案：`
+  instead of `ANSWER:`.
+
+| r7 (27 Host cells, 27 research cells per arm) | Host ok | Host rounds | Host input | research ok | research rounds | research input |
+|---|---|---|---|---|---|---|
+| `direct` | 26 | 7.3 | 154k | 14/18 | 6.2 | 104k |
+| `code_mode` | 27 | 7.3 | 154k | 16/18 | 6.0 | 107k |
+| `code_mode_only` + TS | 27 | 4.0 | 61k | 14/18 | 6.7 | 118k |
+
+- **A shell on the surface does not close the gap.** The paging case stayed
+  where r6 left it: `direct` spent 11.1 rounds and 283k input per cell,
+  TS signatures 2.6 rounds and 38k. Every arm answered 9 of 9. `bash` cannot
+  reach a Host tool, so having it changes nothing.
+- **Where a shell does reach, the gap nearly closes.** On the large-response
+  case, whose data a `curl` can fetch, `direct` used `bash` and came in at
+  5.8 rounds and 79k against 4.3 and 61k.
+- **Research gets nothing.** No arm leads on either `R1` or `R1c`, and the
+  spread is inside the sample noise. 10 of the 12 misses are a wrong release
+  count with the breaking-version list correct, spread evenly over the three
+  arms.
+- **Why research gets nothing.** The research cells fetch and return
+  `r.content`; the page lands in context and the counting still happens in
+  prose. The paging cells loop, filter and reduce, and return a small
+  aggregate. The saving comes from the mechanical work moving into code, not
+  from a cell being available.
+
 **Measured verdicts.** The owner decides the implementation that follows.
 
 - `direct` stays the coding default.
-- `code_mode_only` is the right mode for an Agent or Host surface without a
-  shell. Every model tier confirms this. The simple-task harm check found no
-  correctness cost.
+- `code_mode_only` is the right mode when the surface's tools are out of a
+  shell's reach, which is every Agent or Host surface — whether or not `bash`
+  is present. Every model tier confirms this. The simple-task harm check found
+  no correctness cost.
+- The benefit tracks mechanical work that code can carry: paging, batch
+  fetches, filtering and aggregation. Multi-step research, mechanical or not,
+  gains nothing and should not be a reason to switch modes.
 - The hybrid `code_mode` is weaker than `code_mode_only` when a native
   alternative is in reach.
 - TypeScript signatures in the `script_exec` description: recommend ship.
