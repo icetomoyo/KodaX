@@ -180,7 +180,8 @@ export interface CallEvidence {
 const redact = (text: string, r: Route) => { const secret = process.env[r.env]; return secret ? text.replaceAll(secret, '[REDACTED]') : text; };
 
 /** One provider request under the ledger. Never retried; a failure is evidence. */
-export interface CallLimits { maxOutputTokensPerCall: number; requestTimeoutMs: number }
+/** reasoning overrides the frozen first-turn policy, for models that reject it (thinking-only models reject effort none). */
+export interface CallLimits { maxOutputTokensPerCall: number; requestTimeoutMs: number; reasoning?: KodaXReasoningRequest }
 export async function liveCall(r: Route, input: FrozenInput, ledger: Ledger, phase: string, cell: string,
   extra: KodaXProviderStreamOptions = {}, outer?: AbortSignal, limits: CallLimits = LIMITS): Promise<{ evidence: CallEvidence; result?: KodaXStreamResult }> {
   const rate = getCostRate(r.provider, r.model);
@@ -188,7 +189,7 @@ export async function liveCall(r: Route, input: FrozenInput, ledger: Ledger, pha
   const reservedTokens = Buffer.byteLength(JSON.stringify(input)) + 4096 + limits.maxOutputTokensPerCall;
   const reservedUsd = calculateCost(rate, reservedTokens, limits.maxOutputTokensPerCall);
   await ledger.reserve(phase, reservedTokens, reservedUsd);
-  const reasoning = firstTurnReasoningFor(r.provider) as KodaXReasoningRequest;
+  const reasoning = limits.reasoning ?? firstTurnReasoningFor(r.provider) as KodaXReasoningRequest;
   let httpStatus: number | null = null; let requestId: string | null = null; let error: string | null = null;
   let result: KodaXStreamResult | undefined;
   const startedAt = new Date().toISOString(); const start = Date.now();

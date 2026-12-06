@@ -16,6 +16,7 @@
  *   'zhipu-coding/glm-5.3-flash':   'zhipu/glm53flash' (explicit opt-in)
  *   'zhipu-coding/glm-5.4':         'zhipu/glm54' (explicit opt-in)
  *   'kimi-code/kimi-for-coding':    'kimi'
+ *   'kimi-code/k3.1-pro':           'kimi/k31pro' (explicit opt-in)
  *   'mimo-coding/mimo-v2.5':        'mimo/v25'
  *   'mimo-coding/mimo-v2.5-pro':    'mimo/v25pro'
  *   'minimax-coding/MiniMax-M3':    'mmx/m3'
@@ -23,7 +24,6 @@
  *   'minimax-coding/MiniMax-M2.7':  'mmx/m27' (legacy replay only)
  *   'ark-coding/glm-5.1':           'ark/glm51'
  *   'ark-coding/kimi-k2.7-code':    'ark/k27'
- *   'ark-coding/kimi-k3.1-pro':     'ark/k31pro' (explicit opt-in)
  *   'ark-coding/deepseek-v4-pro':   'ark/v4pro'
  *   'ark-coding/deepseek-v4-flash': 'ark/v4flash'
  *   'deepseek/deepseek-v4-pro':     'ds/v4pro'
@@ -50,6 +50,7 @@ export type ModelAlias =
   | 'zhipu/glm53flash'
   | 'zhipu/glm54'
   | 'kimi'
+  | 'kimi/k31pro'
   | 'mimo/v25'
   | 'mimo/v25pro'
   | 'mmx/m27'
@@ -57,7 +58,6 @@ export type ModelAlias =
   | 'mmx/m4'
   | 'ark/glm51'
   | 'ark/k27'
-  | 'ark/k31pro'
   | 'ark/v4pro'
   | 'ark/v4flash'
   | 'ds/v4pro'
@@ -86,6 +86,7 @@ export const MODEL_ALIASES: Readonly<Record<ModelAlias, ModelAliasTarget>> = Obj
   'zhipu/glm53flash': { provider: 'zhipu-coding', model: 'glm-5.3-flash',   apiKeyEnv: 'ZHIPU_CODING_API_KEY' },
   'zhipu/glm54':  { provider: 'zhipu-coding',   model: 'glm-5.4',           apiKeyEnv: 'ZHIPU_CODING_API_KEY' },
   'kimi':         { provider: 'kimi-code',      model: 'kimi-for-coding',   apiKeyEnv: 'KIMI_CODE_API_KEY' },
+  'kimi/k31pro':  { provider: 'kimi-code',      model: 'k3.1-pro',          apiKeyEnv: 'KIMI_CODE_API_KEY' },
   'mimo/v25':     { provider: 'mimo-coding',    model: 'mimo-v2.5',         apiKeyEnv: 'MIMO_CODING_API_KEY' },
   'mimo/v25pro':  { provider: 'mimo-coding',    model: 'mimo-v2.5-pro',     apiKeyEnv: 'MIMO_CODING_API_KEY' },
   'mmx/m27':      { provider: 'minimax-coding', model: 'MiniMax-M2.7',      apiKeyEnv: 'MINIMAX_CODING_API_KEY' },
@@ -93,7 +94,6 @@ export const MODEL_ALIASES: Readonly<Record<ModelAlias, ModelAliasTarget>> = Obj
   'mmx/m4':       { provider: 'minimax-coding', model: 'MiniMax-M4',        apiKeyEnv: 'MINIMAX_CODING_API_KEY' },
   'ark/glm51':    { provider: 'ark-coding',     model: 'glm-5.1',           apiKeyEnv: 'ARK_CODING_API_KEY', evalConcurrency: ARK_MODEL_CONCURRENCY },
   'ark/k27':      { provider: 'ark-coding',     model: 'kimi-k2.7-code',    apiKeyEnv: 'ARK_CODING_API_KEY', evalConcurrency: ARK_MODEL_CONCURRENCY },
-  'ark/k31pro':   { provider: 'ark-coding',     model: 'kimi-k3.1-pro',     apiKeyEnv: 'ARK_CODING_API_KEY', evalConcurrency: ARK_MODEL_CONCURRENCY },
   'ark/v4pro':    { provider: 'ark-coding',     model: 'deepseek-v4-pro',   apiKeyEnv: 'ARK_CODING_API_KEY', evalConcurrency: ARK_MODEL_CONCURRENCY },
   'ark/v4flash':  { provider: 'ark-coding',     model: 'deepseek-v4-flash', apiKeyEnv: 'ARK_CODING_API_KEY', evalConcurrency: ARK_MODEL_CONCURRENCY },
   'ds/v4pro':     { provider: 'deepseek',       model: 'deepseek-v4-pro',   apiKeyEnv: 'DEEPSEEK_API_KEY' },

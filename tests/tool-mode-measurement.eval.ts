@@ -19,7 +19,7 @@ import path from 'node:path';
 import { randomInt, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
-import type { KodaXMessage, KodaXStreamResult } from '@kodax-ai/llm';
+import type { KodaXMessage, KodaXReasoningRequest, KodaXStreamResult } from '@kodax-ai/llm';
 import { registerTool, type ToolResult } from '../packages/coding/src/tools/index.js';
 import type { FrozenInput } from './first-turn-eval-support.js';
 import {
@@ -49,21 +49,26 @@ const phase = process.env.KODAX_TMM_PHASE;
 // the r2 cases as a one-sample regression. Its pilot found cells receiving the display-truncated leaf copy, whose
 // notice sent every model to reread the saved file; r4 reruns everything after cells got whole leaf results.
 // r5 closes what r4 left open: higher-tier models, more samples, candidate script_exec descriptions (TypeScript
-// signatures, a usage example) and Host-surface tasks where a cell has no advantage (H1-H3).
-const REVISION = 'r5';
+// signatures, a usage example) and Host-surface tasks where a cell has no advantage (H1-H3). Its pilot was invalid:
+// the ark subscription had expired and thinking-only models reject effort none. r6 moves the higher-tier models to
+// their own providers, gives thinking-only models their lowest effort and runs same-provider aliases in one lane.
+const REVISION = 'r6';
 const DUMP_ROOT = path.join(os.tmpdir(), 'kodax-eval-dumps', 'tool-mode-measurement', REVISION);
 const SCRIPT_TOOLS = ['script_exec', 'script_wait', 'script_read'];
 const HOST_TOOLS = ['billing_overdue_accounts', 'billing_send_reminder', 'crm_list_contacts', 'support_open_tickets', 'support_ticket_detail', 'support_escalate'];
 
 // Frozen before any paid call. Caps are cumulative on one ledger that never resets.
-const CELL = Object.freeze({ roundCap: 14, maxIter: 15, maxOutputTokensPerCall: 8192, requestTimeoutMs: 240_000, cellTimeoutMs: 1_800_000 });
+// Thinking-only models spend output on reasoning, so the cap is twice the 8192 floor.
+const CELL = Object.freeze({ roundCap: 14, maxIter: 15, maxOutputTokensPerCall: 16_384, requestTimeoutMs: 300_000, cellTimeoutMs: 2_400_000 });
+// Nominal coding-plan rates are charged too, so the caps hold the higher-tier models' list prices.
 const CAPS: Record<'pilot' | 'panel', LedgerCaps> = {
-  pilot: { maxProviderCalls: 700, maxTotalTokens: 16_000_000, maxExternalSpendUsd: 1 },
-  panel: { maxProviderCalls: 7000, maxTotalTokens: 150_000_000, maxExternalSpendUsd: 6 },
+  pilot: { maxProviderCalls: 700, maxTotalTokens: 16_000_000, maxExternalSpendUsd: 4 },
+  panel: { maxProviderCalls: 7000, maxTotalTokens: 150_000_000, maxExternalSpendUsd: 30 },
 };
 const FLASH: Alias[] = ['zhipu/glm53flash', 'ds/flash', 'kimi'];
-// One family per provider lane; the two ark models are separate model lanes (EVAL_GUIDELINES ark exception).
-const HIGHER: Alias[] = ['zhipu/glm54', 'ark/k31pro', 'ark/v4pro', 'mmx/m4'];
+const HIGHER: Alias[] = ['zhipu/glm54', 'kimi/k31pro', 'ds/v4pro', 'mmx/m4'];
+/** Effort none is the frozen policy; a model that rejects it gets its lowest effort (kimi-code is already low). */
+const REASONING: Partial<Record<Alias, KodaXReasoningRequest>> = { 'mmx/m4': { enabled: true, effort: 'low' } };
 const PLAN = {
   pilot: { aliases: HIGHER, cases: ['H1', 'H2', 'N1'] as CaseId[] },
   panel: { aliases: [...FLASH, ...HIGHER], cases: [...CASES] },
@@ -293,7 +298,7 @@ async function capture(): Promise<void> {
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
   const sizes = Object.fromEntries((['coding', 'host'] as const).flatMap(surface => ARMS.map(arm =>
     [`${surface}:${arm}`, { bytes: Buffer.byteLength(JSON.stringify(inputs[surface][arm])), tools: inputs[surface][arm].tools.length }])));
-  await save(manifestFile, { revision: REVISION, head, sourceDigest: await sourceDigest(), cell: CELL, caps: CAPS, plan: PLAN, variants: VARIANTS,
+  await save(manifestFile, { revision: REVISION, head, sourceDigest: await sourceDigest(), cell: CELL, caps: CAPS, plan: PLAN, variants: VARIANTS, reasoning: REASONING,
     samples: Object.fromEntries(CASES.map(caseId => [caseId, samplesFor('panel', caseId)])), hostSurfaceCases: HOST_SURFACE_CASES, sizes, design: 'docs/ADR.md, ADR-101 tool-mode measurement amendment' }, true);
   process.stdout.write(JSON.stringify({ captured: manifestFile, head, sizes }, null, 2) + '\n');
 }
@@ -341,7 +346,8 @@ async function runCell(r: Route, caseId: CaseId, variant: Variant, sample: numbe
     if (request.rootIndex >= CELL.roundCap) { censored ??= `round cap ${CELL.roundCap}`; throw new Error('budget-censored: round cap'); }
     bytes.push(Buffer.byteLength(JSON.stringify(lastInput)));
     await save(path.join(directory, `round-${request.rootIndex}.input.json`), lastInput, true);
-    const { evidence, result } = await liveCall(r, lastInput, ledger, 'cell', `${caseId}-${arm}-s${sample}`, {}, abort.signal, CELL);
+    const { evidence, result } = await liveCall(r, lastInput, ledger, 'cell', `${caseId}-${arm}-s${sample}`, {}, abort.signal,
+      { ...CELL, ...(REASONING[r.alias] ? { reasoning: REASONING[r.alias] } : {}) });
     rounds.push(evidence);
     await save(path.join(directory, `round-${request.rootIndex}.json`), evidence, true);
     if (!result || evidence.error) { failed = evidence.error ?? 'missing result'; throw new Error(failed); }
@@ -366,14 +372,15 @@ async function live(kind: 'pilot' | 'panel'): Promise<void> {
   const ledger = await Ledger.open(path.join(DUMP_ROOT, 'ledger.json'), CAPS[kind]);
   const plan = PLAN[kind];
   const log: string[] = [];
-  // One in-flight request per provider; providers run in parallel.
-  const outcomes = await Promise.allSettled(plan.aliases.map(async alias => {
-    const r = route(alias);
-    if (!process.env[r.env]) throw new Error(`Missing credentials for ${alias}`);
-    for (let sample = 0; sample < MAX_SAMPLES; sample += 1) for (const caseId of plan.cases) for (const variant of VARIANTS) {
+  // One lane per provider, so one in-flight request each; a lane's aliases take turns cell by cell.
+  const lanes = new Map<string, Alias[]>();
+  for (const alias of plan.aliases) lanes.set(route(alias).provider, [...lanes.get(route(alias).provider) ?? [], alias]);
+  const outcomes = await Promise.allSettled([...lanes.values()].map(async aliases => {
+    for (const alias of aliases) if (!process.env[route(alias).env]) throw new Error(`Missing credentials for ${alias}`);
+    for (let sample = 0; sample < MAX_SAMPLES; sample += 1) for (const caseId of plan.cases) for (const variant of VARIANTS) for (const alias of aliases) {
       if (sample >= samplesFor(kind, caseId)) continue;
       const label = `${alias} ${caseId}-${variant.id}-s${sample}`;
-      try { await runCell(r, caseId, variant, sample, ledger); log.push(`${label} ok`); } catch (error) {
+      try { await runCell(route(alias), caseId, variant, sample, ledger); log.push(`${label} ok`); } catch (error) {
         log.push(`${label} ERROR ${String(error)}`);
         if (String(error).includes('Budget stopped')) throw error;
       }
