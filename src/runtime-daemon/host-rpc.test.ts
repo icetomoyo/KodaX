@@ -5591,18 +5591,24 @@ describe('v2 Host Tool leases served by the v1 reverse bridge', () => {
       return Object.fromEntries([...found].map(([id, content]) => [id.slice(inputId.length + 1), content]));
     };
 
-    // No MCP server yet: lent tools are discovered via tool_search, not mcp_search.
+    // No MCP server yet: lent tools do not expose mcp_* tools in the model menu,
+    // and calling mcp_search directly is refused as inactive.
     const alone = await search('input-1', {
       all: { kind: 'tool' },
       host: { server: 'host', kind: 'tool' },
       absent: { server: fixture.serverId, kind: 'tool' },
     });
+    const lentOnlyTools = host.lastRunRequest().tools;
+    expect(lentOnlyTools).toContain(LOOKUP.name);
+    expect(lentOnlyTools).not.toContain('mcp_search');
+    expect(lentOnlyTools).not.toContain('mcp_call');
+    expect(lentOnlyTools).not.toContain('mcp_describe');
+    expect(lentOnlyTools).not.toContain('mcp_read_resource');
+    expect(lentOnlyTools).not.toContain('mcp_get_prompt');
     for (const answer of [alone.all, alone.host, alone.absent]) {
-      expect(answer).toContain('freshness=unknown | complete=false');
-      expect(answer).toContain('Page: returned=0 | total=0 | has_more=false');
+      expect(answer).toContain('tool "mcp_search" not declared on agent');
       expect(answer).not.toContain('host:');
       expect(answer).not.toContain(LOOKUP.name);
-      expect(answer).not.toContain('[Tool Error]');
     }
 
     await owner.request('mcp.server.upsert', { requestId: 'add-1', name: fixture.serverId, config: fixture.servers[fixture.serverId] });
@@ -5610,6 +5616,11 @@ describe('v2 Host Tool leases served by the v1 reverse bridge', () => {
     const both = await search('input-2', {
       server: { server: fixture.serverId, kind: 'tool', limit: 30 }, host: { server: 'host', kind: 'tool' }, all: { kind: 'tool', limit: 30 },
     });
+    // Once a real Host MCP server exists, mcp_search/mcp_call appear in tools[] alongside lent tools.
+    const withMcpTools = host.lastRunRequest().tools;
+    expect(withMcpTools).toContain(LOOKUP.name);
+    expect(withMcpTools).toContain('mcp_search');
+    expect(withMcpTools).toContain('mcp_call');
     // Lending tools to the Run leaves the MCP catalog live, complete, and unpolluted by host: entries.
     expect(both.server).toMatch(/Catalog: revision=\S+ \| freshness=live \| complete=true/);
     expect(both.server).toContain(fixture.toolId);

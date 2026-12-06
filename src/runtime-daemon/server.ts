@@ -4089,10 +4089,7 @@ function mergeExtensionRuntimeContracts(
     ...(base.getToolRegistrationOwners === undefined ? {} : { getToolRegistrationOwners: () => base.getToolRegistrationOwners!() }),
     ...(base.pinExecutionContributions === undefined ? {} : { pinExecutionContributions: () => base.pinExecutionContributions!() }),
     hasCapabilityProvider(providerId) {
-      return (
-        host.hasCapabilityProvider?.(providerId) === true ||
-        base.hasCapabilityProvider?.(providerId) === true
-      );
+      return base.hasCapabilityProvider?.(providerId) === true;
     },
     async searchCapabilities(providerId, query, options) {
       // Lent host tools are discovered via tool_search, not mcp_search.

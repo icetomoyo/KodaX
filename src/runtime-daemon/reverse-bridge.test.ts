@@ -857,7 +857,7 @@ describe('runtime daemon reverse bridge', () => {
     bridge.close();
   });
 
-  it('omits the Host directory prompt section and keeps lent tools out of mcp_search', async () => {
+  it('omits the Host directory prompt section, reports no MCP capability provider, and keeps lent tools out of mcp_search', async () => {
     const bridge = createRuntimeDaemonReverseBridge(() => {});
     bridge.registerHostTools({
       leaseId: 'space-tools',
@@ -873,6 +873,8 @@ describe('runtime daemon reverse bridge', () => {
       sessionId: 'session-space',
       runId: 'run-space',
     });
+    expect(runtime.hasCapabilityProvider?.('mcp')).toBe(false);
+    expect(runtime.hasCapabilityProvider?.('other')).toBe(false);
     await expect(runtime.getCapabilityPromptContext('mcp')).resolves.toBeUndefined();
     await expect(runtime.searchCapabilities('mcp', '', { kind: 'tool' })).resolves.toEqual([]);
     await expect(runtime.searchCapabilities('mcp', '', { kind: 'tool', server: 'host' })).resolves.toEqual([]);

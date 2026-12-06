@@ -420,31 +420,17 @@ describe('createKodaXHost deferred tool loading on managed AMA path (FEATURE_334
 });
 
 describe('createKodaXHost lent tool deferral, Host directory removal, and Script exclusion (FEATURE_334 D03)', () => {
-  it('defers lent host_tools, removes the Host directory section, and keeps lent tools out of mcp_search', async () => {
+  it('defers lent host_tools, removes the Host directory section, and omits mcp_* tools for lent-only runs', async () => {
     const providerName = 'lent-deferred-lifecycle-provider';
     const provider = new ScriptedDeferredProvider(
       providerName,
       [
-        [
-          {
-            type: 'tool_use',
-            id: 'search-lent-1',
-            name: 'tool_search',
-            input: { query: 'select:billing_refund_charge' },
-          },
-          {
-            type: 'tool_use',
-            id: 'mcp-host-1',
-            name: 'mcp_search',
-            input: { server: 'host', kind: 'tool' },
-          },
-          {
-            type: 'tool_use',
-            id: 'mcp-all-1',
-            name: 'mcp_search',
-            input: { kind: 'tool' },
-          },
-        ],
+        {
+          type: 'tool_use',
+          id: 'search-lent-1',
+          name: 'tool_search',
+          input: { query: 'select:billing_refund_charge' },
+        },
         {
           type: 'tool_use',
           id: 'bridge-lent-1',
@@ -523,11 +509,17 @@ describe('createKodaXHost lent tool deferral, Host directory removal, and Script
     expect(run.outcome?.finalText).toBe('Refunded charge ch_99.');
     expect(provider.seenToolSnapshots).toHaveLength(3);
 
-    // Turn 1: deferred lent tool omitted from tools[], resident lent tool kept, deferred name advertised on tool_search.
+    // Turn 1: deferred lent tool omitted from tools[], resident lent tool kept,
+    // lent-only runs do not expose mcp_* tools, and deferred name is advertised on tool_search.
     const turn1Tools = provider.seenToolMenus[0]!;
     const turn1Names = turn1Tools.map((tool) => tool.name);
     expect(turn1Names).not.toContain('billing_refund_charge');
     expect(turn1Names).toContain('billing_status');
+    expect(turn1Names).not.toContain('mcp_search');
+    expect(turn1Names).not.toContain('mcp_call');
+    expect(turn1Names).not.toContain('mcp_describe');
+    expect(turn1Names).not.toContain('mcp_read_resource');
+    expect(turn1Names).not.toContain('mcp_get_prompt');
     const turn1SearchDesc = turn1Tools.find((tool) => tool.name === 'tool_search')?.description ?? '';
     expect(turn1SearchDesc).toContain(
       'Deferred tools are not in your tool list. Get one\'s contract with tool_search("select:NAME"), then call it through tool_call: billing_refund_charge',
@@ -546,15 +538,6 @@ describe('createKodaXHost lent tool deferral, Host directory removal, and Script
     expect(searchResult?.text).toContain('"chargeId"');
     expect(searchResult?.text).toContain('"amountCents"');
     expect(searchResult?.text).not.toContain('deferLoading');
-
-    // mcp_search (both server: "host" and unfiltered) does NOT list lent tools.
-    for (const id of ['mcp-host-1', 'mcp-all-1']) {
-      const mcpResult = provider.observedResults.get(id);
-      expect(mcpResult?.isError).toBe(false);
-      expect(mcpResult?.text).not.toContain('billing_refund_charge');
-      expect(mcpResult?.text).not.toContain('billing_status');
-      expect(mcpResult?.text).not.toContain('host:');
-    }
 
     // Bridged tool_call invoked the lent tool with original args.
     expect(observedLentCalls).toEqual([

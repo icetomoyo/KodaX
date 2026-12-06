@@ -839,7 +839,7 @@ export function createRuntimeDaemonReverseBridge(
       hostToolRuns.set(input.runId, input.leaseId);
       const searchCapabilities: ExtensionRuntimeContract['searchCapabilities'] = async () => [];
       return {
-        hasCapabilityProvider(providerId) { return providerId === 'mcp'; },
+        hasCapabilityProvider() { return false; },
         searchCapabilities,
         async searchCapabilitySnapshot() {
           return {
