@@ -1,8 +1,9 @@
 import type { KodaXToolVisibilityMeta, KodaXToolVisibilityPolicy } from '@kodax-ai/coding/client-contract';
 import type { RuntimeExecutionProfile, RuntimeExecutionProfileSource, RuntimeHostToolDescriptor } from './client-host-authorization.js';
 
+/** A lent write acts outside the workspace, so it is `mutates-network`, as the reverse bridge maps it for review. */
 export function hostToolMetadata(tool: RuntimeHostToolDescriptor): KodaXToolVisibilityMeta {
-  return { name: tool.name, sideEffect: tool.sideEffect === 'none' ? 'readonly' : 'mutates-state',
+  return { name: tool.name, sideEffect: tool.sideEffect === 'none' ? 'readonly' : 'mutates-network',
     planModeAllowed: tool.sideEffect === 'none' };
 }
 

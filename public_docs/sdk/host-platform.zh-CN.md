@@ -170,6 +170,34 @@ host.answerToolCalls(async (call) => ({ content: await orders.describe(call.inpu
 
 进程内的库没有审批回调时，会拒绝改变状态的工具。详见[进程内](in-process.zh-CN.md)。
 
+### 告诉 Auto 审查者调用作用于什么
+
+Auto 模式下，由一个审查模型决定工具调用能否运行。会改变状态的工具交给这个审查者。
+审查者看到工具名和输入。像 `{ jobId: 'j-81' }` 这样的输入，说明不了这个任务部署到预发环境还是生产环境。
+
+给这样的工具设置 `reviewFacts: true`，并回答审查请求：
+
+```ts
+await host.call('lease.register', {
+  requestId: 'acme-tools', kind: 'host_tool',
+  tools: [{ name: 'deploy', description: 'Runs a deploy job.', sideEffect: 'non_idempotent',
+    inputSchema: { type: 'object', properties: { jobId: { type: 'string' } }, required: ['jobId'] },
+    reviewFacts: true }],
+});
+host.answerToolReviews(async (request) => {
+  const job = await jobs.get(String(request.input.jobId));
+  return job ? `job ${job.id} deploys to ${job.environment} / ${job.service}` : undefined;
+});
+```
+
+- Host 只在审查者判定一次调用之前询问，而且只问设置了 `reviewFacts` 的工具。
+- 用一两句平实的话说明真实目标，最多 1024 个字符，超出部分会被截掉。没有可补充的就返回 `undefined`。
+- 审查者把你的文字和输入一起阅读。你的文字补充事实，不替代输入。
+- Host 最多等 3 秒。你不在线、超时或处理函数抛错时，审查照常进行，不带你的文字，和没有设置 `reviewFacts` 时完全一样。
+- 环境里的文字（例如按钮标签）只当作数据引用。审查者把你的文字当作数据而不是指令，标签里替放行说话的文字左右不了它。
+- 审查者的内置策略只对凭据访问、修改 KodaX 权限设置和系统破坏发问。要让生产部署这类业务风险被询问，把它写进用户策略（`autoReview.policy`）或管理员策略。你的文字让这条规则能作用到输入只有一个 id 的调用上。
+- `sideEffect` 为 `idempotent` 或 `non_idempotent` 的工具，按会话之外的改动来审查。
+
 ## 重连后保留租约
 
 租约属于你的客户端实例，不属于某一条连接。

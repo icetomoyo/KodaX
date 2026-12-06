@@ -72,7 +72,7 @@ function stubSourceTurn(trace: unknown[]) {
   return async (request: ProviderRequest): Promise<KodaXStreamResult> => {
     const call = (id: string, name: string, input: Record<string, unknown>): KodaXStreamResult => ({ textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{ type: 'tool_use', id, name, input }] });
     trace.push({ rootIndex: request.rootIndex, lastResult: request.rootIndex ? lastToolResultText(request.messages).slice(0, 4000) : null });
-    if (request.rootIndex === 0) return call('f330-stub-exec', 'script_exec', { code: STUB_CELL, selected_output: true });
+    if (request.rootIndex === 0) return call('f330-stub-exec', 'script_exec', { code: STUB_CELL });
     if (request.rootIndex === 1) {
       cellId = /cell_?[iI]d\\?"\s*:\s*\\?"([^"\\]+)/.exec(lastToolResultText(request.messages))?.[1] ?? '';
       if (!cellId) throw new Error('Stub could not find the cell id in the script_exec result');

@@ -34,13 +34,13 @@ it('preserves the original VM error and settled effects when reporting an unavai
         const original = JSON.parse(failure.error!.split('\nScript environment:')[0]!.slice('Error: '.length)) as Record<string, unknown>;
         expect(original).toMatchObject({ name: 'ReferenceError', message: "'require' is not defined", stack: expect.stringContaining('eval.js:') });
         expect(failure.error).toContain('Script environment: QuickJS, not Node.js.');
-        expect(failure.error).toContain('inspect receipts and pendingCalls');
+        expect(failure.error).toContain('inspect calls and pendingCalls');
         expect(failure.error).toContain('earlier tool effects are not rolled back');
-        expect(failure.receipts).toEqual([expect.objectContaining({ id: 1, name: 'write', result: expect.objectContaining({ isError: false }) })]);
+        expect((failure as unknown as { calls: unknown }).calls).toEqual([{ id: 1, name: 'write', chars: expect.any(Number) }]);
       }
       return { textBlocks: step === 2 ? [{ type: 'text', text: 'Read the preserved result.' }] : [], thinkingBlocks: [],
         toolBlocks: step === 2 ? [] : [{ type: 'tool_use', id: step ? 'recovery-read' : 'failed-cell',
-          name: step ? 'tool_call' : 'script_exec', input: step ? { name: 'read', input: { path: 'retained.txt' } }
+          name: 'script_exec', input: step ? { code: "return (await tools.read({path:'retained.txt'})).content.includes('effect retained');" }
             : { code: "await tools.write({path:'retained.txt',content:'effect retained'}); require('node:fs');" } }],
         stopReason: step === 2 ? 'end_turn' : 'tool_use' };
     }
@@ -54,14 +54,13 @@ it('preserves the original VM error and settled effects when reporting an unavai
     }, 'Inspect the retained result after the failed script without repeating the write.');
     expect(result.success).toBe(true);
     expect(requests).toBe(3);
-    // The tool_call bridge is not gated itself; its concrete target asks once (Issue 378).
     expect(executed).toEqual(['write', 'read']);
     expect(await readFile(path.join(root, 'retained.txt'), 'utf8')).toBe('effect retained');
     const saved = await storage.load('error-session');
     expect(saved?.extensionRecords?.find(record => record.type === 'cell.settled')).toMatchObject({
       data: { data: { status: 'failed', error: failure?.error } },
     });
-    expect(saved?.extensionRecords?.filter(record => record.type === 'call.settled')).toHaveLength(1);
+    expect(saved?.extensionRecords?.filter(record => record.type === 'call.settled')).toHaveLength(2);
     expect(JSON.stringify(saved?.messages)).toContain('Script environment: QuickJS, not Node.js.');
   } finally {
     clearRuntimeModelProviders(); vi.unstubAllEnvs();
@@ -102,17 +101,17 @@ it.each(['native', 'parallel', 'host', 'selected'] as const)('supports the %s to
       if (step > (scenario === 'selected' ? 2 : 1)) throw new Error('Unexpected model round');
       expect(tools.map(tool => tool.name)).toContain('tool_call');
       const description = tools.find(tool => tool.name === 'script_exec')!.description;
-      expect(description).toContain('Native tool_call');
       expect(description).toContain('"name":"read"');
       if (step === 1) {
         if (scenario === 'selected') {
           expect(JSON.stringify(messages)).not.toContain('private payload for selection');
           expect(JSON.stringify(messages)).toContain('Showing lines');
           expect(JSON.stringify(messages)).toContain('selected-count');
-        } else expect(JSON.stringify(messages)).toContain('native equivalence evidence');
+        } else if (scenario === 'native') expect(JSON.stringify(messages)).toContain('runs inside script_exec in this session');
+        else expect(JSON.stringify(messages)).toContain('native equivalence evidence');
         const receipt = messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
           .find(block => block.type === 'tool_result' && block.tool_use_id === (scenario === 'native' ? 'native-read' : 'parallel-cell'));
-        expect(receipt?.type === 'tool_result' && receipt.is_error === true).toBe(false);
+        expect(receipt?.type === 'tool_result' && receipt.is_error === true).toBe(scenario === 'native');
         if (scenario === 'selected' && receipt?.type === 'tool_result') {
           expect(tools.map(tool => tool.name)).toContain('script_read');
           const cell = JSON.parse(String(receipt.content)) as { cellId: string };
@@ -126,7 +125,7 @@ it.each(['native', 'parallel', 'host', 'selected'] as const)('supports the %s to
       return { textBlocks: step ? [{ type: 'text', text: 'Read the file through the native tool.' }] : [], thinkingBlocks: [],
         toolBlocks: step ? [] : scenario === 'native' ? [{ type: 'tool_use', id: 'native-read', name: 'tool_call',
           input: { name: 'read', input: { path: 'native.txt' } } }]
-          : [{ type: 'tool_use', id: 'parallel-cell', name: 'script_exec', input: { ...(scenario === 'selected' ? { selected_output: true } : {}), code: scenario === 'selected'
+          : [{ type: 'tool_use', id: 'parallel-cell', name: 'script_exec', input: { code: scenario === 'selected'
             ? "const source = await tools.read({path:'native.txt',limit:2}); return {'selected-count':source.content.split('\\n').length};"
             : scenario === 'host'
             ? "const value = await tools.read({path:'native.txt'}); return await tools.host_extract({value:value.content.split('native equivalence evidence')[1] === undefined ? 'missing' : 'native equivalence evidence'});"
@@ -155,10 +154,13 @@ it.each(['native', 'parallel', 'host', 'selected'] as const)('supports the %s to
     }, 'Read native.txt using the native tool path.');
     expect(result.success).toBe(true);
     expect(requests).toBe(scenario === 'selected' ? 3 : 2);
-    expect(executed).toContain('read');
     expect(executed).not.toContain('script_exec');
     const records = (await storage.load('native-script-session'))?.extensionRecords ?? [];
-    if (scenario === 'native') expect(records.filter(record => record.type === 'cell.started')).toEqual([]);
+    if (scenario === 'native') {
+      // code_mode_only serves read from cells only, so the bridged call never reaches the file.
+      expect(executed).not.toContain('read');
+      expect(records.filter(record => record.type === 'cell.started')).toEqual([]);
+    }
     else if (scenario === 'parallel') {
       expect(executed).toEqual(['read', 'read', 'write', 'read']);
       expect(records.filter(record => record.type === 'call.settled')).toHaveLength(4);
@@ -221,29 +223,18 @@ it.each([false, true].flatMap(persistedByHost => ['success', 'projected', 'denie
         if (receipt?.type !== 'tool_result') throw new Error('missing cell receipt');
         expect(receipt.is_error === true).toBe(scenario !== 'success' && scenario !== 'projected');
         expect(String(receipt.content)).toContain('"name":"read"');
-        if (scenario === 'denied') expect(String(receipt.content)).toMatch(/block|denied/i);
+        // Successful results stay in the cell; failed calls come back in full.
+        expect(String(receipt.content)).not.toContain('export const value');
+        if (scenario === 'denied') expect(JSON.parse(String(receipt.content)).calls[0]).toEqual({
+          id: 1, name: 'write', isError: true, content: '[Cancelled] Operation cancelled by user' });
         if (scenario === 'failed') expect(String(receipt.content)).toMatch(/not found|no match/i);
         if (scenario === 'projected') {
-          const cell = JSON.parse(String(receipt.content)) as ScriptCellResult & {
-            value_fields_from_receipts: Record<string, { id: number; field: 'result' | 'content' }>;
-            value_reference_note: string;
-          };
-          const reference = cell.value_fields_from_receipts.output!;
-          expect(reference.field).toBe('content');
-          const outputReceipt = cell.receipts.find(item => item.id === reference.id)!;
-          expect(outputReceipt.name).toBe('bash');
-          expect(outputReceipt.result.isError).toBe(false);
-          expect(String(outputReceipt.result.content).match(/checked-value=2/g)).toHaveLength(80);
-          expect(cell.value).toEqual({ summary: 'fixture checks passed' });
-          restoredValue = { ...(cell.value as Record<string, unknown>), output: outputReceipt.result.content };
-          const source = cell.receipts.find(item => item.name === 'read')!;
-          generatedContent = String(source.result.content).toUpperCase();
-          const written = cell.receipts.find(item => item.name === 'write')!;
-          expect(written.result.metadata?.toolCall).toMatchObject({ name: 'write',
-            input: { path: 'generated.txt', content: generatedContent } });
-          expect(cell.value_reference_note).toContain('no additional tool call');
-          const { value_fields_from_receipts: _references, value_reference_note: _note, ...sameEvidence } = cell;
-          expect(String(receipt.content).length).toBeLessThan(JSON.stringify({ ...sameEvidence, value: restoredValue }).length);
+          const cell = JSON.parse(String(receipt.content)) as { value: { output: string; summary: string }; calls: { name: string }[] };
+          // The returned value comes back as returned; the bash result it copied does not come back a second time.
+          expect(cell.value.summary).toBe('fixture checks passed');
+          expect(String(receipt.content).match(/checked-value=2/g)).toHaveLength(80);
+          expect(cell.calls.map(call => call.name)).toEqual(['read', 'write', 'edit', 'bash']);
+          restoredValue = cell.value;
         }
       }
       return { textBlocks: step ? [{ type: 'text', text: 'Changed value to 2 and ran node check.mjs successfully.' }] : [],
@@ -279,6 +270,9 @@ it.each([false, true].flatMap(persistedByHost => ['success', 'projected', 'denie
     expect(records.filter(record => record.type === 'call.settled')).toHaveLength(expected.length);
     expect(records.filter(record => record.type === 'cell.settled')).toHaveLength(1);
     if (scenario === 'projected') {
+      const settledRead = records.find(record => record.type === 'call.settled'
+        && (record.data as { data: { name: string } }).data.name === 'read');
+      generatedContent = String((settledRead?.data as { data: { result: { content: unknown } } }).data.result.content).toUpperCase();
       expect(await readFile(path.join(root, 'generated.txt'), 'utf8')).toBe(generatedContent);
       expect(records.filter(record => record.type === 'call.settled')).toEqual(expect.arrayContaining([
         expect.objectContaining({ data: expect.objectContaining({ data: expect.objectContaining({ name: 'write',
@@ -292,7 +286,6 @@ it.each([false, true].flatMap(persistedByHost => ['success', 'projected', 'denie
         data: { data: { value: restoredValue, spentBudget: 4 } },
       });
       expect(restoredValue?.output).toBeDefined();
-      expect(JSON.stringify(records)).not.toContain('value_fields_from_receipts');
     }
     if (persistedByHost) {
       const saved = await storage.load('script-session');

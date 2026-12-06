@@ -185,9 +185,11 @@ function normalizeToolDefinition(definition: LocalToolDefinition): LocalToolDefi
     readonly toClassifierInput?: unknown;
     readonly classifierExemptReason?: unknown;
   };
+  // An undeclared effect may reach outside the session. `mutates-state` would
+  // read as session-internal, which Auto review allows without its model.
   const sideEffect = isToolSideEffect(runtimeDefinition.sideEffect)
     ? runtimeDefinition.sideEffect
-    : 'mutates-state';
+    : 'mutates-network';
   const originalProjector = typeof runtimeDefinition.toClassifierInput === 'function'
     ? runtimeDefinition.toClassifierInput as (input: unknown) => unknown
     : undefined;

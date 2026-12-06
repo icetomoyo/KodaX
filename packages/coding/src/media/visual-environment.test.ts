@@ -261,3 +261,32 @@ it('keeps dispatched cancellation unknown and completed cancellation completed, 
     expect(f.effects).toBe(2);
   } finally { await f.close(); }
 });
+
+it('goes to the automatic permission review as an external effect and lets the adapter describe the target', async () => {
+  const seen: Array<[string, string, AbortSignal | undefined]> = [];
+  const base: VisualEnvironmentAdapter = {
+    state: () => ({ version: 'v1' }),
+    capture: async () => { throw new Error('unused'); },
+    act: async () => { throw new Error('unused'); },
+  };
+  const tools = createVisualEnvironmentTools({
+    described: { ...base, describeAction: async (actionText, version, signal) => {
+      seen.push([actionText, version, signal]); return 'click lands on button "Delete account"';
+    } },
+    plain: base,
+  });
+  const act = tools.find(tool => tool.name === 'visual_act')!;
+  const observe = tools.find(tool => tool.name === 'visual_observe')!;
+  const signal = new AbortController().signal;
+  const review = { signal, toolCallId: 'call-1' };
+
+  expect(act.sideEffect).toBe('mutates-network');
+  expect(observe.describeForReview).toBeUndefined();
+  expect(await act.describeForReview!({ source: 'described', action: 'click(812,440)', expectedSourceVersion: 'v1' }, review))
+    .toBe('click lands on button "Delete account"');
+  expect(seen).toEqual([['click(812,440)', 'v1', signal]]);
+  expect(await act.describeForReview!({ source: 'plain', action: 'click(1,1)', expectedSourceVersion: 'v1' }, review)).toBeUndefined();
+  expect(await act.describeForReview!({ source: 'missing', action: 'click(1,1)', expectedSourceVersion: 'v1' }, review)).toBeUndefined();
+  expect(await act.describeForReview!({ source: 'described', action: '  ', expectedSourceVersion: 'v1' }, review)).toBeUndefined();
+  expect(seen).toHaveLength(1);
+});

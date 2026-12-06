@@ -10,7 +10,9 @@
  *   - L1 (here): cheap rule. Fires when `(toolName + JSON.stringify(input))`
  *     repeats ≥3 times in the window OR ≥2 times after at least one
  *     cache-hit on that key. Catches the structural pattern with zero
- *     LLM cost.
+ *     LLM cost. Repeats count only since the last progress boundary made
+ *     by a different call (Issue 475): observe -> act -> observe is a
+ *     fresh look, while an identical failing action still repeats.
  *   - L2 (FEATURE_178 sidecar, separate module): on an L1 hit, a sidecar
  *     LLM call decides whether the repetition is a real stall or a
  *     legitimate iterative pattern (grep refinement, todo batch re-mark).
@@ -40,6 +42,7 @@
  */
 
 import { REPO_EXPLORER_TOOL_NAMES } from '../construction/builtin-agents.js';
+import type { ToolSideEffect } from '../tools/side-effect.js';
 
 /**
  * Killswitch: when this env var is exactly the string '0', the detector
@@ -71,6 +74,13 @@ export interface StallDetectorOptions {
    * Any non-probe tool starts a fresh family epoch.
    */
   readonly probeFamilyThreshold?: number;
+
+  /**
+   * Declared side effect of a tool by name. A tool that declares an effect
+   * outside the session (files, shell, network) is a progress boundary, so
+   * an embedder's own action tools count the same as the built-in edits.
+   */
+  readonly sideEffectOf?: (toolName: string) => ToolSideEffect | undefined;
 }
 
 export type StallSignal =
@@ -119,6 +129,13 @@ export interface StallDetector {
   recordToolUse(toolName: string, input: unknown, cacheHit?: boolean): StallSignal;
 
   /**
+   * Did this call change something outside the conversation (a repair, an
+   * action)? Repeats are counted only since the last such call by a
+   * different call, and a delayed nudge about earlier calls is dropped.
+   */
+  isProgressBoundary(toolName: string, input: unknown): boolean;
+
+  /**
    * Drop all recorded history. Called by the compaction post-hook —
    * after the conversation has been summarized, the earlier tool_results
    * the model was implicitly referencing are gone, so a fresh re-read is
@@ -137,6 +154,7 @@ interface RecordedEvent {
   readonly turn: number;
   readonly probeFamily?: 'repository-inspection';
   readonly familyEpoch: number;
+  readonly boundary: boolean;
 }
 
 /**
@@ -207,6 +225,9 @@ const PROGRESS_BOUNDARY_TOOLS = new Set([
   'followup_task',
 ]);
 
+/** Declared effects that reach outside the session; session bookkeeping (`mutates-state`) is not progress. */
+const EXTERNAL_EFFECTS: ReadonlySet<ToolSideEffect> = new Set(['mutates-fs', 'mutates-shell', 'mutates-network']);
+
 function isReadOnlyShellProbe(command: string): boolean {
   const repositoryInspection = /(?:^|[\s|;&])(?:rg|grep|findstr)(?:\s|$)|git\s+(?:grep|log|show|status|diff|ls-files|rev-parse)\b|\b(?:Get-Content|Get-ChildItem|Get-Item|Select-String)\b/i;
   if (repositoryInspection.test(command)) return true;
@@ -262,10 +283,17 @@ export function createStallDetector(
   if (disabled) {
     return {
       recordToolUse: () => ({ kind: 'no_stall' }),
+      isProgressBoundary: () => false,
       reset: () => {},
       size: () => 0,
     };
   }
+  const isProgressBoundary = (toolName: string, input: unknown): boolean => {
+    if (isProbeProgressBoundary(toolName, input)) return true;
+    if (toolName === 'bash') return false;
+    const sideEffect = options.sideEffectOf?.(toolName);
+    return sideEffect !== undefined && EXTERNAL_EFFECTS.has(sideEffect);
+  };
 
   const windowSize = options.windowSize ?? DEFAULT_WINDOW_SIZE;
   const probeFamilyThreshold = Math.max(
@@ -282,17 +310,21 @@ export function createStallDetector(
       const inputJson = stableStringify(input);
       const turn = nextTurn++;
       const probeFamily = repositoryProbeFamily(toolName, input);
-      if (probeFamily === undefined && isProbeProgressBoundary(toolName, input)) {
+      const boundary = probeFamily === undefined && isProgressBoundary(toolName, input);
+      if (boundary) {
         familyEpoch += 1;
       }
-      events.push({ toolName, inputJson, cacheHit, turn, probeFamily, familyEpoch });
+      events.push({ toolName, inputJson, cacheHit, turn, probeFamily, familyEpoch, boundary });
       if (events.length > windowSize) {
         events.splice(0, events.length - windowSize);
       }
 
-      const matches = events.filter(
-        (e) => e.toolName === toolName && e.inputJson === inputJson,
-      );
+      // A different call that changed something since makes a repeat a
+      // fresh look (observe -> act -> observe), not a stall.
+      const sameCall = (e: RecordedEvent) => e.toolName === toolName && e.inputJson === inputJson;
+      let since = events.length - 1;
+      while (since >= 0 && !(events[since]!.boundary && !sameCall(events[since]!))) since--;
+      const matches = events.slice(since + 1).filter(sameCall);
       const cacheHitCount = matches.filter((e) => e.cacheHit).length;
 
       // Two firing rules — matches the F178 design doc.
@@ -357,6 +389,8 @@ export function createStallDetector(
         envelope,
       };
     },
+
+    isProgressBoundary,
 
     reset() {
       events.length = 0;

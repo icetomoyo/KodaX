@@ -256,8 +256,14 @@ import {
 // engine hit it).
 import { getToolExecutionOverride, resolveUndoTargetPath } from '../agent-runtime/permission-gate.js';
 import { applyToolVisibilityPolicy, filterExcludedTools } from '../agent-runtime/tool-resolution.js';
-import { listRunScopedTools, runScopedToolMap } from '../agent-runtime/run-scoped-tools.js';
-import { listToolDefinitions, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME } from '../tools/index.js';
+import { listRunScopedTools, lookupRunScopedTool, runScopedToolMap } from '../agent-runtime/run-scoped-tools.js';
+import {
+  getBuiltinRegisteredToolDefinition,
+  getRegisteredToolDefinition,
+  listToolDefinitions,
+  TOOL_CALL_NAME,
+  TOOL_DESCRIBE_NAME,
+} from '../tools/index.js';
 import { activateSessionHistoryTools } from '../tools/session-history.js';
 import { runToolDispatch } from '../agent-runtime/tool-dispatch.js';
 import { randomUUID } from 'node:crypto';
@@ -1570,6 +1576,11 @@ async function runManagedTaskViaRunnerInner(
     mainProvider: resolveProvider(stallMainProviderName),
     mainProviderName: stallMainProviderName,
     mainModel: options.modelOverride ?? options.model,
+    sideEffectOf: (toolName) => (
+      getRegisteredToolDefinition(toolName)
+      ?? getBuiltinRegisteredToolDefinition(toolName)
+      ?? lookupRunScopedTool(extensionRuntime, toolName)
+    )?.sideEffect,
   });
   const stallDetector = stallAdapter.detector;
   const stallSidecar = stallAdapter.sidecar;

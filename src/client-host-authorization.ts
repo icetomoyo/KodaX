@@ -179,6 +179,8 @@ export interface RuntimeHostToolDescriptor {
   readonly sideEffect: "none" | "idempotent" | "non_idempotent";
   /** `false` keeps the tool out of Script cells while the model can still call it directly. Absent means callable. */
   readonly scriptCallable?: boolean;
+  /** `true` lets the Auto reviewer ask the client what one call would act on. */
+  readonly reviewFacts?: boolean;
 }
 
 export interface RuntimeHostToolInvocation {

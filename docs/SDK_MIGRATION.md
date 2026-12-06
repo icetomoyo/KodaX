@@ -600,16 +600,21 @@ S3 长任务与 Run 内数据；不以 JavaScript 可执行或选择 Script 模�
 - **S1 工具组合与顺序**：脚本中的 `tools.NAME(input)` 沿实际 registry、Host/MCP
   已授权绑定、guardrail 和权限路径调用。只读且允许并发的独立调用可并行；写入与未知
   副作用保留屏障顺序。真实参数在 guardrail/hook 修改后先持久再执行，不能只记录模型
-  原参数。并发准入后若工具被改为有副作用则拒绝，不能静默重试。原生 `tool_call` 仍可
-  调用同一能力，bash 保留原生入口；不强迫每个任务经过 Script。
-- **S2 完整证据与选择输出**：`cell.started/output/yielded/settled` 与
-  `call.started/prepared/settled` 写入同一 canonical Session。模型侧
-  `selected_output:true` 仅在可证明的正文/必要说明分离边界省略正文；失败、警告、
-  分页、截断和未决副作用不得消失，无法分类的结果保守完整返回。
+  原参数。并发准入后若工具被改为有副作用则拒绝，不能静默重试。`code_mode` 下原生
+  工具与 `tool_call` 仍可调用同一能力；`code_mode_only` 的 cell 叶工具只在 cell 内
+  调用，`tool_call` 指向它们时返回错误。bash 保留原生入口。
+- **S2 完整证据与模型侧返回**：`cell.started/output/yielded/settled` 与
+  `call.started/prepared/settled` 写入同一 canonical Session。模型只收到代码的返回值、
+  `text()` 输出、每个失败调用的完整内容和每个调用一条 `{id,name,chars}` 条目
+  （read 的分页说明作为 `notes` 附带）；成功调用的结果留在 cell 与持久回执中，
+  未决调用以 `pendingCalls` 返回。
   `script_read({cell_id,call_id,offset})` 在同一 Session 回读原始参数及结果，
   按 `nextOffset` 续页；unknown 不是执行失败或可重放证明。
   记录中整串为 base64 data URL 的字符串替换为
   `[omitted <媒体类型>;base64: <字节数> bytes, sha256 <hex>]`，工具本身仍收到完整数据。
+  cell 内的叶子结果不做 native 的显示截断：没有被 `tool:after` 改写的结果，`content`
+  就是完整内容，而不是指向落盘文件的截断提示；被改写的结果保留显示副本，并收回
+  `sourceContent`/`data`。
   单次传输过大的结果先保存完整 receipt，再向 cell 返回 `result_ref`，
   `await read_result(callId,offset)` 只允许读取本 cell 已完成的结果，按页处理原始 JSON。
   不截掉原文后伪称已完整处理，也不因回读再次执行工具。
@@ -708,15 +713,11 @@ metadata 猜测。对象、数组、有限数字、布尔值、字符串和 null
 仅有监听方时校验并快照 JSON 值及图文显示内容，防止原对象或 block 在后处理期间
 原位变化；最终内容不匹配或标错即撤销投影。可选快照超出运行时容量时记录诊断、
 保留原成功结果与完整证据，不把它改成工具或 Provider 失败。普通 native 没有这个
-额外遍历/复制。JSON 投影不将未知正文标作可省略，`selected_output` 保留全部原文、
-图片及不明警告，不以 typed data 的存在推断上游结果完整。
+额外遍历/复制。不以 typed data 的存在推断上游结果完整。
 
 VM 与持久回执保留 `content` 和完整 `data`（持久记录中整串 base64 data URL 改为大小与 sha256 占位），既有 `result_ref/read_result` 与
-`script_read` 可回读完整 DTO。模型侧回执可用原文引用省略重复的派生 `data.text`，
-保留窗口与续读信息；用户主动返回的值、输出以及失败/警告继续保留。
-这会增加持久化和 VM 传输字节，可能更早触发大结果引用，须计入实际性能结果。
-JSON 的模型回执只有在原文可回读、实际显示已包含副本且引用严格减少 UTF-8 字节时
-才省派生 value；null、未显示值及小值保留。选定文本隐藏继续遵守原有语义。
+`script_read` 可回读完整 DTO。这会增加持久化和 VM 传输字节，可能更早触发大结果引用，
+须计入实际性能结果。
 
 Script 验收须显式配置 `workMode:'script'` 并核对实际 cell/leaf 回执。功能覆盖任务
 可以明确要求在 Script 中取数、计算和保存；这种覆盖不计作模型自主采用率。另用

@@ -263,6 +263,57 @@ describe('FEATURE_178 (v0.7.42): L1 stall detector', () => {
     });
   });
 
+  describe('A different mutating call between repeats', () => {
+    const sideEffectOf = (name: string) => ({ visual_act: 'mutates-network', deploy: 'mutates-network',
+      todo_create: 'mutates-state', web_search: 'reads-network', visual_observe: 'readonly' } as const)[name];
+
+    it('does not count an observe -> act -> observe cycle as a repeat', () => {
+      const d = createStallDetector({ disabled: false, sideEffectOf });
+      for (let i = 0; i < 4; i++) {
+        expect(d.recordToolUse('visual_observe', { source: 'screen' }).kind).toBe('no_stall');
+        d.recordToolUse('visual_act', { source: 'screen', action: `click(${i},1)` });
+      }
+    });
+
+    it('still fires when the mutating call itself is identical each time', () => {
+      const d = createStallDetector({ disabled: false, sideEffectOf });
+      const results = [0, 1, 2].map(() => {
+        d.recordToolUse('visual_observe', { source: 'screen' });
+        return d.recordToolUse('deploy', { jobId: 'j-1' }).kind;
+      });
+      expect(results).toEqual(['no_stall', 'no_stall', 'stall']);
+    });
+
+    it('resets the repeat count after a built-in edit too', () => {
+      const d = createStallDetector({ disabled: false });
+      d.recordToolUse('read', { path: 'a.ts' });
+      d.recordToolUse('edit', { path: 'a.ts', edits: [1] });
+      d.recordToolUse('read', { path: 'a.ts' });
+      d.recordToolUse('edit', { path: 'a.ts', edits: [2] });
+      expect(d.recordToolUse('read', { path: 'a.ts' }).kind).toBe('no_stall');
+    });
+
+    it('treats read-only, network-read and session-bookkeeping tools as no progress', () => {
+      const d = createStallDetector({ disabled: false, sideEffectOf });
+      d.recordToolUse('visual_observe', { source: 'screen' });
+      d.recordToolUse('web_search', { query: 'x' });
+      d.recordToolUse('visual_observe', { source: 'screen' });
+      d.recordToolUse('todo_create', { subject: 'plan' });
+      expect(d.recordToolUse('visual_observe', { source: 'screen' }).kind).toBe('stall');
+    });
+
+    it('lets a declared mutating tool start a new probe epoch', () => {
+      const d = createStallDetector({ disabled: false, probeFamilyThreshold: 3, sideEffectOf });
+      expect(d.isProgressBoundary('deploy', { jobId: 'j-1' })).toBe(true);
+      expect(d.isProgressBoundary('web_search', { query: 'x' })).toBe(false);
+      d.recordToolUse('read', { path: 'a.ts' });
+      d.recordToolUse('grep', { pattern: 'before' });
+      d.recordToolUse('deploy', { jobId: 'j-1' });
+      expect(d.recordToolUse('read', { path: 'b.ts' }).kind).toBe('no_stall');
+      expect(d.recordToolUse('grep', { pattern: 'after' }).kind).toBe('no_stall');
+    });
+  });
+
   describe('Window scope', () => {
     it('drops the oldest event when window overflows', () => {
       const d = createStallDetector({ disabled: false, windowSize: 4 });

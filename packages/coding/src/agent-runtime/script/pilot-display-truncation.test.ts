@@ -51,27 +51,31 @@ async function fixture(result: CapabilityResult, pagedReads: boolean) {
   return { dispatch, budget, executeCapability, pilot: createScriptPilot(dispatch, budget) };
 }
 
-it('keeps the complete source and program data when display truncation shortens an oversized mcp_call', async () => {
+// Display truncation protects the model's context. Cell code is not that context, so a leaf whose result no hook
+// rewrote reaches the cell whole; a cell that returns it too large is paged by the cell's own result reference.
+it('gives cell code the whole result when display truncation shortens an oversized mcp_call', async () => {
   const { pilot, budget, executeCapability } = await fixture(
     { kind: 'tool', content: oversized, structuredContent: { samples: [2, 3] } }, true);
   const cell = await pilot.run(`const r=await tools.mcp_call({id:'${capabilityId}'});
     return {source:r.sourceContent,total:r.data.value.samples.reduce((a,b)=>a+b,0),
-      truncated:r.content.includes('KODAX_RESULT_INCOMPLETE'),shorter:r.content.length<r.sourceContent.length};`, limits);
+      truncated:r.content.includes('KODAX_RESULT_INCOMPLETE'),whole:r.content.includes('MCP-SOURCE-END')};`, limits);
   expect(cell.status, cell.error).toBe('completed');
-  expect(cell.value).toEqual({ source: oversized, total: 5, truncated: true, shorter: true });
+  expect(cell.value).toEqual({ source: oversized, total: 5, truncated: false, whole: true });
   expect(cell.receipts[0]?.result.metadata).toMatchObject({ truncated: true, capacityFallback: true });
   expect(executeCapability).toHaveBeenCalledOnce();
   expect(budget.spentBudget).toBe(1);
 });
 
-it('keeps the fetched source when a refetchable web_fetch result is truncated for display', async () => {
+it('gives cell code the whole fetched page when a web_fetch result is truncated for display', async () => {
   const source = `FETCH-START\n${'y'.repeat(30 * 1024)}\nFETCH-END`;
   const { pilot } = await fixture({ kind: 'resource', content: source, metadata: { freshness: 'unknown' } }, false);
   const cell = await pilot.run(`const r=await tools.web_fetch({provider_id:'mcp',capability_id:'mcp:fixture:resource:oversized'});
     return {source:r.sourceContent,truncated:r.content.includes('KODAX_RESULT_INCOMPLETE'),
-      shorter:r.content.length<r.sourceContent.length};`, limits);
+      whole:r.content.includes('FETCH-END')};`, limits);
   expect(cell.status, cell.error).toBe('completed');
-  expect(cell.value).toEqual({ source, truncated: true, shorter: true });
+  expect(cell.value).toEqual({ source, truncated: false, whole: true });
+  // The receipt still records that the native display copy was truncated and where it was saved.
+  expect(cell.receipts[0]?.result.metadata).toMatchObject({ truncated: true, capacityFallback: true });
 });
 
 it('withdraws the original evidence when a tool:after rewrite is followed by display truncation', async () => {

@@ -136,7 +136,7 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
   let endRun: ScriptCellResult['endRun'];
   let deadline!: ReturnType<typeof createCellDeadline>;
   let finish!: (result: Omit<ScriptCellResult, 'receipts' | 'hadToolErrors'>) => void;
-  const onAbort = (): void => finish({ status: 'cancelled', error: `Script cancelled (${String(input.signal?.reason ?? 'requested')}); inspect settled receipts before retrying.` });
+  const onAbort = (): void => finish({ status: 'cancelled', error: `Script cancelled (${String(input.signal?.reason ?? 'requested')}); inspect the settled calls before retrying.` });
   const outcome = new Promise<Omit<ScriptCellResult, 'receipts' | 'hadToolErrors'>>(resolve => {
     finish = result => {
       if (stopped) return;
@@ -144,7 +144,7 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
       if (result.status !== 'completed') controller.abort();
       resolve(result);
     };
-    deadline = createCellDeadline(input.limits.timeoutMs, () => finish({ status: 'timed_out', error: 'Script deadline exceeded; inspect settled receipts before retrying.' }));
+    deadline = createCellDeadline(input.limits.timeoutMs, () => finish({ status: 'timed_out', error: 'Script deadline exceeded; inspect the settled calls before retrying.' }));
     input.signal?.addEventListener('abort', onAbort, { once: true });
     if (input.signal?.aborted) onAbort();
     worker.on('error', error => finish({ status: 'failed', error: error.message }));

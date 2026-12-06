@@ -712,7 +712,8 @@ describe('runtime daemon reverse bridge', () => {
     await expect(runtime.describeCapability('mcp', 'host:space-tools:space_artifact_create')).resolves.toMatchObject({ outputSchema });
     expect(definitions.find((definition) => definition.name === 'space_artifact_create')).toMatchObject({
       capabilityId: 'host:space-tools:space_artifact_create',
-      sideEffect: 'mutates-state',
+      // A lent write acts outside the workspace, so the Auto reviewer judges it rather than treating it as contained.
+      sideEffect: 'mutates-network',
       planModeAllowed: false,
     });
     expect(definitions.find((definition) => definition.name === 'space_artifact_read')).toMatchObject({
@@ -750,6 +751,93 @@ describe('runtime daemon reverse bridge', () => {
     ]);
     expect(definitions[0]).not.toHaveProperty('scriptCallable');
     bridge.close();
+  });
+
+  describe('host tool review facts', () => {
+    const deployTool = (reviewFacts?: boolean) => ({
+      name: 'deploy_job', description: 'Run a deploy job', inputSchema: { type: 'object' },
+      sideEffect: 'non_idempotent' as const, ...(reviewFacts === undefined ? {} : { reviewFacts }),
+    });
+    const setup = (reviewFacts: boolean | 'absent' = true) => {
+      const notifications: RuntimeDaemonReverseCall[] = [];
+      const bridge = createRuntimeDaemonReverseBridge(notification => notifications.push(notification));
+      bridge.registerHostTools({ leaseId: 'ops', tools: [deployTool(reviewFacts === 'absent' ? undefined : reviewFacts)] });
+      const runtime = bridge.createHostToolRuntime({ leaseId: 'ops', sessionId: 'session-ops', runId: 'run-ops' });
+      const reviews = () => notifications.filter(call => call.method === 'lease.request' && call.params.kind === 'host_tool_review');
+      return { bridge, runtime, notifications, reviews };
+    };
+    const context = (signal = new AbortController().signal) => ({ signal, toolCallId: 'call-1' });
+
+    it('marks a tool that declares reviewFacts and asks its client what a call acts on', async () => {
+      const { bridge, runtime, reviews } = setup();
+      expect(runtime.listRunTools?.('mcp')[0]).toMatchObject({ reviewFacts: true });
+
+      const facts = runtime.describeRunTool!('mcp', 'host:ops:deploy_job', { job: 'j-81' }, context());
+      const [request] = reviews();
+      expect(request?.params).toMatchObject({
+        kind: 'host_tool_review', leaseId: 'ops', tool: 'deploy_job',
+        sessionId: 'session-ops', runId: 'run-ops', input: { job: 'j-81' },
+      });
+      expect(bridge.completeHostToolReview({ callId: readString(request?.params, 'callId'), facts: 'deploys build 4417 to production' }))
+        .toBe(true);
+      await expect(facts).resolves.toBe('deploys build 4417 to production');
+      bridge.close();
+    });
+
+    it('never asks for a tool that did not declare reviewFacts', async () => {
+      const { bridge, runtime, reviews } = setup('absent');
+      expect(runtime.listRunTools?.('mcp')[0]).not.toHaveProperty('reviewFacts');
+      await expect(runtime.describeRunTool!('mcp', 'host:ops:deploy_job', {}, context())).resolves.toBeUndefined();
+      expect(reviews()).toHaveLength(0);
+      bridge.close();
+    });
+
+    it('rejects a reviewFacts flag that is not a boolean', () => {
+      const bridge = createRuntimeDaemonReverseBridge(() => {});
+      expect(() => bridge.registerHostTools({ leaseId: 'bad',
+        tools: [{ ...deployTool(), reviewFacts: 'yes' as unknown as boolean }] })).toThrow(/reviewFacts/);
+      bridge.close();
+    });
+
+    it('answers without facts at once while the client is away, without queueing the request', async () => {
+      const bridge = createRuntimeDaemonReverseBridge(undefined);
+      bridge.registerHostTools({ leaseId: 'ops', tools: [deployTool(true)] });
+      const runtime = bridge.createHostToolRuntime({ leaseId: 'ops', sessionId: 's', runId: 'r' });
+      await expect(runtime.describeRunTool!('mcp', 'host:ops:deploy_job', {}, context())).resolves.toBeUndefined();
+      const notifications: RuntimeDaemonReverseCall[] = [];
+      bridge.attachTransport(call => notifications.push(call));
+      bridge.getHostTools('ops');
+      expect(notifications).toHaveLength(0);
+      bridge.close();
+    });
+
+    it('settles without facts when the review is aborted or the connection drops', async () => {
+      const { bridge, runtime, reviews } = setup();
+      const controller = new AbortController();
+      const aborted = runtime.describeRunTool!('mcp', 'host:ops:deploy_job', {}, context(controller.signal));
+      controller.abort();
+      await expect(aborted).resolves.toBeUndefined();
+      expect(bridge.completeHostToolReview({ callId: readString(reviews()[0]?.params, 'callId'), facts: 'late' })).toBe(false);
+
+      const dropped = runtime.describeRunTool!('mcp', 'host:ops:deploy_job', {}, context());
+      bridge.close();
+      await expect(dropped).resolves.toBeUndefined();
+    });
+
+    it('fails the review on a client error or an answer that breaks the limits', async () => {
+      const { bridge, runtime, reviews } = setup();
+      const failed = runtime.describeRunTool!('mcp', 'host:ops:deploy_job', {}, context());
+      expect(bridge.completeHostToolReview({ callId: readString(reviews()[0]?.params, 'callId'), error: 'lookup failed' })).toBe(true);
+      await expect(failed).rejects.toThrow(/lookup failed/);
+
+      const oversized = runtime.describeRunTool!('mcp', 'host:ops:deploy_job', {}, context());
+      const callId = readString(reviews()[1]?.params, 'callId');
+      expect(() => bridge.completeHostToolReview({ callId, facts: 'x'.repeat(1025) })).toThrow(/1024/);
+      expect(() => bridge.completeHostToolReview({ callId, facts: '  ' })).toThrow(/facts/);
+      expect(bridge.completeHostToolReview({ callId, facts: 'ok' })).toBe(true);
+      await expect(oversized).resolves.toBe('ok');
+      bridge.close();
+    });
   });
 
   it('advertises a content-stable host capability catalog line', async () => {

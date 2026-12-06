@@ -58,7 +58,7 @@ it('computes from concurrent Host JSON in a production Script cell and reads its
       expect(step).toBeLessThan(2);
       expect(tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['script_exec', 'tool_call', 'bash']));
       if (step === 0) return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [
-        { type: 'tool_use', id: 'json-cell', name: 'script_exec', input: { selected_output: true, code: `
+        { type: 'tool_use', id: 'json-cell', name: 'script_exec', input: { code: `
           const sources = await Promise.all(['west','east'].map(region => tools['measurements.sample-grid']({region})));
           if (sources.some(r => r.isError || r.data?.kind !== 'json')) throw Error('Missing typed source');
           const sourceNotes = sources.map(r => r.sourceContent);

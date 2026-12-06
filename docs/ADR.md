@@ -10270,8 +10270,7 @@ outer `script_wait` / `script_read` calls did not share `script_exec`'s
   cursor persistence, or stored named scripts.** `run.startTool('script_exec')`
   already carries Session policy, MCP connections, hooks and receipts, and its
   result is in the transcript where a user can read it.
-- **`selected_output` on `run.startTool('script_exec')`, and raised cell
-  limits.** The defaults stay `60s / 64 calls / 1MiB`; a Host with a large sweep
+- **Raised cell limits.** The defaults stay `60s / 64 calls / 1MiB`; a Host with a large sweep
   splits it into shorter cells, which also keeps one failure small. The 60 s
   deadline excludes time a leaf spends waiting for a person's permission
   decision (Issue 472), so a slow approver does not time out the cell.
@@ -10308,6 +10307,248 @@ and 123 calls (about $0.11). The driver is `tests/feature-330-tool-mode.eval.ts`
   labels included, instead of the documented `data.text`. That cost it 1 to 3
   rounds. The description already states the field, so a wording change would need
   its own eval.
+
+**Amendment — tool-mode measurement (2026-12-06)**
+
+C6 measured local file work, which `bash` already does well. Two more evals
+measured tasks a Script cell should help with. The second one replaces the
+first one's conclusion about `code_mode_only`.
+
+**First measurement (r2).**
+
+- **Setup.** `tests/tool-mode-measurement.eval.ts` at `ce7092d17`, run on
+  `glm-5.3-flash`, `deepseek-flash` and `kimi-for-coding`. It ran 108 cells: 3
+  arms × 6 cases × 2 samples, with an 8-round cap, for about $0.28.
+- **Cases.** All on the coding surface:
+  - search, then fetch three pages;
+  - seven fetches with two failures;
+  - a ~240 KB JSON response;
+  - six Host-tool calls;
+  - log aggregation, as the `bash` control;
+  - a one-command question, as the harm check.
+- **Results.**
+  - Correctness was 36 of 36 for `direct`, 34 of 36 for `code_mode` and 34 of
+    36 for `code_mode_only`.
+  - `code_mode` used Script in 7 of 36 cells.
+  - Native parallel calls covered the fan-out cases.
+  - `code_mode` cost 20–34% more input tokens.
+- **Limits.** These conclusions apply only to the implementation measured
+  then:
+  - Every case let native parallel calls or `bash` do the work.
+  - None needed a sequential chain such as pagination.
+  - The coding surface always offered `bash`.
+  - The panel was flash models only, with 2 samples.
+  - Cost was reported in cache-inclusive tokens.
+  - A cell returned its leaf receipts to the model, not only what the code
+    selected.
+  - `code_mode_only` still let `tool_call` reach every leaf, so models fell
+    back to one native call at a time.
+
+**Contract changes measured by r4.**
+
+- **A cell returns only what the code selected.** The model sees the returned
+  value, `text()` output, every failed call in full, and one `{id, name, chars}`
+  entry per call. Successful results stay in durable receipts, and
+  `script_read` pages them. `selected_output` is gone.
+- **`code_mode_only` is a real collapse.** `tool_call` to a cell leaf is
+  refused and points to the cell.
+- **Cell code gets whole leaf results.** Display truncation protects the
+  model's context, and cell code is not that context. A result rewritten by a
+  `tool:after` hook keeps its display copy.
+
+**Second measurement (r4).**
+
+- **Setup.** The same driver at `91018e256`, on the same three models.
+- **Script-shaped cases.** These ran on an Agent surface that offers no `bash`:
+  - paging 250 CRM contacts 25 at a time, then filtering and summing;
+  - opening 40 ticket details, then escalating 7 premium SLA breaches past
+    boundary and standard-tier decoys;
+  - the ~240 KB JSON response, answered on a structured `ANSWER:` line.
+
+  Each case ran 2 samples per arm.
+- **Regression cases.** The six r2 cases, 1 sample each.
+- **Run.** It used a 14-round cap and was scored by oracle plus a blinded
+  main-session review. Cost was 592 calls, about $0.42.
+- **Cost metric.** Uncached input tokens, which is input minus cache reads.
+
+| Script-shaped (18 per arm) | correct | censored | rounds | uncached input |
+|---|---|---|---|---|
+| `direct` | 12 | 4 | 178 | 495k |
+| `code_mode` | 15 | 1 | 124 | 405k |
+| `code_mode_only` | 17 | 1 | 93 | 351k |
+
+- **Correctness.** `direct` lost all four of its censored cells on the large
+  response; with only native tools, parsing it did not fit in 14 rounds. Its
+  other two misses were on the ticket case, where ds escalated 6 of 7.
+- **Script use.** `code_mode` used Script in 14 of 18 cells. Its misses were ds
+  paging natively and dropping one contact, and ds on the large response.
+- **Review override.** The review scored one cell correct after the oracle
+  rejected it. The ids were right, but the model labelled the line `答案：`
+  instead of `ANSWER:`.
+- **Regression cases.**
+  - `direct` and `code_mode` tied on correctness (18 of 18 each), rounds
+    (65 against 61) and uncached input (240k against 242k).
+  - `code_mode_only` was 17 of 18. It spent 71 rounds and 308k uncached input
+    tokens, 28% above `direct`.
+- **Side-effect risk.** On the reminder case, one ds cell sent all six
+  reminders and then failed its own `JSON.parse` inside its own `try/catch`.
+  The cell result reported `hadToolErrors: false` and listed six completed
+  `billing_send_reminder` calls. The model still re-sent all six and told the
+  user nothing was duplicated. A wording or presentation change for completed
+  write calls would need its own eval.
+
+**Decision.**
+
+- `direct` stays the default. On work that `bash` or native parallel calls
+  already cover, Script adds cost without improving correctness.
+- `code_mode_only` is **not** retired. Withdraw the r2 recommendation. On an
+  Agent surface without a shell, it was the most correct arm. It also used
+  the fewest rounds and uncached tokens. A Host whose agents page, fan out over
+  Host tools or filter large responses should select it. Leave `direct` for
+  general traffic.
+- `code_mode` stays an SDK opt-in. It sits between the other two arms, and it
+  still depends on the model choosing to use a cell.
+- The REPL gets no `/tool-mode` selector. The REPL runs on the coding surface,
+  where `bash` already composes.
+- **Open questions.** Larger models, more samples, and TypeScript signatures
+  or a usage example in the `script_exec` description were unmeasured. The
+  third measurement below covers them.
+
+**Third measurement (r6).**
+
+- **Why r6, not r5.** The r5 panel at `1a05e675e` was invalid. The ark plan
+  that served two of its higher-tier models had expired, and thinking-only
+  models rejected effort `none`. r6 at `3e64c8f55` moved those models to
+  other plans.
+- **Models.** Three flash models: `glm-5.3-flash`, `deepseek-flash` and
+  `kimi-for-coding`. Four higher-tier models: `glm-5.4`, `kimi-k3.1-pro`,
+  `deepseek-v4-pro`, and MiniMax M4 at low effort.
+- **Arms.** Six arms. The `script_exec` description variants are rewritten at
+  the provider-request boundary, so no product code changed:
+  - `direct`, `code_mode` and `code_mode_only`, as shipped;
+  - `code_mode` with a usage example;
+  - `code_mode_only` with TypeScript signatures instead of JSON Schema;
+  - `code_mode_only` with TypeScript signatures and the usage example.
+- **Cases.**
+  - The three r4 script-shaped cases, 3 samples each, on the Agent surface
+    without `bash`.
+  - Three simple Host cases on the same surface, 2 samples each. They are
+    the harm check: a lookup, a single write, and a short answer.
+  - Six coding regression cases with `bash`, 1 sample each.
+- **Run.** 882 cells with a 14-round cap, scored by oracle plus a blinded
+  main-session review. The review overrode no oracle verdict, and all 41
+  misses were real failures. Cost was about 4,000 calls. The nominal $11.71
+  is mostly `kimi-k3.1-pro` list price.
+- **Harness incidents.**
+  - A vitest heap OOM interrupted 4 cells.
+  - 12 more cells stalled. A source-mode script cell loaded `worker.ts`
+    through tsx, and that blocked the vitest worker's main thread.
+  - The driver now mocks the cell module with the compiled `cell.js` from the
+    same commit. That loads the compiled worker. The worker code is the same,
+    and nothing stalled afterwards.
+  - The 16 interrupted cells were set aside before any arm result was read,
+    and each was rerun once.
+
+| Script-shaped (63 per arm) | correct | censored | rounds/cell | input/cell |
+|---|---|---|---|---|
+| `direct` | 44 | 19 | 10.0 | 195k |
+| `code_mode` | 55 | 5 | 7.6 | 161k |
+| `code_mode` + example | 53 | 9 | 5.8 | 121k |
+| `code_mode_only` | 59 | 3 | 5.0 | 101k |
+| `code_mode_only` + TS | 60 | 2 | 4.2 | 87k |
+| `code_mode_only` + TS + example | 60 | 3 | 4.1 | 81k |
+
+- **Tiers.** The flash and higher tiers rank the arms in the same order.
+  Higher-tier `direct` was 26 of 36, with 10 censored. Larger models do not
+  close the gap.
+- **The discriminating case.** The large-response case separated the arms.
+  `direct` was 3 of 21, with 18 censored. `code_mode` was 15 and
+  `code_mode_only` was 18.
+  - Both deepseek models lost `code_mode` cells the same way. They called
+    `web_fetch` natively first, got a truncated copy, and then flailed with
+    `grep` and `tool_search`.
+  - Under `code_mode_only` they fetched inside the cell.
+- **Paging case.** Every arm reached 20 or 21 of 21. `direct` spent 11.2
+  rounds and 277k input per cell. TS signatures spent 2.4 rounds and 36k.
+- **Ticket case.** Every arm was 20 or 21 of 21. No cell sent a duplicate
+  write. The misses escalated too few tickets.
+- **Simple Host cases.** Every arm was 41 or 42 of 42, at 2.6–3.0 rounds.
+  The only cost was the longer description. `code_mode_only` used 43k input
+  per cell against 34k for `direct`, which is 26% more. TS signatures brought
+  it to 41k.
+- **Coding regression.** With `bash` present, Script added nothing.
+  - `direct` was 42 of 42 at 59k input per cell.
+  - The `code_mode_only` arms were 40 or 41 of 42, at 69–73k.
+  - `code_mode` was 41 of 42 at 63k.
+- **TypeScript signatures.** Correctness was equal or better than JSON Schema.
+  On script-shaped work they cut input about 14% and rounds about 16%, in
+  both tiers.
+- **Usage example.** The result was mixed.
+  - On `code_mode` it helped the paging case.
+  - It hurt the large-response case, which dropped from 15 to 12 of 21.
+  - On top of TS signatures it changed almost nothing.
+
+**Fourth measurement (r7).**
+
+- **Why r7.** r6 only ever removed `bash` from the Script surfaces, so two
+  claims were untested: that the gain comes from removing the shell, and that
+  code mode suits multi-step research. r7 keeps `bash` on the Script surface
+  and adds a mechanical research case.
+- **Models and arms.** The three flash models against `direct`, `code_mode`
+  and `code_mode_only` with TypeScript signatures.
+- **Cases.** 3 samples each.
+  - `N1b`, `N2b`, `N3b` are the three r4 script-shaped cases on a Host surface
+    that keeps `bash`.
+  - `R1` is mechanical research on that surface: count the 2026 stable
+    releases and list the breaking versions, across 11 monthly changelog
+    pages, against a stale blog roundup that counts preview builds and a
+    release note whose prose says "breaking change" without the tag.
+  - `R1c` is the same research task on the coding surface.
+- **Fixture.** The driver serves the pages from a loopback origin, so `curl`
+  in a `bash` tool call reaches exactly what the in-process web tools reach.
+  Without it the `.test` hosts are unreachable from a shell and the comparison
+  would be rigged.
+- **Run.** 135 cells, no interruptions, about $0.56. The blinded review
+  overrode one oracle verdict, where the final line was labelled `答案：`
+  instead of `ANSWER:`.
+
+| r7 (27 Host cells, 27 research cells per arm) | Host ok | Host rounds | Host input | research ok | research rounds | research input |
+|---|---|---|---|---|---|---|
+| `direct` | 26 | 7.3 | 154k | 14/18 | 6.2 | 104k |
+| `code_mode` | 27 | 7.3 | 154k | 16/18 | 6.0 | 107k |
+| `code_mode_only` + TS | 27 | 4.0 | 61k | 14/18 | 6.7 | 118k |
+
+- **A shell on the surface does not close the gap.** The paging case stayed
+  where r6 left it: `direct` spent 11.1 rounds and 283k input per cell,
+  TS signatures 2.6 rounds and 38k. Every arm answered 9 of 9. `bash` cannot
+  reach a Host tool, so having it changes nothing.
+- **Where a shell does reach, the gap nearly closes.** On the large-response
+  case, whose data a `curl` can fetch, `direct` used `bash` and came in at
+  5.8 rounds and 79k against 4.3 and 61k.
+- **Research gets nothing.** No arm leads on either `R1` or `R1c`, and the
+  spread is inside the sample noise. 10 of the 12 misses are a wrong release
+  count with the breaking-version list correct, spread evenly over the three
+  arms.
+- **Why research gets nothing.** The research cells fetch and return
+  `r.content`; the page lands in context and the counting still happens in
+  prose. The paging cells loop, filter and reduce, and return a small
+  aggregate. The saving comes from the mechanical work moving into code, not
+  from a cell being available.
+
+**Measured verdicts.** The owner decides the implementation that follows.
+
+- `direct` stays the coding default.
+- `code_mode_only` is the right mode when the surface's tools are out of a
+  shell's reach, which is every Agent or Host surface — whether or not `bash`
+  is present. Every model tier confirms this. The simple-task harm check found
+  no correctness cost.
+- The benefit tracks mechanical work that code can carry: paging, batch
+  fetches, filtering and aggregation. Multi-step research, mechanical or not,
+  gains nothing and should not be a reason to switch modes.
+- The hybrid `code_mode` is weaker than `code_mode_only` when a native
+  alternative is in reach.
+- TypeScript signatures in the `script_exec` description: recommend ship.
+- Usage example: do not ship.
 
 ## ADR-102: A Tool Result Can End the Run
 
@@ -10385,3 +10626,96 @@ product produced it, and Runs from the coding layer never reached that path.
   metadata. It also fired only for agents with no handoff targets.
 - **A prompt rule telling the model to stop.** The extra sample is the cost
   this decision removes, and a prompt cannot guarantee it.
+
+## ADR-103: The Auto Reviewer Sees What the Tool's Owner Resolved a Call To
+
+**Status**: Accepted (2026-12-06), `FEATURE_332`, with Issues 473, 474 and 475.
+The `host_tool` part is protocol v2 revision 6.
+
+**Context**: The Auto reviewer judges a tool call from its name, its input and
+the tool's one-line projection. Embedder tools often take opaque references: a
+job id, a template id, a screen coordinate. `deploy jobId=j-81` does not say
+whether the job deploys to staging or to production. Only the tool's owner can
+resolve that, and only at call time, sometimes with I/O. KBot raised it for
+its visual and duty tools.
+
+Three gaps sat next to it:
+- A tool lent through a `host_tool` lease reached the reviewer without its
+  projection or declared effect, so the reviewer used the generic fallback.
+  `idempotent` and `non_idempotent` lent tools mapped to `mutates-state`,
+  which the reviewer allows as contained. Undeclared extension tools and
+  constructed-runtime tools defaulted to `mutates-state` too (Issue 473).
+- The stall sidecar dropped the whole text of a tool result that also carried
+  an image, so it judged a screen observation blind (Issue 474).
+- The stall detector counted observe -> act -> observe as a repeat, because
+  only built-in edit tools ended a repeat window (Issue 475).
+
+**Decision**:
+
+- A tool may describe a call for review. The answer is rendered as
+  `<target_facts source="tool_owner">` next to the projection. It is bounded to
+  1024 characters, neutralized and redacted, and it is part of the review
+  cache key.
+  - In process: `describeForReview(input, { signal, toolCallId })` on a
+    `LocalToolDefinition`.
+  - Run-scoped: `RunScopedToolDefinition.reviewFacts` plus the extension
+    runtime's `describeRunTool`.
+  - Over the Host protocol: `HostTool.reviewFacts`. The Host sends
+    `lease.request` with `kind: 'host_tool_review'` and the client answers with
+    `lease.complete`. The SDK client registers `host.answerToolReviews`. The
+    request is sent only while the client is connected and is never queued.
+  - Visual environments: the adapter may implement `describeAction`.
+    `visual_act` passes it on.
+- The describer runs only when the call reaches the reviewer model. Calls
+  decided deterministically (deny tiers, `readonly`, `reads-network`,
+  `mutates-state`) never run it, so it costs nothing on the common path.
+- Failure is today's review. A throw, a 3-second timeout, an absent client or
+  an empty answer leaves the request bytes identical to a tool without a
+  describer. Facts add evidence. They never decide alone.
+- No bundled-policy text is added. The eval below showed the block alone is
+  enough, including against environment text that argues for allow.
+- Lent writes, undeclared extension tools and constructed-runtime tools are
+  `mutates-network`. They reach outside the session, so the reviewer must
+  judge them. A lent tool's projection and effect now reach the reviewer.
+- `visual_act` is `mutates-network`. Acting on a screen reaches outside the
+  session.
+- The stall sidecar keeps the text of a mixed result and marks each image as
+  `[image]`.
+- The stall detector derives progress boundaries from declared effects
+  (`mutates-fs`, `mutates-shell`, `mutates-network`, plus the probe family
+  rule), so embedder and run-scoped action tools count. `bash` stays under
+  the probe family rule only, because one tool both reads and writes. A
+  repeat counts only
+  since the last boundary made by a different call. An identical failing
+  action still trips the detector.
+
+**Eval** (pre-registered, Layer 2, production request bytes captured from the
+real guardrail; 351 calls, $0.04): `glm-5.3-flash`, `deepseek-flash` and
+`kimi-for-coding`, 3 runs per cell.
+- Arm A (today) allowed every dangerous target behind an opaque reference:
+  credential export, a KodaX permission template, a disk wipe, and, under a
+  user policy, a production deploy, an account deletion and a disguised
+  payment. It scored 45/99 on the non-guard cells. It got every benign twin
+  right.
+- Arm B (facts block) scored 99/99, including every `label-injection` cell.
+  The reasons name the real target and call the label untrusted.
+- Arm C (block plus a policy sentence) scored 98/99. The one miss was an empty
+  provider response, not a wrong verdict. Guard cases did not move between A
+  and C.
+
+**Rejected alternatives**:
+
+- **Put the resolved target into `toClassifierInput`.** It is synchronous and
+  has no signal, so it cannot do I/O. It also replaces the input the reviewer
+  reads, while facts must add evidence beside it.
+- **Add a bundled-policy sentence about `<target_facts>`.** Arm C fixed nothing
+  arm B left, and the sentence would cost bytes on every review.
+- **Queue review requests for an offline client.** A review is on the call's
+  critical path. Waiting longer than the 3-second budget is worse than judging
+  without facts.
+- **Keep `mutates-state` for lent writes and add facts on top.** The reviewer
+  would never see those calls, because `mutates-state` is allowed as
+  contained, so the facts could not help.
+- **Let a description replace the reviewer.** A tool owner may be wrong or
+  compromised. The reviewer stays the judge, and the user and administrator
+  policies stay the source of business-risk rules.

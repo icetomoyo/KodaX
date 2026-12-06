@@ -71,6 +71,8 @@ export interface ClassifyOptions {
    * input — not verdicts.
    */
   readonly signals?: readonly ToolCallSignal[];
+  /** What the tool's owner resolved this call to act on (FEATURE_332). */
+  readonly targetFacts?: string;
   readonly timeoutMs?: number;
   readonly abortSignal?: AbortSignal;
   readonly costTracker?: CostTracker;
@@ -165,6 +167,7 @@ export async function classify(opts: ClassifyOptions): Promise<ClassifyDecision>
     action,
     intentEvidence: opts.intentEvidence,
     signals: opts.signals,
+    ...(opts.targetFacts ? { targetFacts: redactClassifierProjection(opts.targetFacts) } : {}),
   });
   if (classifierPromptBytes(prompt.system, prompt.messages) > MAX_CLASSIFIER_PROMPT_BYTES) {
     return {

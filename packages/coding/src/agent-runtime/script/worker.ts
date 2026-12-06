@@ -45,7 +45,7 @@ export async function scriptWorkerMain(): Promise<void> {
       || !('message' in value) || typeof value.message !== 'string') return original;
     const missing = /^'(require|process|Buffer|module|exports|__dirname|__filename)' is not defined$/.exec(value.message)?.[1];
     if (!missing || data.toolNames.includes(missing)) return original;
-    const diagnostic = '\nScript environment: QuickJS, not Node.js. Node modules and host globals are unavailable; use the disclosed tools[name](input) for host I/O. Before retrying, inspect receipts and pendingCalls; earlier tool effects are not rolled back.';
+    const diagnostic = '\nScript environment: QuickJS, not Node.js. Node modules and host globals are unavailable; use the disclosed tools[name](input) for host I/O. Before retrying, inspect calls and pendingCalls; earlier tool effects are not rolled back.';
     // Keep the original error ahead of optional context, within the existing transfer budget.
     return Buffer.byteLength(`Error: ${original}${diagnostic}`) <= data.maxTransferBytes ? original + diagnostic : original;
   }

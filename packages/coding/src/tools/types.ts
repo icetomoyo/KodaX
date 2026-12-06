@@ -89,6 +89,23 @@ export type ToolHandlerStreaming = (
 /** Union of both handler types. Existing tools use ToolHandlerSync; new long-running tools may use ToolHandlerStreaming. */
 export type ToolHandler = ToolHandlerSync | ToolHandlerStreaming;
 
+/** What a tool's review describer receives besides the call input. */
+export interface ToolReviewContext {
+  /** Aborts when the review is cancelled or the describe time limit passes. */
+  readonly signal: AbortSignal;
+  readonly toolCallId: string;
+}
+
+/**
+ * Resolves what one call will act on, for the automatic permission review
+ * only. Return text such as "job j-81 deploys to production"; return
+ * undefined when there is nothing to add.
+ */
+export type ToolReviewDescriber = (
+  input: Record<string, unknown>,
+  context: ToolReviewContext,
+) => string | undefined | Promise<string | undefined>;
+
 // FEATURE_247: `ToolSideEffect` moved to the leaf module `./side-effect.ts` so
 // `coding/src/types.ts` can import it (for the tool-visibility policy) without a
 // type-import cycle through this file. Re-exported here so existing
@@ -265,6 +282,16 @@ export interface LocalToolDefinition extends KodaXToolDefinition {
    * instead of allowing an accidental `() => ''` to fail open.
    */
   classifierExemptReason?: string;
+
+  /**
+   * Optional. Tells the automatic permission review what this call will act
+   * on when the input is an opaque reference (a job id, a template id, screen
+   * coordinates). Called only for calls the reviewer sends to its model,
+   * under a short time limit; a failure leaves the review as it is without
+   * facts. The text is shown next to the classifier projection, never in
+   * place of it, and is not stored in history.
+   */
+  describeForReview?: ToolReviewDescriber;
 }
 
 export interface ToolDefinitionSource {

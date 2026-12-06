@@ -52,9 +52,8 @@ it('shares current Worker decisions while preserving the discoverable native bri
   // because the shared text names read/edit/grep as if they were native.
   expect(script.system.startsWith(`${ordinary.system}\n\nSCRIPT MODE\n`)).toBe(true);
   expect(script.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['tool_call', 'script_exec', 'script_wait']));
-  expect(script.scriptContracts?.entry.description).toContain('Native tool_call({name,input})');
-  expect(script.scriptContracts?.entry.input_schema.properties).toMatchObject({
-    selected_output: { type: 'boolean' }, yield_time_ms: { type: 'integer' }, code: { type: 'string' },
+  expect(script.scriptContracts?.entry.input_schema.properties).toEqual({
+    code: expect.objectContaining({ type: 'string' }), yield_time_ms: expect.objectContaining({ type: 'integer' }),
   });
   expect(script.tools.find(tool => tool.name === 'script_exec')).toEqual(script.scriptContracts?.entry);
   expect(restructuredContractInput(script, true, script.scriptContracts)).toBe(script);

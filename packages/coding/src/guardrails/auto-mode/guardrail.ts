@@ -87,6 +87,7 @@ import {
 } from '../../tools/classifier-projection.js';
 import { resolveToolBridgeTarget } from '../../tools/tool-bridge.js';
 import type { ToolSideEffect } from '../../tools/side-effect.js';
+import type { ToolReviewDescriber } from '../../tools/types.js';
 
 function automaticPermissionIntentRevision(
   messages: readonly KodaXMessage[],
@@ -264,6 +265,12 @@ export interface AutoModeGuardrailConfig {
 
   /** Optional trusted side-effect metadata for analyzer-less tools. */
   readonly getToolSideEffect?: (toolName: string) => ToolSideEffect | undefined;
+
+  /**
+   * Look up a tool's `describeForReview` (FEATURE_332). Consulted only for a
+   * call that is about to reach the classifier.
+   */
+  readonly getToolReviewDescriber?: (toolName: string) => ToolReviewDescriber | undefined;
 
   /**
    * Resolve a provider name to an instance. Returns `undefined` when
@@ -449,6 +456,56 @@ function logAutoModeWarning(
   } catch {
     // Host logging is observational. A logger failure must not change an
     // allow/ask/fallback decision, and there is no safe logger to report it to.
+  }
+}
+
+/** How long the review waits for a tool to describe its target. */
+export const TOOL_REVIEW_DESCRIBE_TIMEOUT_MS = 3_000;
+
+/**
+ * Ask the tool what this call acts on. Any failure, a slow answer or empty
+ * text yields undefined, so the review proceeds exactly as without facts.
+ * Only a cancel of the review itself propagates.
+ */
+async function describeCallForReview(
+  describer: ToolReviewDescriber,
+  call: RunnerToolCall,
+  reviewSignal: AbortSignal | undefined,
+  log: AutoModeGuardrailConfig['log'],
+): Promise<string | undefined> {
+  const controller = new AbortController();
+  const cancelled = (): DOMException => new DOMException('Auto review was cancelled', 'AbortError');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onReviewAbort: (() => void) | undefined;
+  const settled = new Promise<undefined>((resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort(new DOMException('Describe timed out', 'TimeoutError'));
+      resolve(undefined);
+    }, TOOL_REVIEW_DESCRIBE_TIMEOUT_MS);
+    onReviewAbort = () => {
+      controller.abort(cancelled());
+      reject(cancelled());
+    };
+    reviewSignal?.addEventListener('abort', onReviewAbort, { once: true });
+  });
+  try {
+    if (reviewSignal?.aborted) throw cancelled();
+    const facts: unknown = await Promise.race([
+      Promise.resolve().then(() => describer(call.input, { signal: controller.signal, toolCallId: call.id })),
+      settled,
+    ]);
+    if (facts === undefined && controller.signal.aborted) {
+      logAutoModeWarning(log, `[auto-mode] target description for "${call.name}" timed out`);
+      return undefined;
+    }
+    return typeof facts === 'string' && facts.trim() !== '' ? facts : undefined;
+  } catch (error) {
+    if (reviewSignal?.aborted) throw cancelled();
+    logAutoModeWarning(log, `[auto-mode] target description for "${call.name}" failed (${errorCategory(error)})`);
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    if (onReviewAbort) reviewSignal?.removeEventListener('abort', onReviewAbort);
   }
 }
 
@@ -1441,6 +1498,16 @@ export function createAutoModeToolGuardrail(
     } catch (error) {
       return fallbackOnClassifierException(error);
     }
+    let targetFacts: string | undefined;
+    let describer: ToolReviewDescriber | undefined;
+    try {
+      describer = config.getToolReviewDescriber?.(guardedCall.name);
+    } catch (error) {
+      logAutoModeWarning(config.log, `[auto-mode] target describer lookup failed (${errorCategory(error)})`);
+    }
+    if (describer) {
+      targetFacts = await describeCallForReview(describer, guardedCall, ctx.abortSignal, config.log);
+    }
     const automaticAllowKey = createHash('sha256').update(JSON.stringify({
       projectRoot,
       executionCwd,
@@ -1454,6 +1521,7 @@ export function createAutoModeToolGuardrail(
       },
       claudeMd: classifierClaudeMd ?? null,
       signals,
+      targetFacts: targetFacts ?? null,
     })).digest('hex');
     if (!forceReview && automaticAllowCache.has(automaticAllowKey)) return allowFinal();
 
@@ -1496,6 +1564,7 @@ export function createAutoModeToolGuardrail(
         intentEvidence,
         getToolProjection: config.getToolProjection,
         signals,
+        ...(targetFacts ? { targetFacts } : {}),
         ...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
         abortSignal: ctx.abortSignal,
         costTracker: config.getCostTracker?.(),

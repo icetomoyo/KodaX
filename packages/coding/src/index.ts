@@ -412,6 +412,8 @@ export {
   type StructuredToolResult,
   isStructuredToolResult,
   type ToolHandler,
+  type ToolReviewContext,
+  type ToolReviewDescriber,
   type ToolRegistry,
   type ToolSideEffect,
   type LocalToolDefinition,
@@ -529,6 +531,7 @@ export {
   listRunScopedTools,
   runScopedToolMap,
   lookupRunScopedTool,
+  runScopedToolForReview,
   toModelToolDefinition,
   executeRunScopedTool,
 } from './agent-runtime/run-scoped-tools.js';

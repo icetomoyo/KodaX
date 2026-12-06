@@ -18,7 +18,8 @@ import { firstTurnReasoningFor, inputHash, type FrozenInput } from './first-turn
 
 export const DUMP_ROOT = path.join(os.tmpdir(), 'kodax-eval-dumps', 'feature-330');
 export const ALIASES = ['zhipu/glm53flash', 'ds/flash', 'kimi'] as const satisfies readonly ModelAlias[];
-export type Alias = typeof ALIASES[number];
+/** The C6 panel is ALIASES; later revisions of the tool-mode measurement pick from every registered alias. */
+export type Alias = ModelAlias;
 export const ARMS = ['direct', 'code_mode', 'code_mode_only'] as const;
 export type Arm = typeof ARMS[number];
 
@@ -179,7 +180,8 @@ export interface CallEvidence {
 const redact = (text: string, r: Route) => { const secret = process.env[r.env]; return secret ? text.replaceAll(secret, '[REDACTED]') : text; };
 
 /** One provider request under the ledger. Never retried; a failure is evidence. */
-export interface CallLimits { maxOutputTokensPerCall: number; requestTimeoutMs: number }
+/** reasoning overrides the frozen first-turn policy, for models that reject it (thinking-only models reject effort none). */
+export interface CallLimits { maxOutputTokensPerCall: number; requestTimeoutMs: number; reasoning?: KodaXReasoningRequest }
 export async function liveCall(r: Route, input: FrozenInput, ledger: Ledger, phase: string, cell: string,
   extra: KodaXProviderStreamOptions = {}, outer?: AbortSignal, limits: CallLimits = LIMITS): Promise<{ evidence: CallEvidence; result?: KodaXStreamResult }> {
   const rate = getCostRate(r.provider, r.model);
@@ -187,7 +189,7 @@ export async function liveCall(r: Route, input: FrozenInput, ledger: Ledger, pha
   const reservedTokens = Buffer.byteLength(JSON.stringify(input)) + 4096 + limits.maxOutputTokensPerCall;
   const reservedUsd = calculateCost(rate, reservedTokens, limits.maxOutputTokensPerCall);
   await ledger.reserve(phase, reservedTokens, reservedUsd);
-  const reasoning = firstTurnReasoningFor(r.provider) as KodaXReasoningRequest;
+  const reasoning = limits.reasoning ?? firstTurnReasoningFor(r.provider) as KodaXReasoningRequest;
   let httpStatus: number | null = null; let requestId: string | null = null; let error: string | null = null;
   let result: KodaXStreamResult | undefined;
   const startedAt = new Date().toISOString(); const start = Date.now();
@@ -239,7 +241,9 @@ export interface SessionRecord { workspace: string; turns: { phase: string | und
  * sessions.updateSettings before each turn, the way session.settings.update does at an idle boundary.
  * Requests with at most one tool are auxiliary judges; they are cancelled, never forwarded.
  */
-export interface SessionOptions { maxIter?: number; maxOutputTokens?: number; prepareWorkspace?: (workspace: string) => Promise<void> }
+export interface SessionOptions { maxIter?: number; maxOutputTokens?: number; prepareWorkspace?: (workspace: string) => Promise<void>;
+  // The work surface a Host offers; the default is the coding surface with every tool.
+  workMode?: 'agent' | 'coding'; excludeTools?: readonly string[] }
 export async function runSession(directory: string, model: string, turns: readonly SessionTurn[], abort: AbortSignal, options: SessionOptions = {}): Promise<SessionRecord> {
   const workspace = path.join(directory, 'workspace');
   await (options.prepareWorkspace ?? writeWorkspace)(workspace);
@@ -267,7 +271,7 @@ export async function runSession(directory: string, model: string, turns: readon
   const record: SessionRecord = { workspace, turns: [] };
   try {
     const session = await runtime.sessions.create({ projectPath: workspace });
-    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', executionCwd: workspace, workMode: 'coding' });
+    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', executionCwd: workspace, workMode: options.workMode ?? 'coding' });
     for (const turn of turns) {
       current = turn; rootIndex = 0; auxiliaryCancelled = 0;
       if (turn.settings?.toolMode) await runtime.sessions.updateSettings(session.id, { toolMode: turn.settings.toolMode });
@@ -275,6 +279,7 @@ export async function runSession(directory: string, model: string, turns: readon
         provider: name, model, agentMode: 'ama', reasoningMode: 'off', lsp: false, maxIter: options.maxIter ?? 6, maxOutputTokens: options.maxOutputTokens ?? LIMITS.maxOutputTokensPerCall, abortSignal: abort,
         learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }),
         context: { executionCwd: workspace, gitRoot: workspace, skillsPrompt, skillRegistry,
+          ...(options.excludeTools ? { excludeTools: [...options.excludeTools] } : {}),
           repoIntelligenceMode: 'auto', resolveShellPermissionMode: () => 'full-access' },
       } });
       const result = await handle.result;

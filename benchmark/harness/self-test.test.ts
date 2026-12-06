@@ -66,13 +66,16 @@ describe('FEATURE_104 aliases', () => {
         'ds/v4flash',
         'ds/v4pro',
         'kimi',
+        'kimi/k31pro',
         'mimo/v25',
         'mimo/v25pro',
         'mmx/m27',
         'mmx/m3',
+        'mmx/m4',
         'zhipu/glm51',
         'zhipu/glm52',
         'zhipu/glm53flash',
+        'zhipu/glm54',
       ].sort(),
     );
   });

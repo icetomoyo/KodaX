@@ -126,7 +126,7 @@ describe('managed history compaction', () => {
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'evidence', content: body }] },
     ];
     const script = withScriptModelTool({ name: 'worker', instructions: '', tools: [readDefinition] },
-      { backups: new Map() }, [readDefinition], async () => ({ status: 'completed', hadToolErrors: false, receipts: [] }), undefined, 'code_mode_only');
+      { backups: new Map() }, [readDefinition], async () => ({ status: 'completed', hadToolErrors: false, receipts: [] }), () => undefined, 'code_mode_only');
     const menu = projectScriptModelTools(script, script.tools!);
     const persisted = vi.fn();
     compactMock.mockRejectedValue(new ContextCapacityError({ contextWindow: 8192,
