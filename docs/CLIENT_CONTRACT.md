@@ -337,6 +337,13 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
 - **副作用映射变化（Issue 473）**：出借工具 `sideEffect` 为 `idempotent` / `non_idempotent` 时，Auto 审查现在按 `mutates-network`（会话外改动）判定，以前映射为 `mutates-state`，会被当作会话内受限直接放行。未声明 `sideEffect` 的扩展工具与构造运行时工具同样默认 `mutates-network`。出借工具的投影与声明现在能到达审查者，不再落到通用兜底。
 - **`visual_act`**：改为 `mutates-network`，进入 Auto 审查；可视环境适配器可选实现 `describeAction(action, expectedVersion, signal)` 说明这次动作作用的控件。
 
+### 延迟工具加载与出借工具调用关联（FEATURE_334，ADR-104，协议 revision 6）
+
+- **`HostTool.deferLoading?: boolean`**：`lease.register`（`kind: 'host_tool'`）的工具与返回的 Lease 视图可选声明，仅适用于低频工具（高频工具会多付一轮 `tool_search` 往返）。设为 `true` 时，该工具从第一轮起不进入 `tools[]`，其一行摘要（取 `description` 第一句，最多 160 字符，无单独 `shortHint` 字段）按名称排序后附加在 `tool_search` 描述中；模型经 `tool_search("select:NAME")` 取回完整 schema 后经 `tool_call`（或按原名直调）执行，各轮 `tools[]` 逐字节不变以保持 Prompt Cache。本轮缺少内置 `tool_search` 或 `tool_call` 时自动退回常驻；延迟工具不作为 Script cell 的叶子；`tool:before` / `tool:after`、审批、Auto 审查与 `endRun` / `handoff` 均看到原工具名和原输入。
+- **`lease.request`（`kind: 'host_tool'`）可选 `toolCallId?: string`**：不透明调用关联 id，与同一次调用在 `tool:before` / `tool:after` 和 `permission.toolCallId` 中看到的字符串相同；经 `tool_call` 桥接调用时格式为 `<outerId>:<toolName>`。客户端只做相等比较，不解析其内部结构；`callId` 仍是 `lease.complete` 的键。无模型调用 id 时（如内部调用）可省略该字段；`host_tool_review` 与 `lease.call.get` 不添加 `toolCallId`。
+- **协议版本不变**：上述协议字段直接并入尚未发布的 `HOST_PROTOCOL_REVISION = 6`，不递增 revision。
+- **出借工具发现收口**：删除运行上下文中的 Host 目录段，`host` 能力提供者不再响应 `mcp_search`；仅绑定出借工具、没有真实 MCP 服务器的 Run 不再暴露 `mcp_search` / `mcp_describe` / `mcp_call`，出借工具统一经 `tool_search` 发现。
+
 ## 身份、状态与事实权威
 
 普通提问由 Host 默认无限等待，允许用户明确跳过，不设置 `required` 作答约束。

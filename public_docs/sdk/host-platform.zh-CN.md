@@ -198,6 +198,47 @@ host.answerToolReviews(async (request) => {
 - 审查者的内置策略只对凭据访问、修改 KodaX 权限设置和系统破坏发问。要让生产部署这类业务风险被询问，把它写进用户策略（`autoReview.policy`）或管理员策略。你的文字让这条规则能作用到输入只有一个 id 的调用上。
 - `sideEffect` 为 `idempotent` 或 `non_idempotent` 的工具，按会话之外的改动来审查。
 
+### 延迟加载低频出借工具与调用关联
+
+后端出借大量业务工具时，给低频工具设置 `deferLoading: true`，避免它们的完整 schema
+每轮都占请求：
+
+```ts
+await host.call('lease.register', {
+  requestId: 'acme-tools', kind: 'host_tool',
+  tools: [{
+    name: 'export_audit_csv',
+    description: 'Exports an audit log to CSV. Accepts date range and column filters.',
+    inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } }, required: ['from', 'to'] },
+    sideEffect: 'none',
+    deferLoading: true,
+  }],
+});
+host.answerToolCalls(async (call) => {
+  // 把执行请求与 tool:before / tool:after 和 permission.toolCallId 对应起来
+  audit.linkExecution(call.toolCallId, call.callId);
+  return { content: await audits.exportCsv(call.input) };
+});
+```
+
+- **只给低频出借工具设置 `deferLoading: true`。** 高频工具延迟后会多付一轮
+  `tool_search` 往返。
+- 从第一轮起，延迟工具不进 `tools[]`，其一行摘要（自动取 `description` 第一句，最多
+  160 个字符，无单独 `shortHint` 字段）列在 `tool_search` 的描述里。模型通过
+  `tool_search("select:NAME")` 取回完整 schema，再经 `tool_call`（或按原名直调）
+  调用，`tools[]` 保持逐字节不变以稳住 Prompt Cache。
+- 本轮缺少内置的 `tool_search` 或 `tool_call` 时，自动退回常驻。延迟工具不作为
+  Script cell 的叶子出现。
+- `tool:before`、`tool:after`、权限审批、Auto 审查以及 `endRun` / `handoff` 都作用在
+  原工具名和原输入上。
+- 出借工具统一经 `tool_search` 发现。运行上下文不再注入 Host 目录段；仅绑定出借工具、
+  未绑定真实 MCP 服务器的 Run 不再暴露 `mcp_search`、`mcp_describe` 或 `mcp_call`。
+- **`lease.request`（`kind: 'host_tool'`）的可选 `toolCallId`**：与同一次调用在
+  `tool:before`、`tool:after` 和 `permission.toolCallId` 里看到的是同一个不透明字符串
+  （经 `tool_call` 桥接调用时为 `<outerId>:<toolName>`）。客户端只做相等比较，不要解析
+  它。`callId` 仍然是 `lease.complete` 的键。没有模型调用 id 的内部调用可能省略该字段；
+  `host_tool_review` 和 `lease.call.get` 不增加此字段。
+
 ## 重连后保留租约
 
 租约属于你的客户端实例，不属于某一条连接。

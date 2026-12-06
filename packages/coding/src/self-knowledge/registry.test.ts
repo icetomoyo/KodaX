@@ -447,12 +447,12 @@ describe('FEATURE_218 manual registry', () => {
     expect(sdk).toMatch(/fails\s+the\s+current\s+delivery\s+closed/);
   });
 
-  it('documents the v0.7.82 discovery and runtime-causality contract', () => {
+  it('documents the discovery and runtime-causality contract', () => {
     const mcp = resolveKodaXManual({ topic: 'mcp' }).content;
     const sdk = resolveKodaXManual({ topic: 'sdk' }).content;
 
-    expect(mcp).toContain('lease-scoped live, complete snapshot');
-    expect(mcp).toContain('unfiltered');
+    expect(mcp).toContain('Lent Host Tools are not listed in `mcp_search`');
+    expect(mcp).toContain('discovered via `tool_search`');
     expect(mcp).toContain('incomplete/unknown');
     expect(sdk).toContain('authoritative Run');
     expect(sdk).toContain('data_changed');
@@ -711,7 +711,9 @@ describe('FEATURE_218 manual registry', () => {
     expect(tools).toContain('leased run');
     expect(tools).toContain('never enter the global tool registry');
     expect(tools).toContain("{ type: 'object', properties, required? }");
-    expect(mcp).toContain('Daemon-owned Host Tools publish a lease-scoped live');
+    expect(tools).toContain('optional `deferLoading`');
+    expect(tools).toContain('no Host directory prompt section');
+    expect(mcp).toContain('lent-only runs with no real MCP servers do not expose `mcp_*` tools');
     expect(sessions).toContain('direct physical predecessor copy');
     expect(sandbox).toContain('retires the shared session through orderly close');
     expect(sandbox).toContain('AggregateError members');

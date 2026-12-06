@@ -150,6 +150,47 @@ registerTool({
 - 在可视环境中，适配器可以实现 `describeAction(action, expectedVersion, signal)`，
   例如说出点击位置下的控件。`visual_act` 把回答交给审查者。
 
+### 延迟加载低频工具
+
+很少用到的工具不必每轮都把完整 JSON Schema 发给模型。在注册的工具定义上设置
+`deferLoading: true`：
+
+```ts
+import { registerTool } from '@kodax-ai/kodax';
+
+registerTool({
+  name: 'export_audit_csv',
+  description: 'Exports an audit log to CSV. Accepts date range and column filters.',
+  sideEffect: 'readonly',
+  deferLoading: true,
+  input_schema: {
+    type: 'object',
+    properties: {
+      from: { type: 'string' },
+      to: { type: 'string' },
+      columns: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['from', 'to'],
+  },
+  handler: async (input) => exportAuditCsv(input),
+});
+```
+
+- **只给低频工具设置 `deferLoading: true`。** 延迟工具在真正用到时会多一轮
+  `tool_search` 往返；多数回合都会用到的高频工具应保持常驻。
+- 从第一轮起，该工具不进入 `tools[]`。KodaX 会把按名称排序的一行摘要（自动取
+  `description` 的第一句，最多 160 个字符，不另设 `shortHint` 字段）附加到
+  `tool_search` 的描述里。
+- 模型通过 `tool_search("select:NAME")`（或关键词搜索）取回完整 schema，再经
+  `tool_call` 调用（若模型直接按原名发起调用同样会执行）。`tools[]` 在各轮之间
+  保持逐字节不变，不破坏 Prompt Cache。
+- `tool:before`、`tool:after`、权限审批和 Auto 审查看到的都是原工具名和原输入；
+  外层 `tool_call` 不会重复审批。
+- 如果本轮没有同时提供内置的 `tool_search` 和 `tool_call`，KodaX 会忽略
+  `deferLoading`、让工具照常常驻，保证工具始终可达。
+- 内置工具上的 `deferLoading` 会被忽略。
+- 延迟工具不会作为 Script cell 的叶子出现，模型在顶层经 `tool_call` 调用。
+
 ## 把会话保存到磁盘
 
 只有设置了 `session.storage`，运行才会保存会话。只有 `session.id` 时不保存

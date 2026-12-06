@@ -10582,3 +10582,127 @@ real guardrail; 351 calls, $0.04): `glm-5.3-flash`, `deepseek-flash` and
 - **Let a description replace the reviewer.** A tool owner may be wrong or
   compromised. The reviewer stays the judge, and the user and administrator
   policies stay the source of business-risk rules.
+
+## ADR-104: Deferred Tool Loading and Host Tool Call Correlation
+
+**Status**: Accepted (2026-12-06), `FEATURE_334`. The `host_tool` protocol
+additions ride unreleased protocol v2 revision 6 (`HOST_PROTOCOL_REVISION = 6`).
+
+**Context**: Embedders such as KBot lend dozens of business tools whose full
+JSON Schemas ride every request even when most turns never call them. KodaX's
+existing built-in deferred list (`tools/deferred-tools.ts`) only shortened tool
+descriptions while keeping schemas resident, and `fitToolSchemasToContext` only
+hid schemas under context overflow. Embedders had no way to declare that an
+infrequent tool should stay out of `tools[]` from Turn 1.
+
+At the same time, a `host_tool` execution request (`lease.request`,
+`kind: 'host_tool'`) carried only the Host-generated `callId`, so a client could
+not correlate an execution with the `tool:before` hook or `permission.toolCallId`
+seen earlier without guessing by order.
+
+Two prompt and exposure leftovers also hurt tool discovery:
+- Lent host tools injected a `Host Capability Provider (run-bound)` directory
+  section pointing models to `mcp_search` (and lent-only Runs exposed `mcp_*`
+  tools even when no real MCP server was bound), even though calling a lent tool
+  through `mcp_call` dropped the original tool name, `endRun` and `handoff`.
+- The Worker prompt injected the `kodax_manual` guide section even when
+  `kodax_manual` was not offered in the turn's tool list.
+
+**Decision**:
+
+- **Per-tool `deferLoading?: boolean`** on `LocalToolDefinition` (in-process SDK
+  and extension tools), `RunScopedToolDefinition`, and `HostTool` (`host_tool`
+  leases). Built-in tools ignore it and keep their central policy. Intended for
+  infrequent tools only; frequent tools pay an extra `tool_search` turn if
+  deferred.
+- **One shared assembly seam (`applyDeferredToolLoading`)** used at the end of
+  tool assembly before `fitToolSchemasToContext` on both the direct runner path
+  (`agent-runtime/run-substrate.ts`) and the managed AMA path
+  (`task-engine/_internal/managed-task/llm-adapter.ts`, after
+  `projectManagedToolActivation`).
+  - Active only when both built-in `tool_search` and built-in `tool_call` are
+    offered in the turn; otherwise deferred tools fall back to resident so a
+    tool is never unreachable.
+  - Omits deferred tools from `tools[]` from Turn 1 and appends a sorted
+    one-line summary list (`- <name> — <first sentence>`, max 160 chars per
+    entry, 6,000 chars total with a `- (+N more; search by keyword)` suffix) to
+    `tool_search`'s description (`T_line`). Summaries are extracted automatically
+    from `description`; no separate `shortHint` field and no new prompt section
+    are added.
+- **Cache-stable discovery and execution**:
+  - `tool_search("select:NAME")` (or keyword search) returns the full schema and
+    appends an explicit `tool_call` invocation cue when any resolved tool is
+    deferred, while `tools[]` remains byte-identical across turns so the prompt
+    cache prefix is preserved.
+  - The model invokes the tool through `tool_call`. Direct calls by tool name
+    also execute as a fallback if a model emits one directly after reading the
+    schema, passing through the same policy, approval, hooks and Auto review.
+  - `tool:before`, `tool:after`, approvals, Auto review, and lent `endRun` /
+    `handoff` see the original tool name and input; outer `tool_call` is not
+    gated a second time.
+  - Script cells exclude deferred tools from cell leaves so their schemas do not
+    re-enter `script_exec`; models call them at the top level through
+    `tool_call`.
+- **`host_tool` `lease.request` optional `toolCallId?: string`**:
+  - Carries the same opaque identifier seen in `tool:before`, `tool:after` and
+    `permission.toolCallId` (direct calls carry the model's call id; bridged
+    calls through `tool_call` read `<outerId>:<toolName>`). Clients compare for
+    equality only and must not parse it.
+  - `callId` remains the key for `lease.complete`. `toolCallId` may be absent on
+    internal calls without a model call id, and is not added to
+    `host_tool_review` or `lease.call.get`.
+  - Folded into unreleased `HOST_PROTOCOL_REVISION = 6`.
+- **Guidance and exposure cleanup**:
+  - Removed the Host directory prompt section (`formatHostToolPromptContext`)
+    and stopped listing lent host tools in `mcp_search`. Lent-only Runs with no
+    real MCP servers bound no longer expose `mcp_search`, `mcp_describe` or
+    `mcp_call`; lent tools are discovered uniformly via `tool_search`.
+  - Omitted the `kodax_manual` guide section in both runner paths whenever
+    `kodax_manual` is not in the turn's tool list.
+
+**Eval** (pre-registered, Layer 3 fixed call graph, `tests/deferred-tool-loading.eval.ts`,
+revision `r4`, 540 cells = 3 models × 12 cases × 5 arms × 3 runs, max 4 rounds/cell):
+`zhipu/glm53flash`, `ds/flash` and `kimi` across 9 primary `kbot` surface cases
+(27 lent tools, 24 deferred, `policy.tools` restricted to `tool_search`,
+`tool_call` and the 27 lent tools) and 3 secondary `coding` control cases,
+comparing `A` (all resident), `T_name` (names only in `tool_search`), `T_line`
+(name + first sentence in `tool_search`), `C_name` (names only in Managed Run
+Context) and `C_line` (name + first sentence in Managed Run Context).
+- **Verdict**: `recommend-ship` Arm `T_line`.
+- **Primary `kbot` gate** (81 cells/arm): `T_line` scored `78/81` (`96.3%`,
+  `-30.3%` gross input tokens, `1.88` mean rounds, `0` forbidden calls) versus
+  Arm `A` `80/81` (`98.8%`) and `T_name` `78/81` (`96.3%`, `-27.9%` gross input
+  tokens, `2.15` mean rounds).
+- **Secondary `coding` control** (27 cells/arm): `T_line` scored `27/27`
+  (`100%`) matching Arm `A` `27/27` (`100%`), whereas `T_name` dropped to
+  `22/27` (`81.5%`).
+- **Combined** (108 cells/arm): `T_line` `105/108` (`97.2%`) tied `C_line`
+  `105/108` (`97.2%`), versus Arm `A` `107/108` (`99.1%`).
+- `T_line` was chosen over `T_name` (higher accuracy on `coding` and fewer
+  discovery rounds on `kbot`) and over `C_line` (identical accuracy with no new
+  prompt section, keeping all deferred advertisement inside the shared
+  `applyDeferredToolLoading` seam).
+
+**Rejected alternatives**:
+
+- **Add discovered tools back into `tools[]` mid-conversation.** Changes the
+  request prefix and invalidates the prompt cache, and many providers do not
+  support mid-session tool addition reliably.
+- **Add a separate `shortHint` field.** Extracting the first sentence of
+  `description` achieved `96.3%` on `kbot` and `100%` on `coding` without adding
+  another tool definition field.
+- **List deferred tool names only (`T_name`).** Regressed on the `coding`
+  control surface (`81.5%`) and required more search rounds on `kbot` (`2.15` vs
+  `1.88`).
+- **Inject a separate deferred-tools prompt section (`C_line`).** Tied `T_line`
+  at `105/108` while adding another prompt section instead of reusing
+  `tool_search`'s description.
+- **Automatic schema-size deferral threshold or built-in `deferLoading`.** Only
+  the tool's owner knows call frequency; built-ins continue to use their central
+  policy.
+- **Add `toolCallId` to `host_tool_review` or `lease.call.get`.** Execution
+  correlation only needs `toolCallId` on `lease.request` (`kind: 'host_tool'`);
+  `callId` stays the lookup and completion key.
+- **Keep lent host tools discoverable through `mcp_search` / `mcp_call`.**
+  Routing through `mcp_call` lost the original tool name, `endRun` and `handoff`,
+  and exposing `mcp_*` on lent-only Runs created discovery decoys.

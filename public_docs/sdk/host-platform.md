@@ -275,6 +275,50 @@ host.answerToolReviews(async (request) => {
 - A tool whose `sideEffect` is `idempotent` or `non_idempotent` is reviewed as a
   change outside the session.
 
+### Defer infrequent lent tools and correlate calls
+
+When your backend lends many business tools, set `deferLoading: true` on the infrequent
+ones so their schemas do not ride every turn:
+
+```ts
+await host.call('lease.register', {
+  requestId: 'acme-tools', kind: 'host_tool',
+  tools: [{
+    name: 'export_audit_csv',
+    description: 'Exports an audit log to CSV. Accepts date range and column filters.',
+    inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } }, required: ['from', 'to'] },
+    sideEffect: 'none',
+    deferLoading: true,
+  }],
+});
+host.answerToolCalls(async (call) => {
+  // Correlate execution with tool:before / tool:after and permission.toolCallId
+  audit.linkExecution(call.toolCallId, call.callId);
+  return { content: await audits.exportCsv(call.input) };
+});
+```
+
+- **Use `deferLoading: true` only for infrequent lent tools.** Frequent tools pay an extra
+  `tool_search` turn if deferred.
+- From Turn 1, a deferred lent tool is omitted from `tools[]`, and a one-line summary
+  (the first sentence of `description`, up to 160 characters; no `shortHint` field) is
+  listed in `tool_search`'s description. The model fetches the full schema with
+  `tool_search("select:NAME")` and invokes it via `tool_call` (or direct name call), while
+  `tools[]` stays byte-identical for prompt-cache stability.
+- Without built-in `tool_search` and `tool_call` in the turn, `deferLoading` falls back to
+  resident exposure. Deferred lent tools are excluded from Script cell leaves.
+- `tool:before`, `tool:after`, approvals, Auto review, `endRun` and `handoff` all operate
+  on the original tool name and input.
+- Lent tools are discovered through `tool_search`. The Host does not inject a Host tool
+  directory section into the Run context, and lent-only Runs without real MCP servers no
+  longer expose `mcp_search`, `mcp_describe` or `mcp_call`.
+- **`lease.request` (`kind: 'host_tool'`) optional `toolCallId`**: carries the same opaque
+  call identifier seen in `tool:before`, `tool:after` and `permission.toolCallId`
+  (bridged calls through `tool_call` read `<outerId>:<toolName>`). Compare it for equality
+  only and do not parse it. `callId` remains the key for `lease.complete`. `toolCallId`
+  may be absent when no model call id exists (for example, an internal call), and it is
+  not added to `host_tool_review` or `lease.call.get`.
+
 ## Keep leases across reconnects
 
 A lease belongs to your client instance, not to one connection.

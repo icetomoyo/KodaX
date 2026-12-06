@@ -162,6 +162,50 @@ registerTool({
   `describeAction(action, expectedVersion, signal)`. It can name the control under a
   click, for example. `visual_act` passes the answer to the reviewer.
 
+### Defer infrequent tools from the prompt
+
+Tools you rarely need do not have to ship their full JSON Schema on every turn.
+Set `deferLoading: true` on a registered tool definition:
+
+```ts
+import { registerTool } from '@kodax-ai/kodax';
+
+registerTool({
+  name: 'export_audit_csv',
+  description: 'Exports an audit log to CSV. Accepts date range and column filters.',
+  sideEffect: 'readonly',
+  deferLoading: true,
+  input_schema: {
+    type: 'object',
+    properties: {
+      from: { type: 'string' },
+      to: { type: 'string' },
+      columns: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['from', 'to'],
+  },
+  handler: async (input) => exportAuditCsv(input),
+});
+```
+
+- **Use `deferLoading: true` only for infrequent tools.** A deferred tool costs an extra
+  `tool_search` turn when the model needs it; tools used in most turns belong in the
+  resident tool list.
+- From Turn 1, the tool is omitted from `tools[]`. KodaX appends a sorted one-line
+  summary (the first sentence of `description`, up to 160 characters; there is no
+  separate `shortHint` field) to `tool_search`'s description.
+- The model fetches the full schema with `tool_search("select:NAME")` (or keyword search)
+  and invokes it through `tool_call` (direct name calls also execute if the model emits
+  one). `tools[]` stays byte-identical across turns so the prompt cache is not
+  invalidated.
+- `tool:before`, `tool:after`, approvals and the Auto reviewer see the original tool name
+  and input; the outer `tool_call` is not gated a second time.
+- If built-in `tool_search` or `tool_call` is unavailable in the turn, KodaX ignores
+  `deferLoading` and keeps the tool resident so it stays reachable.
+- `deferLoading` is ignored on built-in tools.
+- Deferred tools are excluded from Script cell leaves; the model calls them at the top
+  level through `tool_call`.
+
 ## Keep sessions on disk
 
 A run saves its session only when `session.storage` is set. A `session.id`

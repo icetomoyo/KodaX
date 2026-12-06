@@ -107,6 +107,24 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Deferred tool loading (`deferLoading: true`) and `host_tool` call correlation
+  (`FEATURE_334`, ADR-104, protocol v2 revision 6).
+  - In-process SDK tools (`LocalToolDefinition`), run-scoped tools
+    (`RunScopedToolDefinition`) and lent tools (`HostTool`) accept optional
+    `deferLoading: true` for infrequent tools. Deferred tools are omitted from
+    `tools[]` from Turn 1 and advertised as sorted one-line summaries (first
+    sentence of `description`) in `tool_search`'s description across both the
+    direct and managed (AMA) paths. The model fetches full schemas with
+    `tool_search("select:NAME")` and invokes them through `tool_call` (or direct
+    name call) while `tools[]` stays byte-identical for prompt-cache stability.
+    Built-in tools ignore `deferLoading`, Script cells exclude deferred leaves,
+    hooks/approvals/Auto review/`endRun`/`handoff` see the original tool name
+    and input, and missing built-in `tool_search`/`tool_call` falls back to
+    resident exposure.
+  - `lease.request` (`kind: 'host_tool'`) gains optional opaque `toolCallId`,
+    matching `tool:before`/`tool:after` and `permission.toolCallId`
+    (`<outerId>:<toolName>` for bridged calls). `callId` remains the key for
+    `lease.complete`.
 - A tool can tell the Auto reviewer what a call will act on (`FEATURE_332`,
   ADR-103, protocol v2 revision `5 -> 6`). An input such as `jobId: 'j-81'`
   does not say whether the job deploys to staging or production; the tool's
@@ -513,6 +531,11 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Lent `host_tool` discovery now goes uniformly through `tool_search`
+  (`FEATURE_334`, ADR-104). Removed the `Host Capability Provider` directory
+  prompt section, stopped listing lent tools in `mcp_search`, and stopped
+  exposing `mcp_search` / `mcp_describe` / `mcp_call` on lent-only Runs with no
+  real MCP servers bound.
 - In Auto mode, the reviewer model now judges a lent `host_tool` that
   changes something (`idempotent` or `non_idempotent`), an extension tool
   that declares no `sideEffect`, a constructed-runtime tool and
@@ -730,6 +753,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- The Worker prompt now omits the `kodax_manual` guide section whenever
+  `kodax_manual` is not offered in the turn's tool list, on both the direct and
+  managed runner paths (`FEATURE_334`, ADR-104).
 - The stall check no longer reads an observe -> act -> observe loop as a
   stall. Any tool that declares an effect outside the session counts as
   progress, not only KodaX's edit tools (Issue 475).
