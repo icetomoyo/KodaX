@@ -220,7 +220,7 @@ it('uses the dense Memory and manual rules only when their own operation contrac
   for (const names of [['memory_recall', 'kodax_manual'], ['memory_intent', 'kodax_manual']]) {
     expect(workerStableCapabilityContent(memory, names)).toBe(memory.content);
   }
-  expect(workerStableCapabilityContent(manual, ['memory_intent', 'memory_recall'])).toBe(manual.content);
+  expect(workerStableCapabilityContent(manual, ['memory_intent', 'memory_recall'])).toBe('');
   // A white-labelled host keeps its product name in the dense rule.
   const branded = workerStableCapabilityContent(manual, all, 'Acme');
   expect(branded).toContain('Acme product questions');

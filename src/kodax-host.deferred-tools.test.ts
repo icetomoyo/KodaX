@@ -845,3 +845,90 @@ describe('createKodaXHost lent tool deferral, Host directory removal, and Script
     30_000,
   );
 });
+
+describe('createKodaXHost conditional kodax_manual guide section (FEATURE_334 D05)', () => {
+  it('omits the manual guide section from system prompt and messages when policy.tools excludes kodax_manual', async () => {
+    const providerName = 'manual-excluded-policy-provider';
+    const provider = new ScriptedDeferredProvider(providerName, [], 'No manual needed.');
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'manual-excluded-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: { tools: ['read', 'grep'] },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Reply briefly.',
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 20_000 });
+    expect(run.outcome?.status).toBe('completed');
+
+    expect(provider.seenToolMenus).toHaveLength(1);
+    const toolNames = provider.seenToolMenus[0]!.map((tool) => tool.name);
+    expect(toolNames).not.toContain('kodax_manual');
+
+    const system = provider.seenSystems[0]!;
+    const serializedMessages = JSON.stringify(provider.seenMessages[0]!);
+    expect(system).not.toContain('kodax_manual');
+    expect(system).not.toContain('version-bound first source');
+    expect(system).not.toContain('KodaX self-knowledge');
+    expect(serializedMessages).not.toContain('kodax_manual');
+    expect(serializedMessages).not.toContain('KodaX self-knowledge');
+  }, 30_000);
+
+  it.each([
+    ['default session', undefined],
+    ['explicit policy including kodax_manual', { tools: ['read', 'kodax_manual'] }],
+  ] as const)('includes the manual guide section when kodax_manual is available (%s)', async (_label, policy) => {
+    const providerName = policy === undefined
+      ? 'manual-default-provider'
+      : 'manual-explicit-policy-provider';
+    const provider = new ScriptedDeferredProvider(providerName, [], 'Manual available.');
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'manual-present-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      ...(policy === undefined ? {} : { policy }),
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Reply briefly.',
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 20_000 });
+    expect(run.outcome?.status).toBe('completed');
+
+    expect(provider.seenToolMenus).toHaveLength(1);
+    const toolNames = provider.seenToolMenus[0]!.map((tool) => tool.name);
+    expect(toolNames).toContain('kodax_manual');
+
+    const system = provider.seenSystems[0]!;
+    expect(system).toContain('kodax_manual');
+    expect(system).toContain('version-bound first source');
+  }, 30_000);
+});

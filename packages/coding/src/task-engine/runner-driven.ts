@@ -2043,6 +2043,7 @@ async function runManagedTaskViaRunnerInner(
   const stableToolNames = workerAvailableToolNames;
   prebuiltStableCapabilityContextBlock = prebuiltStableCapabilitySections
     .map((section) => workerStableCapabilityContent(section, stableToolNames, options.selfManual?.productName))
+    .filter(Boolean)
     .join('\n\n') || undefined;
   // Per-Runner invocation LLM-turn counter. Idle-yield resumes are fresh
   // invocations and reset this event-display scope below.

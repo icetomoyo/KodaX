@@ -25,7 +25,9 @@ import { listConstructedAgents, type KodaXAgentScope } from '../construction/age
 import { resolveExecutionCwd } from '../runtime-paths.js';
 import type { KodaXOptions } from '../types.js';
 import { isToolDiscoverable } from '../tools/tool-search.js';
+import { lookupRunScopedTool } from '../agent-runtime/run-scoped-tools.js';
 import { getModelSkillCatalog } from '../agent-runtime/tool-resolution.js';
+import { resolveWorkMode } from '../work-mode.js';
 
 import { buildMemoryRulesSection, buildWorkerMemoryRules } from './memory-rules.js';
 import { convertLegacyMemory, isNoteMemoryEnabled, renderNoteMemorySection, resolveNotePlace } from '../memory/note-memory.js';
@@ -117,18 +119,20 @@ export async function buildCapabilityContextSections(
     );
   }
 
-  // FEATURE_218 — always route KodaX product/usage/config questions to the
-  // kodax_manual tool instead of pretraining (which mixes in Claude Code /
-  // Codex CLI knowledge). Bounded routing rule only; the manual content is
-  // read on demand via the tool, never injected here (keeps prompt cache stable).
-  sections.push(
-    createPromptSection(
-      'self-knowledge-routing',
-      // FEATURE_221: re-brand the routing rule for SDK consumers (productName).
-      buildSelfKnowledgeRoutingRule(options.selfManual?.productName),
-      'Route product usage/config/troubleshooting questions to the kodax_manual tool as the version-bound product source of truth.',
-    ),
-  );
+  // FEATURE_218 / FEATURE_334 — route product/usage/config questions to the
+  // kodax_manual tool instead of pretraining, only when kodax_manual is
+  // actually available/discoverable in the turn's tools. Bounded routing rule
+  // only; the manual content is read on demand via the tool, never injected here.
+  if (isManualToolAvailable(options)) {
+    sections.push(
+      createPromptSection(
+        'self-knowledge-routing',
+        // FEATURE_221: re-brand the routing rule for SDK consumers (productName).
+        buildSelfKnowledgeRoutingRule(options.selfManual?.productName),
+        'Route product usage/config/troubleshooting questions to the kodax_manual tool as the version-bound product source of truth.',
+      ),
+    );
+  }
 
   // `context.promptOverlay` carries only caller-supplied overlay (SDK, Skill or
   // command invocation), NOT the retired router overlay (that lived in
@@ -455,9 +459,26 @@ async function getProjectSnapshot(
   return lines.join('\n');
 }
 
+function isManualToolAvailable(options: KodaXOptions): boolean {
+  const activeTools = options.extensionRuntime?.getDefaults?.().activeTools;
+  if (
+    activeTools
+    && !activeTools.includes('kodax_manual')
+    && !lookupRunScopedTool(options.extensionRuntime, 'kodax_manual')
+  ) {
+    return false;
+  }
+  return isToolDiscoverable('kodax_manual', {
+    ...options.context,
+    extensionRuntime: options.extensionRuntime,
+    workMode: resolveWorkMode(options),
+  });
+}
+
 /**
  * The Worker states the memory and manual rules densely once their tools are on its menu:
  * the tool descriptions carry the call details, so the section keeps only the decisions.
+ * When `kodax_manual` is absent from `toolNames`, `self-knowledge-routing` is omitted (`''`).
  */
 export function workerStableCapabilityContent(
   section: Pick<KodaXPromptSection, 'id' | 'content'>,
@@ -467,8 +488,10 @@ export function workerStableCapabilityContent(
   if (section.id === 'memory-rules' && toolNames.includes('memory_intent') && toolNames.includes('memory_recall')) {
     return buildWorkerMemoryRules();
   }
-  if (section.id === 'self-knowledge-routing' && toolNames.includes('kodax_manual')) {
-    return buildWorkerSelfKnowledgeRoutingRule(productName);
+  if (section.id === 'self-knowledge-routing') {
+    return toolNames.includes('kodax_manual')
+      ? buildWorkerSelfKnowledgeRoutingRule(productName)
+      : '';
   }
   return section.content;
 }

@@ -15,7 +15,7 @@ import type { KodaXOptions } from '../types.js';
 import type { KodaXAgentScope } from '../construction/agent-resolver.js';
 
 import { createExtensionRuntime } from '../extensions/runtime.js';
-import { buildCapabilityContextSections } from './capability-sections.js';
+import { buildCapabilityContextSections, workerStableCapabilityContent } from './capability-sections.js';
 import { loadMarkdownAgentScope } from '../construction/markdown-loader.js';
 
 async function createTempDir(prefix: string): Promise<string> {
@@ -606,5 +606,60 @@ describe('FEATURE_191 — specialist-agents section (A.3)', () => {
     const rule = branded.find((s) => s.id === 'self-knowledge-routing');
     expect(rule?.content).toContain('KodaX-Space self-knowledge');
     expect(rule?.content).not.toContain('KodaX self-knowledge:');
+  });
+
+  it.each(['excluded', 'policy', 'runtime'] as const)(
+    'FEATURE_334 D05: omits self-knowledge-routing when kodax_manual is unavailable: %s',
+    async (reason) => {
+      const cwd = await createTempDir('kodax-manual-visibility-');
+      cleanupDirs.push(cwd);
+      const options = makeOptions({ executionCwd: cwd, gitRoot: cwd });
+      if (reason === 'excluded') options.context!.excludeTools = ['kodax_manual'];
+      if (reason === 'policy') options.context!.toolVisibilityPolicy = ({ name }) => name !== 'kodax_manual';
+      if (reason === 'runtime') {
+        options.extensionRuntime = {
+          getDefaults: () => ({ activeTools: ['read', 'grep'] }),
+          getCapabilityPromptContext: async () => undefined,
+        } as unknown as KodaXOptions['extensionRuntime'];
+      }
+      const sections = await buildCapabilityContextSections(options, false, cwd);
+      expect(ids(sections)).not.toContain('self-knowledge-routing');
+      expect(sections.map((section) => section.content).join('\n')).not.toContain('kodax_manual');
+    },
+  );
+
+  it('FEATURE_334 D05: includes self-knowledge-routing when runtime activeTools includes kodax_manual', async () => {
+    const cwd = await createTempDir('kodax-manual-visible-');
+    cleanupDirs.push(cwd);
+    const options = makeOptions({ executionCwd: cwd, gitRoot: cwd });
+    options.extensionRuntime = {
+      getDefaults: () => ({ activeTools: ['read', 'kodax_manual'] }),
+      getCapabilityPromptContext: async () => undefined,
+    } as unknown as KodaXOptions['extensionRuntime'];
+    const sections = await buildCapabilityContextSections(options, false, cwd);
+    expect(ids(sections)).toContain('self-knowledge-routing');
+    expect(sections.find((s) => s.id === 'self-knowledge-routing')?.content).toContain('kodax_manual');
+  });
+
+  it('FEATURE_334 D05: workerStableCapabilityContent omits self-knowledge-routing when kodax_manual is absent without leaving blank gaps', () => {
+    const sections = [
+      { id: 'project-agents', content: 'Project rules block' },
+      { id: 'self-knowledge-routing', content: 'KodaX self-knowledge: call kodax_manual' },
+      { id: 'tool-construction', content: 'Tool construction block' },
+    ];
+    const withoutManual = sections
+      .map((section) => workerStableCapabilityContent(section, ['read', 'grep']))
+      .filter(Boolean)
+      .join('\n\n');
+    expect(withoutManual).toBe('Project rules block\n\nTool construction block');
+    expect(withoutManual).not.toContain('kodax_manual');
+
+    const withManual = sections
+      .map((section) => workerStableCapabilityContent(section, ['read', 'kodax_manual']))
+      .filter(Boolean)
+      .join('\n\n');
+    expect(withManual).toContain('Project rules block');
+    expect(withManual).toContain('kodax_manual');
+    expect(withManual).toContain('Tool construction block');
   });
 });

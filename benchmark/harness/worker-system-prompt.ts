@@ -26,7 +26,7 @@ export async function buildWorkerSystemPrompt(options: KodaXOptions, task: strin
     originalTask: task,
     availableToolNames,
     workspace: { executionCwd, gitRoot, platform: process.platform, provider: options.provider, model: options.model },
-    stableCapabilityContextBlock: stable.map(section => workerStableCapabilityContent(section, availableToolNames)).join('\n\n') || undefined,
+    stableCapabilityContextBlock: stable.map(section => workerStableCapabilityContent(section, availableToolNames)).filter(Boolean).join('\n\n') || undefined,
     capabilityContextBlock: dynamic.map(section => section.content).join('\n\n') || undefined,
   });
 }

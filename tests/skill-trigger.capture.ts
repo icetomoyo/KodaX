@@ -73,7 +73,7 @@ export async function captureSkillTriggerInputs(
         workspace: { executionCwd: workspace, gitRoot: workspace, platform: process.platform },
         // Same per-tool selection as runner-driven.ts.
         stableCapabilityContextBlock: shared.filter(section => stableIds.has(section.id))
-          .map(section => workerStableCapabilityContent(section, availableToolNames)).join('\n\n'),
+          .map(section => workerStableCapabilityContent(section, availableToolNames)).filter(Boolean).join('\n\n'),
         capabilityContextBlock: shared.filter(section => !stableIds.has(section.id)).map(section => section.content).join('\n\n'),
         ...(actorControl ? { actorCapacity: { maxConcurrentThreads: actorControl.list().maxConcurrentThreads, activeNonRootTurns: actorControl.list().activeNonRootTurns } } : {}) };
       const role = (mode: 'stable' | 'context') => createRolePrompt('worker', testCase.task, decision, undefined, undefined, 'kodax/role/worker', undefined, roleContext, undefined, false, mode);

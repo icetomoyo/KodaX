@@ -184,8 +184,10 @@ async function capabilityBlocks(
     .filter((section) => arm === 'B' || !MEMORY_SECTION_IDS.includes(section.id));
   // runner-driven.ts splits these ids into the stable system block; the rest ride the run context.
   const stableIds = ['project-agents', 'self-knowledge-routing', 'memory-rules', 'tool-construction'];
-  const join = (items: readonly string[]): string | undefined =>
-    items.length === 0 ? undefined : items.join('\n\n');
+  const join = (items: readonly string[]): string | undefined => {
+    const nonEmpty = items.filter(Boolean);
+    return nonEmpty.length === 0 ? undefined : nonEmpty.join('\n\n');
+  };
   return {
     stable: join(kept.filter((section) => stableIds.includes(section.id))
       .map((section) => workerStableCapabilityContent(section, toolNames))),
