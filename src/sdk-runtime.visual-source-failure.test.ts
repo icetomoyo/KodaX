@@ -89,7 +89,7 @@ it.each([false, true])('recovers a committed Script leaf image after outer settl
   let runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'visual-leaf-failure', defaultModel: 'fixture' });
   try {
     const session = await runtime.sessions.create({ projectPath: homeDir });
-    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', workMode: 'coding', toolMode: 'code_mode_only' });
+    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', workMode: 'coding', toolMode: 'script' });
     const first = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'script-source', text: 'Read the source in a cell.' });
     expect((await runtime.runs.await(first.runId!)).phase).toBe('failed');
     failure.mockRestore(); await runtime.close();

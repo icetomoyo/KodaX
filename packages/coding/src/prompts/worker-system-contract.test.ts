@@ -199,7 +199,7 @@ it('keeps the Worker when the root request discloses its tools through Script', 
     const leaves = createScriptPilot({ ctx: context, events: {}, activeToolNames: activeTools,
       runtimeSessionState: buildRuntimeSessionState({ activeTools, modelSelection: {} }) },
     { totalBudget: 4, spentBudget: 0, currentHarness: 'H0_DIRECT' }, worker).tools;
-    const script = withScriptModelTool(worker, context, leaves, async () => { throw new Error('Never execute'); }, undefined, 'code_mode_only');
+    const script = withScriptModelTool(worker, context, leaves, async () => { throw new Error('Never execute'); }, undefined as unknown as () => unknown, 'script');
     const requests: Captured[] = [];
     await capturingAdapter(requests)([{ role: 'system', content: original }, { role: 'user', content: task }], script);
     expect(requests).toHaveLength(1);

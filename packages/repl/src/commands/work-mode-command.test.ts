@@ -17,12 +17,12 @@ it.each(['agent', 'coding', 'script'] as const)('applies %s through the Session 
 it('reports the retired script selection as the surface and the tool mode it means', async () => {
   const applied = await workModeCommand.handler(['script'], {} as never,
     { setWorkMode: async () => undefined } as never, { agentMode: 'ama' } as never);
-  expect(applied).toMatchObject({ success: true, message: expect.stringContaining('coding (tool mode: code_mode_only)') });
+  expect(applied).toMatchObject({ success: true, message: expect.stringContaining('coding (tool mode: script)') });
   const readback = await workModeCommand.handler([], {} as never, {} as never,
-    { hostSettings: { workMode: 'coding', toolMode: 'code_mode_only' } } as never);
-  expect(readback).toMatchObject({ message: expect.stringContaining('Work mode: coding (tool mode: code_mode_only)') });
+    { hostSettings: { workMode: 'coding', toolMode: 'direct' } } as never);
+  expect(readback).toMatchObject({ message: expect.stringContaining('Work mode: coding (tool mode: direct)') });
   const plain = await workModeCommand.handler([], {} as never, {} as never,
-    { hostSettings: { workMode: 'agent', toolMode: 'direct' } } as never);
+    { hostSettings: { workMode: 'agent', toolMode: 'script' } } as never);
   expect(plain).toMatchObject({ message: expect.stringContaining('Work mode: agent\n') });
 });
 

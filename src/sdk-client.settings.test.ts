@@ -65,8 +65,8 @@ it('applies Session settings to the next actual request without changing another
     }
     // FEATURE_330 C5: the retired script mode names no work surface, and the tool mode is its own selection.
     await expect(update(first.id, { workMode: 'script' } as never)).rejects.toMatchObject({ kodaxCode: 'invalid_params' });
-    await update(first.id, { toolMode: 'code_mode' });
-    expect(await settingsOf(first.id)).toMatchObject({ workMode: 'coding', toolMode: 'code_mode' });
+    await update(first.id, { toolMode: 'direct' });
+    expect(await settingsOf(first.id)).toMatchObject({ workMode: 'coding', toolMode: 'direct' });
     await update(first.id, { toolMode: null });
     expect(await settingsOf(first.id)).not.toHaveProperty('toolMode');
     await update(first.id, { workMode: null });

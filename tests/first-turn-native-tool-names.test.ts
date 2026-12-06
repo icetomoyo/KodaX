@@ -87,7 +87,7 @@ it.each([false, true])('preserves original Host identity and permission through 
   try {
     let result: Awaited<ReturnType<typeof runManagedTask>> | undefined;
     let failure: unknown;
-    try { result = await runManagedTask({ provider: 'native-tool-names-offline', model: 'kimi-k2.7-code', workMode: 'coding',
+    try { result = await runManagedTask({ provider: 'native-tool-names-offline', model: 'kimi-k2.7-code', workMode: 'coding', toolMode: 'direct',
       agentMode: 'ama', effort: 'high', maxIter: 2, lsp: false, extensionRuntime,
       session: { id: 'native-session', storage }, context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off' },
       events: { beforeToolExecute: async (tool, parameters) => {

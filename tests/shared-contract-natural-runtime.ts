@@ -221,7 +221,7 @@ export async function runNaturalRuntime(directory: string, id: NaturalCaseId | P
         runtime = await createKodaXRuntime({ mode: 'embedded', homeDir: path.join(directory, 'home'), defaultProvider: providerName, defaultModel: options.model ?? 'fixture' });
       }
       // The tool mode is a Session selection; a Run cannot carry its own.
-      await runtime.sessions.updateSettings(session.id, { permissionMode: turn.permissionMode, executionCwd: workspace, toolMode: modes.toolMode });
+      await runtime.sessions.updateSettings(session.id, { permissionMode: turn.permissionMode, executionCwd: workspace, toolMode: modes.toolMode ?? 'direct' });
       const startRequests = counts.requests;
       const active = runtime;
       const handle = await runWithProviderRequestAttribution({ kind: 'actor_turn', actorPath: '/root', turnId: `natural-fixture-${randomUUID()}` }, () => active.runs.start({

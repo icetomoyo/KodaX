@@ -112,7 +112,10 @@ export async function scriptWorkerMain(): Promise<void> {
         const check = value => {
           if (value === null || typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) return;
           if (typeof value !== 'object' || seen.has(value) || (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) || Object.getOwnPropertySymbols(value).length) throw new TypeError('Store accepts acyclic JSON values only');
-          seen.add(value); for (const child of Object.values(value)) check(child); seen.delete(value);
+          seen.add(value);
+          if (Array.isArray(value)) { for (const child of value) check(child); }
+          else { for (const child of Object.values(value)) if (child !== undefined) check(child); }
+          seen.delete(value);
         };
         check(value); __store(key, JSON.stringify(value));
       };
@@ -135,15 +138,32 @@ export async function scriptWorkerMain(): Promise<void> {
       return promise.handle;
     });
     vm.setProp(vm.global, '__hostCall', call); call.dispose();
-    vm.unwrapResult(vm.evalCode(`
-      globalThis.tools = Object.freeze(Object.setPrototypeOf(Object.fromEntries(${JSON.stringify(data.toolNames)}.map(name => [name, input => __hostCall(name, JSON.stringify(input ?? {}))])), null));
+    vm.unwrapResult(vm.evalCode(`(() => {
+      const blocksText = value => typeof value === 'string' ? value
+        : Array.isArray(value) ? value.filter(block => block && block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\\n') : '';
+      const leafText = function () {
+        if (this.result_ref) throw new Error('Result exceeded transfer limit; use await read_result(result.result_ref.callId, 0).');
+        if (this.data && this.data.kind === 'text' && typeof this.data.text === 'string') return this.data.text;
+        if (this.sourceContent !== undefined) return blocksText(this.sourceContent);
+        return blocksText(this.content);
+      };
+      const leafJson = function () {
+        if (this.result_ref) throw new Error('Result exceeded transfer limit; use await read_result(result.result_ref.callId, 0).');
+        if (this.isError) throw new Error(this.text() || 'Tool call failed');
+        if (this.data && this.data.kind === 'json') return this.data.value;
+        return JSON.parse(this.text());
+      };
+      const decorateLeaf = value => value && typeof value === 'object'
+        ? Object.defineProperties(value, { text: { value: leafText, configurable: true }, json: { value: leafJson, configurable: true } })
+        : value;
+      globalThis.tools = Object.freeze(Object.setPrototypeOf(Object.fromEntries(${JSON.stringify(data.toolNames)}.map(name => [name, input => __hostCall(name, JSON.stringify(input ?? {})).then(decorateLeaf)])), null));
       for (const name of Object.keys(tools)) {
         if (name in globalThis || !/^[$_\\p{ID_Start}][$\\u200c\\u200d\\p{ID_Continue}]*$/u.test(name)) continue;
         try { new Function('"use strict"; return async function (' + name + ') {};'); }
         catch (error) { if (!(error instanceof SyntaxError)) throw error; continue; }
         globalThis[name] = tools[name];
       }
-    `)).dispose();
+    })();`)).dispose();
     port.on('message', (message: { id: number; result: string }) => {
       const promise = pending.get(message.id);
       if (closed || !promise) return;

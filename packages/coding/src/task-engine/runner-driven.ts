@@ -2346,16 +2346,22 @@ async function runManagedTaskViaRunnerInner(
   // Worker single-loop is the only entry path.
   // The Script entry and its companions are assembled by toolMode; workMode only picks the work surface.
   const toolMode = resolveToolMode(options);
-  const scriptMode = toolMode !== 'direct';
-  const scriptRunId = scriptMode ? options.context?.runtimeRunId ?? randomUUID() : undefined;
-  if (scriptMode && (!options.session?.storage || (options.session.persistedByHost === true && !options.session.storage.appendSessionRecords))) {
+  const wantsScript = toolMode !== 'direct';
+  const hasWritableStorage = Boolean(options.session?.storage && (options.session.persistedByHost !== true || options.session.storage.appendSessionRecords));
+  if (wantsScript && options.toolMode === 'script' && !hasWritableStorage) {
     throw new Error('Script requires writable canonical Session storage.');
   }
+  const scriptLeaves = wantsScript && hasWritableStorage
+    ? createScriptPilot({ ctx: baseCtx, events: {}, runtimeSessionState,
+        activeToolNames: runtimeSessionState.activeTools.filter(name => chain.worker.tools?.some(tool => tool.name === name)),
+      }, budget, chain.worker).tools
+    : [];
+  // A tool-less chat Session has no callable leaf to compose, so do not advertise an empty script_exec.
+  const scriptMode = wantsScript && hasWritableStorage && scriptLeaves.length > 0;
+  const scriptRunId = scriptMode ? options.context?.runtimeRunId ?? randomUUID() : undefined;
   if (scriptMode) await assertWorkModeAvailable(options);
   const entryAgent: Agent = scriptMode ? withScriptModelTool(chain.worker, baseCtx,
-    createScriptPilot({ ctx: baseCtx, events: {}, runtimeSessionState,
-      activeToolNames: runtimeSessionState.activeTools.filter(name => chain.worker.tools?.some(tool => tool.name === name)),
-    }, budget, chain.worker).tools,
+    scriptLeaves,
     async (code, caller, scope) => withScriptCells({
       options: { ...options, abortSignal: caller.abortSignal }, sessionId: resolvedSessionId,
       runId: scriptRunId!, ctx: baseCtx, state: runtimeSessionState,

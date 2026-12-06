@@ -74,13 +74,17 @@ it.each(['native', 'bridge', 'script'] as const)('delivers original mode-trial r
         if (round === 1) {
           const receipt = transcript.find(block => block.type === 'tool_result' && block.tool_use_id === 'cell-0');
           const cell = entry === 'script' && receipt?.type === 'tool_result'
-            ? JSON.parse(String(receipt.content)) as { receipts: { name: string; result: { isError: boolean; content: string; metadata: { toolCall: { input: Record<string, unknown> } } } }[] } : undefined;
+            ? JSON.parse(String(receipt.content)) as {
+              calls: { name: string; isError?: boolean; content?: string }[];
+              value?: { isError: boolean; content: string; metadata?: { toolCall?: { input?: Record<string, unknown> } } }[];
+            } : undefined;
           for (const [i, [command, reason]] of refusals.entries()) {
             const needsScopeFeedback = reason.startsWith('Executable') || reason.startsWith('Git operation');
             if (entry === 'script') {
-              expect(cell?.receipts[i]).toMatchObject({ name: 'bash', result: { isError: true, content: expect.stringContaining(reason),
-                metadata: { toolCall: { input: { command } } } } });
-              if (needsScopeFeedback) expect(cell?.receipts[i]?.result.content).toContain('do not retry them with aliases, another shell or Git');
+              expect(cell?.calls[i]).toMatchObject({ name: 'bash', isError: true, content: expect.stringContaining(reason) });
+              expect(cell?.value?.[i]).toMatchObject({ isError: true, content: expect.stringContaining(reason),
+                metadata: { toolCall: { input: { command } } } });
+              if (needsScopeFeedback) expect(cell?.calls[i]?.content).toContain('do not retry them with aliases, another shell or Git');
             } else {
               expect(transcript).toContainEqual(expect.objectContaining({ type: 'tool_use', id: `denied-${i}`,
                 input: entry === 'bridge' ? { name: 'bash', input: { command } } : { command } }));
@@ -106,11 +110,11 @@ it.each(['native', 'bridge', 'script'] as const)('delivers original mode-trial r
         if (round === 3) calls = [tool('bash', { command: 'node --test' }, 'run-tests')];
         if (round === 4) {
           expect(transcript).toContainEqual(expect.objectContaining({ type: 'tool_result', tool_use_id: entry === 'script' ? 'cell-3' : 'run-tests',
-            is_error: false, content: expect.stringContaining('# pass 2') }));
+            is_error: false, content: expect.stringMatching(/[#ℹ] pass 2/) }));
           sawTests = true;
         }
         if (entry === 'script' && calls.length) calls = [tool('script_exec', {
-          code: `for (const call of ${JSON.stringify(calls)}) await tools[call.name](call.input);`,
+          code: `const out = []; for (const call of ${JSON.stringify(calls)}) out.push(await tools[call.name](call.input)); return out;`,
         }, `cell-${round}`)];
         else if (entry === 'bridge' && round === 0) calls = calls.map(call => call.name === 'bash'
           ? tool('tool_call', { name: call.name, input: call.input }, call.id) : call);

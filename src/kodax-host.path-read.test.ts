@@ -196,7 +196,7 @@ describe('createKodaXHost extension path:read guard (FEATURE_328 S2)', () => {
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
@@ -280,7 +280,7 @@ describe('createKodaXHost extension path:read guard (FEATURE_328 S2)', () => {
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {

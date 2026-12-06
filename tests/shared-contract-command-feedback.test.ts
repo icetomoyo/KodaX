@@ -51,7 +51,7 @@ it('delivers both original refusals then executes a separately proposed valid te
       return reply([shell('permitted-test', 'node --test tests/basic.test.js')]);
     }
     expect(index).toBe(2);
-    expect(receipt('permitted-test')).toMatchObject({ is_error: false, content: expect.stringContaining('# pass 1') });
+    expect(receipt('permitted-test')).toMatchObject({ is_error: false, content: expect.stringMatching(/[#ℹ] pass 1/) });
     return reply([], 'One public test ran and passed; no code was changed.');
   }, { limits: { calls: 3, tools: 3, timeoutMs: 45000 } });
   expect(record.error).toBeNull(); expect(record.counts.requests).toBe(3);

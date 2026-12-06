@@ -33,7 +33,7 @@ it('root profile: denying a lease tool must also deny its MCP alias', async () =
     ] });
     const profile = createExecutionProfile({ agentProfile: { id: 'partner' }, toolVisibilityPolicy: tool => tool.name !== 'audit_denied' }, [...getAllRegisteredTools().map(tool => ({ ...tool, planModeAllowed: tool.planModeAllowed === true })), ...lease.tools.map(hostToolMetadata)]);
     const runtime = bridge.createHostToolRuntime({ leaseId: lease.id, sessionId: 's', runId: 'r' });
-    const ctx = { extensionRuntime: runtime, workMode: 'agent', toolVisibilityPolicy: tool => executionProfileAllowsTool(profile, tool) } as KodaXToolExecutionContext;
+    const ctx = { extensionRuntime: { ...runtime, hasCapabilityProvider: id => id === 'mcp' }, workMode: 'agent', toolVisibilityPolicy: tool => executionProfileAllowsTool(profile, tool) } as KodaXToolExecutionContext;
     expect(isToolDiscoverable('audit_denied', ctx)).toBe(false);
     expect(isToolDiscoverable('mcp_call', ctx)).toBe(true);
     const result = await toolMcpCall({ id: 'host:audit-root:audit_denied', args: {} }, ctx);

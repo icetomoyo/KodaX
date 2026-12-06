@@ -26,12 +26,13 @@ override returns to Coding; provider/model and permission settings remain
 independent.
 
 How that work reaches the tools is a second, separate Session selection,
-`toolMode`: `direct` (the default, one call at a time), `code_mode` (a script
-beside the tools) or `code_mode_only` (the script alone). It is experimental, it
-works on either work mode, and unlike `workMode` it stays selectable whenever the
-Session is idle. There is no CLI flag for it yet; set it through
-`client.sessions.updateSettings`. `--work-mode script` and `/work-mode script`
-are kept as the old name for coding with `code_mode_only`.
+`toolMode`: `script` (the default, composing callable leaf tools inside an
+isolated QuickJS `script_exec` cell) or `direct` (one native tool call at a
+time). It works on either work mode, and unlike `workMode` it stays toggleable
+whenever the Session is idle via `--script` / `--no-script`, `/script [on|off]`,
+or `client.sessions.updateSettings`. `--work-mode script` and
+`/work-mode script` are kept as compatibility aliases for coding with
+`toolMode: 'script'`.
 
 ```json
 {

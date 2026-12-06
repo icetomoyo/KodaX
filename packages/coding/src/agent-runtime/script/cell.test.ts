@@ -356,3 +356,66 @@ it('resolves package, root, SDK chunk and executable sidecars according to their
     expect(resolve('embedded-entry.js')).toBe(path.join(path.dirname(process.execPath), 'script-worker.cjs'));
   } finally { vi.unstubAllEnvs(); }
 });
+
+it('exposes non-enumerable text() and json() helpers on leaf results without altering JSON shape', async () => {
+  const invoke = vi.fn(async (name: string) => {
+    if (name === 'read_like') return { content: '   1\t{"a":1}\n[footer]', data: { kind: 'text' as const, text: '{"a":1}', normalized: true as const, offset: 1, line_offset: 0, lineCount: 1, complete: true } };
+    if (name === 'fetch_like') return { content: 'Retrieval result\n\nContent:\n{"b":2}\nFooter', sourceContent: '{"b":2}' };
+    if (name === 'glob_like') return { content: 'a.ts\nb.ts', data: { kind: 'json' as const, value: { files: ['a.ts', 'b.ts'] } } };
+    if (name === 'host_like') return { content: '{"c":3}' };
+    if (name === 'blocks_like') return { content: [{ type: 'text' as const, text: 'line1' }, { type: 'text' as const, text: 'line2' }] };
+    if (name === 'err_like') return { content: '[Tool Error] rate limited', isError: true };
+    return { content: 'x'.repeat(200_000) };
+  });
+  const result = await runScriptCell({
+    limits,
+    toolNames: ['read_like', 'fetch_like', 'glob_like', 'host_like', 'blocks_like', 'err_like', 'big_like'],
+    invoke,
+    code: `
+      const rRead = await tools.read_like({});
+      const rFetch = await tools.fetch_like({});
+      const rGlob = await tools.glob_like({});
+      const rHost = await tools.host_like({});
+      const rBlocks = await tools.blocks_like({});
+      const rErr = await tools.err_like({});
+      const rBig = await tools.big_like({});
+      let errJsonMsg = ''; try { rErr.json(); } catch (e) { errJsonMsg = e.message; }
+      let bigErrMsg = ''; try { rBig.text(); } catch (e) { bigErrMsg = e.message; }
+      store('savedLeaf', rHost);
+      return {
+        readText: rRead.text(), readJson: rRead.json(),
+        fetchText: rFetch.text(), fetchJson: await rFetch.json(),
+        globJson: rGlob.json(), hostJson: rHost.json(),
+        blocksText: rBlocks.text(), errText: rErr.text(),
+        errJsonMsg, bigErrMsg,
+        hostKeys: Object.keys(rHost),
+        storedHost: load('savedLeaf'),
+      };
+    `,
+  });
+  expect(result.status, result.error).toBe('completed');
+  expect(result.value).toEqual({
+    readText: '{"a":1}', readJson: { a: 1 },
+    fetchText: '{"b":2}', fetchJson: { b: 2 },
+    globJson: { files: ['a.ts', 'b.ts'] }, hostJson: { c: 3 },
+    blocksText: 'line1\nline2', errText: '[Tool Error] rate limited',
+    errJsonMsg: '[Tool Error] rate limited',
+    bigErrMsg: expect.stringContaining('read_result'),
+    hostKeys: ['content'],
+    storedHost: { content: '{"c":3}' },
+  });
+});
+
+it('omits undefined object properties in store() like JSON.stringify while rejecting non-JSON values', async () => {
+  const result = await runScriptCell({
+    limits, toolNames: [], invoke: vi.fn(),
+    code: `
+      store('rows', [{ id: 't1', status: undefined, nested: { ok: true, drop: undefined } }]);
+      let arrayUndef = false; try { store('bad1', [1, undefined]); } catch { arrayUndef = true; }
+      let nanErr = false; try { store('bad2', { n: NaN }); } catch { nanErr = true; }
+      return { rows: load('rows'), arrayUndef, nanErr };
+    `,
+  });
+  expect(result.status, result.error).toBe('completed');
+  expect(result.value).toEqual({ rows: [{ id: 't1', nested: { ok: true } }], arrayUndef: true, nanErr: true });
+});

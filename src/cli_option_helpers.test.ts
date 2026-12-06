@@ -166,7 +166,7 @@ describe('createKodaXOptions', () => {
     expect(parseWorkModeOption(' SCRIPT ')).toBe('script');
     const migrated = createKodaXOptions(createCliOptions({ workMode: 'script' }));
     expect({ workMode: migrated.workMode, toolMode: migrated.toolMode })
-      .toEqual({ workMode: 'coding', toolMode: 'code_mode_only' });
+      .toEqual({ workMode: 'coding', toolMode: 'script' });
     expect(() => parseWorkModeOption('sa')).toThrow(/agent, coding or script/);
   });
 

@@ -6,20 +6,21 @@ const initial: CurrentConfig = { provider: 'anthropic', model: 'startup-model', 
   agentMode: 'ama', thinking: false, reasoningMode: 'off' };
 
 it('restores or clears the work mode independently of model, permission and AMA settings', () => {
-  const selected = applyClientSessionViewSettings(initial, { settings: { workMode: 'coding', toolMode: 'code_mode_only' } });
-  expect(selected).toMatchObject({ workMode: 'coding', toolMode: 'code_mode_only' });
+  const selected = applyClientSessionViewSettings(initial, { settings: { workMode: 'coding', toolMode: 'direct' } });
+  expect(selected).toMatchObject({ workMode: 'coding', toolMode: 'direct' });
   expect(changedClientSessionSettings(clientSessionSettings(selected), clientSessionSettings({ ...selected, model: 'next' })))
     .toEqual({ model: 'next' });
-  expect(applyClientSessionViewSettings(selected, { settings: {} })).toMatchObject({ workMode: 'coding', toolMode: 'direct' });
+  expect(applyClientSessionViewSettings(selected, { settings: {} })).toMatchObject({ workMode: 'coding', toolMode: 'script' });
   expect(applyClientSessionViewSettings(selected, { settings: { workMode: 'agent' } }, { workMode: 'coding' }).workMode).toBe('coding');
 });
 
-// FEATURE_330 C5: the Host no longer takes the retired name, so the entry layer sends the pair it stood for.
-it('sends the retired script selection as the work surface and the tool mode it meant', () => {
+// FEATURE_330: the Host no longer takes `script` as a work mode; the entry layer maps it and keeps toolMode orthogonal.
+it('sends the retired script selection as coding + script while leaving agent/coding orthogonal to toolMode', () => {
   expect(clientSessionSettings({ ...initial, workMode: 'script' }))
-    .toMatchObject({ workMode: 'coding', toolMode: 'code_mode_only' });
-  // Moving off it must take the script tool surface with it, or the Session would keep running through Script.
-  expect(clientSessionSettings({ ...initial, workMode: 'agent' })).toMatchObject({ workMode: 'agent', toolMode: null });
+    .toMatchObject({ workMode: 'coding', toolMode: 'script' });
+  expect(clientSessionSettings({ ...initial, workMode: 'agent' })).toMatchObject({ workMode: 'agent' });
+  expect(clientSessionSettings({ ...initial, workMode: 'agent' })).not.toHaveProperty('toolMode');
+  expect(clientSessionSettings({ ...initial, toolMode: 'direct' })).toMatchObject({ toolMode: 'direct' });
   expect(clientSessionSettings(initial)).not.toHaveProperty('toolMode');
 });
 

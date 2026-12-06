@@ -435,9 +435,9 @@ export async function runKodaXRootCommand(
           ...(program.getOptionValueSource('reasoning') === 'cli' || program.getOptionValueSource('thinking') === 'cli'
             ? { reasoningMode: options.reasoningMode, thinking: options.thinking } : {}),
           agentMode: 'ama' as const,
-          // `--work-mode script` named the coding surface with its script-only tool mode, and the
+          // `--work-mode script` named the coding surface with its script tool mode, and the
           // entry layer already split the two. `coding` and `agent` name only a surface, so they
-          // leave the Session's own tool mode alone instead of silently clearing a `code_mode`.
+          // leave the Session's own tool mode alone instead of silently overwriting it.
           ...(options.workMode !== undefined ? { workMode: kodaXOptions.workMode } : {}),
           ...(kodaXOptions.toolMode !== undefined ? { toolMode: kodaXOptions.toolMode } : {}),
           ...(program.getOptionValueSource('maxIter') === 'cli' ? { maxIter: options.maxIter } : {}),

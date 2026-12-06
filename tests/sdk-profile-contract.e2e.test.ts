@@ -173,7 +173,7 @@ it('enforces the Session tool ceiling on root, MCP alias and derived child calls
       const { session: created } = await client!.call('session.create', { requestId: createRequestId(), projectRoot: homeDir, surface,
         policy: { ...(allowed === undefined ? {} : { tools: [...allowed] }), leases } });
       await client!.call('session.settings.update', { requestId: createRequestId(), sessionId: created.id,
-        patch: { workMode: 'agent', permissionMode: 'full-access' } });
+        patch: { workMode: 'agent', toolMode: 'direct', permissionMode: 'full-access' } });
       return created.id;
     };
     const partner = await session([...catalog, 'audit_allowed'], 'partner');
@@ -397,7 +397,7 @@ it.each(['tools', 'persona-only'] as const)('retains the original root %s ceilin
     const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir, surface: 'partner',
       policy: { agentProfile, verification, ...(original === 'tools' ? { tools: ['read', 'tool_call', 'recovery_allowed'] } : {}) } });
     await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id,
-      patch: { workMode: 'agent', permissionMode: 'full-access' } });
+      patch: { workMode: 'agent', toolMode: 'direct', permissionMode: 'full-access' } });
     const { input } = await client.call('input.submit', { requestId: createRequestId(), sessionId: session.id,
       text: 'Continue the same root task after recovery.', leases: await lend(client) });
     const runId = input.runId!;

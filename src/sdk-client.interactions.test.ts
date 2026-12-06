@@ -500,7 +500,7 @@ it('approves one pending permission once, executes the action once, and invalida
     input: { path: path.join(homeDir, '.kodax', 'perm-marker.txt'), content: 'perm-once' },
   }];
   const sessionId = await createSession();
-  await runtime.sessions.updateSettings(sessionId, { permissionMode: 'accept-edits' });
+  await runtime.sessions.updateSettings(sessionId, { permissionMode: 'accept-edits', toolMode: 'direct' });
   const marker = path.join(homeDir, '.kodax', 'perm-marker.txt');
   const views: View[] = [];
   const observation = await observe(second, sessionId, views);

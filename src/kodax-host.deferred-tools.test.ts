@@ -245,7 +245,7 @@ describe('createKodaXHost deferred tool loading on managed AMA path (FEATURE_334
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'accept-edits', provider: providerName, model: providerName },
+      patch: { permissionMode: 'accept-edits', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -397,7 +397,7 @@ describe('createKodaXHost deferred tool loading on managed AMA path (FEATURE_334
       await client.call('session.settings.update', {
         requestId: createRequestId(),
         sessionId: session.id,
-        patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+        patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
       });
 
       const { input } = await client.call('input.submit', {
@@ -499,7 +499,7 @@ describe('createKodaXHost deferred tool loading on managed AMA path (FEATURE_334
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'accept-edits', provider: providerName, model: providerName },
+      patch: { permissionMode: 'accept-edits', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -660,7 +660,7 @@ describe('createKodaXHost deferred tool loading on managed AMA path (FEATURE_334
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'accept-edits', provider: providerName, model: providerName },
+      patch: { permissionMode: 'accept-edits', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -788,7 +788,7 @@ describe('createKodaXHost deferred tool loading on managed AMA path (FEATURE_334
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -882,7 +882,7 @@ describe('createKodaXHost lent tool deferral, Host directory removal, and Script
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -985,7 +985,7 @@ describe('createKodaXHost lent tool deferral, Host directory removal, and Script
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -1049,7 +1049,7 @@ describe('createKodaXHost lent tool deferral, Host directory removal, and Script
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -1081,7 +1081,7 @@ describe('createKodaXHost lent tool deferral, Host directory removal, and Script
     expect(provider.seenToolMenus[0]!.map((tool) => tool.name)).not.toContain('lent_deferred_handoff');
   }, 30_000);
 
-  it.each(['code_mode', 'code_mode_only'] as const)(
+  it.each(['script'] as const)(
     'excludes deferred extension and lent tools from script_exec leaves in %s while keeping them callable via top-level tool_call',
     async (toolMode) => {
       const providerName = `script-deferred-exclusion-${toolMode}`;
@@ -1238,7 +1238,7 @@ describe('createKodaXHost conditional kodax_manual guide section (FEATURE_334 D0
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -1285,7 +1285,7 @@ describe('createKodaXHost conditional kodax_manual guide section (FEATURE_334 D0
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {

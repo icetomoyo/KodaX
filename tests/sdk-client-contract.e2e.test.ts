@@ -170,7 +170,7 @@ it('preserves Partner ceilings and Coder work modes across an independent Host p
     const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir, surface: 'partner', profileId: 'space-partner',
       policy: { tools: [...allowed, ...spaceTools], leases, agentProfile: { id: 'space-partner', instructions: 'PARTNER_IDENTITY' },
         verification: { requiredChecks: ['EXPERT_VERIFICATION_REQUIRED'] } } });
-    await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id, patch: { workMode: 'agent', permissionMode: 'full-access' } });
+    await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id, patch: { workMode: 'agent', toolMode: 'direct', permissionMode: 'full-access' } });
     partner = true;
     const { input: accepted } = await client.call('input.submit', { requestId: createRequestId(), sessionId: session.id, text: 'PARTNER_CONTRACT: research and produce an artifact.' });
     partnerRunId = accepted.runId!;
@@ -204,9 +204,9 @@ it('preserves Partner ceilings and Coder work modes across an independent Host p
     expect(requests[0]!.max_tokens ?? requests[0]!.max_completion_tokens).toBe(1234);
     partner = false;
     // The work surface and the tool mode are separate selections: the last pair is what `script` used to name.
-    for (const { workMode, toolMode } of [{ workMode: 'agent' }, { workMode: 'coding' },
-      { workMode: 'coding', toolMode: 'code_mode_only' }] as const) {
-      const script = toolMode === 'code_mode_only';
+    for (const { workMode, toolMode } of [{ workMode: 'agent', toolMode: 'direct' }, { workMode: 'coding', toolMode: 'direct' },
+      { workMode: 'coding', toolMode: 'script' }] as const) {
+      const script = toolMode === 'script';
       const { session: coder } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir, surface: 'code', policy: { leases } });
       await client.call('session.settings.update', { requestId: createRequestId(), sessionId: coder.id,
         patch: { workMode, ...(toolMode ? { toolMode } : {}), permissionMode: 'full-access' } });

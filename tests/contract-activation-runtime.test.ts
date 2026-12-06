@@ -107,7 +107,7 @@ async function captureActivation(mode: WorkMode, entryScoped = false) {
           if (current === 0) action = leaf('edit-read', 'read', { path: 'value.mjs' });
           if (current === 1) action = leaf('edit-change', 'edit', { path: 'value.mjs', old_string: 'value = 1', new_string: 'value = 2' });
           if (current === 2) action = leaf('edit-test', 'bash', { command: 'node --test tests/value.test.mjs' });
-          if (current === 3) expect(receipts.some(item => item.name === 'bash' && item.content.includes('# pass 1') && !item.isError)).toBe(true);
+          if (current === 3) expect(receipts.some(item => item.name === 'bash' && /[#ℹ] pass 1/.test(item.content) && !item.isError)).toBe(true);
         } else if (phase === 'follow-up') {
           if (current === 0) action = leaf('follow-read', 'read', { path: 'value.mjs' });
           else expect(JSON.stringify(messages)).toContain('value = 2');
@@ -174,7 +174,7 @@ async function captureActivation(mode: WorkMode, entryScoped = false) {
     sessionId = (await runtime.sessions.create({ projectPath: workspace })).id;
     await runtime.sessions.updateSettings(sessionId, { provider: providerName, model: 'fixture', permissionMode: 'full-access',
       workMode: mode === 'script' ? 'coding' : mode,
-      ...(mode === 'script' ? { toolMode: 'code_mode_only' as const } : {}), executionCwd: workspace });
+      toolMode: mode === 'script' ? 'script' as const : 'direct' as const, executionCwd: workspace });
     const run = async (next: Phase, prompt: string) => {
       phase = next; step = 0;
       const started = Date.now();

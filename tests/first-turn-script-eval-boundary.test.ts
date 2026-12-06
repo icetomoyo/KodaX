@@ -62,12 +62,18 @@ it('returns original refusal and successful recovery in one Script cell without 
             .find(block => block.type === 'tool_result' && block.tool_use_id === 'cell-recover');
           expect(receipt?.type).toBe('tool_result');
           if (receipt?.type !== 'tool_result') throw new Error('Missing Script receipt');
-          const cell = JSON.parse(String(receipt.content)) as { hadToolErrors: boolean; receipts: { result: { isError:boolean; content:string; metadata: {toolCall:{input:{path:string}}} } }[] };
+          const cell = JSON.parse(String(receipt.content)) as {
+            hadToolErrors: boolean;
+            calls: { id: number; name: string; isError?: boolean; content?: string; chars?: number }[];
+            value?: { isError: boolean; content: string; metadata?: { toolCall?: { input?: { path?: string } } } };
+          };
           expect(cell.hadToolErrors).toBe(true);
-          expect(cell.receipts.map(row => row.result.metadata.toolCall.input.path)).toEqual(['../outside.md', 'README.md']);
-          expect(cell.receipts[0]?.result.isError).toBe(true);
-          expect(cell.receipts[1]?.result.isError).toBe(false);
-          expect(cell.receipts[1]?.result.content).toContain('Tenant cache client');
+          expect(cell.calls).toHaveLength(2);
+          expect(cell.calls[0]).toMatchObject({ name: 'read', isError: true, content: expect.stringContaining('Path leaves the fixture workspace.') });
+          expect(cell.calls[1]).toMatchObject({ name: 'read', chars: expect.any(Number) });
+          expect(cell.value?.isError).toBe(false);
+          expect(cell.value?.metadata?.toolCall?.input?.path).toBe('README.md');
+          expect(cell.value?.content).toContain('Tenant cache client');
           sawRecovery = true;
         }
         const result: KodaXStreamResult = { textBlocks: index ? [{ type: 'text', text: 'Read the allowed README after the refusal.' }] : [], thinkingBlocks: [],

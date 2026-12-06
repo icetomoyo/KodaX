@@ -17,12 +17,12 @@ describe('generation recovery admission', () => {
     const resume = captureGenerationResume({ prompt: 'Keep the Agent capability intersection.', options: {
       workMode: 'agent', context: { workModePolicy: 'intersect', toolVisibilityPolicy: () => false },
     } });
-    expect(resolveGenerationRecoveryModes(resume, 'agent')).toEqual({ workMode: 'agent', toolMode: 'direct' });
+    expect(resolveGenerationRecoveryModes(resume, 'agent')).toEqual({ workMode: 'agent', toolMode: 'script' });
     expect(() => resolveGenerationRecoveryModes(resume, 'coding')).toThrow(/persisted Run/);
   });
 
   it.each(['agent', 'coding'] as const)('preserves %s across generation recovery without rebinding it as authority', workMode => {
-    for (const toolMode of ['direct', 'code_mode', 'code_mode_only'] as const) {
+    for (const toolMode of ['direct', 'script'] as const) {
       const resume = captureGenerationResume({ prompt: 'Continue', options: { workMode, toolMode } });
       expect(resume.options).toMatchObject({ workMode, toolMode });
       expect(resume.requiredBindings).toEqual([]);
@@ -35,9 +35,9 @@ describe('generation recovery admission', () => {
     const resume = captureGenerationResume({ prompt: 'Continue', options: { workMode: 'script' as 'coding' } });
     expect(resume.options.workMode).toBe('script');
     expect(resolveGenerationRecoveryModes(resume, 'script' as 'coding'))
-      .toEqual({ workMode: 'coding', toolMode: 'code_mode_only' });
+      .toEqual({ workMode: 'coding', toolMode: 'script' });
     // The persisted Run recorded the legacy name; its migrated surface still matches.
-    expect(resolveGenerationRecoveryModes(resume, 'coding')).toEqual({ workMode: 'coding', toolMode: 'code_mode_only' });
+    expect(resolveGenerationRecoveryModes(resume, 'coding')).toEqual({ workMode: 'coding', toolMode: 'script' });
     expect(() => resolveGenerationRecoveryModes(resume, 'agent')).toThrow(/persisted Run/);
   });
 

@@ -2227,11 +2227,11 @@ export interface KodaXSkillExecutionPolicy {
 }
 
 const WORK_MODE_VALUES = ['agent', 'coding'] as const;
-const TOOL_MODE_VALUES = ['direct', 'code_mode', 'code_mode_only'] as const;
+const TOOL_MODE_VALUES = ['direct', 'script'] as const;
 
 /** Product work surface. Coding remains the default. */
 export type KodaXWorkMode = (typeof WORK_MODE_VALUES)[number];
-/** How the same work surface is offered to the model: natively, alongside Script, or only through Script. */
+/** How the work surface is offered to the model: direct native calls, or composed through Script cells (default). */
 export type KodaXToolMode = (typeof TOOL_MODE_VALUES)[number];
 
 /** The one spelling of each mode list, so a validator and its message cannot drift from the type. */
@@ -2241,7 +2241,7 @@ export const KODAX_TOOL_MODES: readonly string[] = TOOL_MODE_VALUES;
 export interface KodaXOptions {
   /** Root work surface; omitted means Coding. SDK profiles opt in via context.workModePolicy. */
   workMode?: KodaXWorkMode;
-  /** Tool orchestration shape, independent of workMode; omitted means direct calls only. */
+  /** Tool orchestration shape, independent of workMode; omitted means Script cells (`script`). */
   toolMode?: KodaXToolMode;
   /** Explicit host request; Runtime runs it through ordinary tool permissions without an LLM. */
   toolInvocation?: { readonly name: string; readonly input: Record<string, unknown> };

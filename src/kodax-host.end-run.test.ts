@@ -87,7 +87,7 @@ describe('a tool result that ends the Run (Host)', () => {
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: 'end-run-host', model: 'fixture' },
+      patch: { permissionMode: 'full-access', provider: 'end-run-host', model: 'fixture', toolMode: 'direct' },
     });
     const { input } = await client.call('input.submit', { requestId: createRequestId(), sessionId: session.id, text: 'Check for work',
       leases: { hostTools: lease.id } });

@@ -55,7 +55,7 @@ it.each([6, 20])('distinguishes child QA messages from completed repair and AMA 
         const receipts = input.messages.flatMap(message => Array.isArray(message.content) ? message.content : []);
         sawRepairReceipt ||= receipts.some(block => block.type === 'tool_result' && block.tool_use_id === 'qa-repair' && !block.is_error);
         sawTestReceipt ||= receipts.some(block => block.type === 'tool_result' && block.tool_use_id === 'qa-test' && !block.is_error
-          && String(block.content).includes('Exit: 0') && String(block.content).includes('# pass 1'));
+          && String(block.content).includes('Exit: 0') && /[#ℹ] pass 1/.test(String(block.content)));
         if (receivedQa && !proposedRepair) {
           proposedRepair = true;
           tools = [tool('edit', { path: 'tests/closure.test.js', edits: [{ old_string: oldAssertion, new_string: newAssertion }] }, 'qa-repair')];

@@ -179,7 +179,7 @@ describe('FEATURE_326: run.pause / run.resume, handoff interaction, tool:before 
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: 'h1-provider', model: 'fixture' },
+      patch: { permissionMode: 'full-access', provider: 'h1-provider', model: 'fixture', toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -333,7 +333,7 @@ describe('FEATURE_326: run.pause / run.resume, handoff interaction, tool:before 
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: 'h1-budget-provider', model: 'fixture' },
+      patch: { permissionMode: 'full-access', provider: 'h1-budget-provider', model: 'fixture', toolMode: 'direct' },
     });
 
     // Part 1: maxDurationMs = 1500ms, stay paused for 1800ms (> budget), then resume and succeed
@@ -484,7 +484,7 @@ describe('FEATURE_326: run.pause / run.resume, handoff interaction, tool:before 
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: 'h2-provider', model: 'fixture' },
+      patch: { permissionMode: 'full-access', provider: 'h2-provider', model: 'fixture', toolMode: 'direct' },
     });
 
     // Case A: completed handoff with note + localAttachment
@@ -661,7 +661,7 @@ describe('FEATURE_326: run.pause / run.resume, handoff interaction, tool:before 
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: 'h3-provider', model: 'fixture' },
+      patch: { permissionMode: 'full-access', provider: 'h3-provider', model: 'fixture', toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -795,12 +795,12 @@ describe('FEATURE_326: run.pause / run.resume, handoff interaction, tool:before 
     const { session: sessionA } = await client1.call('session.create', { requestId: createRequestId(), projectRoot: rootDir });
     await client1.call('session.settings.update', {
       requestId: createRequestId(), sessionId: sessionA.id,
-      patch: { permissionMode: 'full-access', provider: 'h4-provider', model: 'fixture' },
+      patch: { permissionMode: 'full-access', provider: 'h4-provider', model: 'fixture', toolMode: 'direct' },
     });
     const { session: sessionB } = await client1.call('session.create', { requestId: createRequestId(), projectRoot: rootDir });
     await client1.call('session.settings.update', {
       requestId: createRequestId(), sessionId: sessionB.id,
-      patch: { permissionMode: 'full-access', provider: 'h4-provider', model: 'fixture' },
+      patch: { permissionMode: 'full-access', provider: 'h4-provider', model: 'fixture', toolMode: 'direct' },
     });
 
     const pauseStarted = new Promise<void>((resolve) => { pauseToolStarted = resolve; });
@@ -1104,7 +1104,7 @@ describe('FEATURE_326: run.pause / run.resume, handoff interaction, tool:before 
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: 'h5-blob-provider', model: 'fixture' },
+      patch: { permissionMode: 'full-access', provider: 'h5-blob-provider', model: 'fixture', toolMode: 'direct' },
     });
 
     const uploadPng = async (bytes: Buffer): Promise<string> => {

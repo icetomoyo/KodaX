@@ -1653,7 +1653,7 @@ export interface RuntimeSessionSettings {
   readonly readOnlyRoots?: readonly string[];
   readonly agentMode?: KodaXOptions["agentMode"];
   readonly workMode?: KodaXOptions["workMode"];
-  /** Tool orchestration shape; absent means direct calls. Not fixed by the work-mode lock. */
+  /** Tool orchestration shape; absent means Script cells (`script`). Not fixed by the work-mode lock. */
   readonly toolMode?: KodaXOptions["toolMode"];
   readonly autoModeClassifierModel?: string;
   /** Auto-compaction percentage threshold, normalized to the inclusive 15-90 range. */
@@ -29459,12 +29459,12 @@ async function assertModePatchAllowed(
       requireIdle();
       assertWorkModeUnchanged(locked, current.workMode ?? 'coding', patch.workMode ?? 'coding');
     }
-    if (patch.toolMode !== undefined && (current.toolMode ?? 'direct') !== (patch.toolMode ?? 'direct')) {
+    if (patch.toolMode !== undefined && (current.toolMode ?? 'script') !== (patch.toolMode ?? 'script')) {
       requireIdle();
     }
   }
-  if (patch.toolMode !== undefined && patch.toolMode !== null && patch.toolMode !== 'direct') {
-    await assertWorkModeAvailable({ toolMode: patch.toolMode });
+  if (patch.toolMode !== undefined && (patch.toolMode ?? 'script') !== 'direct') {
+    await assertWorkModeAvailable({ toolMode: patch.toolMode ?? 'script' });
   }
 }
 

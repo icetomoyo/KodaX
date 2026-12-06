@@ -20,6 +20,38 @@ Markdown Agent / SDK profile 的行为指令通过 `agentProfile.instructions` �
 直接调用 Host 协议的客户端从 v1 换到 v2 时见[协议 v2：v1 方法对照](#协议-v2v1-方法对照未发布)；要让 Agent 只归自己应用所有的见[自己的 Host](#自己的-host未发布)；升级到 `v0.8.0` 并使用 `temporary: true` 会话、只读目录挂载或 `<KODAX_HOME>` 开放子目录的嵌入方见[会话只读根、临时会话过滤与 ADR-091 顶层收紧](#会话只读根临时会话过滤与-adr-091-顶层收紧v080未发布)；嵌入式宿主迁移内置工具覆写、cursor 解析与 Provider 探活见[嵌入式宿主扩展守卫、元工具策略与协议 revision 4](#嵌入式宿主扩展守卫元工具策略与协议-revision-4v080未发布)。
 调用 `kodax daemon …` 的脚本见 [`kodax host` 命令与健康状态](#kodax-host-命令与健康状态未发布)；解析其他 CLI 命令输出或检查退出码的脚本见 [CLI 输出、退出码与旧开关](#cli-输出退出码与旧开关未发布)。
 读写学到的 Skill（`runtime.learning`、`client.learning`、Host `learning.*`）的客户端见[自动 Skill 学习删除](#自动-skill-学习删除未发布)。
+接入 `toolMode` / Script 模式的上层应用（如 **KBot**、**KodaX Space**）升级适配见[正交工具编排模式简化：`toolMode: 'direct' | 'script'` 与默认 `'script'`](#正交工具编排模式简化toolmode-direct--script-与默认-scriptv080未发布)。
+
+## 正交工具编排模式简化：`toolMode: 'direct' | 'script'` 与默认 `'script'`（v0.8.0，未发布）
+
+适用方：在 KodaX SDK / Host v2 协议之上构建产品的宿主与应用（特别是 **KBot**、**KodaX Space** 以及所有读写 `session.settings.toolMode`、渲染工具事件流或声明 `host_tool` 租约的客户端）。对应决策见 [ADR-101](ADR.md#adr-101-the-work-surface-and-the-tool-orchestration-shape-are-separate-selections)，协议修订号维持尚未发布的 `HOST_PROTOCOL_REVISION = 6`。
+
+### 1. 破坏性协议与类型变更（必须适配）
+
+| 项目 | 以前（FEATURE_330 初版） | 现在（v0.8.0 最终版） |
+|---|---|---|
+| `toolMode` 枚举（`KODAX_TOOL_MODES` / v2 `Settings.toolMode`） | `'direct' \| 'code_mode' \| 'code_mode_only'` | **`'direct' \| 'script'`**（退役混合态 `'code_mode'`，并将 `'code_mode_only'` 重命名为 `'script'`） |
+| 默认 `toolMode`（省略或 `toolMode: null` 清除后） | `'direct'` | **`'script'`**（对 `workMode: 'agent'` 与 `workMode: 'coding'` 均生效） |
+| 传入旧值 `'code_mode'` / `'code_mode_only'` / `workMode: 'script'` | `'code_mode'` / `'code_mode_only'` 接受 | 全部以 `invalid_params` 拒绝 |
+| 持久化旧会话 / 旧 Run / `generation-recovery.json` | 懒迁移 `workMode: 'script'` → `code_mode_only` | `migrateLegacyWorkMode()` 统一懒迁移 `workMode: 'script'` 及历史 `toolMode: 'code_mode' \| 'code_mode_only'` → **`'script'`**，无需迁移历史文件 |
+
+### 2. KBot / KodaX Space 逐项适配清单
+
+1. **替换所有 `'code_mode'` / `'code_mode_only'` 字面量**：
+   - 将代码中传给 `session.settings.update` / `runtime.sessions.updateSettings` / `KodaXOptions.toolMode` 的 `'code_mode_only'` 与 `'code_mode'` 统一改为 `'script'`。
+   - 若 UI 或配置展示“模式选择”，建议收敛为与 `workMode` 正交的布尔开关（如 **Script 模式：开 / 关**，对应 `toolMode: 'script' | 'direct'`），且在任意空闲边界都可切换（不受 `workModeLocked` 限制）。
+2. **确认默认值翻转的影响（重要）**：
+   - 新建 Session 若不显式设置 `toolMode`（或提交 `{ toolMode: null }` 重置），将**默认启用 `'script'`**。
+   - 如果某条业务线、评测夹具或弱模型路由需要关闭脚本编排、只用顶层原生单次工具调用，请显式提交 `session.settings.update({ patch: { toolMode: 'direct' } })`。
+   - **安全退避边界保持 `'direct'`**（无需调用方手工覆盖）：子 Agent（`currentAgentId`）、侧聊（`session.side.open`）、`runLeafAgent`、自定义 `usesOwnSurface` profile、无可用叶工具的纯聊天 Session（`scriptLeaves.length === 0`），以及未传 `toolMode` 且无持久化存储的无状态 `runManagedTask`。
+   - QuickJS Worker 不可用时仍坚持 **fail-closed**（`script_executor_unavailable`），不静默回退 `'direct'`；若嵌入环境的打包产物缺少 QuickJS worker，请在构建验证阶段暴露，或在受控降级分支显式设置 `toolMode: 'direct'`。
+3. **检查 `host_tool` 租约的 `scriptCallable` 与 `deferLoading`**：
+   - 宿主经 `lease.register({ kind: 'host_tool' })` 出借的工具默认可被脚本 cell 调用（`scriptCallable !== false`）；若某个宿主工具直接驱动客户端窗口/焦点/交互状态且不适合放进脚本批量循环，继续显式标注 `scriptCallable: false`，使其保持在顶层原生直调。
+   - 标注 `deferLoading: true` 的低频工具不进入 `script_exec` 叶工具表，仍通过 `tool_search` + `tool_call` 按需加载。
+4. **工具事件流与 UI 渲染（KBot / KodaX Space）**：
+   - 默认 `'script'` 模式下，模型主要发出 `script_exec`（以及长耗时观察用的 `script_wait`、翻页读原始回执用的 `script_read`），内层每个叶调用（`read`、`edit`、`mcp_call`、`host_tool` 等）照常产生独立的 `tool:before` / `tool:after`、权限审批（`interaction`）和工具记录。
+   - 当单元格执行失败、超时或被取消且此前已有成功结算的叶调用时，`script_exec` 的 JSON 结果会在 `calls[]` 中携带受限长度的 `input`（≤240 字符）与 `preview`（≤160 字符），并附带 `settledCallsNote` 提示已生效调用不会回滚；正常完成单元格仍保持精简 `{ id, name, chars }`。
+   - 建议上层 UI 将 `script_exec` 渲染为**默认折叠代码正文、标题摘要展示工具清单/调用数/状态与错误**的卡片，按需展开查看 JS 代码与 `item.read` 完整输出。
 
 ## 协议 v2：v1 方法对照（未发布）
 

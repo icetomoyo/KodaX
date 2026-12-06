@@ -90,7 +90,7 @@ it('computes from concurrent Host JSON in a production Script cell and reads its
   }
   registerModelProvider('script-json-offline', () => new Fixture());
   try {
-    const result = await runManagedTask({ provider: 'script-json-offline', workMode: 'coding', toolMode: 'code_mode_only', agentMode: 'ama',
+    const result = await runManagedTask({ provider: 'script-json-offline', workMode: 'coding', toolMode: 'script', agentMode: 'ama',
       reasoningMode: 'off', lsp: false, extensionRuntime, session: { id: 'json-session', storage },
       context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off', managedWorkBudget: budget },
       events: { beforeToolExecute: async (name, input) => {

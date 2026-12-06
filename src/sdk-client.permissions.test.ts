@@ -114,7 +114,7 @@ function sessionSuggestion(permission: PendingInteraction): string {
 
 async function editsSession(): Promise<string> {
   const { session } = await first.call('session.create', { requestId: createRequestId(), projectRoot });
-  await first.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id, patch: { permissionMode: 'accept-edits' } });
+  await first.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id, patch: { permissionMode: 'accept-edits', toolMode: 'direct' } });
   return session.id;
 }
 

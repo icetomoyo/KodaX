@@ -200,7 +200,7 @@ describe('createKodaXHost session.policy mcpServers, skills & skillExecution (FE
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const forgedBetaCursor = Buffer.from(JSON.stringify({
@@ -361,7 +361,7 @@ describe('createKodaXHost session.policy mcpServers, skills & skillExecution (FE
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     // Run 1: Model invokes allowed alpha-skill, disallowed beta-skill, and read (to verify PreToolUse hook didn't run).

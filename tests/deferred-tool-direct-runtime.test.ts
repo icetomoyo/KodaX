@@ -96,7 +96,7 @@ it.each(['agent', 'coding', 'script'] as const)('keeps %s URL/report work direct
   try {
     const session = await runtime.sessions.create({ projectPath: workspace });
     await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', ...(mode === 'script'
-      ? { workMode: 'coding' as const, toolMode: 'code_mode_only' as const } : { workMode: mode }), executionCwd: workspace });
+      ? { workMode: 'coding' as const, toolMode: 'script' as const } : { workMode: mode, toolMode: 'direct' as const }), executionCwd: workspace });
     const run = async (prompt: string) => {
       const handle = await runtime.runs.start({ sessionId: session.id, mode: 'managed_task', prompt,
         options: { agentMode: 'ama', reasoningMode: 'off', lsp: false,

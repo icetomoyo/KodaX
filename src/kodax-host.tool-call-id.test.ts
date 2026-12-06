@@ -211,7 +211,7 @@ describe('createKodaXHost host_tool call correlation (FEATURE_334 D04)', () => {
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'accept-edits', provider: providerName, model: providerName },
+      patch: { permissionMode: 'accept-edits', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -361,7 +361,7 @@ describe('createKodaXHost host_tool call correlation (FEATURE_334 D04)', () => {
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'accept-edits', provider: providerName, model: providerName },
+      patch: { permissionMode: 'accept-edits', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {

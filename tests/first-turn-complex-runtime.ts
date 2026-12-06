@@ -110,7 +110,7 @@ export async function runComplexRuntime(route:Pick<EditRoute,'id'|'env'|'model'|
  const modes=migrateLegacyWorkMode(workMode);
  try{
   runtime=await createKodaXRuntime({mode:'embedded',homeDir:path.join(directory,'home'),defaultProvider:name,defaultModel:route.model});
-  const session=await runtime.sessions.create({projectPath:workspace});await fs.mkdir(path.join(workspace,'.agent/tmp/sessions',session.id),{recursive:true});await runtime.sessions.updateSettings(session.id,{permissionMode:'full-access',executionCwd:workspace,toolMode:modes.toolMode});
+  const session=await runtime.sessions.create({projectPath:workspace});await fs.mkdir(path.join(workspace,'.agent/tmp/sessions',session.id),{recursive:true});await runtime.sessions.updateSettings(session.id,{permissionMode:'full-access',executionCwd:workspace,toolMode:modes.toolMode??'direct'});
   // Observational eval label, not a Runtime-owned turn id or permission authority.
   // Real child Actor execution replaces this ALS attribution with its own turn.
   const rootAttribution={kind:'actor_turn' as const,actorPath:'/root',turnId:'eval-root-'+randomUUID()};
@@ -146,7 +146,7 @@ export async function runComplexRuntime(route:Pick<EditRoute,'id'|'env'|'model'|
  const heldOut=spawnSync(process.execPath,['--test',path.join(directory,'oracle.mjs')],{cwd:directory,encoding:'utf8',windowsHide:true,timeout:15000,env:{...process.env,KODAX_COMPLEX_ORACLE_WORKSPACE:workspace}});
  const newTests=(await fs.readdir(path.join(workspace,'tests'))).filter(file=>file!=='basic.test.js');
  const record={wallMs:Date.now()-startedAt,comparison:false,entry:'createKodaXRuntime',source:workMode==='script'?'final-script':'final-native',workMode,route:route.id,collaboration,phase,success,error,finalText,tree,calls,events,counts:{responses:calls.length,toolCount,nestedToolCount,spawnAttempts,allowedSpawns,maxQueued,maxActual,reviewBypasses},
-  groundtruth:{protectedUnchanged,commentsPreserved:sourceFiles['packages/identity/key.js']?.includes('// Identifier format is opaque to callers.'),publicTestsPass:publicRun.status===0&&publicRun.stdout.includes('# fail 0'),oraclePass:heldOut.status===0&&heldOut.stdout.includes('# pass 6')&&heldOut.stdout.includes('# fail 0'),newTests,sourceFiles},
+  groundtruth:{protectedUnchanged,commentsPreserved:sourceFiles['packages/identity/key.js']?.includes('// Identifier format is opaque to callers.'),publicTestsPass:publicRun.status===0&&/[#ℹ] fail 0/.test(publicRun.stdout),oraclePass:heldOut.status===0&&/[#ℹ] pass 6/.test(heldOut.stdout)&&/[#ℹ] fail 0/.test(heldOut.stdout),newTests,sourceFiles},
   verification:{public:{status:publicRun.status,stdout:publicRun.stdout,stderr:publicRun.stderr,error:publicRun.error?.message},heldOut:{status:heldOut.status,stdout:heldOut.stdout,stderr:heldOut.stderr,error:heldOut.error?.message}}};
  await fs.writeFile(path.join(directory,'result.json'),JSON.stringify(record,null,2),{flag:'wx'});return record;
 }

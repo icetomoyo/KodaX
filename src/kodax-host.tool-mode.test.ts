@@ -49,7 +49,7 @@ class ToolSurfaceProvider extends KodaXBaseProvider {
         name: 'commit_episode_learning_review', input: { memoryPlan: { actions: [], warnings: [] } } }] };
     }
     // Memory runs its own turns on its own surface; only the ones carrying the client's tools answer the Session.
-    if (tools.some(tool => tool.name === 'open_ticket')) turns.push(tools);
+    if (tools.some(tool => tool.name === 'open_ticket' || tool.name === 'script_exec')) turns.push(tools);
     return { textBlocks: [{ type: 'text', text: 'done' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
   }
 }
@@ -100,31 +100,32 @@ it('keeps the tool mode selectable after the work surface is locked, and never t
     return turns[turns.length - 1]!;
   };
 
-  const direct = await turn();
-  expect(direct.map(tool => tool.name)).toEqual(expect.arrayContaining(['open_ticket', 'focus_window']));
-  expect(direct.some(tool => tool.name === 'script_exec')).toBe(false);
+  const firstTurn = await turn();
+  const entry = firstTurn.find(tool => tool.name === 'script_exec');
+  expect(entry, 'script tool mode is the default and offers script_exec with callable leaves').toBeDefined();
+  // script hides callable leaves (`open_ticket`) behind script_exec while keeping `scriptCallable: false` (`focus_window`) native.
+  expect(firstTurn.map(tool => tool.name)).toContain('focus_window');
+  expect(firstTurn.map(tool => tool.name)).not.toContain('open_ticket');
+  expect(entry!.description).toContain('open_ticket');
+  expect(entry!.description).not.toContain('focus_window');
   expect((await settings()).workModeLocked).toBe(true);
 
   // The work surface is fixed; the tool mode is still a choice at an idle boundary.
   await expect(client.call('session.settings.update', { requestId: createRequestId(), sessionId, patch: { workMode: 'coding' } }))
     .rejects.toMatchObject({ kodaxCode: 'conflict' });
-  const updated = await client.call('session.settings.update', { requestId: createRequestId(), sessionId, patch: { toolMode: 'code_mode' } });
-  expect(updated.settings).toMatchObject({ workMode: 'agent', toolMode: 'code_mode' });
-  expect((await settings()).settings).toMatchObject({ workMode: 'agent', toolMode: 'code_mode' });
+  const updated = await client.call('session.settings.update', { requestId: createRequestId(), sessionId, patch: { toolMode: 'direct' } });
+  expect(updated.settings).toMatchObject({ workMode: 'agent', toolMode: 'direct' });
+  expect((await settings()).settings).toMatchObject({ workMode: 'agent', toolMode: 'direct' });
 
-  const codeMode = await turn();
-  const entry = codeMode.find(tool => tool.name === 'script_exec');
-  expect(entry, 'code_mode offers the Script entry beside the native tools').toBeDefined();
-  // code_mode keeps every tool natively callable, and lists by name only the ones a cell may call.
-  expect(codeMode.map(tool => tool.name)).toEqual(expect.arrayContaining(['open_ticket', 'focus_window']));
-  expect(entry!.description).toContain('open_ticket');
-  expect(entry!.description).not.toContain('focus_window');
+  const direct = await turn();
+  expect(direct.map(tool => tool.name)).toEqual(expect.arrayContaining(['open_ticket', 'focus_window']));
+  expect(direct.some(tool => tool.name === 'script_exec')).toBe(false);
 
-  // Clearing the override goes back to one call at a time.
+  // Clearing the override goes back to the default (`script`).
   await client.call('session.settings.update', { requestId: createRequestId(), sessionId, patch: { toolMode: null } });
   expect((await settings()).settings).not.toHaveProperty('toolMode');
 
-  for (const patch of [{ workMode: 'script' }, { toolMode: 'script' }]) {
+  for (const patch of [{ workMode: 'script' }, { toolMode: 'code_mode' }, { toolMode: 'code_mode_only' }]) {
     await expect(client.call('session.settings.update', { requestId: createRequestId(), sessionId, patch: patch as never }))
       .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
   }

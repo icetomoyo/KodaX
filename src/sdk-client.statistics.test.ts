@@ -70,10 +70,14 @@ function statistics(): NonNullable<typeof runtime.statistics> {
 
 it('attributes an ordinary ambient child request, tool and budget to its actual Actor turn', async () => {
   const session = await runtime.sessions.create({ projectPath: homeDir });
-  await runtime.sessions.updateSettings(session.id, { provider: 'statistics-http', agentMode: 'ama', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(session.id, { provider: 'statistics-http', agentMode: 'ama', permissionMode: 'full-access', toolMode: 'direct' });
   const root = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'root', text: 'ROOT-SPAWN-PROBE' });
   const outcome = await runtime.runs.await(root.runId!);
   expect(outcome.phase, JSON.stringify(outcome)).toBe('completed');
+  await expect.poll(async () => (await statistics().readRequests(session.id)).items
+    .filter(row => row.purpose === 'primary' && row.attribution?.kind === 'actor_turn').length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+  await expect.poll(async () => (await statistics().readTools(session.id)).items
+    .find(row => row.name === 'statistics_fixture')?.state, { timeout: 10_000 }).toBe('completed');
   const tree = await runtime.agents.tree(session.id);
   const actor = tree.actors.find(row => row.path.includes('audit-child'))!;
   expect(actor, JSON.stringify(tree)).toBeDefined();
@@ -90,9 +94,11 @@ it('attributes an ordinary ambient child request, tool and budget to its actual 
 
 it('retains actual Sandbox observations reported by an ordinary child tool', async () => {
   const session = await runtime.sessions.create({ projectPath: homeDir });
-  await runtime.sessions.updateSettings(session.id, { provider: 'statistics-http', agentMode: 'ama', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(session.id, { provider: 'statistics-http', agentMode: 'ama', permissionMode: 'full-access', toolMode: 'direct' });
   const root = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'sandbox-child', text: 'ROOT-SPAWN-PROBE' });
   expect((await runtime.runs.await(root.runId!)).phase).toBe('completed');
+  await expect.poll(async () => (await statistics().readTools(session.id)).items
+    .find(row => row.name === 'statistics_fixture')?.state, { timeout: 10_000 }).toBe('completed');
   expect(executions).toContain('child');
   const tool = (await statistics().readTools(session.id)).items.find(row => row.name === 'statistics_fixture');
   expect(tool!.sandbox).toEqual([{ version: 1, state: 'not_selected' }]);
@@ -100,7 +106,7 @@ it('retains actual Sandbox observations reported by an ordinary child tool', asy
 
 it('keeps duplicate Provider toolIds separate with their own Sandbox observations', async () => {
   const session = await runtime.sessions.create({ projectPath: homeDir });
-  await runtime.sessions.updateSettings(session.id, { provider: 'statistics-http', agentMode: 'ama', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(session.id, { provider: 'statistics-http', agentMode: 'ama', permissionMode: 'full-access', toolMode: 'direct' });
   const root = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'duplicates', text: 'DUPLICATE-FACT-PROBE' });
   expect((await runtime.runs.await(root.runId!)).phase).toBe('completed');
   expect(executions.sort()).toEqual(['one', 'two']);
@@ -134,7 +140,7 @@ it('reports partial physical coverage while an operation-only adapter is still e
 
 it('keeps a bridge target and its Sandbox sequence in one execution fact', async () => {
   const session = await runtime.sessions.create({ projectPath: homeDir });
-  await runtime.sessions.updateSettings(session.id, { provider: 'statistics-http', agentMode: 'ama', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(session.id, { provider: 'statistics-http', agentMode: 'ama', permissionMode: 'full-access', toolMode: 'direct' });
   const root = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'bridge', text: 'BRIDGE-FACT-PROBE' });
   expect((await runtime.runs.await(root.runId!)).phase).toBe('completed');
   expect(executions).toEqual(['bridge']);
@@ -147,7 +153,7 @@ it('keeps a bridge target and its Sandbox sequence in one execution fact', async
 
 it('retains separate recovery artifacts despite duplicate Provider toolIds', async () => {
   const session = await runtime.sessions.create({ projectPath: homeDir });
-  await runtime.sessions.updateSettings(session.id, { provider: 'statistics-http', agentMode: 'ama', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(session.id, { provider: 'statistics-http', agentMode: 'ama', permissionMode: 'full-access', toolMode: 'direct' });
   const root = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'artifacts', text: 'DUPLICATE-FACT-PROBE ARTIFACT-FACT-PROBE' });
   const result = await runtime.runs.await(root.runId!);
   expect(result.phase).toBe('completed');

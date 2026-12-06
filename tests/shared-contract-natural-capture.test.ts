@@ -35,7 +35,7 @@ it('freezes three-mode natural checkpoints with real Runtime receipts and struct
               const calls: KodaXToolUseBlock[] = ['README.md', 'src/recovery.js', 'test/recovery.test.js'].map((file, i) =>
                 ({ type: 'tool_use', id: `read-${i}`, name: 'read', input: { path: file } }));
               return answer(workMode === 'script' ? [{ type: 'tool_use', id: 'read-source', name: 'script_exec',
-                input: { code: calls.map(call => `await tools.read(${JSON.stringify(call.input)});`).join('\n') } }] : calls);
+                input: { code: `return [${calls.map(call => `(await tools.read(${JSON.stringify(call.input)})).content`).join(', ')}];` } }] : calls);
             }
             expect(index).toBe(caseId === 'symptom-repair' ? 1 : 0);
             if (caseId === 'symptom-repair') {

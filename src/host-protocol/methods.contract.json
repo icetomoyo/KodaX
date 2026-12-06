@@ -8125,8 +8125,7 @@
               "type": "string",
               "enum": [
                 "direct",
-                "code_mode",
-                "code_mode_only"
+                "script"
               ]
             },
             "autoModeClassifierModel": {
@@ -8235,8 +8234,7 @@
               "type": "string",
               "enum": [
                 "direct",
-                "code_mode",
-                "code_mode_only"
+                "script"
               ]
             },
             "autoModeClassifierModel": {
@@ -8436,8 +8434,7 @@
                   "type": "string",
                   "enum": [
                     "direct",
-                    "code_mode",
-                    "code_mode_only"
+                    "script"
                   ]
                 },
                 {
@@ -8660,8 +8657,7 @@
               "type": "string",
               "enum": [
                 "direct",
-                "code_mode",
-                "code_mode_only"
+                "script"
               ]
             },
             "autoModeClassifierModel": {
@@ -8770,8 +8766,7 @@
               "type": "string",
               "enum": [
                 "direct",
-                "code_mode",
-                "code_mode_only"
+                "script"
               ]
             },
             "autoModeClassifierModel": {
@@ -10021,8 +10016,7 @@
                       "type": "string",
                       "enum": [
                         "direct",
-                        "code_mode",
-                        "code_mode_only"
+                        "script"
                       ]
                     },
                     "autoModeClassifierModel": {
@@ -12704,8 +12698,7 @@
                       "type": "string",
                       "enum": [
                         "direct",
-                        "code_mode",
-                        "code_mode_only"
+                        "script"
                       ]
                     },
                     "autoModeClassifierModel": {

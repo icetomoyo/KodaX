@@ -227,7 +227,7 @@ it('validates readOnlyRoots settings, rejects conflicts and over-cap lists, clea
   await client.call('session.settings.update', {
     requestId: createRequestId(),
     sessionId: fresh.id,
-    patch: { permissionMode: 'accept-edits' },
+    patch: { permissionMode: 'accept-edits', toolMode: 'direct' },
   });
   const allowedDoc = path.join(wikiDir, 'not-inherited.md');
   const writeResult = await runTool(fresh.id, {
@@ -253,6 +253,7 @@ it.each(['accept-edits', 'auto', 'full-access'] as const)(
       sessionId: session.id,
       patch: {
         permissionMode,
+        toolMode: 'direct',
         writableRoots: [externalWikiRoot],
         readOnlyRoots: [wikiDir, externalRawDir],
       },

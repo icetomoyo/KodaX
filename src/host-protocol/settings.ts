@@ -20,7 +20,7 @@ import { SessionRef } from './session.js';
 
 const PermissionMode = z.enum(['plan', 'accept-edits', 'auto', 'full-access']);
 const WorkMode = z.enum(['agent', 'coding']);
-const ToolMode = z.enum(['direct', 'code_mode', 'code_mode_only']);
+const ToolMode = z.enum(['direct', 'script']);
 // The wire schema stays a zod enum this layer owns, but it must still name exactly the
 // product's modes; a mismatch here would accept or refuse a mode the Runtime disagrees with.
 type SameMembers<A extends string, B extends string> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -44,9 +44,9 @@ export const Settings = z.object({
   /** The kind of work the Session does. It cannot change once the Session has history. */
   workMode: WorkMode,
   /**
-   * How that work reaches the tools: `direct` offers them to the model one call
-   * at a time, `code_mode` offers a script beside them, and `code_mode_only`
-   * offers the script alone. It may change whenever the Session is idle.
+   * How that work reaches the tools: `script` (default) composes leaf tools inside
+   * `script_exec` cells while keeping `bash` native; `direct` offers them to the
+   * model one call at a time. It may change whenever the Session is idle.
    */
   toolMode: ToolMode,
   /** The model that judges tool calls in `auto`. */
@@ -115,7 +115,7 @@ const SettingsPatch = z.strictObject({
   planModeEffort: Effort.nullable(),
   permissionMode: PermissionMode.nullable(),
   workMode: WorkMode.nullable(),
-  /** `null` goes back to `direct`. The Session's work surface stays as it is. */
+  /** `null` goes back to `script` (the default). The Session's work surface stays as it is. */
   toolMode: ToolMode.nullable(),
   autoModeClassifierModel: Model.nullable(),
   compactionTriggerPercent: z.number().min(0).max(100).nullable(),

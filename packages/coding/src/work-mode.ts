@@ -38,20 +38,25 @@ export function resolveWorkMode(options: ModeOptions): KodaXWorkMode {
 export function resolveToolMode(options: ModeOptions): KodaXToolMode {
   assertModeInputs(options);
   if (usesOwnSurface(options.context)) return 'direct';
-  return options.toolMode ?? 'direct';
+  return options.toolMode ?? 'script';
 }
 
 /**
- * Before the orthogonal split, `workMode: 'script'` was one mode. Records written then
- * are read as the coding surface with the script-only tool surface they actually had.
+ * Normalize retired mode names from persisted sessions or recovery checkpoints:
+ * - pre-split `workMode: 'script'` -> `{ workMode: 'coding', toolMode: 'script' }`
+ * - pre-v0.8.0 `toolMode: 'code_mode_only' | 'code_mode'` -> `toolMode: 'script'`
  */
 export function migrateLegacyWorkMode(workMode: unknown, toolMode?: unknown): {
   readonly workMode?: KodaXWorkMode; readonly toolMode?: KodaXToolMode;
 } {
-  if (workMode === 'script') return { workMode: 'coding', toolMode: 'code_mode_only' };
+  if (workMode === 'script') return { workMode: 'coding', toolMode: 'script' };
+  const normalizedToolMode: KodaXToolMode | undefined =
+    toolMode === 'code_mode_only' || toolMode === 'code_mode' ? 'script'
+    : typeof toolMode === 'string' && KODAX_TOOL_MODES.includes(toolMode) ? toolMode as KodaXToolMode
+    : undefined;
   return {
     ...(typeof workMode === 'string' && KODAX_WORK_MODES.includes(workMode) ? { workMode: workMode as KodaXWorkMode } : {}),
-    ...(typeof toolMode === 'string' && KODAX_TOOL_MODES.includes(toolMode) ? { toolMode: toolMode as KodaXToolMode } : {}),
+    ...(normalizedToolMode !== undefined ? { toolMode: normalizedToolMode } : {}),
   };
 }
 

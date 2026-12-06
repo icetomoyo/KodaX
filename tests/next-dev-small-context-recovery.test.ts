@@ -94,7 +94,7 @@ it.each([32_768, 65_536])('keeps paged and owned evidence recoverable across Run
   try {
     runtime = await open();
     const session = await runtime.sessions.create({ projectPath: root, draft: true });
-    await runtime.sessions.updateSettings(session.id, { provider: providerName, model: 'fixture', permissionMode: 'full-access', workMode: 'coding' });
+    await runtime.sessions.updateSettings(session.id, { provider: providerName, model: 'fixture', permissionMode: 'full-access', workMode: 'coding', toolMode: 'direct' });
     const run = async (next: number) => {
       phase = next; step = 0;
       const handle = await runtime!.runs.start({ sessionId: session.id, mode: 'managed_task',

@@ -72,7 +72,7 @@ function firstUserEntryId(lineage: ClientLineageSummary): string {
 
 it('relays only the selected conclusion while a real parent tool remains in flight', async () => {
   const parent = await runtime.sessions.create({ title: '', projectPath: homeDir });
-  await runtime.sessions.updateSettings(parent.id, { permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(parent.id, { permissionMode: 'full-access', toolMode: 'direct' });
   const probe = path.join(homeDir, 'parent-only.txt');
   await fs.writeFile(probe, 'parent tool finished');
   let release!: () => void;

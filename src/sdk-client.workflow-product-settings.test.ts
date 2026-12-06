@@ -51,9 +51,9 @@ it('product workflows honor the same implicit and explicit Edits permission mode
   const waitRun = (runId: string) => client.call('run.wait', { runId });
   try {
     const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
-    const update = (patch: { provider?: string; permissionMode?: 'accept-edits' | null }) =>
+    const update = (patch: { provider?: string; permissionMode?: 'accept-edits' | null; toolMode?: 'direct' | 'script' | null }) =>
       client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id, patch });
-    await update({ provider: 'audit-workflow-default' });
+    await update({ provider: 'audit-workflow-default', toolMode: 'direct' });
     let displayedMode: string | undefined;
     const observation = await client.observeSession(session.id, { onView: view => { displayedMode = view.settings.permissionMode; } });
     expect(displayedMode).toBe('accept-edits');
@@ -93,7 +93,7 @@ it('product workflows honor the same implicit and explicit Edits permission mode
     // An input and a person's tool call in a fresh Session do not ask either.
     for (const entry of ['input', 'tool'] as const) {
       const { session: other } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
-      await client.call('session.settings.update', { requestId: createRequestId(), sessionId: other.id, patch: { provider: 'audit-workflow-default' } });
+      await client.call('session.settings.update', { requestId: createRequestId(), sessionId: other.id, patch: { provider: 'audit-workflow-default', toolMode: 'direct' } });
       const runId = entry === 'input'
         ? (await client.call('input.submit', { requestId: createRequestId(), sessionId: other.id, text: 'Write the fixture file.' })).input.runId
         : (await client.call('run.startTool', { requestId: createRequestId(), sessionId: other.id, text: 'Write the fixture file.',

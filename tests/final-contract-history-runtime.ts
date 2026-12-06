@@ -105,7 +105,7 @@ export async function runFinalHistoryRuntime(directory: string, invoke: NaturalI
   const started = Date.now();
   try {
     sessionId = (await runtime.sessions.create({ projectPath: workspace })).id;
-    await runtime.sessions.updateSettings(sessionId, { permissionMode: 'full-access', executionCwd: workspace, workMode: 'coding' });
+    await runtime.sessions.updateSettings(sessionId, { permissionMode: 'full-access', executionCwd: workspace, workMode: 'coding', toolMode: 'direct' });
     const run = async (prompt: string) => {
       const before = counts.requests, start = Date.now();
       const handle = await runWithProviderRequestAttribution({ kind: 'actor_turn', actorPath: '/root', turnId: `final-${randomUUID()}` }, () => runtime.runs.start({ sessionId, mode: 'managed_task', prompt, options: {

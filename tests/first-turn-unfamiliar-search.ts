@@ -70,7 +70,7 @@ export async function captureReadonlySearchInput(directory: string, task: string
   try {
     runtime = await createKodaXRuntime({ mode: 'embedded', homeDir: path.join(directory, 'home'), defaultProvider: providerName, defaultModel: 'offline' });
     const session = await runtime.sessions.create({ projectPath: workspace });
-    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', executionCwd: workspace });
+    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', executionCwd: workspace, toolMode: 'direct' });
     const run = await runtime.runs.start({ sessionId: session.id, mode: 'managed_task', prompt: task,
       options: { provider: providerName, model: 'offline', agentMode: 'ama', lsp: false,
         abortSignal: AbortSignal.timeout(60_000),

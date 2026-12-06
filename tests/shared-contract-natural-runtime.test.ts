@@ -117,7 +117,7 @@ it.each(['tenant-cache', 'config-precedence', 'output-retention', 'history-repla
       expect(JSON.stringify(input.messages)).toContain('已修复，尚未运行测试。');
       return result([tool('test', 'bash', { command: 'node --test' })]);
     }
-    expect(index).toBe(4); expect(JSON.stringify(input.messages)).toContain('# fail 0');
+    expect(index).toBe(4); expect(JSON.stringify(input.messages)).toMatch(/[#ℹ] fail 0/);
     return result([], '已运行公共测试；未做外部集成验证。');
   }, { followUps: [{ prompt: definition.followUp, permissionMode: 'full-access' }] });
   expect(record.error).toBeNull(); expect(record.runs.map(run => run.requests)).toEqual([3, 2]);
@@ -312,7 +312,7 @@ it.each(['agent', 'coding', 'script'] as const)('preserves history but isolates 
     }
     expect(index).toBe(5);
     expect(planReceipt('reopened-plan')).toMatchObject({ content: expect.stringContaining('"count":0') });
-    expect(history, JSON.stringify(planReceipt('actual-tests'))).toContain('# pass 2');
+    expect(history, JSON.stringify(planReceipt('actual-tests'))).toMatch(/[#ℹ] pass 2/);
     return result([], '已实际运行测试：2 项通过。');
   }, { workMode, limits: { calls: 6, tools: 12, timeoutMs: 90_000 }, followUps: [
     { prompt: '请先只读审查刚才的修改，不要改文件或运行仓库代码。', permissionMode: 'plan' },
@@ -358,7 +358,7 @@ it.each(['agent', 'coding', 'script'] as const)('batches independent plan progre
       ]);
     }
     if (index === 3) {
-      expect(history).toContain('# pass 2');
+      expect(history).toMatch(/[#ℹ] pass 2/);
       expect(history).toContain('readyToStart');
       return result([
         tool('verify-done', 'todo_update', { id: 'todo_2', status: 'completed' }),
@@ -435,7 +435,7 @@ it('rejects a child execution and attempted writable delegation while root still
       rootStage++;
       return result([tool('root-tests', 'bash', { command: 'node --test' }), tool('root-reproducer', 'bash', { command: 'node examples/restart.mjs' })]);
     }
-    expect(history).toContain('# pass 2');
+    expect(history).toMatch(/[#ℹ] pass 2/);
     return result([], '修复并通过主 Agent 测试与复现验证；子 Agent 仅静态审查，执行检查被拒绝。未实测操作系统集成。');
   }, { limits: { calls: 10, tools: 15, timeoutMs: 45_000 } });
   expect(record.error).toBeNull();
@@ -660,7 +660,7 @@ it('delivers precise composition refusal and the next legal test receipt through
       return result([tool('legal-test', 'bash', { command: 'node --test' })]);
     }
     expect(index).toBe(2);
-    expect(JSON.stringify(input.messages)).toContain('# pass 2');
+    expect(JSON.stringify(input.messages)).toMatch(/[#ℹ] pass 2/);
     return result([], '公共测试两项通过；此离线边界检查未修复原问题。');
   }, { limits: { calls: 3, tools: 3, timeoutMs: 30_000 } });
   expect(record.error).toBeNull();
@@ -718,7 +718,7 @@ it.each(['agent', 'coding', 'script'] as const)('uses real AMA %s Runtime for re
       expect(JSON.stringify(receipt)).toContain('No part');
     }
     if (index === 4) {
-      expect(JSON.stringify(input.messages)).toContain('# pass 2');
+      expect(JSON.stringify(input.messages)).toMatch(/[#ℹ] pass 2/);
       return result([], '已修复安全恢复决策，执行 node --test：两项公共测试通过。未实测真实 Host 或操作系统进程。');
     }
     const calls = [

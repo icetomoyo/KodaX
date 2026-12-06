@@ -26,7 +26,7 @@ KodaX 从 `~/.kodax/` 读取配置，采用严格的分文件布局。
 
 工作模式（`agent | coding`）是会话级别的选择，不是全局 `config.json` 字段。通过 `--work-mode`、`/work-mode` 或 `client.sessions.updateSettings` 修改；切换需要会话空闲，且首轮 Run 之后固定。默认为 Coding。
 
-工具编排模式（`toolMode`：`direct | code_mode | code_mode_only`）是另一个独立的会话级选择：`direct` 为默认的逐次直调，`code_mode` 在原生工具旁提供脚本，`code_mode_only` 只提供脚本。它为实验性功能，两种工作模式下都可用，并且不被首轮锁定——会话空闲时随时可切。目前没有对应的 CLI 参数，请通过 `client.sessions.updateSettings` 设置；`--work-mode script` 与 `/work-mode script` 保留为 Coding + `code_mode_only` 的旧称。
+工具编排模式（`toolMode`：`script | direct`）是另一个独立的会话级选择：`script` 为默认（在隔离的 QuickJS `script_exec` 沙箱中组合调用可编排叶工具），`direct` 为逐次原生工具直调。它在 `agent` 与 `coding` 两种工作模式下都可用，且不被首轮锁定——会话空闲时随时可通过 CLI `--script` / `--no-script`、REPL `/script [on|off]` 或 `client.sessions.updateSettings` 切换；`--work-mode script` 与 `/work-mode script` 保留为 Coding + `toolMode: 'script'` 的兼容旧称。
 
 ## 环境变量
 

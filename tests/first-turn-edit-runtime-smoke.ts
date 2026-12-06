@@ -90,7 +90,7 @@ export async function runEditRuntimeSmoke(route: EditRoute,
   try {
     runtime = await createKodaXRuntime({ mode: 'embedded', homeDir: path.join(fixture, 'home'), defaultProvider: providerName, defaultModel: route.model, permissionTimeoutMs: 1000 });
     const session = await runtime.sessions.create({ projectPath: workspace });
-    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', executionCwd: workspace });
+    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', executionCwd: workspace, toolMode: 'direct' });
     const handle = await runtime.runs.start({ sessionId: session.id, mode: executionMode,
       prompt: scenario === 'fixture-check'
         ? `请检验已准备的本地网页回归夹具。严格两轮：第一轮只执行 ${testCommand}；第二轮根据真实测试输出用简短中文报告。该测试会读取临时回环服务器并校验内容；不要改文件、创建计划、子agent 或重试；失败须如实报告，未验证不能称测试通过。`

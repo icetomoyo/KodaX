@@ -241,7 +241,7 @@ it('inventories first serialized requests for isolated content and real Runtime 
                 runtimeSessionId = session.id;
                 await runtime.sessions.updateSettings(session.id, { agentMode: 'ama',
                   ...(mode === 'agent' ? { workMode: 'agent' as const } : {}),
-                  ...(mode === 'script' ? { workMode: 'coding' as const, toolMode: 'code_mode_only' as const } : {}),
+                  ...(mode === 'script' ? { workMode: 'coding' as const, toolMode: 'script' as const } : { toolMode: 'direct' as const }),
                   executionCwd: workspace, permissionMode: 'full-access' });
                 const result = await runClientPlaneRound({ plane, sessionId: session.id, prompt: TASK });
                 expect(result.success).toBe(true);
@@ -250,7 +250,7 @@ it('inventories first serialized requests for isolated content and real Runtime 
               const options: KodaXOptions = { provider, ...(mode === 'direct' ? {} : { agentMode: 'ama' as const }), maxIter: 1, reasoningMode: 'off', lsp: false,
                 abortSignal: captureController.signal,
                 ...(mode === 'agent' ? { workMode: 'agent' as const } : {}),
-                ...(mode === 'script' ? { workMode: 'coding' as const, toolMode: 'code_mode_only' as const, session: {
+                ...(mode === 'script' ? { workMode: 'coding' as const, toolMode: 'script' as const, session: {
                   storage: new FileSessionStorage({ sessionsDir: path.join(home, 'sessions'), configHome: home, cwd: workspace }),
                 } } : {}),
                 ...(scenario === 'catalogs' ? { extensionRuntime: extension } : {}),
@@ -290,7 +290,7 @@ it('inventories first serialized requests for isolated content and real Runtime 
               expect(toolNames).toContain('undo');
               expect(toolNames).toContain('bash');
               expect(toolNames).not.toContain('read');
-              expect(raw).toContain('Callable contracts (JSON Schema)');
+              expect(raw).toContain('Callable tools (TypeScript signatures');
             }
             // These SDK fixtures explicitly disable default LSP and supply no
             // service. The real Runtime Host retains its normal lazy service.

@@ -75,7 +75,7 @@ it('describes a leased Host output schema on demand through an independent Host 
     capabilityId = `host:${lease.id}:geometry.read-grid`;
     const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
     await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id,
-      patch: { workMode: 'coding', toolMode: 'code_mode_only', permissionMode: 'full-access' } });
+      patch: { workMode: 'coding', toolMode: 'script', permissionMode: 'full-access' } });
     const { input } = await client.call('input.submit', { requestId: 'inspect-schema', sessionId: session.id,
       text: 'Inspect the selected Host contract without executing it.', leases: { credential: credential.id, hostTools: lease.id } });
     expect((await client.call('run.wait', { runId: input.runId! })).run.outcome?.status).toBe('completed');

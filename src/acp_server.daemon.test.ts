@@ -45,7 +45,7 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
       });
       if (callMcp) {
         callMcp = false;
-        return { textBlocks: [], thinkingBlocks: [], toolBlocks: [{ type: 'tool_use', id: 'private-mcp', name: 'mcp_call', input: { id: fixture.toolId, args: { text: 'ACP private MCP' } } }], stopReason: 'tool_use' };
+        return { textBlocks: [], thinkingBlocks: [], toolBlocks: [{ type: 'tool_use', id: 'private-mcp', name: 'script_exec', input: { code: `return (await tools["mcp_call"]({ id: ${JSON.stringify(fixture.toolId)}, args: { text: 'ACP private MCP' } })).text();` } }], stopReason: 'tool_use' };
       }
       if (callTool) {
         callTool = false;
@@ -116,6 +116,7 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
     expect(await runtime.sessions.getSettings(hostId)).toMatchObject({
       repoIntelligenceMode: 'light', repoIntelligenceTrace: true,
     });
+    await runtime.sessions.updateSettings(hostId, { toolMode: 'direct' });
     expect((await runtime.runs.list({ sessionId: hostId })).map(run => run.phase)).toEqual(['completed']);
     const text = notifications.flatMap(({ update }) => update.sessionUpdate === 'agent_message_chunk'
       && update.content.type === 'text' ? [update.content.text] : []).join('');

@@ -86,7 +86,7 @@ it('preserves a readonly serial predicate in Script and rejects a hook that adds
   });
   try {
     const session = await runtime.sessions.create({ projectPath: homeDir });
-    await runtime.sessions.updateSettings(session.id, { agentMode: 'ama', workMode: 'coding', toolMode: 'code_mode_only', permissionMode: 'full-access' });
+    await runtime.sessions.updateSettings(session.id, { agentMode: 'ama', workMode: 'coding', toolMode: 'script', permissionMode: 'full-access' });
     const store = createSessionManager({ sessionsDir: path.join(homeDir, '.kodax', 'sessions'), configHome: path.join(homeDir, '.kodax') });
     for (serial of [true, false]) {
       calls.length = 0; turn = 0;

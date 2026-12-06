@@ -231,7 +231,7 @@ Learning/Workflow 订阅的 `ready` 只表示 Host 已完成注册，不表示�
 
 Session 可选 `planModeEffort` 表达明确的计划模式默认：Host 仅在模式为 `plan` 且没有 Session `effort` 覆盖时采用它；离开计划模式后恢复原有 effort 解析，客户端无需回写缓存。`null` 清除覆盖。既有 `sharedSessionSettings.keys` 声明支持；旧 Host 未列出该键时，新 SDK 在发送包含该字段的设置 mutation 前返回 `daemon_upgrade_required`，其他设置仍可使用，不提升整个 productClient 版本。ACP 初始化只提交明确的选项/环境意图，普通 prompt 不回写缓存设置；显式 prompt effort 和模式切换仍提交对应的窄设置意图。计划批准使用完整 `options.plan`，Host 模式变化通过 ACP `current_mode_update` 显示。
 
-Session 可选 `workMode` 为 `agent | coding`，缺失或 `null` 清除后采用 Coding；它不是权限或 AMA 模式，也不是全局 config 字段。`script` 自 revision 5 起不再是工作面，v2 与进程内 Runtime API 的入参与返回都拒绝它（`invalid_params`）；CLI `--work-mode script` 与 REPL `/work-mode script` 在入口映射为 `{ workMode: 'coding', toolMode: 'code_mode_only' }` 后才调用 v2，遗留会话文件与 Run 恢复点在读取时做同一映射。
+Session 可选 `workMode` 为 `agent | coding`，缺失或 `null` 清除后采用 Coding；它不是权限或 AMA 模式，也不是全局 config 字段。`script` 自 revision 5 起不再是工作面，v2 与进程内 Runtime API 的入参与返回都拒绝它（`invalid_params`）；CLI `--work-mode script` 与 REPL `/work-mode script` 在入口映射为 `{ workMode: 'coding', toolMode: 'script' }` 后才调用 v2，遗留会话文件与 Run 恢复点在读取时将 `workMode: 'script'` 及历史 `toolMode: 'code_mode' | 'code_mode_only'` 懒迁移为 `toolMode: 'script'`。
 仅首次 Run 被接纳前经同一 Session owner 选择；之后普通、versioned mutation 和单次 Run 参数均拒绝改成其他模式（同值写入允许）。版本化设置快照返回只读 `workModeLocked`；Host 持久化该事实，重启、历史清理或 Run 索引淘汰不会解锁，已有完整 lineage 的会话同样锁定。
 选择随 Session 重启恢复，模型切换不修改它。旧 Host 未在 `sharedSessionSettings.keys` 声明 workMode 时，客户端在 mutation 前明确拒绝并要求升级。
 新版 Host 仅为新会话显式记录首轮前状态；旧版或导入会话缺少该事实时保持原模式，需新建会话才能另选。不在启动时读取、改写所有历史正文。
@@ -321,11 +321,12 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
   - **`provider.list`**：公开 `result` 新增 `protocol?`；`baseUrl?` 与 `apiKeyEnv?` 仅通过 `localResult` 返回给本机 `owner`，远程 `user`/`service` 不可见。
   - **`ViewItem.notice.code`**：新增开放字符串事件码，覆盖 `output_limit`、`rate_limit`、`network`、`provider_declined`、`compaction`。
 
-### 工作面与工具编排模式分离、工具级 `scriptCallable` 与宿主 `script_exec`（FEATURE_330，ADR-101，协议 revision 5）
+### 工作面与工具编排模式分离、工具级 `scriptCallable` 与宿主 `script_exec`（FEATURE_330，ADR-101，协议 revision 5/6）
 
-- **`session.settings` 的 `toolMode`**：新增可选 `toolMode: 'direct' | 'code_mode' | 'code_mode_only'`，缺失或 `null` 清除后采用 `direct`。它与 `workMode` 正交：`workMode` 选领域工作面（Agent 工作面隐藏 Coding 内建工具并跳过 repoIntelligence 预热），`toolMode` 只决定模型看到的调用形态——`direct` 只给原生工具；`code_mode` 在原生工具旁加 `script_exec`，其描述在绑定时静态列出可进沙箱的工具名、不附 JSON Schema；`code_mode_only` 撤下这些叶工具、只留 `script_exec`，并在描述中给出完整 Schema。
+- **`session.settings` 的 `toolMode`**：可选 `toolMode: 'direct' | 'script'`，缺失或 `null` 清除后默认采用 `'script'`（历史三态中的 `'code_mode'` 与 `'code_mode_only'` 已退役，v2 与进程内 API 入参均返回 `invalid_params`，遗留持久化记录读取时懒迁移为 `'script'`）。它与 `workMode` 正交：`workMode` 选领域工作面（Agent 工作面隐藏 Coding 内建工具并跳过 repoIntelligence 预热），`toolMode` 只决定模型看到的调用形态——`direct` 只给原生工具；`script` 撤下可进沙箱的叶工具、只留 `script_exec` / `script_wait` / `script_read`（保留顶层原生控制项、`undo`、`bash` 与 `scriptCallable: false` 工具），并在 `script_exec` 描述中给出隐藏叶工具的 TypeScript 签名。子 Agent（`currentAgentId`）、侧聊、`runLeafAgent`、`usesOwnSurface` 自定义 profile、无可用叶工具的纯聊天会话（`scriptLeaves.length === 0`）以及未显式传 `toolMode` 且无持久化存储的无状态 `runManagedTask` 保持 `direct`。
 - **`toolMode` 不受 `workModeLocked` 锁死**：首轮 Run 之后 `workMode` 固定，而 `toolMode` 仍可在 Session 空闲边界通过 `session.settings.update` 切换（Run 进行中按既有空闲门禁拒绝）。切换会改变系统提示与工具表，因而击穿 Prompt Cache；没有第二套 per-Run 覆盖层。
-- **选择 `code_mode` / `code_mode_only` 时的可用性检查**：进行无工具、无模型的本地 VM 可用性检查，不可用时 fail-closed 返回 `script_executor_unavailable`，不静默回退 `direct`。
+- **选择 `'script'`（含默认或 `toolMode: null` 重置）时的可用性检查**：进行无工具、无模型的本地 VM 可用性检查，不可用时 fail-closed 返回 `script_executor_unavailable`，不静默回退 `direct`。
+- **Script v2 单元格契约**：沙箱内每个已解析叶工具结果提供不可枚举辅助方法 `r.text()` 与 `r.json()`；`store()` 省略普通对象中的 `undefined` 属性（数组 `undefined`/`NaN`/循环引用仍拒绝）；单元格本身失败、超时或取消时，若先前已有已结算的成功叶调用，回执会附带受限长度的 `input`、`preview` 与 `settledCallsNote` 提示不要重放已生效调用（正常完成单元格仍仅返回 `{ id, name, chars }`）；`script` 模式下对隐藏叶工具的直调与 `tool_call` 桥接调用均拒绝并指向 `script_exec`。
 - **工具级 `scriptCallable`**：`lease.register`（`kind: 'host_tool'`）的每个 `HostTool` 与返回的 Lease 视图支持可选 `scriptCallable?: boolean`。宿主与扩展注册的工具默认可被脚本 cell 调用；显式 `false` 的工具永不进入沙箱，模型只能在顶层逐次直调它——用于会驱动客户端界面或状态的工具。内建工具默认不进沙箱，由 KodaX 自身逐个声明。
 - **`run.startTool({ tool: 'script_exec' })`**：宿主可直接执行一个确定性 cell，无 LLM 回合。`input` 仅接受 `{ code: string, bindings?: Record<string, KodaXJsonValue> }`；`bindings` 在 QuickJS 内以深冻结只读全局注入、计入传输预算，且不出现在模型看到的 schema 中。**禁止用 `bindings` 传递密钥或 Token**：凭据走 lease 或 MCP 配置，脚本正文与 bindings 都会写入会话历史。结果以完整 `ScriptCellResult` JSON 落盘，宿主经 `observeSession` 找到该 item 后用 `item.read`（`part: outputSaved ? 'output' : 'text'`，按 `nextCursor` 翻页）无损读出，失败与超时诊断同样可读。
 

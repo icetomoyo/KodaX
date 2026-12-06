@@ -36,7 +36,12 @@ it('preserves the original VM error and settled effects when reporting an unavai
         expect(failure.error).toContain('Script environment: QuickJS, not Node.js.');
         expect(failure.error).toContain('inspect calls and pendingCalls');
         expect(failure.error).toContain('earlier tool effects are not rolled back');
-        expect((failure as unknown as { calls: unknown }).calls).toEqual([{ id: 1, name: 'write', chars: expect.any(Number) }]);
+        expect((failure as unknown as { calls: unknown }).calls).toEqual([{
+          id: 1, name: 'write', chars: expect.any(Number),
+          input: { path: 'retained.txt', content: 'effect retained' },
+          preview: expect.stringContaining('retained.txt'),
+        }]);
+        expect((failure as unknown as { settledCallsNote?: string }).settledCallsNote).toContain('do not replay');
       }
       return { textBlocks: step === 2 ? [{ type: 'text', text: 'Read the preserved result.' }] : [], thinkingBlocks: [],
         toolBlocks: step === 2 ? [] : [{ type: 'tool_use', id: step ? 'recovery-read' : 'failed-cell',
@@ -47,7 +52,7 @@ it('preserves the original VM error and settled effects when reporting an unavai
   }
   registerModelProvider('script-error-offline', () => new ErrorFixture());
   try {
-    const result = await runManagedTask({ provider: 'script-error-offline', workMode: 'coding', toolMode: 'code_mode_only', agentMode: 'ama',
+    const result = await runManagedTask({ provider: 'script-error-offline', workMode: 'coding', toolMode: 'script', agentMode: 'ama',
       reasoningMode: 'off', lsp: false, maxIter: 4, session: { id: 'error-session', storage },
       context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off' },
       events: { beforeToolExecute: async name => { executed.push(name); return ['write', 'read'].includes(name); } },
@@ -101,7 +106,7 @@ it.each(['native', 'parallel', 'host', 'selected'] as const)('supports the %s to
       if (step > (scenario === 'selected' ? 2 : 1)) throw new Error('Unexpected model round');
       expect(tools.map(tool => tool.name)).toContain('tool_call');
       const description = tools.find(tool => tool.name === 'script_exec')!.description;
-      expect(description).toContain('"name":"read"');
+      expect(description).toContain('tools["read"](input:');
       if (step === 1) {
         if (scenario === 'selected') {
           expect(JSON.stringify(messages)).not.toContain('private payload for selection');
@@ -136,7 +141,7 @@ it.each(['native', 'parallel', 'host', 'selected'] as const)('supports the %s to
   }
   registerModelProvider('script-native-offline', () => new NativeFixture());
   try {
-    const result = await runManagedTask({ provider: 'script-native-offline', workMode: 'coding', toolMode: 'code_mode_only', agentMode: 'ama',
+    const result = await runManagedTask({ provider: 'script-native-offline', workMode: 'coding', toolMode: 'script', agentMode: 'ama',
       reasoningMode: 'off', lsp: false, session: { id: 'native-script-session', storage },
       ...(scenario === 'host' ? { extensionRuntime } : {}),
       context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off' },
@@ -212,9 +217,9 @@ it.each([false, true].flatMap(persistedByHost => ['success', 'projected', 'denie
       expect(names).toEqual(expect.arrayContaining(['script_exec', 'bash', 'undo', 'spawn_agent', 'todo_create']));
       expect(names).not.toContain('read');
       const script = tools.find(tool => tool.name === 'script_exec')!;
-      expect(script.description).toContain('"name":"read"');
-      expect(script.description).toContain('"name":"edit"');
-      expect(script.description).toContain('"edits"');
+      expect(script.description).toContain('tools["read"](input:');
+      expect(script.description).toContain('tools["edit"](input:');
+      expect(script.description).toContain('edits');
       expect(script.description).toContain('run_in_background');
       if (step === 1) {
         const receipt = messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
@@ -250,7 +255,7 @@ it.each([false, true].flatMap(persistedByHost => ['success', 'projected', 'denie
   }
   registerModelProvider('script-model-offline', () => new Fixture());
   try {
-    const running = runManagedTask({ provider: 'script-model-offline', workMode: 'coding', toolMode: 'code_mode_only', agentMode: 'ama',
+    const running = runManagedTask({ provider: 'script-model-offline', workMode: 'coding', toolMode: 'script', agentMode: 'ama',
       reasoningMode: 'off', lsp: false, abortSignal: controller.signal, session: { id: 'script-session', storage, persistedByHost },
       context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off', managedWorkBudget: budget },
       events: { beforeToolExecute: async name => { executed.push(name); return ['read', 'edit', 'bash', ...(scenario === 'projected' ? ['write'] : [])].includes(name); },

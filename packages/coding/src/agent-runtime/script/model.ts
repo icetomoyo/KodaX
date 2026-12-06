@@ -14,7 +14,7 @@ export const SCRIPT_MODEL_TOOL_NAMES: readonly string[] = [SCRIPT_TOOL_NAME, 'sc
 // Safety bounds for one isolated cell, separate from the existing parent work budget.
 export const SCRIPT_MODEL_LIMITS = { timeoutMs: 60_000, memoryBytes: 32 * 1024 * 1024,
   maxCalls: 64, maxTransferBytes: 1024 * 1024 };
-/** The two tool modes that bind a Script entry; `direct` never reaches this module. */
+/** The non-direct tool mode that binds a Script entry; `direct` never reaches this module. */
 export type ScriptToolMode = Exclude<KodaXToolMode, 'direct'>;
 interface ScriptModelContracts {
   readonly entry: KodaXToolDefinition;
@@ -24,6 +24,62 @@ interface ScriptModelContracts {
 const scriptContracts = new WeakMap<Agent, ScriptModelContracts>();
 const scriptSessions = new WeakMap<Agent, ReturnType<typeof createScriptModelSession>>();
 
+interface JsonSchemaNode {
+  readonly type?: string | readonly string[];
+  readonly properties?: Readonly<Record<string, JsonSchemaNode>>;
+  readonly required?: readonly string[];
+  readonly items?: JsonSchemaNode;
+  readonly enum?: readonly unknown[];
+  readonly const?: unknown;
+  readonly anyOf?: readonly JsonSchemaNode[];
+  readonly oneOf?: readonly JsonSchemaNode[];
+  readonly description?: string;
+  readonly minimum?: number;
+  readonly maximum?: number;
+  readonly minItems?: number;
+  readonly maxItems?: number;
+  readonly default?: unknown;
+}
+
+const TS_IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+const SCRIPT_LEAF_TYPE = 'type Leaf = { isError: boolean; text(): string; json(): unknown; content: string; sourceContent?: string | unknown[]; data?: { kind: "json"; value: unknown } | { kind: "text"; text: string; lineCount: number; complete: boolean; next?: object }; metadata?: object }\n'
+  + '  | { result_ref: { callId: number }; isError: boolean };';
+
+function schemaDoc(schema: JsonSchemaNode): string {
+  const bounds = [
+    schema.minimum !== undefined ? `min ${schema.minimum}` : '',
+    schema.maximum !== undefined ? `max ${schema.maximum}` : '',
+    schema.minItems !== undefined ? `${schema.minItems}+ items` : '',
+    schema.maxItems !== undefined ? `at most ${schema.maxItems} items` : '',
+    schema.default !== undefined ? `default ${JSON.stringify(schema.default)}` : '',
+  ].filter(Boolean).join(', ');
+  const text = [schema.description, bounds && `(${bounds})`].filter(Boolean).join(' ');
+  return text ? `/** ${text.replace(/\*\//g, '* /')} */ ` : '';
+}
+
+function schemaToTsType(schema: JsonSchemaNode | undefined): string {
+  if (!schema || typeof schema !== 'object') return 'unknown';
+  if (schema.const !== undefined) return JSON.stringify(schema.const);
+  if (schema.enum) return schema.enum.map(value => JSON.stringify(value)).join(' | ');
+  const union = schema.anyOf ?? schema.oneOf;
+  if (union) return union.map(schemaToTsType).join(' | ');
+  const types = Array.isArray(schema.type) ? schema.type : [schema.type ?? (schema.properties ? 'object' : undefined)];
+  return types.map(type => {
+    switch (type) {
+      case 'string': case 'boolean': case 'null': return type;
+      case 'number': case 'integer': return 'number';
+      case 'array': return `Array<${schemaToTsType(schema.items)}>`;
+      case 'object': {
+        const required = new Set(schema.required ?? []);
+        const fields = Object.entries(schema.properties ?? {}).map(([key, value]) =>
+          `${schemaDoc(value)}${TS_IDENTIFIER.test(key) ? key : JSON.stringify(key)}${required.has(key) ? '' : '?'}: ${schemaToTsType(value)}`);
+        return fields.length ? `{ ${fields.join('; ')} }` : 'Record<string, unknown>';
+      }
+      default: return 'unknown';
+    }
+  }).join(' | ');
+}
+
 export async function closeScriptModelSession(agent: Agent): Promise<void> {
   const session = scriptSessions.get(agent);
   if (!session) return;
@@ -32,20 +88,18 @@ export async function closeScriptModelSession(agent: Agent): Promise<void> {
 }
 
 /**
- * Structured contracts are serialized once, never recovered by parsing generated teaching.
- * `code_mode` keeps the same leaves natively, so it lists their names and leaves the
- * schemas where the model already reads them; the list is fixed when the entry binds,
- * which keeps an activation or a capacity reclaim from rewriting the prompt every turn.
+ * Structured contracts are serialized once as concise TypeScript signatures,
+ * never recovered by parsing generated teaching.
  */
-export function buildScriptModelDescription(leaves: readonly KodaXToolDefinition[], toolMode: ScriptToolMode): string {
-  const head = staticText("script.description") + ' '
-    + `Use native bash for background commands. Limits: ${SCRIPT_MODEL_LIMITS.timeoutMs / 1000}s cell deadline (admitted host calls drain before return), ${SCRIPT_MODEL_LIMITS.maxCalls} attempted calls, ${SCRIPT_MODEL_LIMITS.memoryBytes / 1024 / 1024}MiB VM memory, ${SCRIPT_MODEL_LIMITS.maxTransferBytes / 1024 / 1024}MiB per transfer.\n`;
-  if (toolMode === 'code_mode') {
-    return `${head}${staticText("script.code-mode.callable-tools")}\n`
-      + `${leaves.map(tool => tool.name).join(', ')}\n${staticText("script.code-mode.unlisted-tools")}`;
-  }
-  return `${head}Callable contracts (JSON Schema):\n`
-    + leaves.map(tool => `tools[${JSON.stringify(tool.name)}](input): ${JSON.stringify(tool)}`).join('\n');
+export function buildScriptModelDescription(leaves: readonly KodaXToolDefinition[], _toolMode: ScriptToolMode = 'script'): string {
+  const head = `${staticText('script.description')}\n`
+    + `Limits: ${SCRIPT_MODEL_LIMITS.timeoutMs / 1000}s cell deadline (admitted host calls drain before return), ${SCRIPT_MODEL_LIMITS.maxCalls} attempted calls, ${SCRIPT_MODEL_LIMITS.memoryBytes / 1024 / 1024}MiB VM memory, ${SCRIPT_MODEL_LIMITS.maxTransferBytes / 1024 / 1024}MiB per transfer.\n`;
+  const contracts = leaves.map(tool => {
+    const effect = (tool as { sideEffect?: string }).sideEffect;
+    const note = [tool.description, effect && effect !== 'readonly' ? `Side effect: ${effect}.` : ''].filter(Boolean).join(' ');
+    return `/** ${note.replace(/\*\//g, '* /')} */\ntools[${JSON.stringify(tool.name)}](input: ${schemaToTsType(tool.input_schema as JsonSchemaNode)}): Promise<Leaf>`;
+  }).join('\n');
+  return `${head}Callable tools (TypeScript signatures; each call resolves to a Leaf):\n${SCRIPT_LEAF_TYPE}\n${contracts}`;
 }
 
 /** Only actually disclosed, unchanged bindings prove leaf-contract coverage. */
@@ -61,27 +115,44 @@ function textOf(content: ScriptCellResult['receipts'][number]['result']['content
     : content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n');
 }
 
+function compactInput(input: Record<string, unknown>): unknown {
+  const encoded = JSON.stringify(input);
+  return encoded.length <= 240 ? input : `${encoded.slice(0, 240)}...`;
+}
+
 /**
  * What the model sees of a cell: what its code selected, every failed call in full, and one
  * entry per call. Successful call results stay in the cell and in durable receipts that
  * script_read pages, so composing calls in a cell keeps their raw output out of the conversation.
+ * When a cell itself fails, times out or is cancelled after earlier calls succeeded, include a
+ * compact input and preview for settled calls so the model does not blindly replay writes.
  */
 function presentCell(cell: ScriptCellResult | ScriptObservation): string {
   const { receipts, ...rest } = cell;
-  const calls = receipts.map(({ id, name, result }) => {
+  const settledFailure = !['completed', 'running', 'cancelling'].includes(cell.status);
+  const calls = receipts.map(({ id, name, input, result }) => {
     const text = textOf(result.content);
     if (result.isError) return { id, name, isError: true, content: text };
     const notes = result.metadata?.scriptModelContent;
+    if (settledFailure) {
+      const preview = text.length > 160 ? `${text.slice(0, 160)}...` : text;
+      return { id, name, input: compactInput(input), chars: text.length, preview, ...(typeof notes === 'string' && notes ? { notes } : {}) };
+    }
     return { id, name, chars: text.length, ...(typeof notes === 'string' && notes ? { notes } : {}) };
   });
-  return JSON.stringify({ ...rest, calls });
+  const hasSettledSuccess = settledFailure && receipts.some(receipt => !receipt.result.isError);
+  return JSON.stringify({
+    ...rest,
+    calls,
+    ...(hasSettledSuccess ? { settledCallsNote: 'Settled calls above already took effect; do not replay them.' } : {}),
+  });
 }
 
 /** Only changes the model presentation. Native execution and AMA capability teaching remain intact. */
 export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionContext,
   leaves: readonly KodaXToolDefinition[], run: ScriptModelRun,
   readReceipt: (cellId: string, callId: number, offset?: number) => unknown,
-  toolMode: ScriptToolMode): Agent {
+  toolMode: ScriptToolMode = 'script'): Agent {
   if (agent.tools?.some(tool => SCRIPT_MODEL_TOOL_NAMES.includes(tool.name))) throw new Error('Script entry conflicts with a host tool.');
   const contracts = Object.freeze(leaves.map(tool => ({ ...tool, input_schema: structuredClone(tool.input_schema) })));
   let closed = false;
@@ -143,12 +214,15 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
       catch (error) { return { content: `[Tool Error] ${String(error)}`, isError: true }; }
     },
   };
-  // code_mode_only serves its leaves from cells only; a one-at-a-time bridge would make it direct again.
-  const cellOnly = toolMode === 'code_mode_only' ? new Set(described) : undefined;
+  // Script mode serves its leaves from cells only; direct or bridged native calls would make it direct again.
+  const cellOnly = new Set(described);
   const native = (agent.tools ?? []).map(tool => !isRunnableTool(tool) ? tool : { ...tool,
     execute: async (input: Parameters<RunnableTool['execute']>[0], caller: Parameters<RunnableTool['execute']>[1]) => {
-      const target = cellOnly && tool.name === TOOL_CALL_NAME ? resolveToolBridgeTarget({ id: '', name: TOOL_CALL_NAME, input }) : undefined;
-      if (target?.ok && cellOnly?.has(target.call.name)) {
+      if (!closed && cellOnly.has(tool.name) && tool.name !== 'bash') {
+        return { content: `[Tool Error] ${tool.name} runs inside script_exec in this session; call tools["${tool.name}"](input) in a cell.`, isError: true };
+      }
+      const target = tool.name === TOOL_CALL_NAME ? resolveToolBridgeTarget({ id: '', name: TOOL_CALL_NAME, input }) : undefined;
+      if (!closed && target?.ok && cellOnly.has(target.call.name)) {
         return { content: `[Tool Error] ${target.call.name} runs inside script_exec in this session; call tools["${target.call.name}"](input) in a cell.`, isError: true };
       }
       await session.beforeNative(caller);
@@ -163,23 +237,20 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
 
 export function projectScriptModelTools<T extends KodaXToolDefinition>(agent: Agent, tools: readonly T[]): readonly T[] {
   const bound = getScriptModelContracts(agent, tools);
-  // `code_mode` offers the same leaves natively, so there is nothing to withdraw.
-  const leaves = bound?.toolMode === 'code_mode_only' && new Set(bound.leaves.map(tool => tool.name));
+  const leaves = bound && new Set(bound.leaves.map(tool => tool.name));
   // Script only qualifies foreground shell; keep the full native path directly callable.
   return leaves ? tools.filter(tool => tool.name === 'bash' || !leaves.has(tool.name)) : tools;
 }
 
 /**
- * The Worker system prompt is shared with coding mode and names `read`/`edit`/`grep` as if native.
- * `code_mode_only` serves them from cells, so models called the missing native tools and failed;
- * `code_mode` keeps them native and needs the choice between a direct call and a cell instead.
+ * The Worker system prompt is shared with direct mode and names `read`/`edit`/`grep` as if native.
+ * Script mode serves them from cells, so tell the model where hidden leaves live.
  * This section is part of the Script tool contract, so `kodaxGuidance: 'omit'` keeps it.
  */
 export function withScriptModeGuidance(agent: Agent, tools: readonly KodaXToolDefinition[], system: string): string {
   const bound = getScriptModelContracts(agent, tools);
   if (!bound) return system;
-  const section = ['SCRIPT MODE',
-    staticText(bound.toolMode === 'code_mode' ? "script.mode-guidance.dispatch" : "script.mode-guidance.cells")].join('\n');
+  const section = ['SCRIPT MODE', staticText('script.mode-guidance.cells')].join('\n');
   return `${system}\n\n${section}`;
 }
 

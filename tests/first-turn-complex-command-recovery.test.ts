@@ -72,7 +72,7 @@ it.each(['bash', 'tool_call'].flatMap(entry => ['diagnostic', 'readonly-write'].
         } else {
           sawAllowedResults = input.messages.some(message => Array.isArray(message.content) && message.content.some(block =>
             block.type === 'tool_result' && block.tool_use_id === 'allowed-test' && !block.is_error
-            && String(block.content).includes('Exit: 0') && String(block.content).includes('# pass 1')));
+            && String(block.content).includes('Exit: 0') && /[#ℹ] pass 1/.test(String(block.content))));
           tools = [];
         }
       } else if (round === 0) tools = [tool('spawn_agent', {

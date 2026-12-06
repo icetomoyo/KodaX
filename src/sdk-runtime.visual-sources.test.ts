@@ -112,7 +112,7 @@ it.each(cases)('reads, discovers exact history IDs and inspects immutable bytes:
     const session = await runtime.sessions.create({ projectPath: homeDir });
     await runtime.sessions.updateSettings(session.id, { provider: 'visual-source-fixture', model: 'fixture',
       workMode: workMode === 'script' ? 'coding' : workMode,
-      ...(workMode === 'script' ? { toolMode: 'code_mode_only' as const } : {}),
+      toolMode: workMode === 'script' ? 'script' as const : 'direct' as const,
       permissionMode: 'full-access', maxIter: 12 });
     const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'read-images', text: 'Read and inspect the images.' });
     const result = await runtime.runs.await(accepted.runId!);

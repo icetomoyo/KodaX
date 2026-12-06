@@ -224,7 +224,7 @@ describe('createKodaXHost extension tool:after & undo targetPath (FEATURE_329 E1
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -311,7 +311,7 @@ describe('createKodaXHost extension tool:after & undo targetPath (FEATURE_329 E1
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -377,7 +377,7 @@ describe('createKodaXHost extension tool:after & undo targetPath (FEATURE_329 E1
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -441,7 +441,7 @@ describe('createKodaXHost extension tool:after & undo targetPath (FEATURE_329 E1
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -553,7 +553,7 @@ describe('createKodaXHost bash & web_fetch StructuredToolResult metadata in tool
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {

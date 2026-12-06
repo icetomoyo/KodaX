@@ -201,7 +201,7 @@ describe('createKodaXHost rolling image retention & .media auto-pinning (FEATURE
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { workMode: 'coding', permissionMode: 'full-access' },
+      patch: { workMode: 'coding', permissionMode: 'full-access', toolMode: 'direct' },
     });
 
     const { input } = await client.call('input.submit', {
@@ -329,7 +329,7 @@ describe('createKodaXHost rolling image retention & .media auto-pinning (FEATURE
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { workMode: 'coding', permissionMode: 'full-access' },
+      patch: { workMode: 'coding', permissionMode: 'full-access', toolMode: 'direct' },
     });
     const { input } = await client.call('input.submit', {
       requestId: createRequestId(),

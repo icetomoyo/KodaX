@@ -1426,7 +1426,7 @@ Kind: query · Who: owner, user, service
 | `settings.planModeEffort` | string | no |  |
 | `settings.permissionMode` | "plan" or "accept-edits" or "auto" or "full-access" | no |  |
 | `settings.workMode` | "agent" or "coding" | no |  |
-| `settings.toolMode` | "direct" or "code_mode" or "code_mode_only" | no |  |
+| `settings.toolMode` | "direct" or "script" | no |  |
 | `settings.autoModeClassifierModel` | string | no |  |
 | `settings.compactionTriggerPercent` | number | no |  |
 | `settings.compactionTriggerTokens` | number | no |  |
@@ -1456,7 +1456,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `patch.planModeEffort` | string or null | no |  |
 | `patch.permissionMode` | "plan" or "accept-edits" or "auto" or "full-access" or null | no |  |
 | `patch.workMode` | "agent" or "coding" or null | no |  |
-| `patch.toolMode` | "direct" or "code_mode" or "code_mode_only" or null | no |  |
+| `patch.toolMode` | "direct" or "script" or null | no |  |
 | `patch.autoModeClassifierModel` | string or null | no |  |
 | `patch.compactionTriggerPercent` | number or null | no |  |
 | `patch.compactionTriggerTokens` | integer or null | no |  |
@@ -1478,7 +1478,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `settings.planModeEffort` | string | no |  |
 | `settings.permissionMode` | "plan" or "accept-edits" or "auto" or "full-access" | no |  |
 | `settings.workMode` | "agent" or "coding" | no |  |
-| `settings.toolMode` | "direct" or "code_mode" or "code_mode_only" | no |  |
+| `settings.toolMode` | "direct" or "script" | no |  |
 | `settings.autoModeClassifierModel` | string | no |  |
 | `settings.compactionTriggerPercent` | number | no |  |
 | `settings.compactionTriggerTokens` | number | no |  |

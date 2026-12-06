@@ -58,7 +58,7 @@ describe('Run controls from a leaf inside a Script cell', () => {
       return provider;
     });
     const result = await runManagedTask({ provider: 'script-run-control', model: 'fixture', maxIter: 6,
-      workMode: 'coding', toolMode: 'code_mode_only', agentMode: 'ama', reasoningMode: 'off', lsp: false,
+      workMode: 'coding', toolMode: 'script', agentMode: 'ama', reasoningMode: 'off', lsp: false,
       session: { id: 'script-run-control', storage: memoryStorage() },
       context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off' },
       events: { beforeToolExecute: async () => true, ...events } }, 'Check for work.');

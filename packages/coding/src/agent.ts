@@ -33,7 +33,10 @@ export async function runLeafAgent(
   options: KodaXOptions,
   prompt: string,
 ): Promise<KodaXResult> {
-  if (resolveToolMode(options) !== 'direct') throw new Error('Script requires the managed Run entry: use runManagedTask with Session storage.');
+  const resolvedToolMode = resolveToolMode(options);
+  if (options.toolMode !== undefined && resolvedToolMode !== 'direct') {
+    throw new Error('Script requires the managed Run entry: use runManagedTask with Session storage.');
+  }
   assertPromptSpecOnManagedRun(options.context?.prompt);
   const policyOptions = await applyRuntimeSkillInvocationPolicy(options, prompt);
   const normalizedOptions: KodaXOptions = policyOptions.agentMode === undefined

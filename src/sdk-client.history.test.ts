@@ -105,7 +105,7 @@ afterEach(async () => {
 
 async function createSession(extra: { readonly mcpServers?: Record<string, Record<string, unknown>> } = {}): Promise<string> {
   const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: homeDir, ...extra });
-  await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id, patch: { permissionMode: 'full-access' } });
+  await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id, patch: { permissionMode: 'full-access', toolMode: 'direct' } });
   return session.id;
 }
 

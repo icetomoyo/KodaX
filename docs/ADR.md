@@ -10512,7 +10512,7 @@ first one's conclusion about `code_mode_only`.
   overrode one oracle verdict, where the final line was labelled `答案：`
   instead of `ANSWER:`.
 
-| r7 (27 Host cells, 27 research cells per arm) | Host ok | Host rounds | Host input | research ok | research rounds | research input |
+| r7 (27 Host cells, 18 research cells per arm) | Host ok | Host rounds | Host input | research ok | research rounds | research input |
 |---|---|---|---|---|---|---|
 | `direct` | 26 | 7.3 | 154k | 14/18 | 6.2 | 104k |
 | `code_mode` | 27 | 7.3 | 154k | 16/18 | 6.0 | 107k |
@@ -10526,9 +10526,10 @@ first one's conclusion about `code_mode_only`.
   case, whose data a `curl` can fetch, `direct` used `bash` and came in at
   5.8 rounds and 79k against 4.3 and 61k.
 - **Research gets nothing.** No arm leads on either `R1` or `R1c`, and the
-  spread is inside the sample noise. 10 of the 12 misses are a wrong release
-  count with the breaking-version list correct, spread evenly over the three
-  arms.
+  spread is inside the sample noise. Across all arms there were 11 post-override
+  misses (1 Host `N2b` and 10 Research: 7 had a wrong release count with the
+  breaking-version list correct, 2 had a wrong count and missed `3.8.3`, and 1
+  was censored), spread evenly over the three arms.
 - **Why research gets nothing.** The research cells fetch and return
   `r.content`; the page lands in context and the counting still happens in
   prose. The paging cells loop, filter and reduce, and return a small
@@ -10549,6 +10550,37 @@ first one's conclusion about `code_mode_only`.
   alternative is in reach.
 - TypeScript signatures in the `script_exec` description: recommend ship.
 - Usage example: do not ship.
+
+**Amendment — Script v2 optimizations, multi-turn coding eval (r8/r9/r10b), and final `direct | script` decision (2026-12-06)**
+
+After r7, we analyzed the remaining failure modes (prose-counting in research, `JSON.parse` crashes on plain-text tool confirmations triggering write replays, `store()` rejecting objects with `undefined` keys, and direct native tool hallucinations in `code_mode_only`) and implemented a `v2` Script contract:
+
+- **Ergonomic leaf helpers**: resolved leaf objects expose non-enumerable `r.text()` (plain text from `data.text` / `sourceContent` / `content`) and `r.json()` (parsed JSON from `data.value` or `r.text()`, throwing cleanly on error/invalid JSON).
+- **Safe `store()`**: plain objects omit `undefined` properties (matching `JSON.stringify`) while still rejecting array `undefined`, `NaN`, cycles, and non-JSON values.
+- **Failed-cell replay guard**: when a cell fails, times out, or is cancelled after earlier calls succeeded, `presentCell()` includes bounded `input` (≤ 240 chars) and `preview` (≤ 160 chars) for settled calls plus `settledCallsNote` warning not to replay them; normal completed cells stay compact (`{ id, name, chars }`).
+- **True cell-only enforcement**: direct hallucinated native calls to hidden leaves (in addition to `tool_call` bridged calls) are refused with a pointer to `script_exec`.
+- **Concise structured prompt + TypeScript signatures**: `script.description` and `script.mode-guidance.cells` are tightened and paired with TypeScript signatures (`tools["name"](input: ...): Promise<Leaf>`).
+
+Three further blinded measurements validated `v2`:
+
+- **Fifth measurement (r8, flash panel, 102 cells, $0.30)**: `glm-5.3-flash`, `deepseek-flash`, `kimi-for-coding` on `N1b/N2b/N3b/R1/R1c/H1`.
+  - `code_mode_only_v2`: 43/45 (95.6%), 5.4r / 88k in / 15k unc; `R1` 9/9 (100%, 16k unc vs r7 29k); zero prose-counting errors across all 36 research cells.
+  - `code_mode_v2`: 44/45 (97.8%), 5.2r / 90k in / 18k unc; `H1` 6/6 (0/6 cells).
+- **Sixth measurement (r9, 4 strongest families, 128 cells)**: `glm-5.4`, `kimi-k3.1-pro`, `mmx/m4`, `deepseek-flash` across Coding (`A1-C2`), Host (`N1-N3`), Write (`H2`), Research (`R1`).
+  - `code_mode_only_v2`: **64/64 (100.0%)** — Coding 24/24 (3.3r / 53k vs r6 `direct` 3.6r / 57k), Host `N` 24/24 (3.7r / 55k vs r6 `direct` 26/36, 10.2r / 198k), `H2` 8/8, `R1` 8/8.
+  - `code_mode_v2`: 60/64 (48/48 on `glm-5.4`/`kimi-k3.1-pro`/`mmx/m4`; 12/16 on `deepseek-flash`).
+- **Seventh measurement (r10b, real multi-turn coding `E1-E4`, 96 cells same-batch)**: multi-file billing bugfix (`E1`), 14-file refactor + 2 decoys (`E2`), queue feature + TDD (`E3`), 1-file quick fix (`E4`), graded by hidden `node --test` oracles across the 4 strongest models (`tests/coding-mode-measurement.eval.ts`).
+  - `code_mode_only_v2`: **32/32 (100.0%, 0 censored)**, 7.0r / 137k in / 19k unc / 52s — beat `direct` on every metric for `glm-5.4` (8/8 vs 7/8, 4.6r vs 5.8r, 81k vs 94k), `mmx/m4` (8/8, 4.6r vs 5.3r, 82k vs 90k), and `deepseek-flash` (8/8 vs 7/8, 9.3r vs 9.8r, 179k vs 185k, 29s vs 42s); `kimi-k3.1-pro` 8/8 (9.6r / 207k).
+  - `direct`: 30/32 (93.8%, 2 censored), 7.3r / 131k in / 18k unc / 49s.
+  - `code_mode_v2`: 30/32 (93.8%, 2 censored), 7.7r / 152k in / 18k unc / 54s (invoked `script_exec` only 6/32 times, 0/24 on `E1/E3/E4`).
+  - Combined across r9 + r10b, `code_mode_only_v2` achieved **96/96 (100.0%)** across all 4 strongest model families.
+
+**Final Accepted Decision (2026-12-06, supersedes earlier Rejected items on default, TS signatures, and CLI/REPL switch)**:
+
+- **Retire hybrid `code_mode`; narrow `toolMode` to `'direct' | 'script'`.** `code_mode` added schema/prompt cost while rarely firing on coding tasks and failing under DeepSeek on Host tasks. Two orthogonal states remain: `workMode: 'agent' | 'coding'` (work surface, locked after first Run) and `toolMode: 'direct' | 'script'` (tool orchestration, toggleable at any idle Session boundary).
+- **Default `toolMode` to `'script'` on both `agent` and `coding`.** Omitting `toolMode` or clearing it with `toolMode: null` selects `'script'`. Non-script safety boundaries stay `'direct'`: subagents (`currentAgentId`), side chat, `runLeafAgent`, custom `usesOwnSurface` profiles, tool-less pure-chat Sessions (`scriptLeaves.length === 0`, avoiding an empty `script_exec`), and stateless `runManagedTask` without writable canonical storage when `toolMode` is omitted (explicit `toolMode: 'script'` without storage still fails closed). QuickJS Worker unavailability remains fail-closed (`script_executor_unavailable`).
+- **Protocol & lazy migration.** `HOST_PROTOCOL_REVISION` stays `6` (unreleased `v0.8.0`). v2 `Settings.toolMode` / `SettingsPatch.toolMode` accept `'direct' | 'script'` (nullable on patch) and reject `'code_mode'` / `'code_mode_only'` / `workMode: 'script'` with `invalid_params`. `migrateLegacyWorkMode()` lazily maps persisted `workMode: 'script'` and pre-v0.8.0 `toolMode: 'code_mode' | 'code_mode_only'` to `'script'`.
+- **Ship `v2` Script contract and terminal UX.** Ship TypeScript signatures, `r.text()`/`r.json()`, `store()` undefined-property omission, failed-cell settled-call preview + non-replay note, direct hidden-leaf refusal, CLI `--script` / `--no-script` (keeping `--work-mode script` as compat alias), REPL `/script [on|off]`, and dedicated TUI `script_exec` collapsible card rendering.
 
 ## ADR-102: A Tool Result Can End the Run
 

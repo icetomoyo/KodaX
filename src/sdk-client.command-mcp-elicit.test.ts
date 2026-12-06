@@ -143,7 +143,7 @@ it.each(['checked-tool', 'sa-continuation'] as const)('retains the shared MCP Se
       const { session: active } = await first.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
       await first.call('session.settings.update', {
         requestId: createRequestId(), sessionId: active.id,
-        patch: { provider: 'product-mcp-elicit-test', permissionMode: 'full-access' },
+        patch: { provider: 'product-mcp-elicit-test', permissionMode: 'full-access', toolMode: 'direct' },
       });
       const { session: idle } = await first.call('session.create', { requestId: createRequestId(), projectRoot: homeDir });
       const activeViews: Array<HostSessionView<'local'>> = [];

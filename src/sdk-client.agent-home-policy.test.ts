@@ -131,7 +131,7 @@ it.each(['accept-edits', 'auto'] as const)(
     await client.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
-      patch: { permissionMode, writableRoots: [wikiRoot] },
+      patch: { permissionMode, writableRoots: [wikiRoot], toolMode: 'direct' },
     });
 
     const v8Doc = path.join(wikiRoot, 'wiki', 'runtime', 'v8.md');

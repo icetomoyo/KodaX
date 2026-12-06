@@ -113,7 +113,7 @@ async function connectV2Client(): Promise<KodaXHostClient<'local'>> {
 it('reloads the actual Host MCP provider used by subsequent model tool calls', async () => {
   const v2 = await connectV2Client();
   const session = await runtime!.sessions.create({ projectPath: homeDir });
-  await runtime!.sessions.updateSettings(session.id, { provider: 'product-mcp-test', permissionMode: 'full-access' });
+  await runtime!.sessions.updateSettings(session.id, { provider: 'product-mcp-test', permissionMode: 'full-access', toolMode: 'direct' });
   const initial = await runtime!.runs.acceptInput({ sessionId: session.id, inputId: 'cold-start', text: 'Call the echo MCP tool.' });
   if (!initial.runId) throw new Error('Expected an immediate Run.');
   await runtime!.runs.await(initial.runId);
@@ -142,7 +142,7 @@ it('keeps the second session MCP provider usable after deleting the first privat
   const firstPrivate = await runtime!.sessions.create({ projectPath: homeDir, mcpServers: privateConfig });
   const secondPrivate = await runtime!.sessions.create({ projectPath: homeDir, mcpServers: privateConfig });
   for (const privateSession of [firstPrivate, secondPrivate]) {
-    await runtime!.sessions.updateSettings(privateSession.id, { provider: 'product-mcp-test', permissionMode: 'full-access' });
+    await runtime!.sessions.updateSettings(privateSession.id, { provider: 'product-mcp-test', permissionMode: 'full-access', toolMode: 'direct' });
   }
   const invokePrivate = async (sessionId: string, inputId: string) => {
     results.length = 0;
@@ -172,7 +172,7 @@ async function echoInMode(
     await runtime!.mcp.reloadServers();
   }
   const sessionId = options.sessionId ?? (await runtime!.sessions.create({ projectPath: homeDir })).id;
-  await runtime!.sessions.updateSettings(sessionId, { provider: 'product-mcp-test', permissionMode: mode });
+  await runtime!.sessions.updateSettings(sessionId, { provider: 'product-mcp-test', permissionMode: mode, toolMode: 'direct' });
   const views: ClientSessionView[] = [];
   const observation = await runtime!.sessions.observeView(sessionId, (view) => views.push(view));
   let prompted = false;

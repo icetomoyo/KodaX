@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { migrateLegacyWorkMode, resolveToolMode, resolveWorkMode } from './index.js';
 import type { KodaXContextOptions, KodaXToolMode } from './types.js';
 
-const toolModes = ['direct', 'code_mode', 'code_mode_only'] as const;
+const toolModes = ['direct', 'script'] as const;
 
 it.each(['agent', 'coding'] as const)('resolves %s without changing Coder defaults or specialist children', workMode => {
   expect(resolveWorkMode({})).toBe('coding');
@@ -22,7 +22,7 @@ it.each(['agent', 'coding'] as const)('resolves %s without changing Coder defaul
 });
 
 it.each(toolModes)('resolves %s on either work surface and withdraws it from a surface that owns its tools', toolMode => {
-  expect(resolveToolMode({})).toBe('direct');
+  expect(resolveToolMode({})).toBe('script');
   for (const workMode of ['agent', 'coding'] as const) {
     expect(resolveToolMode({ workMode, toolMode })).toBe(toolMode);
     // The orthogonal pair: selecting a tool mode never moves the work surface.
@@ -44,28 +44,32 @@ it.each(toolModes)('resolves %s on either work surface and withdraws it from a s
   expect(resolveToolMode({ toolMode, context: { currentAgentId: '/root/expert' } })).toBe('direct');
 });
 
-it('refuses the retired script work mode and unknown tool modes instead of guessing one', () => {
+it('refuses the retired script work mode and retired/unknown tool modes instead of guessing one', () => {
   expect(() => resolveWorkMode({ workMode: 'script' as 'coding' })).toThrow('Supported modes: agent, coding.');
   expect(() => resolveToolMode({ workMode: 'script' as 'coding' })).toThrow('Supported modes: agent, coding.');
-  expect(() => resolveToolMode({ toolMode: 'script' as KodaXToolMode }))
-    .toThrow('Supported modes: direct, code_mode, code_mode_only.');
+  expect(() => resolveToolMode({ toolMode: 'code_mode' as KodaXToolMode }))
+    .toThrow('Supported modes: direct, script.');
+  expect(() => resolveToolMode({ toolMode: 'code_mode_only' as KodaXToolMode }))
+    .toThrow('Supported modes: direct, script.');
 });
 
 it('rejects unknown composition policies instead of silently retaining Coding', () => {
   expect(() => resolveWorkMode({ workMode: 'agent', context: {
     workModePolicy: 'replace' as 'intersect',
   } })).toThrow('Unsupported work mode policy');
-  expect(() => resolveToolMode({ toolMode: 'code_mode', context: {
+  expect(() => resolveToolMode({ toolMode: 'script', context: {
     workModePolicy: 'replace' as 'intersect',
   } })).toThrow('Unsupported work mode policy');
 });
 
-it('reads a stored script work mode as the coding surface with the script-only tool surface', () => {
-  expect(migrateLegacyWorkMode('script')).toEqual({ workMode: 'coding', toolMode: 'code_mode_only' });
-  expect(migrateLegacyWorkMode('script', 'direct')).toEqual({ workMode: 'coding', toolMode: 'code_mode_only' });
+it('migrates retired work/tool mode names to the orthogonal direct/script pair', () => {
+  expect(migrateLegacyWorkMode('script')).toEqual({ workMode: 'coding', toolMode: 'script' });
+  expect(migrateLegacyWorkMode('script', 'direct')).toEqual({ workMode: 'coding', toolMode: 'script' });
   expect(migrateLegacyWorkMode('agent')).toEqual({ workMode: 'agent' });
-  expect(migrateLegacyWorkMode('coding', 'code_mode')).toEqual({ workMode: 'coding', toolMode: 'code_mode' });
-  expect(migrateLegacyWorkMode(undefined, 'code_mode_only')).toEqual({ toolMode: 'code_mode_only' });
+  expect(migrateLegacyWorkMode('coding', 'code_mode')).toEqual({ workMode: 'coding', toolMode: 'script' });
+  expect(migrateLegacyWorkMode(undefined, 'code_mode_only')).toEqual({ toolMode: 'script' });
+  expect(migrateLegacyWorkMode(undefined, 'script')).toEqual({ toolMode: 'script' });
+  expect(migrateLegacyWorkMode(undefined, 'direct')).toEqual({ toolMode: 'direct' });
   expect(migrateLegacyWorkMode(undefined, undefined)).toEqual({});
   expect(migrateLegacyWorkMode('nonsense', 'nonsense')).toEqual({});
 });
@@ -75,13 +79,11 @@ it('names a script executor that cannot run so the Host can answer unavailable',
     runScriptCell: async () => ({ status: 'failed', error: 'script-worker.cjs is missing' }),
   }));
   const { assertWorkModeAvailable } = await import('./work-mode.js');
-  for (const toolMode of ['code_mode', 'code_mode_only'] as const) {
-    await expect(assertWorkModeAvailable({ toolMode })).rejects.toMatchObject({
-      code: 'script_executor_unavailable', message: expect.stringContaining('script-worker.cjs is missing'),
-    });
-  }
+  await expect(assertWorkModeAvailable({ toolMode: 'script' })).rejects.toMatchObject({
+    code: 'script_executor_unavailable', message: expect.stringContaining('script-worker.cjs is missing'),
+  });
   // Direct calls never reach the executor, so an unavailable Worker does not block them.
-  await expect(assertWorkModeAvailable({ workMode: 'agent' })).resolves.toBeUndefined();
+  await expect(assertWorkModeAvailable({ workMode: 'agent', toolMode: 'direct' })).resolves.toBeUndefined();
   vi.doUnmock('./agent-runtime/script/cell.js');
 });
 
@@ -113,15 +115,13 @@ it('re-probes until the executor works, then stops paying for the proof', async 
   broken = false;
   await expect(assertScriptExecutorAvailable()).resolves.toBeUndefined();
   await expect(assertScriptExecutorAvailable()).resolves.toBeUndefined();
-  await expect(assertWorkModeAvailable({ toolMode: 'code_mode_only' })).resolves.toBeUndefined();
+  await expect(assertWorkModeAvailable({ toolMode: 'script' })).resolves.toBeUndefined();
   expect(probes).toBe(3);
   vi.doUnmock('./agent-runtime/script/cell.js');
 });
 
-it('keeps the leaf Agent entry on direct calls whichever script tool mode was requested', async () => {
+it('keeps the leaf Agent entry on direct calls when script tool mode is explicitly requested', async () => {
   const { runLeafAgent } = await import('./agent.js');
-  for (const toolMode of ['code_mode', 'code_mode_only'] as const) {
-    await expect(runLeafAgent({ provider: 'fixture', toolMode }, 'work'))
-      .rejects.toThrow('Script requires the managed Run entry');
-  }
+  await expect(runLeafAgent({ provider: 'fixture', toolMode: 'script' }, 'work'))
+    .rejects.toThrow('Script requires the managed Run entry');
 });

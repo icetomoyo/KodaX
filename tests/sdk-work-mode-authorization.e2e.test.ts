@@ -86,8 +86,8 @@ async function fixture(options: { holdFirst?: boolean; defaultSkill?: boolean; s
 
 // FEATURE_330: the retired script mode is the coding surface with its script-only tool mode.
 it.each([
-  { label: 'coding', patch: { workMode: 'coding' as const } },
-  { label: 'the coding surface with its script tool mode', patch: { workMode: 'coding' as const, toolMode: 'code_mode_only' as const } },
+  { label: 'coding', patch: { workMode: 'coding' as const, toolMode: 'direct' as const } },
+  { label: 'the coding surface with its script tool mode', patch: { workMode: 'coding' as const, toolMode: 'script' as const } },
 ])('rejects a trusted Agent requirement in $label before model requests or Skill hooks, then admits Agent', async ({ patch }) => {
   const state = await fixture();
   try {

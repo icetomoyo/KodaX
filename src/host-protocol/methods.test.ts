@@ -104,14 +104,16 @@ describe('host method definitions', () => {
     });
 
     it('takes the tool mode beside it, and clears it back to the default', () => {
-      for (const toolMode of ['direct', 'code_mode', 'code_mode_only', null]) expect(patch({ toolMode }).success).toBe(true);
-      expect(patch({ toolMode: 'script' }).success).toBe(false);
+      for (const toolMode of ['direct', 'script', null]) expect(patch({ toolMode }).success).toBe(true);
+      expect(patch({ toolMode: 'code_mode' }).success).toBe(false);
+      expect(patch({ toolMode: 'code_mode_only' }).success).toBe(false);
     });
 
     it('answers with the pair, and never with the retired mode', () => {
-      const answered = read.safeParse({ settings: { workMode: 'coding', toolMode: 'code_mode_only' }, revision: '2', workModeLocked: true });
-      expect(answered.success && answered.data).toMatchObject({ settings: { workMode: 'coding', toolMode: 'code_mode_only' } });
+      const answered = read.safeParse({ settings: { workMode: 'coding', toolMode: 'script' }, revision: '2', workModeLocked: true });
+      expect(answered.success && answered.data).toMatchObject({ settings: { workMode: 'coding', toolMode: 'script' } });
       expect(read.safeParse({ settings: { workMode: 'script' }, revision: '2', workModeLocked: true }).success).toBe(false);
+      expect(read.safeParse({ settings: { toolMode: 'code_mode_only' }, revision: '2', workModeLocked: true }).success).toBe(false);
     });
   });
 

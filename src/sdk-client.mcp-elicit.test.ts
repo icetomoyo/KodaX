@@ -127,7 +127,7 @@ it('attributes a shared MCP server elicitation to its executing Session', async 
     const { session: active } = await first.call('session.create', { requestId: createRequestId(), projectRoot: root });
     await first.call('session.settings.update', {
       requestId: createRequestId(), sessionId: active.id,
-      patch: { provider: 'product-mcp-elicit-test', permissionMode: 'full-access' },
+      patch: { provider: 'product-mcp-elicit-test', permissionMode: 'full-access', toolMode: 'direct' },
     });
     const { session: idle } = await first.call('session.create', { requestId: createRequestId(), projectRoot: root });
     const activeViews: View[] = [];
@@ -197,7 +197,7 @@ it.each(['confirm', 'url'] as const)('maps an initial UI failure through the rea
   try {
     const session = await runtime.sessions.create({ projectPath: homeDir });
     await runtime.sessions.updateSettings(session.id, {
-      provider: 'product-mcp-elicit-test', permissionMode: 'full-access',
+      provider: 'product-mcp-elicit-test', permissionMode: 'full-access', toolMode: 'direct',
     });
     for (const outcome of ['error', 'decline'] as const) {
       const askUser = vi.fn(async () => {
