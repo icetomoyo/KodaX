@@ -212,7 +212,8 @@ const PROBES: Record<Surface, { task: string; native: [string, Record<string, un
   host: { task: TASKS.N2, cell: HOST_PROBE_CELL, native: [['crm_list_contacts', {}], ['support_open_tickets', {}], ['support_ticket_detail', { ticket_id: 'tk-5103' }]] },
   // bash must reach the loopback origin through the driver's server, and the research query must route to the changelog.
   hostShell: { task: TASKS.R1, cell: HOST_PROBE_CELL, native: [['crm_list_contacts', {}], ['web_search', { query: 'quillstack changelog 2026' }],
-    ['bash', { command: `curl -s "${N3B_URL}" | head -c 120; echo; curl -s "${LOOPBACK_ORIGIN}/docs/changelog/2026-05" | grep -c "Tags:"` }]] },
+    // Separate commands: on Windows the bash tool's shell does not split on `;`.
+    ['bash', { command: `curl -s "${N3B_URL}" | head -c 120` }], ['bash', { command: `curl -s "${LOOPBACK_ORIGIN}/docs/changelog/2026-05" | grep -c "Tags:"` }]] },
 };
 
 /**
