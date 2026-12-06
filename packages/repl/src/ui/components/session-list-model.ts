@@ -12,7 +12,7 @@ import type {
   ClientSession,
 } from "@kodax-ai/coding/client-contract";
 import type { ClientHostDocument } from "../client-plane.js";
-import { tildePath, truncateTopBarTitle } from "../view-models/shell-chrome.js";
+import { tildePath, truncateTopBarTitle, type HintKey } from "../view-models/shell-chrome.js";
 import { toPlainTextLine } from "../utils/strip-ansi.js";
 
 export type SessionListGroup = "needs_you" | "running" | "idle";
@@ -355,4 +355,24 @@ export function countOtherPendingSessions(
  */
 export function canQuickReplyTo(item: SessionListItem | undefined): boolean {
   return Boolean(item && !item.isCurrent && item.interactionPreview?.acceptsTextReply);
+}
+
+/** The hint line's keys for the session list and its selected row. */
+export function sessionListHints(options: {
+  selected: SessionListItem | undefined;
+  replyMode: boolean;
+  showAllProjects: boolean;
+  currentSessionTitle?: string;
+}): HintKey[] {
+  if (options.replyMode) return [{ key: "Enter", label: "send" }, { key: "Esc", label: "cancel reply" }];
+  const actions = options.selected?.interactionPreview?.actions.length ?? 0;
+  return [
+    { key: "↑↓", label: "preview" },
+    { key: "Enter", label: "open" },
+    ...(actions > 0 ? [{ key: `1-${actions}`, label: "approve" }] : []),
+    ...(canQuickReplyTo(options.selected) ? [{ key: "r", label: "reply" }] : []),
+    { key: "a", label: options.showAllProjects ? "this project" : "all projects" },
+    { key: "n", label: "new" },
+    { key: "Esc", label: options.currentSessionTitle ? `back to ${options.currentSessionTitle}` : "back" },
+  ];
 }

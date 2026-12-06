@@ -14,6 +14,8 @@ import {
   type AskUserSelectionAnswer,
 } from "@kodax-ai/agent";
 import { t } from "../../common/i18n.js";
+import type { HintKey } from "../view-models/shell-chrome.js";
+import { EMPTY_LINE_FIELD, editLineField, lineFieldFrom, type LineField } from "../utils/line-field.js";
 import type { ConfirmResult } from "../../permission/types.js";
 import {
   RUNTIME_PERMISSION_PENDING_NOTICE,
@@ -83,7 +85,7 @@ export interface InteractionCardState {
   readonly activeTab: number;
   readonly tabs: readonly InteractionCardTabState[];
   readonly editingCustom: boolean;
-  readonly customBuffer: string;
+  readonly customField: LineField;
   readonly error?: string;
 }
 
@@ -318,7 +320,7 @@ export function createInteractionCardState(model: InteractionCardModel): Interac
     activeTab: 0,
     tabs,
     editingCustom: false,
-    customBuffer: "",
+    customField: EMPTY_LINE_FIELD,
   };
 }
 
@@ -346,7 +348,7 @@ function completeCurrentTabAnswer(
   extraTabPatch: Partial<InteractionCardTabState> = {},
 ): InteractionCardReduction {
   const nextState = updateTab(
-    { ...state, editingCustom: false, customBuffer: "", error: undefined },
+    { ...state, editingCustom: false, customField: EMPTY_LINE_FIELD, error: undefined },
     state.activeTab,
     { ...extraTabPatch, answer },
   );
@@ -438,7 +440,7 @@ function startCustomEditing(
   const initialBuffer = tab.customText || option.customInput?.defaultValue || "";
   return {
     state: updateTab(
-      { ...state, editingCustom: true, customBuffer: initialBuffer, error: undefined },
+      { ...state, editingCustom: true, customField: lineFieldFrom(initialBuffer), error: undefined },
       state.activeTab,
       { focusedIndex: optionIndex },
     ),
@@ -466,7 +468,7 @@ export function reduceInteractionCardKey(
       };
     }
     if (key.name === "return") {
-      const trimmed = state.customBuffer.trim();
+      const trimmed = state.customField.text.trim();
       const optional = focusedOpt?.customInput?.optional === true;
       const fallback = focusedOpt?.customInput?.defaultValue?.trim();
       const resolvedText = trimmed || fallback || "";
@@ -485,7 +487,7 @@ export function reduceInteractionCardKey(
           : [...tabState.selectedIndices, idx];
         return {
           state: updateTab(
-            { ...state, editingCustom: false, customBuffer: "", error: undefined },
+            { ...state, editingCustom: false, customField: EMPTY_LINE_FIELD, error: undefined },
             state.activeTab,
             { customText: resolvedText, selectedIndices: selected },
           ),
@@ -500,17 +502,10 @@ export function reduceInteractionCardKey(
         { customText: resolvedText },
       );
     }
-    if (key.name === "backspace" || key.name === "delete") {
-      const chars = Array.from(state.customBuffer);
-      chars.pop();
+    const edited = editLineField(state.customField, key);
+    if (edited) {
       return {
-        state: { ...state, customBuffer: chars.join(""), error: undefined },
-        consumed: true,
-      };
-    }
-    if ((key.insertable || key.isPasted === true) && !key.ctrl && !key.meta && key.sequence) {
-      return {
-        state: { ...state, customBuffer: state.customBuffer + key.sequence, error: undefined },
+        state: { ...state, customField: edited, error: undefined },
         consumed: true,
       };
     }
@@ -600,25 +595,7 @@ export function reduceInteractionCardKey(
   // 8. Number keys 1-9 direct select (or toggle in multiSelect)
   if (/^[1-9]$/.test(key.sequence) && !key.ctrl && !key.meta) {
     const matchIdx = question.options.findIndex((opt) => opt.keyLabel === key.sequence);
-    if (matchIdx >= 0) {
-      const opt = question.options[matchIdx]!;
-      if (opt.customInput) {
-        return startCustomEditing(state, matchIdx, opt);
-      }
-      if (question.multiSelect) {
-        const selected = tabState.selectedIndices.includes(matchIdx)
-          ? tabState.selectedIndices.filter((i) => i !== matchIdx)
-          : [...tabState.selectedIndices, matchIdx];
-        return {
-          state: updateTab({ ...state, error: undefined }, state.activeTab, {
-            focusedIndex: matchIdx,
-            selectedIndices: selected,
-          }),
-          consumed: true,
-        };
-      }
-      return completeCurrentTabAnswer(model, state, opt.value, { focusedIndex: matchIdx });
-    }
+    if (matchIdx >= 0) return reduceInteractionCardPick(model, state, matchIdx);
   }
 
   // 9. Space toggles selection in multiSelect
@@ -671,7 +648,62 @@ export function reduceInteractionCardKey(
   return { state, consumed: false };
 }
 
+/**
+ * Picks one option of the active question: a number key and a click on the
+ * option both land here. Single-select answers, multi-select toggles, a custom
+ * option opens its text field.
+ */
+export function reduceInteractionCardPick(
+  model: InteractionCardModel,
+  state: InteractionCardState,
+  optionIndex: number,
+): InteractionCardReduction {
+  const question = model.questions[state.activeTab];
+  const tabState = state.tabs[state.activeTab];
+  const opt = question?.options[optionIndex];
+  if (!question || !tabState || !opt || state.editingCustom) return { state, consumed: false };
+  if (opt.customInput) {
+    return startCustomEditing(state, optionIndex, opt);
+  }
+  if (question.multiSelect) {
+    const selected = tabState.selectedIndices.includes(optionIndex)
+      ? tabState.selectedIndices.filter((i) => i !== optionIndex)
+      : [...tabState.selectedIndices, optionIndex];
+    return {
+      state: updateTab({ ...state, error: undefined }, state.activeTab, {
+        focusedIndex: optionIndex,
+        selectedIndices: selected,
+      }),
+      consumed: true,
+    };
+  }
+  return completeCurrentTabAnswer(model, state, opt.value, { focusedIndex: optionIndex });
+}
+
 /** Human-readable answer label for the Submit review tab. */
+/** The hint line's keys for the card as it stands: the keys `reduceInteractionCardKey` takes there. */
+export function interactionCardHints(model: InteractionCardModel, state: InteractionCardState): HintKey[] {
+  if (state.editingCustom) return [{ key: "Enter", label: "confirm" }, { key: "Esc", label: "back" }];
+  if (model.showSubmitTab && state.activeTab === model.questions.length) {
+    return [{ key: "Enter", label: "submit" }, { key: "←→", label: "review" }, { key: "Esc", label: "cancel" }];
+  }
+  const options = model.questions[state.activeTab]?.options ?? [];
+  const numbered = options.filter((opt) => /^[1-9]$/.test(opt.keyLabel ?? "")).length;
+  const pick: HintKey[] = numbered > 1 ? [{ key: `1–${numbered}`, label: "pick" }] : numbered === 1 ? [{ key: "1", label: "pick" }] : [];
+  const select: HintKey = { key: "↑↓", label: "select" };
+  const cancel: HintKey = { key: "Esc", label: "cancel" };
+  if (model.mode === "confirm") {
+    const allow: HintKey[] = options.some((opt) => opt.shortcut === "y") ? [{ key: "y", label: "allow" }] : [];
+    return [select, { key: "Enter", label: "confirm" }, ...pick, ...allow, { key: "n", label: "deny" }, cancel];
+  }
+  const switchTabs: HintKey[] = model.showSubmitTab ? [{ key: "←→", label: "switch" }] : [];
+  const custom: HintKey[] = options.some((opt) => opt.customInput) ? [{ key: "z", label: "custom" }] : [];
+  if (model.questions[state.activeTab]?.multiSelect) {
+    return [select, { key: "Space", label: "toggle" }, ...switchTabs, ...custom, { key: "Enter", label: "confirm" }, cancel];
+  }
+  return [select, { key: "Enter", label: "select" }, ...pick, ...switchTabs, ...custom, cancel];
+}
+
 export function formatSubmittedAnswer(
   question: InteractionCardQuestion,
   answer: AskUserAnswer | undefined,
@@ -696,15 +728,14 @@ export function measureInteractionCardRows(
   const borderRows = 2;
   const tabRows = model.showSubmitTab ? 2 : 0; // tab bar + marginBottom
   const errorRows = state.error ? 2 : 0; // marginTop + error line
-  const footerRows = 2; // marginTop + footer line
 
   if (model.showSubmitTab && state.activeTab === model.questions.length) {
     // title (1) + marginTop (1) + questions list + marginTop (1) + submit row (1)
-    return borderRows + tabRows + 1 + 1 + model.questions.length + 2 + errorRows + footerRows;
+    return borderRows + tabRows + 1 + 1 + model.questions.length + 2 + errorRows;
   }
 
   const question = model.questions[state.activeTab];
-  if (!question) return borderRows + footerRows;
+  if (!question) return borderRows;
 
   const promptRows = Math.max(1, question.prompt.split(/\r?\n/).length);
   const detailRows = question.detailLines?.length ?? 0;
@@ -712,12 +743,12 @@ export function measureInteractionCardRows(
   const planRows = planLines === 0
     ? 0
     : planLines > 15
-      ? 1 + 15 + 3 // marginTop + viewport + above/below/scroll hint
+      ? 1 + 15 + 2 // marginTop + viewport + above/below
       : 1 + planLines;
   const shownOptions = Math.min(visibleOptions, question.options.length);
   const overflowRows = question.options.length > shownOptions ? 2 : 0;
   const customEditRows = state.editingCustom ? 1 : 0;
 
-  return borderRows + tabRows + promptRows + detailRows + planRows + 1 + shownOptions + overflowRows + customEditRows + errorRows + footerRows;
+  return borderRows + tabRows + promptRows + detailRows + planRows + 1 + shownOptions + overflowRows + customEditRows + errorRows;
 }
 

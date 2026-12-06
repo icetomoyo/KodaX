@@ -7,9 +7,7 @@ import { getTranscriptTextMetrics } from "./transcript-text-metrics.js";
 
 /** A theme color by role; the renderer maps it to `theme.colors`. */
 export type TranscriptColorToken =
-  | "primary"
-  | "secondary"
-  | "accent"
+  | "focus"
   | "text"
   | "hi"
   | "dim"
@@ -17,9 +15,7 @@ export type TranscriptColorToken =
   | "thinking"
   | "success"
   | "warning"
-  | "error"
-  | "info"
-  | "hint";
+  | "error";
 
 export interface TranscriptSpanStyle {
   readonly color?: TranscriptColorToken;
@@ -47,6 +43,11 @@ export function joinSpans(spans: readonly TranscriptSpan[]): string {
 
 function piece(span: TranscriptSpan, text: string): TranscriptSpan {
   return span.style ? { text, style: span.style } : { text };
+}
+
+/** The link of the span at a UTF-16 index of the joined text, such as a file path a click opens. */
+export function spanLinkAt(spans: readonly TranscriptSpan[] | undefined, index: number): string | undefined {
+  return spans ? sliceSpans(spans, index, index + 1)[0]?.style?.link : undefined;
 }
 
 /** The spans covering `[start, end)` of the joined text, in UTF-16 units. */

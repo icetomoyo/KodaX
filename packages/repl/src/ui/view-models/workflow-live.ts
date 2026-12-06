@@ -1,5 +1,6 @@
 import type { WorkflowProcessSnapshot } from "@kodax-ai/agent";
 import stringWidth from "string-width";
+import { ACTIVITY_LABEL_WIDTH, PLAN_VISIBLE_ROWS } from "../themes/layout.js";
 
 export type WorkflowLiveStatus = "running" | "completed" | "failed" | "stopped";
 export type WorkflowLiveLocale = "en" | "zh";
@@ -55,11 +56,9 @@ export interface WorkflowLiveViewModel {
   readonly rows: readonly WorkflowLiveRow[];
 }
 
-export const WORKFLOW_LIVE_LABEL_WIDTH = 9;
-
 export function padWorkflowLiveSymbol(
   symbol: string,
-  width: number = WORKFLOW_LIVE_LABEL_WIDTH,
+  width: number = ACTIVITY_LABEL_WIDTH,
 ): string {
   const visibleWidth = stringWidth(symbol);
   if (visibleWidth >= width) {
@@ -130,8 +129,6 @@ export function formatWorkflowLiveViewModelForTranscript(
 
   return viewModel.rows.map((row) => `${padWorkflowLiveSymbol(row.symbol)}${row.text}`);
 }
-
-const MAX_VISIBLE_ROWS = 6;
 
 const labels = {
   en: {
@@ -380,7 +377,7 @@ export function buildWorkflowLiveViewModel(
     isActive: false,
   });
 
-  const visibleRows = rows.slice(0, MAX_VISIBLE_ROWS);
+  const visibleRows = rows.slice(0, PLAN_VISIBLE_ROWS);
 
   return {
     shouldRender: true,

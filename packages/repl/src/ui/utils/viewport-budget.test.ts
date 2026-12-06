@@ -2,10 +2,19 @@ import { describe, expect, it } from "vitest";
 import {
   calculateInputPromptRows,
   calculateViewportBudget,
+  completionListRows,
 } from "./viewport-budget.js";
 import { formatPendingInputsBudgetText } from "./pending-inputs.js";
 
 describe("viewport-budget", () => {
+  it("gives the completion list at most a third of the terminal", () => {
+    expect(completionListRows(40)).toBe(7);
+    expect(completionListRows(24)).toBe(7);
+    expect(completionListRows(14)).toBe(3);
+    expect(completionListRows(6)).toBe(2);
+  });
+
+
   it("grows the input area for wrapped multiline input", () => {
     const singleLine = calculateInputPromptRows("hello", 80);
     const multiLine = calculateInputPromptRows("hello\nworld\nthis is a longer line that wraps across the viewport", 30);
@@ -13,24 +22,20 @@ describe("viewport-budget", () => {
     expect(multiLine).toBeGreaterThan(singleLine);
   });
 
-  it("accounts for suggestions, help, status, and confirm dialog", () => {
+  it("accounts for suggestions, status, and confirm dialog", () => {
     const budget = calculateViewportBudget({
       terminalRows: 24,
       terminalWidth: 80,
       inputText: "hello world",
       footerHeaderText: "native_vt | verbose | fullscreen",
       suggestionsReserved: true,
-      showHelp: true,
-      statusNoticeSummary: "Search: planner",
       statusRows: 2,
       confirmPrompt: "Apply changes?",
       confirmInstruction: "Press (y) yes, (n) no",
     });
 
     expect(budget.headerRows).toBeGreaterThanOrEqual(1);
-    expect(budget.suggestionsRows).toBe(8);
-    expect(budget.helpRows).toBeGreaterThanOrEqual(2);
-    expect(budget.statusNoticeRows).toBeGreaterThanOrEqual(1);
+    expect(budget.suggestionsRows).toBe(completionListRows(24) + 1);
     expect(budget.statusRows).toBeGreaterThanOrEqual(1);
     expect(budget.confirmRows).toBeGreaterThanOrEqual(5);
     expect(budget.footerRows).toBeGreaterThan(0);
@@ -45,7 +50,6 @@ describe("viewport-budget", () => {
       inputText: "",
       pendingInputSummary: "Queued 2 follow-ups. Latest: check tests too (Esc removes latest)",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
     });
 
@@ -65,7 +69,6 @@ describe("viewport-budget", () => {
       inputText: "",
       pendingInputSummary: formatPendingInputsBudgetText(["alpha"]),
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
     });
     const threeItems = calculateViewportBudget({
@@ -74,7 +77,6 @@ describe("viewport-budget", () => {
       inputText: "",
       pendingInputSummary: formatPendingInputsBudgetText(["alpha", "beta", "gamma"]),
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
     });
 
@@ -83,13 +85,12 @@ describe("viewport-budget", () => {
     expect(threeItems.messageRows).toBeLessThan(oneItem.messageRows);
   });
 
-  it("reserves footer space for header and status notice surfaces", () => {
+  it("reserves footer space for the header line", () => {
     const withoutSurfaces = calculateViewportBudget({
       terminalRows: 24,
       terminalWidth: 48,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
     });
     const withSurfaces = calculateViewportBudget({
@@ -97,14 +98,11 @@ describe("viewport-budget", () => {
       terminalWidth: 48,
       inputText: "",
       footerHeaderText: "native_vt | compact | fullscreen",
-      statusNoticeSummary: "Search: planner",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
     });
 
     expect(withSurfaces.headerRows).toBeGreaterThan(0);
-    expect(withSurfaces.statusNoticeRows).toBeGreaterThan(0);
     expect(withSurfaces.footerRows).toBeGreaterThan(withoutSurfaces.footerRows);
     expect(withSurfaces.messageRows).toBeLessThan(withoutSurfaces.messageRows);
   });
@@ -115,7 +113,6 @@ describe("viewport-budget", () => {
       terminalWidth: 48,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
     });
     const withActivity = calculateViewportBudget({
@@ -124,7 +121,6 @@ describe("viewport-budget", () => {
       inputText: "",
       activitySummary: "Thinking (128 chars)",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
     });
 
@@ -139,7 +135,6 @@ describe("viewport-budget", () => {
       terminalWidth: 50,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
       uiRequest: {
         kind: "select",
@@ -157,29 +152,12 @@ describe("viewport-budget", () => {
     expect(budget.messageRows).toBeGreaterThan(0);
   });
 
-  it("can drop reserved suggestion space while still accounting for the transcript hint", () => {
-    const budget = calculateViewportBudget({
-      terminalRows: 24,
-      terminalWidth: 80,
-      inputText: "",
-      suggestionsReserved: false,
-      showHelp: false,
-      statusRows: 1,
-      reviewHint: "Transcript Mode | PgUp/PgDn/j/k scroll | q/Esc/Ctrl+O back to live",
-    });
-
-    expect(budget.suggestionsRows).toBe(0);
-    expect(budget.reviewHintRows).toBeGreaterThan(0);
-    expect(budget.messageRows).toBeGreaterThan(0);
-  });
-
   it("accounts for the AMA work strip without collapsing message rows", () => {
     const withoutStrip = calculateViewportBudget({
       terminalRows: 24,
       terminalWidth: 80,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
     });
     const withStrip = calculateViewportBudget({
@@ -188,7 +166,6 @@ describe("viewport-budget", () => {
       inputText: "",
       workStripText: "Validating 3 findings",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
     });
 
@@ -206,20 +183,13 @@ describe("viewport-budget", () => {
       suggestionsReserved: true,
       suggestionsMode: "overlay",
       dialogMode: "overlay",
-      showHelp: false,
       statusRows: 1,
       confirmPrompt: "Apply changes?",
       confirmInstruction: "Press y to confirm",
-      historySearch: {
-        query: "planner",
-        selectedExcerpt: "Planner is active in this transcript entry",
-        matchCount: 3,
-      },
     });
 
     expect(budget.overlayRows).toBeGreaterThan(0);
     expect(budget.footerRows).toBe(budget.inputRows);
-    expect(budget.historySearchRows).toBeGreaterThan(0);
     expect(budget.slots.find((slot) => slot.name === "overlay")?.rows).toBe(budget.overlayRows);
     expect(budget.reservedBottomRows).toBe(
       budget.footerRows + budget.workStripRows + budget.statusRows,
@@ -232,7 +202,6 @@ describe("viewport-budget", () => {
       terminalWidth: 80,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
     });
     const windowedBudget = calculateViewportBudget({
@@ -241,7 +210,6 @@ describe("viewport-budget", () => {
       windowedTranscript: true,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
     });
 
@@ -251,16 +219,15 @@ describe("viewport-budget", () => {
   // FEATURE_114 v0.7.36 Slice 4 (UX bugfix v0.7.38) — pin the
   // composer + status-bar visibility regression that v0.7.38 user
   // testing surfaced. Prior to this fix the viewport budget did not
-  // reserve rows for the TodoListSurface or the always-visible
+  // reserve rows for the todo rows or the always-visible
   // activityBar slot, so the moment a plan list rendered the input
   // bar + status bar disappeared off-screen.
-  it("reserves rows for TodoListSurface so composer + status-bar stay visible", () => {
+  it("reserves rows for the todo summary so composer + status-bar stay visible", () => {
     const withoutPlan = calculateViewportBudget({
       terminalRows: 24,
       terminalWidth: 80,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
     });
     const withPlanList = calculateViewportBudget({
@@ -268,7 +235,6 @@ describe("viewport-budget", () => {
       terminalWidth: 80,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
       // 5 rows = Scout header + 4 items, the exact case the user hit.
       todoSurfaceRows: 5,
@@ -287,7 +253,7 @@ describe("viewport-budget", () => {
   });
 
   it("reserves the running command's output under the activity line", () => {
-    const base = { terminalRows: 24, terminalWidth: 80, inputText: "", suggestionsReserved: false, showHelp: false, statusRows: 1, activityBarVisible: true };
+    const base = { terminalRows: 24, terminalWidth: 80, inputText: "", suggestionsReserved: false, statusRows: 1, activityBarVisible: true };
     const withOutput = calculateViewportBudget({ ...base, activityOutputLines: 3 });
     // The `…` mark plus three lines.
     expect(withOutput.activityRows).toBe(5);
@@ -300,7 +266,6 @@ describe("viewport-budget", () => {
       terminalWidth: 80,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
     });
     const withWorkflow = calculateViewportBudget({
@@ -308,7 +273,6 @@ describe("viewport-budget", () => {
       terminalWidth: 80,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
       workflowSurfaceRows: 6,
       activityBarVisible: true,
@@ -332,7 +296,6 @@ describe("viewport-budget", () => {
       terminalWidth: 80,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
       activitySummary: undefined,
       activityBarVisible: true,
@@ -348,7 +311,6 @@ describe("viewport-budget", () => {
       terminalWidth: 121,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
       activitySummary:
         "Workflow feature-217-workflow-footer-layout-regression-audit - collecting-renderer-budget-and-completion-state-evidence",
@@ -366,7 +328,6 @@ describe("viewport-budget", () => {
       terminalWidth: 80,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
       todoSurfaceRows: 3,
       activityBarVisible: false,
@@ -376,7 +337,6 @@ describe("viewport-budget", () => {
       terminalWidth: 80,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
       todoSurfaceRows: 3,
       childActivitySurfaceRows: 2,
@@ -394,7 +354,6 @@ describe("viewport-budget", () => {
       terminalWidth: 80,
       inputText: "",
       suggestionsReserved: false,
-      showHelp: false,
       statusRows: 1,
       todoSurfaceRows: 0,
       activityBarVisible: false,
@@ -409,7 +368,6 @@ describe("viewport-budget", () => {
       terminalWidth: 120,
       inputText: "",
       suggestionsReserved: true,
-      showHelp: false,
       statusRows: 1,
     });
     const withCard = calculateViewportBudget({
@@ -417,7 +375,6 @@ describe("viewport-budget", () => {
       terminalWidth: 120,
       inputText: "",
       suggestionsReserved: true,
-      showHelp: false,
       statusRows: 1,
       interactionCardRows: 11,
     });
@@ -426,5 +383,12 @@ describe("viewport-budget", () => {
     expect(withCard.footerRows).toBe(11);
     expect(withCard.messageRows).toBe(36 - 11 - 1);
     expect(withCard.messageRows).toBeGreaterThan(idle.messageRows - 11);
+  });
+
+  it("reserves composerRows in place of the input box, down to none", () => {
+    const base = { terminalRows: 30, terminalWidth: 100, inputText: "", suggestionsReserved: false, statusRows: 1 };
+    expect(calculateViewportBudget({ ...base, composerRows: 0 }).inputRows).toBe(0);
+    expect(calculateViewportBudget({ ...base, composerRows: 2 }).inputRows).toBe(2);
+    expect(calculateViewportBudget({ ...base, composerRows: 0 }).messageRows).toBe(29);
   });
 });

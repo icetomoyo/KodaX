@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { render } from "ink-testing-library";
 import { ActorConversationOverlay, buildActorConversationLines } from "./ActorConversationOverlay.js";
 import type { ClientActorView } from "../client-plane.js";
+import { KeypressProvider } from "../contexts/KeypressContext.js";
 
 const SAMPLE_VIEW: ClientActorView = {
   actor: {
@@ -39,37 +40,25 @@ describe("ActorConversationOverlay", () => {
       .toEqual(["done", "next"]);
   });
 
-  it("renders header, path, conversation items, and footer controls", () => {
+  // Its keys are on the hint line, which reads the live key layers.
+  it("renders header, path and conversation items", () => {
     const { lastFrame } = render(
-      <ActorConversationOverlay
-        actorPath="/root/explorer-1"
-        taskName="explorer"
-        view={SAMPLE_VIEW}
-        scrollOffset={0}
-        width={90}
-        height={20}
-      />,
+      <KeypressProvider>
+        <ActorConversationOverlay
+          actorPath="/root/explorer-1"
+          taskName="explorer"
+          view={SAMPLE_VIEW}
+          scrollOffset={0}
+          width={90}
+          height={20}
+        />
+      </KeypressProvider>,
     );
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("Subagent");
-    expect(frame).toContain("explorer");
+    expect(frame).toMatch(/◆ Subagent · explorer/);
+    expect(frame).not.toMatch(/[╭╮╰╯]/);
     expect(frame).toContain("/root/explorer-1");
     expect(frame).toContain("Find A* pathfinding helpers");
     expect(frame).toContain("Found 2 grid A* implementations.");
-    expect(frame).toContain("Esc:back");
-  });
-
-  it("shows stop hint only while running", () => {
-    const { lastFrame } = render(
-      <ActorConversationOverlay
-        actorPath="/root/explorer-1"
-        taskName="explorer"
-        view={{ ...SAMPLE_VIEW, status: "running", activeTurnId: "t1" }}
-        scrollOffset={0}
-        width={90}
-        height={20}
-      />,
-    );
-    expect(lastFrame() ?? "").toContain("x:stop");
   });
 });

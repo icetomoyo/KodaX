@@ -15,6 +15,27 @@ function createKey(overrides: Partial<KeyInfo>): KeyInfo {
 }
 
 describe("transcript-key-actions", () => {
+  it("leaves plain Home/End to the prompt and scrolls with Ctrl+Home/End", () => {
+    const resolve = (key: KeyInfo, isTranscriptMode: boolean) => resolveTranscriptKeyboardAction({
+      key,
+      isTranscriptMode,
+      isHistorySearchActive: false,
+      historySearchMatchCount: 0,
+      hasTextSelection: false,
+      canActOnSelectedTurn: false,
+      canCopySelectedItem: false,
+      canCopySelectedToolInput: false,
+      canToggleSelectedDetail: false,
+      canCycleTranscriptSelection: false,
+    });
+    expect(resolve(createKey({ name: "home" }), false)).toEqual({ kind: "none" });
+    expect(resolve(createKey({ name: "end" }), false)).toEqual({ kind: "none" });
+    expect(resolve(createKey({ name: "home", ctrl: true }), false)).toEqual({ kind: "scroll-home" });
+    expect(resolve(createKey({ name: "end", ctrl: true }), false)).toEqual({ kind: "scroll-end" });
+    expect(resolve(createKey({ name: "home" }), true)).toEqual({ kind: "scroll-home" });
+    expect(resolve(createKey({ name: "end" }), true)).toEqual({ kind: "scroll-end" });
+  });
+
   it("opens transcript search only in transcript mode", () => {
     expect(resolveTranscriptKeyboardAction({
       key: createKey({ name: "/", sequence: "/", insertable: true }),
@@ -207,6 +228,7 @@ describe("transcript-key-actions", () => {
       canCopySelectedToolInput: false,
       canToggleSelectedDetail: true,
       canCycleTranscriptSelection: true,
+      canOpenSelectedDiff: false,
     };
     const resolve = (key: Partial<KeyInfo>, overrides: Partial<typeof selectable> = {}) =>
       resolveTranscriptKeyboardAction({ ...selectable, ...overrides, key: createKey(key) });
@@ -217,6 +239,9 @@ describe("transcript-key-actions", () => {
     expect(resolve({ name: "up" })).toEqual({ kind: "cycle-selection", direction: "prev" });
     expect(resolve({ name: "return" })).toEqual({ kind: "toggle-detail" });
     expect(resolve({ name: "space" })).toEqual({ kind: "toggle-detail" });
+    // An Edited message: Enter opens its diff, Space expands it.
+    expect(resolve({ name: "return" }, { canOpenSelectedDiff: true })).toEqual({ kind: "open-diff" });
+    expect(resolve({ name: "space" }, { canOpenSelectedDiff: true })).toEqual({ kind: "toggle-detail" });
     expect(resolve({ name: "f", sequence: "f" })).toEqual({ kind: "act-on-turn", turnAction: "fork" });
     expect(resolve({ name: "r", sequence: "r" })).toEqual({ kind: "act-on-turn", turnAction: "rewind" });
 
@@ -285,8 +310,9 @@ describe("transcript-key-actions", () => {
     });
 
     it("does not trigger when history search is active", () => {
+      const key = createKey({ name: "s", sequence: "s", insertable: true });
       expect(resolveTranscriptKeyboardAction({
-        key: createKey({ name: "s", sequence: "s", insertable: true }),
+        key,
         isTranscriptMode: true,
         isHistorySearchActive: true,
         historySearchMatchCount: 0,
@@ -296,7 +322,25 @@ describe("transcript-key-actions", () => {
         canCopySelectedToolInput: false,
         canToggleSelectedDetail: false,
         canCycleTranscriptSelection: false,
-      })).toEqual({ kind: "history-search-append", text: "s" });
+      })).toEqual({ kind: "history-search-edit", key });
+    });
+
+    it("lets cursor keys edit the search query instead of scrolling", () => {
+      for (const name of ["left", "home", "backspace"]) {
+        const key = createKey({ name });
+        expect(resolveTranscriptKeyboardAction({
+          key,
+          isTranscriptMode: true,
+          isHistorySearchActive: true,
+          historySearchMatchCount: 3,
+          hasTextSelection: false,
+          canActOnSelectedTurn: false,
+          canCopySelectedItem: false,
+          canCopySelectedToolInput: false,
+          canToggleSelectedDetail: false,
+          canCycleTranscriptSelection: false,
+        })).toEqual({ kind: "history-search-edit", key });
+      }
     });
   });
 });

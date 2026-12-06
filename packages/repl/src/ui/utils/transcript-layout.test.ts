@@ -1,4 +1,3 @@
-import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Isolate the runtime agent import that `tool-display.ts` (transitive dep of
@@ -28,6 +27,8 @@ import {
   buildTranscriptDynamicPortion,
   splitInlineLedgerModel,
   identifyInlineCommitSection,
+  countNewTranscriptRows,
+  findFlashItemIds,
   capHistoryByTranscriptRows,
   computeTranscriptCapStart,
   flattenTranscriptSections,
@@ -952,6 +953,34 @@ describe("transcript-layout", () => {
     expect(rows.some((r) => r.key.includes("-diff-"))).toBe(false);
   });
 
+  it("numbers the written lines of a new-file write the way an edit diff is numbered", () => {
+    const rows = buildTranscriptRows({
+      items: [
+        {
+          id: "tool-group-write-new",
+          type: "tool_group",
+          timestamp: Date.now(),
+          tools: [
+            {
+              id: "write-2",
+              name: "write",
+              status: ToolCallStatus.Success,
+              input: { file_path: "/repo/src/new.ts", content: "const a = 1;\nexport { a };\n" },
+              output: "File created: /repo/src/new.ts\n  (2 lines written)",
+              startTime: Date.now(),
+            },
+          ],
+        },
+      ],
+      viewportWidth: 80,
+      showDetailedTools: true,
+    });
+
+    const added = rows.filter((r) => /-diff-\d/.test(r.key)).map((r) => r.text.trim());
+    expect(added).toEqual(["1 │ + const a = 1;", "2 │ + export { a };"]);
+    expect(rows.find((r) => r.text.includes("const a = 1;"))?.bg).toBe("diffAdd");
+  });
+
   it("does not color-diff non-mutation tool output content", () => {
     const output = "- a normal bullet\n+ another bullet";
     const rows = buildTranscriptRows({
@@ -1297,7 +1326,7 @@ describe("transcript-layout", () => {
     expect(collapsed.map(row => row.text)).toEqual(["Edited 1 file, ran 1 command +1 -1", " "]);
     const expanded = buildTranscriptRows({ items, viewportWidth: 100, showDetailedTools: true });
     const text = expanded.map(row => row.text);
-    expect(text).toContain(`${path.join("src", "a.ts")} +1 -1`);
+    expect(text).toContain("src/a.ts +1 -1");
     expect(text).toContain("Ran npm test");
     expect(expanded.find(row => row.bg === "diffAdd")?.text).toContain("new");
     expect(text).toContain("ok");
@@ -2257,6 +2286,23 @@ describe("FEATURE_220 — inline scrollback stability (keystone regression)", ()
   });
 });
 
+describe("system and hint notices", () => {
+  it("are one dim diamond line like other notices, without a header or emoji", () => {
+    const rows = buildTranscriptRows({
+      items: [
+        { id: "s", type: "system", timestamp: 0, text: "Switched to the planner" },
+        { id: "h", type: "hint", timestamp: 0, text: "Press Ctrl+C to exit" },
+      ],
+      viewportWidth: 80,
+    });
+    const shown = rows.filter((r) => r.text.trim());
+    expect(shown).toMatchObject([
+      { text: "Switched to the planner", color: "dim", indent: 2, marker: { text: "◆ " } },
+      { text: "Press Ctrl+C to exit", color: "dim", indent: 2, marker: { text: "◆ " } },
+    ]);
+  });
+});
+
 describe("sidecar verifier rendering", () => {
   function sidecarItem(
     opts: { verdict?: "revise" | "blocked"; delivery?: "budget-exhausted"; text?: string } = {},
@@ -2293,6 +2339,13 @@ describe("sidecar verifier rendering", () => {
       .map((r) => r.text)
       .join(" ");
     expect(headerText).toContain("blocked");
+  });
+
+  it("marks the header with the notice diamond and no emoji", () => {
+    const rows = buildTranscriptRows({ items: [sidecarItem({ verdict: "blocked" })], viewportWidth: 120 });
+    const header = rows.find((r) => r.key.startsWith("sc-1-header"));
+    expect(header).toMatchObject({ text: "Sidecar Verifier — blocked", marker: { text: "◆ " }, indent: 2 });
+    expect(rows.map((r) => r.text).join(" ")).not.toContain("⚡");
   });
 
   it("renders 'budget exhausted' label for delivery=budget-exhausted", () => {
@@ -2360,7 +2413,7 @@ describe("conversation rows", () => {
 
     const body = rows.filter(row => row.itemId === "u" && row.key.startsWith("u-body"));
     expect(body.map(row => row.text)).toEqual(["做一个坦克对战小游戏"]);
-    expect(body[0]).toMatchObject({ bg: "band", color: "hi", marker: { text: "❯ ", style: { color: "primary" } }, aside: "13:42" });
+    expect(body[0]).toMatchObject({ bg: "band", color: "hi", marker: { text: "❯ ", style: { color: "dim" } }, aside: "13:42" });
     expect(rows.some(row => row.text.startsWith("You"))).toBe(false);
   });
 
@@ -2399,5 +2452,75 @@ describe("conversation rows", () => {
 
     expect(rows.some(row => row.text === "Assistant")).toBe(false);
     expect(rows.find(row => row.key.startsWith("streaming-body"))).toMatchObject({ text: "first line", color: "hi" });
+  });
+});
+
+describe("streaming cursor", () => {
+  const answer = (text: string, streaming = true): HistoryItem =>
+    ({ id: "a", type: "assistant", text, timestamp: 0, ...(streaming ? { isStreaming: true } : {}) }) as HistoryItem;
+  const tool = { id: "t", type: "tool_group", timestamp: 0,
+    tools: [{ id: "c", name: "read", status: ToolCallStatus.Executing, startTime: 0 }] } as HistoryItem;
+  const rowsOf = (items: HistoryItem[]) => buildHistoryItemTranscriptSections(items, 80).flatMap(section => section.rows);
+
+  it("puts a block after the last line of an answer that is still growing", () => {
+    expect(rowsOf([answer("first line" + String.fromCharCode(10) + "second line")]).filter(row => row.cursor).map(row => row.text))
+      .toEqual(["second line"]);
+  });
+
+  it("drops the block when the answer ends or a tool call follows it", () => {
+    expect(rowsOf([answer("done", false)]).some(row => row.cursor)).toBe(false);
+    expect(rowsOf([answer("reading the file"), tool]).some(row => row.cursor)).toBe(false);
+  });
+
+  it("never freezes the block into the inline scrollback", () => {
+    const rows = rowsOf([answer(["one", "two", "three"].join(String.fromCharCode(10)))]);
+    const split = splitInlineLedgerModel([], rows, [], 1);
+    expect(split.committedSections.flatMap(section => section.rows).some(row => row.cursor)).toBe(false);
+    expect(split.committedSections.flatMap(section => section.rows).map(row => row.text)).toContain("three");
+  });
+});
+
+describe("one-frame flash", () => {
+  const tools = (...statuses: ToolCallStatus[]): HistoryItem => ({ id: "g", type: "tool_group", timestamp: 0,
+    tools: statuses.map((status, index) => ({ id: `c${index}`, name: "read", status, startTime: 0 })) }) as HistoryItem;
+  const user = (id: string): HistoryItem => ({ id, type: "user", text: id, timestamp: 0 }) as HistoryItem;
+
+  it("flashes a tool group when another of its calls finishes", () => {
+    const before = [tools(ToolCallStatus.Success, ToolCallStatus.Executing)];
+    expect(findFlashItemIds(before, [tools(ToolCallStatus.Success, ToolCallStatus.Success)], true)).toEqual(["g"]);
+    expect(findFlashItemIds(before, [tools(ToolCallStatus.Success, ToolCallStatus.Executing)], true)).toEqual([]);
+  });
+
+  it("flashes a tool group that arrives already finished during a Run", () => {
+    expect(findFlashItemIds([], [tools(ToolCallStatus.Success)], true)).toEqual(["g"]);
+  });
+
+  it("flashes a message the running answer took from the queue, not one sent while idle", () => {
+    expect(findFlashItemIds([user("u1")], [user("u1"), user("u2")], true)).toEqual(["u2"]);
+    expect(findFlashItemIds([user("u1")], [user("u1"), user("u2")], false)).toEqual([]);
+  });
+
+  it("leaves a loaded session alone", () => {
+    expect(findFlashItemIds([], [user("u1"), tools(ToolCallStatus.Success)], false)).toEqual([]);
+  });
+});
+
+describe("new rows behind a detached view", () => {
+  const answer = (text: string): HistoryItem => ({ id: "a", type: "assistant", text, timestamp: 0 }) as HistoryItem;
+  const lines = (count: number) => Array.from({ length: count }, (_, index) => `line ${index}`).join(String.fromCharCode(10));
+
+  it("counts the rows a growing answer added since the view left the bottom", () => {
+    expect(countNewTranscriptRows([answer(lines(2))], [answer(lines(5))], 80)).toBe(3);
+  });
+
+  it("counts the rows of a new item", () => {
+    const before = [answer(lines(2))];
+    const after = [...before, { id: "n", type: "info", text: "NOTICE", timestamp: 0 } as HistoryItem];
+    expect(countNewTranscriptRows(before, after, 80)).toBeGreaterThan(0);
+  });
+
+  it("counts nothing when nothing changed", () => {
+    const items = [answer(lines(2))];
+    expect(countNewTranscriptRows(items, items, 80)).toBe(0);
   });
 });

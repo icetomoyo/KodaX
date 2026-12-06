@@ -148,7 +148,7 @@ try {
     await delay(500);
     const liveWheel = term.screen() !== liveBottom;
     await waitFor('live activity while reading saved history', () =>
-        term.screen().includes('Back to live: End')
+        term.screen().includes('Back to live: Ctrl+End')
         && term.screen().split('\n').slice(-7).some(line => /Thinking|Receiving/.test(line)));
     const browseShowsLiveActivity = true;
     await term.save('live-wheel');
@@ -166,12 +166,12 @@ try {
     }, 60000);
     assert.equal((await client.runs.await(runId)).phase, 'completed');
     await waitFor('completion updates controls without leaving history', () =>
-        term.screen().includes('Back to live: End')
+        term.screen().includes('Back to live: Ctrl+End')
         && term.screen().includes('Type a message')
         && !term.screen().split('\n').slice(-7).some(line => /Thinking|Receiving/.test(line)));
     const browseReflectsCompletion = true;
     await term.save('completed-while-browsing');
-    await term.type('\x1b[F');
+    await term.type('\x1b[1;5F');
     await delay(500);
     await term.save('settled-bottom');
     const settled = term.screen();
@@ -188,7 +188,7 @@ try {
         downVisitsMiddle ||= term.screen().includes('scroll-080.txt');
     }
     await waitFor('ordinary downward navigation returns to the live edge', () =>
-        term.screen().includes('FINAL_LINE_069') && !term.screen().includes('Back to live: End'));
+        term.screen().includes('FINAL_LINE_069') && !term.screen().includes('Back to live: Ctrl+End'));
     await term.save('settled-down-latest');
     assert.equal(downVisitsMiddle, true, 'downward navigation must pass through intervening history');
     await term.type('\x0f');

@@ -114,6 +114,12 @@ interface TuiRuntimeContextValue {
   terminalSize: TerminalSize;
   isTTY: boolean;
   writeRaw: (chunk: string) => boolean;
+  /**
+   * Terminal title, OSC 7501 status and desktop notifications. They change no
+   * cell, so the renderer keeps the painted frame instead of repainting the
+   * screen the way a raw write does (FEATURE_333 V01).
+   */
+  writeOutOfBand: (chunk: string) => boolean;
   subscribeInput: TerminalInputController["subscribe"];
 }
 
@@ -121,6 +127,7 @@ const TuiRuntimeContext = createContext<TuiRuntimeContextValue | null>(null);
 
 interface MutableTuiRuntimeContextValue extends TuiRuntimeContextValue {
   attachExit: (exit: () => void) => void;
+  attachOutOfBandWrite: (write: (chunk: string) => void) => void;
   preserveRawModeOnUnmount: () => boolean;
 }
 
@@ -338,6 +345,11 @@ const TuiRuntimeProvider: React.FC<TuiRuntimeProviderProps> = ({
     inputController.dispose();
   }, [inputController]);
 
+  const writeOutOfBand = useCallback(
+    (chunk: string): boolean => runtime.writeOutOfBand(chunk),
+    [runtime],
+  );
+
   const value = useMemo<TuiRuntimeContextValue>(() => ({
     stdout: runtime.stdout,
     stdin: runtime.stdin,
@@ -347,6 +359,7 @@ const TuiRuntimeProvider: React.FC<TuiRuntimeProviderProps> = ({
     terminalSize,
     isTTY: runtime.stdout?.isTTY === true,
     writeRaw,
+    writeOutOfBand,
     subscribeInput: inputController.subscribe,
   }), [
     inputController.subscribe,
@@ -358,6 +371,7 @@ const TuiRuntimeProvider: React.FC<TuiRuntimeProviderProps> = ({
     inputController.subscribe,
     terminalSize,
     writeRaw,
+    writeOutOfBand,
   ]);
 
   return (
@@ -379,6 +393,7 @@ function createRuntimeValue(
   };
 
   let instanceExit: (() => void) | undefined;
+  let instanceOutOfBandWrite: ((chunk: string) => void) | undefined;
 
   return {
     stdout,
@@ -398,10 +413,25 @@ function createRuntimeValue(
       stdout.write(chunk);
       return true;
     },
+    writeOutOfBand: (chunk: string) => {
+      if (instanceOutOfBandWrite) {
+        instanceOutOfBandWrite(chunk);
+        return true;
+      }
+      if (typeof stdout?.write !== "function") {
+        return false;
+      }
+
+      stdout.write(chunk);
+      return true;
+    },
     preserveRawModeOnUnmount: options?.preserveRawModeOnUnmount ?? (() => false),
     subscribeInput: () => () => undefined,
     attachExit(exit: () => void) {
       instanceExit = exit;
+    },
+    attachOutOfBandWrite(write: (chunk: string) => void) {
+      instanceOutOfBandWrite = write;
     },
   };
 }
@@ -419,6 +449,7 @@ export function render(
   );
 
   runtime.attachExit(instance.unmount);
+  runtime.attachOutOfBandWrite(instance.writeOutOfBand);
   return instance;
 }
 
@@ -615,6 +646,18 @@ export function useTerminalWrite(): (chunk: string) => boolean {
     output.write(chunk);
     return true;
   });
+}
+
+/**
+ * Write terminal-state sequences (window title, OSC 7501, notifications) that
+ * occupy no cell. Unlike `useTerminalWrite`, this leaves the painted frame
+ * valid, so a per-tick title update does not repaint the screen.
+ */
+export function useTerminalOutOfBandWrite(): (chunk: string) => boolean {
+  const runtime = useContext(TuiRuntimeContext);
+  const writeRaw = useTerminalWrite();
+
+  return runtime?.writeOutOfBand ?? writeRaw;
 }
 
 export function useTerminalInput(

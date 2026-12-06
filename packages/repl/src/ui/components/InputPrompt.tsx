@@ -5,12 +5,12 @@
  * through a dedicated prompt input controller. - 通过独立的输入控制器集成多行输入、历史导航和键盘快捷键
  */
 
-import React, { useState } from "react";
-import { Box, Text, useApp } from "../tui.js";
+import React from "react";
+import { Box } from "../tui.js";
 import { TextInput } from "./TextInput.js";
-import { useKeypress } from "../contexts/KeypressContext.js";
-import { useTheme } from "../themes/index.js";
-import { KeypressHandlerPriority, type InputPromptProps } from "../types.js";
+import { SYMBOLS } from "../themes/index.js";
+import { useKeyLayer } from "../contexts/KeypressContext.js";
+import type { InputPromptProps } from "../types.js";
 import { usePromptInputController } from "../utils/prompt-input-controller.js";
 
 /**
@@ -34,7 +34,7 @@ export const InputPrompt: React.FC<InputPromptAutocompleteProps> = ({
   placeholder = "Type a message...",
   suggestion,
   onDismissSuggestion,
-  prompt = ">",
+  prompt = SYMBOLS.prompt,
   focus = true,
   initialValue = "",
   cwd,
@@ -47,7 +47,6 @@ export const InputPrompt: React.FC<InputPromptAutocompleteProps> = ({
   canSteer,
   width,
 }) => {
-  const { exit } = useApp();
   const {
     cursor,
     lines,
@@ -57,7 +56,6 @@ export const InputPrompt: React.FC<InputPromptAutocompleteProps> = ({
     editingMode,
   } = usePromptInputController({
     onSubmit,
-    onExit: exit,
     focus,
     initialValue,
     cwd,
@@ -73,11 +71,14 @@ export const InputPrompt: React.FC<InputPromptAutocompleteProps> = ({
     onDismissSuggestion,
   });
 
-  useKeypress(
-    KeypressHandlerPriority.High,
-    (key) => handleKey(key),
-    [handleKey],
-  );
+  // Tab is bound so an open completion list wins over the global focus cycle;
+  // everything else, Esc included, comes after the global keys. The buffer
+  // ignores keys while it is unfocused.
+  useKeyLayer({
+    scope: "composer",
+    entries: [{ keys: [{ key: "tab" }], run: handleKey }],
+    otherwise: handleKey,
+  });
 
   return (
     <Box flexDirection="column">
@@ -91,92 +92,9 @@ export const InputPrompt: React.FC<InputPromptAutocompleteProps> = ({
         terminalFocused={terminalFocused}
         isPasting={isPasting}
         editingMode={editingMode}
-        theme="dark"
         label={label}
         width={width}
       />
-    </Box>
-  );
-};
-
-/**
- * Simplified InputPrompt - single-line mode - 简化版 InputPrompt - 单行模式
- */
-export const SimpleInputPrompt: React.FC<{
-  onSubmit: (text: string) => void;
-  placeholder?: string;
-  prompt?: string;
-}> = ({ onSubmit, placeholder, prompt = ">" }) => {
-  const [value, setValue] = useState("");
-  const [cursorCol, setCursorCol] = useState(0);
-
-  useKeypress(
-    KeypressHandlerPriority.High,
-    (key) => {
-      if (key.name === "return") {
-        if (value.trim()) {
-          onSubmit(value);
-          setValue("");
-          setCursorCol(0);
-        }
-        return true;
-      }
-
-      if (key.name === "backspace" && cursorCol > 0) {
-        const before = [...value].slice(0, cursorCol - 1).join("");
-        const after = [...value].slice(cursorCol).join("");
-        setValue(before + after);
-        setCursorCol(cursorCol - 1);
-        return true;
-      }
-
-      if (key.name === "left" && cursorCol > 0) {
-        setCursorCol(cursorCol - 1);
-        return true;
-      }
-
-      if (key.name === "right" && cursorCol < [...value].length) {
-        setCursorCol(cursorCol + 1);
-        return true;
-      }
-
-      if (key.insertable && !key.ctrl && !key.meta) {
-        const before = [...value].slice(0, cursorCol).join("");
-        const after = [...value].slice(cursorCol).join("");
-        setValue(before + key.sequence + after);
-        setCursorCol(cursorCol + 1);
-        return true;
-      }
-
-      return false;
-    },
-    [value, cursorCol, onSubmit]
-  );
-
-  const theme = useTheme();
-
-  if (!value) {
-    return (
-      <Box>
-        <Text color={theme.colors.primary}>{prompt} </Text>
-        {placeholder && <Text dimColor>{placeholder}</Text>}
-        <Text backgroundColor={theme.colors.primary} color="#000000"> </Text>
-      </Box>
-    );
-  }
-
-  const beforeCursor = [...value].slice(0, cursorCol).join("");
-  const cursorChar = [...value][cursorCol] ?? " ";
-  const afterCursor = [...value].slice(cursorCol + 1).join("");
-
-  return (
-    <Box>
-      <Text color={theme.colors.primary}>{prompt} </Text>
-      <Text>{beforeCursor}</Text>
-      <Text backgroundColor={theme.colors.primary} color="#000000">
-        {cursorChar}
-      </Text>
-      <Text>{afterCursor}</Text>
     </Box>
   );
 };

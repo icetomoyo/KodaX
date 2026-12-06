@@ -4,7 +4,6 @@ import {
   enterTranscriptMode,
   ownsTranscriptSelectionPath,
   resolveTranscriptSelectedItemId,
-  supportsPassiveTranscriptCopyOnSelect,
 } from "./transcript-state.js";
 
 describe("transcript-state selection capabilities", () => {
@@ -14,22 +13,6 @@ describe("transcript-state selection capabilities", () => {
 
     expect(ownsTranscriptSelectionPath(liveNative)).toBe(true);
     expect(ownsTranscriptSelectionPath(transcriptNative)).toBe(true);
-  });
-
-  it("limits passive copy-on-select to hosts that allow it", () => {
-    const nativeTranscript = enterTranscriptMode(
-      createTranscriptDisplayState("native_vt"),
-    );
-    const xtermTranscript = enterTranscriptMode(
-      createTranscriptDisplayState("xtermjs_host"),
-    );
-    const degradedTranscript = enterTranscriptMode(
-      createTranscriptDisplayState("degraded_vt"),
-    );
-
-    expect(supportsPassiveTranscriptCopyOnSelect(nativeTranscript)).toBe(false);
-    expect(supportsPassiveTranscriptCopyOnSelect(xtermTranscript)).toBe(false);
-    expect(supportsPassiveTranscriptCopyOnSelect(degradedTranscript)).toBe(false);
   });
 
   it("only keeps selected ids that remain valid while selection is supported", () => {

@@ -42,18 +42,18 @@ export function buildShellStatus(
   options: BuildShellStatusOptions,
 ): ShellStatus {
   const activity = options.clientActivity;
-  const parentTokens = activity?.parentContextTokens
-    ?? (activity?.context?.scope === 'parent' ? activity.context.tokenCount : undefined)
-    ?? options.parentContextTokens;
-  // Host-driven AMA sessions never publish parentContextTokens (iteration
-  // ends are worker-scoped), so the idle cell must fall back to the last
-  // API-known reading instead of the dialog-only estimate. Parent-side
-  // sources keep precedence: mixed sessions accumulate in the parent.
+  const runParentTokens = activity?.parentContextTokens
+    ?? (activity?.context?.scope === 'parent' ? activity.context.tokenCount : undefined);
+  // One basis while running and at idle: the Run's own request-level reading.
+  // The Host view's parentContextTokens counts only the dialog (no system
+  // prompt or tools), so it is the fallback for a session with no Run yet;
+  // preferring it dropped the cell from 42k to 876 at Run end. Parent-side
+  // readings keep precedence: mixed sessions accumulate in the parent.
   const lastRunContextTokens = activity?.context?.tokenCount
     ?? activity?.usage?.totalTokens;
   const currentTokens = options.isLoading
-    ? activity?.context?.tokenCount ?? parentTokens
-    : options.parentContextTokens ?? parentTokens ?? lastRunContextTokens;
+    ? activity?.context?.tokenCount ?? runParentTokens ?? options.parentContextTokens
+    : runParentTokens ?? lastRunContextTokens ?? options.parentContextTokens;
   const scope = options.isLoading ? activity?.context?.scope ?? 'parent' : 'parent';
   const executionBudget = options.isLoading && activity?.contextBudget?.scope === scope ? activity.contextBudget : undefined;
   const contextUsage = executionBudget && currentTokens !== undefined ? {

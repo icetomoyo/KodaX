@@ -75,7 +75,7 @@ describe('SessionPicker', () => {
     });
   });
 
-  it('renders search, navigation, paging, and completion hints', () => {
+  it('renders the v2 overlay look: diamond title, slash search line, key:label hints', () => {
     const { lastFrame } = render(
       <SessionPicker
         sessions={sessions}
@@ -87,12 +87,41 @@ describe('SessionPicker', () => {
     );
 
     const frame = lastFrame() ?? '';
-    expect(frame).toContain('Resume a session');
-    expect(frame).toContain('Search:');
-    expect(frame).toContain('PgUp/PgDn');
-    expect(frame).toContain('Tab complete');
-    expect(frame).toContain('Page 1/2');
-    expect(frame).toContain('Selected ID: session-alpha-12345678');
+    const lines = frame.split('\n');
+    expect(lines[0]).toMatch(/^ ◆ Resume a session\s+1\/3 · page 1\/2\s*$/);
+    expect(lines[1]).toMatch(/^ ─+\s*$/);
+    expect(lines[2]).toBe(' / search');
+    expect(frame).toContain('❯ Review runtime persistence');
+    expect(frame).toContain('↑↓:select │ PgUp/PgDn:page │ Tab:complete │ Enter:resume │ Esc:cancel');
+    expect(frame).not.toMatch(/[╭╰]|Search:|Selected ID/);
+  });
+
+  it('shows the typed query on the slash line and an empty-result note', async () => {
+    const stdin = new MockInput();
+    const stdout = new MockOutput();
+    const instance = renderOwnedTui(
+      <SessionPicker sessions={sessions} onSelect={vi.fn()} onSelectionError={vi.fn()} onCancel={vi.fn()} />,
+      {
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stderr: new MockOutput() as unknown as NodeJS.WriteStream,
+      },
+    );
+    try {
+      stdin.emit('data', Buffer.from('zzz'));
+      await vi.waitFor(() => {
+        // The renderer moves the cursor over blanks; read those moves back as spaces.
+        const output = stdout.chunks.join('')
+          .replace(/\u001b\[(\d*)C/g, (_match, count: string) => ' '.repeat(Number(count || 1)))
+          .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
+        expect(output).toContain('/ zzz');
+        expect(output).toContain('No matching sessions');
+        expect(output).toContain('0/0');
+      });
+    } finally {
+      instance.unmount();
+      instance.cleanup();
+    }
   });
 
   it('renders session timestamps in the local timezone', () => {

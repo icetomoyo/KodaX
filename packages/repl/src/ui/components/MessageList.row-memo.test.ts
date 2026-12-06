@@ -15,7 +15,7 @@ import {
   type TranscriptRowRendererProps,
 } from "./MessageList.js";
 
-const baseTheme = { colors: { accent: "cyan", background: "black" } } as unknown as TranscriptRowRendererProps["theme"];
+const baseTheme = { colors: { focus: "cyan", background: "black" } } as unknown as TranscriptRowRendererProps["theme"];
 
 function makeRow(overrides: Partial<TranscriptRowRendererProps["row"]> = {}): TranscriptRowRendererProps["row"] {
   return {
@@ -106,7 +106,7 @@ describe("areTranscriptRowPropsEqual", () => {
   });
 
   it("returns false when theme reference changes (theme switch)", () => {
-    const altTheme = { colors: { accent: "magenta", background: "white" } } as unknown as TranscriptRowRendererProps["theme"];
+    const altTheme = { colors: { focus: "magenta", background: "white" } } as unknown as TranscriptRowRendererProps["theme"];
     const a = makeProps();
     const b = makeProps({ theme: altTheme });
     expect(areTranscriptRowPropsEqual(a, b)).toBe(false);
@@ -189,7 +189,7 @@ describe("areTranscriptRowPropsEqual", () => {
     )).toBe(false);
     expect(areTranscriptRowPropsEqual(
       makeProps({ row: makeRow({ marker: { text: "❯ " } }) }),
-      makeProps({ row: makeRow({ marker: { text: "❯ ", style: { color: "primary" } } }) }),
+      makeProps({ row: makeRow({ marker: { text: "❯ ", style: { color: "dim" } } }) }),
     )).toBe(false);
   });
 

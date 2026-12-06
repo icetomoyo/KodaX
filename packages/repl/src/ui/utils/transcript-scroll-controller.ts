@@ -8,10 +8,7 @@ import {
 } from "react";
 import type { HistoryItem } from "../types.js";
 import type { ScrollBoxHandle } from "../../tui/components/ScrollBox.js";
-import {
-  buildTranscriptBrowseHint,
-  type TranscriptDisplayState,
-} from "./transcript-state.js";
+import type { TranscriptDisplayState } from "./transcript-state.js";
 import {
   buildHistoryItemTranscriptSections,
   type TranscriptRenderModel,
@@ -21,7 +18,6 @@ import {
 } from "./transcript-layout.js";
 
 export interface TranscriptChromeModel {
-  browseHintText?: string;
   stickyHeader?: {
     visible: boolean;
     label: string;
@@ -30,7 +26,6 @@ export interface TranscriptChromeModel {
     visible: boolean;
     label: string;
     hint?: string;
-    tone?: "dim" | "accent";
   };
 }
 
@@ -41,6 +36,11 @@ export interface TranscriptChromeOptions {
   isHistorySearchActive: boolean;
   isTranscriptMode: boolean;
   historySearchQuery: string;
+}
+
+/** The pill below a detached transcript says how much arrived since it left the bottom. */
+export function backToLiveLabel(newRows = 0): string {
+  return newRows > 0 ? `Back to live · ${newRows} new line${newRows === 1 ? "" : "s"}` : "Back to live";
 }
 
 export function buildTranscriptChromeModel(
@@ -54,8 +54,6 @@ export function buildTranscriptChromeModel(
     isTranscriptMode,
     historySearchQuery,
   } = options;
-
-  const browseHintText = buildTranscriptBrowseHint(state);
 
   let stickyHeader: TranscriptChromeModel["stickyHeader"];
   if (state.supportsStickyPrompt && state.stickyPromptVisible) {
@@ -84,20 +82,17 @@ export function buildTranscriptChromeModel(
           ? "1 new update"
           : `${state.pendingLiveUpdates} new updates`,
         hint: "Ctrl+O",
-        tone: "accent",
       };
     } else if (!isTranscriptMode && state.jumpToLatestAvailable) {
       jumpToLatest = {
         visible: true,
-        label: "Back to live",
-        hint: "End",
-        tone: "accent",
+        label: backToLiveLabel(),
+        hint: "Ctrl+End",
       };
     }
   }
 
   return {
-    browseHintText,
     stickyHeader,
     jumpToLatest,
   };

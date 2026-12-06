@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { ClientSessionSummary } from '@kodax-ai/coding/client-contract';
-import { Box, Text, render, useApp, useInput } from '../tui/renderer-runtime.js';
+import { Box, Text, render, useApp, useInput, useTerminalSize } from '../tui/renderer-runtime.js';
+import { SYMBOLS, useTheme } from './themes/index.js';
 import { resolveInteractiveSurfacePreference } from '../tui/runtime.js';
 import { formatSessionTimestamp } from '../session/session-recency.js';
 
@@ -135,33 +136,76 @@ export function SessionPicker({
     }
   });
 
+  const theme = useTheme();
+  const { columns } = useTerminalSize();
+  const position = `${selectedSession ? page.selectedIndex + 1 : 0}/${filtered.length} · page ${page.pageIndex + 1}/${page.pageCount}`;
+
+  // Same look as the in-REPL overlays (OverlayFrame); this picker runs before the REPL,
+  // without key layers, so its hint row is written out here.
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1}>
-      <Text bold color="cyan">Resume a session</Text>
-      <Text>Search: <Text color="yellow">{query || 'type to filter'}</Text></Text>
-      <Text dimColor>
-        {selectionPending
-          ? <SelectionLoadingIndicator />
-          : '↑/↓ select · PgUp/PgDn page · Tab complete · Enter resume · Esc cancel'}
-      </Text>
-      <Box flexDirection="column" marginTop={1}>
-        {page.items.length === 0 ? <Text color="yellow">No matching sessions.</Text> : null}
-        {page.items.map((session, offset) => {
-          const absoluteIndex = page.pageStart + offset;
-          const selected = absoluteIndex === page.selectedIndex;
-          const title = session.title.trim() || 'Untitled session';
-          const surface = session.surface ? ` · ${session.surface}` : '';
-          return (
-            <Text key={session.id} color={selected ? 'cyan' : undefined} bold={selected}>
-              {selected ? '❯' : ' '} {title} · {session.msgCount} msgs{surface} · {formatSessionTimestamp(session.lastMessageAt ?? session.createdAt)} · {session.id.slice(-8)}
-            </Text>
-          );
-        })}
+    <Box flexDirection="column">
+      <Box flexDirection="row" paddingX={1}>
+        <Box flexGrow={1}><Text color={theme.colors.hi} bold>{SYMBOLS.done} Resume a session</Text></Box>
+        <Text color={theme.colors.dim}>{position}</Text>
       </Box>
-      <Text dimColor>
-        {filtered.length} matches · Page {page.pageIndex + 1}/{page.pageCount}
-      </Text>
-      <Text dimColor>Selected ID: {selectedSession?.id ?? 'none'}</Text>
+      <Box paddingX={1}><Text color={theme.colors.faint}>{'─'.repeat(Math.max(1, columns - 2))}</Text></Box>
+      <Box paddingX={1}>
+        <Text>
+          <Text color={theme.colors.focus} bold>/ </Text>
+          {query ? <Text color={theme.colors.hi}>{query}</Text> : <Text color={theme.colors.dim}>search</Text>}
+        </Text>
+      </Box>
+      <Box flexDirection="column" paddingX={1}>
+        {page.items.length === 0 ? <Text color={theme.colors.dim}>No matching sessions.</Text> : null}
+        {page.items.map((session, offset) => (
+          <SessionPickerRow key={session.id} session={session} selected={page.pageStart + offset === page.selectedIndex} />
+        ))}
+      </Box>
+      <Box paddingX={1}>
+        {selectionPending ? <SelectionLoadingIndicator /> : (
+          <Text wrap="truncate">
+            {PICKER_HINTS.map(([key, label], index) => (
+              <React.Fragment key={key}>
+                {index > 0 ? <Text color={theme.colors.dim}>{SYMBOLS.separator}</Text> : null}
+                <Text color={theme.colors.hi} bold>{key}</Text>
+                <Text color={theme.colors.dim}>:{label}</Text>
+              </React.Fragment>
+            ))}
+          </Text>
+        )}
+      </Box>
+    </Box>
+  );
+}
+
+const PICKER_HINTS: readonly (readonly [string, string])[] = [
+  ['↑↓', 'select'],
+  ['PgUp/PgDn', 'page'],
+  ['Tab', 'complete'],
+  ['Enter', 'resume'],
+  ['Esc', 'cancel'],
+];
+
+function SessionPickerRow({ session, selected }: {
+  readonly session: SessionPickerItem;
+  readonly selected: boolean;
+}): React.ReactElement {
+  const theme = useTheme();
+  const title = session.title.trim() || 'Untitled session';
+  const surface = session.surface ? `${SYMBOLS.attribute}${session.surface}` : '';
+  const details = `${SYMBOLS.attribute}${session.msgCount} msgs${surface}${SYMBOLS.attribute}${session.id.slice(-8)}`;
+  return (
+    <Box flexDirection="row" {...(selected ? { backgroundColor: theme.colors.band } : {})}>
+      <Box flexGrow={1} flexShrink={1} overflow="hidden">
+        <Text wrap="truncate">
+          <Text color={theme.colors.focus}>{selected ? SYMBOLS.selected : ' '} </Text>
+          <Text color={selected ? theme.colors.hi : theme.colors.text} bold={selected}>{title}</Text>
+          <Text color={theme.colors.dim}>{details}</Text>
+        </Text>
+      </Box>
+      <Box flexShrink={0} marginLeft={1}>
+        <Text color={theme.colors.dim}>{formatSessionTimestamp(session.lastMessageAt ?? session.createdAt)}</Text>
+      </Box>
     </Box>
   );
 }

@@ -1,21 +1,17 @@
 import type { TranscriptSearchMatch } from "../utils/transcript-search.js";
 import { buildTranscriptSearchSummary } from "../utils/transcript-search.js";
-import { buildTranscriptSearchViewModel } from "./transcript-viewport.js";
 
 export interface BuildTranscriptSearchChromeOptions {
   isHistorySearchActive: boolean;
   historySearchQuery: string;
   matches: TranscriptSearchMatch[];
   selectedIndex: number;
-  anchorItemId?: string;
-  useOverlaySurface: boolean;
 }
 
 export interface TranscriptSearchChromeViewModel {
   clampedSelectedIndex: number;
   statusText?: string;
   detailText?: string;
-  searchState: ReturnType<typeof buildTranscriptSearchViewModel>;
 }
 
 export function clampTranscriptSearchSelectedIndex(
@@ -40,20 +36,18 @@ export function buildTranscriptSearchDetailText(
     return undefined;
   }
 
-  const trimmedQuery = options.historySearchQuery.trim();
-  if (!trimmedQuery) {
-    return "Type to search transcript";
+  // The search line already shows the query and the match count; this line adds the match itself.
+  if (!options.historySearchQuery.trim()) {
+    return undefined;
   }
 
   if (options.matches.length === 0) {
-    return "No matches yet";
+    return "No matches";
   }
 
-  if (options.clampedSelectedIndex < 0) {
-    return `${options.matches.length} matches | use n/N or Enter to jump`;
-  }
-
-  return options.matches[options.clampedSelectedIndex]?.excerpt;
+  return options.clampedSelectedIndex < 0
+    ? undefined
+    : options.matches[options.clampedSelectedIndex]?.excerpt;
 }
 
 export function buildTranscriptSearchChrome(
@@ -78,13 +72,5 @@ export function buildTranscriptSearchChrome(
     clampedSelectedIndex,
     statusText,
     detailText,
-    searchState: buildTranscriptSearchViewModel({
-      query: options.historySearchQuery,
-      matches: options.matches,
-      currentMatchIndex: clampedSelectedIndex,
-      anchorItemId: options.anchorItemId,
-      statusText,
-      useOverlaySurface: options.useOverlaySurface,
-    }),
   };
 }

@@ -34,6 +34,27 @@ afterAll(() => {
 });
 
 describe("TranscriptRowRenderer", () => {
+  it("paints a flashing row on the band", () => {
+    const theme = deriveTheme(darkTheme, 3);
+    expect(draw({ key: "r", text: "Read 1 file" }, { theme, flash: true })).toContain(bg(theme.colors.band!));
+    expect(draw({ key: "r", text: "Read 1 file" }, { theme })).not.toContain(bg(theme.colors.band!));
+  });
+
+  it("marks a flashing message, already on the band, in the focus colour", () => {
+    const theme = deriveTheme(darkTheme, 3);
+    const row: TranscriptRow = { key: "u", text: "next", bg: "band", marker: { text: "❯ ", style: { color: "dim" } }, indent: 2 };
+    expect(draw(row, { theme, flash: true })).toContain(fg(theme.colors.focus));
+    expect(draw(row, { theme })).not.toContain(fg(theme.colors.focus));
+  });
+
+  it("draws the streaming cursor right after the text and keeps the time on the row", () => {
+    expect(strip(draw({ key: "r", text: "hello", cursor: true })).trimEnd()).toBe("hello▌");
+    // A line that fills the room before the time still fits on one row.
+    const full = strip(draw({ key: "r", text: "x".repeat(30 - 7), aside: "13:42", cursor: true }));
+    expect(full.split(String.fromCharCode(10))).toHaveLength(1);
+    expect(full).toBe(`${"x".repeat(23)}▌ 13:42`);
+  });
+
   it("draws each span in its own style and keeps the text in order", () => {
     const out = draw({
       key: "r",
@@ -50,10 +71,24 @@ describe("TranscriptRowRenderer", () => {
       key: "r",
       text: "hello",
       indent: 2,
-      marker: { text: "❯ ", style: { color: "primary" } },
+      marker: { text: "◆ ", style: { color: "faint" } },
     });
-    expect(strip(out).trimEnd()).toBe("❯ hello");
-    expect(out).toContain(fg(darkTheme.colors.primary));
+    expect(strip(out).trimEnd()).toBe("◆ hello");
+    expect(out).toContain(fg(darkTheme.colors.faint));
+  });
+
+  it("marks a selected message with the band and a blue ❯ on its first row, keeping its colours", () => {
+    const row: TranscriptRow = { key: "r", text: "hello", indent: 2, color: "text", marker: { text: "◆ ", style: { color: "faint" } } };
+    const lead = draw(row, { selectedItem: true, selectedLead: true });
+    expect(strip(lead).trimEnd()).toBe("❯ hello");
+    expect(lead).toContain(bg(darkTheme.colors.band!));
+    expect(lead).toContain(`${fg(darkTheme.colors.focus)}❯`);
+    expect(lead).toContain(`${fg(darkTheme.colors.text)}hello`);
+
+    const rest = draw({ ...row, key: "r2", marker: undefined }, { selectedItem: true });
+    expect(strip(rest).trimEnd()).toBe("  hello");
+    expect(rest).toContain(bg(darkTheme.colors.band!));
+    expect(rest).not.toContain(fg(darkTheme.colors.focus));
   });
 
   it("right-aligns the aside in dim", () => {
@@ -76,7 +111,7 @@ describe("TranscriptRowRenderer", () => {
       { selectionRange: { start: 1, end: 3 } },
     );
     expect(strip(out).trimEnd()).toBe("abcd");
-    expect(out).toContain(bg(darkTheme.colors.accent));
+    expect(out).toContain(bg(darkTheme.colors.focus));
   });
 
   it("makes a link clickable through OSC 8 without widening the row", () => {

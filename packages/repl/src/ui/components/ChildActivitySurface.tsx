@@ -8,17 +8,13 @@ import type {
   ChildActivitySymbolColor,
   ChildActivityViewModel,
 } from "../view-models/child-activity.js";
-import {
-  CHILD_ACTIVITY_LABEL_WIDTH,
-  padChildActivitySymbol,
-} from "../view-models/child-activity.js";
-
-const LABEL_WIDTH = CHILD_ACTIVITY_LABEL_WIDTH;
+import { padChildActivitySymbol } from "../view-models/child-activity.js";
+import { ACTIVITY_LABEL_WIDTH as LABEL_WIDTH } from "../themes/layout.js";
 
 function resolveSymbolColor(color: ChildActivitySymbolColor, theme: Theme): string | undefined {
   switch (color) {
     case "cyan":
-      return theme.colors.primary;
+      return theme.colors.text;
     case "green":
       return theme.colors.success;
     case "dim":

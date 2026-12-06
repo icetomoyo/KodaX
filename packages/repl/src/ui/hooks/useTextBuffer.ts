@@ -5,7 +5,7 @@
  */
 
 import { useState, useCallback, useRef, useEffect } from "react";
-import { TextBuffer, type CursorPosition } from "../utils/text-buffer.js";
+import { TextBuffer, type CursorMove, type CursorPosition } from "../utils/text-buffer.js";
 import {
   PasteStore,
   findPlaceholderAfterCursor,
@@ -44,22 +44,23 @@ export function useTextBuffer(options: UseTextBufferOptions = {}): UseTextBuffer
   const pasteStoreRef = useRef<PasteStore | null>(null);
   // Paste reset timeout ref - 粘贴重置超时引用
   const pasteResetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // React state - use single state object for atomic updates (Issue 036) - React 状态 - 使用单一状态对象保证原子更新（Issue 036）
-  const [state, setState] = useState<TextBufferState>({
-    text: initialValue,
-    cursor: { row: 0, col: 0 },
-    lines: initialValue.split("\n"),
-    isPasting: false,
-    editingMode: initialValue ? "typing" : "idle",
-  });
-
   // Initialize TextBuffer - 初始化 TextBuffer
   if (bufferRef.current === null) {
     bufferRef.current = new TextBuffer();
     if (initialValue) {
       bufferRef.current.setText(initialValue);
+      // A remount carries its draft over; editing continues where typing stopped.
+      bufferRef.current.moveToAbsoluteOffset(initialValue.length);
     }
   }
+  // React state - use single state object for atomic updates (Issue 036) - React 状态 - 使用单一状态对象保证原子更新（Issue 036）
+  const [state, setState] = useState<TextBufferState>(() => ({
+    text: initialValue,
+    cursor: bufferRef.current!.cursor,
+    lines: initialValue.split("\n"),
+    isPasting: false,
+    editingMode: initialValue ? "typing" : "idle",
+  }));
   if (pasteStoreRef.current === null) {
     pasteStoreRef.current = getOrCreateModulePasteStore();
   }
@@ -202,7 +203,7 @@ export function useTextBuffer(options: UseTextBufferOptions = {}): UseTextBuffer
 
   // move
   const handleMove = useCallback(
-    (direction: "up" | "down" | "left" | "right" | "home" | "end") => {
+    (direction: CursorMove) => {
       buffer.move(direction);
       syncState();
     },

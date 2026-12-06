@@ -13,6 +13,7 @@ import {
   maybeTruncateLongInput,
 } from "./paste-store.js";
 import { buildAutocompleteReplacement } from "./autocomplete-replacement.js";
+import { resolveTextEditCommand } from "./line-field.js";
 // FEATURE_134 v0.7.40 — image paste integration. `extractImagePaths` is a
 // sync regex check used as a fast-path gate; `handleBracketedPaste` is the
 // async orchestrator (jimp decode + persist + KodaXImageBlock). Outputs
@@ -36,7 +37,6 @@ export interface PromptInputControllerOptions {
    * `payload.displayText`.
    */
   onSubmit: (payload: PromptSubmitPayload) => void;
-  onExit?: () => void;
   placeholder?: string;
   prompt?: string;
   focus?: boolean;
@@ -100,15 +100,6 @@ export type PromptEnterBehavior =
   | "line-continuation"
   | "steer"
   | "submit";
-
-export type PromptEditingCommand =
-  | "move-home"
-  | "move-end"
-  | "undo"
-  | "redo"
-  | "kill-line-right"
-  | "kill-line-left"
-  | "delete-word-left";
 
 const DOUBLE_ESC_INTERVAL = 500;
 
@@ -182,40 +173,8 @@ export function resolvePromptEnterBehavior(options: {
   return "submit";
 }
 
-export function resolvePromptEditingCommand(
-  key: Pick<KeyInfo, "ctrl" | "meta" | "name">,
-): PromptEditingCommand | undefined {
-  if (key.meta && key.name === "backspace") {
-    return "delete-word-left";
-  }
-
-  if (!key.ctrl) {
-    return undefined;
-  }
-
-  switch (key.name) {
-    case "a":
-      return "move-home";
-    case "e":
-      return "move-end";
-    case "z":
-      return "undo";
-    case "y":
-      return "redo";
-    case "k":
-      return "kill-line-right";
-    case "u":
-      return "kill-line-left";
-    case "w":
-      return "delete-word-left";
-    default:
-      return undefined;
-  }
-}
-
 export function usePromptInputController({
   onSubmit,
-  onExit,
   focus = true,
   initialValue = "",
   cwd,
@@ -529,13 +488,11 @@ export function usePromptInputController({
       return true;
     }
 
-    if (key.ctrl && key.name === "c") {
-      if (text.length > 0) {
-        clear();
-        resetHistory();
-      } else {
-        onExit?.();
-      }
+    // The buffer owner clears its own text; an empty Ctrl+C belongs to the
+    // REPL's ladder (interrupt, then a confirmed exit).
+    if (key.ctrl && key.name === "c" && text.length > 0) {
+      clear();
+      resetHistory();
       return true;
     }
 
@@ -650,6 +607,41 @@ export function usePromptInputController({
       return true;
     }
 
+    const editingCommand = resolveTextEditCommand(key);
+    if (editingCommand) {
+      switch (editingCommand) {
+        case "move-home":
+          move("home");
+          return true;
+        case "move-end":
+          move("end");
+          return true;
+        case "move-word-left":
+          move("word-left");
+          return true;
+        case "move-word-right":
+          move("word-right");
+          return true;
+        case "undo":
+          undo();
+          return true;
+        case "redo":
+          redo();
+          return true;
+        case "kill-line-right":
+          killLineRight();
+          return true;
+        case "kill-line-left":
+          killLineLeft();
+          return true;
+        case "delete-word-left":
+          deleteWordLeft();
+          return true;
+        default:
+          break;
+      }
+    }
+
     // Issue 121: arrow keys jump atomically over paste placeholders so the
     // cursor never lands inside a `[Pasted text #N ...]` block. Without this
     // the cursor can split a placeholder visually, and subsequent edits (or
@@ -686,35 +678,6 @@ export function usePromptInputController({
     if (key.name === "end") {
       move("end");
       return true;
-    }
-
-    const editingCommand = resolvePromptEditingCommand(key);
-    if (editingCommand) {
-      switch (editingCommand) {
-        case "move-home":
-          move("home");
-          return true;
-        case "move-end":
-          move("end");
-          return true;
-        case "undo":
-          undo();
-          return true;
-        case "redo":
-          redo();
-          return true;
-        case "kill-line-right":
-          killLineRight();
-          return true;
-        case "kill-line-left":
-          killLineLeft();
-          return true;
-        case "delete-word-left":
-          deleteWordLeft();
-          return true;
-        default:
-          break;
-      }
     }
 
     if (key.name === "backspace") {
@@ -801,7 +764,6 @@ export function usePromptInputController({
     navigateDown,
     navigateUp,
     newline,
-    onExit,
     onDismissSuggestion,
     onPopPendingInputs,
     sessionId,

@@ -1,11 +1,18 @@
 import { ToolCallStatus, type HistoryItem, type Theme, type ToolCall } from "../types.js";
 import type { IterationRecord } from "../contexts/StreamingContext.js";
-import { buildDiffRows, type DiffRowKind } from "./diff-rows.js";
+import {
+  buildDiffRows,
+  buildWriteRows,
+  type BuildDiffRowsOptions,
+  type DiffRowKind,
+  type DiffRowsResult,
+} from "./diff-rows.js";
 import { calculateVisualLayout } from "./textUtils.js";
 import {
   formatCollapsedToolInlineText,
   formatToolResultExplanation,
   formatLiveToolLabel,
+  readWriteContent,
   resolveToolExplanationTone,
 } from "./tool-display.js";
 import {
@@ -32,6 +39,7 @@ import {
   type TranscriptSpanStyle,
 } from "./transcript-spans.js";
 import { renderMarkdown } from "./transcript-markdown.js";
+import { DIFF_PREVIEW_ROWS } from "../themes/layout.js";
 
 /**
  * FEATURE_141 (v0.7.37) wired a colored `<DiffHunk>` component, but the live
@@ -42,9 +50,6 @@ import { renderMarkdown } from "./transcript-markdown.js";
  * line-number gutter, add/remove background bars, and changed-lines-first
  * folding, rendered as colored rows when an Edited digest is expanded.
  */
-
-/** Default fold cap for an inline diff body when not in show-all mode. */
-const DIFF_PREVIEW_MAX_LINES = 20;
 
 function colorForDiffRow(kind: DiffRowKind): TranscriptColorToken {
   switch (kind) {
@@ -69,6 +74,19 @@ function bgForDiffRow(kind: DiffRowKind): TranscriptRow["bg"] {
   return undefined;
 }
 
+const NEW_FILE_RESULT = /^File created:/m;
+
+/**
+ * A write that creates a file reports only "File created: … (N lines
+ * written)", so its rows come from the written content instead of a diff.
+ */
+function diffRowsForTool(tool: ToolCall, output: string, options: BuildDiffRowsOptions): DiffRowsResult | null {
+  const parsed = buildDiffRows(output, options);
+  if (parsed || !NEW_FILE_RESULT.test(output)) return parsed;
+  const content = readWriteContent(tool);
+  return content === undefined ? null : buildWriteRows(content, options);
+}
+
 /**
  * Emit colored diff rows for a mutation tool result. Returns true if any diff
  * row was emitted (so the caller can skip the generic dim-output branch and
@@ -77,18 +95,17 @@ function bgForDiffRow(kind: DiffRowKind): TranscriptRow["bg"] {
 function pushDiffRows(
   rows: TranscriptRow[],
   keyPrefix: string,
+  tool: ToolCall,
   output: string,
   viewportWidth: number,
   showAllContent: boolean,
 ): boolean {
-  const result = buildDiffRows(output, {
-    maxRows: DIFF_PREVIEW_MAX_LINES,
+  const result = diffRowsForTool(tool, output, {
+    maxRows: DIFF_PREVIEW_ROWS,
     showAll: showAllContent,
   });
-  // Only render when the result actually contains added/removed lines. A
-  // `write` that creates a new file emits a summary ("File created: … / N
-  // lines written") with no diff — fall through to the normal output path so
-  // we don't surface an orphaned stat line.
+  // No added/removed lines to show (a no-change write, or a new file whose
+  // content was not recorded): skip, so no orphaned stat line appears.
   if (!result) return false;
 
   result.rows.forEach((row, index) => {
@@ -145,6 +162,8 @@ export interface TranscriptRow {
   bold?: boolean;
   italic?: boolean;
   spinner?: boolean;
+  /** The answer is still being written and this is its last line. */
+  cursor?: boolean;
 }
 
 export interface TranscriptSection {
@@ -266,7 +285,8 @@ function normalizeManagedLiveActivityLabel(label: string | undefined, workerTitl
     .trim();
 }
 
-const USER_MARKER: TranscriptSpan = { text: "❯ ", style: { color: "primary" } };
+// Grey, so the user's own messages never read as the selection (blue `❯` on a band).
+const USER_MARKER: TranscriptSpan = { text: "❯ ", style: { color: "dim" } };
 
 /** `13:42`: the time beside a message. */
 function formatClockTime(timestamp: number): string {
@@ -277,14 +297,6 @@ function formatClockTime(timestamp: number): string {
 /** The columns an aside takes from the text beside it, with a gap of two. */
 function asideWidth(aside: string): number {
   return aside.length + 2;
-}
-
-function formatTimestamp(timestamp: number): string {
-  const date = new Date(timestamp);
-  return date.toLocaleTimeString("en-US", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 }
 
 function getToolStatusIcon(status: ToolCallStatus): string {
@@ -314,9 +326,9 @@ function getToolStatusColor(status: ToolCallStatus): TranscriptColorToken {
     case ToolCallStatus.Validating:
       return "dim";
     case ToolCallStatus.AwaitingApproval:
-      return "accent";
+      return "focus";
     case ToolCallStatus.Executing:
-      return "primary";
+      return "text";
     case ToolCallStatus.Success:
       return "success";
     case ToolCallStatus.Error:
@@ -450,7 +462,7 @@ function getBodyWidth(viewportWidth: number, indent = 0): number {
 }
 
 const DIGEST_MARKER: TranscriptSpan = { text: "◆ ", style: { color: "faint" } };
-const RUNNING_MARKER: TranscriptSpan = { text: "● ", style: { color: "primary" } };
+const RUNNING_MARKER: TranscriptSpan = { text: "● ", style: { color: "text" } };
 const FAILED_MARKER: TranscriptSpan = { text: "✗ ", style: { color: "error", bold: true } };
 /** Output lines an expanded command or tool shows before show-all. */
 const DETAIL_OUTPUT_MAX_LINES = 8;
@@ -531,7 +543,7 @@ function buildDigestRows(
   for (const tool of digest.tools) {
     if (tool.status !== ToolCallStatus.Success || typeof tool.output !== "string" || !tool.output.trim()) continue;
     const kind = classifyTool(tool.name);
-    if (kind === "edit") pushDiffRows(rows, `${keyPrefix}-${tool.id}`, tool.output, viewportWidth, showAllContent);
+    if (kind === "edit") pushDiffRows(rows, `${keyPrefix}-${tool.id}`, tool, tool.output, viewportWidth, showAllContent);
     else if (isAskUser) {
       try {
         const parsed = JSON.parse(tool.output) as { answers?: Record<string, unknown> };
@@ -668,16 +680,12 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
         break;
       }
       case "system":
-        pushWrappedRows(
-          rows,
-          `${item.id}-header`,
-          `System [${formatTimestamp(item.timestamp)}]`,
-          viewportWidth,
-          { color: "dim", bold: true, itemId: item.id }
-        );
-        pushWrappedRows(rows, `${item.id}-body`, item.text, getBodyWidth(viewportWidth, 2), {
+      case "hint":
+        // System notes and hints read as the other notices: one dim `◆` line.
+        pushWrappedRows(rows, `${item.id}-body`, stripOuterBlankLines(item.text), getBodyWidth(viewportWidth, 2), {
           color: "dim",
           indent: 2,
+          marker: DIGEST_MARKER,
           itemId: item.id,
         });
         rows.push({ key: `${item.id}-blank`, text: " ", itemId: item.id });
@@ -750,33 +758,21 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
         );
         rows.push({ key: `${item.id}-blank`, text: " ", itemId: item.id });
         break;
-      case "hint":
-        pushWrappedRows(rows, `${item.id}-header`, "\u{1F4A1} Hint", viewportWidth, {
-          color: "hint",
-          bold: true,
-          itemId: item.id,
-        });
-        pushWrappedRows(rows, `${item.id}-body`, item.text, getBodyWidth(viewportWidth, 2), {
-          color: "dim",
-          indent: 2,
-          itemId: item.id,
-        });
-        rows.push({ key: `${item.id}-blank`, text: " ", itemId: item.id });
-        break;
       case "sidecar": {
         const sidecarLabel = item.delivery === "budget-exhausted"
-          ? "⚡ Sidecar Verifier — budget exhausted"
+          ? "Sidecar Verifier — budget exhausted"
           : item.verdict === "blocked"
-          ? "⚡ Sidecar Verifier — blocked"
+          ? "Sidecar Verifier — blocked"
           : item.verdict === "revise"
-          ? "⚡ Sidecar Verifier — revise"
-          : "⚡ Sidecar Verifier";
+          ? "Sidecar Verifier — revise"
+          : "Sidecar Verifier";
+        const time = formatClockTime(item.timestamp);
         pushWrappedRows(
           rows,
           `${item.id}-header`,
-          `${sidecarLabel} [${formatTimestamp(item.timestamp)}]`,
-          viewportWidth,
-          { color: "warning", bold: true, itemId: item.id },
+          sidecarLabel,
+          getBodyWidth(viewportWidth, 2) - asideWidth(time),
+          { color: "warning", bold: true, indent: 2, marker: DIGEST_MARKER, aside: time, itemId: item.id },
         );
         pushWrappedRows(rows, `${item.id}-body`, item.text, getBodyWidth(viewportWidth, 2), {
           color: "dim",
@@ -840,7 +836,7 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
           `iteration-${record.iteration}-tools`,
           `* tools: ${record.toolsUsed.join(", ")}`,
           getBodyWidth(viewportWidth, 1),
-          { color: "accent", indent: 1 }
+          { color: "dim", indent: 1 }
         );
       }
 
@@ -848,7 +844,7 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
     });
 
     pushWrappedRows(rows, "iteration-current-header", `\u2500\u2500 Round ${currentIteration} (current) \u2500\u2500`, viewportWidth, {
-      color: "accent",
+      color: "hi",
       bold: true,
     });
     pushBlankRow(rows, "iteration-current-blank");
@@ -928,7 +924,7 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
         `${managedPrefix}[Tools] ${summaryParts.join(", ")}`,
         viewportWidth,
         {
-          color: "primary",
+          color: "hi",
           bold: true,
           spinner: activeToolCount > 0,
         }
@@ -978,7 +974,7 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
         "loading-indicator",
         `${prefix}${loadingText}...`,
         viewportWidth,
-        { color: "accent", spinner: true }
+        { color: "text", spinner: true }
       );
     }
   }
@@ -1152,7 +1148,61 @@ export function buildHistoryItemTranscriptSections(
     if (segment.length === 1) _itemSectionCache.set(item, { sig, section });
     return section;
   });
-  return suppressTightRunBlanks(segments.map(segment => segment[0]!), sections);
+  return withStreamingCursor(items, suppressTightRunBlanks(segments.map(segment => segment[0]!), sections));
+}
+
+/**
+ * Marks the last line of an answer that is still growing. Only the final item
+ * qualifies: a tool call after it means the answer has stopped for now.
+ */
+function withStreamingCursor(items: readonly HistoryItem[], sections: TranscriptSection[]): TranscriptSection[] {
+  const last = items.at(-1);
+  const section = sections.at(-1);
+  if (last?.type !== "assistant" || !last.isStreaming || section?.key !== last.id) return sections;
+  let index = section.rows.length - 1;
+  while (index >= 0 && !(section.rows[index]!.key.startsWith(`${last.id}-body`) && section.rows[index]!.text.trim() !== "")) index -= 1;
+  if (index < 0) return sections;
+  const rows = section.rows.map((row, i) => (i === index ? { ...row, cursor: true } : row));
+  return [...sections.slice(0, -1), { ...section, rows }];
+}
+
+const FINISHED_TOOL_STATUSES: ReadonlySet<ToolCallStatus> = new Set([
+  ToolCallStatus.Success, ToolCallStatus.Error, ToolCallStatus.Cancelled,
+]);
+
+function finishedToolCount(item: HistoryItem | undefined): number {
+  return item?.type === "tool_group" ? item.tools.filter(tool => FINISHED_TOOL_STATUSES.has(tool.status)).length : 0;
+}
+
+/**
+ * Items whose rows flash for one frame: a tool group that finished another
+ * call, and a message a running answer took from the queue. Only a Run in
+ * progress counts, so loading a session flashes nothing.
+ */
+export function findFlashItemIds(before: readonly HistoryItem[], after: readonly HistoryItem[], running: boolean): string[] {
+  if (!running) return [];
+  const previous = new Map(before.map(item => [item.id, item]));
+  return after.filter((item) => {
+    const old = previous.get(item.id);
+    if (item.type === "user") return !old;
+    return item.type === "tool_group" && finishedToolCount(item) > finishedToolCount(old);
+  }).map(item => item.id);
+}
+
+/** Rows added since `before`, counting only the items that changed. */
+export function countNewTranscriptRows(before: readonly HistoryItem[], after: readonly HistoryItem[], width: number): number {
+  if (before === after) return 0;
+  const previous = new Map(before.map(item => [item.id, item]));
+  // A rebuilt list repeats unchanged items as new objects; their content decides.
+  const changed = after.filter((item) => {
+    const old = previous.get(item.id);
+    return old !== item && (!old || JSON.stringify(old) !== JSON.stringify(item));
+  });
+  if (changed.length === 0) return 0;
+  const rows = (items: HistoryItem[]): number =>
+    buildHistoryItemTranscriptSections(items, width).reduce((count, section) => count + section.rows.length, 0);
+  const replaced = changed.flatMap(item => previous.get(item.id) ?? []);
+  return Math.max(0, rows(changed) - rows(replaced));
 }
 
 export function buildDynamicTranscriptSection(
@@ -1388,7 +1438,9 @@ export function splitInlineLedgerModel(
   // there. Dropping it is safe — the finalized render has no spinner, so the committed
   // (spinner-free) prefix still aligns at finalize.
   const finalizedRows = finalizedSections.flatMap((section) => section.rows);
-  const overflowStable = active.slice(0, overflowCount).filter((row) => row.spinner !== true);
+  // The streaming cursor is live state too: a committed line keeps its text, not the block.
+  const overflowStable = active.slice(0, overflowCount).filter((row) => row.spinner !== true)
+    .map(({ cursor: _cursor, ...row }) => row);
   const committedRows = [...finalizedRows, ...overflowStable];
   const committedSections: TranscriptSection[] = committedRows.map((row, index) => ({
     key: `il-${index}`,
@@ -1750,16 +1802,7 @@ export function resolveTranscriptColor(
   color: TranscriptColorToken | undefined
 ): string | undefined {
   if (!color) return undefined;
-  switch (color) {
-    case "warning":
-      return theme.colors.warning;
-    case "info":
-      return theme.colors.info;
-    case "hint":
-      return theme.colors.hint;
-    default:
-      return theme.colors[color];
-  }
+  return theme.colors[color];
 }
 
 // Synthetic-divider helpers for the transcript-mode 30-item compact cap

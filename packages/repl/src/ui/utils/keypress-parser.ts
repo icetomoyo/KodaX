@@ -114,14 +114,14 @@ function parseMouseButton(baseCode: number): "left" | "middle" | "right" | "unkn
 
 /**
  * Parse modifier key bitmask - 解析修饰键位掩码
- * modifier: 1=shift, 2=alt, 4=ctrl, 8=meta - modifier: 1=shift, 2=alt, 4=ctrl, 8=meta
+ * modifier: 1=shift, 2=alt, 4=ctrl, 8=meta. KeyInfo.meta is the Alt key, so
+ * Alt and Meta both set it.
  */
-function parseModifier(modifier: number): { shift: boolean; alt: boolean; ctrl: boolean; meta: boolean } {
+function parseModifier(modifier: number): { shift: boolean; ctrl: boolean; meta: boolean } {
   return {
     shift: (modifier & 1) !== 0,
-    alt: (modifier & 2) !== 0,
     ctrl: (modifier & 4) !== 0,
-    meta: (modifier & 8) !== 0,
+    meta: (modifier & (2 | 8)) !== 0,
   };
 }
 
@@ -153,12 +153,15 @@ export function parseKeypress(sequence: string, inBracketedPaste: boolean = fals
     const mouseColumn = Number(column);
     const mouseRow = Number(row);
     const modifierBits = code & (4 | 8 | 16);
+    // Shift/Alt/Ctrl add 4/8/16 to the button code, so a wheel with a
+    // modifier is 68, 72, 80, ...; compare without them.
+    const buttonBits = code & ~modifierBits;
 
     key.shift = (modifierBits & 4) !== 0;
     key.meta = (modifierBits & 8) !== 0;
     key.ctrl = (modifierBits & 16) !== 0;
 
-    if (code === 64) {
+    if (buttonBits === 64) {
       key.name = "wheelup";
       key.mouse = {
         action: "wheel",
@@ -169,7 +172,7 @@ export function parseKeypress(sequence: string, inBracketedPaste: boolean = fals
       return key;
     }
 
-    if (code === 65) {
+    if (buttonBits === 65) {
       key.name = "wheeldown";
       key.mouse = {
         action: "wheel",
@@ -342,8 +345,8 @@ export function parseKeypress(sequence: string, inBracketedPaste: boolean = fals
         return key;
       }
 
-      // Then try simplified format lookup (for [1;2A arrow key format) - 然后尝试用简化格式查找（用于 [1;2A 等方向键格式）
-      const code = "[" + codeNum + effectiveSuffix + "]";
+      // Then look up the unmodified key: ESC [ 1 ; 5 D -> "[D", ESC [ 3 ; 5 ~ -> "[3~".
+      const code = effectiveSuffix === "~" ? "[" + codeNum + "~" : "[" + effectiveSuffix;
       const baseKey = ESCAPE_SEQUENCE_MAP[code];
       if (baseKey && baseKey.name) {
         key.name = baseKey.name;

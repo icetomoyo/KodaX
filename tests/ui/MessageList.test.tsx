@@ -22,11 +22,7 @@ import {
   type HistoryItemHint,
   type ToolCall,
 } from "../../packages/repl/src/ui/types.js";
-import {
-  MessageList,
-  HistoryItemRenderer,
-} from "../../packages/repl/src/ui/components/MessageList.js";
-import { getTheme } from "../../packages/repl/src/ui/themes/index.js";
+import { MessageList } from "../../packages/repl/src/ui/components/MessageList.js";
 import { buildTranscriptRenderModel } from "../../packages/repl/src/ui/utils/transcript-layout.js";
 
 // === Test Helpers ===
@@ -145,10 +141,10 @@ function splitMessageHistorySectionsForCurrentModel(items: HistoryItem[]) {
 
 describe("MessageList", () => {
   describe("empty state", () => {
-    it("should render empty state when no messages", () => {
+    it("renders nothing when there are no messages; the logo and the input box say enough", () => {
       const { lastFrame } = render(<MessageList items={[]} />);
 
-      expect(lastFrame()).toContain("No messages");
+      expect((lastFrame() ?? "").trim()).toBe("");
     });
 
     it("can transition between empty and populated states without changing hook order", () => {
@@ -157,7 +153,7 @@ describe("MessageList", () => {
         <MessageList items={[]} viewportRows={DEFAULT_VIEWPORT_ROWS} viewportWidth={80} />
       );
 
-      expect(lastFrame()).toContain("No messages");
+      expect((lastFrame() ?? "").trim()).toBe("");
 
       rerender(
         <MessageList
@@ -169,7 +165,7 @@ describe("MessageList", () => {
       expect(lastFrame()).toContain("Hello after empty state");
 
       rerender(<MessageList items={[]} viewportRows={DEFAULT_VIEWPORT_ROWS} viewportWidth={80} />);
-      expect(lastFrame()).toContain("No messages");
+      expect(lastFrame()).not.toContain("Hello after empty state");
     });
   });
 
@@ -242,8 +238,8 @@ describe("MessageList", () => {
       const items: HistoryItem[] = [createHintItem("Press Ctrl+C to exit")];
       const { lastFrame } = render(<MessageList items={items} viewportRows={DEFAULT_VIEWPORT_ROWS} viewportWidth={80} />);
 
-      expect(lastFrame()).toContain("Hint");
-      expect(lastFrame()).toContain("Press Ctrl+C to exit");
+      expect(lastFrame()).toContain("◆ Press Ctrl+C to exit");
+      expect(lastFrame()).not.toContain("Hint");
     });
   });
 
@@ -594,70 +590,6 @@ describe("MessageList", () => {
       expect(output).toContain("first thought");
       expect(output).toContain("second thought");
     });
-  });
-});
-
-describe("HistoryItemRenderer", () => {
-  it("should render user item", () => {
-    const item = createUserItem("Test user message");
-    const { lastFrame } = render(<HistoryItemRenderer item={item} />);
-
-    expect(lastFrame()).toContain("Test user message");
-  });
-
-  it("should render assistant item", () => {
-    const item = createAssistantItem("Test assistant message");
-    const { lastFrame } = render(<HistoryItemRenderer item={item} />);
-
-    expect(lastFrame()).toContain("Test assistant message");
-  });
-
-  it("should render thinking item", () => {
-    const item = createThinkingItem("Deep thoughts");
-    const { lastFrame } = render(<HistoryItemRenderer item={item} />);
-
-    expect(lastFrame()).toContain("Deep thoughts");
-  });
-
-  it("should render error item", () => {
-    const item = createErrorItem("Test error");
-    const { lastFrame } = render(<HistoryItemRenderer item={item} />);
-
-    expect(lastFrame()).toContain("Test error");
-  });
-
-  it("should render info item with icon", () => {
-    const item: HistoryItemInfo = {
-      id: "info-1",
-      type: "info",
-      text: "Info message",
-      icon: "i",
-      timestamp: Date.now(),
-    };
-    const { lastFrame } = render(<HistoryItemRenderer item={item} />);
-
-    expect(lastFrame()).toContain("Info message");
-  });
-
-  it("should render hint item", () => {
-    const item = createHintItem("Tip: use arrows");
-    const { lastFrame } = render(<HistoryItemRenderer item={item} />);
-
-    expect(lastFrame()).toContain("Tip: use arrows");
-  });
-
-  it("can transition between implicit and explicit themes without changing hook order", () => {
-    const item = createAssistantItem("Theme-safe assistant message");
-    const theme = getTheme("dark");
-    const { lastFrame, rerender } = render(<HistoryItemRenderer item={item} />);
-
-    expect(lastFrame()).toContain("Theme-safe assistant message");
-
-    rerender(<HistoryItemRenderer item={item} theme={theme} />);
-    expect(lastFrame()).toContain("Theme-safe assistant message");
-
-    rerender(<HistoryItemRenderer item={item} />);
-    expect(lastFrame()).toContain("Theme-safe assistant message");
   });
 });
 

@@ -393,4 +393,91 @@ describe("ScrollBox", () => {
       expect(ref.current?.getScrollTop()).toBe(480);
     });
   });
+
+  // FEATURE_333 V02 — a wheel tick that cannot move the view must not detach it:
+  // detaching hides the streaming reply and the "Worked for…" summary until End.
+  describe("FEATURE_333 wheel detach conditions", () => {
+    function renderFitting(onStickyChange) {
+      const ref = React.createRef<ScrollBoxHandle>();
+      const utils = render(
+        <ScrollBox
+          scrollRef={ref}
+          scrollTop={0}
+          scrollHeight={12}
+          viewportHeight={20}
+          stickyScroll
+          onStickyChange={onStickyChange}
+          renderWindow={(w) => <Text>{`w:${w.start}-${w.end}@${w.scrollTop}`}</Text>}
+        >
+          <Text>ignored</Text>
+        </ScrollBox>,
+      );
+      return { ref, ...utils };
+    }
+
+    it("stays attached when the content fits the viewport", () => {
+      const onStickyChange = vi.fn();
+      const { ref } = renderFitting(onStickyChange);
+
+      ref.current?.scrollBy(6);
+
+      expect(ref.current?.getScrollTop()).toBe(0);
+      expect(ref.current?.isSticky()).toBe(true);
+      expect(onStickyChange).not.toHaveBeenCalledWith(false);
+    });
+
+    it("re-attaches when a scroll returns to the bottom", () => {
+      const ref = React.createRef<ScrollBoxHandle>();
+      const onStickyChange = vi.fn();
+      render(
+        <ScrollBox
+          scrollRef={ref}
+          scrollTop={0}
+          scrollHeight={120}
+          viewportHeight={20}
+          stickyScroll
+          onStickyChange={onStickyChange}
+          renderWindow={(w) => <Text>{`w:${w.start}-${w.end}@${w.scrollTop}`}</Text>}
+        >
+          <Text>ignored</Text>
+        </ScrollBox>,
+      );
+
+      ref.current?.scrollBy(8);
+      expect(ref.current?.isSticky()).toBe(false);
+
+      ref.current?.scrollBy(-8);
+      expect(ref.current?.getScrollTop()).toBe(0);
+      expect(ref.current?.isSticky()).toBe(true);
+      expect(onStickyChange).toHaveBeenLastCalledWith(true);
+    });
+
+    it("re-attaches on the overscan bypass path too", () => {
+      mockScheduleRender.mockClear();
+      mockScheduleRender.mockReturnValue(true);
+      const ref = React.createRef<ScrollBoxHandle>();
+      const onStickyChange = vi.fn();
+      render(
+        <ScrollBox
+          scrollRef={ref}
+          scrollTop={0}
+          scrollHeight={1000}
+          viewportHeight={20}
+          overscanRows={80}
+          stickyScroll
+          onStickyChange={onStickyChange}
+          renderWindow={(w) => <Text>{`blk:${w.start}-${w.end}`}</Text>}
+        >
+          <Text>ignored</Text>
+        </ScrollBox>,
+      );
+
+      ref.current?.scrollBy(10);
+      expect(ref.current?.isSticky()).toBe(false);
+
+      ref.current?.scrollBy(-10);
+      expect(ref.current?.getScrollTop()).toBe(0);
+      expect(ref.current?.isSticky()).toBe(true);
+    });
+  });
 });

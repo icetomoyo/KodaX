@@ -1,3 +1,4 @@
+import type { KeyInfo } from "../types.js";
 import type { TranscriptKeyboardAction } from "./transcript-key-actions.js";
 
 export interface ExecuteTranscriptKeyboardActionOptions {
@@ -8,10 +9,9 @@ export interface ExecuteTranscriptKeyboardActionOptions {
   disarmHistorySearchSelection: () => void;
   scrollTranscriptBy: (delta: number) => void;
   closeHistorySearchSurface: () => void;
-  backspaceHistorySearchQuery: () => void;
   stepHistorySearchSelection: (direction: "next" | "prev") => void;
   submitHistorySearchSelection: () => void;
-  appendHistorySearchQuery: (text: string) => void;
+  editHistorySearchQuery: (key: KeyInfo) => void;
   openHistorySearchSurface: () => void;
   clearTranscriptSelectionFocus: () => void;
   exitTranscriptModeSurface: () => void;
@@ -23,6 +23,7 @@ export interface ExecuteTranscriptKeyboardActionOptions {
   copySelectedTranscriptItem: () => void;
   copySelectedTranscriptToolInput: () => void;
   toggleSelectedTranscriptDetail: () => void;
+  openSelectedDiff: () => void;
   actOnSelectedTurn: (turnAction: "fork" | "rewind") => void;
   navigateSearchMatch: (direction: "next" | "prev") => void;
   /**
@@ -50,17 +51,14 @@ export function executeTranscriptKeyboardAction(
     case "close-history-search":
       options.closeHistorySearchSurface();
       return true;
-    case "history-search-backspace":
-      options.backspaceHistorySearchQuery();
-      return true;
     case "history-search-step":
       options.stepHistorySearchSelection(options.action.direction);
       return true;
     case "history-search-submit":
       options.submitHistorySearchSelection();
       return true;
-    case "history-search-append":
-      options.appendHistorySearchQuery(options.action.text);
+    case "history-search-edit":
+      options.editHistorySearchQuery(options.action.key);
       return true;
     case "open-history-search":
       options.openHistorySearchSurface();
@@ -115,6 +113,9 @@ export function executeTranscriptKeyboardAction(
       return true;
     case "toggle-detail":
       options.toggleSelectedTranscriptDetail();
+      return true;
+    case "open-diff":
+      options.openSelectedDiff();
       return true;
     case "act-on-turn":
       options.actOnSelectedTurn(options.action.turnAction);

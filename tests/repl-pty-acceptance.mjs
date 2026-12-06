@@ -28,19 +28,32 @@ const queueBoundaryOnly = process.argv.includes('--queue-boundary-only');
 const consumerOnly = process.argv.includes('--consumer-only');
 const exposureOnly = process.argv.includes('--exposure-only');
 const promptScrollOnly = process.argv.includes('--prompt-scroll-only');
+// Inline mode leaves the wheel to the terminal's own scrollback, which a PTY cannot drive.
+// Windows over SSH downgrades to inline unless KODAX_FULLSCREEN forces fullscreen (isRemoteConptyHost).
+const fullscreenEnv = process.env.KODAX_FULLSCREEN;
+const remoteConptyHost = process.platform === 'win32'
+  && Boolean(process.env.SSH_CONNECTION || process.env.SSH_CLIENT || process.env.SSH_TTY)
+  && fullscreenEnv !== '1' && fullscreenEnv?.toLowerCase() !== 'true';
+const fullscreenShell = fullscreenEnv !== '0' && !remoteConptyHost;
 const streamingScrollOnly = process.argv.includes('--streaming-scroll-only');
 const checkpointResumeOnly = process.argv.includes('--checkpoint-resume-only');
 const modelNoticesOnly = process.argv.includes('--model-notices-only');
 const streamingTokensOnly = process.argv.includes('--streaming-tokens-only');
+// FEATURE_333 screen steps only.
+const f333Only = process.argv.includes('--f333-only');
 process.stdout.write(`Artifacts: ${artifacts}\n`);
 
 function isInkPromptReady(screen) {
-  return /(?:^|\n)[│\s]*>\s+(?:Type a message|Ask anything)/m.test(screen)
-    || (/(?:^|\n)│\s*>\s/m.test(screen) && /Enter:send/.test(screen));
+  return /(?:^|\n)[│\s]*[>❯]\s+(?:Type a message|Ask anything)/m.test(screen)
+    || (/(?:^|\n)│\s*[>❯]\s/m.test(screen) && /Enter:send/.test(screen));
 }
 
+// The dark theme's band, behind user messages, selected rows and one-frame flashes.
+const BAND_BACKGROUND = '\x1b[48;2;34;34;34m';
+
+// The task panel beside a wide transcript starts at its last border.
 function stripTuiLineChrome(line) {
-  return line.trim().replace(/^❯\s+/, '').replace(/\s+\d{2}:\d{2}$/, '').trim();
+  return line.replace(/\s+│[^│]*$/, '').trim().replace(/^❯\s+/, '').replace(/\s+\d{2}:\d{2}$/, '').trim();
 }
 
 async function waitFor(label, predicate, timeout = 25_000) {
@@ -171,6 +184,25 @@ function openTerminal(homeDir, mode, extraArgs = []) {
     rawText() {
       return raw;
     },
+    bufferType() {
+      return terminal.buffer.active.type;
+    },
+    // Whether the cell under the text keeps the terminal's own background.
+    defaultBackgroundAt(text) {
+      const buffer = terminal.buffer.active;
+      for (let i = 0; i < terminal.rows; i += 1) {
+        const line = buffer.getLine(buffer.viewportY + i);
+        const column = line?.translateToString(true).indexOf(text) ?? -1;
+        if (column >= 0) return line.getCell(column).isBgDefault();
+      }
+      return undefined;
+    },
+    // The main screen with its scrollback, whichever buffer is showing.
+    normalText() {
+      const buffer = terminal.buffer.normal;
+      return Array.from({ length: buffer.length }, (_, i) =>
+        buffer.getLine(i)?.translateToString(true) ?? '').join('\n');
+    },
     async save(name) {
       await writeFile(path.join(artifacts, `${mode}-${name}.ansi`), raw);
       await writeFile(path.join(artifacts, `${mode}-${name}.txt`), this.screen());
@@ -187,13 +219,13 @@ function lastUserText(messages) {
     : last?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? '';
 }
 
-function respondWithQuestion(response) {
+function respondWithQuestion(response, allowCustomInput = false) {
   response.end(`data: ${JSON.stringify({ id: 'acceptance-question', object: 'chat.completion.chunk',
     choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'acceptance-question', type: 'function',
       function: { name: 'ask_user_question', arguments: JSON.stringify({
         question: 'Which acceptance option?', options: [
           { label: 'Alpha', value: 'alpha' }, { label: 'Beta', value: 'beta' },
-        ], allow_custom_input: false,
+        ], allow_custom_input: allowCustomInput,
       }) },
     }] }, finish_reason: 'tool_calls' }],
   })}\n\ndata: [DONE]\n\n`);
@@ -243,6 +275,16 @@ async function respondToModelRequest(state, request, response) {
     })}\n\ndata: [DONE]\n\n`);
     return;
   }
+  if (token === 'ACCEPT_HOLD_TODO' && data.messages.at(-1).role !== 'tool') {
+    const calls = [['TODO_ALPHA', 'in_progress'], ['TODO_BETA', 'pending'], ['TODO_GAMMA', 'pending']]
+      .map(([subject, status]) => ({ name: 'todo_create', input: { subject, status } }));
+    response.end(`data: ${JSON.stringify({ id: token, object: 'chat.completion.chunk',
+      choices: [{ index: 0, delta: { tool_calls: calls.map((call, index) => ({ index,
+        id: `${token}-${index}`, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input) },
+      })) }, finish_reason: 'tool_calls' }],
+    })}\n\ndata: [DONE]\n\n`);
+    return;
+  }
   if (token === 'ACCEPT_SIDE_SEND' && data.messages.at(-1).role !== 'tool') {
     response.end('data: ' + JSON.stringify({ id: token, object: 'chat.completion.chunk',
       choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'side-report', type: 'function',
@@ -252,6 +294,28 @@ async function respondToModelRequest(state, request, response) {
   }
   if (token === 'ACCEPT_QUESTION' && data.messages.at(-1).role !== 'tool') {
     respondWithQuestion(response);
+    return;
+  }
+  if (token === 'ACCEPT_QUESTION_CUSTOM' && data.messages.at(-1).role !== 'tool') {
+    respondWithQuestion(response, true);
+    return;
+  }
+  if (token === 'ACCEPT_PANEL_SHELL' && data.messages.at(-1).role !== 'tool') {
+    response.end(`data: ${JSON.stringify({ id: 'acceptance-panel-shell', object: 'chat.completion.chunk',
+      choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'acceptance-panel-shell', type: 'function',
+        function: { name: 'bash', arguments: JSON.stringify({ command: 'node -e "setTimeout(() => {}, 12000)"',
+          description: 'PANEL_SHELL_WAIT', run_in_background: true }) },
+      }] }, finish_reason: 'tool_calls' }],
+    })}\n\ndata: [DONE]\n\n`);
+    return;
+  }
+  if (token === 'ACCEPT_EDIT' && data.messages.at(-1).role !== 'tool') {
+    response.end(`data: ${JSON.stringify({ id: 'acceptance-edit', object: 'chat.completion.chunk',
+      choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'acceptance-edit', type: 'function',
+        function: { name: 'write', arguments: JSON.stringify({ path: path.join(state.homeDir, 'click-edit.txt'),
+          content: 'clicked\n' }) },
+      }] }, finish_reason: 'tool_calls' }],
+    })}\n\ndata: [DONE]\n\n`);
     return;
   }
   if (token === 'ACCEPT_TOOL' && data.messages.at(-1).role !== 'tool') {
@@ -288,6 +352,9 @@ async function respondToModelRequest(state, request, response) {
     response.flushHeaders();
     state.pending.set(token, finish);
     return;
+  }
+  if (token === 'ACCEPT_MARKDOWN_SEARCH') {
+    send('Use the **planner** with `--fast` mode\n');
   }
   if (token === 'ACCEPT_HOLD_PAINT') {
     send(Array.from({ length: 80 }, (_, index) => index + '\t' + 'BODY_中文 '.repeat(45)).join('\n') + '\n');
@@ -352,6 +419,14 @@ async function setupHostCommands(state) {
   await writeFile(path.join(conflictingSkillDir, 'SKILL.md'), [
     '---', 'name: ah-run', 'description: Same-name Skill for command precedence acceptance',
     '---', 'SKILL_ALIAS_MUST_NOT_REPLACE_HOST_COMMAND',
+  ].join('\n'));
+  // A long Chinese description for the narrow completion-list check.
+  const chineseSkillDir = path.join(configHome, 'skills', 'mo-zh-probe');
+  await mkdir(chineseSkillDir, { recursive: true });
+  await writeFile(path.join(chineseSkillDir, 'SKILL.md'), [
+    '---', 'name: mo-zh-probe',
+    'description: 代码评审。当用户想评审一个分支或工作区改动，或说“review 一下”时使用，输出分级的问题清单。',
+    '---', 'MO_ZH_PROBE',
   ].join('\n'));
   await writeFile(extensionPath, `import { appendFile } from 'node:fs/promises';
 const effectsPath = ${JSON.stringify(state.commandEffectsPath)};
@@ -556,6 +631,15 @@ async function displayedSessionId(state, previousId) {
 
 async function checkStartup(state) {
   await waitFor('interactive ready', () => /acceptance-local|acceptance-model/.test(state.terminal.screen()), 45_000);
+  if (state.mode === 'ink' && !state.fixtureSessionId) {
+    // The welcome page has no empty-state line; inline it has the hint line (FEATURE_333 V18).
+    await waitFor('welcome input ready', () => fullscreenShell || isInkPromptReady(state.terminal.screen()));
+    await delay(500);
+    const screen = state.terminal.screen();
+    await writeFile(path.join(artifacts, `${state.mode}-welcome.txt`), screen);
+    assert.ok(!screen.includes('No messages yet'), 'The welcome page must not carry the empty-state line');
+    if (!fullscreenShell) assert.match(screen, /Enter:send │/, 'The inline welcome page must show the hint line');
+  }
   // The banner follows the REPL's own connection, so this joins the Host it started rather than launching one.
   state.client = await connectHost(state.homeDir);
   state.originalSessionId = await displayedSessionId(state);
@@ -577,12 +661,17 @@ async function assertSelectedSettings(state) {
   assert.equal(settings.maxIter, 7);
 }
 
-// Work mode can change only before the session's first Run.
+// Work mode can change only before the session's first Run. `script` is the retired
+// name for coding with its script-only tool mode (FEATURE_330), so it lands as coding.
 async function checkWorkModeBeforeFirstRun(state) {
-  for (const mode of ['agent', 'script', 'coding']) {
-    await state.terminal.submit(`/work-mode ${mode}`);
-    await waitFor(`/work-mode ${mode} updates Host`, async () =>
-      ((await sessionSettings(state)).workMode ?? 'coding') === mode);
+  for (const [selected, expected] of [['agent', { workMode: 'agent' }],
+    ['script', { workMode: 'coding', toolMode: 'code_mode_only' }], ['coding', { workMode: 'coding' }]]) {
+    await state.terminal.submit(`/work-mode ${selected}`);
+    await waitFor(`/work-mode ${selected} updates Host`, async () => {
+      const settings = await sessionSettings(state);
+      return (settings.workMode ?? 'coding') === expected.workMode
+        && (expected.toolMode === undefined || settings.toolMode === expected.toolMode);
+    });
     await delay(400);
   }
 }
@@ -779,8 +868,12 @@ async function checkSettings(state) {
   if (state.mode === 'ink') await state.terminal.resize(220, 32);
   // Runs have settled in this session, so work mode is locked; switching is tested in checkHostSettingCommands.
   const lockedMode = (await sessionSettings(state)).workMode ?? 'coding';
+  // The first refusal is still on screen: wait for a second notice, then for the command to finish.
+  const lockedNotices = () => state.terminal.screen().split('\n').filter(line => line.includes('Work mode is fixed after the first run')).length;
+  const noticesBefore = lockedNotices();
   await state.terminal.submit(`/work-mode ${lockedMode === 'agent' ? 'coding' : 'agent'}`);
-  await waitFor('locked work mode notice', () => state.terminal.screen().includes('Work mode is fixed after the first run'));
+  await waitFor('locked work mode notice', () => lockedNotices() > noticesBefore);
+  if (state.mode === 'ink') await waitFor('input ready after the refused work mode', () => isInkPromptReady(state.terminal.screen()), 5000);
   assert.equal((await sessionSettings(state)).workMode ?? 'coding', lockedMode);
   for (const [command, field, expected] of [
     ['/mode plan', 'permissionMode', 'plan'], ['/mode accept-edits', 'permissionMode', 'accept-edits'],
@@ -860,9 +953,13 @@ async function checkPrompt(state) {
     assert.equal(lines.filter(line => line === 'BEGIN_ACCEPT_HELLO END_ACCEPT_HELLO').length, 1,
       'One assistant reply must render once after persistence');
     const screen = state.terminal.screen();
-    assert.ok(Number.isInteger(state.view.parentContextTokens));
-    assert.ok(screen.includes(`${state.view.parentContextTokens} / 66k`) || screen.includes(`${state.view.parentContextTokens}/65.5k`),
-      'Idle AMA chrome must show the current parent context against the configured window');
+    // Idle keeps the Run's own reading; the view's dialog-only estimate is the fallback (FEATURE_333 V03).
+    const activity = state.view.activity;
+    const reading = activity?.parentContextTokens ?? activity?.context?.tokenCount ?? activity?.usage?.totalTokens
+      ?? state.view.parentContextTokens;
+    assert.ok(Number.isInteger(reading));
+    assert.ok(screen.includes(`${reading} / 66k`) || screen.includes(`${reading}/65.5k`),
+      'Idle chrome must show the last Run reading against the configured window');
     assert.ok(screen.includes('↓10') || (screen.includes('50→10') && screen.includes('(60)')), 'Run summary must show output token usage');
     assert.equal((await sessionSettings(state)).maxIter, 7);
     assert.ok(!screen.includes('1/7'), 'Idle AMA must not show the retired SA iteration counter');
@@ -920,6 +1017,527 @@ async function checkToolPresentation(state) {
   await waitFor('AMA tool input ready', () => isInkPromptReady(state.terminal.screen()));
   await state.terminal.submit('/work-mode coding');
   await waitFor('Coding selection after tool', async () => (await sessionSettings(state)).workMode === 'coding');
+}
+
+async function checkSummaryRowOrder(state) {
+  await waitFor('input ready before the summary order turns', () => isInkPromptReady(state.terminal.screen()));
+  const lines = () => state.terminal.screen().split('\n');
+  const indexOf = (pattern, from = 0) => lines().findIndex((line, index) => index >= from && pattern.test(line));
+  const summaryAfter = token => {
+    const answer = indexOf(new RegExp(`END_${token}`));
+    return answer >= 0 ? indexOf(/Worked for/, answer + 1) : -1;
+  };
+  for (const token of ['ACCEPT_ORDER_ONE', 'ACCEPT_ORDER_TWO']) {
+    await state.terminal.submit(token);
+    await waitFor(`${token} summary below its answer`, () => summaryAfter(token) >= 0);
+    await waitFor(`${token} input ready`, () => isInkPromptReady(state.terminal.screen()));
+  }
+  await saveFacts(state, 'summary-order');
+  const firstSummary = summaryAfter('ACCEPT_ORDER_ONE');
+  const secondQuery = indexOf(/^\W*ACCEPT_ORDER_TWO(?:\s|$)/);
+  assert.ok(firstSummary >= 0 && firstSummary < secondQuery,
+    'A finished turn keeps its summary under its own answer after the next turn starts');
+  assert.ok(summaryAfter('ACCEPT_ORDER_TWO') > secondQuery, 'The latest turn shows its summary under its answer');
+}
+
+function contextCellTokens(screen) {
+  const match = screen.match(/(\d+(?:\.\d+)?)(k?) ?\/ ?(?:66k|65\.5k)/);
+  return match ? Number(match[1]) * (match[2] ? 1000 : 1) : undefined;
+}
+
+async function checkContextNumberBasis(state) {
+  await waitFor('input ready before the context basis turn', () => isInkPromptReady(state.terminal.screen()));
+  await state.terminal.submit('ACCEPT_HOLD_CONTEXT');
+  await waitFor('context basis Run streams', () => state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_CONTEXT'));
+  const running = await waitFor('context number while running', () => contextCellTokens(state.terminal.screen()));
+  state.pending.get('ACCEPT_HOLD_CONTEXT')();
+  await waitFor('context basis Run ends', () => state.terminal.screen().includes('END_ACCEPT_HOLD_CONTEXT'));
+  await waitFor('context basis input ready', () => isInkPromptReady(state.terminal.screen()));
+  await waitFor('Host settles the context basis Run', () => state.view.activity?.context?.tokenSource === 'api');
+  await delay(300);
+  const idle = contextCellTokens(state.terminal.screen());
+  const runReading = state.view.activity.context.tokenCount;
+  process.stdout.write(`MEASURE ${state.mode}: context running=${running} idle=${idle} run=${runReading} dialog=${state.view.parentContextTokens}\n`);
+  // The fake provider reports 50 input tokens, so its reading is far below the
+  // running estimate; a real provider counts the same request. What must hold
+  // is that idle keeps the Run's reading, not the view's dialog-only estimate.
+  assert.equal(idle, runReading, 'Idle chrome keeps the Run\'s last context reading');
+  assert.notEqual(runReading, state.view.parentContextTokens, 'The check can tell the two bases apart');
+}
+
+// Inline repaints erase the old live block from the cursor's resting row; the
+// question card is taller than the input box it replaces (FEATURE_333 V04).
+async function checkQuestionCardClean(state) {
+  await waitFor('input ready before the question card', () => isInkPromptReady(state.terminal.screen()));
+  await state.terminal.submit('ACCEPT_QUESTION');
+  await waitFor('question card visible', () => state.terminal.screen().includes('Which acceptance option?'));
+  await delay(600);
+  const open = state.terminal.screen();
+  await writeFile(path.join(artifacts, `${state.mode}-question-open.txt`), open);
+  const count = (screen, text) => screen.split('\n').filter(line => line.includes(text)).length;
+  assert.equal(count(open, 'Which acceptance option?'), 1, 'The card is painted once');
+  assert.equal(count(open, 'Type a message'), 0, 'No input box row is left under the card');
+  assert.equal(count(open, 'Enter:send') + count(open, 'Enter:queue'), 0, 'No old hint line is left under the card');
+  await state.terminal.type('\x1b[B');
+  await state.terminal.type('\r');
+  await waitFor('question answered', () => state.terminal.screen().includes('END_ACCEPT_QUESTION'));
+  await waitFor('input back after the card', () => isInkPromptReady(state.terminal.screen()));
+  await delay(400);
+  const closed = state.terminal.screen();
+  await writeFile(path.join(artifacts, `${state.mode}-question-closed.txt`), closed);
+  assert.equal(count(closed, 'Which acceptance option?') + count(closed, 'Esc:cancel'), 0, 'No card row is left after it closes');
+  assert.equal(count(closed, 'Type a message'), 1, 'The input box comes back once');
+}
+
+// Every typed field shares the prompt's buffer: Home/End and word jumps in the
+// prompt, and a question card's custom answer keeps a whole chunk and edits at
+// the cursor (FEATURE_333 V07).
+async function checkLineFields(state) {
+  const promptLine = () => state.terminal.screen().split('\n').find(line => /│\s*[>❯]\s/.test(line)) ?? '';
+  await waitFor('input ready before line editing', () => isInkPromptReady(state.terminal.screen()));
+  await state.terminal.type('alpha beta');
+  await waitFor('typed text visible', () => promptLine().includes('alpha beta'));
+  await state.terminal.type('\x1b[H');
+  await state.terminal.type('X');
+  await waitFor('Home moves to the line start', () => promptLine().includes('Xalpha beta'));
+  await state.terminal.type('\x1b[F');
+  await state.terminal.type('\x1b[1;3D');
+  await state.terminal.type('Y');
+  await waitFor('End then Alt+Left lands before the last word', () => promptLine().includes('Xalpha Ybeta'));
+  await state.terminal.type('\x1b[F');
+  await state.terminal.type('\x15');
+  await waitFor('input cleared', () => isInkPromptReady(state.terminal.screen()));
+
+  await state.terminal.submit('ACCEPT_QUESTION_CUSTOM');
+  await waitFor('question card with a custom answer', () => state.terminal.screen().includes('Which acceptance option?'));
+  await state.terminal.type('z');
+  await delay(200);
+  state.terminal.child.write('自定义答案');
+  await waitFor('the whole chunk is kept', () => state.terminal.screen().includes('自定义答案'), 5000);
+  await state.terminal.type('\x1b[D');
+  await state.terminal.type('的');
+  await waitFor('typing lands at the cursor', () => state.terminal.screen().includes('自定义答的案'), 5000);
+  await state.terminal.type('\r');
+  await waitFor('custom answer response', () => state.terminal.screen().includes('END_ACCEPT_QUESTION_CUSTOM'));
+  const answer = received(state, 'ACCEPT_QUESTION_CUSTOM').at(-1).messages.filter(message => message.role === 'tool').at(-1);
+  assert.ok(answer?.content.includes('自定义答的案'), 'The edited custom answer reaches the model');
+}
+
+// Each completion is one row at 64 columns, Chinese descriptions included (FEATURE_333 V15).
+async function checkCompletionList(state) {
+  await waitFor('input ready before the completion list', () => isInkPromptReady(state.terminal.screen()));
+  await state.terminal.resize(64, 32);
+  await state.terminal.type('/mo');
+  const listRows = () => {
+    const lines = state.terminal.screen().split('\n');
+    const end = lines.findIndex(line => line.includes('↑↓ select · Tab accept'));
+    if (end < 0) return undefined;
+    let start = end;
+    while (start > 0 && /^[❯ ] \S/.test(lines[start - 1])) start -= 1;
+    return { rows: lines.slice(start, end), before: lines[start - 1] ?? '' };
+  };
+  const list = await waitFor('completion list with the Chinese skill', () => {
+    const found = listRows();
+    return found?.rows.some(row => row.includes('mo-zh-probe')) ? found : undefined;
+  });
+  await writeFile(path.join(artifacts, `${state.mode}-completion-list.txt`), state.terminal.screen());
+  assert.ok(!/代码评审|输出分级/.test(list.before), 'A description must not spill onto the row above the list');
+  for (const row of list.rows) {
+    assert.match(row, /^[❯ ] \S+ +\S/, `Each completion keeps its name and description on one row: ${JSON.stringify(row)}`);
+  }
+  assert.equal(list.rows.filter(row => row.includes('mo-zh-probe')).length, 1, 'The Chinese description must not wrap');
+  await state.terminal.type('\x1b');
+  await state.terminal.type('\x7f\x7f\x7f');
+  await state.terminal.resize(110, 32);
+  await waitFor('input ready after the completion list', () => isInkPromptReady(state.terminal.screen()) &&
+    !state.terminal.screen().includes('↑↓ select · Tab accept'));
+}
+
+// The ? page is an overlay with one column per place keys go to, built for the
+// current screen; ? or Esc closes it (FEATURE_333 V16).
+async function checkHelpOverlay(state) {
+  const helpOpen = () => state.terminal.screen().includes('◆ Shortcuts');
+  await waitFor('input ready before the help page', () => isInkPromptReady(state.terminal.screen()));
+  await state.terminal.type('?');
+  await waitFor('help page open', helpOpen);
+  const screen = state.terminal.screen();
+  await writeFile(path.join(artifacts, `${state.mode}-help-page.txt`), screen);
+  const lines = screen.split('\n');
+  assert.ok(lines.some(line => /Anywhere {2,}.*Input/.test(line)), 'Anywhere and Input sit side by side');
+  assert.equal(lines.some(line => /Messages/.test(line) && /Anywhere/.test(line)), fullscreenShell,
+    'Messages is listed only where Tab can select messages');
+  assert.match(screen, / · session \S+/, 'The page names the provider and the session');
+  assert.doesNotMatch(screen, /[╭╰]/, 'The page replaces the input box');
+  await state.terminal.type('?');
+  await waitFor('? closes the help page', () => !helpOpen() && isInkPromptReady(state.terminal.screen()));
+  await state.terminal.type('?');
+  await waitFor('help page open again', helpOpen);
+  await state.terminal.type('\x1b');
+  await waitFor('Esc closes the help page', () => !helpOpen() && isInkPromptReady(state.terminal.screen()));
+}
+
+// The detail view's keys sit on the hint line, and its search previews the
+// match as it is shown (FEATURE_333 V17).
+async function checkDetailViewSearch(state) {
+  const searchOpen = () => /Enter:jump/.test(state.terminal.screen());
+  const hintRow = () => state.terminal.screen().split('\n').map(row => row.trimEnd()).filter(Boolean).at(-1) ?? '';
+  await waitFor('input ready before detail view', () => isInkPromptReady(state.terminal.screen()));
+  await state.terminal.submit('ACCEPT_MARKDOWN_SEARCH');
+  await waitFor('markdown reply', () => state.terminal.screen().includes('END_ACCEPT_MARKDOWN_SEARCH'));
+  // Let the Run settle first; updates that land inside the detail view lead its hint row as "N new updates".
+  await waitFor('Run settled before detail view', () => isInkPromptReady(state.terminal.screen()));
+  await delay(500);
+  await state.terminal.type('\x0f');
+  await waitFor('detail view hint line', () => /^ Detail view .*Ctrl\+E:show all.*Esc:back$/.test(hintRow()), 5000);
+  assert.ok(!state.terminal.screen().includes('select a message'), 'The old detail footer must be gone');
+  await state.terminal.type('/');
+  await waitFor('search line open', searchOpen, 5000);
+  await state.terminal.type('fast mode');
+  await waitFor('one match', () => /\d+\/1$/m.test(state.terminal.screen().split('\n').map(row => row.trimEnd()).join('\n')), 5000);
+  const screen = state.terminal.screen();
+  await writeFile(path.join(artifacts, `${state.mode}-detail-search.txt`), screen);
+  assert.ok(screen.includes('Use the planner with --fast mode'), 'The preview must read as the reply is shown');
+  assert.ok(!screen.includes('**planner**'), 'The preview must not carry markdown marks');
+  assert.match(hintRow(), /^ Detail view │ ↑↓:match │ Enter:jump │ Esc:close$/);
+  await state.terminal.type('\x1b');
+  await waitFor('Esc closes the search', () => !searchOpen() && /Esc:back$/.test(hintRow()), 5000);
+  await state.terminal.type('q');
+  await waitFor('q leaves the detail view', () => isInkPromptReady(state.terminal.screen()));
+}
+
+// A running plan shows as the panel or one summary row, never as the old
+// `⎿ ☐` list under the activity line (FEATURE_333 V18).
+async function checkTodoSummary(state) {
+  await waitFor('input ready before todos', () => isInkPromptReady(state.terminal.screen()));
+  await state.terminal.submit('ACCEPT_HOLD_TODO');
+  await waitFor('todos created and Run held', () => state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_TODO'), 15_000);
+  await delay(800);
+  const screen = state.terminal.screen();
+  await writeFile(path.join(artifacts, `${state.mode}-todo-summary.txt`), screen);
+  assert.ok(!/⎿|☐ TODO_/.test(screen), 'The old todo list must not show under the activity line');
+  assert.match(screen, /Tasks 0\/3/, 'The plan shows as a summary (the top bar in fullscreen)');
+  if (!fullscreenShell) assert.match(screen, /◆ .*Tasks 0\/3.* · \/tasks/, 'Inline shows the plan as one summary row');
+  state.pending.get('ACCEPT_HOLD_TODO')();
+  await waitFor('todo Run settled', () => isInkPromptReady(state.terminal.screen()));
+}
+
+// Inline, the session list and the task overlay open in an alt-screen popup
+// like Ctrl+O, so closing them leaves the main screen's history as it was
+// (FEATURE_333 V18).
+async function checkInlinePopups(state) {
+  const popups = [
+    { name: 'detail view', open: () => state.terminal.type('\x0f'), title: /Detail view │/, hint: /Esc:back/, close: '\x0f' },
+    { name: 'session list', open: () => state.terminal.type('\x1c'), title: /◆ Sessions · (this project|all projects)/, hint: /Esc:back/ },
+    { name: 'task overlay', open: () => state.terminal.submit('/tasks'), title: /◆ Tasks & Background/, hint: /Esc:close/ },
+  ];
+  for (const popup of popups) {
+    await waitFor(`input ready before the ${popup.name}`, () => isInkPromptReady(state.terminal.screen()));
+    const before = state.terminal.normalText();
+    const marker = 'BEGIN_ACCEPT_HOLD_TODO';
+    const count = text => text.split(marker).length - 1;
+    await popup.open();
+    await waitFor(`${popup.name} open`, () => popup.title.test(state.terminal.screen()));
+    await waitFor(`${popup.name} hints`, () => popup.hint.test(state.terminal.screen()), 3000);
+    await writeFile(path.join(artifacts, `${state.mode}-popup-${popup.name.replace(' ', '-')}.txt`), state.terminal.screen());
+    assert.equal(state.terminal.bufferType(), 'alternate', `The ${popup.name} must open in the alt-screen`);
+    await state.terminal.type(popup.close ?? 'q');
+    await waitFor(`${popup.name} closed`, () => !popup.title.test(state.terminal.screen())
+      && isInkPromptReady(state.terminal.screen()));
+    const after = state.terminal.normalText();
+    await writeFile(path.join(artifacts, `${state.mode}-popup-${popup.name.replace(' ', '-')}-history.txt`),
+      `${before}\n===== after =====\n${after}`);
+    assert.equal(state.terminal.bufferType(), 'normal', `Closing the ${popup.name} returns to the main screen`);
+    assert.ok(!popup.title.test(after), `The ${popup.name} must not land in the main screen`);
+    assert.equal(count(after), count(before), `Closing the ${popup.name} keeps the history as it was`);
+  }
+}
+
+// Inline, resizing the window neither drops nor repeats the committed history
+// (FEATURE_333 V18).
+async function checkInlineResize(state) {
+  // Each submitted input, in order, as the history shows it.
+  // The name alone: a long input rewraps at a new width.
+  const counts = () => state.terminal.normalText().split(/\n/)
+    .map(line => /^❯ ([A-Z_]+) /.exec(line)?.[1]).filter(Boolean);
+  await waitFor('input ready before resizing', () => isInkPromptReady(state.terminal.screen()));
+  const before = counts();
+  assert.ok(before.length > 1, 'The history holds earlier inputs before resizing');
+  for (const [columns, rows] of [[90, 32], [130, 24], [110, 32]]) {
+    await state.terminal.resize(columns, rows);
+    await delay(600);
+    await waitFor(`input ready at ${columns}x${rows}`, () => isInkPromptReady(state.terminal.screen()));
+    await writeFile(path.join(artifacts, `${state.mode}-resize-${columns}x${rows}.txt`), state.terminal.normalText());
+    assert.deepEqual(counts(), before, `Resizing to ${columns}x${rows} keeps each reply in the history once`);
+  }
+}
+
+// Every list and overlay shares one key set, and the wheel scrolls the overlay
+// under the pointer (FEATURE_333 V09).
+async function checkListControls(state) {
+  const sessionListOpen = () => /◆ Sessions · (this project|all projects)/.test(state.terminal.screen());
+  await waitFor('input ready before list controls', () => isInkPromptReady(state.terminal.screen()));
+  await state.terminal.type('\x1c');
+  await waitFor('session list open', sessionListOpen);
+  await state.terminal.type('q');
+  await waitFor('q closes the session list', () => !sessionListOpen() && isInkPromptReady(state.terminal.screen()));
+  // Ctrl+R resumes from the list, so it opens it and a second press keeps it open (FEATURE_333 V17).
+  await state.terminal.type('\x12');
+  await waitFor('Ctrl+R opens the session list', sessionListOpen, 5000);
+  await state.terminal.type('\x12');
+  await delay(300);
+  assert.ok(sessionListOpen(), 'A second Ctrl+R must leave the session list open');
+  await state.terminal.type('q');
+  await waitFor('q closes the list Ctrl+R opened', () => !sessionListOpen() && isInkPromptReady(state.terminal.screen()));
+  if (!fullscreenShell) return;
+
+  await state.terminal.resize(110, 14);
+  await state.terminal.submit('/changelog');
+  const range = () => state.terminal.screen().match(/(\d+)-(\d+)\/(\d+)/);
+  const opened = await waitFor('changelog overlay open', range);
+  assert.ok(Number(opened[3]) > Number(opened[2]), 'The changelog section must be longer than the view');
+  await state.terminal.type('\x1b[<65;20;6M');
+  await waitFor('wheel scrolls the overlay', () => range()?.[1] === '4', 5000);
+  await state.terminal.type('G');
+  await waitFor('G jumps to the end', () => range() && range()[2] === range()[3], 5000);
+  await state.terminal.type('g');
+  await waitFor('g jumps to the top', () => range()?.[1] === '1', 5000);
+  await state.terminal.type('q');
+  await waitFor('q closes the overlay', () => isInkPromptReady(state.terminal.screen()));
+  await state.terminal.resize(110, 32);
+}
+
+// Mouse events land on the region under the pointer: the task panel beside
+// the transcript, a wheel with a modifier key, and a selection drag held past
+// the transcript edge (FEATURE_333 V08). Fullscreen only: inline has no mouse.
+async function checkPointerRegions(state) {
+  await state.terminal.resize(140, 40);
+  await waitFor('input ready before pointer regions', () => isInkPromptReady(state.terminal.screen()));
+  await state.terminal.submit('ACCEPT_PANEL_SHELL');
+  const started = await waitFor('background shell started or permission request', () => {
+    const approval = state.view.interactions.find(interaction =>
+      interaction.kind === 'permission' && interaction.request?.toolCallId === 'acceptance-panel-shell');
+    if (approval) return { approval };
+    if (state.terminal.screen().includes('END_ACCEPT_PANEL_SHELL')) return { completed: true };
+  });
+  if (started.approval) {
+    await waitFor('shell permission prompt', () => state.terminal.screen().includes('Execute bash command?'));
+    await state.terminal.type('y');
+  }
+  await waitFor('panel run completed', () => state.terminal.screen().includes('END_ACCEPT_PANEL_SHELL'));
+  await waitFor('panel run settled', () =>
+    state.view.runs.every(run => !['accepted', 'queued', 'running', 'waiting_permission'].includes(run.phase)));
+  const panelColumn = 125;
+  // The panel's Sessions header row; row 1 is the full-width top bar.
+  const panelRow = () => state.terminal.screen().split('\n').findIndex(line => line.slice(104).includes('Sessions')) + 1;
+  await waitFor('task panel shown beside the transcript', () => panelRow() > 0, 10000);
+  for (let index = 0; index < 30; index += 1) await appendNotice(state, `REGION_NOTICE_${index}`);
+  await waitFor('transcript reaches the latest notice', () => state.terminal.screen().includes('REGION_NOTICE_29'));
+
+  // A wheel over the panel no longer scrolls the transcript.
+  await state.terminal.type(`\x1b[<64;${panelColumn};8M`);
+  await delay(400);
+  assert.ok(state.terminal.screen().includes('REGION_NOTICE_29') && !state.terminal.screen().includes('Back to live'),
+    'A wheel over the panel must not scroll the transcript');
+
+  // Shift+wheel over the transcript is a wheel, not a left press.
+  await state.terminal.type('\x1b[<68;20;8M');
+  await waitFor('modified wheel scrolls the transcript', () => !state.terminal.screen().includes('REGION_NOTICE_29'), 5000);
+
+  // A drag held below the transcript keeps scrolling toward the latest
+  // content without further mouse events.
+  await state.terminal.type('\x1b[<0;20;10M');
+  await state.terminal.type('\x1b[<32;20;39M');
+  await waitFor('edge drag keeps scrolling while held', () => state.terminal.screen().includes('REGION_NOTICE_29'), 5000);
+  await state.terminal.type('\x1b[<0;20;39m');
+  await state.terminal.type('\x1b[1;5F');
+  await delay(300);
+
+  // Output arriving while scrolled up offers "Back to live"; a click on it
+  // does what Ctrl+End does (FEATURE_333 V10).
+  for (let index = 0; index < 3; index += 1) await state.terminal.type('\x1b[<64;20;8M');
+  await waitFor('scrolled away from the latest notice', () => !state.terminal.screen().includes('REGION_NOTICE_29'), 5000);
+  await appendNotice(state, 'REGION_NOTICE_LIVE');
+  // The pill says how many lines arrived since the view left the bottom (FEATURE_333 V19).
+  await waitFor('Back to live offered with the new line count',
+    () => /Back to live · \d+ new lines?/.test(state.terminal.screen()), 5000);
+  const liveLines = state.terminal.screen().split('\n');
+  const liveRow = liveLines.findIndex(line => line.includes('Back to live'));
+  const liveColumn = liveLines[liveRow].indexOf('Back to live') + 2;
+  await state.terminal.type(`\x1b[<0;${liveColumn};${liveRow + 1}M`);
+  await state.terminal.type(`\x1b[<0;${liveColumn};${liveRow + 1}m`);
+  await waitFor('Back to live click returns to the latest', () => state.terminal.screen().includes('REGION_NOTICE_LIVE') &&
+    !state.terminal.screen().includes('Back to live'), 5000);
+
+  // A click on the panel focuses it instead of selecting the transcript row
+  // beside it. The section header has no action of its own.
+  const panelLine = (pattern) => state.terminal.screen().split('\n').findIndex(line => pattern.test(line.slice(104))) + 1;
+  const panelClick = async (row) => {
+    await state.terminal.type(`\x1b[<0;${panelColumn};${row}M`);
+    await state.terminal.type(`\x1b[<0;${panelColumn};${row}m`);
+  };
+  await panelClick(panelLine(/▾ Background/));
+  await waitFor('panel focused by the click', () => /\bn\b\W{0,3}new/.test(state.terminal.screen()), 5000);
+  assert.ok(!/\bc\b\W{0,3}copy/.test(state.terminal.screen()), 'A panel click must not select the transcript row beside it');
+  await state.terminal.type('\x1b');
+  await waitFor('Esc returns to the input', () => isInkPromptReady(state.terminal.screen()));
+  // Later checks exit the REPL; a background shell still running would ask first.
+  await waitFor('background shell finished', () => state.terminal.screen().split('\n')
+    .some(line => /✓ node -e "setTimeout/.test(line.slice(104))), 20000);
+
+  // A click on a task row opens it, as Enter does; one on "Sessions" opens the list (FEATURE_333 V10).
+  await panelClick(panelLine(/✓ node -e "setTimeout/));
+  await waitFor('shell output opened by the click', () => state.terminal.screen().includes('◆ Shell Output'), 5000);
+  await state.terminal.type('q');
+  await waitFor('shell output closed', () => !state.terminal.screen().includes('◆ Shell Output'), 5000);
+  await state.terminal.type('\x1b');
+  await waitFor('input ready after the shell output', () => isInkPromptReady(state.terminal.screen()));
+  await panelClick(panelRow());
+  await waitFor('session list opened by the click', () => /◆ Sessions · (this project|all projects)/.test(state.terminal.screen()), 5000);
+  await state.terminal.type('q');
+  await waitFor('input ready after the session list', () => isInkPromptReady(state.terminal.screen()));
+  // The shell's end notice rides on the next turn; spend it here so the
+  // next check's prompt stays the last user message the model sees.
+  await state.terminal.submit('PANEL_SETTLE');
+  await waitFor('shell end notice delivered', () => state.requests.some(request =>
+    JSON.stringify(request.messages).includes('background-shell-ended')));
+  await waitFor('settle turn finished', () => isInkPromptReady(state.terminal.screen()) &&
+    state.view.runs.every(run => !['accepted', 'queued', 'running', 'waiting_permission'].includes(run.phase)));
+  await state.terminal.resize(110, 32);
+}
+
+// A click runs the same action as the key: a hint item presses its key, a card
+// option picks it, a completion is accepted (FEATURE_333 V10).
+async function checkClickTargets(state) {
+  const clickText = async (text, accept = () => true) => {
+    const lines = state.terminal.screen().split('\n');
+    const row = lines.findIndex(line => line.includes(text) && accept(line));
+    assert.ok(row >= 0, `"${text}" must be on screen`);
+    const column = lines[row].indexOf(text) + 2;
+    await state.terminal.type(`\x1b[<0;${column};${row + 1}M`);
+    await state.terminal.type(`\x1b[<0;${column};${row + 1}m`);
+  };
+  const settled = () => isInkPromptReady(state.terminal.screen()) &&
+    state.view.runs.every(run => !['accepted', 'queued', 'running', 'waiting_permission'].includes(run.phase));
+  await waitFor('input ready before clicks', settled);
+
+  await state.terminal.submit('ACCEPT_QUESTION');
+  await waitFor('question card for the hint click', () => state.terminal.screen().includes('Which acceptance option?'));
+  await clickText('Esc:cancel');
+  await waitFor('hint click cancels the card', () => state.view.interactions.length === 0 &&
+    !state.terminal.screen().includes('Which acceptance option?'), 5000);
+  await waitFor('cancelled run settled', settled);
+
+  const asked = received(state, 'ACCEPT_QUESTION').length;
+  await state.terminal.submit('ACCEPT_QUESTION');
+  await waitFor('question card for the option click', () => state.terminal.screen().includes('Which acceptance option?'));
+  await clickText('Beta', line => !line.includes('Which'));
+  await waitFor('option click answers the card', () => received(state, 'ACCEPT_QUESTION').slice(asked)
+    .some(request => request.messages.filter(message => message.role === 'tool').at(-1)?.content.includes('beta')), 10000);
+  await waitFor('answered run settled', settled);
+
+  const promptLine = () => state.terminal.screen().split('\n').find(line => /│\s*[>❯]\s/.test(line)) ?? '';
+  await state.terminal.type('/hel');
+  await waitFor('completion list shown', () => state.terminal.screen().split('\n')
+    .some(line => line.includes('/help') && !/│\s*[>❯]\s/.test(line)), 5000);
+  await clickText('/help', line => !/│\s*[>❯]\s/.test(line));
+  await waitFor('completion click accepts it', () => promptLine().includes('/help'), 5000);
+  await state.terminal.type('\x1b[F');
+  await state.terminal.type('\x15');
+  await waitFor('input cleared after the completion', () => isInkPromptReady(state.terminal.screen()));
+
+  // A click on the Edited row expands it; one on its file name opens that file's diff.
+  await state.terminal.submit('ACCEPT_EDIT');
+  const edit = await waitFor('edit ran or asks', () => {
+    if (state.view.interactions.some(interaction => interaction.kind === 'permission')) return { approval: true };
+    if (state.terminal.screen().includes('END_ACCEPT_EDIT')) return { completed: true };
+  });
+  if (edit.approval) await state.terminal.type('y');
+  await waitFor('edit run settled', () => state.terminal.screen().includes('END_ACCEPT_EDIT') && settled());
+  await clickText('Edited 1 file');
+  await waitFor('Edited row expanded by the click', () => state.terminal.screen().includes('click-edit.txt'), 5000);
+  // A second press one row away inside 500 ms is a double-click (word selection).
+  await new Promise(resolve => setTimeout(resolve, 600));
+  await clickText('click-edit.txt', line => !line.includes('Edited'));
+  await waitFor('file name click opens the diff', () => state.terminal.screen().includes('◆ Diff'), 5000);
+  await state.terminal.type('q');
+  await waitFor('diff closed', () => !state.terminal.screen().includes('◆ Diff'), 5000);
+  await state.terminal.type('\x1b');
+  await waitFor('input ready after the diff', () => isInkPromptReady(state.terminal.screen()));
+}
+
+// One stray Ctrl+C on an idle session must not exit; the hint line asks for a
+// second press, any other key takes it back, and text is cleared first (FEATURE_333 V05).
+async function checkCtrlCLadder(state) {
+  const armed = () => state.terminal.screen().includes('Ctrl+C:again to exit');
+  await waitFor('input ready before the Ctrl+C ladder', () => isInkPromptReady(state.terminal.screen()));
+  const beforeArm = state.terminal.rawText().length;
+  await state.terminal.type('\x03');
+  await waitFor('first Ctrl+C asks for a second', armed);
+  // The armed hint line flashes on the band for one beat, then settles (FEATURE_333 V19).
+  await delay(500);
+  const armWindow = state.terminal.rawText().slice(beforeArm);
+  await writeFile(path.join(artifacts, `${state.mode}-ctrl-c-armed-flash.ansi`), armWindow);
+  assert.ok(armWindow.includes(BAND_BACKGROUND), 'The armed hint line flashes on the band');
+  assert.equal(state.terminal.defaultBackgroundAt('again to exit'), true, 'The flash clears on the next beat');
+  await delay(500);
+  assert.equal(state.terminal.exited, undefined, 'One Ctrl+C on an idle session must not exit');
+  await state.terminal.type('x');
+  await waitFor('another key takes the confirmation back', () => !armed() && /│\s*[>❯]\s*x/.test(state.terminal.screen()));
+  await state.terminal.type('\x03');
+  await waitFor('Ctrl+C clears the text first', () => isInkPromptReady(state.terminal.screen()));
+  await delay(300);
+  assert.equal(armed(), false, 'Clearing text does not ask to exit');
+  await state.terminal.type('\x03');
+  await waitFor('Ctrl+C on the empty input asks again', armed);
+  await state.terminal.type('\x03');
+  await waitFor('second Ctrl+C exits', () => state.terminal.exited);
+  assert.equal(state.terminal.exited.exitCode, 0);
+}
+
+async function checkKeyRules(state) {
+  const permission = async () => (await sessionSettings(state)).permissionMode ?? 'accept-edits';
+  await waitFor('input ready before the key rules', () => isInkPromptReady(state.terminal.screen()));
+  const transcriptFocused = () => /\bc\b\W{0,3}copy/.test(state.terminal.screen());
+  if (fullscreenShell) {
+    // Tab only moves focus; Shift+Tab is the permission mode under any focus.
+    await state.terminal.type('\t');
+    await waitFor('Tab selects a message', transcriptFocused, 5000);
+    const before = await permission();
+    await state.terminal.type('\x1b[Z');
+    await waitFor('Shift+Tab changes the mode with the transcript focused', async () => (await permission()) !== before, 5000);
+    assert.ok(transcriptFocused(), 'Shift+Tab must not move focus');
+    for (let step = 0; step < 3; step += 1) await state.terminal.type('\x1b[Z');
+    await waitFor('four Shift+Tabs come back to the first mode', async () => (await permission()) === before, 5000);
+    // Esc goes back one level: the transcript hands focus to the input.
+    await state.terminal.type('\x1b');
+    await waitFor('Esc returns to the input', () => isInkPromptReady(state.terminal.screen()) && !transcriptFocused(), 5000);
+  }
+  // A slash command typed during a run is refused, not sent as a message.
+  await state.terminal.submit('ACCEPT_HOLD_SLASH');
+  await waitFor('held run streaming', () => state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_SLASH'));
+  // The hint line follows the state: one Esc asks for a second, a queued message can be taken back.
+  await state.terminal.type('\x1b');
+  await waitFor('one Esc asks for a second', () => state.terminal.screen().includes('Esc:again to stop'), 2000);
+  await waitFor('the second-Esc hint expires', () => !state.terminal.screen().includes('Esc:again to stop'), 3000);
+  await state.terminal.submit('ACCEPT_QUEUED_HINT');
+  await waitFor('Host queued input', () => state.view.queue.length === 1);
+  await waitFor('queued hints', () => /↑:edit queued[\s\S]*Esc:withdraw/.test(state.terminal.screen()), 5000);
+  await state.terminal.type('\x1b');
+  await waitFor('Esc withdraws the queued input', () => state.view.queue.length === 0, 5000);
+  await waitFor('queued hints leave with the queue', () => !state.terminal.screen().includes('Esc:withdraw'), 5000);
+  await state.terminal.submit('/status');
+  await waitFor('slash command refused mid-run', () => state.terminal.screen().includes('Slash commands cannot be queued'), 5000);
+  assert.ok(!state.view.queue.some(input => input.text.includes('/status')), 'The slash command must not be queued');
+  state.pending.get('ACCEPT_HOLD_SLASH')();
+  await waitFor('held run finished', () => state.terminal.screen().includes('END_ACCEPT_HOLD_SLASH'));
+  assert.equal(received(state, '/status').length, 0, 'The model must never see the slash command');
+  assert.equal(received(state, 'ACCEPT_QUEUED_HINT').length, 0, 'The withdrawn input must never run');
+  if (!isInkPromptReady(state.terminal.screen())) {
+    await state.terminal.type('\x1b');
+    await delay(100);
+    await state.terminal.type('\x1b');
+  }
+  await waitFor('input ready after the refused command', () => isInkPromptReady(state.terminal.screen()), 5000);
 }
 
 async function checkLongInput(state) {
@@ -987,7 +1605,7 @@ async function checkQueue(state) {
   await state.terminal.type('\x1b[A');
   await waitFor('Host confirms withdrawal', async () =>
     (await state.client.call('input.get', { sessionId: state.sessionId, inputId })).input.state === 'withdrawn');
-  await waitFor('withdrawn text restored in editor', () => /^[│\s]*>.*ACCEPT_WITHDRAW/m.test(state.terminal.screen()));
+  await waitFor('withdrawn text restored in editor', () => /^[│\s]*[>❯].*ACCEPT_WITHDRAW/m.test(state.terminal.screen()));
   await state.terminal.type('\x05'); // Ctrl+E moves to the end of the restored draft.
   await state.terminal.type('_EDITED');
   await state.terminal.type('\r');
@@ -1106,6 +1724,8 @@ async function checkSideChatMarkerAndEnd(state) {
   const sideRequests = () => state.requests.filter(r => JSON.stringify(r.messages).includes('ACCEPT_SIDE_'));
   await state.terminal.submit('/btw ACCEPT_SIDE_HOLD');
   await waitFor('held side reply streaming', () => state.terminal.screen().includes('BEGIN_ACCEPT_SIDE_HOLD'));
+  // Esc follows the ladder: it stops a running side chat before it goes back (FEATURE_333 V18).
+  await waitFor('Esc:stop while the side chat runs', () => /Esc:stop/.test(state.terminal.screen()), 3000);
   await state.terminal.submit('/side');
   await waitFor('panel closed while the side Run continues', () => !state.terminal.screen().includes('/side to return'));
   await waitFor('running marker in the parent footer', () => state.terminal.screen().includes('Side chat: running'));
@@ -1116,6 +1736,7 @@ async function checkSideChatMarkerAndEnd(state) {
   await state.terminal.submit('/side');
   await waitFor('panel reopened', () => state.terminal.screen().includes('/side to return'));
   await waitFor('reply visible after reopening', () => state.terminal.screen().includes('END_ACCEPT_SIDE_HOLD'));
+  await waitFor('Esc:back once the side chat is idle', () => /Esc:back/.test(state.terminal.screen()) && !/Esc:stop/.test(state.terminal.screen()), 3000);
   await state.terminal.submit('/side end');
   await waitFor('side chat ended from its panel', () => !state.terminal.screen().includes('/side to return'));
   await state.terminal.submit('/side ACCEPT_SIDE_AFTER_END');
@@ -1179,7 +1800,7 @@ async function checkFrozenHistory(state) {
   await waitFor('history test streaming', () => state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_HISTORY'));
   await state.terminal.type('\x0f'); // Ctrl+O opens transcript mode.
   await state.terminal.type('\x06'); // Ctrl+F searches the saved conversation.
-  await waitFor('search editor ready', () => state.terminal.screen().includes('Type to search transcript'));
+  await waitFor('search editor ready', () => /Enter:jump/.test(state.terminal.screen()));
   await state.terminal.type('BEGIN_ACCEPT_HELLO');
   await waitFor('search text displayed', () => state.terminal.screen().includes('BEGIN_ACCEPT_HELLO'));
   await delay(500);
@@ -1235,7 +1856,7 @@ async function checkTranscriptKeys(state) {
   await waitFor('live reply', () => state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_TRANSCRIPT'));
   await state.terminal.type('UNSUBMITTED_DRAFT');
   await state.terminal.type('\x0f');
-  await waitFor('transcript mode', () => state.terminal.screen().includes('Ctrl+E show all'));
+  await waitFor('transcript mode', () => state.terminal.screen().includes('Ctrl+E:show all'));
   state.pending.get('grow')();
   await waitFor('Host grows after snapshot', () => state.view.items.some(item => item.text.includes('LATE_AFTER_FREEZE_MARKER')));
   await state.terminal.type('\x1b[D');
@@ -1245,21 +1866,21 @@ async function checkTranscriptKeys(state) {
   assert.ok(!state.terminal.screen().includes('LATE_AFTER_FREEZE_MARKER'),
     'Expanding a single item must preserve the captured content boundary');
   await state.terminal.type('\x05');
-  await waitFor('Ctrl+E expands complete history', () => state.terminal.screen().includes('Ctrl+E collapse'), 5000);
+  await waitFor('Ctrl+E expands complete history', () => state.terminal.screen().includes('Ctrl+E:collapse'), 5000);
   await waitFor('complete saved history loaded', () => state.terminal.screen().includes('Showing complete saved history'), 5000);
   await state.terminal.save('ctrl-e-expanded');
   assert.ok(state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_TRANSCRIPT'), 'Ctrl+E must retain the frozen in-flight reply');
   await state.terminal.type('q');
-  await waitFor('draft restored', () => /^[│\s]*>.*UNSUBMITTED_DRAFT/m.test(state.terminal.screen()));
+  await waitFor('draft restored', () => /^[│\s]*[>❯].*UNSUBMITTED_DRAFT/m.test(state.terminal.screen()));
   await state.terminal.type('\x0f');
   await state.terminal.type('/');
-  await waitFor('slash opens search', () => state.terminal.screen().includes('Type to search transcript'), 5000);
+  await waitFor('slash opens search', () => /Enter:jump/.test(state.terminal.screen()), 5000);
   await state.terminal.type('EARLY_FROZEN_MARKER');
   await waitFor('frozen reply searchable', () => state.terminal.screen().includes('1/1'), 5000);
   await state.terminal.type('\r');
-  await waitFor('search submits selected match', () => !state.terminal.screen().includes('Type to search transcript'));
+  await waitFor('search submits selected match', () => !/Enter:jump/.test(state.terminal.screen()));
   await state.terminal.type('q');
-  await waitFor('draft restored after search', () => /^[│\s]*>.*UNSUBMITTED_DRAFT/m.test(state.terminal.screen()));
+  await waitFor('draft restored after search', () => /^[│\s]*[>❯].*UNSUBMITTED_DRAFT/m.test(state.terminal.screen()));
   await state.terminal.type('\x05'); // Prompt Ctrl+E moves to the end of the restored draft.
   await state.terminal.type('\x15');
   state.pending.get('ACCEPT_HOLD_TRANSCRIPT')();
@@ -1277,12 +1898,12 @@ async function checkPromptScroll(state) {
     const screen = state.terminal.screen();
     return screen !== before && !screen.includes('PROMPT_SCROLL_23');
   }, 5000);
-  assert.ok(!state.terminal.screen().includes('Ctrl+E show all'), 'Wheel scrolling must stay in ordinary prompt mode');
+  assert.ok(!state.terminal.screen().includes('Ctrl+E:show all'), 'Wheel scrolling must stay in ordinary prompt mode');
   await state.terminal.type('\x1b[5~');
   await waitFor('ordinary prompt page up reaches older history', () => state.terminal.screen().includes('PROMPT_SCROLL_0'), 5000);
   for (let tick = 0; tick < 40; tick += 1) await state.terminal.type('\x1b[<65;20;8M');
   await waitFor('wheel down returns to latest without End', () => state.terminal.screen().includes('PROMPT_SCROLL_23'), 5000);
-  await state.terminal.type('\x1b[F');
+  await state.terminal.type('\x1b[1;5F');
   await waitFor('ordinary prompt returns to latest', () => state.terminal.screen().includes('PROMPT_SCROLL_23'), 5000);
   assert.ok(state.terminal.screen().includes('UNSUBMITTED_SCROLL_DRAFT'), 'History scrolling must preserve the draft');
   await state.terminal.type('\x15');
@@ -1354,7 +1975,7 @@ async function checkStreamingPromptScroll(state) {
   await state.terminal.save('idle-scroll-wheel-return');
   assert.ok(state.terminal.screen().includes('LATE_AFTER_FREEZE_MARKER'),
     'Idle long history must return to live with only the mouse wheel');
-  await state.terminal.type('\x1b[F');
+  await state.terminal.type('\x1b[1;5F');
   assert.equal(received(state, 'ACCEPT_HOLD_TRANSCRIPT').length, 1, 'Browsing must not resubmit the input');
 }
 
@@ -1404,17 +2025,19 @@ async function checkCheckpointResumeSubmit(state) {
   await waitFor('checkpoint round settles', () => state.view.runs.every(run => run.phase === 'completed'));
 }
 
+// FEATURE_333 V02 — content shorter than the viewport has nothing to scroll to,
+// so a wheel tick leaves the view live instead of freezing the body.
 async function checkShortPromptScroll(state) {
   await state.terminal.resize(220, 64);
   await appendNotice(state, 'SHORT_HISTORY_BEFORE');
   await waitFor('short history displayed', () => state.terminal.screen().includes('SHORT_HISTORY_BEFORE'));
   await state.terminal.type('\x1b[<64;20;8M');
   await delay(400);
+  assert.ok(!state.terminal.screen().includes('Back to live'),
+    'A wheel tick on content that fits the viewport must not detach the view');
   await appendNotice(state, 'SHORT_HISTORY_AFTER');
-  await delay(400);
-  assert.ok(!state.terminal.screen().includes('SHORT_HISTORY_AFTER'), 'Reading history must freeze the body');
-  await state.terminal.type('\x1b[<65;20;8M');
-  await waitFor('wheel down exits a short frozen history without End', () => state.terminal.screen().includes('SHORT_HISTORY_AFTER'), 5000);
+  await waitFor('live output keeps flowing after a wheel tick on short content',
+    () => state.terminal.screen().includes('SHORT_HISTORY_AFTER'), 5000);
   await state.terminal.resize(110, 32);
 }
 
@@ -1475,15 +2098,15 @@ async function checkTranscriptPaint(state) {
   await state.terminal.submit('ACCEPT_HOLD_PAINT');
   await waitFor('long tabbed reply', () => state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_PAINT'));
   await state.terminal.type('\x0f');
-  await waitFor('paint transcript', () => state.terminal.screen().includes('Ctrl+E show all'));
+  await waitFor('paint transcript', () => state.terminal.screen().includes('Ctrl+E:show all'));
   for (const key of ['\x05', 'g', '/', '\x1b', 'G', '\x05']) {
     await state.terminal.type(key);
     if (key === '/') continue;
     await delay(400);
     const footer = state.terminal.screen().split('\n').slice(-2).map(row => row.trimEnd());
-    assert.match(footer[0], /^ Transcript \| PgUp\/PgDn page \| j\/k scroll .* Ctrl\+O\/q\/Esc back$/, 'Transcript help row must be intact after each repaint');
-    assert.match(footer[1], /^ ←\/→ enter select mode \| Ctrl\+E (show all|collapse) \| Mouse drag selects text$/, 'Selection help must not contain old transcript text');
     await state.terminal.save('paint-' + key.charCodeAt(0));
+    assert.match(footer[1], /^ Detail view( │ .*)? │ ↑↓:select │ .*Ctrl\+E:(show all|collapse) │ s:dump │ Esc:back$/, `The detail view hint line must be intact after each repaint (key ${key.charCodeAt(0)}): ${JSON.stringify(footer)}`);
+    assert.doesNotMatch(footer[0], /Detail view|select a message/, 'No old transcript footer text may remain above the hint line');
   }
   await state.terminal.resize(110, 32);
   await state.terminal.type('q');
@@ -1617,6 +2240,36 @@ async function checkStreamingTokenUnits(state) {
   await waitFor('tool input round completes', () => state.terminal.screen().includes('END_ACCEPT_STREAM_TOKENS'));
 }
 
+// FEATURE_333 V01: the animated terminal title must not cost a screen repaint.
+// Measures the raw bytes a working Run writes while nothing but the title ticks.
+// FEATURE_333 V19: a growing answer ends in a block cursor; a finished one does not.
+async function checkStreamingCursor(state) {
+  await state.terminal.submit('ACCEPT_HOLD_CURSOR');
+  await waitFor('the growing answer ends in the cursor', () => state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_CURSOR▌'));
+  state.pending.get('ACCEPT_HOLD_CURSOR')();
+  await waitFor('the finished answer drops the cursor', () => state.terminal.screen().includes('END_ACCEPT_HOLD_CURSOR')
+    && !state.terminal.screen().includes('▌'));
+}
+
+async function checkTitleRepaintCost(state) {
+  await state.terminal.submit('ACCEPT_HOLD_TITLE');
+  await waitFor('title-cost Run streams', () => state.terminal.screen().includes('BEGIN_ACCEPT_HOLD_TITLE'));
+  await delay(500); // The first working frame paints once; measure the steady state after it.
+  const before = state.terminal.rawText().length;
+  await delay(2500);
+  const window = state.terminal.rawText().slice(before);
+  const clearScreens = (window.match(/\x1b\[2J/g) ?? []).length;
+  const titleSequences = (window.match(/\x1b\][02];/g) ?? []).length;
+  const measurement = { mode: state.mode, fullscreen: fullscreenShell,
+    windowMs: 2500, bytes: window.length, clearScreens, titleSequences };
+  await writeFile(path.join(artifacts, `${state.mode}-title-repaint-cost.json`), JSON.stringify(measurement, null, 2));
+  await writeFile(path.join(artifacts, `${state.mode}-title-repaint-window.ansi`), window);
+  process.stdout.write(`MEASURE ${state.mode}: ${JSON.stringify(measurement)}\n`);
+  assert.equal(clearScreens, 0, 'A ticking terminal title must never clear the screen');
+  state.pending.get('ACCEPT_HOLD_TITLE')();
+  await waitFor('title-cost Run completes', () => state.terminal.screen().includes('END_ACCEPT_HOLD_TITLE'));
+}
+
 async function run(mode) {
   const state = { mode, homeDir: path.join(artifacts, mode), requests: [], pending: new Map(),
     views: new Map(), runEvents: [], providerErrors: [] };
@@ -1637,12 +2290,32 @@ async function run(mode) {
       await check(state, 'exit', checkExit);
       return;
     }
-    if (mode === 'ink' && !streamingTokensOnly && !checkpointResumeOnly && !streamingScrollOnly && !modelNoticesOnly && !longHistoryOnly && !queueBoundaryOnly && !consumerOnly && !exposureOnly) {
-      await check(state, 'short-history-wheel-return-to-live', checkShortPromptScroll);
+    if (mode === 'ink' && !streamingTokensOnly && !f333Only && !checkpointResumeOnly && !streamingScrollOnly && !modelNoticesOnly && !longHistoryOnly && !queueBoundaryOnly && !consumerOnly && !exposureOnly) {
+      await check(state, 'short-history-wheel-stays-live', checkShortPromptScroll);
     }
     if (streamingTokensOnly) {
       await check(state, 'streaming-token-units', checkStreamingTokenUnits);
       await check(state, 'exit', checkExit);
+      return;
+    }
+    if (f333Only) {
+      await check(state, 'title-animation-repaint-cost', checkTitleRepaintCost);
+      await check(state, 'streaming-cursor', checkStreamingCursor);
+      await check(state, 'summary-row-follows-its-answer', checkSummaryRowOrder);
+      await check(state, 'context-number-one-basis', checkContextNumberBasis);
+      await check(state, 'question-card-replaces-input-cleanly', checkQuestionCardClean);
+      await check(state, 'line-fields-share-the-prompt-buffer', checkLineFields);
+      await check(state, 'lists-share-one-key-set', checkListControls);
+      await check(state, 'completion-list-one-row-each', checkCompletionList);
+      await check(state, 'help-page-overlay', checkHelpOverlay);
+      await check(state, 'detail-view-hint-line-and-search', checkDetailViewSearch);
+      if (fullscreenShell) await check(state, 'clicks-run-the-key-action', checkClickTargets);
+      if (fullscreenShell) await check(state, 'pointer-lands-on-its-region', checkPointerRegions);
+      await check(state, 'one-registry-key-rules', checkKeyRules);
+      await check(state, 'todo-plan-one-summary-row', checkTodoSummary);
+      if (!fullscreenShell) await check(state, 'inline-popups-in-alt-screen', checkInlinePopups);
+      if (!fullscreenShell) await check(state, 'inline-resize-keeps-history', checkInlineResize);
+      await check(state, 'ctrl-c-ladder-exit', checkCtrlCLadder);
       return;
     }
     if (modelNoticesOnly) {
@@ -1661,7 +2334,7 @@ async function run(mode) {
       return;
     }
     if (promptScrollOnly) {
-      await check(state, 'ordinary-prompt-wheel-and-page-scroll', checkPromptScroll);
+      if (fullscreenShell) await check(state, 'ordinary-prompt-wheel-and-page-scroll', checkPromptScroll);
       await check(state, 'output-after-scrolled-notices', checkStop);
       await check(state, 'exit', checkExit);
       return;
@@ -1697,22 +2370,39 @@ async function run(mode) {
     await check(state, 'host-diagnostics-and-manual-shell', checkHostDiagnosticsAndShell);
     await check(state, 'repointel-trace-exposure', checkRepoIntelTrace);
     await check(state, 'prompt-stream-complete', checkPrompt);
+    if (mode === 'ink') await check(state, 'title-animation-repaint-cost', checkTitleRepaintCost);
+    if (mode === 'ink') await check(state, 'streaming-cursor', checkStreamingCursor);
     await check(state, 'session-settings-roundtrip', checkSettings);
     if (mode === 'ink') await check(state, 'ama-presentation', checkAmaPresentation);
     if (mode === 'ink') await check(state, 'tool-presentation', checkToolPresentation);
+    if (mode === 'ink') await check(state, 'summary-row-follows-its-answer', checkSummaryRowOrder);
+    if (mode === 'ink') await check(state, 'context-number-one-basis', checkContextNumberBasis);
     await check(state, 'multiline-long-input', checkLongInput);
     await check(state, 'question-dialog-roundtrip', checkQuestion);
+    if (mode === 'ink') await check(state, 'question-card-replaces-input-cleanly', checkQuestionCardClean);
+    if (mode === 'ink') await check(state, 'line-fields-share-the-prompt-buffer', checkLineFields);
+    if (mode === 'ink') await check(state, 'lists-share-one-key-set', checkListControls);
+    if (mode === 'ink') await check(state, 'completion-list-one-row-each', checkCompletionList);
+    if (mode === 'ink') await check(state, 'help-page-overlay', checkHelpOverlay);
+    if (mode === 'ink') await check(state, 'detail-view-hint-line-and-search', checkDetailViewSearch);
+    if (mode === 'ink') await check(state, 'todo-plan-one-summary-row', checkTodoSummary);
+    if (mode === 'ink' && !fullscreenShell) await check(state, 'inline-popups-in-alt-screen', checkInlinePopups);
+    if (mode === 'ink' && !fullscreenShell) await check(state, 'inline-resize-keeps-history', checkInlineResize);
+    if (mode === 'ink' && fullscreenShell) await check(state, 'clicks-run-the-key-action', checkClickTargets);
+    if (mode === 'ink') await check(state, 'one-registry-key-rules', checkKeyRules);
     if (mode === 'ink') await check(state, 'busy-queue-withdraw-edit', checkQueue);
     if (mode === 'ink') await check(state, 'busy-queue-next-model-boundary', checkQueueModelBoundary);
     if (mode === 'ink') await check(state, 'history-search-frozen-live-view', checkFrozenHistory);
     if (mode === 'ink') await check(state, 'transcript-keyboard-frozen-content-and-draft', checkTranscriptKeys);
     if (mode === 'ink') await check(state, 'transcript-control-character-paint', checkTranscriptPaint);
-    if (mode === 'ink') await check(state, 'ordinary-prompt-wheel-and-page-scroll', checkPromptScroll);
+    if (mode === 'ink' && fullscreenShell) await check(state, 'ordinary-prompt-wheel-and-page-scroll', checkPromptScroll);
     await check(state, 'stop-and-next-input', checkStop);
     await check(state, 'external-run-keyboard-stop', checkExternalRunStop);
     await check(state, 'registered-extension-run-and-follow-up', checkHostCommandRun);
     await check(state, 'new-session-isolation', checkNewSession);
-    await check(state, 'exit', checkExit);
+    // Last before exit: its background item keeps the task panel shown in later wide checks.
+    if (mode === 'ink' && fullscreenShell) await check(state, 'pointer-lands-on-its-region', checkPointerRegions);
+    await check(state, mode === 'ink' ? 'ctrl-c-ladder-exit' : 'exit', mode === 'ink' ? checkCtrlCLadder : checkExit);
     await check(state, 'resume-persisted-session', checkResume);
     await check(state, 'resumed-exit', checkExit);
   } catch (error) {
@@ -1727,8 +2417,8 @@ async function run(mode) {
 }
 
 try {
-  const requestedModes = process.argv.slice(2).filter(argument => !['--source', '--side-chat-only', '--long-history-only', '--queue-boundary-only', '--consumer-only', '--exposure-only', '--prompt-scroll-only', '--streaming-scroll-only', '--checkpoint-resume-only', '--model-notices-only', '--streaming-tokens-only'].includes(argument));
-  const modes = requestedModes.length ? requestedModes : sideChatOnly || longHistoryOnly || queueBoundaryOnly || promptScrollOnly || streamingScrollOnly || checkpointResumeOnly || modelNoticesOnly ? ['ink'] : ['ink', 'classic'];
+  const requestedModes = process.argv.slice(2).filter(argument => !['--source', '--side-chat-only', '--long-history-only', '--queue-boundary-only', '--consumer-only', '--exposure-only', '--prompt-scroll-only', '--streaming-scroll-only', '--checkpoint-resume-only', '--model-notices-only', '--streaming-tokens-only', '--f333-only'].includes(argument));
+  const modes = requestedModes.length ? requestedModes : sideChatOnly || longHistoryOnly || queueBoundaryOnly || promptScrollOnly || streamingScrollOnly || checkpointResumeOnly || modelNoticesOnly || f333Only ? ['ink'] : ['ink', 'classic'];
   assert.ok(modes.every(mode => ['ink', 'classic'].includes(mode)), 'Modes must be ink or classic');
   for (const mode of modes) await run(mode);
 } catch (error) {

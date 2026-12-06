@@ -31,7 +31,7 @@ function Pill({
   return (
     <Box marginRight={1}>
       <Text
-        color={accent ? theme.colors.accent : theme.colors.primary}
+        color={accent ? theme.colors.hi : theme.colors.text}
         bold={selected || accent}
       >
         {`[ ${text} ]`}

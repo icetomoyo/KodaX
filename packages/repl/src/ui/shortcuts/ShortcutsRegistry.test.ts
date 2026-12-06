@@ -45,6 +45,9 @@ describe('ShortcutsRegistry', () => {
     // while only length-1 sequences execute today (FEATURE_324 U09).
     const multiStep = { steps: [{ key: 'k', ctrl: true }, { key: 's', ctrl: true }] };
     expect(registry.formatBinding(multiStep)).toBe('Ctrl+K Ctrl+S');
+    expect(registry.formatChord({ key: 'up' })).toBe('↑');
+    expect(registry.formatChord({ key: 'down' })).toBe('↓');
+    expect(registry.formatChord({ key: 'backspace', meta: true })).toBe('Alt+Backspace');
 
     registry.register({
       id: 'toggleSessions',

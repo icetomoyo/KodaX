@@ -4,6 +4,7 @@ import { render } from "ink-testing-library";
 import type { ClientHostDocument } from "../client-plane.js";
 import { buildSessionListModel } from "./session-list-model.js";
 import { SessionListPane } from "./SessionListPane.js";
+import { KeypressProvider } from "../contexts/KeypressContext.js";
 
 const DOC: ClientHostDocument = {
   sessions: [
@@ -61,15 +62,16 @@ describe("SessionListPane", () => {
     });
 
     const { lastFrame } = render(
-      <SessionListPane
-        model={model}
-        selectedIndex={0}
-        currentSessionTitle="Tank game"
-        replyMode={false}
-        replyDraft=""
-        width={84}
-        height={28}
-      />,
+      <KeypressProvider>
+        <SessionListPane
+          model={model}
+          selectedIndex={0}
+          replyMode={false}
+          replyField={{ text: "", cursor: 0 }}
+          width={84}
+          height={28}
+        />
+      </KeypressProvider>,
     );
     const frame = lastFrame() ?? "";
     expect(frame).toContain("Needs you 1");
@@ -79,7 +81,33 @@ describe("SessionListPane", () => {
     expect(frame).toContain("rm -rf dist");
     expect(frame).toContain("Allow once");
     expect(frame).toContain("Allow in session");
-    expect(frame).toContain("1-3:approve");
     expect(frame).toContain("24 tests passing");
+  });
+
+  it("uses the shared overlay frame, not a rounded box", () => {
+    const model = buildSessionListModel({
+      doc: DOC,
+      currentSessionId: "s-cur",
+      currentProjectRoot: "/home/dev/tank",
+      showAllProjects: false,
+      homeDir: "/home/dev",
+      now: Date.parse("2026-12-05T02:00:00.000Z"),
+    });
+    const { lastFrame } = render(
+      <KeypressProvider>
+        <SessionListPane
+          model={model}
+          selectedIndex={1}
+          replyMode={false}
+          replyField={{ text: "", cursor: 0 }}
+          width={84}
+          height={28}
+        />
+      </KeypressProvider>,
+    );
+    const lines = (lastFrame() ?? "").split("\n");
+    expect(lines[0]).toMatch(/◆ Sessions · this project/);
+    expect(lines[1]).toMatch(/^ ─{20,}/);
+    expect(lines.join("\n")).not.toMatch(/[╭╮╰╯]/);
   });
 });

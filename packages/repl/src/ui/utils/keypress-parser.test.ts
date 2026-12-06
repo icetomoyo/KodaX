@@ -26,6 +26,22 @@ describe("keypress-parser mouse wheel", () => {
     });
   });
 
+  it("keeps a wheel with modifier keys a wheel instead of a left press", () => {
+    const shiftUp = parseKeypress("[<68;42;10M");
+    expect(shiftUp.name).toBe("wheelup");
+    expect(shiftUp.shift).toBe(true);
+    expect(shiftUp.mouse?.action).toBe("wheel");
+
+    const ctrlDown = parseKeypress("[<81;42;10M");
+    expect(ctrlDown.name).toBe("wheeldown");
+    expect(ctrlDown.ctrl).toBe(true);
+    expect(ctrlDown.mouse).toEqual({ action: "wheel", button: "wheeldown", column: 42, row: 10 });
+
+    const altUp = parseKeypress("[<72;42;10M");
+    expect(altUp.name).toBe("wheelup");
+    expect(altUp.meta).toBe(true);
+  });
+
   it("parses SGR mouse press and release with coordinates", () => {
     const press = parseKeypress("\x1b[<0;12;7M");
     const release = parseKeypress("\x1b[<0;12;7m");
@@ -239,5 +255,12 @@ describe("keypress-parser TUI v2 shortcuts (FEATURE_324 U09)", () => {
     expect(parseKeypress("\x1b[27;3;13~")).toMatchObject({ name: "return", meta: true });
     expect(parseKeypress("\x1b[13;2u")).toMatchObject({ name: "return", shift: true });
     expect(parseKeypress("\x1b[27;2;13~")).toMatchObject({ name: "return", shift: true });
+  });
+});
+
+describe("keypress-parser modified arrows", () => {
+  it("reports Alt+arrow as meta, the field the editors read for Alt", () => {
+    expect(parseKeypress("\x1b[1;3D")).toMatchObject({ name: "left", meta: true, ctrl: false });
+    expect(parseKeypress("\x1b[1;5C")).toMatchObject({ name: "right", ctrl: true, meta: false });
   });
 });

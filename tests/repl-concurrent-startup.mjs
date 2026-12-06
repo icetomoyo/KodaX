@@ -65,7 +65,7 @@ function openResume(cwd, index) {
     const screen = Array.from({ length: terminal.rows }, (_, row) =>
       buffer.getLine(buffer.viewportY + row)?.translateToString(true) ?? '').join('\n');
     if (!selected && screen.includes('Resume a session')) { selected = true; child.write('\r'); }
-    if (readyAt === undefined && /^>\s+Type a message/m.test(screen)) readyAt = Math.round(performance.now() - startedAt);
+    if (readyAt === undefined && /^[>❯]\s+Type a message/m.test(screen)) readyAt = Math.round(performance.now() - startedAt);
   }, 25);
   return {
     get settled() { return readyAt !== undefined || exited !== undefined; },

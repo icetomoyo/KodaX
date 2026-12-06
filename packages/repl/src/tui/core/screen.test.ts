@@ -32,7 +32,7 @@ describe("transcript screen buffer", () => {
     });
   });
 
-  it("tracks transcript row display width using rendered cell width, not UTF-16 length", () => {
+  it("counts transcript row text in graphemes, not UTF-16 units", () => {
     const buffer = buildTranscriptScreenBuffer([
       { key: "row-cjk", text: "你好A" },
     ]);
@@ -41,11 +41,10 @@ describe("transcript screen buffer", () => {
       key: "row-cjk",
       textLength: 3,
       textStartColumn: 1,
-      textEndColumn: 6,
     });
   });
 
-  it("ignores ANSI color sequences when computing hit-test text width", () => {
+  it("ignores ANSI color sequences when computing hit-test text", () => {
     const buffer = buildTranscriptScreenBuffer([
       {
         key: "ansi-row",
@@ -57,7 +56,6 @@ describe("transcript screen buffer", () => {
       key: "ansi-row",
       text: "✓ generated-fast-audit",
       textLength: 22,
-      textEndColumn: 24,
     });
   });
 

@@ -8,8 +8,9 @@
  */
 import React, { useEffect, useMemo, useState } from "react";
 import stringWidth from "string-width";
-import { Box, Text, useInput, useTerminalSize } from "../tui.js";
-import { useTheme } from "../themes/index.js";
+import { Box, ClickTarget, Text, useTerminalSize } from "../tui.js";
+import { useKeyLayer } from "../contexts/KeypressContext.js";
+import { DIALOG_VISIBLE_OPTIONS, SYMBOLS, useTheme } from "../themes/index.js";
 import { t } from "../../common/i18n.js";
 import {
   buildConfirmCardModel,
@@ -20,6 +21,7 @@ import {
   type InteractionCardOption,
   type InteractionCardState,
 } from "./interaction-card-model.js";
+import { LineFieldText } from "./LineFieldText.js";
 
 export interface DialogSelectOption {
   value: string;
@@ -41,7 +43,6 @@ export interface DialogSurfaceConfirmState {
 
 const PLAN_VIEWPORT_LINES = 15;
 const PLAN_PAGE_STEP = Math.max(1, PLAN_VIEWPORT_LINES - 2);
-const DEFAULT_MAX_VISIBLE_OPTIONS = 9;
 const RECOMMENDED_PATTERN = /recommended|推荐/i;
 
 export interface DialogSurfaceInputState {
@@ -49,6 +50,8 @@ export interface DialogSurfaceInputState {
   defaultValue?: string;
   secret?: boolean;
   buffer: string;
+  /** UTF-16 cursor offset into `buffer`; the end when omitted. */
+  cursor?: number;
   error?: string;
 }
 
@@ -80,6 +83,8 @@ export interface DialogSurfaceProps {
   confirm?: DialogSurfaceConfirmState | null;
   /** Legacy convenience prop; mapped onto the same interaction card. */
   request?: DialogSurfaceUIRequestState | null;
+  /** A click on an option of the card picks it, as its number key does. */
+  onPickOption?: (optionIndex: number) => void;
 }
 
 function optionDescription(opt: InteractionCardOption): string | undefined {
@@ -101,41 +106,12 @@ function computeLabelColumnWidth(
   return Math.min(cap, Math.max(10, maxWidth + 2));
 }
 
-function cardFooterText(
-  model: InteractionCardModel,
-  state: InteractionCardState,
-  regularCount: number,
-  hasCustom: boolean,
-): string {
-  if (state.editingCustom) {
-    return "Type your answer · Enter confirm · Esc back";
-  }
-  if (model.showSubmitTab && state.activeTab === model.questions.length) {
-    return "[Submit]  Enter submit · ←/Shift+Tab review · Esc cancel";
-  }
-  const question = model.questions[state.activeTab]!;
-  if (model.mode === "confirm") {
-    const pick = question.options.length > 1 ? `1–${question.options.length} pick · ` : "";
-    return `↑↓ select · ${pick}y allow · n deny`;
-  }
-  const prefix = model.showSubmitTab
-    ? `[${state.activeTab + 1}/${model.questions.length}]  `
-    : "";
-  const switchHint = model.showSubmitTab ? " · ←→/Tab switch" : "";
-  if (question.multiSelect) {
-    const customHint = hasCustom ? " · z custom" : "";
-    return `${prefix}↑↓ select · Space toggle${switchHint}${customHint} · Enter confirm`;
-  }
-  const pickRange = regularCount > 1 ? ` · 1–${Math.min(9, regularCount)} pick` : regularCount === 1 ? " · 1 pick" : "";
-  const customHint = hasCustom ? " · z custom" : "";
-  return `${prefix}↑↓ select${switchHint}${pickRange}${customHint}`;
-}
-
 const InteractionCardView: React.FC<{
   model: InteractionCardModel;
   state: InteractionCardState;
   visibleOptions?: number;
-}> = ({ model, state, visibleOptions }) => {
+  onPickOption?: (optionIndex: number) => void;
+}> = ({ model, state, visibleOptions, onPickOption }) => {
   const theme = useTheme();
   const { columns } = useTerminalSize();
   const terminalWidth = columns || 80;
@@ -174,7 +150,7 @@ const InteractionCardView: React.FC<{
       <Box
         flexDirection="column"
         borderStyle="round"
-        borderColor={theme.colors.accent}
+        borderColor={theme.colors.focus}
         paddingX={1}
         width="100%"
       >
@@ -202,8 +178,8 @@ const InteractionCardView: React.FC<{
           })}
         </Box>
         <Box marginTop={1} width="100%" backgroundColor={theme.colors.band} flexDirection="row">
+          <Box width={2} flexShrink={0}><Text color={theme.colors.focus} bold>{SYMBOLS.selected}</Text></Box>
           <Box width={3} flexShrink={0}><Text color={theme.colors.dim}>1</Text></Box>
-          <Box width={4} flexShrink={0}><Text color={theme.colors.accent}>(●)</Text></Box>
           <Text color={theme.colors.hi} bold>Submit answers</Text>
         </Box>
         {state.error ? (
@@ -211,11 +187,6 @@ const InteractionCardView: React.FC<{
             <Text color={theme.colors.error}>{state.error}</Text>
           </Box>
         ) : null}
-        <Box marginTop={1}>
-          <Text color={theme.colors.dim} wrap="truncate">
-            {cardFooterText(model, state, 0, false)}
-          </Text>
-        </Box>
       </Box>
     );
   }
@@ -223,7 +194,7 @@ const InteractionCardView: React.FC<{
   if (!question || !tabState) return null;
 
   const allOptions = question.options;
-  const maxVisible = Math.max(1, visibleOptions ?? DEFAULT_MAX_VISIBLE_OPTIONS);
+  const maxVisible = Math.max(1, visibleOptions ?? DIALOG_VISIBLE_OPTIONS);
   const focused = tabState.focusedIndex;
   const total = allOptions.length;
   let scrollOffset = 0;
@@ -236,14 +207,12 @@ const InteractionCardView: React.FC<{
   const visibleSlice = allOptions.slice(scrollOffset, scrollOffset + maxVisible);
   const labelColWidth = computeLabelColumnWidth(allOptions, terminalWidth);
   const hasDescriptions = allOptions.some((opt) => optionDescription(opt) !== undefined);
-  const hasCustom = allOptions.some((opt) => opt.customInput !== undefined);
-  const regularCount = allOptions.filter((opt) => opt.customInput === undefined).length;
 
   return (
     <Box
       flexDirection="column"
       borderStyle="round"
-      borderColor={theme.colors.accent}
+      borderColor={theme.colors.focus}
       paddingX={1}
       width="100%"
     >
@@ -280,12 +249,9 @@ const InteractionCardView: React.FC<{
           const isSelected = tabState.selectedIndices.includes(globalIndex);
           const isCustom = opt.customInput !== undefined;
           const desc = optionDescription(opt);
-          const indicator = question.multiSelect
-            ? (isSelected ? "[✓]" : "[ ]")
-            : (isFocused ? "(●)" : "(○)");
-          const indicatorColor = (question.multiSelect ? isSelected : isFocused)
-            ? theme.colors.accent
-            : theme.colors.dim;
+          // The focused option has the band and `❯`; only a multi-select question adds a checkbox.
+          const checkbox = isSelected ? "[✓]" : "[ ]";
+          const checkboxColor = isSelected ? theme.colors.focus : theme.colors.dim;
           const keyText = opt.keyLabel ?? " ";
           const displayLabel = isCustom && tabState.customText && !state.editingCustom
             ? `${opt.label} (${tabState.customText})`
@@ -297,17 +263,23 @@ const InteractionCardView: React.FC<{
 
           return (
             <React.Fragment key={`${opt.value}-${globalIndex}`}>
-              <Box
+              <ClickTarget
+                onActivate={onPickOption && (() => onPickOption(globalIndex))}
                 flexDirection="row"
                 width="100%"
                 backgroundColor={isFocused ? theme.colors.band : undefined}
               >
+                <Box width={2} flexShrink={0}>
+                  <Text color={theme.colors.focus} bold>{isFocused ? SYMBOLS.selected : " "}</Text>
+                </Box>
                 <Box width={3} flexShrink={0}>
                   <Text color={theme.colors.dim}>{keyText}</Text>
                 </Box>
-                <Box width={4} flexShrink={0}>
-                  <Text color={indicatorColor}>{indicator}</Text>
-                </Box>
+                {question.multiSelect ? (
+                  <Box width={4} flexShrink={0}>
+                    <Text color={checkboxColor}>{checkbox}</Text>
+                  </Box>
+                ) : null}
                 <Box width={hasDescriptions ? labelColWidth : undefined} flexShrink={hasDescriptions ? 0 : 1} flexGrow={hasDescriptions ? 0 : 1}>
                   <Text color={labelColor} bold={labelBold} wrap="truncate">
                     {displayLabel}
@@ -320,23 +292,14 @@ const InteractionCardView: React.FC<{
                     </Text>
                   </Box>
                 ) : null}
-              </Box>
+              </ClickTarget>
               {isFocused && state.editingCustom ? (
-                <Box flexDirection="row" paddingLeft={3} marginTop={0}>
-                  <Text color={theme.colors.primary} bold>❯ </Text>
-                  {state.customBuffer ? (
-                    <>
-                      <Text color={theme.colors.hi}>{state.customBuffer}</Text>
-                      <Text backgroundColor={theme.colors.primary} color="#000000"> </Text>
-                    </>
-                  ) : (
-                    <>
-                      <Text backgroundColor={theme.colors.primary} color="#000000"> </Text>
-                      <Text color={theme.colors.dim}>
-                        {opt.customInput?.placeholder ?? "Type your answer…"}
-                      </Text>
-                    </>
-                  )}
+                <Box flexDirection="row" paddingLeft={5} marginTop={0}>
+                  <Text color={theme.colors.focus} bold>❯ </Text>
+                  <LineFieldText
+                    field={state.customField}
+                    placeholder={opt.customInput?.placeholder ?? "Type your answer…"}
+                  />
                 </Box>
               ) : null}
             </React.Fragment>
@@ -351,23 +314,17 @@ const InteractionCardView: React.FC<{
           <Text color={theme.colors.error}>{state.error}</Text>
         </Box>
       ) : null}
-      <Box marginTop={1}>
-        <Text color={theme.colors.dim} wrap="truncate">
-          {cardFooterText(model, state, regularCount, hasCustom)}
-        </Text>
-      </Box>
     </Box>
   );
 };
 
 const InputCardView: React.FC<{ input: DialogSurfaceInputState }> = ({ input }) => {
   const theme = useTheme();
-  const displayValue = input.secret && input.buffer ? "••••" : input.buffer;
   return (
     <Box
       flexDirection="column"
       borderStyle="round"
-      borderColor={theme.colors.accent}
+      borderColor={theme.colors.focus}
       paddingX={1}
       width="100%"
     >
@@ -378,18 +335,12 @@ const InputCardView: React.FC<{ input: DialogSurfaceInputState }> = ({ input }) 
         <Text color={theme.colors.dim}>{`${t("input.default")} ${input.defaultValue}`}</Text>
       ) : null}
       <Box marginTop={1} flexDirection="row">
-        <Text color={theme.colors.primary} bold>❯ </Text>
-        {displayValue ? (
-          <>
-            <Text color={theme.colors.hi}>{displayValue}</Text>
-            <Text backgroundColor={theme.colors.primary} color="#000000"> </Text>
-          </>
-        ) : (
-          <>
-            <Text backgroundColor={theme.colors.primary} color="#000000"> </Text>
-            <Text color={theme.colors.dim}>{t("input.type_response")}</Text>
-          </>
-        )}
+        <Text color={theme.colors.focus} bold>❯ </Text>
+        <LineFieldText
+          field={{ text: input.buffer, cursor: input.cursor ?? input.buffer.length }}
+          placeholder={t("input.type_response")}
+          masked={input.secret === true}
+        />
       </Box>
       {input.error ? (
         <Box marginTop={1}>
@@ -408,6 +359,7 @@ export const DialogSurface: React.FC<DialogSurfaceProps> = ({
   input,
   confirm,
   request,
+  onPickOption,
 }) => {
   const legacyCard = useMemo<DialogSurfaceCardState | null>(() => {
     if (card) return null;
@@ -456,6 +408,7 @@ export const DialogSurface: React.FC<DialogSurfaceProps> = ({
         model={activeCard.model}
         state={activeCard.state}
         visibleOptions={activeCard.visibleOptions}
+        onPickOption={card ? onPickOption : undefined}
       />
     );
   }
@@ -497,18 +450,15 @@ const PlanScrollPanel: React.FC<{ content: string }> = ({ content }) => {
     });
   }, [total]);
 
-  useInput(
-    (_input, key) => {
-      if (!overflows) return;
-      const maxOffset = Math.max(0, total - PLAN_VIEWPORT_LINES);
-      if (key.pageUp) {
-        setScrollOffset((prev) => Math.max(0, prev - PLAN_PAGE_STEP));
-      } else if (key.pageDown) {
-        setScrollOffset((prev) => Math.min(maxOffset, prev + PLAN_PAGE_STEP));
-      }
-    },
-    { isActive: true },
-  );
+  const maxOffset = Math.max(0, total - PLAN_VIEWPORT_LINES);
+  useKeyLayer(overflows ? {
+    scope: "card",
+    surface: "card",
+    entries: [
+      { keys: [{ key: "pageup" }], hint: { key: "PgUp/PgDn", label: "scroll plan" }, run: () => setScrollOffset((prev) => Math.max(0, prev - PLAN_PAGE_STEP)) },
+      { keys: [{ key: "pagedown" }], run: () => setScrollOffset((prev) => Math.min(maxOffset, prev + PLAN_PAGE_STEP)) },
+    ],
+  } : undefined);
 
   const visible = lines.slice(scrollOffset, scrollOffset + PLAN_VIEWPORT_LINES);
   const hiddenAbove = scrollOffset;
@@ -524,9 +474,6 @@ const PlanScrollPanel: React.FC<{ content: string }> = ({ content }) => {
       ))}
       {overflows && hiddenBelow > 0 ? (
         <Text color={theme.colors.dim}>… {hiddenBelow} more line{hiddenBelow === 1 ? "" : "s"} below</Text>
-      ) : null}
-      {overflows ? (
-        <Text color={theme.colors.dim}>PgUp/PgDn to scroll</Text>
       ) : null}
     </Box>
   );

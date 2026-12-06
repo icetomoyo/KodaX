@@ -1,43 +1,13 @@
 /**
- * LoadingIndicator - Loading and thinking indicator component - 加载和思考指示器组件
- *
- * Reference Gemini CLI's loading display architecture implementation.
- * Provide multiple loading state visualization methods - 参考 Gemini CLI 的加载显示架构实现，提供多种加载状态可视化方式。
+ * Spinner and the shared spinner clock every spinner-cadence component uses.
  */
 
 import React, { useState, useEffect } from "react";
-import { Box, Text } from "../tui.js";
-import { useTheme } from "../themes/index.js";
+import { Text } from "../tui.js";
+import { SPINNER_FRAMES, useTheme } from "../themes/index.js";
 import type { Theme } from "../types.js";
-export { estimateOutputTokens } from '../../common/streaming-token-estimate.js';
 
 // === Types ===
-
-export type LoadingIndicatorType = "spinner" | "dots" | "bar" | "simple";
-
-export interface LoadingIndicatorProps {
-  /** Main message - 主消息 */
-  message?: string;
-  /** Sub message - 子消息 */
-  subMessage?: string;
-  /** Progress (0-100) - 进度 (0-100) */
-  progress?: number;
-  /** Type - 类型 */
-  type?: LoadingIndicatorType;
-  /** Compact mode - 紧凑模式 */
-  compact?: boolean;
-  /** Theme - 主题 */
-  theme?: Theme;
-}
-
-export interface ThinkingIndicatorProps {
-  /** Custom message - 自定义消息 */
-  message?: string;
-  /** Show spinner - 显示旋转器 */
-  showSpinner?: boolean;
-  /** Theme - 主题 */
-  theme?: Theme;
-}
 
 export interface SpinnerProps {
   /** Color - 颜色 */
@@ -46,29 +16,7 @@ export interface SpinnerProps {
   theme?: Theme;
 }
 
-export interface DotsIndicatorProps {
-  /** Label - 标签 */
-  label?: string;
-  /** Dot count - 点数量 */
-  dotCount?: number;
-  /** Theme - 主题 */
-  theme?: Theme;
-}
-
-export interface ProgressIndicatorProps {
-  /** Progress (0-100) - 进度 (0-100) */
-  progress: number;
-  /** Label - 标签 */
-  label?: string;
-  /** Bar width - 条宽度 */
-  width?: number;
-  /** Theme - 主题 */
-  theme?: Theme;
-}
-
 // === Constants ===
-
-const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /**
  * v0.7.41 — module-level shared 80ms clock for every spinner-related
@@ -114,9 +62,20 @@ const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
  * mount→cleanup→mount cycles converge to the right subscriber count.
  */
 const SPINNER_TICK_INTERVAL_MS = 80;
+/** Reduced motion keeps one beat a second, so a running session still visibly moves. */
+const REDUCED_MOTION_TICK_INTERVAL_MS = 1000;
 
 const sharedSpinnerListeners = new Set<() => void>();
 let sharedSpinnerTimer: ReturnType<typeof setInterval> | null = null;
+let reducedMotion = false;
+
+/**
+ * The user's reduce-motion setting: the spinner slows to one beat a second
+ * and one-frame flashes stop. Takes effect when the clock next starts.
+ */
+export function setReducedMotion(on: boolean): void {
+  reducedMotion = on;
+}
 
 function dispatchSharedSpinnerTick(): void {
   // Snapshot to a local array so a listener calling unsubscribe during
@@ -131,7 +90,8 @@ function dispatchSharedSpinnerTick(): void {
 function subscribeToSharedSpinnerClock(listener: () => void): () => void {
   sharedSpinnerListeners.add(listener);
   if (sharedSpinnerTimer === null) {
-    sharedSpinnerTimer = setInterval(dispatchSharedSpinnerTick, SPINNER_TICK_INTERVAL_MS);
+    sharedSpinnerTimer = setInterval(dispatchSharedSpinnerTick,
+      reducedMotion ? REDUCED_MOTION_TICK_INTERVAL_MS : SPINNER_TICK_INTERVAL_MS);
   }
   return () => {
     sharedSpinnerListeners.delete(listener);
@@ -169,6 +129,31 @@ export function useSharedSpinnerTick(active: boolean = true): number {
   return tick;
 }
 
+/**
+ * Shows each new `signal` until the shared clock has ticked twice, so a
+ * flash raised just before a tick still lasts a whole beat. Adds no timer
+ * of its own, and shows nothing when motion is reduced.
+ */
+export function useOneFrameFlash<T>(signal: T | undefined): T | undefined {
+  const [shown, setShown] = useState<T | undefined>(undefined);
+  useEffect(() => {
+    if (signal === undefined || reducedMotion) {
+      setShown(undefined);
+      return;
+    }
+    setShown(signal);
+    let ticks = 0;
+    const stop = subscribeToSharedSpinnerClock(() => {
+      ticks += 1;
+      if (ticks < 2) return;
+      stop();
+      setShown(undefined);
+    });
+    return stop;
+  }, [signal]);
+  return shown;
+}
+
 // === Test-only exports (NOT public API) ===
 
 /** v0.7.41 — exported for SharedSpinnerClock.test.ts only. */
@@ -194,194 +179,9 @@ export const Spinner: React.FC<SpinnerProps> = ({ color, theme: themeProp }) => 
   const theme = themeProp ?? activeTheme;
   const tick = useSharedSpinnerTick(true);
   const frame = tick % SPINNER_FRAMES.length;
-  const spinnerColor = color ?? theme.colors.accent;
+  const spinnerColor = color ?? theme.colors.text;
 
   return (
     <Text color={spinnerColor}>{SPINNER_FRAMES[frame]}</Text>
   );
 };
-
-/**
- * Dots indicator component - 点指示器组件
- */
-export const DotsIndicator: React.FC<DotsIndicatorProps> = ({
-  label,
-  dotCount = 3,
-  theme: themeProp,
-}) => {
-  const activeTheme = useTheme();
-  const theme = themeProp ?? activeTheme;
-  const [dotPosition, setDotPosition] = useState(1);
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setDotPosition((p) => (p % dotCount) + 1);
-    }, 300);
-
-    return () => clearInterval(timer);
-  }, [dotCount]);
-
-  const dots = ".".repeat(dotPosition);
-
-  return (
-    <Box>
-      {label && <Text color={theme.colors.text}>{label}</Text>}
-      <Text color={theme.colors.accent}>{dots}</Text>
-    </Box>
-  );
-};
-
-/**
- * Progress indicator component - 进度指示器组件
- */
-export const ProgressIndicator: React.FC<ProgressIndicatorProps> = ({
-  progress,
-  label,
-  width = 20,
-  theme: themeProp,
-}) => {
-  const activeTheme = useTheme();
-  const theme = themeProp ?? activeTheme;
-
-  // Clamp progress to 0-100
-  const clampedProgress = Math.max(0, Math.min(100, progress));
-  const filledWidth = Math.round((clampedProgress / 100) * width);
-  const emptyWidth = width - filledWidth;
-
-  const filled = "█".repeat(filledWidth);
-  const empty = "░".repeat(emptyWidth);
-
-  return (
-    <Box flexDirection="column">
-      {label && (
-        <Box marginBottom={1}>
-          <Text color={theme.colors.text}>{label}</Text>
-        </Box>
-      )}
-      <Box>
-        <Text color={theme.colors.primary}>{filled}</Text>
-        <Text dimColor>{empty}</Text>
-        <Text> {clampedProgress}%</Text>
-      </Box>
-    </Box>
-  );
-};
-
-/**
- * Thinking indicator component - 思考指示器组件
- */
-export const ThinkingIndicator: React.FC<ThinkingIndicatorProps> = ({
-  message,
-  showSpinner = false,
-  theme: themeProp,
-}) => {
-  const activeTheme = useTheme();
-  const theme = themeProp ?? activeTheme;
-  const displayMessage = message ?? "Thinking";
-
-  return (
-    <Box>
-      {showSpinner && (
-        <Box marginRight={1}>
-          <Spinner theme={theme} />
-        </Box>
-      )}
-      <Text color={theme.colors.accent}>{displayMessage}…</Text>
-    </Box>
-  );
-};
-
-/**
- * Loading indicator component - 加载指示器组件
- */
-export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
-  message,
-  subMessage,
-  progress,
-  type = "spinner",
-  compact = false,
-  theme: themeProp,
-}) => {
-  const activeTheme = useTheme();
-  const theme = themeProp ?? activeTheme;
-  const displayMessage = message ?? "Loading";
-
-  // Compact mode - 紧凑模式
-  if (compact) {
-    return (
-      <Box>
-        <Spinner theme={theme} />
-        <Text color={theme.colors.text}> {displayMessage}…</Text>
-      </Box>
-    );
-  }
-
-  // Progress bar mode - 进度条模式
-  if (type === "bar" && progress !== undefined) {
-    return (
-      <Box flexDirection="column">
-        <ProgressIndicator progress={progress} label={displayMessage} theme={theme} />
-        {subMessage && (
-          <Box marginTop={1}>
-            <Text dimColor>{subMessage}</Text>
-          </Box>
-        )}
-      </Box>
-    );
-  }
-
-  // Dot animation mode - 点动画模式
-  if (type === "dots") {
-    return (
-      <Box flexDirection="column">
-        <DotsIndicator label={displayMessage} theme={theme} />
-        {subMessage && (
-          <Box marginTop={1}>
-            <Text dimColor>{subMessage}</Text>
-          </Box>
-        )}
-      </Box>
-    );
-  }
-
-  // Simple mode - 简单模式
-  if (type === "simple") {
-    return (
-      <Box flexDirection="column">
-        <Text color={theme.colors.accent}>{displayMessage}…</Text>
-        {subMessage && (
-          <Box marginTop={1}>
-            <Text dimColor>{subMessage}</Text>
-          </Box>
-        )}
-        {progress !== undefined && (
-          <Box marginTop={1}>
-            <Text dimColor>{progress}%</Text>
-          </Box>
-        )}
-      </Box>
-    );
-  }
-
-  // Default spinner mode - 默认旋转器模式
-  return (
-    <Box flexDirection="column">
-      <Box>
-        <Spinner theme={theme} />
-        <Text color={theme.colors.text}> {displayMessage}…</Text>
-        {progress !== undefined && (
-          <Text dimColor> ({progress}%)</Text>
-        )}
-      </Box>
-      {subMessage && (
-        <Box marginTop={1}>
-          <Text dimColor>{subMessage}</Text>
-        </Box>
-      )}
-    </Box>
-  );
-};
-
-// === Exports ===
-
-export default LoadingIndicator;

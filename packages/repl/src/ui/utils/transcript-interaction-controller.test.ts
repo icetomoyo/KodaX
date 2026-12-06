@@ -6,10 +6,9 @@ function createHandlers() {
     disarmHistorySearchSelection: vi.fn(),
     scrollTranscriptBy: vi.fn(),
     closeHistorySearchSurface: vi.fn(),
-    backspaceHistorySearchQuery: vi.fn(),
     stepHistorySearchSelection: vi.fn(),
     submitHistorySearchSelection: vi.fn(),
-    appendHistorySearchQuery: vi.fn(),
+    editHistorySearchQuery: vi.fn(),
     openHistorySearchSurface: vi.fn(),
     clearTranscriptSelectionFocus: vi.fn(),
     exitTranscriptModeSurface: vi.fn(),
@@ -21,6 +20,7 @@ function createHandlers() {
     copySelectedTranscriptItem: vi.fn(),
     copySelectedTranscriptToolInput: vi.fn(),
     toggleSelectedTranscriptDetail: vi.fn(),
+    openSelectedDiff: vi.fn(),
     navigateSearchMatch: vi.fn(),
     // FEATURE_058: dump-to-scrollback callback added in v0.7.25.
     dumpTranscriptToScrollback: vi.fn(),
@@ -28,6 +28,19 @@ function createHandlers() {
 }
 
 describe("transcript-interaction-controller", () => {
+  it("opens the selected message's diff", () => {
+    const handlers = createHandlers();
+    expect(executeTranscriptKeyboardAction({
+      action: { kind: "open-diff" },
+      hasTranscript: true,
+      isTranscriptMode: true,
+      pageScrollDelta: 12,
+      ...handlers,
+    })).toBe(true);
+    expect(handlers.openSelectedDiff).toHaveBeenCalledTimes(1);
+    expect(handlers.toggleSelectedTranscriptDetail).not.toHaveBeenCalled();
+  });
+
   it("routes transcript paging and search actions through controller callbacks", () => {
     const handlers = createHandlers();
 
@@ -41,14 +54,15 @@ describe("transcript-interaction-controller", () => {
     expect(handlers.disarmHistorySearchSelection).toHaveBeenCalledTimes(1);
     expect(handlers.scrollTranscriptBy).toHaveBeenCalledWith(12);
 
+    const key = { name: "abc", sequence: "abc", ctrl: false, meta: false, shift: false, insertable: true };
     expect(executeTranscriptKeyboardAction({
-      action: { kind: "history-search-append", text: "abc" },
+      action: { kind: "history-search-edit", key },
       hasTranscript: true,
       isTranscriptMode: true,
       pageScrollDelta: 12,
       ...handlers,
     })).toBe(true);
-    expect(handlers.appendHistorySearchQuery).toHaveBeenCalledWith("abc");
+    expect(handlers.editHistorySearchQuery).toHaveBeenCalledWith(key);
   });
 
   it("exits transcript on scroll-end only when transcript mode owns the surface", () => {

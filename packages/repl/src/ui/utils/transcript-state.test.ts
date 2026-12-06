@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildTranscriptBrowseHint,
   closeTranscriptSearch,
   createTranscriptDisplayState,
   enterTranscriptMode,
@@ -12,7 +11,6 @@ import {
   setTranscriptSearchMatchIndex,
   shouldPauseLiveTranscript,
   shouldWindowTranscript,
-  supportsTranscriptMouseHistory,
 } from "./transcript-state.js";
 
 describe("transcript-state", () => {
@@ -63,16 +61,8 @@ describe("transcript-state", () => {
     const prompt = createTranscriptDisplayState("native_vt");
     const transcript = enterTranscriptMode(createTranscriptDisplayState("native_vt"));
 
-    expect(supportsTranscriptMouseHistory(prompt)).toBe(true);
-    expect(supportsTranscriptMouseHistory(transcript)).toBe(true);
-  });
-
-  it("builds a transcript-mode hint only while transcript mode is active", () => {
-    const active = enterTranscriptMode(createTranscriptDisplayState("xtermjs_host"));
-
-    expect(buildTranscriptBrowseHint(active)).toContain("Detail view |");
-    expect(buildTranscriptBrowseHint(active)).toContain("↑↓ select");
-    expect(buildTranscriptBrowseHint(createTranscriptDisplayState("xtermjs_host"))).toBeUndefined();
+    expect(prompt.supportsWheelHistory).toBe(true);
+    expect(transcript.supportsWheelHistory).toBe(true);
   });
 
   it("opens transcript search by switching to transcript mode", () => {

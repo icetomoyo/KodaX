@@ -1,70 +1,56 @@
-import React from "react";
-import { Box, Text } from "../tui.js";
+import React, { useContext } from "react";
+import { Box, useTerminalSize } from "../tui.js";
+import { KeypressManagerContext } from "../contexts/KeypressContext.js";
 import { useAutocompleteContext } from "../hooks/useAutocomplete.js";
+import { parseKeypress } from "../utils/keypress-parser.js";
 import { SuggestionsDisplay } from "./SuggestionsDisplay.js";
-import { useTheme } from "../themes/index.js";
+import { completionListRows } from "../utils/viewport-budget.js";
 
 export interface PromptSuggestionsSurfaceProps {
   reserveSpace: boolean;
   width: number;
   hidden?: boolean;
-  mode?: "inline" | "overlay";
 }
 
 export const PromptSuggestionsSurface: React.FC<PromptSuggestionsSurfaceProps> = ({
   reserveSpace,
   width,
   hidden = false,
-  mode = "inline",
 }) => {
   const autocomplete = useAutocompleteContext();
-  const theme = useTheme();
+  const keypress = useContext(KeypressManagerContext);
+  const { rows: terminalRows } = useTerminalSize();
+  const listRows = completionListRows(terminalRows);
+  // The list's rows and its hint line; the space stays reserved while the prompt is edited.
+  const height = listRows + 1;
 
   if (hidden) {
     return null;
   }
 
   if (!autocomplete) {
-    return reserveSpace ? <Box height={8} /> : null;
+    return reserveSpace ? <Box height={height} /> : null;
   }
 
   const { state, suggestions } = autocomplete;
   const hasSuggestions = state.visible && suggestions.length > 0;
   if (!hasSuggestions) {
-    return reserveSpace ? <Box height={8} /> : null;
-  }
-
-  if (mode === "overlay") {
-    return (
-      <Box
-        flexDirection="column"
-        borderStyle="round"
-        borderColor={theme.colors.accent}
-        paddingX={1}
-        marginTop={1}
-      >
-        <Text color={theme.colors.accent} bold>
-          Suggestions
-        </Text>
-        <SuggestionsDisplay
-          suggestions={suggestions}
-          selectedIndex={state.selectedIndex}
-          visible={state.visible}
-          maxVisible={7}
-          width={Math.max(20, width - 6)}
-        />
-      </Box>
-    );
+    return reserveSpace ? <Box height={height} /> : null;
   }
 
   return (
-    <Box height={8}>
+    <Box height={height}>
       <SuggestionsDisplay
         suggestions={suggestions}
         selectedIndex={state.selectedIndex}
         visible={state.visible}
-        maxVisible={7}
+        maxVisible={listRows}
         width={Math.max(20, width - 2)}
+        onActivate={keypress ? (index) => {
+          // Select the clicked item, then accept it through the same Tab the keyboard uses.
+          autocomplete.getProvider().select(index);
+          keypress.dispatch(parseKeypress("\t"));
+        } : undefined}
       />
     </Box>
   );

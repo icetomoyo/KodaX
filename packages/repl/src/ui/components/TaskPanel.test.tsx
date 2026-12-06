@@ -4,6 +4,7 @@ import { render } from "ink-testing-library";
 import { TaskPanel, TaskPanelOverlay, windowTaskPanelLines } from "./TaskPanel.js";
 import { ShellOutputOverlay } from "./ShellOutputOverlay.js";
 import { buildTaskPanelModel } from "./task-panel-model.js";
+import { KeypressProvider } from "../contexts/KeypressContext.js";
 
 describe("TaskPanel and ShellOutputOverlay", () => {
   const sampleModel = buildTaskPanelModel({
@@ -27,7 +28,7 @@ describe("TaskPanel and ShellOutputOverlay", () => {
     );
     const frame = lastFrame() ?? "";
     expect(frame).toContain("Sessions");
-    expect(frame).toContain("● 2");
+    expect(frame).toContain("◆ 2");
     expect(frame).toContain("+ New");
     expect(frame).toContain("Tasks 1/2");
     expect(frame).toContain("Subagents 1");
@@ -45,7 +46,7 @@ describe("TaskPanel and ShellOutputOverlay", () => {
     });
     const { lastFrame } = render(<TaskPanel model={many} focused selectedIndex={25} height={12} />);
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("› □ step 25");
+    expect(frame).toContain("❯ □ step 25");
     expect(frame).not.toContain("step 0");
   });
 
@@ -60,39 +61,46 @@ describe("TaskPanel and ShellOutputOverlay", () => {
     expect(windowTaskPanelLines(lines, undefined, 2).map(line => line.key)).toEqual(["h", "a"]);
   });
 
-  it("renders TaskPanelOverlay for narrow/inline terminals with stop/open hints", () => {
+  // The overlays' keys are on the hint line, which reads the live key layers.
+  it("renders TaskPanelOverlay for narrow/inline terminals", () => {
     const { lastFrame } = render(
-      <TaskPanelOverlay model={sampleModel} selectedIndex={3} width={80} height={24} />,
+      <KeypressProvider>
+        <TaskPanelOverlay model={sampleModel} selectedIndex={3} width={80} height={24} />
+      </KeypressProvider>,
     );
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("Tasks & Background");
-    expect(frame).toContain("Enter:open");
-    expect(frame).toContain("x:stop");
-    expect(frame).toContain("Esc:close");
+    expect(frame).toContain("◆ Tasks & Background");
+    expect(frame).not.toMatch(/[╭╮╰╯]/);
   });
 
   it("renders ShellOutputOverlay with file lines and missing-file fallback", () => {
     const shell = sampleModel.shells[0]!;
     const okRender = render(
-      <ShellOutputOverlay
-        shell={shell}
-        preview={{ exists: true, lines: ["VITE ready in 120ms", "Local: http://localhost:5173"], truncated: false }}
-        scrollOffset={0}
-        width={80}
-        height={16}
-      />,
+      <KeypressProvider>
+        <ShellOutputOverlay
+          shell={shell}
+          preview={{ exists: true, lines: ["VITE ready in 120ms", "Local: http://localhost:5173"], truncated: false }}
+          scrollOffset={0}
+          width={80}
+          height={16}
+        />
+      </KeypressProvider>,
     );
-    expect(okRender.lastFrame() ?? "").toContain("VITE ready in 120ms");
-    expect(okRender.lastFrame() ?? "").toContain("x:stop");
+    const okFrame = okRender.lastFrame() ?? "";
+    expect(okFrame).toContain("VITE ready in 120ms");
+    expect(okFrame).toMatch(/◆ Shell Output · npm run dev/);
+    expect(okFrame).not.toMatch(/[╭╮╰╯]/);
 
     const missingRender = render(
-      <ShellOutputOverlay
-        shell={sampleModel.shells[1]!}
-        preview={{ exists: false, message: "Output file was cleaned up or is unavailable." }}
-        scrollOffset={0}
-        width={80}
-        height={16}
-      />,
+      <KeypressProvider>
+        <ShellOutputOverlay
+          shell={sampleModel.shells[1]!}
+          preview={{ exists: false, message: "Output file was cleaned up or is unavailable." }}
+          scrollOffset={0}
+          width={80}
+          height={16}
+        />
+      </KeypressProvider>,
     );
     expect(missingRender.lastFrame() ?? "").toContain("Output file was cleaned up or is unavailable.");
   });

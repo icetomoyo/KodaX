@@ -22,6 +22,8 @@ export {
   KeypressProvider,
   useKeypressManager,
   useKeypress,
+  useKeyLayer,
+  useKeyLayerHints,
   useTerminalSignals,
   createKeypressManager,
   createKeyMatcher,

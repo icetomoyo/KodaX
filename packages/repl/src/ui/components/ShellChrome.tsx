@@ -3,16 +3,17 @@
  * and compaction note above the composer and the hint line under it. Content
  * comes from `view-models/shell-chrome.ts`.
  */
-import React, { useRef } from "react";
-import { Box, Text } from "../tui.js";
+import React, { useContext, useRef } from "react";
+import { Box, ClickTarget, Text } from "../tui.js";
+import { KeypressManagerContext, useKeyLayerHints } from "../contexts/KeypressContext.js";
 import { useTheme } from "../themes/index.js";
 import { Spinner, useSharedSpinnerTick } from "./LoadingIndicator.js";
 import {
-  activityStepKey, formatActivityDuration, formatShellTokens, truncateTopBarTitle,
-  type ContextUsageView, type HintKey,
+  activityStepKey, formatActivityDuration, formatShellTokens, hintAtColumn, hintKeyEvent, HINT_SEPARATOR,
+  truncateTopBarTitle, type ContextUsageView,
 } from "../view-models/shell-chrome.js";
 
-const SEPARATOR = " │ ";
+const SEPARATOR = HINT_SEPARATOR;
 
 export const ContextUsage: React.FC<{ usage: ContextUsageView }> = ({ usage }) => {
   const theme = useTheme();
@@ -35,7 +36,7 @@ export interface TopBarProps {
   otherPendingSessions?: number;
 }
 
-/** `title │ ~/x/tank ……… Sessions ● 1 │ Tasks 3/6 │ 41k / 1.0M`; fullscreen only. */
+/** `title │ ~/x/tank ……… Sessions ◆ 1 │ Tasks 3/6 │ 41k / 1.0M`; fullscreen only. */
 export const TopBar: React.FC<TopBarProps> = ({ title, cwd, usage, summary, otherPendingSessions = 0 }) => {
   const theme = useTheme();
   const displayTitle = title ? truncateTopBarTitle(title, 40) : undefined;
@@ -52,7 +53,7 @@ export const TopBar: React.FC<TopBarProps> = ({ title, cwd, usage, summary, othe
         <Box flexShrink={0} marginLeft={1}>
           <Text wrap="truncate">
             <Text color={theme.colors.hi}>Sessions</Text>
-            <Text color={theme.colors.accent} bold> ● {otherPendingSessions}</Text>
+            <Text color={theme.colors.focus} bold> ◆ {otherPendingSessions}</Text>
           </Text>
         </Box>
       ) : null}
@@ -75,30 +76,48 @@ export const TopBar: React.FC<TopBarProps> = ({ title, cwd, usage, summary, othe
 };
 
 export interface HintLineProps {
-  keys: readonly HintKey[];
+  /** The screen the keys belong to, such as the detail view; first and dim. */
+  label?: string;
   /** Something the user has to act on, ahead of the keys. */
   notice?: string;
   /** Context usage at the right end where there is no top bar. */
   usage?: ContextUsageView;
+  /** A one-frame band, raised when a key such as Ctrl+C asks to be pressed again. */
+  flash?: boolean;
 }
 
-/** `Enter:send │ Ctrl+O:transcript │ ?:shortcuts` — keys bold, labels dim; a notice leads in warning color. */
-export const HintLine: React.FC<HintLineProps> = ({ keys, notice, usage }) => {
+/**
+ * `Enter:send │ Ctrl+O:transcript │ ?:shortcuts` — keys bold, labels dim; a notice leads in warning color.
+ * The keys are the live key layers' hints, so the line names only keys that work now.
+ * A click on a hint sends its key, so it does what pressing the key does.
+ */
+export const HintLine: React.FC<HintLineProps> = ({ label, notice, usage, flash = false }) => {
+  const keys = useKeyLayerHints();
   const theme = useTheme();
+  const keypress = useContext(KeypressManagerContext);
+  const pressHint = (at: { column: number }): void => {
+    const lead = [label, notice].filter(Boolean).join(SEPARATOR);
+    const hint = hintAtColumn(keys, lead || undefined, at.column);
+    const event = hint && hintKeyEvent(hint.key);
+    if (event) keypress?.dispatch(event);
+  };
   return (
-    <Box paddingX={1} flexDirection="row">
-      <Box flexGrow={1} flexShrink={1} overflow="hidden">
+    <Box paddingX={1} flexDirection="row" backgroundColor={flash ? theme.colors.band : undefined}>
+      <ClickTarget onActivate={keypress ? pressHint : undefined} flexGrow={1} flexShrink={1} overflow="hidden">
         <Text wrap="truncate">
+          {label ? <Text color={theme.colors.dim} bold>{label}</Text> : null}
+          {label && notice ? <Text color={theme.colors.dim}>{SEPARATOR}</Text> : null}
           {notice ? <Text color={theme.colors.warning}>{notice}</Text> : null}
           {keys.map((hint, index) => (
-            <React.Fragment key={hint.label}>
-              {index > 0 || notice ? <Text color={theme.colors.dim}>{SEPARATOR}</Text> : null}
+            // Labels repeat (Enter:collapse beside Ctrl+E:collapse); a repeated key leaves stale text behind.
+            <React.Fragment key={`${hint.key}:${hint.label}`}>
+              {index > 0 || label || notice ? <Text color={theme.colors.dim}>{SEPARATOR}</Text> : null}
               <Text color={theme.colors.hi} bold>{hint.key}</Text>
               <Text color={theme.colors.dim}>:{hint.label}</Text>
             </React.Fragment>
           ))}
         </Text>
-      </Box>
+      </ClickTarget>
       {usage ? <Box flexShrink={0} marginLeft={1}><ContextUsage usage={usage} /></Box> : null}
     </Box>
   );
@@ -117,14 +136,14 @@ export interface ActivityLineProps {
   output?: readonly string[];
 }
 
-/** A running command's last lines under a blue left border, after `…` for what scrolled away. */
+/** A running command's last lines under a faint left border, after `…` for what scrolled away. */
 const CommandOutput: React.FC<{ lines: readonly string[] }> = ({ lines }) => {
   const theme = useTheme();
   return (
     <Box flexDirection="column" paddingLeft={3} paddingRight={1}>
       {["…", ...lines].map((line, index) => (
         <Text key={index} wrap="truncate">
-          <Text color={theme.colors.accent}>│ </Text>
+          <Text color={theme.colors.faint}>│ </Text>
           <Text color={theme.colors.dim}>{line}</Text>
         </Text>
       ))}
@@ -149,7 +168,7 @@ export const ActivityLine: React.FC<ActivityLineProps> = ({ waiting, text, start
   const line = (
     <Box paddingX={1} flexDirection="row">
       <Box flexShrink={0}>
-        {waiting ? <Text color={theme.colors.faint}>◆ </Text> : <Text><Spinner color={theme.colors.accent} /> </Text>}
+        {waiting ? <Text color={theme.colors.faint}>◆ </Text> : <Text><Spinner color={theme.colors.text} /> </Text>}
       </Box>
       <Box flexShrink={1} overflow="hidden">
         <Text color={theme.colors.hi} wrap="truncate">{waiting ? text : `${text.replace(/…$/, "")}…`}</Text>

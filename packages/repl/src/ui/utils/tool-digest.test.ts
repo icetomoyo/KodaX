@@ -136,7 +136,7 @@ describe("digestDetails", () => {
     ]);
     const lines = digestDetails(digest!);
     expect(lines.map(text)).toEqual([
-      `Read package.json · Read ${path.join("src", "main.ts")}`,
+      "Read package.json · Read src/main.ts",
       'Search "vite"',
     ]);
     expect(lines[0]![1]!.style?.link).toMatch(/^file:\/\/.*package\.json$/);
@@ -155,17 +155,17 @@ describe("digestDetails", () => {
 describe("displayPath", () => {
   it("shows a path inside the root relative to it, and one outside in full", () => {
     setTranscriptPathRoot(ROOT);
-    expect(displayPath(at("src/a.ts")).text).toBe(path.join("src", "a.ts"));
+    expect(displayPath(at("src/a.ts")).text).toBe("src/a.ts");
     expect(displayPath("src/a.ts").url).toMatch(/^file:\/\/.*\/work\/tank\/src\/a\.ts$/);
     const outside = path.resolve("/elsewhere/b.ts");
-    expect(displayPath(outside).text).toBe(outside);
+    expect(displayPath(outside).text).toBe(outside.replace(/\\/g, "/"));
   });
 });
 
 describe("toolActivity", () => {
   it("names what a running tool does, from parsed or serialized input", () => {
     setTranscriptPathRoot(ROOT);
-    expect(toolActivity("write", { path: at("src/enemy.ts") })).toBe(`Writing ${path.join("src", "enemy.ts")}`);
+    expect(toolActivity("write", { path: at("src/enemy.ts") })).toBe("Writing src/enemy.ts");
     expect(toolActivity("edit", JSON.stringify({ path: at("a.ts") }))).toBe("Editing a.ts");
     expect(toolActivity("read", { path: at("a.ts") })).toBe("Reading a.ts");
     expect(toolActivity("bash", { command: "npm test" })).toBe("Running npm test");

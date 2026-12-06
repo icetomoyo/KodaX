@@ -405,7 +405,7 @@ describe("buildManagedTaskTranscriptItems", () => {
       };
       const items = buildManagedTaskTranscriptItems(result as any);
       const transcript = items.join("\n\n");
-      expect(transcript).toContain("⚡ Sidecar Verifier");
+      expect(transcript).toContain("[Sidecar Verifier");
       expect(transcript).not.toContain("[Evaluator]");
       expect(transcript).toContain("revise needed");
     });
@@ -446,7 +446,7 @@ describe("buildManagedTaskTranscriptItems", () => {
       const items = buildManagedTaskTranscriptItems(result as any);
       const transcript = items.join("\n\n");
       // Blocked verdict surfaces under the Sidecar identity, not [Evaluator].
-      expect(transcript).toContain("⚡ Sidecar Verifier");
+      expect(transcript).toContain("[Sidecar Verifier");
       expect(transcript).not.toContain("[Evaluator]");
       expect(transcript).toContain("missing dependency");
     });

@@ -4,6 +4,7 @@ import {
   joinSpans,
   segmentSpansForSelection,
   sliceSpans,
+  spanLinkAt,
   spansStyleSignature,
   type TranscriptSpan,
 } from "./transcript-spans.js";
@@ -63,5 +64,21 @@ describe("spansStyleSignature", () => {
 
   it("is empty for rows without spans", () => {
     expect(spansStyleSignature(undefined)).toBe("");
+  });
+});
+
+describe("spanLinkAt", () => {
+  it("returns the link of the span under a text index", () => {
+    const spans = [
+      { text: "src/a.ts", style: { color: "dim" as const, link: "file:///a" } },
+      { text: " +3 · " },
+      { text: "b.ts", style: { link: "file:///b" } },
+    ];
+    expect(spanLinkAt(spans, 0)).toBe("file:///a");
+    expect(spanLinkAt(spans, 7)).toBe("file:///a");
+    expect(spanLinkAt(spans, 9)).toBeUndefined();
+    expect(spanLinkAt(spans, 15)).toBe("file:///b");
+    expect(spanLinkAt(spans, 40)).toBeUndefined();
+    expect(spanLinkAt(undefined, 0)).toBeUndefined();
   });
 });

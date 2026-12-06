@@ -2,9 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   buildFooterNotifications,
   buildStashNoticeText,
-  buildTranscriptFooterBudgetNotices,
-  buildTranscriptFooterSecondaryText,
-  buildTranscriptFooterViewModel,
   nextSandboxFooterNotice,
 } from "./surface-chrome.js";
 
@@ -20,104 +17,6 @@ describe("surface-chrome", () => {
       { id: "search-empty", text: "No transcript matches yet", tone: "info" },
       { id: "queue-full", text: "Queued follow-up limit reached (8)", tone: "warning" },
     ]);
-  });
-
-  it("builds transcript footer text from the selection", () => {
-    expect(buildTranscriptFooterSecondaryText({
-      isHistorySearchActive: false,
-      historySearchDetailText: "should not show",
-      selectionSummary: "1 line selected",
-      actionSummary: "C copy | V details",
-      showAllActive: false,
-    })).toBe("1 line selected | C copy | V details");
-
-    expect(buildTranscriptFooterBudgetNotices("1 line selected | C copy")).toEqual([
-      "1 line selected | C copy",
-    ]);
-
-    expect(buildTranscriptFooterSecondaryText({
-      isHistorySearchActive: false,
-      historySearchDetailText: undefined,
-      selectionSummary: undefined,
-      actionSummary: undefined,
-      showAllActive: false,
-    })).toBe("\u2191\u2193 select a message | Ctrl+E show all | Mouse drag selects text");
-
-    expect(buildTranscriptFooterSecondaryText({
-      isHistorySearchActive: true,
-      historySearchDetailText: undefined,
-      selectionSummary: undefined,
-      actionSummary: undefined,
-      showAllActive: false,
-    })).toBe("\u2191\u2193 select a message | Ctrl+E show all | Mouse drag selects text");
-  });
-
-  it("builds transcript footer view model from selection and search state", () => {
-    expect(buildTranscriptFooterViewModel({
-      textSelection: undefined,
-      selectionState: {
-        itemSummary: "Assistant response",
-        itemKind: "assistant",
-        position: { current: 2, total: 4 },
-        detailState: "compact",
-        copyCapabilities: {
-          message: true,
-          toolInput: false,
-          copyOnSelect: true,
-        },
-        toggleDetail: true,
-        navigationCapabilities: {
-          selection: true,
-        },
-      },
-      isHistorySearchActive: false,
-      historySearchDetailText: undefined,
-      historySearchHasMatches: true,
-      showAllActive: false,
-    })).toEqual({
-      selectionSummary: undefined,
-      actionSummary: "\u2190/\u2192 browse | C copy | Mouse select copies | V details | Esc clear",
-      secondaryText: "\u2190/\u2192 browse | C copy | Mouse select copies | V details | Esc clear",
-      budgetNotices: [
-        "\u2190/\u2192 browse | C copy | Mouse select copies | V details | Esc clear",
-      ],
-    });
-  });
-
-  it("keeps transcript footer compact when no item is focused", () => {
-    expect(buildTranscriptFooterViewModel({
-      textSelection: undefined,
-      selectionState: undefined,
-      isHistorySearchActive: false,
-      historySearchDetailText: undefined,
-      historySearchHasMatches: true,
-      showAllActive: false,
-    })).toEqual({
-      selectionSummary: undefined,
-      actionSummary: undefined,
-      secondaryText: "\u2191\u2193 select a message | Ctrl+E show all | Mouse drag selects text",
-      budgetNotices: [
-        "\u2191\u2193 select a message | Ctrl+E show all | Mouse drag selects text",
-      ],
-    });
-  });
-
-  it("shows collapse guidance when show-all is active", () => {
-    expect(buildTranscriptFooterViewModel({
-      textSelection: undefined,
-      selectionState: undefined,
-      isHistorySearchActive: false,
-      historySearchDetailText: undefined,
-      historySearchHasMatches: true,
-      showAllActive: true,
-    })).toEqual({
-      selectionSummary: undefined,
-      actionSummary: undefined,
-      secondaryText: "\u2191\u2193 select a message | Ctrl+E collapse | Mouse drag selects text",
-      budgetNotices: [
-        "\u2191\u2193 select a message | Ctrl+E collapse | Mouse drag selects text",
-      ],
-    });
   });
 
   it("shows stash notice only when draft is preserved away from prompt mode", () => {

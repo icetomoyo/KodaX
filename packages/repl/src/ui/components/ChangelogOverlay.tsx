@@ -8,10 +8,10 @@
 import React, { useMemo, useState } from "react";
 import { Box, Text } from "../tui.js";
 import { useTheme } from "../themes/index.js";
-import { useKeypress } from "../contexts/KeypressContext.js";
-import { KeypressHandlerPriority } from "../types.js";
-import { HintLine } from "./ShellChrome.js";
+import { useKeyLayer } from "../contexts/KeypressContext.js";
+import { OverlayFrame, overlayBodyRows } from "./OverlayFrame.js";
 import { calculateVisualLayout } from "../utils/textUtils.js";
+import { reduceListScroll, resolveListKey } from "./list-scroll.js";
 import type { ChangelogLineKind, ChangelogSection } from "./changelog-viewer.js";
 
 export interface ChangelogOverlayProps {
@@ -58,112 +58,73 @@ export const ChangelogOverlay: React.FC<ChangelogOverlayProps> = ({
     return out;
   }, [section.lines, contentWidth]);
 
-  // Layout budget: 1 header + 1 top rule + body + 1 bottom rule + 1 hint line.
-  const bodyHeight = Math.max(4, height - 4);
+  const bodyHeight = overlayBodyRows(height);
   const maxScroll = Math.max(0, rows.length - bodyHeight);
   const clampedScroll = Math.max(0, Math.min(scrollOffset, maxScroll));
-  const pageSize = Math.max(1, bodyHeight - 2);
 
-  useKeypress(
-    (key) => {
-      if (key.name === "escape" || (!key.ctrl && !key.meta && key.name === "q")) {
+  useKeyLayer({
+    scope: "list",
+    surface: "changelog",
+    modal: true,
+    hints: [
+      { key: "↑↓/PgUp/PgDn", label: "scroll" },
+      { key: "Esc", label: "back" },
+    ],
+    otherwise: (key) => {
+      const action = resolveListKey(key);
+      if (action?.type === "close") {
         onClose();
         return true;
       }
-      if (!key.ctrl && !key.meta) {
-        if (key.name === "up" || key.name === "k") {
-          setScrollOffset((prev) => Math.max(0, prev - 1));
-          return true;
-        }
-        if (key.name === "down" || key.name === "j") {
-          setScrollOffset((prev) => Math.min(maxScroll, prev + 1));
-          return true;
-        }
-        if (key.name === "pageup" || key.name === "u") {
-          setScrollOffset((prev) => Math.max(0, prev - pageSize));
-          return true;
-        }
-        if (key.name === "pagedown" || key.name === "d") {
-          setScrollOffset((prev) => Math.min(maxScroll, prev + pageSize));
-          return true;
-        }
-        if (key.name === "home" || key.name === "g") {
-          setScrollOffset(0);
-          return true;
-        }
-        if (key.name === "end" || key.sequence === "G") {
-          setScrollOffset(maxScroll);
-          return true;
-        }
-      }
-      return !(key.ctrl && key.name === "c");
+      if (!action) return false;
+      setScrollOffset((prev) => reduceListScroll({ count: rows.length, viewport: bodyHeight, offset: prev }, action).offset);
+      return true;
     },
-    { isActive: true, priority: KeypressHandlerPriority.High },
-  );
+  });
 
   const visibleRows = rows.slice(clampedScroll, clampedScroll + bodyHeight);
   const rangeStart = rows.length === 0 ? 0 : clampedScroll + 1;
   const rangeEnd = Math.min(rows.length, clampedScroll + visibleRows.length);
-  const ruleText = "─".repeat(Math.max(1, width - 2));
   const versionLabel = version.startsWith("v") ? version : `v${version}`;
 
   return (
-    <Box flexDirection="column" width={width} height={height}>
-      <Box width={width} paddingX={1} justifyContent="space-between">
-        <Box>
-          <Text color={theme.colors.accent} bold>◆ Changelog</Text>
-          <Text color={theme.colors.faint}> · </Text>
-          <Text color={theme.colors.hi} bold>{versionLabel}</Text>
-          <Text color={theme.colors.dim}>  {section.heading}</Text>
-        </Box>
-        <Text color={theme.colors.dim}>{rangeStart}-{rangeEnd}/{rows.length}</Text>
-      </Box>
-
-      <Box paddingX={1}>
-        <Text color={theme.colors.faint}>{ruleText}</Text>
-      </Box>
-
-      <Box flexDirection="column" flexGrow={1} height={bodyHeight} overflow="hidden" paddingX={1}>
-        {visibleRows.map((row) => {
-          if (row.kind === "blank") {
-            return (
-              <Box key={row.key} height={1}>
-                <Text> </Text>
-              </Box>
-            );
-          }
-          if (row.kind === "subheading") {
-            return (
-              <Box key={row.key}>
-                <Text color={theme.colors.accent} bold>{row.text}</Text>
-              </Box>
-            );
-          }
-          if (row.kind === "bullet") {
-            return (
-              <Box key={row.key}>
-                <Text color={theme.colors.hi}>{row.text}</Text>
-              </Box>
-            );
-          }
+    <OverlayFrame
+      title="Changelog"
+      subject={versionLabel}
+      detail={section.heading}
+      status={`${rangeStart}-${rangeEnd}/${rows.length}`}
+      width={width}
+      height={height}
+      scroll={{ offset: clampedScroll, viewport: bodyHeight, total: rows.length }}
+    >
+      {visibleRows.map((row) => {
+        if (row.kind === "blank") {
           return (
-            <Box key={row.key}>
-              <Text color={theme.colors.dim}>{row.text}</Text>
+            <Box key={row.key} height={1}>
+              <Text> </Text>
             </Box>
           );
-        })}
-      </Box>
-
-      <Box paddingX={1}>
-        <Text color={theme.colors.faint}>{ruleText}</Text>
-      </Box>
-
-      <HintLine
-        keys={[
-          { key: "↑↓/PgUp/PgDn", label: "scroll" },
-          { key: "Esc", label: "back" },
-        ]}
-      />
-    </Box>
+        }
+        if (row.kind === "subheading") {
+          return (
+            <Box key={row.key}>
+              <Text color={theme.colors.hi} bold>{row.text}</Text>
+            </Box>
+          );
+        }
+        if (row.kind === "bullet") {
+          return (
+            <Box key={row.key}>
+              <Text color={theme.colors.hi}>{row.text}</Text>
+            </Box>
+          );
+        }
+        return (
+          <Box key={row.key}>
+            <Text color={theme.colors.dim}>{row.text}</Text>
+          </Box>
+        );
+      })}
+    </OverlayFrame>
   );
 };

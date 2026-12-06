@@ -1025,6 +1025,8 @@ export function loadConfig(): {
   mcpServers?: KodaXMcpServersConfig;
   repoIntelligenceMode?: 'auto' | 'off' | 'light' | 'full';
   repoIntelligenceTrace?: boolean;
+  /** Slower spinner and no one-frame flashes in the REPL. */
+  reduceMotion?: boolean;
   streamIdleTimeoutMs?: number;
   /**
    * FEATURE_187 Phase C (v0.7.43) — opt-in Stall Sidecar observability.
@@ -1104,6 +1106,7 @@ export function loadConfig(): {
         mcpServers?: KodaXMcpServersConfig;
         repoIntelligenceMode?: 'auto' | 'off' | 'light' | 'full';
         repoIntelligenceTrace?: boolean;
+        reduceMotion?: boolean;
         streamIdleTimeoutMs?: number;
         stallLog?: boolean;
         fallbackProviders?: string[];

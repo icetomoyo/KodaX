@@ -2,9 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { TASK_PANEL_MIN_TERMINAL_WIDTH, TASK_PANEL_WIDTH } from "../themes/layout.js";
 import {
-  TASK_PANEL_MIN_TERMINAL_WIDTH,
-  TASK_PANEL_WIDTH,
   buildTaskPanelModel,
   moveTaskPanelSelection,
   readShellOutputPreview,

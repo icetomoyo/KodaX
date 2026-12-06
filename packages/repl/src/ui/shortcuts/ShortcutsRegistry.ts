@@ -262,9 +262,13 @@ export class ShortcutsRegistry {
       tab: 'Tab',
       escape: 'Esc',
       esc: 'Esc',
+      up: '↑',
+      down: '↓',
+      left: '←',
+      right: '→',
     };
     const keyName = specialLabels[lower]
-      ?? (chord.key.length === 1 ? chord.key.toUpperCase() : chord.key);
+      ?? (chord.key.length === 1 ? chord.key.toUpperCase() : chord.key.charAt(0).toUpperCase() + chord.key.slice(1));
     parts.push(keyName);
 
     return parts.join('+');

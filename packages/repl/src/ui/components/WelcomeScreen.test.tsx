@@ -25,7 +25,7 @@ describe("WelcomeScreen", () => {
     expect(frame).toContain("██╗  ██╗");
     expect(frame).toContain("Resume session");
     expect(frame).toContain("Ctrl+R");
-    expect(frame).toContain("› New worktree");
+    expect(frame).toContain("❯ New worktree");
     expect(frame).toContain("/worktree");
     expect(frame).toContain("Changelog");
     expect(frame).toContain("Quit");

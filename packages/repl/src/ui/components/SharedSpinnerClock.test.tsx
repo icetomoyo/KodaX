@@ -14,11 +14,15 @@
  * per 80ms cycle and observable glyph/stats drift on Windows ConPTY.
  */
 import React from "react";
+import { Text } from "../tui.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "ink-testing-library";
 
 import {
   Spinner,
+  setReducedMotion,
+  useOneFrameFlash,
+  useSharedSpinnerTick,
   _peekSharedSpinnerListenerCount,
   _peekSharedSpinnerTimerActive,
 } from "./LoadingIndicator.js";
@@ -140,5 +144,54 @@ describe("SharedSpinnerClock (v0.7.41) — ref-counted lifecycle", () => {
     expect(_peekSharedSpinnerListenerCount()).toBe(1);
     b.unmount();
     expect(_peekSharedSpinnerListenerCount()).toBe(0);
+  });
+});
+
+describe("motion", () => {
+  const Tick: React.FC = () => <Text>{`tick ${useSharedSpinnerTick(true)}`}</Text>;
+  const Flash: React.FC<{ signal?: string }> = ({ signal }) => <Text>{`flash ${useOneFrameFlash(signal) ?? "-"}`}</Text>;
+  // Only intervals are faked, so a real timeout lets React commit the frame.
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+
+  afterEach(() => {
+    setReducedMotion(false);
+    vi.useRealTimers();
+  });
+
+  it("ticks once a second when motion is reduced", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    setReducedMotion(true);
+    const handle = render(<Tick />);
+    vi.advanceTimersByTime(900);
+    await settle();
+    expect(handle.lastFrame()).toBe("tick 0");
+    vi.advanceTimersByTime(100);
+    await settle();
+    expect(handle.lastFrame()).toBe("tick 1");
+    handle.unmount();
+  });
+
+  it("holds a flash for a whole tick of the shared clock, then clears it", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const handle = render(<Flash />);
+    handle.rerender(<Flash signal="armed" />);
+    await settle();
+    expect(handle.lastFrame()).toBe("flash armed");
+    expect(_peekSharedSpinnerListenerCount()).toBe(1);
+    vi.advanceTimersByTime(160);
+    await settle();
+    expect(handle.lastFrame()).toBe("flash -");
+    expect(_peekSharedSpinnerListenerCount()).toBe(0);
+    handle.unmount();
+  });
+
+  it("never flashes when motion is reduced", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    setReducedMotion(true);
+    const handle = render(<Flash />);
+    handle.rerender(<Flash signal="armed" />);
+    await settle();
+    expect(handle.lastFrame()).toBe("flash -");
+    handle.unmount();
   });
 });

@@ -24,9 +24,11 @@
  * `hiddenRowCount` so the caller can render a "… N more lines" hint).
  *
  * Returns null when the output has no diff body (new-file write,
- * no-change write, unrelated text) — the caller falls back to the
- * generic output path.
+ * no-change write, unrelated text). A new-file write gets its rows from
+ * `buildWriteRows` over the written content instead.
  */
+
+import { DIFF_PREVIEW_ROWS } from "../themes/layout.js";
 
 export type DiffRowKind = "context" | "add" | "remove" | "note";
 
@@ -49,7 +51,6 @@ export interface DiffRowsResult {
   hiddenRowCount: number;
 }
 
-const DEFAULT_MAX_ROWS = 20;
 /** Cap on trailing note rows (LSP diagnostics) — keeps error dumps bounded. */
 const TRAILING_NOTE_CAP = 10;
 
@@ -75,7 +76,7 @@ export function buildDiffRows(
   output: string,
   options: BuildDiffRowsOptions = {},
 ): DiffRowsResult | null {
-  const maxRows = options.maxRows ?? DEFAULT_MAX_ROWS;
+  const maxRows = options.maxRows ?? DIFF_PREVIEW_ROWS;
   const showAll = options.showAll ?? false;
 
   const leadingNotes: string[] = [];
@@ -227,4 +228,27 @@ export function buildDiffRows(
   }
 
   return { rows, hiddenRowCount: hidden };
+}
+
+/**
+ * Display rows for a new-file write, which has no diff body: every written
+ * line is an addition numbered from 1, in the same gutter an edit diff uses.
+ */
+export function buildWriteRows(
+  content: string,
+  options: BuildDiffRowsOptions = {},
+): DiffRowsResult {
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  if (lines.length > 1 && lines.at(-1) === "") {
+    lines.pop();
+  }
+  const visible = options.showAll ? lines : lines.slice(0, options.maxRows ?? DIFF_PREVIEW_ROWS);
+  const gutterWidth = String(visible.length).length;
+  return {
+    rows: visible.map((line, index) => ({
+      kind: "add",
+      text: `${String(index + 1).padStart(gutterWidth)} │ + ${line}`.trimEnd(),
+    })),
+    hiddenRowCount: lines.length - visible.length,
+  };
 }

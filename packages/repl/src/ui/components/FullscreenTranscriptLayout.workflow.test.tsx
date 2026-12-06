@@ -98,7 +98,6 @@ function TestApp({
     windowedTranscript: true,
     inputText: "",
     suggestionsReserved: false,
-    showHelp: false,
     statusRows: 1,
     activitySummary: running ? activityText : undefined,
     activityBarVisible: running,

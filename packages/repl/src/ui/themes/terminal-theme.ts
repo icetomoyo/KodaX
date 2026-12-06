@@ -41,19 +41,15 @@ export function parseOscBackground(report: string): Rgb | undefined {
 }
 
 const lightColors: ThemeColors = {
-  primary: "#0A7FD0",
-  secondary: "#111111",
-  accent: "#0A7FD0",
-  text: "#3A3A3A",
+  focus: "#0A7FD0",
   hi: "#111111",
+  text: "#3A3A3A",
   dim: "#6B6B6B",
   faint: "#A6A6A6",
   thinking: "#5B6270",
   success: "#1A7F37",
   warning: "#9A6700",
   error: "#CF222E",
-  info: "#0A7FD0",
-  hint: "#6B6B6B",
   background: "#FFFFFF",
   inputBackground: "#F3F3F3",
   diffAddBackground: "#DAFBE1",
@@ -91,12 +87,10 @@ function sixteenColors(colors: ThemeColors, light: boolean): ThemeColors {
   const strong = light ? "black" : "whiteBright";
   return {
     ...colors,
-    secondary: strong,
     hi: strong,
     text: light ? "black" : "white",
     dim: "gray",
     faint: "gray",
-    hint: "gray",
     thinking: "gray",
     diffAddBackground: undefined,
     diffRemoveBackground: undefined,

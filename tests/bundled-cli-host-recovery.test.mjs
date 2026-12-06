@@ -72,7 +72,7 @@ for (const mode of modes) test(`bundled ${mode} automatically continues its orig
     const buffer = terminal.buffer.active;
     if (mode === 'classic') return /kodax:.*>\s*$/.test(buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true) ?? '');
     const screen = Array.from({ length: terminal.rows }, (_, i) => buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? '').join('\n');
-    return /^>\s+Type a message/m.test(screen);
+    return /^[>❯]\s+Type a message/m.test(screen);
   };
   const env = { ...process.env, KODAX_HOME: configHome, KODAX_RECOVERY_TEST_KEY: 'local-test-only',
     KODAX_TRACING: '0', KODAX_FORCE_CLASSIC_REPL: mode === 'classic' ? '1' : '0',

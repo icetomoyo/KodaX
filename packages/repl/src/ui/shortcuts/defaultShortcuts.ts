@@ -91,7 +91,7 @@ export const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
   {
     id: 'resumeSession',
     name: 'Resume Session',
-    description: 'Resume a previous session',
+    description: 'Open the session list to resume a session',
     defaultBindings: [{ key: 'r', ctrl: true }],
     context: 'global',
     priority: 150,

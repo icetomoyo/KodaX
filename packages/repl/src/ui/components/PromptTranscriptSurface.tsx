@@ -3,7 +3,7 @@ import { Box } from "../tui.js";
 import type { MessageListProps } from "./MessageList.js";
 import { MessageList } from "./MessageList.js";
 
-export interface PromptTranscriptSurfaceProps extends Omit<
+export type PromptTranscriptSurfaceProps = Omit<
   MessageListProps,
   | "animateSpinners"
   | "showFullThinking"
@@ -30,17 +30,11 @@ export interface PromptTranscriptSurfaceProps extends Omit<
   | "managedBudgetUsage"
   | "managedBudgetApprovalRequired"
   | "lastLiveActivityLabel"
-> {
-  banner?: React.ReactNode;
-}
+>;
 
-export const PromptTranscriptSurface: React.FC<PromptTranscriptSurfaceProps> = ({
-  banner,
-  ...messageListProps
-}) => {
+export const PromptTranscriptSurface: React.FC<PromptTranscriptSurfaceProps> = (messageListProps) => {
   return (
     <Box flexDirection="column">
-      {banner}
       <MessageList
         {...messageListProps}
         animateSpinners={false}

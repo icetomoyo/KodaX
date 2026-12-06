@@ -20,7 +20,7 @@ export const ClipboardToastSurface: React.FC<ClipboardToastSurfaceProps> = ({
     return null;
   }
 
-  const foreground = tone === "warning" ? theme.colors.warning : theme.colors.accent;
+  const foreground = tone === "warning" ? theme.colors.warning : theme.colors.success;
   const icon = tone === "warning" ? "!" : "✓";
 
   return (

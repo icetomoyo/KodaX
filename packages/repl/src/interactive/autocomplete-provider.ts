@@ -227,6 +227,12 @@ export class AutocompleteProvider {
     this.updateState({ selectedIndex: newIndex });
   }
 
+  /** Selects one completion, as a click on it does. */
+  select(index: number): void {
+    if (!this.state.visible || index < 0 || index >= this.state.completions.length) return;
+    this.updateState({ selectedIndex: index });
+  }
+
   /**
    * Move selection down
    * 向下移动选择

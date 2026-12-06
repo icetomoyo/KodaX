@@ -1,8 +1,8 @@
 import React from "react";
-import { Box, Text } from "../tui.js";
-import { useTheme } from "../themes/index.js";
+import { Box, PointerRegion, Text } from "../tui.js";
+import { SYMBOLS, useTheme } from "../themes/index.js";
 
-const ITEM_SEPARATOR = " \u00B7 ";
+const ITEM_SEPARATOR = SYMBOLS.attribute;
 
 export interface PromptFooterSurfaceItem {
   id: string;
@@ -27,7 +27,7 @@ export const PromptFooterLeftSide: React.FC<PromptFooterLeftSideProps> = ({
     <Box flexGrow={1}>
       {visibleItems.map((item, index) => (
         <React.Fragment key={item.id}>
-          <Text color={item.accent ? theme.colors.accent : theme.colors.dim} bold={item.accent}>
+          <Text color={item.accent ? theme.colors.hi : theme.colors.dim} bold={item.accent}>
             {item.label}
           </Text>
           {index < visibleItems.length - 1 ? <Text dimColor>{ITEM_SEPARATOR}</Text> : null}
@@ -54,7 +54,7 @@ export const PromptFooterRightSide: React.FC<PromptFooterRightSideProps> = ({
     <Box justifyContent="flex-end">
       {visibleItems.map((item, index) => (
         <React.Fragment key={item.id}>
-          <Text color={item.accent ? theme.colors.primary : theme.colors.dim} bold={item.accent}>
+          <Text color={item.accent ? theme.colors.hi : theme.colors.dim} bold={item.accent}>
             {item.label}
           </Text>
           {index < visibleItems.length - 1 ? <Text dimColor>{ITEM_SEPARATOR}</Text> : null}
@@ -85,7 +85,6 @@ export interface PromptFooterProps {
   /** Key hints directly under the composer. */
   hintLine?: React.ReactNode;
   inlineSuggestions?: React.ReactNode;
-  helpSurface?: React.ReactNode;
   taskBar?: React.ReactNode;
   inlineDialogs?: React.ReactNode;
 }
@@ -102,7 +101,6 @@ export const PromptFooter: React.FC<PromptFooterProps> = ({
   composer,
   hintLine,
   inlineSuggestions,
-  helpSurface,
   taskBar,
   inlineDialogs,
 }) => {
@@ -121,10 +119,9 @@ export const PromptFooter: React.FC<PromptFooterProps> = ({
       {queued}
       {compactionNote}
       {composer}
-      {hintLine}
+      {hintLine ? <PointerRegion id="prompt-line" flexDirection="column">{hintLine}</PointerRegion> : null}
       {inlineSuggestions}
       {inlineDialogs}
-      {helpSurface}
       {taskBar}
     </Box>
   );

@@ -5,14 +5,13 @@
  * and background shells (`backgroundShells`) into one keyboard-navigable list.
  */
 import React from "react";
-import { Box, Text } from "../tui.js";
-import { useTheme } from "../themes/index.js";
+import { Box, ClickTarget, Text } from "../tui.js";
+import { SYMBOLS, TASK_PANEL_WIDTH, useTheme } from "../themes/index.js";
 import { Spinner } from "./LoadingIndicator.js";
 import { truncateTopBarTitle } from "../view-models/shell-chrome.js";
+import { OverlayFrame, overlayBodyRows } from "./OverlayFrame.js";
 import {
-  TASK_PANEL_WIDTH,
   type TaskPanelModel,
-  type TaskPanelRow,
   type TaskPanelStatus,
 } from "./task-panel-model.js";
 
@@ -26,6 +25,12 @@ export interface TaskPanelProps {
   readonly height?: number;
   /** Number of OTHER sessions currently waiting for user input (badge). */
   readonly otherPendingSessions?: number;
+  /** A click on a row opens it, as Enter does. */
+  readonly onActivateRow?: (rowIndex: number) => void;
+  /** A click on "Sessions ›" opens the session list. */
+  readonly onOpenSessions?: () => void;
+  /** A click on "+ New" starts a new session. */
+  readonly onNewSession?: () => void;
 }
 
 function statusSymbol(status: TaskPanelStatus): string {
@@ -74,7 +79,8 @@ const TaskPanelRows: React.FC<{
   readonly selectedIndex: number;
   /** Rows the list may take; longer lists scroll with the selection. */
   readonly maxLines?: number;
-}> = ({ model, focused, selectedIndex, maxLines }) => {
+  readonly onActivateRow?: (rowIndex: number) => void;
+}> = ({ model, focused, selectedIndex, maxLines, onActivateRow }) => {
   const theme = useTheme();
   const agentStart = model.todos.length;
   const shellStart = agentStart + model.agents.length;
@@ -98,7 +104,7 @@ const TaskPanelRows: React.FC<{
     model.todos.forEach((item, rowIndex) => {
       const selected = isSelected(rowIndex);
       const icon = item.status === "completed" ? "✓" : item.status === "in_progress" ? "●" : "□";
-      const iconColor = item.status === "in_progress" ? theme.colors.accent : theme.colors.dim;
+      const iconColor = item.status === "in_progress" ? theme.colors.text : theme.colors.dim;
       const textColor = selected
         ? theme.colors.hi
         : item.status === "completed"
@@ -111,9 +117,8 @@ const TaskPanelRows: React.FC<{
         rowIndex,
         node: (
           <Text wrap="truncate">
-            <Text color={selected ? theme.colors.accent : iconColor}>
-              {selected ? "›" : " "} {icon}{" "}
-            </Text>
+            <Text color={theme.colors.focus}>{selected ? SYMBOLS.selected : " "} </Text>
+            <Text color={iconColor}>{icon} </Text>
             <Text color={textColor} bold={selected || item.status === "in_progress"} dimColor={!selected && item.status === "completed"}>
               {item.subject}
             </Text>
@@ -131,7 +136,7 @@ const TaskPanelRows: React.FC<{
       const iconColor = agent.state === "failed"
         ? theme.colors.error
         : agent.state === "running"
-          ? theme.colors.accent
+          ? theme.colors.text
           : theme.colors.dim;
       lines.push({
         key: `agent-${agent.id}`,
@@ -140,9 +145,9 @@ const TaskPanelRows: React.FC<{
           <Box flexDirection="row" flexGrow={1}>
             <Box flexGrow={1} flexShrink={1} overflow="hidden">
               <Text wrap="truncate">
-                <Text color={selected ? theme.colors.accent : iconColor}>{selected ? "› " : "  "}</Text>
+                <Text color={theme.colors.focus}>{selected ? `${SYMBOLS.selected} ` : "  "}</Text>
                 {agent.state === "running" ? (
-                  <Text><Spinner color={theme.colors.accent} /> </Text>
+                  <Text><Spinner color={theme.colors.text} /> </Text>
                 ) : (
                   <Text color={iconColor}>{statusSymbol(agent.state)} </Text>
                 )}
@@ -179,7 +184,7 @@ const TaskPanelRows: React.FC<{
       const iconColor = shell.status === "failed"
         ? theme.colors.error
         : shell.status === "running"
-          ? theme.colors.accent
+          ? theme.colors.text
           : theme.colors.dim;
       const commandLabel = shell.monitor ? `[monitor] ${shell.command}` : shell.command;
       lines.push({
@@ -189,9 +194,9 @@ const TaskPanelRows: React.FC<{
           <Box flexDirection="row" flexGrow={1}>
             <Box flexGrow={1} flexShrink={1} overflow="hidden">
               <Text wrap="truncate">
-                <Text color={selected ? theme.colors.accent : iconColor}>{selected ? "› " : "  "}</Text>
+                <Text color={theme.colors.focus}>{selected ? `${SYMBOLS.selected} ` : "  "}</Text>
                 {shell.status === "running" ? (
-                  <Text><Spinner color={theme.colors.accent} /> </Text>
+                  <Text><Spinner color={theme.colors.text} /> </Text>
                 ) : (
                   <Text color={iconColor}>{statusSymbol(shell.status)} </Text>
                 )}
@@ -215,7 +220,16 @@ const TaskPanelRows: React.FC<{
   const visible = windowTaskPanelLines(lines, focused ? selectedIndex : undefined, maxLines);
   return (
     <Box flexDirection="column" flexGrow={1}>
-      {visible.map(line => <Box key={line.key} flexShrink={0}>{line.node}</Box>)}
+      {visible.map(line => (
+        <ClickTarget
+          key={line.key}
+          flexShrink={0}
+          backgroundColor={focused && line.rowIndex === selectedIndex ? theme.colors.band : undefined}
+          onActivate={onActivateRow && line.rowIndex !== undefined ? () => onActivateRow(line.rowIndex!) : undefined}
+        >
+          {line.node}
+        </ClickTarget>
+      ))}
     </Box>
   );
 };
@@ -228,6 +242,9 @@ export const TaskPanel: React.FC<TaskPanelProps> = ({
   width = TASK_PANEL_WIDTH,
   height,
   otherPendingSessions = 0,
+  onActivateRow,
+  onOpenSessions,
+  onNewSession,
 }) => {
   const theme = useTheme();
   const displayTitle = sessionTitle ? truncateTopBarTitle(sessionTitle, Math.max(12, width - 14)) : "Current session";
@@ -243,22 +260,22 @@ export const TaskPanel: React.FC<TaskPanelProps> = ({
       borderTop={false}
       borderRight={false}
       borderBottom={false}
-      borderColor={focused ? theme.colors.accent : theme.colors.dim}
+      borderColor={focused ? theme.colors.focus : theme.colors.dim}
       paddingX={1}
     >
       <Box flexDirection="row">
-        <Box flexGrow={1} flexShrink={1} overflow="hidden">
+        <ClickTarget onActivate={onOpenSessions} flexGrow={1} flexShrink={1} overflow="hidden">
           <Text wrap="truncate">
             <Text color={theme.colors.hi} bold>Sessions</Text>
             {otherPendingSessions > 0 ? (
-              <Text color={theme.colors.accent} bold> ● {otherPendingSessions}</Text>
+              <Text color={theme.colors.focus} bold> ◆ {otherPendingSessions}</Text>
             ) : null}
             <Text color={theme.colors.dim}> ›</Text>
           </Text>
-        </Box>
-        <Box flexShrink={0} marginLeft={1}>
-          <Text color={theme.colors.accent}>+ New</Text>
-        </Box>
+        </ClickTarget>
+        <ClickTarget onActivate={onNewSession} flexShrink={0} marginLeft={1}>
+          <Text color={theme.colors.text}>+ New</Text>
+        </ClickTarget>
       </Box>
       <Box marginTop={0}>
         <Text color={theme.colors.dim} wrap="truncate">{displayTitle} · current</Text>
@@ -268,6 +285,7 @@ export const TaskPanel: React.FC<TaskPanelProps> = ({
         focused={focused}
         selectedIndex={selectedIndex}
         {...(height !== undefined ? { maxLines: Math.max(1, height - 2) } : {})}
+        onActivateRow={onActivateRow}
       />
     </Box>
   );
@@ -278,6 +296,8 @@ export interface TaskPanelOverlayProps {
   readonly selectedIndex: number;
   readonly width: number;
   readonly height: number;
+  /** A click on a row opens it, as Enter does. */
+  readonly onActivateRow?: (rowIndex: number) => void;
 }
 
 /** Full-height overlay for narrow (<120 col) and inline terminals. */
@@ -286,50 +306,22 @@ export const TaskPanelOverlay: React.FC<TaskPanelOverlayProps> = ({
   selectedIndex,
   width,
   height,
+  onActivateRow,
 }) => {
   const theme = useTheme();
-  const selectedRow: TaskPanelRow | undefined = model.rows[selectedIndex];
-  const canStop = (selectedRow?.kind === "shell" && selectedRow.status === "running")
-    || (selectedRow?.kind === "agent" && selectedRow.state === "running");
-  const canOpen = selectedRow?.kind === "shell" || selectedRow?.kind === "agent";
 
   return (
-    <Box
-      flexDirection="column"
+    <OverlayFrame
+      title="Tasks & Background"
+      subject={model.summaryText || undefined}
       width={width}
       height={height}
-      borderStyle="round"
-      borderColor={theme.colors.accent}
-      paddingX={1}
     >
-      <Box flexDirection="row" flexShrink={0}>
-        <Box flexGrow={1} flexShrink={1} overflow="hidden">
-          <Text wrap="truncate">
-            <Text color={theme.colors.accent} bold>◆ Tasks & Background</Text>
-            {model.summaryText ? <Text color={theme.colors.dim}> │ {model.summaryText}</Text> : null}
-          </Text>
-        </Box>
-      </Box>
-
-      <Box flexDirection="column" flexGrow={1} overflowY="hidden">
-        {model.hasItems ? (
-          <TaskPanelRows model={model} focused selectedIndex={selectedIndex} maxLines={Math.max(1, height - 5)} />
-        ) : (
-          <Box marginTop={1}>
-            <Text color={theme.colors.dim}>No tasks, subagents, or background commands in this session.</Text>
-          </Box>
-        )}
-      </Box>
-
-      <Box flexShrink={0} marginTop={1}>
-        <Text color={theme.colors.dim} wrap="truncate">
-          <Text color={theme.colors.hi} bold>↑↓</Text>:select
-          {canOpen ? <> │ <Text color={theme.colors.hi} bold>Enter</Text>:open</> : null}
-          {canStop ? <> │ <Text color={theme.colors.hi} bold>x</Text>:stop</> : null}
-          {" │ "}
-          <Text color={theme.colors.hi} bold>Esc</Text>:close
-        </Text>
-      </Box>
-    </Box>
+      {model.hasItems ? (
+        <TaskPanelRows model={model} focused selectedIndex={selectedIndex} maxLines={overlayBodyRows(height)} onActivateRow={onActivateRow} />
+      ) : (
+        <Text color={theme.colors.dim}>No tasks, subagents, or background commands in this session.</Text>
+      )}
+    </OverlayFrame>
   );
 };

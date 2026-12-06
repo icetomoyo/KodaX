@@ -6,7 +6,7 @@ import type { Theme } from "../types.js";
 export interface NotificationSurfaceItem {
   id: string;
   text: string;
-  tone?: "info" | "warning" | "accent";
+  tone?: "info" | "warning";
 }
 
 export interface NotificationsSurfaceProps {
@@ -20,8 +20,6 @@ function resolveNotificationColor(
   switch (tone) {
     case "warning":
       return colors.warning;
-    case "accent":
-      return colors.accent;
     case "info":
     default:
       return colors.dim;

@@ -34,6 +34,29 @@ function sliceByCodePoints(str: string, start: number, end?: number): string {
   return points.slice(start, end).join("");
 }
 
+export type CursorMove = "up" | "down" | "left" | "right" | "home" | "end" | "word-left" | "word-right";
+
+const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
+
+/** UTF-16 offset of the start of the word before `offset` (0 when none). */
+function previousWordStart(line: string, offset: number): number {
+  let start = 0;
+  for (const part of wordSegmenter.segment(line)) {
+    if (part.index >= offset) break;
+    if (part.isWordLike) start = part.index;
+  }
+  return start;
+}
+
+/** UTF-16 offset of the end of the word after `offset` (line end when none). */
+function nextWordEnd(line: string, offset: number): number {
+  for (const part of wordSegmenter.segment(line)) {
+    const end = part.index + part.segment.length;
+    if (part.isWordLike && end > offset) return end;
+  }
+  return line.length;
+}
+
 export class TextBuffer {
   private _text: string = "";
   private _lines: string[] = [""];
@@ -276,7 +299,7 @@ export class TextBuffer {
   /**
    * Move cursor - 移动光标
    */
-  move(direction: "up" | "down" | "left" | "right" | "home" | "end"): void {
+  move(direction: CursorMove): void {
     switch (direction) {
       case "up":
         this._moveUp();
@@ -296,7 +319,35 @@ export class TextBuffer {
       case "end":
         this._moveEnd();
         break;
+      case "word-left":
+        this._moveWordLeft();
+        break;
+      case "word-right":
+        this._moveWordRight();
+        break;
     }
+  }
+
+  private _moveWordLeft(): void {
+    if (this._cursor.col === 0) {
+      this._moveLeft();
+      return;
+    }
+    const line = this._lines[this._cursor.row] ?? "";
+    const offset = sliceByCodePoints(line, 0, this._cursor.col).length;
+    this._cursor.col = getCodePointLength(line.slice(0, previousWordStart(line, offset)));
+    this._rememberedCol = this._cursor.col;
+  }
+
+  private _moveWordRight(): void {
+    const line = this._lines[this._cursor.row] ?? "";
+    if (this._cursor.col >= getCodePointLength(line)) {
+      this._moveRight();
+      return;
+    }
+    const offset = sliceByCodePoints(line, 0, this._cursor.col).length;
+    this._cursor.col = getCodePointLength(line.slice(0, nextWordEnd(line, offset)));
+    this._rememberedCol = this._cursor.col;
   }
 
   private _moveUp(): void {

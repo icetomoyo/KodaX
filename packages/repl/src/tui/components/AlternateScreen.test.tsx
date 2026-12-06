@@ -8,7 +8,6 @@ const mocks = vi.hoisted(() => {
   const setShellMode = vi.fn();
   const beginShellTransition = vi.fn();
   const setAltScreenActive = vi.fn();
-  const clearTextSelection = vi.fn();
   const writeSync = vi.fn();
   const removeExitGuard = vi.fn();
   const removeRendererExitGuard = vi.fn();
@@ -35,7 +34,6 @@ const mocks = vi.hoisted(() => {
     setShellMode,
     beginShellTransition,
     setAltScreenActive,
-    clearTextSelection,
     writeSync,
     removeExitGuard,
     removeRendererExitGuard,
@@ -71,7 +69,6 @@ vi.mock("../core/root.js", () => ({
       setShellMode: mocks.setShellMode,
       beginShellTransition: mocks.beginShellTransition,
       setAltScreenActive: mocks.setAltScreenActive,
-      clearTextSelection: mocks.clearTextSelection,
       registerTerminalExitGuard: mocks.registerTerminalExitGuard,
     };
   },
@@ -90,7 +87,6 @@ describe("AlternateScreen", () => {
     mocks.setShellMode.mockClear();
     mocks.beginShellTransition.mockClear();
     mocks.setAltScreenActive.mockClear();
-    mocks.clearTextSelection.mockClear();
     mocks.writeSync.mockClear();
     mocks.removeExitGuard.mockClear();
     mocks.removeRendererExitGuard.mockClear();
@@ -119,7 +115,6 @@ describe("AlternateScreen", () => {
     instance.unmount();
 
     expect(mocks.beginShellTransition).toHaveBeenCalledWith("exit-alt-screen");
-    expect(mocks.clearTextSelection).toHaveBeenCalledTimes(1);
     expect(mocks.writeSync).toHaveBeenLastCalledWith(
       1,
       buildAlternateScreenExitSequence({ mouseTracking: true }),

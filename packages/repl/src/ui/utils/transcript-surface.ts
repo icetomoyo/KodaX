@@ -192,8 +192,6 @@ export interface TranscriptSurfaceInteractionPolicy {
   usesManagedMouseClicks: boolean;
   usesManagedMouseWheel: boolean;
   usesManagedSelection: boolean;
-  usesManagedWheelHistory: boolean;
-  usesNativeMainScreenScrollback: boolean;
 }
 
 export function resolveFullscreenShellMode(
@@ -216,15 +214,6 @@ export function shouldUseAlternateScreenShell(
   surface: TranscriptSurface,
 ): boolean {
   return resolveFullscreenShellMode(fullscreenPolicy, surface) === "virtual";
-}
-
-export function shouldUseManagedMainScreenMouseTracking(
-  fullscreenPolicy: FullscreenPolicy,
-  surface: TranscriptSurface,
-): boolean {
-  void fullscreenPolicy;
-  void surface;
-  return false;
 }
 
 export function shouldUseRendererViewportShell(
@@ -255,8 +244,6 @@ export function resolveTranscriptInteractionPolicy(
     usesManagedMouseClicks,
     usesManagedMouseWheel,
     usesManagedSelection: usesRendererViewportShell,
-    usesManagedWheelHistory: usesManagedMouseWheel,
-    usesNativeMainScreenScrollback: !usesRendererViewportShell,
   };
 }
 

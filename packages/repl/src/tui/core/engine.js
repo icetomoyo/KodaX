@@ -373,8 +373,6 @@ const Ink = class Ink {
             this.resetOutputTracking();
         }
     }
-    clearTextSelection() {
-    }
     registerTerminalExitGuard(guard) {
         this.terminalExitGuard = guard;
         return () => {
@@ -734,7 +732,10 @@ const Ink = class Ink {
                 const target = toVisible(frame.inputCursor);
                 const seq = cursorMoveSeq(target.x - rest.x, target.y - rest.y);
                 emit(seq);
-                this.displayCursor = target;
+                // The resting spot travels with the parked one: prevFrame can be
+                // reseeded before the next render (a stray stdout write trips the
+                // external-write guard), and the way back must not depend on it.
+                this.displayCursor = { ...target, rest };
             }
         }
         finally {
@@ -901,7 +902,7 @@ const Ink = class Ink {
                 const target = toVisible(frame.inputCursor);
                 const seq = cursorMoveSeq(target.x - rest.x, target.y - rest.y);
                 emit(seq);
-                this.displayCursor = target;
+                this.displayCursor = { ...target, rest };
             }
             this.lastOutput = output;
             this.lastOutputToRender = output;
@@ -956,8 +957,8 @@ const Ink = class Ink {
      * IME can sample mid-frame. Empty string when the cursor is already at rest.
      */
     computeReturnToRestSeq() {
-        if (this.displayCursor && this.prevFrame) {
-            const rest = toVisibleCursor(this.prevFrame, !this.altScreenActive)(this.prevFrame.cursor);
+        if (this.displayCursor) {
+            const { rest } = this.displayCursor;
             const seq = cursorMoveSeq(rest.x - this.displayCursor.x, rest.y - this.displayCursor.y);
             this.displayCursor = null;
             return seq;
@@ -970,6 +971,22 @@ const Ink = class Ink {
         const seq = this.computeReturnToRestSeq();
         if (seq) this.writeStdout(seq);
     }
+    /**
+     * Write bytes that change terminal state outside the grid — window title,
+     * OSC 7501 status, desktop notifications.
+     *
+     * They occupy no cell, so the painted frame stays accurate and the next
+     * render can diff against it. Routing them through `writeToStdout` or a
+     * bare `stdout.write` would trip the external-write guard and repaint the
+     * whole screen, which at spinner rate is a full redraw several times a
+     * second (FEATURE_333 V01).
+     */
+    writeOutOfBand = (data) => {
+        if (this.isUnmounted || !data) {
+            return;
+        }
+        this.writeStdout(data);
+    };
     writeToStdout(data) {
         if (this.isUnmounted) {
             return;

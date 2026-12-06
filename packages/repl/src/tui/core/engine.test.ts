@@ -153,6 +153,7 @@ describe("tui engine (Phase 6: cell renderer is sole render path)", () => {
     setAltScreenActive: (active: boolean) => void;
     writeToStdout: (data: string) => void;
     writeToStderr: (data: string) => void;
+    writeOutOfBand: (data: string) => void;
     prevFrame: { screen: { height: number } };
   };
 
@@ -409,6 +410,28 @@ describe("tui engine (Phase 6: cell renderer is sole render path)", () => {
 
     expect(mocks.stderrWrite).toHaveBeenCalledWith("sdk stderr line\n");
     expect(engine.prevFrame.screen.height).toBe(0);
+  });
+
+  it("out-of-band writes reach the terminal without invalidating the frame", () => {
+    const engine = makeManagedExternalWriteEngine();
+    seedManagedExternalFrame(engine);
+
+    engine.writeOutOfBand("\u001b]0;⠙ session · project\u0007");
+
+    expect(mocks.stdoutWrite).toHaveBeenCalledWith("\u001b]0;⠙ session · project\u0007");
+    // The bytes change terminal state outside the grid, so the next render still
+    // diffs against the painted frame instead of repainting the whole screen.
+    expect(engine.prevFrame.screen.height).toBe(2);
+  });
+
+  it("an empty out-of-band write touches neither the stream nor the frame", () => {
+    const engine = makeManagedExternalWriteEngine();
+    seedManagedExternalFrame(engine);
+
+    engine.writeOutOfBand("");
+
+    expect(mocks.stdoutWrite).not.toHaveBeenCalled();
+    expect(engine.prevFrame.screen.height).toBe(2);
   });
 
   it("hides the OS cursor (DECTCEM ?25l) once when no input cursor anchor (frame.cursor.visible false)", () => {
@@ -1037,6 +1060,41 @@ describe("inline live-block bounded repaint (FEATURE_214 baseline, ledger OFF)",
     expect(countRows(model, HDR)).toBe(1);
     expect(countRows(model, "Worker 1s")).toBe(0);
     expect(countRows(model, "Worker 3s")).toBe(1);
+  });
+
+  it("a stray write while the cursor is parked at the input leaves no old rows under the next frame (FEATURE_333 V04)", () => {
+    // The input box sits above a hint line, so the cursor is parked one row above
+    // the frame's resting row. A bare stdout write trips the external-write guard,
+    // which reseeds prevFrame; the return-to-rest must still start from where the
+    // cursor really is, or the erase begins too high and the old hint line stays
+    // under the taller card that replaces the input box.
+    const engine = makeEngine();
+    const model = new TerminalModel(W, VH);
+    mocks.stdoutWrite.mockClear();
+    let applied = 0;
+    const flush = () => {
+      const calls = mocks.stdoutWrite.mock.calls;
+      model.apply(calls.slice(applied).map((c) => String(c[0])).join(""));
+      applied = calls.length;
+    };
+    const paint = (rows: string[], inputRow?: number) => {
+      const frame = frameFromRows(rows, W, VH);
+      if (inputRow !== undefined) {
+        (frame as { inputCursor?: { x: number; y: number } }).inputCursor = { x: 4, y: inputRow };
+      }
+      mocks.renderTree.mockReturnValue({ output: rows.join("\n"), outputHeight: rows.length, staticOutput: "", frame });
+      engine.onRender();
+      flush();
+    };
+
+    paint([HDR, "Thinking", "+----+", "| >  |", "+----+", "Enter:queue | Ctrl+C:stop"], 3);
+    inlineStdout.write("\u001b]0;title\u0007");
+    flush();
+    const card = [HDR, "Thinking", "Waiting for your answer", "+----+", "| Which option? |", "| 1 Alpha |",
+      "| 2 Beta |", "+----+", "Enter:select | Esc:cancel"];
+    paint(card);
+
+    expect(model.allRows().map((r) => r.trimEnd()).filter(Boolean)).toEqual(card);
   });
 
   it("interrupt (collapse) then resubmit the SAME query (regrow) keeps the header to ONE copy", () => {

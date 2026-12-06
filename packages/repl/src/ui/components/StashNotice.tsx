@@ -15,7 +15,7 @@ export const StashNotice: React.FC<StashNoticeProps> = ({ text }) => {
 
   return (
     <Box paddingX={1}>
-      <Text color={theme.colors.hint}>{"\u22ef"} </Text>
+      <Text color={theme.colors.dim}>{"\u22ef"} </Text>
       <Text color={theme.colors.dim}>{normalized}</Text>
     </Box>
   );

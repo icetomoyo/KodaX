@@ -65,7 +65,7 @@ describe("buildShellStatus", () => {
     expect(budget.receivedTokens).toBe(4200);
     const finished = buildShellStatus(running({ isLoading: false }));
     expect(finished.managedPhase).toBeUndefined();
-    expect(finished.contextUsage?.currentTokens).toBe(700);
+    expect(finished.contextUsage?.currentTokens).toBe(12000);
   });
 
   it("leaves managed progress out of the transcript view", () => {
@@ -108,5 +108,17 @@ describe("idle context", () => {
     const status = buildShellStatus(idle({ clientActivity: { runId: "run", parentContextTokens: 50000,
       context: { tokenCount: 40867, tokenSource: "api", scope: "worker" } } }));
     expect(status.contextUsage?.currentTokens).toBe(50000);
+  });
+
+  // The Host view always carries a dialog-only estimate (no system prompt or
+  // tools), so preferring it made the cell drop from 42k to 876 at Run end.
+  it("keeps the Run's reading at idle instead of the view's dialog estimate", () => {
+    const status = buildShellStatus(idle({ parentContextTokens: 876 }));
+    expect(status.contextUsage?.currentTokens).toBe(40867);
+  });
+
+  it("falls back to the dialog estimate only when no Run reading exists", () => {
+    const status = buildShellStatus(idle({ parentContextTokens: 876, clientActivity: undefined }));
+    expect(status.contextUsage?.currentTokens).toBe(876);
   });
 });

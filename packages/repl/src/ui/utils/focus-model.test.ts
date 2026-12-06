@@ -4,6 +4,7 @@ import {
   availableFocusRegions,
   cycleFocusRegion,
   reconcileFocusRegion,
+  resolveEscStep,
   resolveFocusedTranscriptKeyAction,
 } from "./focus-model.js";
 
@@ -40,7 +41,7 @@ describe("focus-model", () => {
     expect(reconcileFocusRegion("transcript", { transcript: true, panel: false })).toBe("transcript");
   });
 
-  it("resolves row selection, expand, message actions, and focus exit while transcript is focused", () => {
+  it("resolves row selection, expand, and message actions while transcript is focused", () => {
     const base = {
       hasSelectedItem: true,
       canToggleDetail: true,
@@ -57,9 +58,10 @@ describe("focus-model", () => {
     expect(resolveFocusedTranscriptKeyAction(key({ name: "c", sequence: "c" }), base)).toEqual({ kind: "copy" });
     expect(resolveFocusedTranscriptKeyAction(key({ name: "f", sequence: "f" }), base)).toEqual({ kind: "fork" });
     expect(resolveFocusedTranscriptKeyAction(key({ name: "r", sequence: "r" }), base)).toEqual({ kind: "rewind" });
-    expect(resolveFocusedTranscriptKeyAction(key({ name: "escape" }), base)).toEqual({ kind: "focus-composer" });
-    expect(resolveFocusedTranscriptKeyAction(key({ name: "tab" }), base)).toEqual({ kind: "cycle-focus", direction: "next" });
-    expect(resolveFocusedTranscriptKeyAction(key({ name: "tab", shift: true }), base)).toEqual({ kind: "cycle-focus", direction: "prev" });
+    // Esc and Tab belong to the global ladder and focus cycle, not to the transcript.
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "escape" }), base)).toEqual({ kind: "none" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "tab" }), base)).toEqual({ kind: "none" });
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "tab", shift: true }), base)).toEqual({ kind: "none" });
     expect(resolveFocusedTranscriptKeyAction(key({ name: "pageup" }), base)).toEqual({ kind: "scroll-page-up" });
     expect(resolveFocusedTranscriptKeyAction(key({ name: "pagedown" }), base)).toEqual({ kind: "scroll-page-down" });
 
@@ -69,15 +71,21 @@ describe("focus-model", () => {
     expect(resolveFocusedTranscriptKeyAction(key({ name: "return" }), { ...base, canToggleDetail: false }))
       .toEqual({ kind: "none" });
 
-    // Edited digest opens fullscreen diff on `d` or when pressing Enter on an already-expanded row
+    // On an Edited row Enter opens the fullscreen diff and Space expands, whatever the row's state.
     expect(resolveFocusedTranscriptKeyAction(key({ name: "d", sequence: "d" }), { ...base, canOpenDiff: true }))
       .toEqual({ kind: "open-diff" });
-    expect(resolveFocusedTranscriptKeyAction(key({ name: "return" }), { ...base, canOpenDiff: true, isExpanded: false }))
-      .toEqual({ kind: "toggle-detail" });
-    expect(resolveFocusedTranscriptKeyAction(key({ name: "return" }), { ...base, canOpenDiff: true, isExpanded: true }))
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "return" }), { ...base, canOpenDiff: true }))
       .toEqual({ kind: "open-diff" });
-    expect(resolveFocusedTranscriptKeyAction(key({ name: "space" }), { ...base, canOpenDiff: true, isExpanded: true }))
+    expect(resolveFocusedTranscriptKeyAction(key({ name: "space" }), { ...base, canOpenDiff: true }))
       .toEqual({ kind: "toggle-detail" });
+  });
+
+  it("backs Esc out one level at a time: selection, then focus, then the composer", () => {
+    expect(resolveEscStep({ hasSelection: true, focus: "transcript" })).toBe("clear-selection");
+    expect(resolveEscStep({ hasSelection: true, focus: "composer" })).toBe("clear-selection");
+    expect(resolveEscStep({ hasSelection: false, focus: "transcript" })).toBe("focus-composer");
+    expect(resolveEscStep({ hasSelection: false, focus: "panel" })).toBe("focus-composer");
+    expect(resolveEscStep({ hasSelection: false, focus: "composer" })).toBe("composer");
   });
 
   it("hands typed text the transcript has no use for to the composer", () => {

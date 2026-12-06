@@ -2,6 +2,13 @@ import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "ink-testing-library";
 import { ActivityLine, HintLine } from "./ShellChrome.js";
+import { KeypressProvider, useKeyLayer } from "../contexts/KeypressContext.js";
+import type { KeyLayer } from "../shortcuts/key-layers.js";
+
+const Layer: React.FC<{ layer: KeyLayer }> = ({ layer }) => {
+  useKeyLayer(layer);
+  return null;
+};
 
 describe("ActivityLine", () => {
   beforeEach(() => {
@@ -70,8 +77,58 @@ describe("ActivityLine", () => {
 describe("HintLine", () => {
   it("leads with a notice the user has to act on", () => {
     const { lastFrame } = render(
-      <HintLine keys={[{ key: "Enter", label: "send" }]} notice="Sandbox cannot read x; run kodax sandbox setup" />,
+      <KeypressProvider>
+        <Layer layer={{ scope: "global", hints: [{ key: "Enter", label: "send" }] }} />
+        <HintLine notice="Sandbox cannot read x; run kodax sandbox setup" />
+      </KeypressProvider>,
     );
     expect(lastFrame()).toContain("Sandbox cannot read x; run kodax sandbox setup │ Enter:send");
+  });
+
+  it("names the screen before the notice and the keys", () => {
+    const { lastFrame } = render(
+      <KeypressProvider>
+        <Layer layer={{ scope: "global", hints: [{ key: "Esc", label: "back" }] }} />
+        <HintLine label="Detail view" notice="2 new updates" />
+      </KeypressProvider>,
+    );
+    expect(lastFrame()).toContain("Detail view │ 2 new updates │ Esc:back");
+  });
+
+  it("shows the keys of the live layers and follows them", () => {
+    const view = (open: boolean) => (
+      <KeypressProvider>
+        <Layer layer={{ scope: "global", hints: [{ key: "Enter", label: "send" }] }} />
+        {open ? <Layer layer={{ scope: "list", surface: "diff", modal: true, hints: [{ key: "Esc", label: "back" }] }} /> : null}
+        <HintLine />
+      </KeypressProvider>
+    );
+    const { lastFrame, rerender } = render(view(true));
+    expect(lastFrame()).toContain("Esc:back");
+    expect(lastFrame()).not.toContain("Enter:send");
+    rerender(view(false));
+    expect(lastFrame()).toContain("Enter:send");
+  });
+
+  it("drops every old key when two of them share a label", () => {
+    // The detail view can offer Enter:collapse and Ctrl+E:collapse at once.
+    const view = (open: boolean) => (
+      <KeypressProvider>
+        <Layer layer={{ scope: "global", hints: [{ key: "Enter", label: "send" }, { key: "?", label: "shortcuts" }] }} />
+        {open ? (
+          <Layer layer={{
+            scope: "list",
+            surface: "transcript",
+            modal: true,
+            hints: [{ key: "Enter", label: "collapse" }, { key: "Ctrl+E", label: "collapse" }, { key: "Esc", label: "back" }],
+          }} />
+        ) : null}
+        <HintLine />
+      </KeypressProvider>
+    );
+    const { lastFrame, rerender } = render(view(true));
+    expect(lastFrame()).toContain("Enter:collapse │ Ctrl+E:collapse │ Esc:back");
+    rerender(view(false));
+    expect((lastFrame() ?? "").trim()).toBe("Enter:send │ ?:shortcuts");
   });
 });

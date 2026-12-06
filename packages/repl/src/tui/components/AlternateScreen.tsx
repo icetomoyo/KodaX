@@ -65,7 +65,6 @@ export const AlternateScreen: React.FC<AlternateScreenProps> = ({
       if (restored) return;
       restored = true;
       rendererInstance?.beginShellTransition?.("exit-alt-screen");
-      rendererInstance?.clearTextSelection?.();
       writeExitSequence(
         output,
         writeRaw,

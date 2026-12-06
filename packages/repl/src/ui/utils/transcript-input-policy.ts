@@ -68,6 +68,8 @@ export interface ResolveTranscriptPointerActionOptions {
   usesRendererMouseTracking: boolean;
   usesManagedMouseWheel: boolean;
   supportsWheelHistory: boolean;
+  /** False when the wheel happened over another region, which then owns it. */
+  pointerOverTranscript?: boolean;
 }
 
 export function resolveTranscriptPointerAction(
@@ -100,6 +102,11 @@ export function resolveTranscriptPointerAction(
     return options.hasTranscript
       ? { kind: "scroll-by", delta: options.reviewPageSize }
       : { kind: "consume" };
+  }
+
+  const isWheel = options.keyName === "wheelup" || options.keyName === "wheeldown";
+  if (isWheel && options.pointerOverTranscript === false) {
+    return { kind: "none" };
   }
 
   if (options.keyName === "wheelup") {
@@ -162,7 +169,7 @@ export function shouldDeferInterruptToTranscriptSelectionCopy(
 /**
  * FEATURE_111 absorbed soft-pause UX (v0.7.36 FEATURE_115 Phase 1D).
  *
- * Empty-prompt interrupts require Ctrl+C or a double ESC. Some terminals
+ * Empty-prompt interrupts by Esc need a double ESC (Ctrl+C has its own ladder). Some terminals
  * coalesce fast ESC presses into one meta escape event, so callers pass the
  * interpreted double-ESC state instead of making this pure policy track time.
  *
@@ -189,26 +196,17 @@ export type StreamingInterruptAction =
   | { kind: "interrupt" }
   | { kind: "pop-pending-input" };
 
+// Esc only: Ctrl+C has its own ladder (ctrl-c-ladder.ts).
 export interface ResolveStreamingInterruptActionOptions {
   keyName: string | undefined;
-  ctrl: boolean;
   isTranscriptMode: boolean;
   isAwaitingUserInteraction: boolean;
   isInputEmpty: boolean;
   isDoubleEscape: boolean;
   pendingInputCount: number;
-  hasTranscriptTextSelection: boolean;
 }
 
-export interface ResolveWorkflowInterruptOptions {
-  keyName: string | undefined;
-  ctrl: boolean;
-  isTranscriptMode: boolean;
-  isAwaitingUserInteraction: boolean;
-  isInputEmpty: boolean;
-  isDoubleEscape: boolean;
-  pendingInputCount: number;
-  hasTranscriptTextSelection: boolean;
+export interface ResolveWorkflowInterruptOptions extends ResolveStreamingInterruptActionOptions {
   hasActiveWorkflow: boolean;
 }
 
@@ -217,13 +215,6 @@ export function shouldStopWorkflowFromInterruptKey(
 ): boolean {
   if (!options.hasActiveWorkflow) {
     return false;
-  }
-
-  if (options.ctrl && options.keyName === "c") {
-    return !shouldDeferInterruptToTranscriptSelectionCopy({
-      isTranscriptMode: options.isTranscriptMode,
-      hasTextSelection: options.hasTranscriptTextSelection,
-    });
   }
 
   if (options.keyName !== "escape") {
@@ -240,15 +231,6 @@ export function shouldStopWorkflowFromInterruptKey(
 export function resolveStreamingInterruptAction(
   options: ResolveStreamingInterruptActionOptions,
 ): StreamingInterruptAction {
-  if (options.ctrl && options.keyName === "c") {
-    return shouldDeferInterruptToTranscriptSelectionCopy({
-      isTranscriptMode: options.isTranscriptMode,
-      hasTextSelection: options.hasTranscriptTextSelection,
-    })
-      ? { kind: "none" }
-      : { kind: "interrupt" };
-  }
-
   if (options.keyName !== "escape") {
     return { kind: "none" };
   }

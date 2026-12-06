@@ -11,7 +11,7 @@ import {
 const BULLET_SEPARATOR = " \u00B7 ";
 
 describe("PromptFooter", () => {
-  it("renders footer surfaces including help, notices, task bar, and dialog surface", () => {
+  it("renders footer surfaces including notices, task bar, and dialog surface", () => {
     const { lastFrame } = render(
       <PromptFooter
         left={<Text>History</Text>}
@@ -22,7 +22,6 @@ describe("PromptFooter", () => {
         compactionNote={<Text>Compaction Note</Text>}
         composer={<Text>Composer</Text>}
         hintLine={<Text>Hint Line</Text>}
-        helpSurface={<Text>Help Menu</Text>}
         taskBar={<Text>Task Bar</Text>}
         inlineDialogs={<Text>Dialog</Text>}
       />,
@@ -35,7 +34,6 @@ describe("PromptFooter", () => {
     expect(frame).toContain("Draft preserved");
     expect(frame).toContain("Fallback viewport mode");
     expect(frame).toContain("Composer");
-    expect(frame).toContain("Help Menu");
     expect(frame).toContain("Task Bar");
     expect(frame).toContain("Compaction Note");
     expect(frame).toContain("Hint Line");
@@ -47,8 +45,7 @@ describe("PromptFooter", () => {
     expect(frame.indexOf("Compaction Note")).toBeLessThan(frame.indexOf("Composer"));
     expect(frame.indexOf("Composer")).toBeLessThan(frame.indexOf("Hint Line"));
     expect(frame.indexOf("Hint Line")).toBeLessThan(frame.indexOf("Dialog"));
-    expect(frame.indexOf("Dialog")).toBeLessThan(frame.indexOf("Help Menu"));
-    expect(frame.indexOf("Help Menu")).toBeLessThan(frame.indexOf("Task Bar"));
+    expect(frame.indexOf("Dialog")).toBeLessThan(frame.indexOf("Task Bar"));
   });
 
   it("preserves the original bullet separators for footer header items", () => {

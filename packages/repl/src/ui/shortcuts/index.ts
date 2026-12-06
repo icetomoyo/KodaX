@@ -1,35 +1,9 @@
 /**
- * Keyboard Shortcuts System
- * 键盘快捷键系统
+ * Keyboard Shortcuts System (Issue 083)
  *
- * Reference: Issue 083 - 键盘快捷键系统
- *
- * This module provides a centralized, discoverable, and configurable
- * keyboard shortcuts system for KodaX.
- *
- * Features:
- * - Centralized registry for all shortcuts
- * - Context-aware activation (global, input, streaming)
- * - Priority-based conflict resolution
- * - User-configurable key bindings
- * - React hooks for easy integration
- *
- * @example
- * ```tsx
- * import { useShortcut, getShortcutsRegistry, DEFAULT_SHORTCUTS } from './shortcuts';
- *
- * // Register default shortcuts
- * const registry = getShortcutsRegistry();
- * registry.registerAll(DEFAULT_SHORTCUTS);
- *
- * // Use in component
- * function MyComponent() {
- *   useShortcut('clearScreen', () => {
- *     console.clear();
- *     return true;
- *   });
- * }
- * ```
+ * The registry holds every configurable shortcut with its default and
+ * user bindings. Keys are routed by the key layers (key-layers.ts);
+ * GlobalShortcuts turns the global shortcuts into one layer.
  */
 
 // === Types ===
@@ -42,7 +16,6 @@ export type {
   ShortcutCategory,
   ShortcutDefinition,
   ShortcutHandler,
-  UseShortcutOptions,
   RegisteredShortcut,
   KeyMatchResult,
 } from './types.js';
@@ -58,15 +31,6 @@ export {
   getShortcutsByCategory,
   getConfigurableShortcuts,
 } from './defaultShortcuts.js';
-
-// === Hooks ===
-export {
-  useShortcut,
-  useShortcuts,
-  useContextShortcuts,
-  useShortcutsByCategory,
-  useShortcutMatcher,
-} from './useShortcut.js';
 
 // === Provider ===
 export {

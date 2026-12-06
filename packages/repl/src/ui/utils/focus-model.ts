@@ -45,10 +45,21 @@ export function reconcileFocusRegion(
   return current;
 }
 
+/**
+ * One Esc press backs out one level. Open surfaces close first because their key
+ * layer sits above this one; only in the composer does Esc reach the composer's
+ * own handling (clear input, double-Esc interrupt).
+ */
+export type EscStep = "clear-selection" | "focus-composer" | "composer";
+
+export function resolveEscStep(state: { readonly hasSelection: boolean; readonly focus: FocusRegion }): EscStep {
+  if (state.hasSelection) return "clear-selection";
+  if (state.focus !== "composer") return "focus-composer";
+  return "composer";
+}
+
 export type FocusedTranscriptKeyAction =
   | { readonly kind: "none" }
-  | { readonly kind: "focus-composer" }
-  | { readonly kind: "cycle-focus"; readonly direction: "next" | "prev" }
   | { readonly kind: "select-prev" }
   | { readonly kind: "select-next" }
   | { readonly kind: "scroll-page-up" }
@@ -67,7 +78,6 @@ export interface FocusedTranscriptCapabilities {
   readonly hasSelectedItem: boolean;
   readonly canToggleDetail: boolean;
   readonly canOpenDiff?: boolean;
-  readonly isExpanded?: boolean;
   readonly canCopy: boolean;
   readonly canFork: boolean;
   readonly canRewind: boolean;
@@ -77,12 +87,6 @@ export function resolveFocusedTranscriptKeyAction(
   key: KeyInfo,
   caps: FocusedTranscriptCapabilities,
 ): FocusedTranscriptKeyAction {
-  if (key.name === "escape") {
-    return { kind: "focus-composer" };
-  }
-  if (key.name === "tab" && !key.ctrl && !key.meta) {
-    return { kind: "cycle-focus", direction: key.shift ? "prev" : "next" };
-  }
   if (key.name === "pageup") return { kind: "scroll-page-up" };
   if (key.name === "pagedown") return { kind: "scroll-page-down" };
   if (key.name === "home") return { kind: "scroll-home" };
@@ -114,9 +118,8 @@ function resolveSelectedItemAction(
     return { kind: "select-next" };
   }
   if (key.name === "return" || key.name === "enter") {
-    if (caps.hasSelectedItem && caps.canOpenDiff && (caps.isExpanded || !caps.canToggleDetail)) {
-      return { kind: "open-diff" };
-    }
+    // Enter is the primary action: an Edited row's diff. Space expands.
+    if (caps.hasSelectedItem && caps.canOpenDiff) return { kind: "open-diff" };
     return caps.hasSelectedItem && caps.canToggleDetail
       ? { kind: "toggle-detail" }
       : { kind: "none" };

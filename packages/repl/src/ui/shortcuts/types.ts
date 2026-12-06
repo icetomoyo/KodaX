@@ -144,17 +144,6 @@ export interface ShortcutDefinition {
  */
 export type ShortcutHandler = (keyInfo?: KeyInfo) => boolean | void;
 
-/**
- * Options for useShortcut hook
- * useShortcut hook 的选项
- */
-export interface UseShortcutOptions {
-  /** Activation context (default: from shortcut definition) - 激活上下文（默认：从快捷键定义获取） */
-  context?: ShortcutContext;
-  /** Whether the shortcut is currently active (default: true) - 快捷键是否当前激活（默认：true） */
-  isActive?: boolean;
-}
-
 // === Registry Types ===
 
 /**
