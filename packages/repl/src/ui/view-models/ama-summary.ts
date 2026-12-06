@@ -1,12 +1,34 @@
 import type {
   KodaXAgentMode,
+  KodaXChildFanoutClass,
   KodaXManagedTaskStatusEvent,
 } from "@kodax-ai/coding";
-import { formatAmaWorkStripText } from "../components/AmaWorkStrip.js";
 import {
   buildBackgroundTaskViewModel,
   type BackgroundTaskViewModel,
 } from "./background-task.js";
+
+export function formatAmaWorkStripText(
+  fanoutClass?: KodaXChildFanoutClass,
+  count?: number,
+): string | undefined {
+  if (!fanoutClass || !count || count <= 0) {
+    return undefined;
+  }
+
+  switch (fanoutClass) {
+    case "finding-validation":
+      return `Validating ${count} finding${count === 1 ? "" : "s"}`;
+    case "module-triage":
+      return `Scanning ${count} module${count === 1 ? "" : "s"}`;
+    case "evidence-scan":
+      return `Parallel evidence pass (${count})`;
+    case "hypothesis-check":
+      return `Checking ${count} hypothesis${count === 1 ? "" : "es"}`;
+    default:
+      return undefined;
+  }
+}
 
 type ManagedAmaSummaryStatus = Pick<
   KodaXManagedTaskStatusEvent,

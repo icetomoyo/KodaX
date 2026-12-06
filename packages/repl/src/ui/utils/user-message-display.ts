@@ -1,6 +1,6 @@
 /**
  * Layer 3 render-time hard cap — pure helper used by the three user-message
- * renderer call-sites (MessageList, transcript-layout, prompt-surface-layout).
+ * renderer call-sites (MessageList, transcript-layout).
  *
  * Design: see docs/KNOWN_ISSUES.md Issue 121, specifically the Claude Code
  * `UserPromptMessage.tsx` comment:

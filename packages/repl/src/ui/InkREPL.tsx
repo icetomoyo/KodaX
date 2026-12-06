@@ -38,11 +38,16 @@ import {
   useStdout,
   useStdin,
   useTerminalWrite,
+  useTerminalOutOfBandWrite,
 } from "./tui.js";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import {
   AlternateScreen,
+  PointerRegion,
+  PointerRegionProvider,
+  createPointerRegionRegistry,
+  resolvePointerRegion,
   createTerminalNotificationController,
   createTerminalTitleController,
   supportsTitleAnimation,
@@ -54,7 +59,7 @@ import {
 } from "../tui/index.js";
 import { ActivityLine, CompactionNote, HintLine, TopBar } from "./components/ShellChrome.js";
 import { FullscreenTranscriptLayout } from "./components/FullscreenTranscriptLayout.js";
-import { TranscriptModeFooter } from "./components/TranscriptModeFooter.js";
+import { TranscriptSearchBar } from "./components/TranscriptSearchBar.js";
 import { PromptTranscriptSurface } from "./components/PromptTranscriptSurface.js";
 import { TranscriptModeSurface } from "./components/TranscriptModeSurface.js";
 import { PromptComposer } from "./components/PromptComposer.js";
@@ -63,18 +68,23 @@ import {
   PromptFooterLeftSide,
   PromptFooterRightSide,
 } from "./components/PromptFooter.js";
-import { PromptHelpMenu } from "./components/PromptHelpMenu.js";
+import { HelpOverlay } from "./components/HelpOverlay.js";
+import { buildHelpColumns } from "./components/help-page-model.js";
 import { PromptSuggestionsSurface } from "./components/PromptSuggestionsSurface.js";
 import { DialogSurface, type DialogSurfaceInputState } from "./components/DialogSurface.js";
+import { EMPTY_LINE_FIELD, editLineField, isLineEditKey, type LineField } from "./utils/line-field.js";
 import {
   buildConfirmCardModel,
   buildMultiQuestionCardModel,
   buildSingleQuestionCardModel,
   createInteractionCardState,
+  interactionCardHints,
   measureInteractionCardRows,
   reduceInteractionCardKey,
+  reduceInteractionCardPick,
   type InteractionCardModel,
   type InteractionCardOutcome,
+  type InteractionCardReduction,
   type InteractionCardState,
 } from "./components/interaction-card-model.js";
 import { ClipboardToastSurface } from "./components/ClipboardToastSurface.js";
@@ -99,9 +109,11 @@ import {
   type ChangelogSection,
 } from "./components/changelog-viewer.js";
 import { TaskPanel, TaskPanelOverlay } from "./components/TaskPanel.js";
-import { ShellOutputOverlay } from "./components/ShellOutputOverlay.js";
+import { ShellOutputOverlay, shellOutputBodyRows } from "./components/ShellOutputOverlay.js";
+import { overlayBodyRows } from "./components/OverlayFrame.js";
 import {
   ActorConversationOverlay,
+  actorConversationBodyRows,
   buildActorConversationLines,
 } from "./components/ActorConversationOverlay.js";
 import { SessionListPane } from "./components/SessionListPane.js";
@@ -109,9 +121,9 @@ import {
   buildSessionListModel,
   canQuickReplyTo,
   countOtherPendingSessions,
+  sessionListHints,
 } from "./components/session-list-model.js";
 import {
-  TASK_PANEL_WIDTH,
   buildTaskPanelModel,
   moveTaskPanelSelection,
   readShellOutputPreview,
@@ -122,12 +134,12 @@ import {
   type TaskPanelSelection,
   type TaskPanelShellRow,
 } from "./components/task-panel-model.js";
+import { reduceListScroll, resolveListKey } from "./components/list-scroll.js";
 import { QueuedCommandsSurface } from "./components/QueuedCommandsSurface.js";
 import { NotificationsSurface } from "./components/NotificationsSurface.js";
 import { StashNotice } from "./components/StashNotice.js";
-import { useSharedSpinnerTick } from "./components/LoadingIndicator.js";
+import { setReducedMotion, useOneFrameFlash, useSharedSpinnerTick } from "./components/LoadingIndicator.js";
 import { BackgroundTaskBar } from "./components/BackgroundTaskBar.js";
-import { TodoListSurface } from "./components/TodoListSurface.js";
 import {
   ChildActivitySurface,
   measureChildActivitySurfaceRows,
@@ -146,7 +158,6 @@ import {
   childActivityId,
   childActivityLabel,
   childActivitySource,
-  MAX_CHILD_ACTIVITY_ROWS,
   shouldShowChildActivitySurface,
   shouldRouteToChildActivity,
   shouldRouteWorkflowLiveOnlyNotice,
@@ -172,6 +183,8 @@ import {
   useStreamingActions,
   KeypressProvider,
   useKeypress,
+  useKeypressManager,
+  useKeyLayer,
   useTerminalSignals,
   selectUncommittedLedgerUserItems,
 } from "./contexts/index.js";
@@ -186,6 +199,7 @@ import {
   type HistoryItem,
   type ToolCall,
   type PromptSubmitPayload,
+  type KeyInfo,
   KeypressHandlerPriority,
 } from "./types.js";
 import { getActivePasteStore, type PastedContent } from "./utils/paste-store.js";
@@ -395,10 +409,16 @@ import {
   type AutoModeBootstrapResult,
 } from "../interactive/auto-mode-bootstrap.js";
 import { copyTextToClipboard } from "../common/clipboard.js";
-import { formatCompactionPolicy } from "../common/compaction-display.js";
 import { initializeSkillRegistry, getSkillRegistry } from "@kodax-ai/agent";
-import { colorLevelFromEnv, configureTerminalTheme, getTheme, useTheme } from "./themes/index.js";
-import { KODAX_BANNER_LOGO_LINES } from "./constants/banner-logo.js";
+import {
+  CHILD_ACTIVITY_VISIBLE_ROWS,
+  colorLevelFromEnv,
+  configureTerminalTheme,
+  getTheme,
+  SYMBOLS,
+  TASK_PANEL_WIDTH,
+  useTheme,
+} from "./themes/index.js";
 import chalk from "chalk";
 import {
   ShortcutsProvider,
@@ -499,8 +519,10 @@ import {
   hasTranscriptInputActivity,
   resolveStreamingInterruptAction,
   resolveTranscriptPointerAction,
+  shouldDeferInterruptToTranscriptSelectionCopy,
   shouldStopWorkflowFromInterruptKey,
 } from "./utils/transcript-input-policy.js";
+import { resolveCtrlCStep } from "./utils/ctrl-c-ladder.js";
 import { resolveTranscriptKeyboardAction } from "./utils/transcript-key-actions.js";
 import { executeTranscriptKeyboardAction } from "./utils/transcript-interaction-controller.js";
 // FEATURE_058: transcript native scrollback dump.
@@ -521,6 +543,8 @@ import {
   computeTranscriptCapStart,
   isTranscriptHiddenDivider,
   materializeTranscriptRenderModel,
+  countNewTranscriptRows,
+  findFlashItemIds,
   sliceHistoryToRecentCanonicalItems,
   sliceHistoryToRecentRounds,
   transcriptRenderCapForHistory,
@@ -532,6 +556,7 @@ import {
   type TranscriptRow,
   type TranscriptSection,
 } from "./utils/transcript-layout.js";
+import { spanLinkAt } from "./utils/transcript-spans.js";
 import { setTranscriptPathRoot } from "./utils/tool-digest.js";
 import { EMPTY_INLINE_SCROLLBACK_STATE } from "../tui/substrate/ink/inline-scrollback-ledger.js";
 import { renderFinalizedSectionsToScrollbackText } from "./utils/render-finalized-sections.js";
@@ -543,7 +568,6 @@ import {
 } from "./utils/inline-ledger-controller.js";
 import {
   buildTranscriptCopyText,
-  buildTranscriptSelectionSummary,
   buildTranscriptToolInputCopyText,
   createTranscriptSearchIndex,
   getSelectableTranscriptItemIds,
@@ -553,6 +577,7 @@ import {
   stepTranscriptSearchMatch,
 } from "./utils/transcript-search.js";
 import {
+  backToLiveLabel,
   buildTranscriptChromeModel,
   clampTranscriptScrollOffset,
   isTranscriptItemVisible,
@@ -579,19 +604,21 @@ import {
 } from "../tui/core/hit-test.js";
 import {
   buildTranscriptScreenSelection,
+  buildTranscriptScreenSelectionSummary,
   type TranscriptTextSelection,
 } from "../tui/core/selection.js";
-import { resolveTranscriptDragEdgeScrollDirection } from "../tui/core/scroll.js";
+import { createEdgeAutoScroller, resolveTranscriptDragEdgeScrollDirection } from "../tui/core/scroll.js";
 import { getRendererInstance } from "../tui/core/root.js";
 import {
   getAskUserDialogTitle,
   toSelectOptions,
   type SelectOption,
 } from "./utils/ask-user.js";
-import { buildHelpMenuSections, resolveShortcutBindingLabel } from "./constants/layout.js";
+import { resolveShortcutBindingLabel, resolveShortcutEntry } from "./constants/layout.js";
 import {
   cycleFocusRegion,
   reconcileFocusRegion,
+  resolveEscStep,
   resolveFocusedTranscriptKeyAction,
   type FocusRegion,
 } from "./utils/focus-model.js";
@@ -600,10 +627,15 @@ import {
   buildCompactionNote,
   buildComposerLabel,
   buildContextUsageView,
-  buildHintKeys,
   buildRunMeter,
+  composerHintKeys,
+  ESC_ARMED_HINTS,
+  EXIT_ARMED_HINTS,
+  hintKeyEvent,
+  panelHintKeys,
   tildePath,
-  type HintInteractionMode,
+  transcriptHintKeys,
+  transcriptModeHintKeys,
 } from "./view-models/shell-chrome.js";
 import {
   buildPromptActivityViewModel,
@@ -619,17 +651,13 @@ import { buildTranscriptSearchChrome } from "./view-models/transcript-search.js"
 import {
   buildFooterNotifications,
   buildStashNoticeText,
-  buildTranscriptFooterViewModel,
   nextSandboxFooterNotice,
 } from "./view-models/surface-chrome.js";
 import {
   buildAmaSummaryViewModel,
   buildAmaWorkStripFromStatus as buildAmaWorkStripTextFromStatus,
 } from "./view-models/ama-summary.js";
-import {
-  buildTranscriptSelectionRuntimeState,
-  buildTranscriptSelectionViewModel,
-} from "./view-models/transcript-viewport.js";
+import { buildTranscriptSelectionRuntimeState } from "./view-models/transcript-viewport.js";
 import {
   buildPromptSurfaceItems,
   captureTranscriptSnapshot,
@@ -662,6 +690,8 @@ import {
   runClientPlaneRound,
   followClientPlaneRun,
   formatRunSummary,
+  trackRunSummaryAnchors,
+  type RunSummaryLine,
   viewCarriesInput,
   viewRunsActive,
   withPendingClientEcho,
@@ -916,29 +946,6 @@ interface InkREPLProps {
    * disabled (`KODAX_DISABLE_MULTI_INSTANCE=1`).
    */
   teamModeHandle: TeamModeHandle | null;
-}
-
-// Banner Props
-interface BannerProps {
-  config: CurrentConfig;
-  sessionId: string;
-  workingDir: string;
-  terminalWidth: number;
-  compactionInfo?: {
-    contextWindow: number;
-    triggerPercent: number;
-    triggerTokens?: number;
-    enabled: boolean;
-    reservedResponseTokens?: number;
-    /**
-     * Raw user-config override (`compaction.contextWindow`) if set.
-     * When defined, wins unconditionally over provider per-model values —
-     * mirrors the `/compact` / runtime cascade documented in CAP-056. The
-     * cascade lives in the React layer so `/model` swaps re-resolve
-     * against the active model's contextWindow.
-     */
-    userOverrideContextWindow?: number;
-  };
 }
 
 type StreamingEvents = import("@kodax-ai/coding").KodaXEvents & {
@@ -1654,153 +1661,6 @@ function logSessionTransitionGuard(
   details.forEach((detail) => console.log(chalk.dim(detail)));
 }
 
-/**
- * Banner component - displayed inside Ink UI so it's part of the alternate buffer
- */
-const Banner: React.FC<BannerProps> = ({
-  config,
-  sessionId,
-  workingDir,
-  compactionInfo,
-}) => {
-  const theme = useTheme();
-  const model = config.model ?? getProviderModel(config.provider) ?? config.provider;
-  const reasoningEffortLabel = formatReasoningEffortStatusLabel({
-    provider: config.provider,
-    model: config.model,
-    effort: config.effort,
-    effortOverride: config.effortOverride,
-    thinking: config.thinking,
-    reasoningMode: config.reasoningMode,
-  });
-
-  // Compute compaction display values
-  const ctxK = compactionInfo ? Math.round(compactionInfo.contextWindow / 1000) : 0;
-  const compactionPolicy = compactionInfo
-    ? formatCompactionPolicy(
-        compactionInfo.contextWindow,
-        compactionInfo.triggerPercent,
-        compactionInfo.triggerTokens,
-      )
-    : undefined;
-
-  return (
-    <Box flexDirection="column" marginBottom={1}>
-      {/* Logo */}
-      {KODAX_BANNER_LOGO_LINES.map((line, i) => (
-        <Text key={i} color={theme.colors.primary}>
-          {line}
-        </Text>
-      ))}
-
-      {/* Tagline — cyan gutter, ties to the logo */}
-      <Box>
-        <Text color={theme.colors.primary}>{"  ▎ "}</Text>
-        <Text color={theme.colors.primary}>{"AI Coding Agent · Minimalist & Intelligent"}</Text>
-      </Box>
-
-      {/* Version · Provider · Mode — green gutter */}
-      <Box>
-        <Text color={theme.colors.success}>{"  ▎ "}</Text>
-        <Text bold color={theme.colors.text}>{"v"}{KODAX_VERSION}</Text>
-        <Text dimColor>{"  ·  "}</Text>
-        <Text color={theme.colors.success}>{config.provider}/{model}</Text>
-        <Text dimColor>{`  ·  effort:${reasoningEffortLabel}`}</Text>
-        <Text dimColor>{"  ·  "}</Text>
-        <Text color={theme.colors.primary}>{config.agentMode.toUpperCase()}</Text>
-        <Text dimColor>{" / "}</Text>
-        <Text color={theme.colors.accent}>{config.permissionMode}</Text>
-      </Box>
-
-      {/* Compaction — amber gutter */}
-      {compactionInfo && (
-        <Box>
-          <Text color={theme.colors.accent}>{"  ▎ "}</Text>
-          <Text color={theme.colors.text}>{`ctx ${ctxK}k  ·  compaction `}</Text>
-          <Text color={compactionInfo.enabled ? theme.colors.success : theme.colors.text}>
-            {compactionInfo.enabled ? "on" : "off"}
-          </Text>
-          <Text color={theme.colors.text}>{` · ${compactionPolicy}`}</Text>
-        </Box>
-      )}
-
-      {/* Session — violet gutter */}
-      <Box>
-        <Text color={theme.colors.secondary}>{"  ▎ "}</Text>
-        <Text color={theme.colors.text}>{"session "}</Text>
-        <Text color={theme.colors.primary}>{sessionId}</Text>
-        <Text color={theme.colors.text}>{"  ·  "}</Text>
-        <Text color={theme.colors.text}>{workingDir}</Text>
-      </Box>
-    </Box>
-  );
-};
-
-function buildBannerTranscriptSection(props: BannerProps): TranscriptSection {
-  const model = props.config.model ?? getProviderModel(props.config.provider) ?? props.config.provider;
-  const reasoningEffortLabel = formatReasoningEffortStatusLabel({
-    provider: props.config.provider,
-    model: props.config.model,
-    effort: props.config.effort,
-    effortOverride: props.config.effortOverride,
-    thinking: props.config.thinking,
-    reasoningMode: props.config.reasoningMode,
-  });
-  const ctxK = props.compactionInfo ? Math.round(props.compactionInfo.contextWindow / 1000) : 0;
-  const compactionPolicy = props.compactionInfo
-    ? formatCompactionPolicy(
-        props.compactionInfo.contextWindow,
-        props.compactionInfo.triggerPercent,
-        props.compactionInfo.triggerTokens,
-      )
-    : undefined;
-  const taglineLine = "  ▎ AI Coding Agent · Minimalist & Intelligent";
-  const versionLine = `  ▎ v${KODAX_VERSION}  ·  ${props.config.provider}/${model}  ·  effort:${reasoningEffortLabel}  ·  ${props.config.agentMode.toUpperCase()} / ${props.config.permissionMode}`;
-  const compactionLine = props.compactionInfo
-    ? `  ▎ ctx ${ctxK}k  ·  compaction ${props.compactionInfo.enabled ? "on" : "off"} · ${compactionPolicy}`
-    : undefined;
-  const sessionLine = `  ▎ session ${props.sessionId}  ·  ${props.workingDir}`;
-  const rows: TranscriptRow[] = [];
-  const wrapBannerLine = (text: string): string[] => {
-    const layout = calculateVisualLayout(
-      text.length > 0 ? text.split("\n") : [""],
-      Math.max(1, props.terminalWidth),
-      0,
-      0,
-    );
-    return layout.visualLines.length > 0 ? layout.visualLines : [""];
-  };
-  const pushLineRows = (
-    keyPrefix: string,
-    text: string,
-    style: Pick<TranscriptRow, "color" | "bold" | "italic">,
-  ) => {
-    wrapBannerLine(text).forEach((line, index) => {
-      rows.push({
-        key: `${keyPrefix}-${index}`,
-        text: line,
-        ...style,
-      });
-    });
-  };
-
-  KODAX_BANNER_LOGO_LINES.forEach((line, index) => {
-    pushLineRows(`banner-logo-${index}`, line, { color: "primary" });
-  });
-  pushLineRows("banner-tagline", taglineLine, { color: "primary" });
-  pushLineRows("banner-version", versionLine, { color: "text", bold: true });
-  if (compactionLine) {
-    pushLineRows("banner-compaction", compactionLine, { color: "text" });
-  }
-  pushLineRows("banner-session", sessionLine, { color: "text" });
-  rows.push({ key: "banner-blank", text: " " });
-
-  return {
-    key: "banner",
-    rows,
-  };
-}
-
 function prependTranscriptSection(
   model: TranscriptRenderModel,
   section: TranscriptSection | undefined,
@@ -1863,6 +1723,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const terminalRows = stdout.rows ?? 24;
   const { stdin, setRawMode, isRawModeSupported } = useStdin();
   const writeTerminal = useTerminalWrite();
+  const writeTerminalOutOfBand = useTerminalOutOfBandWrite();
   const { history } = useUIState();
 
   // Cost tracking — agent sets .current via events.getCostReport, /cost command reads it
@@ -1888,18 +1749,21 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const clientViewItemMemoRef = useRef<ClientViewItemMemo>({ entries: new Map() });
   const pendingClientEchoRef = useRef<PendingClientEcho | undefined>(undefined);
   /** The `Worked for …` line of each Run this REPL followed to its end. */
-  const runSummariesRef = useRef(new Map<string, HistoryItem>());
-  const clientViewHistory = useCallback((view: ClientSessionView): HistoryItem[] => withPendingClientEcho(
-    clientViewToHistoryItems(view.items, { activeRunId: viewRunsActive(view), memo: clientViewItemMemoRef.current,
-      runSummaries: runSummariesRef.current }),
-    view,
-    pendingClientEchoRef.current,
-  ), []);
+  const runSummariesRef = useRef(new Map<string, RunSummaryLine>());
+  const clientViewHistory = useCallback((view: ClientSessionView): HistoryItem[] => {
+    trackRunSummaryAnchors(runSummariesRef.current, view.items);
+    return withPendingClientEcho(
+      clientViewToHistoryItems(view.items, { activeRunId: viewRunsActive(view), memo: clientViewItemMemoRef.current,
+        runSummaries: runSummariesRef.current }),
+      view,
+      pendingClientEchoRef.current,
+    );
+  }, []);
   const noteRunSettled = useCallback((runId: string, outcome: ClientRoundOutcome): void => {
     const text = formatRunSummary(outcome);
     if (!text) return;
-    runSummariesRef.current.set(runId, { id: `${runId}:summary`, type: 'info', text,
-      timestamp: outcome.summary?.endedAt ?? Date.now(), isSessionUiOnly: true });
+    runSummariesRef.current.set(runId, { item: { id: `${runId}:summary`, type: 'info', text,
+      timestamp: outcome.summary?.endedAt ?? Date.now(), isSessionUiOnly: true } });
     const view = clientViewRef.current;
     if (view !== null && view.session.id === context.sessionId) replaceHistoryItems(clientViewHistory(view));
   }, [clientViewHistory, context.sessionId, replaceHistoryItems]);
@@ -2237,6 +2101,15 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const gracefulExitRunnerRef = useRef<Promise<void> | null>(null);
   const [isInputEmpty, setIsInputEmpty] = useState(true); // Track if input is empty for ? shortcut
   const [inputText, setInputText] = useState("");
+  // One Ctrl+C on an idle, empty session asks for a second (FEATURE_333 V05).
+  const [exitArmed, setExitArmed] = useState(false);
+  // One Esc during a run waits briefly for a second, which stops the run.
+  const [escArmed, setEscArmed] = useState(false);
+  useEffect(() => {
+    if (!escArmed) return undefined;
+    const timer = setTimeout(() => setEscArmed(false), DOUBLE_INTERRUPT_ESCAPE_INTERVAL_MS);
+    return () => clearTimeout(timer);
+  }, [escArmed]);
   const [sideFocus, setSideFocus] = useState<import('@kodax-ai/coding/client-contract').ClientSession>();
   const sideFocused = useRef(false);
   const [sideDraftRestore, setSideDraftRestore] = useState(0);
@@ -2312,6 +2185,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const transcriptAllRowsRef = useRef<TranscriptRow[]>([]);
   const transcriptScreenBufferRef = useRef<TranscriptScreenBuffer | null>(null);
   const mouseSelectionRef = useRef<TranscriptMouseSelectionState | null>(null);
+  const [pointerRegions] = useState(createPointerRegionRegistry);
+  const dragPointerRef = useRef<{ row: number; column: number } | null>(null);
+  const edgeAutoScrollTickRef = useRef<(direction: -1 | 1) => void>(() => undefined);
+  const [edgeAutoScroller] = useState(() => createEdgeAutoScroller((direction) => edgeAutoScrollTickRef.current(direction)));
+  useEffect(() => () => edgeAutoScroller.stop(), [edgeAutoScroller]);
   const transcriptMultiClickRef = useRef<TranscriptMultiClickTrackerState>({
     time: 0,
     row: -1,
@@ -2552,7 +2430,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   // a high-priority React update, perpetually starving the deferred work.
   // User-visible symptom: during agent run, transcript items (user query,
   // thinking blocks, assistant text, tool calls) stay invisible while
-  // spinner + status bar + TodoListSurface render normally; all items
+  // spinner + status bar render normally; all items
   // "pop in" at task end when setIsLoading(false) forces a re-render.
   //
   // The other two FEATURE_060 Tier 2 optimizations remain intact:
@@ -3538,6 +3416,34 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const interactionCardRef = useRef(interactionCard);
   interactionCardRef.current = interactionCard;
   const interactionCardResolveRef = useRef<((outcome: InteractionCardOutcome) => void) | null>(null);
+  // Applies a key's or a click's result to the open card; true when it was used.
+  const applyInteractionCardReduction = useCallback((reduction: InteractionCardReduction): boolean => {
+    const active = interactionCardRef.current;
+    if (!active) return false;
+    if (reduction.outcome) {
+      const settleConfirm = active.onConfirmSettle;
+      setInteractionCard(null);
+      if (reduction.outcome.kind === "confirm") {
+        settleConfirm?.(reduction.outcome.result);
+      }
+      interactionCardResolveRef.current?.(reduction.outcome);
+      interactionCardResolveRef.current = null;
+      return true;
+    }
+    if (!reduction.consumed) return false;
+    // Several keys can arrive in one input chunk before React re-renders;
+    // the next one must reduce from this key's result, not the rendered state.
+    interactionCardRef.current = { ...active, state: reduction.state };
+    setInteractionCard((prev) => (prev ? { ...prev, state: reduction.state } : prev));
+    return true;
+  }, []);
+
+  const pickInteractionCardOption = useCallback((optionIndex: number) => {
+    const active = interactionCardRef.current;
+    if (!active) return;
+    applyInteractionCardReduction(reduceInteractionCardPick(active.model, active.state, optionIndex));
+  }, [applyInteractionCardReduction]);
+
   const confirmationDialogQueueRef = useRef(createConfirmationDialogQueue());
   // The card has one slot. Requests that arrive together (several pending Host
   // interactions, a question during a permission) wait their turn instead of
@@ -3546,6 +3452,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   // Free-text / secret input card state (askUserInput, API key prompts, etc.).
   const [uiRequest, setUiRequest] = useState<DialogSurfaceInputState | null>(null);
   const [diffViewerDocument, setDiffViewerDocument] = useState<DiffViewerDocument | null>(null);
+  // The file the diff opens at: a click on a file name opens that file.
+  const [diffViewerStartFile, setDiffViewerStartFile] = useState(0);
   const [changelogSection, setChangelogSection] = useState<ChangelogSection | null>(null);
   const [taskAgents, setTaskAgents] = useState<readonly ClientTaskAgent[]>([]);
   const [panelSelection, setPanelSelection] = useState<TaskPanelSelection>({ index: 0 });
@@ -3567,7 +3475,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const [sessionListAllProjects, setSessionListAllProjects] = useState(false);
   const [sessionListSelectedIndex, setSessionListSelectedIndex] = useState(0);
   const [sessionListReplyMode, setSessionListReplyMode] = useState(false);
-  const [sessionListReplyDraft, setSessionListReplyDraft] = useState("");
+  const [sessionListReplyField, setSessionListReplyField] = useState<LineField>(EMPTY_LINE_FIELD);
   const [sessionListFeedback, setSessionListFeedback] = useState<string | undefined>(undefined);
   const [dismissedSuggestionRunId, setDismissedSuggestionRunId] = useState<string | null>(null);
   useEffect(() => {
@@ -3579,7 +3487,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     setActorViewer(null);
     setSessionListOpen(false);
     setSessionListReplyMode(false);
-    setSessionListReplyDraft("");
+    setSessionListReplyField(EMPTY_LINE_FIELD);
     setSessionListFeedback(undefined);
   }, [context.sessionId]);
   const [welcomeMenuIndex, setWelcomeMenuIndex] = useState<number | null>(null);
@@ -3595,17 +3503,15 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const isSessionListOpen = sessionListOpen;
   const isSideChatOpen = Boolean(sideFocus && options.clientPlane);
   const isPanelOverlayOpen = isTaskOverlayOpen || isShellOutputOpen || isActorViewerOpen || isSessionListOpen || isSideChatOpen;
-  const diffViewerOpenRef = useRef(false);
-  diffViewerOpenRef.current = isDiffViewerOpen || isChangelogOpen || isPanelOverlayOpen;
   const uiResolveRef = useRef<((value: string | undefined) => void) | null>(null);
   // Fix: keep a synchronously-updated ref so the useKeypress handler always
   // reads the latest uiRequest (the registered handler captures a stale closure).
   const uiRequestRef = useRef(uiRequest);
   uiRequestRef.current = uiRequest;
-  const [historySearchQuery, setHistorySearchQuery] = useState("");
+  const [historySearchField, setHistorySearchField] = useState<LineField>(EMPTY_LINE_FIELD);
+  const historySearchQuery = historySearchField.text;
   const [historySearchSelectedIndex, setHistorySearchSelectedIndex] = useState(0);
   const lastHistorySearchQueryRef = useRef("");
-  const lastAutoCopiedTranscriptItemIdRef = useRef<string | undefined>(undefined);
 
   // Issue 070: calculate context token usage for the status bar.
   const contextUsage = useMemo(() => {
@@ -3658,6 +3564,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   );
   const fullscreenShellMode = surfaceInteractionPolicy.shellMode;
   const useAlternateScreenShell = surfaceInteractionPolicy.usesAlternateScreenShell;
+  // Inline, a popup opens in the alt-screen like Ctrl+O; drawn on the main screen it would land in the scrollback.
+  const inlinePopupOpen = fullscreenPolicy.enabled
+    && fullscreenShellMode === "main-screen"
+    && (isTaskOverlayOpen || isShellOutputOpen || isActorViewerOpen || isSessionListOpen
+      || isDiffViewerOpen || isChangelogOpen || showHelp);
   const useRendererViewportShell = surfaceInteractionPolicy.usesRendererViewportShell;
   const useRendererOwnedMouseTracking = surfaceInteractionPolicy.usesRendererMouseTracking;
   const useManagedMouseClicks = surfaceInteractionPolicy.usesManagedMouseClicks;
@@ -4030,6 +3941,17 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const currentSurfaceStreamingState = isTranscriptMode
     ? transcriptStreamingState
     : effectivePromptStreamingState;
+  // One-frame flashes: a tool call finished, the running answer took a queued message, a key armed.
+  const flashSourceRef = useRef({ items: effectivePromptDisplayItems, running: effectivePromptIsLoading });
+  const [flashSignal, setFlashSignal] = useState<ReadonlySet<string>>();
+  useEffect(() => {
+    const previous = flashSourceRef.current;
+    flashSourceRef.current = { items: effectivePromptDisplayItems, running: effectivePromptIsLoading };
+    const ids = findFlashItemIds(previous.items, effectivePromptDisplayItems, previous.running);
+    if (ids.length > 0) setFlashSignal(new Set(ids));
+  }, [effectivePromptDisplayItems, effectivePromptIsLoading]);
+  const flashItemIds = useOneFrameFlash(flashSignal);
+  const armedFlash = useOneFrameFlash(exitArmed ? "exit" : escArmed ? "esc" : undefined);
   const workflowLiveTick = useSharedSpinnerTick(workflowLiveStatus?.status === "running");
   const workflowLiveViewModel = useMemo(
     () => buildWorkflowLiveViewModel(workflowLiveStatus, Date.now()),
@@ -4045,7 +3967,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     }),
     [todoItems],
   );
-  const childActivityMaxRows = terminalRows <= 20 ? 1 : MAX_CHILD_ACTIVITY_ROWS;
+  const childActivityMaxRows = terminalRows <= 20 ? 1 : CHILD_ACTIVITY_VISIBLE_ROWS;
   // Re-render on the shared spinner cadence while children are active so each
   // row's elapsed advances (same pattern as the workflow-live surface).
   const childActivityTick = useSharedSpinnerTick(childActivityRecords.length > 0);
@@ -4078,24 +4000,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     || process.cwd();
   // Transcript paths show relative to the directory the banner names.
   setTranscriptPathRoot(workingDir);
-  const bannerProps = useMemo<BannerProps>(() => ({
-    config: displayedConfig,
-    sessionId: context.sessionId,
-    workingDir,
-    terminalWidth,
-    // Live banners (non-Static) get the per-model resolved value so
-    // `/model` swaps update the displayed context window. The Static
-    // top banner captures whatever was current at first render and
-    // stays at that snapshot by Ink design — that is acceptable as a
-    // session-start record.
-    compactionInfo: effectiveCompactionInfo ?? undefined,
-  }), [
-    effectiveCompactionInfo,
-    context.sessionId,
-    displayedConfig,
-    workingDir,
-    terminalWidth,
-  ]);
   // TUI v2: fullscreen opens on the centered WelcomeScreen (no banner in transcript);
   // inline mode (KODAX_FULLSCREEN=0) commits the compact TUI v2 logo + action line once into scrollback.
   const inlineWelcomeMode = clientView?.settings?.permissionMode;
@@ -4125,7 +4029,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const inlineLedgerActive = isInlineLedgerActive({
     enabled: INLINE_LEDGER_ENABLED,
     useRendererViewportShell,
-    isTranscriptMode,
+    // A popup leaves the main screen like Ctrl+O does, so the ledger rebuilds the history on return.
+    isTranscriptMode: isTranscriptMode || inlinePopupOpen,
     hasCommitHandle:
       typeof getRendererInstance(stdout)?.commitInlineScrollback === "function",
   });
@@ -4455,14 +4360,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       .filter((id) => id !== TRANSCRIPT_HIDDEN_DIVIDER_ID),
     [currentSurfaceItems],
   );
-  const isTranscriptFocused = focusRegion === "transcript" && !isTranscriptMode && !hasInteractionSurface && !isHistorySearchActive && !isDiffViewerOpen && !isChangelogOpen && !isPanelOverlayOpen;
-  const isPanelFocused = focusRegion === "panel" && showTaskPanel && !isTranscriptMode && !hasInteractionSurface && !isHistorySearchActive && !isDiffViewerOpen && !isChangelogOpen && !isPanelOverlayOpen;
-  const composerFocused = focusRegion === "composer" && welcomeMenuIndex === null && !hasInteractionSurface && !isHistorySearchActive && !isTranscriptMode && !isDiffViewerOpen && !isChangelogOpen && !isPanelOverlayOpen;
+  const isTranscriptFocused = focusRegion === "transcript" && !isTranscriptMode && !hasInteractionSurface && !isHistorySearchActive && !isDiffViewerOpen && !isChangelogOpen && !showHelp && !isPanelOverlayOpen;
+  const isPanelFocused = focusRegion === "panel" && showTaskPanel && !isTranscriptMode && !hasInteractionSurface && !isHistorySearchActive && !isDiffViewerOpen && !isChangelogOpen && !showHelp && !isPanelOverlayOpen;
+  const composerFocused = focusRegion === "composer" && welcomeMenuIndex === null && !hasInteractionSurface && !isHistorySearchActive && !isTranscriptMode && !isDiffViewerOpen && !isChangelogOpen && !showHelp && !isPanelOverlayOpen;
   const transcriptSelectionCapabilities = useMemo(
     () => ({
       ...transcriptDisplayState,
       supportsSelection: isTranscriptFocused || (transcriptDisplayState.supportsSelection && transcriptOwnsViewport),
-      supportsCopyOnSelect: transcriptDisplayState.supportsCopyOnSelect && transcriptOwnsViewport,
     }),
     [isTranscriptFocused, transcriptDisplayState, transcriptOwnsViewport],
   );
@@ -4497,12 +4401,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     ],
   );
   const supportsTranscriptSelection = transcriptSelectionRuntime.selectionEnabled;
-  const supportsTranscriptCopyOnSelect = transcriptSelectionRuntime.copyCapabilities.copyOnSelect;
   const selectedTranscriptItemIndex = transcriptSelectionRuntime.selectedItemIndex;
-  const selectedTranscriptItemSummary = useMemo(
-    () => buildTranscriptSelectionSummary(selectedTranscriptItem),
-    [selectedTranscriptItem],
-  );
   const transcriptSearchIndex = useMemo(
     () => createTranscriptSearchIndex(
       rawTranscriptDisplayItems.filter((item) => !isTranscriptHiddenDivider(item)),
@@ -4519,27 +4418,17 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       historySearchQuery,
       matches: historySearchMatches,
       selectedIndex: historySearchSelectedIndex,
-      anchorItemId: transcriptDisplayState.searchAnchorItemId,
-      useOverlaySurface:
-        transcriptDisplayState.supportsOverlaySurface
-        && transcriptDisplayState.supportsSearchViewport
-        && transcriptOwnsViewport,
     }),
     [
       historySearchMatches,
       historySearchQuery,
       historySearchSelectedIndex,
       isHistorySearchActive,
-      transcriptDisplayState.searchAnchorItemId,
-      transcriptDisplayState.supportsOverlaySurface,
-      transcriptDisplayState.supportsSearchViewport,
-      transcriptOwnsViewport,
     ],
   );
   const clampedHistorySearchSelectedIndex = transcriptSearchChrome.clampedSelectedIndex;
   const historySearchStatusText = transcriptSearchChrome.statusText;
   const effectiveHistorySearchDetailText = transcriptSearchChrome.detailText;
-  const effectiveTranscriptSearchState = transcriptSearchChrome.searchState;
   const isSelectedTranscriptItemExpanded = transcriptSelectionRuntime.detailState === "expanded";
   const canActOnSelectedTurn =
     !isLoading && Boolean(selectedTranscriptItem) && Boolean(options.sessionCommands?.resolveTurn);
@@ -4611,6 +4500,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     clearWorkStripTimers();
   }, [clearWorkStripTimers]);
 
+  // Browsing freezes the body, so the rows added since come from the live items.
+  const browseNewRows = useMemo(() => (promptBrowse.display
+    ? countNewTranscriptRows(promptBrowse.display.detachedItems, promptDisplayItems, mainPaneWidth) : 0),
+  [promptBrowse.display, promptDisplayItems, mainPaneWidth]);
   const transcriptChrome = useMemo(
     () => ({ ...buildTranscriptChromeModel({
       state: transcriptDisplayState,
@@ -4621,9 +4514,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       historySearchQuery,
     }), ...(promptBrowse.display ? {
       browseHintText: promptBrowse.display.hint,
-      jumpToLatest: { visible: true, label: 'Back to live', hint: 'End', tone: 'accent' as const },
+      jumpToLatest: { visible: true, label: backToLiveLabel(browseNewRows), hint: 'Ctrl+End', tone: 'accent' as const },
     } : {}) }),
     [
+      browseNewRows,
       historySearchQuery,
       isAwaitingUserInteraction,
       isHistorySearchActive,
@@ -4777,67 +4671,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const compactionNoteText = useMemo(() => buildCompactionNote(shellStatus), [shellStatus]);
   const composerLabel = useMemo(() => buildComposerLabel(shellStatus), [shellStatus]);
   const runMeterText = useMemo(() => buildRunMeter(shellStatus), [shellStatus]);
-  const hintInteractionMode: HintInteractionMode | undefined = interactionCard
-    ? interactionCard.state.editingCustom
-      ? "editing"
-      : interactionCard.model.mode === "confirm"
-        ? "confirm"
-        : interactionCard.model.showSubmitTab
-          ? (interactionCard.state.activeTab === interactionCard.model.questions.length ? "submit" : "question_multi")
-          : "question"
-    : uiRequest
-      ? "input"
-      : undefined;
   const selectedPanelRow: TaskPanelRow | undefined = taskPanelModel.rows[panelSelectedIndex];
   const panelSelectedOpenable = selectedPanelRow?.kind === "shell" || selectedPanelRow?.kind === "agent";
   const panelSelectedStoppable = (selectedPanelRow?.kind === "shell" && selectedPanelRow.status === "running")
     || (selectedPanelRow?.kind === "agent" && selectedPanelRow.state === "running");
-  const hintKeys = useMemo(
-    () => buildHintKeys({
-      running: isLoading,
-      binding: resolveShortcutBindingLabel,
-      interaction: hintInteractionMode,
-      focusRegion: isTranscriptFocused ? "transcript" : isPanelFocused ? "panel" : focusRegion,
-      steerKey,
-      canFocusTranscript: transcriptOwnsViewport && rendererMode === "owned" && (selectableTranscriptItemIds.length > 0 || showTaskPanel),
-      selectedExpandable: canToggleSelectedTranscriptDetail,
-      selectedExpanded: isSelectedTranscriptItemExpanded,
-      selectedHasDiff,
-      selectedCanFork: canActOnSelectedTurn,
-      selectedCanRewind: canActOnSelectedTurn,
-      panelSelectedOpenable,
-      panelSelectedStoppable,
-    }),
-    [
-      transcriptOwnsViewport,
-      rendererMode,
-      isLoading,
-      hintInteractionMode,
-      isTranscriptFocused,
-      isPanelFocused,
-      focusRegion,
-      steerKey,
-      selectableTranscriptItemIds.length,
-      showTaskPanel,
-      canToggleSelectedTranscriptDetail,
-      isSelectedTranscriptItemExpanded,
-      selectedHasDiff,
-      selectedTranscriptItem,
-      panelSelectedOpenable,
-      panelSelectedStoppable,
-    ],
-  );
-  const helpSections = useMemo(
-    () => buildHelpMenuSections({
-      provider: currentConfig.provider,
-      model: currentConfig.model,
-      sessionId: context.sessionId,
-    }),
-    [currentConfig.provider, currentConfig.model, context.sessionId],
-  );
   // The welcome screen stays bare; the chrome appears with the first turn or an active card.
   const shellChromeVisible = effectivePromptDisplayItems.length > 0 || isLoading || hasInteractionSurface;
-  const isWelcomeScreen = fullscreenPolicy.enabled && useRendererViewportShell && !shellChromeVisible && !isTranscriptMode && !isHistorySearchActive && !showHelp && !isDiffViewerOpen && !isChangelogOpen && !isPanelOverlayOpen;
+  const isWelcomeScreen = fullscreenPolicy.enabled && useRendererViewportShell && !shellChromeVisible && !isTranscriptMode && !isHistorySearchActive && !isDiffViewerOpen && !isChangelogOpen && !showHelp && !isPanelOverlayOpen;
 
   // Terminal title, OSC 7501 status, and out-of-focus desktop notifications (FEATURE_324 U15).
   const latestClientRun = clientView?.runs.at(-1);
@@ -4872,8 +4712,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
   useEffect(() => {
     const isTTY = Boolean(stdout?.isTTY);
+    // Title, OSC 7501 and notifications change no cell: writing them out of band
+    // keeps the painted frame, so an animated title is not a screen repaint per
+    // tick (FEATURE_333 V01).
     const write = (sequence: string) => {
-      writeTerminal(sequence);
+      writeTerminalOutOfBand(sequence);
     };
     const titleController = createTerminalTitleController({ write, isTTY });
     const notificationController = createTerminalNotificationController({
@@ -4889,7 +4732,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       notificationControllerRef.current = null;
       titleControllerRef.current = null;
     };
-  }, [stdout, writeTerminal]);
+  }, [stdout, writeTerminalOutOfBand]);
 
   useEffect(() => {
     titleControllerRef.current?.setOsc7501Supported(terminalSignals.osc7501Supported);
@@ -4936,9 +4779,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   }, [titleStatus, titleWaitingKind, titleSessionLabel, projectDisplayName]);
   // Only the renderer viewport shell has a top slot; elsewhere the count joins the key line.
   const showTopBar = useRendererViewportShell && fullscreenPolicy.enabled && shellChromeVisible;
-  const shellStatusRows = isTranscriptMode
-    ? 0
-    : (shellChromeVisible ? 1 : 0) + (compactionNoteText ? 1 : 0);
+  // The detail view keeps the hint line for its own keys.
+  const shellStatusRows = isTranscriptMode ? 1 : 1 + (compactionNoteText ? 1 : 0);
 
   const promptWaitingReason = interactionCard
     ? interactionCard.model.mode === "confirm"
@@ -5093,54 +4935,18 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     transcriptDisplayState.supportsOverlaySurface
     && transcriptDisplayState.supportsSearchViewport
     && transcriptOwnsViewport;
-  const transcriptSelectionState = useMemo(
-    () => buildTranscriptSelectionViewModel({
-      runtime: transcriptSelectionRuntime,
-      itemSummary: selectedTranscriptItemSummary,
-    }),
-    [
-      selectedTranscriptItemSummary,
-      transcriptSelectionRuntime,
-    ],
-  );
-  const transcriptFooterViewModel = useMemo(
-    () =>
-      buildTranscriptFooterViewModel({
-        textSelection: activeTextSelection,
-        selectionState: transcriptSelectionState,
-        isHistorySearchActive,
-        historySearchDetailText: effectiveHistorySearchDetailText,
-        historySearchHasMatches: Boolean(historySearchStatusText) && historySearchMatches.length > 0,
-        showAllActive: showAllInTranscript,
-      }),
-    [
-      activeTextSelection,
-      effectiveHistorySearchDetailText,
-      historySearchMatches.length,
-      historySearchStatusText,
-      isHistorySearchActive,
-      showAllInTranscript,
-      transcriptSelectionState,
-    ],
-  );
-  const transcriptFooterSecondaryText = transcriptFooterViewModel.secondaryText;
-  const transcriptFooterBudgetNotices = transcriptFooterViewModel.budgetNotices;
+  // The detail view's search line stands in for the input box: the query, then the chosen match.
+  const transcriptComposerRows = isHistorySearchActive ? (effectiveHistorySearchDetailText ? 2 : 1) : 0;
   const budgetedTerminalRows = terminalRows;
   const footerBudgetInputText = isTranscriptMode ? "" : inputText;
   const footerBudgetPendingInputSummary = isTranscriptMode ? undefined : pendingInputSummary;
   const footerBudgetWorkStripText = displayWorkStripText;
-  const footerBudgetShowHelp = isTranscriptMode ? false : showHelp;
   const workflowFooterRows = workflowLiveViewModel.shouldRender
     ? measureWorkflowRunSurfaceRows(workflowLiveViewModel)
     : 0;
   const showInlineTaskSummary = !showTopBar && !showTaskPanel && taskPanelModel.hasItems;
-  const todoFooterRows = showTaskPanel
-    ? 0
-    : isLoading && todoPlanViewModel.shouldRender
-      ? todoPlanViewModel.rows.length
-      : showInlineTaskSummary
-        ? 1
-        : 0;
+  // Todos show as the panel or as one summary row, running or not.
+  const todoFooterRows = showInlineTaskSummary ? 1 : 0;
   const childActivityFooterRows = shouldRenderChildActivitySurface
     ? measureChildActivitySurfaceRows(childActivityViewModel)
     : 0;
@@ -5163,29 +4969,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       activityOutputLines: activityOutput.length,
       workflowSurfaceRows: isTranscriptMode ? 0 : workflowFooterRows,
       childActivitySurfaceRows: isTranscriptMode ? 0 : childActivityFooterRows,
-      // FEATURE_114 v0.7.36 Slice 4 (UX bugfix v0.7.38) — TodoListSurface
-      // is rendered between activityBar and composer in PromptFooter.
-      // Each viewModel row is a single Ink Box (1 line). Without this
-      // budget reservation the composer + status-bar fall off-screen
-      // as soon as the plan list shows.
-      //
-      // v0.7.38 hotfix (2026-05-11) — `isLoading` gate must mirror the
-      // mount gate at the todoSurface= prop site (see line ~7590); the
-      // mount conditional uses `(isLoading && shouldRender)`, so the
-      // budget reservation has to follow suit or the layout reserves
-      // empty rows when the run terminates.
       todoSurfaceRows: isTranscriptMode
         ? 0
         : todoFooterRows,
       pendingInputSummary: footerBudgetPendingInputSummary,
       stashNoticeSummary: stashNoticeText,
       notificationSummary: footerNotificationSummary,
-      statusNoticeSummary: isTranscriptMode ? transcriptFooterBudgetNotices.join(" | ") : undefined,
+      composerRows: isTranscriptMode ? transcriptComposerRows : undefined,
       workStripText: footerBudgetWorkStripText,
       suggestionsReserved: suggestionsReservedForLayout,
       suggestionsMode: "inline",
-      showHelp: footerBudgetShowHelp,
-      helpSections,
       statusRows: shellStatusRows,
       interactionCardRows: isTranscriptMode
         ? 0
@@ -5195,9 +4988,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             ? (6 + (uiRequest.defaultValue !== undefined && !uiRequest.secret ? 1 : 0) + (uiRequest.error ? 2 : 0))
             : 0,
       dialogMode: "inline",
-      reviewHint: fullscreenPolicy.enabled && transcriptOwnsViewport
-        ? undefined
-        : transcriptChrome.browseHintText,
     }),
     [
       budgetedTerminalRows,
@@ -5214,17 +5004,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       footerBudgetPendingInputSummary,
       stashNoticeText,
       footerNotificationSummary,
-      transcriptFooterBudgetNotices,
+      transcriptComposerRows,
       footerBudgetWorkStripText,
       suggestionsReservedForLayout,
       useOverlaySurface,
-      footerBudgetShowHelp,
-      helpSections,
       shellStatusRows,
       interactionCard,
-      fullscreenPolicy.enabled,
-      transcriptChrome.browseHintText,
-      transcriptOwnsViewport,
       uiRequest,
     ]
   );
@@ -5276,7 +5061,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       forceRebuild: inlineLedgerOwnsScrollbackRef.current,
       prior: inlineLedgerStateRef.current,
       finalizedSections: inlineLedgerBounded.committedSections,
-      // Under inline mixed policy (KODAX_FULLSCREEN=0) the separate <Banner> is NOT
+      // Under inline mixed policy (KODAX_FULLSCREEN=0) no live banner is
       // rendered and the ledger gate clears the banner from the live model — so the LEDGER
       // must commit it. planInlineScrollback folds it in as the first scrollback section;
       // the committed source above excludes the banner, so it is committed exactly once.
@@ -5294,7 +5079,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       const deltaRows = step.sections.flatMap((section) => section.rows);
       const text = renderFinalizedSectionsToScrollbackText(
         deltaRows.length > 0 ? [{ key: "il-delta", rows: deltaRows }] : [],
-        { width: terminalWidth, theme: getTheme("dark") },
+        { width: terminalWidth, theme: getTheme() },
       );
       hadContent = text.length > 0;
       if (step.mode === "append" && !text) {
@@ -5329,7 +5114,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         reserveSpace={suggestionsReservedForLayout}
         width={mainPaneWidth}
         hidden={isTranscriptMode}
-        mode="inline"
       />
     ),
     [
@@ -5386,6 +5170,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     }
     if (promptBrowse.loading()) return;
     const maxOffset = Math.max(0, effectiveTranscriptScrollHeight - viewportBudget.messageRows);
+    // Content shorter than the viewport has nothing above it to reach, so a wheel
+    // tick leaves the view alone. Browsing here would freeze the body and hide the
+    // streaming reply and its summary row until End (FEATURE_333 V02).
+    if (maxOffset <= 0) return;
     const offset = Math.max(0, Math.min(maxOffset, historyScrollOffset + delta));
     if (delta > 0 || atNewerBoundary) {
       const rows = activeTranscriptRenderModel?.rows ?? transcriptAllRowsRef.current;
@@ -5411,10 +5199,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       window,
       stickyHeader: transcriptChrome.stickyHeader,
       width: mainPaneWidth,
-      topChromeRows: 0,
+      // The top bar sits above the transcript; without it every hit lands a row low.
+      topChromeRows: showTopBar ? 1 : 0,
     })
   ), [
     mainPaneWidth,
+    showTopBar,
     transcriptChrome.stickyHeader,
   ]);
   const rebuildTranscriptScreenBuffer = useCallback((
@@ -5468,9 +5258,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   }, [rebuildTranscriptScreenBuffer]);
   const clearTranscriptMouseSelection = useCallback(() => {
     mouseSelectionRef.current = null;
+    edgeAutoScroller.stop();
     setPromptTextSelection(undefined);
     setTranscriptModeTextSelection(undefined);
-  }, []);
+  }, [edgeAutoScroller]);
 
   const clearTranscriptSelectionFocus = useCallback(() => {
     clearTranscriptMouseSelection();
@@ -5686,8 +5477,18 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const openSelectedEditedDiff = useCallback(() => {
     const doc = buildDiffViewerDocument(selectedEditedTools);
     if (!doc) return;
+    setDiffViewerStartFile(0);
     setDiffViewerDocument(doc);
   }, [selectedEditedTools]);
+  // A click on a file name in an Edited row: select the row, open the diff at that file.
+  const openEditedDiffAt = useCallback((itemId: string, fileUrl: string): boolean => {
+    const doc = buildDiffViewerDocument(extractEditedDigestTools(currentSurfaceItems, itemId));
+    const fileIndex = doc ? doc.files.findIndex((file) => file.url === fileUrl) : -1;
+    if (!doc || fileIndex < 0) return false;
+    setDiffViewerStartFile(fileIndex);
+    setDiffViewerDocument(doc);
+    return true;
+  }, [currentSurfaceItems]);
 
   const toggleSelectedTranscriptDetail = useCallback(async () => {
     if (!canToggleSelectedTranscriptDetail || !selectedTranscriptItemId) return;
@@ -5798,7 +5599,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     anchorPoint: TranscriptScreenPoint,
     focusPoint: TranscriptScreenPoint,
     options?: {
-      selectFullRowOnCollapsed?: boolean;
       updateSelectedItem?: boolean;
     },
   ) => {
@@ -5809,7 +5609,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       focusPoint,
       {
         animateSpinners: transcriptAnimateSpinners,
-        selectFullRowOnCollapsed: options?.selectFullRowOnCollapsed,
       },
     );
     if (isTranscriptMode) {
@@ -5826,6 +5625,35 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     }
     return nextSelection;
   }, [isTranscriptMode, resolveTranscriptSelectionRows, transcriptAnimateSpinners]);
+  /** Extends the selection being dragged to `point`, by word or line when the drag started that way. */
+  const extendTranscriptMouseSelectionTo = useCallback((point: TranscriptScreenPoint): boolean => {
+    const currentSelection = mouseSelectionRef.current;
+    if (!currentSelection) {
+      return false;
+    }
+    if (currentSelection.mode !== "char" && currentSelection.anchorSpan) {
+      const targetSpan = resolveTranscriptSelectionSpanAt(
+        resolveTranscriptSelectionRows(),
+        point,
+        currentSelection.mode,
+      );
+      if (!targetSpan) {
+        return false;
+      }
+      const nextRange = extendTranscriptSelectionSpan(currentSelection.anchorSpan, targetSpan);
+      mouseSelectionRef.current = {
+        ...currentSelection,
+        anchor: nextRange.anchor,
+        focus: nextRange.focus,
+        didDrag: true,
+      };
+      updateTranscriptMouseSelection(nextRange.anchor, nextRange.focus, { updateSelectedItem: false });
+      return true;
+    }
+    mouseSelectionRef.current = { ...currentSelection, focus: point, didDrag: true };
+    updateTranscriptMouseSelection(currentSelection.anchor, point, { updateSelectedItem: false });
+    return true;
+  }, [resolveTranscriptSelectionRows, updateTranscriptMouseSelection]);
   const finalizeTranscriptMouseSelection = useCallback((
     selectionState: TranscriptMouseSelectionState | null,
     options?: {
@@ -5856,6 +5684,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           setFocusRegion("transcript");
           setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, clickedRow.itemId));
           const clickedItem = currentSurfaceItems.find((item) => item.id === clickedRow.itemId);
+          const clickedLink = spanLinkAt(clickedRow.spans, nextSelectionState.focus.column);
+          if (clickedLink && openEditedDiffAt(clickedRow.itemId, clickedLink)) return undefined;
           if (clickedItem && (clickedItem.type === "tool_group" || clickedItem.type === "thinking")) {
             setExpandedTranscriptItemIds((prev) => {
               const next = new Set(prev);
@@ -5873,7 +5703,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       nextSelectionState.anchor,
       nextSelectionState.focus,
       {
-        selectFullRowOnCollapsed: false,
         updateSelectedItem: false,
       },
     );
@@ -5893,6 +5722,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     currentSurfaceItems,
     hasInteractionSurface,
     isTranscriptMode,
+    openEditedDiffAt,
     resolveTranscriptSelectionRows,
     selectableTranscriptItemIds,
     updateTranscriptMouseSelection,
@@ -5922,7 +5752,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       anchorItemId,
       initialMatchIndex: 0,
     }));
-    setHistorySearchQuery("");
+    setHistorySearchField(EMPTY_LINE_FIELD);
     setHistorySearchSelectedIndex(0);
     void loadCompleteTranscriptSnapshot();
   }, [
@@ -5943,7 +5773,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
   const closeHistorySearchSurface = useCallback(() => {
     setTranscriptDisplayState((prev) => closeTranscriptSearch(prev));
-    setHistorySearchQuery("");
+    setHistorySearchField(EMPTY_LINE_FIELD);
     setHistorySearchSelectedIndex(0);
     clearTranscriptMouseSelection();
   }, [clearTranscriptMouseSelection]);
@@ -5959,9 +5789,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       <DialogSurface
         card={interactionCard ? { model: interactionCard.model, state: interactionCard.state } : null}
         input={uiRequest}
+        onPickOption={pickInteractionCardOption}
       />
     ),
-    [interactionCard, uiRequest],
+    [interactionCard, uiRequest, pickInteractionCardOption],
   );
   const { cycle: cycleHostEffort, cancel: cancelEffortShortcut, notice: effortShortcutNotice } = useEffortShortcut(
     selectNextHostEffort, publishCommandFeedback, context.sessionId,
@@ -5995,7 +5826,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     setTranscriptDisplayState((prev) => jumpTranscriptToLatest(exitTranscriptMode(prev)));
     setShowAllInTranscript(false);
     scrollTranscriptToBottom();
-    setHistorySearchQuery("");
+    setHistorySearchField(EMPTY_LINE_FIELD);
     setHistorySearchSelectedIndex(0);
     clearTranscriptMouseSelection();
   }, [clearTranscriptMouseSelection, scrollTranscriptToBottom]);
@@ -6017,7 +5848,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
     setShowAllInTranscript(false);
     setTranscriptDisplayState((prev) => enterTranscriptMode(prev));
-    setHistorySearchQuery("");
+    setHistorySearchField(EMPTY_LINE_FIELD);
     setHistorySearchSelectedIndex(0);
     clearTranscriptMouseSelection();
   }, [clearTranscriptMouseSelection, exitTranscriptModeSurface, isTranscriptMode]);
@@ -6031,62 +5862,21 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   }, [supportsTranscriptSelection, transcriptDisplayState.selectedItemId]);
 
   useEffect(() => {
-    if (!isTranscriptMode || !canCopySelectedTranscriptItem || !supportsTranscriptCopyOnSelect) {
-      lastAutoCopiedTranscriptItemIdRef.current = undefined;
-      return;
-    }
-
-    if (transcriptModeTextSelection) {
-      return;
-    }
-
-    if (!selectedTranscriptItemId || !selectedTranscriptItem) {
-      return;
-    }
-
-    if (!lastAutoCopiedTranscriptItemIdRef.current) {
-      lastAutoCopiedTranscriptItemIdRef.current = selectedTranscriptItemId;
-      return;
-    }
-
-    if (lastAutoCopiedTranscriptItemIdRef.current === selectedTranscriptItemId) {
-      return;
-    }
-
-    lastAutoCopiedTranscriptItemIdRef.current = selectedTranscriptItemId;
-    const copyText = buildTranscriptCopyText(selectedTranscriptItem);
-    if (!copyText) {
-      return;
-    }
-
-    void copyTextToClipboard(copyText, { terminalWrite: writeTerminal }).catch(() => {
-      // Ignore clipboard failures for passive copy-on-select.
-    });
-  }, [
-    isTranscriptMode,
-    selectedTranscriptItem,
-    selectedTranscriptItemId,
-    canCopySelectedTranscriptItem,
-    supportsTranscriptCopyOnSelect,
-    transcriptModeTextSelection,
-    writeTerminal,
-  ]);
-
-  useEffect(() => {
     if (stdout?.isTTY !== true) {
       return;
     }
 
     const rendererInstance = getRendererInstance(stdout);
     rendererInstance?.setShellMode?.(
-      fullscreenShellMode,
+      inlinePopupOpen ? "virtual" : fullscreenShellMode,
       useRendererOwnedMouseTracking,
     );
-    if (!useAlternateScreenShell) {
+    if (!useAlternateScreenShell && !inlinePopupOpen) {
       rendererInstance?.setAltScreenActive?.(false);
     }
   }, [
     fullscreenShellMode,
+    inlinePopupOpen,
     stdout,
     useAlternateScreenShell,
     useRendererOwnedMouseTracking,
@@ -6441,128 +6231,166 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     };
   }, [stopActiveWorkflowRuns, workflowLiveViewModel.shouldRender]);
 
-  // Global interrupt handler using the Gemini CLI style isActive pattern.
-  // Foreground streaming and background workflow runs both own interrupt keys.
-  // Reference: Gemini CLI useGeminiStream.ts useKeypress usage.
-  useKeypress(
-    KeypressHandlerPriority.Critical,
-    (key) => {
-      if (sideFocused.current || diffViewerOpenRef.current) return false;
-      const isEscapeKey = key.name === "escape";
-      const now = Date.now();
-      const canEscapeInterrupt = isEscapeKey
-        && !isTranscriptMode
-        && !isAwaitingUserInteraction
-        && isInputEmpty
-        && displayPendingInputs.length === 0
-        && (isLoading || workflowLiveViewModel.shouldRender);
-      const isDoubleEscape = canEscapeInterrupt && (
-        key.meta === true ||
-        now - lastInterruptEscapeAtRef.current < DOUBLE_INTERRUPT_ESCAPE_INTERVAL_MS
-      );
-
-      lastInterruptEscapeAtRef.current = canEscapeInterrupt ? now : 0;
-
-      if (shouldStopWorkflowFromInterruptKey({
-        keyName: key.name,
-        ctrl: Boolean(key.ctrl),
-        isTranscriptMode,
-        isAwaitingUserInteraction,
-        isInputEmpty,
-        isDoubleEscape,
-        pendingInputCount: displayPendingInputs.length,
-        hasTranscriptTextSelection: Boolean(transcriptModeTextSelection),
-        hasActiveWorkflow: workflowLiveViewModel.shouldRender,
-      })) {
-        return stopActiveWorkflowRuns(
-          key.ctrl ? "stopped by Ctrl+C" : "stopped by Escape",
-        );
-      }
-
-      if (!isLoading) {
-        return false;
-      }
-
-      const interruptAction = resolveStreamingInterruptAction({
-        keyName: key.name,
-        ctrl: Boolean(key.ctrl),
-        isTranscriptMode,
-        isAwaitingUserInteraction,
-        isInputEmpty,
-        isDoubleEscape,
-        pendingInputCount: displayPendingInputs.length,
-        hasTranscriptTextSelection: Boolean(transcriptModeTextSelection),
+  const interruptStreaming = (): boolean => {
+    if (runtimeStopRef.current) {
+      const cancelCaptured = capturePendingInputCancellation();
+      void runtimeStopRef.current.request().then(() => cancelCaptured()).catch((error: unknown) => {
+        emitKodaXDiagnostic({ source: 'repl:stop', level: 'error',
+          message: error instanceof Error ? error.message : String(error) });
       });
+      return true;
+    }
+    queueInterruptedPersistence();
+    resetInterruptedPromptState();
+    addHistoryItem({ type: "info", text: t("cancellationRequested") });
+    return true;
+  };
 
-      switch (interruptAction.kind) {
-        case "interrupt":
-          if (runtimeStopRef.current) {
-            const cancelCaptured = capturePendingInputCancellation();
-            void runtimeStopRef.current.request().then(() => cancelCaptured()).catch((error: unknown) => {
-              emitKodaXDiagnostic({ source: 'repl:stop', level: 'error',
-                message: error instanceof Error ? error.message : String(error) });
-            });
-            return true;
-          }
-          queueInterruptedPersistence();
-          resetInterruptedPromptState();
-          addHistoryItem({ type: "info", text: t("cancellationRequested") });
-          return true;
-        case "pop-pending-input":
-          if (streamingState.pendingInputs.length > 0) {
-            removeLastPendingInput();
-            return true;
-          }
-          // FEATURE_298 T17 — with the plane owning the queue, Esc drops the
-          // newest Host-queued input instead of a local pending entry.
-          void clientInputQueue?.discardNewest(context.sessionId, (clientView?.queue ?? []).map((entry) => entry.inputId))
-            .catch((error: unknown) => {
-              pushClientPlaneNotice(`withdraw-${Date.now()}`,
-                `Withdraw failed — the queued input may still run. ${error instanceof Error ? error.message : String(error)}`);
-            });
-          return true;
-        case "none":
-        default:
-          break;
-      }
+  // Ctrl+C has one entry point and works on every screen (ctrl-c-ladder.ts).
+  const handleCtrlC = (): boolean => {
+    const step = resolveCtrlCStep({
+      copiesSelection: shouldDeferInterruptToTranscriptSelectionCopy({
+        isTranscriptMode,
+        hasTextSelection: Boolean(transcriptModeTextSelection),
+      }),
+      composerHasText: composerFocused && inputText.length > 0,
+      running: isLoading || workflowLiveViewModel.shouldRender,
+      exitArmed,
+    });
+    setExitArmed(step === "arm-exit");
+    switch (step) {
+      case "copy":
+      case "clear":
+        // The selection copy and the composer's own buffer handle these.
+        return false;
+      case "interrupt":
+        if (workflowLiveViewModel.shouldRender && stopActiveWorkflowRuns("stopped by Ctrl+C")) return true;
+        return isLoading ? interruptStreaming() : true;
+      case "arm-exit":
+        return true;
+      case "exit":
+        triggerSlashActionRef.current("/exit");
+        return true;
+    }
+  };
 
-      return false;
-    },
-    [
-      isLoading,
+  // Esc that reached the bottom of the ladder: during a run, a double press on an
+  // empty composer interrupts and a single press takes back the newest queued message.
+  const handleEscapeInterrupt = (key: KeyInfo): boolean => {
+    const now = Date.now();
+    const canEscapeInterrupt = !isTranscriptMode
+      && !isAwaitingUserInteraction
+      && isInputEmpty
+      && displayPendingInputs.length === 0
+      && (isLoading || workflowLiveViewModel.shouldRender);
+    const isDoubleEscape = canEscapeInterrupt && (
+      key.meta === true ||
+      now - lastInterruptEscapeAtRef.current < DOUBLE_INTERRUPT_ESCAPE_INTERVAL_MS
+    );
+
+    lastInterruptEscapeAtRef.current = canEscapeInterrupt ? now : 0;
+    setEscArmed(canEscapeInterrupt && !isDoubleEscape);
+
+    if (shouldStopWorkflowFromInterruptKey({
+      keyName: key.name,
       isTranscriptMode,
       isAwaitingUserInteraction,
       isInputEmpty,
-      displayPendingInputs.length,
-      streamingState.pendingInputs.length,
-      clientView,
-      clientInputQueue,
-      context.sessionId,
-      pushClientPlaneNotice,
-      removeLastPendingInput,
-      queueInterruptedPersistence,
-      resetInterruptedPromptState,
-      capturePendingInputCancellation,
-      addHistoryItem,
-      stopActiveWorkflowRuns,
-      transcriptModeTextSelection,
-      workflowLiveViewModel.shouldRender,
-    ]
-  );
+      isDoubleEscape,
+      pendingInputCount: displayPendingInputs.length,
+      hasActiveWorkflow: workflowLiveViewModel.shouldRender,
+    })) {
+      return stopActiveWorkflowRuns("stopped by Escape");
+    }
 
+    if (!isLoading) {
+      return false;
+    }
+
+    const interruptAction = resolveStreamingInterruptAction({
+      keyName: key.name,
+      isTranscriptMode,
+      isAwaitingUserInteraction,
+      isInputEmpty,
+      isDoubleEscape,
+      pendingInputCount: displayPendingInputs.length,
+    });
+
+    switch (interruptAction.kind) {
+      case "interrupt":
+        return interruptStreaming();
+      case "pop-pending-input":
+        if (streamingState.pendingInputs.length > 0) {
+          removeLastPendingInput();
+          return true;
+        }
+        // FEATURE_298 T17 — with the plane owning the queue, Esc drops the
+        // newest Host-queued input instead of a local pending entry.
+        void clientInputQueue?.discardNewest(context.sessionId, (clientView?.queue ?? []).map((entry) => entry.inputId))
+          .catch((error: unknown) => {
+            pushClientPlaneNotice(`withdraw-${Date.now()}`,
+              `Withdraw failed — the queued input may still run. ${error instanceof Error ? error.message : String(error)}`);
+          });
+        return true;
+      case "none":
+      default:
+        return false;
+    }
+  };
+
+  // Visited before any screen: Ctrl+C, and Esc while the shortcut list covers everything.
+  useKeyLayer({
+    scope: "global",
+    first: true,
+    // Any other key takes back a pending exit confirmation.
+    observe: (key) => {
+      if (exitArmed && !key.mouse && !(key.ctrl && key.name === "c")) setExitArmed(false);
+      if (escArmed && !key.mouse && key.name !== "escape") {
+        lastInterruptEscapeAtRef.current = 0;
+        setEscArmed(false);
+      }
+    },
+    hints: exitArmed ? EXIT_ARMED_HINTS : escArmed ? ESC_ARMED_HINTS : undefined,
+    entries: [
+      { keys: [{ key: "c", ctrl: true }], enabled: !isSideChatOpen, run: handleCtrlC },
+    ],
+  });
+
+  edgeAutoScrollTickRef.current = (direction) => {
+    scrollTranscriptBy(direction);
+    const pointer = dragPointerRef.current;
+    const buffer = transcriptScreenBufferRef.current;
+    const edgeHit = pointer && buffer ? clampTranscriptScreenHit(buffer, pointer.row, pointer.column) : undefined;
+    if (edgeHit) extendTranscriptMouseSelectionTo(edgeHit.point);
+  };
+
+  // A run that starts after the first Ctrl+C makes the next one an interrupt.
+  useEffect(() => {
+    if (isLoading) setExitArmed(false);
+  }, [isLoading]);
+
+  const hasTranscript = hasTranscriptInputActivity({
+    itemsLength: currentSurfaceItems.length,
+    currentResponse: currentSurfaceStreamingState.currentResponse,
+    thinkingContent: currentSurfaceStreamingState.thinkingContent,
+    activeToolCallsLength: currentSurfaceStreamingState.activeToolCalls.length,
+  });
+
+  // The pointer over the transcript: selection gestures and the wheel. Keys go through the key layers.
   useKeypress(
-    KeypressHandlerPriority.Critical,
     (key) => {
-      if (sideFocused.current || diffViewerOpenRef.current) return false;
-      const hasTranscript = hasTranscriptInputActivity({
-        itemsLength: currentSurfaceItems.length,
-        currentResponse: currentSurfaceStreamingState.currentResponse,
-        thinkingContent: currentSurfaceStreamingState.thinkingContent,
-        activeToolCallsLength: currentSurfaceStreamingState.activeToolCalls.length,
-      });
+      if (!key.mouse || isSideChatOpen || isDiffViewerOpen || isChangelogOpen || showHelp || isPanelOverlayOpen) return false;
+
+      // Hit test by region first: a panel row is not the transcript row beside it.
+      const regions = key.mouse ? pointerRegions.regions() : [];
+      const pointerRegion = key.mouse ? resolvePointerRegion(regions, key.mouse.row, key.mouse.column) : undefined;
+      // Layouts that do not register the transcript keep the row-only hit test.
+      const pointerOverTranscript = pointerRegion === "transcript"
+        || (pointerRegion === undefined && !regions.some((region) => region.id === "transcript"));
 
       const pointerAction = resolveTranscriptPointerAction({
         keyName: key.name,
+        pointerOverTranscript,
         hasTranscript,
         historyScrollOffset,
         isBrowsingHistory: !isTranscriptMode && promptBrowse.display !== null,
@@ -6587,12 +6415,19 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         if (pointerAction.phase === "press" && mouseSelectionRef.current) {
           finalizeTranscriptMouseSelection(mouseSelectionRef.current);
         }
+        if (pointerAction.phase !== "drag") {
+          edgeAutoScroller.stop();
+        }
 
-        const target = resolveTranscriptMouseTarget(mouseEvent.row, mouseEvent.column);
+        const target = pointerOverTranscript
+          ? resolveTranscriptMouseTarget(mouseEvent.row, mouseEvent.column)
+          : undefined;
         if (pointerAction.phase === "press") {
           if (!target || !hasTranscript) {
-            // A click anywhere outside the transcript hands the keyboard back to the composer.
-            if (focusRegion === "transcript") setFocusRegion("composer");
+            // A click on the panel focuses it; anywhere else outside the
+            // transcript hands the keyboard back to the composer.
+            if (pointerRegion === "panel" && showTaskPanel) setFocusRegion("panel");
+            else if (focusRegion !== "composer") setFocusRegion("composer");
             if (activeTextSelection || selectedTranscriptItemId) {
               clearTranscriptSelectionFocus();
               return true;
@@ -6660,59 +6495,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
         if (pointerAction.phase === "drag") {
           const buffer = transcriptScreenBufferRef.current;
-          const edgeScrollDirection = buffer
-            ? resolveTranscriptDragEdgeScrollDirection(buffer, mouseEvent.row)
-            : 0;
-          if (edgeScrollDirection !== 0) {
-            scrollTranscriptBy(edgeScrollDirection);
-          }
+          dragPointerRef.current = { row: mouseEvent.row, column: mouseEvent.column };
+          // Held past an edge the terminal sends no more drags; the timer keeps scrolling.
+          edgeAutoScroller.update(buffer ? resolveTranscriptDragEdgeScrollDirection(buffer, mouseEvent.row) : 0);
           const dragTarget = target ?? (buffer
             ? clampTranscriptScreenHit(buffer, mouseEvent.row, mouseEvent.column)
             : undefined);
-          if (!dragTarget) {
-            return false;
-          }
-
-          const currentSelection = mouseSelectionRef.current;
-          if (currentSelection.mode !== "char" && currentSelection.anchorSpan) {
-            const targetSpan = resolveTranscriptSelectionSpanAt(
-              resolveTranscriptSelectionRows(),
-              dragTarget.point,
-              currentSelection.mode,
-            );
-            if (!targetSpan) {
-              return false;
-            }
-
-            const nextRange = extendTranscriptSelectionSpan(
-              currentSelection.anchorSpan,
-              targetSpan,
-            );
-            mouseSelectionRef.current = {
-              ...currentSelection,
-              anchor: nextRange.anchor,
-              focus: nextRange.focus,
-              didDrag: true,
-            };
-            updateTranscriptMouseSelection(
-              nextRange.anchor,
-              nextRange.focus,
-              { updateSelectedItem: false },
-            );
-            return true;
-          }
-
-          mouseSelectionRef.current = {
-            ...currentSelection,
-            focus: dragTarget.point,
-            didDrag: true,
-          };
-          updateTranscriptMouseSelection(
-            currentSelection.anchor,
-            dragTarget.point,
-            { updateSelectedItem: false },
-          );
-          return true;
+          return dragTarget ? extendTranscriptMouseSelectionTo(dragTarget.point) : false;
         }
 
         if (pointerAction.phase === "release") {
@@ -6757,176 +6546,140 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       if (pointerAction.kind === "consume") {
         return true;
       }
-
-        const keyboardAction = resolveTranscriptKeyboardAction({
-          key,
-          isTranscriptMode,
-          isHistorySearchActive,
-          historySearchMatchCount: historySearchMatches.length,
-          hasTextSelection: Boolean(activeTextSelection),
-          canActOnSelectedTurn,
-          canCopySelectedItem: canCopySelectedTranscriptItem,
-          canCopySelectedToolInput,
-          canToggleSelectedDetail: canToggleSelectedTranscriptDetail,
-        canCycleTranscriptSelection,
-      });
-
-      return executeTranscriptKeyboardAction({
-        action: keyboardAction,
-        hasTranscript,
-        isTranscriptMode,
-        pageScrollDelta: reviewPageSize,
-        disarmHistorySearchSelection,
-        scrollTranscriptBy: scrollSurfaceBy,
-        closeHistorySearchSurface,
-        backspaceHistorySearchQuery: () => {
-          setHistorySearchQuery((prev) => prev.slice(0, -1));
-          setHistorySearchSelectedIndex(0);
-        },
-        stepHistorySearchSelection: (direction) => {
-          setHistorySearchSelectedIndex((prev) =>
-            stepTranscriptSearchMatch(historySearchMatches.length, prev, direction),
-          );
-        },
-        submitHistorySearchSelection: () => {
-          const match = historySearchMatches[clampedHistorySearchSelectedIndex];
-          if (match) {
-            revealTranscriptItem(match.itemId);
-            closeHistorySearchSurface();
-          }
-        },
-          appendHistorySearchQuery: (text) => {
-            setHistorySearchQuery((prev) => prev + text);
-            setHistorySearchSelectedIndex(0);
-          },
-          openHistorySearchSurface,
-          clearTranscriptSelectionFocus,
-          exitTranscriptModeSurface,
-          toggleTranscriptShowAll,
-          scrollTranscriptHome: () => {
-            scrollSurfaceBy(Math.max(1, effectiveTranscriptScrollHeight));
-          },
-        scrollTranscriptToBottom: () => {
-          promptBrowse.reset();
-          scrollTranscriptToBottom();
-          clearTranscriptMouseSelection();
-        },
-        cycleTranscriptSelection,
-        copySelectedTranscriptText: () => {
-          void copySelectedTranscriptText();
-        },
-        copySelectedTranscriptItem: () => {
-          void copySelectedTranscriptItem();
-        },
-        copySelectedTranscriptToolInput: () => {
-          void copySelectedTranscriptToolInput();
-        },
-        toggleSelectedTranscriptDetail: () => {
-          if (selectedHasDiff && (isSelectedTranscriptItemExpanded || showAllInTranscript)) {
-            openSelectedEditedDiff();
-            return;
-          }
-          void toggleSelectedTranscriptDetail();
-        },
-        actOnSelectedTurn: (turnAction) => {
-          if (!selectedTranscriptItemId) return;
-          exitTranscriptModeSurface();
-          void selectedTurnActionRef.current(turnAction, selectedTranscriptItemId);
-        },
-        navigateSearchMatch: (direction) => {
-          setHistorySearchSelectedIndex((prev) => {
-            const nextIndex = stepTranscriptSearchMatch(
-              historySearchMatches.length,
-              prev,
-              direction,
-            );
-            const match = historySearchMatches[nextIndex];
-            if (match) {
-              revealTranscriptItem(match.itemId);
-            }
-            return nextIndex;
-          });
-        },
-        // FEATURE_058: transcript native scrollback dump.
-        // Exit the alt-screen, write plain-text transcript content to the
-        // terminal's native scrollback buffer, then re-enter the fullscreen
-        // surface. The renderer repaints from current React state on
-        // re-entry so no content restoration is needed.
-        dumpTranscriptToScrollback: () => {
-          dumpTranscriptToNativeScrollback({
-            items: currentSurfaceItems.filter((item) => !isTranscriptHiddenDivider(item)),
-            exitAltScreen: () => {
-              writeTerminal(buildAlternateScreenExitSequence({ mouseTracking: true }));
-            },
-            writeToScrollback: (text) => {
-              writeTerminal(text);
-            },
-            enterAltScreen: () => {
-              writeTerminal(buildAlternateScreenEnterSequence({
-                mouseTracking: true,
-                clearOnEnter: false,
-              }));
-            },
-          });
-        },
-      });
+      return false;
     },
-    [
+    { priority: KeypressHandlerPriority.Critical },
+  );
+
+  // The detail view's keys, and the scroll keys everywhere else.
+  const handleTranscriptKeyboard = (key: KeyInfo): boolean => {
+    const keyboardAction = resolveTranscriptKeyboardAction({
+      key,
       isTranscriptMode,
-      currentSurfaceItems,
-      currentSurfaceStreamingState.currentResponse,
-      currentSurfaceStreamingState.thinkingContent,
-      currentSurfaceStreamingState.activeToolCalls,
-      historyScrollOffset,
-      effectiveTranscriptScrollHeight,
-      reviewPageSize,
-      reviewWheelStep,
-      scrollSurfaceBy,
-      promptBrowse.display,
-      promptBrowse.reset,
-      selectedTranscriptItemId,
+      isHistorySearchActive,
+      historySearchMatchCount: historySearchMatches.length,
+      hasTextSelection: Boolean(activeTextSelection),
+      canActOnSelectedTurn,
+      canCopySelectedItem: canCopySelectedTranscriptItem,
+      canCopySelectedToolInput,
+      canToggleSelectedDetail: canToggleSelectedTranscriptDetail,
+      canCycleTranscriptSelection,
+      canOpenSelectedDiff: selectedHasDiff,
+    });
+
+    return executeTranscriptKeyboardAction({
+      action: keyboardAction,
+      hasTranscript,
+      isTranscriptMode,
+      pageScrollDelta: reviewPageSize,
+      disarmHistorySearchSelection,
+      scrollTranscriptBy: scrollSurfaceBy,
+      closeHistorySearchSurface,
+      stepHistorySearchSelection: (direction) => {
+        setHistorySearchSelectedIndex((prev) =>
+          stepTranscriptSearchMatch(historySearchMatches.length, prev, direction),
+        );
+      },
+      submitHistorySearchSelection: () => {
+        const match = historySearchMatches[clampedHistorySearchSelectedIndex];
+        if (match) {
+          revealTranscriptItem(match.itemId);
+          closeHistorySearchSurface();
+        }
+      },
+      // The query-change effect re-anchors the selected match.
+      editHistorySearchQuery: (editKey) => {
+        setHistorySearchField((prev) => editLineField(prev, editKey) ?? prev);
+      },
+      openHistorySearchSurface,
       clearTranscriptSelectionFocus,
       exitTranscriptModeSurface,
       toggleTranscriptShowAll,
-      transcriptDisplayState,
-      scrollTranscriptBy,
-      scrollTranscriptTo,
-      scrollTranscriptToBottom,
-      canCycleTranscriptSelection,
-      canActOnSelectedTurn,
-      clampedHistorySearchSelectedIndex,
-      clearTranscriptMouseSelection,
-      copySelectedTranscriptText,
-      historySearchMatches,
-      openHistorySearchSurface,
-      closeHistorySearchSurface,
-      disarmHistorySearchSelection,
+      scrollTranscriptHome: () => {
+        scrollSurfaceBy(Math.max(1, effectiveTranscriptScrollHeight));
+      },
+      scrollTranscriptToBottom: () => {
+        promptBrowse.reset();
+        scrollTranscriptToBottom();
+        clearTranscriptMouseSelection();
+      },
       cycleTranscriptSelection,
-      canCopySelectedTranscriptItem,
-      copySelectedTranscriptItem,
-      canCopySelectedToolInput,
-      copySelectedTranscriptToolInput,
-      canToggleSelectedTranscriptDetail,
-      toggleSelectedTranscriptDetail,
-      revealTranscriptItem,
-      activeTextSelection,
-      resolveTranscriptMouseTarget,
-      transcriptDisplayState.supportsMouseTracking,
-      transcriptModeTextSelection,
-      useManagedMouseClicks,
-      useManagedMouseWheel,
-      useManagedSelection,
-      useRendererViewportShell,
-      useRendererOwnedMouseTracking,
-      updateTranscriptMouseSelection,
-      viewportBudget.messageRows,
-      isDiffViewerOpen,
-      selectedHasDiff,
-      isSelectedTranscriptItemExpanded,
-      openSelectedEditedDiff,
-      focusRegion,
-    ]
-  );
+      copySelectedTranscriptText: () => {
+        void copySelectedTranscriptText();
+      },
+      copySelectedTranscriptItem: () => {
+        void copySelectedTranscriptItem();
+      },
+      copySelectedTranscriptToolInput: () => {
+        void copySelectedTranscriptToolInput();
+      },
+      toggleSelectedTranscriptDetail: () => {
+        void toggleSelectedTranscriptDetail();
+      },
+      openSelectedDiff: openSelectedEditedDiff,
+      actOnSelectedTurn: (turnAction) => {
+        if (!selectedTranscriptItemId) return;
+        exitTranscriptModeSurface();
+        void selectedTurnActionRef.current(turnAction, selectedTranscriptItemId);
+      },
+      navigateSearchMatch: (direction) => {
+        setHistorySearchSelectedIndex((prev) => {
+          const nextIndex = stepTranscriptSearchMatch(
+            historySearchMatches.length,
+            prev,
+            direction,
+          );
+          const match = historySearchMatches[nextIndex];
+          if (match) {
+            revealTranscriptItem(match.itemId);
+          }
+          return nextIndex;
+        });
+      },
+      // FEATURE_058: transcript native scrollback dump.
+      // Exit the alt-screen, write plain-text transcript content to the
+      // terminal's native scrollback buffer, then re-enter the fullscreen
+      // surface. The renderer repaints from current React state on
+      // re-entry so no content restoration is needed.
+      dumpTranscriptToScrollback: () => {
+        dumpTranscriptToNativeScrollback({
+          items: currentSurfaceItems.filter((item) => !isTranscriptHiddenDivider(item)),
+          exitAltScreen: () => {
+            writeTerminal(buildAlternateScreenExitSequence({ mouseTracking: true }));
+          },
+          writeToScrollback: (text) => {
+            writeTerminal(text);
+          },
+          enterAltScreen: () => {
+            writeTerminal(buildAlternateScreenEnterSequence({
+              mouseTracking: true,
+              clearOnEnter: false,
+            }));
+          },
+        });
+      },
+    });
+  };
+
+  // The detail view (and its search) is a screen of its own; keys it does not use reach the global layer.
+  useKeyLayer(isTranscriptMode || isHistorySearchActive ? {
+    scope: "transcript",
+    surface: "transcript-mode",
+    hints: transcriptModeHintKeys({
+      searching: isHistorySearchActive,
+      selected: {
+        expandable: canToggleSelectedTranscriptDetail,
+        expanded: isSelectedTranscriptItemExpanded,
+        hasDiff: selectedHasDiff,
+        canFork: canActOnSelectedTurn,
+        canRewind: canActOnSelectedTurn,
+      },
+      matches: historySearchMatches.length,
+      showAll: showAllInTranscript,
+      textSelection: Boolean(activeTextSelection),
+    }),
+    otherwise: handleTranscriptKeyboard,
+  } : undefined);
 
   // Reconcile focus back to composer when transcript empties or a modal/card takes over.
   // In inline mode, committed scrollback cannot be modified in place (Decision 4), so
@@ -6965,7 +6718,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         setActorViewer((prev) => {
           if (!prev || prev.actorPath !== activeActorPath) return prev;
           const { rows, width } = actorViewportRef.current;
-          const bodyRows = Math.max(4, rows - 6);
+          const bodyRows = actorConversationBodyRows(rows);
           const lines = buildActorConversationLines(view, Math.max(24, width - 4));
           const maxOffset = Math.max(0, lines.length - bodyRows);
           const nextOffset = prev.view === null ? maxOffset : Math.min(prev.scrollOffset, maxOffset);
@@ -7003,7 +6756,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     if (!row) return;
     if (row.kind === "shell") {
       const preview = readShellOutputPreview(row.outputFile);
-      const bodyRows = Math.max(4, terminalRows - 6);
+      const bodyRows = shellOutputBodyRows(terminalRows);
       const initialOffset = preview.exists ? Math.max(0, preview.lines.length - bodyRows) : 0;
       setShellOutputViewer({ shell: row, preview, scrollOffset: initialOffset });
       return;
@@ -7045,47 +6798,74 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     }
   }, [stopBackgroundTask]);
 
-  // Move focus out of the composer on Tab (only when autocomplete did not consume Tab).
-  useKeypress(
-    (key) => {
-      if (sideFocused.current || !composerFocused || (!hasSelectableTranscript && !showTaskPanel)) return false;
-      if (key.name !== "tab" || key.shift || key.ctrl || key.meta) return false;
-      const next = cycleFocusRegion("composer", { transcript: hasSelectableTranscript, panel: showTaskPanel }, "next");
-      if (next === "composer") return false;
-      setFocusRegion(next);
-      if (next === "transcript") {
-        const lastId = selectableTranscriptItemIds.at(-1);
-        if (lastId) {
-          setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, lastId));
-        }
-      }
-      return true;
-    },
-    {
-      isActive: composerFocused && (hasSelectableTranscript || showTaskPanel),
-      priority: KeypressHandlerPriority.Normal,
-    },
-  );
+  const focusedRegion: FocusRegion = isTranscriptFocused ? "transcript" : isPanelFocused ? "panel" : "composer";
+  const regionHasFocus = composerFocused || isTranscriptFocused || isPanelFocused;
 
-  // Esc closes the shortcut list before any other Esc meaning (interrupt, focus exit) applies.
-  useKeypress(
-    (key) => {
-      if (key.name !== "escape") return false;
-      setShowHelp(false);
-      return true;
-    },
-    { isActive: showHelp, priority: KeypressHandlerPriority.Critical + 1 },
-  );
+  // Tab moves focus on to the next region (an open completion list takes it first).
+  const cycleFocus = (): boolean => {
+    const next = cycleFocusRegion(focusedRegion, { transcript: hasSelectableTranscript, panel: showTaskPanel }, "next");
+    if (next === focusedRegion) return false;
+    setFocusRegion(next);
+    const lastId = selectableTranscriptItemIds.at(-1);
+    if (next === "transcript" && lastId) {
+      setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, lastId));
+    } else if (focusedRegion === "transcript") {
+      setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
+    }
+    return true;
+  };
 
-  // Transcript-focus keyboard actions (FEATURE_324 U09): row select, expand, copy, fork, rewind, Esc.
-  useKeypress(
-    (key) => {
-      if (sideFocused.current || !isTranscriptFocused) return false;
+  // Esc goes back one level: drop a text selection, then return focus to the composer.
+  // In the composer it falls through to the composer's own Esc, then the run interrupt.
+  const stepBackOnEscape = (): boolean => {
+    const step = resolveEscStep({ hasSelection: Boolean(activeTextSelection), focus: focusedRegion });
+    if (step === "clear-selection") {
+      clearTranscriptMouseSelection();
+      return true;
+    }
+    if (step === "focus-composer") {
+      setFocusRegion("composer");
+      setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
+      return true;
+    }
+    return false;
+  };
+
+  useKeyLayer(isSideChatOpen ? undefined : {
+    scope: "global",
+    entries: [
+      { keys: [{ key: "escape" }], enabled: regionHasFocus, run: stepBackOnEscape },
+      { keys: [{ key: "tab" }], enabled: regionHasFocus, run: cycleFocus },
+      {
+        keys: [{ key: "pageup" }, { key: "pagedown" }, { key: "home", ctrl: true }, { key: "end", ctrl: true }],
+        run: handleTranscriptKeyboard,
+      },
+    ],
+    otherwise: (key) => key.name === "escape" && handleEscapeInterrupt(key),
+    hints: composerHintKeys({
+      running: isLoading,
+      binding: resolveShortcutBindingLabel,
+      steerKey,
+      canFocusTranscript: transcriptOwnsViewport && rendererMode === "owned" && (selectableTranscriptItemIds.length > 0 || showTaskPanel),
+      queued: displayPendingInputs.length > 0 && isInputEmpty,
+    }),
+  });
+
+  // Transcript-focus keyboard actions (FEATURE_324 U09): row select, expand, copy, fork, rewind.
+  useKeyLayer(isTranscriptFocused && !isSideChatOpen ? {
+    scope: "transcript",
+    hints: transcriptHintKeys({
+      expandable: canToggleSelectedTranscriptDetail,
+      expanded: isSelectedTranscriptItemExpanded,
+      hasDiff: selectedHasDiff,
+      canFork: canActOnSelectedTurn,
+      canRewind: canActOnSelectedTurn,
+    }),
+    otherwise: (key) => {
       const action = resolveFocusedTranscriptKeyAction(key, {
         hasSelectedItem: Boolean(selectedTranscriptItemId),
         canToggleDetail: canToggleSelectedTranscriptDetail,
         canOpenDiff: selectedHasDiff,
-        isExpanded: isSelectedTranscriptItemExpanded,
         canCopy: canCopySelectedTranscriptItem,
         canFork: canActOnSelectedTurn,
         canRewind: canActOnSelectedTurn,
@@ -7094,10 +6874,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         case "open-diff":
           openSelectedEditedDiff();
           return true;
-        case "focus-composer":
-          setFocusRegion("composer");
-          setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
-          return true;
         case "type":
           // Typing while the transcript has focus means the user wants to write.
           setFocusRegion("composer");
@@ -7105,14 +6881,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           setInputText((prev) => prev + action.text);
           setSideDraftRestore((n) => n + 1);
           return true;
-        case "cycle-focus": {
-          const next = cycleFocusRegion("transcript", { transcript: hasSelectableTranscript, panel: showTaskPanel }, action.direction);
-          setFocusRegion(next);
-          if (next === "composer" || next === "panel") {
-            setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
-          }
-          return true;
-        }
         case "select-prev":
           cycleTranscriptSelection("prev");
           return true;
@@ -7149,29 +6917,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           return false;
       }
     },
-    {
-      isActive: isTranscriptFocused,
-      priority: KeypressHandlerPriority.High,
-    },
-  );
+  } : undefined);
 
   // Task-panel-focus keyboard actions (FEATURE_324 U12).
-  useKeypress(
-    (key) => {
-      if (sideFocused.current || !isPanelFocused) return false;
-      if (key.name === "escape") {
-        setFocusRegion("composer");
-        return true;
-      }
-      if (key.name === "tab" && !key.ctrl && !key.meta) {
-        const next = cycleFocusRegion("panel", { transcript: hasSelectableTranscript, panel: showTaskPanel }, key.shift ? "prev" : "next");
-        setFocusRegion(next);
-        if (next === "transcript") {
-          const lastId = selectableTranscriptItemIds.at(-1);
-          if (lastId) setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, lastId));
-        }
-        return true;
-      }
+  useKeyLayer(isPanelFocused && !isSideChatOpen ? {
+    scope: "panel",
+    hints: panelHintKeys({ openable: panelSelectedOpenable, stoppable: panelSelectedStoppable }),
+    otherwise: (key) => {
       if (key.name === "up" || key.sequence === "k") {
         setPanelSelection((prev) => moveTaskPanelSelection(taskPanelModel.rows, prev, -1));
         return true;
@@ -7195,26 +6947,86 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       }
       return false;
     },
-    {
-      isActive: isPanelFocused,
-      priority: KeypressHandlerPriority.High,
-    },
-  );
+  } : undefined);
 
-  // Task-panel overlay keyboard handler (/tasks on narrow/inline terminals).
+  // Actions a key and a click share (FEATURE_333 V10).
+  const toggleSessionList = () => {
+    setFocusRegion("composer");
+    if (options.clientPlane?.observeHost) {
+      setSessionListOpen((prev) => !prev);
+      setSessionListReplyMode(false);
+      setSessionListReplyField(EMPTY_LINE_FIELD);
+      setSessionListFeedback(undefined);
+    } else {
+      triggerSlashActionRef.current("/sessions");
+    }
+  };
+  const startNewSession = () => {
+    setFocusRegion("composer");
+    triggerSlashActionRef.current("/new");
+  };
+  const openSessionListRow = (index: number) => {
+    const selected = sessionListModel.rows[index];
+    setSessionListOpen(false);
+    setSessionListFeedback(undefined);
+    if (selected && !selected.isCurrent) {
+      triggerSlashActionRef.current(`/resume ${selected.session.id}`);
+    }
+  };
+  const activateTaskPanelRow = (rowIndex: number) => {
+    const rows = taskPanelModel.rows;
+    setPanelSelection((prev) => moveTaskPanelSelection(rows, prev, rowIndex - resolveTaskPanelSelection(rows, prev)));
+    if (showTaskPanel && !isTaskOverlayOpen) setFocusRegion("panel");
+    openTaskPanelRow(rows[rowIndex]);
+  };
+
+  // A click on a chrome pill sends the key its hint names, so both share one action.
+  const keypressManager = useKeypressManager();
+  const pressHintKey = (hint: string | undefined) => {
+    const event = hint ? hintKeyEvent(hint) : undefined;
+    if (event) keypressManager.dispatch(event);
+  };
+
+  // A press on a click target runs its action before any other mouse handling.
   useKeypress(
     (key) => {
-      if (sideFocused.current || !isTaskOverlayOpen || isShellOutputOpen || isActorViewerOpen) return false;
-      if (key.name === "escape" || key.sequence === "q") {
+      const mouse = key.mouse;
+      if (!mouse || mouse.action !== "press" || mouse.button !== "left") return false;
+      const activate = pointerRegions.targetAt(mouse.row, mouse.column);
+      if (!activate) return false;
+      activate();
+      return true;
+    },
+    { isActive: true, priority: KeypressHandlerPriority.Critical + 2 },
+  );
+
+  // Rows a page moves in the full-screen selection lists.
+  const overlayListRows = overlayBodyRows(terminalRows);
+
+  // Task-panel overlay keyboard handler (/tasks on narrow/inline terminals).
+  useKeyLayer(isTaskOverlayOpen ? {
+    scope: "list",
+    surface: "tasks",
+    modal: true,
+    hints: [
+      { key: "↑↓", label: "select" },
+      ...(panelSelectedOpenable ? [{ key: "Enter", label: "open" }] : []),
+      ...(panelSelectedStoppable ? [{ key: "x", label: "stop" }] : []),
+      { key: "Esc", label: "close" },
+    ],
+    otherwise: (key) => {
+      const listKey = resolveListKey(key);
+      if (listKey?.type === "close") {
         setTaskOverlayOpen(false);
         return true;
       }
-      if (key.name === "up" || key.sequence === "k") {
-        setPanelSelection((prev) => moveTaskPanelSelection(taskPanelModel.rows, prev, -1));
-        return true;
-      }
-      if (key.name === "down" || key.sequence === "j") {
-        setPanelSelection((prev) => moveTaskPanelSelection(taskPanelModel.rows, prev, 1));
+      if (listKey) {
+        const rows = taskPanelModel.rows;
+        setPanelSelection((prev) => {
+          const current = resolveTaskPanelSelection(rows, prev);
+          const next = reduceListScroll({ count: rows.length, viewport: overlayListRows, offset: 0, selected: current }, listKey);
+          return moveTaskPanelSelection(rows, prev, (next.selected ?? current) - current);
+        });
         return true;
       }
       if (key.name === "return" || key.name === "enter") {
@@ -7227,33 +7039,33 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       }
       return true;
     },
-    {
-      isActive: isTaskOverlayOpen && !isShellOutputOpen && !isActorViewerOpen,
-      priority: KeypressHandlerPriority.Critical,
-    },
-  );
+  } : undefined);
 
   // Session List keyboard handler (Ctrl+\ / Ctrl+G, FEATURE_324 U17).
-  useKeypress(
-    (key) => {
-      if (sideFocused.current || !isSessionListOpen || isActorViewerOpen || isShellOutputOpen) return false;
+  useKeyLayer(isSessionListOpen ? {
+    scope: "list",
+    surface: "sessions",
+    modal: true,
+    hints: sessionListHints({
+      selected: sessionListModel.rows[sessionListSelectedIndex],
+      replyMode: sessionListReplyMode,
+      showAllProjects: sessionListModel.showAllProjects,
+      currentSessionTitle: clientView?.session.title,
+    }),
+    otherwise: (key) => {
       const selected = sessionListModel.rows[sessionListSelectedIndex];
       const canQuickReply = canQuickReplyTo(selected);
 
       if (sessionListReplyMode) {
         if (key.name === "escape") {
           setSessionListReplyMode(false);
-          setSessionListReplyDraft("");
-          return true;
-        }
-        if (key.name === "backspace") {
-          setSessionListReplyDraft((prev) => prev.slice(0, -1));
+          setSessionListReplyField(EMPTY_LINE_FIELD);
           return true;
         }
         if (key.name === "return" || key.name === "enter") {
-          const text = sessionListReplyDraft.trim();
+          const text = sessionListReplyField.text.trim();
           setSessionListReplyMode(false);
-          setSessionListReplyDraft("");
+          setSessionListReplyField(EMPTY_LINE_FIELD);
           if (!text || !selected) return true;
           const preview = selected.interactionPreview;
           if (preview && preview.acceptsTextReply && options.clientPlane?.respondInteraction) {
@@ -7268,27 +7080,20 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           }
           return true;
         }
-        // Only printable text: arrow keys and other escape sequences must not land in the reply.
-        // eslint-disable-next-line no-control-regex
-        if (key.sequence && !key.ctrl && !key.meta && !/[\u0000-\u001f\u007f]/.test(key.sequence)) {
-          setSessionListReplyDraft((prev) => prev + key.sequence);
-          return true;
-        }
+        setSessionListReplyField((prev) => editLineField(prev, key) ?? prev);
         return true;
       }
 
-      if (key.name === "escape" || (key.ctrl && (key.name === "g" || key.sequence === "\x1c"))) {
+      const listKey = resolveListKey(key);
+      if (listKey?.type === "close" || (key.ctrl && (key.name === "g" || key.sequence === "\x1c"))) {
         setSessionListOpen(false);
         setSessionListFeedback(undefined);
         return true;
       }
-      if (key.name === "up" || key.sequence === "k") {
-        setSessionListSelectedIndex((prev) => Math.max(0, prev - 1));
-        setSessionListFeedback(undefined);
-        return true;
-      }
-      if (key.name === "down" || key.sequence === "j") {
-        setSessionListSelectedIndex((prev) => Math.min(Math.max(0, sessionListModel.rows.length - 1), prev + 1));
+      if (listKey) {
+        const count = sessionListModel.rows.length;
+        setSessionListSelectedIndex((prev) =>
+          reduceListScroll({ count, viewport: overlayListRows, offset: 0, selected: prev }, listKey).selected ?? prev);
         setSessionListFeedback(undefined);
         return true;
       }
@@ -7303,16 +7108,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         return true;
       }
       if (key.name === "return" || key.name === "enter") {
-        setSessionListOpen(false);
-        setSessionListFeedback(undefined);
-        if (selected && !selected.isCurrent) {
-          triggerSlashActionRef.current(`/resume ${selected.session.id}`);
-        }
+        openSessionListRow(sessionListSelectedIndex);
         return true;
       }
       if (key.sequence === "r" && !key.ctrl && !key.meta && canQuickReply) {
         setSessionListReplyMode(true);
-        setSessionListReplyDraft("");
+        setSessionListReplyField(EMPTY_LINE_FIELD);
         return true;
       }
       // Decision 16 safety guard: direct numeric approval only when preview shows concrete actions.
@@ -7336,37 +7137,32 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       }
       return true;
     },
-    {
-      isActive: isSessionListOpen && !isActorViewerOpen && !isShellOutputOpen,
-      priority: KeypressHandlerPriority.Critical,
-    },
-  );
+  } : undefined);
 
   // Subagent conversation overlay keyboard handler (FEATURE_324 U13).
-  useKeypress(
-    (key) => {
-      if (sideFocused.current || !actorViewer) return false;
-      const bodyRows = Math.max(4, terminalRows - 6);
+  useKeyLayer(actorViewer ? {
+    scope: "list",
+    surface: "actor",
+    modal: true,
+    hints: [
+      { key: "↑↓", label: "scroll" },
+      ...(actorViewer?.view?.status === "running" ? [{ key: "x", label: "stop" }] : []),
+      { key: "Esc", label: "back" },
+    ],
+    otherwise: (key) => {
+      if (!actorViewer) return false;
+      const bodyRows = actorConversationBodyRows(terminalRows);
       const lines = buildActorConversationLines(actorViewer.view, Math.max(24, terminalWidth - 4));
-      const maxOffset = Math.max(0, lines.length - bodyRows);
-      if (key.name === "escape" || key.sequence === "q") {
+      const listKey = resolveListKey(key);
+      if (listKey?.type === "close") {
         setActorViewer(null);
         return true;
       }
-      if (key.name === "up" || key.sequence === "k") {
-        setActorViewer((prev) => prev ? { ...prev, scrollOffset: Math.max(0, prev.scrollOffset - 1) } : null);
-        return true;
-      }
-      if (key.name === "down" || key.sequence === "j") {
-        setActorViewer((prev) => prev ? { ...prev, scrollOffset: Math.min(maxOffset, prev.scrollOffset + 1) } : null);
-        return true;
-      }
-      if (key.name === "pageup") {
-        setActorViewer((prev) => prev ? { ...prev, scrollOffset: Math.max(0, prev.scrollOffset - bodyRows) } : null);
-        return true;
-      }
-      if (key.name === "pagedown") {
-        setActorViewer((prev) => prev ? { ...prev, scrollOffset: Math.min(maxOffset, prev.scrollOffset + bodyRows) } : null);
+      if (listKey) {
+        setActorViewer((prev) => prev ? {
+          ...prev,
+          scrollOffset: reduceListScroll({ count: lines.length, viewport: bodyRows, offset: prev.scrollOffset }, listKey).offset,
+        } : null);
         return true;
       }
       if (key.sequence === "x" && !key.ctrl && !key.meta && actorViewer.view?.status === "running") {
@@ -7380,38 +7176,33 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       }
       return true;
     },
-    {
-      isActive: isActorViewerOpen,
-      priority: KeypressHandlerPriority.Critical,
-    },
-  );
+  } : undefined);
 
   // Background shell output overlay keyboard handler.
-  useKeypress(
-    (key) => {
-      if (sideFocused.current || !shellOutputViewer) return false;
-      const bodyRows = Math.max(4, terminalRows - 6);
-      const maxOffset = shellOutputViewer.preview.exists
-        ? Math.max(0, shellOutputViewer.preview.lines.length - bodyRows)
-        : 0;
-      if (key.name === "escape" || key.sequence === "q") {
+  useKeyLayer(shellOutputViewer ? {
+    scope: "list",
+    surface: "shell",
+    modal: true,
+    hints: [
+      { key: "↑↓", label: "scroll" },
+      { key: "r", label: "refresh" },
+      ...(shellOutputViewer?.shell.status === "running" ? [{ key: "x", label: "stop" }] : []),
+      { key: "Esc", label: "back" },
+    ],
+    otherwise: (key) => {
+      if (!shellOutputViewer) return false;
+      const bodyRows = shellOutputBodyRows(terminalRows);
+      const lineCount = shellOutputViewer.preview.exists ? shellOutputViewer.preview.lines.length : 0;
+      const listKey = resolveListKey(key);
+      if (listKey?.type === "close") {
         setShellOutputViewer(null);
         return true;
       }
-      if (key.name === "up" || key.sequence === "k") {
-        setShellOutputViewer((prev) => prev ? { ...prev, scrollOffset: Math.max(0, prev.scrollOffset - 1) } : null);
-        return true;
-      }
-      if (key.name === "down" || key.sequence === "j") {
-        setShellOutputViewer((prev) => prev ? { ...prev, scrollOffset: Math.min(maxOffset, prev.scrollOffset + 1) } : null);
-        return true;
-      }
-      if (key.name === "pageup") {
-        setShellOutputViewer((prev) => prev ? { ...prev, scrollOffset: Math.max(0, prev.scrollOffset - bodyRows) } : null);
-        return true;
-      }
-      if (key.name === "pagedown") {
-        setShellOutputViewer((prev) => prev ? { ...prev, scrollOffset: Math.min(maxOffset, prev.scrollOffset + bodyRows) } : null);
+      if (listKey) {
+        setShellOutputViewer((prev) => prev ? {
+          ...prev,
+          scrollOffset: reduceListScroll({ count: lineCount, viewport: bodyRows, offset: prev.scrollOffset }, listKey).offset,
+        } : null);
         return true;
       }
       if (key.sequence === "r" && !key.ctrl && !key.meta) {
@@ -7429,11 +7220,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       }
       return true;
     },
-    {
-      isActive: isShellOutputOpen,
-      priority: KeypressHandlerPriority.Critical,
-    },
-  );
+  } : undefined);
 
   // Unified interaction card keyboard handler (FEATURE_324 U08).
   const showInteractionCard = useCallback((
@@ -7473,9 +7260,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     });
   }), []);
 
-  useKeypress(
-    (key) => {
-      if (sideFocused.current || diffViewerOpenRef.current) return false;
+  useKeyLayer(interactionCard ? {
+    scope: "card",
+    surface: "card",
+    hints: interactionCardHints(interactionCard.model, interactionCard.state),
+    otherwise: (key) => {
       const active = interactionCardRef.current;
       if (!active) return false;
 
@@ -7485,28 +7274,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         return false;
       }
 
-      const reduction = reduceInteractionCardKey(active.model, active.state, key);
-      if (reduction.outcome) {
-        const settleConfirm = active.onConfirmSettle;
-        setInteractionCard(null);
-        if (reduction.outcome.kind === "confirm") {
-          settleConfirm?.(reduction.outcome.result);
-        }
-        interactionCardResolveRef.current?.(reduction.outcome);
-        interactionCardResolveRef.current = null;
-        return true;
-      }
-      if (reduction.consumed) {
-        setInteractionCard((prev) => (prev ? { ...prev, state: reduction.state } : prev));
-        return true;
-      }
+      if (applyInteractionCardReduction(reduceInteractionCardKey(active.model, active.state, key))) return true;
       return key.insertable || key.name === "return";
     },
-    {
-      isActive: !!interactionCard,
-      priority: KeypressHandlerPriority.Critical,
-    },
-  );
+  } : undefined);
 
   const resolveUIRequest = useCallback((value: string | undefined) => {
     setUiRequest(null);
@@ -7643,9 +7414,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   }, [isWelcomeScreen, welcomeMenuIndex]);
 
   // Welcome screen menu keyboard handling (FEATURE_324 U10): ↑/↓/Tab enter and navigate actions.
-  useKeypress(
-    (key) => {
-      if (sideFocused.current || diffViewerOpenRef.current || !isWelcomeScreen) return false;
+  useKeyLayer(isWelcomeScreen ? {
+    scope: "list",
+    surface: "welcome",
+    otherwise: (key) => {
       if (welcomeMenuIndex === null) {
         if (!isInputEmpty || key.ctrl || key.meta) return false;
         if (key.name === "up") {
@@ -7688,15 +7460,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           return false;
       }
     },
-    {
-      isActive: isWelcomeScreen,
-      priority: KeypressHandlerPriority.Critical,
-    },
-  );
+  } : undefined);
 
-  useKeypress(
-    (key) => {
-      if (sideFocused.current || diffViewerOpenRef.current) return false;
+  useKeyLayer(uiRequest ? {
+    scope: "text",
+    surface: "request",
+    hints: [{ key: "Enter", label: "submit" }, { key: "Esc", label: "cancel" }],
+    otherwise: (key) => {
       const req = uiRequestRef.current;
       if (!req) return false;
 
@@ -7713,31 +7483,18 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         return true;
       }
 
-      if (key.name === "backspace" || key.name === "delete") {
-        setUiRequest((prev) =>
-          prev
-            ? { ...prev, buffer: prev.buffer.slice(0, -1), error: undefined }
-            : prev,
-        );
-        return true;
-      }
-
-      if ((key.insertable || key.isPasted === true) && !key.ctrl && !key.meta) {
-        setUiRequest((prev) =>
-          prev
-            ? { ...prev, buffer: prev.buffer + key.sequence, error: undefined }
-            : prev,
-        );
+      if (isLineEditKey(key)) {
+        setUiRequest((prev) => {
+          if (!prev) return prev;
+          const edited = editLineField({ text: prev.buffer, cursor: prev.cursor ?? prev.buffer.length }, key);
+          return edited ? { ...prev, buffer: edited.text, cursor: edited.cursor, error: undefined } : prev;
+        });
         return true;
       }
 
       return false;
     },
-    {
-      isActive: !!uiRequest,
-      priority: KeypressHandlerPriority.Critical,
-    },
-  );
+  } : undefined);
 
   // Sync history from context to UI
   // Re-sync when history is cleared (e.g., after /compact command)
@@ -8208,25 +7965,25 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       // group, right where the failure happened. Otherwise fall back to a
       // normal history item.
       const categoryName = categoryNames[classification.category] || 'Unknown';
-      const errorLines: string[] = [`\u274C API Error (${categoryName}): ${error.message}`];
+      const errorLines: string[] = [`API Error (${categoryName}): ${error.message}`];
       if (classification.shouldCleanup) {
-        errorLines.push('   \u{1F9F9} Cleaned incomplete tool calls');
+        errorLines.push('Cleaned incomplete tool calls');
       }
       if (classification.category === ErrorCategory.PERMANENT) {
-        errorLines.push('   \u{1F4A1} This error requires manual intervention. Please check:');
+        errorLines.push('This error requires manual intervention. Please check:');
         if (error.message.includes('auth') || error.message.includes('401')) {
-          errorLines.push('      - Your API key is valid');
-          errorLines.push('      - Run /config to check provider settings');
+          errorLines.push('  - Your API key is valid');
+          errorLines.push('  - Run /config to check provider settings');
         } else if (error.message.includes('400')) {
-          errorLines.push('      - The request parameters are correct');
-          errorLines.push('      - Try restarting the conversation');
+          errorLines.push('  - The request parameters are correct');
+          errorLines.push('  - Try restarting the conversation');
         } else {
-          errorLines.push('      - The error details above');
+          errorLines.push('  - The error details above');
         }
       } else if (classification.category === ErrorCategory.TRANSIENT) {
-        errorLines.push('   \u23F3 Retries exhausted. Press Enter to continue the conversation');
+        errorLines.push('Retries exhausted. Press Enter to continue the conversation');
       } else if (classification.category === ErrorCategory.TOOL_CALL_ID) {
-        errorLines.push('   \u2705 Session cleaned, ready to continue');
+        errorLines.push('Session cleaned, ready to continue');
       }
       const errorText = errorLines.join('\n');
 
@@ -12178,23 +11935,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       <WorkflowRunSurface viewModel={workflowLiveViewModel} />
     </Box>
   ) : undefined;
-  const todoFooterSurface = showTaskPanel
-    ? undefined
-    : (isLoading && todoPlanViewModel.shouldRender)
-      ? (
-        <Box paddingX={1}>
-          <TodoListSurface viewModel={todoPlanViewModel} />
-        </Box>
-      )
-      : showInlineTaskSummary
-        ? (
-          <Box paddingX={1}>
-            <Text color={theme.colors.dim} wrap="truncate">
-              ◆ {taskPanelModel.summaryText} · /tasks
-            </Text>
-          </Box>
-        )
-        : undefined;
+  const todoFooterSurface = showInlineTaskSummary ? (
+    <Box paddingX={1}>
+      <Text color={theme.colors.dim} wrap="truncate">
+        ◆ {taskPanelModel.summaryText} · /tasks
+      </Text>
+    </Box>
+  ) : undefined;
   const childActivityFooterSurface = shouldRenderChildActivitySurface ? (
     <Box paddingX={1}>
       <ChildActivitySurface viewModel={childActivityViewModel} />
@@ -12234,42 +11981,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           output={activityOutput}
         />
       ) : undefined}
-      todoSurface={
-        // FEATURE_097 (v0.7.34) — surface mount.
-        // FEATURE_151 (v0.7.38) — spinner gate REMOVED unconditionally.
-        // v0.7.38 hotfix (2026-05-11) — Slice C CORRECTION.
-        //
-        // FEATURE_151 Slice C cited Claude Code's
-        // `expandedView === 'tasks'` as the rationale for unconditional
-        // mount. Re-verifying against `c:/Works/claudecode/src/` shows
-        // CC actually has TWO gates that together produce a
-        // "default-OFF after run ends" behaviour:
-        //   1. Spinner.tsx:282-285 — TaskListV2 rendered INSIDE Spinner,
-        //      i.e. only while a run is active.
-        //   2. screens/REPL.tsx:4606 — standalone TaskListV2 rendered
-        //      ONLY when `expandedView === 'tasks'` (user-toggled via
-        //      Ctrl+O); default `expandedView` is 'none' so the post-
-        //      run path is hidden by default.
-        // Combined: CC's list disappears when the run ends (which is
-        // exactly what the user reported as the desired behaviour in
-        // 2026-05-11 — "对话完成、计划列表也都完成时，列表残留在对话框
-        // 上方").
-        //
-        // KodaX correction: gate mount on `isLoading`. The list shows
-        // during an active run (matches CC's Spinner path) and hides
-        // once the run terminates (matches CC's default-OFF
-        // expandedView). A user-facing toggle equivalent to CC's
-        // Ctrl+O / expandedView==='tasks' is out of scope here — can be
-        // a separate feature if requested.
-        //
-        // `todoItems` clear on `isLoading` true→false (see the
-        // `useEffect` below) prevents stale plan items from a
-        // previous run flashing back when the next prompt re-enters
-        // the loading state.
-        promptEmbeddedStatusSurface
-      }
+      todoSurface={promptEmbeddedStatusSurface}
       compactionNote={compactionNoteText ? <CompactionNote text={compactionNoteText} /> : undefined}
-      composer={hasInteractionSurface ? dialogSurface : (
+      composer={hasInteractionSurface ? (
+        <PointerRegion id="card" flexDirection="column">{dialogSurface}</PointerRegion>
+      ) : (
+        <PointerRegion id="input" flexDirection="column">
         <PromptComposer
           key={sideDraftRestore}
           sessionId={context.sessionId}
@@ -12287,7 +12004,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
               return clientInputQueue?.pull(context.sessionId, (clientView?.queue ?? []).map((entry) => entry.inputId),
                 currentOptionsRef.current.context?.executionCwd ?? process.cwd());
           }}
-          prompt=">"
+          prompt={SYMBOLS.prompt}
           suggestion={
             !isLoading
             && !hasInteractionSurface
@@ -12315,14 +12032,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           onPasteFallback={showPasteFallbackNotice}
           label={composerLabel}
         />
+        </PointerRegion>
       )}
-      hintLine={shellChromeVisible ? (
-        <HintLine keys={hintKeys} notice={shownSandboxNotice} usage={showTopBar ? undefined : contextUsageView} />
-      ) : undefined}
+      hintLine={<HintLine notice={shownSandboxNotice} usage={showTopBar ? undefined : contextUsageView}
+        flash={armedFlash !== undefined} />}
       inlineSuggestions={hasInteractionSurface ? undefined : suggestionsSurface}
-      helpSurface={showHelp ? (
-        <PromptHelpMenu sections={helpSections} />
-      ) : undefined}
       taskBar={displayWorkStripText ? (
         <BackgroundTaskBar
           items={displayedAmaSummaryViewModel.backgroundTask.items}
@@ -12339,17 +12053,22 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       right={<PromptFooterRightSide items={footerRightItems} />}
       stashNotice={<StashNotice text={stashNoticeText} />}
       notifications={<NotificationsSurface notifications={footerNotifications} />}
-      composer={(
-        <TranscriptModeFooter
-          searchActive={isHistorySearchActive}
-          selectionActive={Boolean(activeTextSelection)}
-          showAllActive={showAllInTranscript}
-          searchQuery={historySearchQuery}
-          searchCurrent={historySearchMatches.length > 0 ? clampedHistorySearchSelectedIndex + 1 : 0}
-          searchCount={historySearchMatches.length}
-          searchDetailText={effectiveHistorySearchDetailText}
-          pendingLiveUpdates={pendingTranscriptUpdateCount}
-          secondaryText={transcriptFooterSecondaryText}
+      composer={isHistorySearchActive ? (
+        <TranscriptSearchBar
+          field={historySearchField}
+          current={historySearchMatches.length > 0 ? clampedHistorySearchSelectedIndex + 1 : 0}
+          count={historySearchMatches.length}
+          preview={effectiveHistorySearchDetailText}
+          width={mainPaneWidth}
+        />
+      ) : null}
+      hintLine={(
+        <HintLine
+          label="Detail view"
+          notice={buildTranscriptScreenSelectionSummary(activeTextSelection)
+            ?? (pendingTranscriptUpdateCount > 0
+              ? `${pendingTranscriptUpdateCount} new update${pendingTranscriptUpdateCount === 1 ? "" : "s"}`
+              : undefined)}
         />
       )}
       taskBar={displayWorkStripText ? (
@@ -12363,11 +12082,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     />
   );
   const renderPromptSurfaceTranscript = useCallback((options?: {
-    bannerVisible?: boolean;
     rendererWindow?: Pick<ScrollBoxWindow, "start" | "end" | "scrollHeight" | "viewportHeight" | "scrollTop" | "viewportTop" | "pendingDelta" | "sticky">;
   }) => (
     <PromptTranscriptSurface
-      banner={options?.bannerVisible ? <Banner {...bannerProps} /> : undefined}
       items={effectivePromptDisplayItems}
       isLoading={effectivePromptIsLoading}
       viewportRows={viewportBudget.messageRows}
@@ -12378,16 +12095,17 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       transcriptModel={options?.rendererWindow ? ownedTranscriptRenderModel : inlineLedgerBoundedModel}
       maxLines={transcriptMaxLines}
       selectedItemId={isTranscriptFocused ? selectedTranscriptItemId : undefined}
+      flashItemIds={flashItemIds}
       expandedItemKeys={expandedTranscriptItemIds}
       selectedTextRanges={useManagedSelection ? promptTextSelection?.rowRanges : undefined}
       onMetricsChange={handleTranscriptMetricsChange}
       onVisibleRowsChange={handleVisibleTranscriptRowsChange}
     />
   ), [
-    bannerProps,
     effectivePromptDisplayItems,
     effectivePromptIsLoading,
     expandedTranscriptItemIds,
+    flashItemIds,
     handleTranscriptMetricsChange,
     handleVisibleTranscriptRowsChange,
     historyScrollOffset,
@@ -12401,16 +12119,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     useManagedSelection,
   ]);
   const renderTranscriptModeSurface = useCallback((options?: {
-    bannerVisible?: boolean;
     windowed?: boolean;
     rendererWindow?: Pick<ScrollBoxWindow, "start" | "end" | "scrollHeight" | "viewportHeight" | "scrollTop" | "viewportTop" | "pendingDelta" | "sticky">;
   }) => (
     <TranscriptModeSurface
-      banner={options?.bannerVisible ? <Banner {...bannerProps} /> : undefined}
       items={transcriptDisplayItems}
-      browse={{ hintText: transcriptChrome.browseHintText }}
-      selection={transcriptSelectionState}
-      search={effectiveTranscriptSearchState}
       isLoading={transcriptDisplayIsLoading}
       isThinking={transcriptStreamingState.isThinking}
       thinkingCharCount={transcriptStreamingState.thinkingCharCount}
@@ -12451,7 +12164,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       onVisibleRowsChange={handleVisibleTranscriptRowsChange}
     />
   ), [
-    bannerProps,
     currentConfig.agentMode,
     transcriptDisplayIsLoading,
     expandedTranscriptItemIds,
@@ -12470,9 +12182,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     managedTaskStatus?.phase,
     ownedTranscriptRenderModel,
     transcriptMainScreenRenderModel,
-    transcriptChrome.browseHintText,
     selectedTranscriptItemId,
-    transcriptSelectionState,
     mainPaneWidth,
     transcriptAnimateSpinners,
     transcriptDisplayItems,
@@ -12491,19 +12201,15 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     transcriptStreamingState.toolInputContent,
     transcriptLiveStatusLines,
     transcriptModeTextSelection?.rowRanges,
-    effectiveTranscriptSearchState,
     showAllInTranscript,
     viewportBudget.messageRows,
   ]);
   const currentTranscriptSurface = isTranscriptMode
     ? renderTranscriptModeSurface({
-      bannerVisible: false,
       // History browsing must honor search/keyboard offsets on native-scrollback renderers too.
       windowed: true,
     })
-    : renderPromptSurfaceTranscript({
-      bannerVisible: false,
-    });
+    : renderPromptSurfaceTranscript();
   const currentFooterSurface = isTranscriptMode
     ? transcriptFooterSurface
     : promptFooterSurface;
@@ -12519,13 +12225,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     <SessionListPane
       model={sessionListModel}
       selectedIndex={sessionListSelectedIndex}
-      currentSessionTitle={clientView?.session.title}
       replyMode={sessionListReplyMode}
-      replyDraft={sessionListReplyDraft}
+      replyField={sessionListReplyField}
       feedbackNotice={sessionListFeedback}
       width={terminalWidth}
       height={terminalRows}
-      framedOverlay
+      onActivateRow={openSessionListRow}
     />
   ) : actorViewer ? (
     <ActorConversationOverlay
@@ -12551,10 +12256,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       selectedIndex={panelSelectedIndex}
       width={terminalWidth}
       height={terminalRows}
+      onActivateRow={activateTaskPanelRow}
     />
   ) : diffViewerDocument ? (
     <DiffViewerOverlay
       document={diffViewerDocument}
+      initialFileIndex={diffViewerStartFile}
       width={terminalWidth}
       height={terminalRows}
       onClose={() => setDiffViewerDocument(null)}
@@ -12566,6 +12273,18 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       width={terminalWidth}
       height={terminalRows}
       onClose={() => setChangelogSection(null)}
+    />
+  ) : showHelp ? (
+    <HelpOverlay
+      columns={buildHelpColumns({
+        shortcut: resolveShortcutEntry,
+        messages: transcriptOwnsViewport && rendererMode === "owned",
+        panel: showTaskPanel,
+      })}
+      session={{ provider: currentConfig.provider, model: currentConfig.model, sessionId: context.sessionId }}
+      width={terminalWidth}
+      height={terminalRows}
+      onClose={() => setShowHelp(false)}
     />
   ) : (
     <Box
@@ -12580,11 +12299,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         onCycleThinking={options.config ? () => { void cycleHostEffort(); } : undefined}
         setCurrentConfig={setCurrentConfig}
         isLoading={isLoading}
-        abort={abort}
-        stopThinking={stopThinking}
-        clearThinkingContent={clearThinkingContent}
-        setCurrentTool={setCurrentTool}
-        setIsLoading={setIsLoading}
         onToggleHelp={toggleHelp}
         setShowHelp={setShowHelp}
         onSetThinking={(enabled) => {
@@ -12596,27 +12310,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         }}
         onToggleTranscriptMode={toggleTranscriptMode}
         onOpenTranscriptSearch={openHistorySearchSurface}
-        canOpenTranscriptSearch={isTranscriptMode && !hasInteractionSurface && !isDiffViewerOpen && !isChangelogOpen && !isPanelOverlayOpen}
-        isInteractiveDialogActive={hasInteractionSurface || isDiffViewerOpen || isChangelogOpen || isPanelOverlayOpen}
-        isFocusOutsideComposer={focusRegion !== "composer" || welcomeMenuIndex !== null}
-        onToggleSessions={() => {
-          setFocusRegion("composer");
-          if (options.clientPlane?.observeHost) {
-            setSessionListOpen((prev) => !prev);
-            setSessionListReplyMode(false);
-            setSessionListReplyDraft("");
-            setSessionListFeedback(undefined);
-          } else {
-            triggerSlashActionRef.current("/sessions");
-          }
-        }}
-        onNewSession={() => {
-          setFocusRegion("composer");
-          triggerSlashActionRef.current("/new");
-        }}
+        canOpenTranscriptSearch={isTranscriptMode && !hasInteractionSurface && !isDiffViewerOpen && !isChangelogOpen && !showHelp && !isPanelOverlayOpen}
+        isInteractiveDialogActive={hasInteractionSurface || isDiffViewerOpen || isChangelogOpen || showHelp || isPanelOverlayOpen}
+        onToggleSessions={toggleSessionList}
+        onNewSession={startNewSession}
         onResumeSession={() => {
-          setFocusRegion("composer");
-          triggerSlashActionRef.current("/resume");
+          // Resuming starts from the session list, so Ctrl+R opens it rather than toggling.
+          if (!sessionListOpen) toggleSessionList();
         }}
         onQuit={() => {
           setFocusRegion("composer");
@@ -12644,7 +12344,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
                 initialValue={inputText}
                 onSubmit={handleSubmit}
                 onHistoryRecall={handleHistoryRecall}
-                prompt=">"
+                prompt={SYMBOLS.prompt}
                 placeholder='Ask anything… e.g. "What stack does this repo use?"'
                 focus={composerFocused}
                 canSteer={false}
@@ -12681,6 +12381,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
               width={TASK_PANEL_WIDTH}
               height={Math.max(1, terminalRows - (showTopBar ? 1 : 0))}
               otherPendingSessions={otherPendingSessions}
+              onActivateRow={activateTaskPanelRow}
+              onOpenSessions={toggleSessionList}
+              onNewSession={startNewSession}
             />
           ) : undefined}
           rightWidth={showTaskPanel ? TASK_PANEL_WIDTH : 0}
@@ -12701,19 +12404,22 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             <SessionListPane
               model={sessionListModel}
               selectedIndex={sessionListSelectedIndex}
-              currentSessionTitle={clientView?.session.title}
               replyMode={sessionListReplyMode}
-              replyDraft={sessionListReplyDraft}
+              replyField={sessionListReplyField}
               feedbackNotice={sessionListFeedback}
               width={mainPaneWidth}
+              onActivateRow={openSessionListRow}
             />
           ) : undefined}
           stickyHeader={transcriptChrome.stickyHeader}
-          jumpToLatest={transcriptChrome.jumpToLatest}
+          jumpToLatest={transcriptChrome.jumpToLatest && {
+            ...transcriptChrome.jumpToLatest,
+            onActivate: () => pressHintKey(transcriptChrome.jumpToLatest?.hint),
+          }}
           transcript={!fullscreenPolicy.enabled || !transcriptOwnsViewport ? (
             (isTranscriptMode
-              ? renderTranscriptModeSurface({ bannerVisible: false })
-              : renderPromptSurfaceTranscript({ bannerVisible: false }))
+              ? renderTranscriptModeSurface()
+              : renderPromptSurfaceTranscript())
           ) : undefined}
           renderTranscriptWindow={fullscreenPolicy.enabled && transcriptOwnsViewport
             ? (window) => (
@@ -12723,12 +12429,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
                 return isTranscriptMode
                   ? renderTranscriptModeSurface({
-                    bannerVisible: false,
                     windowed: true,
                     rendererWindow: adjustedWindow,
                   })
                   : renderPromptSurfaceTranscript({
-                    bannerVisible: false,
                     rendererWindow: adjustedWindow,
                   });
               })()
@@ -12761,17 +12465,30 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       )}
     </Box>
   );
-  if (useAlternateScreenShell) {
+  // Every branch before the main shell replaces the whole screen.
+  const shellOverlayOpen = Boolean(
+    (sideFocus && options.clientPlane && !useRendererViewportShell)
+    || (isSessionListOpen && !useRendererViewportShell)
+    || actorViewer || shellOutputViewer || taskOverlayOpen || diffViewerDocument || changelogSection || showHelp,
+  );
+  const regionedShellBody = (
+    <PointerRegionProvider value={pointerRegions}>
+      {shellOverlayOpen ? (
+        <PointerRegion id="overlay" flexDirection="column" width={terminalWidth}>{shellBody}</PointerRegion>
+      ) : shellBody}
+    </PointerRegionProvider>
+  );
+  if (useAlternateScreenShell || inlinePopupOpen) {
       return (
         <AlternateScreen
           mouseTracking={surfaceInteractionPolicy.usesRendererMouseTracking}
         >
-          {shellBody}
+          {regionedShellBody}
         </AlternateScreen>
     );
   }
 
-  return shellBody;
+  return regionedShellBody;
 };
 
 /**
@@ -12838,6 +12555,8 @@ export async function runInkInteractiveMode(options: InkREPLOptions): Promise<vo
   const { resolveProvider } = await import("@kodax-ai/coding");
 
   const config = prepareRuntimeConfig();
+  // A user setting only: no terminal or environment turns it on.
+  setReducedMotion(config.reduceMotion === true);
 
   const initialProvider = resolveRuntimeProviderSelection({
     explicitProvider: options.provider,
@@ -13166,7 +12885,6 @@ export async function runInkInteractiveMode(options: InkREPLOptions): Promise<vo
     extraCollectors: [replBashPathSignalCollector],
   });
 
-  // Note: Banner is now shown inside Ink component (Banner.tsx)
   // This ensures it's visible in the alternate buffer
 
   try {

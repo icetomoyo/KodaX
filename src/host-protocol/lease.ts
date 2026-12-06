@@ -32,6 +32,7 @@
  */
 import { z } from 'zod/v4';
 
+import { MAX_HOST_TOOL_REVIEW_FACTS_LENGTH } from './codec.js';
 import { HostId, hostCommandParams, hostParams, hostResult, type HostMethodRegistry } from './schema.js';
 
 const Kind = z.enum(['credential', 'host_tool']);
@@ -70,9 +71,6 @@ const HostTool = z.strictObject({
   /** `true` keeps the tool out of the model's tool list until it finds it with tool_search; calls go through tool_call. */
   deferLoading: z.boolean().optional(),
 });
-
-/** The longest answer to a `host_tool_review` request, in characters. */
-export const MAX_HOST_TOOL_REVIEW_FACTS_LENGTH = 1024;
 
 /** What one call of a lent tool returned. */
 const HostToolResult = z.strictObject({

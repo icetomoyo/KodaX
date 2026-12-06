@@ -6,6 +6,7 @@ import {
   render,
   useApp,
   useInput,
+  useTerminalOutOfBandWrite,
   type Key,
 } from "./renderer-runtime.js";
 
@@ -55,7 +56,7 @@ class MockOutput extends EventEmitter {
   isTTY = true;
   columns = 120;
   rows = 40;
-  write = vi.fn(() => true);
+  write = vi.fn((..._args: unknown[]) => true);
 }
 
 describe("createTerminalInputController", () => {
@@ -293,5 +294,37 @@ describe("renderer-runtime useInput", () => {
     instance.unmount();
     instance.cleanup();
     vi.useRealTimers();
+  });
+});
+
+const TITLE_SEQUENCE = `${String.fromCharCode(27)}]0;title${String.fromCharCode(7)}`;
+
+describe("renderer-runtime out-of-band writes", () => {
+  it("sends terminal-state sequences through the renderer's out-of-band channel", () => {
+    const stdout = new MockOutput() as unknown as NodeJS.WriteStream;
+    const stderr = new MockOutput() as unknown as NodeJS.WriteStream;
+    const stdin = new MockInput() as unknown as NodeJS.ReadStream;
+    const outOfBand: unknown[] = [];
+
+    function Harness() {
+      const write = useTerminalOutOfBandWrite();
+      React.useEffect(() => {
+        write(TITLE_SEQUENCE);
+      }, [write]);
+      return null;
+    }
+
+    // The engine swaps `stdout.write` for its guarded wrapper on mount; the spy
+    // underneath it still records every byte that reaches the stream.
+    const writeSpy = (stdout as unknown as MockOutput).write;
+    const instance = render(React.createElement(Harness), { stdout, stderr, stdin });
+    for (const call of writeSpy.mock.calls) {
+      if (call[0] === TITLE_SEQUENCE) outOfBand.push(call[0]);
+    }
+
+    expect(outOfBand).toHaveLength(1);
+
+    instance.unmount();
+    instance.cleanup();
   });
 });

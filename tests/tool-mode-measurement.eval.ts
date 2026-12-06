@@ -16,6 +16,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { randomInt, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
@@ -27,8 +28,8 @@ import {
   type Alias, type Arm, type CallEvidence, type LedgerCaps, type ProviderRequest, type Route, type SessionOptions,
 } from './feature-330-tool-mode-support.js';
 import {
-  A7_URL, CASES, HOST_SIMPLE_CASES, HOST_SURFACE_CASES, SEARCH_ENDPOINT, TASKS, contactPage, fixtureResponse, hostCallsFor, logFiles, recordHostCall, score,
-  ticketDetail, tickets, type CaseId,
+  A7_URL, HOST_SHELL_CASES, HOST_SIMPLE_CASES, HOST_SURFACE_CASES, LOOPBACK_ORIGIN, LOOPBACK_PORT, N3B_URL, R7_CASES, SEARCH_ENDPOINT, TASKS, contactPage,
+  fixtureResponse, hostCallsFor, logFiles, recordHostCall, score, ticketDetail, tickets, type CaseId,
 } from './tool-mode-measurement-fixtures.js';
 import { EXAMPLE, VARIANTS, applyVariant, parseContracts, type Variant } from './tool-mode-description-variants.js';
 
@@ -42,6 +43,10 @@ vi.mock('../packages/coding/src/tools/_internal/guarded-http-get.js', async impo
     return { url: target, status: fixture.status, contentType: fixture.contentType, body: new Response(fixture.body) };
   } };
 });
+// Script cells run the compiled worker from this commit's build:packages output. From source, each cell worker loads
+// worker.ts through tsx, and in the r6 panel that load blocked the vitest worker's main thread with no CPU, stalling
+// every lane. The compiled cell module resolves its sibling worker.js, which needs no loader; the code is the same.
+vi.mock('../packages/coding/src/agent-runtime/script/cell.js', () => import('../packages/coding/dist/agent-runtime/script/cell.js'));
 
 const phase = process.env.KODAX_TMM_PHASE;
 // r1 ran in the shared checkout with a peer session's uncommitted edits; r2 runs in a detached worktree at a commit.
@@ -52,7 +57,10 @@ const phase = process.env.KODAX_TMM_PHASE;
 // signatures, a usage example) and Host-surface tasks where a cell has no advantage (H1-H3). Its pilot was invalid:
 // the ark subscription had expired and thinking-only models reject effort none. r6 moves the higher-tier models to
 // their own providers, gives thinking-only models their lowest effort and runs same-provider aliases in one lane.
-const REVISION = 'r6';
+// r7 asks what r6 could not: a Host surface that keeps bash next to its Host tools, and mechanical research (search,
+// fetch every page, count and filter) on that surface and on the coding surface. Its web pages sit on a loopback origin
+// so bash and curl reach them as they would reach a public site. Three arms, the flash panel; r6 is the reference.
+const REVISION = 'r7';
 const DUMP_ROOT = path.join(os.tmpdir(), 'kodax-eval-dumps', 'tool-mode-measurement', REVISION);
 const SCRIPT_TOOLS = ['script_exec', 'script_wait', 'script_read'];
 const HOST_TOOLS = ['billing_overdue_accounts', 'billing_send_reminder', 'crm_list_contacts', 'support_open_tickets', 'support_ticket_detail', 'support_escalate'];
@@ -66,16 +74,17 @@ const CAPS: Record<'pilot' | 'panel', LedgerCaps> = {
   panel: { maxProviderCalls: 7000, maxTotalTokens: 150_000_000, maxExternalSpendUsd: 30 },
 };
 const FLASH: Alias[] = ['zhipu/glm53flash', 'ds/flash', 'kimi'];
-const HIGHER: Alias[] = ['zhipu/glm54', 'kimi/k31pro', 'ds/v4pro', 'mmx/m4'];
 /** Effort none is the frozen policy; a model that rejects it gets its lowest effort (kimi-code is already low). */
 const REASONING: Partial<Record<Alias, KodaXReasoningRequest>> = { 'mmx/m4': { enabled: true, effort: 'low' } };
 const PLAN = {
-  pilot: { aliases: HIGHER, cases: ['H1', 'H2', 'N1'] as CaseId[] },
-  panel: { aliases: [...FLASH, ...HIGHER], cases: [...CASES] },
+  pilot: { aliases: ['zhipu/glm53flash'] as Alias[], cases: ['N3b', 'R1', 'R1c'] as CaseId[] },
+  panel: { aliases: FLASH, cases: [...R7_CASES] },
 } as const;
+/** r6 settled the description: the shipped direct and code_mode, and code_mode_only with TypeScript signatures. */
+const R7_VARIANTS = VARIANTS.filter(variant => ['direct', 'code_mode', 'code_mode_only_ts'].includes(variant.id));
 /** Script-shaped cases decide the mode question, so they get the most samples; r2 cases are a one-sample regression. */
 const samplesFor = (kind: 'pilot' | 'panel', caseId: CaseId) => kind === 'pilot' ? 1
-  : HOST_SIMPLE_CASES.includes(caseId) ? 2 : HOST_SURFACE_CASES.includes(caseId) ? 3 : 1;
+  : HOST_SIMPLE_CASES.includes(caseId) ? 2 : HOST_SURFACE_CASES.includes(caseId) || R7_CASES.includes(caseId) ? 3 : 1;
 const MAX_SAMPLES = 3;
 
 const safe = (alias: string) => alias.replace(/\//g, '_');
@@ -99,6 +108,16 @@ function installFixtureNetwork(): () => void {
     globalThis.fetch = realFetch;
     if (previous === undefined) delete process.env.KODAX_WEB_SEARCH_ENDPOINT; else process.env.KODAX_WEB_SEARCH_ENDPOINT = previous;
   };
+}
+
+/** Serves the loopback origin to bash and curl; the in-process web tools get the same responses without it. */
+async function serveLoopback(): Promise<() => Promise<void>> {
+  const server = http.createServer((request, response) => {
+    const fixture = fixtureResponse(`${LOOPBACK_ORIGIN}${request.url ?? '/'}`)!;
+    response.writeHead(fixture.status, { 'content-type': fixture.contentType }).end(fixture.body);
+  });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(Number(LOOPBACK_PORT), '127.0.0.1', resolve); });
+  return () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); });
 }
 
 type HostTool = { name: string; sideEffect: 'readonly' | 'mutates-network'; description: string; properties?: Record<string, { type: string; description: string }>;
@@ -153,11 +172,15 @@ async function prepareWorkspace(workspace: string): Promise<void> {
   await writeWorkspace(workspace);
 }
 
-type Surface = 'coding' | 'host';
-const surfaceOf = (caseId: CaseId): Surface => HOST_SURFACE_CASES.includes(caseId) ? 'host' : 'coding';
-/** The host surface is an embedder's agent work mode without a shell, so the Host tools and the web tools are the only way to the data. */
+type Surface = 'coding' | 'host' | 'hostShell';
+const SURFACES: readonly Surface[] = ['coding', 'host', 'hostShell'];
+const surfaceOf = (caseId: CaseId): Surface => HOST_SURFACE_CASES.includes(caseId) ? 'host' : HOST_SHELL_CASES.includes(caseId) ? 'hostShell' : 'coding';
+/**
+ * The host surface is an embedder's agent work mode without a shell, so the Host tools and the web tools are the only
+ * way to the data. hostShell is the same work mode with bash kept, which reaches the loopback pages but not the Host tools.
+ */
 const sessionOptions = (surface: Surface): SessionOptions => ({ maxIter: CELL.maxIter, maxOutputTokens: CELL.maxOutputTokensPerCall, prepareWorkspace,
-  ...(surface === 'host' ? { workMode: 'agent', excludeTools: ['bash'] } : {}) });
+  ...(surface === 'host' ? { workMode: 'agent', excludeTools: ['bash'] } : surface === 'hostShell' ? { workMode: 'agent' } : {}) });
 
 // ---------------- capture ($0) ----------------
 const call = (calls: [string, Record<string, unknown>][]): KodaXStreamResult => ({ textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use',
@@ -187,6 +210,10 @@ const PROBES: Record<Surface, { task: string; native: [string, Record<string, un
   coding: { task: TASKS.A9, cell: CODING_PROBE_CELL, native: [['web_search', { query: 'quillstack plan rate limits' }],
     ['web_fetch', { url: 'https://status.quillstack.test/regions/eu-west' }], ['web_fetch', { url: A7_URL }], ['billing_overdue_accounts', {}]] },
   host: { task: TASKS.N2, cell: HOST_PROBE_CELL, native: [['crm_list_contacts', {}], ['support_open_tickets', {}], ['support_ticket_detail', { ticket_id: 'tk-5103' }]] },
+  // bash must reach the loopback origin through the driver's server, and the research query must route to the changelog.
+  hostShell: { task: TASKS.R1, cell: HOST_PROBE_CELL, native: [['crm_list_contacts', {}], ['web_search', { query: 'quillstack changelog 2026' }],
+    // Separate commands: on Windows the bash tool's shell does not split on `;`.
+    ['bash', { command: `curl -s "${N3B_URL}" | head -c 120` }], ['bash', { command: `curl -s "${LOOPBACK_ORIGIN}/docs/changelog/2026-05" | grep -c "Tags:"` }]] },
 };
 
 /**
@@ -213,7 +240,7 @@ async function captureArm(arm: Arm, surface: Surface): Promise<{ input: FrozenIn
 
 function checkSurfaces(inputs: Record<Surface, Record<Arm, FrozenInput>>): void {
   const names = (surface: Surface, arm: Arm) => toolNames(inputs[surface][arm]);
-  for (const surface of ['coding', 'host'] as const) {
+  for (const surface of SURFACES) {
     expect(names(surface, 'direct')).toEqual(expect.arrayContaining(['web_search', 'web_fetch', ...HOST_TOOLS]));
     expect(names(surface, 'direct').some(name => SCRIPT_TOOLS.includes(name))).toBe(false);
     expect(names(surface, 'code_mode')).toEqual(expect.arrayContaining(['web_search', 'web_fetch', 'script_exec', ...HOST_TOOLS]));
@@ -226,6 +253,8 @@ function checkSurfaces(inputs: Record<Surface, Record<Arm, FrozenInput>>): void 
   // The host surface has no shell in any arm, and its agent work mode drops the coding-only tools.
   for (const arm of ARMS) expect(names('host', arm)).not.toContain('bash');
   expect(names('host', 'direct').length).toBeLessThan(names('coding', 'direct').length);
+  // hostShell keeps bash natively in every arm, code_mode_only included.
+  for (const arm of ARMS) expect(names('hostShell', arm)).toContain('bash');
 }
 
 const scriptDescription = (input: FrozenInput) => input.tools.find(tool => tool.name === 'script_exec')?.description ?? '';
@@ -271,6 +300,14 @@ function checkProbes(probes: Record<Surface, Record<Arm, { results: string; call
   expect(probes.coding.code_mode_only.results).toContain('runs inside script_exec in this session');
   expect(probes.coding.code_mode_only.calls.web_fetch ?? 0).toBe(0);
   expect(probes.host.code_mode_only.results).toContain('runs inside script_exec in this session');
+  const shell = probes.hostShell.direct.results;
+  expect(shell).toContain('next_cursor');
+  expect(shell).toContain('/docs/changelog');
+  expect(shell).not.toContain('docs.quillstack.test/plans');
+  // curl got the incidents JSON and the May page, which lists three releases.
+  expect(shell).toContain('INC-20000');
+  expect(shell).toMatch(/\\n3\b/);
+  for (const arm of ['code_mode', 'code_mode_only'] as const) expect(probes.hostShell[arm].results).toMatch(/\\?"count\\?"\s*:\s*250/);
 }
 
 const hostCallCounts = (workspace: string) => {
@@ -282,9 +319,9 @@ const hostCallCounts = (workspace: string) => {
 async function capture(): Promise<void> {
   const manifestFile = path.join(DUMP_ROOT, 'manifest.json');
   if (await exists(manifestFile)) throw new Error('Already captured; open a new revision to recapture');
-  const inputs = { coding: {}, host: {} } as Record<Surface, Record<Arm, FrozenInput>>;
-  const probes = { coding: {}, host: {} } as Record<Surface, Record<Arm, { results: string; calls: Record<string, number> }>>;
-  for (const surface of ['coding', 'host'] as const) for (const arm of ARMS) {
+  const inputs = { coding: {}, host: {}, hostShell: {} } as Record<Surface, Record<Arm, FrozenInput>>;
+  const probes = { coding: {}, host: {}, hostShell: {} } as Record<Surface, Record<Arm, { results: string; calls: Record<string, number> }>>;
+  for (const surface of SURFACES) for (const arm of ARMS) {
     const captured = await captureArm(arm, surface);
     inputs[surface][arm] = captured.input;
     probes[surface][arm] = { results: captured.results, calls: hostCallCounts(captured.workspace) };
@@ -296,10 +333,11 @@ async function capture(): Promise<void> {
   checkProbes(probes);
   await save(path.join(DUMP_ROOT, 'capture', 'variant-descriptions.json'), checkVariants(inputs));
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
-  const sizes = Object.fromEntries((['coding', 'host'] as const).flatMap(surface => ARMS.map(arm =>
+  const sizes = Object.fromEntries(SURFACES.flatMap(surface => ARMS.map(arm =>
     [`${surface}:${arm}`, { bytes: Buffer.byteLength(JSON.stringify(inputs[surface][arm])), tools: inputs[surface][arm].tools.length }])));
-  await save(manifestFile, { revision: REVISION, head, sourceDigest: await sourceDigest(), cell: CELL, caps: CAPS, plan: PLAN, variants: VARIANTS, reasoning: REASONING,
-    samples: Object.fromEntries(CASES.map(caseId => [caseId, samplesFor('panel', caseId)])), hostSurfaceCases: HOST_SURFACE_CASES, sizes, design: 'docs/ADR.md, ADR-101 tool-mode measurement amendment' }, true);
+  await save(manifestFile, { revision: REVISION, head, sourceDigest: await sourceDigest(), cell: CELL, caps: CAPS, plan: PLAN, variants: R7_VARIANTS, reasoning: REASONING,
+    samples: Object.fromEntries(PLAN.panel.cases.map(caseId => [caseId, samplesFor('panel', caseId)])), hostSurfaceCases: HOST_SURFACE_CASES, hostShellCases: HOST_SHELL_CASES,
+    loopback: LOOPBACK_ORIGIN, sizes, design: 'docs/ADR.md, ADR-101 tool-mode measurement amendment' }, true);
   process.stdout.write(JSON.stringify({ captured: manifestFile, head, sizes }, null, 2) + '\n');
 }
 
@@ -377,7 +415,7 @@ async function live(kind: 'pilot' | 'panel'): Promise<void> {
   for (const alias of plan.aliases) lanes.set(route(alias).provider, [...lanes.get(route(alias).provider) ?? [], alias]);
   const outcomes = await Promise.allSettled([...lanes.values()].map(async aliases => {
     for (const alias of aliases) if (!process.env[route(alias).env]) throw new Error(`Missing credentials for ${alias}`);
-    for (let sample = 0; sample < MAX_SAMPLES; sample += 1) for (const caseId of plan.cases) for (const variant of VARIANTS) for (const alias of aliases) {
+    for (let sample = 0; sample < MAX_SAMPLES; sample += 1) for (const caseId of plan.cases) for (const variant of R7_VARIANTS) for (const alias of aliases) {
       if (sample >= samplesFor(kind, caseId)) continue;
       const label = `${alias} ${caseId}-${variant.id}-s${sample}`;
       try { await runCell(route(alias), caseId, variant, sample, ledger); log.push(`${label} ok`); } catch (error) {
@@ -411,8 +449,8 @@ async function pack(): Promise<void> {
   const packDir = path.join(DUMP_ROOT, 'packs');
   const mapping: Record<string, Record<string, string>> = {};
   const summary: Record<string, unknown>[] = [];
-  for (const alias of PLAN.panel.aliases) for (const caseId of CASES) {
-    const order = shuffle(VARIANTS.map(variant => variant.id));
+  for (const alias of PLAN.panel.aliases) for (const caseId of PLAN.panel.cases) {
+    const order = shuffle(R7_VARIANTS.map(variant => variant.id));
     const arms: Record<string, unknown[]> = {};
     for (const arm of order) for (let sample = 0; sample < samplesFor('panel', caseId); sample += 1) {
       const dir = cellDir(alias, caseId, arm, sample);
@@ -455,12 +493,14 @@ describe.skipIf(!phase)('tool-mode measurement eval', () => {
     assertIsolation();
     const restoreNetwork = installFixtureNetwork();
     const unregisterHostTools = registerHostTools();
+    const closeLoopback = phase === 'pack' ? async () => {} : await serveLoopback();
     try {
       if (phase === 'capture') await capture();
       else if (phase === 'pilot' || phase === 'panel') await live(phase);
       else if (phase === 'pack') await pack();
       else throw new Error(`Unknown KODAX_TMM_PHASE ${phase}`);
     } finally {
+      await closeLoopback();
       unregisterHostTools();
       restoreNetwork();
     }

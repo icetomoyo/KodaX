@@ -5,7 +5,9 @@ import {
   buildMultiQuestionCardModel,
   buildSingleQuestionCardModel,
   createInteractionCardState,
+  interactionCardHints,
   reduceInteractionCardKey,
+  reduceInteractionCardPick,
   type InteractionCardKey,
 } from "./interaction-card-model.js";
 
@@ -97,6 +99,24 @@ describe("interaction-card-model: single question", () => {
     expect(done.outcome).toEqual({
       kind: "submit_single",
       answer: { kind: "customInput", value: "cyan" },
+    });
+  });
+
+  it("keeps a whole chunk and edits at the cursor in the custom answer", () => {
+    const model = buildSingleQuestionCardModel({
+      question: "Pick a color",
+      options: [{ label: "Blue", value: "blue" }],
+    });
+    let state = createInteractionCardState(model);
+    state = reduceInteractionCardKey(model, state, charKey("z")).state;
+    state = reduceInteractionCardKey(model, state, charKey("自定义答案")).state;
+    expect(state.customField).toEqual({ text: "自定义答案", cursor: 5 });
+    state = reduceInteractionCardKey(model, state, leftKey()).state;
+    state = reduceInteractionCardKey(model, state, charKey("的")).state;
+    const done = reduceInteractionCardKey(model, state, enterKey());
+    expect(done.outcome).toEqual({
+      kind: "submit_single",
+      answer: { kind: "customInput", value: "自定义答的案" },
     });
   });
 
@@ -235,6 +255,69 @@ describe("interaction-card-model: multi-question tabs and submit page", () => {
   });
 });
 
+describe("interaction-card-model: hint line", () => {
+  it("names the keys a single question takes", () => {
+    const model = buildSingleQuestionCardModel({
+      question: "Pick a mode",
+      options: [{ label: "Safe", value: "safe" }, { label: "Fast", value: "fast" }],
+    });
+    expect(interactionCardHints(model, createInteractionCardState(model))).toEqual([
+      { key: "↑↓", label: "select" },
+      { key: "Enter", label: "select" },
+      { key: "1–2", label: "pick" },
+      { key: "z", label: "custom" },
+      { key: "Esc", label: "cancel" },
+    ]);
+  });
+
+  it("names the toggle key of a multi-select question", () => {
+    const model = buildSingleQuestionCardModel({
+      question: "Choose steps",
+      multiSelect: true,
+      allowCustomInput: false,
+      options: [{ label: "Step 1", value: "1" }, { label: "Step 2", value: "2" }],
+    });
+    expect(interactionCardHints(model, createInteractionCardState(model))).toEqual([
+      { key: "↑↓", label: "select" },
+      { key: "Space", label: "toggle" },
+      { key: "Enter", label: "confirm" },
+      { key: "Esc", label: "cancel" },
+    ]);
+  });
+
+  it("names the confirmation keys of a permission card", () => {
+    const model = buildConfirmCardModel({ tool: "bash", prompt: "Execute bash command?", canAlways: false });
+    expect(interactionCardHints(model, createInteractionCardState(model))).toEqual([
+      { key: "↑↓", label: "select" },
+      { key: "Enter", label: "confirm" },
+      { key: "1–2", label: "pick" },
+      { key: "y", label: "allow" },
+      { key: "n", label: "deny" },
+      { key: "Esc", label: "cancel" },
+    ]);
+  });
+
+  it("follows the card into its text field and onto the submit tab", () => {
+    const model = buildMultiQuestionCardModel({
+      questions: [
+        { header: "A", question: "First?", options: [{ label: "x", value: "x" }, { label: "y", value: "y" }] },
+        { header: "B", question: "Second?", options: [{ label: "x", value: "x" }, { label: "y", value: "y" }] },
+      ],
+    });
+    const state = createInteractionCardState(model);
+    expect(interactionCardHints(model, state)).toContainEqual({ key: "←→", label: "switch" });
+    expect(interactionCardHints(model, { ...state, activeTab: 2 })).toEqual([
+      { key: "Enter", label: "submit" },
+      { key: "←→", label: "review" },
+      { key: "Esc", label: "cancel" },
+    ]);
+    expect(interactionCardHints(model, { ...state, editingCustom: true })).toEqual([
+      { key: "Enter", label: "confirm" },
+      { key: "Esc", label: "back" },
+    ]);
+  });
+});
+
 describe("interaction-card-model: permission and plan approval", () => {
   it("builds permission options with 1-N, y/s/a/n shortcuts, and deny with optional reason", () => {
     const model = buildConfirmCardModel({
@@ -289,5 +372,38 @@ describe("interaction-card-model: permission and plan approval", () => {
     });
     expect(model.questions[0]?.planContent).toBe("1. Build card\n2. Test card");
     expect(model.questions[0]?.options.map((o) => o.value)).toEqual(["allow_once", "deny_reason"]);
+  });
+});
+
+describe("interaction-card-model: clicked option", () => {
+  it("picks a clicked option as its number key does, including options past 9", () => {
+    const options = Array.from({ length: 11 }, (_, index) => ({ label: `Option ${index + 1}`, value: `v${index + 1}` }));
+    const model = buildSingleQuestionCardModel({ question: "Pick one", options, allowCustomInput: false });
+    const state = createInteractionCardState(model);
+    expect(reduceInteractionCardPick(model, state, 1)).toEqual(reduceInteractionCardKey(model, state, charKey("2")));
+    expect(reduceInteractionCardPick(model, state, 10).outcome).toEqual({ kind: "submit_single", answer: "v11" });
+  });
+
+  it("toggles a clicked option in a multi-select question and opens a clicked custom option", () => {
+    const model = buildSingleQuestionCardModel({
+      question: "Pick some",
+      multiSelect: true,
+      allowCustomInput: true,
+      options: [{ label: "A", value: "a" }, { label: "B", value: "b" }],
+    });
+    const state = createInteractionCardState(model);
+    const toggled = reduceInteractionCardPick(model, state, 1);
+    expect(toggled.outcome).toBeUndefined();
+    expect(toggled.state.tabs[0]?.selectedIndices).toEqual([1]);
+    const customIndex = model.questions[0]!.options.findIndex((opt) => opt.customInput !== undefined);
+    expect(reduceInteractionCardPick(model, state, customIndex).state.editingCustom).toBe(true);
+  });
+
+  it("ignores a click outside the options or while typing a custom answer", () => {
+    const model = buildSingleQuestionCardModel({ question: "Pick", options: [{ label: "A", value: "a" }] });
+    const state = createInteractionCardState(model);
+    expect(reduceInteractionCardPick(model, state, 5)).toEqual({ state, consumed: false });
+    const editing = { ...state, editingCustom: true };
+    expect(reduceInteractionCardPick(model, editing, 0)).toEqual({ state: editing, consumed: false });
   });
 });

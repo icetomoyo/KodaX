@@ -15,6 +15,16 @@ function brightness(hex: string): number {
   return ((value >> 16) & 0xff) + ((value >> 8) & 0xff) + (value & 0xff);
 }
 
+describe("colour roles", () => {
+  it("keeps blue for focus alone, on dark and light terminals", () => {
+    for (const theme of [darkTheme, deriveTheme(darkTheme, 3, { r: 255, g: 255, b: 255 })]) {
+      const blue = theme.colors.focus;
+      const sharing = Object.entries(theme.colors).filter(([, value]) => value === blue).map(([role]) => role);
+      expect(sharing).toEqual(["focus"]);
+    }
+  });
+});
+
 describe("parseOscBackground", () => {
   it("reads a four-digit rgb report ended by BEL", () => {
     expect(parseOscBackground("\x1b]11;rgb:ffff/8080/0000\x07")).toEqual({ r: 255, g: 128, b: 0 });

@@ -10,6 +10,7 @@ export {
   useTerminalOutput,
   useTerminalSize,
   useTerminalWrite,
+  useTerminalOutOfBandWrite,
   useTerminalInput,
 } from "./renderer-runtime.js";
 export type { Key, TerminalInputOptions, TerminalSize } from "./renderer-runtime.js";
@@ -47,6 +48,12 @@ export type {
 export { AlternateScreen } from "./components/AlternateScreen.js";
 export { FullscreenLayout } from "./components/FullscreenLayout.js";
 export { ScrollBox } from "./components/ScrollBox.js";
+export { ClickTarget, PointerRegion, PointerRegionProvider } from "./components/PointerRegion.js";
+export {
+  createPointerRegionRegistry,
+  resolvePointerRegion,
+} from "./core/pointer-regions.js";
+export type { PointerRegionId, PointerRegionRegistry } from "./core/pointer-regions.js";
 export type { ScrollBoxHandle, ScrollBoxWindow } from "./components/ScrollBox.js";
 
 export {

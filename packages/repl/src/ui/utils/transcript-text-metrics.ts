@@ -52,10 +52,6 @@ export function getTranscriptTextLength(text: string): number {
   return getTranscriptTextMetrics(text).length;
 }
 
-export function getTranscriptTextDisplayWidth(text: string): number {
-  return getTranscriptTextMetrics(text).displayWidth;
-}
-
 export function charAtTranscriptText(text: string, index: number): string {
   const metrics = getTranscriptTextMetrics(text);
   const safeIndex = Math.max(0, Math.min(metrics.length - 1, index));

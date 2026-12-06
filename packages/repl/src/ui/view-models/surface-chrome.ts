@@ -1,19 +1,9 @@
 import type { KodaXShellSandboxObservation } from "@kodax-ai/coding";
-import { buildMessageActionsText } from "../components/MessageActions.js";
-import type { TranscriptViewportSelectionState } from "../components/TranscriptViewport.js";
-import {
-  buildTranscriptScreenSelectionSummary,
-  type TranscriptTextSelection,
-} from "../../tui/core/selection.js";
-
-function buildDefaultTranscriptSecondaryText(showAllActive = false): string {
-  return `\u2191\u2193 select a message | Ctrl+E ${showAllActive ? "collapse" : "show all"} | Mouse drag selects text`;
-}
 
 export interface SurfaceNotification {
   id: string;
   text: string;
-  tone?: "info" | "warning" | "accent";
+  tone?: "info" | "warning";
 }
 
 export interface BuildFooterNotificationsOptions {
@@ -91,105 +81,4 @@ export function buildStashNoticeText(
   }
 
   return undefined;
-}
-
-export interface BuildTranscriptFooterSecondaryTextOptions {
-  isHistorySearchActive: boolean;
-  historySearchDetailText?: string;
-  selectionSummary?: string;
-  actionSummary?: string;
-  showAllActive?: boolean;
-}
-
-export function buildTranscriptFooterSecondaryText(
-  options: BuildTranscriptFooterSecondaryTextOptions,
-): string | undefined {
-  const parts = options.isHistorySearchActive
-    ? [options.historySearchDetailText]
-    : [
-        options.selectionSummary,
-        options.actionSummary,
-      ];
-
-  const normalizedParts = parts.filter(
-    (value): value is string => Boolean(value && value.trim().length > 0),
-  );
-
-  if (normalizedParts.length === 0) {
-    return buildDefaultTranscriptSecondaryText(options.showAllActive);
-  }
-
-  return normalizedParts.join(" | ");
-}
-
-export function buildTranscriptFooterBudgetNotices(
-  secondaryText?: string,
-): string[] {
-  const notices: string[] = [];
-
-  if (secondaryText) {
-    notices.push(secondaryText);
-  }
-
-  return notices;
-}
-
-export interface BuildTranscriptFooterViewModelOptions {
-  textSelection?: TranscriptTextSelection;
-  selectionState?: TranscriptViewportSelectionState;
-  isHistorySearchActive: boolean;
-  historySearchDetailText?: string;
-  historySearchHasMatches: boolean;
-  showAllActive?: boolean;
-}
-
-export interface TranscriptFooterViewModel {
-  selectionSummary?: string;
-  actionSummary?: string;
-  secondaryText?: string;
-  budgetNotices: string[];
-}
-
-export function buildTranscriptFooterViewModel(
-  options: BuildTranscriptFooterViewModelOptions,
-): TranscriptFooterViewModel {
-  const copyCapabilities = options.selectionState?.copyCapabilities;
-  const navigationCapabilities = options.selectionState?.navigationCapabilities;
-  const textSelectionSummary = buildTranscriptScreenSelectionSummary(options.textSelection);
-  const selectionSummary = textSelectionSummary;
-  const actionSummary = options.textSelection
-    ? buildMessageActionsText({
-      copyMessage: true,
-      copyToolInput: false,
-      copyOnSelect: Boolean(copyCapabilities?.copyOnSelect),
-      toggleDetail: false,
-      selectionNavigation: false,
-      matchNavigation: false,
-      dismissAction: "clear",
-    })
-    : options.selectionState?.itemSummary
-      ? buildMessageActionsText({
-        copyMessage: Boolean(copyCapabilities?.message),
-        copyToolInput: Boolean(copyCapabilities?.toolInput),
-        copyOnSelect: Boolean(copyCapabilities?.copyOnSelect),
-        toggleDetail: Boolean(options.selectionState?.toggleDetail),
-        selectionNavigation: Boolean(navigationCapabilities?.selection),
-        matchNavigation: false,
-        dismissAction: "clear",
-      })
-    : undefined;
-  const secondaryText = buildTranscriptFooterSecondaryText({
-    isHistorySearchActive: options.isHistorySearchActive,
-    historySearchDetailText: options.historySearchDetailText,
-    selectionSummary,
-    actionSummary,
-    showAllActive: options.showAllActive,
-  });
-
-  return {
-    selectionSummary,
-    actionSummary,
-    secondaryText,
-    budgetNotices: buildTranscriptFooterBudgetNotices(secondaryText),
-  };
 }

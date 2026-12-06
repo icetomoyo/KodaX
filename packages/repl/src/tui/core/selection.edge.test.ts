@@ -75,24 +75,13 @@ describe("transcript selection edge cases", () => {
     expect(sel?.rowRanges.get("row-1")).toEqual({ start: 0, end: 3 });
   });
 
-  it("collapsed point with selectFullRowOnCollapsed=false returns undefined", () => {
+  it("a collapsed point selects nothing", () => {
     const sel = buildTranscriptScreenSelection(
       rows,
       { rowKey: "row-2", modelRowIndex: 1, column: 2 },
       { rowKey: "row-2", modelRowIndex: 1, column: 2 },
     );
     expect(sel).toBeUndefined();
-  });
-
-  it("collapsed point with selectFullRowOnCollapsed=true selects whole row", () => {
-    const sel = buildTranscriptScreenSelection(
-      rows,
-      { rowKey: "row-2", modelRowIndex: 1, column: 2 },
-      { rowKey: "row-2", modelRowIndex: 1, column: 2 },
-      { selectFullRowOnCollapsed: true },
-    );
-    expect(sel?.text).toBe("Beta");
-    expect(sel?.charCount).toBe(4);
   });
 
   it("selection ending exactly at column 0 of last row excludes that row", () => {

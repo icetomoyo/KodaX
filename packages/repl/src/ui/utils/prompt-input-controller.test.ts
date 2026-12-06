@@ -157,8 +157,8 @@ vi.mock("../../paste/index.js", () => ({
   triggerExplicitClipboardImage: mocks.triggerExplicitClipboardImageMock,
 }));
 
+import { resolveTextEditCommand } from "./line-field.js";
 import {
-  resolvePromptEditingCommand,
   resolvePromptEnterBehavior,
   resolvePromptEscapeBehavior,
   shouldUseHistoryNavigation,
@@ -264,16 +264,18 @@ describe("prompt-input-controller", () => {
       canSteer: false,
     })).toBe("newline");
 
-    expect(resolvePromptEditingCommand({
+    expect(resolveTextEditCommand({
       name: "k",
       ctrl: true,
       meta: false,
     })).toBe("kill-line-right");
-    expect(resolvePromptEditingCommand({
+    expect(resolveTextEditCommand({
       name: "backspace",
       ctrl: false,
       meta: true,
     })).toBe("delete-word-left");
+    expect(resolveTextEditCommand({ name: "left", ctrl: false, meta: true })).toBe("move-word-left");
+    expect(resolveTextEditCommand({ name: "right", ctrl: true, meta: false })).toBe("move-word-right");
   });
 
   it("submits the accepted autocomplete completion on enter", () => {
@@ -437,6 +439,26 @@ describe("prompt-input-controller", () => {
     render(React.createElement(Harness));
 
     expect(controller?.handleKey(createKey({ name: "escape" }))).toBe(false);
+  });
+
+  it("clears its text on Ctrl+C and leaves an empty Ctrl+C to the REPL's ladder", () => {
+    mocks.state.text = "draft";
+    let controller: ReturnType<typeof usePromptInputController> | undefined;
+    const Harness = () => {
+      controller = usePromptInputController({ onSubmit: vi.fn() });
+      return null;
+    };
+    render(React.createElement(Harness));
+    const ctrlC = createKey({ name: "c", sequence: "\u0003", ctrl: true });
+
+    expect(controller?.handleKey(ctrlC)).toBe(true);
+    expect(mocks.clearMock).toHaveBeenCalled();
+    expect(mocks.resetHistoryMock).toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    mocks.state.text = "";
+    render(React.createElement(Harness));
+    expect(controller?.handleKey(ctrlC)).toBe(false);
   });
 
   it("dismisses autocomplete when prompt focus is lost", () => {

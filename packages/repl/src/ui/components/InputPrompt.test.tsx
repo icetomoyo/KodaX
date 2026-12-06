@@ -35,19 +35,16 @@ vi.mock("./TextInput.js", () => ({
 }));
 
 vi.mock("../contexts/KeypressContext.js", () => ({
-  useKeypress: (...args: unknown[]) => {
-    const handler =
-      typeof args[0] === "function"
-        ? (args[0] as (key: KeyInfo) => boolean)
-        : (args[1] as (key: KeyInfo) => boolean);
-    handlerRef.current = handler;
+  useKeyLayer: (layer: { otherwise?: (key: KeyInfo) => boolean } | undefined) => {
+    handlerRef.current = layer?.otherwise;
   },
 }));
 
 vi.mock("../themes/index.js", () => ({
+  SYMBOLS: { prompt: "❯" },
   getTheme: () => ({
     colors: {
-      primary: "cyan",
+      focus: "cyan",
       dim: "gray",
       success: "green",
     },
@@ -114,13 +111,12 @@ describe("InputPrompt", () => {
       lines: ["one", "two"],
       cursorRow: 2,
       cursorCol: 3,
-      prompt: ">",
+      prompt: "❯",
       placeholder: "Type a message...",
       focus: true,
       terminalFocused: false,
       isPasting: true,
       editingMode: "pasting",
-      theme: "dark",
     });
   });
 });

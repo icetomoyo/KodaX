@@ -180,7 +180,7 @@ async function setupProvider(state) {
 }
 
 async function inkReady(state) {
-  return /^>\s+Type a message/m.test(state.terminal.screen());
+  return /^[>❯]\s+Type a message/m.test(state.terminal.screen());
 }
 
 async function promptReady(state, timeout = 30_000) {

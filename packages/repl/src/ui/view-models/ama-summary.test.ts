@@ -2,7 +2,26 @@ import { describe, expect, it } from "vitest";
 import {
   buildAmaSummaryViewModel,
   buildAmaWorkStripFromStatus,
+  formatAmaWorkStripText,
 } from "./ama-summary.js";
+
+describe("formatAmaWorkStripText", () => {
+  it("formats finding validation work with counts", () => {
+    expect(formatAmaWorkStripText("finding-validation", 3)).toBe("Validating 3 findings");
+  });
+
+  it("formats module triage work with singular nouns", () => {
+    expect(formatAmaWorkStripText("module-triage", 1)).toBe("Scanning 1 module");
+  });
+
+  it("returns undefined when no active fan-out class is present", () => {
+    expect(formatAmaWorkStripText(undefined, 2)).toBeUndefined();
+  });
+
+  it("returns undefined when the live active count is zero", () => {
+    expect(formatAmaWorkStripText("finding-validation", 0)).toBeUndefined();
+  });
+});
 
 describe("ama-summary view model", () => {
   it("keeps AMA child fan-out in summary-only work strip text", () => {

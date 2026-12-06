@@ -1,33 +1,29 @@
 /**
- * GlobalShortcuts - Global Keyboard Shortcuts Handler
+ * GlobalShortcuts - the configurable global shortcuts as one key layer.
  *
- * This component registers global shortcuts using the shortcuts system.
- * It should be placed inside the component tree where it can access
- * the necessary state and callbacks.
+ * Each action's keys come from the shortcuts registry (defaults plus the
+ * user's keybindings), so the layer, the help page and the hint line agree.
  */
 
 import type React from 'react';
-import chalk from 'chalk';
 import {
   type KodaXReasoningMode,
 } from '@kodax-ai/coding';
-// FEATURE_093 (v0.7.24): import from concrete module, not the barrel,
+// FEATURE_093 (v0.7.24): import from concrete modules, not the barrel,
 // to break the `ui/shortcuts/index.ts ↔ ui/shortcuts/GlobalShortcuts.tsx` cycle.
-import { useShortcut } from './useShortcut.js';
+import { useKeyLayer } from '../contexts/KeypressContext.js';
+import type { KeyEntry } from './key-layers.js';
+import { getShortcutsRegistry } from './ShortcutsRegistry.js';
+import { normalizeBindingSteps, type KeyChord, type ShortcutActionId } from './types.js';
+import type { KeyInfo } from '../types.js';
 import type { CurrentConfig } from '../../interactive/commands.js';
 import type { PermissionMode } from '../../permission/types.js';
 import { getProviderReasoningEffortCycle, saveConfig } from '../../common/utils.js';
-import type { KeyInfo } from '../types.js';
 
 export interface GlobalShortcutsProps {
   currentConfig: CurrentConfig;
   setCurrentConfig: React.Dispatch<React.SetStateAction<CurrentConfig>>;
   isLoading: boolean;
-  abort: () => void;
-  stopThinking: () => void;
-  clearThinkingContent: () => void;
-  setCurrentTool: (tool: string | undefined) => void;
-  setIsLoading: (loading: boolean) => void;
   onToggleHelp: () => void;
   setShowHelp: (visible: boolean) => void;
   onSetThinking?: (enabled: boolean) => void;
@@ -40,8 +36,6 @@ export interface GlobalShortcutsProps {
   onSetPermissionMode?: (mode: PermissionMode) => void;
   isInputEmpty: boolean;
   onSavePermissionMode?: (mode: PermissionMode) => void;
-  /** True when focus is on transcript or panel rather than the composer. */
-  isFocusOutsideComposer?: boolean;
   onToggleSessions?: () => void;
   onNewSession?: () => void;
   onResumeSession?: () => void;
@@ -99,15 +93,31 @@ export function nearestCycleIndex(cycle: readonly string[], label: string): numb
   return best;
 }
 
-export function GlobalShortcuts({
+type ShortcutRun = (key?: KeyInfo) => boolean;
+
+/** The single-chord keys an action is bound to now. Multi-chord sequences do not run yet. */
+function shortcutChords(id: ShortcutActionId): KeyChord[] {
+  const shortcut = getShortcutsRegistry().getAllShortcuts().find((entry) => entry.definition.id === id);
+  return (shortcut?.effectiveBindings ?? [])
+    .map(normalizeBindingSteps)
+    .flatMap((steps) => (steps.length === 1 ? [steps[0]!] : []));
+}
+
+export function GlobalShortcuts(props: GlobalShortcutsProps): null {
+  const handlers = globalShortcutHandlers(props);
+  const entries: KeyEntry[] = Object.entries(handlers).map(([id, run]) => ({
+    keys: shortcutChords(id as ShortcutActionId),
+    run: (key) => run(key),
+  }));
+  useKeyLayer({ scope: 'global', entries });
+  return null;
+}
+
+/** What each global shortcut does. Returning `false` hands the key on. */
+export function globalShortcutHandlers({
   currentConfig,
   setCurrentConfig,
   isLoading,
-  abort,
-  stopThinking,
-  clearThinkingContent,
-  setCurrentTool,
-  setIsLoading,
   onToggleHelp,
   setShowHelp,
   onSetThinking,
@@ -120,51 +130,22 @@ export function GlobalShortcuts({
   onSetPermissionMode,
   isInputEmpty,
   onSavePermissionMode,
-  isFocusOutsideComposer = false,
   onToggleSessions,
   onNewSession,
   onResumeSession,
   onQuit,
-}: GlobalShortcutsProps): null {
-  const isCtrlCInterrupt = (keyInfo: KeyInfo | undefined): boolean =>
-    keyInfo?.name?.toLowerCase() === 'c' && keyInfo.ctrl === true;
-
-  useShortcut(
-    'interrupt',
-    (keyInfo) => {
-      if (!isCtrlCInterrupt(keyInfo)) {
-        return false;
-      }
-      if (isLoading) {
-        abort();
-        stopThinking();
-        clearThinkingContent();
-        setCurrentTool(undefined);
-        setIsLoading(false);
-        console.log(chalk.yellow('\n[Interrupted]'));
-        return true;
-      }
+}: GlobalShortcutsProps): Partial<Record<ShortcutActionId, ShortcutRun>> {
+  const handlers: Partial<Record<ShortcutActionId, ShortcutRun>> = {};
+  // Ctrl+C has one handler: the REPL's ladder (ctrl-c-ladder.ts).
+  handlers.showHelp = () => {
+    if (isInteractiveDialogActive || !isInputEmpty) {
       return false;
-    },
-    { isActive: isLoading },
-  );
+    }
+    onToggleHelp();
+    return true;
+  };
 
-  useShortcut(
-    'showHelp',
-    () => {
-      if (isInteractiveDialogActive) {
-        return false;
-      }
-      if (isInputEmpty) {
-        onToggleHelp();
-        return true;
-      }
-      return false;
-    },
-    { isActive: isInputEmpty },
-  );
-
-  useShortcut('toggleThinking', () => {
+  handlers.toggleThinking = () => {
     if (isInteractiveDialogActive) {
       return false;
     }
@@ -229,28 +210,29 @@ export function GlobalShortcuts({
     onSetThinking?.(thinking);
     setShowHelp(false);
     return true;
-  });
+  };
 
-  useShortcut('toggleTranscriptMode', () => {
+  handlers.toggleTranscriptMode = () => {
     if (isInteractiveDialogActive) {
       return false;
     }
     onToggleTranscriptMode?.();
     setShowHelp(false);
     return true;
-  });
+  };
 
-  useShortcut('openTranscriptSearch', () => {
+  handlers.openTranscriptSearch = () => {
     if (isInteractiveDialogActive || !canOpenTranscriptSearch) {
       return false;
     }
     onOpenTranscriptSearch?.();
     setShowHelp(false);
     return true;
-  });
+  };
 
-  useShortcut('togglePermissionMode', () => {
-    if (isInteractiveDialogActive || isFocusOutsideComposer) {
+  // Works under any focus: the mode is the session's, not the composer's.
+  handlers.togglePermissionMode = () => {
+    if (isInteractiveDialogActive) {
       return false;
     }
     const modeCycle: PermissionMode[] = ['plan', 'accept-edits', 'auto', 'full-access'];
@@ -269,34 +251,42 @@ export function GlobalShortcuts({
     onSavePermissionMode?.(newMode);
     setShowHelp(false);
     return true;
-  });
+  };
 
-  useShortcut('toggleSessions', () => {
-    if (isInteractiveDialogActive || !onToggleSessions) return false;
-    onToggleSessions();
-    setShowHelp(false);
-    return true;
-  }, { isActive: Boolean(onToggleSessions) });
+  if (onToggleSessions) {
+    handlers.toggleSessions = () => {
+      if (isInteractiveDialogActive) return false;
+      onToggleSessions();
+      setShowHelp(false);
+      return true;
+    };
+  }
 
-  useShortcut('newSession', () => {
-    if (isInteractiveDialogActive || isLoading || !onNewSession) return false;
-    onNewSession();
-    setShowHelp(false);
-    return true;
-  }, { isActive: Boolean(onNewSession) });
+  if (onNewSession) {
+    handlers.newSession = () => {
+      if (isInteractiveDialogActive || isLoading) return false;
+      onNewSession();
+      setShowHelp(false);
+      return true;
+    };
+  }
 
-  useShortcut('resumeSession', () => {
-    if (isInteractiveDialogActive || isLoading || !onResumeSession) return false;
-    onResumeSession();
-    setShowHelp(false);
-    return true;
-  }, { isActive: Boolean(onResumeSession) });
+  if (onResumeSession) {
+    handlers.resumeSession = () => {
+      if (isInteractiveDialogActive || isLoading) return false;
+      onResumeSession();
+      setShowHelp(false);
+      return true;
+    };
+  }
 
-  useShortcut('quit', () => {
-    if (isInteractiveDialogActive || !onQuit) return false;
-    onQuit();
-    return true;
-  }, { isActive: Boolean(onQuit) });
+  if (onQuit) {
+    handlers.quit = () => {
+      if (isInteractiveDialogActive) return false;
+      onQuit();
+      return true;
+    };
+  }
 
-  return null;
+  return handlers;
 }

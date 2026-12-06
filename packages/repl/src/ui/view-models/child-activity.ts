@@ -1,5 +1,6 @@
 import stringWidth from "string-width";
 import type { KodaXActivityEventMeta } from "@kodax-ai/coding";
+import { ACTIVITY_LABEL_WIDTH, CHILD_ACTIVITY_VISIBLE_ROWS } from "../themes/layout.js";
 
 export type ChildActivitySource = "workflow" | "normal";
 export type ChildActivityStatus = "running" | "completed";
@@ -41,8 +42,6 @@ export interface ChildActivityViewModel {
   readonly rows: readonly ChildActivityRow[];
 }
 
-export const CHILD_ACTIVITY_LABEL_WIDTH = 9;
-export const MAX_CHILD_ACTIVITY_ROWS = 3;
 export const CHILD_ACTIVITY_DETAIL_MAX_CHARS = 160;
 
 const emptyViewModel: ChildActivityViewModel = {
@@ -53,7 +52,7 @@ const emptyViewModel: ChildActivityViewModel = {
 
 export function padChildActivitySymbol(
   symbol: string,
-  width: number = CHILD_ACTIVITY_LABEL_WIDTH,
+  width: number = ACTIVITY_LABEL_WIDTH,
 ): string {
   const visibleWidth = stringWidth(symbol);
   if (visibleWidth >= width) {
@@ -185,7 +184,7 @@ function rowText(record: ChildActivityRecord, now: number): string {
 
 export function buildChildActivityViewModel(
   records: readonly ChildActivityRecord[],
-  maxRows: number = MAX_CHILD_ACTIVITY_ROWS,
+  maxRows: number = CHILD_ACTIVITY_VISIBLE_ROWS,
   now: number = Date.now(),
 ): ChildActivityViewModel {
   const active = records.filter((record) => record.status === "running");

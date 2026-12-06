@@ -11,5 +11,8 @@ export {
   useTerminalOutput,
   useTerminalSize,
   useTerminalWrite,
+  useTerminalOutOfBandWrite,
+  PointerRegion,
+  ClickTarget,
 } from "../tui/index.js";
 export type { Key, TerminalInputOptions, TerminalSize } from "../tui/index.js";

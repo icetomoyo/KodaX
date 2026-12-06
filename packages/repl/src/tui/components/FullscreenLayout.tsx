@@ -3,6 +3,7 @@ import React from "react";
 // avoid the `tui/index.ts ↔ components/FullscreenLayout.tsx` barrel cycle.
 import { Box, Text } from "../renderer-runtime.js";
 import { ScrollBox, type ScrollBoxHandle, type ScrollBoxWindow } from "./ScrollBox.js";
+import { ClickTarget, PointerRegion } from "./PointerRegion.js";
 import {
   measureFullscreenChromeSlotRows,
   resolveFullscreenChromeSlotText,
@@ -13,6 +14,8 @@ export interface FullscreenChromeSlot {
   label?: string;
   hint?: string;
   tone?: "dim" | "accent";
+  /** A click on the slot's text runs this, the same action as its hint key. */
+  onActivate?: () => void;
 }
 
 export interface FullscreenLayoutProps {
@@ -71,7 +74,9 @@ export const FullscreenLayout: React.FC<FullscreenLayoutProps> = ({
     }
     return (
       <Box paddingX={1}>
-        <Text dimColor={slot?.tone !== "accent"}>{text}</Text>
+        <ClickTarget onActivate={slot?.onActivate}>
+          <Text dimColor={slot?.tone !== "accent"}>{text}</Text>
+        </ClickTarget>
       </Box>
     );
   };
@@ -88,12 +93,12 @@ export const FullscreenLayout: React.FC<FullscreenLayoutProps> = ({
   const effectiveViewportHeight = Math.max(0, viewportHeight - stickyHeaderRows - effectiveTopRows);
 
   const mainColumn = mainOverride ? (
-    <Box flexDirection="column" width={mainWidth} flexGrow={1} flexShrink={1} overflowY="hidden">
+    <PointerRegion id="overlay" flexDirection="column" width={mainWidth} flexGrow={1} flexShrink={1} overflowY="hidden">
       {mainOverride}
-    </Box>
+    </PointerRegion>
   ) : (
     <Box flexDirection="column" width={mainWidth} flexGrow={1} flexShrink={1} overflowY="hidden">
-      <Box flexDirection="column" flexGrow={1} overflowY="hidden">
+      <PointerRegion id="transcript" flexDirection="column" flexGrow={1} overflowY="hidden">
         <ScrollBox
           width={mainWidth}
           flexGrow={1}
@@ -127,7 +132,7 @@ export const FullscreenLayout: React.FC<FullscreenLayoutProps> = ({
             {overlay}
           </Box>
         ) : null}
-      </Box>
+      </PointerRegion>
       <Box flexDirection="column" flexShrink={0}>
         {bottom}
       </Box>
@@ -144,9 +149,9 @@ export const FullscreenLayout: React.FC<FullscreenLayoutProps> = ({
       {right ? (
         <Box flexDirection="row" width={width} flexGrow={1} overflowY="hidden">
           {mainColumn}
-          <Box flexDirection="column" width={activeRightWidth || undefined} flexShrink={0} overflowY="hidden">
+          <PointerRegion id="panel" flexDirection="column" width={activeRightWidth || undefined} flexShrink={0} overflowY="hidden">
             {right}
-          </Box>
+          </PointerRegion>
         </Box>
       ) : (
         mainColumn

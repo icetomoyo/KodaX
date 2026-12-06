@@ -103,7 +103,6 @@ export interface TuiRendererInstance {
   beginShellTransition?: (
     phase: "enter-alt-screen" | "exit-alt-screen",
   ) => void;
-  clearTextSelection?: () => void;
   registerTerminalExitGuard?: (guard: () => void) => () => void;
   /**
    * FEATURE_214 — commit finalized inline history to native scrollback through the
@@ -143,6 +142,8 @@ export interface RenderInstance {
   waitUntilExit: () => Promise<unknown>;
   cleanup: () => void;
   clear: () => void;
+  /** Terminal title, OSC 7501 status and notifications: written without a repaint. */
+  writeOutOfBand: (data: string) => void;
 }
 
 export interface Key {
@@ -322,6 +323,9 @@ export function render(
       localInstances.delete(inkOptions.stdout);
     },
     clear: instance.clear,
+    writeOutOfBand: (data: string) => {
+      instance.writeOutOfBand(data);
+    },
   };
 }
 

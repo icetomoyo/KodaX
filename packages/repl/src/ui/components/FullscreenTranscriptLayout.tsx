@@ -6,8 +6,7 @@ export interface FullscreenTranscriptChromeSlot {
   visible?: boolean;
   label?: string;
   hint?: string;
-  onTrigger?: () => void;
-  tone?: "dim" | "accent";
+  onActivate?: () => void;
 }
 
 export interface FullscreenTranscriptLayoutProps {

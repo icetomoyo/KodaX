@@ -47,6 +47,10 @@
   // UI/manual locale.
   // "locale": "zh",
 
+  // Reduce motion in the REPL: the spinner beats once a second and one-frame
+  // flashes stop. The streaming cursor, elapsed time and counters still update.
+  // "reduceMotion": false,
+
   // Custom providers store public connection metadata only. Put the actual
   // credential in the named environment variable, never in this file. Use
   // `kodax setup --custom` for the guided writer.

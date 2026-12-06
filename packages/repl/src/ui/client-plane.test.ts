@@ -20,6 +20,7 @@ import {
   runClientPlaneRound,
   followClientPlaneRun,
   formatRunSummary,
+  trackRunSummaryAnchors,
   viewCarriesInput,
   viewRunsActive,
   withPendingClientEcho,
@@ -46,8 +47,29 @@ describe('Run summary line', () => {
       viewItem({ id: 'u1', type: 'user', text: 'a', sourceRunId: 'r1' }),
       viewItem({ id: 'a1', type: 'assistant', text: 'b', sourceRunId: 'r1' }),
       viewItem({ id: 'u2', type: 'user', text: 'c', sourceRunId: 'r2' }),
-    ], { runSummaries: new Map([['r1', line]]) });
+    ], { runSummaries: new Map([['r1', { item: line }]]) });
     expect(items.map(item => item.id)).toEqual(['u1', 'a1', 'r1:summary', 'u2']);
+  });
+
+  // Saved items lose their Run id once the next Run starts, while a tool item
+  // may keep it; placing by Run id then moved or dropped the line.
+  it('stays under its answer after the saved items lose their Run id', () => {
+    const lines = new Map([['r1', { item: { id: 'r1:summary', type: 'info' as const, text: 'Worked for 2s', timestamp: 0 } }]]);
+    trackRunSummaryAnchors(lines, [
+      viewItem({ id: 'u1', type: 'user', text: 'a' }),
+      viewItem({ id: 't1', type: 'tool', text: 'ran', sourceRunId: 'r1' }),
+      viewItem({ id: 'a1', type: 'assistant', text: 'b', sourceRunId: 'r1' }),
+    ]);
+    const saved = [
+      viewItem({ id: 'u1', type: 'user', text: 'a' }),
+      viewItem({ id: 't1', type: 'tool', text: 'ran', sourceRunId: 'r1' }),
+      viewItem({ id: 'a1', type: 'assistant', text: 'b' }),
+      viewItem({ id: 'u2', type: 'user', text: 'c' }),
+      viewItem({ id: 'a2', type: 'assistant', text: 'd', sourceRunId: 'r2' }),
+    ];
+    trackRunSummaryAnchors(lines, saved);
+    expect(clientViewToHistoryItems(saved, { runSummaries: lines }).map(item => item.id))
+      .toEqual(['u1', 't1', 'a1', 'r1:summary', 'u2', 'a2']);
   });
 });
 

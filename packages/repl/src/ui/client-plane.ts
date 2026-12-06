@@ -724,6 +724,32 @@ function boundedText(item: ClientViewItem): string {
     : item.text;
 }
 
+/** A Run's `Worked for …` line and the item it follows. */
+export interface RunSummaryLine {
+  readonly item: HistoryItem;
+  /** The Run's last item while the view still named its Run. */
+  afterItemId?: string;
+}
+
+/**
+ * Remember each Run's last item while the view still names its Run. Saved
+ * items lose their Run id once the next Run starts while a tool item may keep
+ * it, so the anchor only moves forward and the line stays under the answer.
+ */
+export function trackRunSummaryAnchors(
+  summaries: ReadonlyMap<string, RunSummaryLine>,
+  items: readonly ClientViewItem[],
+): void {
+  if (summaries.size === 0) return;
+  const indexById = new Map(items.map((item, index) => [item.id, index]));
+  items.forEach((item, index) => {
+    const line = item.sourceRunId === undefined ? undefined : summaries.get(item.sourceRunId);
+    if (!line) return;
+    const anchor = line.afterItemId === undefined ? undefined : indexById.get(line.afterItemId);
+    if (anchor === undefined || index > anchor) line.afterItemId = item.id;
+  });
+}
+
 /**
  * Map the Host's display items onto the Ink render model (types align by
  * design). Streaming marks only the TRAILING assistant item — the item the
@@ -737,16 +763,21 @@ export function clientViewToHistoryItems(
     readonly activeRunId?: string;
     readonly memo?: ClientViewItemMemo;
     /** A line per ended Run, placed after the Run's last item. */
-    readonly runSummaries?: ReadonlyMap<string, HistoryItem>;
+    readonly runSummaries?: ReadonlyMap<string, RunSummaryLine>;
   } = {},
 ): HistoryItem[] {
   const mapped = mapClientViewItems(items, options);
   const summaries = options.runSummaries;
   if (!summaries || summaries.size === 0) return mapped;
+  const indexById = new Map(items.map((item, index) => [item.id, index]));
   const lastIndex = new Map<string, number>();
   items.forEach((item, index) => { if (item.sourceRunId && summaries.has(item.sourceRunId)) lastIndex.set(item.sourceRunId, index); });
-  if (lastIndex.size === 0) return mapped;
-  const after = new Map([...lastIndex].map(([runId, index]) => [index, summaries.get(runId)!]));
+  const after = new Map<number, HistoryItem>();
+  for (const [runId, line] of summaries) {
+    const index = (line.afterItemId === undefined ? undefined : indexById.get(line.afterItemId)) ?? lastIndex.get(runId);
+    if (index !== undefined) after.set(index, line.item);
+  }
+  if (after.size === 0) return mapped;
   return mapped.flatMap((item, index) => (after.has(index) ? [item, after.get(index)!] : [item]));
 }
 

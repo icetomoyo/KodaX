@@ -30,7 +30,6 @@ export interface TerminalHostCapabilities {
   supportsFullscreenLayout: boolean;
   supportsOverlaySurface: boolean;
   supportsSelection: boolean;
-  supportsCopyOnSelect: boolean;
   supportsWheelHistory: boolean;
   supportsViewportChrome: boolean;
   supportsSearchViewport: boolean;
@@ -440,7 +439,6 @@ export function getTerminalHostCapabilities(
     supportsFullscreenLayout: policy.enabled,
     supportsOverlaySurface: policy.enabled,
     supportsSelection: keyboardSelectionSupported,
-    supportsCopyOnSelect: false,
     supportsWheelHistory: policy.mouseWheel,
     supportsViewportChrome: policy.enabled,
     supportsSearchViewport: policy.enabled,

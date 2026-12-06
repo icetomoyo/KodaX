@@ -59,6 +59,7 @@ overrides:
 | `provider` | `KODAX_PROVIDER` | — (prompted on first run) |
 | `effort` | `KODAX_EFFORT` | `auto` |
 | `nextStepSuggestion` | — | `true` |
+| `reduceMotion` | — | `false` (`true`: the REPL spinner beats once a second and one-frame flashes stop; the streaming cursor, elapsed time and counters still update) |
 | (home dir) | `KODAX_HOME` | `<OS user home>/.kodax` |
 | (inline REPL) | `KODAX_FULLSCREEN` | `1` (set `0` for inline scrollback mode) |
 | (terminal title) | `KODAX_DISABLE_TERMINAL_TITLE` | unset (set `1` to disable OSC 0 / OSC 7501 title writes) |

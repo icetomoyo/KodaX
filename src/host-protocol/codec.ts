@@ -12,6 +12,13 @@ export const HOST_PROTOCOL = 'kodax/2';
 export const HOST_PROTOCOL_REVISION = 6;
 
 /**
+ * The longest answer to a `host_tool_review` request, in characters. It lives
+ * here, not beside the lease schemas, so a client can use it without loading
+ * zod at CLI startup.
+ */
+export const MAX_HOST_TOOL_REVIEW_FACTS_LENGTH = 1024;
+
+/**
  * What a client should do about a failure. The set is closed: a new code needs
  * a new revision. `rpc` is the JSON-RPC error code that carries it.
  */

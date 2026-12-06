@@ -2,7 +2,7 @@
  * Todo Plan View-Model — FEATURE_097 (v0.7.34) + FEATURE_151 (v0.7.38).
  *
  * Pure transform from `TodoList` (the canonical store snapshot) to a
- * render-ready set of rows for `TodoListSurface.tsx`. All display
+ * render-ready set of rows for the detail view's live status lines. All display
  * decisions live here so the component layer is a thin renderer.
  *
  * Design rules (per docs/features/v0.7.34.md §"View-Model" with
@@ -32,8 +32,8 @@
 
 import type { TodoItem } from "@kodax-ai/coding";
 import { t } from "../../common/i18n.js";
+import { PLAN_VISIBLE_ROWS } from "../themes/layout.js";
 
-export const MAX_VISIBLE_ROWS = 6;
 /**
  * @deprecated FEATURE_151 (v0.7.38) — the linger-based auto-hide was removed
  * to match Claude Code's persistent-visibility behavior. The constant is
@@ -91,7 +91,7 @@ export interface TodoRow {
 export interface TodoPlanViewModel {
   /** False when the surface should stay hidden (too few items, post-linger, etc.). */
   readonly shouldRender: boolean;
-  /** At most MAX_VISIBLE_ROWS rows, summary rows included. */
+  /** At most PLAN_VISIBLE_ROWS rows, summary rows included. */
   readonly rows: readonly TodoRow[];
   /** Numerator of the "X / Y completed" indicator (counts terminal-success only). */
   readonly completedCount: number;
@@ -427,9 +427,9 @@ export function buildTodoPlanViewModel(
     rows.push(buildPendingSummary(hiddenPendingCount));
   }
   // Hard cap. Trim from the back of the item rows (keep folds for context).
-  if (rows.length > MAX_VISIBLE_ROWS) {
+  if (rows.length > PLAN_VISIBLE_ROWS) {
     // Remove non-anchor item rows from the bottom until we fit.
-    while (rows.length > MAX_VISIBLE_ROWS) {
+    while (rows.length > PLAN_VISIBLE_ROWS) {
       // Find last "item" row that is not active (the anchor) and pop it.
       let removed = false;
       for (let i = rows.length - 1; i >= 0; i--) {

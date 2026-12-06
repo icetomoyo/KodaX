@@ -17,7 +17,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { buildDiffRows } from './diff-rows.js';
+import { buildDiffRows, buildWriteRows } from './diff-rows.js';
 
 const EDIT_OUTPUT = [
   'File edited: src/foo.ts',
@@ -267,5 +267,23 @@ describe('buildDiffRows — folding', () => {
     // Uniform cap over all trailing note rows ("LSP errors detected" line included).
     expect(notes).toHaveLength(10);
     expect(result?.hiddenRowCount).toBe(6);
+  });
+});
+
+describe('buildWriteRows', () => {
+  it('numbers every written line with the same gutter as an edit diff', () => {
+    expect(buildWriteRows('a\nb\n').rows.map((r) => r.text)).toEqual([
+      '1 │ + a',
+      '2 │ + b',
+    ]);
+  });
+
+  it('folds long content and reports the hidden lines', () => {
+    const content = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join('\n');
+    const result = buildWriteRows(content, { maxRows: 10 });
+    expect(result.rows).toHaveLength(10);
+    expect(result.rows[9]?.text).toBe('10 │ + line 10');
+    expect(result.hiddenRowCount).toBe(2);
+    expect(buildWriteRows(content, { maxRows: 10, showAll: true }).rows).toHaveLength(12);
   });
 });

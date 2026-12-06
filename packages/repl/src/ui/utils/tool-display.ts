@@ -74,7 +74,7 @@ export type ToolSummaryGroup = {
   count: number;
 };
 
-export type ToolExplanationTone = "error" | "accent" | "primary" | "dim";
+export type ToolExplanationTone = "error" | "focus" | "text" | "dim";
 
 function truncateValue(value: string, maxLength = 120): string {
   return value.length > maxLength ? `${value.slice(0, maxLength - 3)}...` : value;
@@ -252,6 +252,14 @@ export function readToolInputField(input: ToolInputValue, ...fields: string[]): 
   const { record, preview } = resolveInputRecord(input);
   return readFirstString(record, ...fields)
     ?? fields.map(field => extractFieldFromPreview(preview, field)).find(Boolean);
+}
+
+/** The `content` a write tool was given; an empty file's content is `""`, not missing. */
+export function readWriteContent(tool: ToolCall): string | undefined {
+  if (tool.input && typeof tool.input.content === "string") {
+    return tool.input.content;
+  }
+  return readToolInputField(tool.inputText, "content");
 }
 
 function pushPathSummary(
@@ -782,10 +790,10 @@ export function resolveToolExplanationTone(line: string): ToolExplanationTone {
     return "error";
   }
   if (line.startsWith("Waiting:")) {
-    return "accent";
+    return "focus";
   }
   if (line.startsWith("Progress:") || line.startsWith("Running:")) {
-    return "primary";
+    return "text";
   }
   return "dim";
 }

@@ -1,5 +1,7 @@
 import type { HistoryItem, HistoryItemToolGroup } from "../types.js";
 import { stripAnsi } from "./strip-ansi.js";
+import { renderMarkdown } from "./transcript-markdown.js";
+import { joinSpans } from "./transcript-spans.js";
 
 export interface TranscriptSearchMatch {
   itemId: string;
@@ -11,11 +13,6 @@ export interface TranscriptSearchIndexEntry {
   itemId: string;
   itemIndex: number;
   searchText: string;
-}
-
-export interface TranscriptSelectionSummary {
-  summary: string;
-  kindLabel: string;
 }
 
 function buildSearchText(item: HistoryItem): string {
@@ -34,6 +31,8 @@ function buildSearchText(item: HistoryItem): string {
         })
         .join("\n");
     case "assistant":
+      // An answer is searched as it is shown, so its preview carries no markdown marks.
+      return joinSpans(renderMarkdown(stripAnsi(item.text)).spans);
     case "user":
     case "system":
     case "thinking":
@@ -166,69 +165,6 @@ export function resolveTranscriptSearchMatchIndex(
 
   const nextMatchIndex = matches.findIndex((match) => match.itemIndex >= anchorIndex);
   return nextMatchIndex >= 0 ? nextMatchIndex : 0;
-}
-
-export function summarizeTranscriptItem(item: HistoryItem | undefined): string | undefined {
-  if (!item) {
-    return undefined;
-  }
-
-  switch (item.type) {
-    case "assistant":
-      return "Assistant response";
-    case "user":
-      return "User prompt";
-    case "system":
-      return "System note";
-    case "thinking":
-      return "Thinking trace";
-    case "tool_group":
-      return summarizeToolGroup(item);
-    case "error":
-      return "Error entry";
-    case "info":
-      return "Info note";
-    case "hint":
-      return "Hint";
-    default:
-      return "Transcript entry";
-  }
-}
-
-export function buildTranscriptSelectionSummary(
-  item: HistoryItem | undefined,
-): TranscriptSelectionSummary | undefined {
-  if (!item) {
-    return undefined;
-  }
-
-  switch (item.type) {
-    case "assistant":
-      return { summary: "Assistant response", kindLabel: "assistant" };
-    case "user":
-      return { summary: "User prompt", kindLabel: "user" };
-    case "system":
-      return { summary: "System note", kindLabel: "system" };
-    case "thinking":
-      return { summary: "Thinking trace", kindLabel: "thinking" };
-    case "tool_group":
-      return { summary: summarizeToolGroup(item), kindLabel: "tool" };
-    case "error":
-      return { summary: "Error entry", kindLabel: "error" };
-    case "info":
-      return { summary: "Info note", kindLabel: "info" };
-    case "hint":
-      return { summary: "Hint", kindLabel: "hint" };
-    default:
-      return { summary: "Transcript entry", kindLabel: "entry" };
-  }
-}
-
-function summarizeToolGroup(item: HistoryItemToolGroup): string {
-  if (item.tools.length === 1) {
-    return `Tool call: ${item.tools[0]?.name ?? "tool"}`;
-  }
-  return `Tool group: ${item.tools.length} calls`;
 }
 
 export function getSelectableTranscriptItemIds(items: HistoryItem[]): string[] {

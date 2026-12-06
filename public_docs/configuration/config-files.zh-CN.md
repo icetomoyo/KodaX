@@ -42,6 +42,7 @@ KodaX 从 `~/.kodax/` 读取配置，采用严格的分文件布局。
 | `provider` | `KODAX_PROVIDER` | —（首次运行时提示） |
 | `effort` | `KODAX_EFFORT` | `auto` |
 | `nextStepSuggestion` | — | `true` |
+| `reduceMotion` | — | `false`（设为 `true`：REPL 转圈放慢到每秒一拍，一帧底带提示关闭；流式光标、耗时和计数照常更新） |
 | （主目录） | `KODAX_HOME` | `<OS 用户主目录>/.kodax` |
 | （内联模式） | `KODAX_FULLSCREEN` | `1`（设为 `0` 切到内联滚动模式） |
 | （终端标题） | `KODAX_DISABLE_TERMINAL_TITLE` | 未设置（设为 `1` 关闭 OSC 0 / OSC 7501 标题写入） |

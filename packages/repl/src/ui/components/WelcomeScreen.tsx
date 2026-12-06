@@ -8,7 +8,7 @@
 
 import React from "react";
 import { Box, Text } from "../tui.js";
-import { useTheme } from "../themes/index.js";
+import { SYMBOLS, useTheme } from "../themes/index.js";
 import { KODAX_BANNER_LOGO_LINES } from "../constants/banner-logo.js";
 import type { TranscriptSection } from "../utils/transcript-layout.js";
 import { WELCOME_ACTIONS, type WelcomeAction } from "./welcome-screen-model.js";
@@ -53,7 +53,7 @@ export function buildInlineWelcomeTranscriptSection(
       ...KODAX_BANNER_LOGO_LINES.map((line, index) => ({
         key: `banner-logo-${index}`,
         text: line.trimEnd(),
-        color: "primary" as const,
+        color: "focus" as const,
         bold: true,
       })),
       { key: "banner-meta", text: `  ${metaParts}`, color: "dim" as const },
@@ -88,7 +88,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       {/* Centered KODAX pixel-art Logo */}
       <Box flexDirection="column" alignItems="center" marginBottom={1}>
         {KODAX_BANNER_LOGO_LINES.map((line, index) => (
-          <Text key={index} color={theme.colors.accent} bold>
+          <Text key={index} color={theme.colors.focus} bold>
             {line.trimEnd()}
           </Text>
         ))}
@@ -106,15 +106,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               paddingX={1}
               backgroundColor={isSelected ? theme.colors.band : undefined}
             >
-              <Text
-                color={isSelected ? theme.colors.accent : theme.colors.hi}
-                bold
-              >
-                {isSelected ? "› " : "  "}
+              <Text color={theme.colors.hi} bold>
+                <Text color={theme.colors.focus}>{isSelected ? `${SYMBOLS.selected} ` : "  "}</Text>
                 {action.label}
               </Text>
               {action.shortcut ? (
-                <Text color={isSelected ? theme.colors.accent : theme.colors.dim}>
+                <Text color={theme.colors.dim}>
                   {action.shortcut}
                 </Text>
               ) : null}

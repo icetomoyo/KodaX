@@ -7,14 +7,13 @@
 import React, { useMemo } from "react";
 import { Text, Box, useTerminalSize } from "../tui.js";
 import stringWidth from "string-width";
-import { getTheme, useTheme } from "../themes/index.js";
+import { useTheme } from "../themes/index.js";
 import type { PromptEditingMode } from "../types.js";
-import { TEXT_INPUT_CHROME_COLUMNS } from "../constants/layout.js";
+import { TEXT_INPUT_CHROME_COLUMNS } from "../themes/layout.js";
 import {
   calculateVisualLayout,
   calculateVisualCursorFromLayout,
   splitAtVisualColumn,
-  splitByCodePoints,
 } from "../utils/textUtils.js";
 
 export interface TextInputProps {
@@ -27,7 +26,6 @@ export interface TextInputProps {
   terminalFocused?: boolean;
   isPasting?: boolean;
   editingMode?: PromptEditingMode;
-  theme?: string;
   width?: number;
   /** Shown at the right of the bottom border, e.g. `model · effort · mode`. */
   label?: string;
@@ -56,12 +54,10 @@ export const TextInput: React.FC<TextInputProps> = ({
   terminalFocused = true,
   isPasting = false,
   editingMode = "idle",
-  theme: themeName = "dark",
   width: propWidth,
   label,
 }) => {
-  const activeTheme = useTheme();
-  const theme = themeName === "dark" ? activeTheme : getTheme(themeName);
+  const theme = useTheme();
   // Always invoke the hook (React rules of hooks): the short-circuit form
   // `propWidth ?? useTerminalWidth()` would skip the hook when `propWidth`
   // is supplied, breaking React's hook-order invariant if a single instance
@@ -101,7 +97,7 @@ export const TextInput: React.FC<TextInputProps> = ({
   // Yoga draws the top and side borders from the resolved layout; the bottom
   // line is drawn here so the label can sit in it, with a flex fill that
   // stretches to whatever width the box resolves to.
-  const borderColor = focus ? theme.colors.accent : theme.colors.dim;
+  const borderColor = focus ? theme.colors.focus : theme.colors.dim;
   return (
     <Box flexDirection="column" width={propWidth ?? "100%"}>
       <Box
@@ -119,10 +115,10 @@ export const TextInput: React.FC<TextInputProps> = ({
 
         {layout.visualLines.length === 0 || (layout.visualLines.length === 1 && layout.visualLines[0] === "") ? (
           <Box>
-            <Text color={theme.colors.primary}>{prompt} </Text>
+            <Text color={theme.colors.focus}>{prompt} </Text>
             {showCursor ? (
               <>
-                <Text internal_cursorAnchor backgroundColor={theme.colors.primary} color="#000000"> </Text>
+                <Text internal_cursorAnchor backgroundColor={theme.colors.focus} color="#000000"> </Text>
                 <Text dimColor wrap="truncate">{placeholder}</Text>
               </>
             ) : (
@@ -140,9 +136,9 @@ export const TextInput: React.FC<TextInputProps> = ({
 
               return (
                 <Box key={visualRowIndex}>
-                  <Text color={theme.colors.primary}>{linePrompt} </Text>
+                  <Text color={theme.colors.focus}>{linePrompt} </Text>
                   <Text color={theme.colors.text}>{before}</Text>
-                  <Text internal_cursorAnchor backgroundColor={theme.colors.primary} color="#000000">
+                  <Text internal_cursorAnchor backgroundColor={theme.colors.focus} color="#000000">
                     {cursorChar}
                   </Text>
                   <Text color={theme.colors.text}>{after}</Text>
@@ -172,47 +168,6 @@ export const TextInput: React.FC<TextInputProps> = ({
         ) : null}
         <Text color={borderColor}>╯</Text>
       </Box>
-    </Box>
-  );
-};
-
-/**
- * Single-line TextInput (simplified version).
- */
-export const SingleLineTextInput: React.FC<{
-  value: string;
-  cursorCol: number;
-  prompt?: string;
-  placeholder?: string;
-  focus?: boolean;
-  theme?: string;
-}> = ({ value, cursorCol, prompt = ">", placeholder, focus = true, theme: themeName = "dark" }) => {
-  const activeTheme = useTheme();
-  const theme = themeName === "dark" ? activeTheme : getTheme(themeName);
-
-  if (!value) {
-    return (
-      <Box>
-        <Text color={theme.colors.primary}>{prompt} </Text>
-        {placeholder && <Text dimColor>{placeholder}</Text>}
-        {focus && <Text backgroundColor={theme.colors.primary} color="#000000"> </Text>}
-      </Box>
-    );
-  }
-
-  const chars = splitByCodePoints(value);
-  const beforeCursor = chars.slice(0, cursorCol).join("");
-  const cursorChar = chars[cursorCol] ?? " ";
-  const afterCursor = chars.slice(cursorCol + 1).join("");
-
-  return (
-    <Box>
-      <Text color={theme.colors.primary}>{prompt} </Text>
-      <Text color={theme.colors.text}>{beforeCursor}</Text>
-      <Text backgroundColor={theme.colors.primary} color="#000000">
-        {cursorChar}
-      </Text>
-      <Text color={theme.colors.text}>{afterCursor}</Text>
     </Box>
   );
 };

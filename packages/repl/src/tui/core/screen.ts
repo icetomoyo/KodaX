@@ -1,6 +1,5 @@
 import type { TranscriptRow } from "../../ui/utils/transcript-layout.js";
 import {
-  getTranscriptTextDisplayWidth,
   getTranscriptTextLength,
 } from "../../ui/utils/transcript-text-metrics.js";
 import { stripAnsi } from "../../ui/utils/strip-ansi.js";
@@ -13,7 +12,6 @@ export interface TranscriptScreenRow {
   text: string;
   textLength: number;
   textStartColumn: number;
-  textEndColumn: number;
 }
 
 export interface TranscriptScreenPoint {
@@ -79,7 +77,6 @@ export function buildTranscriptScreenBuffer(
       text,
       textLength,
       textStartColumn,
-      textEndColumn: textStartColumn + getTranscriptTextDisplayWidth(text),
     };
   });
 

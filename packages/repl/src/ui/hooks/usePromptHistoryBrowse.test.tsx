@@ -43,6 +43,8 @@ describe('ordinary history body ownership', () => {
     expect(read).toHaveBeenCalledTimes(1);
     resolve(page);
     await vi.waitFor(() => expect(host.view.lastFrame()).toContain('Saved response|permission requested|edited draft'));
+    // The live items at the moment of leaving the bottom outlast the saved window, so new rows count from them.
+    expect(host.api.display?.detachedItems).toBe(snapshot.items);
     host.view.unmount();
   });
 

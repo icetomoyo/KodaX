@@ -1,21 +1,19 @@
 import React from "react";
 import { Box } from "../tui.js";
-import type { TranscriptViewportProps } from "./TranscriptViewport.js";
-import { TranscriptViewport } from "./TranscriptViewport.js";
+import type { MessageListProps } from "./MessageList.js";
+import { MessageList } from "./MessageList.js";
 
 export interface TranscriptModeSurfaceProps extends Omit<
-  TranscriptViewportProps,
+  MessageListProps,
   | "showFullThinking"
   | "showLiveProgressRows"
 > {
-  banner?: React.ReactNode;
   windowed?: boolean;
   showDetailedTools?: boolean;
   showAllContent?: boolean;
 }
 
 export const TranscriptModeSurface: React.FC<TranscriptModeSurfaceProps> = ({
-  banner,
   windowed = false,
   showDetailedTools = false,
   showAllContent = false,
@@ -23,10 +21,8 @@ export const TranscriptModeSurface: React.FC<TranscriptModeSurfaceProps> = ({
 }) => {
   return (
     <Box flexDirection="column">
-      {banner}
-      <TranscriptViewport
+      <MessageList
         {...messageListProps}
-        chromeMode="hidden"
         windowed={windowed}
         showFullThinking
         showDetailedTools={showDetailedTools}

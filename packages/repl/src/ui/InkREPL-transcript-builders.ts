@@ -101,7 +101,7 @@ export function buildManagedTaskTranscriptItems(
             : '';
       const label =
         entry.role === 'evaluator'
-          ? `⚡ Sidecar Verifier${labelSuffix}`
+          ? `Sidecar Verifier${labelSuffix}`
           : `${entry.title ?? entry.assignmentId}${labelSuffix}`;
       return `[${label}]\n${text}`;
     });

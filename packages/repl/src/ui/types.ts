@@ -55,7 +55,7 @@ export interface UseTextBufferReturn {
   newline: () => void;
   backspace: () => void;
   delete: () => void;
-  move: (direction: "up" | "down" | "left" | "right" | "home" | "end") => void;
+  move: (direction: import("./utils/text-buffer.js").CursorMove) => void;
   moveToEnd: () => void;
   moveToOffset: (offset: number) => void;
   killLineRight: () => void;
@@ -124,48 +124,47 @@ export interface Suggestion {
   displayText?: string; // Display text (if different from text) - 显示文本（如果与 text 不同）
   description?: string; // Description - 描述
   type?: "command" | "file" | "history" | "argument" | "snippet" | "skill"; // Type - 类型
-  icon?: string; // Optional icon - 可选图标
 }
 
 // === Theme - 主题 ===
 
+/**
+ * Colours by role. Blue is `focus` alone: the focused input, the selection
+ * marker, a card waiting for an answer and the logo. Greys carry the rest of
+ * the hierarchy; red is only for failures.
+ */
 export interface ThemeColors {
-  primary: string; // Primary color - 主色调
-  secondary: string; // Secondary color - 次要颜色
-  accent: string; // Accent color - 强调色
-  text: string; // Text color - 文本颜色
-  hi: string; // Brightest text: answers and the user's own words
-  dim: string; // Dimmed text - 暗淡文本
-  faint: string; // Quietest text: separators and notes the eye can skip
-  thinking: string; // Thinking content - 思考内容
-  success: string; // Success state - 成功状态
-  warning: string; // Warning state - 警告状态
-  error: string; // Error state - 错误状态
-  info: string; // Info state - 信息状态
-  hint: string; // Hint state - 提示状态
-  background: string; // Background color - 背景颜色
-  inputBackground: string; // Input background color - 输入框背景颜色
-  /** Optional diff-row background bars (codex-style dark green/red). */
-  diffAddBackground?: string; // Diff added-line background - 新增行背景条
-  diffRemoveBackground?: string; // Diff removed-line background - 删除行背景条
-  /** Band behind the user's message. Absent where a background would look wrong (16 colours, NO_COLOR). */
+  /** What has focus: the focused input's border and prompt, the `❯` selection marker, a card to answer, the logo. */
+  focus: string;
+  /** Headings, emphasis, the user's own words, live spinners. */
+  hi: string;
+  /** Body text; a link is body text underlined. */
+  text: string;
+  /** Secondary information. */
+  dim: string;
+  /** Separators and disabled items. */
+  faint: string;
+  thinking: string;
+  /** `✓` and finished work. */
+  success: string;
+  /** Something needs attention. */
+  warning: string;
+  /** `✗`, failures, errors and denials; never used for anything else. */
+  error: string;
+  background: string;
+  inputBackground: string;
+  /** Diff rows' added and removed backgrounds. */
+  diffAddBackground?: string;
+  diffRemoveBackground?: string;
+  /** The user's message, the selected row and a one-frame notice. Absent where a background would look wrong (16 colours, NO_COLOR). */
   band?: string;
   /** Background of inline code. Absent like `band`. */
   codeBackground?: string;
 }
 
-export interface ThemeSymbols {
-  prompt: string;
-  success: string;
-  error: string;
-  warning: string;
-  spinner: string[];
-}
-
 export interface Theme {
   name: string;
   colors: ThemeColors;
-  symbols: ThemeSymbols;
 }
 
 // === Component Props - 组件 Props ===
@@ -259,21 +258,6 @@ export interface ShellStatus {
   managedMaxRounds?: number;
   managedGlobalWorkBudget?: number;
   managedBudgetUsage?: number;
-}
-
-/**
- * @deprecated Use MessageListProps from components/MessageList.js instead
- */
-export interface LegacyMessageListProps {
-  messages: Message[];
-  isLoading?: boolean;
-}
-
-export interface Message {
-  id: string;
-  role: "user" | "assistant" | "system";
-  content: string;
-  timestamp: number;
 }
 
 // ============================================================================

@@ -21,7 +21,8 @@ import type {
   RuntimeScopedCredentialTarget,
   RuntimeSubscription,
 } from '../sdk-runtime.js';
-import { MAX_HOST_TOOL_REVIEW_FACTS_LENGTH, type HostLeaseRequest } from '../host-protocol/lease.js';
+import { MAX_HOST_TOOL_REVIEW_FACTS_LENGTH } from '../host-protocol/codec.js';
+import type { HostLeaseRequest } from '../host-protocol/lease.js';
 import type { ExecutionResolveCall } from './execution-bindings.js';
 import type { RuntimeDaemonErrorCode } from './protocol.js';
 

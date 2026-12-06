@@ -578,6 +578,10 @@ scoping, `provider.verify` / plane-split `provider.list`, and structured
 Per ADR-086, the tripwire was reset to 5,368 + 64 = 5,432 KiB
 (`5 * 1024 * 1024 + 312 * 1024`).
 
+On 2026-12-06, with FEATURE_333 V01–V19 on top of `KodaX-next-dev`
+`0ae393598`, the local Windows CLI build measured 5,503,435 bytes (5,374 KiB),
+58 KiB under the tripwire, which stays where it is.
+
 History of this line's growth. On 2026-11-22 the outer limit was raised from
 5 MiB to 5.25 MiB, with 49 KiB kept free below it; ADR-086 replaces that rule.
 Measured CLI sizes: mainline `790eb3eb9` 5,170,933 bytes; `KodaX-next-dev` at
@@ -2314,6 +2318,54 @@ coding-layer CAP-043 middleware mirrors that rule without depending on REPL.
 Classic startup now restores the same messages, UI history, lineage, artifact
 ledger, extension state, title, tag, Session ID, and normalized runtime/workspace
 identity as Ink. Explicit IDs short-circuit discovery in both layers.
+
+### Ink REPL interaction rules (FEATURE_333)
+
+All paths below are under `packages/repl/src/`.
+
+- Keys: `ui/shortcuts/defaultShortcuts.ts` holds the global bindings. A surface
+  adds its own keys with `useKeyLayer({ scope, surface, entries, hints })`;
+  `ui/shortcuts/key-layers.ts` orders layers by `SURFACE_ORDER`, and
+  `dispatchKey` gives a key to the first layer that takes it. `layerHints`
+  feeds the hint line, so a hint exists only for a live binding. The `?` page
+  (`ui/components/HelpOverlay.tsx`, `help-page-model.ts`) groups the bindings
+  of the current mode by scope.
+- Ladders: `resolveEscStep` (`ui/utils/focus-model.ts`) and `resolveCtrlCStep`
+  (`ui/utils/ctrl-c-ladder.ts`) are pure. The double-Esc stop counts only when
+  Esc has nothing to back out of and the composer has focus. An armed Esc or
+  Ctrl+C swaps the hint line for `ESC_ARMED_HINTS` / `EXIT_ARMED_HINTS`
+  (`ui/view-models/shell-chrome.ts`); any other key disarms it.
+- Lists: `ui/components/list-scroll.ts` holds `resolveListKey` (↑↓ j/k,
+  PgUp/PgDn, g/G Home/End, wheel, `q`/Esc) and `reduceListScroll`, shared by
+  the diff viewer, changelog, subagent view, shell output, Session List and
+  task overlay. `ui/components/OverlayFrame.tsx` draws their title row, rule
+  and scrollbar; inline sessions open it in an alternate-screen popup.
+- Text: `ui/hooks/useTextBuffer.ts` is the composer's buffer, reused with one
+  line by card custom answers, Session List replies, search and deny reasons.
+- Mouse: `tui/core/pointer-regions.ts` and `tui/components/PointerRegion.tsx`
+  register each region's screen rectangle at layout; `resolvePointerRegion`
+  picks the topmost region under the event. A click target runs the same
+  action as its key; the hint line maps a column to a key with
+  `hintAtColumn`. The transcript detaches only when its content is taller
+  than the viewport and the scroll position leaves the bottom.
+- Rendering: `writeOutOfBand` (`tui/core/engine.js`, exposed through
+  `tui/core/renderer.ts`) writes title, OSC 7501 and notification bytes
+  without tripping the external-write guard, so the previous frame stays
+  valid. `displayCursor` records the parked cursor's resting spot itself;
+  the return trip no longer reads `prevFrame`, which a stray write can
+  reseed, and that misplaced return was what left old rows under an inline
+  card.
+- Motion: `withStreamingCursor` adds `▌` to a growing answer.
+  `findFlashItemIds` (`ui/utils/transcript-layout.ts`) names the rows to
+  flash: a tool group whose finished calls rose during a Run, and a user
+  message that arrived during one. `useOneFrameFlash`
+  (`ui/components/LoadingIndicator.tsx`) holds a flash until the second tick
+  of the shared spinner clock, so it adds no timer. `countNewTranscriptRows`
+  counts the rows added since the browse view detached
+  (`detachedItems` in `ui/hooks/usePromptHistoryBrowse.ts`) for
+  `Back to live · N new lines`. `reduceMotion` from `config.json` calls
+  `setReducedMotion` at startup: the clock ticks once a second and flashes
+  stop.
 
 ## 17. Construction And Self-Modification
 

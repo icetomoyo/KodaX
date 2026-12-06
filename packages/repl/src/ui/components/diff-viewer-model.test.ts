@@ -112,21 +112,29 @@ describe("diff-viewer-model", () => {
       ...overrides,
     });
 
-    expect(resolveDiffViewerKeyAction(mkKey({ name: "escape" }), base, 3, 20, 10)).toEqual({ type: "close" });
-    expect(resolveDiffViewerKeyAction(mkKey({ name: "q", sequence: "q" }), base, 3, 20, 10)).toEqual({ type: "close" });
-    expect(resolveDiffViewerKeyAction(mkKey({ name: "down" }), base, 3, 20, 10)).toEqual({
+    expect(resolveDiffViewerKeyAction(mkKey({ name: "escape" }), base, 3, 30, 10)).toEqual({ type: "close" });
+    expect(resolveDiffViewerKeyAction(mkKey({ name: "q", sequence: "q" }), base, 3, 30, 10)).toEqual({ type: "close" });
+    expect(resolveDiffViewerKeyAction(mkKey({ name: "down" }), base, 3, 30, 10)).toEqual({
       type: "update",
       state: { activeFileIndex: 0, scrollOffset: 6, viewAll: false },
     });
-    expect(resolveDiffViewerKeyAction(mkKey({ name: "right" }), base, 3, 20, 10)).toEqual({
+    expect(resolveDiffViewerKeyAction(mkKey({ name: "wheeldown" }), base, 3, 30, 10)).toEqual({
+      type: "update",
+      state: { activeFileIndex: 0, scrollOffset: 8, viewAll: false },
+    });
+    expect(resolveDiffViewerKeyAction(mkKey({ name: "end" }), base, 3, 30, 10)).toEqual({
+      type: "update",
+      state: { activeFileIndex: 0, scrollOffset: 20, viewAll: false },
+    });
+    expect(resolveDiffViewerKeyAction(mkKey({ name: "right" }), base, 3, 30, 10)).toEqual({
       type: "update",
       state: { activeFileIndex: 1, scrollOffset: 0, viewAll: false },
     });
-    expect(resolveDiffViewerKeyAction(mkKey({ name: "2", sequence: "2" }), base, 3, 20, 10)).toEqual({
+    expect(resolveDiffViewerKeyAction(mkKey({ name: "2", sequence: "2" }), base, 3, 30, 10)).toEqual({
       type: "update",
       state: { activeFileIndex: 1, scrollOffset: 0, viewAll: false },
     });
-    expect(resolveDiffViewerKeyAction(mkKey({ name: "a", sequence: "a" }), base, 3, 20, 10)).toEqual({
+    expect(resolveDiffViewerKeyAction(mkKey({ name: "a", sequence: "a" }), base, 3, 30, 10)).toEqual({
       type: "update",
       state: { activeFileIndex: 0, scrollOffset: 0, viewAll: true },
     });

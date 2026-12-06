@@ -100,7 +100,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > post-t
 
 === PREVIEW SECTIONS (1) ===
 # section: active-pending
-  [key=loading-indicator-0 color=accent spinner] "Thinking..."
+  [key=loading-indicator-0 color=text spinner] "Thinking..."
   [key=streaming-body-0 color=hi indent=2] "First, let's look at the current organization."
   [key=streaming-body-1 color=hi indent=2] ""
   [key=streaming-blank] " "
@@ -140,7 +140,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > stream
 
 === PREVIEW SECTIONS (1) ===
 # section: active-pending
-  [key=loading-indicator-0 color=accent spinner] "Thinking..."
+  [key=loading-indicator-0 color=text spinner] "Thinking..."
   [key=streaming-body-0 color=hi indent=2] "Dependency injection (DI) is a design pattern"
   [key=streaming-body-1 color=hi indent=2] ""
   [key=streaming-blank] " "
@@ -165,7 +165,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > thinki
   [key=thinking-stream-body-0 color=thinking indent=2 italic] "Let me consider the existing structure first."
   [key=thinking-stream-body-1 color=thinking indent=2 italic] "The auth module has 3 layers."
   [key=thinking-stream-blank] " "
-  [key=loading-indicator-0 color=accent spinner] "[Thinking] ~20 tokens..."
+  [key=loading-indicator-0 color=text spinner] "[Thinking] ~20 tokens..."
 
 === FLATTENED ROW COUNT ===
 active rows: 2

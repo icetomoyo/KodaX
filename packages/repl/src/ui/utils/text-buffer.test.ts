@@ -22,3 +22,42 @@ describe("TextBuffer.replaceRange", () => {
     expect(buffer.getAbsoluteOffset()).toBe(10);
   });
 });
+
+describe("TextBuffer word movement", () => {
+  it("jumps to the start of the previous word and the end of the next word", () => {
+    const buffer = new TextBuffer();
+    buffer.setText("git push origin");
+    buffer.moveToEnd();
+
+    buffer.move("word-left");
+    expect(buffer.getAbsoluteOffset()).toBe(9);
+    buffer.move("word-left");
+    expect(buffer.getAbsoluteOffset()).toBe(4);
+
+    buffer.move("word-right");
+    expect(buffer.getAbsoluteOffset()).toBe(8);
+    buffer.move("word-right");
+    expect(buffer.getAbsoluteOffset()).toBe(15);
+  });
+
+  it("treats Chinese words as words instead of one unbroken run", () => {
+    const buffer = new TextBuffer();
+    buffer.setText("修复 登录问题");
+    buffer.moveToEnd();
+
+    buffer.move("word-left");
+    expect(buffer.getAbsoluteOffset()).toBeGreaterThanOrEqual(3);
+    expect(buffer.getAbsoluteOffset()).toBeLessThan(7);
+  });
+
+  it("crosses to the neighbouring line at a line edge", () => {
+    const buffer = new TextBuffer();
+    buffer.setText("one\ntwo");
+    buffer.moveToAbsoluteOffset(4);
+
+    buffer.move("word-left");
+    expect(buffer.getAbsoluteOffset()).toBe(3);
+    buffer.move("word-right");
+    expect(buffer.getAbsoluteOffset()).toBe(4);
+  });
+});

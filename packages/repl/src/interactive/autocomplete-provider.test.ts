@@ -178,6 +178,17 @@ describe('AutocompleteProvider', () => {
   });
 
   describe('keyboard navigation', () => {
+    it('selects a clicked completion and ignores an index outside the list', async () => {
+      provider.handleInput('/', 1);
+      await vi.advanceTimersByTimeAsync(150);
+      const count = provider.getState().completions.length;
+      expect(count).toBeGreaterThan(1);
+      provider.select(count - 1);
+      expect(provider.getState().selectedIndex).toBe(count - 1);
+      provider.select(count);
+      expect(provider.getState().selectedIndex).toBe(count - 1);
+    });
+
     it('should navigate down with selectNext', async () => {
       // First get some completions
       await provider.fetchImmediate('/h', 2);

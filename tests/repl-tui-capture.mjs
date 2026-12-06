@@ -110,7 +110,7 @@ function createProvider(work) {
     const { messages, tools } = JSON.parse(body);
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const lastUserText = messages.at(-1)?.role === 'user' ? JSON.stringify(messages.at(-1).content) : '';
-    if (lastUserText.includes('most likely next prompt')) {
+    if (lastUserText.includes('a guess of their next message')) {
       response.end(chunk({ content: '把关卡做成可编辑的 JSON' }, 'stop') + END);
       return;
     }
@@ -247,7 +247,7 @@ async function runScript(pass, terminal, provider, workspace, htmlFiles) {
     // Navigate welcome action list with ↑/Enter to open Changelog, then Esc back to welcome.
     await terminal.type('\x1b[A');
     await terminal.type('\x1b[A');
-    await waitFor('changelog action highlighted', () => /› Changelog/.test(terminal.screen()));
+    await waitFor('changelog action highlighted', () => /❯ Changelog/.test(terminal.screen()));
     await terminal.type('\r');
     await waitFor('changelog overlay open', () => /◆ Changelog/.test(terminal.screen()));
     await stage('changelog');
@@ -296,13 +296,13 @@ async function runScript(pass, terminal, provider, workspace, htmlFiles) {
       await terminal.type('\t');
       await waitFor('transcript focus hints', () => /Esc:input/.test(terminal.screen()));
       await stage('done-focus');
-      // Walk up to the Edited digest, expand inline, then press Enter again for fullscreen diff.
-      for (let step = 0; step < 8 && !/d:diff/.test(terminal.screen()); step += 1) {
+      // Walk up to the Edited digest: Space expands it inline, Enter opens the fullscreen diff.
+      for (let step = 0; step < 8 && !/Enter:diff/.test(terminal.screen()); step += 1) {
         await terminal.type('\x1b[A');
       }
-      await waitFor('edited digest selected', () => /d:diff/.test(terminal.screen()));
-      await terminal.type('\r');
-      await waitFor('edited digest expanded', () => /Enter for fullscreen diff/.test(terminal.screen()));
+      await waitFor('edited digest selected', () => /Enter:diff/.test(terminal.screen()));
+      await terminal.type(' ');
+      await waitFor('edited digest expanded', () => /Space:collapse/.test(terminal.screen()));
       await stage('done-expanded');
       await terminal.type('\r');
       await waitFor('fullscreen diff overlay', () => /◆ Diff/.test(terminal.screen()));

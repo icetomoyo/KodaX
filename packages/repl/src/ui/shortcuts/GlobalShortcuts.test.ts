@@ -12,22 +12,17 @@ const {
   effortCycleMock: vi.fn(),
 }));
 
-// FEATURE_093 (v0.7.24): GlobalShortcuts now imports `useShortcut` directly
-// from `./useShortcut.js` rather than the barrel `./index.js` to avoid the
-// cycle — mock the concrete path so the hook is intercepted at the source.
-vi.mock('./useShortcut.js', () => ({
-  useShortcut: (actionId: string, handler: (keyInfo?: KeyInfo) => boolean | void) => {
-    shortcutHandlers.set(actionId, handler);
-  },
-}));
-
 vi.mock('../../common/utils.js', () => ({
   saveConfig: (...args: unknown[]) => saveConfigMock(...args),
   getProviderReasoningEffortCycle: (...args: unknown[]) => effortCycleMock(...args),
 }));
 
-import { GlobalShortcuts } from './GlobalShortcuts.js';
+import { globalShortcutHandlers, type GlobalShortcutsProps } from './GlobalShortcuts.js';
 import { DEFAULT_SHORTCUTS } from './defaultShortcuts.js';
+
+function register(props: GlobalShortcutsProps): void {
+  for (const [id, run] of Object.entries(globalShortcutHandlers(props))) shortcutHandlers.set(id, run);
+}
 
 function createKey(overrides: Partial<KeyInfo>): KeyInfo {
   return {
@@ -54,12 +49,11 @@ describe('GlobalShortcuts', () => {
 
   it.each(['ama', 'sa', 'amaw'] as const)('does not expose the retired mode toggle for saved %s', agentMode => {
     const setCurrentConfig = vi.fn();
-    GlobalShortcuts({
+    register({
       currentConfig: { provider: 'openai', model: 'gpt-5.4', thinking: false,
         reasoningMode: 'off', agentMode, permissionMode: 'accept-edits' },
       setCurrentConfig,
-      isLoading: false, abort: vi.fn(), stopThinking: vi.fn(), clearThinkingContent: vi.fn(),
-      setCurrentTool: vi.fn(), setIsLoading: vi.fn(), onToggleHelp: vi.fn(), setShowHelp: vi.fn(), isInputEmpty: true,
+      isLoading: false, onToggleHelp: vi.fn(), setShowHelp: vi.fn(), isInputEmpty: true,
     });
     expect(shortcutHandlers.has('toggleAgentMode')).toBe(false);
     expect(DEFAULT_SHORTCUTS.some(shortcut => shortcut.id === 'toggleAgentMode')).toBe(false);
@@ -79,15 +73,10 @@ describe('GlobalShortcuts', () => {
     const setShowHelp = vi.fn();
     const onToggleTranscriptMode = vi.fn();
 
-    GlobalShortcuts({
+    register({
       currentConfig,
       setCurrentConfig: vi.fn(),
       isLoading: false,
-      abort: vi.fn(),
-      stopThinking: vi.fn(),
-      clearThinkingContent: vi.fn(),
-      setCurrentTool: vi.fn(),
-      setIsLoading: vi.fn(),
       onToggleHelp: vi.fn(),
       setShowHelp,
       onToggleTranscriptMode,
@@ -115,15 +104,10 @@ describe('GlobalShortcuts', () => {
     const setShowHelp = vi.fn();
     const onOpenTranscriptSearch = vi.fn();
 
-    GlobalShortcuts({
+    register({
       currentConfig,
       setCurrentConfig: vi.fn(),
       isLoading: false,
-      abort: vi.fn(),
-      stopThinking: vi.fn(),
-      clearThinkingContent: vi.fn(),
-      setCurrentTool: vi.fn(),
-      setIsLoading: vi.fn(),
       onToggleHelp: vi.fn(),
       setShowHelp,
       onOpenTranscriptSearch,
@@ -154,18 +138,13 @@ describe('GlobalShortcuts', () => {
       };
       const onSetPermissionMode = vi.fn();
       const onSavePermissionMode = vi.fn();
-      GlobalShortcuts({
+      register({
         currentConfig,
         setCurrentConfig: (updater) => {
           currentConfig =
             typeof updater === 'function' ? updater(currentConfig) : updater;
         },
         isLoading: false,
-        abort: vi.fn(),
-        stopThinking: vi.fn(),
-        clearThinkingContent: vi.fn(),
-        setCurrentTool: vi.fn(),
-        setIsLoading: vi.fn(),
         onToggleHelp: vi.fn(),
         setShowHelp: vi.fn(),
         onSetPermissionMode,
@@ -216,18 +195,13 @@ describe('GlobalShortcuts', () => {
         permissionMode: 'accept-edits',
       };
       for (let i = 0; i < 4; i++) {
-        GlobalShortcuts({
+        register({
           currentConfig,
           setCurrentConfig: (updater) => {
             currentConfig =
               typeof updater === 'function' ? updater(currentConfig) : updater;
           },
           isLoading: false,
-          abort: vi.fn(),
-          stopThinking: vi.fn(),
-          clearThinkingContent: vi.fn(),
-          setCurrentTool: vi.fn(),
-          setIsLoading: vi.fn(),
           onToggleHelp: vi.fn(),
           setShowHelp: vi.fn(),
           isInputEmpty: true,
@@ -252,7 +226,7 @@ describe('GlobalShortcuts', () => {
 
     const setShowHelp = vi.fn();
 
-    GlobalShortcuts({
+    register({
       currentConfig,
       setCurrentConfig: (updater) => {
         currentConfig =
@@ -261,11 +235,6 @@ describe('GlobalShortcuts', () => {
             : updater;
       },
       isLoading: false,
-      abort: vi.fn(),
-      stopThinking: vi.fn(),
-      clearThinkingContent: vi.fn(),
-      setCurrentTool: vi.fn(),
-      setIsLoading: vi.fn(),
       onToggleHelp: vi.fn(),
       setShowHelp,
       isInteractiveDialogActive: true,
@@ -293,18 +262,13 @@ describe('GlobalShortcuts', () => {
       };
       const onSetThinking = vi.fn();
       const onSetReasoningMode = vi.fn();
-      GlobalShortcuts({
+      register({
         currentConfig,
         setCurrentConfig: (updater) => {
           currentConfig =
             typeof updater === 'function' ? updater(currentConfig) : updater;
         },
         isLoading: false,
-        abort: vi.fn(),
-        stopThinking: vi.fn(),
-        clearThinkingContent: vi.fn(),
-        setCurrentTool: vi.fn(),
-        setIsLoading: vi.fn(),
         onToggleHelp: vi.fn(),
         setShowHelp: vi.fn(),
         onSetThinking,
@@ -399,122 +363,13 @@ describe('GlobalShortcuts', () => {
     });
   });
 
-  it('interrupts an active run with Ctrl+C and clears live state', () => {
-    const currentConfig: CurrentConfig = {
-      provider: 'openai',
-      model: 'gpt-5.4',
-      thinking: false,
-      reasoningMode: 'off',
-      agentMode: 'ama',
-      permissionMode: 'accept-edits',
-    };
-    const abort = vi.fn();
-    const stopThinking = vi.fn();
-    const clearThinkingContent = vi.fn();
-    const setCurrentTool = vi.fn();
-    const setIsLoading = vi.fn();
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-
-    GlobalShortcuts({
-      currentConfig,
-      setCurrentConfig: vi.fn(),
-      isLoading: true,
-      abort,
-      stopThinking,
-      clearThinkingContent,
-      setCurrentTool,
-      setIsLoading,
-      onToggleHelp: vi.fn(),
-      setShowHelp: vi.fn(),
-      isInputEmpty: true,
+  it('leaves Ctrl+C to the REPL ladder instead of registering a second interrupt', () => {
+    register({
+      currentConfig: { provider: 'openai', model: 'gpt-5.4', thinking: false,
+        reasoningMode: 'off', agentMode: 'ama', permissionMode: 'accept-edits' },
+      setCurrentConfig: vi.fn(), isLoading: true, onToggleHelp: vi.fn(), setShowHelp: vi.fn(), isInputEmpty: true,
     });
-
-    expect(shortcutHandlers.get('interrupt')?.(
-      createKey({ name: 'c', sequence: '\u0003', ctrl: true }),
-    )).toBe(true);
-    expect(abort).toHaveBeenCalledOnce();
-    expect(stopThinking).toHaveBeenCalledOnce();
-    expect(clearThinkingContent).toHaveBeenCalledOnce();
-    expect(setCurrentTool).toHaveBeenCalledWith(undefined);
-    expect(setIsLoading).toHaveBeenCalledWith(false);
-    logSpy.mockRestore();
-  });
-
-  it('does not interrupt an active run with a single Escape shortcut call', () => {
-    const currentConfig: CurrentConfig = {
-      provider: 'openai',
-      model: 'gpt-5.4',
-      thinking: false,
-      reasoningMode: 'off',
-      agentMode: 'ama',
-      permissionMode: 'accept-edits',
-    };
-    const abort = vi.fn();
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-
-    GlobalShortcuts({
-      currentConfig,
-      setCurrentConfig: vi.fn(),
-      isLoading: true,
-      abort,
-      stopThinking: vi.fn(),
-      clearThinkingContent: vi.fn(),
-      setCurrentTool: vi.fn(),
-      setIsLoading: vi.fn(),
-      onToggleHelp: vi.fn(),
-      setShowHelp: vi.fn(),
-      isInputEmpty: true,
-    });
-
-    expect(shortcutHandlers.get('interrupt')?.(
-      createKey({ name: 'escape' }),
-    )).toBe(false);
-    expect(abort).not.toHaveBeenCalled();
-    logSpy.mockRestore();
-  });
-
-  it('lets dialog Escape stay local while keeping Ctrl+C as a hard interrupt', () => {
-    const currentConfig: CurrentConfig = {
-      provider: 'openai',
-      model: 'gpt-5.4',
-      thinking: false,
-      reasoningMode: 'off',
-      agentMode: 'ama',
-      permissionMode: 'accept-edits',
-    };
-    const abort = vi.fn();
-    const stopThinking = vi.fn();
-    const clearThinkingContent = vi.fn();
-    const setCurrentTool = vi.fn();
-    const setIsLoading = vi.fn();
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-
-    GlobalShortcuts({
-      currentConfig,
-      setCurrentConfig: vi.fn(),
-      isLoading: true,
-      abort,
-      stopThinking,
-      clearThinkingContent,
-      setCurrentTool,
-      setIsLoading,
-      onToggleHelp: vi.fn(),
-      setShowHelp: vi.fn(),
-      isInteractiveDialogActive: true,
-      isInputEmpty: true,
-    });
-
-    const interrupt = shortcutHandlers.get('interrupt');
-    expect(interrupt?.(createKey({ name: 'escape' }))).toBe(false);
-    expect(abort).not.toHaveBeenCalled();
-
-    expect(interrupt?.(createKey({ name: 'c', sequence: '\u0003', ctrl: true }))).toBe(true);
-    expect(abort).toHaveBeenCalledOnce();
-    expect(stopThinking).toHaveBeenCalledOnce();
-    expect(clearThinkingContent).toHaveBeenCalledOnce();
-    expect(setCurrentTool).toHaveBeenCalledWith(undefined);
-    expect(setIsLoading).toHaveBeenCalledWith(false);
-    logSpy.mockRestore();
+    expect(shortcutHandlers.has('interrupt')).toBe(false);
   });
 
   it('binds interrupt to Ctrl+C while loading', () => {
@@ -523,7 +378,7 @@ describe('GlobalShortcuts', () => {
     expect(interrupt?.defaultBindings).not.toContainEqual({ key: 'escape' });
   });
 
-  it('yields Shift+Tab when focus is outside composer and wires TUI v2 session/quit shortcuts', () => {
+  it('cycles the permission mode under any focus and wires TUI v2 session/quit shortcuts', () => {
     const currentConfig: CurrentConfig = {
       provider: 'openai',
       model: 'gpt-5.4',
@@ -538,27 +393,21 @@ describe('GlobalShortcuts', () => {
     const onResumeSession = vi.fn();
     const onQuit = vi.fn();
 
-    GlobalShortcuts({
+    register({
       currentConfig,
       setCurrentConfig,
       isLoading: false,
-      abort: vi.fn(),
-      stopThinking: vi.fn(),
-      clearThinkingContent: vi.fn(),
-      setCurrentTool: vi.fn(),
-      setIsLoading: vi.fn(),
       onToggleHelp: vi.fn(),
       setShowHelp: vi.fn(),
       isInputEmpty: true,
-      isFocusOutsideComposer: true,
       onToggleSessions,
       onNewSession,
       onResumeSession,
       onQuit,
     });
 
-    expect(shortcutHandlers.get('togglePermissionMode')?.()).toBe(false);
-    expect(setCurrentConfig).not.toHaveBeenCalled();
+    expect(shortcutHandlers.get('togglePermissionMode')?.()).toBe(true);
+    expect(setCurrentConfig).toHaveBeenCalledTimes(1);
 
     expect(shortcutHandlers.get('toggleSessions')?.()).toBe(true);
     expect(onToggleSessions).toHaveBeenCalledTimes(1);

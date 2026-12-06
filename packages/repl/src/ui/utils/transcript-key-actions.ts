@@ -1,4 +1,5 @@
 import type { KeyInfo } from "../types.js";
+import { isLineEditKey } from "./line-field.js";
 
 export type TranscriptKeyboardAction =
   | { kind: "none" }
@@ -8,10 +9,9 @@ export type TranscriptKeyboardAction =
   | { kind: "scroll-end" }
   | { kind: "open-history-search" }
   | { kind: "close-history-search" }
-  | { kind: "history-search-backspace" }
   | { kind: "history-search-step"; direction: "next" | "prev" }
   | { kind: "history-search-submit" }
-  | { kind: "history-search-append"; text: string }
+  | { kind: "history-search-edit"; key: KeyInfo }
   | { kind: "clear-selection-focus" }
   | { kind: "exit-transcript" }
   | { kind: "scroll-line-down" }
@@ -24,6 +24,7 @@ export type TranscriptKeyboardAction =
   | { kind: "copy-item" }
   | { kind: "copy-tool-input" }
   | { kind: "toggle-detail" }
+  | { kind: "open-diff" }
   | { kind: "act-on-turn"; turnAction: "fork" | "rewind" }
   | { kind: "search-match-nav"; direction: "next" | "prev" }
   | { kind: "dump-to-scrollback" };
@@ -40,6 +41,8 @@ export interface ResolveTranscriptKeyboardActionOptions {
   canCopySelectedToolInput: boolean;
   canToggleSelectedDetail: boolean;
   canCycleTranscriptSelection: boolean;
+  /** The selected message is an Edited row with a diff to open. */
+  canOpenSelectedDiff?: boolean;
 }
 
 export function resolveTranscriptKeyboardAction(
@@ -56,6 +59,7 @@ export function resolveTranscriptKeyboardAction(
     canCopySelectedToolInput,
     canToggleSelectedDetail,
     canCycleTranscriptSelection,
+    canOpenSelectedDiff = false,
   } = options;
 
   if (key.name === "pageup") {
@@ -66,9 +70,6 @@ export function resolveTranscriptKeyboardAction(
     if (key.name === "escape") {
       return { kind: "close-history-search" };
     }
-    if (key.name === "backspace") {
-      return { kind: "history-search-backspace" };
-    }
     if (key.name === "down") {
       return { kind: "history-search-step", direction: "next" };
     }
@@ -78,8 +79,8 @@ export function resolveTranscriptKeyboardAction(
     if (key.name === "enter" || key.name === "return") {
       return { kind: "history-search-submit" };
     }
-    if (key.insertable && key.sequence) {
-      return { kind: "history-search-append", text: key.sequence };
+    if (isLineEditKey(key)) {
+      return { kind: "history-search-edit", key };
     }
   }
 
@@ -106,7 +107,9 @@ export function resolveTranscriptKeyboardAction(
     return { kind: "exit-transcript" };
   }
 
-  if (key.name === "home") {
+  // In the prompt, plain Home/End move the input cursor; Ctrl+Home/End scroll.
+  const scrollsToEdge = isTranscriptMode || key.ctrl;
+  if (key.name === "home" && scrollsToEdge) {
     return { kind: "scroll-home" };
   }
 
@@ -114,7 +117,7 @@ export function resolveTranscriptKeyboardAction(
     return { kind: "scroll-page-down" };
   }
 
-  if (key.name === "end") {
+  if (key.name === "end" && scrollsToEdge) {
     return { kind: "scroll-end" };
   }
 
@@ -138,6 +141,11 @@ export function resolveTranscriptKeyboardAction(
     return canCycleTranscriptSelection
       ? { kind: "cycle-selection", direction: "prev" }
       : { kind: "scroll-line-up" };
+  }
+
+  // Enter is the primary action (an Edited row's diff); Space expands.
+  if ((key.name === "return" || key.name === "enter") && canOpenSelectedDiff) {
+    return { kind: "open-diff" };
   }
 
   if (key.name === "return" || key.name === "enter" || key.name === "space") {

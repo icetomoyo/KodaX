@@ -37,6 +37,8 @@ describe("DiffViewerOverlay", () => {
 
     const frame = lastFrame() ?? "";
     expect(frame).toContain("◆ Diff");
+    // One rule under the title; the hint line closes the frame.
+    expect(frame.split("\n").filter((line) => /^ ─{10,}/.test(line))).toHaveLength(1);
     expect(frame).toMatch(/src[\\/]tank\.ts/);
     expect(frame).toMatch(/src[\\/]collision\.ts/);
     expect(frame).toContain("1 │ + export class Tank {");

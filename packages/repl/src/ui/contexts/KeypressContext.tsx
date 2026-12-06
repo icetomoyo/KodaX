@@ -11,8 +11,10 @@ import React, {
   useContext,
   useEffect,
   useCallback,
+  useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { useStdout, useTerminalInput } from "../tui.js";
@@ -28,6 +30,11 @@ import {
   type KeyInfo,
   type KeypressHandler,
 } from "../types.js";
+import { createKeyLayerRegistry, type KeyLayer, type KeyLayerRegistry } from "../shortcuts/key-layers.js";
+import type { HintKey } from "../view-models/shell-chrome.js";
+
+/** Key layers route every key; only the pointer's click targets run before them. */
+const KEY_LAYER_PRIORITY = KeypressHandlerPriority.Critical + 1;
 
 const ESC_TIMEOUT = 50;
 
@@ -111,6 +118,7 @@ export function createKeypressManager(): KeypressManager {
 }
 
 const KeypressManagerContext = createContext<KeypressManager | null>(null);
+const KeyLayerRegistryContext = createContext<KeyLayerRegistry | null>(null);
 
 export interface TerminalSignalsState {
   readonly focusSupported: boolean;
@@ -141,6 +149,11 @@ export function KeypressProvider({
 }: KeypressProviderProps): React.ReactElement {
   const { stdout } = useStdout();
   const managerRef = useRef<KeypressManager>(createKeypressManager());
+  const layersRef = useRef<KeyLayerRegistry>(createKeyLayerRegistry());
+  useEffect(
+    () => managerRef.current.register(KEY_LAYER_PRIORITY, (event) => layersRef.current.dispatch(event)),
+    [],
+  );
   const parserRef = useRef<KeypressParser | null>(null);
   const escTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const [terminalSignals, setTerminalSignals] = useState<TerminalSignalsState>(DEFAULT_TERMINAL_SIGNALS);
@@ -244,11 +257,42 @@ export function KeypressProvider({
     KeypressManagerContext.Provider,
     { value: managerRef.current },
     React.createElement(
-      TerminalSignalsContext.Provider,
-      { value: terminalSignals },
-      children,
+      KeyLayerRegistryContext.Provider,
+      { value: layersRef.current },
+      React.createElement(
+        TerminalSignalsContext.Provider,
+        { value: terminalSignals },
+        children,
+      ),
     ),
   );
+}
+
+function useKeyLayerRegistry(): KeyLayerRegistry {
+  const registry = useContext(KeyLayerRegistryContext);
+  if (!registry) {
+    throw new Error("useKeyLayer must be used within a KeypressProvider");
+  }
+  return registry;
+}
+
+/**
+ * Put this view's keys in the registry while `layer` is defined. The layer is
+ * re-read on every commit, so its handlers always see the current render.
+ */
+export function useKeyLayer(layer: KeyLayer | undefined): void {
+  const registry = useKeyLayerRegistry();
+  const [id] = useState(() => Symbol("key-layer"));
+  useLayoutEffect(() => {
+    registry.set(id, layer);
+  });
+  useLayoutEffect(() => () => registry.set(id, undefined), [registry, id]);
+}
+
+/** The hint line's keys for the layers live now. */
+export function useKeyLayerHints(): readonly HintKey[] {
+  const registry = useKeyLayerRegistry();
+  return useSyncExternalStore(registry.subscribe, registry.hints, registry.hints);
 }
 
 export function useKeypressManager(): KeypressManager {

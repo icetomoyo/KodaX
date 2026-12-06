@@ -8,7 +8,7 @@
 
 import * as path from "node:path";
 import type { HistoryItem, KeyInfo, ToolCall } from "../types.js";
-import { buildDiffRows, type DiffRowKind } from "../utils/diff-rows.js";
+import { buildDiffRows, buildWriteRows, type DiffRowKind } from "../utils/diff-rows.js";
 import {
   classifyTool,
   displayPath,
@@ -16,7 +16,8 @@ import {
   groupToolDigests,
   transcriptPathRoot,
 } from "../utils/tool-digest.js";
-import { readToolInputField } from "../utils/tool-display.js";
+import { readToolInputField, readWriteContent } from "../utils/tool-display.js";
+import { reduceListScroll, resolveListKey } from "./list-scroll.js";
 
 export type DiffViewerRowKind = DiffRowKind | "file-header" | "blank";
 
@@ -61,27 +62,15 @@ function resolveToolPath(tool: ToolCall): string | undefined {
     ?? EDIT_RESULT_PATH.exec(output)?.[1];
 }
 
-function readWriteContent(tool: ToolCall): string | undefined {
-  if (tool.input && typeof tool.input.content === "string") {
-    return tool.input.content;
-  }
-  return readToolInputField(tool.inputText, "content");
-}
-
 function formatLineStats(added: number, removed: number): string {
   return [added > 0 ? `+${added}` : "", removed > 0 ? `-${removed}` : ""].filter(Boolean).join(" ");
 }
 
 function synthesizeWriteRows(content: string, keyPrefix: string): DiffViewerDisplayRow[] {
-  const lines = content.replace(/\r\n/g, "\n").split("\n");
-  if (lines.length > 1 && lines.at(-1) === "") {
-    lines.pop();
-  }
-  const gutterWidth = String(Math.max(1, lines.length)).length;
-  return lines.map((line, index) => ({
+  return buildWriteRows(content, { showAll: true }).rows.map((row, index) => ({
     key: `${keyPrefix}-w-${index}`,
-    kind: "add",
-    text: `${String(index + 1).padStart(gutterWidth)} │ + ${line}`.trimEnd(),
+    kind: row.kind,
+    text: row.text,
   }));
 }
 
@@ -238,41 +227,26 @@ export function buildDiffViewerVisibleRows(
 }
 
 /**
- * Pure keyboard reducer for the fullscreen diff viewer.
+ * Pure keyboard reducer for the fullscreen diff viewer: the shared list keys
+ * scroll the body; file switching and the all-files view are its own keys.
  */
 export function resolveDiffViewerKeyAction(
   key: KeyInfo,
   state: DiffViewerState,
   fileCount: number,
-  maxScroll: number,
-  pageSize: number,
+  rowCount: number,
+  viewport: number,
 ): DiffViewerKeyResult {
-  const clampScroll = (offset: number) => Math.max(0, Math.min(maxScroll, offset));
-
-  if (key.name === "escape" || (!key.ctrl && !key.meta && key.name === "q")) {
+  const listKey = resolveListKey(key);
+  if (listKey?.type === "close") {
     return { type: "close" };
+  }
+  if (listKey) {
+    const scrolled = reduceListScroll({ count: rowCount, viewport, offset: state.scrollOffset }, listKey);
+    return { type: "update", state: { ...state, scrollOffset: scrolled.offset } };
   }
 
   if (!key.ctrl && !key.meta) {
-    if (key.name === "up" || key.name === "k") {
-      return { type: "update", state: { ...state, scrollOffset: clampScroll(state.scrollOffset - 1) } };
-    }
-    if (key.name === "down" || key.name === "j") {
-      return { type: "update", state: { ...state, scrollOffset: clampScroll(state.scrollOffset + 1) } };
-    }
-    if (key.name === "pageup" || key.name === "u") {
-      return { type: "update", state: { ...state, scrollOffset: clampScroll(state.scrollOffset - pageSize) } };
-    }
-    if (key.name === "pagedown" || key.name === "d") {
-      return { type: "update", state: { ...state, scrollOffset: clampScroll(state.scrollOffset + pageSize) } };
-    }
-    if (key.name === "home" || key.name === "g") {
-      return { type: "update", state: { ...state, scrollOffset: 0 } };
-    }
-    if (key.name === "end" || key.sequence === "G") {
-      return { type: "update", state: { ...state, scrollOffset: maxScroll } };
-    }
-
     if (fileCount > 1) {
       if (key.name === "a") {
         return {

@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   buildTranscriptSelectionRuntimeState,
-  buildTranscriptSearchViewModel,
-  buildTranscriptSelectionViewModel,
 } from "./transcript-viewport.js";
 
 describe("transcript-viewport view model", () => {
@@ -11,7 +9,6 @@ describe("transcript-viewport view model", () => {
       state: {
         surface: "prompt",
         supportsSelection: true,
-        supportsCopyOnSelect: false,
       },
       selectableItemIds: ["assistant-1", "tool-1", "assistant-2"],
       selectedItemId: "tool-1",
@@ -26,7 +23,6 @@ describe("transcript-viewport view model", () => {
       copyCapabilities: {
         message: true,
         toolInput: true,
-        copyOnSelect: false,
       },
       toggleDetail: true,
       navigationCapabilities: {
@@ -40,7 +36,6 @@ describe("transcript-viewport view model", () => {
       state: {
         surface: "prompt",
         supportsSelection: false,
-        supportsCopyOnSelect: true,
       },
       selectableItemIds: ["assistant-1", "assistant-2", "assistant-3"],
       selectedItemId: "assistant-1",
@@ -57,18 +52,12 @@ describe("transcript-viewport view model", () => {
       copyCapabilities: {
         message: false,
         toolInput: false,
-        copyOnSelect: false,
       },
       toggleDetail: false,
       navigationCapabilities: {
         selection: false,
       },
     });
-
-    expect(buildTranscriptSelectionViewModel({
-      runtime,
-      itemSummary: { summary: "Assistant response", kindLabel: "assistant" },
-    })).toBeUndefined();
   });
 
   it("keeps transcript item chrome hidden until an item is explicitly focused", () => {
@@ -76,7 +65,6 @@ describe("transcript-viewport view model", () => {
       state: {
         surface: "transcript",
         supportsSelection: true,
-        supportsCopyOnSelect: false,
       },
       selectableItemIds: ["assistant-1", "assistant-2"],
       selectedItemId: undefined,
@@ -85,11 +73,6 @@ describe("transcript-viewport view model", () => {
     });
 
     expect(runtime.navigationCapabilities.selection).toBe(false);
-
-    expect(buildTranscriptSelectionViewModel({
-      runtime,
-      itemSummary: { summary: "Assistant response", kindLabel: "assistant" },
-    })).toBeUndefined();
   });
 
   it("keeps transcript item chrome hidden when there are no selectable items", () => {
@@ -97,7 +80,6 @@ describe("transcript-viewport view model", () => {
       state: {
         surface: "transcript",
         supportsSelection: true,
-        supportsCopyOnSelect: false,
       },
       selectableItemIds: [],
       selectedItemId: undefined,
@@ -106,10 +88,6 @@ describe("transcript-viewport view model", () => {
     });
 
     expect(runtime.navigationCapabilities.selection).toBe(false);
-    expect(buildTranscriptSelectionViewModel({
-      runtime,
-      itemSummary: { summary: "Assistant response", kindLabel: "assistant" },
-    })).toBeUndefined();
   });
 
   it("keeps transcript item navigation available as a secondary capability once items exist", () => {
@@ -117,7 +95,6 @@ describe("transcript-viewport view model", () => {
       state: {
         surface: "transcript",
         supportsSelection: true,
-        supportsCopyOnSelect: false,
       },
       selectableItemIds: ["assistant-1", "tool-1"],
       selectedItemId: "tool-1",
@@ -126,47 +103,5 @@ describe("transcript-viewport view model", () => {
     });
 
     expect(runtime.navigationCapabilities.selection).toBe(true);
-  });
-
-  it("builds copy and navigation capabilities from host-aware selection truth", () => {
-    expect(buildTranscriptSelectionViewModel({
-      runtime: buildTranscriptSelectionRuntimeState({
-        state: {
-          surface: "transcript",
-          supportsSelection: true,
-          supportsCopyOnSelect: false,
-        },
-        selectableItemIds: ["assistant-1", "tool-1", "assistant-2"],
-        selectedItemId: "tool-1",
-        selectedItemType: "tool_group",
-        isExpanded: true,
-      }),
-      itemSummary: { summary: "Tool call: changed_diff", kindLabel: "tool" },
-    })).toEqual({
-      itemSummary: "Tool call: changed_diff",
-      itemKind: "tool",
-      position: { current: 2, total: 3 },
-      detailState: "expanded",
-      copyCapabilities: {
-        message: true,
-        toolInput: true,
-        copyOnSelect: false,
-      },
-      toggleDetail: true,
-      navigationCapabilities: {
-        selection: true,
-      },
-    });
-  });
-
-  it("keeps inline search status out of overlay viewports", () => {
-    expect(buildTranscriptSearchViewModel({
-      query: "router",
-      matches: [{ itemId: "assistant-1", itemIndex: 1, excerpt: "router found" }],
-      currentMatchIndex: 0,
-      anchorItemId: "assistant-1",
-      statusText: "1/1 transcript matches",
-      useOverlaySurface: true,
-    }).statusText).toBeUndefined();
   });
 });

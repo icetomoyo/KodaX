@@ -2,6 +2,8 @@ import React from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { render } from "ink-testing-library";
 import { DialogSurface } from "./DialogSurface.js";
+import { KeypressProvider } from "../contexts/KeypressContext.js";
+import { HintLine } from "./ShellChrome.js";
 import {
   buildConfirmCardModel,
   buildMultiQuestionCardModel,
@@ -66,15 +68,12 @@ describe("DialogSurface", () => {
     expect(frame).toContain("地图大小");
     expect(frame).toContain("Submit");
     expect(frame).toContain("敌人强度要怎么递增？");
-    expect(frame).toContain("1");
-    expect(frame).toContain("(○)");
-    expect(frame).toContain("2");
-    expect(frame).toContain("(●)");
+    expect(frame).not.toContain("(○)");
+    expect(frame).toMatch(/❯ +2 +加数量也加速度/);
     expect(frame).toContain("加数量也加速度");
     expect(frame).toContain("(Recommended)");
     expect(frame).toContain("z");
     expect(frame).toContain("Other…");
-    expect(frame).toContain("[1/2]");
   });
 
   it("renders the Submit confirmation tab summarizing each answer", () => {
@@ -132,14 +131,18 @@ describe("DialogSurface", () => {
 
   it("FEATURE_075: renders scrollable plan content inside the unified approval card", () => {
     const longPlan = Array.from({ length: 60 }, (_, i) => `step ${i + 1}`).join("\n");
+    // The plan scrolls with PgUp/PgDn through the key layers, which name them on the hint line.
     const { lastFrame } = render(
-      <DialogSurface
-        confirm={{
-          prompt: "Approve plan?",
-          instruction: "Press y to confirm",
-          planContent: longPlan,
-        }}
-      />,
+      <KeypressProvider>
+        <DialogSurface
+          confirm={{
+            prompt: "Approve plan?",
+            instruction: "Press y to confirm",
+            planContent: longPlan,
+          }}
+        />
+        <HintLine />
+      </KeypressProvider>,
     );
 
     const frame = lastFrame() ?? "";
@@ -147,7 +150,7 @@ describe("DialogSurface", () => {
     expect(frame).toContain("step 1");
     expect(frame).toContain("Approve plan");
     expect(frame).toContain("Reject with feedback…");
-    expect(frame.toLowerCase()).toMatch(/scroll|pgup|pgdn/);
+    expect(frame).toContain("PgUp/PgDn:scroll plan");
   });
 
   it("renders multiSelect with [✓] checkboxes", () => {
@@ -171,7 +174,6 @@ describe("DialogSurface", () => {
     expect(frame).toContain("Step 1");
     expect(frame).toContain("[✓]");
     expect(frame).toContain("[ ]");
-    expect(frame).toContain("Space toggle");
   });
 
   it("renders inline custom input editor inside the card when editingCustom is true", () => {
@@ -183,13 +185,14 @@ describe("DialogSurface", () => {
     state = reduceInteractionCardKey(model, state, {
       name: "z", sequence: "z", ctrl: false, meta: false, shift: false, insertable: true,
     }).state;
-    state = { ...state, customBuffer: "indigo" };
+    state = { ...state, customField: { text: "indigo", cursor: 6 } };
 
     const { lastFrame } = render(<DialogSurface card={{ model, state }} />);
     const frame = lastFrame() ?? "";
     expect(frame).toContain("❯ ");
     expect(frame).toContain("indigo");
-    expect(frame).toContain("Esc back");
+    // The keys live on the hint line, not inside the card.
+    expect(frame).not.toContain("Esc");
   });
 
   it("renders free-text input requests", () => {

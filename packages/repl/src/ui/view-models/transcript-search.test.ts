@@ -25,7 +25,14 @@ describe("transcript-search view model", () => {
       historySearchQuery: " ",
       matches: [],
       clampedSelectedIndex: 0,
-    })).toBe("Type to search transcript");
+    })).toBeUndefined();
+
+    expect(buildTranscriptSearchDetailText({
+      isHistorySearchActive: true,
+      historySearchQuery: "foo",
+      matches: [],
+      clampedSelectedIndex: 0,
+    })).toBe("No matches");
 
     expect(buildTranscriptSearchDetailText({
       isHistorySearchActive: true,
@@ -44,14 +51,11 @@ describe("transcript-search view model", () => {
         { itemId: "item-2", itemIndex: 1, excerpt: "second match" },
       ],
       selectedIndex: -1,
-      anchorItemId: "item-1",
-      useOverlaySurface: false,
     });
 
     expect(model.clampedSelectedIndex).toBe(-1);
     expect(model.statusText).toBe("2 transcript matches");
-    expect(model.detailText).toBe("2 matches | use n/N or Enter to jump");
-    expect(model.searchState.query).toBe("tool");
-    expect(model.searchState.matches).toHaveLength(2);
+    // No match is chosen yet, so nothing names a key the search line does not read.
+    expect(model.detailText).toBeUndefined();
   });
 });

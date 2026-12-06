@@ -76,6 +76,27 @@ describe("transcript-input-policy", () => {
     })).toBe(false);
   });
 
+  it("leaves a wheel over another region to that region", () => {
+    const base = {
+      hasTranscript: true,
+      historyScrollOffset: 6,
+      reviewPageSize: 18,
+      reviewWheelStep: 4,
+      hasMouse: true,
+      usesManagedMouseClicks: true,
+      supportsMouseTracking: true,
+      usesRendererMouseTracking: true,
+      usesManagedMouseWheel: true,
+      supportsWheelHistory: true,
+    };
+    expect(resolveTranscriptPointerAction({ ...base, keyName: "wheelup", pointerOverTranscript: false }))
+      .toEqual({ kind: "none" });
+    expect(resolveTranscriptPointerAction({ ...base, keyName: "wheeldown", pointerOverTranscript: false }))
+      .toEqual({ kind: "none" });
+    expect(resolveTranscriptPointerAction({ ...base, keyName: "wheelup", pointerOverTranscript: true }))
+      .toEqual({ kind: "scroll-by", delta: 4 });
+  });
+
   it("resolves pointer input into semantic transcript actions", () => {
     expect(resolveTranscriptPointerAction({
       keyName: "pageup",
@@ -165,135 +186,75 @@ describe("transcript-input-policy", () => {
     })).toBe(false);
   });
 
-  it("resolves streaming interrupt priority without relying on InkREPL condition chains", () => {
-    expect(resolveStreamingInterruptAction({
-      keyName: "c",
-      ctrl: true,
-      isTranscriptMode: true,
-      isAwaitingUserInteraction: false,
-      isInputEmpty: true,
-      isDoubleEscape: false,
-      pendingInputCount: 0,
-      hasTranscriptTextSelection: true,
-    })).toEqual({ kind: "none" });
-
-    expect(resolveStreamingInterruptAction({
-      keyName: "c",
-      ctrl: true,
-      isTranscriptMode: false,
-      isAwaitingUserInteraction: false,
-      isInputEmpty: true,
-      isDoubleEscape: false,
-      pendingInputCount: 0,
-      hasTranscriptTextSelection: false,
-    })).toEqual({ kind: "interrupt" });
-
+  it("resolves Esc interrupt priority without relying on InkREPL condition chains", () => {
     expect(resolveStreamingInterruptAction({
       keyName: "escape",
-      ctrl: false,
       isTranscriptMode: false,
       isAwaitingUserInteraction: false,
       isInputEmpty: true,
       isDoubleEscape: false,
       pendingInputCount: 1,
-      hasTranscriptTextSelection: false,
     })).toEqual({ kind: "pop-pending-input" });
 
     expect(resolveStreamingInterruptAction({
       keyName: "escape",
-      ctrl: false,
       isTranscriptMode: false,
       isAwaitingUserInteraction: false,
       isInputEmpty: true,
       isDoubleEscape: false,
       pendingInputCount: 0,
-      hasTranscriptTextSelection: false,
     })).toEqual({ kind: "none" });
 
     expect(resolveStreamingInterruptAction({
       keyName: "escape",
-      ctrl: false,
       isTranscriptMode: false,
       isAwaitingUserInteraction: false,
       isInputEmpty: true,
       isDoubleEscape: true,
       pendingInputCount: 0,
-      hasTranscriptTextSelection: false,
     })).toEqual({ kind: "interrupt" });
   });
 
-  it("routes double Esc and Ctrl+C to an active background workflow without waiting for foreground loading", () => {
+  it("routes double Esc to an active background workflow without waiting for foreground loading", () => {
     expect(shouldStopWorkflowFromInterruptKey({
       keyName: "escape",
-      ctrl: false,
       isTranscriptMode: false,
       isAwaitingUserInteraction: false,
       isInputEmpty: true,
       isDoubleEscape: true,
       pendingInputCount: 0,
-      hasTranscriptTextSelection: false,
-      hasActiveWorkflow: true,
-    })).toBe(true);
-
-    expect(shouldStopWorkflowFromInterruptKey({
-      keyName: "c",
-      ctrl: true,
-      isTranscriptMode: false,
-      isAwaitingUserInteraction: false,
-      isInputEmpty: true,
-      isDoubleEscape: false,
-      pendingInputCount: 0,
-      hasTranscriptTextSelection: false,
       hasActiveWorkflow: true,
     })).toBe(true);
   });
 
-  it("keeps workflow interrupt keys out of text editing, pending input, and transcript selection", () => {
+  it("keeps workflow interrupt keys out of text editing and pending input", () => {
     expect(shouldStopWorkflowFromInterruptKey({
       keyName: "escape",
-      ctrl: false,
       isTranscriptMode: false,
       isAwaitingUserInteraction: false,
       isInputEmpty: false,
       isDoubleEscape: true,
       pendingInputCount: 0,
-      hasTranscriptTextSelection: false,
       hasActiveWorkflow: true,
     })).toBe(false);
 
     expect(shouldStopWorkflowFromInterruptKey({
       keyName: "escape",
-      ctrl: false,
       isTranscriptMode: false,
       isAwaitingUserInteraction: false,
       isInputEmpty: true,
       isDoubleEscape: false,
       pendingInputCount: 0,
-      hasTranscriptTextSelection: false,
       hasActiveWorkflow: true,
     })).toBe(false);
 
     expect(shouldStopWorkflowFromInterruptKey({
       keyName: "escape",
-      ctrl: false,
       isTranscriptMode: false,
       isAwaitingUserInteraction: false,
       isInputEmpty: true,
       isDoubleEscape: true,
       pendingInputCount: 1,
-      hasTranscriptTextSelection: false,
-      hasActiveWorkflow: true,
-    })).toBe(false);
-
-    expect(shouldStopWorkflowFromInterruptKey({
-      keyName: "c",
-      ctrl: true,
-      isTranscriptMode: true,
-      isAwaitingUserInteraction: false,
-      isInputEmpty: true,
-      isDoubleEscape: false,
-      pendingInputCount: 0,
-      hasTranscriptTextSelection: true,
       hasActiveWorkflow: true,
     })).toBe(false);
   });

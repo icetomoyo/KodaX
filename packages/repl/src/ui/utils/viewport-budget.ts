@@ -1,12 +1,8 @@
 import { calculateVisualLayout } from "./textUtils.js";
 import {
-  HELP_BAR_HORIZONTAL_PADDING,
-  HELP_MENU_CHROME_ROWS,
-  HELP_BAR_SPACER_ROWS,
-  buildHelpMenuSections,
+  COMPLETION_VISIBLE_ROWS,
   TEXT_INPUT_CHROME_COLUMNS,
-  type HelpMenuSection,
-} from "../constants/layout.js";
+} from "../themes/layout.js";
 
 export interface ViewportBudgetSelectRequest {
   kind: "select";
@@ -30,12 +26,6 @@ export type ViewportBudgetUIRequest =
 
 export type ViewportBudgetSurfaceMode = "inline" | "overlay";
 
-export interface ViewportBudgetHistorySearchState {
-  query: string;
-  selectedExcerpt?: string;
-  matchCount: number;
-}
-
 export interface ViewportBudgetOptions {
   terminalRows: number;
   terminalWidth: number;
@@ -47,35 +37,17 @@ export interface ViewportBudgetOptions {
   pendingInputSummary?: string;
   stashNoticeSummary?: string;
   notificationSummary?: string;
-  statusNoticeSummary?: string;
   workStripText?: string;
   suggestionsReserved: boolean;
   suggestionsMode?: ViewportBudgetSurfaceMode;
-  showHelp: boolean;
-  /** Sections the `?` page shows; the shortcut sections alone by default. */
-  helpSections?: readonly HelpMenuSection[];
   /** Rows of the hint line and the compaction note around the composer. */
   statusRows: number;
   confirmPrompt?: string;
   confirmInstruction?: string;
   uiRequest?: ViewportBudgetUIRequest | null;
   dialogMode?: ViewportBudgetSurfaceMode;
-  historySearch?: ViewportBudgetHistorySearchState | null;
   maxVisibleSelectOptions?: number;
-  reviewHint?: string;
-  /**
-   * FEATURE_114 v0.7.36 Slice 4 (UX bugfix v0.7.38) — number of rows
-   * the TodoListSurface will render in the footer. ZERO when the
-   * surface is hidden (`viewModel.shouldRender === false`); otherwise
-   * `viewModel.rows.length` (header row + per-item rows; each row is
-   * a single Ink `<Box flexDirection="row">` so 1:1 row-to-line).
-   *
-   * Pre-fix behaviour: this parameter did not exist. When the plan
-   * list rendered (e.g. 5 rows for Scout header + 4 items), the
-   * transcript window ate the same number of rows it would have
-   * without the list, pushing the composer + status-bar OFF SCREEN.
-   * Bug filed in v0.7.38 user-test session.
-   */
+  /** Rows of the todo summary in the footer; 0 when hidden. */
   todoSurfaceRows?: number;
   workflowSurfaceRows?: number;
   childActivitySurfaceRows?: number;
@@ -92,6 +64,8 @@ export interface ViewportBudgetOptions {
   activityOutputLines?: number;
   /** Rows of an active interaction card replacing the composer (FEATURE_324 U08). */
   interactionCardRows?: number;
+  /** Rows of what stands in for the input box, such as the detail view's search line; 0 for none. */
+  composerRows?: number;
 }
 
 export type ViewportBudgetSlotName =
@@ -117,17 +91,13 @@ export interface ViewportBudgetResult {
   workStripRows: number;
   inputRows: number;
   suggestionsRows: number;
-  helpRows: number;
-  statusNoticeRows: number;
   statusRows: number;
   confirmRows: number;
   uiRequestRows: number;
-  historySearchRows: number;
   footerRows: number;
   overlayRows: number;
   visibleSelectOptions: number;
-  reviewHintRows: number;
-  /** Rows reserved for TodoListSurface in the footer (0 when hidden). */
+  /** Rows reserved for the todo summary in the footer (0 when hidden). */
   todoSurfaceRows: number;
   workflowSurfaceRows: number;
   childActivitySurfaceRows: number;
@@ -142,6 +112,11 @@ function wrapLineCount(text: string, width: number): number {
     0
   );
   return Math.max(1, layout.visualLines.length);
+}
+
+/** Suggestion rows the completion list shows: at most a third of the terminal, at least two. */
+export function completionListRows(terminalRows: number): number {
+  return Math.max(2, Math.min(COMPLETION_VISIBLE_ROWS, Math.floor(terminalRows / 3) - 1));
 }
 
 export function calculateInputPromptRows(
@@ -175,26 +150,22 @@ export function calculateViewportBudget(options: ViewportBudgetOptions): Viewpor
     pendingInputSummary,
     stashNoticeSummary,
     notificationSummary,
-    statusNoticeSummary,
     workStripText,
     suggestionsReserved,
     suggestionsMode = "inline",
-    showHelp,
-    helpSections = buildHelpMenuSections(),
     statusRows: statusRowsRaw,
     confirmPrompt,
     confirmInstruction,
     uiRequest,
     dialogMode = "inline",
-    historySearch,
     maxVisibleSelectOptions = 5,
-    reviewHint,
     todoSurfaceRows: todoSurfaceRowsRaw = 0,
     workflowSurfaceRows: workflowSurfaceRowsRaw = 0,
     childActivitySurfaceRows: childActivitySurfaceRowsRaw = 0,
     activityBarVisible = false,
     activityOutputLines = 0,
     interactionCardRows = 0,
+    composerRows,
   } = options;
   const todoSurfaceRows = Math.max(0, Math.floor(todoSurfaceRowsRaw));
   const workflowSurfaceRows = Math.max(0, Math.floor(workflowSurfaceRowsRaw));
@@ -233,35 +204,14 @@ export function calculateViewportBudget(options: ViewportBudgetOptions): Viewpor
   const notificationRows = notificationSummary
     ? wrapLineCount(notificationSummary, Math.max(1, terminalWidth - 2))
     : 0;
-  const statusNoticeRows = statusNoticeSummary
-    ? wrapLineCount(statusNoticeSummary, Math.max(1, terminalWidth - 2))
-    : 0;
   const workStripRows = workStripText
     ? wrapLineCount(workStripText, Math.max(1, terminalWidth - 2))
     : 0;
   const normalizedCardRows = Math.max(0, Math.floor(interactionCardRows));
   const inputRows = normalizedCardRows > 0
     ? normalizedCardRows
-    : calculateInputPromptRows(inputText, terminalWidth, inputPrompt);
-  const suggestionsRows = normalizedCardRows > 0 ? 0 : (suggestionsReserved ? 8 : 0);
-
-  const helpRows = showHelp
-    ? (
-        HELP_BAR_SPACER_ROWS +
-        HELP_MENU_CHROME_ROWS +
-        helpSections.reduce((sum, section) => (
-          sum +
-          wrapLineCount(
-            section.title,
-            Math.max(1, terminalWidth - HELP_BAR_HORIZONTAL_PADDING),
-          ) +
-          wrapLineCount(
-            section.items.map((item) => item.label).join(" | "),
-            Math.max(1, terminalWidth - HELP_BAR_HORIZONTAL_PADDING),
-          )
-        ), 0)
-      )
-    : 0;
+    : composerRows ?? calculateInputPromptRows(inputText, terminalWidth, inputPrompt);
+  const suggestionsRows = normalizedCardRows > 0 ? 0 : (suggestionsReserved ? completionListRows(terminalRows) + 1 : 0);
 
   const statusRows = Math.max(0, Math.floor(statusRowsRaw));
 
@@ -314,30 +264,6 @@ export function calculateViewportBudget(options: ViewportBudgetOptions): Viewpor
     }
   }
 
-  let historySearchRows = 0;
-  if (historySearch) {
-    const innerWidth = Math.max(1, terminalWidth - 4);
-    historySearchRows =
-      1 +
-      2 +
-      wrapLineCount(
-        `Query: ${historySearch.query || "(type to search)"}`,
-        innerWidth
-      ) +
-      (historySearch.matchCount === 0
-        ? wrapLineCount("No matches yet", innerWidth)
-        : wrapLineCount(
-            `${Math.max(1, historySearch.matchCount)} matches`,
-            innerWidth
-          ) +
-          wrapLineCount(historySearch.selectedExcerpt || "", innerWidth)) +
-      1;
-  }
-
-  const reviewHintRows = reviewHint
-    ? wrapLineCount(reviewHint, Math.max(1, terminalWidth - 2))
-    : 0;
-
   const footerRows =
     headerRows +
     activityRows +
@@ -348,14 +274,11 @@ export function calculateViewportBudget(options: ViewportBudgetOptions): Viewpor
     stashNoticeRows +
     notificationRows +
     inputRows +
-    helpRows +
-    statusNoticeRows +
-    reviewHintRows +
     (suggestionsMode === "inline" ? suggestionsRows : 0) +
-    (dialogMode === "inline" ? confirmRows + uiRequestRows + historySearchRows : 0);
+    (dialogMode === "inline" ? confirmRows + uiRequestRows : 0);
   const overlayRows =
     (suggestionsMode === "overlay" ? suggestionsRows : 0) +
-    (dialogMode === "overlay" ? confirmRows + uiRequestRows + historySearchRows : 0);
+    (dialogMode === "overlay" ? confirmRows + uiRequestRows : 0);
   const reservedBottomRows =
     footerRows + workStripRows + statusRows;
   const messageRows = Math.max(
@@ -381,16 +304,12 @@ export function calculateViewportBudget(options: ViewportBudgetOptions): Viewpor
     workStripRows,
     inputRows,
     suggestionsRows,
-    helpRows,
-    statusNoticeRows,
     statusRows,
     confirmRows,
     uiRequestRows,
-    historySearchRows,
     footerRows,
     overlayRows,
     visibleSelectOptions,
-    reviewHintRows,
     todoSurfaceRows,
     workflowSurfaceRows,
     childActivitySurfaceRows,

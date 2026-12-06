@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { TodoItem, TodoStatus } from "@kodax-ai/coding";
 import { setLocale } from "../../common/i18n.js";
 
+import { PLAN_VISIBLE_ROWS } from "../themes/layout.js";
 import {
-  MAX_VISIBLE_ROWS,
   MIN_ITEMS_TO_RENDER,
   POST_COMPLETION_LINGER_MS,
   buildTodoPlanViewModel,
@@ -170,8 +170,8 @@ describe("buildTodoPlanViewModel — window + summary folds", () => {
     expect(last.text).toMatch(/^\+\d+ more$/);
   });
 
-  it("hard cap: total rows <= MAX_VISIBLE_ROWS for any input size", () => {
-    expect(MAX_VISIBLE_ROWS).toBe(6);
+  it("hard cap: total rows <= PLAN_VISIBLE_ROWS for any input size", () => {
+    expect(PLAN_VISIBLE_ROWS).toBe(6);
     const sizes = [2, 6, 7, 12, 20, 50];
     for (const n of sizes) {
       const items = makeItems(n);
@@ -179,7 +179,7 @@ describe("buildTodoPlanViewModel — window + summary folds", () => {
       const idx = Math.floor(n / 2);
       items[idx] = { ...items[idx]!, status: "in_progress" };
       const vm = buildTodoPlanViewModel(items, { now: NOW, lastAllCompletedAt: null });
-      expect(vm.rows.length, `rows for n=${n}`).toBeLessThanOrEqual(MAX_VISIBLE_ROWS);
+      expect(vm.rows.length, `rows for n=${n}`).toBeLessThanOrEqual(PLAN_VISIBLE_ROWS);
     }
   });
 });

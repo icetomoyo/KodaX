@@ -7,12 +7,7 @@ import type { ClientBackgroundShell } from "@kodax-ai/coding/client-contract";
 import type { ClientTaskAgent } from "../client-plane.js";
 import { formatActivityDuration } from "../view-models/shell-chrome.js";
 import { toPlainTextLine } from "../utils/strip-ansi.js";
-
-/** Fixed width of the right task panel in columns (Decision 15). */
-export const TASK_PANEL_WIDTH = 36;
-
-/** Minimum terminal width to show the right task panel beside the main pane (Decision 15). */
-export const TASK_PANEL_MIN_TERMINAL_WIDTH = 120;
+import { TASK_PANEL_MIN_TERMINAL_WIDTH } from "../themes/layout.js";
 
 export type TaskPanelStatus = "running" | "done" | "failed" | "stopped";
 

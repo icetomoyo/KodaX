@@ -5,7 +5,9 @@
  */
 import stringWidth from "string-width";
 import type { ShellStatus } from "../types.js";
-import type { FocusRegion } from "../utils/focus-model.js";
+import type { KeyInfo } from "../types.js";
+import { parseKeypress } from "../utils/keypress-parser.js";
+import { SYMBOLS } from "../themes/symbols.js";
 import { resolveCompactionThresholdTokens } from "../../common/compaction-display.js";
 
 /** The compaction note appears once usage reaches this share of the trigger. */
@@ -118,6 +120,53 @@ export interface HintKey {
   label: string;
 }
 
+/** Between hint items, and between the notice and the first item. */
+export const HINT_SEPARATOR = SYMBOLS.separator;
+
+/** The hint drawn at a 0-based column of the hint text; none over a separator or the notice. */
+export function hintAtColumn(keys: readonly HintKey[], notice: string | undefined, column: number): HintKey | undefined {
+  let start = notice ? stringWidth(notice) : 0;
+  for (const [index, hint] of keys.entries()) {
+    if (index > 0 || notice) start += stringWidth(HINT_SEPARATOR);
+    const end = start + stringWidth(`${hint.key}:${hint.label}`);
+    if (column >= start && column < end) return hint;
+    start = end;
+  }
+  return undefined;
+}
+
+const NAMED_KEY_BYTES: Record<string, string> = { enter: "\r", esc: "\x1b", tab: "\t", space: " " };
+/** Combinations whose bytes are not a plain prefix on the key. */
+const COMBINATION_BYTES: Record<string, string> = { "shift+tab": "\x1b[Z", "ctrl+end": "\x1b[1;5F", "↑": "\x1b[A" };
+
+/** The bytes a terminal sends for a hint's key, as `Ctrl+O` or `Shift+Tab`; none when the hint names several keys. */
+function hintKeyBytes(display: string): string | undefined {
+  const combination = COMBINATION_BYTES[display.toLowerCase()];
+  if (combination) return combination;
+  const parts = display.length > 1 ? display.split("+") : [display];
+  const base = parts.pop() ?? "";
+  const modifiers = new Set(parts.map((part) => part.toLowerCase()));
+  if (modifiers.has("shift")) return undefined;
+  const named = NAMED_KEY_BYTES[base.toLowerCase()];
+  let bytes = named ?? ([...base].length === 1 ? base : undefined);
+  if (bytes === undefined) return undefined;
+  if (modifiers.has("ctrl")) {
+    if (named) return undefined;
+    const code = bytes.toLowerCase().charCodeAt(0);
+    if (code >= 97 && code <= 122) bytes = String.fromCharCode(code - 96);
+    else if (bytes === "\\") bytes = "\x1c";
+    else return undefined;
+  }
+  if (modifiers.has("alt") || modifiers.has("meta")) bytes = `\x1b${bytes}`;
+  return bytes;
+}
+
+/** The key event a click on a hint sends, parsed as if the terminal sent the key. */
+export function hintKeyEvent(display: string): KeyInfo | undefined {
+  const bytes = hintKeyBytes(display);
+  return bytes === undefined ? undefined : parseKeypress(bytes);
+}
+
 export type HintShortcutId =
   | "submitInput"
   | "toggleTranscriptMode"
@@ -127,152 +176,132 @@ export type HintShortcutId =
   | "toggleSessions"
   | "cycleFocus";
 
-const IDLE_HINTS = [["submitInput", "send"], ["toggleTranscriptMode", "detail view"], ["showHelp", "shortcuts"]] as const;
-const RUNNING_HINTS = [
-  ["submitInput", "queue"], ["togglePermissionMode", "mode"], ["interrupt", "stop"], ["toggleTranscriptMode", "detail view"],
-] as const;
-
 /** `enter` → `Enter`, `Shift+tab` → `Shift+Tab`; only the first of several bindings. */
 function displayKey(binding: string): string {
   const first = binding.split(" or ")[0] ?? binding;
   return first.split("+").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join("+");
 }
 
-export type HintInteractionMode = "question" | "question_multi" | "submit" | "confirm" | "input" | "editing";
-
-const INTERACTION_HINTS: Record<HintInteractionMode, readonly HintKey[]> = {
-  question_multi: [
-    { key: "Enter", label: "select" },
-    { key: "Tab", label: "next" },
-    { key: "←→", label: "switch" },
-    { key: "Esc", label: "cancel" },
-  ],
-  submit: [
-    { key: "Enter", label: "submit" },
-    { key: "←→", label: "review" },
-    { key: "Esc", label: "cancel" },
-  ],
-  question: [
-    { key: "Enter", label: "select" },
-    { key: "1-9", label: "pick" },
-    { key: "Esc", label: "cancel" },
-  ],
-  confirm: [
-    { key: "Enter", label: "confirm" },
-    { key: "y", label: "allow" },
-    { key: "n", label: "deny" },
-    { key: "Esc", label: "cancel" },
-  ],
-  editing: [
-    { key: "Enter", label: "submit" },
-    { key: "Esc", label: "back" },
-  ],
-  input: [
-    { key: "Enter", label: "submit" },
-    { key: "Esc", label: "cancel" },
-  ],
-};
+/** One Ctrl+C was pressed on an idle session; a second one exits. */
+export const EXIT_ARMED_HINTS: readonly HintKey[] = [{ key: "Ctrl+C", label: "again to exit" }, { key: "any key", label: "stay" }];
+/** One Esc was pressed during a run; a second one soon after stops it. */
+export const ESC_ARMED_HINTS: readonly HintKey[] = [{ key: "Esc", label: "again to stop" }];
 
 /**
- * Keys the hint line offers. `binding` resolves an action to the user's current
- * binding, so a rebound key shows as rebound and an unbound one is left out.
+ * Keys the composer and the global layer offer. `binding` resolves an action to
+ * the user's current binding, so a rebound key shows as rebound and an unbound
+ * one is left out.
  */
-export function buildHintKeys(options: {
+export function composerHintKeys(options: {
   running: boolean;
   binding: (id: HintShortcutId) => string | undefined;
-  interaction?: HintInteractionMode;
-  focusRegion?: FocusRegion;
   /** The steer shortcut supported by this terminal (`Ctrl+Enter` or `Alt+Enter`). */
   steerKey?: "Ctrl+Enter" | "Alt+Enter";
   /** True when the conversation has items to inspect with Tab. */
   canFocusTranscript?: boolean;
-  /** Transcript-focus affordances for the currently selected item. */
-  selectedExpandable?: boolean;
-  selectedExpanded?: boolean;
-  selectedHasDiff?: boolean;
-  selectedCanFork?: boolean;
-  selectedCanRewind?: boolean;
-  /** Task-panel-focus affordances for the currently selected item (FEATURE_324 U12). */
-  panelSelectedOpenable?: boolean;
-  panelSelectedStoppable?: boolean;
+  /** Queued messages wait and the input is empty, so ↑ and Esc reach them. */
+  queued?: boolean;
 }): HintKey[] {
-  if (options.interaction) {
-    return [...INTERACTION_HINTS[options.interaction]];
-  }
-  if (options.focusRegion === "transcript") {
-    const hints: HintKey[] = [{ key: "↑↓", label: "select" }];
-    if (options.selectedHasDiff && options.selectedExpanded) {
-      hints.push({ key: "Enter", label: "diff" });
-      if (options.selectedExpandable) hints.push({ key: "Space", label: "collapse" });
-    } else if (options.selectedExpandable) {
-      hints.push({ key: "Enter", label: options.selectedExpanded ? "collapse" : "expand" });
-      if (options.selectedHasDiff) hints.push({ key: "d", label: "diff" });
-    } else if (options.selectedHasDiff) {
-      hints.push({ key: "Enter", label: "diff" });
-    }
-    hints.push({ key: "c", label: "copy" });
-    if (options.selectedCanFork) hints.push({ key: "f", label: "fork" });
-    if (options.selectedCanRewind) hints.push({ key: "r", label: "rewind" });
-    hints.push({ key: "Esc", label: "input" });
-    return hints;
-  }
-  if (options.focusRegion === "panel") {
-    const hints: HintKey[] = [{ key: "↑↓", label: "select" }];
-    if (options.panelSelectedOpenable !== false) {
-      hints.push({ key: "Enter", label: "open" });
-    }
-    if (options.panelSelectedStoppable) {
-      hints.push({ key: "x", label: "stop" });
-    }
-    hints.push({ key: "n", label: "new" });
-    hints.push({ key: "Esc", label: "input" });
-    return hints;
-  }
-  const addBound = (target: HintKey[], id: HintShortcutId, label: string): void => {
+  const hints: HintKey[] = [];
+  const addBound = (id: HintShortcutId, label: string): void => {
     const resolved = options.binding(id);
-    if (resolved) target.push({ key: displayKey(resolved), label });
+    if (resolved) hints.push({ key: displayKey(resolved), label });
   };
   if (options.running) {
-    const hints: HintKey[] = [];
-    addBound(hints, "submitInput", "queue");
+    addBound("submitInput", "queue");
     if (options.steerKey) hints.push({ key: options.steerKey, label: "steer" });
-    addBound(hints, "togglePermissionMode", "mode");
-    addBound(hints, "interrupt", "stop");
-    if (options.binding("toggleSessions")) addBound(hints, "toggleSessions", "sessions");
-    else addBound(hints, "toggleTranscriptMode", "detail view");
+    if (options.queued) hints.push({ key: "↑", label: "edit queued" }, { key: "Esc", label: "withdraw" });
+    addBound("togglePermissionMode", "mode");
+    addBound("interrupt", "stop");
+    addBound(options.binding("toggleSessions") ? "toggleSessions" : "toggleTranscriptMode",
+      options.binding("toggleSessions") ? "sessions" : "detail view");
     return hints;
   }
-  if (options.canFocusTranscript || options.binding("toggleSessions")) {
-    const hints: HintKey[] = [];
-    addBound(hints, "submitInput", "send");
-    // Tab acts on one message; Ctrl+O reads everything. Both are offered.
-    if (options.canFocusTranscript) addBound(hints, "cycleFocus", "select message");
-    addBound(hints, "toggleTranscriptMode", "detail view");
-    if (options.binding("toggleSessions")) addBound(hints, "toggleSessions", "sessions");
-    addBound(hints, "showHelp", "shortcuts");
-    return hints;
+  addBound("submitInput", "send");
+  // Tab acts on one message; Ctrl+O reads everything. Both are offered.
+  if (options.canFocusTranscript) addBound("cycleFocus", "select message");
+  addBound("toggleTranscriptMode", "detail view");
+  addBound("toggleSessions", "sessions");
+  addBound("showHelp", "shortcuts");
+  return hints;
+}
+
+/** Keys for the message the transcript has selected. Enter is the primary action; Space expands. */
+export function transcriptHintKeys(selected: {
+  expandable?: boolean;
+  expanded?: boolean;
+  hasDiff?: boolean;
+  canFork?: boolean;
+  canRewind?: boolean;
+}): HintKey[] {
+  const hints: HintKey[] = [{ key: "↑↓", label: "select" }];
+  const expandLabel = selected.expanded ? "collapse" : "expand";
+  if (selected.hasDiff) {
+    hints.push({ key: "Enter", label: "diff" });
+    if (selected.expandable) hints.push({ key: "Space", label: expandLabel });
+  } else if (selected.expandable) {
+    hints.push({ key: "Enter", label: expandLabel });
   }
-  return (options.running ? RUNNING_HINTS : IDLE_HINTS).flatMap(([id, label]) => {
-    const binding = options.binding(id);
-    return binding ? [{ key: displayKey(binding), label }] : [];
-  });
+  hints.push({ key: "c", label: "copy" });
+  if (selected.canFork) hints.push({ key: "f", label: "fork" });
+  if (selected.canRewind) hints.push({ key: "r", label: "rewind" });
+  hints.push({ key: "Esc", label: "input" });
+  return hints;
 }
 
 /**
- * `~/x/tank` for a path under home; other paths unchanged. Separators may
- * differ between the two (`C:/Users/me` vs `C:\Users\me`), and a Windows
- * drive path compares without case.
+ * Keys of the Ctrl+O detail view. While a search is open, letters go into the
+ * query, so only the keys the search reads are named.
+ */
+export function transcriptModeHintKeys(options: {
+  searching?: boolean;
+  selected: Parameters<typeof transcriptHintKeys>[0];
+  /** Matches a search left behind; n/N steps through them. */
+  matches: number;
+  showAll: boolean;
+  /** A mouse text selection is active, so Esc clears it before leaving. */
+  textSelection: boolean;
+}): HintKey[] {
+  if (options.searching) {
+    return [{ key: "↑↓", label: "match" }, { key: "Enter", label: "jump" }, { key: "Esc", label: "close" }];
+  }
+  return [
+    ...transcriptHintKeys(options.selected).filter((hint) => hint.key !== "Esc"),
+    { key: "/", label: "search" },
+    ...(options.matches > 0 ? [{ key: "n/N", label: "match" }] : []),
+    { key: "Ctrl+E", label: options.showAll ? "collapse" : "show all" },
+    { key: "s", label: "dump" },
+    { key: "Esc", label: options.textSelection ? "clear selection" : "back" },
+  ];
+}
+
+/** Keys for the task panel's selected row. */
+export function panelHintKeys(selected: { openable: boolean; stoppable: boolean }): HintKey[] {
+  return [
+    { key: "↑↓", label: "select" },
+    ...(selected.openable ? [{ key: "Enter", label: "open" }] : []),
+    ...(selected.stoppable ? [{ key: "x", label: "stop" }] : []),
+    { key: "n", label: "new" },
+    { key: "Esc", label: "input" },
+  ];
+}
+
+/**
+ * `~/x/tank` for a path under home, other paths in full, always with `/`.
+ * Separators may differ between the two (`C:/Users/me` vs `C:\Users\me`),
+ * and a Windows drive path compares without case.
  */
 export function tildePath(path: string, home: string): string {
   const slash = (value: string) => value.replace(/\\/g, "/");
   const root = slash(home).replace(/\/+$/, "");
-  if (!root) return path;
+  const shown = slash(path);
+  if (!root) return shown;
   const windows = /^[a-z]:/i.test(root);
-  const head = slash(path).slice(0, root.length);
-  if (windows ? head.toLowerCase() !== root.toLowerCase() : head !== root) return path;
-  const rest = path.slice(root.length);
+  const head = shown.slice(0, root.length);
+  if (windows ? head.toLowerCase() !== root.toLowerCase() : head !== root) return shown;
+  const rest = shown.slice(root.length);
   if (rest === "") return "~";
-  return rest.startsWith("/") || rest.startsWith("\\") ? `~${rest}` : path;
+  return rest.startsWith("/") ? `~${rest}` : shown;
 }
 
 /** Caps a session title to at most `maxCols` display columns (default 40) with a trailing `…`. */

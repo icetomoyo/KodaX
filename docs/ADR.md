@@ -10411,7 +10411,144 @@ first one's conclusion about `code_mode_only`.
 - The REPL gets no `/tool-mode` selector. The REPL runs on the coding surface,
   where `bash` already composes.
 - **Open questions.** Larger models, more samples, and TypeScript signatures
-  or a usage example in the `script_exec` description are unmeasured.
+  or a usage example in the `script_exec` description were unmeasured. The
+  third measurement below covers them.
+
+**Third measurement (r6).**
+
+- **Why r6, not r5.** The r5 panel at `1a05e675e` was invalid. The ark plan
+  that served two of its higher-tier models had expired, and thinking-only
+  models rejected effort `none`. r6 at `3e64c8f55` moved those models to
+  other plans.
+- **Models.** Three flash models: `glm-5.3-flash`, `deepseek-flash` and
+  `kimi-for-coding`. Four higher-tier models: `glm-5.4`, `kimi-k3.1-pro`,
+  `deepseek-v4-pro`, and MiniMax M4 at low effort.
+- **Arms.** Six arms. The `script_exec` description variants are rewritten at
+  the provider-request boundary, so no product code changed:
+  - `direct`, `code_mode` and `code_mode_only`, as shipped;
+  - `code_mode` with a usage example;
+  - `code_mode_only` with TypeScript signatures instead of JSON Schema;
+  - `code_mode_only` with TypeScript signatures and the usage example.
+- **Cases.**
+  - The three r4 script-shaped cases, 3 samples each, on the Agent surface
+    without `bash`.
+  - Three simple Host cases on the same surface, 2 samples each. They are
+    the harm check: a lookup, a single write, and a short answer.
+  - Six coding regression cases with `bash`, 1 sample each.
+- **Run.** 882 cells with a 14-round cap, scored by oracle plus a blinded
+  main-session review. The review overrode no oracle verdict, and all 41
+  misses were real failures. Cost was about 4,000 calls. The nominal $11.71
+  is mostly `kimi-k3.1-pro` list price.
+- **Harness incidents.**
+  - A vitest heap OOM interrupted 4 cells.
+  - 12 more cells stalled. A source-mode script cell loaded `worker.ts`
+    through tsx, and that blocked the vitest worker's main thread.
+  - The driver now mocks the cell module with the compiled `cell.js` from the
+    same commit. That loads the compiled worker. The worker code is the same,
+    and nothing stalled afterwards.
+  - The 16 interrupted cells were set aside before any arm result was read,
+    and each was rerun once.
+
+| Script-shaped (63 per arm) | correct | censored | rounds/cell | input/cell |
+|---|---|---|---|---|
+| `direct` | 44 | 19 | 10.0 | 195k |
+| `code_mode` | 55 | 5 | 7.6 | 161k |
+| `code_mode` + example | 53 | 9 | 5.8 | 121k |
+| `code_mode_only` | 59 | 3 | 5.0 | 101k |
+| `code_mode_only` + TS | 60 | 2 | 4.2 | 87k |
+| `code_mode_only` + TS + example | 60 | 3 | 4.1 | 81k |
+
+- **Tiers.** The flash and higher tiers rank the arms in the same order.
+  Higher-tier `direct` was 26 of 36, with 10 censored. Larger models do not
+  close the gap.
+- **The discriminating case.** The large-response case separated the arms.
+  `direct` was 3 of 21, with 18 censored. `code_mode` was 15 and
+  `code_mode_only` was 18.
+  - Both deepseek models lost `code_mode` cells the same way. They called
+    `web_fetch` natively first, got a truncated copy, and then flailed with
+    `grep` and `tool_search`.
+  - Under `code_mode_only` they fetched inside the cell.
+- **Paging case.** Every arm reached 20 or 21 of 21. `direct` spent 11.2
+  rounds and 277k input per cell. TS signatures spent 2.4 rounds and 36k.
+- **Ticket case.** Every arm was 20 or 21 of 21. No cell sent a duplicate
+  write. The misses escalated too few tickets.
+- **Simple Host cases.** Every arm was 41 or 42 of 42, at 2.6–3.0 rounds.
+  The only cost was the longer description. `code_mode_only` used 43k input
+  per cell against 34k for `direct`, which is 26% more. TS signatures brought
+  it to 41k.
+- **Coding regression.** With `bash` present, Script added nothing.
+  - `direct` was 42 of 42 at 59k input per cell.
+  - The `code_mode_only` arms were 40 or 41 of 42, at 69–73k.
+  - `code_mode` was 41 of 42 at 63k.
+- **TypeScript signatures.** Correctness was equal or better than JSON Schema.
+  On script-shaped work they cut input about 14% and rounds about 16%, in
+  both tiers.
+- **Usage example.** The result was mixed.
+  - On `code_mode` it helped the paging case.
+  - It hurt the large-response case, which dropped from 15 to 12 of 21.
+  - On top of TS signatures it changed almost nothing.
+
+**Fourth measurement (r7).**
+
+- **Why r7.** r6 only ever removed `bash` from the Script surfaces, so two
+  claims were untested: that the gain comes from removing the shell, and that
+  code mode suits multi-step research. r7 keeps `bash` on the Script surface
+  and adds a mechanical research case.
+- **Models and arms.** The three flash models against `direct`, `code_mode`
+  and `code_mode_only` with TypeScript signatures.
+- **Cases.** 3 samples each.
+  - `N1b`, `N2b`, `N3b` are the three r4 script-shaped cases on a Host surface
+    that keeps `bash`.
+  - `R1` is mechanical research on that surface: count the 2026 stable
+    releases and list the breaking versions, across 11 monthly changelog
+    pages, against a stale blog roundup that counts preview builds and a
+    release note whose prose says "breaking change" without the tag.
+  - `R1c` is the same research task on the coding surface.
+- **Fixture.** The driver serves the pages from a loopback origin, so `curl`
+  in a `bash` tool call reaches exactly what the in-process web tools reach.
+  Without it the `.test` hosts are unreachable from a shell and the comparison
+  would be rigged.
+- **Run.** 135 cells, no interruptions, about $0.56. The blinded review
+  overrode one oracle verdict, where the final line was labelled `答案：`
+  instead of `ANSWER:`.
+
+| r7 (27 Host cells, 27 research cells per arm) | Host ok | Host rounds | Host input | research ok | research rounds | research input |
+|---|---|---|---|---|---|---|
+| `direct` | 26 | 7.3 | 154k | 14/18 | 6.2 | 104k |
+| `code_mode` | 27 | 7.3 | 154k | 16/18 | 6.0 | 107k |
+| `code_mode_only` + TS | 27 | 4.0 | 61k | 14/18 | 6.7 | 118k |
+
+- **A shell on the surface does not close the gap.** The paging case stayed
+  where r6 left it: `direct` spent 11.1 rounds and 283k input per cell,
+  TS signatures 2.6 rounds and 38k. Every arm answered 9 of 9. `bash` cannot
+  reach a Host tool, so having it changes nothing.
+- **Where a shell does reach, the gap nearly closes.** On the large-response
+  case, whose data a `curl` can fetch, `direct` used `bash` and came in at
+  5.8 rounds and 79k against 4.3 and 61k.
+- **Research gets nothing.** No arm leads on either `R1` or `R1c`, and the
+  spread is inside the sample noise. 10 of the 12 misses are a wrong release
+  count with the breaking-version list correct, spread evenly over the three
+  arms.
+- **Why research gets nothing.** The research cells fetch and return
+  `r.content`; the page lands in context and the counting still happens in
+  prose. The paging cells loop, filter and reduce, and return a small
+  aggregate. The saving comes from the mechanical work moving into code, not
+  from a cell being available.
+
+**Measured verdicts.** The owner decides the implementation that follows.
+
+- `direct` stays the coding default.
+- `code_mode_only` is the right mode when the surface's tools are out of a
+  shell's reach, which is every Agent or Host surface — whether or not `bash`
+  is present. Every model tier confirms this. The simple-task harm check found
+  no correctness cost.
+- The benefit tracks mechanical work that code can carry: paging, batch
+  fetches, filtering and aggregation. Multi-step research, mechanical or not,
+  gains nothing and should not be a reason to switch modes.
+- The hybrid `code_mode` is weaker than `code_mode_only` when a native
+  alternative is in reach.
+- TypeScript signatures in the `script_exec` description: recommend ship.
+- Usage example: do not ship.
 
 ## ADR-102: A Tool Result Can End the Run
 

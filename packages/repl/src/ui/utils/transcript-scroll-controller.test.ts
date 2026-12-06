@@ -3,6 +3,7 @@ import {
   buildTranscriptRenderModel,
 } from "./transcript-layout.js";
 import {
+  backToLiveLabel,
   buildTranscriptChromeModel,
   incrementTranscriptScrollOffset,
   isTranscriptItemVisible,
@@ -21,6 +22,12 @@ import {
 import type { HistoryItem } from "../types.js";
 
 describe("transcript-scroll-controller", () => {
+  it("says how many lines arrived while the view was away from the bottom", () => {
+    expect(backToLiveLabel(0)).toBe("Back to live");
+    expect(backToLiveLabel(1)).toBe("Back to live · 1 new line");
+    expect(backToLiveLabel(12)).toBe("Back to live · 12 new lines");
+  });
+
   it("builds sticky and jump chrome for prompt-surface detached transcript state", () => {
     const prompt = setTranscriptStickyPromptVisible(
       setTranscriptScrollAnchor(
@@ -39,12 +46,10 @@ describe("transcript-scroll-controller", () => {
       historySearchQuery: "",
     });
 
-    expect(model.browseHintText).toBeUndefined();
     expect(model.jumpToLatest).toEqual({
       visible: true,
       label: "Back to live",
-      hint: "End",
-      tone: "accent",
+      hint: "Ctrl+End",
     });
   });
 
@@ -66,7 +71,6 @@ describe("transcript-scroll-controller", () => {
       historySearchQuery: "",
     });
 
-    expect(model.browseHintText).toContain("Detail view");
     expect(model.stickyHeader).toEqual({
       visible: true,
       label: "Transcript Mode",
@@ -75,7 +79,6 @@ describe("transcript-scroll-controller", () => {
       visible: true,
       label: "3 new updates",
       hint: "Ctrl+O",
-      tone: "accent",
     });
   });
 

@@ -16,7 +16,6 @@ export interface TranscriptDisplayState {
   supportsFullscreenLayout: boolean;
   supportsOverlaySurface: boolean;
   supportsSelection: boolean;
-  supportsCopyOnSelect: boolean;
   supportsWheelHistory: boolean;
   supportsViewportChrome: boolean;
   supportsSearchViewport: boolean;
@@ -34,7 +33,7 @@ export interface TranscriptDisplayState {
 
 export type TranscriptSelectionCapabilityState = Pick<
   TranscriptDisplayState,
-  "surface" | "supportsSelection" | "supportsCopyOnSelect"
+  "surface" | "supportsSelection"
 >;
 
 export interface TranscriptDisplayStateOptions {
@@ -57,7 +56,6 @@ export function createTranscriptDisplayState(
     supportsFullscreenLayout: capabilities.supportsFullscreenLayout,
     supportsOverlaySurface: capabilities.supportsOverlaySurface,
     supportsSelection: capabilities.supportsSelection,
-    supportsCopyOnSelect: capabilities.supportsCopyOnSelect,
     supportsWheelHistory: capabilities.supportsWheelHistory,
     supportsViewportChrome: capabilities.supportsViewportChrome,
     supportsSearchViewport: capabilities.supportsSearchViewport,
@@ -226,12 +224,6 @@ export function shouldPauseLiveTranscript(
   return state.surface === "transcript";
 }
 
-export function supportsTranscriptMouseHistory(
-  state: TranscriptDisplayState,
-): boolean {
-  return state.supportsWheelHistory;
-}
-
 export function ownsTranscriptSelectionPath(
   state: TranscriptSelectionCapabilityState,
 ): boolean {
@@ -250,18 +242,3 @@ export function resolveTranscriptSelectedItemId(
   return selectableItemIds.includes(selectedItemId) ? selectedItemId : undefined;
 }
 
-export function supportsPassiveTranscriptCopyOnSelect(
-  state: TranscriptSelectionCapabilityState,
-): boolean {
-  return state.supportsSelection && state.supportsCopyOnSelect;
-}
-
-export function buildTranscriptBrowseHint(
-  state: TranscriptDisplayState,
-): string | undefined {
-  if (state.surface !== "transcript") {
-    return undefined;
-  }
-
-  return "Detail view | \u2191\u2193 select | PgUp/PgDn page | / search | n/N matches | Esc back";
-}

@@ -5,9 +5,10 @@
  * and renders the child actor's turns, live progress, outputs, and errors.
  */
 import React from "react";
-import { Box, Text } from "../tui.js";
+import { Text } from "../tui.js";
 import { useTheme } from "../themes/index.js";
 import { Spinner } from "./LoadingIndicator.js";
+import { OverlayFrame, overlayBodyRows } from "./OverlayFrame.js";
 import { formatActivityDuration } from "../view-models/shell-chrome.js";
 import type { ClientActorView } from "../client-plane.js";
 import { toPlainTextLine } from "../utils/strip-ansi.js";
@@ -86,6 +87,11 @@ export function buildActorConversationLines(
   return lines;
 }
 
+/** Conversation rows the overlay shows at `height`; the actor line stays above them. */
+export function actorConversationBodyRows(height: number): number {
+  return overlayBodyRows(height, 1);
+}
+
 export const ActorConversationOverlay: React.FC<ActorConversationOverlayProps> = ({
   actorPath,
   taskName,
@@ -96,7 +102,7 @@ export const ActorConversationOverlay: React.FC<ActorConversationOverlayProps> =
   height,
 }) => {
   const theme = useTheme();
-  const bodyRows = Math.max(4, height - 6);
+  const bodyRows = actorConversationBodyRows(height);
   const contentWidth = Math.max(24, width - 4);
   const lines = buildActorConversationLines(view, contentWidth);
   const maxOffset = Math.max(0, lines.length - bodyRows);
@@ -107,86 +113,57 @@ export const ActorConversationOverlay: React.FC<ActorConversationOverlayProps> =
   const statusColor = status === "failed"
     ? theme.colors.error
     : status === "running"
-      ? theme.colors.accent
+      ? theme.colors.text
       : theme.colors.dim;
   const duration = view
     ? formatActivityDuration((status === "running" ? Date.now() : view.actor.updatedAt) - view.actor.createdAt)
     : undefined;
 
   return (
-    <Box
-      flexDirection="column"
+    <OverlayFrame
+      title="Subagent"
+      subject={view?.actor.taskName ?? taskName}
+      status={(
+        <Text color={statusColor}>
+          {status === "running" ? <><Spinner color={theme.colors.text} /> </> : null}
+          {status}
+          {duration ? ` · ${duration}` : ""}
+        </Text>
+      )}
       width={width}
       height={height}
-      borderStyle="round"
-      borderColor={theme.colors.accent}
-      paddingX={1}
+      fixedRows={<Text color={theme.colors.dim} wrap="truncate">Actor: {actorPath}</Text>}
+      scroll={{ offset: clampedOffset, viewport: bodyRows, total: lines.length }}
     >
-      <Box flexDirection="row" flexShrink={0}>
-        <Box flexGrow={1} flexShrink={1} overflow="hidden">
-          <Text wrap="truncate">
-            <Text color={theme.colors.accent} bold>◆ Subagent</Text>
-            <Text color={theme.colors.dim}> │ </Text>
-            <Text color={theme.colors.hi} bold>{view?.actor.taskName ?? taskName}</Text>
-          </Text>
-        </Box>
-        <Box flexShrink={0} marginLeft={1}>
-          <Text color={statusColor}>
-            {status === "running" ? <><Spinner color={theme.colors.accent} /> </> : null}
-            {status}
-            {duration ? ` · ${duration}` : ""}
-          </Text>
-        </Box>
-      </Box>
-
-      <Box flexShrink={0}>
-        <Text color={theme.colors.dim} wrap="truncate">Actor: {actorPath}</Text>
-      </Box>
-
-      <Box flexDirection="column" flexGrow={1} marginTop={1} overflowY="hidden">
-        {error ? (
-          <Text color={theme.colors.warning}>{error}</Text>
-        ) : !view ? (
-          <Text color={theme.colors.dim}>
-            <Spinner color={theme.colors.accent} /> Loading subagent conversation…
-          </Text>
-        ) : visibleLines.length === 0 ? (
-          <Text color={theme.colors.dim}>(no activity yet)</Text>
-        ) : (
-          visibleLines.map((line) => {
-            if (line.kind === "spacer") {
-              return <Text key={line.key}> </Text>;
-            }
-            const color = line.kind === "error"
-              ? theme.colors.error
-              : line.kind === "info"
-                ? theme.colors.dim
-                : line.kind === "user"
-                  ? theme.colors.hi
-                  : theme.colors.text;
-            const prefixColor = line.kind === "user"
-              ? theme.colors.accent
-              : line.kind === "error"
-                ? theme.colors.error
-                : theme.colors.dim;
-            return (
-              <Text key={line.key} wrap="truncate">
-                <Text color={prefixColor}>{line.prefix}</Text>
-                <Text color={color} bold={line.kind === "user"}>{line.text}</Text>
-              </Text>
-            );
-          })
-        )}
-      </Box>
-
-      <Box flexShrink={0} marginTop={1}>
-        <Text color={theme.colors.dim} wrap="truncate">
-          <Text color={theme.colors.hi} bold>↑↓</Text>:scroll
-          {status === "running" ? <> │ <Text color={theme.colors.hi} bold>x</Text>:stop</> : null}
-          {" │ "}
-          <Text color={theme.colors.hi} bold>Esc</Text>:back
+      {error ? (
+        <Text color={theme.colors.warning}>{error}</Text>
+      ) : !view ? (
+        <Text color={theme.colors.dim}>
+          <Spinner color={theme.colors.text} /> Loading subagent conversation…
         </Text>
-      </Box>
-    </Box>
+      ) : visibleLines.length === 0 ? (
+        <Text color={theme.colors.dim}>(no activity yet)</Text>
+      ) : (
+        visibleLines.map((line) => {
+          if (line.kind === "spacer") {
+            return <Text key={line.key}> </Text>;
+          }
+          const color = line.kind === "error"
+            ? theme.colors.error
+            : line.kind === "info"
+              ? theme.colors.dim
+              : line.kind === "user"
+                ? theme.colors.hi
+                : theme.colors.text;
+          const prefixColor = line.kind === "error" ? theme.colors.error : theme.colors.dim;
+          return (
+            <Text key={line.key} wrap="truncate">
+              <Text color={prefixColor}>{line.prefix}</Text>
+              <Text color={color} bold={line.kind === "user"}>{line.text}</Text>
+            </Text>
+          );
+        })
+      )}
+    </OverlayFrame>
   );
 };

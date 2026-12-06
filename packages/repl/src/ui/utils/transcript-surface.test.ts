@@ -9,7 +9,6 @@ import {
   resolveFullscreenShellMode,
   shouldOwnTranscriptViewport,
   shouldUseAlternateScreenShell,
-  shouldUseManagedMainScreenMouseTracking,
   shouldUseRendererViewportShell,
 } from "./transcript-surface.js";
 import { ToolCallStatus } from "../types.js";
@@ -335,10 +334,6 @@ describe("transcript-surface", () => {
       promptShell: "main-screen",
     } as const;
 
-    expect(shouldUseManagedMainScreenMouseTracking(virtualPrompt, "prompt")).toBe(false);
-    expect(shouldUseManagedMainScreenMouseTracking(mainScreenPrompt, "prompt")).toBe(false);
-    expect(shouldUseManagedMainScreenMouseTracking(virtualPrompt, "transcript")).toBe(false);
-
     expect(shouldUseRendererViewportShell(virtualPrompt, "prompt")).toBe(true);
     expect(shouldUseRendererViewportShell(virtualPrompt, "transcript")).toBe(true);
     expect(shouldUseRendererViewportShell(mainScreenPrompt, "prompt")).toBe(false);
@@ -351,8 +346,6 @@ describe("transcript-surface", () => {
       usesManagedMouseClicks: true,
       usesManagedMouseWheel: true,
       usesManagedSelection: true,
-      usesManagedWheelHistory: true,
-      usesNativeMainScreenScrollback: false,
     });
     expect(resolveTranscriptInteractionPolicy(virtualPrompt, "transcript")).toEqual({
       shellMode: "virtual",
@@ -362,8 +355,6 @@ describe("transcript-surface", () => {
       usesManagedMouseClicks: true,
       usesManagedMouseWheel: true,
       usesManagedSelection: true,
-      usesManagedWheelHistory: true,
-      usesNativeMainScreenScrollback: false,
     });
     expect(resolveTranscriptInteractionPolicy(mainScreenPrompt, "prompt")).toEqual({
       shellMode: "main-screen",
@@ -373,8 +364,6 @@ describe("transcript-surface", () => {
       usesManagedMouseClicks: false,
       usesManagedMouseWheel: false,
       usesManagedSelection: false,
-      usesManagedWheelHistory: false,
-      usesNativeMainScreenScrollback: true,
     });
   });
 
@@ -422,8 +411,6 @@ describe("transcript-surface", () => {
       usesManagedMouseClicks: false,
       usesManagedMouseWheel: false,
       usesManagedSelection: false,
-      usesManagedWheelHistory: false,
-      usesNativeMainScreenScrollback: true,
     });
   });
 });

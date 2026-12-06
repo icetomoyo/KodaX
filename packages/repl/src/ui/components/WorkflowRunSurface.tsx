@@ -8,17 +8,13 @@ import type {
   WorkflowLiveSymbolColor,
   WorkflowLiveViewModel,
 } from "../view-models/workflow-live.js";
-import {
-  padWorkflowLiveSymbol,
-  WORKFLOW_LIVE_LABEL_WIDTH,
-} from "../view-models/workflow-live.js";
-
-const LABEL_WIDTH = WORKFLOW_LIVE_LABEL_WIDTH;
+import { padWorkflowLiveSymbol } from "../view-models/workflow-live.js";
+import { ACTIVITY_LABEL_WIDTH as LABEL_WIDTH } from "../themes/layout.js";
 
 function resolveSymbolColor(color: WorkflowLiveSymbolColor, theme: Theme): string | undefined {
   switch (color) {
     case "cyan":
-      return theme.colors.primary;
+      return theme.colors.text;
     case "green":
       return theme.colors.success;
     case "red":

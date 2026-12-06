@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { ToolCallStatus, type HistoryItem } from "../types.js";
 import {
   buildTranscriptSearchSummary,
-  buildTranscriptSelectionSummary,
   buildTranscriptCopyText,
   buildTranscriptToolInputCopyText,
   createTranscriptSearchIndex,
@@ -26,6 +25,17 @@ describe("transcript-search", () => {
 
     expect(matches).toHaveLength(2);
     expect(matches.map((match) => match.itemId)).toEqual(["user-1", "assistant-1"]);
+  });
+
+  it("searches and previews an answer as it is shown, without markdown marks", () => {
+    const [match] = searchTranscriptItems([
+      { id: "a", type: "assistant", text: "Use the **planner** with `--fast` mode", timestamp: Date.now() },
+    ], "planner");
+
+    expect(match?.excerpt).toBe("Use the planner with --fast mode");
+    expect(searchTranscriptItems([
+      { id: "a", type: "assistant", text: "a **bold** word", timestamp: Date.now() },
+    ], "**")).toHaveLength(0);
   });
 
   it("reuses a warmed transcript search index", () => {
@@ -67,7 +77,7 @@ describe("transcript-search", () => {
     })).toBe("generated-fast-audit run-mqc5v6ys");
   });
 
-  it("builds a compact selection summary and copies selected tool input", () => {
+  it("copies the selected tool's input", () => {
     const toolItem: HistoryItem = {
       id: "tool-1",
       type: "tool_group",
@@ -83,10 +93,6 @@ describe("transcript-search", () => {
       ],
     };
 
-    expect(buildTranscriptSelectionSummary(toolItem)).toEqual({
-      summary: "Tool call: changed_diff",
-      kindLabel: "tool",
-    });
     expect(buildTranscriptToolInputCopyText(toolItem)).toContain("\"path\": \"packages/repl/src/ui/InkREPL.tsx\"");
   });
 

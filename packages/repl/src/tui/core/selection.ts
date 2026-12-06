@@ -22,7 +22,6 @@ export interface TranscriptTextSelection {
 
 export interface BuildTranscriptSelectionOptions {
   animateSpinners?: boolean;
-  selectFullRowOnCollapsed?: boolean;
 }
 
 function normalizeTranscriptRowText(row: TranscriptRow): string {
@@ -52,34 +51,19 @@ export function buildTranscriptScreenSelection(
   const [startPoint, endPoint] = comparePoints(anchor, focus) <= 0
     ? [anchor, focus]
     : [focus, anchor];
-  const selectFullRowOnCollapsed = options.selectFullRowOnCollapsed === true;
-  const isCollapsed = comparePoints(anchor, focus) === 0;
   const startRow = rows[startPoint.modelRowIndex];
   const endRow = rows[endPoint.modelRowIndex];
   if (!startRow || !endRow) {
     return undefined;
   }
 
-  const effectiveStartPoint = selectFullRowOnCollapsed && isCollapsed
-    ? {
-        ...startPoint,
-        column: 0,
-      }
-    : startPoint;
-  const effectiveEndPoint = selectFullRowOnCollapsed && isCollapsed
-    ? {
-        ...endPoint,
-        column: getTranscriptTextLength(normalizeTranscriptRowText(endRow)),
-      }
-    : endPoint;
-
   const rowRanges = new Map<string, TranscriptRowSelectionRange>();
   const segments: string[] = [];
   let charCount = 0;
 
   for (
-    let rowIndex = effectiveStartPoint.modelRowIndex;
-    rowIndex <= effectiveEndPoint.modelRowIndex;
+    let rowIndex = startPoint.modelRowIndex;
+    rowIndex <= endPoint.modelRowIndex;
     rowIndex += 1
   ) {
     const row = rows[rowIndex];
@@ -89,11 +73,11 @@ export function buildTranscriptScreenSelection(
 
     const rowText = normalizeTranscriptRowText(row);
     const rowTextLength = getTranscriptTextLength(rowText);
-    const start = rowIndex === effectiveStartPoint.modelRowIndex
-      ? effectiveStartPoint.column
+    const start = rowIndex === startPoint.modelRowIndex
+      ? startPoint.column
       : 0;
-    const end = rowIndex === effectiveEndPoint.modelRowIndex
-      ? effectiveEndPoint.column
+    const end = rowIndex === endPoint.modelRowIndex
+      ? endPoint.column
       : rowTextLength;
     const safeStart = Math.max(0, Math.min(start, rowTextLength));
     const safeEnd = Math.max(safeStart, Math.min(end, rowTextLength));

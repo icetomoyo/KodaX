@@ -73,16 +73,16 @@ function isInside(relative: string): boolean {
   return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
-/** A path as the transcript shows it — relative to the root, else `~`, else absolute — and its `file://` link. */
+/** A path as the transcript shows it — relative to the root, else `~`, else absolute, always with `/` — and its `file://` link. */
 export function displayPath(filePath: string): { text: string; url: string } {
   const absolute = path.resolve(pathRoot, filePath);
   const relative = path.relative(pathRoot, absolute);
   const fromHome = path.relative(os.homedir(), absolute);
   const text = relative === "" ? "."
     : isInside(relative) ? relative
-      : isInside(fromHome) ? `~${path.sep}${fromHome}`
+      : isInside(fromHome) ? `~/${fromHome}`
         : absolute;
-  return { text, url: pathToFileURL(absolute).href };
+  return { text: text.replace(/\\/g, "/"), url: pathToFileURL(absolute).href };
 }
 
 function pathSpan(filePath: string): TranscriptSpan {

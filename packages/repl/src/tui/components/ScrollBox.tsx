@@ -338,12 +338,15 @@ export const ScrollBox: React.FC<ScrollBoxProps> = ({
       return false; // no engine root (tests/teardown) → fall back to a React commit
     }
     bypassOffsetRef.current = newOffset;
-    if (snap.sticky) {
-      // Flip sticky synchronously in the ref (not just via onStickyChange, which is
-      // async) so isSticky() + the "new content arrives → snap to bottom" decision
-      // don't yank the user back while they're scrolled up mid-bypass.
-      snapshotRef.current = { ...snapshotRef.current, sticky: false };
-      onStickyChange?.(false);
+    // Attached means "resting at the bottom": leaving it detaches, coming back
+    // re-attaches, so a wheel round trip restores the live reply and its summary
+    // row without End (FEATURE_333 V02). Flipped synchronously in the ref (not
+    // just via onStickyChange, which is async) so isSticky() + the "new content
+    // arrives → snap to bottom" decision see it mid-bypass.
+    const nextSticky = newOffset === 0;
+    if (snap.sticky !== nextSticky) {
+      snapshotRef.current = { ...snapshotRef.current, sticky: nextSticky };
+      onStickyChange?.(nextSticky);
     }
     notify();
     return true;
@@ -461,14 +464,23 @@ export const ScrollBox: React.FC<ScrollBoxProps> = ({
       // flight, then clear it.
       const base = bypassOffsetRef.current ?? snapshotRef.current.scrollTop;
       bypassOffsetRef.current = null;
+      // A tick the clamp swallows (content shorter than the viewport, or already at
+      // an edge) leaves the view exactly where it was, so it must not detach it —
+      // detaching hides the streaming reply and its summary row (FEATURE_333 V02).
+      const target = clampScrollTop(snapshotRef.current, base + dy);
+      const nextSticky = target === 0;
+      if (target === clampScrollTop(snapshotRef.current, snapshotRef.current.scrollTop)
+        && snapshotRef.current.sticky === nextSticky) {
+        return;
+      }
       const result = commitSnapshot({
         ...snapshotRef.current,
         scrollTop: base + dy,
         pendingDelta: snapshotRef.current.pendingDelta + Math.floor(dy),
-        sticky: false,
+        sticky: nextSticky,
       });
-      if (result.previous.sticky !== false) {
-        onStickyChange?.(false);
+      if (result.previous.sticky !== nextSticky) {
+        onStickyChange?.(nextSticky);
       }
       syncOverscanNodeTop(result.window);
       onScrollTopChange?.(result.window.scrollTop);

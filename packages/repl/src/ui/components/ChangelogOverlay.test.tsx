@@ -26,6 +26,8 @@ describe("ChangelogOverlay", () => {
 
     const frame = lastFrame() ?? "";
     expect(frame).toContain("◆ Changelog");
+    // One rule under the title; the hint line closes the frame.
+    expect(frame.split("\n").filter((line) => /^ ─{10,}/.test(line))).toHaveLength(1);
     expect(frame).toContain("v0.7.97-rc.7");
     expect(frame).toContain("Added");
     expect(frame).toContain("Welcome screen with centered logo.");

@@ -10,8 +10,8 @@ interface EngineInstance extends InstanceType<typeof Engine> {
   beginShellTransition?: (
     phase: "enter-alt-screen" | "exit-alt-screen",
   ) => void;
-  clearTextSelection?: () => void;
   registerTerminalExitGuard?: (guard: () => void) => () => void;
+  writeOutOfBand?: (data: string) => void;
   commitInlineScrollback?: (options: {
     mode: "append" | "rebuild";
     text: string;
@@ -29,8 +29,9 @@ export interface RendererInstanceHandle {
   setAltScreenActive?: (active: boolean, mouseTracking?: boolean) => void;
   setShellMode?: (mode: "virtual" | "main-screen", mouseTracking?: boolean) => void;
   beginShellTransition?: (phase: "enter-alt-screen" | "exit-alt-screen") => void;
-  clearTextSelection?: () => void;
   registerTerminalExitGuard?: (guard: () => void) => () => void;
+  /** Terminal title, OSC 7501 status and notifications: no cells change, so no repaint. */
+  writeOutOfBand: (data: string) => void;
   commitInlineScrollback?: (options: {
     mode: "append" | "rebuild";
     text: string;
@@ -73,8 +74,8 @@ export default class KodaXRenderer implements RendererInstanceHandle {
     this.engineInstance.beginShellTransition?.(phase);
   };
 
-  clearTextSelection = () => {
-    this.engineInstance.clearTextSelection?.();
+  writeOutOfBand = (data: string) => {
+    this.engineInstance.writeOutOfBand?.(data);
   };
 
   registerTerminalExitGuard = (guard: () => void) =>

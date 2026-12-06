@@ -5,6 +5,7 @@ import {
   countOtherPendingSessions,
   formatRelativeTime,
   SESSION_PREVIEW_BODY_MAX_LINES,
+  sessionListHints,
 } from "./session-list-model.js";
 
 const NOW = Date.parse("2026-12-05T02:00:00.000Z");
@@ -117,6 +118,26 @@ describe("session-list-model", () => {
 
     expect(model.idle[0]!.summaryText).toBe("24 tests passing");
     expect(model.idle[0]!.timeLabel).toBe("1h");
+  });
+
+  it("names the keys the session list takes for the selected row", () => {
+    const model = buildSessionListModel({
+      doc: DOC, currentSessionId: "s-current", currentProjectRoot: "/home/dev/tank",
+      showAllProjects: false, homeDir: "/home/dev", now: NOW,
+    });
+    const pending = model.needsYou[0]!;
+    expect(sessionListHints({ selected: pending, replyMode: false, showAllProjects: false, currentSessionTitle: "Tank game" })).toEqual([
+      { key: "↑↓", label: "preview" },
+      { key: "Enter", label: "open" },
+      { key: "1-3", label: "approve" },
+      { key: "a", label: "all projects" },
+      { key: "n", label: "new" },
+      { key: "Esc", label: "back to Tank game" },
+    ]);
+    expect(sessionListHints({ selected: pending, replyMode: true, showAllProjects: false })).toEqual([
+      { key: "Enter", label: "send" },
+      { key: "Esc", label: "cancel reply" },
+    ]);
   });
 
   it("includes other projects when showAllProjects is true", () => {
