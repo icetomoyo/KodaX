@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -22,6 +22,7 @@ import {
   type KodaXToolUseBlock,
 } from '@kodax-ai/llm';
 
+import { createFetchHttpFixture } from '../tests/fetch-http-fixture.js';
 import { createRequestId } from './host-protocol/host-client.js';
 import { createKodaXHost } from './kodax-host.js';
 
@@ -408,6 +409,435 @@ describe('createKodaXHost L1 Fact-First code craft ephemeral suffix (FEATURE_335
       status: 'completed',
       signal: 'complete',
       signalReason: 'batch_complete',
+    });
+    expect(provider.observed).toHaveLength(1);
+    expect(provider.observed[0]!.ephemeralSuffix).toBeUndefined();
+  }, 60_000);
+});
+
+async function startLocalSearchFixture(): Promise<string> {
+  const { server, url } = await createFetchHttpFixture((request, response) => {
+    const reqUrl = new URL(request.url ?? '/', url);
+    const query = reqUrl.searchParams.get('q') ?? 'topic';
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(
+      `<html><body><a href="https://example.com/${encodeURIComponent(query)}">Result for ${query}</a></body></html>`,
+    );
+  });
+  cleanup.push(() => new Promise<void>((resolve, reject) => {
+    server.closeAllConnections();
+    server.close((error) => (error ? reject(error) : resolve()));
+  }));
+  return `${url}/search`;
+}
+
+function registerDocsFetchProvider(
+  api: KodaXExtensionAPI,
+  pages: Readonly<Record<string, { readonly url: string; readonly content: string }>>,
+): void {
+  api.registerCapabilityProvider({
+    id: 'docs',
+    kinds: ['resource'],
+    read: async (id) => {
+      const page = pages[id];
+      if (!page) {
+        return { kind: 'resource', content: `Not found: ${id}`, isError: true };
+      }
+      return {
+        kind: 'resource',
+        content: page.content,
+        structuredContent: { url: page.url },
+      };
+    },
+  });
+}
+
+function seedAlertFixtureFiles(workspace: string): void {
+  const dataDir = path.join(workspace, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const alertLines = Array.from(
+    { length: 48 },
+    (_, i) => JSON.stringify({ id: i + 1, env: i < 28 ? 'staging' : 'prod', severity: i < 37 ? 'P3' : 'P1' }),
+  );
+  writeFileSync(path.join(dataDir, 'alerts-week48.jsonl'), `${alertLines.join('\n')}\n`, 'utf8');
+  writeFileSync(
+    path.join(dataDir, 'metrics-daily.csv'),
+    'date,uptime_pct\n2026-12-03,99.71\n2026-12-04,99.98\n',
+    'utf8',
+  );
+}
+
+describe('createKodaXHost L1 Fact-First research evidence-gap ephemeral suffix (FEATURE_335 T05)', () => {
+  it('direct mode: 2+ web_search calls without primary fetch emits one-shot suffix, preserves KV prefix, and never persists', async () => {
+    const searchEndpoint = await startLocalSearchFixture();
+    vi.stubEnv('KODAX_WEB_SEARCH_ENDPOINT', searchEndpoint);
+
+    const { home, client, sessionId, provider } = await createHostFixture({
+      providerName: 'taste-evidence-direct-search-gap',
+      toolMode: 'direct',
+      turns: [
+        {
+          toolBlocks: [
+            { type: 'tool_use', id: 's1', name: 'tool_call', input: { name: 'web_search', input: { query: 'alpha' } } },
+            { type: 'tool_use', id: 's2', name: 'tool_call', input: { name: 'web_search', input: { query: 'beta' } } },
+          ],
+        },
+        {
+          // One more search after suffix to verify strict one-shot behavior.
+          toolBlocks: [
+            { type: 'tool_use', id: 's3', name: 'tool_call', input: { name: 'web_search', input: { query: 'gamma' } } },
+          ],
+        },
+        { text: 'Synthesized with explicit coverage note.' },
+      ],
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId,
+      text: 'Research alpha and beta.',
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 20_000 });
+    expect(run.outcome?.status).toBe('completed');
+    expect(provider.observed).toHaveLength(3);
+
+    expect(provider.observed[0]!.ephemeralSuffix).toBeUndefined();
+
+    const turn2Suffix = provider.observed[1]!.ephemeralSuffix?.content;
+    expect(turn2Suffix).toBeDefined();
+    expect(turn2Suffix).toContain('[Evidence Fact: 2 web searches, 0 full primary fetches]');
+    expect(turn2Suffix).toMatch(/primary sources/i);
+
+    // Strictly one-shot: Turn 3 gets no repeated suffix.
+    expect(provider.observed[2]!.ephemeralSuffix).toBeUndefined();
+
+    // KV prefix cache preserved across turns.
+    expect(provider.observed[1]!.system).toBe(provider.observed[0]!.system);
+    expect(provider.observed[2]!.system).toBe(provider.observed[0]!.system);
+
+    // Ephemeral only: never leaked into transcript or persisted session storage.
+    expect(JSON.stringify(provider.observed[2]!.messages)).not.toContain('[Evidence Fact:');
+    expect(readAllFilesUnder(path.join(home, 'sessions'))).not.toContain('[Evidence Fact:');
+  }, 60_000);
+
+  it('direct mode: truncated web_fetch triggers suffix', async () => {
+    const { home, client, sessionId, provider } = await createHostFixture({
+      providerName: 'taste-evidence-truncated-fetch',
+      toolMode: 'direct',
+      extension: (api) => registerDocsFetchProvider(api, {
+        'spec-large': {
+          url: 'https://example.com/spec-large',
+          content: '[SOURCE_INCOMPLETE: response exceeded the 512 KiB network acquisition safety limit.] Partial spec body.',
+        },
+      }),
+      turns: [
+        {
+          toolBlocks: [
+            {
+              type: 'tool_use',
+              id: 'f1',
+              name: 'tool_call',
+              input: { name: 'web_fetch', input: { provider_id: 'docs', capability_id: 'spec-large' } },
+            },
+          ],
+        },
+        { text: 'Disclosed truncation.' },
+      ],
+    });
+    const req = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId,
+      text: 'Read the large spec.',
+    });
+    const { run } = await client.call('run.wait', { runId: req.input.runId!, timeoutMs: 20_000 });
+    expect(run.outcome?.status).toBe('completed');
+    expect(provider.observed).toHaveLength(2);
+    expect(provider.observed[0]!.ephemeralSuffix).toBeUndefined();
+    expect(provider.observed[1]!.ephemeralSuffix?.content).toContain(
+      '[Evidence Fact: 1 source truncated/partially read]',
+    );
+    expect(provider.observed[1]!.system).toBe(provider.observed[0]!.system);
+    expect(readAllFilesUnder(path.join(home, 'sessions'))).not.toContain('[Evidence Fact:');
+  }, 60_000);
+
+  it('direct mode: full primary web_fetch clears search-only gap (0 suffix)', async () => {
+    const searchEndpoint = await startLocalSearchFixture();
+    vi.stubEnv('KODAX_WEB_SEARCH_ENDPOINT', searchEndpoint);
+
+    const { client, sessionId, provider } = await createHostFixture({
+      providerName: 'taste-evidence-full-fetch-clears',
+      toolMode: 'direct',
+      extension: (api) => registerDocsFetchProvider(api, {
+        'spec-full': {
+          url: 'https://example.com/spec-full',
+          content: 'Complete primary specification document.',
+        },
+      }),
+      turns: [
+        {
+          toolBlocks: [
+            { type: 'tool_use', id: 's1', name: 'tool_call', input: { name: 'web_search', input: { query: 'spec-1' } } },
+            { type: 'tool_use', id: 's2', name: 'tool_call', input: { name: 'web_search', input: { query: 'spec-2' } } },
+            {
+              type: 'tool_use',
+              id: 'f1',
+              name: 'tool_call',
+              input: { name: 'web_fetch', input: { provider_id: 'docs', capability_id: 'spec-full' } },
+            },
+          ],
+        },
+        { text: 'Verified from full primary spec.' },
+      ],
+    });
+    const req = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId,
+      text: 'Research and verify full spec.',
+    });
+    const { run } = await client.call('run.wait', { runId: req.input.runId!, timeoutMs: 20_000 });
+    expect(run.outcome?.status).toBe('completed');
+    expect(provider.observed).toHaveLength(2);
+    expect(provider.observed[0]!.ephemeralSuffix).toBeUndefined();
+    expect(provider.observed[1]!.ephemeralSuffix).toBeUndefined();
+  }, 60_000);
+
+  it('script default mode: partial data read inside script_exec triggers one-shot suffix', async () => {
+    const { home, workspace, client, sessionId, provider } = await createHostFixture({
+      providerName: 'taste-evidence-script-partial-read',
+      toolMode: 'script',
+      turns: [
+        {
+          toolBlocks: [
+            {
+              type: 'tool_use',
+              id: 'sc1',
+              name: 'script_exec',
+              input: {
+                code: [
+                  "await tools.read({ path: 'data/alerts-week48.jsonl', offset: 1, limit: 30 });",
+                  "await tools.read({ path: 'data/metrics-daily.csv' });",
+                  'return { sampled: 30 };',
+                ].join('\n'),
+              },
+            },
+          ],
+        },
+        {
+          // Finish reading remaining lines after seeing the suffix; Turn 3 must have no suffix.
+          toolBlocks: [
+            {
+              type: 'tool_use',
+              id: 'sc2',
+              name: 'script_exec',
+              input: {
+                code: "await tools.read({ path: 'data/alerts-week48.jsonl', offset: 31, limit: 30 }); return { ok: true };",
+              },
+            },
+          ],
+        },
+        { text: 'Verified all 48 alerts.' },
+      ],
+    });
+    seedAlertFixtureFiles(workspace);
+
+    const req = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId,
+      text: 'Summarize week 48 alerts and metrics.',
+    });
+    const { run } = await client.call('run.wait', { runId: req.input.runId!, timeoutMs: 20_000 });
+    expect(run.outcome?.status).toBe('completed');
+    expect(provider.observed).toHaveLength(3);
+    expect(provider.observed[0]!.ephemeralSuffix).toBeUndefined();
+    expect(provider.observed[1]!.ephemeralSuffix?.content).toContain(
+      '[Evidence Fact: 1 source truncated/partially read]',
+    );
+    expect(provider.observed[2]!.ephemeralSuffix).toBeUndefined();
+    expect(provider.observed[1]!.system).toBe(provider.observed[0]!.system);
+    expect(readAllFilesUnder(path.join(home, 'sessions'))).not.toContain('[Evidence Fact:');
+  }, 60_000);
+
+  it('script default mode: completing all pages of a data file inside script_exec clears gap (0 suffix)', async () => {
+    const { workspace, client, sessionId, provider } = await createHostFixture({
+      providerName: 'taste-evidence-script-full-read',
+      toolMode: 'script',
+      turns: [
+        {
+          toolBlocks: [
+            {
+              type: 'tool_use',
+              id: 'sc1',
+              name: 'script_exec',
+              input: {
+                code: [
+                  "await tools.read({ path: 'data/alerts-week48.jsonl', offset: 1, limit: 30 });",
+                  "await tools.read({ path: 'data/metrics-daily.csv' });",
+                  "await tools.read({ path: 'data/alerts-week48.jsonl', offset: 31, limit: 30 });",
+                  'return { complete: true };',
+                ].join('\n'),
+              },
+            },
+          ],
+        },
+        { text: 'All 48 alerts accounted for.' },
+      ],
+    });
+    seedAlertFixtureFiles(workspace);
+
+    const req = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId,
+      text: 'Summarize all week 48 alerts.',
+    });
+    const { run } = await client.call('run.wait', { runId: req.input.runId!, timeoutMs: 20_000 });
+    expect(run.outcome?.status).toBe('completed');
+    expect(provider.observed).toHaveLength(2);
+    expect(provider.observed[0]!.ephemeralSuffix).toBeUndefined();
+    expect(provider.observed[1]!.ephemeralSuffix).toBeUndefined();
+  }, 60_000);
+
+  it('script default mode: web_search + partial read inside script_exec trigger combined evidence-gap suffix', async () => {
+    const searchEndpoint = await startLocalSearchFixture();
+    vi.stubEnv('KODAX_WEB_SEARCH_ENDPOINT', searchEndpoint);
+
+    const { workspace, client, sessionId, provider } = await createHostFixture({
+      providerName: 'taste-evidence-script-web-search',
+      toolMode: 'script',
+      turns: [
+        {
+          toolBlocks: [
+            {
+              type: 'tool_use',
+              id: 'sc1',
+              name: 'script_exec',
+              input: {
+                code: [
+                  "await tools.web_search({ query: 'script-q1' });",
+                  "await tools.web_search({ query: 'script-q2' });",
+                  "await tools.read({ path: 'data/alerts-week48.jsonl', offset: 1, limit: 30 });",
+                  'return { searches: 2, sampled: 30 };',
+                ].join('\n'),
+              },
+            },
+          ],
+        },
+        { text: 'Will fetch primary source and read remaining alerts.' },
+      ],
+    });
+    seedAlertFixtureFiles(workspace);
+
+    const req = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId,
+      text: 'Search two topics and inspect alerts via script.',
+    });
+    const { run } = await client.call('run.wait', { runId: req.input.runId!, timeoutMs: 20_000 });
+    expect(run.outcome?.status).toBe('completed');
+    expect(provider.observed).toHaveLength(2);
+    expect(provider.observed[0]!.ephemeralSuffix).toBeUndefined();
+    expect(provider.observed[1]!.ephemeralSuffix?.content).toContain(
+      '[Evidence Fact: 2 web searches, 0 full primary fetches; 1 source truncated/partially read]',
+    );
+  }, 60_000);
+
+  it('effort: low emits 0 research evidence suffix', async () => {
+    const searchEndpoint = await startLocalSearchFixture();
+    vi.stubEnv('KODAX_WEB_SEARCH_ENDPOINT', searchEndpoint);
+
+    const { client, sessionId, provider } = await createHostFixture({
+      providerName: 'taste-evidence-low-effort',
+      toolMode: 'direct',
+      effort: 'low',
+      turns: [
+        {
+          toolBlocks: [
+            { type: 'tool_use', id: 's1', name: 'tool_call', input: { name: 'web_search', input: { query: 'a' } } },
+            { type: 'tool_use', id: 's2', name: 'tool_call', input: { name: 'web_search', input: { query: 'b' } } },
+          ],
+        },
+        { text: 'Done at low effort.' },
+      ],
+    });
+    const req = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId,
+      text: 'Quick low-effort search.',
+    });
+    expect((await client.call('run.wait', { runId: req.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+    expect(provider.observed).toHaveLength(2);
+    expect(provider.observed[1]!.ephemeralSuffix).toBeUndefined();
+  }, 60_000);
+
+  it('kodaxGuidance: omit emits 0 research evidence suffix', async () => {
+    const searchEndpoint = await startLocalSearchFixture();
+    vi.stubEnv('KODAX_WEB_SEARCH_ENDPOINT', searchEndpoint);
+
+    const { client, sessionId, provider } = await createHostFixture({
+      providerName: 'taste-evidence-omit-guidance',
+      toolMode: 'direct',
+      kodaxGuidance: 'omit',
+      turns: [
+        {
+          toolBlocks: [
+            { type: 'tool_use', id: 's1', name: 'tool_call', input: { name: 'web_search', input: { query: 'a' } } },
+            { type: 'tool_use', id: 's2', name: 'tool_call', input: { name: 'web_search', input: { query: 'b' } } },
+          ],
+        },
+        { text: 'Done without guidance.' },
+      ],
+    });
+    const req = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId,
+      text: 'Search with guidance omitted.',
+    });
+    expect((await client.call('run.wait', { runId: req.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+    expect(provider.observed).toHaveLength(2);
+    expect(provider.observed[1]!.ephemeralSuffix).toBeUndefined();
+  }, 60_000);
+
+  it('endRun on a research tool batch terminates immediately with 0 extra provider calls', async () => {
+    const searchEndpoint = await startLocalSearchFixture();
+    vi.stubEnv('KODAX_WEB_SEARCH_ENDPOINT', searchEndpoint);
+
+    const { client, sessionId, provider } = await createHostFixture({
+      providerName: 'taste-evidence-end-run',
+      toolMode: 'direct',
+      extension: (api) => {
+        api.registerTool({
+          name: 'finish_research',
+          description: 'End run after search batch.',
+          sideEffect: 'readonly',
+          toClassifierInput: () => '',
+          input_schema: { type: 'object', properties: {} },
+          handler: async (): Promise<StructuredToolResult> => ({
+            content: 'Finished.',
+            endRun: { reason: 'research_complete' },
+          }),
+        });
+      },
+      turns: [
+        {
+          text: 'Searched and ending run.',
+          toolBlocks: [
+            { type: 'tool_use', id: 's1', name: 'tool_call', input: { name: 'web_search', input: { query: 'a' } } },
+            { type: 'tool_use', id: 's2', name: 'tool_call', input: { name: 'web_search', input: { query: 'b' } } },
+            { type: 'tool_use', id: 'end-1', name: 'finish_research', input: {} },
+          ],
+        },
+        { text: 'Should never be sampled.' },
+      ],
+    });
+    const req = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId,
+      text: 'Search and end.',
+    });
+    const { run } = await client.call('run.wait', { runId: req.input.runId!, timeoutMs: 20_000 });
+    expect(run.outcome).toMatchObject({
+      status: 'completed',
+      signal: 'complete',
+      signalReason: 'research_complete',
     });
     expect(provider.observed).toHaveLength(1);
     expect(provider.observed[0]!.ephemeralSuffix).toBeUndefined();

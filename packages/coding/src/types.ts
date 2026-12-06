@@ -1513,6 +1513,28 @@ export interface ManagedMutationTracker {
   viaScript?: boolean;
 }
 
+export interface ResearchEvidenceTracker {
+  /** Successful `web_search` calls (secondary snippet leads). */
+  webSearchCount: number;
+  /** Successful `web_fetch` calls with non-error 2xx/provider status and no `[SOURCE_INCOMPLETE` truncation. */
+  webFetchFullCount: number;
+  /** Successful `read` calls observed in this run. */
+  totalReads: number;
+  /**
+   * URLs or data/log/doc file paths whose latest `web_fetch` or `read` returned
+   * truncated/incomplete content. Cleared for a target when a subsequent full
+   * fetch or full/EOF read completes it.
+   */
+  incompleteSources: Set<string>;
+  /**
+   * Subset of `incompleteSources` originating from truncated `web_fetch` calls
+   * (triggers even on a single call, unlike routine single-file reads).
+   */
+  incompleteWebFetches?: Set<string>;
+  /** Set to true after research evidence-gap reflection has been injected once. */
+  reflectionInjected?: boolean;
+}
+
 export interface KodaXSkillScriptInputFile {
   /** Workspace-relative source path copied into the isolated staging directory. */
   readonly path: string;
@@ -3093,6 +3115,8 @@ export interface KodaXToolExecutionContext {
   reportToolProgress?: (message: string) => void;
   /** Mutation tracker for scope-aware protocol responses. Populated by createWorkerEvents. */
   mutationTracker?: ManagedMutationTracker;
+  /** Per-run research evidence tracker feeding L1 Fact-First evidence-gap reflection (FEATURE_335 T05). */
+  researchEvidenceTracker?: ResearchEvidenceTracker;
   /**
    * FEATURE_074: Predicate provided by the parent REPL that evaluates plan-mode
    * block reasons for child tool calls. Read lazily at each call — closes over

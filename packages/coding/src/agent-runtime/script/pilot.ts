@@ -11,7 +11,9 @@ import { projectModelToolDefinition } from '../../tools/model-tool-definition.js
 import { shellToolDescription } from '../../tools/tool-definitions.js';
 import { emitActiveExtensionEvent } from '../../extensions/runtime.js';
 import { incrementManagedBudgetUsage } from '../../task-engine/_internal/managed-task/budget.js';
+import { recordResearchEvidenceForTool } from '../../task-engine/_internal/managed-task/craft-reflection.js';
 import { recordMutationForTool } from '../../task-engine/_internal/managed-task/tool-wrappers.js';
+import { resolveExecutionCwd } from '../../runtime-paths.js';
 import { applyPostToolProcessing, runToolDispatch, toolExecution,
   type AdmittedToolResult, type RunToolDispatchInput } from '../tool-dispatch.js';
 import { readOnlyWithoutApproval } from '../permission-gate.js';
@@ -215,6 +217,16 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
           metadata: { ...result.metadata, toolCall: canonical, editRecoveryMessages: processed.editRecoveryMessages,
             ...(typeof matchedProjection?.modelContent === 'string' ? { scriptModelContent: matchedProjection.modelContent } : {}),
             ...(shellExecutionOutcome ? { shellExecutionOutcome } : {}) } };
+        recordResearchEvidenceForTool(ctx.researchEvidenceTracker, {
+          toolName: canonical.name,
+          input: canonical.input ?? {},
+          content: settled.content,
+          isError: settled.isError,
+          metadata: settled.metadata,
+          data: settled.data,
+          cwd: resolveExecutionCwd(ctx),
+          viaScript: true,
+        });
         dispatch.toolObserver?.onToolResult?.(canonical, settled);
         return { ...settled, ...leafRunControl(block) };
       },

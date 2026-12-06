@@ -349,6 +349,8 @@ import {
 import {
   composeEphemeralSuffixes,
   consumeCodeCraftReflectionSuffix,
+  consumeResearchEvidenceReflectionSuffix,
+  createResearchEvidenceTracker,
 } from './_internal/managed-task/craft-reflection.js';
 import { buildManagedTaskPayload } from './_internal/managed-task/payload-builder.js';
 import {
@@ -1425,6 +1427,7 @@ async function runManagedTaskViaRunnerInner(
     totalOps: 0,
     riskyShellOps: 0,
   };
+  const researchEvidenceTracker = createResearchEvidenceTracker();
   // baseCtx must carry the full KodaXToolExecutionContext
   // surface that tools expect — without these fields several tool families
   // early-return "... not available" in AMA mode:
@@ -1599,6 +1602,7 @@ async function runManagedTaskViaRunnerInner(
     ...(substrateBaseCtx.visualObservationOwner ? { visualOutputReservations: createVisualOutputReservations() } : {}),
     writtenFiles,
     mutationTracker,
+    researchEvidenceTracker,
     todoStore,
     // Last-resort LLM blob summarizer bound to the Worker's own
     // provider/model. Used only when result spill fails and raw content is
@@ -2121,14 +2125,21 @@ async function runManagedTaskViaRunnerInner(
     }
     return undefined;
   };
-  const getEphemeralSuffix = (): KodaXEphemeralSuffix | undefined =>
-    composeEphemeralSuffixes(
+  const getEphemeralSuffix = (): KodaXEphemeralSuffix | undefined => {
+    const effort = resolveCraftReflectionEffort();
+    return composeEphemeralSuffixes(
       consumeCodeCraftReflectionSuffix({
         tracker: mutationTracker,
-        effort: resolveCraftReflectionEffort(),
+        effort,
+        omitKodaxGuidance,
+      }),
+      consumeResearchEvidenceReflectionSuffix({
+        tracker: researchEvidenceTracker,
+        effort,
         omitKodaxGuidance,
       }),
     );
+  };
   const userInputDegradationCache = createUserInputDegradationCache();
   const llm = buildRunnerLlmAdapter(
     options,

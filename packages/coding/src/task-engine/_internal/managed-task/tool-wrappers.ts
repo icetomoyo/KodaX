@@ -20,6 +20,7 @@ import { isToolResultErrorContent } from '../../../agent-runtime/tool-result-cla
 import { recordWrittenFile } from '../../../agent-runtime/written-files.js';
 import { resolveExecutionCwd } from '../../../runtime-paths.js';
 import type { ManagedTaskBudgetController } from './budget.js';
+import { recordResearchEvidenceForTool } from './craft-reflection.js';
 import type {
   KodaXEvents,
   KodaXShellHostExecutionAuthorizer,
@@ -297,15 +298,25 @@ export function wrapCodingToolAsRunnable(
       if (!afterOutcome.failedClosed && afterOutcome.result.handoff) {
         (events?.onHandoffRequested ?? ctxForCall.onHandoffRequested)?.(afterOutcome.result.handoff);
       }
+      const isError = afterOutcome.result.isError ?? isToolResultErrorContent(afterOutcome.result.content);
       if (!handlerThrew) {
+        const execCwd = resolveExecutionCwd(ctxForCall);
         recordWrittenFile(
           baseCtx.writtenFiles,
           { name: definition.name, input },
           afterOutcome.result.content,
-          resolveExecutionCwd(ctxForCall),
+          execCwd,
         );
+        recordResearchEvidenceForTool(baseCtx.researchEvidenceTracker, {
+          toolName: definition.name,
+          input,
+          content: afterOutcome.result.content,
+          isError,
+          metadata: afterOutcome.result.metadata,
+          cwd: execCwd,
+          viaScript: false,
+        });
       }
-      const isError = afterOutcome.result.isError ?? isToolResultErrorContent(afterOutcome.result.content);
       return {
         content: afterOutcome.result.content,
         ...(isError ? { isError: true } : {}),

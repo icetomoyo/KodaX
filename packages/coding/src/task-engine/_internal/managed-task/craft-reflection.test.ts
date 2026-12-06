@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { countTokens } from '@kodax-ai/agent';
 
-import type { ManagedMutationTracker } from '../../../types.js';
+import type { ManagedMutationTracker, ResearchEvidenceTracker } from '../../../types.js';
 import {
   composeEphemeralSuffixes,
   consumeCodeCraftReflectionSuffix,
+  consumeResearchEvidenceReflectionSuffix,
+  createResearchEvidenceTracker,
   isCraftReflectionEnabled,
+  recordResearchEvidenceForTool,
 } from './craft-reflection.js';
 
 function makeTracker(overrides?: Partial<ManagedMutationTracker>): ManagedMutationTracker {
@@ -194,5 +197,258 @@ describe('craft-reflection L1 Fact-First ephemeral suffix (FEATURE_335 T04)', ()
         content: '[Memory cue]\n\n[Change Fact: 3 files modified, ~120 lines touched]',
       });
     });
+  });
+});
+
+describe('research evidence-gap L1 Fact-First ephemeral suffix (FEATURE_335 T05)', () => {
+  function makeEvidenceTracker(overrides?: Partial<ResearchEvidenceTracker>): ResearchEvidenceTracker {
+    return {
+      ...createResearchEvidenceTracker(),
+      ...overrides,
+    };
+  }
+
+  it('returns undefined on Turn 1 / empty tracker and ignores error tool results', () => {
+    const tracker = createResearchEvidenceTracker();
+    expect(consumeResearchEvidenceReflectionSuffix({ tracker, effort: 'medium' })).toBeUndefined();
+
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'web_search',
+      input: { query: 'failed search' },
+      content: '[Tool Error] web_search: network timeout',
+      isError: true,
+    });
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'web_search',
+      input: { query: 'single ok search' },
+      content: 'Retrieval result for web_search\nFound 3 results.',
+      isError: false,
+    });
+    expect(tracker.webSearchCount).toBe(1);
+    expect(consumeResearchEvidenceReflectionSuffix({ tracker, effort: 'medium' })).toBeUndefined();
+    expect(tracker.reflectionInjected).toBeUndefined();
+  });
+
+  it('triggers once after >= 2 web_search calls with 0 full primary fetches and latches one-shot', () => {
+    const tracker = createResearchEvidenceTracker();
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'web_search',
+      input: { query: 'q1' },
+      content: 'Retrieval result for web_search\nFound 3 results.',
+      isError: false,
+    });
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'web_search',
+      input: { query: 'q2' },
+      content: 'Retrieval result for web_search\nFound 2 results.',
+      isError: false,
+    });
+
+    const first = consumeResearchEvidenceReflectionSuffix({ tracker, effort: 'medium' });
+    expect(first).toBeDefined();
+    expect(first!.content).toContain('[Evidence Fact: 2 web searches, 0 full primary fetches]');
+    expect(first!.content).toMatch(/primary sources/i);
+    expect(tracker.reflectionInjected).toBe(true);
+
+    // One-shot: never repeats on further searches.
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'web_search',
+      input: { query: 'q3' },
+      content: 'Retrieval result for web_search\nFound 4 results.',
+      isError: false,
+    });
+    expect(consumeResearchEvidenceReflectionSuffix({ tracker, effort: 'high' })).toBeUndefined();
+  });
+
+  it('clears search-only gap when a full 2xx web_fetch arrives (non-2xx does not clear)', () => {
+    const tracker = createResearchEvidenceTracker();
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'web_search',
+      input: { query: 'q1' },
+      content: 'ok',
+    });
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'web_search',
+      input: { query: 'q2' },
+      content: 'ok',
+    });
+    // Non-2xx fetch must NOT count as a full primary fetch.
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'web_fetch',
+      input: { url: 'https://example.com/missing' },
+      content: 'Fetched https://example.com/missing with non-success status 404.',
+      isError: true,
+      metadata: { url: 'https://example.com/missing', statusCode: 404 },
+    });
+    expect(tracker.webFetchFullCount).toBe(0);
+
+    // Full 200 fetch clears the gap.
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'web_fetch',
+      input: { url: 'https://example.com/spec' },
+      content: 'Retrieval result for web_fetch\nFetched https://example.com/spec (200).\nFull body.',
+      isError: false,
+      metadata: { url: 'https://example.com/spec', statusCode: 200 },
+    });
+    expect(tracker.webFetchFullCount).toBe(1);
+    expect(consumeResearchEvidenceReflectionSuffix({ tracker, effort: 'medium' })).toBeUndefined();
+  });
+
+  it('triggers on a truncated web_fetch ([SOURCE_INCOMPLETE) and clears when re-fetched in full', () => {
+    const tracker = createResearchEvidenceTracker();
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'web_fetch',
+      input: { url: 'https://example.com/large' },
+      content: '[SOURCE_INCOMPLETE: response exceeded the 512 KiB network acquisition safety limit.] Fetched...',
+      isError: false,
+      metadata: { url: 'https://example.com/large', statusCode: 200 },
+    });
+    expect(tracker.webFetchFullCount).toBe(0);
+    expect(tracker.incompleteSources.has('https://example.com/large')).toBe(true);
+
+    // Re-fetching the same URL cleanly clears incompleteSources.
+    const clearedTracker = makeEvidenceTracker({
+      incompleteSources: new Set(tracker.incompleteSources),
+      incompleteWebFetches: new Set(tracker.incompleteWebFetches),
+    });
+    recordResearchEvidenceForTool(clearedTracker, {
+      toolName: 'web_fetch',
+      input: { url: 'https://example.com/large' },
+      content: 'Retrieval result for web_fetch\nFetched https://example.com/large (200).\nComplete.',
+      isError: false,
+      metadata: { url: 'https://example.com/large', statusCode: 200 },
+    });
+    expect(clearedTracker.incompleteSources.size).toBe(0);
+    expect(consumeResearchEvidenceReflectionSuffix({ tracker: clearedTracker, effort: 'medium' })).toBeUndefined();
+
+    // Uncleared truncated fetch triggers immediately.
+    const suffix = consumeResearchEvidenceReflectionSuffix({ tracker, effort: 'medium' });
+    expect(suffix).toBeDefined();
+    expect(suffix!.content).toContain('[Evidence Fact: 1 source truncated/partially read]');
+  });
+
+  it('avoids false positives on routine partial code reads and single-file preview reads', () => {
+    const codeTracker = createResearchEvidenceTracker();
+    for (const file of ['src/a.ts', 'src/b.ts', 'src/c.py']) {
+      recordResearchEvidenceForTool(codeTracker, {
+        toolName: 'read',
+        input: { path: file, offset: 1, limit: 50 },
+        content: '1\tconst x = 1;\n\n[Showing lines 1-50. Use offset=51 limit=50 to continue.]',
+        cwd: '/repo',
+      });
+    }
+    expect(codeTracker.incompleteSources.size).toBe(0);
+    expect(consumeResearchEvidenceReflectionSuffix({ tracker: codeTracker, effort: 'high' })).toBeUndefined();
+
+    // Single partial read of a data file does not prematurely nag before Page 2.
+    const singleDataReadTracker = createResearchEvidenceTracker();
+    recordResearchEvidenceForTool(singleDataReadTracker, {
+      toolName: 'read',
+      input: { path: 'data/alerts-week48.jsonl', offset: 1, limit: 30 },
+      content: '1\t{"a":1}\n\n[Showing lines 1-30. Use offset=31 limit=30 to continue.]',
+      cwd: '/repo',
+    });
+    expect(singleDataReadTracker.incompleteSources.size).toBe(1);
+    expect(consumeResearchEvidenceReflectionSuffix({ tracker: singleDataReadTracker, effort: 'high' })).toBeUndefined();
+  });
+
+  it('triggers on uncompleted data-file partial read in multi-source runs and clears on full or EOF read', () => {
+    const tracker = createResearchEvidenceTracker();
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'read',
+      input: { path: 'data/alerts-week48.jsonl', offset: 1, limit: 30 },
+      content: '1\t{"a":1}\n\n[Showing lines 1-30. Use offset=31 limit=30 to continue.]',
+      cwd: '/repo',
+      data: { kind: 'text', complete: false, next: { offset: 31, limit: 30, line_offset: 0 } },
+      viaScript: true,
+    });
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'read',
+      input: { path: 'data/metrics-daily.csv' },
+      content: '1\tdate,uptime\n\n[End of file - 8 lines total]',
+      cwd: '/repo',
+      data: { kind: 'text', complete: true },
+      viaScript: true,
+    });
+    // Dedup cache stub must not falsely clear the incomplete file.
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'read',
+      input: { path: 'data/alerts-week48.jsonl', offset: 1, limit: 30 },
+      content: '[Read Cache] /repo/data/alerts-week48.jsonl is unchanged since you read it earlier in this task (offset=1, limit=30).',
+      cwd: '/repo',
+    });
+    expect(tracker.incompleteSources.size).toBe(1);
+
+    // Continuation read reaching EOF clears the file.
+    const pagedToEof = makeEvidenceTracker({
+      totalReads: tracker.totalReads,
+      incompleteSources: new Set(tracker.incompleteSources),
+    });
+    recordResearchEvidenceForTool(pagedToEof, {
+      toolName: 'read',
+      input: { path: './data/alerts-week48.jsonl', offset: 31, limit: 30 },
+      content: '31\t{"a":31}\n\n[End of file - 48 lines total]',
+      cwd: '/repo',
+      data: { kind: 'text', complete: false },
+      viaScript: true,
+    });
+    expect(pagedToEof.incompleteSources.size).toBe(0);
+    expect(consumeResearchEvidenceReflectionSuffix({ tracker: pagedToEof, effort: 'medium' })).toBeUndefined();
+
+    // Without completion, suffix fires.
+    const suffix = consumeResearchEvidenceReflectionSuffix({ tracker, effort: 'medium' });
+    expect(suffix).toBeDefined();
+    expect(suffix!.content).toContain('[Evidence Fact: 1 source truncated/partially read]');
+  });
+
+  it('respects shared T04 effort and omitKodaxGuidance gates without latching', () => {
+    const tracker = makeEvidenceTracker({ webSearchCount: 3, webFetchFullCount: 0 });
+    expect(consumeResearchEvidenceReflectionSuffix({ tracker, effort: 'low' })).toBeUndefined();
+    expect(consumeResearchEvidenceReflectionSuffix({ tracker, effort: 'minimal' })).toBeUndefined();
+    expect(consumeResearchEvidenceReflectionSuffix({ tracker, effort: 'none' })).toBeUndefined();
+    expect(
+      consumeResearchEvidenceReflectionSuffix({ tracker, effort: 'high', omitKodaxGuidance: true }),
+    ).toBeUndefined();
+    expect(tracker.reflectionInjected).toBeUndefined();
+  });
+
+  it('stays within the ~50-75 token Fact-First budget and composes cleanly with code-change suffix', () => {
+    const searchOnly = makeEvidenceTracker({ webSearchCount: 2, webFetchFullCount: 0 });
+    const truncatedOnly = makeEvidenceTracker({
+      incompleteSources: new Set(['https://example.com/huge']),
+      incompleteWebFetches: new Set(['https://example.com/huge']),
+    });
+    const combined = makeEvidenceTracker({
+      webSearchCount: 2,
+      webFetchFullCount: 0,
+      incompleteSources: new Set(['https://example.com/huge']),
+      incompleteWebFetches: new Set(['https://example.com/huge']),
+    });
+
+    const searchSuffix = consumeResearchEvidenceReflectionSuffix({ tracker: searchOnly, effort: 'medium' })!;
+    const truncatedSuffix = consumeResearchEvidenceReflectionSuffix({ tracker: truncatedOnly, effort: 'medium' })!;
+    const combinedSuffix = consumeResearchEvidenceReflectionSuffix({ tracker: combined, effort: 'medium' })!;
+
+    for (const suffix of [searchSuffix, truncatedSuffix, combinedSuffix]) {
+      const tokens = countTokens(suffix.content);
+      expect(tokens).toBeGreaterThanOrEqual(45);
+      expect(tokens).toBeLessThanOrEqual(75);
+    }
+    expect(combinedSuffix.content).toContain(
+      '[Evidence Fact: 2 web searches, 0 full primary fetches; 1 source truncated/partially read]',
+    );
+
+    const codeTracker = makeTracker({
+      files: new Map([
+        ['a.ts', 40],
+        ['b.ts', 40],
+        ['c.ts', 40],
+      ]),
+      totalOps: 3,
+    });
+    const codeSuffix = consumeCodeCraftReflectionSuffix({ tracker: codeTracker, effort: 'medium' });
+    const merged = composeEphemeralSuffixes(codeSuffix, searchSuffix);
+    expect(merged?.content).toContain('[Change Fact:');
+    expect(merged?.content).toContain('[Evidence Fact:');
   });
 });
