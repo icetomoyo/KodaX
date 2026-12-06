@@ -12,10 +12,10 @@ import { shellToolDescription } from '../../tools/tool-definitions.js';
 import { emitActiveExtensionEvent } from '../../extensions/runtime.js';
 import { incrementManagedBudgetUsage } from '../../task-engine/_internal/managed-task/budget.js';
 import { recordMutationForTool } from '../../task-engine/_internal/managed-task/tool-wrappers.js';
-import { applyPostToolProcessing, runToolDispatch,
+import { applyPostToolProcessing, runToolDispatch, toolExecution,
   type AdmittedToolResult, type RunToolDispatchInput } from '../tool-dispatch.js';
 import { readOnlyWithoutApproval } from '../permission-gate.js';
-import { runScriptCell, type ScriptCellLimits, type ScriptCellInput } from './cell.js';
+import { runScriptCell, type ScriptCellLimits, type ScriptCellInput, type ScriptToolResult } from './cell.js';
 import { listRunScopedTools, lookupRunScopedTool, runScopedToolMap, toModelToolDefinition } from '../run-scoped-tools.js';
 import type { ReadFileStateCache } from '../../multi-instance/read-file-state-cache.js';
 
@@ -38,6 +38,15 @@ function faithfulProjection(projection: ToolResultProjection | undefined, dispat
     || !sameToolResultContent(result.content, admitted.content)) return undefined;
   const truncatedForDisplay = result.metadata?.truncated === true && result.metadata.capacityFallback === true;
   return sameToolResultContent(result.content, projection.content) || truncatedForDisplay ? projection : undefined;
+}
+
+/**
+ * The leaf's own execution record. A call its handler made through
+ * `invokeCheckedTool` has a record of its own, so it never controls the Run.
+ */
+function leafRunControl(block: KodaXToolUseBlock): Pick<ScriptToolResult, 'endRun' | 'handoffRequested'> {
+  const { endRun, handoffRequested } = toolExecution(block);
+  return { ...(endRun ? { endRun } : {}), ...(handoffRequested ? { handoffRequested } : {}) };
 }
 
 type PilotDispatch = Omit<RunToolDispatchInput, 'toolBlocks' | 'abortSignal'> & {
@@ -91,7 +100,7 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
     tools,
     run: (code: string, limits: ScriptCellLimits, durability: Pick<ScriptCellInput, 'bindings' | 'onCall' | 'onPrepared' | 'onReceipt' | 'storedValues' | 'onStore' | 'onOutput' | 'onYield'> = {}) => runScriptCell({
       code, limits, toolNames: tools.map(tool => tool.name), signal, ...durability, concurrentPreparation: true,
-      invoke: async (name, input, signal, sequence, admit, prepare) => {
+      invoke: async (name, input, signal, sequence, admit, prepare, awaitPerson) => {
         assertActive(name);
         const block: KodaXToolUseBlock = { type: 'tool_use', id: `script_${randomUUID()}_${sequence}`, name, input };
         const finalToolBlocks = new Map<string, KodaXToolUseBlock>();
@@ -137,8 +146,11 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
           beforeToolExecute: async (...args) => {
             const verdict = await dispatch.toolObserver?.beforeTool?.(currentCall());
             if (verdict !== undefined && verdict !== true) return verdict;
-            return await (dispatch.events.beforeToolExecute ?? readOnlyWithoutApproval)(...args);
+            return await awaitPerson(() => (dispatch.events.beforeToolExecute ?? readOnlyWithoutApproval)(...args));
           },
+          // Absent, an extension ask is refused; present, it waits for a person.
+          ...(dispatch.events.requestToolApproval ? { requestToolApproval: (...args: Parameters<NonNullable<typeof dispatch.events.requestToolApproval>>) =>
+            awaitPerson(() => dispatch.events.requestToolApproval!(...args)) } : {}),
           onToolUseStart: (...args) => {
             dispatch.toolObserver?.onToolCall?.(currentCall());
             dispatch.events.onToolUseStart?.(...args);
@@ -193,7 +205,7 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
             ...(typeof matchedProjection?.modelContent === 'string' ? { scriptModelContent: matchedProjection.modelContent } : {}),
             ...(shellExecutionOutcome ? { shellExecutionOutcome } : {}) } };
         dispatch.toolObserver?.onToolResult?.(canonical, settled);
-        return settled;
+        return { ...settled, ...leafRunControl(block) };
       },
     }),
   };

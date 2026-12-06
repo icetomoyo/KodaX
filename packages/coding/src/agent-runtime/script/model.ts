@@ -138,7 +138,9 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
   let closed = false;
   const described = Object.freeze(contracts.map(tool => tool.name));
   const session = createScriptModelSession((code, caller, scope) => run(code, caller, { ...scope, callableToolNames: described }));
-  function render(result: ScriptCellResult | ScriptObservation, selected: boolean) {
+  function render(observed: ScriptCellResult | ScriptObservation, selected: boolean) {
+    // A Run control is not tool output: a native call's transcript does not show it either.
+    const { endRun, ...result } = observed;
     const images = result.receipts.flatMap(receipt => typeof receipt.result.content === 'string' ? []
       : receipt.result.content.filter(item => item.type === 'image'));
     const readable = readReceipt !== undefined && result.cellId !== undefined;
@@ -150,7 +152,8 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
         const name = call?.name ?? receipt.name;
         const path = (call?.input ?? receipt.input).path;
         return name === 'read' && !receipt.result.isError && typeof path === 'string' ? [path] : [];
-      }), ...(result.status === 'cancelled' ? { cancelled: true } : {}) } };
+      }), ...(result.status === 'cancelled' ? { cancelled: true } : {}) },
+      ...(endRun ? { endRun } : {}) };
   }
   const entry: RunnableTool = {
     name: SCRIPT_TOOL_NAME,

@@ -1,11 +1,12 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createScriptPilot } from './pilot.js';
 import { buildRuntimeSessionState } from '../runtime-session-state.js';
 import { markRegistryManagedAgent } from '../../tools/model-tool-definition.js';
 import { getRegisteredToolDefinition, getToolDefinition, listBuiltinToolDefinitions, listToolDefinitions, registerTool } from '../../tools/registry.js';
 import { isToolDiscoverable } from '../../tools/tool-search.js';
 import type { ExtensionRuntimeContract, RunScopedToolDefinition } from '../../extensions/runtime-contract.js';
-import type { KodaXToolExecutionContext } from '../../types.js';
+import type { KodaXEvents, KodaXToolExecutionContext } from '../../types.js';
+import { createExtensionRuntime, withExtensionRuntimeContext } from '../../extensions/runtime.js';
 
 it('shares canonical leaf text before serialization only for an explicitly supplied ordinary root', () => {
   const ctx: KodaXToolExecutionContext = { backups: new Map() };
@@ -92,4 +93,51 @@ it('keeps a run-scoped host tool marked scriptCallable false out of cells', () =
   const leaves = pilotFor(['lease_inline', 'lease_explicit', 'lease_direct'], { backups: new Map(), extensionRuntime }).tools;
   expect(leaves.map(leaf => leaf.name)).toEqual(['lease_inline', 'lease_explicit']);
   expect(leaves.some(leaf => 'scriptCallable' in leaf)).toBe(false);
+});
+
+describe('the cell deadline and a person deciding on a leaf', () => {
+  const limits = { timeoutMs: 400, memoryBytes: 16 * 1024 * 1024, maxCalls: 4, maxTransferBytes: 64 * 1024 };
+  const decide = <T>(answer: T) => () => new Promise<T>(resolve => { setTimeout(() => resolve(answer), 900); });
+  function pilotWith(events: KodaXEvents) {
+    return createScriptPilot({ ctx: { backups: new Map() }, activeToolNames: ['host_decided_probe'], events,
+      runtimeSessionState: buildRuntimeSessionState({ activeTools: ['host_decided_probe'], modelSelection: {} }) },
+    { totalBudget: 4, spentBudget: 0, currentHarness: 'H0_DIRECT' as const });
+  }
+  function registerProbe() {
+    return registerTool({ name: 'host_decided_probe', description: 'Probe.', input_schema: { type: 'object', properties: {} },
+      sideEffect: 'readonly', toClassifierInput: () => '', handler: async () => 'decided' });
+  }
+
+  it('pauses while the permission callback waits for a person', async () => {
+    const dispose = registerProbe();
+    try {
+      const result = await pilotWith({ beforeToolExecute: decide(true) })
+        .run('return (await tools.host_decided_probe({})).content;', limits);
+      expect(result.status, result.error).toBe('completed');
+      expect(result.value).toBe('decided');
+    } finally { dispose(); }
+  });
+
+  it('pauses while an extension ask waits for a person', async () => {
+    const dispose = registerProbe();
+    const runtime = createExtensionRuntime();
+    runtime.registerHook('tool:before', () => ({ decision: 'ask', reason: 'Confirm the probe.' }),
+      { source: { kind: 'runtime', id: 'probe', label: 'probe' } });
+    try {
+      const result = await withExtensionRuntimeContext(() => pilotWith({ beforeToolExecute: async () => true,
+        requestToolApproval: decide(true) }).run('return (await tools.host_decided_probe({})).content;', limits), runtime);
+      expect(result.status, result.error).toBe('completed');
+      expect(result.value).toBe('decided');
+    } finally { dispose(); await runtime.dispose(); }
+  });
+
+  it('still counts the time a tool spends running', async () => {
+    const dispose = registerTool({ name: 'host_decided_probe', description: 'Probe.', input_schema: { type: 'object', properties: {} },
+      sideEffect: 'readonly', toClassifierInput: () => '', handler: decide('late') });
+    try {
+      const result = await pilotWith({ beforeToolExecute: async () => true })
+        .run('return (await tools.host_decided_probe({})).content;', limits);
+      expect(result.status).toBe('timed_out');
+    } finally { dispose(); }
+  });
 });

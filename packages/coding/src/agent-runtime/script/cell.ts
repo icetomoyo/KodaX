@@ -16,6 +16,8 @@ export interface ScriptCellLimits {
 export interface ScriptToolResult extends RunnerToolResult {
   readonly sourceContent?: ToolResultProjection['sourceContent'];
   readonly data?: ToolResultData;
+  /** The leaf itself asked for a person; with `endRun`, it closes the cell to later calls. */
+  readonly handoffRequested?: true;
 }
 export interface ScriptReceipt {
   readonly id: number;
@@ -32,6 +34,8 @@ export interface ScriptCellResult {
   readonly hadToolErrors: boolean;
   readonly outputs?: readonly string[];
   readonly pendingCalls?: readonly (Omit<ScriptReceipt, 'result'> & { readonly status: 'pending' | 'unknown' })[];
+  /** A leaf asked to end the Run; the call that reports this cell settled carries it. */
+  readonly endRun?: { readonly reason?: string };
 }
 /** Ephemeral Run-owned data; never serialized as a recovery checkpoint. */
 export interface ScriptCellScope {
@@ -52,10 +56,14 @@ export interface ScriptCellInput {
   readonly toolNames: readonly string[];
   readonly limits: ScriptCellLimits;
   readonly signal?: AbortSignal;
-  /** Host-owned checked dispatcher. Must settle only after the leaf and its cancellation cleanup settle. */
+  /**
+   * Host-owned checked dispatcher. Must settle only after the leaf and its cancellation cleanup settle.
+   * `awaitPerson` runs a wait for a person's permission decision with the cell deadline paused.
+   */
   readonly invoke: (name: string, input: Record<string, unknown>, signal: AbortSignal, id: number,
     admit: (parallel: boolean, canonical?: Omit<ScriptReceipt, 'result'>) => Promise<void>,
-    prepare: (canonical: Omit<ScriptReceipt, 'result'>) => Promise<void>) => Promise<ScriptToolResult>;
+    prepare: (canonical: Omit<ScriptReceipt, 'result'>) => Promise<void>,
+    awaitPerson: <T>(wait: () => Promise<T>) => Promise<T>) => Promise<ScriptToolResult>;
   /** The checked dispatcher must await admit after canonical argument preparation and before execution. */
   readonly concurrentPreparation?: boolean;
   readonly storedValues?: ReadonlyMap<string, string>;
@@ -123,7 +131,10 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
   const chargeControl = createScriptControlBudget(input.limits);
   let yielded = false;
   let stopped = false;
-  let timer: ReturnType<typeof setTimeout>;
+  // Set once a leaf ends or hands off the Run: admitted calls drain, later ones are refused.
+  let runControlled = false;
+  let endRun: ScriptCellResult['endRun'];
+  let deadline!: ReturnType<typeof createCellDeadline>;
   let finish!: (result: Omit<ScriptCellResult, 'receipts' | 'hadToolErrors'>) => void;
   const onAbort = (): void => finish({ status: 'cancelled', error: `Script cancelled (${String(input.signal?.reason ?? 'requested')}); inspect settled receipts before retrying.` });
   const outcome = new Promise<Omit<ScriptCellResult, 'receipts' | 'hadToolErrors'>>(resolve => {
@@ -133,7 +144,7 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
       if (result.status !== 'completed') controller.abort();
       resolve(result);
     };
-    timer = setTimeout(() => finish({ status: 'timed_out', error: 'Script deadline exceeded; inspect settled receipts before retrying.' }), input.limits.timeoutMs);
+    deadline = createCellDeadline(input.limits.timeoutMs, () => finish({ status: 'timed_out', error: 'Script deadline exceeded; inspect settled receipts before retrying.' }));
     input.signal?.addEventListener('abort', onAbort, { once: true });
     if (input.signal?.aborted) onAbort();
     worker.on('error', error => finish({ status: 'failed', error: error.message }));
@@ -204,6 +215,8 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
         releaseAdmission();
         await waiting;
         controller.signal.throwIfAborted();
+        // Without concurrent preparation, admission precedes the request check below.
+        if (runControlled && input.concurrentPreparation) throw new Error(refusedAfterRunControl(canonical?.name ?? message.name));
       };
       const pending = (async () => {
         if (!input.concurrentPreparation) await admit(false);
@@ -211,6 +224,7 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
         let parameters: Record<string, unknown> = {};
         let result: ScriptToolResult | undefined;
         try {
+          if (runControlled) throw new Error(refusedAfterRunControl(message.name));
           if (!allowed.has(message.name)) throw new Error(`Tool ${message.name} is outside this Script cell.`);
           if (Buffer.byteLength(message.input) > input.limits.maxTransferBytes) throw new Error('Script tool input exceeds the transfer limit.');
           const parsed: unknown = JSON.parse(message.input);
@@ -222,9 +236,13 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
           started.push(requested);
           await persist(() => input.onCall?.(requested));
           if (controller.signal.aborted) return;
-          try { result = await input.invoke(message.name, parameters, controller.signal, message.id, admit, prepare); }
+          try { result = await input.invoke(message.name, parameters, controller.signal, message.id, admit, prepare, deadline.awaitPerson); }
           catch (error) { result = { content: `[Tool Error] ${String(error)}`, isError: true }; }
         }
+        const control = takeRunControl(result);
+        result = control.result;
+        runControlled ||= control.closesCell;
+        endRun ??= control.endRun;
         receipts.push({ id: message.id, name: message.name, input: parameters, result });
         const encoded = encodeScriptResult(result);
         const receipt = receipts.at(-1)!;
@@ -258,10 +276,53 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
     const pendingCalls = started.filter(call => !receipts.some(receipt => receipt.id === call.id)).map(call => ({ ...call, status: 'unknown' as const }));
     return { ...(persistenceFailure === undefined ? result : { status: 'failed' as const, error: String(persistenceFailure) }),
       receipts, hadToolErrors: receipts.some(receipt => receipt.result.isError === true), ...(outputs.length ? { outputs } : {}),
-      ...(pendingCalls.length ? { pendingCalls } : {}) };
+      ...(pendingCalls.length ? { pendingCalls } : {}), ...(endRun ? { endRun } : {}) };
   } finally {
-    clearTimeout(timer!); input.signal?.removeEventListener('abort', onAbort);
+    deadline.clear(); input.signal?.removeEventListener('abort', onAbort);
   }
+}
+
+/**
+ * The cell deadline bounds guest work, not a person reading a permission prompt:
+ * a native call waits for that decision with no limit, so the clock pauses meanwhile.
+ */
+function createCellDeadline(timeoutMs: number, expire: () => void) {
+  let remaining = timeoutMs;
+  let startedAt = performance.now();
+  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(expire, remaining);
+  let waiting = 0;
+  let cleared = false;
+  return {
+    async awaitPerson<T>(wait: () => Promise<T>): Promise<T> {
+      if (waiting++ === 0 && timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+        remaining -= performance.now() - startedAt;
+      }
+      try { return await wait(); }
+      finally {
+        if (--waiting === 0 && !cleared) {
+          startedAt = performance.now();
+          timer = setTimeout(expire, Math.max(0, remaining));
+        }
+      }
+    },
+    clear(): void { cleared = true; clearTimeout(timer); },
+  };
+}
+
+/**
+ * A leaf's Run control applies as for a native call. It leaves the result here,
+ * so the guest and the receipts see what a native transcript shows.
+ */
+function takeRunControl(result: ScriptToolResult): { result: ScriptToolResult; endRun?: ScriptCellResult['endRun']; closesCell: boolean } {
+  if (result.endRun === undefined && result.handoffRequested === undefined) return { result, closesCell: false };
+  const { endRun, handoffRequested: _handoff, ...rest } = result;
+  return { result: rest, ...(endRun ? { endRun } : {}), closesCell: true };
+}
+
+function refusedAfterRunControl(name: string): string {
+  return `Tool ${name} was not run: an earlier call in this cell ended or suspended the Run, so this cell admits no further tool calls.`;
 }
 
 /** Same sidecar layout as existing isolated workers; no ambient module lookup in a bundle. */

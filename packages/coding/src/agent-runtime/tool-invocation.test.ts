@@ -7,6 +7,7 @@ import { runToolInvocation } from './tool-invocation.js';
 import type { KodaXMessage } from '@kodax-ai/llm';
 import { withHostInvocation } from './host-invocation.js';
 import { allowAll } from './permission-gate.js';
+import { registerTool } from '../tools/registry.js';
 import type { KodaXSessionData } from '../types.js';
 import type { ScriptCellResult } from './script/cell.js';
 
@@ -158,4 +159,28 @@ it.each([
   await expect(runToolInvocation({ provider: 'unconfigured-provider', session: { id: 'script-invalid', storage } },
     { name: 'script_exec', input })).rejects.toMatchObject({ code: 'invalid_params', message: expect.stringContaining(message) });
   expect(storage.save).not.toHaveBeenCalled();
+});
+
+it('treats a leaf that ends the Run like the same tool started natively', async () => {
+  const later = vi.fn(async () => 'should not run');
+  const disposers = [
+    registerTool({ name: 'invoked_quiet', description: 'Quiet.', input_schema: { type: 'object', properties: {} },
+      sideEffect: 'readonly', toClassifierInput: () => '', handler: async () => ({ content: 'Marked quiet.', endRun: { reason: 'quiet' } }) }),
+    registerTool({ name: 'invoked_after', description: 'After.', input_schema: { type: 'object', properties: {} },
+      sideEffect: 'readonly', toClassifierInput: () => '', handler: later }),
+  ];
+  try {
+    const options = { provider: 'unconfigured-provider', events: { beforeToolExecute: allowAll } };
+    const native = await runToolInvocation(options, { name: 'invoked_quiet', input: {} });
+    const script = await runToolInvocation({ ...options, session: { id: 'script-end-run', storage: memoryStorage() } },
+      { name: 'script_exec', input: { code: 'await tools.invoked_quiet({}); return await tools.invoked_after({});' } });
+    // The invocation is the whole Run, so the end changes nothing beyond the cell.
+    expect(native).toMatchObject({ success: true, lastText: 'Marked quiet.' });
+    expect(native.signal).toBeUndefined();
+    expect(script.signal).toBeUndefined();
+    expect(later).not.toHaveBeenCalled();
+    const cell = JSON.parse(script.lastText) as ScriptCellResult;
+    expect(cell).toMatchObject({ status: 'completed', endRun: { reason: 'quiet' }, value: { isError: true } });
+    expect(cell.receipts[0]!.result).not.toHaveProperty('endRun');
+  } finally { for (const dispose of disposers) dispose(); }
 });

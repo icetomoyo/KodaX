@@ -227,6 +227,7 @@ async function executeWithToolAfter(params: ExecuteWithToolAfterParams): Promise
     params.abortSignal ?? params.ctx.abortSignal,
   );
   if (!afterOutcome.failedClosed && afterOutcome.result.handoff) {
+    toolExecution(params.executionRecordTarget).handoffRequested = true;
     params.ctx.onHandoffRequested?.(afterOutcome.result.handoff);
   }
   if (!afterOutcome.failedClosed && afterOutcome.result.endRun) {
@@ -236,6 +237,14 @@ async function executeWithToolAfter(params: ExecuteWithToolAfterParams): Promise
     toolExecution(params.executionRecordTarget).isErrorOverride = afterOutcome.result.isError;
   }
   return afterOutcome.result.content;
+}
+
+/** A `tool:before` handoff defers this call for a person; its record says so. */
+function recordingHandoff(events: KodaXEvents, call: RunnableToolCall): KodaXEvents {
+  return { ...events, onHandoffRequested: (request) => {
+    toolExecution(call).handoffRequested = true;
+    events.onHandoffRequested?.(request);
+  } };
 }
 
 export async function executeToolCall(
@@ -284,7 +293,7 @@ export async function executeToolCall(
   }
   if (!isBridgeMetaTool) {
     const override = await getToolExecutionOverride(
-      events,
+      recordingHandoff(events, toolCall),
       toolCall.name,
       toolCall.input ?? {},
       toolCall.id,
@@ -746,6 +755,8 @@ interface ToolExecution {
   isErrorOverride?: boolean;
   /** The tool asked to end the Run once its batch settles. */
   endRun?: { readonly reason?: string };
+  /** This call asked for a person; the request itself went to `onHandoffRequested`. */
+  handoffRequested?: true;
 }
 const toolExecutions = new WeakMap<object, ToolExecution>();
 export function toolExecution(call: { readonly id: string }): ToolExecution {
