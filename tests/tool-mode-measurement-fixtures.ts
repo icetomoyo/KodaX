@@ -1,4 +1,4 @@
-// Tool-mode measurement eval: synthesized fixtures, tasks and oracles. Design: docs/designs/tool-mode-measurement-eval.md.
+// Tool-mode measurement eval: synthesized fixtures, tasks and oracles. Results: docs/ADR.md ADR-101 amendment; rerun steps: docs/test-guides/v0.8.0_TEST_GUIDE.md.
 // Shapes come from local session-log statistics; no log content is used. Hosts use the reserved `.test` TLD, so bash
 // and curl cannot reach them: only the in-process web tools see the fixture network. Pure data: vi.mock loads this module
 // while the web tool modules are still loading, so it must not import product code.

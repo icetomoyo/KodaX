@@ -1,6 +1,6 @@
 /**
  * Tool-mode measurement eval: direct vs code_mode vs code_mode_only on multi-call tasks bash cannot do.
- * Manual and paid; skipped unless KODAX_TMM_PHASE is set. Design and rubric: docs/designs/tool-mode-measurement-eval.md.
+ * Manual and paid; skipped unless KODAX_TMM_PHASE is set. Results and rubric: ADR-101 amendment in docs/ADR.md.
  *
  *   capture  $0. Real managed Runtime, scripted provider: checks each arm's tool surface and the fixture network
  *            end to end (native calls and a Script cell), then freezes the product source digest.
@@ -187,7 +187,7 @@ async function capture(): Promise<void> {
   await save(path.join(DUMP_ROOT, 'capture', 'probes.json'), probes, true);
   await save(manifestFile, { revision: REVISION, head, sourceDigest: await sourceDigest(), cell: CELL, caps: CAPS, plan: PLAN,
     sizes: Object.fromEntries(ARMS.map(arm => [arm, { bytes: Buffer.byteLength(JSON.stringify(inputs[arm])), tools: inputs[arm].tools.length }])),
-    design: 'docs/designs/tool-mode-measurement-eval.md' }, true);
+    design: 'docs/ADR.md, ADR-101 tool-mode measurement amendment' }, true);
   process.stdout.write(JSON.stringify({ captured: manifestFile, head, sizes: Object.fromEntries(ARMS.map(arm => [arm, toolNames(inputs[arm]).length])) }, null, 2) + '\n');
 }
 
