@@ -24,10 +24,12 @@ import { emitResilienceDebug } from './agent-runtime/resilience-debug.js';
 import type { KodaXOptions } from './types.js';
 
 export function deriveRunScopedConfig(options: KodaXOptions): KodaXRunScopedConfig {
-  // Nested Runs (child agents, workflows) keep the enclosing Run's setting.
-  const cacheWarming = options.cacheWarming ?? getRunScopedConfig()?.cacheWarming;
+  // Nested Runs (child agents, workflows) keep the enclosing Run's settings.
+  const enclosing = getRunScopedConfig();
+  const modelTiers = options.modelTiers ?? enclosing?.modelTiers;
+  const cacheWarming = options.cacheWarming ?? enclosing?.cacheWarming;
   return {
-    ...(options.modelTiers !== undefined ? { modelTiers: options.modelTiers } : {}),
+    ...(modelTiers !== undefined ? { modelTiers } : {}),
     ...(options.maxOutputTokens !== undefined ? { maxOutputTokens: options.maxOutputTokens } : {}),
     ...(options.disablePromptCache !== undefined
       ? { disablePromptCache: options.disablePromptCache }

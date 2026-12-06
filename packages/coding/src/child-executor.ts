@@ -1259,6 +1259,29 @@ interface ResolvedChildRoute {
   readonly facts: KodaXChildRouteFacts;
 }
 
+function resolveChildModel(
+  bundle: KodaXChildContextBundle,
+  providerOverride: string | undefined,
+  modelOverride: string | undefined,
+  hintTier: { readonly provider?: string; readonly model?: string } | undefined,
+  parentOptions: ChildExecutorOptions['parentOptions'],
+  resolvedProvider: string,
+): { readonly model: string; readonly source: Exclude<KodaXChildRouteSource, 'default'> } | undefined {
+  if (bundle.model !== undefined) return { model: bundle.model, source: 'explicit' };
+  const parentProvider = parentOptions.provider ?? 'anthropic';
+  const inheritParent = (): { readonly model: string; readonly source: 'parent' } | undefined => (
+    resolvedProvider === parentProvider && parentOptions.model !== undefined
+      ? { model: parentOptions.model, source: 'parent' }
+      : undefined
+  );
+  if (bundle.provider !== undefined) return inheritParent();
+  if (modelOverride !== undefined) return { model: modelOverride, source: 'specialist' };
+  if (providerOverride !== undefined) return inheritParent();
+  if (hintTier?.model !== undefined) return { model: hintTier.model, source: 'tier' };
+  if (hintTier?.provider !== undefined) return inheritParent();
+  return inheritParent();
+}
+
 function resolveChildRoute(
   bundle: KodaXChildContextBundle,
   providerOverride: string | undefined,
@@ -1291,17 +1314,10 @@ function resolveChildRoute(
         : parentOptions.provider !== undefined
           ? 'parent'
           : 'default';
-  const modelSource: Exclude<KodaXChildRouteSource, 'default'> | undefined = bundle.model !== undefined
-    ? 'explicit'
-    : modelOverride !== undefined
-      ? 'specialist'
-      : hintTier?.model !== undefined
-        ? 'tier'
-        : parentOptions.model !== undefined
-          ? 'parent'
-          : undefined;
   const provider = bundle.provider ?? providerOverride ?? hintTier?.provider ?? parentOptions.provider ?? 'anthropic';
-  const model = bundle.model ?? modelOverride ?? hintTier?.model ?? parentOptions.model;
+  const resolvedModel = resolveChildModel(bundle, providerOverride, modelOverride, hintTier, parentOptions, provider);
+  const model = resolvedModel?.model;
+  const modelSource = resolvedModel?.source;
   return {
     provider,
     ...(model !== undefined ? { model } : {}),

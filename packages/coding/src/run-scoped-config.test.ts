@@ -99,6 +99,15 @@ describe('deriveRunScopedConfig (KodaXOptions → run-scoped config)', () => {
       expect(deriveRunScopedConfig({ session: { id: 'inner-1' } } as KodaXOptions)).toEqual({ sessionId: 'inner-1' });
     });
   });
+
+  it('keeps the enclosing modelTiers when a nested run omits them and overrides when set', () => {
+    const outerTiers = { deep: { provider: 'anthropic', model: 'claude-opus-4-8' } };
+    const innerTiers = { fast: { provider: 'deepseek', model: 'deepseek-flash' } };
+    runWithScopedConfig({ modelTiers: outerTiers }, () => {
+      expect(deriveRunScopedConfig({} as KodaXOptions)).toEqual({ modelTiers: outerTiers });
+      expect(deriveRunScopedConfig({ modelTiers: innerTiers } as KodaXOptions)).toEqual({ modelTiers: innerTiers });
+    });
+  });
 });
 
 describe('resolvePromptCacheDisabled (SDK > run scope > env)', () => {

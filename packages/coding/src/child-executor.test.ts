@@ -3445,6 +3445,71 @@ describe('executeChildAgents — FEATURE_102 P1-auto model_hint routing', () => 
     expect(childOptions.provider).toBe('kimi-code');
     expect(childOptions.model).toBe('kimi-k2.6');
   });
+
+  it('does not leak parentOptions.model when a tier switches provider without a paired model', async () => {
+    vi.stubEnv('KODAX_DEEP_PROVIDER', 'deepseek');
+    vi.stubEnv('KODAX_DEEP_MODEL', '');
+    mockRunKodaX.mockResolvedValue(okResult());
+
+    const bundles = [createBundle({ id: 'cb-deep-provider-only', readOnly: true, modelHint: 'deep' })];
+    const result = await executeChildAgents(bundles, createCtx(), createOptions({
+      parentOptions: { provider: 'anthropic', model: 'claude-opus-4-8' },
+    }));
+
+    const childOptions = mockRunKodaX.mock.calls[0]![0] as { provider?: string; model?: string };
+    expect(childOptions.provider).toBe('deepseek');
+    expect(childOptions.model).toBeUndefined();
+    expect(result.results[0]?.routeFacts).toMatchObject({
+      providerSource: 'tier',
+      initialProvider: 'deepseek',
+    });
+    expect(result.results[0]?.routeFacts?.modelSource).toBeUndefined();
+    expect(result.results[0]?.routeFacts?.initialModel).toBeUndefined();
+  });
+
+  it('does not leak specialist or parent model when explicit bundle.provider switches provider without model', async () => {
+    registerConstructedAgent(buildSpecialistArtifact({
+      name: 'spec-with-model',
+      content: {
+        instructions: 'SPEC', tools: [{ ref: 'builtin:read' }], description: 'r',
+        model: 'deepseek-v4-pro', provider: 'deepseek',
+      },
+    }));
+    mockRunKodaX.mockResolvedValue(okResult());
+
+    const bundles = [createBundle({
+      id: 'cb-explicit-provider-only', readOnly: true,
+      specialistName: 'spec-with-model',
+      provider: 'kimi-code',
+    })];
+    const result = await executeChildAgents(bundles, createCtx(), createOptions({
+      parentOptions: { provider: 'anthropic', model: 'claude-opus-4-8' },
+    }));
+
+    const childOptions = mockRunKodaX.mock.calls[0]![0] as { provider?: string; model?: string };
+    expect(childOptions.provider).toBe('kimi-code');
+    expect(childOptions.model).toBeUndefined();
+    expect(result.results[0]?.routeFacts?.modelSource).toBeUndefined();
+  });
+
+  it('still applies a model-only tier override on the inherited parent provider', async () => {
+    vi.stubEnv('KODAX_DEEP_PROVIDER', '');
+    vi.stubEnv('KODAX_DEEP_MODEL', 'claude-sonnet-5-5');
+    mockRunKodaX.mockResolvedValue(okResult());
+
+    const bundles = [createBundle({ id: 'cb-deep-model-only', readOnly: true, modelHint: 'deep' })];
+    const result = await executeChildAgents(bundles, createCtx(), createOptions({
+      parentOptions: { provider: 'anthropic', model: 'claude-opus-4-8' },
+    }));
+
+    const childOptions = mockRunKodaX.mock.calls[0]![0] as { provider?: string; model?: string };
+    expect(childOptions.provider).toBe('anthropic');
+    expect(childOptions.model).toBe('claude-sonnet-5-5');
+    expect(result.results[0]?.routeFacts).toMatchObject({
+      providerSource: 'parent',
+      modelSource: 'tier',
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
