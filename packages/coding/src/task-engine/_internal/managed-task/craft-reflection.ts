@@ -172,6 +172,14 @@ export function recordResearchEvidenceForTool(
 
   if (normalized === 'web_search') {
     tracker.webSearchCount += 1;
+    const query = readNonEmptyString(obs.input.query);
+    const target = query ? `web_search:${query}` : `web_search:${tracker.webSearchCount}`;
+    const text = extractTextContent(obs.content);
+    if (text.includes('[SOURCE_INCOMPLETE')) {
+      tracker.incompleteSources.add(target);
+    } else if (query) {
+      tracker.incompleteSources.delete(target);
+    }
     return;
   }
 

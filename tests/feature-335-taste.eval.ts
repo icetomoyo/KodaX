@@ -412,14 +412,57 @@ async function runLiveSuite(config: TasteEvalConfig): Promise<void> {
         for (const alias of laneAliases) {
           const r = route(alias);
           const label = `${alias} ${caseId} s${sample}`;
+          const cellStarted = Date.now();
           try {
             const entry = await runLiveCell(r, caseId, config.arm, sample, config.maxRounds, ledger, screenshotDir);
             runsRaw.push(entry);
             await persistDump();
             log.push(`${label} ok=${entry.mechanical.correct} rounds=${entry.rounds} ms=${entry.elapsedMs} usd=${entry.usage.estimatedUsd.toFixed(4)}`);
           } catch (error) {
-            log.push(`${label} ERROR ${String(error)}`);
-            if (String(error).includes('Budget stopped')) throw error;
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            const spec = TASTE_CASES[caseId];
+            runsRaw.push({
+              caseId,
+              scene: spec.scene,
+              alias: r.alias,
+              provider: r.provider,
+              model: r.model,
+              arm: config.arm,
+              sample,
+              task: spec.task,
+              finalText: '',
+              unifiedDiff: null,
+              diffFiles: [],
+              generatedHtml: null,
+              toolCallsSummary: {
+                counts: {},
+                scriptCells: 0,
+                innerCalls: 0,
+                toolErrors: 0,
+                perRound: [],
+              },
+              mechanical: {
+                correct: false,
+                detail: { error: errorMessage },
+              },
+              usage: {
+                inputTokens: 0,
+                cachedReadTokens: 0,
+                uncachedInputTokens: 0,
+                outputTokens: 0,
+                unknownUsageCalls: 0,
+                estimatedUsd: 0,
+              },
+              rounds: 0,
+              elapsedMs: Date.now() - cellStarted,
+              providerMs: 0,
+              censored: null,
+              failed: errorMessage || 'unexpected cell exception',
+              phase: 'failed',
+            });
+            await persistDump();
+            log.push(`${label} ERROR ${errorMessage}`);
+            if (errorMessage.includes('Budget stopped')) throw error;
           }
         }
       }

@@ -6,6 +6,7 @@
  * (`tests/feature-335-taste-fixtures.test.ts`) and the live eval driver
  * (`tests/feature-335-taste.eval.ts`) share identical definitions and oracles.
  */
+import { readFileSync, statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -742,14 +743,13 @@ export function captureWorkspaceDiff(workspace: string): WorkspaceDiffSnapshot {
     .split(/\r?\n/)
     .map(line => line.trim())
     .filter(rel => Boolean(rel) && !isRuntimeInternalPath(rel));
+  const MAX_UNTRACKED_FILE_BYTES = 2 * 1024 * 1024;
   for (const rel of untracked) {
     if (!/\.(?:mjs|cjs|js|ts|tsx|html|css|json|md|txt)$/i.test(rel)) continue;
     try {
-      const content = execFileSync(process.execPath, ['-e', 'process.stdout.write(require("node:fs").readFileSync(process.argv[1], "utf8"))', path.join(workspace, rel)], {
-        encoding: 'utf8',
-        maxBuffer: 2 * 1024 * 1024,
-        windowsHide: true,
-      });
+      const fullPath = path.join(workspace, rel);
+      if (statSync(fullPath).size > MAX_UNTRACKED_FILE_BYTES) continue;
+      const content = readFileSync(fullPath, 'utf8');
       const lines = content.split(/\r?\n/);
       const header = `diff --git a/${rel} b/${rel}\nnew file mode 100644\n--- /dev/null\n+++ b/${rel}\n@@ -0,0 +1,${lines.length} @@\n`;
       unifiedDiff += (unifiedDiff && !unifiedDiff.endsWith('\n') ? '\n' : '')

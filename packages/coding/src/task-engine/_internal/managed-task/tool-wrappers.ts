@@ -118,7 +118,6 @@ function estimateTouchedLines(input: Record<string, unknown>): number {
 
 export interface RecordMutationOptions {
   readonly viaScript?: boolean;
-  readonly isNewFile?: boolean;
 }
 
 export function recordMutationForTool(
@@ -137,9 +136,6 @@ export function recordMutationForTool(
         : undefined;
     if (filePath) {
       tracker.files.set(filePath, (tracker.files.get(filePath) ?? 0) + estimateTouchedLines(input));
-      if (options?.isNewFile) {
-        (tracker.createdFiles ??= new Set<string>()).add(filePath);
-      }
     } else if (UNATTRIBUTED_WRITE_TOOL_NAMES.has(normalized)) {
       tracker.unattributedWriteOps = (tracker.unattributedWriteOps ?? 0) + 1;
     }

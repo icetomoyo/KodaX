@@ -186,11 +186,10 @@ describe('recordMutationForTool — file mutation tracking', () => {
     expect(() => recordMutationForTool(undefined, 'write', { path: '/x', content: 'y' })).not.toThrow();
   });
 
-  it('stamps viaScript and createdFiles when provided in options', () => {
+  it('stamps viaScript when provided in options', () => {
     const t = tracker();
-    recordMutationForTool(t, 'write', { path: '/repo/new.ts', content: lines(5) }, { viaScript: true, isNewFile: true });
+    recordMutationForTool(t, 'write', { path: '/repo/new.ts', content: lines(5) }, { viaScript: true });
     expect(t.viaScript).toBe(true);
-    expect(t.createdFiles?.has('/repo/new.ts')).toBe(true);
     expect(t.files.get('/repo/new.ts')).toBe(5);
   });
 

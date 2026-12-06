@@ -327,6 +327,52 @@ describe('research evidence-gap L1 Fact-First ephemeral suffix (FEATURE_335 T05)
     expect(suffix!.content).toContain('[Evidence Fact: 1 source truncated/partially read]');
   });
 
+  it('marks truncated web_search ([SOURCE_INCOMPLETE) in incompleteSources alongside webSearchCount', () => {
+    const tracker = createResearchEvidenceTracker();
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'web_search',
+      input: { query: 'large result set' },
+      content: '[SOURCE_INCOMPLETE: response exceeded the 256 KiB network acquisition safety limit.] Found 5 results.',
+      isError: false,
+    });
+    expect(tracker.webSearchCount).toBe(1);
+    expect(tracker.incompleteSources.has('web_search:large result set')).toBe(true);
+
+    // Second search + full fetch still retains the truncated web_search source until cleared.
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'web_search',
+      input: { query: 'follow-up query' },
+      content: 'Found 3 results.',
+      isError: false,
+    });
+    recordResearchEvidenceForTool(tracker, {
+      toolName: 'web_fetch',
+      input: { url: 'https://example.com/primary' },
+      content: 'Full primary doc.',
+      isError: false,
+      metadata: { url: 'https://example.com/primary', statusCode: 200 },
+    });
+    expect(tracker.webSearchCount).toBe(2);
+    expect(tracker.webFetchFullCount).toBe(1);
+
+    const suffix = consumeResearchEvidenceReflectionSuffix({ tracker, effort: 'medium' });
+    expect(suffix).toBeDefined();
+    expect(suffix!.content).toContain('[Evidence Fact: 1 source truncated/partially read]');
+
+    // A clean re-run of the same query clears the incomplete marker.
+    const clearedTracker = makeEvidenceTracker({
+      webSearchCount: 1,
+      incompleteSources: new Set(['web_search:large result set']),
+    });
+    recordResearchEvidenceForTool(clearedTracker, {
+      toolName: 'web_search',
+      input: { query: 'large result set' },
+      content: 'Found 5 results.',
+      isError: false,
+    });
+    expect(clearedTracker.incompleteSources.size).toBe(0);
+  });
+
   it('avoids false positives on routine partial code reads and single-file preview reads', () => {
     const codeTracker = createResearchEvidenceTracker();
     for (const file of ['src/a.ts', 'src/b.ts', 'src/c.py']) {

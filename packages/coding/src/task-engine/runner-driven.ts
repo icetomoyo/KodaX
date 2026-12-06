@@ -431,9 +431,12 @@ function resolveInitialRuntimeThinkingLevel(
   options: KodaXOptions,
 ): KodaXOptions['effort'] {
   if (options.effort) return options.effort;
-  if (!options.reasoningMode) return undefined;
-  const mapped = mapLegacyReasoningModeToEffortIntent(options.reasoningMode) as KodaXOptions['effort'] | undefined;
-  return mapped ?? options.reasoningMode;
+  if (options.reasoningMode) {
+    const mapped = mapLegacyReasoningModeToEffortIntent(options.reasoningMode) as KodaXOptions['effort'] | undefined;
+    return mapped ?? options.reasoningMode;
+  }
+  if (options.thinking === false) return 'none';
+  return undefined;
 }
 
 // =============================================================================
@@ -2116,17 +2119,8 @@ async function runManagedTaskViaRunnerInner(
     managedRuntimeContextBaseline = currentRuntimeFingerprint;
     return runtimeContextMessage;
   };
-  const resolveCraftReflectionEffort = (): KodaXOptions['effort'] => {
-    const live = runtimeSessionState.thinkingLevel;
-    if (live !== undefined) return live;
-    if (options.effort !== undefined) return options.effort;
-    if (options.reasoningMode !== undefined || options.thinking !== undefined) {
-      return mapLegacyReasoningModeToEffortIntent(resolveReasoningMode(options));
-    }
-    return undefined;
-  };
   const getEphemeralSuffix = (): KodaXEphemeralSuffix | undefined => {
-    const effort = resolveCraftReflectionEffort();
+    const effort = runtimeSessionState.thinkingLevel ?? resolveInitialRuntimeThinkingLevel(options);
     return composeEphemeralSuffixes(
       consumeCodeCraftReflectionSuffix({
         tracker: mutationTracker,

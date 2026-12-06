@@ -928,6 +928,9 @@ describe('resolveInitialRuntimeThinkingLevel', () => {
       effort: 'high',
       reasoningMode: 'off',
     } as KodaXOptions)).toBe('high');
+    expect(__runnerDrivenTestables.resolveInitialRuntimeThinkingLevel({
+      thinking: false,
+    } as KodaXOptions)).toBe('none');
   });
 });
 
