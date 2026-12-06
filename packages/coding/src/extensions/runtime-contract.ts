@@ -150,6 +150,8 @@ export interface RunScopedToolDefinition {
   readonly scriptCallable?: boolean;
   /** The runtime can describe each call's target through `describeRunTool`. */
   readonly reviewFacts?: boolean;
+  /** `true` keeps the tool out of the model's tool list until it finds it with tool_search; calls go through tool_call. */
+  readonly deferLoading?: boolean;
 }
 
 /**

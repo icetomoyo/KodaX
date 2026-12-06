@@ -97,11 +97,9 @@ describe('runtime daemon reverse bridge', () => {
         sessionId: 'session-space',
         runId: 'run-space',
       });
-      const [descriptor] = await runtime.searchCapabilities('mcp', 'space_control', {
-        kind: 'tool',
-      }) as Array<{ readonly id: string }>;
+      const [descriptor] = runtime.listRunTools?.('mcp') ?? [];
       if (!descriptor) throw new Error('expected host tool descriptor');
-      const execution = runtime.executeCapability('mcp', descriptor.id, {});
+      const execution = runtime.executeCapability('mcp', descriptor.capabilityId, {});
       const invocationId = readString(notifications[0]?.params, 'callId');
       expect(first.bridge.getHostToolInvocation(invocationId)).toMatchObject({ state: 'dispatched' });
 
@@ -152,18 +150,19 @@ describe('runtime daemon reverse bridge', () => {
       kind: 'tool',
       server: 'db-query-server',
     })).resolves.toEqual([]);
+    await expect(runtime.searchCapabilities('mcp', 'space_artifact_create', {
+      kind: 'tool',
+      server: 'host',
+    })).resolves.toEqual([]);
     await expect(runtime.searchCapabilitySnapshot?.('mcp', '', {
       kind: 'tool',
       server: 'host',
-    })).resolves.toMatchObject({
-      items: [expect.objectContaining({ name: 'space_artifact_create', server: 'host' })],
-      complete: true,
-      freshness: 'live',
+    })).resolves.toEqual({
+      items: [],
+      complete: false,
+      freshness: 'unknown',
     });
-    const [descriptor] = await runtime.searchCapabilities('mcp', 'space_artifact_create', {
-      kind: 'tool',
-      server: 'host',
-    }) as Array<{ readonly id: string }>;
+    const [descriptor] = runtime.listRunTools?.('mcp') ?? [];
     if (!descriptor) throw new Error('expected host tool descriptor');
     expect(hub.getRunRequirements('run-space')).toMatchObject({
       hostTools: { leaseId: 'space-tools', state: 'ready' },
@@ -173,7 +172,7 @@ describe('runtime daemon reverse bridge', () => {
       hostTools: { leaseId: 'space-tools', state: 'waiting_host' },
     });
 
-    const execution = runtime.executeCapability('mcp', descriptor.id, { title: 'Report' });
+    const execution = runtime.executeCapability('mcp', descriptor.capabilityId, { title: 'Report' });
     expect(firstNotifications).toEqual([]);
     const resumedNotifications: RuntimeDaemonReverseCall[] = [];
     const resumed = hub.attach({
@@ -232,11 +231,9 @@ describe('runtime daemon reverse bridge', () => {
       sessionId: 'session-space',
       runId: 'run-space',
     });
-    const [descriptor] = await runtime.searchCapabilities('mcp', 'space_control', {
-      kind: 'tool',
-    }) as Array<{ readonly id: string }>;
+    const [descriptor] = runtime.listRunTools?.('mcp') ?? [];
     if (!descriptor) throw new Error('expected host tool descriptor');
-    const execution = runtime.executeCapability('mcp', descriptor.id, {});
+    const execution = runtime.executeCapability('mcp', descriptor.capabilityId, {});
     expect(notifications).toHaveLength(1);
 
     first.close();
@@ -527,12 +524,10 @@ describe('runtime daemon reverse bridge', () => {
       sessionId: 'session-space',
       runId: 'run-space',
     });
-    const [descriptor] = await runtime.searchCapabilities('mcp', 'space_artifact_create', {
-      kind: 'tool',
-    }) as Array<{ readonly id: string }>;
+    const [descriptor] = runtime.listRunTools?.('mcp') ?? [];
     if (!descriptor) throw new Error('expected host tool descriptor');
 
-    const executed = runtime.executeCapability('mcp', descriptor.id, { title: 'Report' });
+    const executed = runtime.executeCapability('mcp', descriptor.capabilityId, { title: 'Report' });
     const invocation = notifications.find((item) => item.method === 'lease.request');
     const invocationId = readString(invocation?.params, 'callId');
     expect(() => bridge.completeHostTool({
@@ -545,7 +540,7 @@ describe('runtime daemon reverse bridge', () => {
     })).toBe(true);
     await expect(executed).resolves.toMatchObject({ content: 'artifact-1' });
 
-    const uncertain = runtime.executeCapability('mcp', descriptor.id, { title: 'Second' });
+    const uncertain = runtime.executeCapability('mcp', descriptor.capabilityId, { title: 'Second' });
     bridge.close();
     await expect(uncertain).rejects.toMatchObject({ code: 'host_tool_unknown' });
   });
@@ -558,10 +553,10 @@ describe('runtime daemon reverse bridge', () => {
       tools: [{ name: 'duty_mark_quiet', description: 'Mark the duty quiet', inputSchema: { type: 'object' }, sideEffect: 'none' }],
     });
     const runtime = bridge.createHostToolRuntime({ leaseId: 'duty-tools', sessionId: 'session-duty', runId: 'run-duty' });
-    const [descriptor] = await runtime.searchCapabilities('mcp', 'duty_mark_quiet', { kind: 'tool' }) as Array<{ readonly id: string }>;
+    const [descriptor] = runtime.listRunTools?.('mcp') ?? [];
     if (!descriptor) throw new Error('expected host tool descriptor');
 
-    const executed = runtime.executeCapability('mcp', descriptor.id, {});
+    const executed = runtime.executeCapability('mcp', descriptor.capabilityId, {});
     const invocationId = readString(notifications.find((item) => item.method === 'lease.request')?.params, 'callId');
     expect(() => bridge.completeHostTool({ invocationId, result: { content: 'x', endRun: 'quiet' } as never }))
       .toThrow(/endRun/);
@@ -617,14 +612,10 @@ describe('runtime daemon reverse bridge', () => {
       sessionId: 'session-space',
       runId: 'run-space',
     });
-    const [descriptor] = await runtime.searchCapabilities(
-      'mcp',
-      'space_control',
-      { kind: 'tool' },
-    ) as Array<{ readonly id: string }>;
+    const [descriptor] = runtime.listRunTools?.('mcp') ?? [];
     if (!descriptor) throw new Error('expected host tool descriptor');
 
-    await expect(runtime.executeCapability('mcp', descriptor.id, {}))
+    await expect(runtime.executeCapability('mcp', descriptor.capabilityId, {}))
       .rejects.toMatchObject({ code: 'host_tool_unknown' });
     bridge.close();
   });
@@ -646,13 +637,11 @@ describe('runtime daemon reverse bridge', () => {
       sessionId: 'session-space',
       runId: 'run-space',
     });
-    const [descriptor] = await runtime.searchCapabilities('mcp', 'space_control', {
-      kind: 'tool',
-    }) as Array<{ readonly id: string }>;
+    const [descriptor] = runtime.listRunTools?.('mcp') ?? [];
     if (!descriptor) throw new Error('expected host tool descriptor');
 
     expect(bridge.revokeHostTools('space-tools')).toBe(true);
-    await expect(runtime.executeCapability('mcp', descriptor.id, {}))
+    await expect(runtime.executeCapability('mcp', descriptor.capabilityId, {}))
       .rejects.toMatchObject({ code: 'host_tool_unavailable' });
     expect(notifications).toEqual([]);
     bridge.close();
@@ -707,8 +696,8 @@ describe('runtime daemon reverse bridge', () => {
     const definitions = runtime.listRunTools?.('mcp') ?? [];
     expect(definitions).toHaveLength(3);
     expect(JSON.stringify(definitions)).not.toContain('Only disclosed on demand');
-    expect(JSON.stringify(await runtime.searchCapabilities('mcp', '', { kind: 'tool' }))).not.toContain('Only disclosed on demand');
-    expect(await runtime.getCapabilityPromptContext('mcp')).not.toContain('Only disclosed on demand');
+    await expect(runtime.searchCapabilities('mcp', '', { kind: 'tool' })).resolves.toEqual([]);
+    await expect(runtime.getCapabilityPromptContext('mcp')).resolves.toBeUndefined();
     await expect(runtime.describeCapability('mcp', 'host:space-tools:space_artifact_create')).resolves.toMatchObject({ outputSchema });
     expect(definitions.find((definition) => definition.name === 'space_artifact_create')).toMatchObject({
       capabilityId: 'host:space-tools:space_artifact_create',
@@ -840,9 +829,37 @@ describe('runtime daemon reverse bridge', () => {
     });
   });
 
-  it('advertises a content-stable host capability catalog line', async () => {
+  it('threads deferLoading from a host tool descriptor onto its run-scoped definition', () => {
     const bridge = createRuntimeDaemonReverseBridge(() => {});
-    const register = () => bridge.registerHostTools({
+    const tool = (name: string, deferLoading?: boolean) => ({
+      name,
+      description: 'Host probe',
+      inputSchema: { type: 'object' },
+      sideEffect: 'none' as const,
+      ...(deferLoading === undefined ? {} : { deferLoading }),
+    });
+    expect(() => bridge.registerHostTools({
+      leaseId: 'bad-defer',
+      tools: [{ ...tool('space_bad'), deferLoading: 'yes' as unknown as boolean }],
+    })).toThrow(/deferLoading/);
+    bridge.registerHostTools({
+      leaseId: 'deferred-flags',
+      tools: [tool('space_default'), tool('space_deferred', true), tool('space_resident', false)],
+    });
+    const definitions = bridge.createHostToolRuntime({ leaseId: 'deferred-flags', sessionId: 's', runId: 'r' }).listRunTools?.('mcp') ?? [];
+    expect(definitions.map(({ name, deferLoading }) => ({ name, deferLoading }))).toEqual([
+      { name: 'space_default', deferLoading: undefined },
+      { name: 'space_deferred', deferLoading: true },
+      { name: 'space_resident', deferLoading: undefined },
+    ]);
+    expect(definitions[0]).not.toHaveProperty('deferLoading');
+    expect(definitions[2]).not.toHaveProperty('deferLoading');
+    bridge.close();
+  });
+
+  it('omits the Host directory prompt section and keeps lent tools out of mcp_search', async () => {
+    const bridge = createRuntimeDaemonReverseBridge(() => {});
+    bridge.registerHostTools({
       leaseId: 'space-tools',
       tools: [{
         name: 'space_artifact_create',
@@ -851,30 +868,22 @@ describe('runtime daemon reverse bridge', () => {
         sideEffect: 'non_idempotent',
       }],
     });
-    register();
     const runtime = bridge.createHostToolRuntime({
       leaseId: 'space-tools',
       sessionId: 'session-space',
       runId: 'run-space',
     });
-    const first = await runtime.getCapabilityPromptContext('mcp');
-    expect(first).toBeDefined();
-    expect(first).toContain('## Host Capability Provider (run-bound)');
-    expect(first).toContain('"host": 1 tools / 0 resources / 0 prompts');
-    expect(first).toContain('space_artifact_create');
-    const revision = /revision=([0-9a-f]+)/.exec(first ?? '')?.[1];
-    expect(revision).toBeDefined();
-
-    // Same tool set under a fresh binding keeps the same revision (the hash
-    // covers content, not the per-run lease id).
-    bridge.revokeHostTools('space-tools');
-    register();
-    const second = await bridge.createHostToolRuntime({
-      leaseId: 'space-tools',
-      sessionId: 'session-space',
-      runId: 'run-space-2',
-    }).getCapabilityPromptContext('mcp');
-    expect(/revision=([0-9a-f]+)/.exec(second ?? '')?.[1]).toBe(revision);
+    await expect(runtime.getCapabilityPromptContext('mcp')).resolves.toBeUndefined();
+    await expect(runtime.searchCapabilities('mcp', '', { kind: 'tool' })).resolves.toEqual([]);
+    await expect(runtime.searchCapabilities('mcp', '', { kind: 'tool', server: 'host' })).resolves.toEqual([]);
+    await expect(runtime.searchCapabilitySnapshot?.('mcp', '', { kind: 'tool', server: 'host' })).resolves.toEqual({
+      items: [],
+      complete: false,
+      freshness: 'unknown',
+    });
+    expect(runtime.listRunTools?.('mcp').map((tool) => tool.name)).toEqual(['space_artifact_create']);
+    await expect(runtime.describeCapability('mcp', 'host:space-tools:space_artifact_create'))
+      .resolves.toMatchObject({ name: 'space_artifact_create', server: 'host' });
     bridge.close();
   });
 });

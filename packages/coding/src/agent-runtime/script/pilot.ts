@@ -72,10 +72,12 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
   const registrations = new Map((dispatch.activeToolNames ?? []).flatMap(name => {
     const registration = getRegisteredToolDefinition(name);
     const shadowsBuiltin = registration?.source.kind !== 'builtin' && getBuiltinToolDefinition(name) !== undefined;
-    return registration && !shadowsBuiltin && isToolScriptCallable(registration) && isToolDiscoverable(name, dispatch.ctx)
+    const deferred = registration?.source.kind !== 'builtin' && registration?.deferLoading === true;
+    return registration && !shadowsBuiltin && !deferred && isToolScriptCallable(registration) && isToolDiscoverable(name, dispatch.ctx)
       ? [[name, registration] as const] : [];
   }));
   const scoped = runScopedToolMap(listRunScopedTools(dispatch.ctx.extensionRuntime).filter(tool => tool.scriptCallable !== false
+    && tool.deferLoading !== true
     && !getRegisteredToolDefinition(tool.name) && dispatch.activeToolNames?.includes(tool.name) && isToolDiscoverable(tool.name, dispatch.ctx)));
   const tools = [...registrations].map(([name, registration]) => {
     const tool = projectModelToolDefinition(getToolDefinition(name)!, registration.source);

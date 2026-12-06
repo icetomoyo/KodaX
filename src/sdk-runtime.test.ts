@@ -12464,10 +12464,9 @@ describe("createKodaXRuntime", () => {
             const queued = await options.context!.interruptInput!.consumePendingInputs!(async () => {});
             expect(queued).toMatchObject([{ inputId: 'pending-after', content: 'Do not change signatures.' }]);
             const extension = options.extensionRuntime!;
-            const capabilities = await extension.searchCapabilities('mcp', 'generation_fresh_read', { kind: 'tool' });
-            const capability = capabilities[0] as { id?: string } | undefined;
-            if (!capability?.id) throw new Error('Fresh tool binding missing');
-            await extension.executeCapability('mcp', capability.id, {});
+            const capability = extension.listRunTools?.('mcp').find((tool) => tool.name === 'generation_fresh_read');
+            if (!capability?.capabilityId) throw new Error('Fresh tool binding missing');
+            await extension.executeCapability('mcp', capability.capabilityId, {});
             return { success: true, lastText: 'resumed with fresh leases', messages, sessionId: 'generation-session' };
           }));
           const { run } = await client.call('run.recover', { requestId: createRequestId(), runId: 'generation-run',

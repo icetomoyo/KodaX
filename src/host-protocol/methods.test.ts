@@ -135,6 +135,26 @@ describe('host method definitions', () => {
     });
   });
 
+  // FEATURE_334 D03: a client may defer low-frequency lent tools out of tools[].
+  describe('what a lease says about deferred loading', () => {
+    const tool = { name: 'archive_ticket', description: 'Archive a ticket.', inputSchema: { type: 'object' }, sideEffect: 'non_idempotent' as const };
+    const register = (deferLoading?: boolean) => HOST_METHODS['lease.register'].params.safeParse({
+      requestId: 'r', kind: 'host_tool', tools: [deferLoading === undefined ? tool : { ...tool, deferLoading }],
+    });
+
+    it('takes the flag on each tool and leaves it out when the client says nothing', () => {
+      for (const value of [true, false, undefined]) expect(register(value).success).toBe(true);
+      expect(register('yes' as unknown as boolean).success).toBe(false);
+    });
+
+    it('tells the client back what it registered', () => {
+      const lease = HOST_METHODS['lease.register'].result!.safeParse({
+        lease: { id: 'l', kind: 'host_tool', tools: [{ ...tool, deferLoading: true }] },
+      });
+      expect(lease.success && lease.data).toMatchObject({ lease: { tools: [{ name: 'archive_ticket', deferLoading: true }] } });
+    });
+  });
+
   it('hands the SDK the commands it must not send again', async () => {
     // Generated so the SDK, which loads no schemas, needs no copy kept by hand. Update it with vitest -u.
     const never = entries.filter(([, spec]) => spec.resend === 'never').map(([name]) => `  '${name}',`).sort();

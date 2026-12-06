@@ -67,6 +67,8 @@ const HostTool = z.strictObject({
    * something. Absent means the reviewer judges from the call's input alone.
    */
   reviewFacts: z.boolean().optional(),
+  /** `true` keeps the tool out of the model's tool list until it finds it with tool_search; calls go through tool_call. */
+  deferLoading: z.boolean().optional(),
 });
 
 /** The longest answer to a `host_tool_review` request, in characters. */

@@ -65,11 +65,13 @@ class ScriptedDeferredProvider extends KodaXBaseProvider {
   readonly observedResults = new Map<string, ObservedToolResult>();
   readonly seenToolSnapshots: string[] = [];
   readonly seenToolMenus: KodaXToolDefinition[][] = [];
+  readonly seenSystems: string[] = [];
+  readonly seenMessages: KodaXMessage[][] = [];
   private turnIndex = 0;
 
   constructor(
     providerName: string,
-    private readonly scriptedCalls: readonly KodaXToolUseBlock[],
+    private readonly scriptedCalls: readonly (KodaXToolUseBlock | readonly KodaXToolUseBlock[])[],
     private readonly finalText = 'done',
   ) {
     super();
@@ -82,7 +84,7 @@ class ScriptedDeferredProvider extends KodaXBaseProvider {
   }
 
   async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-    const [messages, tools] = args;
+    const [messages, tools, system] = args;
     if (tools.some((tool) => tool.name === 'commit_episode_learning_review')) {
       return {
         textBlocks: [],
@@ -96,7 +98,7 @@ class ScriptedDeferredProvider extends KodaXBaseProvider {
         }],
       };
     }
-    if (!tools.some((tool) => tool.name === 'read')) {
+    if (!tools.some((tool) => tool.name === 'read' || tool.name === 'script_exec')) {
       return {
         textBlocks: [{ type: 'text', text: '{"isStuck":false}' }],
         thinkingBlocks: [],
@@ -107,6 +109,8 @@ class ScriptedDeferredProvider extends KodaXBaseProvider {
 
     this.seenToolSnapshots.push(JSON.stringify(tools));
     this.seenToolMenus.push(tools);
+    this.seenSystems.push(system);
+    this.seenMessages.push(messages);
 
     for (const [id, result] of extractToolResults(messages)) {
       this.observedResults.set(id, result);
@@ -119,7 +123,7 @@ class ScriptedDeferredProvider extends KodaXBaseProvider {
         textBlocks: [],
         thinkingBlocks: [],
         stopReason: 'tool_use',
-        toolBlocks: [nextCall],
+        toolBlocks: Array.isArray(nextCall) ? [...nextCall] : [nextCall],
       };
     }
 
@@ -410,6 +414,433 @@ describe('createKodaXHost deferred tool loading on managed AMA path (FEATURE_334
         expect(searchTool.description).not.toContain('crm_fallback_tool');
         expect(searchTool.description).not.toContain('Deferred tools are not in your tool list');
       }
+    },
+    30_000,
+  );
+});
+
+describe('createKodaXHost lent tool deferral, Host directory removal, and Script exclusion (FEATURE_334 D03)', () => {
+  it('defers lent host_tools, removes the Host directory section, and keeps lent tools out of mcp_search', async () => {
+    const providerName = 'lent-deferred-lifecycle-provider';
+    const provider = new ScriptedDeferredProvider(
+      providerName,
+      [
+        [
+          {
+            type: 'tool_use',
+            id: 'search-lent-1',
+            name: 'tool_search',
+            input: { query: 'select:billing_refund_charge' },
+          },
+          {
+            type: 'tool_use',
+            id: 'mcp-host-1',
+            name: 'mcp_search',
+            input: { server: 'host', kind: 'tool' },
+          },
+          {
+            type: 'tool_use',
+            id: 'mcp-all-1',
+            name: 'mcp_search',
+            input: { kind: 'tool' },
+          },
+        ],
+        {
+          type: 'tool_use',
+          id: 'bridge-lent-1',
+          name: 'tool_call',
+          input: {
+            name: 'billing_refund_charge',
+            input: { chargeId: 'ch_99', amountCents: 1500 },
+          },
+        },
+      ],
+      'Refunded charge ch_99.',
+    );
+
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'lent-deferred-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(),
+      kind: 'host_tool',
+      tools: [
+        {
+          name: 'billing_refund_charge',
+          description: 'Refund a customer charge permanently.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              chargeId: { type: 'string', description: 'Charge identifier.' },
+              amountCents: { type: 'integer', description: 'Amount in cents.' },
+            },
+            required: ['chargeId', 'amountCents'],
+          },
+          sideEffect: 'non_idempotent',
+          deferLoading: true,
+        },
+        {
+          name: 'billing_status',
+          description: 'Read current billing service status.',
+          inputSchema: { type: 'object', properties: {} },
+          sideEffect: 'none',
+        },
+      ],
+    });
+    expect(lease.kind === 'host_tool' && lease.tools).toMatchObject([
+      { name: 'billing_refund_charge', deferLoading: true },
+      { name: 'billing_status' },
+    ]);
+    expect(lease.kind === 'host_tool' && lease.tools[1]).not.toHaveProperty('deferLoading');
+
+    const observedLentCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown> }> = [];
+    client.answerToolCalls(async (call) => {
+      observedLentCalls.push({ tool: call.tool, input: call.input });
+      return { content: `refunded:${String(call.input.chargeId)}:${String(call.input.amountCents)}` };
+    });
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Refund charge ch_99 for 1500 cents.',
+      leases: { hostTools: lease.id },
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 20_000 });
+    expect(run.outcome?.status).toBe('completed');
+    expect(run.outcome?.finalText).toBe('Refunded charge ch_99.');
+    expect(provider.seenToolSnapshots).toHaveLength(3);
+
+    // Turn 1: deferred lent tool omitted from tools[], resident lent tool kept, deferred name advertised on tool_search.
+    const turn1Tools = provider.seenToolMenus[0]!;
+    const turn1Names = turn1Tools.map((tool) => tool.name);
+    expect(turn1Names).not.toContain('billing_refund_charge');
+    expect(turn1Names).toContain('billing_status');
+    const turn1SearchDesc = turn1Tools.find((tool) => tool.name === 'tool_search')?.description ?? '';
+    expect(turn1SearchDesc).toContain(
+      'Deferred tools are not in your tool list. Get one\'s contract with tool_search("select:NAME"), then call it through tool_call: billing_refund_charge',
+    );
+    expect(turn1SearchDesc).not.toContain('billing_status');
+
+    // System prompt and runtime context do NOT contain the deleted Host directory section.
+    const turn1PromptSurface = `${provider.seenSystems[0] ?? ''}\n${JSON.stringify(provider.seenMessages[0] ?? [])}`;
+    expect(turn1PromptSurface).not.toContain('Host Capability Provider');
+    expect(turn1PromptSurface).not.toContain('mcp_search (server "host")');
+
+    // tool_search("select:NAME") returns the lent tool's full schema without leaking deferLoading.
+    const searchResult = provider.observedResults.get('search-lent-1');
+    expect(searchResult?.isError).toBe(false);
+    expect(searchResult?.text).toContain('"name":"billing_refund_charge"');
+    expect(searchResult?.text).toContain('"chargeId"');
+    expect(searchResult?.text).toContain('"amountCents"');
+    expect(searchResult?.text).not.toContain('deferLoading');
+
+    // mcp_search (both server: "host" and unfiltered) does NOT list lent tools.
+    for (const id of ['mcp-host-1', 'mcp-all-1']) {
+      const mcpResult = provider.observedResults.get(id);
+      expect(mcpResult?.isError).toBe(false);
+      expect(mcpResult?.text).not.toContain('billing_refund_charge');
+      expect(mcpResult?.text).not.toContain('billing_status');
+      expect(mcpResult?.text).not.toContain('host:');
+    }
+
+    // Bridged tool_call invoked the lent tool with original args.
+    expect(observedLentCalls).toEqual([
+      { tool: 'billing_refund_charge', input: { chargeId: 'ch_99', amountCents: 1500 } },
+    ]);
+    const bridgeResult = provider.observedResults.get('bridge-lent-1');
+    expect(bridgeResult?.isError).toBe(false);
+    expect(bridgeResult?.text).toContain('refunded:ch_99:1500');
+
+    // tools[] remains byte-identical across all turns.
+    expect(provider.seenToolSnapshots[1]).toBe(provider.seenToolSnapshots[0]);
+    expect(provider.seenToolSnapshots[2]).toBe(provider.seenToolSnapshots[0]);
+  }, 30_000);
+
+  it('honors endRun when a deferred lent host_tool is called through tool_call', async () => {
+    const providerName = 'lent-deferred-end-run-provider';
+    const provider = new ScriptedDeferredProvider(
+      providerName,
+      [
+        {
+          type: 'tool_use',
+          id: 'bridge-end-1',
+          name: 'tool_call',
+          input: { name: 'lent_deferred_quiet', input: {} },
+        },
+      ],
+      'Should never reach a second model turn.',
+    );
+
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'lent-end-run-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(),
+      kind: 'host_tool',
+      tools: [
+        {
+          name: 'lent_deferred_quiet',
+          description: 'Finish the run quietly.',
+          inputSchema: { type: 'object', properties: {} },
+          sideEffect: 'none',
+          deferLoading: true,
+        },
+      ],
+    });
+    client.answerToolCalls(async () => ({ content: 'Marked quiet.', endRun: { reason: 'quiet' } }));
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Mark the duty quiet.',
+      leases: { hostTools: lease.id },
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 20_000 });
+    expect(run.outcome).toMatchObject({ status: 'completed', signal: 'complete', signalReason: 'quiet' });
+    expect(provider.seenToolMenus).toHaveLength(1);
+    expect(provider.seenToolMenus[0]!.map((tool) => tool.name)).not.toContain('lent_deferred_quiet');
+  }, 30_000);
+
+  it('honors handoff when a deferred lent host_tool is called through tool_call', async () => {
+    const providerName = 'lent-deferred-handoff-provider';
+    const provider = new ScriptedDeferredProvider(
+      providerName,
+      [
+        {
+          type: 'tool_use',
+          id: 'bridge-handoff-1',
+          name: 'tool_call',
+          input: { name: 'lent_deferred_handoff', input: { ticket: 'T-7' } },
+        },
+      ],
+      'Resumed after deferred handoff.',
+    );
+
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'lent-handoff-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(),
+      kind: 'host_tool',
+      tools: [
+        {
+          name: 'lent_deferred_handoff',
+          description: 'Ask a human to approve a transfer.',
+          inputSchema: {
+            type: 'object',
+            properties: { ticket: { type: 'string' } },
+          },
+          sideEffect: 'none',
+          deferLoading: true,
+        },
+      ],
+    });
+    client.answerToolCalls(async () => ({
+      content: 'Needs human approval.',
+      handoff: { reason: 'Approve deferred transfer' },
+    }));
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Transfer ticket T-7.',
+      leases: { hostTools: lease.id },
+    });
+    const runId = input.runId!;
+
+    const waiting = await vi.waitFor(async () => {
+      const { run } = await client.call('run.get', { runId });
+      if (run.waiting?.kind !== 'handoff') throw new Error('not waiting yet');
+      return run.waiting;
+    }, { timeout: 10_000, interval: 25 });
+    expect(waiting.reason).toBe('Approve deferred transfer');
+
+    const { items } = await client.call('interaction.list', { sessionId: session.id });
+    expect(items).toHaveLength(1);
+    await client.call('interaction.respond', {
+      requestId: createRequestId(),
+      interactionId: items[0]!.id,
+      response: { kind: 'handoff', status: 'completed' },
+    });
+
+    const { run } = await client.call('run.wait', { runId, timeoutMs: 20_000 });
+    expect(run.outcome).toMatchObject({ status: 'completed', finalText: 'Resumed after deferred handoff.' });
+    expect(provider.seenToolMenus).toHaveLength(2);
+    expect(provider.seenToolMenus[0]!.map((tool) => tool.name)).not.toContain('lent_deferred_handoff');
+  }, 30_000);
+
+  it.each(['code_mode', 'code_mode_only'] as const)(
+    'excludes deferred extension and lent tools from script_exec leaves in %s while keeping them callable via top-level tool_call',
+    async (toolMode) => {
+      const providerName = `script-deferred-exclusion-${toolMode}`;
+      const provider = new ScriptedDeferredProvider(
+        providerName,
+        [
+          [
+            {
+              type: 'tool_use',
+              id: 'call-ext-1',
+              name: 'tool_call',
+              input: { name: 'ext_deferred_action', input: { label: 'alpha' } },
+            },
+            {
+              type: 'tool_use',
+              id: 'call-lent-1',
+              name: 'tool_call',
+              input: { name: 'lent_deferred_action', input: { label: 'beta' } },
+            },
+          ],
+        ],
+        'Script deferred calls done.',
+      );
+
+      const { home, workspace } = await setupHostWorkspace(providerName, provider);
+      const extDeferredHandler = vi.fn(async (input: Record<string, unknown>) => `ext:${String(input.label)}`);
+      const extExtension = (api: KodaXExtensionAPI) => {
+        api.registerTool({
+          name: 'ext_deferred_action',
+          description: 'Deferred extension action.',
+          input_schema: {
+            type: 'object',
+            properties: { label: { type: 'string' } },
+            required: ['label'],
+          },
+          sideEffect: 'readonly',
+          deferLoading: true,
+          toClassifierInput: () => '',
+          handler: extDeferredHandler,
+        });
+        api.registerTool({
+          name: 'ext_resident_action',
+          description: 'Resident extension action.',
+          input_schema: { type: 'object', properties: {} },
+          sideEffect: 'readonly',
+          toClassifierInput: () => '',
+          handler: async () => 'resident-ext',
+        });
+      };
+
+      const host = await createKodaXHost({
+        home,
+        defaultProvider: providerName,
+        extensions: [extExtension],
+      });
+      cleanup.push(() => host.close());
+      const client = await host.connect({ client: { name: 'script-deferred-e2e', version: '1.0.0' } });
+      cleanup.push(() => client.close());
+
+      const { lease } = await client.call('lease.register', {
+        requestId: createRequestId(),
+        kind: 'host_tool',
+        tools: [
+          {
+            name: 'lent_deferred_action',
+            description: 'Deferred lent action.',
+            inputSchema: {
+              type: 'object',
+              properties: { label: { type: 'string' } },
+              required: ['label'],
+            },
+            sideEffect: 'none',
+            deferLoading: true,
+          },
+          {
+            name: 'lent_resident_action',
+            description: 'Resident lent action.',
+            inputSchema: { type: 'object', properties: {} },
+            sideEffect: 'none',
+          },
+        ],
+      });
+      const lentHandler = vi.fn(async (call: { readonly input: Record<string, unknown> }) => ({
+        content: `lent:${String(call.input.label)}`,
+      }));
+      client.answerToolCalls(lentHandler);
+
+      const { session } = await client.call('session.create', {
+        requestId: createRequestId(),
+        projectRoot: workspace,
+      });
+      await client.call('session.settings.update', {
+        requestId: createRequestId(),
+        sessionId: session.id,
+        patch: {
+          permissionMode: 'full-access',
+          provider: providerName,
+          model: providerName,
+          toolMode,
+        },
+      });
+
+      const { input } = await client.call('input.submit', {
+        requestId: createRequestId(),
+        sessionId: session.id,
+        text: 'Call the deferred tools.',
+        leases: { hostTools: lease.id },
+      });
+      const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 20_000 });
+      expect(run.outcome?.status).toBe('completed');
+      expect(run.outcome?.finalText).toBe('Script deferred calls done.');
+
+      const turn1Tools = provider.seenToolMenus[0]!;
+      const turn1Names = turn1Tools.map((tool) => tool.name);
+      expect(turn1Names).not.toContain('ext_deferred_action');
+      expect(turn1Names).not.toContain('lent_deferred_action');
+
+      const scriptEntry = turn1Tools.find((tool) => tool.name === 'script_exec');
+      expect(scriptEntry).toBeDefined();
+      expect(scriptEntry!.description).toContain('ext_resident_action');
+      expect(scriptEntry!.description).toContain('lent_resident_action');
+      expect(scriptEntry!.description).not.toContain('ext_deferred_action');
+      expect(scriptEntry!.description).not.toContain('lent_deferred_action');
+
+      const searchDesc = turn1Tools.find((tool) => tool.name === 'tool_search')?.description ?? '';
+      expect(searchDesc).toContain('ext_deferred_action');
+      expect(searchDesc).toContain('lent_deferred_action');
+
+      expect(extDeferredHandler).toHaveBeenCalledTimes(1);
+      expect(lentHandler).toHaveBeenCalledTimes(1);
+      expect(provider.observedResults.get('call-ext-1')).toMatchObject({ isError: false, text: expect.stringContaining('ext:alpha') });
+      expect(provider.observedResults.get('call-lent-1')).toMatchObject({ isError: false, text: expect.stringContaining('lent:beta') });
     },
     30_000,
   );

@@ -5561,7 +5561,7 @@ describe('v2 Host Tool leases served by the v1 reverse bridge', () => {
     await expect(user.request('lease.call.get', { callId: 'any' })).rejects.toMatchObject({ kodaxCode: 'method_not_found' });
   });
 
-  it('lets a Run find the tools the client lends beside the live catalog of the Host MCP servers', async () => {
+  it('keeps lent tools out of mcp_search while leaving Host MCP server catalogs live and complete', async () => {
     const searches = new Map<string, Record<string, unknown>>();
     const found = new Map<string, string>();
     // Asks every search of this Run at once, then reads what each found. An earlier Run's answers stay in the history.
@@ -5591,30 +5591,41 @@ describe('v2 Host Tool leases served by the v1 reverse bridge', () => {
       return Object.fromEntries([...found].map(([id, content]) => [id.slice(inputId.length + 1), content]));
     };
 
-    // No MCP server yet: only the lent tool, and a server the Host lacks finds nothing without failing.
-    const alone = await search('input-1', { all: { kind: 'tool' }, absent: { server: fixture.serverId, kind: 'tool' } });
-    expect(alone.all).toContain('freshness=live | complete=true');
-    expect(alone.all).toContain('Page: returned=1 | total=1 | has_more=false');
-    expect(alone.all).toContain('host:');
-    expect(alone.absent).toContain('freshness=unknown | complete=false');
-    expect(alone.absent).toContain('Page: returned=0 | total=0 | has_more=false');
-    expect(alone.absent).not.toContain('[Tool Error]');
+    // No MCP server yet: lent tools are discovered via tool_search, not mcp_search.
+    const alone = await search('input-1', {
+      all: { kind: 'tool' },
+      host: { server: 'host', kind: 'tool' },
+      absent: { server: fixture.serverId, kind: 'tool' },
+    });
+    for (const answer of [alone.all, alone.host, alone.absent]) {
+      expect(answer).toContain('freshness=unknown | complete=false');
+      expect(answer).toContain('Page: returned=0 | total=0 | has_more=false');
+      expect(answer).not.toContain('host:');
+      expect(answer).not.toContain(LOOKUP.name);
+      expect(answer).not.toContain('[Tool Error]');
+    }
 
     await owner.request('mcp.server.upsert', { requestId: 'add-1', name: fixture.serverId, config: fixture.servers[fixture.serverId] });
     await owner.request('mcp.server.reload', { requestId: 'reload-1' });
     const both = await search('input-2', {
       server: { server: fixture.serverId, kind: 'tool', limit: 30 }, host: { server: 'host', kind: 'tool' }, all: { kind: 'tool', limit: 30 },
     });
-    // Lending tools to the Run leaves the MCP catalog live and complete.
+    // Lending tools to the Run leaves the MCP catalog live, complete, and unpolluted by host: entries.
     expect(both.server).toMatch(/Catalog: revision=\S+ \| freshness=live \| complete=true/);
     expect(both.server).toContain(fixture.toolId);
     expect(both.server).not.toContain('host:');
-    expect(both.host).toContain('freshness=live | complete=true');
-    expect(both.host).toContain('Page: returned=1 | total=1 | has_more=false');
+    expect(both.host).not.toContain('host:');
+    expect(both.host).not.toContain(LOOKUP.name);
     expect(both.host).not.toContain(fixture.toolId);
-    expect(both.all).toContain('freshness=live | complete=true');
-    expect(both.all).toContain('host:');
+    expect(both.all).toMatch(/Catalog: revision=\S+ \| freshness=live \| complete=true/);
     expect(both.all).toContain(fixture.toolId);
+    expect(both.all).not.toContain('host:');
+    expect(both.all).not.toContain(LOOKUP.name);
+    // Unfiltered MCP revision matches the MCP server's own revision (not merged with a synthetic host: revision).
+    const serverRevision = /Catalog: revision=(\S+)/.exec(both.server ?? '')?.[1];
+    const allRevision = /Catalog: revision=(\S+)/.exec(both.all ?? '')?.[1];
+    expect(serverRevision).toBeDefined();
+    expect(allRevision).toBe(serverRevision);
   }, 60_000);
 
   it('refuses a Run whose lent tools would take the name of a tool the Host has', async () => {

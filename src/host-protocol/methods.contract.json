@@ -30455,6 +30455,9 @@
                   },
                   "reviewFacts": {
                     "type": "boolean"
+                  },
+                  "deferLoading": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -30568,6 +30571,9 @@
                         "type": "boolean"
                       },
                       "reviewFacts": {
+                        "type": "boolean"
+                      },
+                      "deferLoading": {
                         "type": "boolean"
                       }
                     },
@@ -30722,6 +30728,9 @@
                         "type": "boolean"
                       },
                       "reviewFacts": {
+                        "type": "boolean"
+                      },
+                      "deferLoading": {
                         "type": "boolean"
                       }
                     },

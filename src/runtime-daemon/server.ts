@@ -4062,22 +4062,6 @@ function parseRuntimeHostToolDescriptors(
   });
 }
 
-function selectCapabilityRuntimes(
-  host: ExtensionRuntimeContract,
-  base: ExtensionRuntimeContract,
-  providerId: string,
-  server?: string,
-): readonly ExtensionRuntimeContract[] {
-  if (providerId !== "mcp") return [base];
-  if (server !== undefined) {
-    const runtime = server === "host" ? host : base;
-    return runtime.hasCapabilityProvider?.(providerId) === false ? [] : [runtime];
-  }
-  return [host, base].filter(
-    (runtime) => runtime.hasCapabilityProvider?.(providerId) !== false,
-  );
-}
-
 async function searchCapabilityRuntimeSnapshot(
   runtime: ExtensionRuntimeContract,
   providerId: string,
@@ -4097,41 +4081,6 @@ async function searchCapabilityRuntimeSnapshot(
   };
 }
 
-function mergeCapabilitySearchSnapshots(
-  snapshots: readonly CapabilitySearchSnapshot[],
-): CapabilitySearchSnapshot {
-  const seenIds = new Set<string>();
-  const items = snapshots.flatMap((snapshot) => snapshot.items).filter((item) => {
-    const id = item && typeof item === "object" && !Array.isArray(item)
-      ? (item as Record<string, unknown>).id
-      : undefined;
-    if (typeof id !== "string") return true;
-    if (seenIds.has(id)) return false;
-    seenIds.add(id);
-    return true;
-  });
-  const revisions = snapshots.map((snapshot) => snapshot.revision);
-  const revision = snapshots.length === 1
-    ? revisions[0]
-    : revisions.every((value) => typeof value === "string")
-      ? JSON.stringify(revisions)
-      : undefined;
-  const firstFreshness = snapshots[0]?.freshness;
-  const freshness = firstFreshness === undefined
-    ? "unknown"
-    : snapshots.every((snapshot) => snapshot.freshness === firstFreshness)
-      ? firstFreshness
-      : "mixed";
-  const failures = snapshots.flatMap((snapshot) => snapshot.failures ?? []);
-  return {
-    items,
-    ...(revision !== undefined ? { revision } : {}),
-    complete: snapshots.length > 0 && snapshots.every((snapshot) => snapshot.complete),
-    freshness,
-    ...(failures.length > 0 ? { failures } : {}),
-  };
-}
-
 function mergeExtensionRuntimeContracts(
   host: ExtensionRuntimeContract,
   base: ExtensionRuntimeContract,
@@ -4146,19 +4095,21 @@ function mergeExtensionRuntimeContracts(
       );
     },
     async searchCapabilities(providerId, query, options) {
-      const runtimes = selectCapabilityRuntimes(host, base, providerId, options?.server);
-      const results = await Promise.all(
-        runtimes.map((runtime) => runtime.searchCapabilities(providerId, query, options)),
-      );
-      const merged = results.flat();
-      return merged.slice(0, options?.limit ?? merged.length);
+      // Lent host tools are discovered via tool_search, not mcp_search.
+      if (providerId === "mcp" && base.hasCapabilityProvider?.(providerId) === false) {
+        return [];
+      }
+      return base.searchCapabilities(providerId, query, options);
     },
     async searchCapabilitySnapshot(providerId, query, options) {
-      const runtimes = selectCapabilityRuntimes(host, base, providerId, options?.server);
-      const snapshots = await Promise.all(runtimes.map((runtime) => (
-        searchCapabilityRuntimeSnapshot(runtime, providerId, query, options)
-      )));
-      return mergeCapabilitySearchSnapshots(snapshots);
+      if (providerId === "mcp" && base.hasCapabilityProvider?.(providerId) === false) {
+        return {
+          items: [],
+          complete: false,
+          freshness: "unknown",
+        };
+      }
+      return searchCapabilityRuntimeSnapshot(base, providerId, query, options);
     },
     async describeCapability(providerId, capabilityId) {
       if (capabilityId.startsWith("host:")) {
@@ -4178,19 +4129,7 @@ function mergeExtensionRuntimeContracts(
       return base.getCapabilityPrompt(providerId, capabilityId, args);
     },
     getCapabilityPromptContext(providerId, options) {
-      return Promise.all([
-        base.getCapabilityPromptContext(providerId, options),
-        // Lease-bound Host tools are not MCP servers, so a server policy leaves them visible.
-        host.getCapabilityPromptContext(providerId),
-      ]).then((contexts) => {
-        const content = contexts
-          .filter(
-            (value): value is string =>
-              typeof value === "string" && value.trim().length > 0,
-          )
-          .join("\n\n");
-        return content.length > 0 ? content : undefined;
-      });
+      return base.getCapabilityPromptContext(providerId, options);
     },
     ...(host.listRunTools !== undefined || base.listRunTools !== undefined
       ? {

@@ -3537,6 +3537,7 @@ Kind: command · Resend: auto · Who: owner, service
 | `tools[].sideEffect` | "none" or "idempotent" or "non_idempotent" | yes |  |
 | `tools[].scriptCallable` | boolean | no | `false` keeps the tool out of the Script sandbox, where calls are composed in code: the model still calls it one call at a time. Absent means a Script cell may call it, as a client's tools otherwise do. |
 | `tools[].reviewFacts` | boolean | no | `true` lets the Auto reviewer ask the client what one call would act on, with a `host_tool_review` request, before it judges a call that changes something. Absent means the reviewer judges from the call's input alone. |
+| `tools[].deferLoading` | boolean | no | `true` keeps the tool out of the model's tool list until it finds it with tool_search; calls go through tool_call. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |

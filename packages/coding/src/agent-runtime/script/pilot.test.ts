@@ -82,17 +82,55 @@ it('keeps an extension tool marked scriptCallable false directly callable but ou
       .toEqual(['read', 'host_inline_probe']);
     expect(getToolDefinition('host_direct_probe')).not.toHaveProperty('scriptCallable');
     expect(listToolDefinitions().some(tool => 'scriptCallable' in tool)).toBe(false);
+    expect(listToolDefinitions().some(tool => 'deferLoading' in tool)).toBe(false);
   } finally { for (const dispose of disposers) dispose(); }
 });
 
-it('keeps a run-scoped host tool marked scriptCallable false out of cells', () => {
-  const tool = (name: string, scriptCallable?: boolean): RunScopedToolDefinition => ({ name, description: 'Host probe.',
-    inputSchema: { type: 'object', properties: {} }, capabilityId: `fixture:${name}`, sideEffect: 'readonly', planModeAllowed: true,
-    ...(scriptCallable === undefined ? {} : { scriptCallable }) });
-  const extensionRuntime = { listRunTools: () => [tool('lease_inline'), tool('lease_explicit', true), tool('lease_direct', false)] } as unknown as ExtensionRuntimeContract;
-  const leaves = pilotFor(['lease_inline', 'lease_explicit', 'lease_direct'], { backups: new Map(), extensionRuntime }).tools;
-  expect(leaves.map(leaf => leaf.name)).toEqual(['lease_inline', 'lease_explicit']);
-  expect(leaves.some(leaf => 'scriptCallable' in leaf)).toBe(false);
+it('keeps an extension tool marked deferLoading true out of cells without leaking deferLoading', () => {
+  const handler = async () => 'ok';
+  const disposers = [
+    registerTool({ name: 'host_resident_probe', description: 'Resident probe.', input_schema: { type: 'object', properties: {} },
+      sideEffect: 'readonly', toClassifierInput: () => '', handler }),
+    registerTool({ name: 'host_deferred_probe', description: 'Deferred probe.', input_schema: { type: 'object', properties: {} },
+      sideEffect: 'readonly', toClassifierInput: () => '', deferLoading: true, handler }),
+    registerTool({ name: 'host_not_deferred_probe', description: 'Explicitly resident probe.', input_schema: { type: 'object', properties: {} },
+      sideEffect: 'readonly', toClassifierInput: () => '', deferLoading: false, handler }),
+  ];
+  try {
+    const leaves = pilotFor(['read', 'host_resident_probe', 'host_deferred_probe', 'host_not_deferred_probe']).tools;
+    expect(leaves.map(tool => tool.name)).toEqual(['read', 'host_resident_probe', 'host_not_deferred_probe']);
+    expect(getToolDefinition('host_deferred_probe')).not.toHaveProperty('deferLoading');
+    expect(listToolDefinitions().some(tool => 'deferLoading' in tool)).toBe(false);
+    expect(leaves.some(leaf => 'deferLoading' in leaf)).toBe(false);
+  } finally { for (const dispose of disposers) dispose(); }
+});
+
+it('keeps a run-scoped host tool marked scriptCallable false or deferLoading true out of cells', () => {
+  const tool = (name: string, options?: { scriptCallable?: boolean; deferLoading?: boolean }): RunScopedToolDefinition => ({
+    name,
+    description: 'Host probe.',
+    inputSchema: { type: 'object', properties: {} },
+    capabilityId: `fixture:${name}`,
+    sideEffect: 'readonly',
+    planModeAllowed: true,
+    ...(options?.scriptCallable === undefined ? {} : { scriptCallable: options.scriptCallable }),
+    ...(options?.deferLoading === undefined ? {} : { deferLoading: options.deferLoading }),
+  });
+  const extensionRuntime = {
+    listRunTools: () => [
+      tool('lease_inline'),
+      tool('lease_explicit', { scriptCallable: true }),
+      tool('lease_direct', { scriptCallable: false }),
+      tool('lease_deferred', { deferLoading: true }),
+      tool('lease_not_deferred', { deferLoading: false }),
+    ],
+  } as unknown as ExtensionRuntimeContract;
+  const leaves = pilotFor(
+    ['lease_inline', 'lease_explicit', 'lease_direct', 'lease_deferred', 'lease_not_deferred'],
+    { backups: new Map(), extensionRuntime },
+  ).tools;
+  expect(leaves.map(leaf => leaf.name)).toEqual(['lease_inline', 'lease_explicit', 'lease_not_deferred']);
+  expect(leaves.some(leaf => 'scriptCallable' in leaf || 'deferLoading' in leaf)).toBe(false);
 });
 
 describe('the cell deadline and a person deciding on a leaf', () => {
