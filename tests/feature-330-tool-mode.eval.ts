@@ -87,7 +87,7 @@ async function captureQ1Stub(directory: string) {
   const trace: unknown[] = [];
   let followup: FrozenInput | undefined;
   const record = await runSession(directory, 'capture-model', [
-    { prompt: Q1_SOURCE_TASK, settings: { toolMode: 'code_mode' }, respond: stubSourceTurn(trace) },
+    { prompt: Q1_SOURCE_TASK, settings: { toolMode: 'script' }, respond: stubSourceTurn(trace) },
     { prompt: Q1_FOLLOWUP_TASK, settings: { toolMode: 'direct' }, respond: async request => {
       if (request.rootIndex === 0) followup = freeze(request);
       return textReply('capture only');
@@ -103,13 +103,9 @@ function selfCheckQ2(inputs: Record<Arm, FrozenInput>): void {
   const names = (arm: Arm) => toolNames(inputs[arm]);
   expect(names('direct').some(name => SCRIPT_TOOLS.includes(name))).toBe(false);
   expect(inputs.direct.system).not.toContain('\n\nSCRIPT MODE\n');
-  expect(names('code_mode')).toEqual(expect.arrayContaining(['read', 'script_exec']));
-  expect(inputs.code_mode.tools.find(tool => tool.name === 'script_exec')?.description).toContain(staticText('script.code-mode.callable-tools'));
-  expect(inputs.code_mode.tools.find(tool => tool.name === 'script_exec')?.description).toContain(staticText('script.code-mode.unlisted-tools'));
-  expect(inputs.code_mode.system).toContain(staticText('script.mode-guidance.dispatch'));
-  expect(names('code_mode_only')).toContain('script_exec');
-  expect(names('code_mode_only')).not.toContain('read');
-  expect(inputs.code_mode_only.system).toContain(staticText('script.mode-guidance.cells'));
+  expect(names('script')).toContain('script_exec');
+  expect(names('script')).not.toContain('read');
+  expect(inputs.script.system).toContain(staticText('script.mode-guidance.cells'));
   // Only the tool mode may differ: the user turn is identical across arms.
   // Workspace directories and Session ids are random per Runtime and never name the arm.
   const userTurn = (arm: Arm) => JSON.stringify(inputs[arm].messages, (key, value: unknown) => (key === 'turnId' || key === 'timestamp' ? undefined : value)).replace(UUID_PATTERN, '<uuid>').replace(/local-[0-9a-f]{16}/g, '<project>').replace(/\b[0-9a-f]{7,40}\b/g, '<sha>');

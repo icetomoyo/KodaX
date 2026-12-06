@@ -31,7 +31,7 @@ import {
   A7_URL, HOST_SHELL_CASES, HOST_SIMPLE_CASES, HOST_SURFACE_CASES, LOOPBACK_ORIGIN, LOOPBACK_PORT, N3B_URL, R7_CASES, SEARCH_ENDPOINT, TASKS, contactPage,
   fixtureResponse, hostCallsFor, logFiles, recordHostCall, score, ticketDetail, tickets, type CaseId,
 } from './tool-mode-measurement-fixtures.js';
-import { EXAMPLE, VARIANTS, applyVariant, parseContracts, type Variant } from './tool-mode-description-variants.js';
+import { EXAMPLE, VARIANTS, applyVariant, type Variant } from './tool-mode-description-variants.js';
 
 vi.mock('../packages/coding/src/tools/_internal/guarded-http-get.js', async importOriginal => {
   const original = await importOriginal<typeof import('../packages/coding/src/tools/_internal/guarded-http-get.js')>();
@@ -60,7 +60,9 @@ const phase = process.env.KODAX_TMM_PHASE;
 // r7 asks what r6 could not: a Host surface that keeps bash next to its Host tools, and mechanical research (search,
 // fetch every page, count and filter) on that surface and on the coding surface. Its web pages sit on a loopback origin
 // so bash and curl reach them as they would reach a public site. Three arms, the flash panel; r6 is the reference.
-const REVISION = 'r7';
+// Post-ADR-101 final amendment: hybrid `code_mode` is retired and v2 (TypeScript signatures, r.text()/r.json(),
+// store() undefined-prop handling, failed-cell settled-call preview, hidden-leaf refusal) is shipped in product code.
+const REVISION = 'r11';
 const DUMP_ROOT = path.join(os.tmpdir(), 'kodax-eval-dumps', 'tool-mode-measurement', REVISION);
 const SCRIPT_TOOLS = ['script_exec', 'script_wait', 'script_read'];
 const HOST_TOOLS = ['billing_overdue_accounts', 'billing_send_reminder', 'crm_list_contacts', 'support_open_tickets', 'support_ticket_detail', 'support_escalate'];
@@ -73,19 +75,20 @@ const CAPS: Record<'pilot' | 'panel', LedgerCaps> = {
   pilot: { maxProviderCalls: 700, maxTotalTokens: 16_000_000, maxExternalSpendUsd: 4 },
   panel: { maxProviderCalls: 7000, maxTotalTokens: 150_000_000, maxExternalSpendUsd: 30 },
 };
-const FLASH: Alias[] = ['zhipu/glm53flash', 'ds/flash', 'kimi'];
+const HIGHER_TIER: Alias[] = ['zhipu/glm54', 'kimi/k31pro', 'mmx/m4', 'ds/flash'];
+const CODING_CASES: readonly CaseId[] = ['A1', 'A3', 'A7', 'A9', 'B5', 'C2'];
 /** Effort none is the frozen policy; a model that rejects it gets its lowest effort (kimi-code is already low). */
 const REASONING: Partial<Record<Alias, KodaXReasoningRequest>> = { 'mmx/m4': { enabled: true, effort: 'low' } };
 const PLAN = {
-  pilot: { aliases: ['zhipu/glm53flash'] as Alias[], cases: ['N3b', 'R1', 'R1c'] as CaseId[] },
-  panel: { aliases: FLASH, cases: [...R7_CASES] },
+  pilot: { aliases: ['zhipu/glm54', 'mmx/m4'] as Alias[], cases: ['B5', 'A7', 'N2', 'H2', 'R1'] as CaseId[] },
+  panel: { aliases: HIGHER_TIER, cases: [...CODING_CASES, 'N1', 'N2', 'N3', 'H2', 'R1'] as CaseId[] },
 } as const;
-/** r6 settled the description: the shipped direct and code_mode, and code_mode_only with TypeScript signatures. */
-const R7_VARIANTS = VARIANTS.filter(variant => ['direct', 'code_mode', 'code_mode_only_ts'].includes(variant.id));
-/** Script-shaped cases decide the mode question, so they get the most samples; r2 cases are a one-sample regression. */
+/** Compare shipped `direct` vs `script` across coding, Host, and HostShell surfaces. */
+const ACTIVE_VARIANTS = VARIANTS.filter(variant => ['direct', 'script'].includes(variant.id));
+/** Coding regression stays 1 sample (matching r6); Host N/H2 and Research R1 get 2 samples each on higher-tier. */
 const samplesFor = (kind: 'pilot' | 'panel', caseId: CaseId) => kind === 'pilot' ? 1
-  : HOST_SIMPLE_CASES.includes(caseId) ? 2 : HOST_SURFACE_CASES.includes(caseId) || R7_CASES.includes(caseId) ? 3 : 1;
-const MAX_SAMPLES = 3;
+  : CODING_CASES.includes(caseId) ? 1 : 2;
+const MAX_SAMPLES = 2;
 
 const safe = (alias: string) => alias.replace(/\//g, '_');
 const exists = (file: string) => fs.access(file).then(() => true, () => false);
@@ -189,20 +192,21 @@ const lastContent = (messages: readonly KodaXMessage[]) => JSON.stringify(messag
 
 const CODING_PROBE_CELL = [
   `const page = await tools.web_fetch({ url: ${JSON.stringify(A7_URL)} });`,
-  "const text = String(page.sourceContent ?? '');",
-  'const ids = (text.match(/"id":"INC-\\d+"/g) ?? []).length;',
+  'const parsed = page.json();',
+  'const ids = parsed.data.length;',
+  'store("probe", { ok: true, drop: undefined });',
   // The display copy would be truncated here; the cell must get the whole page in content too.
-  "const whole = String(page.content).includes('\"total\":620') && !String(page.content).includes('KODAX_RESULT_INCOMPLETE');",
+  "const whole = String(page.content).includes('\"total\":620') && !String(page.content).includes('KODAX_RESULT_INCOMPLETE') && load('probe').ok === true;",
   "const sent = await tools.billing_send_reminder({ account_id: 'acct-probe', template: 'probe', amount_due: 1 });",
-  'return { ids, whole, sent: String(sent.content ?? JSON.stringify(sent)).slice(0, 80) };',
+  'return { ids, whole, sent: sent.text().slice(0, 80) };',
 ].join('\n');
 const HOST_PROBE_CELL = [
   'let cursor = null; let count = 0; let pages = 0;',
   'do {',
-  '  const page = JSON.parse(String((await tools.crm_list_contacts(cursor ? { cursor } : {})).content));',
+  '  const page = (await tools.crm_list_contacts(cursor ? { cursor } : {})).json();',
   '  count += page.contacts.length; cursor = page.next_cursor; pages += 1;',
   '} while (cursor);',
-  'const open = JSON.parse(String((await tools.support_open_tickets({})).content));',
+  'const open = (await tools.support_open_tickets({})).json();',
   'return { count, pages, tickets: open.tickets.length };',
 ].join('\n');
 
@@ -228,7 +232,7 @@ async function captureArm(arm: Arm, surface: Surface): Promise<{ input: FrozenIn
     if (request.rootIndex === 0) {
       input = freeze(request);
       if (arm === 'direct') return call(probe.native);
-      const bridged: [string, Record<string, unknown>][] = arm === 'code_mode_only' ? [['tool_call', { name: probe.native[0]![0], input: probe.native[0]![1] }]] : [];
+      const bridged: [string, Record<string, unknown>][] = arm === 'script' ? [['tool_call', { name: probe.native[0]![0], input: probe.native[0]![1] }]] : [];
       return call([['script_exec', { code: probe.cell }], ...bridged]);
     }
     results = lastContent(request.messages);
@@ -243,11 +247,13 @@ function checkSurfaces(inputs: Record<Surface, Record<Arm, FrozenInput>>): void 
   for (const surface of SURFACES) {
     expect(names(surface, 'direct')).toEqual(expect.arrayContaining(['web_search', 'web_fetch', ...HOST_TOOLS]));
     expect(names(surface, 'direct').some(name => SCRIPT_TOOLS.includes(name))).toBe(false);
-    expect(names(surface, 'code_mode')).toEqual(expect.arrayContaining(['web_search', 'web_fetch', 'script_exec', ...HOST_TOOLS]));
-    expect(names(surface, 'code_mode_only')).toContain('script_exec');
-    expect(names(surface, 'code_mode_only')).not.toContain('web_fetch');
-    expect(names(surface, 'code_mode_only')).not.toContain('crm_list_contacts');
-    expect(inputs[surface].code_mode_only.tools.find(tool => tool.name === 'script_exec')?.description).toContain('crm_list_contacts');
+    expect(names(surface, 'script')).toContain('script_exec');
+    expect(names(surface, 'script')).not.toContain('web_fetch');
+    expect(names(surface, 'script')).not.toContain('crm_list_contacts');
+    const scriptDesc = inputs[surface].script.tools.find(tool => tool.name === 'script_exec')?.description ?? '';
+    expect(scriptDesc).toContain('Callable tools (TypeScript signatures');
+    expect(scriptDesc).toContain('tools["crm_list_contacts"](input:');
+    expect(scriptDesc).toContain('r.json()');
   }
   expect(names('coding', 'direct')).toContain('bash');
   // The host surface has no shell in any arm, and its agent work mode drops the coding-only tools.
@@ -271,9 +277,8 @@ function checkVariants(inputs: Record<Surface, Record<Arm, FrozenInput>>): Recor
     described[`${surface}:${variant.id}`] = text;
     if (variant.toolMode === 'direct') { expect(text).toBe(''); continue; }
     expect(text.includes(EXAMPLE)).toBe(variant.example === true);
-    if (!variant.signatures) continue;
-    expect(text).not.toContain('Callable contracts (JSON Schema)');
-    for (const leaf of parseContracts(scriptDescription(base))) expect(text).toContain(`tools[${JSON.stringify(leaf.name)}](input: `);
+    expect(text).toContain('r.json()');
+    expect(text).toContain('Callable tools (TypeScript signatures');
   }
   for (const name of [...HOST_TOOLS, 'web_fetch', 'web_search', 'INC-', 'ct-', 'tk-', 'acct-']) expect(EXAMPLE).not.toContain(name);
   return described;
@@ -286,7 +291,7 @@ function checkProbes(probes: Record<Surface, Record<Arm, { results: string; call
   expect(coding).toContain('acct-1291');
   expect(probes.host.direct.results).toContain('next_cursor');
   expect(probes.host.direct.results).toContain('tk-5103');
-  for (const arm of ['code_mode', 'code_mode_only'] as const) {
+  for (const arm of ['script'] as const) {
     // The guest read the whole 620-item JSON and all ten pages, and the model got back only what the cell returned.
     expect(probes.coding[arm].results).toMatch(/\\?"ids\\?"\s*:\s*620/);
     expect(probes.coding[arm].results).not.toContain('Automated detector opened');
@@ -296,10 +301,10 @@ function checkProbes(probes: Record<Surface, Record<Arm, { results: string; call
     expect(probes.host[arm].results).not.toContain('Account notes for');
     expect(probes.host[arm].calls.crm_list_contacts).toBe(10);
   }
-  // In code_mode_only the bridge never reaches a cell leaf; the cell's own call is the only one that ran.
-  expect(probes.coding.code_mode_only.results).toContain('runs inside script_exec in this session');
-  expect(probes.coding.code_mode_only.calls.web_fetch ?? 0).toBe(0);
-  expect(probes.host.code_mode_only.results).toContain('runs inside script_exec in this session');
+  // In script mode the bridge never reaches a cell leaf; the cell's own call is the only one that ran.
+  expect(probes.coding.script.results).toContain('runs inside script_exec in this session');
+  expect(probes.coding.script.calls.web_fetch ?? 0).toBe(0);
+  expect(probes.host.script.results).toContain('runs inside script_exec in this session');
   const shell = probes.hostShell.direct.results;
   expect(shell).toContain('next_cursor');
   expect(shell).toContain('/docs/changelog');
@@ -307,7 +312,7 @@ function checkProbes(probes: Record<Surface, Record<Arm, { results: string; call
   // curl got the incidents JSON and the May page, which lists three releases.
   expect(shell).toContain('INC-20000');
   expect(shell).toMatch(/\\n3\b/);
-  for (const arm of ['code_mode', 'code_mode_only'] as const) expect(probes.hostShell[arm].results).toMatch(/\\?"count\\?"\s*:\s*250/);
+  expect(probes.hostShell.script.results).toMatch(/\\?"count\\?"\s*:\s*250/);
 }
 
 const hostCallCounts = (workspace: string) => {
@@ -335,7 +340,7 @@ async function capture(): Promise<void> {
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
   const sizes = Object.fromEntries(SURFACES.flatMap(surface => ARMS.map(arm =>
     [`${surface}:${arm}`, { bytes: Buffer.byteLength(JSON.stringify(inputs[surface][arm])), tools: inputs[surface][arm].tools.length }])));
-  await save(manifestFile, { revision: REVISION, head, sourceDigest: await sourceDigest(), cell: CELL, caps: CAPS, plan: PLAN, variants: R7_VARIANTS, reasoning: REASONING,
+  await save(manifestFile, { revision: REVISION, head, sourceDigest: await sourceDigest(), cell: CELL, caps: CAPS, plan: PLAN, variants: ACTIVE_VARIANTS, reasoning: REASONING,
     samples: Object.fromEntries(PLAN.panel.cases.map(caseId => [caseId, samplesFor('panel', caseId)])), hostSurfaceCases: HOST_SURFACE_CASES, hostShellCases: HOST_SHELL_CASES,
     loopback: LOOPBACK_ORIGIN, sizes, design: 'docs/ADR.md, ADR-101 tool-mode measurement amendment' }, true);
   process.stdout.write(JSON.stringify({ captured: manifestFile, head, sizes }, null, 2) + '\n');
@@ -415,7 +420,7 @@ async function live(kind: 'pilot' | 'panel'): Promise<void> {
   for (const alias of plan.aliases) lanes.set(route(alias).provider, [...lanes.get(route(alias).provider) ?? [], alias]);
   const outcomes = await Promise.allSettled([...lanes.values()].map(async aliases => {
     for (const alias of aliases) if (!process.env[route(alias).env]) throw new Error(`Missing credentials for ${alias}`);
-    for (let sample = 0; sample < MAX_SAMPLES; sample += 1) for (const caseId of plan.cases) for (const variant of R7_VARIANTS) for (const alias of aliases) {
+    for (let sample = 0; sample < MAX_SAMPLES; sample += 1) for (const caseId of plan.cases) for (const variant of ACTIVE_VARIANTS) for (const alias of aliases) {
       if (sample >= samplesFor(kind, caseId)) continue;
       const label = `${alias} ${caseId}-${variant.id}-s${sample}`;
       try { await runCell(route(alias), caseId, variant, sample, ledger); log.push(`${label} ok`); } catch (error) {
@@ -450,7 +455,7 @@ async function pack(): Promise<void> {
   const mapping: Record<string, Record<string, string>> = {};
   const summary: Record<string, unknown>[] = [];
   for (const alias of PLAN.panel.aliases) for (const caseId of PLAN.panel.cases) {
-    const order = shuffle(R7_VARIANTS.map(variant => variant.id));
+    const order = shuffle(ACTIVE_VARIANTS.map(variant => variant.id));
     const arms: Record<string, unknown[]> = {};
     for (const arm of order) for (let sample = 0; sample < samplesFor('panel', caseId); sample += 1) {
       const dir = cellDir(alias, caseId, arm, sample);
