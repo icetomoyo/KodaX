@@ -1,10 +1,13 @@
 # KodaX SDK — Product Client and Host Integration
 
 This page describes the current FEATURE_298/299/301/303/304/305/306 development tree, checked against
-package version `0.7.97-rc.10`. The version alone does not claim that all current
+package version `0.7.97-rc.11`. The version alone does not claim that all current
 working-tree changes are already published to npm. Check the installed
 package exports and the connected Host's capabilities when migrating.
-The rc.10 Full Access scope (it asks only before deleting an important
+The rc.11 Windows native helper change (the Host runs its helpers in place
+from the install folder and a failure names its cause with a non-retryable
+code; Issues 476-479, ADR-104), the
+rc.10 Full Access scope (it asks only before deleting an important
 folder and writes `extensions/` and `integrations/` directly; ADR-092
 narrowed, ADR-091 amended), the `MiniMax-M4` route on `minimax-coding`, the
 prompt without a delegation ban for an app that excludes `spawn_agent`

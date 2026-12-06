@@ -8727,7 +8727,7 @@ by hand, because the tool that could fix it would not start.
 
 ## ADR-104: Host-Side Windows Helpers Run In Place; Only Sandbox Identities Get Protected Copies
 
-**Status**: Accepted (2026-12-06). Issues 476-479. Narrows the native
+**Status**: Accepted (2026-12-06). Shipped in v0.7.97-rc.11. Issues 476-479. Narrows the native
 artifact store V3 rule that every Windows helper runs from a protected
 `%LOCALAPPDATA%` copy.
 

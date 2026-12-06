@@ -6,6 +6,29 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.97-rc.11] - 2026-12-07
+
+Release candidate 11 of the v0.7.97 line: Windows Host startup no longer
+depends on `%LOCALAPPDATA%`, and a native helper failure names its cause
+(Issues 476-479, ADR-104). The Host runs its Windows native helpers in
+place from the install folder and writes nothing to `%LOCALAPPDATA%` at
+startup; only the copy a sandbox account runs stays in
+`%LOCALAPPDATA%\KodaXNativeArtifactsV3`, and old `host-only` folders there
+are no longer used. A native helper failure carries one of four
+non-retryable codes instead of a generic "unavailable" message that lists
+every folder searched: `native_artifact_missing`,
+`native_artifact_removed_after_provision`,
+`native_artifact_provision_access_denied` or
+`native_artifact_cache_path_unsupported`. Host startup reports the code as
+the `daemon_startup_failed` reason and sandbox setup as its `code`. A
+Windows profile moved to another disk with a junction works.
+`kodax-windows-sandbox.exe` carries KodaX version information and an
+`asInvoker` manifest, and `npm run build:native` fails without them. Every
+v0.7.96 stable and v0.7.97-alpha.1 through rc.10 client contract is
+retained; the `daemon_startup_failed` reason and the sandbox setup `code`
+can now carry the four codes. npm publication remains a manual maintainer
+action.
+
 ### Changed
 
 - On Windows the Host runs its native helpers in place from the install
@@ -27,6 +50,13 @@ All notable changes to this project will be documented in this file.
   `daemon_startup_failed` reason, and sandbox setup as its `code`.
 - A Windows profile moved to another disk with a junction no longer fails
   native helper provisioning as an unsupported path (Issue 479).
+
+### Documentation
+
+- `kodax_manual` tells a Windows user to exit a running KodaX before an
+  update, because the running Host keeps its native helper open, and notes
+  that a profile moved with a junction works and how to recognize the
+  genuine `kodax-windows-sandbox.exe`.
 
 ## [0.7.97-rc.10] - 2026-12-04
 

@@ -3,9 +3,12 @@
 Documentation for KodaX users, product-client integrators and trusted Host developers.
 
 This development tree implements the unified Product Client contract under
-FEATURE_298/299/301/303/304/305/306. The package version is `0.7.97-rc.10`;
-`v0.7.96` remains the last stable release. `v0.7.97-rc.10` narrows the
-Full Access ask to the deletion of an important folder (ADR-092), writes
+FEATURE_298/299/301/303/304/305/306. The package version is `0.7.97-rc.11`;
+`v0.7.96` remains the last stable release. `v0.7.97-rc.11` runs the Windows
+native helpers in place from the install folder, so Host startup writes
+nothing to `%LOCALAPPDATA%`, and a native helper failure names its cause
+with a non-retryable code (Issues 476-479, ADR-104). `v0.7.97-rc.10` narrows
+the Full Access ask to the deletion of an important folder (ADR-092), writes
 `extensions/` and `integrations/` directly under Full Access (ADR-091), adds
 `MiniMax-M4` to `minimax-coding`, stops telling an app that excludes
 `spawn_agent` that delegation is unavailable (Issue 458), runs an approved

@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-06_
+_Last Updated: 2026-12-07_
 
 ---
 
@@ -53,7 +53,7 @@ No production accounting change is claimed here. See the
 - Status: Resolved
 - Introduced: native artifact store V3 (no-reparse cache walk)
 - Created / Resolved: 2026-12-06 / 2026-12-06
-- Fixed: unreleased (after `v0.7.97-rc.10`)
+- Fixed: `v0.7.97-rc.11`
 - Reported by: Space, from a Windows customer
 
 ### Original Problem
@@ -85,7 +85,7 @@ folder behind a short name or a junction".
 - Status: Resolved
 - Introduced: `kodax-windows-sandbox.exe` (first release)
 - Created / Resolved: 2026-12-06 / 2026-12-06
-- Fixed: unreleased (after `v0.7.97-rc.10`)
+- Fixed: `v0.7.97-rc.11`
 - Reported by: Space, from a Windows customer
 
 ### Original Problem
@@ -118,7 +118,7 @@ fields in Properties > Details.
 - Status: Resolved
 - Introduced: native artifact store V3
 - Created / Resolved: 2026-12-06 / 2026-12-06
-- Fixed: unreleased (after `v0.7.97-rc.10`)
+- Fixed: `v0.7.97-rc.11`
 - Reported by: Space, from a Windows customer
 
 ### Original Problem
@@ -168,7 +168,7 @@ Tests:
 - Status: Resolved
 - Introduced: native artifact store V3 (`host-only` tier)
 - Created / Resolved: 2026-12-06 / 2026-12-06
-- Fixed: unreleased (after `v0.7.97-rc.10`)
+- Fixed: `v0.7.97-rc.11`
 - Reported by: Space, from a Windows customer
 
 ### Original Problem
@@ -5864,10 +5864,10 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
-| 479 | Medium | Resolved | A Windows profile moved with a junction fails native helper provisioning as an unsupported path | native artifact store V3 | unreleased | 2026-12-06 | 2026-12-06 |
-| 478 | Medium | Resolved | The Windows sandbox helper has no version information or application manifest | `kodax-windows-sandbox.exe` | unreleased | 2026-12-06 | 2026-12-06 |
-| 477 | High | Resolved | A Windows native helper failure is a retryable "unavailable" message that lists every folder searched | native artifact store V3 | unreleased | 2026-12-06 | 2026-12-06 |
-| 476 | High | Resolved | Windows Host startup fails when it cannot copy its own helpers into %LOCALAPPDATA% | native artifact store V3 (`host-only` tier) | unreleased | 2026-12-06 | 2026-12-06 |
+| 479 | Medium | Resolved | A Windows profile moved with a junction fails native helper provisioning as an unsupported path | native artifact store V3 | `v0.7.97-rc.11` | 2026-12-06 | 2026-12-06 |
+| 478 | Medium | Resolved | The Windows sandbox helper has no version information or application manifest | `kodax-windows-sandbox.exe` | `v0.7.97-rc.11` | 2026-12-06 | 2026-12-06 |
+| 477 | High | Resolved | A Windows native helper failure is a retryable "unavailable" message that lists every folder searched | native artifact store V3 | `v0.7.97-rc.11` | 2026-12-06 | 2026-12-06 |
+| 476 | High | Resolved | Windows Host startup fails when it cannot copy its own helpers into %LOCALAPPDATA% | native artifact store V3 (`host-only` tier) | `v0.7.97-rc.11` | 2026-12-06 | 2026-12-06 |
 | 469 | Medium | Resolved | The Auto reviewer model in config.json never reaches the Host | `5f48c380d` (REPL reads Session settings from the Host) | `v0.7.97-rc.10` | 2026-12-03 | 2026-12-03 |
 | 463 | Medium | Resolved | Undo of an approved change outside the workspace is refused | `e957d1c2c` (approved outside writes) | `v0.7.97-rc.10` | 2026-12-03 | 2026-12-03 |
 | 458 | High | Resolved | An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools | `9055a4c17` (Worker guidance trimmed by capability) | `v0.7.97-rc.10` | 2026-12-02 | 2026-12-02 |
@@ -21679,7 +21679,8 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 - The Windows Host runs its native helpers in place and never copies them at
   startup (ADR-104); helper failures carry non-retryable codes; the helper
   carries VERSIONINFO and an asInvoker manifest that the build checks; a
-  junction-moved profile no longer fails provisioning.
+  junction-moved profile no longer fails provisioning. Ships in
+  `v0.7.97-rc.11`.
 
 ### 2026-12-02: Issue 458
 
