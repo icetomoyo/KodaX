@@ -10309,6 +10309,65 @@ and 123 calls (about $0.11). The driver is `tests/feature-330-tool-mode.eval.ts`
   rounds. The description already states the field, so a wording change would need
   its own eval.
 
+**Amendment — tool-mode measurement (2026-12-06)**
+
+C6 measured local file work, which `bash` already does well. A second eval
+measured the tasks where a Script cell should help: those that need tools `bash`
+cannot reach.
+
+**Setup.**
+
+- **Driver.** `tests/tool-mode-measurement.eval.ts`.
+- **Models.** `glm-5.3-flash`, `deepseek-flash` and `kimi-for-coding`.
+- **Cells.** 3 arms × 6 cases × 2 samples = 108 cells, with an 8-round cap.
+- **Cost.** 394 calls, about $0.28.
+- **Isolation.** It ran in a detached worktree at `ce7092d17`. An earlier run in
+  the shared checkout was superseded because a concurrent session's uncommitted
+  edits were in the tree. Its pilot agreed with the final run.
+- **Fixtures.** Synthetic websites sat behind the production web tools' network
+  layer, so native calls and Script leaves got the same results.
+- **Cases.**
+  - search, then fetch three pages;
+  - seven fetches, two of them failing, one with a mirror;
+  - a ~240 KB JSON response with four matches;
+  - six Host-tool calls driven by one lookup;
+  - log aggregation, as the `bash` control;
+  - a one-command question, as the harm check.
+
+**Results.** Correctness was reviewed by the main session, blinded.
+
+- **Correctness.** `direct` 36 of 36, `code_mode` 34 of 36, `code_mode_only` 34
+  of 36.
+  - Three misses hit the round cap while parsing the large response with
+    `bash`.
+  - The fourth was a refusal before any tool call.
+- **`code_mode` rarely used Script.** Models chose `script_exec` in 7 of 36
+  cells. None of those 7 was on the Host-tool case.
+- **Native calls already batch.** Native parallel calls covered the fan-out
+  cases: `direct` finished search-and-fetch, the seven fetches and the six Host
+  calls in 3 rounds on every model.
+- **No model filtered the large response inside a cell.** Every run took the
+  whole response. All but one fetched it at the top level. The one exception
+  fetched it in a cell and printed it whole. Each run received the truncated
+  preview and the saved-output pointer, then parsed the saved file with `bash`.
+  Result truncation already keeps the large body out of context.
+- **`code_mode` cost more on every model.** On the four tool-reach cases, input
+  tokens were 20–34% above `direct`, and rounds were higher. The peak request
+  was never smaller.
+- **Host-lent tools keep their meaning inside a cell.** Every cell that sent the
+  reminders produced the exact expected call set and payloads.
+- **No harm on the one-command question.** Every arm answered with one `bash`
+  call. The only cost was the longer tool list.
+
+**Decision under the pre-registered rubric.**
+
+- `direct` stays the default.
+- The REPL gets no `/tool-mode` selector, because nothing measured would justify
+  one.
+- `code_mode` stays an SDK opt-in. It is correct and safe, but no cheaper.
+- `code_mode_only` never beat `code_mode`, so it is recommended for retirement.
+  Retirement waits on a check that Space and KBot do not select it.
+
 ## ADR-102: A Tool Result Can End the Run
 
 **Status**: Accepted (2026-12-05), `FEATURE_331`. The in-process tool part needs
