@@ -56,7 +56,7 @@ class MockOutput extends EventEmitter {
   isTTY = true;
   columns = 120;
   rows = 40;
-  write = vi.fn(() => true);
+  write = vi.fn((..._args: unknown[]) => true);
 }
 
 describe("createTerminalInputController", () => {

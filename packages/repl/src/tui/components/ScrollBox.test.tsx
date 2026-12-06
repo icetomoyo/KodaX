@@ -397,7 +397,7 @@ describe("ScrollBox", () => {
   // FEATURE_333 V02 — a wheel tick that cannot move the view must not detach it:
   // detaching hides the streaming reply and the "Worked for…" summary until End.
   describe("FEATURE_333 wheel detach conditions", () => {
-    function renderFitting(onStickyChange) {
+    function renderFitting(onStickyChange: (sticky: boolean) => void) {
       const ref = React.createRef<ScrollBoxHandle>();
       const utils = render(
         <ScrollBox

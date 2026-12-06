@@ -118,7 +118,7 @@ describe("HintLine", () => {
         {open ? (
           <Layer layer={{
             scope: "list",
-            surface: "transcript",
+            surface: "transcript-mode",
             modal: true,
             hints: [{ key: "Enter", label: "collapse" }, { key: "Ctrl+E", label: "collapse" }, { key: "Esc", label: "back" }],
           }} />
