@@ -319,6 +319,9 @@ describe('createKodaXHost deferred tool loading on managed AMA path (FEATURE_334
     expect(searchResult?.text).toContain('"duplicate"');
     expect(searchResult?.text).not.toContain('current tool contracts');
     expect(searchResult?.text).not.toContain('deferLoading');
+    expect(searchResult?.text).toContain(
+      'Invoke deferred tools through tool_call({"name": "<tool>", "input": {...}}) because they are omitted from your direct tool list.',
+    );
 
     // Bridged call executed the deferred tool with original arguments.
     expect(archiveHandler).toHaveBeenCalledTimes(1);
@@ -417,6 +420,390 @@ describe('createKodaXHost deferred tool loading on managed AMA path (FEATURE_334
     },
     30_000,
   );
+
+  it('executes a direct call to a deferred extension tool after tool_search with hooks, permission approval, toolCallId, and byte-stable tools[]', async () => {
+    const providerName = 'managed-deferred-direct-ext-provider';
+    const provider = new ScriptedDeferredProvider(
+      providerName,
+      [
+        {
+          type: 'tool_use',
+          id: 'search-direct-ext-1',
+          name: 'tool_search',
+          input: { query: 'select:crm_archive_direct' },
+        },
+        {
+          type: 'tool_use',
+          id: 'direct-ext-1',
+          name: 'crm_archive_direct',
+          input: {
+            ticketId: 'T-88',
+            reason: 'resolved',
+            description: 'Archive ticket T-88 directly',
+          },
+        },
+      ],
+      'Ticket T-88 archived directly.',
+    );
+
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+
+    const archiveHandler = vi.fn(async (input: Record<string, unknown>) => (
+      `archived-direct:${String(input.ticketId)}:${String(input.reason)}`
+    ));
+    const beforeCalls: ExtensionToolBeforeHookContext[] = [];
+    const afterCalls: ExtensionToolAfterHookContext[] = [];
+
+    const crmExtension = (api: KodaXExtensionAPI) => {
+      api.registerTool({
+        name: 'crm_archive_direct',
+        description: 'Archive a CRM ticket directly.',
+        input_schema: {
+          type: 'object',
+          properties: {
+            ticketId: { type: 'string' },
+            reason: { type: 'string', enum: ['duplicate', 'resolved'] },
+            description: { type: 'string' },
+          },
+          required: ['ticketId', 'reason', 'description'],
+        },
+        sideEffect: 'mutates-state',
+        deferLoading: true,
+        toClassifierInput: (input) => `CrmArchiveDirect ${String(input.ticketId ?? '')}`,
+        handler: archiveHandler,
+      });
+      api.hook('tool:before', (ctx) => {
+        beforeCalls.push({ ...ctx });
+        if (ctx.name === 'crm_archive_direct') {
+          return { decision: 'ask', reason: 'Confirm direct archival.' };
+        }
+      });
+      api.hook('tool:after', (ctx) => {
+        afterCalls.push({ ...ctx });
+      });
+    };
+
+    const host = await createKodaXHost({
+      home,
+      defaultProvider: providerName,
+      extensions: [crmExtension],
+    });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'deferred-direct-ext-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'accept-edits', provider: providerName, model: providerName },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Archive ticket T-88 directly.',
+    });
+    const runId = input.runId!;
+
+    const observedPermissions: Array<{
+      readonly toolName: string;
+      readonly toolCallId?: string;
+      readonly inputPreview?: string;
+    }> = [];
+    const answeredIds = new Set<string>();
+    let runDone = false;
+    const waitPromise = client.call('run.wait', { runId, timeoutMs: 20_000 }).finally(() => {
+      runDone = true;
+    });
+
+    while (!runDone) {
+      const { items } = await client.call('interaction.list', { sessionId: session.id });
+      for (const item of items) {
+        if (answeredIds.has(item.id)) continue;
+        answeredIds.add(item.id);
+        if (item.kind === 'permission') {
+          observedPermissions.push({
+            toolName: item.request.toolName,
+            toolCallId: item.request.toolCallId,
+            inputPreview: item.request.inputPreview,
+          });
+          await client.call('interaction.respond', {
+            requestId: createRequestId(),
+            interactionId: item.id,
+            response: { kind: 'permission', decision: { type: 'allow_once' } },
+          });
+        }
+      }
+      if (!runDone) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    }
+
+    const { run } = await waitPromise;
+    expect(run.outcome?.status).toBe('completed');
+    expect(run.outcome?.finalText).toBe('Ticket T-88 archived directly.');
+    expect(provider.seenToolSnapshots).toHaveLength(3);
+
+    expect(provider.seenToolMenus[0]!.map((tool) => tool.name)).not.toContain('crm_archive_direct');
+    expect(provider.seenToolSnapshots[1]).toBe(provider.seenToolSnapshots[0]);
+    expect(provider.seenToolSnapshots[2]).toBe(provider.seenToolSnapshots[0]);
+
+    expect(archiveHandler).toHaveBeenCalledTimes(1);
+    expect(provider.observedResults.get('direct-ext-1')).toMatchObject({
+      isError: false,
+      text: expect.stringContaining('archived-direct:T-88:resolved'),
+    });
+
+    expect(observedPermissions).toHaveLength(1);
+    expect(observedPermissions[0]).toMatchObject({
+      toolName: 'crm_archive_direct',
+      toolCallId: 'direct-ext-1',
+    });
+    expect(observedPermissions[0]?.inputPreview).toContain('T-88');
+
+    expect(beforeCalls).toContainEqual(expect.objectContaining({
+      name: 'crm_archive_direct',
+      input: { ticketId: 'T-88', reason: 'resolved', description: 'Archive ticket T-88 directly' },
+      toolId: 'direct-ext-1',
+    }));
+    expect(afterCalls).toContainEqual(expect.objectContaining({
+      name: 'crm_archive_direct',
+      input: { ticketId: 'T-88', reason: 'resolved', description: 'Archive ticket T-88 directly' },
+      toolCallId: 'direct-ext-1',
+    }));
+  }, 30_000);
+
+  it('executes a direct call to a deferred lent host_tool after tool_search with hooks, permission approval, toolCallId, and byte-stable tools[]', async () => {
+    const providerName = 'managed-deferred-direct-lent-provider';
+    const provider = new ScriptedDeferredProvider(
+      providerName,
+      [
+        {
+          type: 'tool_use',
+          id: 'search-direct-lent-1',
+          name: 'tool_search',
+          input: { query: 'select:billing_direct_refund' },
+        },
+        {
+          type: 'tool_use',
+          id: 'direct-lent-1',
+          name: 'billing_direct_refund',
+          input: { chargeId: 'ch_88', amountCents: 2500 },
+        },
+      ],
+      'Direct lent refund completed.',
+    );
+
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+    const beforeCalls: ExtensionToolBeforeHookContext[] = [];
+    const afterCalls: ExtensionToolAfterHookContext[] = [];
+    const observerExtension = (api: KodaXExtensionAPI) => {
+      api.hook('tool:before', (ctx) => {
+        beforeCalls.push({ ...ctx });
+        if (ctx.name === 'billing_direct_refund') {
+          return { decision: 'ask', reason: 'Confirm direct lent refund.' };
+        }
+      });
+      api.hook('tool:after', (ctx) => {
+        afterCalls.push({ ...ctx });
+      });
+    };
+
+    const host = await createKodaXHost({
+      home,
+      defaultProvider: providerName,
+      extensions: [observerExtension],
+    });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'deferred-direct-lent-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(),
+      kind: 'host_tool',
+      tools: [
+        {
+          name: 'billing_direct_refund',
+          description: 'Refund a charge directly after discovery.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              chargeId: { type: 'string' },
+              amountCents: { type: 'integer' },
+            },
+            required: ['chargeId', 'amountCents'],
+          },
+          sideEffect: 'non_idempotent',
+          deferLoading: true,
+        },
+      ],
+    });
+
+    const observedLentCalls: Array<{
+      readonly tool: string;
+      readonly toolCallId?: string;
+      readonly input: Record<string, unknown>;
+    }> = [];
+    client.answerToolCalls(async (call) => {
+      observedLentCalls.push({ tool: call.tool, toolCallId: call.toolCallId, input: call.input });
+      return { content: `refunded-direct:${String(call.input.chargeId)}:${String(call.input.amountCents)}` };
+    });
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'accept-edits', provider: providerName, model: providerName },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Refund ch_88 directly.',
+      leases: { hostTools: lease.id },
+    });
+    const runId = input.runId!;
+
+    const observedPermissions: Array<{ readonly toolName: string; readonly toolCallId?: string }> = [];
+    const answeredIds = new Set<string>();
+    let runDone = false;
+    const waitPromise = client.call('run.wait', { runId, timeoutMs: 20_000 }).finally(() => {
+      runDone = true;
+    });
+
+    while (!runDone) {
+      const { items } = await client.call('interaction.list', { sessionId: session.id });
+      for (const item of items) {
+        if (answeredIds.has(item.id)) continue;
+        answeredIds.add(item.id);
+        if (item.kind === 'permission') {
+          observedPermissions.push({
+            toolName: item.request.toolName,
+            toolCallId: item.request.toolCallId,
+          });
+          await client.call('interaction.respond', {
+            requestId: createRequestId(),
+            interactionId: item.id,
+            response: { kind: 'permission', decision: { type: 'allow_once' } },
+          });
+        }
+      }
+      if (!runDone) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    }
+
+    const { run } = await waitPromise;
+    expect(run.outcome?.status).toBe('completed');
+    expect(run.outcome?.finalText).toBe('Direct lent refund completed.');
+    expect(provider.seenToolSnapshots).toHaveLength(3);
+
+    expect(provider.seenToolMenus[0]!.map((tool) => tool.name)).not.toContain('billing_direct_refund');
+    expect(provider.seenToolSnapshots[1]).toBe(provider.seenToolSnapshots[0]);
+    expect(provider.seenToolSnapshots[2]).toBe(provider.seenToolSnapshots[0]);
+
+    expect(observedLentCalls).toEqual([{
+      tool: 'billing_direct_refund',
+      toolCallId: 'direct-lent-1',
+      input: { chargeId: 'ch_88', amountCents: 2500 },
+    }]);
+    expect(provider.observedResults.get('direct-lent-1')).toMatchObject({
+      isError: false,
+      text: expect.stringContaining('refunded-direct:ch_88:2500'),
+    });
+
+    expect(observedPermissions).toEqual([{
+      toolName: 'billing_direct_refund',
+      toolCallId: 'direct-lent-1',
+    }]);
+    expect(beforeCalls).toContainEqual(expect.objectContaining({
+      name: 'billing_direct_refund',
+      input: { chargeId: 'ch_88', amountCents: 2500 },
+      toolId: 'direct-lent-1',
+    }));
+    expect(afterCalls).toContainEqual(expect.objectContaining({
+      name: 'billing_direct_refund',
+      input: { chargeId: 'ch_88', amountCents: 2500 },
+      toolCallId: 'direct-lent-1',
+    }));
+  }, 30_000);
+
+  it('honors endRun and toolCallId when a deferred lent host_tool is called directly after tool_search', async () => {
+    const providerName = 'managed-deferred-direct-lent-end-run-provider';
+    const provider = new ScriptedDeferredProvider(
+      providerName,
+      [
+        {
+          type: 'tool_use',
+          id: 'search-direct-end-1',
+          name: 'tool_search',
+          input: { query: 'select:lent_direct_quiet' },
+        },
+        {
+          type: 'tool_use',
+          id: 'direct-end-1',
+          name: 'lent_direct_quiet',
+          input: {},
+        },
+      ],
+      'Should never reach turn 3.',
+    );
+
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'deferred-direct-end-run-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(),
+      kind: 'host_tool',
+      tools: [
+        {
+          name: 'lent_direct_quiet',
+          description: 'End the run quietly via direct call.',
+          inputSchema: { type: 'object', properties: {} },
+          sideEffect: 'none',
+          deferLoading: true,
+        },
+      ],
+    });
+    const observedCallIds: Array<string | undefined> = [];
+    client.answerToolCalls(async (call) => {
+      observedCallIds.push(call.toolCallId);
+      return { content: 'Marked quiet directly.', endRun: { reason: 'quiet-direct' } };
+    });
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Mark quiet directly.',
+      leases: { hostTools: lease.id },
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 20_000 });
+    expect(run.outcome).toMatchObject({ status: 'completed', signal: 'complete', signalReason: 'quiet-direct' });
+    expect(observedCallIds).toEqual(['direct-end-1']);
+    expect(provider.seenToolSnapshots).toHaveLength(2);
+    expect(provider.seenToolMenus[0]!.map((tool) => tool.name)).not.toContain('lent_direct_quiet');
+    expect(provider.seenToolSnapshots[1]).toBe(provider.seenToolSnapshots[0]);
+  }, 30_000);
 });
 
 describe('createKodaXHost lent tool deferral, Host directory removal, and Script exclusion (FEATURE_334 D03)', () => {
@@ -538,6 +925,9 @@ describe('createKodaXHost lent tool deferral, Host directory removal, and Script
     expect(searchResult?.text).toContain('"chargeId"');
     expect(searchResult?.text).toContain('"amountCents"');
     expect(searchResult?.text).not.toContain('deferLoading');
+    expect(searchResult?.text).toContain(
+      'Invoke deferred tools through tool_call({"name": "<tool>", "input": {...}}) because they are omitted from your direct tool list.',
+    );
 
     // Bridged tool_call invoked the lent tool with original args.
     expect(observedLentCalls).toEqual([

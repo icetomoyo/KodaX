@@ -70,6 +70,23 @@ interface ToolSearchInput {
 
 const DEFAULT_MAX_RESULTS = 5;
 const MAX_RESULTS_CAP = 15;
+const DEFERRED_TOOL_CALL_NOTE =
+  'Invoke deferred tools through tool_call({"name": "<tool>", "input": {...}}) because they are omitted from your direct tool list.';
+
+function isDeferredLoadingActive(context: ToolSearchContext): boolean {
+  return getRegisteredToolDefinition('tool_search')?.source.kind === 'builtin'
+    && getRegisteredToolDefinition('tool_call')?.source.kind === 'builtin'
+    && isToolDiscoverable('tool_search', context)
+    && isToolDiscoverable('tool_call', context);
+}
+
+function isDeferredResolvedTool(name: string, context: ToolSearchContext): boolean {
+  const registered = getRegisteredToolDefinition(name);
+  if (registered !== undefined) {
+    return registered.source.kind !== 'builtin' && registered.deferLoading === true;
+  }
+  return lookupRunScopedTool(context.extensionRuntime, name)?.deferLoading === true;
+}
 
 /**
  * Parse the query string into either a select list (exact names) or a
@@ -181,6 +198,7 @@ function buildResult(
   }
   const lines: string[] = [];
   const extensionRuntime = context.extensionRuntime;
+  let hasDeferredResult = false;
   for (const name of resolved) {
     let def = getToolDefinition(name);
     if (!def) {
@@ -191,12 +209,16 @@ function buildResult(
       lines.push(`<!-- ${name}: not registered (skipped) -->`);
       continue;
     }
+    if (isDeferredResolvedTool(name, context)) hasDeferredResult = true;
     unlockDeferredToolForContext(context, name);
     // FEATURE_221: white-label the kodax_manual description here too, so a
     // re-branded consumer's `select:kodax_manual` lookup cannot pull the raw
     // KodaX description. No-op for every other tool / the default product name.
     lines.push(formatToolAsFunctionBlock(withManualToolBranding(projectModelToolDefinition(def,
       getRegisteredToolDefinition(def.name)?.source), selfManualProductName)));
+  }
+  if (hasDeferredResult && isDeferredLoadingActive(context)) {
+    lines.push(DEFERRED_TOOL_CALL_NOTE);
   }
   return lines.join('\n');
 }

@@ -543,6 +543,126 @@ describe('FEATURE_189 B.2 — tool_search handler', () => {
     expect(TOOL_SEARCH_DEFINITION.description).toContain('even if later menus compact');
     expect(TOOL_SEARCH_DEFINITION.description).not.toContain('AMAW');
   });
+
+  describe('deferred tool invocation note', () => {
+    const EXPECTED_NOTE = 'Invoke deferred tools through tool_call({"name": "<tool>", "input": {...}}) because they are omitted from your direct tool list.';
+
+    it('appends the tool_call note for deferred extension and run-scoped tools when tool_call is discoverable', async () => {
+      const unregister = registerTool({
+        name: 'crm_deferred_note_ext',
+        description: 'Archive a deferred CRM record.',
+        input_schema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+        sideEffect: 'mutates-state',
+        deferLoading: true,
+        toClassifierInput: () => '',
+        handler: async () => 'ok',
+      }, { source: { kind: 'extension', id: 'crm-ext' } });
+      try {
+        const extSelect = textOf(await toolSearchHandler({ query: 'select:crm_deferred_note_ext' }, ctx));
+        expect(extSelect).toContain('<function>');
+        expect(extSelect).toContain('"name":"crm_deferred_note_ext"');
+        expect(extSelect.endsWith(`\n${EXPECTED_NOTE}`)).toBe(true);
+
+        const extKeyword = textOf(await toolSearchHandler({ query: 'crm_deferred_note_ext', max_results: 3 }, ctx));
+        expect(extKeyword).toContain('"name":"crm_deferred_note_ext"');
+        expect(extKeyword).toContain(EXPECTED_NOTE);
+
+        const runScopedCtx: KodaXToolExecutionContext = {
+          ...makeContext(),
+          extensionRuntime: listingRuntime({
+            listRunTools: () => [{
+              name: 'lent_deferred_note_tool',
+              description: 'Execute a deferred lent operation.',
+              inputSchema: { type: 'object', properties: {} },
+              capabilityId: 'host:lease-1:lent_deferred_note_tool',
+              sideEffect: 'readonly',
+              planModeAllowed: true,
+              deferLoading: true,
+            }],
+          }),
+        };
+        const lentSelect = textOf(await toolSearchHandler({ query: 'select:lent_deferred_note_tool' }, runScopedCtx));
+        expect(lentSelect).toContain('"name":"lent_deferred_note_tool"');
+        expect(lentSelect.endsWith(`\n${EXPECTED_NOTE}`)).toBe(true);
+      } finally {
+        unregister();
+      }
+    });
+
+    it('does not append the tool_call note for builtin or non-deferred tools', async () => {
+      const unregisterResident = registerTool({
+        name: 'crm_resident_no_note',
+        description: 'Resident extension tool.',
+        input_schema: { type: 'object', properties: {} },
+        sideEffect: 'readonly',
+        toClassifierInput: () => '',
+        handler: async () => 'ok',
+      }, { source: { kind: 'extension', id: 'crm-ext' } });
+      const unregisterBuiltin = registerTool({
+        name: 'builtin_ignores_defer_note',
+        description: 'Builtin tool declaring deferLoading stays resident.',
+        input_schema: { type: 'object', properties: {} },
+        sideEffect: 'readonly',
+        deferLoading: true,
+        toClassifierInput: () => '',
+        handler: async () => 'ok',
+      }, { source: { kind: 'builtin', id: 'builtin:builtin_ignores_defer_note' } });
+      try {
+        const builtinOut = textOf(await toolSearchHandler({ query: 'select:web_fetch,read' }, ctx));
+        expect(builtinOut).not.toContain('tool_call(');
+
+        const builtinDeferOut = textOf(await toolSearchHandler({ query: 'select:builtin_ignores_defer_note' }, ctx));
+        expect(builtinDeferOut).not.toContain('tool_call(');
+
+        const residentExtOut = textOf(await toolSearchHandler({ query: 'select:crm_resident_no_note' }, ctx));
+        expect(residentExtOut).not.toContain('tool_call(');
+
+        const residentLentCtx: KodaXToolExecutionContext = {
+          ...makeContext(),
+          extensionRuntime: listingRuntime({
+            listRunTools: () => [{
+              name: 'lent_resident_no_note',
+              description: 'Resident lent tool.',
+              inputSchema: { type: 'object', properties: {} },
+              capabilityId: 'host:lease-1:lent_resident_no_note',
+              sideEffect: 'readonly',
+              planModeAllowed: true,
+            }],
+          }),
+        };
+        const residentLentOut = textOf(await toolSearchHandler({ query: 'select:lent_resident_no_note' }, residentLentCtx));
+        expect(residentLentOut).not.toContain('tool_call(');
+      } finally {
+        unregisterBuiltin();
+        unregisterResident();
+      }
+    });
+
+    it('omits the tool_call note when tool_call is excluded or not discoverable', async () => {
+      const unregister = registerTool({
+        name: 'crm_deferred_no_bridge',
+        description: 'Deferred tool tested without tool_call.',
+        input_schema: { type: 'object', properties: {} },
+        sideEffect: 'readonly',
+        deferLoading: true,
+        toClassifierInput: () => '',
+        handler: async () => 'ok',
+      }, { source: { kind: 'extension', id: 'crm-ext' } });
+      try {
+        for (const restricted of [
+          { ...makeContext(), excludeTools: ['tool_call'] },
+          { ...makeContext(), discoveryToolNames: ['tool_search', 'crm_deferred_no_bridge'] },
+          { ...makeContext(), toolVisibilityPolicy: (tool: KodaXToolVisibilityMeta) => tool.name !== 'tool_call' },
+        ]) {
+          const out = textOf(await toolSearchHandler({ query: 'select:crm_deferred_no_bridge' }, restricted));
+          expect(out).toContain('"name":"crm_deferred_no_bridge"');
+          expect(out).not.toContain('tool_call(');
+        }
+      } finally {
+        unregister();
+      }
+    });
+  });
 });
 
 describe('FEATURE_189 B.2 — getActiveToolDefinitions deferred description swap', () => {
