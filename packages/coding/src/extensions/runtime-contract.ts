@@ -110,6 +110,19 @@ export interface CapabilityRuntimeContract {
    * runtimes without a materializable tool source simply omit it.
    */
   listRunTools?(providerId: string): readonly RunScopedToolDefinition[];
+
+  /**
+   * What one call of a run-scoped tool that sets `reviewFacts` will act on,
+   * for the automatic permission review only (FEATURE_332). Resolve
+   * undefined when there is nothing to add; a rejection or a slow answer
+   * leaves the review without facts.
+   */
+  describeRunTool?(
+    providerId: string,
+    capabilityId: string,
+    input: Record<string, unknown>,
+    context: { readonly signal: AbortSignal; readonly toolCallId: string },
+  ): Promise<string | undefined>;
 }
 
 /**
@@ -135,6 +148,8 @@ export interface RunScopedToolDefinition {
   readonly planModeAllowed: boolean;
   /** `false` keeps the tool out of Script cells while it stays directly callable. Absent means callable. */
   readonly scriptCallable?: boolean;
+  /** The runtime can describe each call's target through `describeRunTool`. */
+  readonly reviewFacts?: boolean;
 }
 
 /**

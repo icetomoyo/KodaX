@@ -34,6 +34,7 @@ import {
   type AutoModeGuardrailConfig,
   type AutoModeSharedState,
   type AutoModeToolGuardrail,
+  type LocalToolDefinition,
   type SignalCollector,
 } from '@kodax-ai/coding';
 import type { KodaXBaseProvider } from '@kodax-ai/llm';
@@ -81,6 +82,14 @@ export interface AutoModeBootstrapDeps {
    * REPL integration, while its shell/path utilities are coding-owned.
    */
   readonly extraCollectors?: readonly SignalCollector[];
+
+  /**
+   * Review metadata for a tool lent to the current run (a run-scoped tool),
+   * consulted after the tool registry. The Runtime passes its run's tools.
+   */
+  readonly lookupRunTool?: (
+    toolName: string,
+  ) => Pick<LocalToolDefinition, 'sideEffect' | 'describeForReview'> | undefined;
 }
 
 /**
@@ -114,17 +123,16 @@ export async function bootstrapAutoMode(
 
   const getGuardrail = (): AutoModeToolGuardrail => {
     if (guardrail) return guardrail;
+    const registered = (toolName: string) => (
+      getRegisteredToolDefinition(toolName)
+      ?? getBuiltinRegisteredToolDefinition(toolName)
+    );
+    // A run tool has no projection; the reviewer uses its safe fallback.
+    const reviewable = (toolName: string) => registered(toolName) ?? deps.lookupRunTool?.(toolName);
     const reviewer = createAutoModeToolGuardrail({
-      getToolProjection: (toolName) => {
-        const def =
-          getRegisteredToolDefinition(toolName)
-          ?? getBuiltinRegisteredToolDefinition(toolName);
-        return def?.toClassifierInput;
-      },
-      getToolSideEffect: (toolName) => (
-        getRegisteredToolDefinition(toolName)
-        ?? getBuiltinRegisteredToolDefinition(toolName)
-      )?.sideEffect,
+      getToolProjection: (toolName) => registered(toolName)?.toClassifierInput,
+      getToolSideEffect: (toolName) => reviewable(toolName)?.sideEffect,
+      getToolReviewDescriber: (toolName) => reviewable(toolName)?.describeForReview,
       resolveProvider: (name): KodaXBaseProvider | undefined => {
         try {
           return resolveCodingProvider(name);

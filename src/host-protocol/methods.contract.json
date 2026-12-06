@@ -30452,6 +30452,9 @@
                   },
                   "scriptCallable": {
                     "type": "boolean"
+                  },
+                  "reviewFacts": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -30562,6 +30565,9 @@
                         ]
                       },
                       "scriptCallable": {
+                        "type": "boolean"
+                      },
+                      "reviewFacts": {
                         "type": "boolean"
                       }
                     },
@@ -30713,6 +30719,9 @@
                         ]
                       },
                       "scriptCallable": {
+                        "type": "boolean"
+                      },
+                      "reviewFacts": {
                         "type": "boolean"
                       }
                     },
@@ -30916,6 +30925,46 @@
                 "content"
               ],
               "additionalProperties": false
+            },
+            "error": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "_meta": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "required": [
+            "requestId",
+            "kind",
+            "callId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "requestId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "kind": {
+              "type": "string",
+              "const": "host_tool_review"
+            },
+            "callId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "facts": {
+              "type": "string",
+              "maxLength": 1024,
+              "pattern": "\\S"
             },
             "error": {
               "type": "string",

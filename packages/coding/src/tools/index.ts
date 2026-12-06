@@ -10,6 +10,8 @@ export type {
   KodaXHandoffRequest,
   StructuredToolResult,
   ToolHandler,
+  ToolReviewContext,
+  ToolReviewDescriber,
   ToolRegistry,
   ToolSideEffect,
   LocalToolDefinition,

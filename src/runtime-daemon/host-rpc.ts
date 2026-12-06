@@ -171,7 +171,8 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     return {};
   },
   'lease.complete': async (params, { engine }) => {
-    const answer = params.kind === 'credential' ? params.credential : params.result;
+    const answer = params.kind === 'credential' ? params.credential
+      : params.kind === 'host_tool' ? params.result : params.facts;
     if ((answer === undefined) === (params.error === undefined)) {
       throw new HostProtocolError('invalid_params', 'An answer carries the error or what was asked for, and not both.', {
         reason: 'answer_required',
@@ -180,8 +181,12 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     const ok = params.kind === 'credential'
       ? await engine('credential.supply', (_host, { reverseBridge }) => reverseBridge.supplyCredential(
         defined({ requestId: params.callId, credential: params.credential, error: params.error })))
-      : await engine('host_tool.complete', (_host, { reverseBridge }) => reverseBridge.completeHostTool(
-        defined({ invocationId: params.callId, result: params.result, error: params.error })));
+      : params.kind === 'host_tool'
+        ? await engine('host_tool.complete', (_host, { reverseBridge }) => reverseBridge.completeHostTool(
+          defined({ invocationId: params.callId, result: params.result, error: params.error })))
+        // A review answer is a tool lease answer on the same plane; it has no v1 method of its own.
+        : await engine('host_tool.complete', (_host, { reverseBridge }) => reverseBridge.completeHostToolReview(
+          defined({ callId: params.callId, facts: params.facts, error: params.error })));
     return { status: ok ? 'accepted' : 'already_settled' };
   },
   'lease.call.get': async ({ callId }, { engine }) => {

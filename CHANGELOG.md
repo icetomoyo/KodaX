@@ -107,6 +107,21 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- A tool can tell the Auto reviewer what a call will act on (`FEATURE_332`,
+  ADR-103, protocol v2 revision `5 -> 6`). An input such as `jobId: 'j-81'`
+  does not say whether the job deploys to staging or production; the tool's
+  owner can.
+  - In process: `describeForReview(input, { signal, toolCallId })` on a tool
+    definition. Run-scoped tools use `reviewFacts` and the extension
+    runtime's `describeRunTool`.
+  - Lent tools: `reviewFacts: true` on a `host_tool` lease tool. The Host asks
+    with `lease.request(kind: 'host_tool_review')`; answer with
+    `host.answerToolReviews`.
+  - Visual environments: an adapter may implement `describeAction`, and
+    `visual_act` passes the answer on.
+  - The reviewer reads the answer beside the input, at most 1024 characters.
+    It is asked only for calls that reach the reviewer model, and a throw, a
+    3-second timeout or an absent client leaves the review as it was.
 - A tool result can end the Run (`FEATURE_331`, ADR-102).
   - `StructuredToolResult.endRun?: { reason?: string }` completes the Run once
     the tool batch settles, without another model call. The Run is not marked
@@ -498,6 +513,12 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- In Auto mode, the reviewer model now judges a lent `host_tool` that
+  changes something (`idempotent` or `non_idempotent`), an extension tool
+  that declares no `sideEffect`, a constructed-runtime tool and
+  `visual_act`. They were treated as session-internal and allowed without
+  review. They now count as changes outside the session (`mutates-network`),
+  and the reviewer sees a lent tool's own projection (Issue 473).
 - The REPL's two ways into the conversation now have distinct names and the
   same keys. Tab is "select message" and acts on one message; Ctrl+O is the
   "detail view" for reading and searching everything. In both, ↑↓ or j/k
@@ -709,6 +730,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- The stall check no longer reads an observe -> act -> observe loop as a
+  stall. Any tool that declares an effect outside the session counts as
+  progress, not only KodaX's edit tools (Issue 475).
+- The stall sidecar reads the text of a tool result that also carries an
+  image; it used to see none of it (Issue 474).
 - `kodax` and SDK clients start again on a home with a long history. The
   launcher asked a new Host for `host.get`, which counts every Session and
   Run and took several seconds on such a home. It then took the slow answer

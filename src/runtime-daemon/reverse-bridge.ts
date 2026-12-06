@@ -21,7 +21,7 @@ import type {
   RuntimeScopedCredentialTarget,
   RuntimeSubscription,
 } from '../sdk-runtime.js';
-import type { HostLeaseRequest } from '../host-protocol/lease.js';
+import { MAX_HOST_TOOL_REVIEW_FACTS_LENGTH, type HostLeaseRequest } from '../host-protocol/lease.js';
 import type { ExecutionResolveCall } from './execution-bindings.js';
 import type { RuntimeDaemonErrorCode } from './protocol.js';
 
@@ -71,6 +71,13 @@ interface PendingHostTool {
   readonly call: RuntimeDaemonReverseCall;
   readonly leaseId: string;
   dispatched: boolean;
+}
+
+/** A review request is never queued or recorded: it settles on an answer, an abort or a lost connection. */
+interface PendingHostToolReview {
+  readonly resolve: (facts: string | undefined) => void;
+  readonly reject: (error: Error) => void;
+  readonly release: () => void;
 }
 
 export interface RuntimeDaemonReverseBridgeLimits {
@@ -143,6 +150,12 @@ export interface RuntimeDaemonReverseBridge {
   completeHostTool(input: {
     readonly invocationId: string;
     readonly result?: RuntimeHostToolResult;
+    readonly error?: string;
+  }): boolean;
+  /** Answers one `host_tool_review` request; `false` when it had ended already. */
+  completeHostToolReview(input: {
+    readonly callId: string;
+    readonly facts?: string;
     readonly error?: string;
   }): boolean;
   getHostToolInvocation(invocationId: string): RuntimeHostToolInvocationStatus | undefined;
@@ -220,6 +233,7 @@ export function createRuntimeDaemonReverseBridge(
   const hostTools = new Map<string, HostToolLeaseRecord>();
   const pendingCredentials = new Map<string, PendingCredential>();
   const pendingHostTools = new Map<string, PendingHostTool>();
+  const pendingHostToolReviews = new Map<string, PendingHostToolReview>();
   const hostToolInvocations = new Map(
     (options.initialInvocations ?? []).map((invocation) => [invocation.invocationId, invocation]),
   );
@@ -318,6 +332,58 @@ export function createRuntimeDaemonReverseBridge(
         'Host tool client disconnected; the side-effect outcome is unknown.',
       ));
     }
+  };
+
+  const takeHostToolReview = (callId: string): PendingHostToolReview | undefined => {
+    const pending = pendingHostToolReviews.get(callId);
+    if (pending === undefined) return undefined;
+    pendingHostToolReviews.delete(callId);
+    pending.release();
+    return pending;
+  };
+
+  /** A review nobody can answer any more is judged from the call's input alone. */
+  const dropHostToolReviews = (): void => {
+    for (const callId of [...pendingHostToolReviews.keys()]) takeHostToolReview(callId)?.resolve(undefined);
+  };
+
+  const requestHostToolReview = (input: {
+    readonly lease: HostToolLeaseRecord;
+    readonly descriptor: RuntimeHostToolDescriptor;
+    readonly sessionId: string;
+    readonly runId: string;
+    readonly toolInput: Record<string, unknown>;
+    readonly signal: AbortSignal;
+  }): Promise<string | undefined> => {
+    const transport = activeTransport;
+    if (
+      closed || transport === undefined || input.signal.aborted
+      || hostTools.get(input.lease.id) !== input.lease || !activeHostLeases.has(input.lease.id)
+    ) return Promise.resolve(undefined);
+    const callId = `hostreview_${randomUUID().replace(/-/g, '')}`;
+    return new Promise((resolve, reject) => {
+      const onAbort = (): void => takeHostToolReview(callId)?.resolve(undefined);
+      pendingHostToolReviews.set(callId, {
+        resolve, reject, release: () => input.signal.removeEventListener('abort', onAbort),
+      });
+      input.signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        transport.notify({ method: 'lease.request', params: {
+          callId,
+          kind: 'host_tool_review',
+          leaseId: input.lease.id,
+          tool: input.descriptor.name,
+          sessionId: input.sessionId,
+          runId: input.runId,
+          input: input.toolInput,
+        } });
+      } catch (error: unknown) {
+        takeHostToolReview(callId)?.reject(bridgeError(
+          'host_tool_unavailable',
+          `Host tool review request was not sent: ${error instanceof Error ? error.message : String(error)}`,
+        ));
+      }
+    });
   };
 
   const updateHostToolInvocation = (
@@ -548,6 +614,7 @@ export function createRuntimeDaemonReverseBridge(
       if (activeTransport !== undefined) {
         rejectPendingCredentialRequests('Credential client connection was replaced.');
         rejectDispatchedHostCalls();
+        dropHostToolReviews();
       }
       const id = `bridge_${randomUUID().replace(/-/g, '')}`;
       activeTransport = { id, notify };
@@ -561,6 +628,7 @@ export function createRuntimeDaemonReverseBridge(
           activeHostLeases.clear();
           rejectPendingCredentialRequests('Credential client disconnected.');
           rejectDispatchedHostCalls();
+          dropHostToolReviews();
         },
       };
     },
@@ -744,6 +812,19 @@ export function createRuntimeDaemonReverseBridge(
       }
       return true;
     },
+    completeHostToolReview(input) {
+      if (!pendingHostToolReviews.has(input.callId)) return false;
+      if (input.facts !== undefined && (typeof input.facts !== 'string' || input.facts.trim() === '')) {
+        throw bridgeError('invalid_params', 'Host tool review facts must be a non-blank string.');
+      }
+      if (input.facts !== undefined && input.facts.length > MAX_HOST_TOOL_REVIEW_FACTS_LENGTH) {
+        throw bridgeError('invalid_params', `Host tool review facts exceed ${MAX_HOST_TOOL_REVIEW_FACTS_LENGTH} characters.`);
+      }
+      const pending = takeHostToolReview(input.callId);
+      if (input.facts !== undefined) pending?.resolve(input.facts);
+      else pending?.reject(bridgeError('host_tool_unavailable', input.error ?? 'Host tool review returned no facts.'));
+      return true;
+    },
     getHostToolInvocation(invocationId) {
       return hostToolInvocations.get(invocationId);
     },
@@ -824,6 +905,14 @@ export function createRuntimeDaemonReverseBridge(
           if (providerId !== 'mcp' || hostTools.get(lease.id) !== registered) return [];
           return lease.tools.map((tool) => hostToolToRunScopedDefinition(lease.id, tool));
         },
+        async describeRunTool(providerId, capabilityId, toolInput, context) {
+          if (providerId !== 'mcp') return undefined;
+          const descriptor = descriptorFromCapabilityId(lease, capabilityId);
+          if (descriptor?.reviewFacts !== true) return undefined;
+          return requestHostToolReview({
+            lease: registered, descriptor, sessionId: input.sessionId, runId: input.runId, toolInput, signal: context.signal,
+          });
+        },
       };
     },
     getRunRequirements(runId) {
@@ -888,6 +977,7 @@ export function createRuntimeDaemonReverseBridge(
         ));
       }
       pendingHostTools.clear();
+      dropHostToolReviews();
       hostToolInvocations.clear();
     },
   };
@@ -1120,6 +1210,9 @@ function validateHostToolDescriptor(tool: RuntimeHostToolDescriptor): void {
   if (tool.scriptCallable !== undefined && typeof tool.scriptCallable !== 'boolean') {
     throw bridgeError('invalid_params', `Host tool scriptCallable must be a boolean: ${tool.name}.`);
   }
+  if (tool.reviewFacts !== undefined && typeof tool.reviewFacts !== 'boolean') {
+    throw bridgeError('invalid_params', `Host tool reviewFacts must be a boolean: ${tool.name}.`);
+  }
   if (!/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(tool.name)) {
     throw bridgeError('invalid_params', 'Host tool name is invalid.');
   }
@@ -1157,13 +1250,14 @@ function hostToolCapabilityId(leaseId: string, toolName: string): string {
 /**
  * Host descriptors declare `none | idempotent | non_idempotent`; map onto the
  * registry side-effect vocabulary conservatively: only `none` is read-only
- * (and therefore plan-mode eligible); both write classes land on
- * `mutates-state` with planModeAllowed false (fail-closed for plan mode).
+ * (and therefore plan-mode eligible). A lent write acts in the client's world,
+ * outside the workspace, so both write classes land on `mutates-network`: the
+ * Auto reviewer judges them instead of allowing them as contained edits.
  */
 function hostToolSideEffect(
   sideEffect: RuntimeHostToolDescriptor['sideEffect'],
 ): RunScopedToolDefinition['sideEffect'] {
-  return sideEffect === 'none' ? 'readonly' : 'mutates-state';
+  return sideEffect === 'none' ? 'readonly' : 'mutates-network';
 }
 
 /** A malformed `endRun` or `handoff` must fail the answer, not silently drop the Run control it asked for. */
@@ -1197,6 +1291,7 @@ function hostToolToRunScopedDefinition(
     sideEffect: hostToolSideEffect(tool.sideEffect),
     planModeAllowed: tool.sideEffect === 'none',
     ...(tool.scriptCallable !== undefined ? { scriptCallable: tool.scriptCallable } : {}),
+    ...(tool.reviewFacts === true ? { reviewFacts: true } : {}),
   };
 }
 

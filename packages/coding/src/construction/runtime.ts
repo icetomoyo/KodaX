@@ -976,14 +976,12 @@ async function registerActiveToolArtifact(artifact: ToolArtifact): Promise<void>
     // v0.7.42 — LLM-constructed tools fail-closed on side-effect class.
     // The artifact schema does not yet carry a `sideEffect` declaration,
     // and a constructed handler's body can do anything (FS write, shell,
-    // network, state mutation). Default to `'mutates-state'` so plan mode
-    // treats constructed tools as non-readonly until a future artifact
-    // schema lets authors declare a tighter category. Activation already
-    // requires user approval (the activate_tool policy gate), so this
-    // default doesn't add a new approval surface — it just keeps plan
-    // mode from auto-permitting a constructed tool whose true class is
-    // unknown.
-    sideEffect: 'mutates-state',
+    // network, state mutation). Default to `'mutates-network'` so plan mode
+    // treats constructed tools as non-readonly and Auto review sends each
+    // call to its model; `'mutates-state'` would read as session-internal
+    // and be allowed without review. A future artifact schema may let
+    // authors declare a tighter category.
+    sideEffect: 'mutates-network',
     // Constructed tools have no trusted custom projection. Preserve bounded
     // operational metadata and body sizes without serializing arbitrary input.
     toClassifierInput: (input) => safeFallbackToClassifierInput(artifact.name, input),

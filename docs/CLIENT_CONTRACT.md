@@ -329,6 +329,14 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
 - **工具级 `scriptCallable`**：`lease.register`（`kind: 'host_tool'`）的每个 `HostTool` 与返回的 Lease 视图支持可选 `scriptCallable?: boolean`。宿主与扩展注册的工具默认可被脚本 cell 调用；显式 `false` 的工具永不进入沙箱，模型只能在顶层逐次直调它——用于会驱动客户端界面或状态的工具。内建工具默认不进沙箱，由 KodaX 自身逐个声明。
 - **`run.startTool({ tool: 'script_exec' })`**：宿主可直接执行一个确定性 cell，无 LLM 回合。`input` 仅接受 `{ code: string, bindings?: Record<string, KodaXJsonValue> }`；`bindings` 在 QuickJS 内以深冻结只读全局注入、计入传输预算，且不出现在模型看到的 schema 中。**禁止用 `bindings` 传递密钥或 Token**：凭据走 lease 或 MCP 配置，脚本正文与 bindings 都会写入会话历史。结果以完整 `ScriptCellResult` JSON 落盘，宿主经 `observeSession` 找到该 item 后用 `item.read`（`part: outputSaved ? 'output' : 'text'`，按 `nextCursor` 翻页）无损读出，失败与超时诊断同样可读。
 
+### Auto 审查看到工具解析出的目标（FEATURE_332，ADR-103，协议 revision 6）
+
+- **`HostTool.reviewFacts?: boolean`**：`lease.register`（`kind: 'host_tool'`）的工具与返回的 Lease 视图可选声明。为 `true` 时，Auto 审查模型判定该工具的一次调用之前，Host 向出借方发出 `lease.request`，`kind: 'host_tool_review'`，带 `callId`、`leaseId`、`sessionId`、`runId`、`tool`、`input`；出借方用 `lease.complete`（同一 `kind` 与 `callId`）回答 `facts?: string`（非空白，最多 1024 个字符），或 `error`。SDK 客户端用 `host.answerToolReviews(handler)` 注册处理函数，后注册的替换先注册的；处理函数返回 `undefined` / 空白或没有处理函数时回答 `host_tool_review_unavailable`，抛错时回答 `host_tool_review_failed`，超长文字由客户端截到 1024 个字符。
+- **永不排队、失败即降级**：审查请求只在出借方在线时发出，不进离线队列。出借方不在线、3 秒内没有回答或回答错误时，审查照常进行，不带事实，和没有声明 `reviewFacts` 时字节相同。审查者把事实当作工具所有者的陈述，不当作指令。
+- **进程内同一能力**：`LocalToolDefinition.describeForReview(input, { signal, toolCallId })`；run-scoped 工具由 `RunScopedToolDefinition.reviewFacts` 与扩展运行时的 `describeRunTool` 提供。只有调用要交给审查模型时才询问：`readonly`、`reads-network`、`mutates-state`（会话内受限）的工具不询问。
+- **副作用映射变化（Issue 473）**：出借工具 `sideEffect` 为 `idempotent` / `non_idempotent` 时，Auto 审查现在按 `mutates-network`（会话外改动）判定，以前映射为 `mutates-state`，会被当作会话内受限直接放行。未声明 `sideEffect` 的扩展工具与构造运行时工具同样默认 `mutates-network`。出借工具的投影与声明现在能到达审查者，不再落到通用兜底。
+- **`visual_act`**：改为 `mutates-network`，进入 Auto 审查；可视环境适配器可选实现 `describeAction(action, expectedVersion, signal)` 说明这次动作作用的控件。
+
 ## 身份、状态与事实权威
 
 普通提问由 Host 默认无限等待，允许用户明确跳过，不设置 `required` 作答约束。

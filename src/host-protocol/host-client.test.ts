@@ -642,3 +642,50 @@ describe('answering the Host for a call of a leased tool', () => {
     expect(onError).toHaveBeenCalledWith(failure);
   });
 });
+
+describe('answering the Host for a review of a leased tool call', () => {
+  const review = {
+    callId: 'review_1', kind: 'host_tool_review', leaseId: 'tools_1', sessionId: 's1', runId: 'r1',
+    tool: 'deploy_job', input: { job: 'j-81' },
+  } as const;
+  const answers = (connection: FakeHost) => connection.sent.filter(sent => sent.method === 'lease.complete').map(sent => sent.params);
+
+  it('answers with the facts the handler gives, cut to the length the Host takes', async () => {
+    const sequence = hostSequence(() => ({ status: 'accepted' }));
+    const host = await client(sequence.open);
+    const tools = vi.fn(async () => ({ content: 'ran' }));
+    const describe = vi.fn(async (request: { readonly callId: string }) => (
+      request.callId === 'review_1' ? 'deploys build 4417 to production' : 'x'.repeat(2000)));
+    host.answerToolCalls(tools);
+    host.answerToolReviews(describe);
+    sequence.latest().notify('lease.request', review);
+    sequence.latest().notify('lease.request', { ...review, callId: 'review_2' });
+    await vi.waitFor(() => expect(answers(sequence.latest())).toHaveLength(2));
+    expect(describe).toHaveBeenCalledWith(review);
+    expect(tools).not.toHaveBeenCalled();
+    expect(answers(sequence.latest())[0]).toEqual({
+      requestId: expect.any(String), kind: 'host_tool_review', callId: 'review_1', facts: 'deploys build 4417 to production',
+    });
+    expect((answers(sequence.latest())[1]?.facts as string).length).toBe(1024);
+  });
+
+  it('answers with an error for no handler, no facts or a throw, and keeps what was thrown off the wire', async () => {
+    const onError = vi.fn();
+    const sequence = hostSequence(() => ({ status: 'accepted' }));
+    const host = await client(sequence.open, onError);
+    sequence.latest().notify('lease.request', review);
+    await vi.waitFor(() => expect(answers(sequence.latest())).toHaveLength(1));
+    host.answerToolReviews(async () => '   ');
+    sequence.latest().notify('lease.request', { ...review, callId: 'review_2' });
+    await vi.waitFor(() => expect(answers(sequence.latest())).toHaveLength(2));
+    const failure = new Error('inventory token zz9 rejected');
+    host.answerToolReviews(async () => { throw failure; });
+    sequence.latest().notify('lease.request', { ...review, callId: 'review_3' });
+    await vi.waitFor(() => expect(answers(sequence.latest())).toHaveLength(3));
+    expect(answers(sequence.latest()).map(answer => answer.error)).toEqual([
+      'host_tool_review_unavailable', 'host_tool_review_unavailable', 'host_tool_review_failed',
+    ]);
+    expect(JSON.stringify(sequence.latest().sent)).not.toContain('zz9');
+    expect(onError).toHaveBeenCalledWith(failure);
+  });
+});

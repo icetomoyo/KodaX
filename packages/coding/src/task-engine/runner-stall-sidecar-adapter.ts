@@ -24,6 +24,7 @@
 import type { KodaXBaseProvider } from '@kodax-ai/llm';
 
 import { createStallDetector, type StallDetector } from '../multi-instance/stall-detector.js';
+import type { ToolSideEffect } from '../tools/side-effect.js';
 import {
   createStallSidecarToolObserver,
   type StallSidecarHandle,
@@ -45,6 +46,8 @@ export interface RunnerStallSidecarAdapterDeps {
    * and force the provider to call a model literally named "unknown".
    */
   readonly mainModel: string | undefined;
+  /** Declared side effect of any tool this run can call, run-scoped ones included. */
+  readonly sideEffectOf?: (toolName: string) => ToolSideEffect | undefined;
 }
 
 export interface RunnerStallSidecarAdapter {
@@ -75,7 +78,7 @@ export interface RunnerStallSidecarAdapter {
 export function buildRunnerStallSidecarAdapter(
   deps: RunnerStallSidecarAdapterDeps,
 ): RunnerStallSidecarAdapter {
-  const detector = createStallDetector();
+  const detector = createStallDetector({ sideEffectOf: deps.sideEffectOf });
   const resolved = resolveStallSidecarProvider({
     mainProvider: deps.mainProvider,
     mainProviderName: deps.mainProviderName,

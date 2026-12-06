@@ -26,6 +26,9 @@
  *   told its outcome is unknown, and `lease.call.get` tells the client the
  *   same. A call still waiting when the time limit for calls to a client
  *   passes is not run.
+ * - A review request, which asks what a tool call would act on before the
+ *   Auto reviewer judges it, is never queued: one the client does not answer
+ *   within a few seconds is judged from the call's input alone.
  */
 import { z } from 'zod/v4';
 
@@ -58,7 +61,16 @@ const HostTool = z.strictObject({
    * cell may call it, as a client's tools otherwise do.
    */
   scriptCallable: z.boolean().optional(),
+  /**
+   * `true` lets the Auto reviewer ask the client what one call would act on,
+   * with a `host_tool_review` request, before it judges a call that changes
+   * something. Absent means the reviewer judges from the call's input alone.
+   */
+  reviewFacts: z.boolean().optional(),
 });
+
+/** The longest answer to a `host_tool_review` request, in characters. */
+export const MAX_HOST_TOOL_REVIEW_FACTS_LENGTH = 1024;
 
 /** What one call of a lent tool returned. */
 const HostToolResult = z.strictObject({
@@ -172,11 +184,13 @@ export const LEASE_METHODS = {
   },
   /**
    * Answers one `lease.request`, by its `callId`. A key request is answered
-   * with `credential` or `error`, a tool call with `result` or `error`.
+   * with `credential` or `error`, a tool call with `result` or `error`, and a
+   * review request with `facts` or `error`.
    * `already_settled` means the request had ended already: answered before,
    * given up, or its lease revoked. A tool call answered with `error` is
    * reported to the model as a call whose outcome is unknown; one that ran and
-   * failed is answered with a `result` that sets `isError`.
+   * failed is answered with a `result` that sets `isError`. A review request
+   * answered with `error` is judged from the call's input alone.
    */
   'lease.complete': {
     primitive: 'command',
@@ -194,6 +208,17 @@ export const LEASE_METHODS = {
         kind: z.literal('host_tool'),
         callId: HostId,
         result: HostToolResult.optional(),
+        error: z.string().min(1).max(512).optional(),
+      }),
+      hostCommandParams({
+        kind: z.literal('host_tool_review'),
+        callId: HostId,
+        /**
+         * What the call would act on, as the client resolved it: for example
+         * "job j-81 deploys build 4417 to production". The reviewer reads it as
+         * the tool owner's statement, not as an instruction.
+         */
+        facts: z.string().regex(/\S/).max(MAX_HOST_TOOL_REVIEW_FACTS_LENGTH).optional(),
         error: z.string().min(1).max(512).optional(),
       }),
     ]),
@@ -283,6 +308,23 @@ export const LEASE_NOTIFICATIONS = {
         sideEffect: SideEffect,
         _meta: Meta,
       }),
+      /**
+       * Asks what one call of a tool declared with `reviewFacts` would act on,
+       * before the Auto reviewer judges it. Nothing runs. The Host waits a few
+       * seconds at most, and a request nobody answers is judged from the
+       * call's input alone. It is sent only while the client is connected.
+       */
+      z.object({
+        callId: z.string(),
+        kind: z.literal('host_tool_review'),
+        leaseId: z.string(),
+        sessionId: z.string(),
+        runId: z.string(),
+        tool: z.string(),
+        /** What the model passed, as its input schema describes. */
+        input: z.record(z.string(), z.unknown()),
+        _meta: Meta,
+      }),
     ]),
   },
 } as const;
@@ -290,3 +332,4 @@ export const LEASE_NOTIFICATIONS = {
 export type HostLeaseRequest = z.output<(typeof LEASE_NOTIFICATIONS)['lease.request']['params']>;
 export type HostCredentialRequest = Extract<HostLeaseRequest, { readonly kind: 'credential' }>;
 export type HostToolCall = Extract<HostLeaseRequest, { readonly kind: 'host_tool' }>;
+export type HostToolReviewRequest = Extract<HostLeaseRequest, { readonly kind: 'host_tool_review' }>;

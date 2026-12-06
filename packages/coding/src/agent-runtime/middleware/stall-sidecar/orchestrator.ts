@@ -49,7 +49,7 @@ import {
   type SidecarVerdict,
 } from './sidecar.js';
 import { buildSidecarUserMessage } from './prompts.js';
-import { isProbeProgressBoundary, matchesStallSignal, type StallDetector, type StallSignal } from '../../../multi-instance/stall-detector.js';
+import { matchesStallSignal, type StallDetector, type StallSignal } from '../../../multi-instance/stall-detector.js';
 
 /**
  * How many recent tool turns the orchestrator keeps for the sidecar
@@ -153,7 +153,7 @@ export function createStallOrchestrator(
       // Reuse the detector's progress boundaries. Planning alone does not
       // discard an inspection warning, but an actual repair must not receive
       // a delayed verdict about inspection that preceded it.
-      if (isProbeProgressBoundary(call.name, call.input)) {
+      if (options.detector.isProgressBoundary(call.name, call.input)) {
         if (pendingNudge && !matchesStallSignal(pendingNudge.signal, call.name, call.input)) pendingNudge = undefined;
         if (inFlightSignal && !matchesStallSignal(inFlightSignal, call.name, call.input)) progressGeneration++;
       }

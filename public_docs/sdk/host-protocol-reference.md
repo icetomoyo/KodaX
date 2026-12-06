@@ -3536,6 +3536,7 @@ Kind: command · Resend: auto · Who: owner, service
 | `tools[].outputSchema` | object | no | The shape of `structuredContent` in the result, which the model may look up. |
 | `tools[].sideEffect` | "none" or "idempotent" or "non_idempotent" | yes |  |
 | `tools[].scriptCallable` | boolean | no | `false` keeps the tool out of the Script sandbox, where calls are composed in code: the model still calls it one call at a time. Absent means a Script cell may call it, as a client's tools otherwise do. |
+| `tools[].reviewFacts` | boolean | no | `true` lets the Auto reviewer ask the client what one call would act on, with a `host_tool_review` request, before it judges a call that changes something. Absent means the reviewer judges from the call's input alone. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
@@ -3582,13 +3583,13 @@ Empty result.
 
 ### `lease.complete`
 
-Answers one `lease.request`, by its `callId`. A key request is answered with `credential` or `error`, a tool call with `result` or `error`. `already_settled` means the request had ended already: answered before, given up, or its lease revoked. A tool call answered with `error` is reported to the model as a call whose outcome is unknown; one that ran and failed is answered with a `result` that sets `isError`.
+Answers one `lease.request`, by its `callId`. A key request is answered with `credential` or `error`, a tool call with `result` or `error`, and a review request with `facts` or `error`. `already_settled` means the request had ended already: answered before, given up, or its lease revoked. A tool call answered with `error` is reported to the model as a call whose outcome is unknown; one that ran and failed is answered with a `result` that sets `isError`. A review request answered with `error` is judged from the call's input alone.
 
 Kind: command · Resend: auto · Who: owner, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `kind` | "credential" or "host_tool" | yes | Names the form; the other fields depend on it. |
+| `kind` | "credential" or "host_tool" or "host_tool_review" | yes | Names the form; the other fields depend on it. |
 | `requestId` | string | yes | The command runs once per id; send the same id to retry. |
 | `callId` | string | yes |  |
 | `credential` | string | no | With `kind: "credential"`. |
@@ -3599,6 +3600,7 @@ Kind: command · Resend: auto · Who: owner, service
 | `result.isError` | boolean | no | The tool ran and failed: the model reads `content` as the error. |
 | `result.endRun` | object | no | Ends the Run once the calls made with this one return, without asking the model again. The Run completes, with `signalReason` set to `reason`. Input that arrived meanwhile, a `handoff` and a pause go first. |
 | `result.handoff` | object | no | Suspends the Run once the calls made with this one return, until a person answers the `handoff` interaction it opens. |
+| `facts` | string | no | With `kind: "host_tool_review"`. What the call would act on, as the client resolved it: for example "job j-81 deploys build 4417 to production". The reviewer reads it as the tool owner's statement, not as an instruction. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |

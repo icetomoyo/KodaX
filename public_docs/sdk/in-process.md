@@ -133,6 +133,35 @@ KodaX sends its other warnings and errors to a diagnostic sink, not to the
 console. Set one with `setKodaXDiagnosticSink` from `@kodax-ai/kodax/agent`.
 Without a sink, diagnostics are silent unless `KODAX_DIAGNOSTICS_STDERR=1`.
 
+### Tell the Auto reviewer what a call acts on
+
+The Auto reviewer sees a tool's name and input. An id or a screen coordinate
+does not say what the call will touch. A tool you register can say it:
+
+```ts
+import { registerTool } from '@kodax-ai/kodax';
+
+registerTool({
+  name: 'deploy', description: 'Runs a deploy job.', sideEffect: 'mutates-network',
+  input_schema: { type: 'object', properties: { jobId: { type: 'string' } }, required: ['jobId'] },
+  describeForReview: async (input, { signal }) => {
+    const job = await jobs.get(String(input.jobId), { signal });
+    return job ? `job ${job.id} deploys to ${job.environment}` : undefined;
+  },
+  handler: async (input) => runJob(String(input.jobId)),
+});
+```
+
+- KodaX calls `describeForReview` only in Auto mode, and only when the call goes to the
+  reviewer model. A tool declared `readonly`, `reads-network` or `mutates-state` is
+  decided without it.
+- The answer is at most 1024 characters. KodaX waits at most 3 seconds. A throw, a
+  timeout or `undefined` leaves the review exactly as it would be without the describer.
+- The reviewer reads the answer together with the input.
+- In a visual environment, an adapter may implement
+  `describeAction(action, expectedVersion, signal)`. It can name the control under a
+  click, for example. `visual_act` passes the answer to the reviewer.
+
 ## Keep sessions on disk
 
 A run saves its session only when `session.storage` is set. A `session.id`

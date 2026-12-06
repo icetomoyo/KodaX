@@ -23,6 +23,8 @@ export interface VisualEnvironmentAdapter {
   capture(signal?: AbortSignal): Promise<{ version: string; bytes: Buffer; mediaType: string }>;
   /** Atomically reject a changed version or pending unknown at the effect boundary; expose pending facts until reconciled. */
   act(action: string, expectedVersion: string, invocationId: string, signal?: AbortSignal): Promise<VisualActionFact>;
+  /** Optional: what this action would act on at that version (for example the control under a click), for the automatic permission review only. */
+  describeAction?(action: string, expectedVersion: string, signal: AbortSignal): Promise<string | undefined>;
 }
 
 /** Explicit opt-in consumer. Share this instance across Actors/Runs using the same environment. */
@@ -96,8 +98,14 @@ export function createVisualEnvironmentTools(sources: Readonly<Record<string, Vi
       input_schema: { type: 'object', properties: { source: { type: 'string' }, expectedObservationId: { type: 'string' },
         expectedSourceVersion: { type: 'string' }, action: { type: 'string' } },
         required: ['source', 'expectedObservationId', 'expectedSourceVersion', 'action'] },
-      sideEffect: 'mutates-state', requiresSerialExecution: () => true,
+      // Acting on the environment reaches outside the session, so the Auto reviewer must judge it (not a contained allow).
+      sideEffect: 'mutates-network', requiresSerialExecution: () => true,
       toClassifierInput: input => `Visual action ${String((input as Record<string, unknown>).source)}: ${String((input as Record<string, unknown>).action)}`,
+      describeForReview: async (input, { signal }) => {
+        const owner = typeof input.source === 'string' ? owners.get(input.source) : undefined;
+        if (!owner?.adapter.describeAction || typeof input.action !== 'string' || !input.action.trim()) return undefined;
+        return owner.adapter.describeAction(input.action, String(input.expectedSourceVersion), signal);
+      },
       handler: async (input, ctx) => {
         const owner = resolve(input, ctx); const previous = owner.tail;
         let release!: () => void; owner.tail = new Promise<void>(resolve => { release = resolve; });

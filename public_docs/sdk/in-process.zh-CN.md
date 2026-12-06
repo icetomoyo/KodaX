@@ -123,6 +123,33 @@ KodaX 把其他警告和错误发送到诊断 sink，而不是控制台。用
 `@kodax-ai/kodax/agent` 中的 `setKodaXDiagnosticSink` 设置 sink。
 没有 sink 时，诊断信息不输出，除非设置 `KODAX_DIAGNOSTICS_STDERR=1`。
 
+### 告诉 Auto 审查者调用作用于什么
+
+Auto 审查者看到的是工具名和输入。一个 id 或一个屏幕坐标说明不了调用会碰到什么。
+你注册的工具可以自己说明：
+
+```ts
+import { registerTool } from '@kodax-ai/kodax';
+
+registerTool({
+  name: 'deploy', description: 'Runs a deploy job.', sideEffect: 'mutates-network',
+  input_schema: { type: 'object', properties: { jobId: { type: 'string' } }, required: ['jobId'] },
+  describeForReview: async (input, { signal }) => {
+    const job = await jobs.get(String(input.jobId), { signal });
+    return job ? `job ${job.id} deploys to ${job.environment}` : undefined;
+  },
+  handler: async (input) => runJob(String(input.jobId)),
+});
+```
+
+- KodaX 只在 Auto 模式下、且调用要交给审查模型时才调用 `describeForReview`。
+  声明为 `readonly`、`reads-network` 或 `mutates-state` 的工具不经过它就会被判定。
+- 回答最多 1024 个字符。KodaX 最多等 3 秒。抛错、超时或返回 `undefined` 时，
+  审查和没有这个函数时完全一样。
+- 审查者把回答和输入一起阅读。
+- 在可视环境中，适配器可以实现 `describeAction(action, expectedVersion, signal)`，
+  例如说出点击位置下的控件。`visual_act` 把回答交给审查者。
+
 ## 把会话保存到磁盘
 
 只有设置了 `session.storage`，运行才会保存会话。只有 `session.id` 时不保存

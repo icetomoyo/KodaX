@@ -234,6 +234,47 @@ Nothing is offered unless it is named:
 An in-process library without an approval callback denies tools that change state.
 [In-process](in-process.md) covers it.
 
+### Tell the Auto reviewer what a call acts on
+
+In Auto mode a reviewer model decides whether a tool call may run. A tool that changes
+state goes to that reviewer. The reviewer sees the tool name and its input. An input such
+as `{ jobId: 'j-81' }` does not say whether the job deploys to staging or to production.
+
+Set `reviewFacts: true` on such a tool and answer review requests:
+
+```ts
+await host.call('lease.register', {
+  requestId: 'acme-tools', kind: 'host_tool',
+  tools: [{ name: 'deploy', description: 'Runs a deploy job.', sideEffect: 'non_idempotent',
+    inputSchema: { type: 'object', properties: { jobId: { type: 'string' } }, required: ['jobId'] },
+    reviewFacts: true }],
+});
+host.answerToolReviews(async (request) => {
+  const job = await jobs.get(String(request.input.jobId));
+  return job ? `job ${job.id} deploys to ${job.environment} / ${job.service}` : undefined;
+});
+```
+
+- The Host asks only before the reviewer judges a call. It asks for tools that set
+  `reviewFacts`.
+- Return one or two plain sentences about the real target, at most 1024 characters.
+  Longer text is cut. Return `undefined` when you have nothing to add.
+- The reviewer reads your text together with the input. Your text adds facts and does
+  not replace the input.
+- The Host waits at most 3 seconds. If you are away, the time runs out, or your handler
+  throws, the review goes ahead without your text, exactly as it would without
+  `reviewFacts`.
+- Quote text from the environment, such as a button label, only as data. The reviewer
+  reads your text as data, not as instructions, so a label that argues for allow does
+  not steer it.
+- The reviewer's bundled policy asks only for credential access, changes to KodaX
+  permission settings and system disruption. To have a business risk asked about,
+  such as a production deploy, state it in the user policy (`autoReview.policy`) or
+  in an administrator policy. Your text lets that rule reach a call whose input is
+  only an id.
+- A tool whose `sideEffect` is `idempotent` or `non_idempotent` is reviewed as a
+  change outside the session.
+
 ## Keep leases across reconnects
 
 A lease belongs to your client instance, not to one connection.

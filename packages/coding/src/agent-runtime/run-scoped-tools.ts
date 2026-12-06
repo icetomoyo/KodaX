@@ -25,7 +25,7 @@ import type {
 } from '../extensions/runtime-contract.js';
 import { renderRetrievalResult } from '../tools/retrieval.js';
 import { renderCapabilityToolResult } from '../tools/capability-result.js';
-import type { StructuredToolResult, ToolResult } from '../tools/types.js';
+import type { LocalToolDefinition, StructuredToolResult, ToolResult } from '../tools/types.js';
 import type { KodaXToolExecutionContext } from '../types.js';
 
 export function listRunScopedTools(
@@ -47,6 +47,29 @@ export function lookupRunScopedTool(
   providerId = 'mcp',
 ): RunScopedToolDefinition | undefined {
   return listRunScopedTools(runtime, providerId).find((definition) => definition.name === name);
+}
+
+/** What the automatic permission review needs to know about a run-scoped tool. */
+export function runScopedToolForReview(
+  runtime: ExtensionRuntimeContract | null | undefined,
+  name: string,
+): Pick<LocalToolDefinition, 'sideEffect' | 'describeForReview'> | undefined {
+  const definition = lookupRunScopedTool(runtime, name);
+  if (definition === undefined) return undefined;
+  const describeRunTool = runtime?.describeRunTool;
+  if (definition.reviewFacts !== true || describeRunTool === undefined) {
+    return { sideEffect: definition.sideEffect };
+  }
+  return {
+    sideEffect: definition.sideEffect,
+    describeForReview: (input, context) => describeRunTool.call(
+      runtime,
+      'mcp',
+      definition.capabilityId,
+      input,
+      context,
+    ),
+  };
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

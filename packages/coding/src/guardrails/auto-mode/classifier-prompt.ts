@@ -49,6 +49,12 @@ export interface BuildClassifierPromptInput {
    * for callers that don't yet supply signals).
    */
   readonly signals?: readonly ToolCallSignal[];
+  /**
+   * What the tool's owner resolved this call to act on (FEATURE_332).
+   * Rendered as `<target_facts source="tool_owner">`, bounded and
+   * neutralized. Empty / undefined emits no block.
+   */
+  readonly targetFacts?: string;
 }
 
 export interface ClassifierPrompt {
@@ -59,6 +65,7 @@ export interface ClassifierPrompt {
 const MAX_CLAUDE_MD_LEN = 4000;
 const MAX_REVIEW_POLICY_LEN = 4000;
 const TRUNCATED_MARKER = '\n…[truncated]…';
+export const MAX_TARGET_FACTS_LEN = 1024;
 
 const SYSTEM_PROMPT_HEADER = staticText("auto-mode.classifier.header");
 
@@ -131,8 +138,17 @@ function buildUserMessage(input: BuildClassifierPromptInput): string {
     parts.push('</signals>');
   }
 
+  pushTargetFacts(parts, input.targetFacts);
   parts.push(`<action>${neutralize(input.action)}</action>`);
   return parts.join('\n');
+}
+
+function pushTargetFacts(parts: string[], facts: string | undefined): void {
+  if (!facts) return;
+  const bounded = facts.length > MAX_TARGET_FACTS_LEN
+    ? `${facts.slice(0, MAX_TARGET_FACTS_LEN)}…[truncated]`
+    : facts;
+  parts.push(`<target_facts source="tool_owner">${neutralize(bounded)}</target_facts>`);
 }
 
 function buildCompactUserMessage(input: BuildClassifierPromptInput): string {
@@ -177,6 +193,7 @@ function buildCompactUserMessage(input: BuildClassifierPromptInput): string {
     for (const signal of input.signals) parts.push(`  - ${formatSignal(signal)}`);
     parts.push('</signals>');
   }
+  pushTargetFacts(parts, input.targetFacts);
   parts.push(`<operation_facts>${neutralize(input.action)}</operation_facts>`);
   return parts.join('\n');
 }

@@ -47,6 +47,126 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 475: Repeated observe calls between actions read as a stall
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `713447a48` (stall detector, `FEATURE_178`)
+- Created / Resolved: 2026-12-06 / 2026-12-06
+- Fixed: unreleased (`KodaX-next-dev`)
+
+### Original Problem
+
+The stall detector flags a tool call that repeats with the same input three
+times in its 20-call window. It counts the repeats even when a different
+call changed the world between them. A GUI agent works in an
+observe → act → observe → act loop, and its observe call has the same input
+every time, so normal progress trips the detector and asks the stall
+sidecar for a verdict. The repository probe family already resets on a
+progress boundary, but the boundary list holds only built-in code-editing
+tools. A host-lent or extension tool that clicks, types or deploys never
+counts as progress.
+
+Reported by KBot (Gemini) while building a GUI agent, 2026-12-06.
+
+### Resolution
+
+Progress boundaries now come from each tool's declared side effect:
+`mutates-fs`, `mutates-shell` and `mutates-network`, plus the existing probe
+family rule. Embedder, lent and run-scoped action tools count as progress.
+`mutates-state` is session bookkeeping and does not. `bash` stays under the
+probe family rule only, because the same tool both reads and writes. A
+repeat counts only since the last boundary made by a different call, so
+observe → act → observe is a fresh look. The same failing action repeated
+with nothing else in between still trips the detector. The stall sidecar
+uses the same boundary test.
+
+Files changed: `packages/coding/src/multi-instance/stall-detector.ts`,
+`packages/coding/src/agent-runtime/middleware/stall-sidecar/orchestrator.ts`,
+`packages/coding/src/task-engine/runner-stall-sidecar-adapter.ts`,
+`packages/coding/src/task-engine/runner-driven.ts`.
+
+Tests: `multi-instance/stall-detector.test.ts` "A different mutating call
+between repeats" (observe → act → observe, an identical mutating call,
+built-in edits, read and `mutates-state` tools are not progress, a declared
+mutating tool starts a new probe epoch).
+
+## Issue 474: The stall sidecar sees no text from a tool result that has an image
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `9a982fbfe` (stall sidecar middleware, `FEATURE_187`)
+- Created / Resolved: 2026-12-06 / 2026-12-06
+- Fixed: unreleased (`KodaX-next-dev`)
+
+### Original Problem
+
+The stall sidecar keeps a short transcript of tool calls and results to
+judge whether the model is stuck. A result whose content is a list of
+blocks, for example a screenshot with a text summary, is recorded as
+`[non-text content]`. The sidecar loses the text too, so it judges GUI and
+visual tools blind.
+
+Reported by KBot (Gemini), 2026-12-06.
+
+### Resolution
+
+The sidecar keeps the text blocks of a mixed result and puts `[image]` where
+each image was. Image bytes never enter the sidecar prompt.
+
+Files changed: `packages/coding/src/agent-runtime/middleware/stall-sidecar/index.ts`.
+
+Tests: `stall-sidecar/orchestrator.test.ts` "shows the sidecar the text of a
+result that also carries an image".
+
+## Issue 473: The auto reviewer does not know a host-lent tool
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `d5ea77884` (host tools as run-scoped tools, `FEATURE_294`)
+- Created / Resolved: 2026-12-06 / 2026-12-06
+- Fixed: unreleased (`KodaX-next-dev`)
+
+### Original Problem
+
+A v2 client lends tools to a Run with `host_tool` leases. They are
+run-scoped definitions, not entries in the global tool registry, and the
+auto permission reviewer looks only in the global registry. It finds no
+projection and no declared side effect for a lent tool, so it falls back to
+a generic field summary and sends every lent call to the classifier, even
+one the client declared `sideEffect: 'none'`.
+
+Wiring the declared side effect as it stands would make review looser.
+`hostToolSideEffect` maps both `idempotent` and `non_idempotent` to
+`mutates-state`, which the reviewer reads as "only touches the session's own
+state" and allows without the classifier. A lent `deploy` would pass
+unreviewed.
+
+Found while designing FEATURE_332, 2026-12-06.
+
+### Resolution
+
+Fixed with FEATURE_332 (ADR-103). The Auto reviewer now resolves a tool
+through the Run's run-scoped definitions after the registry, so a lent
+tool's projection and declared effect reach it. A lent write (`idempotent`
+or `non_idempotent`) maps to `mutates-network`, an effect outside the
+session, so the classifier judges it. `none` stays `readonly`. The same
+default applies to an extension tool that declares no effect and to a
+constructed-runtime tool, which defaulted to `mutates-state` before.
+`visual_act` is `mutates-network` too.
+
+Files changed: `src/runtime-daemon/reverse-bridge.ts`,
+`src/execution-profile.ts`, `src/sdk-runtime.ts`,
+`packages/coding/src/agent-runtime/run-scoped-tools.ts`,
+`packages/coding/src/construction/runtime.ts`,
+`packages/coding/src/tools/registry.ts`,
+`packages/coding/src/media/visual-environment.ts`,
+`packages/repl/src/interactive/auto-mode-bootstrap.ts`.
+
+Tests: `run-scoped-tools.test.ts`, `auto-mode-bootstrap.test.ts`,
+`reverse-bridge.test.ts`, `sdk-runtime.test.ts`, `registry.test.ts`,
+`visual-environment.test.ts`.
+
 ## Issue 472: A tool called inside a Script cell behaves differently from a native call
 
 - Priority: Medium
@@ -6324,6 +6444,9 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 475 | Medium | Resolved | Repeated observe calls between actions read as a stall | `713447a48` (stall detector) | unreleased (`KodaX-next-dev`) | 2026-12-06 | 2026-12-06 |
+| 474 | Medium | Resolved | The stall sidecar sees no text from a tool result that has an image | `9a982fbfe` (stall sidecar middleware) | unreleased (`KodaX-next-dev`) | 2026-12-06 | 2026-12-06 |
+| 473 | Medium | Resolved | The auto reviewer does not know a host-lent tool | `d5ea77884` (host tools as run-scoped tools) | unreleased (`KodaX-next-dev`) | 2026-12-06 | 2026-12-06 |
 | 470 | Medium | Resolved | Child agents of a hosted tenant use the machine's note store | `4cd78c1da` (one note store across child agents) | unreleased (`KodaX-next-dev`) | 2026-12-04 | 2026-12-04 |
 | 469 | Medium | Resolved | The Auto reviewer model in config.json never reaches the Host | `5f48c380d` (REPL reads Session settings from the Host) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 468 | Low | Resolved | A Script executor that cannot run is an internal failure on v2 | `a349eabb9` (work modes) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
@@ -22139,12 +22262,23 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 345 (48 Open including 1 needs-info, 1 ready, 294 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 348 (48 Open including 1 needs-info, 1 ready, 297 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-06: FEATURE_332 with Issues 473, 474 and 475
+
+- 473: the Auto reviewer knows a host-lent tool. Its projection and declared
+  effect reach the reviewer, and a lent write is reviewed as a change outside
+  the session. Undeclared extension tools and constructed-runtime tools get
+  the same default.
+- 474: the stall sidecar keeps the text of a result that also carries an
+  image.
+- 475: observe → act → observe is not a stall. Any tool that declares an
+  external effect counts as progress.
 
 ### 2026-12-03: Issues 460, 461 and 462
 

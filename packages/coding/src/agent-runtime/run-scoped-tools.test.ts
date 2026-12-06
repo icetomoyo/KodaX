@@ -1,11 +1,12 @@
 import { allowAll } from './permission-gate.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { RunScopedToolDefinition } from '../extensions/runtime-contract.js';
 import {
   executeRunScopedTool,
   listRunScopedTools,
   lookupRunScopedTool,
+  runScopedToolForReview,
   runScopedToolMap,
   toModelToolDefinition,
 } from './run-scoped-tools.js';
@@ -145,6 +146,40 @@ describe('run-scoped tool helpers', () => {
     const result = await executeRunScopedTool(ctx, definition, {});
     expect(result.content).toMatch(/^\[Tool Error\]/);
     expect(result.content).toContain('lease revoked');
+  });
+});
+
+describe('run-scoped tools in the automatic permission review', () => {
+  it('gives the reviewer the declared side effect of a lent tool', () => {
+    const runtime = fakeRuntime([hostDefinition({ sideEffect: 'readonly' })]);
+    expect(runScopedToolForReview(runtime, 'space_artifact_create')).toEqual({ sideEffect: 'readonly' });
+    expect(runScopedToolForReview(runtime, 'missing_tool')).toBeUndefined();
+    expect(runScopedToolForReview(undefined, 'space_artifact_create')).toBeUndefined();
+  });
+
+  it('asks the runtime for target facts only when the tool offers them', async () => {
+    const describeRunTool = vi.fn<NonNullable<ExtensionRuntimeContract['describeRunTool']>>(
+      async () => 'artifact goes to the shared board',
+    );
+    const offering = { ...fakeRuntime([hostDefinition({ reviewFacts: true })]), describeRunTool };
+    const silent = { ...fakeRuntime([hostDefinition()]), describeRunTool };
+    const signal = new AbortController().signal;
+
+    const tool = runScopedToolForReview(offering, 'space_artifact_create');
+    const facts = await tool?.describeForReview?.({ title: 'Report' }, { signal, toolCallId: 'call-9' });
+
+    expect(facts).toBe('artifact goes to the shared board');
+    expect(describeRunTool).toHaveBeenCalledWith(
+      'mcp',
+      'host:lease-1:space_artifact_create',
+      { title: 'Report' },
+      { signal, toolCallId: 'call-9' },
+    );
+    expect(runScopedToolForReview(silent, 'space_artifact_create')?.describeForReview).toBeUndefined();
+    expect(runScopedToolForReview(
+      fakeRuntime([hostDefinition({ reviewFacts: true })]),
+      'space_artifact_create',
+    )?.describeForReview).toBeUndefined();
   });
 });
 

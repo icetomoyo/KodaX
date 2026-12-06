@@ -5464,6 +5464,21 @@ describe('v2 Host Tool leases served by the v1 reverse bridge', () => {
     expect(host.lastRunRequest().tools).not.toContain('lookup_order');
   });
 
+  it('keeps reviewFacts on the lease and routes review answers by their kind', async () => {
+    const host = await orderModel();
+    const owner = await connect('owner', await host.start(), host.workspace);
+    const reviewed = { ...LOOKUP, sideEffect: 'non_idempotent', reviewFacts: true };
+    expect(await owner.request('lease.register', { requestId: 'tools-1', kind: 'host_tool', tools: [reviewed] }))
+      .toEqual({ lease: { id: 'tools-1', kind: 'host_tool', tools: [reviewed] } });
+    expect(await owner.request('lease.complete', { requestId: 'review-1', kind: 'host_tool_review', callId: 'review_gone', facts: 'late' }))
+      .toEqual({ status: 'already_settled' });
+    await expect(owner.request('lease.complete', { requestId: 'review-2', kind: 'host_tool_review', callId: 'review_gone' }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    await expect(owner.request('lease.complete', {
+      requestId: 'review-3', kind: 'host_tool_review', callId: 'review_gone', facts: 'x'.repeat(1025),
+    })).rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+  });
+
   it('tells the model a call failed when the client answers with isError, and records it as answered', async () => {
     const host = await orderModel();
     const owner = await connect('owner', await host.start(), host.workspace);

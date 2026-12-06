@@ -211,6 +211,47 @@ describe('bootstrapAutoMode', () => {
     });
   });
 
+  it('resolves review metadata for tools lent to the current run', async () => {
+    const describeForReview = vi.fn(async () => 'job j-81 deploys to production');
+    const result = await bootstrapAutoMode({
+      ...baseDeps(),
+      lookupRunTool: (name: string) => (name === 'lent_deploy'
+        ? { sideEffect: 'mutates-network' as const, describeForReview }
+        : undefined),
+    });
+    result.getGuardrail();
+    const cfg = vi.mocked(createAutoModeToolGuardrail).mock.calls.at(-1)?.[0];
+
+    expect(cfg?.getToolSideEffect?.('lent_deploy')).toBe('mutates-network');
+    expect(cfg?.getToolReviewDescriber?.('lent_deploy')).toBe(describeForReview);
+    expect(cfg?.getToolProjection('lent_deploy')).toBeUndefined();
+    expect(cfg?.getToolSideEffect?.('unknown_tool')).toBeUndefined();
+    // A registered tool keeps precedence over a run tool of the same name.
+    expect(cfg?.getToolSideEffect?.('read')).toBe('readonly');
+  });
+
+  it('forwards the describer a registered tool declares', async () => {
+    const coding = await import('@kodax-ai/coding');
+    const describeForReview = async () => 'facts';
+    const unregister = coding.registerTool({
+      name: 'bootstrap_described_tool',
+      description: 'Test tool',
+      input_schema: { type: 'object', properties: {} },
+      handler: async () => 'ok',
+      sideEffect: 'mutates-network',
+      toClassifierInput: () => 'Described tool',
+      describeForReview,
+    });
+    try {
+      const result = await bootstrapAutoMode(baseDeps());
+      result.getGuardrail();
+      const cfg = vi.mocked(createAutoModeToolGuardrail).mock.calls.at(-1)?.[0];
+      expect(cfg?.getToolReviewDescriber?.('bootstrap_described_tool')).toBe(describeForReview);
+    } finally {
+      unregister();
+    }
+  });
+
   it('forwards an empty live model to the common guardrail without bootstrap-side effects', async () => {
     const log = vi.fn<(level: 'info' | 'warn', msg: string) => void>();
     const getCurrentModel = vi.fn(() => undefined);

@@ -37,6 +37,27 @@ it('does not spend a delayed read-loop intervention on an unrelated plan creatio
   expect(await handle.observer.beforeTool?.(repeated)).toBe(true);
 });
 
+it('shows the sidecar the text of a result that also carries an image', async () => {
+  let judged!: () => void;
+  const ready = new Promise<void>(resolve => { judged = resolve; });
+  const provider = new CannedSidecarProvider({ isStuck: false });
+  const handle = createStallSidecarToolObserver({
+    detector: createStallDetector({ disabled: false }), provider, onVerdict: () => judged(),
+  });
+  const observe = { id: 'o0', name: 'visual_observe', input: { source: 'screen' } };
+  await handle.observer.onToolCall?.(observe);
+  handle.observer.onToolResult?.(observe, { content: [
+    { type: 'text', text: '{"sourceVersion":"v7","lastAction":"clicked Save"}' },
+    { type: 'image', path: '/tmp/screen-secret-frame.png', mediaType: 'image/png' },
+  ] });
+  for (let i = 1; i < 3; i++) await handle.observer.onToolCall?.({ ...observe, id: `o${i}` });
+  await ready;
+  const prompt = JSON.stringify(provider.captured[0]!.messages);
+  expect(prompt).toContain('clicked Save');
+  expect(prompt).toContain('[image]');
+  expect(prompt).not.toContain('screen-secret-frame');
+});
+
 it('keeps repository-family interventions relevant while allowing the repair boundary', async () => {
   let judged!: () => void;
   const ready = new Promise<void>(resolve => { judged = resolve; });

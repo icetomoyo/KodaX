@@ -79,7 +79,7 @@ import type {
   RuntimeSessionSettingsPatch,
   RuntimeStartRunInput,
 } from "./sdk-runtime.js";
-import type { KodaXHostClient } from "./host-protocol/host-client.js";
+import type { HostToolReviewRequest, KodaXHostClient } from "./host-protocol/host-client.js";
 import {
   createRuntimePermissionMatcher,
   runtimePermissionHostPlatform,
@@ -16276,6 +16276,74 @@ describe("createKodaXRuntime", () => {
 
     await runtime.runs.abort(handle.runId);
     await runtime.close();
+  }, 60_000);
+
+  it("lets the Auto reviewer see a lent tool's side effect and the facts its client gives for one call", async () => {
+    const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
+    const { createRequestId } = await import('./host-protocol/host-client.js');
+    const projectRoot = path.join(tempRoot, "lent-tool-review");
+    await fs.mkdir(projectRoot, { recursive: true });
+    const reviewed: Array<{ readonly sideEffect?: string; readonly facts?: string }> = [];
+    replMock.bootstrapAutoMode.mockImplementation(async (deps: AutoModeBootstrapDeps) => ({
+      getGuardrail: () => ({
+        kind: "tool",
+        name: "auto-mode",
+        beforeTool: async (call: RunnerToolCall) => {
+          const tool = deps.lookupRunTool?.(call.name);
+          const facts = await tool?.describeForReview?.(call.input as Record<string, unknown>, {
+            signal: new AbortController().signal, toolCallId: call.id,
+          });
+          reviewed.push({ sideEffect: tool?.sideEffect, ...(facts !== undefined ? { facts } : {}) });
+          return { action: "allow" as const };
+        },
+        getStats: () => ({ classifierHealth: "healthy" as const, denials: {}, breaker: {} }),
+        getStatsForTest: () => ({ classifierHealth: "healthy" as const, denials: {}, breaker: {} }),
+        setProviderForTest: () => undefined,
+      } as unknown as AutoModeToolGuardrail),
+    }));
+    let runOptions: KodaXOptions | undefined;
+    codingMock.runManagedTask.mockImplementation((options: KodaXOptions): Promise<KodaXResult> => {
+      runOptions = options;
+      return new Promise<KodaXResult>(() => undefined);
+    });
+    const runtime = await createKodaXRuntime({
+      homeDir: tempRoot,
+      sessionsDir: path.join(tempRoot, "sessions"),
+      defaultProvider: "mock-provider",
+      defaultModel: "mock-model",
+      sharedDaemonHost: false,
+      execPolicy: { trustedProjectRoots: [projectRoot] },
+    });
+    const client = await connectV2Client(runtime, 'lent-review-client');
+    try {
+      const tool = (name: string, reviewFacts?: boolean) => ({ name, description: 'Run a deploy job',
+        inputSchema: { type: 'object' }, sideEffect: 'non_idempotent' as const, ...(reviewFacts ? { reviewFacts } : {}) });
+      await client.call('lease.register', { requestId: 'ops-tools', kind: 'host_tool',
+        tools: [tool('deploy_job', true), tool('restart_job')] });
+      const describe = vi.fn(async (request: HostToolReviewRequest) => `job ${String(request.input.job)} deploys to production`);
+      client.answerToolReviews(describe);
+      const session = await runtime.sessions.create({ title: "Lent tool review", projectPath: projectRoot });
+      await runtime.sessions.updateSettings(session.id, { permissionMode: "auto", executionCwd: projectRoot });
+      const { input } = await client.call('input.submit', {
+        requestId: createRequestId(), sessionId: session.id, text: 'Deploy j-81.', leases: { hostTools: 'ops-tools' },
+      });
+      await vi.waitFor(() => expect(runOptions).toBeDefined());
+      await authorizeRuntimeAutoCall(runOptions!, { id: 'call-deploy', name: 'deploy_job', input: { job: 'j-81' } });
+      await authorizeRuntimeAutoCall(runOptions!, { id: 'call-restart', name: 'restart_job', input: { job: 'j-81' } });
+
+      expect(reviewed).toEqual([
+        { sideEffect: 'mutates-network', facts: 'job j-81 deploys to production' },
+        { sideEffect: 'mutates-network' },
+      ]);
+      expect(describe).toHaveBeenCalledOnce();
+      expect(describe).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'host_tool_review', tool: 'deploy_job', input: { job: 'j-81' }, sessionId: session.id,
+      }));
+      if (input.runId) await runtime.runs.abort(input.runId);
+    } finally {
+      client.close();
+      await runtime.close();
+    }
   }, 60_000);
 
   it.each(['runtime', 'product-ipc'] as const)("resolves live Auto reviewer settings again at a Bash host boundary (%s)", async (surface) => {

@@ -29,6 +29,7 @@ export type {
   KodaXHostClient, KodaXHostClientOptions, HostAnswerScope, HostCallableMethod, HostCallParams, HostCallResult,
   HostCallOptions, HostConnectionState, HostSessionObserver, HostSessionObservation, HostSessionView, HostViewChange,
   HostDocumentObserver, HostDocumentView, HostLeaseHandler, HostCredentialRequest, HostToolHandler, HostToolCall,
+  HostToolReviewHandler, HostToolReviewRequest,
 } from './host-protocol/host-client.js';
 export { HostProtocolError, type HostErrorCode } from './host-protocol/codec.js';
 

@@ -9,7 +9,10 @@ import type { z } from 'zod/v4';
 
 import type { HostRpcClient } from './client.js';
 import { HostProtocolError } from './codec.js';
-import type { HostCredentialRequest, HostLeaseRequest, HostToolCall, HostToolResult } from './lease.js';
+import {
+  MAX_HOST_TOOL_REVIEW_FACTS_LENGTH,
+  type HostCredentialRequest, type HostLeaseRequest, type HostToolCall, type HostToolResult, type HostToolReviewRequest,
+} from './lease.js';
 import type {
   HOST_METHODS,
   HostInitializeResult,
@@ -107,7 +110,7 @@ export interface HostSessionObservation {
   close(): void;
 }
 
-export type { HostCredentialRequest, HostLeaseRequest, HostToolCall, HostToolResult };
+export type { HostCredentialRequest, HostLeaseRequest, HostToolCall, HostToolResult, HostToolReviewRequest };
 
 /** Gives the key a Run asked for under one of this client's leases, or `undefined` when there is none to give. */
 export type HostLeaseHandler = (request: HostCredentialRequest) => Promise<string | undefined>;
@@ -118,6 +121,14 @@ export type HostLeaseHandler = (request: HostCredentialRequest) => Promise<strin
  * `endRun` ends the Run and `handoff` hands it to a person, as an in-process tool's result does.
  */
 export type HostToolHandler = (call: HostToolCall) => Promise<HostToolResult>;
+
+/**
+ * Says what one call of a tool lent with `reviewFacts` would act on, before
+ * the Auto reviewer judges it: for example "job j-81 deploys build 4417 to
+ * production". Runs nothing. Resolve with `undefined` when there is nothing
+ * to add. Answer within a few seconds: a late answer is not waited for.
+ */
+export type HostToolReviewHandler = (request: HostToolReviewRequest) => Promise<string | undefined>;
 
 export interface KodaXHostClient<Scope extends HostAnswerScope = 'shared'> {
   /** What the Host granted the current connection. A reconnect may change it. */
@@ -153,6 +164,13 @@ export interface KodaXHostClient<Scope extends HostAnswerScope = 'shared'> {
    * model that its outcome is unknown.
    */
   answerToolCalls(handler: HostToolHandler | undefined): void;
+  /**
+   * Answers the Auto reviewer's questions about calls of tools lent with
+   * `reviewFacts`. Replaces the handler set before. Without one, or when it
+   * gives no facts, the call is judged from its input alone. Facts longer
+   * than the Host takes are cut. What the handler throws goes to `onError`.
+   */
+  answerToolReviews(handler: HostToolReviewHandler | undefined): void;
   /** Settles when the client is closed for good. */
   readonly closed: Promise<void>;
   close(): void;
@@ -201,6 +219,7 @@ export async function createKodaXHostClient<Scope extends HostAnswerScope = 'sha
     onConnectionChange: host.onConnectionChange,
     answerLeaseRequests: host.answerLeaseRequests,
     answerToolCalls: host.answerToolCalls,
+    answerToolReviews: host.answerToolReviews,
     closed: host.closed,
     close: () => host.close(),
   };
@@ -230,6 +249,7 @@ function createHostLink(options: KodaXHostClientOptions, lifetime: AbortControll
   const recovered = new Set<string>();
   let leaseHandler: HostLeaseHandler | undefined;
   let toolHandler: HostToolHandler | undefined;
+  let reviewHandler: HostToolReviewHandler | undefined;
   let resolveClosed: () => void = () => undefined;
   const closed = new Promise<void>((resolve) => { resolveClosed = resolve; });
 
@@ -278,7 +298,8 @@ function createHostLink(options: KodaXHostClientOptions, lifetime: AbortControll
       }
       if (method === 'lease.request') {
         const request = params as HostLeaseRequest;
-        void (request.kind === 'host_tool' ? answerToolCall(request) : answerLease(request));
+        void (request.kind === 'host_tool' ? answerToolCall(request)
+          : request.kind === 'host_tool_review' ? answerToolReview(request) : answerLease(request));
         return;
       }
       for (const observation of [...observations]) observation.receive(connection, method, params);
@@ -417,6 +438,22 @@ function createHostLink(options: KodaXHostClientOptions, lifetime: AbortControll
       .catch((error: unknown) => report(error));
   };
 
+  /** Fixed words only on failure, for the reason `answerLease` gives. */
+  const answerToolReview = async (request: HostToolReviewRequest): Promise<void> => {
+    let answer: { readonly facts: string } | { readonly error: string };
+    try {
+      const facts = reviewHandler === undefined ? undefined : await reviewHandler(request);
+      answer = typeof facts === 'string' && facts.trim() !== ''
+        ? { facts: facts.slice(0, MAX_HOST_TOOL_REVIEW_FACTS_LENGTH) }
+        : { error: 'host_tool_review_unavailable' };
+    } catch (error: unknown) {
+      report(error);
+      answer = { error: 'host_tool_review_failed' };
+    }
+    await call('lease.complete', { requestId: createRequestId(), kind: 'host_tool_review', callId: request.callId, ...answer })
+      .catch((error: unknown) => report(error));
+  };
+
   const observe = async (target: ViewTarget, observer: AnyObserver): Promise<HostSessionObservation> => {
     const observation = createObservation(target, observer, {
       report, recover, forget: (done) => { observations.delete(done); },
@@ -452,6 +489,7 @@ function createHostLink(options: KodaXHostClientOptions, lifetime: AbortControll
     },
     answerLeaseRequests: (handler: HostLeaseHandler | undefined): void => { leaseHandler = handler; },
     answerToolCalls: (handler: HostToolHandler | undefined): void => { toolHandler = handler; },
+    answerToolReviews: (handler: HostToolReviewHandler | undefined): void => { reviewHandler = handler; },
     closed,
     close: () => finish(),
   };

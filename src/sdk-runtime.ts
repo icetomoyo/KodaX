@@ -196,6 +196,7 @@ import {
   listCodingDispatchableAgents,
   getAllRegisteredTools,
   listRunScopedTools,
+  runScopedToolForReview,
   loadExecPolicy,
   parseModelSpec,
   registerCustomProviders,
@@ -28895,6 +28896,8 @@ async function createRuntimeAutoModeGuardrail(input: {
     },
     sharedState,
     extraCollectors: [replApi.replBashPathSignalCollector],
+    // Tools lent to this Run carry their declared side effect and, when the lender offers it, the call's target facts.
+    lookupRunTool: (toolName) => runScopedToolForReview(input.getRecord()?.start?.options.extensionRuntime, toolName),
   });
   const guardrail = createRuntimeOwnedAutoModeGuardrail(bootstrap.getGuardrail());
   const cacheEntry: RuntimeAutoModeGuardrailCacheEntry = {

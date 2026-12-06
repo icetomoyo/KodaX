@@ -268,7 +268,7 @@ describe('tool registry', () => {
         content: 'PRIVATE_EXTENSION_BODY',
       });
 
-      expect(definition?.sideEffect).toBe('mutates-state');
+      expect(definition?.sideEffect).toBe('mutates-network');
       expect(projection).toContain('path=src/a.ts');
       expect(projection).toContain('content_chars=22');
       expect(projection).not.toContain('PRIVATE_EXTENSION_BODY');

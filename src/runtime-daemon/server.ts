@@ -2534,6 +2534,8 @@ function v1ReverseNotification(call: RuntimeDaemonReverseCall, bridge: RuntimeDa
     const { callId, leaseId, tool, sessionId, runId, input, sideEffect } = params;
     return createRuntimeDaemonNotification('host_tool.invoke', { invocationId: callId, leaseId, toolName: tool, sessionId, runId, input, sideEffect });
   }
+  // v1 registration carries no reviewFacts, so the bridge never asks a v1 client; the review falls back to the input alone.
+  if (params.kind === 'host_tool_review') throw new Error('A v1 connection takes no tool review request.');
   const { callId, leaseId, provider, sessionId, target, purpose } = params;
   // A version-1 lease takes a request that names only its Run.
   if (bridge.getCredential(leaseId)?.brokerVersion !== 2) {
@@ -4202,6 +4204,15 @@ function mergeExtensionRuntimeContracts(
               seen.add(definition.name);
               return true;
             });
+          },
+        }
+      : {}),
+    ...(host.describeRunTool !== undefined || base.describeRunTool !== undefined
+      ? {
+          describeRunTool(providerId: string, capabilityId: string, input: Record<string, unknown>,
+            context: { readonly signal: AbortSignal; readonly toolCallId: string }) {
+            const owner = capabilityId.startsWith("host:") ? host : base;
+            return owner.describeRunTool?.(providerId, capabilityId, input, context) ?? Promise.resolve(undefined);
           },
         }
       : {}),

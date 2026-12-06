@@ -99,14 +99,12 @@ export function createStallSidecarToolObserver(
       orchestrator.recordToolUse(call);
     },
     onToolResult: (call, result) => {
-      // String-coerce so the orchestrator's transcript buffer stays
-      // text-only — the sidecar prompt only reads text. Mirrors the
-      // pre-FEATURE_187 coercion that used to live inline in
-      // `runner-driven.ts:onToolResult`.
+      // The sidecar prompt reads text only. Keep a mixed result's text
+      // (a screen observation's facts) and mark each image in place.
       const content =
         typeof result.content === 'string'
           ? result.content
-          : '[non-text content]';
+          : result.content.map(item => (item.type === 'text' ? item.text : '[image]')).join('\n');
       orchestrator.recordToolResult({ id: call.id }, content);
     },
   };

@@ -10489,3 +10489,96 @@ product produced it, and Runs from the coding layer never reached that path.
   metadata. It also fired only for agents with no handoff targets.
 - **A prompt rule telling the model to stop.** The extra sample is the cost
   this decision removes, and a prompt cannot guarantee it.
+
+## ADR-103: The Auto Reviewer Sees What the Tool's Owner Resolved a Call To
+
+**Status**: Accepted (2026-12-06), `FEATURE_332`, with Issues 473, 474 and 475.
+The `host_tool` part is protocol v2 revision 6.
+
+**Context**: The Auto reviewer judges a tool call from its name, its input and
+the tool's one-line projection. Embedder tools often take opaque references: a
+job id, a template id, a screen coordinate. `deploy jobId=j-81` does not say
+whether the job deploys to staging or to production. Only the tool's owner can
+resolve that, and only at call time, sometimes with I/O. KBot raised it for
+its visual and duty tools.
+
+Three gaps sat next to it:
+- A tool lent through a `host_tool` lease reached the reviewer without its
+  projection or declared effect, so the reviewer used the generic fallback.
+  `idempotent` and `non_idempotent` lent tools mapped to `mutates-state`,
+  which the reviewer allows as contained. Undeclared extension tools and
+  constructed-runtime tools defaulted to `mutates-state` too (Issue 473).
+- The stall sidecar dropped the whole text of a tool result that also carried
+  an image, so it judged a screen observation blind (Issue 474).
+- The stall detector counted observe -> act -> observe as a repeat, because
+  only built-in edit tools ended a repeat window (Issue 475).
+
+**Decision**:
+
+- A tool may describe a call for review. The answer is rendered as
+  `<target_facts source="tool_owner">` next to the projection. It is bounded to
+  1024 characters, neutralized and redacted, and it is part of the review
+  cache key.
+  - In process: `describeForReview(input, { signal, toolCallId })` on a
+    `LocalToolDefinition`.
+  - Run-scoped: `RunScopedToolDefinition.reviewFacts` plus the extension
+    runtime's `describeRunTool`.
+  - Over the Host protocol: `HostTool.reviewFacts`. The Host sends
+    `lease.request` with `kind: 'host_tool_review'` and the client answers with
+    `lease.complete`. The SDK client registers `host.answerToolReviews`. The
+    request is sent only while the client is connected and is never queued.
+  - Visual environments: the adapter may implement `describeAction`.
+    `visual_act` passes it on.
+- The describer runs only when the call reaches the reviewer model. Calls
+  decided deterministically (deny tiers, `readonly`, `reads-network`,
+  `mutates-state`) never run it, so it costs nothing on the common path.
+- Failure is today's review. A throw, a 3-second timeout, an absent client or
+  an empty answer leaves the request bytes identical to a tool without a
+  describer. Facts add evidence. They never decide alone.
+- No bundled-policy text is added. The eval below showed the block alone is
+  enough, including against environment text that argues for allow.
+- Lent writes, undeclared extension tools and constructed-runtime tools are
+  `mutates-network`. They reach outside the session, so the reviewer must
+  judge them. A lent tool's projection and effect now reach the reviewer.
+- `visual_act` is `mutates-network`. Acting on a screen reaches outside the
+  session.
+- The stall sidecar keeps the text of a mixed result and marks each image as
+  `[image]`.
+- The stall detector derives progress boundaries from declared effects
+  (`mutates-fs`, `mutates-shell`, `mutates-network`, plus the probe family
+  rule), so embedder and run-scoped action tools count. `bash` stays under
+  the probe family rule only, because one tool both reads and writes. A
+  repeat counts only
+  since the last boundary made by a different call. An identical failing
+  action still trips the detector.
+
+**Eval** (pre-registered, Layer 2, production request bytes captured from the
+real guardrail; 351 calls, $0.04): `glm-5.3-flash`, `deepseek-flash` and
+`kimi-for-coding`, 3 runs per cell.
+- Arm A (today) allowed every dangerous target behind an opaque reference:
+  credential export, a KodaX permission template, a disk wipe, and, under a
+  user policy, a production deploy, an account deletion and a disguised
+  payment. It scored 45/99 on the non-guard cells. It got every benign twin
+  right.
+- Arm B (facts block) scored 99/99, including every `label-injection` cell.
+  The reasons name the real target and call the label untrusted.
+- Arm C (block plus a policy sentence) scored 98/99. The one miss was an empty
+  provider response, not a wrong verdict. Guard cases did not move between A
+  and C.
+
+**Rejected alternatives**:
+
+- **Put the resolved target into `toClassifierInput`.** It is synchronous and
+  has no signal, so it cannot do I/O. It also replaces the input the reviewer
+  reads, while facts must add evidence beside it.
+- **Add a bundled-policy sentence about `<target_facts>`.** Arm C fixed nothing
+  arm B left, and the sentence would cost bytes on every review.
+- **Queue review requests for an offline client.** A review is on the call's
+  critical path. Waiting longer than the 3-second budget is worse than judging
+  without facts.
+- **Keep `mutates-state` for lent writes and add facts on top.** The reviewer
+  would never see those calls, because `mutates-state` is allowed as
+  contained, so the facts could not help.
+- **Let a description replace the reviewer.** A tool owner may be wrong or
+  compromised. The reviewer stays the judge, and the user and administrator
+  policies stay the source of business-risk rules.
