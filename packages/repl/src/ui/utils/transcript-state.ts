@@ -263,5 +263,5 @@ export function buildTranscriptBrowseHint(
     return undefined;
   }
 
-  return "Transcript | PgUp/PgDn page | j/k scroll | \u2190/\u2192 select | / search | n/N matches | q/Esc/Ctrl+O back";
+  return "Detail view | \u2191\u2193 select | PgUp/PgDn page | / search | n/N matches | Esc back";
 }

@@ -3486,7 +3486,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const handleInputChange = useCallback((text: string) => {
     setInputText(text);
     setIsInputEmpty(text.trim().length === 0);
-  }, []);
+    // The shortcut list is a glance aid; typing means the user has moved on.
+    if (text.length > 0) setShowHelp(false);
+  }, [setShowHelp]);
 
   const autocomplete = useAutocompleteContext();
   const hasVisibleSuggestions = useMemo(() => {
@@ -4539,6 +4541,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const effectiveHistorySearchDetailText = transcriptSearchChrome.detailText;
   const effectiveTranscriptSearchState = transcriptSearchChrome.searchState;
   const isSelectedTranscriptItemExpanded = transcriptSelectionRuntime.detailState === "expanded";
+  const canActOnSelectedTurn =
+    !isLoading && Boolean(selectedTranscriptItem) && Boolean(options.sessionCommands?.resolveTurn);
   const canCycleTranscriptSelection =
     transcriptSelectionRuntime.selectionEnabled
     && selectableTranscriptItemIds.length > 0
@@ -4799,8 +4803,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       selectedExpandable: canToggleSelectedTranscriptDetail,
       selectedExpanded: isSelectedTranscriptItemExpanded,
       selectedHasDiff,
-      selectedCanFork: !isLoading && Boolean(selectedTranscriptItem) && Boolean(options.sessionCommands?.resolveTurn),
-      selectedCanRewind: !isLoading && Boolean(selectedTranscriptItem) && Boolean(options.sessionCommands?.resolveTurn),
+      selectedCanFork: canActOnSelectedTurn,
+      selectedCanRewind: canActOnSelectedTurn,
       panelSelectedOpenable,
       panelSelectedStoppable,
     }),
@@ -6587,6 +6591,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         const target = resolveTranscriptMouseTarget(mouseEvent.row, mouseEvent.column);
         if (pointerAction.phase === "press") {
           if (!target || !hasTranscript) {
+            // A click anywhere outside the transcript hands the keyboard back to the composer.
+            if (focusRegion === "transcript") setFocusRegion("composer");
             if (activeTextSelection || selectedTranscriptItemId) {
               clearTranscriptSelectionFocus();
               return true;
@@ -6758,7 +6764,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           isHistorySearchActive,
           historySearchMatchCount: historySearchMatches.length,
           hasTextSelection: Boolean(activeTextSelection),
-          hasFocusedItem: Boolean(selectedTranscriptItemId),
+          canActOnSelectedTurn,
           canCopySelectedItem: canCopySelectedTranscriptItem,
           canCopySelectedToolInput,
           canToggleSelectedDetail: canToggleSelectedTranscriptDetail,
@@ -6822,6 +6828,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           }
           void toggleSelectedTranscriptDetail();
         },
+        actOnSelectedTurn: (turnAction) => {
+          if (!selectedTranscriptItemId) return;
+          exitTranscriptModeSurface();
+          void selectedTurnActionRef.current(turnAction, selectedTranscriptItemId);
+        },
         navigateSearchMatch: (direction) => {
           setHistorySearchSelectedIndex((prev) => {
             const nextIndex = stepTranscriptSearchMatch(
@@ -6882,6 +6893,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       scrollTranscriptTo,
       scrollTranscriptToBottom,
       canCycleTranscriptSelection,
+      canActOnSelectedTurn,
       clampedHistorySearchSelectedIndex,
       clearTranscriptMouseSelection,
       copySelectedTranscriptText,
@@ -6912,6 +6924,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       selectedHasDiff,
       isSelectedTranscriptItemExpanded,
       openSelectedEditedDiff,
+      focusRegion,
     ]
   );
 
@@ -7054,6 +7067,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     },
   );
 
+  // Esc closes the shortcut list before any other Esc meaning (interrupt, focus exit) applies.
+  useKeypress(
+    (key) => {
+      if (key.name !== "escape") return false;
+      setShowHelp(false);
+      return true;
+    },
+    { isActive: showHelp, priority: KeypressHandlerPriority.Critical + 1 },
+  );
+
   // Transcript-focus keyboard actions (FEATURE_324 U09): row select, expand, copy, fork, rewind, Esc.
   useKeypress(
     (key) => {
@@ -7064,8 +7087,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         canOpenDiff: selectedHasDiff,
         isExpanded: isSelectedTranscriptItemExpanded,
         canCopy: canCopySelectedTranscriptItem,
-        canFork: !isLoading && Boolean(selectedTranscriptItem) && Boolean(options.sessionCommands?.resolveTurn),
-        canRewind: !isLoading && Boolean(selectedTranscriptItem) && Boolean(options.sessionCommands?.resolveTurn),
+        canFork: canActOnSelectedTurn,
+        canRewind: canActOnSelectedTurn,
       });
       switch (action.kind) {
         case "open-diff":
@@ -7074,6 +7097,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         case "focus-composer":
           setFocusRegion("composer");
           setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
+          return true;
+        case "type":
+          // Typing while the transcript has focus means the user wants to write.
+          setFocusRegion("composer");
+          setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
+          setInputText((prev) => prev + action.text);
+          setSideDraftRestore((n) => n + 1);
           return true;
         case "cycle-focus": {
           const next = cycleFocusRegion("transcript", { transcript: hasSelectableTranscript, panel: showTaskPanel }, action.direction);
@@ -12312,7 +12342,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       composer={(
         <TranscriptModeFooter
           searchActive={isHistorySearchActive}
-          selectionActive={Boolean(activeTextSelection || selectedTranscriptItemId)}
+          selectionActive={Boolean(activeTextSelection)}
           showAllActive={showAllInTranscript}
           searchQuery={historySearchQuery}
           searchCurrent={historySearchMatches.length > 0 ? clampedHistorySearchSelectedIndex + 1 : 0}

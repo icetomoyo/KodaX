@@ -30,10 +30,10 @@ inserts a newline.
 
 | Shortcut / Command | Action |
 |---|---|
-| `Tab` / `Shift+Tab` | Cycle focus between composer, transcript, and right task panel (>=120 cols); on empty composer, `Tab` or `→` fills the next-step suggestion |
+| `Tab` / `Shift+Tab` | Select a message to expand, copy, fork or rewind it, then the right task panel (>=120 cols); on empty composer, `Tab` or `→` fills the next-step suggestion |
 | `Ctrl+Enter` / `Alt+Enter` | Steer a running turn with a mid-turn follow-up |
 | `Ctrl+\` / `Ctrl+G` | Open the live Session List in the left pane (`↑↓` preview, `Enter` switch, `1-9` direct approve, `a` toggle all projects) |
-| `Ctrl+O` | Full transcript browse & search (`Ctrl+F`) |
+| `Ctrl+O` | Full-screen detail view to read and search everything (`Ctrl+F`); the message keys match `Tab` |
 | `/tasks` | Open the Task Panel overlay (todos, subagents, background commands) on narrow/inline terminals |
 | `/rename [title]` | Rename the current session (or omit title to regenerate) |
 | `/side [question]` | Open a side chat in the left pane (`Esc` returns, `/side end` discards) |

@@ -62,16 +62,16 @@ const HELP_MENU_CATEGORY_LABELS: Record<ShortcutCategory, string> = {
   editing: "Editing",
 };
 
+// The same keys work after Tab and in the Ctrl+O detail view.
 const TRANSCRIPT_HELP_SECTION: HelpMenuSection = {
   id: "transcript",
-  title: "Transcript",
+  title: "Messages",
   items: [
-    { id: "mode", label: "Ctrl+O transcript mode" },
-    { id: "search", label: "Ctrl+F search transcript" },
-    { id: "browse", label: "PgUp/PgDn/j/k scroll" },
+    { id: "move", label: "↑↓ or j/k move between messages" },
+    { id: "act", label: "Enter expand | c copy | f fork | r rewind" },
+    { id: "browse", label: "PgUp/PgDn scroll" },
     { id: "match", label: "n/N next match" },
-    { id: "latest", label: "End back to live" },
-    { id: "exit", label: "q or Esc back to live" },
+    { id: "exit", label: "Esc back" },
   ],
 };
 

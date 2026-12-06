@@ -41,7 +41,7 @@ describe("surface-chrome", () => {
       selectionSummary: undefined,
       actionSummary: undefined,
       showAllActive: false,
-    })).toBe("\u2190/\u2192 enter select mode | Ctrl+E show all | Mouse drag selects text");
+    })).toBe("\u2191\u2193 select a message | Ctrl+E show all | Mouse drag selects text");
 
     expect(buildTranscriptFooterSecondaryText({
       isHistorySearchActive: true,
@@ -49,7 +49,7 @@ describe("surface-chrome", () => {
       selectionSummary: undefined,
       actionSummary: undefined,
       showAllActive: false,
-    })).toBe("\u2190/\u2192 enter select mode | Ctrl+E show all | Mouse drag selects text");
+    })).toBe("\u2191\u2193 select a message | Ctrl+E show all | Mouse drag selects text");
   });
 
   it("builds transcript footer view model from selection and search state", () => {
@@ -95,9 +95,9 @@ describe("surface-chrome", () => {
     })).toEqual({
       selectionSummary: undefined,
       actionSummary: undefined,
-      secondaryText: "\u2190/\u2192 enter select mode | Ctrl+E show all | Mouse drag selects text",
+      secondaryText: "\u2191\u2193 select a message | Ctrl+E show all | Mouse drag selects text",
       budgetNotices: [
-        "\u2190/\u2192 enter select mode | Ctrl+E show all | Mouse drag selects text",
+        "\u2191\u2193 select a message | Ctrl+E show all | Mouse drag selects text",
       ],
     });
   });
@@ -113,9 +113,9 @@ describe("surface-chrome", () => {
     })).toEqual({
       selectionSummary: undefined,
       actionSummary: undefined,
-      secondaryText: "\u2190/\u2192 enter select mode | Ctrl+E collapse | Mouse drag selects text",
+      secondaryText: "\u2191\u2193 select a message | Ctrl+E collapse | Mouse drag selects text",
       budgetNotices: [
-        "\u2190/\u2192 enter select mode | Ctrl+E collapse | Mouse drag selects text",
+        "\u2191\u2193 select a message | Ctrl+E collapse | Mouse drag selects text",
       ],
     });
   });

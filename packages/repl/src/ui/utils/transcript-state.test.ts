@@ -70,8 +70,8 @@ describe("transcript-state", () => {
   it("builds a transcript-mode hint only while transcript mode is active", () => {
     const active = enterTranscriptMode(createTranscriptDisplayState("xtermjs_host"));
 
-    expect(buildTranscriptBrowseHint(active)).toContain("Transcript |");
-    expect(buildTranscriptBrowseHint(active)).toContain("←/→ select");
+    expect(buildTranscriptBrowseHint(active)).toContain("Detail view |");
+    expect(buildTranscriptBrowseHint(active)).toContain("↑↓ select");
     expect(buildTranscriptBrowseHint(createTranscriptDisplayState("xtermjs_host"))).toBeUndefined();
   });
 

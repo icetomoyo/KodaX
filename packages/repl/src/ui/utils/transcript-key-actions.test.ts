@@ -22,7 +22,7 @@ describe("transcript-key-actions", () => {
       isHistorySearchActive: false,
       historySearchMatchCount: 0,
       hasTextSelection: false,
-      hasFocusedItem: false,
+      canActOnSelectedTurn: false,
       canCopySelectedItem: false,
       canCopySelectedToolInput: false,
       canToggleSelectedDetail: false,
@@ -35,7 +35,7 @@ describe("transcript-key-actions", () => {
       isHistorySearchActive: false,
       historySearchMatchCount: 0,
       hasTextSelection: false,
-      hasFocusedItem: false,
+      canActOnSelectedTurn: false,
       canCopySelectedItem: false,
       canCopySelectedToolInput: false,
       canToggleSelectedDetail: false,
@@ -50,7 +50,7 @@ describe("transcript-key-actions", () => {
       isHistorySearchActive: true,
       historySearchMatchCount: 2,
       hasTextSelection: false,
-      hasFocusedItem: false,
+      canActOnSelectedTurn: false,
       canCopySelectedItem: false,
       canCopySelectedToolInput: false,
       canToggleSelectedDetail: false,
@@ -63,7 +63,7 @@ describe("transcript-key-actions", () => {
       isHistorySearchActive: true,
       historySearchMatchCount: 2,
       hasTextSelection: false,
-      hasFocusedItem: false,
+      canActOnSelectedTurn: false,
       canCopySelectedItem: false,
       canCopySelectedToolInput: false,
       canToggleSelectedDetail: false,
@@ -78,7 +78,7 @@ describe("transcript-key-actions", () => {
       isHistorySearchActive: false,
       historySearchMatchCount: 0,
       hasTextSelection: true,
-      hasFocusedItem: false,
+      canActOnSelectedTurn: false,
       canCopySelectedItem: true,
       canCopySelectedToolInput: false,
       canToggleSelectedDetail: false,
@@ -91,7 +91,7 @@ describe("transcript-key-actions", () => {
       isHistorySearchActive: false,
       historySearchMatchCount: 0,
       hasTextSelection: false,
-      hasFocusedItem: true,
+      canActOnSelectedTurn: false,
       canCopySelectedItem: true,
       canCopySelectedToolInput: false,
       canToggleSelectedDetail: false,
@@ -106,7 +106,7 @@ describe("transcript-key-actions", () => {
       isHistorySearchActive: false,
       historySearchMatchCount: 0,
       hasTextSelection: false,
-      hasFocusedItem: false,
+      canActOnSelectedTurn: false,
       canCopySelectedItem: false,
       canCopySelectedToolInput: false,
       canToggleSelectedDetail: false,
@@ -119,7 +119,7 @@ describe("transcript-key-actions", () => {
       isHistorySearchActive: false,
       historySearchMatchCount: 3,
       hasTextSelection: false,
-      hasFocusedItem: false,
+      canActOnSelectedTurn: false,
       canCopySelectedItem: false,
       canCopySelectedToolInput: false,
       canToggleSelectedDetail: false,
@@ -134,7 +134,7 @@ describe("transcript-key-actions", () => {
       isHistorySearchActive: false,
       historySearchMatchCount: 0,
       hasTextSelection: false,
-      hasFocusedItem: false,
+      canActOnSelectedTurn: false,
       canCopySelectedItem: false,
       canCopySelectedToolInput: false,
       canToggleSelectedDetail: false,
@@ -147,7 +147,7 @@ describe("transcript-key-actions", () => {
       isHistorySearchActive: false,
       historySearchMatchCount: 0,
       hasTextSelection: false,
-      hasFocusedItem: false,
+      canActOnSelectedTurn: false,
       canCopySelectedItem: false,
       canCopySelectedToolInput: false,
       canToggleSelectedDetail: false,
@@ -155,14 +155,14 @@ describe("transcript-key-actions", () => {
     })).toEqual({ kind: "none" });
   });
 
-  it("uses escape to clear selection/focus before exiting transcript", () => {
+  it("uses escape to clear a text selection, otherwise to leave the view", () => {
     expect(resolveTranscriptKeyboardAction({
       key: createKey({ name: "escape" }),
       isTranscriptMode: true,
       isHistorySearchActive: false,
       historySearchMatchCount: 0,
       hasTextSelection: true,
-      hasFocusedItem: false,
+      canActOnSelectedTurn: false,
       canCopySelectedItem: false,
       canCopySelectedToolInput: false,
       canToggleSelectedDetail: false,
@@ -175,12 +175,12 @@ describe("transcript-key-actions", () => {
       isHistorySearchActive: false,
       historySearchMatchCount: 0,
       hasTextSelection: false,
-      hasFocusedItem: true,
+      canActOnSelectedTurn: false,
       canCopySelectedItem: true,
       canCopySelectedToolInput: true,
       canToggleSelectedDetail: true,
       canCycleTranscriptSelection: true,
-    })).toEqual({ kind: "clear-selection-focus" });
+    })).toEqual({ kind: "exit-transcript" });
 
     expect(resolveTranscriptKeyboardAction({
       key: createKey({ name: "escape" }),
@@ -188,12 +188,41 @@ describe("transcript-key-actions", () => {
       isHistorySearchActive: false,
       historySearchMatchCount: 0,
       hasTextSelection: false,
-      hasFocusedItem: false,
+      canActOnSelectedTurn: false,
       canCopySelectedItem: false,
       canCopySelectedToolInput: false,
       canToggleSelectedDetail: false,
       canCycleTranscriptSelection: false,
     })).toEqual({ kind: "exit-transcript" });
+  });
+
+  it("moves, expands and acts on messages with the same keys as Tab selection", () => {
+    const selectable = {
+      isTranscriptMode: true,
+      isHistorySearchActive: false,
+      historySearchMatchCount: 0,
+      hasTextSelection: false,
+      canActOnSelectedTurn: true,
+      canCopySelectedItem: true,
+      canCopySelectedToolInput: false,
+      canToggleSelectedDetail: true,
+      canCycleTranscriptSelection: true,
+    };
+    const resolve = (key: Partial<KeyInfo>, overrides: Partial<typeof selectable> = {}) =>
+      resolveTranscriptKeyboardAction({ ...selectable, ...overrides, key: createKey(key) });
+
+    expect(resolve({ name: "j" })).toEqual({ kind: "cycle-selection", direction: "next" });
+    expect(resolve({ name: "down" })).toEqual({ kind: "cycle-selection", direction: "next" });
+    expect(resolve({ name: "k" })).toEqual({ kind: "cycle-selection", direction: "prev" });
+    expect(resolve({ name: "up" })).toEqual({ kind: "cycle-selection", direction: "prev" });
+    expect(resolve({ name: "return" })).toEqual({ kind: "toggle-detail" });
+    expect(resolve({ name: "space" })).toEqual({ kind: "toggle-detail" });
+    expect(resolve({ name: "f", sequence: "f" })).toEqual({ kind: "act-on-turn", turnAction: "fork" });
+    expect(resolve({ name: "r", sequence: "r" })).toEqual({ kind: "act-on-turn", turnAction: "rewind" });
+
+    // Nothing to select: j/k still scroll, and turn actions stay unavailable.
+    expect(resolve({ name: "j" }, { canCycleTranscriptSelection: false })).toEqual({ kind: "scroll-line-down" });
+    expect(resolve({ name: "f", sequence: "f" }, { canActOnSelectedTurn: false })).toEqual({ kind: "none" });
   });
 
   describe("dump-to-scrollback (FEATURE_058)", () => {
@@ -204,7 +233,7 @@ describe("transcript-key-actions", () => {
         isHistorySearchActive: false,
         historySearchMatchCount: 0,
         hasTextSelection: false,
-        hasFocusedItem: false,
+        canActOnSelectedTurn: false,
         canCopySelectedItem: false,
         canCopySelectedToolInput: false,
         canToggleSelectedDetail: false,
@@ -219,7 +248,7 @@ describe("transcript-key-actions", () => {
         isHistorySearchActive: false,
         historySearchMatchCount: 0,
         hasTextSelection: false,
-        hasFocusedItem: false,
+        canActOnSelectedTurn: false,
         canCopySelectedItem: false,
         canCopySelectedToolInput: false,
         canToggleSelectedDetail: false,
@@ -234,7 +263,7 @@ describe("transcript-key-actions", () => {
         isHistorySearchActive: false,
         historySearchMatchCount: 0,
         hasTextSelection: false,
-        hasFocusedItem: false,
+        canActOnSelectedTurn: false,
         canCopySelectedItem: false,
         canCopySelectedToolInput: false,
         canToggleSelectedDetail: false,
@@ -247,7 +276,7 @@ describe("transcript-key-actions", () => {
         isHistorySearchActive: false,
         historySearchMatchCount: 0,
         hasTextSelection: false,
-        hasFocusedItem: false,
+        canActOnSelectedTurn: false,
         canCopySelectedItem: false,
         canCopySelectedToolInput: false,
         canToggleSelectedDetail: false,
@@ -262,7 +291,7 @@ describe("transcript-key-actions", () => {
         isHistorySearchActive: true,
         historySearchMatchCount: 0,
         hasTextSelection: false,
-        hasFocusedItem: false,
+        canActOnSelectedTurn: false,
         canCopySelectedItem: false,
         canCopySelectedToolInput: false,
         canToggleSelectedDetail: false,

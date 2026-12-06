@@ -8,24 +8,23 @@ describe("TranscriptModeFooter", () => {
     const { lastFrame } = render(<TranscriptModeFooter />);
 
     const normalizedFrame = (lastFrame() ?? "").replace(/\s+/g, " ");
-    expect(normalizedFrame).toContain("Transcri");
+    expect(normalizedFrame).toContain("Detail");
     expect(normalizedFrame).toContain("PgUp/PgDn page");
-    expect(normalizedFrame).toContain("j/k scroll");
+    expect(normalizedFrame).toContain("Enter expand");
     expect(normalizedFrame).toContain("select");
     expect(normalizedFrame).toContain("/ search");
     expect(normalizedFrame).toContain("n/N matches");
     expect(normalizedFrame).toContain("Ctrl+E show all");
-    expect(normalizedFrame).toContain("Ctrl+O/q/Esc back");
+    expect(normalizedFrame).toContain("r rewind");
+    expect(normalizedFrame).toContain("Esc back");
   });
 
-  it("shows escape as clear-focus when transcript selection is active", () => {
+  it("shows escape as clearing a text selection before leaving", () => {
     const { lastFrame } = render(<TranscriptModeFooter selectionActive />);
 
     const normalizedFrame = (lastFrame() ?? "").replace(/\s+/g, " ");
     expect(normalizedFrame).toContain("Esc clear");
-    expect(normalizedFrame).toContain("focus");
-    expect(normalizedFrame).toContain("Ctrl+E show all");
-    expect(normalizedFrame).toContain("Ctrl+O/q back");
+    expect(normalizedFrame).toContain("selection");
   });
 
   it("renders search-focused footer content when transcript search is active", () => {

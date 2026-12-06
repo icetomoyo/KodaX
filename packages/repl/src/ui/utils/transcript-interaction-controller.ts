@@ -23,6 +23,7 @@ export interface ExecuteTranscriptKeyboardActionOptions {
   copySelectedTranscriptItem: () => void;
   copySelectedTranscriptToolInput: () => void;
   toggleSelectedTranscriptDetail: () => void;
+  actOnSelectedTurn: (turnAction: "fork" | "rewind") => void;
   navigateSearchMatch: (direction: "next" | "prev") => void;
   /**
    * FEATURE_058: invoked when the user presses the transcript-mode
@@ -114,6 +115,9 @@ export function executeTranscriptKeyboardAction(
       return true;
     case "toggle-detail":
       options.toggleSelectedTranscriptDetail();
+      return true;
+    case "act-on-turn":
+      options.actOnSelectedTurn(options.action.turnAction);
       return true;
     case "search-match-nav":
       options.navigateSearchMatch(options.action.direction);

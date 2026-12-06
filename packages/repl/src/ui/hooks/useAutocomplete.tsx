@@ -135,20 +135,12 @@ function completionToSuggestion(completion: Completion, index: number): Suggesti
     skill: "skill",
   };
 
-  const iconMap: Record<string, string> = {
-    command: "⚡",
-    file: "📄",
-    argument: "•",
-    skill: "★",
-  };
-
   return {
     id: `autocomplete-${index}`,
     text: completion.text,
     displayText: completion.display,
     description: completion.description,
     type: typeMap[completion.type] ?? "command",
-    icon: iconMap[completion.type] ?? ">",
   };
 }
 

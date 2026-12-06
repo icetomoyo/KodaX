@@ -498,6 +498,17 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- The REPL's two ways into the conversation now have distinct names and the
+  same keys. Tab is "select message" and acts on one message; Ctrl+O is the
+  "detail view" for reading and searching everything. In both, ↑↓ or j/k
+  move between messages, PgUp/PgDn scroll, Enter or Space expands, c/f/r
+  copy, fork and rewind, and Esc goes back one level. In the detail view,
+  j/k used to scroll and ←/→ selected; ←/→ still select there.
+- The autocomplete list lines its descriptions up in one column, puts the
+  selected row on the focus band with a `›` marker, and ends with a key hint
+  and the position in the list. Its icons were emoji whose width varied by
+  terminal; command and file suggestions no longer carry one.
+
 - ADR-091 protection for KodaX's seven own top-level state directories
   (`runtime`, `processes`, `learned`, `integrations`, `sandbox-runtime`,
   `mcp-tokens`, `mcp-clients`) now matches only the first path segment under
@@ -706,6 +717,11 @@ All notable changes to this project will be documented in this file.
   converge". The v2 handshake now names the Host's `profile` and `build`,
   so the launcher needs no `host.get`, and a Host that completed the v2
   handshake is never taken for a v1 Host.
+
+- The REPL no longer traps the keyboard in the transcript or the shortcut
+  list. After a click on the transcript, typing writes into the input box
+  and a click outside the transcript returns focus to it. The `?` shortcut
+  list closes on Esc or as soon as you type.
 
 - A Session schedule no longer fires late after the machine sleeps or its
   clock moves forward. It fires at most a minute after its time

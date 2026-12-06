@@ -7,7 +7,7 @@ import {
 } from "../../tui/core/selection.js";
 
 function buildDefaultTranscriptSecondaryText(showAllActive = false): string {
-  return `\u2190/\u2192 enter select mode | Ctrl+E ${showAllActive ? "collapse" : "show all"} | Mouse drag selects text`;
+  return `\u2191\u2193 select a message | Ctrl+E ${showAllActive ? "collapse" : "show all"} | Mouse drag selects text`;
 }
 
 export interface SurfaceNotification {

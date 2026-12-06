@@ -1,11 +1,9 @@
 /**
- * SuggestionsDisplay - Autocomplete suggestion display component - 自动补全建议显示组件
+ * SuggestionsDisplay - the autocomplete list under the input box.
  *
- * Display autocomplete suggestions list with support for:
- * - Highlight selected item - 高亮选中项
- * - Scroll display (when suggestions exceed max visible) - 滚动显示（当建议数量超过最大可见数）
- * - Description display - 描述显示
- * - Type icons - 类型图标
+ * Names and descriptions sit in two aligned columns, the selected row carries
+ * the focus band and a `›` marker, and a dim hint line names the keys and the
+ * position in the list. Every glyph is single-width so rows never wrap.
  */
 
 import React, { useMemo } from "react";
@@ -15,141 +13,70 @@ import type { Suggestion } from "../types.js";
 import { truncateByVisualWidth, getVisualWidth } from "../utils/textUtils.js";
 
 export interface SuggestionsDisplayProps {
-  /** Suggestion list - 建议列表 */
   suggestions: Suggestion[];
-  /** Current selected index - 当前选中索引 */
   selectedIndex: number;
-  /** Whether visible - 是否可见 */
   visible: boolean;
-  /** Maximum visible count - 最大可见数量 */
+  /** Rows of suggestions shown at once; the hint line comes on top. */
   maxVisible?: number;
-  /** Container width - 容器宽度 */
   width?: number;
-  /** Whether to show count - 是否显示计数 */
+  /** Show the position even when every suggestion fits. */
   showCount?: boolean;
 }
 
-// Default width - 默认宽度
 const DEFAULT_WIDTH = 80;
-// Default max visible count - 默认最大可见数量
 const DEFAULT_MAX_VISIBLE = 7;
+const MARKER_COLUMNS = 2;
+const COLUMN_GAP = 2;
+const KEY_HINT = "↑↓ select · Tab accept · Esc close";
 
-// Type icon mapping - 类型图标映射
-const TYPE_ICONS: Record<string, string> = {
-  command: ">",
-  file: "📄",
-  history: "⏱",
-  argument: "•",
-  snippet: "◇",
-  skill: "★",
-};
-
-/**
- * Calculate visible suggestion range (supports scrolling) - 计算可见的建议范围（支持滚动）
- */
+/** The window of rows to show, keeping the selected row near the middle. */
 function getVisibleRange(
   selectedIndex: number,
   total: number,
-  maxVisible: number
+  maxVisible: number,
 ): { start: number; end: number } {
   if (total <= maxVisible) {
     return { start: 0, end: total };
   }
-
-  // Try to center selected item - 尽量让选中项在中间
-  const halfVisible = Math.floor(maxVisible / 2);
-  let start = selectedIndex - halfVisible;
-  let end = start + maxVisible;
-
-  // Boundary adjustment - 边界调整
-  if (start < 0) {
-    start = 0;
-    end = maxVisible;
-  } else if (end > total) {
-    end = total;
-    start = total - maxVisible;
-  }
-
-  return { start, end };
+  const start = Math.min(Math.max(0, selectedIndex - Math.floor(maxVisible / 2)), total - maxVisible);
+  return { start, end: start + maxVisible };
 }
 
-/**
- * Single suggestion item component - 单个建议项组件
- */
-function SuggestionItem({
+function labelOf(suggestion: Suggestion): string {
+  const text = suggestion.displayText || suggestion.text;
+  return suggestion.icon ? `${suggestion.icon} ${text}` : text;
+}
+
+function SuggestionRow({
   suggestion,
   isSelected,
+  nameColumns,
   width,
 }: {
   suggestion: Suggestion;
   isSelected: boolean;
+  nameColumns: number;
   width: number;
 }) {
   const theme = useTheme();
-
-  // Calculate width for each part - 计算各部分宽度
-  const icon = suggestion.icon || (suggestion.type && TYPE_ICONS[suggestion.type]) || "";
-  const iconWidth = icon ? getVisualWidth(icon) + 1 : 0;
-  const textWidth = getVisualWidth(suggestion.displayText || suggestion.text);
-  const descWidth = suggestion.description
-    ? getVisualWidth(suggestion.description)
-    : 0;
-
-  // Calculate max available width for description - 计算描述最大可用宽度
-  const maxTextWidth = Math.min(textWidth, width - iconWidth - 2);
-  const remainingWidth = width - iconWidth - maxTextWidth - 3;
-  const maxDescWidth = Math.max(0, remainingWidth);
-
-  // Truncate text - 截断文本
-  const displayText = truncateByVisualWidth(
-    suggestion.displayText || suggestion.text,
-    maxTextWidth
-  );
-  const displayDesc = suggestion.description
-    ? truncateByVisualWidth(suggestion.description, maxDescWidth)
+  const name = truncateByVisualWidth(labelOf(suggestion), nameColumns);
+  const padding = " ".repeat(Math.max(0, nameColumns - getVisualWidth(name)));
+  const descColumns = width - MARKER_COLUMNS - nameColumns - COLUMN_GAP;
+  const description = suggestion.description && descColumns > 0
+    ? truncateByVisualWidth(suggestion.description, descColumns)
     : "";
 
   return (
-    <Box>
-      {/* Icon - 图标 */}
-      {icon && (
-        <Text color={isSelected ? theme.colors.accent : theme.colors.dim}>
-          {icon}{" "}
-        </Text>
-      )}
-
-      {/* Text - 文本 */}
-      <Text
-        color={isSelected ? theme.colors.primary : theme.colors.text}
-        bold={isSelected}
-      >
-        {displayText}
+    <Box width={width} backgroundColor={isSelected ? theme.colors.band : undefined}>
+      <Text wrap="truncate">
+        <Text color={theme.colors.accent}>{isSelected ? "› " : "  "}</Text>
+        <Text color={isSelected ? theme.colors.hi : theme.colors.text} bold={isSelected}>{name}</Text>
+        {description ? <Text color={theme.colors.dim}>{padding}{" ".repeat(COLUMN_GAP)}{description}</Text> : null}
       </Text>
-
-      {/* Description - 描述 */}
-      {displayDesc && (
-        <>
-          <Text> </Text>
-          <Text color={theme.colors.dim}>
-            {truncateByVisualWidth(suggestion.description || "", maxDescWidth)}
-          </Text>
-        </>
-      )}
-
-      {/* Selection indicator - 选中指示器 */}
-      {isSelected && (
-        <Text color={theme.colors.accent}>
-          {" "}
-          ◀
-        </Text>
-      )}
     </Box>
   );
 }
 
-/**
- * Suggestion display component - 建议显示组件
- */
 export function SuggestionsDisplay({
   suggestions,
   selectedIndex,
@@ -159,57 +86,38 @@ export function SuggestionsDisplay({
   showCount = false,
 }: SuggestionsDisplayProps): React.ReactElement | null {
   const theme = useTheme();
+  const { start, end } = useMemo(
+    () => getVisibleRange(selectedIndex, suggestions.length, maxVisible),
+    [selectedIndex, suggestions.length, maxVisible],
+  );
 
-  // Don't render if not visible or no suggestions - 不可见或无建议时不渲染
   if (!visible || suggestions.length === 0) {
     return null;
   }
 
-  // Calculate visible range - 计算可见范围
-  const { start, end } = useMemo(
-    () => getVisibleRange(selectedIndex, suggestions.length, maxVisible),
-    [selectedIndex, suggestions.length, maxVisible]
-  );
-
   const visibleSuggestions = suggestions.slice(start, end);
+  // The name column fits the longest visible name, leaving the description at least a third.
+  const longestName = Math.max(...visibleSuggestions.map((s) => getVisualWidth(labelOf(s))));
+  const nameColumns = Math.max(1, Math.min(longestName, Math.floor((width - MARKER_COLUMNS) * 2 / 3)));
+  const position = showCount || suggestions.length > maxVisible
+    ? `${selectedIndex + 1}/${suggestions.length}`
+    : "";
+  const hintGap = Math.max(1, width - MARKER_COLUMNS - getVisualWidth(KEY_HINT) - position.length);
 
   return (
-    <Box flexDirection="column" marginLeft={2}>
-      {/* Scroll indicator - top - 滚动指示器 - 上方 */}
-      {start > 0 && (
-        <Text color={theme.colors.dim}>
-          {"  "}▲ {start} more...
-        </Text>
-      )}
-
-      {/* Suggestion list - 建议列表 */}
-      {visibleSuggestions.map((suggestion, index) => {
-        const actualIndex = start + index;
-        const isSelected = actualIndex === selectedIndex;
-
-        return (
-          <SuggestionItem
-            key={suggestion.id}
-            suggestion={suggestion}
-            isSelected={isSelected}
-            width={width}
-          />
-        );
-      })}
-
-      {/* Scroll indicator - bottom - 滚动指示器 - 下方 */}
-      {end < suggestions.length && (
-        <Text color={theme.colors.dim}>
-          {"  "}▼ {suggestions.length - end} more...
-        </Text>
-      )}
-
-      {/* Count indicator - 计数指示器 */}
-      {showCount && (
-        <Text color={theme.colors.dim}>
-          {selectedIndex + 1}/{suggestions.length}
-        </Text>
-      )}
+    <Box flexDirection="column">
+      {visibleSuggestions.map((suggestion, index) => (
+        <SuggestionRow
+          key={suggestion.id}
+          suggestion={suggestion}
+          isSelected={start + index === selectedIndex}
+          nameColumns={nameColumns}
+          width={width}
+        />
+      ))}
+      <Text color={theme.colors.faint} wrap="truncate">
+        {"  "}{KEY_HINT}{position ? `${" ".repeat(hintGap)}${position}` : ""}
+      </Text>
     </Box>
   );
 }

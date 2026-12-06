@@ -66,7 +66,7 @@ describe("transcript-scroll-controller", () => {
       historySearchQuery: "",
     });
 
-    expect(model.browseHintText).toContain("Transcript");
+    expect(model.browseHintText).toContain("Detail view");
     expect(model.stickyHeader).toEqual({
       visible: true,
       label: "Transcript Mode",

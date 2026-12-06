@@ -127,9 +127,9 @@ export type HintShortcutId =
   | "toggleSessions"
   | "cycleFocus";
 
-const IDLE_HINTS = [["submitInput", "send"], ["toggleTranscriptMode", "transcript"], ["showHelp", "shortcuts"]] as const;
+const IDLE_HINTS = [["submitInput", "send"], ["toggleTranscriptMode", "detail view"], ["showHelp", "shortcuts"]] as const;
 const RUNNING_HINTS = [
-  ["submitInput", "queue"], ["togglePermissionMode", "mode"], ["interrupt", "stop"], ["toggleTranscriptMode", "transcript"],
+  ["submitInput", "queue"], ["togglePermissionMode", "mode"], ["interrupt", "stop"], ["toggleTranscriptMode", "detail view"],
 ] as const;
 
 /** `enter` → `Enter`, `Shift+tab` → `Shift+Tab`; only the first of several bindings. */
@@ -239,14 +239,15 @@ export function buildHintKeys(options: {
     addBound(hints, "togglePermissionMode", "mode");
     addBound(hints, "interrupt", "stop");
     if (options.binding("toggleSessions")) addBound(hints, "toggleSessions", "sessions");
-    else addBound(hints, "toggleTranscriptMode", "transcript");
+    else addBound(hints, "toggleTranscriptMode", "detail view");
     return hints;
   }
   if (options.canFocusTranscript || options.binding("toggleSessions")) {
     const hints: HintKey[] = [];
     addBound(hints, "submitInput", "send");
-    if (options.canFocusTranscript) addBound(hints, "cycleFocus", "transcript");
-    else addBound(hints, "toggleTranscriptMode", "transcript");
+    // Tab acts on one message; Ctrl+O reads everything. Both are offered.
+    if (options.canFocusTranscript) addBound(hints, "cycleFocus", "select message");
+    addBound(hints, "toggleTranscriptMode", "detail view");
     if (options.binding("toggleSessions")) addBound(hints, "toggleSessions", "sessions");
     addBound(hints, "showHelp", "shortcuts");
     return hints;

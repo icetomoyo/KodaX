@@ -24,6 +24,7 @@ export type TranscriptKeyboardAction =
   | { kind: "copy-item" }
   | { kind: "copy-tool-input" }
   | { kind: "toggle-detail" }
+  | { kind: "act-on-turn"; turnAction: "fork" | "rewind" }
   | { kind: "search-match-nav"; direction: "next" | "prev" }
   | { kind: "dump-to-scrollback" };
 
@@ -33,7 +34,8 @@ export interface ResolveTranscriptKeyboardActionOptions {
   isHistorySearchActive: boolean;
   historySearchMatchCount: number;
   hasTextSelection: boolean;
-  hasFocusedItem: boolean;
+  /** The selected message belongs to a turn that can be forked or rewound now. */
+  canActOnSelectedTurn: boolean;
   canCopySelectedItem: boolean;
   canCopySelectedToolInput: boolean;
   canToggleSelectedDetail: boolean;
@@ -49,7 +51,7 @@ export function resolveTranscriptKeyboardAction(
     isHistorySearchActive,
     historySearchMatchCount,
     hasTextSelection,
-    hasFocusedItem,
+    canActOnSelectedTurn,
     canCopySelectedItem,
     canCopySelectedToolInput,
     canToggleSelectedDetail,
@@ -96,8 +98,9 @@ export function resolveTranscriptKeyboardAction(
     return { kind: "exit-transcript" };
   }
 
+  // Esc goes back one level: drop a text selection, otherwise leave the view.
   if (isTranscriptMode && key.name === "escape") {
-    if (hasTextSelection || hasFocusedItem) {
+    if (hasTextSelection) {
       return { kind: "clear-selection-focus" };
     }
     return { kind: "exit-transcript" };
@@ -123,12 +126,28 @@ export function resolveTranscriptKeyboardAction(
     return { kind: "toggle-show-all" };
   }
 
+  // The same message keys as Tab selection in the main screen; with nothing
+  // to select, j/k fall back to scrolling.
   if (key.name === "j" || key.name === "down") {
-    return { kind: "scroll-line-down" };
+    return canCycleTranscriptSelection
+      ? { kind: "cycle-selection", direction: "next" }
+      : { kind: "scroll-line-down" };
   }
 
   if (key.name === "k" || key.name === "up") {
-    return { kind: "scroll-line-up" };
+    return canCycleTranscriptSelection
+      ? { kind: "cycle-selection", direction: "prev" }
+      : { kind: "scroll-line-up" };
+  }
+
+  if (key.name === "return" || key.name === "enter" || key.name === "space") {
+    return canToggleSelectedDetail ? { kind: "toggle-detail" } : { kind: "none" };
+  }
+
+  if (!key.ctrl && !key.meta && !key.shift && (key.name === "f" || key.name === "r")) {
+    return canActOnSelectedTurn
+      ? { kind: "act-on-turn", turnAction: key.name === "f" ? "fork" : "rewind" }
+      : { kind: "none" };
   }
 
   if (!key.ctrl && !key.meta && key.name === "g" && key.shift) {

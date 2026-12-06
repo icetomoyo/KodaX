@@ -140,20 +140,20 @@ describe("buildHintKeys", () => {
   };
   const binding = (id: string) => bindings[id];
 
-  it("offers send, transcript and shortcuts when idle", () => {
+  it("offers send, detail view and shortcuts when idle", () => {
     expect(buildHintKeys({ running: false, binding })).toEqual([
       { key: "Enter", label: "send" },
-      { key: "Ctrl+O", label: "transcript" },
+      { key: "Ctrl+O", label: "detail view" },
       { key: "?", label: "shortcuts" },
     ]);
   });
 
-  it("offers queue, mode, stop and transcript while running", () => {
+  it("offers queue, mode, stop and detail view while running", () => {
     expect(buildHintKeys({ running: true, binding })).toEqual([
       { key: "Enter", label: "queue" },
       { key: "Shift+Tab", label: "mode" },
       { key: "Ctrl+C", label: "stop" },
-      { key: "Ctrl+O", label: "transcript" },
+      { key: "Ctrl+O", label: "detail view" },
     ]);
   });
 
@@ -195,7 +195,7 @@ describe("buildHintKeys", () => {
     ]);
   });
 
-  it("shows steer key while running, Tab:transcript when idle with history, and transcript-focus actions", () => {
+  it("shows steer key while running, Tab:select message and Ctrl+O:detail view when idle with history, and transcript-focus actions", () => {
     const v2Bindings: Record<string, string> = {
       ...bindings,
       toggleSessions: "Ctrl+\\ or Ctrl+G",
@@ -215,7 +215,8 @@ describe("buildHintKeys", () => {
 
     expect(buildHintKeys({ running: false, binding: v2Binding, canFocusTranscript: true })).toEqual([
       { key: "Enter", label: "send" },
-      { key: "Tab", label: "transcript" },
+      { key: "Tab", label: "select message" },
+      { key: "Ctrl+O", label: "detail view" },
       { key: "Ctrl+\\", label: "sessions" },
       { key: "?", label: "shortcuts" },
     ]);

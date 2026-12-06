@@ -6,6 +6,7 @@ const ITEM_SEPARATOR = " | ";
 
 export interface TranscriptModeFooterProps {
   searchActive?: boolean;
+  /** A mouse text selection is active, so Esc clears it before leaving. */
   selectionActive?: boolean;
   showAllActive?: boolean;
   searchQuery?: string;
@@ -38,15 +39,12 @@ export const TranscriptModeFooter: React.FC<TranscriptModeFooterProps> = ({
     ? trimmedQuery
       ? `Search /${trimmedQuery}`
       : "Search"
-    : "Transcript";
+    : "Detail view";
   const helpText = searchActive
     ? `Enter jump | n/N next/prev | Ctrl+E ${showAllActive ? "collapse" : "show all"} | Esc close | Ctrl+O/q back`
-    : selectionActive
-      ? `PgUp/PgDn page | j/k scroll | / search | n/N matches | Ctrl+E ${showAllActive ? "collapse" : "show all"} | Esc clear focus | Ctrl+O/q back`
-      // FEATURE_058: `s` dumps the transcript to native scrollback. Shown
-      // only in the default (non-search, non-selection) variant to keep
-      // the other variants compact.
-      : `PgUp/PgDn page | j/k scroll | \u2190/\u2192 select | / search | n/N matches | Ctrl+E ${showAllActive ? "collapse" : "show all"} | s dump | Ctrl+O/q/Esc back`;
+    // Message keys match Tab selection in the main screen. FEATURE_058: `s`
+    // dumps the transcript to native scrollback.
+    : `\u2191\u2193 select | Enter expand | c copy | f fork | r rewind | PgUp/PgDn page | / search | n/N matches | Ctrl+E ${showAllActive ? "collapse" : "show all"} | s dump | ${selectionActive ? "Esc clear selection" : "Esc back"}`;
   const updateText = pendingLiveUpdates > 0
     ? pendingLiveUpdates === 1
       ? "1 new update"

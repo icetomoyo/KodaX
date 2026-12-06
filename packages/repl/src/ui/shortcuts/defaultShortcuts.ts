@@ -37,8 +37,8 @@ export const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
   },
   {
     id: 'toggleTranscriptMode',
-    name: 'Toggle Transcript Mode',
-    description: 'Toggle transcript mode on or off',
+    name: 'Detail View',
+    description: 'Open or close the full-screen detail view of the conversation',
     defaultBindings: [{ key: 'o', ctrl: true }],
     context: 'global',
     priority: 150,
@@ -110,8 +110,8 @@ export const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
   },
   {
     id: 'cycleFocus',
-    name: 'Switch Focus',
-    description: 'Cycle focus between composer, transcript and panel',
+    name: 'Select Message',
+    description: 'Move focus from the input box to the messages, then the task panel',
     defaultBindings: [{ key: 'tab' }],
     context: 'global',
     priority: 55,

@@ -59,7 +59,9 @@ export type FocusedTranscriptKeyAction =
   | { readonly kind: "open-diff" }
   | { readonly kind: "copy" }
   | { readonly kind: "fork" }
-  | { readonly kind: "rewind" };
+  | { readonly kind: "rewind" }
+  /** Typed text the transcript has no use for; it belongs in the composer. */
+  | { readonly kind: "type"; readonly text: string };
 
 export interface FocusedTranscriptCapabilities {
   readonly hasSelectedItem: boolean;
@@ -88,6 +90,23 @@ export function resolveFocusedTranscriptKeyAction(
 
   if (key.ctrl || key.meta) return { kind: "none" };
 
+  const action = resolveSelectedItemAction(key, caps);
+  if (action.kind !== "none") return action;
+  const text = typedText(key);
+  return text === undefined ? action : { kind: "type", text };
+}
+
+function typedText(key: KeyInfo): string | undefined {
+  if (key.sequence.length === 0) return undefined;
+  if (key.isPasted) return key.sequence;
+  // Control sequences (Enter, Backspace, escape codes) are never typed text.
+  return key.insertable && !/[\u0000-\u001f\u007f]/.test(key.sequence) ? key.sequence : undefined;
+}
+
+function resolveSelectedItemAction(
+  key: KeyInfo,
+  caps: FocusedTranscriptCapabilities,
+): FocusedTranscriptKeyAction {
   if (key.name === "up" || (!key.shift && key.name === "k")) {
     return { kind: "select-prev" };
   }

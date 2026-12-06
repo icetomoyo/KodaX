@@ -79,4 +79,23 @@ describe("focus-model", () => {
     expect(resolveFocusedTranscriptKeyAction(key({ name: "space" }), { ...base, canOpenDiff: true, isExpanded: true }))
       .toEqual({ kind: "toggle-detail" });
   });
+
+  it("hands typed text the transcript has no use for to the composer", () => {
+    const base = { hasSelectedItem: true, canToggleDetail: true, canCopy: true, canFork: false, canRewind: true };
+    const typed = (sequence: string, extra: Partial<KeyInfo> = {}) =>
+      key({ name: sequence.toLowerCase(), sequence, insertable: true, ...extra });
+
+    expect(resolveFocusedTranscriptKeyAction(typed("h"), base)).toEqual({ kind: "type", text: "h" });
+    expect(resolveFocusedTranscriptKeyAction(typed("J", { shift: true }), base)).toEqual({ kind: "type", text: "J" });
+    expect(resolveFocusedTranscriptKeyAction(typed("你"), base)).toEqual({ kind: "type", text: "你" });
+    expect(resolveFocusedTranscriptKeyAction(key({ sequence: "pasted text", isPasted: true }), base))
+      .toEqual({ kind: "type", text: "pasted text" });
+    // A letter whose action is unavailable is typed rather than dropped.
+    expect(resolveFocusedTranscriptKeyAction(typed("f"), base)).toEqual({ kind: "type", text: "f" });
+
+    // Letters the transcript uses keep their action; control keys never type.
+    expect(resolveFocusedTranscriptKeyAction(typed("c"), base)).toEqual({ kind: "copy" });
+    expect(resolveFocusedTranscriptKeyAction(typed("j"), base)).toEqual({ kind: "select-next" });
+    expect(resolveFocusedTranscriptKeyAction(typed("a", { ctrl: true }), base)).toEqual({ kind: "none" });
+  });
 });
