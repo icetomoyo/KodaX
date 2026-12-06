@@ -74,7 +74,16 @@ const InitializeResult = hostResult({
   /** For display and diagnosis. Clients decide what to offer from `methods` and `locks`. */
   role: z.enum(['owner', 'user', 'service']),
   subject: z.string(),
-  host: z.object({ id: z.string(), version: z.string() }),
+  /**
+   * `profile` and `build` mean what they mean in `host.get`, so a launcher learns which Host
+   * answered without asking for its status. Absent from a Host from before them.
+   */
+  host: z.object({
+    id: z.string(),
+    version: z.string(),
+    profile: z.string().optional(),
+    build: z.object({ origin: z.string(), fingerprint: z.string() }).optional(),
+  }),
   /** Every method this connection may call. */
   methods: z.array(z.string()),
   features: z.array(z.string()),

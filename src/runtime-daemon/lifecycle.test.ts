@@ -51,6 +51,39 @@ describe('runtime daemon lifecycle health checks', () => {
     expect(calls).toEqual(['initialize probe token-v2', 'host.get', 'check:identity', 'close']);
   });
 
+  it('takes who the Host is from its handshake, without asking for its status', async () => {
+    const paths = resolveRuntimeDaemonPaths(tempHome(), 'default');
+    const current = state();
+    writeRuntimeDaemonState(paths, current);
+    expect(tryAcquireRuntimeDaemonLock(paths, owner(current.runtimeId, current.pid))).toBeDefined();
+    const calls: string[] = [];
+    const observation = await observeRuntimeDaemonHealth(paths, {
+      isPidAlive: () => { calls.push('check:identity'); return true; },
+      dial: () => fakeHost({ id: current.runtimeId, profile: current.profile }, { calls, describedInHandshake: true }),
+    });
+    expect(observation).toMatchObject({
+      identityMatches: true,
+      host: { protocol: 'v2', id: current.runtimeId, profile: 'default', version: '9.9.9', build: { origin: '/kodax', fingerprint: 'f' } },
+    });
+    expect(calls).toEqual(['initialize probe -', 'check:identity', 'close']);
+  });
+
+  it('never takes a v2 Host that is slow to describe itself for a Host from before v2', async () => {
+    const paths = resolveRuntimeDaemonPaths(tempHome(), 'default');
+    const current = state();
+    writeRuntimeDaemonState(paths, current);
+    const asked: string[] = [];
+    const observation = await observeRuntimeDaemonHealth(paths, {
+      handshakeTimeoutMs: 20,
+      isPidAlive: () => true,
+      dial: () => fakeHost({ id: current.runtimeId, profile: current.profile }, { silentHostGet: true }),
+      createTransport: async () => { asked.push('v1'); throw new Error('v1 must not be asked'); },
+    });
+    expect(asked).toEqual([]);
+    expect(observation.host).toBeUndefined();
+    expect(observation.identityMatches).toBe(false);
+  });
+
   it.each([
     ['startup', 'initialize startup -'],
     ['client', 'initialize client -'],
@@ -251,6 +284,8 @@ function owner(runtimeId: string, pid = 111): RuntimeDaemonLockOwner {
 /**
  * A Host on a fake v2 link. It answers the handshake and `host.get`, refuses
  * the handshake with `refuse`, and runs `onHandshake` before it answers one.
+ * `describedInHandshake` names its profile and build in the handshake, as a
+ * current Host does; `silentHostGet` never answers `host.get`.
  * Each call is recorded as its method, a handshake with its purpose and token.
  */
 function fakeHost(
@@ -260,8 +295,11 @@ function fakeHost(
     readonly retention?: 'explicit' | 'service';
     readonly refuse?: HostProtocolError;
     readonly onHandshake?: () => void;
+    readonly describedInHandshake?: boolean;
+    readonly silentHostGet?: boolean;
   } = {},
 ): HostRpcDial {
+  const build = { origin: '/kodax', fingerprint: 'f' };
   return async (events) => {
     const reply = (frame: unknown): void => { queueMicrotask(() => events.frame(JSON.stringify(frame))); };
     return {
@@ -278,12 +316,13 @@ function fakeHost(
         } else if (method === 'initialize') {
           reply({ jsonrpc: '2.0', id, result: {
             protocol: HOST_PROTOCOL, revision: 2, role: 'owner', subject: 'owner',
-            host: { id: host.id, version: '9.9.9' }, methods: ['host.get'], features: [], locks: [],
+            host: { id: host.id, version: '9.9.9', ...(options.describedInHandshake ? { profile: host.profile, build } : {}) },
+            methods: ['host.get'], features: [], locks: [],
             limits: { maxFrameBytes: 1 << 20 }, ...(options.retention ? { retention: options.retention } : {}),
           } });
-        } else if (method === 'host.get') {
+        } else if (method === 'host.get' && !options.silentHostGet) {
           reply({ jsonrpc: '2.0', id, result: {
-            host: { ...host, version: '9.9.9', mode: 'daemon', startedAt: 0, build: { origin: '/kodax', fingerprint: 'f' } },
+            host: { ...host, version: '9.9.9', mode: 'daemon', startedAt: 0, build },
             counts: { sessions: 0, runs: 0, activeRuns: 0, queuedRuns: 0, workflows: 0 },
           } });
         }

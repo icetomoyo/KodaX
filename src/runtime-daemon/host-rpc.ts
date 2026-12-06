@@ -2384,7 +2384,10 @@ export function createRuntimeDaemonHostRpcPeer(
       return {
         role,
         subject,
-        host: { id: identity.runtimeId, version: identity.version },
+        host: {
+          id: identity.runtimeId, version: identity.version, profile: identity.profile,
+          ...(identity.build !== undefined ? { build: identity.build } : {}),
+        },
         features: [],
         locks: role === 'user' ? [...(options.userLocks?.() ?? [])] : [],
         limits: options.limits,

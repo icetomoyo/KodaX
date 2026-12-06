@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { KODAX_VERSION } from '@kodax-ai/repl/headless';
 
-import { connectHostRpc, type HostRpcDial } from '../host-protocol/client.js';
+import { connectHostRpc, type HostRpcClient, type HostRpcDial } from '../host-protocol/client.js';
 import { HostProtocolError } from '../host-protocol/codec.js';
 import type { RuntimeDaemonClientTransport } from './client.js';
 import {
@@ -59,12 +59,15 @@ export function observeRuntimeDaemonHealth(
   options: RuntimeDaemonHealthCheckOptions = {},
 ): Promise<RuntimeDaemonHealthObservation> {
   return observeWith(paths, options, async (endpoint, token, state, whileOpen) => {
+    let rpc: HostRpcClient;
     try {
-      return await probeV2(endpoint, token, options, whileOpen);
+      rpc = await connectV2(endpoint, token, options);
     } catch (error: unknown) {
       if (!mayAnswerV1(error)) throw error;
       return probeV1(endpoint, token, state, options, whileOpen);
     }
+    // A Host that completed the v2 handshake speaks v2, whatever fails after it.
+    return describeV2(rpc, options, whileOpen);
   });
 }
 
@@ -136,26 +139,42 @@ async function observeWith(
   }
 }
 
-/** The probe stays open while the caller reads the OS identity, then closes. */
-async function probeV2(
+function connectV2(
   endpoint: RuntimeDaemonEndpoint,
   token: string | undefined,
   options: RuntimeDaemonHealthCheckOptions,
-  whileOpen: () => void,
-): Promise<ProbeAnswer> {
-  const timeoutMs = options.handshakeTimeoutMs ?? 1_000;
+): Promise<HostRpcClient> {
   const dial = options.dial?.(endpoint) ?? dialRuntimeDaemonHostRpc(endpoint, { connectTimeoutMs: options.connectTimeoutMs ?? 1_000 });
   const purpose = options.connectionPurpose ?? 'probe';
-  const rpc = await connectHostRpc(dial, {
+  return connectHostRpc(dial, {
     client: { name: 'kodax-host-probe', version: KODAX_VERSION, instanceId: `probe_${randomUUID().replace(/-/g, '')}` },
     ...(token !== undefined ? { auth: { scheme: 'ipc' as const, token } } : {}),
     ...(purpose !== 'client' ? { purpose } : {}),
-    handshakeTimeoutMs: timeoutMs,
+    handshakeTimeoutMs: options.handshakeTimeoutMs ?? 1_000,
   });
+}
+
+type DescribedHost = Pick<RuntimeDaemonProbedHost, 'id' | 'profile' | 'version' | 'build'>;
+
+/**
+ * Who the Host is. A current Host says so in its handshake. An older v2 Host is
+ * asked with `host.get`, which also counts its work and can be slow on a large home.
+ */
+async function describedHost(rpc: HostRpcClient, timeoutMs: number): Promise<DescribedHost> {
+  const { id, version, profile, build } = rpc.handshake.host;
+  if (profile !== undefined) return { id, version, profile, ...(build !== undefined ? { build } : {}) };
+  const answer = await withTimeout(rpc.request('host.get'), timeoutMs, 'Timed out waiting for the Host to describe itself.');
+  return (answer as { readonly host: DescribedHost }).host;
+}
+
+/** The probe stays open while the caller reads the OS identity, then closes. */
+async function describeV2(
+  rpc: HostRpcClient,
+  options: RuntimeDaemonHealthCheckOptions,
+  whileOpen: () => void,
+): Promise<ProbeAnswer> {
   try {
-    const { host } = await withTimeout(rpc.request('host.get'), timeoutMs, 'Timed out waiting for the Host to describe itself.') as {
-      readonly host: { readonly id: string; readonly profile: string; readonly version: string; readonly build?: RuntimeDaemonProbedHost['build'] };
-    };
+    const host = await describedHost(rpc, options.handshakeTimeoutMs ?? 1_000);
     whileOpen();
     const { revision, retention } = rpc.handshake;
     return {

@@ -698,6 +698,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `kodax` and SDK clients start again on a home with a long history. The
+  launcher asked a new Host for `host.get`, which counts every Session and
+  Run and took several seconds on such a home. It then took the slow answer
+  for a Host from before v2, replaced the Host it had just started three
+  times, and failed after about 20 seconds with "Host startup did not
+  converge". The v2 handshake now names the Host's `profile` and `build`,
+  so the launcher needs no `host.get`, and a Host that completed the v2
+  handshake is never taken for a v1 Host.
+
 - A Session schedule no longer fires late after the machine sleeps or its
   clock moves forward. It fires at most a minute after its time
   (Issue 471).

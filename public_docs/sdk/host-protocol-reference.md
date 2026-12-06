@@ -106,9 +106,11 @@ Kind: handshake · Who: owner, user, service
 | `revision` | integer | yes |  |
 | `role` | "owner" or "user" or "service" | yes | For display and diagnosis. Clients decide what to offer from `methods` and `locks`. |
 | `subject` | string | yes |  |
-| `host` | object | yes |  |
+| `host` | object | yes | `profile` and `build` mean what they mean in `host.get`, so a launcher learns which Host answered without asking for its status. Absent from a Host from before them. |
 | `host.id` | string | yes |  |
 | `host.version` | string | yes |  |
+| `host.profile` | string | no |  |
+| `host.build` | object | no |  |
 | `methods` | string[] | yes | Every method this connection may call. |
 | `features` | string[] | yes |  |
 | `locks` | string[] | yes | Settings the Host operator fixed for this connection. |
