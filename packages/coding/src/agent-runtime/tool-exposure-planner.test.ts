@@ -422,10 +422,32 @@ describe('applyDeferredToolLoading', () => {
     expect(remaining).toBeGreaterThan(0);
     expect(remaining).toBeLessThan(names.length);
     const listedLines = lines.slice(0, -1);
+    expect(listPart.length).toBeLessThanOrEqual(DEFERRED_TOOL_LIST_MAX_CHARS);
     expect(listedLines.join('\n').length).toBeLessThanOrEqual(DEFERRED_TOOL_LIST_MAX_CHARS);
     expect(listedLines.length + remaining).toBe(names.length);
     const listedNames = listedLines.map((line) => /^- ([^\s]+) — /.exec(line)?.[1]);
     expect(listedNames).toEqual(names.slice(0, listedLines.length));
+  });
+
+  it('keeps the truncated deferred list including its trailing overflow line within DEFERRED_TOOL_LIST_MAX_CHARS', () => {
+    // 60 lines of 99 chars join to 5,999 chars, leaving no room for the trailing overflow suffix unless the 60th line is dropped.
+    const names = Array.from({ length: 62 }, (_, index) => `tool_${String(index).padStart(3, '0')}`);
+    const tools = [
+      readTool,
+      bridgeTool('tool_search'),
+      bridgeTool('tool_call'),
+      ...names.map((name) => customTool(name, 'x'.repeat(86))),
+    ];
+
+    const result = applyDeferredToolLoading(tools, new Set(names));
+    const description = result.find((tool) => tool.name === 'tool_search')?.description ?? '';
+    const prefix = `${EXPECTED_HEADER}\n`;
+    const listPart = description.slice(description.indexOf(prefix) + prefix.length);
+    const lines = listPart.split('\n');
+
+    expect(listPart.length).toBeLessThanOrEqual(DEFERRED_TOOL_LIST_MAX_CHARS);
+    expect(lines.at(-1)).toBe('- (+3 more; search by keyword)');
+    expect(lines).toHaveLength(60); // 59 kept entries + 1 overflow line
   });
 
   it('falls back to resident tools when tool_search or tool_call is missing or non-builtin', () => {

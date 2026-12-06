@@ -27,7 +27,7 @@ import { VISUAL_TOOL_NAMES } from '@kodax-ai/agent/media';
 import type { LocalToolDefinition, ToolHandlerSync } from './types.js';
 import type { KodaXToolExecutionContext } from '../types.js';
 import { getRegisteredToolDefinition, getToolDefinition, listToolDefinitions } from './index.js';
-import { isMcpToolName, isToolInWorkMode } from './registry.js';
+import { isMcpToolName, isToolDeferredLoading, isToolInWorkMode } from './registry.js';
 import { isSessionHistoryTool } from './session-history.js';
 import { listRunScopedTools, lookupRunScopedTool, toModelToolDefinition } from '../agent-runtime/run-scoped-tools.js';
 
@@ -78,14 +78,6 @@ function isDeferredLoadingActive(context: ToolSearchContext): boolean {
     && getRegisteredToolDefinition('tool_call')?.source.kind === 'builtin'
     && isToolDiscoverable('tool_search', context)
     && isToolDiscoverable('tool_call', context);
-}
-
-function isDeferredResolvedTool(name: string, context: ToolSearchContext): boolean {
-  const registered = getRegisteredToolDefinition(name);
-  if (registered !== undefined) {
-    return registered.source.kind !== 'builtin' && registered.deferLoading === true;
-  }
-  return lookupRunScopedTool(context.extensionRuntime, name)?.deferLoading === true;
 }
 
 /**
@@ -200,16 +192,14 @@ function buildResult(
   const extensionRuntime = context.extensionRuntime;
   let hasDeferredResult = false;
   for (const name of resolved) {
-    let def = getToolDefinition(name);
-    if (!def) {
-      const runScoped = lookupRunScopedTool(extensionRuntime, name);
-      if (runScoped) def = toModelToolDefinition(runScoped);
-    }
+    const registeredDef = getToolDefinition(name);
+    const runScoped = registeredDef ? undefined : lookupRunScopedTool(extensionRuntime, name);
+    const def = registeredDef ?? (runScoped ? toModelToolDefinition(runScoped) : undefined);
     if (!def) {
       lines.push(`<!-- ${name}: not registered (skipped) -->`);
       continue;
     }
-    if (isDeferredResolvedTool(name, context)) hasDeferredResult = true;
+    if (isToolDeferredLoading(name, runScoped)) hasDeferredResult = true;
     unlockDeferredToolForContext(context, name);
     // FEATURE_221: white-label the kodax_manual description here too, so a
     // re-branded consumer's `select:kodax_manual` lookup cannot pull the raw

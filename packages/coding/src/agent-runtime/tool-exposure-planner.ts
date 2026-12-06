@@ -2,7 +2,7 @@ import type { KodaXToolDefinition } from '@kodax-ai/llm';
 import { SCRIPT_TOOL_NAME } from './script/model.js';
 import { calculateMaxContextInputTokens, RESERVE_SHRINK_FLOOR_TOKENS, PROTECTED_TOOL_NAMES } from '@kodax-ai/agent';
 import { DEFERRED_TOOL_HINTS, isDeferredTool } from '../tools/deferred-tools.js';
-import { getRegisteredToolDefinition } from '../tools/registry.js';
+import { getRegisteredToolDefinition, isToolDeferredLoading } from '../tools/registry.js';
 import {
   estimateToolSchemaTokens,
   type RuntimeContextBudgetSnapshot,
@@ -176,15 +176,18 @@ function formatDeferredToolLines(tools: readonly KodaXToolDefinition[], maxChars
   });
   const full = lines.join('\n');
   if (full.length <= maxChars) return full;
+  const overflowLine = (remaining: number) => `- (+${remaining} more; search by keyword)`;
   const kept: string[] = [];
   let used = 0;
-  for (const line of lines) {
-    const addition = kept.length === 0 ? line.length : line.length + 1;
-    if (used + addition > maxChars) break;
+  for (let index = 0; index < lines.length - 1; index += 1) {
+    const line = lines[index]!;
+    const nextUsed = kept.length === 0 ? line.length : used + 1 + line.length;
+    const suffix = overflowLine(lines.length - (index + 1));
+    if (nextUsed + 1 + suffix.length > maxChars) break;
     kept.push(line);
-    used += addition;
+    used = nextUsed;
   }
-  const suffix = `- (+${lines.length - kept.length} more; search by keyword)`;
+  const suffix = overflowLine(lines.length - kept.length);
   return kept.length > 0 ? `${kept.join('\n')}\n${suffix}` : suffix;
 }
 
@@ -198,14 +201,7 @@ export function collectDeferredToolNames(
     : undefined;
   const deferred = new Set<string>();
   for (const tool of tools) {
-    const registered = getRegisteredToolDefinition(tool.name);
-    if (registered !== undefined) {
-      if (registered.source.kind !== 'builtin' && registered.deferLoading === true) {
-        deferred.add(tool.name);
-      }
-      continue;
-    }
-    if (runScopedByName?.get(tool.name)?.deferLoading === true) {
+    if (isToolDeferredLoading(tool.name, runScopedByName?.get(tool.name))) {
       deferred.add(tool.name);
     }
   }

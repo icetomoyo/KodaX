@@ -267,6 +267,18 @@ export function isToolScriptCallable(definition: RegisteredToolDefinition): bool
   return definition.source.kind === 'builtin' ? definition.scriptCallable === true : definition.scriptCallable !== false;
 }
 
+/** Builtins cannot defer; registered tools win over run-scoped tools on collision. */
+export function isToolDeferredLoading(
+  name: string,
+  runScopedTool?: { readonly deferLoading?: boolean },
+): boolean {
+  const registered = getActiveToolRegistration(name);
+  if (registered !== undefined) {
+    return registered.source.kind !== 'builtin' && registered.deferLoading === true;
+  }
+  return runScopedTool?.deferLoading === true;
+}
+
 export function getToolRegistrations(name: string): RegisteredToolDefinition[] {
   return [...(TOOL_REGISTRY.get(name) ?? [])];
 }

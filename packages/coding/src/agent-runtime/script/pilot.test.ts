@@ -86,7 +86,7 @@ it('keeps an extension tool marked scriptCallable false directly callable but ou
   } finally { for (const dispose of disposers) dispose(); }
 });
 
-it('keeps an extension tool marked deferLoading true out of cells without leaking deferLoading', () => {
+it('excludes deferLoading true extension tools from cells only when builtin tool_search and tool_call are active and discoverable', () => {
   const handler = async () => 'ok';
   const disposers = [
     registerTool({ name: 'host_resident_probe', description: 'Resident probe.', input_schema: { type: 'object', properties: {} },
@@ -97,15 +97,47 @@ it('keeps an extension tool marked deferLoading true out of cells without leakin
       sideEffect: 'readonly', toClassifierInput: () => '', deferLoading: false, handler }),
   ];
   try {
-    const leaves = pilotFor(['read', 'host_resident_probe', 'host_deferred_probe', 'host_not_deferred_probe']).tools;
+    const baseTools = ['read', 'host_resident_probe', 'host_deferred_probe', 'host_not_deferred_probe'];
+    // Both builtin bridge tools active & discoverable -> deferLoading: true is excluded from cells.
+    const leaves = pilotFor([...baseTools, 'tool_search', 'tool_call']).tools;
     expect(leaves.map(tool => tool.name)).toEqual(['read', 'host_resident_probe', 'host_not_deferred_probe']);
     expect(getToolDefinition('host_deferred_probe')).not.toHaveProperty('deferLoading');
     expect(listToolDefinitions().some(tool => 'deferLoading' in tool)).toBe(false);
     expect(leaves.some(leaf => 'deferLoading' in leaf)).toBe(false);
+
+    // Absent tool_search or tool_call -> deferLoading: true is ignored (same as deferLoading: false).
+    expect(pilotFor(baseTools).tools.map(tool => tool.name)).toEqual(baseTools);
+    expect(pilotFor([...baseTools, 'tool_search']).tools.map(tool => tool.name)).toEqual(baseTools);
+    expect(pilotFor([...baseTools, 'tool_call']).tools.map(tool => tool.name)).toEqual(baseTools);
+
+    // Excluded via context policy -> deferLoading: true is ignored.
+    expect(
+      pilotFor([...baseTools, 'tool_search', 'tool_call'], { backups: new Map(), excludeTools: ['tool_search'] }).tools
+        .map(tool => tool.name),
+    ).toEqual(baseTools);
+    expect(
+      pilotFor([...baseTools, 'tool_search', 'tool_call'], { backups: new Map(), excludeTools: ['tool_call'] }).tools
+        .map(tool => tool.name),
+    ).toEqual(baseTools);
+
+    // Shadowed by a non-builtin extension tool -> deferLoading: true is ignored.
+    const unregisterShadow = registerTool({
+      name: 'tool_search',
+      description: 'Extension search.',
+      input_schema: { type: 'object', properties: {} },
+      sideEffect: 'readonly',
+      toClassifierInput: () => '',
+      handler,
+    }, { source: { kind: 'extension', id: 'shadow-search' } });
+    try {
+      expect(pilotFor([...baseTools, 'tool_search', 'tool_call']).tools.map(tool => tool.name)).toEqual(baseTools);
+    } finally {
+      unregisterShadow();
+    }
   } finally { for (const dispose of disposers) dispose(); }
 });
 
-it('keeps a run-scoped host tool marked scriptCallable false or deferLoading true out of cells', () => {
+it('keeps a run-scoped host tool marked scriptCallable false out of cells and gates deferLoading true on builtin tool_search + tool_call', () => {
   const tool = (name: string, options?: { scriptCallable?: boolean; deferLoading?: boolean }): RunScopedToolDefinition => ({
     name,
     description: 'Host probe.',
@@ -125,12 +157,26 @@ it('keeps a run-scoped host tool marked scriptCallable false or deferLoading tru
       tool('lease_not_deferred', { deferLoading: false }),
     ],
   } as unknown as ExtensionRuntimeContract;
-  const leaves = pilotFor(
-    ['lease_inline', 'lease_explicit', 'lease_direct', 'lease_deferred', 'lease_not_deferred'],
+  const leaseNames = ['lease_inline', 'lease_explicit', 'lease_direct', 'lease_deferred', 'lease_not_deferred'];
+  // With builtin bridge active, both scriptCallable: false and deferLoading: true stay out of cells.
+  const leavesWithBridge = pilotFor(
+    [...leaseNames, 'tool_search', 'tool_call'],
     { backups: new Map(), extensionRuntime },
   ).tools;
-  expect(leaves.map(leaf => leaf.name)).toEqual(['lease_inline', 'lease_explicit', 'lease_not_deferred']);
-  expect(leaves.some(leaf => 'scriptCallable' in leaf || 'deferLoading' in leaf)).toBe(false);
+  expect(leavesWithBridge.map(leaf => leaf.name)).toEqual(['lease_inline', 'lease_explicit', 'lease_not_deferred']);
+  expect(leavesWithBridge.some(leaf => 'scriptCallable' in leaf || 'deferLoading' in leaf)).toBe(false);
+
+  // Without bridge, deferLoading: true is ignored while scriptCallable: false is still respected.
+  const leavesWithoutBridge = pilotFor(
+    leaseNames,
+    { backups: new Map(), extensionRuntime },
+  ).tools;
+  expect(leavesWithoutBridge.map(leaf => leaf.name)).toEqual([
+    'lease_inline',
+    'lease_explicit',
+    'lease_deferred',
+    'lease_not_deferred',
+  ]);
 });
 
 describe('the cell deadline and a person deciding on a leaf', () => {

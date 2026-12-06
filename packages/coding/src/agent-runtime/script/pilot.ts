@@ -6,7 +6,7 @@ import type { KodaXManagedWorkBudget, ToolResultProjection } from '../../types.j
 import type { ToolResult } from '../../tools/types.js';
 import { getRegisteredToolDefinition, getToolDefinition, getBuiltinToolDefinition, isToolMutation } from '../../tools/index.js';
 import { isToolDiscoverable } from '../../tools/tool-search.js';
-import { isToolScriptCallable } from '../../tools/registry.js';
+import { isToolDeferredLoading, isToolScriptCallable } from '../../tools/registry.js';
 import { projectModelToolDefinition } from '../../tools/model-tool-definition.js';
 import { shellToolDescription } from '../../tools/tool-definitions.js';
 import { emitActiveExtensionEvent } from '../../extensions/runtime.js';
@@ -68,17 +68,24 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
     clear: () => parentReadCache.clear(),
     size: () => parentReadCache.size(),
   };
+  const activeToolNames = dispatch.activeToolNames ?? [];
+  const deferredLoadingActive = activeToolNames.includes('tool_search')
+    && activeToolNames.includes('tool_call')
+    && getRegisteredToolDefinition('tool_search')?.source.kind === 'builtin'
+    && getRegisteredToolDefinition('tool_call')?.source.kind === 'builtin'
+    && isToolDiscoverable('tool_search', dispatch.ctx)
+    && isToolDiscoverable('tool_call', dispatch.ctx);
   // A host tool reusing a builtin name is not the builtin the Script contract was qualified for.
-  const registrations = new Map((dispatch.activeToolNames ?? []).flatMap(name => {
+  const registrations = new Map(activeToolNames.flatMap(name => {
     const registration = getRegisteredToolDefinition(name);
     const shadowsBuiltin = registration?.source.kind !== 'builtin' && getBuiltinToolDefinition(name) !== undefined;
-    const deferred = registration?.source.kind !== 'builtin' && registration?.deferLoading === true;
+    const deferred = deferredLoadingActive && isToolDeferredLoading(name);
     return registration && !shadowsBuiltin && !deferred && isToolScriptCallable(registration) && isToolDiscoverable(name, dispatch.ctx)
       ? [[name, registration] as const] : [];
   }));
   const scoped = runScopedToolMap(listRunScopedTools(dispatch.ctx.extensionRuntime).filter(tool => tool.scriptCallable !== false
-    && tool.deferLoading !== true
-    && !getRegisteredToolDefinition(tool.name) && dispatch.activeToolNames?.includes(tool.name) && isToolDiscoverable(tool.name, dispatch.ctx)));
+    && !(deferredLoadingActive && isToolDeferredLoading(tool.name, tool))
+    && !getRegisteredToolDefinition(tool.name) && activeToolNames.includes(tool.name) && isToolDiscoverable(tool.name, dispatch.ctx)));
   const tools = [...registrations].map(([name, registration]) => {
     const tool = projectModelToolDefinition(getToolDefinition(name)!, registration.source);
     if (name !== 'bash') return tool;
