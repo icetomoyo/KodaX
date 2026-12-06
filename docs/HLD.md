@@ -1072,7 +1072,7 @@ The Ink REPL connects to the Host over protocol v2 through `InkClientPlane`
 - **Chrome, focus & interaction**: Centered `WelcomeScreen` (with `/changelog`
   overlay), fullscreen `TopBar` + bordered composer + context-sensitive `HintLine`,
   unified `InteractionCard` (questions, permissions, plan approval, budget),
-  and keyboard focus cycling (`composer ↔ transcript ↔ panel`) via `Tab` / `Shift+Tab`.
+  and keyboard focus cycling (`composer → transcript → panel`) via `Tab`.
 - **Task Panel, Subagents & Multi-session**: On fullscreen terminals >=120 cols,
   a fixed 36-col right `TaskPanel` merges retained todos, `actor.tree` subagents,
   and `backgroundShells` (with `ShellOutputOverlay` for local `outputFile` logs and
@@ -1085,6 +1085,36 @@ The Ink REPL connects to the Host over protocol v2 through `InkClientPlane`
   `/rename` (`session.rename`, `titleSource` CAS), prompt-cache-reusing next-step
   ghost suggestions (`suggestion`, `nextStepSuggestion`), and terminal title /
   OSC 7501 status / out-of-focus OSC 9 notifications (`KODAX_DISABLE_TERMINAL_TITLE=1`).
+
+### REPL Interaction and Visual Rules (FEATURE_333)
+
+One set of key, mouse and visual rules covers every REPL surface, in
+fullscreen and inline alike.
+
+- **Keys**: the shortcut registry is the only key entry. A binding has a scope
+  (global, composer, transcript, panel, list overlay, card, text input); the
+  focus and the top surface pick one binding per key, and surfaces declare
+  their own keys as key layers. The Esc and Ctrl+C ladders are pure functions
+  of the surface stack, selection, search, focus and input state. The `?` page
+  and the hint line read the bindings active now, so a named key always works.
+- **Lists and text**: one list-scroll reducer drives the diff viewer,
+  changelog, subagent view, shell output, Session List and task overlay. Every
+  typed field reuses the composer's text buffer.
+- **Mouse**: surfaces register pointer regions at layout; an event lands on
+  the top region under it, which maps the cell to a target. A click runs the
+  same registry action as the key, and the wheel scrolls the region under the
+  pointer.
+- **Rendering**: terminal title and notification sequences go through a
+  pass-through write that leaves the last frame valid, so an animated title
+  does not repaint the screen. The parked input cursor carries its own resting
+  spot, so the next inline frame starts from the right row even after a stray
+  write reseeded the previous frame; a card that replaces the composer leaves
+  no old rows behind.
+- **Visuals**: theme colour roles (focus, four greys, link, status, band,
+  diff), one symbol table, one overlay frame with a scrollbar, and spacing
+  constants in one place. Motion is a block cursor on a growing answer and a
+  one-beat band driven by the shared spinner clock; the `reduceMotion` user
+  setting slows that clock and turns the band off.
 
 ## 9. Skills, MCP, And A2A
 

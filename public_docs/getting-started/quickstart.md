@@ -30,10 +30,17 @@ inserts a newline.
 
 | Shortcut / Command | Action |
 |---|---|
-| `Tab` / `Shift+Tab` | Select a message to expand, copy, fork or rewind it, then the right task panel (>=120 cols); on empty composer, `Tab` or `→` fills the next-step suggestion |
+| `Tab` | Move focus from the composer to the messages, then the right task panel (>=120 cols); accepts the autocomplete while its list is open; on empty composer, `Tab` or `→` fills the next-step suggestion |
+| `Shift+Tab` | Cycle the permission mode, whatever has focus |
+| `Enter` / `Space` | Expand or collapse the selected message; on an `Edited` line, `Space` lists each file's changes and `Enter` opens the full-screen diff |
+| `Esc` | Back out one level: close the top overlay, then clear the selection or search, then return focus to the composer. Two presses in the composer stop a Run |
+| `Ctrl+C` | Clear the input; during a Run, stop it; when idle and empty, press it again while the hint shows to exit |
+| `Home` / `End`, `Alt+←→` / `Ctrl+←→` | In the composer, line start and end, and word jumps |
 | `Ctrl+Enter` / `Alt+Enter` | Steer a running turn with a mid-turn follow-up |
-| `Ctrl+\` / `Ctrl+G` | Open the live Session List in the left pane (`↑↓` preview, `Enter` switch, `1-9` direct approve, `a` toggle all projects) |
-| `Ctrl+O` | Full-screen detail view to read and search everything (`Ctrl+F`); the message keys match `Tab` |
+| `Ctrl+\` / `Ctrl+G` / `Ctrl+R` | Open the live Session List in the left pane (`↑↓` preview, `Enter` switch, `1-9` direct approve, `a` toggle all projects) |
+| `Ctrl+O` | Full-screen detail view to read and search everything (`Ctrl+F`, then `n`/`N`); the message keys match `Tab` |
+| Lists and overlays | `↑↓` or `j`/`k` move, `PgUp`/`PgDn` page, `g`/`G` or `Home`/`End` jump to the ends, `q` or `Esc` close |
+| Mouse | The wheel scrolls the pane under the pointer. Click a task-panel entry, a card option, an autocomplete item, a key on the hint line, `Back to live`, or a file name on an `Edited` line; a click moves focus there and presses `Enter` |
 | `/tasks` | Open the Task Panel overlay (todos, subagents, background commands) on narrow/inline terminals |
 | `/rename [title]` | Rename the current session (or omit title to regenerate) |
 | `/side [question]` | Open a side chat in the left pane (`Esc` returns, `/side end` discards) |

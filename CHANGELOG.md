@@ -502,12 +502,67 @@ All notable changes to this project will be documented in this file.
   same keys. Tab is "select message" and acts on one message; Ctrl+O is the
   "detail view" for reading and searching everything. In both, ↑↓ or j/k
   move between messages, PgUp/PgDn scroll, Enter or Space expands, c/f/r
-  copy, fork and rewind, and Esc goes back one level. In the detail view,
-  j/k used to scroll and ←/→ selected; ←/→ still select there.
-- The autocomplete list lines its descriptions up in one column, puts the
-  selected row on the focus band with a `›` marker, and ends with a key hint
-  and the position in the list. Its icons were emoji whose width varied by
-  terminal; command and file suggestions no longer carry one.
+  copy, fork and rewind, and Esc goes back one level. In the
+  detail view, j/k used to scroll and ←/→ selected; ←/→ still select there.
+- The autocomplete list shows one row per suggestion: the name in bold, the
+  description dim and cut to the width, and the kind at the right when the
+  list mixes kinds. The selected row sits on the band with a `❯` marker, and
+  a key hint and the position in the list end it. Its height follows the room
+  left, and narrow terminals no longer overlap Chinese descriptions. Its
+  icons were emoji whose width varied by terminal; suggestions no longer
+  carry one. A click on a suggestion accepts it.
+- The REPL follows one set of key, mouse and visual rules (FEATURE_333):
+  - Ctrl+C clears the input, then stops a Run. Idle with an empty input, it
+    asks to be pressed again and exits only on that second press; any other
+    key cancels.
+  - Shift+Tab cycles the permission mode wherever focus is; it no longer
+    moves focus backwards. Tab moves focus forward: composer, messages, task
+    panel.
+  - Esc backs out one level: the top overlay, then the selection or search,
+    then focus back to the composer. Two presses stop a Run only while the
+    composer has focus. In a side chat, Esc first stops its Run, then goes
+    back.
+  - On an `Edited` line, Space lists each file's changes and Enter opens the
+    full-screen diff. `d` no longer opens it.
+  - Every list and overlay, the Session List included, uses the same keys:
+    ↑↓ or j/k move, PgUp/PgDn page, g/G or Home/End jump to the ends, `q` or
+    Esc close. The mouse wheel scrolls in them too.
+  - The composer has Home/End and word jumps (Alt+←→, Ctrl+←→). Question-card
+    custom answers, Session List replies, search and deny reasons use the
+    composer's text editing, so pasted and IME text arrives whole and the
+    arrow keys move the cursor.
+  - The mouse targets the pane under the pointer: a click on the task panel
+    no longer selects the message on the same row, and the wheel scrolls the
+    pane it is over. Task-panel entries, `Sessions ›`, `+ New`, card options,
+    keys on the hint line, `Back to live` and file names on an `Edited` line
+    are clickable; a click moves focus there and presses Enter. A wheel turn
+    with a modifier key is no longer read as a click.
+  - Key hints appear only on the line under the composer, generated from the
+    shortcut registry so every key it names works. It follows the state:
+    queued messages, search, Esc or Ctrl+C pressed once, an open overlay.
+    Cards and overlays no longer print their own hint line. The `?` page is
+    an overlay with the keys of the current mode grouped by where they work.
+  - Ctrl+R opens the Session List. The resume picker, the detail view's
+    footer and search, and system notices (now a `◆` line, without emoji)
+    match the rest of the interface.
+  - Blue marks only what has focus: the composer border, the `❯` selection
+    marker and a card that needs an answer. A selected row sits on the band
+    with `❯`; its text keeps its colour. Links are underlined body text.
+    Each symbol keeps one meaning (`❯` input and selection, `›` expandable,
+    `◆` a finished event, `●` in progress, `✓` success, `✗` failure), the
+    prompt is `❯` everywhere, and paths show with `/`.
+  - Overlays share one frame: a `◆ Title · object` line, a rule, and a
+    scrollbar when the content is longer than the pane. Inline sessions open
+    the Session List and task overlay in the alternate screen.
+  - A growing answer ends in a `▌` cursor. A finished tool group, a queued
+    message taken by the Run, and a pressed-once Esc or Ctrl+C show for one
+    beat on the band. Away from the bottom, the pill reads
+    `Back to live · N new lines`. The new `reduceMotion` setting slows the
+    spinner to one beat a second and stops the one-beat bands; the cursor,
+    elapsed time and counters still move.
+  - Inline mode no longer prints the todo strip under the activity line or
+    `No messages yet` under the welcome logo, and shows the hint line from
+    the start. A window resize no longer loses or repeats history.
 
 - ADR-091 protection for KodaX's seven own top-level state directories
   (`runtime`, `processes`, `learned`, `integrations`, `sandbox-runtime`,
@@ -562,13 +617,12 @@ All notable changes to this project will be documented in this file.
     showing `Alt+Enter` over SSH/tmux/legacy terminals), while keeping
     `Ctrl+W`, `Ctrl+E`, `Ctrl+T` and `Shift+Tab` intact. In fullscreen mode,
     `Tab` moves focus from the composer to the transcript (dimming the
-    composer border), where `↑`/`↓` select rows, `Enter` expands/collapses
+    composer border), where `↑`/`↓` select rows, `Space` expands/collapses
     digests, `c` copies, `f` forks at the end of the selected row's turn,
     `r` rewinds to it after a confirmation, and `Esc` returns to the
     composer; mouse single-click focuses and toggles the clicked digest row.
-  - Fullscreen diff viewer: expanding an `Edited` digest now scopes to that
-    digest and shows an `Enter for fullscreen diff` hint; pressing `Enter`
-    again (or `d` on any focused `Edited` digest) opens a fullscreen diff view
+  - Fullscreen diff viewer: `Enter` on an `Edited` digest, or a click on one
+    of its file names, opens a fullscreen diff view
     with red/green lines, subtle background tints, line-number gutters,
     multi-file tabs (`←`/`→`, `Tab`, `1`–`9`), an all-files view (`a`), smooth
     scrolling (`↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`), and `Esc`/`q` to return.
