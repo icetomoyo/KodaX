@@ -10272,7 +10272,9 @@ outer `script_wait` / `script_read` calls did not share `script_exec`'s
   result is in the transcript where a user can read it.
 - **`selected_output` on `run.startTool('script_exec')`, and raised cell
   limits.** The defaults stay `60s / 64 calls / 1MiB`; a Host with a large sweep
-  splits it into shorter cells, which also keeps one failure small.
+  splits it into shorter cells, which also keeps one failure small. The 60 s
+  deadline excludes time a leaf spends waiting for a person's permission
+  decision (Issue 472), so a slow approver does not time out the cell.
 - **A CLI `--tool-mode` flag and a REPL `/tool-mode` command this round.** The
   compatibility aliases cover what a terminal user can already express, and a
   new selector would need its own status surface and readback before it earns
@@ -10339,8 +10341,21 @@ product produced it, and Runs from the coding layer never reached that path.
      This is the same rule as at any terminal candidate.
   2. A pending `handoff` or `run.pause` suspends the Run as usual. A Run that
      ends drops its pending handoff, so ending must yield.
-  3. A call a handler or Script made itself (`invokeCheckedTool`) never ends
-     the outer Run. Only top-level calls carry the signal.
+  3. A call a handler made itself (`invokeCheckedTool`) never ends the outer
+     Run. A leaf a Script cell calls is different: the model chose it, so it
+     carries `endRun` and `handoff` like a native call. Call shape must not
+     change what a tool means (ADR-072, ADR-101).
+     - The first leaf that ends or suspends the Run closes its cell. Later leaf
+       calls in that cell are refused with an error. Calls already admitted
+       drain, and the cell result is recorded.
+     - The signal reaches the Run through `script_exec`, or through
+       `script_wait` if the cell yielded. Precedence 1, 2 and 4 apply as for
+       a native batch.
+     - `run.startTool('script_exec')` matches a native `run.startTool`: the
+       cell closes, the cell result reports `endRun`, and the outer Run is not
+       ended.
+     (Amended 2026-12-06, Issue 472. The original rule exempted every Script
+     leaf, so a cell silently dropped the signal.)
   4. `tool:after` keeps `endRun` like `handoff`. A fail-closed hook drops both,
      because a failed hook must not control the Run.
 - Both engines implement it:

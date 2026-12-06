@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-04_
+_Last Updated: 2026-12-06_
 
 ---
 
@@ -46,6 +46,53 @@ This predates the child contract projection; the eval uses raw per-call usage,
 not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
+
+## Issue 472: A tool called inside a Script cell behaves differently from a native call
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `fbc01b233` (`endRun`, `FEATURE_331`); `0c0f0fe04` (Script cell deadline)
+- Created / Resolved: 2026-12-06 / 2026-12-06
+- Fixed: unreleased (`KodaX-next-dev`)
+
+### Original Problem
+
+A tool should mean the same thing however the model calls it (ADR-072,
+ADR-101). Called from inside a `script_exec` cell, it did not:
+
+- A leaf that returned `endRun` was dropped. ADR-102 rule 3 exempted every
+  Script call, so the Run sampled the model again, which is the cost `endRun`
+  exists to remove.
+- A leaf that returned `handoff` requested the person, but the cell went on
+  calling later tools after it.
+- The 60 s cell deadline counted the time a leaf waited for a person's
+  permission decision, so a slow approver timed out the cell.
+
+### Resolution
+
+A leaf's own execution record says whether it ended or suspended the Run. A
+call a handler made through `invokeCheckedTool` has a record of its own, so
+it still never controls the outer Run. The first leaf that ends or suspends
+the Run closes the cell. Later leaf calls are refused with an error, calls
+already admitted drain, and the cell result is recorded. The end reaches the
+Run through `script_exec`, or through `script_wait` if the cell yielded, with
+the same precedence as a native batch. `run.startTool('script_exec')` reports
+`endRun` on the cell result and does not end the outer Run, like a native
+`run.startTool`. The cell deadline pauses while a leaf waits on the
+permission callback or a `tool:before` ask. Call, memory and transfer limits
+are unchanged.
+
+Files changed: `packages/coding/src/agent-runtime/tool-dispatch.ts`,
+`packages/coding/src/agent-runtime/script/cell.ts`,
+`packages/coding/src/agent-runtime/script/pilot.ts`,
+`packages/coding/src/agent-runtime/script/model-session.ts`,
+`packages/coding/src/agent-runtime/script/model.ts`.
+
+Tests: `script/run-control.test.ts` (leaf `endRun`, nested call keeps the
+Run going, `script_wait`, leaf handoff, handoff wins over `endRun`);
+`script/pilot.test.ts` "the cell deadline and a person deciding on a leaf";
+`tool-invocation.test.ts` "treats a leaf that ends the Run like the same tool
+started natively".
 
 ## Issue 471: A Session schedule fires late after the machine sleeps
 
