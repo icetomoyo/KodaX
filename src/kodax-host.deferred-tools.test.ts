@@ -305,7 +305,7 @@ describe('createKodaXHost deferred tool loading on managed AMA path (FEATURE_334
     expect(turn1Names).toContain('tool_call');
     const turn1SearchDesc = turn1Tools.find((tool) => tool.name === 'tool_search')?.description ?? '';
     expect(turn1SearchDesc).toContain(
-      'Deferred tools are not in your tool list. Get one\'s contract with tool_search("select:NAME"), then call it through tool_call: crm_archive_ticket',
+      'Deferred tools are not in your tool list. Fetch a tool\'s schema with tool_search("select:NAME") before calling it through tool_call:\n- crm_archive_ticket — Archive a CRM support ticket permanently.',
     );
     expect(turn1SearchDesc).not.toContain('crm_ping');
 
@@ -909,7 +909,7 @@ describe('createKodaXHost lent tool deferral, Host directory removal, and Script
     expect(turn1Names).not.toContain('mcp_get_prompt');
     const turn1SearchDesc = turn1Tools.find((tool) => tool.name === 'tool_search')?.description ?? '';
     expect(turn1SearchDesc).toContain(
-      'Deferred tools are not in your tool list. Get one\'s contract with tool_search("select:NAME"), then call it through tool_call: billing_refund_charge',
+      'Deferred tools are not in your tool list. Fetch a tool\'s schema with tool_search("select:NAME") before calling it through tool_call:\n- billing_refund_charge — Refund a customer charge permanently.',
     );
     expect(turn1SearchDesc).not.toContain('billing_status');
 

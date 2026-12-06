@@ -6,7 +6,8 @@ import {
   applyDeferredToolLoading,
   applyToolExposurePlan,
   collectDeferredToolNames,
-  DEFERRED_TOOL_NAME_LIST_MAX_CHARS,
+  DEFERRED_TOOL_LIST_MAX_CHARS,
+  DEFERRED_TOOL_SUMMARY_MAX_CHARS,
   hasPortableToolBridge,
   planToolExposure,
   selectRuntimeContextOptimizationProfile,
@@ -297,10 +298,10 @@ describe('tool exposure planner', () => {
 });
 
 describe('applyDeferredToolLoading', () => {
-  function customTool(name: string): KodaXToolDefinition {
+  function customTool(name: string, description = `Custom tool ${name}.`): KodaXToolDefinition {
     return {
       name,
-      description: `Custom tool ${name}.`,
+      description,
       input_schema: {
         type: 'object',
         properties: { id: { type: 'string' } },
@@ -309,7 +310,10 @@ describe('applyDeferredToolLoading', () => {
     };
   }
 
-  it('removes deferred tools and appends a code-point-sorted list to tool_search description', () => {
+  const EXPECTED_HEADER =
+    'Deferred tools are not in your tool list. Fetch a tool\'s schema with tool_search("select:NAME") before calling it through tool_call:';
+
+  it('removes deferred tools and appends a code-point-sorted one-line summary list to tool_search description', () => {
     const search = bridgeTool('tool_search');
     const call = bridgeTool('tool_call');
     const resident = customTool('resident_ext');
@@ -318,10 +322,10 @@ describe('applyDeferredToolLoading', () => {
       search,
       call,
       resident,
-      customTool('z_tool'),
-      customTool('B_tool'),
-      customTool('a_tool'),
-      customTool('A_tool'),
+      customTool('z_tool', 'Last tool in order. Extra guidance omitted.'),
+      customTool('B_tool', 'Second uppercase tool.'),
+      customTool('a_tool', 'Lowercase alpha tool.'),
+      customTool('A_tool', 'First uppercase tool.'),
     ];
     const deferred = new Set(['z_tool', 'B_tool', 'a_tool', 'A_tool']);
 
@@ -330,19 +334,66 @@ describe('applyDeferredToolLoading', () => {
     expect(result.map((tool) => tool.name)).toEqual(['read', 'tool_search', 'tool_call', 'resident_ext']);
     const rewrittenSearch = result.find((tool) => tool.name === 'tool_search');
     expect(rewrittenSearch?.description).toBe(
-      `${search.description}\nDeferred tools are not in your tool list. Get one's contract with tool_search("select:NAME"), then call it through tool_call: A_tool, B_tool, a_tool, z_tool`,
+      [
+        search.description,
+        EXPECTED_HEADER,
+        '- A_tool — First uppercase tool.',
+        '- B_tool — Second uppercase tool.',
+        '- a_tool — Lowercase alpha tool.',
+        '- z_tool — Last tool in order.',
+      ].join('\n'),
     );
     // Input objects are never mutated.
     expect(search.description).toBe('tool_search bridge helper.');
     // Byte-identical regardless of input deferred order.
     const reversed = applyDeferredToolLoading(
-      [readTool, search, call, resident, customTool('A_tool'), customTool('a_tool'), customTool('B_tool'), customTool('z_tool')],
+      [
+        readTool,
+        search,
+        call,
+        resident,
+        customTool('A_tool', 'First uppercase tool.'),
+        customTool('a_tool', 'Lowercase alpha tool.'),
+        customTool('B_tool', 'Second uppercase tool.'),
+        customTool('z_tool', 'Last tool in order. Extra guidance omitted.'),
+      ],
       new Set(['A_tool', 'a_tool', 'B_tool', 'z_tool']),
     );
     expect(JSON.stringify(result)).toBe(JSON.stringify(reversed));
   });
 
-  it('truncates long deferred name lists with remaining count and keyword search guidance', () => {
+  it('extracts English and Chinese first sentences, collapses whitespace, handles empty descriptions, and caps overly long sentences', () => {
+    const longSentence = `Deploy ${'service-component '.repeat(15)}without stopping`;
+    expect(longSentence.length).toBeGreaterThan(DEFERRED_TOOL_SUMMARY_MAX_CHARS);
+
+    const search = bridgeTool('tool_search');
+    const call = bridgeTool('tool_call');
+    const tools = [
+      readTool,
+      search,
+      call,
+      customTool('en_multi', '  Push v2.14.0\n  to staging.   Do not skip canary checks.  '),
+      customTool('zh_multi', '新增一项独立的定时职责。\n支持每周一和周四按周期触发。'),
+      customTool('empty_desc', '   \n\t  '),
+      customTool('long_single', longSentence),
+    ];
+    const deferred = new Set(['en_multi', 'zh_multi', 'empty_desc', 'long_single']);
+
+    const result = applyDeferredToolLoading(tools, deferred);
+    const description = result.find((tool) => tool.name === 'tool_search')?.description ?? '';
+    const lines = description.slice(description.indexOf(`${EXPECTED_HEADER}\n`) + EXPECTED_HEADER.length + 1).split('\n');
+
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toBe('- empty_desc');
+    expect(lines[1]).toBe('- en_multi — Push v2.14.0 to staging.');
+    expect(lines[2]!.startsWith('- long_single — ')).toBe(true);
+    const cappedSummary = lines[2]!.slice('- long_single — '.length);
+    expect(cappedSummary.length).toBeLessThanOrEqual(DEFERRED_TOOL_SUMMARY_MAX_CHARS);
+    expect(cappedSummary.endsWith('…')).toBe(true);
+    expect(lines[3]).toBe('- zh_multi — 新增一项独立的定时职责。');
+  });
+
+  it('truncates long deferred summary lists with a trailing remaining-count line and keyword search guidance', () => {
     const names = Array.from({ length: 80 }, (_, index) => (
       `kbot_business_tool_${String(index).padStart(3, '0')}_operation`
     ));
@@ -350,25 +401,31 @@ describe('applyDeferredToolLoading', () => {
       readTool,
       bridgeTool('tool_search'),
       bridgeTool('tool_call'),
-      ...names.map(customTool),
+      ...names.map((name) => customTool(
+        name,
+        `Execute enterprise workflow operation ${name} across managed workspaces with audit logging. Extra details omitted.`,
+      )),
     ];
 
     const result = applyDeferredToolLoading(tools, new Set(names));
 
     expect(result.map((tool) => tool.name)).toEqual(['read', 'tool_search', 'tool_call']);
     const description = result.find((tool) => tool.name === 'tool_search')?.description ?? '';
-    const prefix = `Deferred tools are not in your tool list. Get one's contract with tool_search("select:NAME"), then call it through tool_call: `;
+    const prefix = `${EXPECTED_HEADER}\n`;
+    expect(description).toContain(prefix);
     const listPart = description.slice(description.indexOf(prefix) + prefix.length);
-    const match = /\(\+(\d+) more; search by keyword\)$/.exec(listPart);
+    const lines = listPart.split('\n');
+    const trailingLine = lines[lines.length - 1] ?? '';
+    const match = /^- \(\+(\d+) more; search by keyword\)$/.exec(trailingLine);
     expect(match).not.toBeNull();
     const remaining = Number(match![1]);
     expect(remaining).toBeGreaterThan(0);
     expect(remaining).toBeLessThan(names.length);
-    const listedSegment = listPart.slice(0, listPart.length - match![0].length).trimEnd();
-    expect(listedSegment.length).toBeLessThanOrEqual(DEFERRED_TOOL_NAME_LIST_MAX_CHARS);
-    const listedNames = listedSegment.split(', ');
-    expect(listedNames.length + remaining).toBe(names.length);
-    expect(listedNames).toEqual(names.slice(0, listedNames.length));
+    const listedLines = lines.slice(0, -1);
+    expect(listedLines.join('\n').length).toBeLessThanOrEqual(DEFERRED_TOOL_LIST_MAX_CHARS);
+    expect(listedLines.length + remaining).toBe(names.length);
+    const listedNames = listedLines.map((line) => /^- ([^\s]+) — /.exec(line)?.[1]);
+    expect(listedNames).toEqual(names.slice(0, listedLines.length));
   });
 
   it('falls back to resident tools when tool_search or tool_call is missing or non-builtin', () => {

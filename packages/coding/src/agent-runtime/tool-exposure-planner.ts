@@ -133,8 +133,14 @@ export function hasPortableToolBridge(tools: readonly KodaXToolDefinition[]): bo
       && getRegisteredToolDefinition(name)?.source.kind === 'builtin');
 }
 
-/** Character budget for the sorted deferred-tool name list appended to `tool_search`. */
-export const DEFERRED_TOOL_NAME_LIST_MAX_CHARS = 1_500;
+/** Character budget for the sorted deferred-tool summary list appended to `tool_search`. */
+export const DEFERRED_TOOL_LIST_MAX_CHARS = 6_000;
+
+/** Maximum character length for a single deferred tool's one-line summary. */
+export const DEFERRED_TOOL_SUMMARY_MAX_CHARS = 160;
+
+const DEFERRED_TOOL_NOTICE_HEADER =
+  'Deferred tools are not in your tool list. Fetch a tool\'s schema with tool_search("select:NAME") before calling it through tool_call:';
 
 export interface DeferredToolCandidate {
   readonly name: string;
@@ -154,19 +160,32 @@ function hasBuiltinDeferredToolBridge(tools: readonly KodaXToolDefinition[]): bo
     && getRegisteredToolDefinition('tool_call')?.source.kind === 'builtin';
 }
 
-function formatDeferredToolNames(names: readonly string[], maxChars: number): string {
-  const full = names.join(', ');
+function extractDeferredToolSummary(description: string, maxChars = DEFERRED_TOOL_SUMMARY_MAX_CHARS): string {
+  const normalized = description.trim().replace(/\s+/g, ' ');
+  if (!normalized) return '';
+  const match = /^(.+?(?:\.(?=\s|$)|。))/.exec(normalized);
+  const sentence = match ? match[1]! : normalized;
+  if (sentence.length <= maxChars) return sentence;
+  return `${sentence.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
+function formatDeferredToolLines(tools: readonly KodaXToolDefinition[], maxChars: number): string {
+  const lines = tools.map((tool) => {
+    const summary = extractDeferredToolSummary(tool.description ?? '');
+    return summary ? `- ${tool.name} — ${summary}` : `- ${tool.name}`;
+  });
+  const full = lines.join('\n');
   if (full.length <= maxChars) return full;
   const kept: string[] = [];
   let used = 0;
-  for (const name of names) {
-    const addition = kept.length === 0 ? name.length : name.length + 2;
+  for (const line of lines) {
+    const addition = kept.length === 0 ? line.length : line.length + 1;
     if (used + addition > maxChars) break;
-    kept.push(name);
+    kept.push(line);
     used += addition;
   }
-  const suffix = `(+${names.length - kept.length} more; search by keyword)`;
-  return kept.length > 0 ? `${kept.join(', ')} ${suffix}` : suffix;
+  const suffix = `- (+${lines.length - kept.length} more; search by keyword)`;
+  return kept.length > 0 ? `${kept.join('\n')}\n${suffix}` : suffix;
 }
 
 /** Collect non-builtin tools declaring `deferLoading: true` for this turn (registry wins on collision). */
@@ -193,23 +212,29 @@ export function collectDeferredToolNames(
   return deferred;
 }
 
-/** Remove deferred tools from the model's tool list and advertise their names on `tool_search`. */
+/** Remove deferred tools from the model's tool list and advertise one-line summaries on `tool_search`. */
 export function applyDeferredToolLoading(
   tools: readonly KodaXToolDefinition[],
   deferredToolNames: ReadonlySet<string>,
 ): KodaXToolDefinition[] {
   if (deferredToolNames.size === 0 || !hasBuiltinDeferredToolBridge(tools)) return [...tools];
-  const deferredSet = new Set<string>();
+  const deferredByName = new Map<string, KodaXToolDefinition>();
   for (const tool of tools) {
-    if (deferredToolNames.has(tool.name) && getRegisteredToolDefinition(tool.name)?.source.kind !== 'builtin') {
-      deferredSet.add(tool.name);
+    if (
+      deferredToolNames.has(tool.name)
+      && getRegisteredToolDefinition(tool.name)?.source.kind !== 'builtin'
+      && !deferredByName.has(tool.name)
+    ) {
+      deferredByName.set(tool.name, tool);
     }
   }
-  if (deferredSet.size === 0) return [...tools];
-  const sortedNames = [...deferredSet].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
-  const notice = `Deferred tools are not in your tool list. Get one's contract with tool_search("select:NAME"), then call it through tool_call: ${formatDeferredToolNames(sortedNames, DEFERRED_TOOL_NAME_LIST_MAX_CHARS)}`;
+  if (deferredByName.size === 0) return [...tools];
+  const sortedDeferredTools = [...deferredByName.values()].sort((left, right) => (
+    left.name < right.name ? -1 : left.name > right.name ? 1 : 0
+  ));
+  const notice = `${DEFERRED_TOOL_NOTICE_HEADER}\n${formatDeferredToolLines(sortedDeferredTools, DEFERRED_TOOL_LIST_MAX_CHARS)}`;
   return tools
-    .filter((tool) => !deferredSet.has(tool.name))
+    .filter((tool) => !deferredByName.has(tool.name))
     .map((tool) => (
       tool.name === 'tool_search'
         ? { ...tool, description: tool.description ? `${tool.description}\n${notice}` : notice }

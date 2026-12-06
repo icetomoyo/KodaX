@@ -177,7 +177,9 @@ describe('direct path deferred tool loading', () => {
     expect(turn1Names).toContain('tool_search');
     expect(turn1Names).toContain('tool_call');
     const turn1SearchDesc = seenToolMenus[0]!.find((tool) => tool.name === 'tool_search')?.description ?? '';
-    expect(turn1SearchDesc).toContain('crm_lookup_ticket');
+    expect(turn1SearchDesc).toContain(
+      'Deferred tools are not in your tool list. Fetch a tool\'s schema with tool_search("select:NAME") before calling it through tool_call:\n- crm_lookup_ticket — Look up a CRM support ticket by id.',
+    );
     expect(turn1SearchDesc).not.toContain('crm_ping');
 
     // tool_search returns full schema without leaking deferLoading, plus the tool_call cue.

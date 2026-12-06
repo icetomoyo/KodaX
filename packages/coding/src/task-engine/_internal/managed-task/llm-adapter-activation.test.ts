@@ -257,7 +257,7 @@ it('runs deferred tool loading after managed activation so both tool_search desc
     const searchDesc = sentWithVisualHiding.find(tool => tool.name === 'tool_search')?.description ?? '';
     const visualIdx = searchDesc.indexOf('Visual detail tools:');
     const deferredIdx = searchDesc.indexOf(
-      'Deferred tools are not in your tool list. Get one\'s contract with tool_search("select:NAME"), then call it through tool_call: crm_deferred_lookup',
+      'Deferred tools are not in your tool list. Fetch a tool\'s schema with tool_search("select:NAME") before calling it through tool_call:\n- crm_deferred_lookup — Deferred CRM lookup tool.',
     );
     expect(visualIdx).toBeGreaterThan(-1);
     expect(deferredIdx).toBeGreaterThan(visualIdx);
