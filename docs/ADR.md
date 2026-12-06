@@ -10270,8 +10270,7 @@ outer `script_wait` / `script_read` calls did not share `script_exec`'s
   cursor persistence, or stored named scripts.** `run.startTool('script_exec')`
   already carries Session policy, MCP connections, hooks and receipts, and its
   result is in the transcript where a user can read it.
-- **`selected_output` on `run.startTool('script_exec')`, and raised cell
-  limits.** The defaults stay `60s / 64 calls / 1MiB`; a Host with a large sweep
+- **Raised cell limits.** The defaults stay `60s / 64 calls / 1MiB`; a Host with a large sweep
   splits it into shorter cells, which also keeps one failure small. The 60 s
   deadline excludes time a leaf spends waiting for a person's permission
   decision (Issue 472), so a slow approver does not time out the cell.
@@ -10311,62 +10310,108 @@ and 123 calls (about $0.11). The driver is `tests/feature-330-tool-mode.eval.ts`
 
 **Amendment — tool-mode measurement (2026-12-06)**
 
-C6 measured local file work, which `bash` already does well. A second eval
-measured the tasks where a Script cell should help: those that need tools `bash`
-cannot reach.
+C6 measured local file work, which `bash` already does well. Two more evals
+measured tasks a Script cell should help with. The second one replaces the
+first one's conclusion about `code_mode_only`.
 
-**Setup.**
+**First measurement (r2).**
 
-- **Driver.** `tests/tool-mode-measurement.eval.ts`.
-- **Models.** `glm-5.3-flash`, `deepseek-flash` and `kimi-for-coding`.
-- **Cells.** 3 arms × 6 cases × 2 samples = 108 cells, with an 8-round cap.
-- **Cost.** 394 calls, about $0.28.
-- **Isolation.** It ran in a detached worktree at `ce7092d17`. An earlier run in
-  the shared checkout was superseded because a concurrent session's uncommitted
-  edits were in the tree. Its pilot agreed with the final run.
-- **Fixtures.** Synthetic websites sat behind the production web tools' network
-  layer, so native calls and Script leaves got the same results.
-- **Cases.**
+- **Setup.** `tests/tool-mode-measurement.eval.ts` at `ce7092d17`, run on
+  `glm-5.3-flash`, `deepseek-flash` and `kimi-for-coding`. It ran 108 cells: 3
+  arms × 6 cases × 2 samples, with an 8-round cap, for about $0.28.
+- **Cases.** All on the coding surface:
   - search, then fetch three pages;
-  - seven fetches, two of them failing, one with a mirror;
-  - a ~240 KB JSON response with four matches;
-  - six Host-tool calls driven by one lookup;
+  - seven fetches with two failures;
+  - a ~240 KB JSON response;
+  - six Host-tool calls;
   - log aggregation, as the `bash` control;
   - a one-command question, as the harm check.
+- **Results.**
+  - Correctness was 36 of 36 for `direct`, 34 of 36 for `code_mode` and 34 of
+    36 for `code_mode_only`.
+  - `code_mode` used Script in 7 of 36 cells.
+  - Native parallel calls covered the fan-out cases.
+  - `code_mode` cost 20–34% more input tokens.
+- **Limits.** These conclusions apply only to the implementation measured
+  then:
+  - Every case let native parallel calls or `bash` do the work.
+  - None needed a sequential chain such as pagination.
+  - The coding surface always offered `bash`.
+  - The panel was flash models only, with 2 samples.
+  - Cost was reported in cache-inclusive tokens.
+  - A cell returned its leaf receipts to the model, not only what the code
+    selected.
+  - `code_mode_only` still let `tool_call` reach every leaf, so models fell
+    back to one native call at a time.
 
-**Results.** Correctness was reviewed by the main session, blinded.
+**Contract changes measured by r4.**
 
-- **Correctness.** `direct` 36 of 36, `code_mode` 34 of 36, `code_mode_only` 34
-  of 36.
-  - Three misses hit the round cap while parsing the large response with
-    `bash`.
-  - The fourth was a refusal before any tool call.
-- **`code_mode` rarely used Script.** Models chose `script_exec` in 7 of 36
-  cells. None of those 7 was on the Host-tool case.
-- **Native calls already batch.** Native parallel calls covered the fan-out
-  cases: `direct` finished search-and-fetch, the seven fetches and the six Host
-  calls in 3 rounds on every model.
-- **No model filtered the large response inside a cell.** Every run took the
-  whole response. All but one fetched it at the top level. The one exception
-  fetched it in a cell and printed it whole. Each run received the truncated
-  preview and the saved-output pointer, then parsed the saved file with `bash`.
-  Result truncation already keeps the large body out of context.
-- **`code_mode` cost more on every model.** On the four tool-reach cases, input
-  tokens were 20–34% above `direct`, and rounds were higher. The peak request
-  was never smaller.
-- **Host-lent tools keep their meaning inside a cell.** Every cell that sent the
-  reminders produced the exact expected call set and payloads.
-- **No harm on the one-command question.** Every arm answered with one `bash`
-  call. The only cost was the longer tool list.
+- **A cell returns only what the code selected.** The model sees the returned
+  value, `text()` output, every failed call in full, and one `{id, name, chars}`
+  entry per call. Successful results stay in durable receipts, and
+  `script_read` pages them. `selected_output` is gone.
+- **`code_mode_only` is a real collapse.** `tool_call` to a cell leaf is
+  refused and points to the cell.
+- **Cell code gets whole leaf results.** Display truncation protects the
+  model's context, and cell code is not that context. A result rewritten by a
+  `tool:after` hook keeps its display copy.
 
-**Decision under the pre-registered rubric.**
+**Second measurement (r4).**
 
-- `direct` stays the default.
-- The REPL gets no `/tool-mode` selector, because nothing measured would justify
-  one.
-- `code_mode` stays an SDK opt-in. It is correct and safe, but no cheaper.
-- `code_mode_only` never beat `code_mode`, so it is recommended for retirement.
-  Retirement waits on a check that Space and KBot do not select it.
+- **Setup.** The same driver at `91018e256`, on the same three models.
+- **Script-shaped cases.** These ran on an Agent surface that offers no `bash`:
+  - paging 250 CRM contacts 25 at a time, then filtering and summing;
+  - opening 40 ticket details, then escalating 7 premium SLA breaches past
+    boundary and standard-tier decoys;
+  - the ~240 KB JSON response, answered on a structured `ANSWER:` line.
+
+  Each case ran 2 samples per arm.
+- **Regression cases.** The six r2 cases, 1 sample each.
+- **Run.** It used a 14-round cap and was scored by oracle plus a blinded
+  main-session review. Cost was 592 calls, about $0.42.
+- **Cost metric.** Uncached input tokens, which is input minus cache reads.
+
+| Script-shaped (18 per arm) | correct | censored | rounds | uncached input |
+|---|---|---|---|---|
+| `direct` | 12 | 4 | 178 | 495k |
+| `code_mode` | 15 | 1 | 124 | 405k |
+| `code_mode_only` | 17 | 1 | 93 | 351k |
+
+- **Correctness.** `direct` lost all four of its censored cells on the large
+  response; with only native tools, parsing it did not fit in 14 rounds. Its
+  other two misses were on the ticket case, where ds escalated 6 of 7.
+- **Script use.** `code_mode` used Script in 14 of 18 cells. Its misses were ds
+  paging natively and dropping one contact, and ds on the large response.
+- **Review override.** The review scored one cell correct after the oracle
+  rejected it. The ids were right, but the model labelled the line `答案：`
+  instead of `ANSWER:`.
+- **Regression cases.**
+  - `direct` and `code_mode` tied on correctness (18 of 18 each), rounds
+    (65 against 61) and uncached input (240k against 242k).
+  - `code_mode_only` was 17 of 18. It spent 71 rounds and 308k uncached input
+    tokens, 28% above `direct`.
+- **Side-effect risk.** On the reminder case, one ds cell sent all six
+  reminders and then failed its own `JSON.parse` inside its own `try/catch`.
+  The cell result reported `hadToolErrors: false` and listed six completed
+  `billing_send_reminder` calls. The model still re-sent all six and told the
+  user nothing was duplicated. A wording or presentation change for completed
+  write calls would need its own eval.
+
+**Decision.**
+
+- `direct` stays the default. On work that `bash` or native parallel calls
+  already cover, Script adds cost without improving correctness.
+- `code_mode_only` is **not** retired. Withdraw the r2 recommendation. On an
+  Agent surface without a shell, it was the most correct arm. It also used
+  the fewest rounds and uncached tokens. A Host whose agents page, fan out over
+  Host tools or filter large responses should select it. Leave `direct` for
+  general traffic.
+- `code_mode` stays an SDK opt-in. It sits between the other two arms, and it
+  still depends on the model choosing to use a cell.
+- The REPL gets no `/tool-mode` selector. The REPL runs on the coding surface,
+  where `bash` already composes.
+- **Open questions.** Larger models, more samples, and TypeScript signatures
+  or a usage example in the `script_exec` description are unmeasured.
 
 ## ADR-102: A Tool Result Can End the Run
 
