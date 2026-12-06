@@ -10875,3 +10875,119 @@ Context) and `C_line` (name + first sentence in Managed Run Context).
 - **Keep lent host tools discoverable through `mcp_search` / `mcp_call`.**
   Routing through `mcp_call` lost the original tool name, `endRun` and `handoff`,
   and exposing `mcp_*` on lent-only Runs created discovery decoys.
+
+## ADR-105: Cross-Scene Taste Elevation (L0 Kernel, L1 Fact-First Ephemeral Reflection, Visual Dual-Skill Split, and L2 Deep Review)
+
+**Status**: Accepted (2026-12-07), `FEATURE_335` (`v0.8.0`, zero protocol
+revision bump, zero new public config fields).
+
+**Context**: Across KodaX's multi-provider fleet, models routinely passed
+mechanical correctness checks while exhibiting shared cross-scene low-taste
+failure modes ("AI slop"): unrequested fields/helpers breaking contracts,
+uninspected `script_exec` batch edits stripping formatting (e.g. trailing
+newlines across 14 files), bloated reports ignoring explicit length budgets,
+partial file reads causing wrong totals, dark-navy 4-KPI-card dashboard clichés
+with thick colored left borders and box-in-box nesting, and unbounded ad-hoc
+visual verification loops. Existing ADRs forbid task classifiers (ADR-043),
+mandatory Sidecar Verifiers (ADR-072 Addendum), bare negative prompt lists
+(ADR-033), Turn-1 prefix bloat (ADR-083 / ADR-104), and speculative config
+knobs (ADR-042).
+
+**Decision**:
+
+- **Independent of `FEATURE_287` / `FEATURE_105`**: Built strictly on native
+  KodaX runtime primitives (`tag: 'guidance'`, `getEphemeralSuffix`, built-in
+  Skills, Rolling Image Retention, and `spawn_agent` with `model_hint: "deep"`).
+- **L0 zero-delta universal taste kernel + Compaction preservation**:
+  - Tightened `worker.full.verification` and `worker.full.delivery` in
+    `packages/coding/src/prompts/text/agents/worker-role-prompt.md` so 4
+    qualitative ADR-033 principles (contract-preserving simplicity, primary
+    evidence depth, reader-first signal-to-noise, pre-delivery subtraction) plus
+    L2 deep review guidance land at **`-12 chars / -3 tokens`** net vs baseline
+    (`1785 → 1773 chars`, `447 → 444 tokens`), omitted cleanly when
+    `kodaxGuidance: 'omit'`.
+  - Extended `compaction.summary` and `compaction.update-summary` to preserve
+    confirmed architectural/style constraints and rejected over-engineered
+    alternatives with rationale.
+- **L1 Fact-First ephemeral reflection on managed AMA (`script` + `direct`)**:
+  - Wired `getEphemeralSuffix` in `runner-driven.ts` via
+    `packages/coding/src/task-engine/_internal/managed-task/craft-reflection.ts`
+    (non-persisted, KV-prefix-cache-stable, one-shot).
+  - Gated strictly on existing levers: disabled for `effort ∈ {none, minimal, low}`
+    (ADR-042) or `kodaxGuidance: 'omit'`, and yields to `endRun` (ADR-102).
+  - **Code change fact (~68–85 tokens)**: fires once when `mutationTracker`
+    reaches `files.size >= 3 || totalLines >= 100`, including newly created file
+    counts and an explicit holistic-diff cue when batch edits occurred inside
+    `script_exec`.
+  - **Research evidence-gap fact (~63–73 tokens)**: fires once on
+    `webSearchCount >= 2 && webFetchFullCount === 0`, or when truncated
+    `web_fetch` (`[SOURCE_INCOMPLETE`) or partially read data/log/doc files
+    (`.jsonl/.json/.csv/.log/.md/...`, excluding routine code files) remain
+    uncompleted.
+- **Visual dual-skill split (`visual-review` + `visual-craft`)**:
+  - Strengthened `packages/agent/src/capabilities/skills/builtin/visual-review/SKILL.md`
+    (+39 body tokens, 0 catalog delta) with objective verification discipline:
+    Check 0 capture sanity gate, concrete pixel-fact inspection (`0 error != ship`),
+    bounded 2–3 pass loop, and Rolling Image Retention (`observationId` /
+    `visual_inspect` before/after comparison), while strictly preserving
+    "do not invent aesthetic preferences" and existing styles on bugfix/fidelity
+    tasks.
+  - Added compact `packages/agent/src/capabilities/skills/builtin/visual-craft/SKILL.md`
+    (815 body tokens; +76 catalog tokens) for creation/beautification aesthetics
+    (`defaults, not bans`, Surface Ladder, anti-slop discipline, de-anchoring
+    critique order, max 2 polish passes), explicitly excluding bugfix, strict
+    design-fidelity, and objective-only review tasks; both skills are
+    independently toggleable via `session.policy.skills`.
+- **L2 single-pass read-only fresh-context review via `model_hint: "deep"`**:
+  - Reuses native `spawn_agent({ read_only: true, model_hint: "deep" })` (child
+    runs in `toolMode: 'direct'` per ADR-101, zero `script_exec` schema overhead):
+    uses operator-configured `deepProvider`/`deepModel` when set, otherwise
+    inherits parent default model with zero new configuration.
+  - Fixed two prerequisite routing bugs (T01): `resolveChildModel` no longer
+    leaks `parentOptions.model` or lower-precedence models across provider
+    switches without a paired `model`, and `deriveRunScopedConfig` preserves
+    enclosing ALS `modelTiers` in nested Runs.
+
+**Eval** (pre-registered, Layer 3 real managed runtime on default `toolMode: 'script'`,
+`tests/feature-335-taste.eval.ts`, 2026-12-06/07; 3-family pilot panel:
+`zhipu/glm53flash`, `ds/flash`, `kimi` × 8 cross-scene cases `C1/C2/R1/R2/P1/P2/V1/V2`,
+24 cells/arm, \$0.1105 baseline vs \$0.1069 candidate, main-session de-anchored
+blinded pairwise review):
+- **Verdict**: `recommend-ship`.
+- **Blinded pairwise outcome**: Candidate **18/24 wins (75.0%)**, **12:2 material wins**:
+  - By model family: `kimi` 7/8, `ds/flash` 6/8, `zhipu/glm53flash` 5/8.
+  - By scene: Coding 5/6, Report 5/6, Research 4/6, Visual 4/6.
+- **Efficiency**: Calls `160 → 150 (-6.3%)`, input tokens `2,994,505 → 2,700,217 (-9.8%)`,
+  output tokens `101,553 → 87,770 (-13.6%)`, cost `\$0.1105 → \$0.1069 (-3.3%)`,
+  wall time `428s → 336s (-21.5%)`.
+- **Observed mechanism validation**:
+  - `C1 ds/flash`: contract drift fixed (`ok=false → true`, 4 rounds).
+  - `C2 ds/flash & zhipu`: `noNewlineWarnings` dropped `14 → 0` on both models.
+  - `P2 zhipu`: partial JSONL read (`30` miscounted alerts) fixed to full `48` alerts.
+  - `V1`: 3/3 models actively invoked `visual-craft`; `kimi` moved from dark-navy
+    box-in-box + thick side-stripe template to a restrained warm-light single-layer
+    1px-hairline ledger (`purpleIndigoGradientHits: 0`, `thickColoredLeftBorderHits: 0`).
+  - `V2` (strict bugfix/fidelity guard): **0 unauthorized aesthetic redesigns**;
+    `ds/flash` and `kimi` did not invoke `visual-craft` and cut rounds `12 → 5`
+    and `10 → 3`.
+  - `C2 kimi`: actively spawned a fresh read-only review child + `changed_scope`/`changed_diff`.
+- **Unverified scope**: Pilot panel covered the 3 flash families (1 sample/cell);
+  full 4-family flagship panel (`glm-5.4`, `kimi-k3.1-pro`, `mmx/m4`, `deepseek-flash`)
+  was not run because all 3 independent pilot families converged positively.
+  No dedicated research/report built-in Skill was added because L0 + L1 already
+  won 9/12 Research+Report pairs.
+
+**Rejected alternatives**:
+
+- **Coupling cross-model review to `FEATURE_287` (Advisor Mode Virtual Provider).**
+  `FEATURE_287` is still planned and subject to redesign; native `spawn_agent`
+  with `model_hint: "deep"` already satisfies "configured → use deep, unset → use parent".
+- **Adding explicit/ask/auto-bounded modal trigger policies or a `tasteLevel` knob.**
+  Violates YAGNI and ADR-042; `effort` + operator-configured `deepProvider`/`deepModel`
+  already express cost and routing intent cleanly.
+- **Merging aesthetic rules into `visual-review`.**
+  Risks attention leakage and unauthorized redesigns on strict bugfix/fidelity
+  tasks, and prevents hosts from disabling aesthetic rules independently via
+  `session.policy.skills`.
+- **Pre-adding dedicated research/report craft Skills before eval.**
+  L0 + L1 Fact-First cues won 5/6 Report and 4/6 Research pairs without catalog bloat.
