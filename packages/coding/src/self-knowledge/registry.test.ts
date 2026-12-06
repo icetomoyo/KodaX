@@ -237,6 +237,7 @@ describe('FEATURE_218 manual registry', () => {
   it('documents the PowerShell-free Windows sandbox helper and its non-retryable failure codes', () => {
     const sandbox = resolveKodaXManual({ topic: 'sandbox' }).content;
     const troubleshooting = resolveKodaXManual({ topic: 'troubleshooting' }).content;
+    const install = resolveKodaXManual({ topic: 'install' }).content;
 
     expect(sandbox).toContain('a cold start launches no');
     expect(sandbox).toContain('The Host runs them in place');
@@ -245,6 +246,10 @@ describe('FEATURE_218 manual registry', () => {
       expect(sandbox).toContain('`native_artifact_' + code + '`');
       expect(troubleshooting).toContain('`native_artifact_' + code + '`:');
     }
+    expect(troubleshooting).toContain('A profile moved to another disk through a junction is fine.');
+    expect(troubleshooting).toContain('The genuine file is unsigned and shows KodaX as product');
+    expect(troubleshooting).toContain('name and company and "KodaX Windows sandbox helper" as its description.');
+    expect(install).toContain('running KodaX first: a running Host keeps its native helper open in the install');
     // Leftovers of an earlier rewrite: a dangling half sentence and a repeated line.
     expect(sandbox).not.toContain('check readiness once.');
     expect(sandbox.match(/then proves one real target start/g)).toHaveLength(1);

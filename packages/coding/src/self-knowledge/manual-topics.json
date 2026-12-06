@@ -113,7 +113,9 @@
       "",
       "Native binaries (no Node needed) are published per release on GitHub Releases for",
       "darwin-x64, darwin-arm64, linux-x64, linux-arm64 and win-x64; Windows has no arm64 build.",
-      "Update: re-run the npm install, or download the new binary."
+      "Update: re-run the npm install, or download the new binary. On Windows, exit every",
+      "running KodaX first: a running Host keeps its native helper open in the install",
+      "folder, and Windows does not replace a running program."
     ],
     "sources": [
       {
@@ -2009,12 +2011,15 @@
       "- Windows startup or sandbox setup fails with a `native_artifact_*` code: the error is not",
       "  retryable, so tell the user what to fix and then restart KodaX.",
       "  `native_artifact_missing`: the helper is gone from the install folder, usually quarantined;",
-      "  restore it or reinstall KodaX. `native_artifact_removed_after_provision`: security software",
+      "  restore it or reinstall KodaX. The genuine file is unsigned and shows KodaX as product",
+      "  name and company and \"KodaX Windows sandbox helper\" as its description.",
+      "  `native_artifact_removed_after_provision`: security software",
       "  removed the copy KodaX wrote under %LOCALAPPDATA%\\KodaXNativeArtifactsV3; restore the file",
       "  or allow that directory. `native_artifact_provision_access_denied`: Windows denied access to",
       "  that directory; allow KodaX there or repair its permissions.",
       "  `native_artifact_cache_path_unsupported`: that directory is on a network, virtual or",
       "  non-NTFS volume, or contains a link; remove the link or keep the profile on a local NTFS disk.",
+      "  A profile moved to another disk through a junction is fine.",
       "- `runtime_host_migration_required`: `profile`/`--profile` no longer names a Host; one Host",
       "  serves each KODAX_HOME. Delete the option; isolate Hosts with a separate `--home`/KODAX_HOME.",
       "- Typed daemon disconnect: record the disconnect code, connectionId, and reconnectable",
