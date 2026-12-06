@@ -54,7 +54,7 @@ it('gives each guest real file data even after native observation and across cel
   expect(budget.spentBudget).toBe(4);
 });
 
-it('does not mark selected guest data as model-observed before a later native read', async () => {
+it('does not mark guest data as model-observed before a later native read', async () => {
   const { ctx, cache, budget, pilot } = await fixture();
   let cell: ScriptCellResult | undefined;
   const model = withScriptModelTool({ name: 'fixture', instructions: '' }, ctx, pilot.tools, async code => {
@@ -64,10 +64,10 @@ it('does not mark selected guest data as model-observed before a later native re
   try {
     const entry = model.tools?.find(tool => tool.name === 'script_exec');
     if (!entry || !isRunnableTool(entry)) throw new Error('Missing Script entry');
-    const response = await entry.execute({ selected_output: true,
+    const response = await entry.execute({
       code: 'const data=await tools.read({path:"data.txt"}); return {hasValue:data.content.includes("value=42")};' }, { agent: model });
     expect(response.isError).not.toBe(true);
-    expect(JSON.stringify(response.content)).toContain('contentOmitted');
+    expect(String(response.content)).toContain('"chars"');
     expect(JSON.stringify(response.content)).not.toContain('PRIVATE-PAYLOAD');
     expect(cell?.receipts[0]?.result.content).toContain('PRIVATE-PAYLOAD');
     expect(cache.size()).toBe(0);
