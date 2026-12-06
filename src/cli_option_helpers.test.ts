@@ -16,6 +16,7 @@ import {
   resolveCliAgentMode,
   resolveCliModelSelection,
   resolveCliProviderSelection,
+  resolveCliToolMode,
   findSessionTitleMatches,
   validateCliModeSelection,
   parsePermissionModeOption,
@@ -168,6 +169,24 @@ describe('createKodaXOptions', () => {
     expect({ workMode: migrated.workMode, toolMode: migrated.toolMode })
       .toEqual({ workMode: 'coding', toolMode: 'script' });
     expect(() => parseWorkModeOption('sa')).toThrow(/agent, coding or script/);
+    // Explicit --script / --no-script sets toolMode orthogonally and overrides legacy --work-mode script.
+    expect(createKodaXOptions(createCliOptions({ workMode: 'agent', toolMode: 'direct' }))).toMatchObject({
+      workMode: 'agent', toolMode: 'direct',
+    });
+    expect(createKodaXOptions(createCliOptions({ workMode: 'script', toolMode: 'direct' }))).toMatchObject({
+      workMode: 'coding', toolMode: 'direct',
+    });
+  });
+
+  it('resolves --script and --no-script only when explicitly supplied on the CLI', () => {
+    const parse = (argv: string[]) => {
+      const cmd = new Command().option('--script').option('--no-script');
+      cmd.parse(argv, { from: 'user' });
+      return resolveCliToolMode(cmd, cmd.opts());
+    };
+    expect(parse([])).toBeUndefined();
+    expect(parse(['--script'])).toBe('script');
+    expect(parse(['--no-script'])).toBe('direct');
   });
 
   it('ignores the obsolete sandbox environment pass variable', () => {

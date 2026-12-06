@@ -2524,3 +2524,79 @@ describe("new rows behind a detached view", () => {
     expect(countNewTranscriptRows(items, items, 80)).toBe(0);
   });
 });
+
+describe("FEATURE_330 Phase 2 — dedicated script_exec collapsible card", () => {
+  const scriptItem = (overrides: Partial<ToolCall> = {}): HistoryItem => ({
+    id: "script-item-1",
+    type: "tool_group",
+    timestamp: 1,
+    tools: [{
+      id: "call-script-1",
+      name: "script_exec",
+      status: ToolCallStatus.Success,
+      startTime: 1000,
+      endTime: 2200,
+      input: { code: "const a = await tools.read({path:'a.ts'});\nreturn { lines: 12 };" },
+      output: JSON.stringify({
+        status: "completed",
+        hadToolErrors: false,
+        calls: [
+          { id: 1, name: "read", chars: 420 },
+          { id: 2, name: "edit", chars: 88 },
+        ],
+        value: { lines: 12 },
+      }),
+      ...overrides,
+    }],
+  });
+
+  it("collapses JS code and raw JSON by default into a one-line Script summary", () => {
+    const rows = buildTranscriptRows({ items: [scriptItem()], viewportWidth: 80 });
+    const text = rows.map((row) => row.text).join("\n");
+    expect(text).toContain("Script 2 calls (read, edit) · 1.2s");
+    expect(text).not.toContain("await tools.read");
+    expect(text).not.toContain('"hadToolErrors"');
+  });
+
+  it("reveals structured Calls, Code, and Result sections when expanded", () => {
+    const rows = buildTranscriptRows({
+      items: [scriptItem()],
+      viewportWidth: 80,
+      expandedItemKeys: new Set(["script-item-1"]),
+    });
+    const text = rows.map((row) => row.text).join("\n");
+    expect(text).toContain("Calls");
+    expect(text).toContain("#1 read (420 chars)");
+    expect(text).toContain("Code");
+    expect(text).toContain("│ const a = await tools.read({path:'a.ts'});");
+    expect(text).toContain("Result");
+    expect(text).toContain('"lines": 12');
+  });
+
+  it("shows clean VM error and settled-call note on failed cells and still allows expanding code/calls", () => {
+    const failed = scriptItem({
+      status: ToolCallStatus.Error,
+      output: JSON.stringify({
+        status: "failed",
+        hadToolErrors: false,
+        error: 'Error: {"name":"ReferenceError","message":"\'require\' is not defined","stack":"eval.js:2"}',
+        calls: [{ id: 1, name: "write", chars: 64, input: { path: "out.txt" }, preview: "File created: out.txt" }],
+        settledCallsNote: "Settled calls above already took effect; do not replay them.",
+      }),
+    });
+    const collapsedText = buildTranscriptRows({ items: [failed], viewportWidth: 100 }).map((r) => r.text).join("\n");
+    expect(collapsedText).toContain("Script failed after 1 call (write) · 1.2s");
+    expect(collapsedText).toContain("ReferenceError: 'require' is not defined");
+    expect(collapsedText).toContain("Settled calls above already took effect; do not replay them.");
+    expect(collapsedText).not.toContain("│ const a =");
+
+    const expandedText = buildTranscriptRows({
+      items: [failed],
+      viewportWidth: 100,
+      expandedItemKeys: new Set(["script-item-1"]),
+    }).map((r) => r.text).join("\n");
+    expect(expandedText).toContain("#1 write");
+    expect(expandedText).toContain("File created: out.txt");
+    expect(expandedText).toContain("│ const a = await tools.read({path:'a.ts'});");
+  });
+});

@@ -578,6 +578,27 @@ function summarizeToolDetails(toolName: string, input: ToolInputValue): string[]
     return parts;
   }
 
+  if (baseToolName === "script_exec") {
+    const code = readString(record?.code);
+    if (code) {
+      const lineCount = code.split(/\r?\n/).length;
+      parts.push(lineCount === 1 ? "1 line" : `${lineCount} lines`);
+    }
+    return parts;
+  }
+
+  if (baseToolName === "script_read") {
+    const callId = readNumber(record?.call_id) ?? extractNumberFromPreview(preview, "call_id");
+    if (callId !== undefined) parts.push(`receipt #${callId}`);
+    return parts;
+  }
+
+  if (baseToolName === "script_wait") {
+    const cellId = readFirstString(record, "cell_id") ?? extractFieldFromPreview(preview, "cell_id");
+    if (cellId) parts.push(truncateValue(cellId, 24));
+    return parts;
+  }
+
   pushPathSummary(parts, record, preview, true);
   pushNumericSummary(
     parts,

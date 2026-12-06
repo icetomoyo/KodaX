@@ -10,6 +10,12 @@ import { pathToFileURL } from "node:url";
 
 import { ToolCallStatus, type ToolCall } from "../types.js";
 import { formatToolSummary, readToolInputField, stripRolePrefix } from "./tool-display.js";
+import {
+  formatScriptActivity,
+  formatScriptDigestSummary,
+  formatScriptFailureLines,
+  isScriptToolName,
+} from "./script-display.js";
 import type { TranscriptSpan } from "./transcript-spans.js";
 
 export type ToolKind = "explore" | "edit" | "run" | "hidden" | "other";
@@ -213,6 +219,9 @@ export function digestSummary(digest: ToolDigest): TranscriptSpan[] {
     if (baseName(tool) === "ask_user_question") {
       return [verb("Ask"), detail(` ${plural(askQuestionCount(tool), "question", "questions")}`)];
     }
+    if (isScriptToolName(tool.name)) {
+      return formatScriptDigestSummary(tool);
+    }
     return [detail(formatToolSummary(tool.name, tool.input))];
   }
   if (digest.kind === "explore") return [verb("Explored"), detail(` ${exploreCounts(digest.tools)}`)];
@@ -236,6 +245,9 @@ export function toolLabel(tool: ToolCall): TranscriptSpan[] {
   if (base === "ask_user_question") {
     return [detail(`Ask ${plural(askQuestionCount(tool), "question", "questions")}`)];
   }
+  if (isScriptToolName(tool.name)) {
+    return formatScriptDigestSummary(tool);
+  }
   const target = inputField(tool, "path", "file_path");
   if (base === "read" && target) return [detail("Read "), pathSpan(target)];
   if (classifyTool(tool.name) === "edit" && target) return [detail(base === "write" ? "Write " : "Edit "), pathSpan(target)];
@@ -255,6 +267,9 @@ export function toolActivity(name: string, input: ToolCall["input"] | string | u
   if (base === "ask_user_question") {
     const count = askQuestionCount(tool);
     return count > 1 ? `Waiting for ${count} answers` : "Waiting for your answer";
+  }
+  if (isScriptToolName(name)) {
+    return formatScriptActivity(name, input);
   }
   const target = inputField(tool, "path", "file_path");
   const shown = target ? displayPath(target).text : undefined;
@@ -299,6 +314,9 @@ const FAILURE_TAIL_LINES = 3;
 
 /** What to show under a failed tool: a command's last lines, otherwise the error's first line. */
 export function failureLines(tool: ToolCall): string[] {
+  if (isScriptToolName(tool.name)) {
+    return formatScriptFailureLines(tool);
+  }
   const output = typeof tool.output === "string" ? tool.output : "";
   const source = output.trim() ? output : tool.error ?? "";
   const lines = source.split(/\r?\n/).map(line => line.trimEnd()).filter(line => line.trim());

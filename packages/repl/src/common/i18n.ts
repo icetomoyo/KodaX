@@ -69,6 +69,7 @@ const translations = {
     "tool.generic.title": "Execute {tool}?",
 
     // Field labels
+    "field.origin": "Origin",
     "field.reason": "Reason",
     "field.intent": "Intent",
     "field.target": "Target",
@@ -170,6 +171,7 @@ const translations = {
     "tool.edit.title": "编辑文件？",
     "tool.generic.title": "执行 {tool}？",
 
+    "field.origin": "来源",
     "field.reason": "原因",
     "field.intent": "意图",
     "field.target": "目标",

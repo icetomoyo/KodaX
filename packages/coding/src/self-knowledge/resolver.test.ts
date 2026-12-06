@@ -61,7 +61,8 @@ describe('FEATURE_218 resolveKodaXManual', () => {
       const result = resolveKodaXManual({ query });
       expect(result.matchedTopic).toBe('commands');
       expect(result.content).toContain('--work-mode');
-      expect(result.content).toContain('experimental');
+      expect(result.content).toContain('/script');
+      expect(result.content).toContain('--no-script');
       expect(result.content).toContain('Coding is the default');
     },
   );

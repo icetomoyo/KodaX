@@ -90,7 +90,9 @@ export function configureKodaXRootCommand(program: Command): Command {
         parseReasoningModeOption,
       )
       .addOption(new Option('--agent-mode <mode>').argParser(parseAgentModeOption).hideHelp())
-      .option('--work-mode <mode>', 'Session work mode: agent, coding (default), script', parseWorkModeOption)
+      .option('--work-mode <mode>', 'Session work mode: agent, coding (default)', parseWorkModeOption)
+      .option('--script', 'Enable script tool orchestration (default)')
+      .option('--no-script', 'Disable script tool orchestration (direct native tool calls)')
       .option(
         '--repo-intelligence <mode>',
         HELP_REPO_INTELLIGENCE,

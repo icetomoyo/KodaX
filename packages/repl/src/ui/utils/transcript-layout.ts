@@ -16,6 +16,11 @@ import {
   resolveToolExplanationTone,
 } from "./tool-display.js";
 import {
+  formatScriptExpandedSections,
+  isScriptToolName,
+  scriptToolBaseName,
+} from "./script-display.js";
+import {
   classifyTool,
   digestDetails,
   digestSummary,
@@ -528,7 +533,8 @@ function buildDigestRows(
     pushDimLines(rows, `${keyPrefix}-${tool.id}-failure`, failureLines(tool), viewportWidth);
   }
   const isAskUser = digest.kind === "other" && digest.tools[0]!.name.replace(/^\[[^\]]+\]\s+/, "").trim().toLowerCase() === "ask_user_question";
-  if (digest.kind === "other" && !isAskUser && digest.tools[0]!.status !== ToolCallStatus.Error) {
+  const isScriptTool = digest.kind === "other" && isScriptToolName(digest.tools[0]!.name);
+  if (digest.kind === "other" && !isAskUser && !isScriptTool && digest.tools[0]!.status !== ToolCallStatus.Error) {
     formatToolResultExplanation(digest.tools[0]!).forEach((line, index) => {
       pushWrappedRows(rows, `${keyPrefix}-explanation-${index}`, line, getBodyWidth(viewportWidth, 4), {
         color: resolveToolExplanationTone(line),
@@ -541,6 +547,25 @@ function buildDigestRows(
     pushSpanRows(rows, `${keyPrefix}-detail-${index}`, line, width, { indent: 2 });
   });
   for (const tool of digest.tools) {
+    if (isScriptTool) {
+      const base = scriptToolBaseName(tool.name);
+      if (base === "script_exec" || base === "script_wait") {
+        const sections = formatScriptExpandedSections(tool, showAllContent);
+        if (sections.calls.length > 0) {
+          pushWrappedRows(rows, `${keyPrefix}-${tool.id}-calls-head`, "Calls", getBodyWidth(viewportWidth, 4), { color: "text", bold: true, indent: 4 });
+          pushDimLines(rows, `${keyPrefix}-${tool.id}-calls`, sections.calls, viewportWidth);
+        }
+        if (sections.code && sections.code.length > 0) {
+          pushWrappedRows(rows, `${keyPrefix}-${tool.id}-code-head`, "Code", getBodyWidth(viewportWidth, 4), { color: "text", bold: true, indent: 4 });
+          pushDimLines(rows, `${keyPrefix}-${tool.id}-code`, sections.code.map((line) => `│ ${line}`), viewportWidth);
+        }
+        if (sections.output && sections.output.length > 0) {
+          pushWrappedRows(rows, `${keyPrefix}-${tool.id}-result-head`, "Result", getBodyWidth(viewportWidth, 4), { color: "text", bold: true, indent: 4 });
+          pushDimLines(rows, `${keyPrefix}-${tool.id}-result`, sections.output, viewportWidth);
+        }
+        if (sections.calls.length > 0 || sections.code?.length || sections.output?.length) continue;
+      }
+    }
     if (tool.status !== ToolCallStatus.Success || typeof tool.output !== "string" || !tool.output.trim()) continue;
     const kind = classifyTool(tool.name);
     if (kind === "edit") pushDiffRows(rows, `${keyPrefix}-${tool.id}`, tool, tool.output, viewportWidth, showAllContent);

@@ -94,6 +94,10 @@ describe("buildComposerLabel", () => {
   it("reads Host settings and leaves out what the Host defaults", () => {
     expect(buildComposerLabel(status({ hostSettings: { effort: "medium", permissionMode: "plan" } })))
       .toBe("deepseek-flash · medium · plan");
+    expect(buildComposerLabel(status({ hostSettings: { effort: "medium", permissionMode: "plan", toolMode: "script" } })))
+      .toBe("deepseek-flash · medium · plan");
+    expect(buildComposerLabel(status({ hostSettings: { effort: "medium", permissionMode: "plan", toolMode: "direct" } })))
+      .toBe("deepseek-flash · medium · plan · direct");
     expect(buildComposerLabel(status({ model: "—", hostSettings: {} }))).toBe("");
   });
 });

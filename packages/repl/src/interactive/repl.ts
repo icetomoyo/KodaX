@@ -683,6 +683,7 @@ export async function runInteractiveMode(options: RepLOptions): Promise<void> {
     reasoningMode: initialReasoningMode,
     agentMode: initialAgentMode,
     workMode: options.workMode,
+    toolMode: options.toolMode,
     permissionMode: initialPermissionMode,
     repoIntelligenceMode: repoIntelligenceRuntime.mode,
     repoIntelligenceTrace: repoIntelligenceRuntime.trace,
@@ -1592,8 +1593,17 @@ Keyboard Shortcuts:
       // `script` named one mode; the engine reads it as the surface and the tool shape it stood for.
       const modes = migrateLegacyWorkMode(mode);
       currentOptions.workMode = modes.workMode;
-      // Leaving the previous shape behind would keep Script after a move back to another surface.
-      currentOptions.toolMode = modes.toolMode;
+      // Only legacy `/work-mode script` also selects toolMode; `agent`/`coding` leave toolMode orthogonal.
+      if (modes.toolMode !== undefined) {
+        currentConfig.toolMode = modes.toolMode;
+        currentOptions.toolMode = modes.toolMode;
+      }
+    },
+    setToolMode: async mode => {
+      if (!options.clientPlane?.updateSettings) throw new Error('Script mode switching requires a Session settings host.');
+      await syncClientSettings({ ...currentConfig, toolMode: mode }, ['toolMode']);
+      currentConfig.toolMode = mode;
+      currentOptions.toolMode = mode;
     },
     setPermissionMode: async (mode: PermissionMode) => {
       const canonicalMode = canonicalizePermissionMode(mode);

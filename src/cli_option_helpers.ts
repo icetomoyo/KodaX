@@ -62,6 +62,8 @@ export interface CliOptions {
   agentMode: KodaXAgentMode;
   /** `script` stays accepted as the legacy name of coding plus the script-only tool surface. */
   workMode?: KodaXOptions['workMode'] | 'script';
+  /** Explicit `--script` / `--no-script` selection; omitted preserves Host defaults / resumed Session state. */
+  toolMode?: KodaXOptions['toolMode'];
   outputMode: CliOutputMode;
   extensionRuntime?: KodaXExtensionRuntime;
   session?: string;
@@ -203,6 +205,15 @@ export function parseWorkModeOption(value: string): NonNullable<KodaXOptions['wo
   const mode = value.trim().toLowerCase();
   if (mode === 'agent' || mode === 'coding' || mode === 'script') return mode;
   throw new InvalidArgumentError('Expected agent, coding or script.');
+}
+
+/** Resolve explicit `--script` / `--no-script` CLI flags; returns undefined when omitted so resumed Sessions keep their own toolMode. */
+export function resolveCliToolMode(
+  program: Command,
+  opts: Record<string, unknown>,
+): KodaXOptions['toolMode'] {
+  if (program.getOptionValueSource('script') !== 'cli') return undefined;
+  return opts.script === false ? 'direct' : 'script';
 }
 
 export function parseAgentModeOption(value: string): KodaXAgentMode {
@@ -388,6 +399,7 @@ export function createKodaXOptions(cliOptions: CliOptions, isPrintMode = false):
     reasoningMode: cliOptions.effort === 'none' ? 'off' : cliOptions.reasoningMode,
     agentMode: cliOptions.agentMode,
     ...(cliOptions.workMode !== undefined ? migrateLegacyWorkMode(cliOptions.workMode) : {}),
+    ...(cliOptions.toolMode !== undefined ? { toolMode: cliOptions.toolMode } : {}),
     maxIter: cliOptions.maxIter,
     extensionRuntime: cliOptions.extensionRuntime,
     session: buildSessionOptions(cliOptions),

@@ -4618,6 +4618,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       buildShellStatus({
         hostSettings: currentConfig.hostSettings,
         permissionMode: currentConfig.permissionMode,
+        toolMode: currentConfig.toolMode,
         model: currentConfig.model ?? (options.clientPlane ? '—' : getProviderModel(currentConfig.provider) ?? currentConfig.provider),
         thinking: currentConfig.thinking,
         reasoningMode: currentConfig.reasoningMode,
@@ -4648,6 +4649,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       context.sessionId,
       currentConfig.hostSettings,
       currentConfig.permissionMode,
+      currentConfig.toolMode,
       currentConfig.provider,
       currentConfig.model,
       currentConfig.thinking,
@@ -5897,7 +5899,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     reasoningMode: currentConfig.reasoningMode,
     effort: runtimeEffort,
     agentMode: currentConfig.agentMode,
-    ...migrateLegacyWorkMode(currentConfig.workMode),
+    ...migrateLegacyWorkMode(currentConfig.workMode, currentConfig.toolMode),
     // FEATURE_246 A5 (ADR-047): carry the workflow runs dir on the live session
     // options that flow to runAgentRound so the Worker's run_workflow tool is
     // active on NL turns (not just the /workflow command path). The mid-session
@@ -8890,6 +8892,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             ? { _executionCwd: permissionOptions.executionCwd }
             : {}),
           ...(permissionOptions.risk !== undefined ? { _runtimeRisk: permissionOptions.risk } : {}),
+          ...(permissionOptions.toolCallId?.startsWith("script_") ? { _fromScript: true } : {}),
         },
         permissionOptions.grantSuggestions ?? [],
         signal,
@@ -11025,8 +11028,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             // `script` named one mode; the engine reads it as the surface and the tool shape it stood for.
             const modes = migrateLegacyWorkMode(mode);
             currentOptionsRef.current.workMode = modes.workMode;
-            // Leaving the previous shape behind would keep Script after a move back to another surface.
-            currentOptionsRef.current.toolMode = modes.toolMode;
+            // Only legacy `/work-mode script` also selects toolMode; `agent`/`coding` leave toolMode orthogonal.
+            if (modes.toolMode !== undefined) {
+              currentOptionsRef.current.toolMode = modes.toolMode;
+            }
+          },
+          setToolMode: async mode => {
+            if (isLoading) throw new Error('Wait for the active Run to settle before switching script mode.');
+            if (!options.clientPlane?.updateSettings) throw new Error('Script mode switching requires a Session settings host.');
+            await selectClientConfig({ ...currentConfigRef.current, toolMode: mode }, ['toolMode']);
+            currentOptionsRef.current.toolMode = mode;
           },
           setPermissionMode: setSessionPermissionMode,
           setRepoIntelligenceRuntime: async (update) => {
@@ -12608,6 +12619,7 @@ export async function runInkInteractiveMode(options: InkREPLOptions): Promise<vo
     reasoningMode: initialReasoningMode,
     agentMode: initialAgentMode,
     workMode: options.workMode,
+    toolMode: options.toolMode,
     permissionMode: initialPermissionMode,
     repoIntelligenceMode: repoIntelligenceRuntime.mode,
     repoIntelligenceTrace: repoIntelligenceTraceDefault,

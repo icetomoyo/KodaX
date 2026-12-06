@@ -10,7 +10,7 @@ const ENVIRONMENT_COMMAND_PATTERN = /\b(npm|pnpm|yarn|pip|choco|winget)\s+(insta
 const FILE_MODIFY_COMMAND_PATTERN = /\b(set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|cp|mv|copy|move|ren|touch)\b/i;
 
 export interface ToolConfirmationField {
-  label: "Reason" | "Intent" | "Target" | "Scope" | "Risk" | "Summary";
+  label: "Origin" | "Reason" | "Intent" | "Target" | "Scope" | "Risk" | "Summary";
   value: string;
 }
 
@@ -170,6 +170,7 @@ function risksFromSignals(signals: readonly ToolCallSignal[] | undefined): strin
 }
 
 const FIELD_LABEL_KEYS: Record<ToolConfirmationField["label"], string> = {
+  Origin: "field.origin",
   Reason: "field.reason",
   Intent: "field.intent",
   Target: "field.target",
@@ -248,6 +249,7 @@ export function buildToolConfirmationDisplay(
   const signals = readSignals(input._classifierSignals);
   const scope = scopeFromSignals(signals) ?? scopeFromMarkers(input);
 
+  pushField(fields, "Origin", input._fromScript === true ? "script_exec" : undefined);
   pushField(fields, "Reason", reason);
 
   switch (tool) {

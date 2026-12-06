@@ -289,7 +289,11 @@ function formatToolUseSummary(block: { name: string; input?: Record<string, unkn
           ? truncateToolHint(String(input.pattern ?? ''))
           : name === 'web_search' || name === 'web_fetch'
             ? truncateToolHint(String(input.query ?? input.url ?? ''))
-            : undefined;
+            : name === 'script_exec' && typeof input.code === 'string' && input.code.trim().length > 0
+              ? `${input.code.split(/\r?\n/).length} lines`
+              : name === 'script_read' && input.call_id !== undefined
+                ? `receipt #${String(input.call_id)}`
+                : undefined;
   return hint ? `⚡ ${name}(${hint})` : `⚡ ${name}`;
 }
 

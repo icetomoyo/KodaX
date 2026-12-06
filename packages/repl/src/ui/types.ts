@@ -226,6 +226,7 @@ export interface InputPromptProps {
 export interface ShellStatus {
   hostSettings?: import('@kodax-ai/coding/client-contract').ClientSessionSettings;
   permissionMode: PermissionMode;
+  toolMode?: import('@kodax-ai/coding/client-contract').ClientSessionSettings['toolMode'];
   model: string;
   thinking?: boolean;
   reasoningMode?: KodaXReasoningMode;

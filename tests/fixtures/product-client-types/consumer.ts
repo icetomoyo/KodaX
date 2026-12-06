@@ -62,7 +62,7 @@ const methods: readonly string[] = host.handshake.methods;
 void methods;
 const { session: hostSession } = await host.call('session.create', { requestId: createRequestId(), title: 'v2 consumer' });
 const settings = await host.call('session.settings.update', { requestId: createRequestId(), sessionId: hostSession.id,
-  patch: { workMode: 'coding', toolMode: 'code_mode_only', permissionMode: 'full-access' }, ifRevision: 'revision' });
+  patch: { workMode: 'coding', toolMode: 'script', permissionMode: 'full-access' }, ifRevision: 'revision' });
 const workModeLocked: boolean = settings.workModeLocked;
 void workModeLocked;
 const { input } = await host.call('input.submit', { requestId: createRequestId(), sessionId: hostSession.id, text: 'Hello' });

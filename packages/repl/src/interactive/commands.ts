@@ -111,6 +111,7 @@ import { recoverCommand } from '../commands/recover-command.js';
 import { reviewCommand } from '../commands/review-command.js';
 import { agentsCommand } from '../commands/agents-command.js';
 import { workModeCommand } from '../commands/work-mode-command.js';
+import { scriptCommand } from '../commands/script-command.js';
 import {
   createGitWorktree,
   listGitWorktrees,
@@ -334,6 +335,7 @@ async function continueInWorktree(
 
 export const BUILTIN_COMMANDS: Command[] = [
   workModeCommand,
+  scriptCommand,
   {
     name: 'help',
     category: 'General',

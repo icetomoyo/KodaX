@@ -110,4 +110,13 @@ describe("tool-confirmation", () => {
     expect(display.details).toContain("意图: 写入文件");
     expect(display.details).toContain("范围: 项目外部");
   });
+
+  it("labels inner script_exec approvals with Origin in English and Chinese", () => {
+    const en = buildToolConfirmationDisplay("write", { path: "src/a.ts", _fromScript: true });
+    expect(en.details).toContain("Origin: script_exec");
+
+    setLocale("zh");
+    const zh = buildToolConfirmationDisplay("write", { path: "src/a.ts", _fromScript: true });
+    expect(zh.details).toContain("来源: script_exec");
+  });
 });

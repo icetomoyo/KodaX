@@ -65,7 +65,7 @@ export interface CurrentConfig {
   agentMode: KodaXAgentMode;
   /** The Session's work surface, plus `script`: the retired name the entry layer sends as coding with its script-only tool mode. */
   workMode?: ClientSessionSettings['workMode'] | 'script';
-  /** What the Host last reported for how the surface reaches tools. Shown, never chosen here. */
+  /** What the Host last reported (or user selected via /script) for tool orchestration. */
   toolMode?: ClientSessionSettings['toolMode'];
   permissionMode: PermissionMode;
   repoIntelligenceMode?: KodaXRepoIntelligenceMode;
@@ -249,6 +249,7 @@ export interface CommandCallbacks {
   setReasoningMode?: (mode: KodaXReasoningMode) => void | Promise<void>;
   setAgentMode?: (mode: KodaXAgentMode) => void | Promise<void>;
   setWorkMode?: (mode: NonNullable<ClientSessionSettings['workMode']> | 'script') => void | Promise<void>;
+  setToolMode?: (mode: NonNullable<ClientSessionSettings['toolMode']>) => void | Promise<void>;
   setPermissionMode?: (mode: PermissionMode) => void | Promise<void>;
   setRepoIntelligenceRuntime?: (update: {
     mode?: KodaXRepoIntelligenceMode;

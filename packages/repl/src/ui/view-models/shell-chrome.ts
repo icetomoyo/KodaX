@@ -73,15 +73,17 @@ function localEffort(status: ShellStatus): string {
   return LEGACY_REASONING_EFFORT[mode] ?? mode;
 }
 
-/** `model · effort · permission mode` for the composer's bottom border; Host defaults are left out. */
+/** `model · effort · permission mode [· direct]` for the composer's bottom border; Host defaults are left out. */
 export function buildComposerLabel(status: ShellStatus): string {
   const settings = status.hostSettings;
   const effort = settings ? hostEffort(settings) : localEffort(status);
   const mode = settings ? settings.permissionMode : status.permissionMode;
+  const toolMode = settings ? settings.toolMode : status.toolMode;
   return [
     status.model === "—" ? undefined : status.model,
     effort === "off" ? undefined : effort?.replace("->", "→"),
     mode,
+    toolMode === "direct" ? "direct" : undefined,
   ].filter((part): part is string => Boolean(part)).join(" · ");
 }
 

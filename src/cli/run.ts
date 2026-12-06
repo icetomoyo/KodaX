@@ -18,6 +18,7 @@ import {
   resolveCliModelSelection,
   resolveCliProviderSelection,
   resolveCliReasoningMode,
+  resolveCliToolMode,
   findSessionTitleMatches,
   type CliOutputMode,
   type CliOptions,
@@ -232,6 +233,7 @@ export async function runKodaXRootCommand(
     config.model,
   );
   const sessionFlags = normalizeCliSessionFlags(opts);
+  const explicitToolMode = resolveCliToolMode(program, opts);
   const options: CliOptions = {
     // Priority: CLI args > environment > config file > defaults.
     provider: selectedProvider,
@@ -241,6 +243,7 @@ export async function runKodaXRootCommand(
     reasoningMode,
     agentMode,
     ...(typeof opts.workMode === 'string' ? { workMode: parseWorkModeOption(opts.workMode) } : {}),
+    ...(explicitToolMode !== undefined ? { toolMode: explicitToolMode } : {}),
     outputMode,
     session: sessionFlags.session,
     maxIter: parseOptionalNonNegativeInt(opts.maxIter),

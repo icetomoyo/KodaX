@@ -25,6 +25,7 @@ export interface SurfaceStatusManagedState {
 export interface BuildShellStatusOptions {
   hostSettings?: ShellStatus['hostSettings'];
   permissionMode: ShellStatus["permissionMode"];
+  toolMode?: ShellStatus["toolMode"];
   model: string;
   thinking?: boolean;
   reasoningMode?: ShellStatus["reasoningMode"];
@@ -78,6 +79,7 @@ export function buildShellStatus(
   return {
     hostSettings: options.hostSettings,
     permissionMode: options.permissionMode,
+    toolMode: options.toolMode,
     model: options.model,
     thinking: options.thinking,
     reasoningMode: options.reasoningMode,
