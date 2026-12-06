@@ -239,7 +239,9 @@ export interface SessionRecord { workspace: string; turns: { phase: string | und
  * sessions.updateSettings before each turn, the way session.settings.update does at an idle boundary.
  * Requests with at most one tool are auxiliary judges; they are cancelled, never forwarded.
  */
-export interface SessionOptions { maxIter?: number; maxOutputTokens?: number; prepareWorkspace?: (workspace: string) => Promise<void> }
+export interface SessionOptions { maxIter?: number; maxOutputTokens?: number; prepareWorkspace?: (workspace: string) => Promise<void>;
+  // The work surface a Host offers; the default is the coding surface with every tool.
+  workMode?: 'agent' | 'coding'; excludeTools?: readonly string[] }
 export async function runSession(directory: string, model: string, turns: readonly SessionTurn[], abort: AbortSignal, options: SessionOptions = {}): Promise<SessionRecord> {
   const workspace = path.join(directory, 'workspace');
   await (options.prepareWorkspace ?? writeWorkspace)(workspace);
@@ -267,7 +269,7 @@ export async function runSession(directory: string, model: string, turns: readon
   const record: SessionRecord = { workspace, turns: [] };
   try {
     const session = await runtime.sessions.create({ projectPath: workspace });
-    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', executionCwd: workspace, workMode: 'coding' });
+    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', executionCwd: workspace, workMode: options.workMode ?? 'coding' });
     for (const turn of turns) {
       current = turn; rootIndex = 0; auxiliaryCancelled = 0;
       if (turn.settings?.toolMode) await runtime.sessions.updateSettings(session.id, { toolMode: turn.settings.toolMode });
@@ -275,6 +277,7 @@ export async function runSession(directory: string, model: string, turns: readon
         provider: name, model, agentMode: 'ama', reasoningMode: 'off', lsp: false, maxIter: options.maxIter ?? 6, maxOutputTokens: options.maxOutputTokens ?? LIMITS.maxOutputTokensPerCall, abortSignal: abort,
         learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }),
         context: { executionCwd: workspace, gitRoot: workspace, skillsPrompt, skillRegistry,
+          ...(options.excludeTools ? { excludeTools: [...options.excludeTools] } : {}),
           repoIntelligenceMode: 'auto', resolveShellPermissionMode: () => 'full-access' },
       } });
       const result = await handle.result;

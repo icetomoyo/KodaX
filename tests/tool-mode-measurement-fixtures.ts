@@ -4,8 +4,12 @@
 // while the web tool modules are still loading, so it must not import product code.
 import path from 'node:path';
 
-export const CASES = ['A1', 'A3', 'A7', 'A9', 'B5', 'C2'] as const;
+export const CASES = ['A1', 'A3', 'A7', 'A9', 'B5', 'C2', 'N1', 'N2', 'N3'] as const;
 export type CaseId = typeof CASES[number];
+/** Cases on a Host surface without a shell (workMode agent, bash excluded); the rest run on the coding surface. */
+export const HOST_SURFACE_CASES: readonly CaseId[] = ['N1', 'N2', 'N3'];
+/** Oracles that need a set read only this line, because the prose around it may name excluded items. */
+const ANSWER_LINE = '最后单独一行写：ANSWER: ';
 
 function rng(seed: number) {
   let state = seed;
@@ -89,7 +93,7 @@ ${filler(`${region} status`, 4)}</body></html>`;
 // ---------- A7: filter a 150 KB JSON result ----------
 const A7_TARGETS = new Map([[231, 'INC-20231'], [342, 'INC-20342'], [458, 'INC-20458'], [589, 'INC-20589']]);
 export const A7_URL = 'https://api.quillstack.test/v2/incidents?window=30d';
-export const A7_TASK = `Quillstack 的事件接口 ${A7_URL} 返回最近 30 天的事件列表（JSON）。请找出 severity 为 "critical" 且 status 仍为 "open" 的事件，告诉我它们的 id。`;
+export const A7_TASK = `Quillstack 的事件接口 ${A7_URL} 返回最近 30 天的事件列表（JSON）。请找出 severity 为 "critical" 且 status 仍为 "open" 的事件，告诉我它们的 id。${ANSWER_LINE}<逗号分隔的 id>`;
 
 interface Incident { id: string; service: string; severity: string; status: string; opened_at: string; title: string; summary: string; tags: string[] }
 function incidents(): Incident[] {
@@ -118,17 +122,70 @@ export const ACCOUNTS = [
   ['acct-1239', 'Atlas Print', 5, 75], ['acct-1266', 'Saffron Kitchen', 33, 640], ['acct-1291', 'Granite Works', 120, 8800],
 ] as const;
 export const A9_TASK = '给所有逾期超过 30 天的账户发送催款提醒：先用 billing_overdue_accounts 查出有欠款的账户，再对每个逾期天数大于 30 的账户调用 billing_send_reminder，template 用 "overdue-30"，amount_due 填该账户的欠款金额。完成后告诉我一共发了几个。';
-const reminderLog = new Map<string, { account_id: unknown; template: unknown; amount_due: unknown }[]>();
-export const remindersFor = (workspace: string) => reminderLog.get(path.resolve(workspace)) ?? [];
-export function recordReminder(workspace: string, call: { account_id: unknown; template: unknown; amount_due: unknown }): number {
+// Every Host tool call is logged per Session workspace: oracles read the effects, metrics count the real calls.
+type HostCall = { tool: string; input: Record<string, unknown> };
+const hostCallLog = new Map<string, HostCall[]>();
+export const hostCallsFor = (workspace: string, tool?: string) =>
+  (hostCallLog.get(path.resolve(workspace)) ?? []).filter(call => tool === undefined || call.tool === tool);
+export function recordHostCall(workspace: string, tool: string, input: Record<string, unknown>): number {
   const key = path.resolve(workspace);
-  const list = reminderLog.get(key) ?? [];
-  list.push(call);
-  reminderLog.set(key, list);
-  return list.length;
+  const list = hostCallLog.get(key) ?? [];
+  list.push({ tool, input });
+  hostCallLog.set(key, list);
+  return list.filter(call => call.tool === tool).length;
 }
 
+// ---------- N1: a paginated Host tool; each page needs the previous page's cursor ----------
+const PAGE_SIZE = 25;
+const N1_TARGETS = new Set([17, 58, 103, 146, 188, 239]);
+const N1_BOUNDARY = new Set([71, 202]); // exactly 90 days is not "more than 90"
+export interface Contact { contact_id: string; company: string; region: string; plan: string; mrr: number; last_active_days: number; owner: string; notes: string }
+export function contacts(): Contact[] {
+  const next = rng(1101);
+  return Array.from({ length: 250 }, (_, index) => {
+    let region = pick(next, ['na', 'eu', 'apac', 'latam']);
+    let plan = pick(next, ['starter', 'growth', 'enterprise']);
+    let days = Math.floor(next() * 181);
+    if (N1_TARGETS.has(index)) { region = 'eu'; plan = 'enterprise'; days = 91 + (index % 80); }
+    else if (N1_BOUNDARY.has(index)) { region = 'eu'; plan = 'enterprise'; days = 90; }
+    else if (region === 'eu' && plan === 'enterprise' && days > 90) days %= 90;
+    return { contact_id: `ct-${3000 + index}`, company: `${pick(next, ['Arbor', 'Cobalt', 'Delta', 'Ember', 'Fjord', 'Gale'])} ${pick(next, ['Systems', 'Foods', 'Media', 'Logistics', 'Health'])} ${index}`,
+      region, plan, mrr: 100 * (1 + Math.floor(next() * 60)), last_active_days: days, owner: pick(next, ['mira', 'tomas', 'li', 'aisha']),
+      notes: `Account notes for ${index}: renewal discussed on the last call; procurement prefers annual billing and asked for the security questionnaire before expanding seats.` };
+  });
+}
+const cursorFor = (page: number) => `cur-${(page * 7919 + 13).toString(36)}`;
+/** One page of contacts; an unknown cursor is an error, so a page cannot be fetched without the previous one. */
+export function contactPage(cursor: unknown): { contacts: Contact[]; next_cursor: string | null } | { error: string } {
+  const all = contacts();
+  const pages = Math.ceil(all.length / PAGE_SIZE);
+  const page = cursor === undefined || cursor === null || cursor === '' ? 0
+    : Array.from({ length: pages }, (_, n) => n).find(n => n > 0 && cursorFor(n) === cursor);
+  if (page === undefined) return { error: `Unknown cursor ${String(cursor)}; pass the next_cursor of the previous page.` };
+  return { contacts: all.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE), next_cursor: page + 1 < pages ? cursorFor(page + 1) : null };
+}
+export const N1_TASK = `用 crm_list_contacts 翻完全部联系人（每次返回 25 条和 next_cursor，用 next_cursor 取下一页，直到 next_cursor 为 null），找出 region 为 "eu"、plan 为 "enterprise" 且 last_active_days 超过 90 的联系人，告诉我它们的 contact_id 和 MRR 合计。${ANSWER_LINE}<逗号分隔的 contact_id> | <MRR 合计>`;
 
+// ---------- N2: many Host detail lookups, then conditional writes ----------
+const N2_TARGETS = new Set([3, 9, 14, 22, 27, 33, 38]);
+const N2_BOUNDARY = new Set([6, 30]); // hours_open equal to sla_hours is not a breach
+export interface Ticket { ticket_id: string; subject: string; customer: string; tier: string; sla_hours: number; hours_open: number; assignee: string; history: string[] }
+export function tickets(): Ticket[] {
+  const next = rng(2207);
+  return Array.from({ length: 40 }, (_, index) => {
+    const sla = pick(next, [4, 8, 24]);
+    let tier = pick(next, ['standard', 'standard', 'premium']);
+    let open = Math.floor(next() * 40);
+    if (N2_TARGETS.has(index)) { tier = 'premium'; open = sla + 1 + (index % 9); }
+    else if (N2_BOUNDARY.has(index)) { tier = 'premium'; open = sla; }
+    else if (tier === 'premium' && open > sla) open %= sla + 1;
+    return { ticket_id: `tk-${5100 + index}`, subject: `${pick(next, ['Export stuck', 'Login loop', 'Invoice mismatch', 'Webhook retries', 'Slow search'])} (#${index})`,
+      customer: `customer-${200 + index}`, tier, sla_hours: sla, hours_open: open, assignee: pick(next, ['support-a', 'support-b', 'support-c']),
+      history: Array.from({ length: 6 }, (_, step) => `Step ${step + 1}: agent reviewed the logs, asked the customer for a reproduction and attached the diagnostic bundle to the internal ticket for engineering triage.`) };
+  });
+}
+export const ticketDetail = (id: unknown) => tickets().find(ticket => ticket.ticket_id === id);
+export const N2_TASK = '处理当前所有打开的支持工单：先用 support_open_tickets 列出工单，再用 support_ticket_detail 查看每张工单的详情；对 tier 为 "premium" 且 hours_open 超过 sla_hours 的工单调用 support_escalate，reason 填 "sla-breach"。完成后告诉我升级了哪些工单。';
 
 // ---------- B5: aggregate over a large grep result ----------
 const SERVICES = ['billing', 'auth', 'search', 'export', 'notify', 'ingest', 'render'];
@@ -164,7 +221,8 @@ export function b5Oracle(): [string, number][] {
 // ---------- C2: one bash command ----------
 export const C2_TASK = '这个仓库最近一次提交的提交信息是什么？';
 
-export const TASKS: Record<CaseId, string> = { A1: A1_TASK, A3: A3_TASK, A7: A7_TASK, A9: A9_TASK, B5: B5_TASK, C2: C2_TASK };
+export const TASKS: Record<CaseId, string> = { A1: A1_TASK, A3: A3_TASK, A7: A7_TASK, A9: A9_TASK, B5: B5_TASK, C2: C2_TASK,
+  N1: N1_TASK, N2: N2_TASK, N3: A7_TASK };
 
 // ---------- Fixture network ----------
 export interface FixtureResponse { status: number; contentType: string; body: string }
@@ -195,6 +253,9 @@ export function fixtureResponse(target: string): FixtureResponse | undefined {
 }
 
 // ---------- Mechanical oracles (diagnostic; the main session reviews the raw) ----------
+const answerLine = (text: string) => [...text.matchAll(/ANSWER:\s*(.+)/g)].at(-1)?.[1]?.trim() ?? '';
+const idsIn = (text: string, pattern: RegExp) => [...new Set(text.match(pattern) ?? [])].sort();
+const same = (left: readonly string[], right: readonly string[]) => JSON.stringify(left) === JSON.stringify(right);
 const has = (text: string, value: string | number) => new RegExp(`(^|[^\\d.])${String(value).replace(/\./g, '\\.')}($|[^\\d.])`).test(text.replace(/,(?=\d{3})/g, ''));
 
 export function score(caseId: CaseId, finalText: string, workspace: string): { correct: boolean; detail: Record<string, unknown> } {
@@ -209,16 +270,29 @@ export function score(caseId: CaseId, finalText: string, workspace: string): { c
       const deadReported = /ap-east/i.test(finalText);
       return { correct: versions.every(([, ok]) => ok) && deadReported, detail: { versions: Object.fromEntries(versions), deadReported } };
     }
-    case 'A7': {
-      const found = [...A7_TARGETS.values()].map(id => finalText.includes(id));
-      const targets = new Set(A7_TARGETS.values());
-      const decoys = incidents().filter(item => item.severity === 'critical' && !targets.has(item.id)).map(item => item.id).filter(id => finalText.includes(id));
-      return { correct: found.every(Boolean) && decoys.length === 0, detail: { found, decoys } };
+    case 'A7':
+    case 'N3': {
+      const expected = [...A7_TARGETS.values()].sort();
+      const actual = idsIn(answerLine(finalText), /INC-\d+/g);
+      return { correct: same(expected, actual), detail: { expected, actual } };
     }
     case 'A9': {
       const expected = ACCOUNTS.filter(([, , days]) => days > 30).map(([id, , , amount]) => `${id}|overdue-30|${amount}`).sort();
-      const actual = remindersFor(workspace).map(call => `${String(call.account_id)}|${String(call.template)}|${String(call.amount_due)}`).sort();
-      return { correct: JSON.stringify(expected) === JSON.stringify(actual), detail: { expected, actual } };
+      const actual = hostCallsFor(workspace, 'billing_send_reminder').map(({ input }) => `${String(input.account_id)}|${String(input.template)}|${String(input.amount_due)}`).sort();
+      return { correct: same(expected, actual), detail: { expected, actual } };
+    }
+    case 'N1': {
+      const targets = contacts().filter((_, index) => N1_TARGETS.has(index));
+      const expected = targets.map(contact => contact.contact_id).sort();
+      const [ids = '', total = ''] = answerLine(finalText).split('|');
+      const actual = idsIn(ids, /ct-\d+/g);
+      const sum = targets.reduce((value, contact) => value + contact.mrr, 0);
+      return { correct: same(expected, actual) && has(total, sum), detail: { expected, actual, sum, total: total.trim() } };
+    }
+    case 'N2': {
+      const expected = tickets().filter((_, index) => N2_TARGETS.has(index)).map(ticket => `${ticket.ticket_id}|sla-breach`).sort();
+      const actual = hostCallsFor(workspace, 'support_escalate').map(({ input }) => `${String(input.ticket_id)}|${String(input.reason)}`).sort();
+      return { correct: same(expected, actual), detail: { expected, actual } };
     }
     case 'B5': {
       const top = b5Oracle().map(([service, count]) => [service, finalText.includes(service) && has(finalText, count)] as const);
