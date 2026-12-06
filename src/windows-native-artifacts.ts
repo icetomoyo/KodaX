@@ -65,10 +65,12 @@ export interface ResolvedWindowsNativeArtifact {
 }
 
 export interface ResolveWindowsNativeArtifactOptions {
+  /** Resolve the protected copy this sandbox SID may run; omit it for Host-side use. */
   readonly sandboxReadSid?: string;
   readonly untrustedWriteRoots?: readonly string[];
   /** Text transactions check their target separately from mutable development sources. */
   readonly developmentWriteRoots?: readonly string[];
+  /** Create a missing protected copy (sandbox use only). */
   readonly provision?: boolean;
 }
 
@@ -327,17 +329,20 @@ export function verifyProtectedWindowsNativeArtifactImage(
 export function windowsNativeArtifactCacheRoot(): string {
   const localAppData = process.env.LOCALAPPDATA
     ?? path.join(os.homedir(), 'AppData', 'Local');
-  const anchor = path.resolve(localAppData);
-  // Expanding short names must not erase the provisioner's reparse guard.
-  for (let current = anchor; process.platform === 'win32'; current = path.dirname(current)) {
-    try {
-      if (fs.lstatSync(current).isSymbolicLink()) throw new Error('Native cache anchor contains a filesystem alias.');
-    } catch (error: unknown) {
-      if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+  // A profile moved to another drive often reaches %LOCALAPPDATA% through a
+  // junction. The cache is anchored at the physical folder; the provisioner
+  // still refuses links, foreign owners and open DACLs from there down.
+  try {
+    return path.join(canonicalExistingPath(localAppData), 'KodaXNativeArtifactsV3');
+  } catch (error: unknown) {
+    if (isAccessDeniedError(error)) {
+      throw cacheAccessDeniedError(
+        path.join(path.resolve(localAppData), 'KodaXNativeArtifactsV3'),
+        errorMessage(error),
+      );
     }
-    if (path.dirname(current) === current) break;
+    throw error;
   }
-  return path.join(canonicalExistingPath(anchor), 'KodaXNativeArtifactsV3');
 }
 
 export function windowsSandboxControlDirectory(): string {
@@ -374,7 +379,15 @@ export function assertWindowsSandboxControlStateNotDirectlyAccessible(input: {
 export function assertWindowsNativeArtifactStoreNotDirectlyWritable(
   roots: readonly string[],
 ): void {
-  const cacheRoot = canonicalExistingPath(windowsNativeArtifactCacheRoot());
+  if (roots.length === 0) return;
+  const rawCacheRoot = windowsNativeArtifactCacheRoot();
+  let cacheRoot: string;
+  try {
+    cacheRoot = canonicalExistingPath(rawCacheRoot);
+  } catch (error: unknown) {
+    if (isAccessDeniedError(error)) throw cacheAccessDeniedError(rawCacheRoot, errorMessage(error));
+    throw error;
+  }
   const conflict = roots.find((root) => {
     const canonical = canonicalExistingPath(root);
     return sameOrInside(cacheRoot, canonical) || sameOrInside(canonical, cacheRoot);
@@ -685,17 +698,26 @@ export function resolveTrustedTextNativeArtifact(
   throw new Error(`A compatible KodaX text transaction artifact is unavailable. ${diagnostics.join(' | ')}`);
 }
 
+/**
+ * Who may read and execute a protected copy: one sandbox SID, or every local
+ * user (the ASRT runner). The Host itself runs shipped images in place.
+ */
+type ProtectedArtifactReader = { readonly sandboxReadSid: string } | 'local-users';
+
+interface ProtectedArtifact {
+  readonly kind: WindowsProtectedArtifactKind;
+  readonly entry: Pick<WindowsNativeArtifactEntry, 'file' | 'sha256'>;
+  readonly reader: ProtectedArtifactReader;
+}
+
 function protectedArtifactDirectory(
   kind: WindowsProtectedArtifactKind,
   sha256: string,
-  sandboxReadSid: string | undefined,
-  localUsersReadExecute = false,
+  reader: ProtectedArtifactReader,
 ): string {
-  const accessKey = localUsersReadExecute
+  const accessKey = reader === 'local-users'
     ? 'local-users'
-    : sandboxReadSid === undefined
-      ? 'host-only'
-      : `sandbox-${createHash('sha256').update(sandboxReadSid.toUpperCase()).digest('hex').slice(0, 16)}`;
+    : `sandbox-${createHash('sha256').update(reader.sandboxReadSid.toUpperCase()).digest('hex').slice(0, 16)}`;
   return path.join(
     windowsNativeArtifactCacheRoot(),
     WINDOWS_NATIVE_CACHE_VERSION,
@@ -706,57 +728,167 @@ function protectedArtifactDirectory(
   );
 }
 
-/** Security software removed a protected image right after KodaX wrote it. */
-export const NATIVE_ARTIFACT_REMOVED_CODE = 'native_artifact_removed_after_provision';
+function protectedArtifactPath(artifact: ProtectedArtifact): string {
+  return path.join(
+    protectedArtifactDirectory(artifact.kind, artifact.entry.sha256, artifact.reader),
+    artifact.entry.file,
+  );
+}
 
-export class NativeArtifactRemovedError extends Error {
-  readonly code = NATIVE_ARTIFACT_REMOVED_CODE;
+/**
+ * Native component failures that retrying cannot fix: the user or an
+ * administrator must act first. Messages lead with `[code]` so the code
+ * survives being carried as text, for example through a daemon log.
+ */
+export const NATIVE_ARTIFACT_ERROR_CODES = [
+  'native_artifact_missing',
+  'native_artifact_removed_after_provision',
+  'native_artifact_provision_access_denied',
+  'native_artifact_cache_path_unsupported',
+] as const;
+
+export type NativeArtifactErrorCode = typeof NATIVE_ARTIFACT_ERROR_CODES[number];
+
+export class NativeArtifactError extends Error {
   readonly retryable = false;
-  constructor(readonly artifactPath: string, detail?: string) {
-    super(
-      `[${NATIVE_ARTIFACT_REMOVED_CODE}] KodaX native artifact ${artifactPath} `
-      + 'disappeared right after it was written; '
-      + 'security software (for example Windows Defender) likely quarantined it. '
-      + 'Restore it from quarantine or allow it, then restart KodaX.'
-      + (detail === undefined ? '' : ` ${detail}`),
-    );
-    this.name = 'NativeArtifactRemovedError';
+  constructor(readonly code: NativeArtifactErrorCode, readonly detail: string) {
+    super(`[${code}] ${detail}`);
+    this.name = 'NativeArtifactError';
   }
 }
 
-/** Exit status the native provisioner uses when its published image vanished. */
-const NATIVE_PROVISIONER_ARTIFACT_REMOVED_EXIT = 3;
+/** The first native artifact code named in carried error text. */
+export function nativeArtifactErrorCodeIn(text: string): NativeArtifactErrorCode | undefined {
+  return NATIVE_ARTIFACT_ERROR_CODES.find((code) => text.includes(`[${code}]`));
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function artifactRemovedError(artifactPath: string, detail: string): NativeArtifactError {
+  return new NativeArtifactError(
+    'native_artifact_removed_after_provision',
+    `KodaX native artifact ${artifactPath} disappeared right after it was written; `
+    + 'security software (for example Windows Defender) likely quarantined it. '
+    + `Restore it from quarantine or allow it, then restart KodaX. ${detail}`,
+  );
+}
+
+function cacheAccessDeniedError(cacheRoot: string, detail: string): NativeArtifactError {
+  return new NativeArtifactError(
+    'native_artifact_provision_access_denied',
+    `Windows denied KodaX access to its native cache ${cacheRoot}. `
+    + 'Security software or a folder policy blocks it; allow KodaX there or repair '
+    + `the folder permissions, then restart KodaX. ${detail}`,
+  );
+}
+
+/** Maps the provisioner's classified exit statuses (see artifact_store.rs). */
+function nativeProvisionFailure(
+  exitCode: number | null,
+  artifactPath: string,
+  cacheRoot: string,
+  detail: string,
+): NativeArtifactError | undefined {
+  switch (exitCode) {
+    case 3:
+      return artifactRemovedError(artifactPath, detail);
+    case 4:
+      return cacheAccessDeniedError(cacheRoot, detail);
+    case 5:
+      return new NativeArtifactError(
+        'native_artifact_cache_path_unsupported',
+        `The KodaX native cache ${cacheRoot} must be on a local NTFS or ReFS volume `
+        + `with no links inside it. ${detail}`,
+      );
+    default:
+      return undefined;
+  }
+}
 
 type NativeProvisionerCommand = readonly [executable: string, ...leadingArgs: string[]];
 let nativeProvisionerOverride: NativeProvisionerCommand | undefined;
 
-// The provisioner is this build's own shell sandbox helper: the protected
-// host-only copy when one exists, otherwise the hash-verified shipped image,
-// which can then provision its own protected copy. Writing images from a
-// native process keeps script hosts out of the write path; security software
-// treats a script that decodes an executable into AppData as a dropper.
-function resolveWindowsNativeProvisioner(writeRoots: readonly string[]): NativeProvisionerCommand {
-  if (nativeProvisionerOverride !== undefined) return nativeProvisionerOverride;
-  const embedded = embeddedNativeManifestText();
-  const diagnostics: string[] = [];
-  for (const directory of artifactDirectories(import.meta.url, embedded !== undefined)) {
+interface ShippedWindowsArtifact {
+  readonly directory: string;
+  readonly path: string;
+  readonly manifest: WindowsNativeArtifactManifest;
+  readonly entry: WindowsNativeArtifactEntry;
+  readonly bytes: Buffer;
+}
+
+function isMissingPathError(error: unknown): boolean {
+  const code = error instanceof Error && 'code' in error ? Reflect.get(error, 'code') : undefined;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+function isAccessDeniedError(error: unknown): boolean {
+  const code = error instanceof Error && 'code' in error ? Reflect.get(error, 'code') : undefined;
+  if (code === 'EACCES' || code === 'EPERM') return true;
+  if (error instanceof Error && 'cause' in error && error.cause !== undefined) {
+    return isAccessDeniedError(error.cause);
+  }
+  return false;
+}
+
+/**
+ * The hash-verified image this build shipped. Install layouts differ, so
+ * several directories are candidates; the ones that do not exist stay out of
+ * the error, which then names only what was found and rejected.
+ */
+function findShippedWindowsArtifact(input: {
+  readonly moduleUrl: string;
+  readonly kind: WindowsNativeArtifactKind;
+  readonly expectedProtocol?: number;
+  readonly trustedManifestText: string | undefined;
+  readonly sourceWriteRoots: readonly string[];
+}): ShippedWindowsArtifact {
+  const searched: string[] = [];
+  const rejected: string[] = [];
+  const directories = artifactDirectories(input.moduleUrl, input.trustedManifestText !== undefined);
+  for (const directory of directories) {
     const manifestPath = path.join(directory, 'manifest.json');
     try {
-      const { entry } = parseManifestEntryText(
-        embedded ?? fs.readFileSync(manifestPath, 'utf8'),
-        'shellSandbox',
+      assertDevelopmentSourceIsOutsideWriteRoots(directory, input.sourceWriteRoots);
+      const { manifest, entry } = parseManifestEntryText(
+        input.trustedManifestText ?? fs.readFileSync(manifestPath, 'utf8'),
+        input.kind,
       );
-      const existing = resolveExistingProtectedArtifact({ kind: 'shellSandbox', entry });
-      if (existing !== undefined) return [existing];
-      assertDevelopmentSourceIsOutsideWriteRoots(directory, writeRoots);
-      const source = path.join(directory, entry.file);
-      readVerifiedArtifact(source, entry.sha256);
-      return [source];
+      if (input.expectedProtocol !== undefined && entry.protocol !== input.expectedProtocol) {
+        throw new Error(`${input.kind} protocol ${entry.protocol} does not match ${input.expectedProtocol}`);
+      }
+      const artifactPath = path.join(directory, entry.file);
+      const bytes = readVerifiedArtifact(artifactPath, entry.sha256);
+      return { directory, path: artifactPath, manifest, entry, bytes };
     } catch (error: unknown) {
-      diagnostics.push(`${manifestPath}: ${error instanceof Error ? error.message : String(error)}`);
+      if (isMissingPathError(error)) searched.push(directory);
+      else rejected.push(`${directory}: ${errorMessage(error)}`);
     }
   }
-  throw new Error(`The KodaX native artifact provisioner is unavailable. ${diagnostics.join(' | ')}`);
+  if (rejected.length > 0) {
+    throw new Error(`A compatible KodaX ${input.kind} native artifact is unavailable. ${rejected.join(' | ')}`);
+  }
+  throw new NativeArtifactError(
+    'native_artifact_missing',
+    `The KodaX ${input.kind} native artifact is missing from this installation `
+    + `(searched ${searched.join(', ')}). Security software may have quarantined it; `
+    + 'restore it or reinstall KodaX.',
+  );
+}
+
+// The provisioner is this build's own hash-verified shell sandbox helper.
+// Writing images from a native process keeps script hosts out of the write
+// path; security software treats a script that decodes an executable into
+// AppData as a dropper.
+function resolveWindowsNativeProvisioner(writeRoots: readonly string[]): NativeProvisionerCommand {
+  if (nativeProvisionerOverride !== undefined) return nativeProvisionerOverride;
+  return [findShippedWindowsArtifact({
+    moduleUrl: import.meta.url,
+    kind: 'shellSandbox',
+    trustedManifestText: embeddedNativeManifestText(),
+    sourceWriteRoots: writeRoots,
+  }).path];
 }
 
 function runWindowsNativeProvisioner(
@@ -822,41 +954,33 @@ export function repairWindowsSandboxControlDirectory(): string {
   return runWindowsSandboxControlDirectoryAction('repair');
 }
 
-function provisionProtectedArtifact(input: {
-  readonly kind: WindowsProtectedArtifactKind;
-  readonly entry: Pick<WindowsNativeArtifactEntry, 'file' | 'sha256'>;
+function provisionProtectedArtifact(input: ProtectedArtifact & {
   readonly bytes: Buffer;
-  readonly sandboxReadSid?: string;
-  readonly localUsersReadExecute?: boolean;
-  readonly allowCreate?: boolean;
   readonly writeRoots?: readonly string[];
 }): string {
-  if (input.sandboxReadSid !== undefined && !/^S-\d+(?:-\d+)+$/i.test(input.sandboxReadSid)) {
+  const localUsers = input.reader === 'local-users';
+  const sandboxReadSid = input.reader === 'local-users' ? '' : input.reader.sandboxReadSid;
+  if (!localUsers && !/^S-\d+(?:-\d+)+$/i.test(sandboxReadSid)) {
     throw new Error('Native artifact sandbox-read SID is invalid.');
   }
   const cacheRoot = windowsNativeArtifactCacheRoot();
   const anchor = path.dirname(cacheRoot);
-  const destinationDirectory = protectedArtifactDirectory(
-    input.kind,
-    input.entry.sha256,
-    input.sandboxReadSid,
-    input.localUsersReadExecute === true,
-  );
-  const expected = path.join(destinationDirectory, input.entry.file);
+  const expected = protectedArtifactPath(input);
   const result = runWindowsNativeProvisioner(['__provision-artifact'], JSON.stringify({
     cacheRoot,
     anchor,
-    destinationDirectory,
+    destinationDirectory: path.dirname(expected),
     file: input.entry.file,
     sha256: input.entry.sha256,
     bytes: input.bytes.toString('base64'),
-    sandboxReadSid: input.sandboxReadSid ?? '',
-    localUsersReadExecute: input.localUsersReadExecute === true,
-    allowCreate: input.allowCreate !== false,
+    sandboxReadSid,
+    localUsersReadExecute: localUsers,
+    allowCreate: true,
   }), input.writeRoots ?? []);
-  if (result.error === undefined && result.status === NATIVE_PROVISIONER_ARTIFACT_REMOVED_EXIT) {
-    throw new NativeArtifactRemovedError(expected, result.stderr.trim());
-  }
+  const classified = result.error === undefined
+    ? nativeProvisionFailure(result.status, expected, cacheRoot, result.stderr.trim())
+    : undefined;
+  if (classified !== undefined) throw classified;
   if (result.error !== undefined || result.status !== 0) {
     throw new Error(`Cannot provision protected KodaX native artifact: ${nativeProvisionerFailure(result)}`);
   }
@@ -869,7 +993,10 @@ function provisionProtectedArtifact(input: {
     readVerifiedArtifact(destination, input.entry.sha256);
   } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new NativeArtifactRemovedError(expected, error instanceof Error ? error.message : undefined);
+      throw artifactRemovedError(expected, errorMessage(error));
+    }
+    if (isAccessDeniedError(error)) {
+      throw cacheAccessDeniedError(cacheRoot, errorMessage(error));
     }
     throw error;
   }
@@ -881,67 +1008,27 @@ function provisionProtectedArtifact(input: {
   return canonicalDestination;
 }
 
-function verifyOrProvisionProtectedArtifact(input: {
-  readonly kind: WindowsProtectedArtifactKind;
-  readonly entry: Pick<WindowsNativeArtifactEntry, 'file' | 'sha256'>;
+function verifyOrProvisionProtectedArtifact(input: ProtectedArtifact & {
   readonly bytes: Buffer;
   readonly provision: boolean;
-  readonly sandboxReadSid?: string;
-  readonly localUsersReadExecute?: boolean;
   readonly writeRoots: readonly string[];
 }): string {
-  const artifact = {
-    kind: input.kind,
-    entry: input.entry,
-    ...(input.sandboxReadSid === undefined ? {} : { sandboxReadSid: input.sandboxReadSid }),
-    ...(input.localUsersReadExecute === undefined
-      ? {}
-      : { localUsersReadExecute: input.localUsersReadExecute }),
-  };
-  const destination = path.join(
-    protectedArtifactDirectory(
-      input.kind,
-      input.entry.sha256,
-      input.sandboxReadSid,
-      input.localUsersReadExecute === true,
-    ),
-    input.entry.file,
-  );
-  try {
-    return verifyProtectedWindowsNativeArtifactImage(destination, input.entry.sha256);
-  } catch (error: unknown) {
-    const code = error instanceof Error && 'code' in error
-      ? Reflect.get(error, 'code')
-      : undefined;
-    if (!input.provision || (code !== 'ENOENT' && code !== 'ENOTDIR')) throw error;
-    return provisionProtectedArtifact({
-      ...artifact, bytes: input.bytes, allowCreate: true, writeRoots: input.writeRoots,
-    });
+  const existing = resolveExistingProtectedArtifact(input);
+  if (existing !== undefined) return existing;
+  if (!input.provision) {
+    throw new Error(`Protected KodaX native artifact is not provisioned: ${protectedArtifactPath(input)}`);
   }
+  return provisionProtectedArtifact(input);
 }
 
-function resolveExistingProtectedArtifact(input: {
-  readonly kind: WindowsProtectedArtifactKind;
-  readonly entry: Pick<WindowsNativeArtifactEntry, 'file' | 'sha256'>;
-  readonly sandboxReadSid?: string;
-  readonly localUsersReadExecute?: boolean;
-}): string | undefined {
-  const destination = path.join(
-    protectedArtifactDirectory(
-      input.kind,
-      input.entry.sha256,
-      input.sandboxReadSid,
-      input.localUsersReadExecute === true,
-    ),
-    input.entry.file,
-  );
+function resolveExistingProtectedArtifact(input: ProtectedArtifact): string | undefined {
   try {
-    return verifyProtectedWindowsNativeArtifactImage(destination, input.entry.sha256);
+    return verifyProtectedWindowsNativeArtifactImage(protectedArtifactPath(input), input.entry.sha256);
   } catch (error: unknown) {
-    const code = error instanceof Error && 'code' in error
-      ? Reflect.get(error, 'code')
-      : undefined;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+    if (isMissingPathError(error)) return undefined;
+    if (isAccessDeniedError(error)) {
+      throw cacheAccessDeniedError(windowsNativeArtifactCacheRoot(), errorMessage(error));
+    }
     throw error;
   }
 }
@@ -967,7 +1054,7 @@ export function provisionWindowsAsrtRunner(
     kind: 'asrtRunner',
     entry: { file: 'srt-win.exe', sha256 },
     bytes,
-    localUsersReadExecute: true,
+    reader: 'local-users',
   });
   return { path: protectedPath, sha256 };
 }
@@ -1022,7 +1109,7 @@ export function resolveWindowsAsrtRunnerArtifact(
         const protectedPath = resolveExistingProtectedArtifact({
           kind: 'asrtRunner',
           entry: manifest.asrtRunner,
-          localUsersReadExecute: true,
+          reader: 'local-users',
         });
         if (protectedPath !== undefined) {
           return {
@@ -1046,7 +1133,7 @@ export function resolveWindowsAsrtRunnerArtifact(
           entry: manifest.asrtRunner,
           bytes,
           provision: options.provision !== false,
-          localUsersReadExecute: true,
+          reader: 'local-users',
           writeRoots: options.untrustedWriteRoots ?? [],
         }),
         sha256: manifest.asrtRunner.sha256,
@@ -1056,7 +1143,7 @@ export function resolveWindowsAsrtRunnerArtifact(
         developmentTrustRoots: candidate.developmentTrustRoots,
       };
     } catch (error: unknown) {
-      if (error instanceof NativeArtifactRemovedError) throw error;
+      if (error instanceof NativeArtifactError) throw error;
       diagnostics.push(
         `${candidate.manifestPath}: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -1085,66 +1172,52 @@ export function resolveWindowsNativeArtifact(
   if (process.platform !== 'win32') {
     throw new Error('KodaX Windows native artifacts are unavailable on this platform.');
   }
-  assertWindowsNativeArtifactStoreNotDirectlyWritable(options.untrustedWriteRoots ?? []);
   const trustedManifestText = embeddedNativeManifestText();
   const sourceWriteRoots = trustedManifestText === undefined
     ? options.developmentWriteRoots ?? options.untrustedWriteRoots ?? []
     : options.untrustedWriteRoots ?? [];
-  const diagnostics: string[] = [];
-  for (const directory of artifactDirectories(moduleUrl, trustedManifestText !== undefined)) {
-    const manifestPath = path.join(directory, 'manifest.json');
-    try {
-      assertDevelopmentSourceIsOutsideWriteRoots(directory, sourceWriteRoots);
-      const { manifest, entry } = parseManifestEntryText(
-        trustedManifestText ?? fs.readFileSync(manifestPath, 'utf8'),
-        kind,
-      );
-      if (entry.protocol !== expectedProtocol) {
-        throw new Error(`${kind} protocol ${entry.protocol} does not match ${expectedProtocol}`);
-      }
-      if (trustedManifestText !== undefined) {
-        const protectedPath = resolveExistingProtectedArtifact({
-          kind,
-          entry,
-          ...(options.sandboxReadSid === undefined
-            ? {}
-            : { sandboxReadSid: options.sandboxReadSid }),
-        });
-        if (protectedPath !== undefined) {
-          return {
-            path: protectedPath,
-            entry,
-            manifest,
-            developmentTrustRoots: [],
-          };
-        }
-      }
-      const artifactPath = path.join(directory, entry.file);
-      const bytes = readVerifiedArtifact(artifactPath, entry.sha256);
-      const protectedPath = verifyOrProvisionProtectedArtifact({
-        kind,
-        entry,
-        bytes,
-        provision: options.provision !== false,
-        writeRoots: sourceWriteRoots,
-        ...(options.sandboxReadSid === undefined
-          ? {}
-          : { sandboxReadSid: options.sandboxReadSid }),
-      });
-      return {
-        path: protectedPath,
-        entry,
-        manifest,
-        developmentTrustRoots: trustedManifestText === undefined ? [directory] : [],
-      };
-    } catch (error: unknown) {
-      if (error instanceof NativeArtifactRemovedError) throw error;
-      diagnostics.push(`${manifestPath}: ${error instanceof Error ? error.message : String(error)}`);
+  const findShipped = (): ShippedWindowsArtifact => findShippedWindowsArtifact({
+    moduleUrl, kind, expectedProtocol, trustedManifestText, sourceWriteRoots,
+  });
+  const sandboxReadSid = options.sandboxReadSid;
+  if (sandboxReadSid === undefined) {
+    // Host-side use runs the shipped image in place. The Host already trusts
+    // its install directory (it runs from there), so a %LOCALAPPDATA% copy
+    // would add a failure point without adding protection.
+    const shipped = findShipped();
+    return {
+      path: shipped.path,
+      entry: shipped.entry,
+      manifest: shipped.manifest,
+      developmentTrustRoots: trustedManifestText === undefined ? [shipped.directory] : [],
+    };
+  }
+  // The sandbox account may be unable to read the install directory, so it
+  // runs a protected copy whose DACL grants it exactly read and execute.
+  assertWindowsNativeArtifactStoreNotDirectlyWritable(options.untrustedWriteRoots ?? []);
+  if (trustedManifestText !== undefined) {
+    const { manifest, entry } = parseManifestEntryText(trustedManifestText, kind);
+    const protectedPath = entry.protocol === expectedProtocol
+      ? resolveExistingProtectedArtifact({ kind, entry, reader: { sandboxReadSid } })
+      : undefined;
+    if (protectedPath !== undefined) {
+      return { path: protectedPath, entry, manifest, developmentTrustRoots: [] };
     }
   }
-  throw new Error(
-    `A compatible KodaX ${kind} native artifact is unavailable. ${diagnostics.join(' | ')}`,
-  );
+  const shipped = findShipped();
+  return {
+    path: verifyOrProvisionProtectedArtifact({
+      kind,
+      entry: shipped.entry,
+      bytes: shipped.bytes,
+      provision: options.provision !== false,
+      writeRoots: sourceWriteRoots,
+      reader: { sandboxReadSid },
+    }),
+    entry: shipped.entry,
+    manifest: shipped.manifest,
+    developmentTrustRoots: trustedManifestText === undefined ? [shipped.directory] : [],
+  };
 }
 
 export const _internalWindowsNativeArtifacts = {

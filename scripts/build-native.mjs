@@ -46,6 +46,46 @@ function sha256(file) {
   return createHash('sha256').update(readFileSync(file)).digest('hex');
 }
 
+const productVersion = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+
+// The helper is unsigned; its version resource and asInvoker manifest are what
+// identifies it to the user and to security software, so a build without them
+// must not ship (build.rs embeds both).
+function assertWindowsImageMetadata(image) {
+  const result = spawnSync('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    '(Get-Item -LiteralPath $env:KODAX_IMAGE).VersionInfo | ConvertTo-Json -Compress',
+  ], {
+    encoding: 'utf8',
+    env: { ...process.env, KODAX_IMAGE: image },
+    windowsHide: true,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`Could not read the version resource of ${image}: ${result.stderr}`);
+  }
+  const info = JSON.parse(result.stdout);
+  const expected = {
+    CompanyName: 'KodaX',
+    ProductName: 'KodaX',
+    FileDescription: 'KodaX Windows sandbox helper',
+    OriginalFilename: path.basename(image),
+    FileVersion: productVersion,
+    ProductVersion: productVersion,
+    LegalCopyright: 'Copyright 2026 KodaX contributors',
+  };
+  for (const [field, value] of Object.entries(expected)) {
+    if (info[field] !== value) {
+      throw new Error(`${image} has ${field} ${JSON.stringify(info[field])}, expected ${JSON.stringify(value)}`);
+    }
+  }
+  if (!readFileSync(image).includes('<requestedExecutionLevel level="asInvoker"')) {
+    throw new Error(`${image} has no asInvoker manifest`);
+  }
+}
+
 function pinnedAsrtRunner(arch) {
   const packageName = '@anthropic-ai/sandbox-runtime';
   const rootPackage = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -79,6 +119,7 @@ if (process.platform === 'win32') {
   const { asrtRunnerPath } = pinnedAsrtRunner(targetArch);
   runCargo(shellCrate, ['build', '--release', '--locked'], {
     KODAX_ASRT_RUNNER_SHA256: sha256(asrtRunnerPath),
+    KODAX_PRODUCT_VERSION: productVersion,
   });
 }
 
@@ -131,6 +172,7 @@ if (process.platform === 'win32') {
     path.join(shellCrate, 'target', 'release', 'kodax-windows-sandbox.exe'),
     shellOutput,
   );
+  assertWindowsImageMetadata(shellOutput);
   manifest.shellSandbox = {
     file: path.basename(shellOutput),
     protocol: 10,

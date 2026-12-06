@@ -7099,7 +7099,11 @@ account. A failed activation carries `code` next to `error`:
 | `elevation_timeout` | The UAC prompt was not approved within 10 minutes. |
 | `elevation_cancelled` | The user dismissed the UAC prompt. `status` is `cancelled`. |
 | `elevated_step_failed` | An elevated step failed after consent; `error` has the step's output. |
-| `native_artifact_unavailable` | The KodaX native helper or the sandbox runner is missing, or security software removed it. |
+| `native_artifact_missing` | The install folder lacks the native helper, usually because security software quarantined it. Restore it or reinstall KodaX. |
+| `native_artifact_removed_after_provision` | Security software removed the sandbox copy right after KodaX wrote it under `%LOCALAPPDATA%\KodaXNativeArtifactsV3`. Restore it or allow that folder. |
+| `native_artifact_provision_access_denied` | Windows denied KodaX access to that folder. Allow KodaX there or repair the folder permissions. |
+| `native_artifact_cache_path_unsupported` | That folder is not on a local NTFS or ReFS volume, or a link sits inside it. A profile moved with a junction works. |
+| `native_artifact_unavailable` | Any other native helper or sandbox runner failure; read `error`. |
 | `launch_probe_failed` | Setup finished, but a sandboxed process still could not start; `error` has the launch failure. |
 | `setup_failed` | Any other failure; read `error`. |
 

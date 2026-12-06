@@ -568,7 +568,16 @@ Provider、同一模型、同一状态（400/413/422，非账号或配额错误�
 
 常见边界包括 conflict（意图或 revision 冲突）、not_found、permission_denied、unauthorized、version_incompatible/client_upgrade_required、resync_required/data_changed、runtime_changed、observation_invalidated 和读取超时/取消。不要将这些错误统一吞为“没有数据”或“已完成”。具体码以 [daemon protocol](../src/runtime-daemon/protocol.ts) 及执行域为准，当前协议码表不是纯产品 SDK 的穷尽错误类型。Runtime 自己命名的失败码经 daemon 转成客户端可处理的协议码，原码放在 data 里：冲突类在 `data.conflict`，其余在 `data.reason`。例如 Session 在后台修复 Actor 结算期间，`runs.start` 和 `inputs.submit` 报告 `conflict`，`data.conflict` 为 `actor_settlement_not_persisted` 或 `actor_settlement_retrying`，修复完成后重试即可；以前 daemon 报告的是 `internal_error`。
 
-Windows 本机 Host 启动失败时，`daemon_startup_failed` 的 `reason` 若为 `native_artifact_removed_after_provision`，表示 KodaX 刚写入的原生组件随即被删除，通常是 Windows Defender 等安全软件隔离了它。该错误 `retryable` 为 `false`，自动重试只会再次被隔离；客户端应提示用户从隔离区恢复或把 `%LOCALAPPDATA%\KodaXNativeArtifactsV3` 加入排除项后重启。错误消息以 `[native_artifact_removed_after_provision]` 开头，原始错误保留在 `cause`。
+Windows 本机 Host 直接从安装目录运行经哈希校验的原生组件，启动时不再写 `%LOCALAPPDATA%`；只有沙箱账户运行的副本才放在 `%LOCALAPPDATA%\KodaXNativeArtifactsV3`。原生组件失败时，`daemon_startup_failed` 的 `reason`（以及沙箱 setup 结果的 `code`）为下列之一，`retryable` 均为 `false`，自动重试只会遇到同样的状态，客户端应提示用户处理后重启：
+
+| 码 | 含义与处理 |
+|---|---|
+| `native_artifact_missing` | 安装目录缺少该组件，通常被安全软件隔离；从隔离区恢复或重装 KodaX。 |
+| `native_artifact_removed_after_provision` | KodaX 刚写入的沙箱副本随即被删除，通常是 Windows Defender 等安全软件隔离；恢复文件或把上述目录加入排除项。 |
+| `native_artifact_provision_access_denied` | Windows 拒绝 KodaX 访问上述目录；放行 KodaX 或修复该目录权限。 |
+| `native_artifact_cache_path_unsupported` | 上述目录不在本地 NTFS/ReFS 卷上，或目录内有链接；移除链接或把用户目录放在本地 NTFS 磁盘。经 junction 迁移的用户目录可正常使用。 |
+
+错误消息以 `[码]` 开头，原始错误保留在 `cause`。
 
 普通产品消费者将错误视为 unknown，收窄后展示错误消息；不需要导入底层诊断错误类。低层 Node 宿主可从 `/runtime` 导入既有 `RuntimeDaemonCapabilityUpgradeError`：其 code 为 `daemon_capability_upgrade_required`，包含 capability、recoverable、restartRequired 和可选 preflight。例如构建或旧启动器问题可标为 runtimeBuild/launcherBuild；应展示具体原因，不据这些字符串构建 UI 业务能力矩阵。recoverable/restartRequired 不授权强停忙碌 Host，也不意味着可以自动重试所有操作。该类不从 `/client` 导出，不属于纯数据契约，也不覆盖全部连接/执行错误。
 

@@ -336,9 +336,9 @@ and atomically replaces or creates the target. Diff/LSP/presentation work is
 outside the guard. A receipt carries the complete preimage and post-commit
 revision so undo cannot overwrite an intervening user or shell write. A text
 transaction starts no process and is packaged independently from shell
-doctor/setup. Before first load, a fixed System32 provisioner can place already
-hash-verified binding bytes in the protected content-addressed artifact store;
-no text payload enters that bootstrap. The Windows slot mutex is inside a current-host-SID private namespace;
+doctor/setup. Before first load, the Windows binding is hash-checked against the
+embedded manifest and loaded in place from the install folder (ADR-104); no
+text payload enters that check. The Windows slot mutex is inside a current-host-SID private namespace;
 the restricted account cannot squat its public name, and process death leaves
 no lockfile or recovery ticket. Unix uses a fixed per-UID system coordination
  root and private per-slot inode carrying kernel `flock`; the inode is inert

@@ -17,7 +17,7 @@ vi.mock("./windows-job-supervisor.js", async (original) => ({
 }));
 import { acquireRuntimeDaemonProcessLease } from "./process.js";
 import { WindowsJobStartupCleanupError } from "./windows-job-supervisor.js";
-import { NATIVE_ARTIFACT_REMOVED_CODE, NativeArtifactRemovedError } from "../windows-native-artifacts.js";
+import { NATIVE_ARTIFACT_ERROR_CODES, NativeArtifactError } from "../windows-native-artifacts.js";
 
 beforeEach(() => vi.resetAllMocks());
 
@@ -249,24 +249,24 @@ it.skipIf(process.platform !== "win32")(
   },
 );
 
-it.skipIf(process.platform !== "win32")(
-  "reports a quarantined native helper as a dedicated non-retryable startup failure",
-  async () => {
+it.skipIf(process.platform !== "win32").each(NATIVE_ARTIFACT_ERROR_CODES)(
+  "reports native helper failure %s as a non-retryable startup reason",
+  async (code) => {
     const configHome = mkdtempSync(path.join(os.tmpdir(), "kodax-quarantined-helper-"));
-    const removed = new NativeArtifactRemovedError("C:\fixture\kodax-windows-sandbox.exe");
+    const failure = new NativeArtifactError(code, `injected ${code} failure`);
     observe.mockResolvedValue({
       state: undefined,
       pidAlive: false,
       reachable: false,
       identityMatches: false,
     });
-    spawn.mockRejectedValue(removed);
+    spawn.mockRejectedValue(failure);
     try {
       await expect(acquireRuntimeDaemonProcessLease({ configHome })).rejects.toMatchObject({
         code: "daemon_startup_failed",
-        reason: NATIVE_ARTIFACT_REMOVED_CODE,
+        reason: code,
         retryable: false,
-        cause: removed,
+        cause: failure,
       });
     } finally {
       rmSync(configHome, { recursive: true, force: true });

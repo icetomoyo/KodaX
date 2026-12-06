@@ -265,14 +265,18 @@ after the sandbox SID is idle. Repair can retire an expired dead-PID request or
 a dead-owner terminal record that already proves Job drainage; live,
 unexpired, malformed, unknown, and deny-recovery records remain fail-closed.
 On Windows, an embedded release manifest pins the text/shell sidecar protocols
-and hashes plus the ASRT release version and hash. Verified bytes are staged in
-a protected content-addressed LocalAppData store. A loaded embedded manifest
-resolves its exact verified protected-cache hash before consulting mutable
-package/link source; source verification and atomic publication occur only when
-that exact generation is absent. The staged executable is rechecked before
-broker startup. Text remains Host/SYSTEM-only, the shell artifact grants read/execute
-to the dedicated sandbox group SID, and ASRT grants local Users read/execute;
-none grants sandbox write/delete. Unix keeps its binding in a protected Agent
+and hashes plus the ASRT release version and hash. Host-side uses (the text
+binding, Job supervision, the SID probe and the elevated setup helper) run the
+hash-verified shipped image in place from the install folder, which the Host
+already trusts; Host startup therefore never writes to LocalAppData (ADR-104).
+Only images a sandbox identity runs are staged in a protected content-addressed
+LocalAppData store, anchored at the physical folder behind `%LOCALAPPDATA%`. A
+loaded embedded manifest resolves its exact verified protected-cache hash before
+consulting mutable package/link source; source verification and atomic
+publication occur only when that exact generation is absent. The staged
+executable is rechecked before broker startup. The shell artifact grants
+read/execute to the dedicated sandbox group SID, and ASRT grants local Users
+read/execute; none grants sandbox write/delete. Unix keeps its binding in a protected Agent
 Home cache and loads it through a digest-verified no-follow descriptor below a
 UID-owned mode-`0700` state root, which sandboxed shell policy cannot write. The
 fixed bootstrap provisioner never receives model text or shell stdin.

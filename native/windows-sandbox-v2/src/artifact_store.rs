@@ -33,7 +33,7 @@ use windows::core::PCWSTR;
 use crate::acl::{
     AclMode, AclTarget, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE,
     FILE_WRITE_THROUGH, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND,
-    STATUS_OBJECT_PATH_NOT_FOUND, inspect_opened_acl_target, nt_create_file, raw_dacl,
+    STATUS_OBJECT_PATH_NOT_FOUND, UnsupportedAclPath, inspect_opened_acl_target, nt_create_file, raw_dacl,
     validate_acl_path, verify_open_control_directory_boundary,
 };
 use crate::win::{LocalSecurityDescriptor, LocalSid, current_token, sid_to_string, token_user_sid, wide};
@@ -58,6 +58,36 @@ const SHARE_ALL: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELET
 /// Exit code for an image that this process wrote and verified the inputs of,
 /// but that disappeared or became unreadable before publication completed.
 pub const ARTIFACT_REMOVED_EXIT_CODE: u32 = 3;
+/// Exit code when Windows refused to create or open a cache component,
+/// usually security software or folder protection.
+pub const ACCESS_DENIED_EXIT_CODE: u32 = 4;
+/// Exit code when the cache path has a shape KodaX cannot protect.
+pub const CACHE_PATH_UNSUPPORTED_EXIT_CODE: u32 = 5;
+const ERROR_ACCESS_DENIED: i32 = 5;
+
+/// The dedicated exit code for a provisioning failure that retrying cannot fix.
+fn provision_failure_exit_code(error: &anyhow::Error) -> Option<u32> {
+    let any = |matches: fn(&(dyn std::error::Error + 'static)) -> bool| error.chain().any(matches);
+    if any(|cause| cause.is::<ArtifactRemoved>()) {
+        return Some(ARTIFACT_REMOVED_EXIT_CODE);
+    }
+    if any(|cause| cause.is::<UnsupportedAclPath>()) {
+        return Some(CACHE_PATH_UNSUPPORTED_EXIT_CODE);
+    }
+    if any(is_access_denied) {
+        return Some(ACCESS_DENIED_EXIT_CODE);
+    }
+    None
+}
+
+fn is_access_denied(cause: &(dyn std::error::Error + 'static)) -> bool {
+    if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+        return io.raw_os_error() == Some(ERROR_ACCESS_DENIED);
+    }
+    cause
+        .downcast_ref::<windows::core::Error>()
+        .is_some_and(|error| error.code() == windows::Win32::Foundation::E_ACCESSDENIED)
+}
 
 /// The image this process wrote was removed or blocked by another party,
 /// almost always real-time antivirus. Retrying reproduces it.
@@ -124,11 +154,13 @@ pub fn run_provision() -> Result<u32> {
             std::io::stdout().flush()?;
             Ok(0)
         }
-        Err(error) if error.chain().any(|cause| cause.is::<ArtifactRemoved>()) => {
-            eprintln!("{error:#}");
-            Ok(ARTIFACT_REMOVED_EXIT_CODE)
-        }
-        Err(error) => Err(error),
+        Err(error) => match provision_failure_exit_code(&error) {
+            Some(code) => {
+                eprintln!("{error:#}");
+                Ok(code)
+            }
+            None => Err(error),
+        },
     }
 }
 
@@ -846,7 +878,44 @@ mod tests {
         assert!(output.status.success());
         let error = provision(&request(&anchor, b"MZ reparse", "", false), &host()).unwrap_err();
         assert!(format!("{error:#}").contains("reparse"), "{error:#}");
+        assert_eq!(provision_failure_exit_code(&error), Some(CACHE_PATH_UNSUPPORTED_EXIT_CODE));
         assert!(directory_entries(&target.to_string_lossy()).is_empty());
+    }
+
+    #[test]
+    fn a_reparse_point_above_the_anchor_is_an_unsupported_cache_path() {
+        let parent = temporary_anchor("alias-parent");
+        let target = temporary_anchor("alias-target");
+        let link = parent.join("local");
+        let output = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(target.as_path())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let error = provision(&request(&link, b"MZ alias", "", false), &host()).unwrap_err();
+        assert_eq!(provision_failure_exit_code(&error), Some(CACHE_PATH_UNSUPPORTED_EXIT_CODE), "{error:#}");
+        std::fs::remove_dir(&link).unwrap();
+    }
+
+    #[test]
+    fn a_denied_cache_directory_create_is_access_denied() {
+        let anchor = temporary_anchor("denied");
+        // Deny "create folders" on the anchor the way folder protection does.
+        icacls(&anchor.to_string_lossy(), &["/deny", &format!("*{}:(AD)", host())]);
+        let error = provision(&request(&anchor, b"MZ denied", "", false), &host()).unwrap_err();
+        assert_eq!(provision_failure_exit_code(&error), Some(ACCESS_DENIED_EXIT_CODE), "{error:#}");
+        icacls(&anchor.to_string_lossy(), &["/remove:d", &format!("*{}", host())]);
+    }
+
+    #[test]
+    fn other_provision_failures_keep_the_generic_exit() {
+        let anchor = temporary_anchor("generic");
+        let mut mismatch = request(&anchor, b"MZ generic", "", false);
+        mismatch.sha256 = "0".repeat(64);
+        let error = provision(&mismatch, &host()).unwrap_err();
+        assert_eq!(provision_failure_exit_code(&error), None);
     }
 
     #[test]

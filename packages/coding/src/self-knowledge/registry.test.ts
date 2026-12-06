@@ -234,17 +234,21 @@ describe('FEATURE_218 manual registry', () => {
     expect(permissions).toContain('A Session grant for `mcp_call` binds the MCP tool id, not');
   });
 
-  it('documents the PowerShell-free Windows sandbox helper and its non-retryable removal error', () => {
+  it('documents the PowerShell-free Windows sandbox helper and its non-retryable failure codes', () => {
     const sandbox = resolveKodaXManual({ topic: 'sandbox' }).content;
     const troubleshooting = resolveKodaXManual({ topic: 'troubleshooting' }).content;
 
     expect(sandbox).toContain('a cold start launches no');
-    expect(sandbox).toContain("`reason: 'native_artifact_removed_after_provision'` and `retryable: false`");
+    expect(sandbox).toContain('The Host runs them in place');
+    expect(sandbox).toContain('`daemon_startup_failed` with the code as `reason` and `retryable: false`');
+    for (const code of ['missing', 'removed_after_provision', 'provision_access_denied', 'cache_path_unsupported']) {
+      expect(sandbox).toContain('`native_artifact_' + code + '`');
+      expect(troubleshooting).toContain('`native_artifact_' + code + '`:');
+    }
     // Leftovers of an earlier rewrite: a dangling half sentence and a repeated line.
     expect(sandbox).not.toContain('check readiness once.');
     expect(sandbox.match(/then proves one real target start/g)).toHaveLength(1);
-    expect(troubleshooting).toContain('`native_artifact_removed_after_provision`');
-    expect(troubleshooting).toContain('restore the file or allow that directory, then restart KodaX');
+    expect(troubleshooting).toContain('tell the user what to fix and then restart KodaX');
   });
 
   it('documents the one-prompt sandbox setup, its phases and failure codes', () => {
@@ -256,7 +260,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(sandbox).toContain('`[windows_setup_interrupted]` means a previous setup stopped part-way');
     expect(sandbox).toContain('`activateKodaXSandbox` and `setupKodaXSandbox` block until setup finishes');
     expect(sandbox).toContain('`onProgress` option reports `waiting-for-other-setup`, `awaiting-elevation`');
-    expect(sandbox).toContain('`elevated_step_failed`, `native_artifact_unavailable` or `setup_failed`');
+    expect(sandbox).toContain('`elevated_step_failed`, one of the native helper codes above, `native_artifact_unavailable`');
     expect(sandbox).toContain("`status: 'cancelled'`");
     expect(troubleshooting).toContain("read the result's `code`");
     expect(troubleshooting).toContain('`elevation_timeout`: the UAC prompt');

@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-04_
+_Last Updated: 2026-12-06_
 
 ---
 
@@ -46,6 +46,158 @@ This predates the child contract projection; the eval uses raw per-call usage,
 not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
+
+## Issue 479: A Windows profile moved with a junction fails native helper provisioning as an unsupported path
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: native artifact store V3 (no-reparse cache walk)
+- Created / Resolved: 2026-12-06 / 2026-12-06
+- Fixed: unreleased (after `v0.7.97-rc.10`)
+- Reported by: Space, from a Windows customer
+
+### Original Problem
+
+Some users move `C:\Users\<name>\AppData` to another disk and leave a
+junction behind. KodaX built the cache path from `%LOCALAPPDATA%` as
+written, and the helper opens every component with `OBJ_DONT_REPARSE`, so
+the junction made provisioning fail. A cache-root environment variable was
+considered as the fix.
+
+### Resolution
+
+`windowsNativeArtifactCacheRoot()` resolves `%LOCALAPPDATA%` to its physical
+folder first and builds the cache below it. The helper still rejects a link
+from that anchor down and still checks the owner and DACL, so the anchor
+change does not weaken the cache. No environment variable was added
+(ADR-104). A cache on a network or non-NTFS volume, or a link inside the
+cache, still fails, now with `native_artifact_cache_path_unsupported`
+(Issue 477).
+
+Files changed: `src/windows-native-artifacts.ts`.
+
+Tests: `windows-native-artifacts.test.ts` "anchors the cache at the physical
+folder behind a short name or a junction".
+
+## Issue 478: The Windows sandbox helper has no version information or application manifest
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `kodax-windows-sandbox.exe` (first release)
+- Created / Resolved: 2026-12-06 / 2026-12-06
+- Fixed: unreleased (after `v0.7.97-rc.10`)
+- Reported by: Space, from a Windows customer
+
+### Original Problem
+
+The helper is unsigned and had no VERSIONINFO resource and no manifest.
+Security software rates an image without publisher metadata as more
+suspicious, and Windows could apply installer detection to it. Issue 443
+listed this as a mitigation that was not done.
+
+### Resolution
+
+- `native/windows-sandbox-v2/build.rs` compiles a resource script with the
+  Windows SDK `rc.exe`: CompanyName, ProductName, FileDescription,
+  OriginalFilename, copyright and the KodaX version, plus the `asInvoker`
+  manifest `kodax-windows-sandbox.manifest`.
+- `scripts/build-native.mjs` passes the `package.json` version and, after
+  staging, reads the image's VersionInfo and checks the manifest. A build
+  without them fails, so every later helper release keeps the metadata.
+
+Files changed: `native/windows-sandbox-v2/build.rs` (new),
+`native/windows-sandbox-v2/kodax-windows-sandbox.manifest` (new),
+`scripts/build-native.mjs`.
+
+Tests: `npm run build:native` runs the check. Manual: the built exe shows the
+fields in Properties > Details.
+
+## Issue 477: A Windows native helper failure is a retryable "unavailable" message that lists every folder searched
+
+- Priority: High
+- Status: Resolved
+- Introduced: native artifact store V3
+- Created / Resolved: 2026-12-06 / 2026-12-06
+- Fixed: unreleased (after `v0.7.97-rc.10`)
+- Reported by: Space, from a Windows customer
+
+### Original Problem
+
+`__provision-artifact` exited 2 for every failure. KodaX joined the result
+with the error of every candidate folder, so the real cause (access denied,
+os error 5, or a reparse point in the path) sat in the middle of a long
+message that clients truncated. The daemon marked it retryable, and each
+retry met the same state.
+
+### Resolution
+
+- The helper exits 4 when Windows denies access and 5 when the cache path is
+  unsupported (non-local or non-NTFS volume, reparse point, case-sensitive
+  folder, alias). Other failures keep exit 2.
+- `NativeArtifactError` carries a stable `code` and `retryable: false`:
+  `native_artifact_missing`, `native_artifact_removed_after_provision`
+  (replaces `NativeArtifactRemovedError`),
+  `native_artifact_provision_access_denied` and
+  `native_artifact_cache_path_unsupported`. The message starts with
+  `[code]` and says what the user must do.
+- The daemon reads the code from the child's bootstrap log and reports it as
+  the `daemon_startup_failed` reason. Sandbox setup reports it as its
+  `code`.
+- The error names only a candidate that was found and rejected. Absent
+  candidates appear as one list of searched folders.
+
+Files changed: `native/windows-sandbox-v2/src/acl.rs`,
+`native/windows-sandbox-v2/src/artifact_store.rs`,
+`src/windows-native-artifacts.ts`, `src/runtime-daemon/process.ts`,
+`src/sandbox-runtime.ts`, `src/windows-elevated-setup.ts`.
+
+Tests:
+
+- Rust `artifact_store`: a reparse point above the anchor is an unsupported
+  path, a denied directory create is access denied, and other failures keep
+  exit 2.
+- `windows-native-artifacts.test.ts`: helper exits 3, 4 and 5 and a removed
+  image map to their codes; the code is found in error text; only a rejected
+  candidate is named, and a missing image gets `native_artifact_missing`.
+- `process-admission.test.ts`: the daemon reports the code as the reason
+  with `retryable: false`.
+
+## Issue 476: Windows Host startup fails when it cannot copy its own helpers into %LOCALAPPDATA%
+
+- Priority: High
+- Status: Resolved
+- Introduced: native artifact store V3 (`host-only` tier)
+- Created / Resolved: 2026-12-06 / 2026-12-06
+- Fixed: unreleased (after `v0.7.97-rc.10`)
+- Reported by: Space, from a Windows customer
+
+### Original Problem
+
+Before it could run `kodax-windows-sandbox.exe` or the text binding, the Host
+copied them into `%LOCALAPPDATA%\KodaXNativeArtifactsV3\...\host-only\`. When
+that copy failed (access denied, a virtual or moved profile, a quarantined
+file), the Host did not start, although it was already running from the
+install folder it copied from.
+
+### Resolution
+
+Host-side uses run the hash-verified shipped image in place: Job
+supervision, the SID probe, the process helper, the text binding and the
+elevated setup helper (ADR-104). The `host-only` tier is removed. A sandbox
+identity still runs a protected copy whose DACL grants it read and execute.
+Sandbox setup no longer provisions a separate Host copy first.
+
+Old `host-only` folders stay on disk unused; they are small and are not
+cleaned up.
+
+Files changed: `src/windows-native-artifacts.ts`, `src/sandbox-runtime.ts`.
+
+Tests: `windows-native-artifacts.test.ts` "runs the shipped image in place
+for the Host without touching %LOCALAPPDATA%" (a tampered image still fails
+the hash check) and "runs the Host image from the physical Electron unpacked
+directory and copies it for the sandbox".
+
+Not covered: no customer machine has re-run startup with this build.
 
 ## Issue 469: The Auto reviewer model in config.json never reaches the Host
 
@@ -1021,7 +1173,8 @@ Not covered:
 
 Further mitigations without signing:
 
-- Add a VERSIONINFO resource and an application manifest to the exe.
+- Add a VERSIONINFO resource and an application manifest to the exe. Done
+  in Issue 478; since Issue 476 the Host no longer copies the exe at all.
 - Submit the exe as a false positive to Microsoft WDSI, and to 360 and
   Huorong, for each release.
 - Document the exclusion path
@@ -5711,6 +5864,10 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 479 | Medium | Resolved | A Windows profile moved with a junction fails native helper provisioning as an unsupported path | native artifact store V3 | unreleased | 2026-12-06 | 2026-12-06 |
+| 478 | Medium | Resolved | The Windows sandbox helper has no version information or application manifest | `kodax-windows-sandbox.exe` | unreleased | 2026-12-06 | 2026-12-06 |
+| 477 | High | Resolved | A Windows native helper failure is a retryable "unavailable" message that lists every folder searched | native artifact store V3 | unreleased | 2026-12-06 | 2026-12-06 |
+| 476 | High | Resolved | Windows Host startup fails when it cannot copy its own helpers into %LOCALAPPDATA% | native artifact store V3 (`host-only` tier) | unreleased | 2026-12-06 | 2026-12-06 |
 | 469 | Medium | Resolved | The Auto reviewer model in config.json never reaches the Host | `5f48c380d` (REPL reads Session settings from the Host) | `v0.7.97-rc.10` | 2026-12-03 | 2026-12-03 |
 | 463 | Medium | Resolved | Undo of an approved change outside the workspace is refused | `e957d1c2c` (approved outside writes) | `v0.7.97-rc.10` | 2026-12-03 | 2026-12-03 |
 | 458 | High | Resolved | An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools | `9055a4c17` (Worker guidance trimmed by capability) | `v0.7.97-rc.10` | 2026-12-02 | 2026-12-02 |
@@ -21510,12 +21667,19 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 329 (47 Open including 1 needs-info, 1 ready, 280 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 333 (47 Open including 1 needs-info, 1 ready, 284 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-06: Issues 476, 477, 478 and 479
+
+- The Windows Host runs its native helpers in place and never copies them at
+  startup (ADR-104); helper failures carry non-retryable codes; the helper
+  carries VERSIONINFO and an asInvoker manifest that the build checks; a
+  junction-moved profile no longer fails provisioning.
 
 ### 2026-12-02: Issue 458
 

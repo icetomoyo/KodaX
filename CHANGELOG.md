@@ -6,6 +6,28 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- On Windows the Host runs its native helpers in place from the install
+  folder and no longer copies them into `%LOCALAPPDATA%` at startup
+  (ADR-104, Issue 476). Only the copy a sandbox account runs stays in
+  `%LOCALAPPDATA%\KodaXNativeArtifactsV3`. Old `host-only` folders there are
+  no longer used.
+- `kodax-windows-sandbox.exe` carries version information and an `asInvoker`
+  manifest, and `npm run build:native` fails without them (Issue 478).
+
+### Fixed
+
+- A native helper failure on Windows names its cause with a non-retryable
+  code instead of a generic "unavailable" message listing every folder
+  searched (Issue 477): `native_artifact_missing`,
+  `native_artifact_removed_after_provision`,
+  `native_artifact_provision_access_denied` or
+  `native_artifact_cache_path_unsupported`. Host startup reports it as the
+  `daemon_startup_failed` reason, and sandbox setup as its `code`.
+- A Windows profile moved to another disk with a junction no longer fails
+  native helper provisioning as an unsupported path (Issue 479).
+
 ## [0.7.97-rc.10] - 2026-12-04
 
 Release candidate 10 of the v0.7.97 line: Full Access asks only before

@@ -9,11 +9,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 
 import {
   _internalWindowsNativeArtifacts,
-  NATIVE_ARTIFACT_REMOVED_CODE,
-  NativeArtifactRemovedError,
+  NativeArtifactError,
   assertWindowsNativeArtifactStoreNotDirectlyWritable,
   assertWindowsSandboxControlStateNotDirectlyAccessible,
   ensureUnixTrustedTextStateRoot,
+  nativeArtifactErrorCodeIn,
   provisionWindowsAsrtRunner,
   resolveWindowsAsrtRunnerArtifact,
   resolveWindowsNativeArtifact,
@@ -22,19 +22,29 @@ import {
   windowsSandboxControlDirectory,
 } from './windows-native-artifacts.js';
 
-it.skipIf(process.platform !== 'win32')('resolves a short-name cache anchor without accepting a junction anchor', () => {
+it.skipIf(process.platform !== 'win32')('anchors the cache at the physical folder behind a short name or a junction', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-native-short-root-'));
   try {
+    const physicalCache = path.join(fs.realpathSync.native(root), 'KodaXNativeArtifactsV3');
     const short = spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${root}") do @echo %~sI`],
       { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true });
     expect(short.status).toBe(0);
     vi.stubEnv('LOCALAPPDATA', short.stdout.trim());
-    expect(windowsNativeArtifactCacheRoot()).toBe(path.join(fs.realpathSync.native(root), 'KodaXNativeArtifactsV3'));
-    const alias = path.join(root, 'alias');
+    expect(windowsNativeArtifactCacheRoot()).toBe(physicalCache);
+    // A profile moved to another drive reaches %LOCALAPPDATA% this way.
+    const alias = path.join(os.tmpdir(), `kodax-native-moved-profile-${process.pid}`);
     fs.symlinkSync(root, alias, 'junction');
-    vi.stubEnv('LOCALAPPDATA', alias);
-    expect(() => windowsNativeArtifactCacheRoot()).toThrow(/alias|reparse/i);
+    try {
+      vi.stubEnv('LOCALAPPDATA', alias);
+      expect(windowsNativeArtifactCacheRoot()).toBe(physicalCache);
+    } finally { fs.unlinkSync(alias); }
   } finally { vi.unstubAllEnvs(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+it('finds the native artifact code carried in error text', () => {
+  expect(nativeArtifactErrorCodeIn('Cause: Error: [native_artifact_provision_access_denied] Windows denied'))
+    .toBe('native_artifact_provision_access_denied');
+  expect(nativeArtifactErrorCodeIn('native_artifact_missing without brackets')).toBeUndefined();
 });
 
 it('retains only the exact audited broker program after native provisioning replaced the scripts', () => {
@@ -425,7 +435,71 @@ describe('Windows native artifact trust boundary', () => {
   );
 
   it.runIf(process.platform === 'win32')(
-    'imports embedded KodaX native bytes from the physical Electron unpacked directory',
+    'runs the shipped image in place for the Host without touching %LOCALAPPDATA%',
+    () => {
+      const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-native-host-in-place-'));
+      const moduleFile = path.join(temporary, 'package', 'dist', 'sdk-sandbox.js');
+      const nativeDirectory = path.join(path.dirname(moduleFile), 'native', `win32-${process.arch}`);
+      const sourcePath = path.join(nativeDirectory, 'kodax_windows_shell_sandbox.exe');
+      // A file where the folder should be: any cache write would fail.
+      const unusableLocalAppData = path.join(temporary, 'local-app-data-is-a-file');
+      vi.stubEnv('LOCALAPPDATA', unusableLocalAppData);
+      try {
+        const bytes = Buffer.from('KodaX shell artifact run in place');
+        fs.mkdirSync(nativeDirectory, { recursive: true });
+        fs.writeFileSync(sourcePath, bytes);
+        fs.writeFileSync(unusableLocalAppData, '');
+        vi.stubGlobal('KODAX_WINDOWS_NATIVE_MANIFEST_JSON', windowsManifestText(
+          'a'.repeat(64), createHash('sha256').update(bytes).digest('hex'),
+        ));
+        const resolve = (): unknown => resolveWindowsNativeArtifact(
+          pathToFileURL(moduleFile).href, 'shellSandbox', 1, { provision: true },
+        );
+
+        expect(resolve()).toMatchObject({ path: sourcePath, developmentTrustRoots: [] });
+        fs.writeFileSync(sourcePath, 'tampered');
+        expect(resolve).toThrow(/native artifact hash mismatch/);
+      } finally {
+        fs.rmSync(temporary, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(process.platform === 'win32')(
+    'names only the candidate that was found and rejected, or reports a missing image by code',
+    () => {
+      const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-native-candidates-'));
+      const moduleFile = path.join(temporary, 'package', 'dist', 'sdk-sandbox.js');
+      const nativeDirectory = path.join(path.dirname(moduleFile), 'native', `win32-${process.arch}`);
+      vi.stubGlobal('KODAX_WINDOWS_NATIVE_MANIFEST_JSON', windowsManifestText('a'.repeat(64)));
+      const resolve = (): unknown => resolveWindowsNativeArtifact(
+        pathToFileURL(moduleFile).href, 'shellSandbox', 1,
+      );
+      try {
+        let failure: unknown;
+        try { resolve(); } catch (error: unknown) { failure = error; }
+        expect(failure).toBeInstanceOf(NativeArtifactError);
+        expect(failure).toMatchObject({ code: 'native_artifact_missing', retryable: false });
+        expect(String(failure)).toContain(nativeDirectory);
+
+        fs.mkdirSync(nativeDirectory, { recursive: true });
+        fs.writeFileSync(path.join(nativeDirectory, 'kodax_windows_shell_sandbox.exe'), 'other bytes');
+        failure = undefined;
+        try { resolve(); } catch (error: unknown) { failure = error; }
+        expect(failure).not.toBeInstanceOf(NativeArtifactError);
+        expect(String(failure)).toMatch(/hash mismatch/);
+        const otherCandidates = _internalWindowsNativeArtifacts
+          .artifactDirectories(pathToFileURL(moduleFile).href, true)
+          .filter((directory) => directory !== nativeDirectory);
+        for (const candidate of otherCandidates) expect(String(failure)).not.toContain(candidate);
+      } finally {
+        fs.rmSync(temporary, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(process.platform === 'win32')(
+    'runs the Host image from the physical Electron unpacked directory and copies it for the sandbox',
     () => {
       const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-electron-native-source-'));
       const moduleFile = path.join(
@@ -461,21 +535,17 @@ describe('Windows native artifact trust boundary', () => {
           windowsManifestText('a'.repeat(64), sha256),
         );
 
-        const runner = resolveWindowsNativeArtifact(
-          pathToFileURL(moduleFile).href,
-          'shellSandbox',
-          1,
+        const resolve = (options: { readonly sandboxReadSid?: string } = {}) => (
+          resolveWindowsNativeArtifact(pathToFileURL(moduleFile).href, 'shellSandbox', 1, options)
         );
+        expect(resolve().path).toBe(sourcePath);
 
-        expect(fs.readFileSync(runner.path)).toEqual(bytes);
+        const sandboxReadSid = 'S-1-5-21-11-12-13-14';
+        const copy = resolve({ sandboxReadSid });
+        expect(fs.readFileSync(copy.path)).toEqual(bytes);
         fs.writeFileSync(sourcePath, 'tampered');
-        const resumed = resolveWindowsNativeArtifact(
-          pathToFileURL(moduleFile).href,
-          'shellSandbox',
-          1,
-        );
-        expect(resumed.path).toBe(runner.path);
-        expect(fs.readFileSync(resumed.path)).toEqual(bytes);
+        expect(resolve({ sandboxReadSid }).path).toBe(copy.path);
+        expect(fs.readFileSync(copy.path)).toEqual(bytes);
       } finally {
         fs.rmSync(temporary, { recursive: true, force: true });
       }
@@ -508,17 +578,18 @@ describe('Windows native artifact trust boundary', () => {
         // A PowerShell launch resolves through SystemRoot and would fail here.
         vi.stubEnv('SystemRoot', path.join(temporary, 'missing-system-root'));
 
+        const sandboxReadSid = 'S-1-5-21-11-12-13-14';
         const cold = resolveWindowsNativeArtifact(
           pathToFileURL(moduleFile).href,
           'shellSandbox',
           1,
-          { provision: true },
+          { provision: true, sandboxReadSid },
         );
         const warm = resolveWindowsNativeArtifact(
           pathToFileURL(moduleFile).href,
           'shellSandbox',
           1,
-          { provision: true },
+          { provision: true, sandboxReadSid },
         );
         expect(warm.path).toBe(cold.path);
         expect(fs.readFileSync(cold.path)).toEqual(bytes);
@@ -597,11 +668,12 @@ describe('Windows native artifact trust boundary', () => {
           'KODAX_WINDOWS_NATIVE_MANIFEST_JSON',
           windowsManifestText('a'.repeat(64), sha256),
         );
+        const sandboxReadSid = 'S-1-5-21-11-12-13-14';
         const artifact = resolveWindowsNativeArtifact(
           pathToFileURL(moduleFile).href,
           'shellSandbox',
           1,
-          { provision: true },
+          { provision: true, sandboxReadSid },
         );
         const script = String.raw`
 $acl = [IO.File]::GetAccessControl($env:KODAX_TEST_ARTIFACT)
@@ -629,7 +701,7 @@ $rule = [Security.AccessControl.FileSystemAccessRule]::new($everyone, [Security.
           pathToFileURL(moduleFile).href,
           'shellSandbox',
           1,
-          { provision: true },
+          { provision: true, sandboxReadSid },
         )).toThrow(/native artifact hash mismatch/i);
       } finally {
         fs.rmSync(temporary, { recursive: true, force: true });
@@ -669,7 +741,7 @@ const api = await import(input.implementation);
 api._internalWindowsNativeArtifacts.setNativeProvisionerForTests([input.provisioner]);
 fs.writeFileSync(input.ready, 'ready', { flag: 'wx' });
 while (!fs.existsSync(input.gate)) await new Promise((resolve) => setTimeout(resolve, 10));
-const artifact = api.resolveWindowsNativeArtifact(input.moduleFileUrl, 'shellSandbox', 1, { provision: true });
+const artifact = api.resolveWindowsNativeArtifact(input.moduleFileUrl, 'shellSandbox', 1, { provision: true, sandboxReadSid: 'S-1-5-21-11-12-13-14' });
 process.stdout.write(JSON.stringify({ path: artifact.path, bytes: fs.readFileSync(artifact.path, 'utf8') }));
 `;
         const children = [0, 1].map((index) => {
@@ -732,7 +804,7 @@ process.stdout.write(JSON.stringify({ path: artifact.path, bytes: fs.readFileSyn
   );
 
   it.runIf(process.platform === 'win32')(
-    'reports an image removed right after provisioning as a dedicated non-retryable error',
+    'classifies provisioning failures by native exit status as non-retryable codes',
     () => {
       const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-native-quarantine-'));
       const moduleFile = path.join(temporary, 'package', 'dist', 'sdk-sandbox.js');
@@ -747,33 +819,145 @@ process.stdout.write(JSON.stringify({ path: artifact.path, bytes: fs.readFileSyn
         fs.writeFileSync(path.join(nativeDirectory, 'kodax_windows_shell_sandbox.exe'), bytes);
         vi.stubGlobal('KODAX_WINDOWS_NATIVE_MANIFEST_JSON', windowsManifestText('a'.repeat(64), sha256));
         // Mode "after" lets the real helper publish, then deletes the image the
-        // way an antivirus quarantine does; mode "during" reports the helper's
-        // own vanished-image exit status.
+        // way an antivirus quarantine does; the numeric modes replay the
+        // helper's own exit status (3 vanished, 4 denied, 5 unsupported path).
         fs.writeFileSync(fakeQuarantine, [
           "import { spawnSync } from 'node:child_process';",
           "import fs from 'node:fs';",
           'const [mode, helper, ...args] = process.argv.slice(2);',
-          "if (mode === 'during') { process.stderr.write('image vanished'); process.exit(3); }",
+          "if (mode !== 'after') { process.stderr.write('protocol 10 failed: os error'); process.exit(Number(mode)); }",
           'const result = spawnSync(helper, args, { input: fs.readFileSync(0) });',
           'fs.rmSync(result.stdout.toString().trim());',
           'process.stdout.write(result.stdout);',
           'process.exit(result.status ?? 1);',
         ].join('\n'));
         const resolve = (): unknown => resolveWindowsNativeArtifact(
-          pathToFileURL(moduleFile).href, 'shellSandbox', 1, { provision: true },
+          pathToFileURL(moduleFile).href, 'shellSandbox', 1,
+          { provision: true, sandboxReadSid: 'S-1-5-21-11-12-13-14' },
         );
-        for (const mode of ['after', 'during']) {
+        const expected = [
+          ['after', 'native_artifact_removed_after_provision'],
+          ['3', 'native_artifact_removed_after_provision'],
+          ['4', 'native_artifact_provision_access_denied'],
+          ['5', 'native_artifact_cache_path_unsupported'],
+        ] as const;
+        for (const [mode, code] of expected) {
           _internalWindowsNativeArtifacts.setNativeProvisionerForTests(
             [process.execPath, fakeQuarantine, mode, builtShellSandbox],
           );
           let failure: unknown;
           try { resolve(); } catch (error: unknown) { failure = error; }
-          expect(failure, mode).toBeInstanceOf(NativeArtifactRemovedError);
-          expect(failure, mode).toMatchObject({ code: NATIVE_ARTIFACT_REMOVED_CODE, retryable: false });
+          expect(failure, mode).toBeInstanceOf(NativeArtifactError);
+          expect(failure, mode).toMatchObject({ code, retryable: false });
+          expect(nativeArtifactErrorCodeIn(String(failure)), mode).toBe(code);
           expect(String(failure), mode).not.toMatch(/native artifact is unavailable/);
         }
       } finally {
         _internalWindowsNativeArtifacts.setNativeProvisionerForTests([builtShellSandbox]);
+        fs.rmSync(temporary, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(process.platform === 'win32')(
+    'provisions through a junctioned LOCALAPPDATA while rejecting a junction at the cache root',
+    () => {
+      const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-native-junction-provision-'));
+      const moduleFile = path.join(temporary, 'package', 'dist', 'sdk-sandbox.js');
+      const nativeDirectory = path.join(path.dirname(moduleFile), 'native', `win32-${process.arch}`);
+      const physicalLocal = path.join(temporary, 'physical-local');
+      const movedLocal = path.join(temporary, 'moved-local');
+      const sandboxReadSid = 'S-1-5-21-11-12-13-14';
+      try {
+        const bytes = Buffer.from('KodaX shell artifact provisioned via moved profile');
+        const sha256 = createHash('sha256').update(bytes).digest('hex');
+        fs.mkdirSync(nativeDirectory, { recursive: true });
+        fs.mkdirSync(physicalLocal, { recursive: true });
+        fs.writeFileSync(path.join(nativeDirectory, 'kodax_windows_shell_sandbox.exe'), bytes);
+        fs.symlinkSync(physicalLocal, movedLocal, 'junction');
+        vi.stubGlobal('KODAX_WINDOWS_NATIVE_MANIFEST_JSON', windowsManifestText('a'.repeat(64), sha256));
+        vi.stubEnv('LOCALAPPDATA', movedLocal);
+
+        const provisioned = resolveWindowsNativeArtifact(
+          pathToFileURL(moduleFile).href, 'shellSandbox', 1, { provision: true, sandboxReadSid },
+        );
+        expect(provisioned.path.toLowerCase()).toContain(
+          path.join(fs.realpathSync.native(physicalLocal), 'KodaXNativeArtifactsV3').toLowerCase(),
+        );
+        expect(fs.readFileSync(provisioned.path)).toEqual(bytes);
+
+        // A junction placed at the cache root itself must still be rejected with exit 5.
+        const secondLocal = path.join(temporary, 'second-local');
+        const cacheLinkTarget = path.join(temporary, 'cache-link-target');
+        fs.mkdirSync(secondLocal, { recursive: true });
+        fs.mkdirSync(cacheLinkTarget, { recursive: true });
+        const cacheLink = path.join(secondLocal, 'KodaXNativeArtifactsV3');
+        fs.symlinkSync(cacheLinkTarget, cacheLink, 'junction');
+        vi.stubEnv('LOCALAPPDATA', secondLocal);
+        let failure: unknown;
+        try {
+          resolveWindowsNativeArtifact(
+            pathToFileURL(moduleFile).href, 'shellSandbox', 1, { provision: true, sandboxReadSid },
+          );
+        } catch (error: unknown) {
+          failure = error;
+        }
+        expect(failure).toBeInstanceOf(NativeArtifactError);
+        expect(failure).toMatchObject({
+          code: 'native_artifact_cache_path_unsupported',
+          retryable: false,
+        });
+        fs.unlinkSync(cacheLink);
+        fs.unlinkSync(movedLocal);
+      } finally {
+        fs.rmSync(temporary, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(process.platform === 'win32')(
+    'classifies EACCES/EPERM on protected cache reads as native_artifact_provision_access_denied',
+    () => {
+      const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-native-cache-eacces-'));
+      const moduleFile = path.join(temporary, 'package', 'dist', 'sdk-sandbox.js');
+      const nativeDirectory = path.join(path.dirname(moduleFile), 'native', `win32-${process.arch}`);
+      const localAppData = path.join(temporary, 'local-app-data');
+      const sandboxReadSid = 'S-1-5-21-11-12-13-14';
+      vi.stubEnv('LOCALAPPDATA', localAppData);
+      try {
+        const bytes = Buffer.from('KodaX shell artifact with unreadable cache');
+        const sha256 = createHash('sha256').update(bytes).digest('hex');
+        fs.mkdirSync(nativeDirectory, { recursive: true });
+        fs.mkdirSync(localAppData, { recursive: true });
+        fs.writeFileSync(path.join(nativeDirectory, 'kodax_windows_shell_sandbox.exe'), bytes);
+        vi.stubGlobal('KODAX_WINDOWS_NATIVE_MANIFEST_JSON', windowsManifestText('a'.repeat(64), sha256));
+
+        const cacheRoot = windowsNativeArtifactCacheRoot().toLowerCase();
+        const realLstat = fs.lstatSync.bind(fs);
+        vi.spyOn(fs, 'lstatSync').mockImplementation((target, options) => {
+          if (String(target).toLowerCase().startsWith(cacheRoot)) {
+            throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+          }
+          return realLstat(target, options as Parameters<typeof fs.lstatSync>[1]);
+        });
+
+        for (const untrustedWriteRoots of [[], [path.join(temporary, 'workspace')]] as const) {
+          let failure: unknown;
+          try {
+            resolveWindowsNativeArtifact(
+              pathToFileURL(moduleFile).href, 'shellSandbox', 1,
+              { provision: true, sandboxReadSid, untrustedWriteRoots },
+            );
+          } catch (error: unknown) {
+            failure = error;
+          }
+          expect(failure).toBeInstanceOf(NativeArtifactError);
+          expect(failure).toMatchObject({
+            code: 'native_artifact_provision_access_denied',
+            retryable: false,
+          });
+        }
+      } finally {
         fs.rmSync(temporary, { recursive: true, force: true });
       }
     },

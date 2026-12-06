@@ -23,6 +23,8 @@ import { readProcessStartIdentity, registerRuntimeAgentHome, SkillRegistry, type
 import { build } from 'esbuild';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  NATIVE_ARTIFACT_ERROR_CODES,
+  NativeArtifactError,
   ensureWindowsSandboxControlDirectory,
   resolveWindowsAsrtRunnerArtifact,
   trustedTextNativeArtifactStateRoots,
@@ -4376,7 +4378,7 @@ describe.runIf(process.platform === 'win32')('Windows v2 account cutover', () =>
     await Promise.all([first.cleanup(), second.cleanup()]);
   });
 
-  it('does not run a host-identity subprocess for a marker under the host-only cache', async () => {
+  it('does not run a host-identity subprocess to check the marker owner', async () => {
     const marker = JSON.parse(await readFile(cutoverMarkerFile(), 'utf8')) as {
       hostUserSid: string;
     };
@@ -4670,6 +4672,19 @@ describe.runIf(process.platform === 'win32')('Windows v2 account cutover', () =>
     expect(windowsSandboxMock.installCalls).toBe(0);
     expect(elevatedSessionMock.opens).toBe(1);
   });
+
+  it.each(NATIVE_ARTIFACT_ERROR_CODES)(
+    'propagates %s from sandbox setup as the outcome code',
+    async (code) => {
+      windowsSandboxMock.nullDeviceReady = false;
+      elevatedSessionMock.openFailure = new NativeArtifactError(code, `injected ${code} failure`);
+
+      const outcome = await prepareSandboxRuntimeForSetup();
+
+      expect(outcome).toMatchObject({ status: 'unavailable', attempted: true, code });
+      expect(outcome.error).toContain(`[${code}]`);
+    },
+  );
 
   it('reports an interrupted setup instead of a corrupt marker, then finishes it', async () => {
     const marker = JSON.parse(readFileSync(cutoverMarkerFile(), 'utf8')) as Record<string, unknown>;

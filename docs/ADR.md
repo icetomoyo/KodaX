@@ -8724,3 +8724,64 @@ by hand, because the tool that could fix it would not start.
 - **Keep the startup failure and only make recovery faster.** A busy port
   or a locked store would still block KodaX, and the user could not ask
   KodaX to fix it.
+
+## ADR-104: Host-Side Windows Helpers Run In Place; Only Sandbox Identities Get Protected Copies
+
+**Status**: Accepted (2026-12-06). Issues 476-479. Narrows the native
+artifact store V3 rule that every Windows helper runs from a protected
+`%LOCALAPPDATA%` copy.
+
+**Context**: Host startup copied `kodax-windows-sandbox.exe` and the text
+binding into `%LOCALAPPDATA%\KodaXNativeArtifactsV3` before it could run
+them. On customer machines that copy failed: Windows denied access to the
+cache, the profile sat on a moved or virtual disk, or security software
+removed the new file. Each failure stopped the Host, although the Host had
+just run from the install folder it was copying out of. The error listed
+every searched folder and was marked retryable, so the cause was hidden and
+every retry failed the same way.
+
+**Decision**:
+
+- Host-side uses run the hash-verified shipped image in place: the effect
+  Job supervisor, the SID probe, the process helper, the text binding and
+  the elevated setup helper. Host startup never writes to `%LOCALAPPDATA%`.
+- A sandbox identity still runs a protected copy. Its DACL grants that SID
+  read and execute, because the sandbox account may be unable to read the
+  install folder. The `host-only` tier is gone.
+- The cache root is the physical folder behind `%LOCALAPPDATA%`, so a
+  profile moved with a junction works. The helper still rejects any link
+  from that anchor down and still checks the owner and DACL.
+- A native helper failure is a `NativeArtifactError` with a stable code and
+  `retryable: false`: `native_artifact_missing`,
+  `native_artifact_removed_after_provision`,
+  `native_artifact_provision_access_denied` (helper exit 4) or
+  `native_artifact_cache_path_unsupported` (helper exit 5). The message
+  starts with `[code]`, so the daemon recovers the code from the child's
+  bootstrap log and reports it as the `daemon_startup_failed` reason.
+- The error names only a candidate that was found and rejected. Absent
+  candidates are summarized as searched folders.
+- The helper image carries VERSIONINFO and an `asInvoker` manifest.
+  `npm run build:native` fails when either is missing.
+
+**Consequences**:
+
+- The Host trusts its install folder for helpers exactly as it already does
+  for its own code. A process that can rewrite that folder could already
+  replace the Host.
+- Old `host-only` cache folders stay on disk unused. They are small and are
+  not cleaned up.
+- A locked install folder during an update is the same risk the running Host
+  binary already has.
+
+**Rejected alternatives**:
+
+- **Keep the copy, but start the Host detached and degrade when it fails.**
+  The Host would start without the helpers that Job supervision and setup
+  need, and the copy would still fail on the same machines.
+- **An environment variable that moves the cache root.** The physical
+  anchor already handles moved profiles. The remaining failures (network
+  volumes, links inside the cache) need a repair, and a variable would add
+  a configuration surface without a known user who needs it.
+- **Prewarm the cache from the installer.** Host startup no longer needs
+  the cache. The sandbox copy is made when setup or a sandboxed command
+  first needs it, and its failure then carries one of the codes above.

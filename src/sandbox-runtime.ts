@@ -102,7 +102,7 @@ import {
   repairWindowsSandboxControlDirectory,
   resolveWindowsAsrtRunnerArtifact,
   loadAuditedRuntimeProgram,
-  NativeArtifactRemovedError,
+  NativeArtifactError,
   trustedTextNativeArtifactStateRoots,
   verifyProtectedWindowsNativeArtifactImage,
   verifyWindowsSandboxControlDirectory,
@@ -2391,17 +2391,19 @@ async function setupWindowsSandboxRuntimeWithLock(
   }
   let runner: PreparedWindowsSandboxRunner;
   try {
-    // Migration state lives in the protected native cache. Provision that cache
-    // before publishing a legacy drain marker; a normal mkdir would inherit a
-    // weaker parent DACL and make later artifact verification fail closed.
-    resolveWindowsSandboxV2Executable({ provision: true });
+    // Migration state lives in the protected native cache. Provisioning the
+    // runner creates that cache before a legacy drain marker is published; a
+    // normal mkdir would inherit a weaker parent DACL and make later artifact
+    // verification fail closed.
     runner = await prepareWindowsSandboxRunner([], true);
   } catch (error: unknown) {
-    throw new SandboxSetupError(
-      'native_artifact_unavailable',
-      `KodaX native sandbox components are unavailable: ${errorText(error)}`,
-      { cause: error },
-    );
+    throw error instanceof NativeArtifactError
+      ? new SandboxSetupError(error.code, error.detail, { cause: error })
+      : new SandboxSetupError(
+        'native_artifact_unavailable',
+        `KodaX native sandbox components are unavailable: ${errorText(error)}`,
+        { cause: error },
+      );
   }
   const elevation = lazyWindowsSetupElevation(runner, onPhase);
   try {
@@ -2643,7 +2645,7 @@ export async function setupSandboxRuntime(
 
 function sandboxSetupErrorCode(error: unknown): SandboxSetupErrorCode {
   if (error instanceof SandboxSetupError) return error.code;
-  if (error instanceof NativeArtifactRemovedError) return 'native_artifact_unavailable';
+  if (error instanceof NativeArtifactError) return error.code;
   return 'setup_failed';
 }
 
