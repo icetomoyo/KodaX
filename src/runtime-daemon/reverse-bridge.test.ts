@@ -886,6 +886,138 @@ describe('runtime daemon reverse bridge', () => {
       .resolves.toMatchObject({ name: 'space_artifact_create', server: 'host' });
     bridge.close();
   });
+
+  describe('host tool call correlation (FEATURE_334 D04)', () => {
+    it('forwards toolCallId on host_tool lease.request while still completing by callId', async () => {
+      const notifications: RuntimeDaemonReverseCall[] = [];
+      const bridge = createRuntimeDaemonReverseBridge((notification) => notifications.push(notification));
+      bridge.registerHostTools({
+        leaseId: 'billing-tools',
+        tools: [{
+          name: 'billing_refund',
+          description: 'Refund a billing charge',
+          inputSchema: { type: 'object', properties: { chargeId: { type: 'string' } } },
+          sideEffect: 'non_idempotent',
+        }],
+      });
+      const runtime = bridge.createHostToolRuntime({
+        leaseId: 'billing-tools',
+        sessionId: 'session-billing',
+        runId: 'run-billing',
+      });
+
+      const execution = runtime.executeCapability(
+        'mcp',
+        'host:billing-tools:billing_refund',
+        { chargeId: 'ch_1' },
+        { toolCallId: 'call_direct_1' },
+      );
+
+      expect(notifications).toHaveLength(1);
+      const request = notifications[0];
+      expect(request?.method).toBe('lease.request');
+      expect(request?.params).toMatchObject({
+        kind: 'host_tool',
+        leaseId: 'billing-tools',
+        sessionId: 'session-billing',
+        runId: 'run-billing',
+        tool: 'billing_refund',
+        toolCallId: 'call_direct_1',
+        input: { chargeId: 'ch_1' },
+        sideEffect: 'non_idempotent',
+      });
+      const callId = readString(request?.params, 'callId');
+      expect(callId).not.toBe('call_direct_1');
+
+      // Completion remains keyed by callId, never toolCallId.
+      expect(bridge.completeHostTool({
+        invocationId: 'call_direct_1',
+        result: { content: 'wrong-key' },
+      })).toBe(false);
+      expect(bridge.completeHostTool({
+        invocationId: callId,
+        result: { content: 'refunded:ch_1' },
+      })).toBe(true);
+      await expect(execution).resolves.toMatchObject({ content: 'refunded:ch_1' });
+      bridge.close();
+    });
+
+    it('omits toolCallId from host_tool lease.request when executeCapability receives none', async () => {
+      const notifications: RuntimeDaemonReverseCall[] = [];
+      const bridge = createRuntimeDaemonReverseBridge((notification) => notifications.push(notification));
+      bridge.registerHostTools({
+        leaseId: 'billing-tools',
+        tools: [{
+          name: 'billing_status',
+          description: 'Check billing status',
+          inputSchema: { type: 'object' },
+          sideEffect: 'none',
+        }],
+      });
+      const runtime = bridge.createHostToolRuntime({
+        leaseId: 'billing-tools',
+        sessionId: 'session-billing',
+        runId: 'run-billing',
+      });
+
+      const withoutOptions = runtime.executeCapability('mcp', 'host:billing-tools:billing_status', {});
+      const withSignalOnly = runtime.executeCapability(
+        'mcp',
+        'host:billing-tools:billing_status',
+        {},
+        { signal: new AbortController().signal },
+      );
+
+      expect(notifications).toHaveLength(2);
+      for (const notification of notifications) {
+        expect(notification.method).toBe('lease.request');
+        expect(notification.params).not.toHaveProperty('toolCallId');
+        const callId = readString(notification.params, 'callId');
+        expect(bridge.completeHostTool({ invocationId: callId, result: { content: 'ok' } })).toBe(true);
+      }
+      await expect(withoutOptions).resolves.toMatchObject({ content: 'ok' });
+      await expect(withSignalOnly).resolves.toMatchObject({ content: 'ok' });
+      bridge.close();
+    });
+
+    it('does not attach toolCallId to host_tool_review lease.request', async () => {
+      const notifications: RuntimeDaemonReverseCall[] = [];
+      const bridge = createRuntimeDaemonReverseBridge((notification) => notifications.push(notification));
+      bridge.registerHostTools({
+        leaseId: 'ops-tools',
+        tools: [{
+          name: 'deploy_job',
+          description: 'Run a deploy job',
+          inputSchema: { type: 'object' },
+          sideEffect: 'non_idempotent',
+          reviewFacts: true,
+        }],
+      });
+      const runtime = bridge.createHostToolRuntime({
+        leaseId: 'ops-tools',
+        sessionId: 'session-ops',
+        runId: 'run-ops',
+      });
+
+      const facts = runtime.describeRunTool!(
+        'mcp',
+        'host:ops-tools:deploy_job',
+        { job: 'j-81' },
+        { signal: new AbortController().signal, toolCallId: 'call_review_1' },
+      );
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]?.params).toMatchObject({
+        kind: 'host_tool_review',
+        tool: 'deploy_job',
+      });
+      expect(notifications[0]?.params).not.toHaveProperty('toolCallId');
+
+      const callId = readString(notifications[0]?.params, 'callId');
+      expect(bridge.completeHostToolReview({ callId, facts: 'deploys build 4417' })).toBe(true);
+      await expect(facts).resolves.toBe('deploys build 4417');
+      bridge.close();
+    });
+  });
 });
 
 function readString(value: unknown, key: string): string {

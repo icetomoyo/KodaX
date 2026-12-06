@@ -305,6 +305,13 @@ export const LEASE_NOTIFICATIONS = {
         sessionId: z.string(),
         runId: z.string(),
         tool: z.string(),
+        /**
+         * The id the model's call carries, as `tool:before` / `tool:after` and
+         * `permission.toolCallId` see it. A bridged call reads
+         * `<outer id>:<toolName>`. Opaque; compare for equality only.
+         * `callId` stays the key for `lease.complete`.
+         */
+        toolCallId: z.string().optional(),
         /** What the model passed, as its input schema describes. */
         input: z.record(z.string(), z.unknown()),
         sideEffect: SideEffect,

@@ -5444,7 +5444,7 @@ describe('v2 Host Tool leases served by the v1 reverse bridge', () => {
     expect(run.outcome).toMatchObject({ status: 'completed' });
     expect(calls).toEqual([{
       callId: expect.any(String), kind: 'host_tool', leaseId: 'tools-1', sessionId: session.id, runId: input.runId,
-      tool: 'lookup_order', input: { id: 'A1' }, sideEffect: 'none',
+      tool: 'lookup_order', toolCallId: 'call-1', input: { id: 'A1' }, sideEffect: 'none',
     }]);
     expect(host.lastRunRequest().text).toContain('Order A1 ships on Friday.');
     expect(await owner.request('lease.call.get', { callId: calls[0]!.callId })).toEqual({ call: {

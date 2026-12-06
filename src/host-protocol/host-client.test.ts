@@ -627,6 +627,21 @@ describe('answering the Host for a call of a leased tool', () => {
     });
   });
 
+  it('delivers optional toolCallId to the handler while completing by callId', async () => {
+    const sequence = hostSequence(() => ({ status: 'accepted' }));
+    const host = await client(sequence.open);
+    const seenToolCallIds: Array<string | undefined> = [];
+    host.answerToolCalls(async (toolCall) => {
+      seenToolCallIds.push(toolCall.toolCallId);
+      return { content: 'ok' };
+    });
+    sequence.latest().notify('lease.request', { ...call, callId: 'call_with_id', toolCallId: 'model_call_9' });
+    sequence.latest().notify('lease.request', { ...call, callId: 'call_without_id' });
+    await vi.waitFor(() => expect(answers(sequence.latest())).toHaveLength(2));
+    expect(seenToolCallIds).toEqual(['model_call_9', undefined]);
+    expect(answers(sequence.latest()).map(answer => answer.callId)).toEqual(['call_with_id', 'call_without_id']);
+  });
+
   it('refuses at once without a handler, and keeps what the handler threw off the wire', async () => {
     const onError = vi.fn();
     const sequence = hostSequence(() => ({ status: 'accepted' }));

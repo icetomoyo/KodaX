@@ -436,6 +436,7 @@ export function createRuntimeDaemonReverseBridge(
     readonly sessionId: string;
     readonly runId: string;
     readonly toolInput: Record<string, unknown>;
+    readonly toolCallId?: string;
   }): Promise<RuntimeHostToolResult> => {
     requireOpen();
     if (hostTools.get(input.lease.id) !== input.lease) {
@@ -449,6 +450,7 @@ export function createRuntimeDaemonReverseBridge(
       tool: input.descriptor.name,
       sessionId: input.sessionId,
       runId: input.runId,
+      ...(input.toolCallId !== undefined ? { toolCallId: input.toolCallId } : {}),
       input: input.toolInput,
       sideEffect: input.descriptor.sideEffect,
     } };
@@ -851,7 +853,7 @@ export function createRuntimeDaemonReverseBridge(
           const descriptor = descriptorFromCapabilityId(lease, capabilityId);
           return descriptor ? { ...descriptor, id: capabilityId, kind: 'tool', server: 'host' } : undefined;
         },
-        async executeCapability(providerId, capabilityId, toolInput) {
+        async executeCapability(providerId, capabilityId, toolInput, callOptions) {
           if (providerId !== 'mcp') throw bridgeError('host_tool_unavailable', 'Unsupported host capability provider.');
           const descriptor = descriptorFromCapabilityId(lease, capabilityId);
           if (!descriptor) throw bridgeError('host_tool_unavailable', 'Host tool is not bound to this run.');
@@ -861,6 +863,7 @@ export function createRuntimeDaemonReverseBridge(
             sessionId: input.sessionId,
             runId: input.runId,
             toolInput,
+            ...(callOptions?.toolCallId !== undefined ? { toolCallId: callOptions.toolCallId } : {}),
           });
           // The answer's endRun/handoff ride through to the Run (validated in completeHostTool).
           return result as unknown as CapabilityResult & RunScopedToolControl;
