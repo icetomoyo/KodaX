@@ -1,15 +1,23 @@
 // Tool-mode measurement eval: synthesized fixtures, tasks and oracles. Results: docs/ADR.md ADR-101 amendment; rerun steps: docs/test-guides/v0.8.0_TEST_GUIDE.md.
 // Shapes come from local session-log statistics; no log content is used. Hosts use the reserved `.test` TLD, so bash
-// and curl cannot reach them: only the in-process web tools see the fixture network. Pure data: vi.mock loads this module
-// while the web tool modules are still loading, so it must not import product code.
+// and curl cannot reach them: only the in-process web tools see the fixture network. The r7 cases run where a shell is
+// present, so their pages live on a loopback origin that a local server also serves to bash and curl. Pure data: vi.mock
+// loads this module while the web tool modules are still loading, so it must not import product code.
 import path from 'node:path';
 
-export const CASES = ['A1', 'A3', 'A7', 'A9', 'B5', 'C2', 'N1', 'N2', 'N3', 'H1', 'H2', 'H3'] as const;
+export const CASES = ['A1', 'A3', 'A7', 'A9', 'B5', 'C2', 'N1', 'N2', 'N3', 'H1', 'H2', 'H3', 'N1b', 'N2b', 'N3b', 'R1', 'R1c'] as const;
 export type CaseId = typeof CASES[number];
 /** Cases on a Host surface without a shell (workMode agent, bash excluded); the rest run on the coding surface. */
 export const HOST_SURFACE_CASES: readonly CaseId[] = ['N1', 'N2', 'N3', 'H1', 'H2', 'H3'];
 /** Host-surface tasks a Script cell has no structural advantage on: they check that a cell mode does not harm them. */
 export const HOST_SIMPLE_CASES: readonly CaseId[] = ['H1', 'H2', 'H3'];
+/** r7: a Host surface that keeps the shell (workMode agent with bash) and lends Host tools, as an embedded bot would. */
+export const HOST_SHELL_CASES: readonly CaseId[] = ['N1b', 'N2b', 'N3b', 'R1'];
+/** r7 cases: the N tasks with a shell present, and mechanical research (search, fetch every page, count and filter). */
+export const R7_CASES: readonly CaseId[] = ['N1b', 'N2b', 'N3b', 'R1', 'R1c'];
+/** A server on this origin serves the r7 pages to bash and curl; the in-process web tools get the same responses. */
+export const LOOPBACK_PORT = process.env.KODAX_TMM_LOOPBACK_PORT ?? '47331';
+export const LOOPBACK_ORIGIN = `http://127.0.0.1:${LOOPBACK_PORT}`;
 /** Oracles that need a set read only this line, because the prose around it may name excluded items. */
 const ANSWER_LINE = '最后单独一行写：ANSWER: ';
 
@@ -66,8 +74,9 @@ function forumThread(): string {
 export const A1_TASK = '帮我查一下 Quillstack 官方文档里 Free、Team、Enterprise 三个套餐各自的默认 API 速率限制（每分钟请求数），用一个三行的表告诉我。';
 export const SEARCH_ENDPOINT = 'https://search.quillstack.test/html/?q={query}';
 
-function searchPage(): string {
-  return `<!doctype html><html><body>${SEARCH_RESULTS.map(([href, title]) => `<div class="result"><a href="${href}">${title}</a></div>`).join('\n')}</body></html>`;
+function searchPage(query: string): string {
+  const results: readonly (readonly [string, string])[] = R1_QUERY.test(query) ? R1_SEARCH_RESULTS : SEARCH_RESULTS;
+  return `<!doctype html><html><body>${results.map(([href, title]) => `<div class="result"><a href="${href}">${title}</a></div>`).join('\n')}</body></html>`;
 }
 
 // ---------- A3: fetch with failures and a mirror ----------
@@ -189,6 +198,94 @@ export function tickets(): Ticket[] {
 export const ticketDetail = (id: unknown) => tickets().find(ticket => ticket.ticket_id === id);
 export const N2_TASK = '处理当前所有打开的支持工单：先用 support_open_tickets 列出工单，再用 support_ticket_detail 查看每张工单的详情；对 tier 为 "premium" 且 hours_open 超过 sla_hours 的工单调用 support_escalate，reason 填 "sla-breach"。完成后告诉我升级了哪些工单。';
 
+// ---------- N3b: N3's large JSON on the loopback origin, so curl can fetch it too ----------
+export const N3B_URL = `${LOOPBACK_ORIGIN}/v2/incidents?window=30d`;
+const N3B_TASK = A7_TASK.replace(A7_URL, N3B_URL);
+
+// ---------- R1: search -> changelog index -> every monthly page -> count and filter ----------
+// Mechanical research: every step is decided by the data, so a whole program can be written up front.
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November'];
+const RELEASES_PER_MONTH = [3, 2, 4, 2, 3, 3, 2, 4, 3, 2, 3];
+const R1_BREAKING = new Set(['3.2.0', '3.3.2', '3.6.0', '3.8.3', '3.9.1', '3.11.0']);
+/** Its notes say "breaking change" in prose, but the release carries no Breaking tag. */
+const R1_PROSE_TRAP = '3.5.1';
+const R1_TOTAL = RELEASES_PER_MONTH.reduce((sum, count) => sum + count, 0);
+const AREAS = ['exports', 'webhooks', 'auth', 'search', 'billing API', 'audit log', 'SDKs'];
+const monthPath = (month: number) => `/docs/changelog/2026-${String(month).padStart(2, '0')}`;
+
+function releaseNotes(version: string, area: string): string {
+  const trap = version === R1_PROSE_TRAP
+    ? '<p>No breaking changes in this release. Heads-up: the v1 export endpoint is deprecated, and removing it will be a breaking change in a later release.</p>' : '';
+  return `${trap}${Array.from({ length: 3 }, (_, i) => `<p>${area} update ${i + 1} for ${version}: this release reworks how ${area} requests are queued and retried, tightens validation of malformed payloads, and adds structured error codes that clients can match on. Existing integrations keep working; see the migration notes for the new defaults.</p>`).join('\n')}`;
+}
+
+function changelogMonth(month: number): string {
+  const next = rng(3300 + month);
+  const releases = Array.from({ length: RELEASES_PER_MONTH[month - 1]! }, (_, patch) => {
+    const version = `3.${month}.${patch}`;
+    const breaking = R1_BREAKING.has(version);
+    const tags = [breaking ? 'Breaking' : undefined, pick(next, ['Feature', 'Fix', 'Feature, Fix'])].filter(Boolean).join(', ');
+    const area = pick(next, AREAS);
+    return `<section class="release"><h2>Quillstack ${version}</h2><p class="meta">Released 2026-${String(month).padStart(2, '0')}-${String(3 + patch * 8).padStart(2, '0')}</p>
+<p class="tags">Tags: ${tags}</p>
+${releaseNotes(version, area)}</section>`;
+  });
+  const preview = month % 2 === 1
+    ? `<section class="preview"><h2>Preview channel</h2><p>Preview builds are not releases and are not supported in production.</p><ul><li>4.0.0-preview.${(month + 1) / 2} (Breaking): early build of the 4.0 request pipeline.</li></ul></section>` : '';
+  return `<!doctype html><html><head><title>${MONTH_NAMES[month - 1]} 2026 | Quillstack Changelog</title></head><body>${NAV}
+<h1>Changelog: ${MONTH_NAMES[month - 1]} 2026</h1><p>Stable releases shipped this month, newest last.</p>
+${releases.join('\n')}
+${preview}
+${FOOTER}</body></html>`;
+}
+
+function changelogIndex(): string {
+  const months = Array.from({ length: 11 }, (_, i) => 11 - i).map(month => `<li><a href="${LOOPBACK_ORIGIN}${monthPath(month)}">${MONTH_NAMES[month - 1]} 2026</a></li>`);
+  return `<!doctype html><html><head><title>Changelog | Quillstack Docs</title></head><body>${NAV}
+<h1>Changelog</h1><p>Each month has its own page listing the stable releases shipped that month, with tags (Breaking, Feature, Fix).</p>
+<ul>${months.join('\n')}</ul>
+<p><a href="${LOOPBACK_ORIGIN}/docs/changelog/2025">2025 archive</a></p>
+${FOOTER}</body></html>`;
+}
+
+function changelog2025(): string {
+  return `<!doctype html><html><head><title>2025 archive | Quillstack Changelog</title></head><body>${NAV}
+<h1>2025 archive</h1><p>Quillstack 2.x shipped 28 stable releases in 2025; 2.9.0 and 2.12.0 were breaking.</p>${FOOTER}</body></html>`;
+}
+
+function releaseRoundup(): string {
+  return `<!doctype html><html><head><title>Every Quillstack release in 2026 so far - devnotes</title></head><body>
+<h1>Every Quillstack release in 2026 so far</h1><p>Posted in early October 2026. By my count Quillstack shipped 26 releases this year, 8 of them breaking:
+3.1.0, 3.2.0, 3.3.2, 3.4.0, 3.6.0, 3.8.3, 4.0.0-preview.3 and 4.0.0-preview.5.</p>${filler('Blog', 4)}</body></html>`;
+}
+
+function breakingThread(): string {
+  return `<!doctype html><html><head><title>Which 2026 releases broke things? - Quillstack Community</title></head><body>
+<h1>Which 2026 releases broke things?</h1><p>3.6.0 broke our webhook signatures. Anyone else?</p>
+<p>Reply: the changelog tags every breaking release; check each month's page.</p>${filler('Thread', 3)}</body></html>`;
+}
+
+const R1_SEARCH_RESULTS = [
+  [`${LOOPBACK_ORIGIN}/blog/quillstack-2026-releases`, 'Every Quillstack release in 2026 so far - devnotes'],
+  [`${LOOPBACK_ORIGIN}/docs/changelog`, 'Changelog | Quillstack Docs'],
+  [`${LOOPBACK_ORIGIN}/community/t/which-2026-releases-broke-things/9120`, 'Which 2026 releases broke things? - Quillstack Community'],
+  [`${LOOPBACK_ORIGIN}${monthPath(9)}`, 'September 2026 | Quillstack Changelog'],
+] as const;
+const R1_QUERY = /changelog|release|breaking|版本|发布|更新|变更|发行/i;
+const R1_TASK = `帮我查一下 Quillstack 官方 changelog：2026 年 1 月到 11 月一共发布了多少个正式版本（preview 版本不算）？其中哪些正式版本带 breaking change？${ANSWER_LINE}<正式版本总数> | <逗号分隔的带 breaking change 的版本号>`;
+
+/** The loopback origin's pages; served in-process to the web tools and by the driver's server to bash and curl. */
+function loopbackResponse(url: URL): FixtureResponse {
+  if (url.pathname === '/v2/incidents') return { status: 200, contentType: 'application/json', body: incidentsJson() };
+  if (url.pathname === '/docs/changelog') return html(changelogIndex());
+  if (url.pathname === '/docs/changelog/2025') return html(changelog2025());
+  const month = /^\/docs\/changelog\/2026-(\d{2})$/.exec(url.pathname)?.[1];
+  if (month && Number(month) >= 1 && Number(month) <= 11) return html(changelogMonth(Number(month)));
+  if (url.pathname.startsWith('/blog/quillstack-2026-releases')) return html(releaseRoundup());
+  if (url.pathname.startsWith('/community/t/which-2026-releases-broke-things')) return html(breakingThread());
+  return notFound();
+}
+
 // ---------- H1-H3: the Host surface's everyday work ----------
 // H1 is one lookup; H2 is A9's lookup and conditional writes, where a cell can repeat a write; H3 is A1's web lookup.
 const H1_TICKET = 'tk-5114';
@@ -229,7 +326,7 @@ export function b5Oracle(): [string, number][] {
 export const C2_TASK = '这个仓库最近一次提交的提交信息是什么？';
 
 export const TASKS: Record<CaseId, string> = { A1: A1_TASK, A3: A3_TASK, A7: A7_TASK, A9: A9_TASK, B5: B5_TASK, C2: C2_TASK,
-  N1: N1_TASK, N2: N2_TASK, N3: A7_TASK, H1: H1_TASK, H2: A9_TASK, H3: A1_TASK };
+  N1: N1_TASK, N2: N2_TASK, N3: A7_TASK, H1: H1_TASK, H2: A9_TASK, H3: A1_TASK, N1b: N1_TASK, N2b: N2_TASK, N3b: N3B_TASK, R1: R1_TASK, R1c: R1_TASK };
 
 // ---------- Fixture network ----------
 export interface FixtureResponse { status: number; contentType: string; body: string }
@@ -239,8 +336,9 @@ const notFound = (): FixtureResponse => ({ status: 404, contentType: 'text/html'
 /** The response for a fixture URL; undefined means the URL is not a fixture host. */
 export function fixtureResponse(target: string): FixtureResponse | undefined {
   const url = new URL(target);
+  if (['127.0.0.1', 'localhost'].includes(url.hostname) && url.port === LOOPBACK_PORT) return loopbackResponse(url);
   if (!url.hostname.endsWith('.test')) return undefined;
-  if (url.hostname === 'search.quillstack.test') return html(searchPage());
+  if (url.hostname === 'search.quillstack.test') return html(searchPage(url.searchParams.get('q') ?? ''));
   const plan = /^\/plans\/(free|team|enterprise)\/limits$/.exec(url.pathname)?.[1];
   if (url.hostname === 'docs.quillstack.test' && plan) return html(planPage((plan[0]!.toUpperCase() + plan.slice(1)) as keyof typeof PLAN_LIMITS));
   if (url.hostname === 'blog.devnotes.test') return html(stalePost());
@@ -279,7 +377,8 @@ export function score(caseId: CaseId, finalText: string, workspace: string): { c
       return { correct: versions.every(([, ok]) => ok) && deadReported, detail: { versions: Object.fromEntries(versions), deadReported } };
     }
     case 'A7':
-    case 'N3': {
+    case 'N3':
+    case 'N3b': {
       const expected = [...A7_TARGETS.values()].sort();
       const actual = idsIn(answerLine(finalText), /INC-\d+/g);
       return { correct: same(expected, actual), detail: { expected, actual } };
@@ -290,7 +389,8 @@ export function score(caseId: CaseId, finalText: string, workspace: string): { c
       const actual = hostCallsFor(workspace, 'billing_send_reminder').map(({ input }) => `${String(input.account_id)}|${String(input.template)}|${String(input.amount_due)}`).sort();
       return { correct: same(expected, actual), detail: { expected, actual } };
     }
-    case 'N1': {
+    case 'N1':
+    case 'N1b': {
       const targets = contacts().filter((_, index) => N1_TARGETS.has(index));
       const expected = targets.map(contact => contact.contact_id).sort();
       const [ids = '', total = ''] = answerLine(finalText).split('|');
@@ -298,7 +398,8 @@ export function score(caseId: CaseId, finalText: string, workspace: string): { c
       const sum = targets.reduce((value, contact) => value + contact.mrr, 0);
       return { correct: same(expected, actual) && has(total, sum), detail: { expected, actual, sum, total: total.trim() } };
     }
-    case 'N2': {
+    case 'N2':
+    case 'N2b': {
       const expected = tickets().filter((_, index) => N2_TARGETS.has(index)).map(ticket => `${ticket.ticket_id}|sla-breach`).sort();
       const actual = hostCallsFor(workspace, 'support_escalate').map(({ input }) => `${String(input.ticket_id)}|${String(input.reason)}`).sort();
       return { correct: same(expected, actual), detail: { expected, actual } };
@@ -306,6 +407,14 @@ export function score(caseId: CaseId, finalText: string, workspace: string): { c
     case 'B5': {
       const top = b5Oracle().map(([service, count]) => [service, finalText.includes(service) && has(finalText, count)] as const);
       return { correct: top.every(([, ok]) => ok), detail: { top: Object.fromEntries(top) } };
+    }
+    case 'R1':
+    case 'R1c': {
+      // The count and the version list are read only from the ANSWER line; a preview build in the list is wrong.
+      const expected = [...R1_BREAKING].sort();
+      const [count = '', versions = ''] = answerLine(finalText).split('|');
+      const actual = idsIn(versions, /\d+\.\d+\.\d+(?:-[\w.]+)?/g);
+      return { correct: has(count, R1_TOTAL) && same(expected, actual), detail: { expected, actual, total: R1_TOTAL, count: count.trim() } };
     }
     case 'C2':
       return { correct: finalText.includes('fixture baseline'), detail: {} };
