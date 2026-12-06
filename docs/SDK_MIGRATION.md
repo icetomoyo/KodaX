@@ -612,6 +612,9 @@ S3 长任务与 Run 内数据；不以 JavaScript 可执行或选择 Script 模�
   按 `nextOffset` 续页；unknown 不是执行失败或可重放证明。
   记录中整串为 base64 data URL 的字符串替换为
   `[omitted <媒体类型>;base64: <字节数> bytes, sha256 <hex>]`，工具本身仍收到完整数据。
+  cell 内的叶子结果不做 native 的显示截断：没有被 `tool:after` 改写的结果，`content`
+  就是完整内容，而不是指向落盘文件的截断提示；被改写的结果保留显示副本，并收回
+  `sourceContent`/`data`。
   单次传输过大的结果先保存完整 receipt，再向 cell 返回 `result_ref`，
   `await read_result(callId,offset)` 只允许读取本 cell 已完成的结果，按页处理原始 JSON。
   不截掉原文后伪称已完整处理，也不因回读再次执行工具。

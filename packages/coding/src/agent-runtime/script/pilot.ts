@@ -197,7 +197,9 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
         const result = processed.toolResults[0];
         if (!result) throw new Error('Script leaf produced no visible result.');
         const matchedProjection = faithfulProjection(projection, dispatched, result, processed.admittedResults[0]);
-        const settled = { content: result.content, isError: result.is_error === true
+        // Display truncation protects the model's context, and cell code is not that context: the cell gets the
+        // whole result. Its notice would otherwise send the code to reread a saved file it already holds.
+        const settled = { content: matchedProjection?.content ?? result.content, isError: result.is_error === true
           || (canonical.name === 'bash' && shellExecutionOutcome?.success !== true),
           ...(matchedProjection?.sourceContent !== undefined ? { sourceContent: matchedProjection.sourceContent } : {}),
           ...(matchedProjection?.data ? { data: matchedProjection.data } : {}),
