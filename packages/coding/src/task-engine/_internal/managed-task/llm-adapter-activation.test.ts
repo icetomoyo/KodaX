@@ -7,6 +7,9 @@ import { buildRunnerLlmAdapter } from './llm-adapter.js';
 import type { VisualObservationOwner } from '@kodax-ai/agent/media';
 import type { ManagedToolActivationFacts } from '../../../tools/managed-tool-activation.js';
 import { getRegisteredToolDefinition, registerTool } from '../../../tools/registry.js';
+import { applyDeferredToolLoading } from '../../../agent-runtime/tool-exposure-planner.js';
+import { toolSearchHandler } from '../../../tools/tool-search.js';
+import type { ExtensionRuntimeContract, RunScopedToolDefinition } from '../../../extensions/runtime-contract.js';
 import type { ContextTokenSnapshotRef } from './compaction.js';
 import { createUserInputDegradationCache, cleanupUserInputDegradationCache } from '../../../capacity-recovery.js';
 
@@ -208,4 +211,136 @@ it('measures the activated request rather than reusing a cold menu during contex
     expect(await snapshot.measureRequest!(image)).toBe(activated);
     expect(await snapshot.measureRequest!([])).toBeGreaterThan(cold);
   } finally { await cleanupUserInputDegradationCache(cache); unregister(); }
+});
+
+it('runs deferred tool loading after managed activation so both tool_search description segments remain intact', async () => {
+  const unregisterDeferred = registerTool({
+    name: 'crm_deferred_lookup',
+    description: 'Deferred CRM lookup tool.',
+    input_schema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: 'Record id.' } },
+      required: ['id'],
+    },
+    sideEffect: 'readonly',
+    deferLoading: true,
+    toClassifierInput: () => '',
+    handler: async () => 'crm-ok',
+  }, { source: { kind: 'extension', id: 'ext:crm-deferred' } });
+  const unregisterResident = registerTool({
+    name: 'crm_resident_status',
+    description: 'Resident CRM status tool.',
+    input_schema: { type: 'object', properties: {} },
+    sideEffect: 'readonly',
+    toClassifierInput: () => '',
+    handler: async () => 'status-ok',
+  }, { source: { kind: 'extension', id: 'ext:crm-resident' } });
+  const unregisterBuiltin = registerTool({
+    name: 'fake_builtin_deferred_managed',
+    description: 'Builtin tool declaring deferLoading must stay resident on managed path.',
+    input_schema: { type: 'object', properties: {} },
+    sideEffect: 'readonly',
+    deferLoading: true,
+    toClassifierInput: () => '',
+    handler: async () => 'builtin-ok',
+  }, { source: { kind: 'builtin', id: 'builtin:fake_builtin_deferred_managed' } });
+
+  try {
+    const worker = makeWorker({ visualObservationOwner: owner });
+    const sentWithVisualHiding = await request(worker, [], { visualSnapshotEmpty: true });
+    expect(sentWithVisualHiding.some(tool => tool.name === 'visual_inspect')).toBe(false);
+    expect(sentWithVisualHiding.some(tool => tool.name === 'visual_read_pixels')).toBe(false);
+    expect(sentWithVisualHiding.some(tool => tool.name === 'crm_deferred_lookup')).toBe(false);
+    expect(sentWithVisualHiding.some(tool => tool.name === 'crm_resident_status')).toBe(true);
+    expect(sentWithVisualHiding.some(tool => tool.name === 'fake_builtin_deferred_managed')).toBe(true);
+
+    const searchDesc = sentWithVisualHiding.find(tool => tool.name === 'tool_search')?.description ?? '';
+    const visualIdx = searchDesc.indexOf('Visual detail tools:');
+    const deferredIdx = searchDesc.indexOf(
+      'Deferred tools are not in your tool list. Get one\'s contract with tool_search("select:NAME"), then call it through tool_call: crm_deferred_lookup',
+    );
+    expect(visualIdx).toBeGreaterThan(-1);
+    expect(deferredIdx).toBeGreaterThan(visualIdx);
+    expect(searchDesc[deferredIdx - 1]).toBe('\n');
+    expect(searchDesc).not.toContain('crm_resident_status');
+    expect(searchDesc).not.toContain('fake_builtin_deferred_managed');
+
+    // Parity with direct path when managed visual hiding is not active.
+    const sentWithoutVisualHiding = await request(worker, [], { visualSnapshotEmpty: false });
+    const directBaseline = applyDeferredToolLoading(
+      [{ name: 'tool_search', description: getRegisteredToolDefinition('tool_search')!.description, input_schema: { type: 'object', properties: {} } },
+       { name: 'tool_call', description: getRegisteredToolDefinition('tool_call')!.description, input_schema: { type: 'object', properties: {} } },
+       { name: 'crm_deferred_lookup', description: 'Deferred CRM lookup tool.', input_schema: { type: 'object', properties: {} } }],
+      new Set(['crm_deferred_lookup']),
+    );
+    expect(sentWithoutVisualHiding.find(tool => tool.name === 'tool_search')?.description)
+      .toBe(directBaseline.find(tool => tool.name === 'tool_search')?.description);
+
+    // tool_search("select:NAME") result stays un-compacted because the deferred tool is absent from wireTools.
+    const rawSearch = await toolSearchHandler({ query: 'select:crm_deferred_lookup' }, { backups: new Map() });
+    const searchHistory: KodaXMessage[] = [
+      { role: 'assistant', content: [{ type: 'tool_use', id: 's1', name: 'tool_search', input: { query: 'select:crm_deferred_lookup' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 's1', content: rawSearch }] },
+    ];
+    let sentMessages: readonly KodaXMessage[] = [];
+    await buildRunnerLlmAdapter({ provider: 'anthropic' }, async (wireMessages) => {
+      sentMessages = wireMessages;
+      return { textBlocks: [{ text: 'done' }], toolBlocks: [] };
+    })(searchHistory, worker);
+    expect(JSON.stringify(sentMessages)).toContain('parameters\\":');
+    expect(JSON.stringify(sentMessages)).not.toContain('current tool contracts');
+  } finally {
+    unregisterBuiltin();
+    unregisterResident();
+    unregisterDeferred();
+  }
+});
+
+it('defers run-scoped tools with deferLoading and lets registry win on name collision', async () => {
+  const unregisterCollision = registerTool({
+    name: 'colliding_tool',
+    description: 'Registered non-deferred tool wins over deferred run-scoped tool.',
+    input_schema: { type: 'object', properties: {} },
+    sideEffect: 'readonly',
+    toClassifierInput: () => '',
+    handler: async () => 'registry-wins',
+  }, { source: { kind: 'extension', id: 'ext:collision' } });
+
+  const runScopedTools: readonly (RunScopedToolDefinition & { readonly deferLoading?: boolean })[] = [
+    {
+      name: 'run_scoped_deferred',
+      description: 'Run-scoped deferred tool.',
+      inputSchema: { type: 'object', properties: { q: { type: 'string' } } },
+      capabilityId: 'host/run_scoped_deferred',
+      sideEffect: 'readonly',
+      planModeAllowed: true,
+      deferLoading: true,
+    },
+    {
+      name: 'colliding_tool',
+      description: 'Stale run-scoped tool with deferLoading.',
+      inputSchema: { type: 'object', properties: {} },
+      capabilityId: 'host/colliding_tool',
+      sideEffect: 'readonly',
+      planModeAllowed: true,
+      deferLoading: true,
+    },
+  ];
+  const fakeRuntime: ExtensionRuntimeContract = {
+    listRunTools: () => runScopedTools,
+    listCapabilityProviders: () => [],
+    executeCapability: async () => ({ kind: 'text', content: 'ok' }),
+  };
+
+  try {
+    const worker = makeWorker({ extensionRuntime: fakeRuntime });
+    const sent = await request(worker);
+    expect(sent.some(tool => tool.name === 'run_scoped_deferred')).toBe(false);
+    expect(sent.some(tool => tool.name === 'colliding_tool')).toBe(true);
+    const searchDesc = sent.find(tool => tool.name === 'tool_search')?.description ?? '';
+    expect(searchDesc).toContain('run_scoped_deferred');
+    expect(searchDesc).not.toContain('colliding_tool');
+  } finally {
+    unregisterCollision();
+  }
 });

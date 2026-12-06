@@ -105,7 +105,12 @@ import {
   type CostTracker,
 } from '../../../agent-runtime/middleware/cost-tracker.js';
 import { countTokens, estimateTokens } from '../../../tokenizer.js';
-import { fitToolSchemasToContext } from '../../../agent-runtime/tool-exposure-planner.js';
+import { listRunScopedTools } from '../../../agent-runtime/run-scoped-tools.js';
+import {
+  applyDeferredToolLoading,
+  collectDeferredToolNames,
+  fitToolSchemasToContext,
+} from '../../../agent-runtime/tool-exposure-planner.js';
 import { emitEffectiveTaskConfig } from '../../../agent-runtime/effective-config.js';
 import {
   createRuntimeContextBudgetSnapshot,
@@ -598,8 +603,11 @@ export function buildRunnerLlmAdapter(
 
     wireTools = [...projectScriptModelTools(agent, wireTools)];
     const assembledTools = wireTools;
-    const activateTools = (source: readonly KodaXMessage[]) =>
-      [...projectManagedToolActivation(agent, assembledTools, options.context, source, getToolActivationFacts?.())];
+    const runScopedToolDefs = listRunScopedTools(managedContext?.extensionRuntime ?? options.extensionRuntime);
+    const activateTools = (source: readonly KodaXMessage[]) => {
+      const projected = projectManagedToolActivation(agent, assembledTools, options.context, source, getToolActivationFacts?.());
+      return applyDeferredToolLoading(projected, collectDeferredToolNames(projected, runScopedToolDefs));
+    };
     wireTools = activateTools(transcript);
     const projectSearchResults = (source: readonly KodaXMessage[], tools: readonly KodaXToolDefinition[] = wireTools): KodaXMessage[] => {
       if (!managedToolView
