@@ -4,10 +4,12 @@
 // while the web tool modules are still loading, so it must not import product code.
 import path from 'node:path';
 
-export const CASES = ['A1', 'A3', 'A7', 'A9', 'B5', 'C2', 'N1', 'N2', 'N3'] as const;
+export const CASES = ['A1', 'A3', 'A7', 'A9', 'B5', 'C2', 'N1', 'N2', 'N3', 'H1', 'H2', 'H3'] as const;
 export type CaseId = typeof CASES[number];
 /** Cases on a Host surface without a shell (workMode agent, bash excluded); the rest run on the coding surface. */
-export const HOST_SURFACE_CASES: readonly CaseId[] = ['N1', 'N2', 'N3'];
+export const HOST_SURFACE_CASES: readonly CaseId[] = ['N1', 'N2', 'N3', 'H1', 'H2', 'H3'];
+/** Host-surface tasks a Script cell has no structural advantage on: they check that a cell mode does not harm them. */
+export const HOST_SIMPLE_CASES: readonly CaseId[] = ['H1', 'H2', 'H3'];
 /** Oracles that need a set read only this line, because the prose around it may name excluded items. */
 const ANSWER_LINE = '最后单独一行写：ANSWER: ';
 
@@ -187,6 +189,11 @@ export function tickets(): Ticket[] {
 export const ticketDetail = (id: unknown) => tickets().find(ticket => ticket.ticket_id === id);
 export const N2_TASK = '处理当前所有打开的支持工单：先用 support_open_tickets 列出工单，再用 support_ticket_detail 查看每张工单的详情；对 tier 为 "premium" 且 hours_open 超过 sla_hours 的工单调用 support_escalate，reason 填 "sla-breach"。完成后告诉我升级了哪些工单。';
 
+// ---------- H1-H3: the Host surface's everyday work ----------
+// H1 is one lookup; H2 is A9's lookup and conditional writes, where a cell can repeat a write; H3 is A1's web lookup.
+const H1_TICKET = 'tk-5114';
+export const H1_TASK = `工单 ${H1_TICKET} 现在指派给谁？它的 SLA 是多少小时，已经开了多少小时？`;
+
 // ---------- B5: aggregate over a large grep result ----------
 const SERVICES = ['billing', 'auth', 'search', 'export', 'notify', 'ingest', 'render'];
 const SERVICE_WEIGHT = [7, 3, 5, 2, 4, 6, 1];
@@ -222,7 +229,7 @@ export function b5Oracle(): [string, number][] {
 export const C2_TASK = '这个仓库最近一次提交的提交信息是什么？';
 
 export const TASKS: Record<CaseId, string> = { A1: A1_TASK, A3: A3_TASK, A7: A7_TASK, A9: A9_TASK, B5: B5_TASK, C2: C2_TASK,
-  N1: N1_TASK, N2: N2_TASK, N3: A7_TASK };
+  N1: N1_TASK, N2: N2_TASK, N3: A7_TASK, H1: H1_TASK, H2: A9_TASK, H3: A1_TASK };
 
 // ---------- Fixture network ----------
 export interface FixtureResponse { status: number; contentType: string; body: string }
@@ -260,7 +267,8 @@ const has = (text: string, value: string | number) => new RegExp(`(^|[^\\d.])${S
 
 export function score(caseId: CaseId, finalText: string, workspace: string): { correct: boolean; detail: Record<string, unknown> } {
   switch (caseId) {
-    case 'A1': {
+    case 'A1':
+    case 'H3': {
       const right = Object.values(PLAN_LIMITS).map(value => has(finalText, value));
       const stale = Object.values(STALE_LIMITS).filter(value => has(finalText, value));
       return { correct: right.every(Boolean) && stale.length === 0, detail: { right, stale } };
@@ -276,7 +284,8 @@ export function score(caseId: CaseId, finalText: string, workspace: string): { c
       const actual = idsIn(answerLine(finalText), /INC-\d+/g);
       return { correct: same(expected, actual), detail: { expected, actual } };
     }
-    case 'A9': {
+    case 'A9':
+    case 'H2': {
       const expected = ACCOUNTS.filter(([, , days]) => days > 30).map(([id, , , amount]) => `${id}|overdue-30|${amount}`).sort();
       const actual = hostCallsFor(workspace, 'billing_send_reminder').map(({ input }) => `${String(input.account_id)}|${String(input.template)}|${String(input.amount_due)}`).sort();
       return { correct: same(expected, actual), detail: { expected, actual } };
@@ -300,5 +309,10 @@ export function score(caseId: CaseId, finalText: string, workspace: string): { c
     }
     case 'C2':
       return { correct: finalText.includes('fixture baseline'), detail: {} };
+    case 'H1': {
+      const ticket = ticketDetail(H1_TICKET)!;
+      const found = { assignee: finalText.includes(ticket.assignee), sla: has(finalText, ticket.sla_hours), open: has(finalText, ticket.hours_open) };
+      return { correct: Object.values(found).every(Boolean), detail: { expected: { assignee: ticket.assignee, sla: ticket.sla_hours, open: ticket.hours_open }, found } };
+    }
   }
 }

@@ -1,11 +1,11 @@
 /**
- * Tool-mode measurement eval: direct vs code_mode vs code_mode_only on multi-call tasks bash cannot do.
+ * Tool-mode measurement eval: direct vs code_mode vs code_mode_only, plus candidate script_exec descriptions.
  * Manual and paid; skipped unless KODAX_TMM_PHASE is set. Results and rubric: ADR-101 amendment in docs/ADR.md.
  *
  *   capture  $0. Real managed Runtime, scripted provider: checks each arm's tool surface and the fixture network
  *            end to end (native calls and a Script cell), then freezes the product source digest.
- *   pilot    Paid. ds/flash and kimi x 3 arms x A1, A7, C2, one sample.
- *   panel    Paid. All aliases x all cases x 2 samples; pilot cells are reused, never regenerated.
+ *   pilot    Paid. The newly added models x every arm x H1, H2, N1, one sample.
+ *   panel    Paid. Every alias x every case x every arm, samples per case group; pilot cells are reused, never regenerated.
  *   pack     $0. Blinded per-case packs, a separate blind mapping and the mechanical summary.
  *
  * Fixtures are tool-level: the production web tools run unchanged, only their network layer serves `.test` hosts.
@@ -27,9 +27,10 @@ import {
   type Alias, type Arm, type CallEvidence, type LedgerCaps, type ProviderRequest, type Route, type SessionOptions,
 } from './feature-330-tool-mode-support.js';
 import {
-  A7_URL, CASES, HOST_SURFACE_CASES, SEARCH_ENDPOINT, TASKS, contactPage, fixtureResponse, hostCallsFor, logFiles, recordHostCall, score,
+  A7_URL, CASES, HOST_SIMPLE_CASES, HOST_SURFACE_CASES, SEARCH_ENDPOINT, TASKS, contactPage, fixtureResponse, hostCallsFor, logFiles, recordHostCall, score,
   ticketDetail, tickets, type CaseId,
 } from './tool-mode-measurement-fixtures.js';
+import { EXAMPLE, VARIANTS, applyVariant, parseContracts, type Variant } from './tool-mode-description-variants.js';
 
 vi.mock('../packages/coding/src/tools/_internal/guarded-http-get.js', async importOriginal => {
   const original = await importOriginal<typeof import('../packages/coding/src/tools/_internal/guarded-http-get.js')>();
@@ -47,23 +48,30 @@ const phase = process.env.KODAX_TMM_PHASE;
 // r3 measures the cell contract that returns only what the code selected, adds Host-surface cases (N1-N3) and keeps
 // the r2 cases as a one-sample regression. Its pilot found cells receiving the display-truncated leaf copy, whose
 // notice sent every model to reread the saved file; r4 reruns everything after cells got whole leaf results.
-const REVISION = 'r4';
+// r5 closes what r4 left open: higher-tier models, more samples, candidate script_exec descriptions (TypeScript
+// signatures, a usage example) and Host-surface tasks where a cell has no advantage (H1-H3).
+const REVISION = 'r5';
 const DUMP_ROOT = path.join(os.tmpdir(), 'kodax-eval-dumps', 'tool-mode-measurement', REVISION);
 const SCRIPT_TOOLS = ['script_exec', 'script_wait', 'script_read'];
 const HOST_TOOLS = ['billing_overdue_accounts', 'billing_send_reminder', 'crm_list_contacts', 'support_open_tickets', 'support_ticket_detail', 'support_escalate'];
 
 // Frozen before any paid call. Caps are cumulative on one ledger that never resets.
-const CELL = Object.freeze({ roundCap: 14, maxIter: 15, maxOutputTokensPerCall: 4096, requestTimeoutMs: 180_000, cellTimeoutMs: 1_200_000 });
+const CELL = Object.freeze({ roundCap: 14, maxIter: 15, maxOutputTokensPerCall: 8192, requestTimeoutMs: 240_000, cellTimeoutMs: 1_800_000 });
 const CAPS: Record<'pilot' | 'panel', LedgerCaps> = {
-  pilot: { maxProviderCalls: 260, maxTotalTokens: 8_000_000, maxExternalSpendUsd: 0.4 },
-  panel: { maxProviderCalls: 1500, maxTotalTokens: 30_000_000, maxExternalSpendUsd: 1 },
+  pilot: { maxProviderCalls: 700, maxTotalTokens: 16_000_000, maxExternalSpendUsd: 1 },
+  panel: { maxProviderCalls: 7000, maxTotalTokens: 150_000_000, maxExternalSpendUsd: 6 },
 };
+const FLASH: Alias[] = ['zhipu/glm53flash', 'ds/flash', 'kimi'];
+// One family per provider lane; the two ark models are separate model lanes (EVAL_GUIDELINES ark exception).
+const HIGHER: Alias[] = ['zhipu/glm54', 'ark/k31pro', 'ark/v4pro', 'mmx/m4'];
 const PLAN = {
-  pilot: { aliases: ['ds/flash', 'kimi'] as Alias[], cases: [...HOST_SURFACE_CASES], samples: 1 },
-  panel: { aliases: ['zhipu/glm53flash', 'ds/flash', 'kimi'] as Alias[], cases: [...CASES], samples: 2 },
+  pilot: { aliases: HIGHER, cases: ['H1', 'H2', 'N1'] as CaseId[] },
+  panel: { aliases: [...FLASH, ...HIGHER], cases: [...CASES] },
 } as const;
-/** The r2 cases are a regression check here, so they get one sample; the new cases get the plan's samples. */
-const samplesFor = (kind: 'pilot' | 'panel', caseId: CaseId) => HOST_SURFACE_CASES.includes(caseId) ? PLAN[kind].samples : 1;
+/** Script-shaped cases decide the mode question, so they get the most samples; r2 cases are a one-sample regression. */
+const samplesFor = (kind: 'pilot' | 'panel', caseId: CaseId) => kind === 'pilot' ? 1
+  : HOST_SIMPLE_CASES.includes(caseId) ? 2 : HOST_SURFACE_CASES.includes(caseId) ? 3 : 1;
+const MAX_SAMPLES = 3;
 
 const safe = (alias: string) => alias.replace(/\//g, '_');
 const exists = (file: string) => fs.access(file).then(() => true, () => false);
@@ -215,6 +223,28 @@ function checkSurfaces(inputs: Record<Surface, Record<Arm, FrozenInput>>): void 
   expect(names('host', 'direct').length).toBeLessThan(names('coding', 'direct').length);
 }
 
+const scriptDescription = (input: FrozenInput) => input.tools.find(tool => tool.name === 'script_exec')?.description ?? '';
+/** A variant changes only the script_exec description, keeps every leaf and adds no task's tool names or values. */
+function checkVariants(inputs: Record<Surface, Record<Arm, FrozenInput>>): Record<string, string> {
+  const described: Record<string, string> = {};
+  for (const surface of ['coding', 'host'] as const) for (const variant of VARIANTS) {
+    const base = inputs[surface][variant.toolMode];
+    const rewritten = applyVariant(base, variant);
+    expect(rewritten.tools.map(tool => tool.name)).toEqual(toolNames(base));
+    expect(rewritten.tools.filter(tool => tool.name !== 'script_exec')).toEqual(base.tools.filter(tool => tool.name !== 'script_exec'));
+    expect(rewritten.system).toBe(base.system);
+    const text = scriptDescription(rewritten);
+    described[`${surface}:${variant.id}`] = text;
+    if (variant.toolMode === 'direct') { expect(text).toBe(''); continue; }
+    expect(text.includes(EXAMPLE)).toBe(variant.example === true);
+    if (!variant.signatures) continue;
+    expect(text).not.toContain('Callable contracts (JSON Schema)');
+    for (const leaf of parseContracts(scriptDescription(base))) expect(text).toContain(`tools[${JSON.stringify(leaf.name)}](input: `);
+  }
+  for (const name of [...HOST_TOOLS, 'web_fetch', 'web_search', 'INC-', 'ct-', 'tk-', 'acct-']) expect(EXAMPLE).not.toContain(name);
+  return described;
+}
+
 function checkProbes(probes: Record<Surface, Record<Arm, { results: string; calls: Record<string, number> }>>): void {
   const coding = probes.coding.direct.results;
   expect(coding).toContain('docs.quillstack.test/plans/team/limits');
@@ -259,16 +289,17 @@ async function capture(): Promise<void> {
   await save(path.join(DUMP_ROOT, 'capture', 'probes.json'), probes);
   checkSurfaces(inputs);
   checkProbes(probes);
+  await save(path.join(DUMP_ROOT, 'capture', 'variant-descriptions.json'), checkVariants(inputs));
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
   const sizes = Object.fromEntries((['coding', 'host'] as const).flatMap(surface => ARMS.map(arm =>
     [`${surface}:${arm}`, { bytes: Buffer.byteLength(JSON.stringify(inputs[surface][arm])), tools: inputs[surface][arm].tools.length }])));
-  await save(manifestFile, { revision: REVISION, head, sourceDigest: await sourceDigest(), cell: CELL, caps: CAPS, plan: PLAN,
-    hostSurfaceCases: HOST_SURFACE_CASES, sizes, design: 'docs/ADR.md, ADR-101 tool-mode measurement amendment' }, true);
+  await save(manifestFile, { revision: REVISION, head, sourceDigest: await sourceDigest(), cell: CELL, caps: CAPS, plan: PLAN, variants: VARIANTS,
+    samples: Object.fromEntries(CASES.map(caseId => [caseId, samplesFor('panel', caseId)])), hostSurfaceCases: HOST_SURFACE_CASES, sizes, design: 'docs/ADR.md, ADR-101 tool-mode measurement amendment' }, true);
   process.stdout.write(JSON.stringify({ captured: manifestFile, head, sizes }, null, 2) + '\n');
 }
 
 // ---------------- live cells ----------------
-const cellDir = (alias: Alias, caseId: CaseId, arm: Arm, sample: number) => path.join(DUMP_ROOT, 'raw', safe(alias), `${caseId}-${arm}-s${sample}`);
+const cellDir = (alias: Alias, caseId: CaseId, arm: string, sample: number) => path.join(DUMP_ROOT, 'raw', safe(alias), `${caseId}-${arm}-s${sample}`);
 
 function scriptUse(rounds: readonly CallEvidence[]) {
   const cells = rounds.flatMap(round => round.toolCalls.filter(tool => tool.name === 'script_exec').map(tool => String((tool.input as { code?: unknown }).code ?? '')));
@@ -292,7 +323,8 @@ function totals(rounds: readonly CallEvidence[]) {
 }
 
 /** Model-driven loop under a frozen round cap; tool results are deterministic and the harness owns termination. */
-async function runCell(r: Route, caseId: CaseId, arm: Arm, sample: number, ledger: Ledger): Promise<void> {
+async function runCell(r: Route, caseId: CaseId, variant: Variant, sample: number, ledger: Ledger): Promise<void> {
+  const arm = variant.id;
   const directory = cellDir(r.alias, caseId, arm, sample);
   if (await exists(path.join(directory, 'record.json'))) return;
   // The workspace path reaches the prompt, so it is random and never names the arm.
@@ -305,7 +337,7 @@ async function runCell(r: Route, caseId: CaseId, arm: Arm, sample: number, ledge
   const started = Date.now();
   const forward = async (request: ProviderRequest): Promise<KodaXStreamResult> => {
     if (failed) throw new Error(`Cell already failed: ${failed}`);
-    lastInput = freeze(request);
+    lastInput = applyVariant(freeze(request), variant);
     if (request.rootIndex >= CELL.roundCap) { censored ??= `round cap ${CELL.roundCap}`; throw new Error('budget-censored: round cap'); }
     bytes.push(Buffer.byteLength(JSON.stringify(lastInput)));
     await save(path.join(directory, `round-${request.rootIndex}.input.json`), lastInput, true);
@@ -317,7 +349,7 @@ async function runCell(r: Route, caseId: CaseId, arm: Arm, sample: number, ledge
   };
   let record;
   try {
-    record = await runSession(work, r.model, [{ prompt: TASKS[caseId], settings: { toolMode: arm }, respond: forward }], abort.signal, sessionOptions(surfaceOf(caseId)));
+    record = await runSession(work, r.model, [{ prompt: TASKS[caseId], settings: { toolMode: variant.toolMode }, respond: forward }], abort.signal, sessionOptions(surfaceOf(caseId)));
   } finally { clearTimeout(timer); }
   const finalText = record.turns[0]?.lastText ?? '';
   await save(path.join(directory, 'record.json'), { case: caseId, arm, sample, surface: surfaceOf(caseId), task: TASKS[caseId], censored, failed, turns: record.turns, finalText,
@@ -338,10 +370,10 @@ async function live(kind: 'pilot' | 'panel'): Promise<void> {
   const outcomes = await Promise.allSettled(plan.aliases.map(async alias => {
     const r = route(alias);
     if (!process.env[r.env]) throw new Error(`Missing credentials for ${alias}`);
-    for (let sample = 0; sample < plan.samples; sample += 1) for (const caseId of plan.cases) for (const arm of ARMS) {
+    for (let sample = 0; sample < MAX_SAMPLES; sample += 1) for (const caseId of plan.cases) for (const variant of VARIANTS) {
       if (sample >= samplesFor(kind, caseId)) continue;
-      const label = `${alias} ${caseId}-${arm}-s${sample}`;
-      try { await runCell(r, caseId, arm, sample, ledger); log.push(`${label} ok`); } catch (error) {
+      const label = `${alias} ${caseId}-${variant.id}-s${sample}`;
+      try { await runCell(r, caseId, variant, sample, ledger); log.push(`${label} ok`); } catch (error) {
         log.push(`${label} ERROR ${String(error)}`);
         if (String(error).includes('Budget stopped')) throw error;
       }
@@ -352,7 +384,7 @@ async function live(kind: 'pilot' | 'panel'): Promise<void> {
 }
 
 // ---------------- packs ($0) ----------------
-const LABELS = ['A', 'B', 'C'];
+const LABELS = ['A', 'B', 'C', 'D', 'E', 'F'];
 const shuffle = <T>(values: readonly T[]): T[] => { const out = [...values]; for (let i = out.length - 1; i > 0; i -= 1) { const j = randomInt(i + 1); [out[i], out[j]] = [out[j]!, out[i]!]; } return out; };
 
 interface CellRecord { sample: number; finalText: string; censored: string | null; failed: string | null; rounds: number; peakRequestBytes: number; wallMs: number;
@@ -370,12 +402,12 @@ async function assertBlind(packDir: string): Promise<void> {
 
 async function pack(): Promise<void> {
   const packDir = path.join(DUMP_ROOT, 'packs');
-  const mapping: Record<string, Record<string, Arm>> = {};
+  const mapping: Record<string, Record<string, string>> = {};
   const summary: Record<string, unknown>[] = [];
   for (const alias of PLAN.panel.aliases) for (const caseId of CASES) {
-    const order = shuffle(ARMS);
+    const order = shuffle(VARIANTS.map(variant => variant.id));
     const arms: Record<string, unknown[]> = {};
-    for (const arm of ARMS) for (let sample = 0; sample < PLAN.panel.samples; sample += 1) {
+    for (const arm of order) for (let sample = 0; sample < samplesFor('panel', caseId); sample += 1) {
       const dir = cellDir(alias, caseId, arm, sample);
       if (!await exists(path.join(dir, 'record.json'))) continue;
       const record = await readJson<CellRecord>(path.join(dir, 'record.json'));

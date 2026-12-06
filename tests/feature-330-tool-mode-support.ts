@@ -18,7 +18,8 @@ import { firstTurnReasoningFor, inputHash, type FrozenInput } from './first-turn
 
 export const DUMP_ROOT = path.join(os.tmpdir(), 'kodax-eval-dumps', 'feature-330');
 export const ALIASES = ['zhipu/glm53flash', 'ds/flash', 'kimi'] as const satisfies readonly ModelAlias[];
-export type Alias = typeof ALIASES[number];
+/** The C6 panel is ALIASES; later revisions of the tool-mode measurement pick from every registered alias. */
+export type Alias = ModelAlias;
 export const ARMS = ['direct', 'code_mode', 'code_mode_only'] as const;
 export type Arm = typeof ARMS[number];
 
