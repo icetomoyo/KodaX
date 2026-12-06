@@ -8,77 +8,84 @@ compatibility: Uses the current session's image input and available rendering, c
 
 # Visual review
 
-Use the same workflow for creation, modification, and review. The user's
-requirements determine the scope, not the file extension or change size.
-Respect review-only requests: report findings without modifying the subject.
+Use one workflow for creation, modification, and review; scope follows user
+requirements, not file type or diff size. Respect review-only requests: report
+findings without modifying the subject.
 
 ## Obtain evidence
 
-Identify the current result and the visual requirements to check. Discover
-available session tools and relevant format skills before choosing a renderer
-or capture method. Use the existing permission, sandbox, working-directory,
-tool and provider boundaries. Use available managed runtime preparation when
-covered by the task's existing authorization and normal Host permissions.
-If preparation is denied or unavailable, mark the affected scope unverified
-and continue useful checks. Installing software outside that managed mechanism
-requires its own authorization; do not expand access or call an external model
-just to make a check appear successful.
+Discover available session tools and format skills before choosing a capture
+method. Stay within existing permission, sandbox, working-directory, tool and
+provider boundaries. Use managed runtime preparation only when covered by normal
+Host permissions; if denied or unavailable, mark affected scope **unverified**
+and continue useful checks. Separate authorization is required to install outside
+software; never expand access or call an external model to fake a pass.
 
-- **Static** images, icons, posters, diagrams, maps, plots and charts: inspect
-  the actual final image. Render SVG or drawing code to pixels; use a full
-  view and detailed crops when necessary. Include the intended background for
-  transparent assets. Compare reference images when fidelity was requested.
-- **Paginated** documents, slides, PDFs, reports and spreadsheets: render the
-  actual deliverable. Track page/slide/sheet/range, font and page size. Inspect
-  pagination, overflow, clipping, legibility and consistency. A PDF text
-  extraction or Office file listing does not replace rendered page evidence.
-- **Interactive** web, desktop, mobile, terminal, canvas and 3D surfaces:
-  capture the actual running result at the relevant viewport, terminal size,
-  state or camera. Perform requested interactions and inspect the resulting
-  states; use DOM, accessibility tree, terminal state or event evidence with
-  screenshots. Include relevant loading/error states and responsive sizes.
-  A static picture does not prove interaction or invisible 3D geometry.
-- **Temporal** video, GIF, animation, transitions and changing visualizations:
-  decode or capture the final output with timestamps/frame numbers. Inspect
-  the required start/end states, motion, transitions and captions, using
-  consecutive frames where continuity matters. A GIF read may expose only its
-  first frame. A thumbnail or sparse sampling does not prove the whole clip.
+- **Static** (images, icons, posters, diagrams, charts): inspect the rendered
+  image (render SVG/drawing code to pixels), using detail crops and intended
+  backgrounds for transparency; compare references when fidelity is requested.
+- **Paginated** (documents, slides, PDFs, reports, spreadsheets): render actual
+  deliverable pages; track page/slide/sheet, font and page size; check pagination,
+  overflow, clipping and legibility. Text extraction never replaces rendered pages.
+- **Interactive** (web, desktop, mobile, terminal, canvas, 3D): capture the
+  running result at requested viewports, states or cameras, including relevant
+  interactions, loading/error states and responsive sizes; pair screenshots with
+  DOM/accessibility/event state where useful.
+- **Temporal** (video, GIF, animation, transitions): decode/capture final output
+  with timestamps/frame numbers covering start/end states, transitions and captions
+  (consecutive frames where continuity matters). A GIF read may expose only frame 1;
+  sparse thumbnails never prove a full clip.
 
-Use the available image-reading tool to deliver actual image content to the
-model. A saved screenshot path, UI preview, successful render exit code or
-tool-call receipt does not mean the model received or inspected the image.
-If image input, rendering or capture is unavailable, identify the affected
-requirement as **unverified** and state the reason. Continue other useful work.
+Deliver actual image content via the image-reading tool; a file path, preview,
+exit code or tool receipt never proves inspection. If capture or image input is
+unavailable, mark affected requirements **unverified** with the reason.
 
-## Check and repair
+## Check 0: Capture sanity gate
 
-Check against the brief: missing or wrong content, illegible text, unintended
-cropping/distortion, overlaps, overflow, poor contrast and requested visual
-fidelity. Cite a concrete page, region, state, camera or timestamp with each
-finding. Do not invent pixels, constraints or aesthetic preferences.
+Before judging details, verify the capture itself is trustworthy: non-blank, not
+stuck at `opacity: 0` or loading placeholders, fonts/styles/assets loaded (no
+broken images or silent fallback), and covering the intended full viewport, page,
+state or frame range. If Check 0 fails, fix rendering/capture first and re-capture.
 
-Visual evidence supplements content and behavior checks. Verify chart source
-values and spreadsheet calculations separately; use functional checks for
-backend behavior and audio/timing checks for sound or synchronization.
+## Inspect concrete pixel facts (`0 error ≠ ship`)
 
-Self-review in single-agent mode. When an independent view is useful and
-collaboration is available, the main agent captures evidence and spawns an
-ordinary read-only child within the current task. Give it the brief, current
-artifact identity, evidence references and exact scope, with fresh history.
-It reports findings and gaps; the main agent owns repairs and final delivery.
-Do not create independent background work or repeat the same full review.
+Clean builds, lints or scripts (`0 error ≠ ship`) never equal visual pass. Check
+actual pixels against the brief: missing/wrong content, illegible or low-contrast
+text (especially small labels or dark surfaces), clipping/cropping/distortion,
+overlaps, overflow and requested fidelity.
 
-After a repair, obtain new evidence for the affected scope. Associate findings
-with the artifact version and capture settings actually inspected; an old
-screenshot cannot certify a changed result. Use existing task/actor results
-and artifact metadata, not a separate verification database or completion API.
+- **Name concrete facts**: cite the exact page, viewport, region, element, state,
+  camera or timestamp and state the observed pixel/layout fact for each finding.
+  Never pass with vague claims like "looks good", "looks clean", or "normal".
+- **Stay strictly objective**: Do not invent pixels, constraints or aesthetic preferences.
+  Preserve existing palette, borders, and layout on bugfix or fidelity tasks.
+- **Supplement non-visual checks**: verify chart values and formulas separately,
+  and use functional or audio/timing checks for behavior and sound.
+
+## Bounded repair loop (max 2–3 passes)
+
+Run `Capture → Check 0 → Inspect → Fix → Re-capture → Verify`, capped at **at most
+2–3 passes**:
+
+1. After each fix, capture fresh evidence for the affected scope (old screenshots
+   never certify changed results) and verify each defect resolved without regressions.
+2. Use Rolling Image Retention: reuse `observationId` from accepted captures with
+   `visual_history`, `visual_inspect` (crops or before/after comparison), and
+   `visual_read_pixels` when available instead of redundant ad-hoc screenshots.
+3. **Stop immediately once required defects are resolved and verified**, then
+   deliver your report — do not keep looping on passing captures.
+4. If defects remain after 3 passes, stop blind edits and report residual issues,
+   evidence and options honestly.
+
+Self-review in single-agent mode. When an independent view helps and collaboration
+is allowed, capture evidence first and spawn an ordinary read-only child with fresh
+history, passing the brief, artifact identity, evidence references and scope; the
+main agent owns repairs and delivery. Never re-spawn reviewers without new evidence.
 
 ## Report honestly
 
-Record the checked requirements, current artifact/version, evidence references,
-pages/regions/states/viewports/cameras/time ranges inspected, concrete findings
-and unverified scope. Distinguish **passed**, **issues** and **unverified** for
-each requirement. State sampling limits. Missing evidence never means passed.
-Respect current cancellation and budgets; do not restart an interrupted action
-or repeatedly spawn reviewers without new evidence. Final delivery follows
-the required checks and repairs; lifecycle completion is not a quality verdict.
+Report checked requirements, artifact/version, evidence references, inspected
+pages/regions/states/viewports/time ranges, concrete findings and unverified scope.
+Distinguish **passed**, **issues** and **unverified** per requirement and state
+sampling limits. Missing evidence never means passed; lifecycle completion is not
+a quality verdict.
