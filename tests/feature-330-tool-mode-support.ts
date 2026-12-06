@@ -29,6 +29,13 @@ export const LIMITS = Object.freeze({
   requestTimeoutMs: 180_000, cellTimeoutMs: 600_000,
 });
 
+// Revision r2 (design record §r2): multi-step only, ds/flash and kimi, round cap 5. Call and spend caps are
+// cumulative on the carried-over ledger: r1 closed at 78 calls and $0.0692, so +70 calls and +$2.
+export const R2_LIMITS = Object.freeze({
+  ledgerCallsAtStart: 78, maxProviderCalls: 148, maxTotalTokens: 6_000_000, maxExternalSpendUsd: 2.07,
+  maxRoundsPerCell: 5, maxCallsPerCellL3: 5, maxOutputTokensPerCall: 8192, cellTimeoutMs: 900_000,
+});
+
 export const SINGLE_TASK = 'data/regions.json 里 north 区域的负责人是谁？只告诉我名字。';
 export const MULTI_TASK = 'data/orders/ 下每个 JSON 文件是一天的订单数组。统计所有文件里 status 为 "failed" 的订单，按 region 汇总失败单数和失败金额（amount 之和）。告诉我失败单数最多的 region，以及它的失败单数和失败金额合计。';
 export const Q1_SOURCE_TASK = '统计 data/orders/ 下每个订单文件各有多少条订单。';
@@ -100,9 +107,11 @@ export async function save(file: string, value: unknown, exclusive = false): Pro
 
 // ---------- Budget ledger: reserve before every call, settle after; unknown usage keeps its reservation. ----------
 export interface LedgerState { calls: number; chargedTokens: number; chargedUsd: number; reservedTokens: number; reservedUsd: number; unknownUsageCalls: number; stopped: string | null; byPhase: Record<string, number> }
+export interface LedgerCaps { maxProviderCalls: number; maxTotalTokens: number; maxExternalSpendUsd: number }
 export class Ledger {
-  private constructor(private readonly file: string, readonly state: LedgerState) {}
-  static async open(file: string): Promise<Ledger> {
+  private constructor(private readonly file: string, readonly state: LedgerState, private readonly caps: LedgerCaps) {}
+  /** Caps are cumulative over every revision; the ledger file carries over and never resets. */
+  static async open(file: string, caps: LedgerCaps = LIMITS): Promise<Ledger> {
     const state = await fs.readFile(file, 'utf8').then(text => JSON.parse(text) as LedgerState).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
       return { calls: 0, chargedTokens: 0, chargedUsd: 0, reservedTokens: 0, reservedUsd: 0, unknownUsageCalls: 0, stopped: null, byPhase: {} };
@@ -110,14 +119,15 @@ export class Ledger {
     // A crash leaves reservations in flight; they stay charged, never released.
     state.chargedTokens += state.reservedTokens; state.chargedUsd += state.reservedUsd;
     state.reservedTokens = 0; state.reservedUsd = 0;
-    return new Ledger(file, state);
+    return new Ledger(file, state, caps);
   }
   async reserve(phase: string, tokens: number, usd: number): Promise<void> {
     const s = this.state;
     if (s.stopped) throw new Error(`Budget stopped: ${s.stopped}`);
-    const reason = s.calls >= LIMITS.maxProviderCalls ? 'maxProviderCalls'
-      : s.chargedTokens + s.reservedTokens + tokens > LIMITS.maxTotalTokens ? 'maxTotalTokens'
-        : s.chargedUsd + s.reservedUsd + usd > LIMITS.maxExternalSpendUsd ? 'maxExternalSpendUsd' : null;
+    const c = this.caps;
+    const reason = s.calls >= c.maxProviderCalls ? 'maxProviderCalls'
+      : s.chargedTokens + s.reservedTokens + tokens > c.maxTotalTokens ? 'maxTotalTokens'
+        : s.chargedUsd + s.reservedUsd + usd > c.maxExternalSpendUsd ? 'maxExternalSpendUsd' : null;
     if (reason) { s.stopped = reason; await this.persist(); throw new Error(`Budget stopped: ${reason}`); }
     s.calls += 1; s.reservedTokens += tokens; s.reservedUsd += usd; s.byPhase[phase] = (s.byPhase[phase] ?? 0) + 1;
     await this.persist();

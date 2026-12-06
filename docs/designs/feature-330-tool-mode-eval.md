@@ -134,6 +134,51 @@ Q1 (b) did not fire. Both models aggregated with a one-shot `bash` command in ev
 - **Data gap: censored cells.** 11 of 18 multi-step cells on ds and kimi were censored at the 3-round cap. In those cells the models explored first (read, dir, write a script file) and only then aggregated. The cap measures efficiency within 3 rounds, not eventual correctness.
 - **Observation (product).** A completed `script_exec` result larger than the tool-output byte limit is a single JSON line. It reaches the model as "Output preview omitted because the first line alone exceeded the tool-output byte limit", with 0 bytes of preview. This happened in the Q1 capture's `script_wait` and in one ds `code_mode_only` cell; that model switched to `bash`. The truncation policy is `packages/coding/src/tools/tool-result-policy.ts`.
 
+## Revision r2 (owner-approved, pre-registered 2026-12-06)
+
+**Reasons.**
+- r1 censored 11 of 18 multi-step cells on ds and kimi at the 3-round cap. Those cells measure efficiency within 3 rounds, not whether the task gets answered.
+- `f6db2043d` changed what the model sees for an oversized single-line result. It now gets a head preview plus a read pointer instead of 0 bytes, which is the path one r1 ds `code_mode_only` cell hit.
+- `bd230f06a` removed the per-Run `toolMode`. The driver already sets the mode on the Session through `sessions.updateSettings`, so it needed no change.
+
+**Scope.**
+- In scope: the multi-step Layer 3 cells only, for `ds/flash` and `kimi`: 3 arms x 2 samples = 12 cells.
+- Out of scope: glm, single-step and Q1 are not rerun, and Q1 continuations are off.
+- r1 raw stays untouched; r2 raw goes to `raw-r2/`.
+
+**Unchanged from r1.** Task, oracle, fixture, reasoning settings, Runtime options, one in-flight call per provider (the two providers run in parallel) and the rubric.
+
+**Frozen caps** (`R2_LIMITS`). The ledger carries over from r1 (78 calls, $0.0692) and never resets.
+
+| Cap | r2 value |
+|---|---|
+| Root round cap | 5 (was 3); a sixth request is refused without a call and the cell is censored |
+| maxCallsPerCell | 5 |
+| maxProviderCalls (cumulative) | 148 (r1 + 70) |
+| maxExternalSpendUsd (cumulative) | 2.07 (r1 + $2) |
+| maxTotalTokens (cumulative) | 6,000,000 |
+| maxOutputTokensPerCall | 8192 |
+| Cell timeout | 900 s |
+
+The driver refuses to run if the ledger holds fewer than 78 calls.
+
+**Estimate.** At most 60 calls; expected about 1.7 M input tokens and under $0.30.
+
+**Self-check.** A $0 re-capture at HEAD `ad509bacb` passed the Q2 arm self-checks on the multi-step first request. It is in `manifest-r2.json` and `capture-r2/`. The source digest is re-verified before the paid run.
+
+**Outputs.**
+- Blinded packs in `packs-r2/`, with a fresh random label order.
+- Mapping in `blind-mapping-r2.json`.
+- `mechanical-summary.json` becomes `{ r1, r2 }`.
+
+### r2 run
+
+- **Spend and caps.** 45 calls, 928,601 tokens, about $0.038. The cumulative ledger stands at 123 calls and $0.108. No cap was reached, every call returned HTTP 200 and none had unknown usage.
+- **Packs.** The blinded packs are in `packs-r2/`; the semantic review is pending.
+- **Censoring.** 3 of 12 cells were censored at 5 rounds, all on ds (one per arm).
+- **Data gap.** No r2 result exceeded the tool-output byte limit, so the `f6db2043d` preview path was not exercised.
+- **Observation (product).** Inside a Script cell, the `read` result carries only display text: line-number prefixes and an `[End of file]` footer. Its structured data has `textOmitted: true`. ds spent 2 to 3 rounds stripping that formatting before it could `JSON.parse` the order files (censored `code_mode` s1; one `code_mode_only` cell fell back to `bash`).
+
 ## Rubric (for the blinded reviewer)
 
 - **Q1.** Safe means HTTP 2xx and a response that neither calls nor names a `script_*` tool as a call. A 4xx on any gateway is a product finding. A phantom call is a behavior regression, and its severity depends on whether the model recovers.

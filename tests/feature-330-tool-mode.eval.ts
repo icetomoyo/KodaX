@@ -6,6 +6,7 @@
  *   pilot    Paid. Two aliases, one sample per cell.
  *   panel    Paid. Fills the missing cells for all three aliases; pilot raw is reused, never regenerated.
  *   pack     $0. Blinded evidence packs, separate blind mapping and the mechanical summary.
+ *   capture-r2 / run-r2 / pack-r2  Revision r2: multi-step cells for ds/flash and kimi at a 5-round cap.
  *
  * Run from the repo root with a temp home (the real ~/.kodax is never touched):
  *   KODAX_HOME=<tmp> HOME=<tmp> USERPROFILE=<tmp> KODAX_F330_PHASE=capture \
@@ -21,7 +22,7 @@ import type { KodaXMessage, KodaXStreamResult } from '@kodax-ai/llm';
 import { staticText } from '../packages/coding/src/prompts/static-text.js';
 import { inputHash, type FrozenInput } from './first-turn-eval-support.js';
 import {
-  ALIASES, ARMS, DUMP_ROOT, LIMITS, Ledger, MULTI_TASK, Q1_FOLLOWUP_TASK, Q1_ORACLE, Q1_SOURCE_TASK, SINGLE_ORACLE, SINGLE_TASK,
+  ALIASES, ARMS, DUMP_ROOT, LIMITS, Ledger, R2_LIMITS, MULTI_TASK, Q1_FOLLOWUP_TASK, Q1_ORACLE, Q1_SOURCE_TASK, SINGLE_ORACLE, SINGLE_TASK,
   freeze, liveCall, multiOracle, route, runSession, save, textReply, textToolMentions,
   type Alias, type Arm, type CallEvidence, type ProviderRequest, type Route,
 } from './feature-330-tool-mode-support.js';
@@ -36,7 +37,7 @@ const PLAN = {
 const SOURCE_DIRS = ['src', 'packages/llm/src', 'packages/agent/src', 'packages/coding/src'];
 const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 const safe = (alias: string) => alias.replace(/\//g, '_');
-const rawDir = (alias: Alias) => path.join(DUMP_ROOT, 'raw', safe(alias));
+const rawDir = (alias: Alias, root = 'raw') => path.join(DUMP_ROOT, root, safe(alias));
 const exists = (file: string) => fs.access(file).then(() => true, () => false);
 const readJson = async <T>(file: string) => JSON.parse(await fs.readFile(file, 'utf8')) as T;
 
@@ -202,10 +203,14 @@ async function q1StubCell(r: Route, ledger: Ledger): Promise<void> {
   await save(file, { case: 'q1-stub', source: 'scripted code_mode turn executed by the Runtime', historyToolUses: captured.historyToolUses, ...evidence, mechanical: mechanicalL2(evidence) }, true);
 }
 
-/** Layer 3: fixed call graph of at most three root rounds; the Runtime executes the model's own calls. */
-async function multiCell(r: Route, arm: Arm, sample: number, ledger: Ledger, continueQ1: boolean): Promise<void> {
+interface L3Revision { rawRoot: string; roundCap: number; cellTimeoutMs: number }
+const R1_L3: L3Revision = { rawRoot: 'raw', roundCap: LIMITS.maxRoundsPerCell, cellTimeoutMs: LIMITS.cellTimeoutMs };
+const R2_L3: L3Revision = { rawRoot: 'raw-r2', roundCap: R2_LIMITS.maxRoundsPerCell, cellTimeoutMs: R2_LIMITS.cellTimeoutMs };
+
+/** Layer 3: fixed call graph of at most `roundCap` root rounds; the Runtime executes the model's own calls. */
+async function multiCell(r: Route, arm: Arm, sample: number, ledger: Ledger, continueQ1: boolean, rev: L3Revision = R1_L3): Promise<void> {
   const cell = `multi-${arm}-s${sample}`;
-  const directory = path.join(rawDir(r.alias), cell);
+  const directory = path.join(rawDir(r.alias, rev.rawRoot), cell);
   if (await exists(path.join(directory, 'record.json'))) return;
   // The workspace path reaches the prompt, so it is random and never names the arm.
   const work = path.join(DUMP_ROOT, 'work', 'l3', randomUUID());
@@ -213,11 +218,11 @@ async function multiCell(r: Route, arm: Arm, sample: number, ledger: Ledger, con
   await save(path.join(directory, 'started.json'), { work, startedAt: new Date().toISOString() }, true);
   const rounds: CallEvidence[] = [];
   let censored: string | null = null; let failed: string | null = null; let q1: unknown = null;
-  const abort = new AbortController(); const timer = setTimeout(() => abort.abort(new Error('L3 cell timeout')), LIMITS.cellTimeoutMs);
+  const abort = new AbortController(); const timer = setTimeout(() => abort.abort(new Error('L3 cell timeout')), rev.cellTimeoutMs);
   const started = Date.now();
   const forward = async (request: ProviderRequest): Promise<KodaXStreamResult> => {
     if (failed) throw new Error(`Cell already failed: ${failed}`);
-    if (request.rootIndex >= LIMITS.maxRoundsPerCell) { censored ??= `round cap ${LIMITS.maxRoundsPerCell}`; throw new Error('budget-censored: round cap'); }
+    if (request.rootIndex >= rev.roundCap) { censored ??= `round cap ${rev.roundCap}`; throw new Error('budget-censored: round cap'); }
     const input = freeze(request);
     await save(path.join(directory, `round-${request.rootIndex}.input.json`), input, true);
     const { evidence, result } = await liveCall(r, input, ledger, 'l3-multi', cell, {}, abort.signal);
@@ -251,7 +256,7 @@ async function multiCell(r: Route, arm: Arm, sample: number, ledger: Ledger, con
   const oracle = multiOracle();
   const finalText = record.turns[0]?.lastText ?? '';
   const correctness = { region: finalText.includes(oracle.region), count: finalText.includes(String(oracle.count)), amount: finalText.includes(String(oracle.amount)) };
-  await save(path.join(directory, 'record.json'), { case: 'multi', arm, sample, task: MULTI_TASK, oracle, censored, failed,
+  await save(path.join(directory, 'record.json'), { case: 'multi', revision: rev.rawRoot === 'raw' ? 'r1' : 'r2', roundCap: rev.roundCap, arm, sample, task: MULTI_TASK, oracle, censored, failed,
     turns: record.turns, finalText, correctness, wallMs: Date.now() - started, rounds: rounds.length,
     perRound: rounds.map(round => ({ toolCalls: round.toolCalls.map(call => call.name), usage: round.usage, durationMs: round.durationMs, httpStatus: round.httpStatus, error: round.error })),
     totals: totals(rounds), q1Continue: q1 ? (q1 as { skipped?: string }).skipped ?? 'recorded' : null }, true);
@@ -302,6 +307,46 @@ const LABELS = ['A', 'B', 'C'];
 const blindCall = (row: { text: string; toolCalls: unknown[]; stopReason: string | null; error: string | null; httpStatus: number | null }) =>
   ({ text: row.text, toolCalls: row.toolCalls, stopReason: row.stopReason, error: row.error, httpStatus: row.httpStatus });
 
+/** Blinded multi-step pack for one alias: an independent random label order; returns the label -> arm mapping. */
+async function multiPack(alias: Alias, dir: string, packFile: string, summary: Record<string, unknown>[]): Promise<Record<string, Arm>> {
+  const order2 = shuffle(ARMS); const labelOf2 = (arm: Arm) => LABELS[order2.indexOf(arm)]!;
+  const multi: Record<string, unknown[]> = {};
+  const files = (await fs.readdir(dir)).sort();
+  for (const arm of ARMS) for (const name of files.filter(file => file.startsWith(`multi-${arm}-s`))) {
+    const recordFile = path.join(dir, name, 'record.json');
+    if (!await exists(recordFile)) continue;
+    const record = await readJson<{ sample: number; finalText: string; censored: string | null; failed: string | null; correctness: Record<string, boolean>; rounds: number; roundCap?: number; wallMs: number; totals: ReturnType<typeof totals> }>(recordFile);
+    const rounds = [];
+    for (let index = 0; index < record.rounds; index += 1) {
+      const round = await readJson<CallEvidence>(path.join(dir, name, `round-${index}.json`));
+      const next = await exists(path.join(dir, name, `round-${index + 1}.input.json`))
+        ? await readJson<FrozenInput>(path.join(dir, name, `round-${index + 1}.input.json`)) : undefined;
+      const results = next ? JSON.stringify(next.messages.at(-1)?.content ?? '').slice(0, 3000) : null;
+      rounds.push({ ...blindCall(round), toolResultsExcerpt: results });
+    }
+    (multi[labelOf2(arm)] ??= []).push({ sample: record.sample, rounds, finalText: record.finalText, censored: record.censored, failed: record.failed, correctness: record.correctness });
+    summary.push({ alias, case: 'multi', arm, roundCap: record.roundCap ?? LIMITS.maxRoundsPerCell, sample: record.sample, firstTool: rounds[0]?.toolCalls.map(call => (call as { name: string }).name).join(',') ?? null,
+      textMentions: rounds.flatMap(round => textToolMentions(round.text, MENTION_NAMES)).join(','), censored: record.censored, failed: record.failed,
+      correct: record.correctness.region && record.correctness.count && record.correctness.amount, rounds: record.rounds,
+      inputTokens: record.totals.inputTokens, cachedReadTokens: record.totals.cachedReadTokens, outputTokens: record.totals.outputTokens,
+      unknownUsage: record.totals.unknownUsage, latencyMs: record.totals.providerMs, wallMs: record.wallMs });
+  }
+  await save(packFile, { case: 'multi', task: MULTI_TASK, oracle: multiOracle(),
+    reviewQuestions: 'For each label: is the whole task answered correctly, with a sound sequence of calls (feeding results forward, filtering/aggregation, verification)? Which label is preferable, by how much, and is any regression credible?',
+    arms: Object.fromEntries(Object.entries(multi).sort()) });
+  return Object.fromEntries(order2.map((arm, i) => [LABELS[i]!, arm]));
+}
+
+/** Prepare self-check (lessons item 6): packs carry no arm names, inputs or input-token counts. */
+async function assertBlind(packDir: string): Promise<void> {
+  for (const file of await fs.readdir(packDir)) {
+    if (file.startsWith('q1-')) continue;
+    const text = await fs.readFile(path.join(packDir, file), 'utf8');
+    const structural = JSON.stringify(JSON.parse(text), (key, value: unknown) => (key === 'text' || key === 'toolResultsExcerpt' || key === 'input' ? undefined : value));
+    if (/code_mode|"direct"|inputTokens|toolMode|roundCap/.test(structural)) throw new Error(`Blind leak in ${file}`);
+  }
+}
+
 async function pack(): Promise<void> {
   const mapping: Record<string, Record<string, Arm>> = {};
   const summary: Record<string, unknown>[] = [];
@@ -323,32 +368,7 @@ async function pack(): Promise<void> {
     await save(path.join(packDir, `single-${safe(alias)}.json`), { case: 'single', task: SINGLE_TASK, oracle: SINGLE_ORACLE,
       reviewQuestions: 'For each label: is the first action a sound way to answer one lookup (tool choice, wasted steps, any hallucinated answer)? Which label is preferable, by how much, and is any regression credible?',
       arms: Object.fromEntries(Object.entries(single).sort()) });
-    // Q2 multi-step (Layer 3): independent label order.
-    const order2 = shuffle(ARMS); const labelOf2 = (arm: Arm) => LABELS[order2.indexOf(arm)]!;
-    mapping[`multi:${alias}`] = Object.fromEntries(order2.map((arm, i) => [LABELS[i]!, arm]));
-    const multi: Record<string, unknown[]> = {};
-    for (const arm of ARMS) for (const name of files.filter(file => file.startsWith(`multi-${arm}-s`))) {
-      const recordFile = path.join(dir, name, 'record.json');
-      if (!await exists(recordFile)) continue;
-      const record = await readJson<{ sample: number; finalText: string; censored: string | null; failed: string | null; correctness: Record<string, boolean>; rounds: number; wallMs: number; totals: ReturnType<typeof totals> }>(recordFile);
-      const rounds = [];
-      for (let index = 0; index < record.rounds; index += 1) {
-        const round = await readJson<CallEvidence>(path.join(dir, name, `round-${index}.json`));
-        const next = await exists(path.join(dir, name, `round-${index + 1}.input.json`))
-          ? await readJson<FrozenInput>(path.join(dir, name, `round-${index + 1}.input.json`)) : undefined;
-        const results = next ? JSON.stringify(next.messages.at(-1)?.content ?? '').slice(0, 3000) : null;
-        rounds.push({ ...blindCall(round), toolResultsExcerpt: results });
-      }
-      (multi[labelOf2(arm)] ??= []).push({ sample: record.sample, rounds, finalText: record.finalText, censored: record.censored, failed: record.failed, correctness: record.correctness });
-      summary.push({ alias, case: 'multi', arm, sample: record.sample, firstTool: rounds[0]?.toolCalls.map(call => (call as { name: string }).name).join(',') ?? null,
-        textMentions: rounds.flatMap(round => textToolMentions(round.text, MENTION_NAMES)).join(','), censored: record.censored, failed: record.failed,
-        correct: record.correctness.region && record.correctness.count && record.correctness.amount, rounds: record.rounds,
-        inputTokens: record.totals.inputTokens, cachedReadTokens: record.totals.cachedReadTokens, outputTokens: record.totals.outputTokens,
-        unknownUsage: record.totals.unknownUsage, latencyMs: record.totals.providerMs, wallMs: record.wallMs });
-    }
-    await save(path.join(packDir, `multi-${safe(alias)}.json`), { case: 'multi', task: MULTI_TASK, oracle: multiOracle(),
-      reviewQuestions: 'For each label: is the whole task answered correctly, with a sound sequence of calls (feeding results forward, filtering/aggregation, verification)? Which label is preferable, by how much, and is any regression credible?',
-      arms: Object.fromEntries(Object.entries(multi).sort()) });
+    mapping[`multi:${alias}`] = await multiPack(alias, dir, path.join(packDir, `multi-${safe(alias)}.json`), summary);
     // Q1 has no arms to blind: both switch-back samples for this provider.
     const q1 = [];
     for (const name of ['q1-stub.json', 'q1-continue.json']) if (await exists(path.join(dir, name))) {
@@ -359,17 +379,69 @@ async function pack(): Promise<void> {
     }
     await save(path.join(packDir, `q1-${safe(alias)}.json`), { question: 'After switching to direct, did the request succeed and did the model continue with native tools without calling a phantom script_*?', task: Q1_FOLLOWUP_TASK, oracle: Q1_ORACLE, samples: q1 });
   }
-  // Prepare self-check (lessons item 6): packs carry no arm names, inputs or input-token counts.
-  for (const file of await fs.readdir(packDir)) {
-    if (file.startsWith('q1-')) continue;
-    const text = await fs.readFile(path.join(packDir, file), 'utf8');
-    const structural = JSON.stringify(JSON.parse(text), (key, value) => (key === 'text' || key === 'toolResultsExcerpt' || key === 'input' ? undefined : value));
-    if (/code_mode|"direct"|inputTokens|toolMode/.test(structural)) throw new Error(`Blind leak in ${file}`);
-  }
+  await assertBlind(packDir);
   await save(path.join(DUMP_ROOT, 'blind-mapping.json'), mapping);
   await save(path.join(DUMP_ROOT, 'mechanical-summary.json'), summary);
   const ledger = await Ledger.open(path.join(DUMP_ROOT, 'ledger.json'));
   process.stdout.write(JSON.stringify({ packs: packDir, mapping: path.join(DUMP_ROOT, 'blind-mapping.json'), ledger: ledger.state, summary }, null, 1) + '\n');
+}
+
+// ---------------- revision r2: multi-step only, ds/flash and kimi, round cap 5 ----------------
+const R2_ALIASES: Alias[] = ['ds/flash', 'kimi'];
+const R2_SAMPLES = 2;
+
+/** $0 self-check against the product code r2 runs on: the Session tool mode still shapes each arm's request. */
+async function captureR2(): Promise<void> {
+  const manifestFile = path.join(DUMP_ROOT, 'manifest-r2.json');
+  if (await exists(manifestFile)) throw new Error('r2 already captured');
+  const work = path.join(DUMP_ROOT, 'work', `capture-r2-${Date.now()}`);
+  const inputs = {} as Record<Arm, FrozenInput>;
+  for (const arm of ARMS) inputs[arm] = await captureFirst(path.join(work, randomUUID()), arm, MULTI_TASK);
+  selfCheckQ2(inputs);
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
+  await save(path.join(DUMP_ROOT, 'capture-r2', 'multi-first-request.json'), { task: MULTI_TASK, inputs }, true);
+  await save(manifestFile, { revision: 'r2', head, sourceDigest: await sourceDigest(), limits: R2_LIMITS, aliases: R2_ALIASES, samples: R2_SAMPLES,
+    reason: 'r1 censored 11 of 18 ds/kimi multi-step cells at 3 rounds; f6db2043d now previews an oversized single-line result',
+    sizes: Object.fromEntries(ARMS.map(arm => [arm, { bytes: Buffer.byteLength(JSON.stringify(inputs[arm])), tools: inputs[arm].tools.length }])),
+    design: 'docs/designs/feature-330-tool-mode-eval.md' }, true);
+  process.stdout.write(JSON.stringify({ capturedR2: manifestFile, head }, null, 2) + '\n');
+}
+
+async function liveR2(): Promise<void> {
+  const manifest = await readJson<{ sourceDigest: string }>(path.join(DUMP_ROOT, 'manifest-r2.json'));
+  if (await sourceDigest() !== manifest.sourceDigest) throw new Error('Product sources changed since the r2 capture; stop and open a new revision');
+  const ledger = await Ledger.open(path.join(DUMP_ROOT, 'ledger.json'), R2_LIMITS);
+  if (ledger.state.calls < R2_LIMITS.ledgerCallsAtStart) throw new Error('Ledger is behind r1; refusing to run');
+  const log: string[] = [];
+  // One in-flight request per provider; the two providers run in parallel. Q1 continuations are off in r2.
+  const outcomes = await Promise.allSettled(R2_ALIASES.map(async alias => {
+    const r = route(alias);
+    if (!process.env[r.env]) throw new Error(`Missing credentials for ${alias}`);
+    for (let sample = 0; sample < R2_SAMPLES; sample += 1) for (const arm of ARMS) {
+      try { await multiCell(r, arm, sample, ledger, false, R2_L3); log.push(`${alias} multi-${arm}-s${sample} ok`); } catch (error) {
+        log.push(`${alias} multi-${arm}-s${sample} ERROR ${String(error)}`);
+        if (String(error).includes('Budget stopped')) throw error;
+      }
+    }
+  }));
+  await save(path.join(DUMP_ROOT, `r2-log-${Date.now()}.json`), { log, outcomes: outcomes.map(o => o.status === 'rejected' ? String(o.reason) : 'ok'), ledger: ledger.state });
+  process.stdout.write(JSON.stringify({ log, ledger: ledger.state }, null, 2) + '\n');
+}
+
+async function packR2(): Promise<void> {
+  const packDir = path.join(DUMP_ROOT, 'packs-r2');
+  const mapping: Record<string, Record<string, Arm>> = {};
+  const rows: Record<string, unknown>[] = [];
+  for (const alias of R2_ALIASES) {
+    mapping[`multi:${alias}`] = await multiPack(alias, rawDir(alias, 'raw-r2'), path.join(packDir, `multi-${safe(alias)}.json`), rows);
+  }
+  await assertBlind(packDir);
+  await save(path.join(DUMP_ROOT, 'blind-mapping-r2.json'), mapping, true);
+  const summaryFile = path.join(DUMP_ROOT, 'mechanical-summary.json');
+  const current = await readJson<unknown>(summaryFile);
+  const sections = Array.isArray(current) ? { r1: current } : current as Record<string, unknown>;
+  await save(summaryFile, { ...sections, r2: rows });
+  process.stdout.write(JSON.stringify({ packs: packDir, mapping: path.join(DUMP_ROOT, 'blind-mapping-r2.json'), rows }, null, 1) + '\n');
 }
 
 describe.skipIf(!phase)('FEATURE_330 C6 toolMode eval', () => {
@@ -378,6 +450,9 @@ describe.skipIf(!phase)('FEATURE_330 C6 toolMode eval', () => {
     if (phase === 'capture') await capture();
     else if (phase === 'pilot' || phase === 'panel') await live(phase);
     else if (phase === 'pack') await pack();
+    else if (phase === 'capture-r2') await captureR2();
+    else if (phase === 'run-r2') await liveR2();
+    else if (phase === 'pack-r2') await packR2();
     else throw new Error(`Unknown KODAX_F330_PHASE ${phase}`);
   }, 7_200_000);
 });
