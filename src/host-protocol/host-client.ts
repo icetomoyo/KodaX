@@ -8,10 +8,9 @@
 import type { z } from 'zod/v4';
 
 import type { HostRpcClient } from './client.js';
-import { HostProtocolError } from './codec.js';
-import {
-  MAX_HOST_TOOL_REVIEW_FACTS_LENGTH,
-  type HostCredentialRequest, type HostLeaseRequest, type HostToolCall, type HostToolResult, type HostToolReviewRequest,
+import { HostProtocolError, MAX_HOST_TOOL_REVIEW_FACTS_LENGTH } from './codec.js';
+import type {
+  HostCredentialRequest, HostLeaseRequest, HostToolCall, HostToolResult, HostToolReviewRequest,
 } from './lease.js';
 import type {
   HOST_METHODS,
