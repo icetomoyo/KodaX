@@ -59,6 +59,13 @@ describe('CODING_SUMMARY_PROMPT byte-equivalence', () => {
     expect(DEFAULT_SUMMARY_PROMPT).not.toContain('## Files & Changes');
     expect(DEFAULT_SUMMARY_PROMPT).not.toContain('/api/auth/login');
   });
+
+  it('preserves confirmed architectural/style constraints and rejected alternatives across compaction (FEATURE_335 T03)', () => {
+    for (const prompt of [CODING_SUMMARY_PROMPT, CODING_UPDATE_SUMMARY_PROMPT]) {
+      expect(prompt).toContain('confirmed architectural, design, and style constraints');
+      expect(prompt).toContain('rejected or over-engineered alternatives WITH why they were ruled out');
+    }
+  });
 });
 
 describe('buildCompactionPromptSnapshot — coding path byte-equivalence', () => {

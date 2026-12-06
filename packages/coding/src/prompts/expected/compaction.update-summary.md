@@ -19,6 +19,8 @@ You must preserve or update:
 - EXACT error messages, HTTP status codes, and exception types
 - API endpoints, database tables, env vars, and config values
 - key decisions WITH reasoning
+- confirmed architectural, design, and style constraints (keep agreed minimalism and contracts)
+- rejected or over-engineered alternatives WITH why they were ruled out (avoid reintroducing them)
 
 CRITICAL: Every user REQUEST and DECISION must be preserved verbatim or near-verbatim.
 
