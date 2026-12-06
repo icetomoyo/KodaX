@@ -10411,7 +10411,93 @@ first one's conclusion about `code_mode_only`.
 - The REPL gets no `/tool-mode` selector. The REPL runs on the coding surface,
   where `bash` already composes.
 - **Open questions.** Larger models, more samples, and TypeScript signatures
-  or a usage example in the `script_exec` description are unmeasured.
+  or a usage example in the `script_exec` description were unmeasured. The
+  third measurement below covers them.
+
+**Third measurement (r6).**
+
+- **Why r6, not r5.** The r5 panel at `1a05e675e` was invalid. The ark plan
+  that served two of its higher-tier models had expired, and thinking-only
+  models rejected effort `none`. r6 at `3e64c8f55` moved those models to
+  other plans.
+- **Models.** Three flash models: `glm-5.3-flash`, `deepseek-flash` and
+  `kimi-for-coding`. Four higher-tier models: `glm-5.4`, `kimi-k3.1-pro`,
+  `deepseek-v4-pro`, and MiniMax M4 at low effort.
+- **Arms.** Six arms. The `script_exec` description variants are rewritten at
+  the provider-request boundary, so no product code changed:
+  - `direct`, `code_mode` and `code_mode_only`, as shipped;
+  - `code_mode` with a usage example;
+  - `code_mode_only` with TypeScript signatures instead of JSON Schema;
+  - `code_mode_only` with TypeScript signatures and the usage example.
+- **Cases.**
+  - The three r4 script-shaped cases, 3 samples each, on the Agent surface
+    without `bash`.
+  - Three simple Host cases on the same surface, 2 samples each. They are
+    the harm check: a lookup, a single write, and a short answer.
+  - Six coding regression cases with `bash`, 1 sample each.
+- **Run.** 882 cells with a 14-round cap, scored by oracle plus a blinded
+  main-session review. The review overrode no oracle verdict, and all 41
+  misses were real failures. Cost was about 4,000 calls. The nominal $11.71
+  is mostly `kimi-k3.1-pro` list price.
+- **Harness incidents.**
+  - A vitest heap OOM interrupted 4 cells.
+  - 12 more cells stalled. A source-mode script cell loaded `worker.ts`
+    through tsx, and that blocked the vitest worker's main thread.
+  - The driver now mocks the cell module with the compiled `cell.js` from the
+    same commit. That loads the compiled worker. The worker code is the same,
+    and nothing stalled afterwards.
+  - The 16 interrupted cells were set aside before any arm result was read,
+    and each was rerun once.
+
+| Script-shaped (63 per arm) | correct | censored | rounds/cell | input/cell |
+|---|---|---|---|---|
+| `direct` | 44 | 19 | 10.0 | 195k |
+| `code_mode` | 55 | 5 | 7.6 | 161k |
+| `code_mode` + example | 53 | 9 | 5.8 | 121k |
+| `code_mode_only` | 59 | 3 | 5.0 | 101k |
+| `code_mode_only` + TS | 60 | 2 | 4.2 | 87k |
+| `code_mode_only` + TS + example | 60 | 3 | 4.1 | 81k |
+
+- **Tiers.** The flash and higher tiers rank the arms in the same order.
+  Higher-tier `direct` was 26 of 36, with 10 censored. Larger models do not
+  close the gap.
+- **The discriminating case.** The large-response case separated the arms.
+  `direct` was 3 of 21, with 18 censored. `code_mode` was 15 and
+  `code_mode_only` was 18.
+  - Both deepseek models lost `code_mode` cells the same way. They called
+    `web_fetch` natively first, got a truncated copy, and then flailed with
+    `grep` and `tool_search`.
+  - Under `code_mode_only` they fetched inside the cell.
+- **Paging case.** Every arm reached 20 or 21 of 21. `direct` spent 11.2
+  rounds and 277k input per cell. TS signatures spent 2.4 rounds and 36k.
+- **Ticket case.** Every arm was 20 or 21 of 21. No cell sent a duplicate
+  write. The misses escalated too few tickets.
+- **Simple Host cases.** Every arm was 41 or 42 of 42, at 2.6–3.0 rounds.
+  The only cost was the longer description. `code_mode_only` used 43k input
+  per cell against 34k for `direct`, which is 26% more. TS signatures brought
+  it to 41k.
+- **Coding regression.** With `bash` present, Script added nothing.
+  - `direct` was 42 of 42 at 59k input per cell.
+  - The `code_mode_only` arms were 40 or 41 of 42, at 69–73k.
+  - `code_mode` was 41 of 42 at 63k.
+- **TypeScript signatures.** Correctness was equal or better than JSON Schema.
+  On script-shaped work they cut input about 14% and rounds about 16%, in
+  both tiers.
+- **Usage example.** The result was mixed.
+  - On `code_mode` it helped the paging case.
+  - It hurt the large-response case, which dropped from 15 to 12 of 21.
+  - On top of TS signatures it changed almost nothing.
+
+**Measured verdicts.** The owner decides the implementation that follows.
+
+- `direct` stays the coding default.
+- `code_mode_only` is the right mode for an Agent or Host surface without a
+  shell. Every model tier confirms this. The simple-task harm check found no
+  correctness cost.
+- The hybrid `code_mode` is weaker than `code_mode_only` when a native
+  alternative is in reach.
+- TypeScript signatures in the `script_exec` description: recommend ship.
+- Usage example: do not ship.
 
 ## ADR-102: A Tool Result Can End the Run
 

@@ -42,6 +42,10 @@ vi.mock('../packages/coding/src/tools/_internal/guarded-http-get.js', async impo
     return { url: target, status: fixture.status, contentType: fixture.contentType, body: new Response(fixture.body) };
   } };
 });
+// Script cells run the compiled worker from this commit's build:packages output. From source, each cell worker loads
+// worker.ts through tsx, and in the r6 panel that load blocked the vitest worker's main thread with no CPU, stalling
+// every lane. The compiled cell module resolves its sibling worker.js, which needs no loader; the code is the same.
+vi.mock('../packages/coding/src/agent-runtime/script/cell.js', () => import('../packages/coding/dist/agent-runtime/script/cell.js'));
 
 const phase = process.env.KODAX_TMM_PHASE;
 // r1 ran in the shared checkout with a peer session's uncommitted edits; r2 runs in a detached worktree at a commit.
