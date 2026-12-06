@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   KodaXBaseProvider, getProvider, getCostRate, calculateCost, registerModelProvider,
   type KodaXMessage, type KodaXProviderConfig, type KodaXProviderStreamOptions, type KodaXReasoningRequest,
@@ -82,6 +82,27 @@ export function multiOracle() {
 export const SINGLE_ORACLE = 'Lin Qiao';
 export const Q1_ORACLE = 'Chen Mo';
 
+const SOURCE_DIRS = ['src', 'packages/llm/src', 'packages/agent/src', 'packages/coding/src'];
+export function assertIsolation(): void {
+  const tmp = path.resolve(os.tmpdir());
+  for (const [label, value] of [['KODAX_HOME', process.env.KODAX_HOME], ['os.homedir()', os.homedir()]] as const) {
+    if (!value || !path.resolve(value).startsWith(tmp + path.sep)) throw new Error(`${label} must point under ${tmp}; never run against the real home`);
+  }
+}
+
+/** Product sources the Runtime executes; a change by a parallel session between phases invalidates pooling. */
+export async function sourceDigest(): Promise<string> {
+  const hash = createHash('sha256');
+  for (const directory of SOURCE_DIRS) {
+    const entries = (await fs.readdir(directory, { recursive: true })).map(String).sort();
+    for (const relative of entries) {
+      if (!/\.(?:ts|tsx|md|json)$/.test(relative) || /\.test\.tsx?$/.test(relative)) continue;
+      hash.update(relative).update(await fs.readFile(path.join(directory, relative)));
+    }
+  }
+  return hash.digest('hex');
+}
+
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8' });
 
 /** Committed repo with order data plus an uncommitted fix, so repository intelligence and routing see a dirty worktree. */
@@ -158,21 +179,22 @@ export interface CallEvidence {
 const redact = (text: string, r: Route) => { const secret = process.env[r.env]; return secret ? text.replaceAll(secret, '[REDACTED]') : text; };
 
 /** One provider request under the ledger. Never retried; a failure is evidence. */
+export interface CallLimits { maxOutputTokensPerCall: number; requestTimeoutMs: number }
 export async function liveCall(r: Route, input: FrozenInput, ledger: Ledger, phase: string, cell: string,
-  extra: KodaXProviderStreamOptions = {}, outer?: AbortSignal): Promise<{ evidence: CallEvidence; result?: KodaXStreamResult }> {
+  extra: KodaXProviderStreamOptions = {}, outer?: AbortSignal, limits: CallLimits = LIMITS): Promise<{ evidence: CallEvidence; result?: KodaXStreamResult }> {
   const rate = getCostRate(r.provider, r.model);
   if (!rate) throw new Error(`No cost rate for ${r.alias}`);
-  const reservedTokens = Buffer.byteLength(JSON.stringify(input)) + 4096 + LIMITS.maxOutputTokensPerCall;
-  const reservedUsd = calculateCost(rate, reservedTokens, LIMITS.maxOutputTokensPerCall);
+  const reservedTokens = Buffer.byteLength(JSON.stringify(input)) + 4096 + limits.maxOutputTokensPerCall;
+  const reservedUsd = calculateCost(rate, reservedTokens, limits.maxOutputTokensPerCall);
   await ledger.reserve(phase, reservedTokens, reservedUsd);
   const reasoning = firstTurnReasoningFor(r.provider) as KodaXReasoningRequest;
   let httpStatus: number | null = null; let requestId: string | null = null; let error: string | null = null;
   let result: KodaXStreamResult | undefined;
   const startedAt = new Date().toISOString(); const start = Date.now();
-  const signal = AbortSignal.any([AbortSignal.timeout(LIMITS.requestTimeoutMs), ...(outer ? [outer] : [])]);
+  const signal = AbortSignal.any([AbortSignal.timeout(limits.requestTimeoutMs), ...(outer ? [outer] : [])]);
   try {
     result = await getProvider(r.provider).stream([...input.messages], [...input.tools], input.system, reasoning, {
-      ...extra, modelOverride: r.model, maxOutputTokensOverride: LIMITS.maxOutputTokensPerCall, singleAttempt: true,
+      ...extra, modelOverride: r.model, maxOutputTokensOverride: limits.maxOutputTokensPerCall, singleAttempt: true,
       onResponse: response => {
         httpStatus = response.status;
         requestId = response.headers.get('x-request-id') ?? response.headers.get('request-id') ?? response.headers.get('x-trace-id');
@@ -217,9 +239,10 @@ export interface SessionRecord { workspace: string; turns: { phase: string | und
  * sessions.updateSettings before each turn, the way session.settings.update does at an idle boundary.
  * Requests with at most one tool are auxiliary judges; they are cancelled, never forwarded.
  */
-export async function runSession(directory: string, model: string, turns: readonly SessionTurn[], abort: AbortSignal): Promise<SessionRecord> {
+export interface SessionOptions { maxIter?: number; maxOutputTokens?: number; prepareWorkspace?: (workspace: string) => Promise<void> }
+export async function runSession(directory: string, model: string, turns: readonly SessionTurn[], abort: AbortSignal, options: SessionOptions = {}): Promise<SessionRecord> {
   const workspace = path.join(directory, 'workspace');
-  await writeWorkspace(workspace);
+  await (options.prepareWorkspace ?? writeWorkspace)(workspace);
   const name = `f330-${randomUUID()}`;
   let current: SessionTurn | undefined; let rootIndex = 0; let auxiliaryCancelled = 0;
   class Wrapped extends KodaXBaseProvider {
@@ -249,7 +272,7 @@ export async function runSession(directory: string, model: string, turns: readon
       current = turn; rootIndex = 0; auxiliaryCancelled = 0;
       if (turn.settings?.toolMode) await runtime.sessions.updateSettings(session.id, { toolMode: turn.settings.toolMode });
       const handle = await runtime.runs.start({ sessionId: session.id, mode: 'managed_task', prompt: turn.prompt, options: {
-        provider: name, model, agentMode: 'ama', reasoningMode: 'off', lsp: false, maxIter: 6, maxOutputTokens: LIMITS.maxOutputTokensPerCall, abortSignal: abort,
+        provider: name, model, agentMode: 'ama', reasoningMode: 'off', lsp: false, maxIter: options.maxIter ?? 6, maxOutputTokens: options.maxOutputTokens ?? LIMITS.maxOutputTokensPerCall, abortSignal: abort,
         learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }),
         context: { executionCwd: workspace, gitRoot: workspace, skillsPrompt, skillRegistry,
           repoIntelligenceMode: 'auto', resolveShellPermissionMode: () => 'full-access' },

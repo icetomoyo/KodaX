@@ -13,16 +13,15 @@
  *     npx vitest run -c tests/config/vitest.eval.config.ts tests/feature-330-tool-mode.eval.ts
  */
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import type { KodaXMessage, KodaXStreamResult } from '@kodax-ai/llm';
 import { staticText } from '../packages/coding/src/prompts/static-text.js';
 import { inputHash, type FrozenInput } from './first-turn-eval-support.js';
 import {
-  ALIASES, ARMS, DUMP_ROOT, LIMITS, Ledger, R2_LIMITS, MULTI_TASK, Q1_FOLLOWUP_TASK, Q1_ORACLE, Q1_SOURCE_TASK, SINGLE_ORACLE, SINGLE_TASK,
+  ALIASES, ARMS, DUMP_ROOT, assertIsolation, sourceDigest, LIMITS, Ledger, R2_LIMITS, MULTI_TASK, Q1_FOLLOWUP_TASK, Q1_ORACLE, Q1_SOURCE_TASK, SINGLE_ORACLE, SINGLE_TASK,
   freeze, liveCall, multiOracle, route, runSession, save, textReply, textToolMentions,
   type Alias, type Arm, type CallEvidence, type ProviderRequest, type Route,
 } from './feature-330-tool-mode-support.js';
@@ -34,32 +33,11 @@ const PLAN = {
   pilot: { aliases: ['zhipu/glm53flash', 'kimi'] as Alias[], single: 1, multi: 1 },
   panel: { aliases: [...ALIASES], single: 3, multi: 2 },
 } as const;
-const SOURCE_DIRS = ['src', 'packages/llm/src', 'packages/agent/src', 'packages/coding/src'];
 const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 const safe = (alias: string) => alias.replace(/\//g, '_');
 const rawDir = (alias: Alias, root = 'raw') => path.join(DUMP_ROOT, root, safe(alias));
 const exists = (file: string) => fs.access(file).then(() => true, () => false);
 const readJson = async <T>(file: string) => JSON.parse(await fs.readFile(file, 'utf8')) as T;
-
-function assertIsolation(): void {
-  const tmp = path.resolve(os.tmpdir());
-  for (const [label, value] of [['KODAX_HOME', process.env.KODAX_HOME], ['os.homedir()', os.homedir()]] as const) {
-    if (!value || !path.resolve(value).startsWith(tmp + path.sep)) throw new Error(`${label} must point under ${tmp}; never run against the real home`);
-  }
-}
-
-/** Product sources the Runtime executes; a change by a parallel session between phases invalidates pooling. */
-async function sourceDigest(): Promise<string> {
-  const hash = createHash('sha256');
-  for (const directory of SOURCE_DIRS) {
-    const entries = (await fs.readdir(directory, { recursive: true })).map(String).sort();
-    for (const relative of entries) {
-      if (!/\.(?:ts|tsx|md|json)$/.test(relative) || /\.test\.tsx?$/.test(relative)) continue;
-      hash.update(relative).update(await fs.readFile(path.join(directory, relative)));
-    }
-  }
-  return hash.digest('hex');
-}
 
 // ---------------- capture ----------------
 const toolNames = (input: FrozenInput) => input.tools.map(tool => tool.name);
