@@ -1,6 +1,6 @@
 /**
  * FEATURE_330 C6: cross-model toolMode eval. Manual and paid; skipped unless KODAX_F330_PHASE is set.
- * Design record and pre-registered checklist: docs/designs/feature-330-tool-mode-eval.md.
+ * Results and decision: docs/ADR.md ADR-101; rerun steps: docs/test-guides/v0.8.0_TEST_GUIDE.md (FEATURE_330, C6).
  *
  *   capture  $0. Real managed Runtime, scripted provider: freezes the L2 inputs and self-checks the arms.
  *   pilot    Paid. Two aliases, one sample per cell.
@@ -174,7 +174,7 @@ async function capture(): Promise<void> {
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
   await save(path.join(DUMP_ROOT, 'manifest.json'), { revision: 'r1', head, sourceDigest: await sourceDigest(), limits: LIMITS, plan: PLAN,
     aliases: Object.fromEntries(ALIASES.map(alias => [alias, route(alias)])), tasks: { SINGLE_TASK, MULTI_TASK, Q1_SOURCE_TASK, Q1_FOLLOWUP_TASK },
-    oracles: { single: SINGLE_ORACLE, multi: oracle, q1: Q1_ORACLE }, sizes, design: 'docs/designs/feature-330-tool-mode-eval.md' }, true);
+    oracles: { single: SINGLE_ORACLE, multi: oracle, q1: Q1_ORACLE }, sizes, design: 'docs/ADR.md#adr-101' }, true);
   process.stdout.write(JSON.stringify({ captured: DUMP_ROOT, sizes, oracle, q1History: historyToolUses(q1.input.messages) }, null, 2) + '\n');
 }
 
@@ -403,7 +403,7 @@ async function captureR2(): Promise<void> {
   await save(manifestFile, { revision: 'r2', head, sourceDigest: await sourceDigest(), limits: R2_LIMITS, aliases: R2_ALIASES, samples: R2_SAMPLES,
     reason: 'r1 censored 11 of 18 ds/kimi multi-step cells at 3 rounds; f6db2043d now previews an oversized single-line result',
     sizes: Object.fromEntries(ARMS.map(arm => [arm, { bytes: Buffer.byteLength(JSON.stringify(inputs[arm])), tools: inputs[arm].tools.length }])),
-    design: 'docs/designs/feature-330-tool-mode-eval.md' }, true);
+    design: 'docs/ADR.md#adr-101' }, true);
   process.stdout.write(JSON.stringify({ capturedR2: manifestFile, head }, null, 2) + '\n');
 }
 

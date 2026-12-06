@@ -1,5 +1,5 @@
 // FEATURE_330 C6 eval support: fixture, frozen budget ledger, live provider call and Runtime session helper.
-// Design record: docs/designs/feature-330-tool-mode-eval.md. No production code or default is changed here.
+// Results and decision: docs/ADR.md ADR-101; rerun steps: docs/test-guides/v0.8.0_TEST_GUIDE.md (FEATURE_330, C6). No production code or default is changed here.
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';

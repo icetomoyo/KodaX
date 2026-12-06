@@ -10282,6 +10282,31 @@ outer `script_wait` / `script_read` calls did not share `script_exec`'s
   Codex-style multi-layer namespace configuration matrix.** Each guesses at
   structure or adds a configuration surface for which there is no caller.
 
+**Evidence (C6 cross-model eval, 2026-12-06)**: `glm-5.3-flash`, `deepseek-flash`
+and `kimi-for-coding`, with frozen production inputs, blinded main-session review
+and 123 calls (about $0.11). The driver is `tests/feature-330-tool-mode.eval.ts`.
+
+- **Switching back is safe.** After a Session moves to `direct` with `script_exec`,
+  `script_wait` and `script_read` still in history, every gateway answered HTTP 200
+  (5 of 5). Each next action was a native call, and no model called or named a
+  `script_*` tool. glm has no model-generated sample, because no glm session chose
+  `script_exec`.
+- **`code_mode` keeps single lookups native**, 9 of 9, the same as `direct`.
+  Script-first behaviour appears only in `code_mode_only`.
+- **On the multi-step task, `code_mode` is non-inferior, with no measured gain.**
+  With a 3-round cap the Script arms looked slightly ahead on ds and kimi. A rerun
+  with a 5-round cap tied every arm: kimi 2 of 2, ds 1 of 2. glm tied in 2 rounds
+  with a one-line `bash`. `code_mode` costs about 2k input tokens per request
+  for the longer tool list. So the default stays `direct`, and the
+  tool mode is the caller's routing choice.
+- **Product fix from the eval.** An oversized single-line Script result reached the
+  model as a 0-byte preview, and one cell abandoned Script because of it. The
+  preview now carries a UTF-8-safe head and a read pointer.
+- **Observation, not fixed.** ds parsed `read` display text inside a cell, line
+  labels included, instead of the documented `data.text`. That cost it 1 to 3
+  rounds. The description already states the field, so a wording change would need
+  its own eval.
+
 ## ADR-102: A Tool Result Can End the Run
 
 **Status**: Accepted (2026-12-05), `FEATURE_331`. The in-process tool part needs
