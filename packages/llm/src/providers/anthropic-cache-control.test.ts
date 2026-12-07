@@ -338,4 +338,26 @@ describe('KodaXAnthropicCompatProvider.applyCacheControlToMessages', () => {
     provider.exposedApplyCacheControlToMessages(msgs);
     expect(cc(msgs[4]!)).toBeUndefined();
   });
+
+  it('supports pinning the cache breakpoint to an earlier prefix index or disabling it', () => {
+    const msgs = [userMsg('u1'), asstMsg('a1'), userMsg('u2'), asstMsg('a2'), userMsg('u3')];
+    const pinned = (provider as unknown as {
+      applyCacheControlToMessages: (
+        m: Anthropic.Messages.MessageParam[],
+        maxIdx?: number,
+      ) => Anthropic.Messages.MessageParam[];
+    }).applyCacheControlToMessages(msgs, 2);
+    expect(cc(pinned[2]!)).toEqual({ type: 'ephemeral' });
+    expect(cc(pinned[4]!)).toBeUndefined();
+
+    const none = (provider as unknown as {
+      applyCacheControlToMessages: (
+        m: Anthropic.Messages.MessageParam[],
+        maxIdx?: number,
+      ) => Anthropic.Messages.MessageParam[];
+    }).applyCacheControlToMessages(msgs, -1);
+    expect(cc(none[0]!)).toBeUndefined();
+    expect(cc(none[2]!)).toBeUndefined();
+    expect(cc(none[4]!)).toBeUndefined();
+  });
 });

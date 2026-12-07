@@ -788,6 +788,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `agent` | string | no | The name of an Agent from `agent.list`. The Session is created as that Agent: its instructions and tools are copied into the policy, where they narrow what `policy` fixes, and the Session starts on its model. A later change to the Agent does not reach the Session. Fails with `not_found` when no such Agent is installed, and with `invalid_params` when `policy.agentProfile` is sent as well. |
 | `draft` | boolean | no | Held in the Host's memory until its first input is saved, so a conversation a person opens and never uses leaves nothing behind. A Host that restarts first no longer has it. |
 | `temporary` | boolean | no | Deleted by the Host once its Run has ended and no client observes it, so a one-off task leaves nothing behind and its observer can still read the reply. Queued inputs do not start another Run. |
+| `cacheAffinityKey` | string | no | Optional stable logical key hashed by the Host to derive provider `promptCacheKey` / `metadata.user_id` across stateless or `temporary` Sessions (e.g. group chats or recurring jobs). |
 | `mcpServers` | object | no | MCP servers of this Session alone, by name, configured as for `mcp.server.upsert`. Their tools join the Host's for its Runs, and other Sessions do not see them. Owner only: a stdio server is a command on the Host. Only owner may send it. |
 
 | Result field | Type | Always | Notes |

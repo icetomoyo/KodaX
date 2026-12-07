@@ -2684,6 +2684,11 @@
         "temporary": {
           "type": "boolean"
         },
+        "cacheAffinityKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
         "mcpServers": {
           "type": "object",
           "propertyNames": {

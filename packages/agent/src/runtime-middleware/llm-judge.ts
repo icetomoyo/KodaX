@@ -178,6 +178,7 @@ export async function invokeLlmJudge<TVerdict>(
             ...(options.model ? { modelOverride: options.model } : {}),
             forcedToolName: options.reportToolName,
             maxOutputTokensOverride: maxOutputTokens,
+            messageCacheBreakpoint: 'none',
             ...(options.promptCacheKey === undefined
               ? {}
               : { promptCacheKey: options.promptCacheKey }),

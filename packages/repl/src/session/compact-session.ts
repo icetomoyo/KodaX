@@ -26,6 +26,8 @@ import {
 import {
   CODING_SUMMARY_PROMPT,
   CODING_UPDATE_SUMMARY_PROMPT,
+  cancelPromptCacheWarming,
+  peekLastSessionModelRequest,
   resolveProvider,
   applyPostCompactAttachments,
   runInSessionScope,
@@ -136,19 +138,48 @@ async function compactStoredSession(
     });
 
     options?.abortSignal?.throwIfAborted();
+    const targetModel = model ?? provider.getModel();
+    const recordedRaw = peekLastSessionModelRequest(sessionId);
+    const recorded = recordedRaw
+      && recordedRaw.provider.name === provider.name
+      && (recordedRaw.options.modelOverride ?? recordedRaw.provider.getModel()) === targetModel
+      ? recordedRaw
+      : undefined;
+    const recordedMessages: KodaXMessage[] | undefined = recorded
+      ? [
+          ...recorded.messages,
+          ...(recorded.assistantContent.length > 0
+            ? [{ role: 'assistant' as const, content: [...recorded.assistantContent] }]
+            : []),
+        ]
+      : undefined;
+    const cacheContext = recorded
+      ? {
+          tools: [...recorded.tools],
+          reasoning: recorded.reasoning,
+          cacheMessages: recordedMessages,
+          messageCacheBreakpoint: recorded.messages.length > 0 ? recorded.messages.length : 'none' as const,
+        }
+      : undefined;
+    const routing = recorded?.options.promptCacheKey
+      ? { promptCacheKey: recorded.options.promptCacheKey }
+      : undefined;
     const result = await compact(
       messages,
       compactionConfig,
       provider,
       contextWindow,
       options?.customInstructions,
-      undefined,
+      recorded?.system,
       currentTokens,
       CODING_SUMMARY_PROMPT,
       CODING_UPDATE_SUMMARY_PROMPT,
       model,
       true,
       provider.getEffectiveMaxOutputTokens(model),
+      cacheContext,
+      undefined,
+      routing,
     );
 
     options?.abortSignal?.throwIfAborted();
@@ -210,6 +241,7 @@ async function compactStoredSession(
     };
     const commitStartedAt = performance.now();
     await storage.save(sessionId, updated);
+    cancelPromptCacheWarming(sessionId);
     const commitMs = performance.now() - commitStartedAt;
 
     return {

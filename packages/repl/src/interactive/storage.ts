@@ -4316,8 +4316,10 @@ export class FileSessionStorage implements KodaXSessionStorage {
             // Generated and custom titles are Host-owned and survive stale Turn snapshots.
             ...(!authoritativeRuntimeInfo && existingTitleSource !== undefined
               ? { titleSource: existingTitleSource } : {}),
-            // Execution snapshots cannot change the Host-owned Session lifetime.
+            // Execution snapshots cannot change the Host-owned Session lifetime or cache affinity.
             ...(existing?.data.runtimeInfo?.temporary === true ? { temporary: true } : {}),
+            ...(existing?.data.runtimeInfo?.cacheAffinityKey !== undefined
+              ? { cacheAffinityKey: existing.data.runtimeInfo.cacheAffinityKey } : {}),
             // First admission is permanent, including stale execution snapshots.
             ...(existing?.data.runtimeInfo?.workModeLocked === true ? { workModeLocked: true } : {}),
             ...(!authoritativeRuntimeInfo

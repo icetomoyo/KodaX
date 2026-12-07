@@ -234,7 +234,7 @@ import {
   parseInlineSkillReferences,
   parseBareInlineSlashReferences,
   cancelPromptCacheWarming,
-  takeLastSessionModelRequest,
+  peekLastSessionModelRequest,
   NEXT_STEP_SUGGESTION_PROMPT,
   SESSION_TITLE_SYSTEM_PROMPT,
   isReadOnlyMcpCall,
@@ -7666,6 +7666,8 @@ function createRuntimeSessionService(
           {
             ...(selection.model !== undefined ? { modelOverride: selection.model } : {}),
             maxOutputTokensOverride: 128,
+            cacheRetention: 'none',
+            messageCacheBreakpoint: 'none',
             singleAttempt: true,
             ...(activeSignal !== undefined ? { signal: activeSignal } : {}),
           },
@@ -11299,8 +11301,8 @@ async function createRuntimeRunService(deps: {
 
   const maybeScheduleNextStepSuggestion = (record: RuntimeRunRecord): void => {
     if (deps.isClosed() || record.independentActorRef !== undefined) return;
-    // Taken on every root settlement, so the recorded conversation is not held after this Run.
-    const recorded = takeLastSessionModelRequest(record.sessionId);
+    // Read-only peek so a subsequent manual /compact can still reuse the warm prefix.
+    const recorded = peekLastSessionModelRequest(record.sessionId);
     if (record.phase !== 'completed' || record.stop !== undefined) return;
     if (record.typedByUser !== true) return;
     if (isSideId(record.sessionId)) return;
@@ -11345,6 +11347,20 @@ async function createRuntimeRunService(deps: {
           ...(assistantMessage ? [assistantMessage] : []),
           { role: 'user', content: NEXT_STEP_SUGGESTION_PROMPT },
         ];
+        const suggestionReasoning = recorded.reasoning ?? false;
+        const reasoningActive = suggestionReasoning === true
+          || (typeof suggestionReasoning === 'object'
+            && suggestionReasoning.enabled !== false
+            && suggestionReasoning.effort !== 'none');
+        const suggestionModel = recorded.options.modelOverride ?? recorded.provider.getModel();
+        const reasoningCapability = recorded.provider.getReasoningCapability?.(suggestionModel);
+        // Keep 160 output tokens when thinking is off; when thinking is active, avoid starving
+        // text output or shrinking Anthropic native-budget thinking.budget_tokens (< 1024 -> 400).
+        const suggestionMaxOutputTokens = !reasoningActive
+          ? 160
+          : reasoningCapability === 'native-budget'
+            ? recorded.options.maxOutputTokensOverride
+            : Math.max(1024, recorded.options.maxOutputTokensOverride ?? 0);
         const operationId = `suggestion_${randomUUID()}`;
         const result = await runWithProviderRequestObserver(
           (fact) => deps.executionFacts.provider(sessionId, { kind: 'operation', operation: 'session.suggestion', operationId }, fact),
@@ -11356,10 +11372,13 @@ async function createRuntimeRunService(deps: {
               suggestionMessages,
               [...recorded.tools],
               recorded.system,
-              false,
+              suggestionReasoning,
               {
                 ...recorded.options,
-                maxOutputTokensOverride: 160,
+                ...(suggestionMaxOutputTokens !== undefined
+                  ? { maxOutputTokensOverride: suggestionMaxOutputTokens }
+                  : {}),
+                messageCacheBreakpoint: recorded.messages.length > 0 ? recorded.messages.length : 'none',
                 singleAttempt: true,
                 ...(activeSignal !== undefined ? { signal: activeSignal } : {}),
               },
@@ -17596,6 +17615,10 @@ function buildRunOptions(input: {
               ]),
             ],
           }
+        : {}),
+      ...(record.admittedSessionContext?.runtimeInfo?.temporary === true ? { temporary: true } : {}),
+      ...(record.admittedSessionContext?.runtimeInfo?.cacheAffinityKey !== undefined
+        ? { cacheAffinityKey: record.admittedSessionContext.runtimeInfo.cacheAffinityKey }
         : {}),
       ...(record.actorSession ? { actorSession: record.actorSession } : {}),
       ...(record.actorSession && input.backgroundShells && options.context?.allowBackgroundShell !== false
@@ -24243,6 +24266,9 @@ function buildSessionRuntimeInfo(
 ): KodaXSessionRuntimeInfo | undefined {
   const info: KodaXSessionRuntimeInfo = {
     ...(input.temporary === true ? { temporary: true } : {}),
+    ...(typeof input.cacheAffinityKey === 'string' && input.cacheAffinityKey.trim().length > 0
+      ? { cacheAffinityKey: input.cacheAffinityKey.trim() }
+      : {}),
     ...(gitRoot !== undefined ? { canonicalRepoRoot: gitRoot } : {}),
     ...(projectPath !== undefined
       ? { workspaceRoot: projectPath, executionCwd: projectPath }

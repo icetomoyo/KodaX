@@ -1084,6 +1084,7 @@ function createSessionParamsSchema(): RuntimeDaemonJsonSchema {
     draft: booleanSchema,
     mcpServers: objectAnySchema,
     temporary: booleanSchema,
+    cacheAffinityKey: stringSchema,
     requestId: stringSchema,
     sessionId: stringSchema,
     title: stringSchema,

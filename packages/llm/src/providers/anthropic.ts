@@ -392,7 +392,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
   }
 
   private isNativeHistoryModel(model?: string): boolean {
-    return this.name === 'anthropic' && /^claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2)(?:-|$)/.test(model ?? this.config.model);
+    return this.getEffectiveProviderIdentity() === 'anthropic' && /^claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2)(?:-|$)/.test(model ?? this.config.model);
   }
 
   // Like localRejectEfforts in base.ts: only an explicit 'none' may fail on an always-thinking model;
@@ -745,7 +745,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
       runners,
       timeoutMs: opts?.timeoutMs,
       signal: opts?.signal,
-      providerName: this.name,
+      providerName: this.getEffectiveProviderIdentity(),
     });
   }
 
@@ -831,12 +831,18 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
    */
   protected applyCacheControlToMessages(
     messages: Anthropic.Messages.MessageParam[],
+    maxMessageIndex?: number,
   ): Anthropic.Messages.MessageParam[] {
     if (messages.length === 0) return messages;
     if (resolvePromptCacheDisabled()) return messages;
 
+    const upperBound = maxMessageIndex === undefined
+      ? messages.length - 1
+      : Math.min(messages.length - 1, Math.floor(maxMessageIndex));
+    if (upperBound < 0) return messages;
+
     let targetIdx = -1;
-    for (let i = messages.length - 1; i >= 0; i--) {
+    for (let i = upperBound; i >= 0; i--) {
       if (messages[i]!.role === 'user') {
         targetIdx = i;
         break;
@@ -875,6 +881,20 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
     return out;
   }
 
+  private resolveMessageCacheBreakpointIndex(
+    rawInput: readonly KodaXMessage[],
+    restoredStart: number,
+    breakpoint: KodaXProviderStreamOptions['messageCacheBreakpoint'],
+  ): number | undefined {
+    if (breakpoint === undefined || breakpoint === 'last') return undefined;
+    if (breakpoint === 'none') return -1;
+    const adjusted = Math.floor(breakpoint) - restoredStart;
+    if (adjusted <= 0) return -1;
+    const prefixCount = withoutReplayArtifacts(rawInput.slice(0, adjusted))
+      .filter((message) => message.role !== 'system').length;
+    return prefixCount - 1;
+  }
+
   override supportsEphemeralSuffix(): boolean {
     return true;
   }
@@ -910,6 +930,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
       const maxOutputTokens = Math.min(retryState.maxOutputTokensOverride ?? requestMaxOutputTokens, requestMaxOutputTokens);
       const convertedMessages = toolNames.project(appendAnthropicEphemeralSuffix(this.applyCacheControlToMessages(
         await this.convertMessages(native.input, model, !native.restored, native.restored?.messages.at(-1) as unknown as Anthropic.Messages.MessageParam | undefined),
+        this.resolveMessageCacheBreakpointIndex(native.input, native.restored?.start ?? 0, streamOptions?.messageCacheBreakpoint),
       ), streamOptions?.ephemeralSuffix?.content));
       const initialCapability = normalizedReasoning.enabled
         ? this.getReasoningCapability(model)
@@ -1444,6 +1465,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
       const maxOutputTokens = Math.min(retryState.maxOutputTokensOverride ?? requestMaxOutputTokens, requestMaxOutputTokens);
       const convertedMessages = toolNames.project(appendAnthropicEphemeralSuffix(this.applyCacheControlToMessages(
         await this.convertMessages(native.input, model, !native.restored, native.restored?.messages.at(-1) as unknown as Anthropic.Messages.MessageParam | undefined),
+        this.resolveMessageCacheBreakpointIndex(native.input, native.restored?.start ?? 0, streamOptions?.messageCacheBreakpoint),
       ), streamOptions?.ephemeralSuffix?.content));
       const initialCapability = normalizedReasoning.enabled
         ? this.getReasoningCapability(model)

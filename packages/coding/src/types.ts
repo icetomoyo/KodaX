@@ -2182,6 +2182,10 @@ export interface KodaXContextOptions {
    * preserves the default behavior.
    */
   allowBackgroundShell?: boolean;
+  /** True when the Session is temporary (one-off/stateless); omits random per-session scratch headers from messages[0]. */
+  temporary?: boolean;
+  /** Optional stable logical key hashed by the Host to derive provider promptCacheKey / metadata.user_id across temporary sessions. */
+  cacheAffinityKey?: string;
   /** The Session's schedules, kept by its Host; without it `schedule` and `schedules` are not offered. */
   schedules?: import('./tools/schedules.js').KodaXSessionSchedules;
   /** Messages to the other Sessions of its Host; without it `list_sessions` and `send_session_message` are not offered. */
@@ -3196,6 +3200,10 @@ export interface KodaXToolExecutionContext {
 
   /** When explicitly `false`, disables background/monitor shell commands and folds `bash` into `script_exec`. */
   allowBackgroundShell?: boolean;
+  /** True when the Session is temporary (one-off/stateless); omits random per-session scratch headers from messages[0]. */
+  temporary?: boolean;
+  /** Optional stable logical key hashed by the Host to derive provider promptCacheKey / metadata.user_id across temporary sessions. */
+  cacheAffinityKey?: string;
 
   /**
    * When true, `read` is exposed only as a Script leaf (`tools["read"]` inside `script_exec`),

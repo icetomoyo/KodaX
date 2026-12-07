@@ -114,7 +114,7 @@ export function createRolePrompt(
   // An application persona replaces KodaX's identity wording and default working style.
   const omitGuidance = rolePromptContext?.omitKodaxGuidance === true;
   const neutralIdentity = omitGuidance || rolePromptContext?.neutralIdentity === true;
-  const decisionSummary = buildWorkerRoutingContext(decision, neutralIdentity);
+  const decisionSummary = omitGuidance ? undefined : buildWorkerRoutingContext(decision, neutralIdentity);
 
 
   // v0.7.26 NEW-1 — inject the workspace environment at prompt head.
@@ -147,7 +147,12 @@ export function createRolePrompt(
       'All relative paths you emit in tool calls (read/write/edit/bash) resolve against the Working Directory above. Do NOT `cd` into invented paths or assume a different cwd.',
     ].filter((line): line is string => Boolean(line)).join('\n')
     : undefined;
-  const workspaceRunContextSection = workspace?.scratchDir
+  const hasScratchTools = rolePromptContext?.availableToolNames === undefined
+    || rolePromptContext.availableToolNames.some((name) =>
+      name === 'bash' || name === 'script_exec' || name === 'write'
+      || name === 'edit' || name === 'multi_edit' || name === 'insert_after_anchor',
+    );
+  const workspaceRunContextSection = workspace?.scratchDir && hasScratchTools
     ? [
       '## Session Environment',
       `Session Scratch Directory: ${workspace.scratchDir}`,

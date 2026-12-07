@@ -249,6 +249,8 @@ describe('managed history compaction', () => {
     expect(compactMock.mock.calls[0]?.[12]).toEqual({
       tools: [],
       reasoning,
+      cacheMessages: mutableMessages,
+      messageCacheBreakpoint: 'none',
     });
     expect(result?.[0]).toEqual(immutableSystem);
     expect(result?.[1]?.content).toContain('Complete semantic summary');

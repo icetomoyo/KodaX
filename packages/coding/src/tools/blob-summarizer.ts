@@ -168,13 +168,11 @@ export function createBlobSummarizer(
           },
         }
       : undefined;
-    const effectiveStreamOptions: KodaXProviderStreamOptions | undefined =
-      streamOptions || opts.model
-        ? {
-            ...(streamOptions ?? {}),
-            ...(opts.model ? { modelOverride: opts.model } : {}),
-          }
-        : undefined;
+    const effectiveStreamOptions: KodaXProviderStreamOptions = {
+      ...(streamOptions ?? {}),
+      ...(opts.model ? { modelOverride: opts.model } : {}),
+      messageCacheBreakpoint: 'none',
+    };
 
     try {
       const result = await withProviderRequestCredential(

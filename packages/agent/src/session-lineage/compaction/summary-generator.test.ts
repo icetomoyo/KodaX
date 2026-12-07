@@ -210,7 +210,7 @@ describe('buildCompactionPromptSnapshot', () => {
     expect(provider.messageBatches[0]).toEqual(messages);
     expect(provider.toolBatches[0]).toEqual(tools);
     expect(provider.systems[0]).toBe('MAIN SYSTEM');
-    expect(provider.reasoningRequests[0]).toBe(false);
+    expect(provider.reasoningRequests[0]).toEqual(reasoning);
     expect(provider.ephemeralSuffixes[0]).toContain('TEXT ONLY');
     expect(provider.promptCacheKeys[0]).toBe('e'.repeat(64));
     expect(provider.ephemeralSuffixes[0]).toContain('final 1 message');
@@ -219,7 +219,7 @@ describe('buildCompactionPromptSnapshot', () => {
       messages,
       tools,
       system: 'MAIN SYSTEM',
-      reasoning: false,
+      reasoning,
       promptCacheKey: 'e'.repeat(64),
       ephemeralSuffix: expect.objectContaining({ content: expect.stringContaining('TEXT ONLY') }),
     }));
@@ -227,6 +227,26 @@ describe('buildCompactionPromptSnapshot', () => {
       expect.objectContaining({ messages }),
       undefined,
     );
+  });
+
+  it('forwards messageCacheBreakpoint from cacheContext to provider.stream', async () => {
+    const provider = new RecordingSummaryProvider();
+    const streamSpy = vi.spyOn(provider, 'stream');
+    await generateSummary(
+      [{ role: 'user', content: 'turn 1' }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'turn 2' }],
+      provider,
+      { readFiles: [], modifiedFiles: [] },
+      undefined,
+      'MAIN SYSTEM',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { tools: [], reasoning: { effort: 'high' }, messageCacheBreakpoint: 1 },
+    );
+    expect(streamSpy.mock.calls[0]?.[4]).toEqual(expect.objectContaining({
+      messageCacheBreakpoint: 1,
+    }));
   });
 
   it('applies explicit summary reasoning independently of the cache envelope', async () => {

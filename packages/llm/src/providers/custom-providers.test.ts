@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { KodaXCustomProviderConfig, KodaXMessage, KodaXReasoningProfile } from '../types.js';
 import { KodaXProviderError } from '../errors.js';
+import { getCostRate, getCostRateBasis } from '../cost-rates.js';
 import { createCustomProvider } from './custom-provider.js';
 import { runWithProviderCredential } from '../provider-credential-context.js';
 import { setAmbientProviderKeySource } from '../ambient-provider-key.js';
@@ -1315,5 +1316,77 @@ describe('non-adjacent results reach custom providers (cross-provider switching)
         apiKeyEnv: '   ',
       }),
     ).toThrowError(/apiKeyEnv/i);
+  });
+
+  it('inherits built-in capabilities, runtime extras, and cost rates when baseProvider matches protocol and official baseUrl', () => {
+    vi.stubEnv('KBOT_KEY_1', 'sk-test');
+    const config: KodaXCustomProviderConfig = {
+      name: 'kbot-connection-zhipu',
+      baseProvider: 'zhipu-coding',
+      protocol: 'anthropic',
+      baseUrl: 'https://OPEN.BIGMODEL.CN/api/anthropic///',
+      apiKeyEnv: 'KBOT_KEY_1',
+      model: 'glm-5.4',
+    };
+    registerCustomProviders([config]);
+
+    const provider = createCustomProvider(config);
+    const builtinZhipu = resolveProvider('zhipu-coding');
+    expect(provider.getBaseProvider()).toBe('zhipu-coding');
+    expect(provider.getStreamMaxDurationMs('glm-5.4')).toBe(300_000);
+    expect(provider.getReasoningProfile('glm-5.4')).toEqual(builtinZhipu.getReasoningProfile('glm-5.4'));
+    expect(provider.getEffectiveContextWindow('glm-5.4')).toBe(builtinZhipu.getEffectiveContextWindow('glm-5.4'));
+    expect(getCostRate('kbot-connection-zhipu', 'glm-5.4')).toEqual(getCostRate('zhipu-coding', 'glm-5.4'));
+    expect(getCostRateBasis('kbot-connection-zhipu', 'glm-5.4')).toBe('nominal');
+
+    // Anthropic official alias inherits strictThinkingSignature, cacheCapabilities, and estimate cost rate.
+    const anthAlias: KodaXCustomProviderConfig = {
+      name: 'kbot-connection-anth',
+      baseProvider: 'anthropic',
+      protocol: 'anthropic',
+      baseUrl: 'https://api.anthropic.com/',
+      apiKeyEnv: 'KBOT_KEY_1',
+      model: 'claude-sonnet-5-5',
+    };
+    registerCustomProviders([anthAlias]);
+    const anthProvider = createCustomProvider(anthAlias);
+    expect(anthProvider.getBaseProvider()).toBe('anthropic');
+    expect(anthProvider.getEffectiveStrictThinkingSignature('claude-sonnet-5-5')).toBe(true);
+    expect(anthProvider.getCacheCapabilities('claude-sonnet-5-5')).toBeDefined();
+    expect(getCostRate('kbot-connection-anth', 'claude-sonnet-5-5')).toEqual(getCostRate('anthropic', 'claude-sonnet-5-5'));
+    expect(getCostRateBasis('kbot-connection-anth', 'claude-sonnet-5-5')).toBe('estimate');
+  });
+
+  it('silently degrades to a plain custom provider when baseProvider protocol or baseUrl does not match official values', () => {
+    vi.stubEnv('KBOT_PROXY_KEY', 'sk-proxy');
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const proxyConfig: KodaXCustomProviderConfig = {
+      name: 'kbot-proxy-anth',
+      baseProvider: 'anthropic',
+      protocol: 'anthropic',
+      baseUrl: 'https://proxy.corp.local/anthropic',
+      apiKeyEnv: 'KBOT_PROXY_KEY',
+      model: 'claude-sonnet-5-5',
+    };
+    const wrongProtocol: KodaXCustomProviderConfig = {
+      name: 'kbot-wrong-proto',
+      baseProvider: 'anthropic',
+      protocol: 'openai',
+      baseUrl: 'https://api.anthropic.com',
+      apiKeyEnv: 'KBOT_PROXY_KEY',
+      model: 'claude-sonnet-5-5',
+    };
+
+    expect(() => registerCustomProviders([proxyConfig, wrongProtocol])).not.toThrow();
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('did not match protocol/official baseUrl'));
+
+    const proxyProvider = createCustomProvider(proxyConfig);
+    expect(proxyProvider.getBaseProvider()).toBeUndefined();
+    expect(proxyProvider.getEffectiveStrictThinkingSignature('claude-sonnet-5-5')).toBe(false);
+    expect(getCostRate('kbot-proxy-anth', 'claude-sonnet-5-5')).toBeUndefined();
+
+    const wrongProtoProvider = createCustomProvider(wrongProtocol);
+    expect(wrongProtoProvider.getBaseProvider()).toBeUndefined();
+    expect(getCostRate('kbot-wrong-proto', 'claude-sonnet-5-5')).toBeUndefined();
   });
 });

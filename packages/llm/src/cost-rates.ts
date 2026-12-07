@@ -253,25 +253,49 @@ export const DEFAULT_COST_RATES: Readonly<Record<string, Readonly<Record<string,
   'codex-cli': {},
 };
 
+const registeredBaseProviders = new Map<string, string>();
+
+/** Register verified custom-alias -> built-in provider fallbacks for cost-rate lookup. */
+export function setCustomProviderBaseProviders(entries: ReadonlyMap<string, string>): void {
+  registeredBaseProviders.clear();
+  for (const [alias, base] of entries) {
+    registeredBaseProviders.set(alias, base);
+  }
+}
+
 export function getCostRate(
   provider: string,
   model: string,
   userOverrides?: Readonly<Record<string, Readonly<Record<string, CostRate>>>>,
+  fallbackProvider?: string,
 ): CostRate | undefined {
-  // User overrides take priority
+  // User overrides on the literal alias take top priority
   const overrideRate = userOverrides?.[provider]?.[model];
   if (overrideRate) return overrideRate;
-  return DEFAULT_COST_RATES[provider]?.[model];
+  const directRate = DEFAULT_COST_RATES[provider]?.[model];
+  if (directRate) return directRate;
+  const base = fallbackProvider ?? registeredBaseProviders.get(provider);
+  if (!base || base === provider) return undefined;
+  return userOverrides?.[base]?.[model] ?? DEFAULT_COST_RATES[base]?.[model];
 }
 // These existing tables explicitly declare subscription/placeholder accounting.
 // Keep their numeric values for compatibility while exposing their meaning.
 const NOMINAL_PROVIDERS = new Set(['kimi-code', 'qwen-token-plan', 'zhipu-coding', 'zai-coding', 'minimax-coding', 'mimo-coding', 'mimo', 'ark-coding']);
 export function getCostRateBasis(provider: string, model: string,
-  userOverrides?: Readonly<Record<string, Readonly<Record<string, CostRate>>>>): 'estimate' | 'nominal' | 'unknown' {
-  const rate = getCostRate(provider, model, userOverrides);
+  userOverrides?: Readonly<Record<string, Readonly<Record<string, CostRate>>>>,
+  fallbackProvider?: string): 'estimate' | 'nominal' | 'unknown' {
+  const rate = getCostRate(provider, model, userOverrides, fallbackProvider);
   if (!rate) return 'unknown';
   if (userOverrides?.[provider]?.[model]) return rate.basis ?? 'estimate';
-  return rate.basis ?? (NOMINAL_PROVIDERS.has(provider) || (provider === 'zhipu' && model === 'glm-5.3') ? 'nominal' : 'estimate');
+  if (DEFAULT_COST_RATES[provider]?.[model]) {
+    return rate.basis ?? (NOMINAL_PROVIDERS.has(provider) || (provider === 'zhipu' && model === 'glm-5.3') ? 'nominal' : 'estimate');
+  }
+  const base = fallbackProvider ?? registeredBaseProviders.get(provider);
+  if (base && base !== provider) {
+    if (userOverrides?.[base]?.[model]) return rate.basis ?? 'estimate';
+    return rate.basis ?? (NOMINAL_PROVIDERS.has(base) || (base === 'zhipu' && model === 'glm-5.3') ? 'nominal' : 'estimate');
+  }
+  return rate.basis ?? 'estimate';
 }
 
 export function calculateCost(

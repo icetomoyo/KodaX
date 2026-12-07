@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runWithProviderCredential, runWithProviderRequestObserver, runWithScopedConfig, withProviderRequestCredential,
   type KodaXBaseProvider, type KodaXProviderStreamOptions, type ProviderRequestObservation } from '@kodax-ai/llm';
 import type { KodaXOptions } from '../types.js';
-import { MAX_RECORDED_SESSION_REQUESTS, cancelPromptCacheWarming, runWithPromptCacheWarming, streamKeepingCacheWarm,
+import { MAX_RECORDED_SESSION_REQUESTS, cancelPromptCacheWarming, clearLastSessionModelRequest,
+  peekLastSessionModelRequest, runWithPromptCacheWarming, streamKeepingCacheWarm,
   takeLastSessionModelRequest } from './prompt-cache-warmer.js';
 
 const MINUTE = 60_000;
@@ -220,6 +221,15 @@ describe('last request of a Session, kept for the next-step suggestion', () => {
     await runWithGap(provider, 0, { session: { id: 'session-1' } } as Partial<KodaXOptions>);
     expect(takeLastSessionModelRequest('session-1')?.system).toBe('system');
     expect(takeLastSessionModelRequest('session-1')).toBeUndefined();
+  });
+
+  it('allows non-destructive peek and explicit clear without deleting on read', async () => {
+    const { provider } = fakeProvider();
+    await runWithGap(provider, 0, { session: { id: 'session-peek' } } as Partial<KodaXOptions>);
+    expect(peekLastSessionModelRequest('session-peek')?.system).toBe('system');
+    expect(peekLastSessionModelRequest('session-peek')?.system).toBe('system');
+    clearLastSessionModelRequest('session-peek');
+    expect(peekLastSessionModelRequest('session-peek')).toBeUndefined();
   });
 
   it('keeps only the most recent Sessions when nobody takes their requests', async () => {

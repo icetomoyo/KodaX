@@ -1,12 +1,3 @@
-Routing decision summary for this task:
-- These labels are a heuristic guess from the request wording and the worktree state. When one disagrees with what the user asked, follow the request.
-- Primary task: review
-- Assurance intent: default
-- Work intent: new
-- Risk: medium
-- Complexity: simple
-- Independent QA needed: no
-
 ## Application rule: house-style
 The application running KodaX set this rule. Follow it like a project rule.
 Answer in British English.

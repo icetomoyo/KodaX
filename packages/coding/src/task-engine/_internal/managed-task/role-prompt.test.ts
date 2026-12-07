@@ -198,6 +198,24 @@ describe('createRolePrompt — runtime identity in workspace section', () => {
     expect(dynamic).toContain(`Session Scratch Directory: ${scratchDir}`);
     expect(stable).toContain('use the Session Scratch Directory named in Managed Run Context');
     expect(rendered).toContain('Do not write directly in the shared `.agent/tmp/` root.');
+
+    // Sessions without shell or file-write tools omit random Session Scratch Directory,
+    // and omitKodaxGuidance omits heuristic Routing decision summary.
+    const chatDynamic = createRolePrompt(
+      'worker',
+      userQuestion,
+      decision,
+      undefined,
+      undefined,
+      'kodax/role/worker',
+      undefined,
+      { ...ctx, availableToolNames: ['read', 'tool_search', 'tool_call'], omitKodaxGuidance: true },
+      undefined,
+      false,
+      'context',
+    );
+    expect(chatDynamic).not.toContain('Session Scratch Directory:');
+    expect(chatDynamic).not.toContain('Routing decision summary');
   });
 
   // FEATURE_193 v0.7.43: emits identity facts for non-Scout roles (Generator) it deleted (V1 generator role retired)

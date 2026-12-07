@@ -32,6 +32,7 @@ import { createReasoningProfileFromPreset } from '../reasoning.js';
 import { optionalOutputTokenLimit } from './output-token-limit.js';
 import { validateToolCapabilities } from './tool-constraints.js';
 import { validateCacheCapabilities } from './cache-policy.js';
+import { resolveEffectiveCustomProviderConfig } from './builtin-base-provider.js';
 
 const VALID_CUSTOM_PROVIDER_USER_AGENT_MODES = new Set(['compat', 'sdk']);
 const VALID_OPENAI_MAX_OUTPUT_TOKEN_FIELDS = new Set<KodaXOpenAICompatMaxOutputTokensField>([
@@ -368,6 +369,11 @@ export function validateCustomProviderConfig(
       `Custom provider requires name, baseUrl, and model. Got: ${JSON.stringify({ name: custom.name, baseUrl: custom.baseUrl, model: custom.model })}`,
     );
   }
+  if (custom.baseProvider !== undefined && (typeof custom.baseProvider !== 'string' || custom.baseProvider.trim().length === 0)) {
+    throw new Error(
+      `Custom provider "${custom.name}": baseProvider, when provided, must be a non-empty string.`,
+    );
+  }
   if (custom.apiKeyEnv !== undefined && (typeof custom.apiKeyEnv !== 'string' || custom.apiKeyEnv.trim().length === 0)) {
     throw new Error(
       `Custom provider "${custom.name}": apiKeyEnv, when provided, must be a non-empty string.`,
@@ -507,6 +513,7 @@ function buildProviderConfig(custom: KodaXCustomProviderConfig): KodaXProviderCo
     (reasoningCapability !== 'none' && reasoningCapability !== 'prompt-only');
 
   return {
+    ...(custom.baseProvider !== undefined ? { baseProvider: custom.baseProvider } : {}),
     apiKeyEnv: custom.apiKeyEnv,
     cacheCapabilities: custom.cacheCapabilities ? structuredClone(custom.cacheCapabilities) : undefined,
     toolCapabilities: custom.toolCapabilities ? structuredClone(custom.toolCapabilities) : undefined,
@@ -547,8 +554,8 @@ function buildProviderConfig(custom: KodaXCustomProviderConfig): KodaXProviderCo
 export function createCustomProvider(custom: KodaXCustomProviderConfig): KodaXBaseProvider {
   validateCustomProviderConfig(custom);
 
-
-  const config = buildProviderConfig(custom);
+  const effective = resolveEffectiveCustomProviderConfig(custom);
+  const config = buildProviderConfig(effective);
 
   if (custom.protocol === 'mistral' || custom.protocol === 'pi-messages') return new KodaXLazyNativeProvider(custom.name, config, custom.protocol);
   if (custom.cloud?.service === 'azure') return custom.api === 'chat-completions' ? new KodaXAzureCompletionsProvider(custom.name, config) : new KodaXAzureResponsesProvider(custom.name, config);

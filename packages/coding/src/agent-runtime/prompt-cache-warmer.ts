@@ -38,7 +38,9 @@ import {
 import type { KodaXOptions } from '../types.js';
 
 type WarmableProvider = Pick<KodaXBaseProvider, 'name' | 'stream' | 'getModel' | 'getCacheCapabilities'
-  | 'getReasoningCapability' | 'getReasoningProfile'>;
+  | 'getReasoningCapability' | 'getReasoningProfile'> & {
+  readonly getBaseProvider?: () => string | undefined;
+};
 
 type RunContext = <R>(fn: () => R) => R;
 
@@ -203,7 +205,7 @@ function rememberable(request: ModelRequest, promptTokens: number | undefined) {
   if (!lifetime || !replaysWithOutputCap(request.provider, model, request.reasoning)) return undefined;
   const lifetimeMs = promptCacheLifetimeMs(lifetime);
   const delayMs = cacheRefreshDelayMs(lifetimeMs);
-  const rate = getCostRate(request.provider.name, model);
+  const rate = getCostRate(request.provider.name, model, undefined, request.provider.getBaseProvider?.());
   const prices = rate && promptTokens !== undefined ? cacheRefreshPrices(rate, promptTokens, lifetime) : undefined;
   if (delayMs === undefined || !prices) return undefined;
   return { lifetimeMs, delayMs, prices };
@@ -228,6 +230,16 @@ function recordSessionRequest(sessionId: string, request: RecordedSessionModelRe
     if (lastSessionRequests.size <= MAX_RECORDED_SESSION_REQUESTS) break;
     lastSessionRequests.delete(oldest);
   }
+}
+
+/** Read the last completed root model request of a Session without clearing it. */
+export function peekLastSessionModelRequest(sessionId: string): RecordedSessionModelRequest | undefined {
+  return lastSessionRequests.get(sessionId);
+}
+
+/** Forget the recorded last model request for a Session (e.g., after history compaction rewrites it). */
+export function clearLastSessionModelRequest(sessionId: string): void {
+  lastSessionRequests.delete(sessionId);
 }
 
 /** Hand over the last completed root model request of a Session and forget it. */

@@ -356,6 +356,12 @@ export const SESSION_METHODS = {
        */
       temporary: z.boolean().optional(),
       /**
+       * Optional stable logical key hashed by the Host to derive provider
+       * `promptCacheKey` / `metadata.user_id` across stateless or `temporary`
+       * Sessions (e.g. group chats or recurring jobs).
+       */
+      cacheAffinityKey: z.string().min(1).max(256).optional(),
+      /**
        * MCP servers of this Session alone, by name, configured as for
        * `mcp.server.upsert`. Their tools join the Host's for its Runs, and
        * other Sessions do not see them. Owner only: a stdio server is a
