@@ -4,8 +4,14 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GuardrailContext, ToolGuardrail } from '@kodax-ai/agent';
 import type { KodaXToolUseBlock } from '@kodax-ai/llm';
-import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders,
-  type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult } from '@kodax-ai/llm';
+import {
+  KodaXBaseProvider,
+  registerModelProvider,
+  clearRuntimeModelProviders,
+  type KodaXMessage,
+  type KodaXProviderConfig,
+  type KodaXStreamResult,
+} from '@kodax-ai/llm';
 import { executeChildAgents } from '../child-executor.js';
 import { executeTool } from '../tools/index.js';
 import { applyPostToolProcessing, runToolDispatch } from './tool-dispatch.js';
@@ -33,7 +39,10 @@ describe('multimodal tool delivery', () => {
       readonly name = 'image-test-provider';
       readonly supportsThinking = false;
       protected readonly config: KodaXProviderConfig = {
-        apiKeyEnv: 'KODAX_IMAGE_TEST_KEY', model: 'image-test-model', supportsThinking: false,
+        apiKeyEnv: 'KODAX_IMAGE_TEST_KEY',
+        model: 'image-test-model',
+        models: [{ id: 'image-test-model', multimodalSupport: 'image-input' }],
+        supportsThinking: false,
       };
       async stream(messages: KodaXMessage[]): Promise<KodaXStreamResult> {
         const results = messages.flatMap((message) => typeof message.content === 'string' ? [] : message.content)

@@ -238,4 +238,40 @@ describe('getModelInputCapabilities: custom providers', () => {
     expect(getModelInputCapabilities({ provider: 'not-a-provider', model: 'x' }).image.status)
       .toBe('unsupported');
   });
+
+  it('honors per-model multimodalSupport overrides on mixed custom providers', () => {
+    registerCustomProviders([{
+      name: 'mixed-deepseek',
+      protocol: 'openai',
+      baseUrl: 'http://localhost:8000/v1',
+      apiKeyEnv: 'MIXED_DEEPSEEK_KEY',
+      model: 'deepseek-v4-pro',
+      imageInput: false,
+      models: [
+        { id: 'deepseek-v4-pro', multimodalSupport: 'none' },
+        { id: 'deepseek-flash', multimodalSupport: 'image-input' },
+        { id: 'deepseek-omni', multimodalSupport: 'full' },
+      ],
+    }, {
+      name: 'mixed-vision-default',
+      protocol: 'anthropic',
+      baseUrl: 'http://localhost:8001/anthropic',
+      apiKeyEnv: 'MIXED_VISION_KEY',
+      model: 'vision-main',
+      imageInput: true,
+      models: [
+        { id: 'vision-main', multimodalSupport: 'image-input' },
+        { id: 'text-only-sub', multimodalSupport: 'none' },
+      ],
+    }]);
+
+    expect(getModelInputCapabilities({ provider: 'mixed-deepseek', model: 'deepseek-v4-pro' }).image.status).toBe('unsupported');
+    expect(getModelInputCapabilities({ provider: 'mixed-deepseek', model: 'deepseek-flash' }).image.status).toBe('supported');
+    expect(getModelInputCapabilities({ provider: 'mixed-deepseek', model: 'deepseek-omni' }).image.status).toBe('supported');
+    expect(getModelInputCapabilities({ provider: 'mixed-deepseek', model: 'unlisted-model' }).image.status).toBe('unsupported');
+
+    expect(getModelInputCapabilities({ provider: 'mixed-vision-default', model: 'vision-main' }).image.status).toBe('supported');
+    expect(getModelInputCapabilities({ provider: 'mixed-vision-default', model: 'text-only-sub' }).image.status).toBe('unsupported');
+    expect(getModelInputCapabilities({ provider: 'mixed-vision-default', model: 'unlisted-model' }).image.status).toBe('supported');
+  });
 });

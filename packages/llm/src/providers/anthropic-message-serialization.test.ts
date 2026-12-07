@@ -4,6 +4,8 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import type Anthropic from '@anthropic-ai/sdk';
 import { KodaXAnthropicCompatProvider } from './anthropic.js';
+import { IMAGE_INPUT_NATIVE_PROVIDER_CAPABILITY_PROFILE } from './capability-profile.js';
+import { createCustomProvider } from './custom-provider.js';
 import { runWithScopedConfig } from '../run-scoped-config.js';
 import type {
   KodaXMessage,
@@ -64,6 +66,7 @@ class TestAnthropicProvider extends KodaXAnthropicCompatProvider {
     model: 'test-model',
     supportsThinking: false,
     promptCacheAffinity: true,
+    capabilityProfile: IMAGE_INPUT_NATIVE_PROVIDER_CAPABILITY_PROFILE,
   };
 
   constructor(client: unknown) {
@@ -104,6 +107,7 @@ class TestArkCodingProvider extends TestAnthropicProvider {
       apiKeyEnv: 'TEST_API_KEY',
       model,
       supportsThinking: false,
+      capabilityProfile: IMAGE_INPUT_NATIVE_PROVIDER_CAPABILITY_PROFILE,
     };
   }
 }
@@ -360,6 +364,43 @@ describe('anthropic message serialization', () => {
       type: 'image',
       source: { type: 'base64', media_type: 'image/png', data: expectedBase64 },
     });
+  });
+
+  it('omits base64 images on custom Anthropic-compat text-only models and honors per-model multimodalSupport', async () => {
+    const cwd = await createTempDir('kodax-anthropic-custom-multimodal-');
+    const imagePath = path.join(cwd, 'pic.png');
+    await writeFile(imagePath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAKAAAAAuCAYAAACvdRKFAAAAhUlEQVR4Ae3BQQGAMADEsO6kIG5q8QQy+mlynvt+JJKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiH7i7gKvb5ZrbwAAAABJRU5ErkJggg==', 'base64'));
+    vi.stubEnv('TEST_CUSTOM_ANTHROPIC_KEY', 'test-key');
+
+    const create = vi.fn().mockImplementation(async () => createCompletedAnthropicStream());
+    const provider = createCustomProvider({
+      name: 'custom-anthropic-mixed',
+      protocol: 'anthropic',
+      baseUrl: 'https://example.invalid/anthropic',
+      apiKeyEnv: 'TEST_CUSTOM_ANTHROPIC_KEY',
+      model: 'text-default',
+      imageInput: false,
+      models: [
+        { id: 'vision-child', multimodalSupport: 'image-input' },
+      ],
+    });
+    Reflect.set(provider, 'client', { messages: { create } });
+
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: [{ type: 'image', path: imagePath, mediaType: 'image/png' }] },
+    ];
+
+    // Default model has no model descriptor and provider imageInput is false -> must downgrade to placeholder.
+    await provider.stream(messages, TOOLS, 'sys');
+    const textOnlyPayload = JSON.stringify(create.mock.calls[0]?.[0]?.messages);
+    expect(textOnlyPayload).not.toContain('"type":"image"');
+    expect(textOnlyPayload).toContain('does not support');
+
+    // Switching modelOverride to vision-child with multimodalSupport: 'image-input' -> sends base64 image.
+    await provider.stream(messages, TOOLS, 'sys', undefined, { modelOverride: 'vision-child' });
+    const visionPayload = JSON.stringify(create.mock.calls[1]?.[0]?.messages);
+    expect(visionPayload).toContain('"type":"image"');
+    vi.unstubAllEnvs();
   });
 
   it('replaces missing historical images in user and tool-result content', async () => {

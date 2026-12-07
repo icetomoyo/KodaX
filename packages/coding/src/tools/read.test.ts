@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { registerCustomProviders } from '@kodax-ai/llm';
 import { applyToolResultBatchGuardrail, applyToolResultGuardrail } from './tool-result-policy.js';
 import { DEFAULT_TOOL_OUTPUT_MAX_BYTES, TOOL_OUTPUT_DIR_ENV } from './truncate.js';
 import { toolRead } from './read.js';
@@ -497,6 +498,68 @@ describe('toolRead', () => {
       expect(typeof result).toBe('string');
       expect(result).toContain('Image too large to inline');
       expect(result).toContain('Resize before reading');
+    });
+
+    it('rejects local image reads without admitting when the active model does not support image input', async () => {
+      const filePath = path.join(tempDir, 'pic-text-only.png');
+      await fs.writeFile(filePath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAKAAAAAuCAYAAACvdRKFAAAAhUlEQVR4Ae3BQQGAMADEsO6kIG5q8QQy+mlynvt+JJKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiEYiGoloJKKRiH7i7gKvb5ZrbwAAAABJRU5ErkJggg==', 'base64'));
+      const admitVisualImage = vi.fn();
+
+      registerCustomProviders([{
+        name: 'read-mixed-custom',
+        protocol: 'openai',
+        baseUrl: 'https://api.example.com/v1',
+        model: 'deepseek-v4-pro',
+        imageInput: false,
+        models: [
+          { id: 'deepseek-v4-pro', multimodalSupport: 'none' },
+          { id: 'deepseek-flash', multimodalSupport: 'image-input' },
+        ],
+      }]);
+      try {
+        const deniedBuiltIn = await toolRead({ path: filePath }, {
+          backups: new Map(),
+          executionCwd: tempDir,
+          visualModelSelection: () => ({ provider: 'deepseek', model: 'deepseek-v4-pro' }),
+          admitVisualImage,
+        });
+        expect(typeof deniedBuiltIn).toBe('string');
+        expect(deniedBuiltIn).toContain('[Tool Error]');
+        expect(deniedBuiltIn).toContain('does not support image input');
+        expect(deniedBuiltIn).not.toContain('delivered as inline vision');
+        expect(admitVisualImage).not.toHaveBeenCalled();
+
+        const allowedBuiltIn = await toolRead({ path: filePath }, {
+          backups: new Map(),
+          executionCwd: tempDir,
+          visualModelSelection: () => ({ provider: 'deepseek', model: 'deepseek-flash' }),
+          admitVisualImage,
+        });
+        expect(Array.isArray(allowedBuiltIn)).toBe(true);
+        expect(admitVisualImage).toHaveBeenCalledTimes(1);
+
+        const deniedCustom = await toolRead({ path: filePath }, {
+          backups: new Map(),
+          executionCwd: tempDir,
+          visualModelSelection: () => ({ provider: 'read-mixed-custom', model: 'deepseek-v4-pro' }),
+          admitVisualImage,
+        });
+        expect(typeof deniedCustom).toBe('string');
+        expect(deniedCustom).toContain('[Tool Error]');
+        expect(deniedCustom).toContain('does not support image input');
+        expect(admitVisualImage).toHaveBeenCalledTimes(1);
+
+        const allowedCustom = await toolRead({ path: filePath }, {
+          backups: new Map(),
+          executionCwd: tempDir,
+          visualModelSelection: () => ({ provider: 'read-mixed-custom', model: 'deepseek-flash' }),
+          admitVisualImage,
+        });
+        expect(Array.isArray(allowedCustom)).toBe(true);
+        expect(admitVisualImage).toHaveBeenCalledTimes(2);
+      } finally {
+        registerCustomProviders([]);
+      }
     });
   });
 
