@@ -15,7 +15,7 @@ describe('FEATURE_297 execpolicy CLI', () => {
       writeOutput: (text) => { output = text; },
     });
     await program.parseAsync([
-      'node', 'kodax', 'execpolicy', 'check', '--mode', 'full-access', '--', 'rm -f generated.txt',
+      'node', 'kodax', 'execpolicy', 'check', '--permission-mode', 'full-access', '--', 'rm -f generated.txt',
     ]);
     expect(JSON.parse(output)).toMatchObject({
       permissionMode: 'full-access', decision: 'unmatched', criticalFallback: false,
@@ -23,6 +23,19 @@ describe('FEATURE_297 execpolicy CLI', () => {
     });
   });
 
+  it('takes the permission profile under a root command whose --mode means output mode', async () => {
+    const configHome = await mkdtemp(join(tmpdir(), 'kodax-execpolicy-root-'));
+    let output = '';
+    const program = new Command().name('kodax').option('--mode <mode>', 'Output mode').exitOverride();
+    configureKodaXExecPolicyCommand(program, {
+      configHome, findProjectRoot: async () => null,
+      writeOutput: (text) => { output = text; },
+    });
+    await program.parseAsync([
+      'node', 'kodax', 'execpolicy', 'check', '--permission-mode', 'full-access', '--', 'git status',
+    ]);
+    expect(JSON.parse(output)).toMatchObject({ permissionMode: 'full-access' });
+  });
   it.each([
     ['bash -c "git push"'],
     ['bash', '-c', 'git push'],
@@ -37,7 +50,7 @@ describe('FEATURE_297 execpolicy CLI', () => {
       configHome, findProjectRoot: async () => null,
       writeOutput: (text) => { output = text; },
     });
-    await program.parseAsync(['node', 'kodax', 'execpolicy', 'check', '--mode', 'full-access', '--', ...command]);
+    await program.parseAsync(['node', 'kodax', 'execpolicy', 'check', '--permission-mode', 'full-access', '--', ...command]);
     expect(JSON.parse(output)).toMatchObject({
       permissionMode: 'full-access', decision: 'forbidden',
       matchedRules: [expect.objectContaining({ source: 'user' })],
