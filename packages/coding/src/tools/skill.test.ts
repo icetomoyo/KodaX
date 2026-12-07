@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { resetSkillRegistry, SkillRegistry } from '@kodax-ai/agent';
 import { toolSkill } from './skill.js';
+
+const DIR_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 
 // The skill tool reads the global singleton via `getSkillRegistry()`. To
 // give the tool a deterministic registry under test we reach into the
@@ -418,5 +420,108 @@ describe('toolSkill (claudecode-parity skill invocation)', () => {
       expect(result).toContain('Only names in the Skill catalog exist');
       expect(result).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/u);
     }
+  });
+
+  it('omits escaping support symlinks/junctions when expanding a skill and blocks post-cache escapes', async () => {
+    const skillDir = await writeSkillMd(
+      tempDir,
+      'project',
+      'kodax-test-boundary',
+      'Skill with boundary test resources',
+      'Follow safe references.',
+    );
+    const siblingSecretDir = path.join(tempDir, 'project', 'kodax-test-boundary-secret');
+    await mkdir(path.join(skillDir, 'references', 'sub'), { recursive: true });
+    await mkdir(siblingSecretDir, { recursive: true });
+    await writeFile(path.join(skillDir, 'references', 'safe.md'), '# Safe', 'utf8');
+    await writeFile(path.join(skillDir, 'references', 'sub', 'swap.md'), '# Original', 'utf8');
+    await writeFile(path.join(siblingSecretDir, 'leak.md'), 'SECRET', 'utf8');
+    await writeFile(path.join(siblingSecretDir, 'swap.md'), 'SWAPPED_SECRET', 'utf8');
+    await symlink(siblingSecretDir, path.join(skillDir, 'references', 'escape'), DIR_LINK_TYPE);
+
+    const registry = new SkillRegistry(tempDir, {
+      projectPaths: [path.join(tempDir, 'project')],
+      userPaths: [],
+      pluginPaths: [],
+      builtinPath: path.join(tempDir, 'none'),
+    });
+    await registry.discover();
+
+    const first = await toolSkill({ skill: 'kodax-test-boundary' }, {
+      backups: new Map(),
+      executionCwd: tempDir,
+      skillRegistry: registry,
+    });
+    expect(first).toContain('references/safe.md:');
+    expect(first).toContain('references/sub/swap.md:');
+    expect(first).not.toContain('escape/leak.md');
+    expect(first).not.toContain('kodax-test-boundary-secret');
+
+    // Swap a cached support subdirectory into an escaping junction after loadFull cached it
+    await rm(path.join(skillDir, 'references', 'sub'), { recursive: true, force: true });
+    await symlink(siblingSecretDir, path.join(skillDir, 'references', 'sub'), DIR_LINK_TYPE);
+
+    const afterSupportSwap = await toolSkill({ skill: 'kodax-test-boundary' }, {
+      backups: new Map(),
+      executionCwd: tempDir,
+      skillRegistry: registry,
+    });
+    expect(afterSupportSwap).toContain('references/safe.md:');
+    expect(afterSupportSwap).not.toContain('references/sub/swap.md');
+
+    // Swap cached SKILL.md into an escaping junction after loadFull cached it
+    await rm(path.join(skillDir, 'SKILL.md'), { force: true });
+    await symlink(siblingSecretDir, path.join(skillDir, 'SKILL.md'), DIR_LINK_TYPE);
+
+    const afterSkillMdSwap = await toolSkill({ skill: 'kodax-test-boundary' }, {
+      backups: new Map(),
+      executionCwd: tempDir,
+      skillRegistry: registry,
+    });
+    expect(afterSkillMdSwap).toContain('[Tool Error]');
+    expect(afterSkillMdSwap).toContain('escapes skill root');
+    expect(afterSkillMdSwap).not.toContain('Follow safe references.');
+  });
+
+  it('invokes a legitimately symlinked skill directory while still skipping escaping resources inside it', async () => {
+    const externalSkillDir = path.join(tempDir, 'opt', 'linked-skill');
+    const externalSiblingSecret = path.join(tempDir, 'opt', 'linked-skill-secret');
+    const projectSkillsDir = path.join(tempDir, 'project');
+
+    await mkdir(path.join(externalSkillDir, 'references'), { recursive: true });
+    await mkdir(externalSiblingSecret, { recursive: true });
+    await mkdir(projectSkillsDir, { recursive: true });
+
+    await writeFile(
+      path.join(externalSkillDir, 'SKILL.md'),
+      '---\nname: linked-skill\ndescription: Symlinked skill folder\n---\n\nLinked skill body.\n',
+      'utf8',
+    );
+    await writeFile(path.join(externalSkillDir, 'references', 'ok.md'), '# OK', 'utf8');
+    await writeFile(path.join(externalSiblingSecret, 'secret.md'), 'NOPE', 'utf8');
+    await symlink(
+      externalSiblingSecret,
+      path.join(externalSkillDir, 'references', 'escape'),
+      DIR_LINK_TYPE,
+    );
+    await symlink(externalSkillDir, path.join(projectSkillsDir, 'linked-skill'), DIR_LINK_TYPE);
+
+    const registry = new SkillRegistry(tempDir, {
+      projectPaths: [projectSkillsDir],
+      userPaths: [],
+      pluginPaths: [],
+      builtinPath: path.join(tempDir, 'none'),
+    });
+    await registry.discover();
+
+    const result = await toolSkill({ skill: 'linked-skill' }, {
+      backups: new Map(),
+      executionCwd: tempDir,
+      skillRegistry: registry,
+    });
+    expect(result).not.toContain('[Tool Error]');
+    expect(result).toContain('Linked skill body.');
+    expect(result).toContain('references/ok.md:');
+    expect(result).not.toContain('escape/secret.md');
   });
 });
