@@ -1,8 +1,18 @@
 import React from "react";
-import { describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import { describe, expect, it, vi } from "vitest";
 import { render } from "ink-testing-library";
+import {
+  Box,
+  Text,
+  PointerRegionProvider,
+  createPointerRegionRegistry,
+  render as renderTui,
+} from "../../tui/index.js";
+import { FullscreenLayout } from "../../tui/components/FullscreenLayout.js";
 import { TaskPanel, TaskPanelOverlay, windowTaskPanelLines } from "./TaskPanel.js";
 import { ShellOutputOverlay } from "./ShellOutputOverlay.js";
+import { TopBar } from "./ShellChrome.js";
 import { buildTaskPanelModel } from "./task-panel-model.js";
 import { KeypressProvider } from "../contexts/KeypressContext.js";
 
@@ -36,6 +46,83 @@ describe("TaskPanel and ShellOutputOverlay", () => {
     expect(frame).toContain("Background 2");
     expect(frame).toContain("npm run dev");
     expect(frame).toContain("exit 1");
+  });
+
+  it("maps clicks on '+ New' and 'Sessions ›' to their callbacks in the right panel", async () => {
+    const registry = createPointerRegionRegistry();
+    const onOpenSessions = vi.fn();
+    const onNewSession = vi.fn();
+    const chunks: string[] = [];
+    const stdout = Object.assign(new EventEmitter(), {
+      isTTY: true,
+      columns: 140,
+      rows: 24,
+      write: (chunk: string) => {
+        chunks.push(String(chunk));
+        return true;
+      },
+    }) as unknown as NodeJS.WriteStream;
+    const stdin = Object.assign(new EventEmitter(), {
+      isTTY: true,
+      isRaw: false,
+      setRawMode: () => undefined,
+      resume: () => undefined,
+      pause: () => undefined,
+      ref: () => undefined,
+      unref: () => undefined,
+      hasRef: () => false,
+    }) as unknown as NodeJS.ReadStream;
+
+    const instance = renderTui(
+      <PointerRegionProvider value={registry}>
+        <Box flexDirection="column" width={140} flexGrow={1}>
+          <FullscreenLayout
+            width={140}
+            top={<TopBar title="你好" cwd="~/demo" usage={{ current: "70k", window: "1.0M", worker: false }} />}
+            topRows={1}
+            right={
+              <TaskPanel
+                model={sampleModel}
+                sessionTitle="你好"
+                focused={false}
+                selectedIndex={0}
+                width={36}
+                height={23}
+                otherPendingSessions={2}
+                onOpenSessions={onOpenSessions}
+                onNewSession={onNewSession}
+              />
+            }
+            rightWidth={36}
+            scrollable={<Text>transcript</Text>}
+            bottom={<Text>footer</Text>}
+            viewportHeight={22}
+          />
+        </Box>
+      </PointerRegionProvider>,
+      { stdout, stdin, debug: true },
+    );
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const plain = chunks.join("").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+      const headerLine = plain.split("\n")[1] ?? "";
+      const newCol = headerLine.indexOf("+ New") + 1;
+      const sessionsCol = headerLine.indexOf("Sessions") + 1;
+      expect(newCol).toBeGreaterThan(104);
+      expect(sessionsCol).toBeGreaterThan(104);
+
+      for (let col = newCol; col < newCol + "+ New".length; col += 1) {
+        registry.targetAt(2, col)?.();
+      }
+      expect(onNewSession).toHaveBeenCalledTimes("+ New".length);
+      expect(onOpenSessions).not.toHaveBeenCalled();
+
+      registry.targetAt(2, sessionsCol)?.();
+      expect(onOpenSessions).toHaveBeenCalledTimes(1);
+    } finally {
+      instance.unmount();
+    }
   });
 
   it("scrolls a list taller than the panel so the selected row stays in view", () => {

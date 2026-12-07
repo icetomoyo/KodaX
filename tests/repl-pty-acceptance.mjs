@@ -1391,10 +1391,26 @@ async function checkPointerRegions(state) {
   await waitFor('shell output closed', () => !state.terminal.screen().includes('◆ Shell Output'), 5000);
   await state.terminal.type('\x1b');
   await waitFor('input ready after the shell output', () => isInkPromptReady(state.terminal.screen()));
+  const isSessionListShowing = () => /◆ Sessions · (this project|all projects)/.test(state.terminal.screen());
   await panelClick(panelRow());
-  await waitFor('session list opened by the click', () => /◆ Sessions · (this project|all projects)/.test(state.terminal.screen()), 5000);
-  await state.terminal.type('q');
-  await waitFor('input ready after the session list', () => isInkPromptReady(state.terminal.screen()));
+  await waitFor('session list opened by the click', isSessionListShowing, 5000);
+  // Clicking "+ New" while the session list is open closes the list and reveals the /new confirmation.
+  const newRow = panelRow();
+  const newLine = state.terminal.screen().split('\n')[newRow - 1] ?? '';
+  const newCol = newLine.slice(104).indexOf('+ New');
+  assert.ok(newCol >= 0, '"+ New" must appear on the panel header row');
+  const clickNewColumn = 104 + newCol + 2;
+  await state.terminal.type(`\x1b[<0;${clickNewColumn};${newRow}M`);
+  await state.terminal.type(`\x1b[<0;${clickNewColumn};${newRow}m`);
+  await waitFor('+ New click closes session list and opens confirmation', () =>
+    state.terminal.screen().includes('Start a new session?') && !isSessionListShowing(), 5000);
+  // Clicking "Sessions" while a confirmation card is active must not cover the card.
+  await panelClick(panelRow());
+  await delay(300);
+  assert.ok(state.terminal.screen().includes('Start a new session?') && !isSessionListShowing(),
+    'Sessions click must not cover an active confirmation card');
+  await state.terminal.type('\x1b');
+  await waitFor('input ready after cancelling + New confirmation', () => isInkPromptReady(state.terminal.screen()));
   // The shell's end notice rides on the next turn; spend it here so the
   // next check's prompt stays the last user message the model sees.
   await state.terminal.submit('PANEL_SETTLE');

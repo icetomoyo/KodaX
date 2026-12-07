@@ -6943,19 +6943,27 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         return true;
       }
       if (key.sequence === "n" && !key.ctrl && !key.meta) {
-        setFocusRegion("composer");
-        triggerSlashActionRef.current("/new");
+        startNewSession();
         return true;
       }
       return false;
     },
   } : undefined);
 
+  const closeSessionList = () => {
+    setSessionListOpen(false);
+    setSessionListReplyMode(false);
+    setSessionListReplyField(EMPTY_LINE_FIELD);
+    setSessionListFeedback(undefined);
+  };
   // Actions a key and a click share (FEATURE_333 V10).
   const toggleSessionList = () => {
+    if (hasInteractionSurface) return;
     setFocusRegion("composer");
     if (options.clientPlane?.observeHost) {
-      setSessionListOpen((prev) => !prev);
+      const openingOverSide = isSideChatOpen;
+      if (openingOverSide) closeSide();
+      setSessionListOpen((prev) => (openingOverSide ? true : !prev));
       setSessionListReplyMode(false);
       setSessionListReplyField(EMPTY_LINE_FIELD);
       setSessionListFeedback(undefined);
@@ -6964,18 +6972,22 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     }
   };
   const startNewSession = () => {
+    if (hasInteractionSurface) return;
+    closeSessionList();
+    if (isSideChatOpen) closeSide();
     setFocusRegion("composer");
     triggerSlashActionRef.current("/new");
   };
   const openSessionListRow = (index: number) => {
+    if (hasInteractionSurface) return;
     const selected = sessionListModel.rows[index];
-    setSessionListOpen(false);
-    setSessionListFeedback(undefined);
+    closeSessionList();
     if (selected && !selected.isCurrent) {
       triggerSlashActionRef.current(`/resume ${selected.session.id}`);
     }
   };
   const activateTaskPanelRow = (rowIndex: number) => {
+    if (hasInteractionSurface) return;
     const rows = taskPanelModel.rows;
     setPanelSelection((prev) => moveTaskPanelSelection(rows, prev, rowIndex - resolveTaskPanelSelection(rows, prev)));
     if (showTaskPanel && !isTaskOverlayOpen) setFocusRegion("panel");
@@ -7105,8 +7117,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         return true;
       }
       if (key.sequence === "n" && !key.ctrl && !key.meta) {
-        setSessionListOpen(false);
-        triggerSlashActionRef.current("/new");
+        startNewSession();
         return true;
       }
       if (key.name === "return" || key.name === "enter") {
