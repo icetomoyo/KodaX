@@ -68,7 +68,12 @@ describe('FEATURE_270 experiment contract', () => {
       rate: { inputPer1M: 0.05, outputPer1M: 0.1 },
       source: 'zhipu-coding/glm-5.2',
     });
-    expect(feature270Pricing('mmx/m3').source).toBe('minimax-coding/MiniMax-M3');
+    // MiniMax-M3 left the minimax-coding cost table after the frozen runs. The
+    // route keeps its label and the nominal rate its revisions were priced at.
+    expect(feature270Pricing('mmx/m3')).toEqual({
+      rate: { inputPer1M: 0.01, outputPer1M: 0.03 },
+      source: 'minimax-coding/MiniMax-M3',
+    });
   });
 
   it('requires both an explicit caller flag and the paid-generation environment gate', () => {

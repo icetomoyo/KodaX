@@ -13,6 +13,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server, type Socket } from 'node:net';
 
+import type { NativeArtifactErrorCode } from './windows-native-artifacts.js';
+
 /** Stable failure codes for sandbox setup; embedders branch on these. */
 export type SandboxSetupErrorCode =
   | 'setup_lock_busy'
@@ -22,6 +24,7 @@ export type SandboxSetupErrorCode =
   | 'elevation_cancelled'
   | 'elevated_step_failed'
   | 'native_artifact_unavailable'
+  | NativeArtifactErrorCode
   | 'launch_probe_failed'
   | 'setup_failed';
 

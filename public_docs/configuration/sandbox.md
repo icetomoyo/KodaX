@@ -259,8 +259,10 @@ unrelated active holders.
 This authority split and its private-Temp/recovery contract are advertised as
 `sandboxRuntime:11`; auto-started clients
 replace an idle older daemon and fail closed instead of joining a busy one.
-Each loaded embedded Windows native manifest first resolves the exact verified
-protected-cache executable for its content hash. Only a missing exact generation
+Each loaded embedded Windows native manifest resolves the executable for its
+content hash. A Host-side use runs the hash-verified shipped image in place
+from the install folder; a sandbox identity runs the exact verified
+protected-cache executable. Only a missing exact generation
 consults mutable package or npm-link source and publishes atomically. This keeps
 overlapping old/new processes on their own native evidence schemas without a
 shell lock, queue, or command retry.
@@ -277,11 +279,15 @@ through durable target `Started`, so setup and command start cannot cross.
 Doctor and native shell admission remain
 fail-closed if that state is missing or mismatched; trusted text tools remain
 available throughout. The embedded release manifest pins each native sidecar
-protocol/SHA-256 plus the ASRT release version/SHA-256. Verified bytes are
-staged in a protected content-addressed LocalAppData store independent of
+protocol/SHA-256 plus the ASRT release version/SHA-256. Host startup writes
+nothing to LocalAppData: the Host runs its own uses, including the text
+binding, from the install folder. Only images a sandbox identity runs are
+staged in a protected content-addressed store under
+`%LOCALAPPDATA%\KodaXNativeArtifactsV3`, independent of
 `KODAX_HOME`; ASRT is checked before materialization and again before broker
-startup. Windows text bytes remain Host/SYSTEM-only; the dedicated sandbox
-group SID receives read/execute, but not write/delete, on the shell artifact;
+startup. The text binding is never staged for the sandbox; the dedicated
+sandbox group SID receives read/execute, but not write/delete, on the staged
+shell artifact;
 local Users receive only read/execute on the pinned ASRT executable.
 The current workspace sandbox grants broad host reads, including Agent Home,
 credential locations, and global Git configuration. During upgrade, versioned

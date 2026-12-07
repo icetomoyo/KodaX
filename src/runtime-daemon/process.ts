@@ -59,7 +59,7 @@ import {
   type RuntimeDaemonEndpoint,
 } from "./transport.js";
 import { spawnWindowsJobContainedProcess, WindowsJobStartupCleanupError } from "./windows-job-supervisor.js";
-import { NATIVE_ARTIFACT_REMOVED_CODE } from '../windows-native-artifacts.js';
+import { nativeArtifactErrorCodeIn, type NativeArtifactErrorCode } from '../windows-native-artifacts.js';
 import { createClientStartupProgressReporter } from '../client-startup-progress.js';
 import type { ClientStartupProgress } from '@kodax-ai/coding/client-contract';
 import { DAEMON_STARTUP_PROGRESS_ENV, readDaemonStartupPhase } from './startup-progress.js';
@@ -339,9 +339,9 @@ export type RuntimeDaemonStartupFailureReason =
   | "home_private"
   | "timeout"
   | "unhealthy"
-  // Security software removed a native image KodaX just wrote. Retrying
-  // rewrites it and gets it removed again, so the user must act first.
-  | typeof NATIVE_ARTIFACT_REMOVED_CODE;
+  // A native component is missing, quarantined or blocked. Retrying meets the
+  // same state again, so the user must act first.
+  | NativeArtifactErrorCode;
 
 export class RuntimeDaemonStartupError extends Error {
   readonly code = 'daemon_startup_failed' as const;
@@ -955,7 +955,7 @@ function runtimeDaemonExitedEarly(
 }
 
 function childFailureReason(text: string): RuntimeDaemonStartupFailureReason {
-  return text.includes(`[${NATIVE_ARTIFACT_REMOVED_CODE}]`) ? NATIVE_ARTIFACT_REMOVED_CODE : 'child_exit';
+  return nativeArtifactErrorCodeIn(text) ?? 'child_exit';
 }
 
 /**

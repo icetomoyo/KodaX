@@ -101,15 +101,20 @@ export const MODEL_ALIASES: Readonly<Record<ModelAlias, ModelAliasTarget>> = Obj
   'ds/flash':     { provider: 'deepseek',       model: 'deepseek-flash',    apiKeyEnv: 'DEEPSEEK_API_KEY' },
 });
 
-/** Nominal rates of models their plan no longer lists; frozen experiments still price them. */
-const RETIRED_MODEL_COST_RATES: Readonly<Partial<Record<ModelAlias, CostRate>>> = Object.freeze({
+/**
+ * Nominal pre-call prices of alias routes that later left the product cost
+ * table (minimax-coding dropped MiniMax-M3 in v0.7.97-rc.10). Frozen
+ * experiments priced these routes while they were listed, so their revisions
+ * keep the route label and the rate they were frozen with.
+ */
+export const RETIRED_ROUTE_COST_RATES: Readonly<Partial<Record<ModelAlias, CostRate>>> = Object.freeze({
   'mmx/m3': { inputPer1M: 0.01, outputPer1M: 0.03 },
 });
 
 /** The catalog rate of an alias's model, or the rate it had when its plan retired it. */
 export function aliasCostRate(alias: ModelAlias): CostRate | undefined {
   const target = MODEL_ALIASES[alias];
-  return getCostRate(target.provider, target.model) ?? RETIRED_MODEL_COST_RATES[alias];
+  return getCostRate(target.provider, target.model) ?? RETIRED_ROUTE_COST_RATES[alias];
 }
 
 export const ALL_MODEL_ALIASES: readonly ModelAlias[] = Object.freeze(

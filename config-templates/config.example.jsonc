@@ -25,9 +25,9 @@
   // New product tasks use AMA with adaptive multi-agent use.
   // Permission profiles are "plan", "accept-edits", sandbox-first
   // "auto", or direct-host "full-access". Full Access has no sandbox and
-  // asks only before commands nobody can undo and before text writes to
-  // extensions and integrations; built-in dangerous-command fallbacks do
-  // not apply.
+  // asks only before deleting an important folder (a drive root, the home
+  // directory, the project root or an ancestor); built-in dangerous-command
+  // fallbacks do not apply.
   // Explicit forbidden rules still block; explicit prompt rules cannot prompt.
   // Exec Policy is separate:
   // ~/.kodax/exec-policy.jsonc (and explicitly trusted project policy).

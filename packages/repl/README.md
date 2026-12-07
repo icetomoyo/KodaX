@@ -31,7 +31,8 @@ interactive surfaces restore persisted workspace/runtime identity before the
 next turn. Shift-Tab cycles Plan -> Edits -> Auto[LLM] -> Full Access while
 Shift+Enter inserts a newline. Auto[LLM] reviews only a proven pre-start host
 boundary after the sandbox cannot execute; Full Access bypasses sandbox and
-reviewer but still applies Exec Policy. Legacy Rules settings normalize to
+reviewer but still applies Exec Policy, and asks only before deleting an
+important folder. Legacy Rules settings normalize to
 Auto[LLM] without reading or migrating legacy rule files.
 
 For strict host observation, `readSessionCapture()` returns active context and

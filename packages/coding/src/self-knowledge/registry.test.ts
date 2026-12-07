@@ -234,17 +234,26 @@ describe('FEATURE_218 manual registry', () => {
     expect(permissions).toContain('A Session grant for `mcp_call` binds the MCP tool id, not');
   });
 
-  it('documents the PowerShell-free Windows sandbox helper and its non-retryable removal error', () => {
+  it('documents the PowerShell-free Windows sandbox helper and its non-retryable failure codes', () => {
     const sandbox = resolveKodaXManual({ topic: 'sandbox' }).content;
     const troubleshooting = resolveKodaXManual({ topic: 'troubleshooting' }).content;
+    const install = resolveKodaXManual({ topic: 'install' }).content;
 
     expect(sandbox).toContain('a cold start launches no');
-    expect(sandbox).toContain("`reason: 'native_artifact_removed_after_provision'` and `retryable: false`");
+    expect(sandbox).toContain('The Host runs them in place');
+    expect(sandbox).toContain('`daemon_startup_failed` with the code as `reason` and `retryable: false`');
+    for (const code of ['missing', 'removed_after_provision', 'provision_access_denied', 'cache_path_unsupported']) {
+      expect(sandbox).toContain('`native_artifact_' + code + '`');
+      expect(troubleshooting).toContain('`native_artifact_' + code + '`:');
+    }
+    expect(troubleshooting).toContain('A profile moved to another disk through a junction is fine.');
+    expect(troubleshooting).toContain('The genuine file is unsigned and shows KodaX as product');
+    expect(troubleshooting).toContain('name and company and "KodaX Windows sandbox helper" as its description.');
+    expect(install).toContain('running KodaX first: a running Host keeps its native helper open in the install');
     // Leftovers of an earlier rewrite: a dangling half sentence and a repeated line.
     expect(sandbox).not.toContain('check readiness once.');
     expect(sandbox.match(/then proves one real target start/g)).toHaveLength(1);
-    expect(troubleshooting).toContain('`native_artifact_removed_after_provision`');
-    expect(troubleshooting).toContain('restore the file or allow that directory, then restart KodaX');
+    expect(troubleshooting).toContain('tell the user what to fix and then restart KodaX');
   });
 
   it('documents the one-prompt sandbox setup, its phases and failure codes', () => {
@@ -256,7 +265,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(sandbox).toContain('`[windows_setup_interrupted]` means a previous setup stopped part-way');
     expect(sandbox).toContain('`activateKodaXSandbox` and `setupKodaXSandbox` block until setup finishes');
     expect(sandbox).toContain('`onProgress` option reports `waiting-for-other-setup`, `awaiting-elevation`');
-    expect(sandbox).toContain('`elevated_step_failed`, `native_artifact_unavailable` or `setup_failed`');
+    expect(sandbox).toContain('`elevated_step_failed`, one of the native helper codes above, `native_artifact_unavailable`');
     expect(sandbox).toContain("`status: 'cancelled'`");
     expect(troubleshooting).toContain("read the result's `code`");
     expect(troubleshooting).toContain('`elevation_timeout`: the UAC prompt');
@@ -304,6 +313,19 @@ describe('FEATURE_218 manual registry', () => {
     expect(topic('sandbox')).toContain('or `setup_failed`. `launch_probe_failed`');
     expect(topic('troubleshooting')).toContain('`launch_probe_failed`: setup finished but the sandbox still could not start a process');
     expect(topic('troubleshooting')).toContain('A2A serving could not start: KodaX still works and retries by itself');
+  });
+
+  it('documents the rc.10 MiniMax-M4 line, /model order and the Auto reviewer default', () => {
+    const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
+
+    expect(topic('providers')).toContain('`MiniMax-M4` is selectable with the same efforts, 1M context and a');
+    expect(topic('providers')).toContain('262,144 output ceiling. M Plan lists only M4 and M3.1 Flash.');
+    expect(topic('providers')).toContain('MiniMax-M4 was live-verified on that endpoint on 2026-12-03');
+    expect(topic('providers')).not.toContain('MiMo/MiniMax updates are document-backed');
+    expect(topic('providers')).toContain("`/model provider/` lists that provider's models in catalog order, so the default comes first");
+    expect(topic('config')).toContain('`autoMode.classifierModel` may select its reviewer model. The Host reads it as the');
+    expect(topic('config')).toContain("`KODAX_AUTO_MODE_CLASSIFIER_MODEL` counts only in the Host's own");
+    expect(topic('config')).toContain("environment and wins over it, and a Session's own choice wins over both");
   });
 
   it('documents per-fix writer lanes and temporal artifact evidence', () => {

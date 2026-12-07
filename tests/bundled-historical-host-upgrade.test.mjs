@@ -11,30 +11,30 @@ import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Provision this exact public npm artifact outside the test. CI never downloads implicitly:
-// npm pack @kodax-ai/kodax@0.7.97-rc.6 --ignore-scripts --pack-destination <temp>
-// KODAX_RC6_TARBALL=<temp>/kodax-ai-kodax-0.7.97-rc.6.tgz node --test <this file>
-const archive = process.env.KODAX_RC6_TARBALL;
-const integrity = 'QAUc9sphngixdZbIc630nPOK7leGXM5f5vXQczAVpEHBI6O9HfzbOAkEWwVjYYw6dZRXkLlNoh8YG3/lYdgvnQ==';
+// npm pack @kodax-ai/kodax@0.7.97-rc.10 --ignore-scripts --pack-destination <temp>
+// KODAX_RC10_TARBALL=<temp>/kodax-ai-kodax-0.7.97-rc.10.tgz node --test <this file>
+const archive = process.env.KODAX_RC10_TARBALL;
+const integrity = 'tTh8RA9sAhD8klAczOOmu0mwB9iDUVOu9lawn4H3QzALEJCRpV1s/I0WYyrDaS2SrenzW1hfhO1CmY4OnC8CxQ==';
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const execute = promisify(execFile);
 
 // Both launchers meet a Host from before v2 until Space leaves v1. The v1 launcher
 // (V1_WIRE: deleted with v1 at T15, FEATURE_314) attaches to the busy Host; the v2
 // launcher cannot speak to it, so it refuses while it is busy and replaces it once idle.
-// Cleanup stays on v1 for both: only v1 reaches the rc.6 Host if the upgrade never ran.
+// Cleanup stays on v1 for both: only v1 reaches the rc.10 Host if the upgrade never ran.
 for (const launcher of ['v1', 'v2']) test(launcher === 'v1'
-  ? 'real rc.6 Host keeps busy work and upgrades in place without losing its Session'
-  : 'real rc.6 Host refuses a busy v2 launcher and is replaced by it without losing its Session', {
+  ? 'real rc.10 Host keeps busy work and upgrades in place without losing its Session'
+  : 'real rc.10 Host refuses a busy v2 launcher and is replaced by it without losing its Session', {
   timeout: 180_000,
 }, async t => {
-  assert.ok(archive, 'Provide the integrity-pinned rc.6 npm tarball through KODAX_RC6_TARBALL.');
+  assert.ok(archive, 'Provide the integrity-pinned rc.10 npm tarball through KODAX_RC10_TARBALL');
   const bytes = await readFile(archive);
   assert.equal(createHash('sha512').update(bytes).digest('base64'), integrity);
   const root = await mkdtemp(path.join(await realpath(os.tmpdir()), 'kodax-historical-host-upgrade-'));
   const installation = path.join(root, 'package');
   const homeDir = path.join(root, 'home');
   const configHome = path.join(homeDir, '.kodax');
-  const evidence = { historicalVersion: '0.7.97-rc.6', integrity: `sha512-${integrity}`, stages: [], requests: [] };
+  const evidence = { historicalVersion: '0.7.97-rc.10', integrity: `sha512-${integrity}`, stages: [], requests: [] };
   const env = { ...process.env, KODAX_HOME: configHome, KODAX_TRACING: '0', KODAX_H05_TEST_KEY: 'local-fixture-only' };
   delete env.KODAX_VERSION;
   delete env.KODAX_BUNDLED;

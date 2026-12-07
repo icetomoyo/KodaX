@@ -338,7 +338,7 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
 - **副作用映射变化（Issue 473）**：出借工具 `sideEffect` 为 `idempotent` / `non_idempotent` 时，Auto 审查现在按 `mutates-network`（会话外改动）判定，以前映射为 `mutates-state`，会被当作会话内受限直接放行。未声明 `sideEffect` 的扩展工具与构造运行时工具同样默认 `mutates-network`。出借工具的投影与声明现在能到达审查者，不再落到通用兜底。
 - **`visual_act`**：改为 `mutates-network`，进入 Auto 审查；可视环境适配器可选实现 `describeAction(action, expectedVersion, signal)` 说明这次动作作用的控件。
 
-### 延迟工具加载与出借工具调用关联（FEATURE_334，ADR-104，协议 revision 6）
+### 延迟工具加载与出借工具调用关联（FEATURE_334，ADR-105，协议 revision 6）
 
 - **`HostTool.deferLoading?: boolean`**：`lease.register`（`kind: 'host_tool'`）的工具与返回的 Lease 视图可选声明，仅适用于低频工具（高频工具会多付一轮 `tool_search` 往返）。设为 `true` 时，该工具从第一轮起不进入 `tools[]`，其一行摘要（取 `description` 第一句，最多 160 字符，无单独 `shortHint` 字段）按名称排序后附加在 `tool_search` 描述中；模型经 `tool_search("select:NAME")` 取回完整 schema 后经 `tool_call`（或按原名直调）执行，各轮 `tools[]` 逐字节不变以保持 Prompt Cache。本轮缺少内置 `tool_search` 或 `tool_call` 时自动退回常驻；延迟工具不作为 Script cell 的叶子；`tool:before` / `tool:after`、审批、Auto 审查与 `endRun` / `handoff` 均看到原工具名和原输入。
 - **`lease.request`（`kind: 'host_tool'`）可选 `toolCallId?: string`**：不透明调用关联 id，与同一次调用在 `tool:before` / `tool:after` 和 `permission.toolCallId` 中看到的字符串相同；经 `tool_call` 桥接调用时格式为 `<outerId>:<toolName>`。客户端只做相等比较，不解析其内部结构；`callId` 仍是 `lease.complete` 的键。无模型调用 id 时（如内部调用）可省略该字段；`host_tool_review` 与 `lease.call.get` 不添加 `toolCallId`。
@@ -666,7 +666,16 @@ Provider、同一模型、同一状态（400/413/422，非账号或配额错误�
 
 常见边界包括 conflict（意图或 revision 冲突）、not_found、permission_denied、unauthorized、version_incompatible/client_upgrade_required、resync_required/data_changed、runtime_changed、observation_invalidated 和读取超时/取消。不要将这些错误统一吞为“没有数据”或“已完成”。具体码以 [daemon protocol](../src/runtime-daemon/protocol.ts) 及执行域为准，当前协议码表不是纯产品 SDK 的穷尽错误类型。Runtime 自己命名的失败码经 daemon 转成客户端可处理的协议码，原码放在 data 里：冲突类在 `data.conflict`，其余在 `data.reason`。例如 Session 在后台修复 Actor 结算期间，`runs.start` 和 `inputs.submit` 报告 `conflict`，`data.conflict` 为 `actor_settlement_not_persisted` 或 `actor_settlement_retrying`，修复完成后重试即可；隔离超过 10 分钟后，`runs.start` 的 `data.conflict` 改为 `recovery_stalled`，修复成功后同样可以重试；以前 daemon 报告的是 `internal_error`。读取或操作一个不存在的 Session 或 Run 报告 `not_found`；这两种情况以前有的路径报告的是 `internal_error`。
 
-Windows 本机 Host 启动失败时，`daemon_startup_failed` 的 `reason` 若为 `native_artifact_removed_after_provision`，表示 KodaX 刚写入的原生组件随即被删除，通常是 Windows Defender 等安全软件隔离了它。该错误 `retryable` 为 `false`，自动重试只会再次被隔离；客户端应提示用户从隔离区恢复或把 `%LOCALAPPDATA%\KodaXNativeArtifactsV3` 加入排除项后重启。错误消息以 `[native_artifact_removed_after_provision]` 开头，原始错误保留在 `cause`。
+Windows 本机 Host 直接从安装目录运行经哈希校验的原生组件，启动时不再写 `%LOCALAPPDATA%`；只有沙箱账户运行的副本才放在 `%LOCALAPPDATA%\KodaXNativeArtifactsV3`。原生组件失败时，`daemon_startup_failed` 的 `reason`（以及沙箱 setup 结果的 `code`）为下列之一，`retryable` 均为 `false`，自动重试只会遇到同样的状态，客户端应提示用户处理后重启：
+
+| 码 | 含义与处理 |
+|---|---|
+| `native_artifact_missing` | 安装目录缺少该组件，通常被安全软件隔离；从隔离区恢复或重装 KodaX。 |
+| `native_artifact_removed_after_provision` | KodaX 刚写入的沙箱副本随即被删除，通常是 Windows Defender 等安全软件隔离；恢复文件或把上述目录加入排除项。 |
+| `native_artifact_provision_access_denied` | Windows 拒绝 KodaX 访问上述目录；放行 KodaX 或修复该目录权限。 |
+| `native_artifact_cache_path_unsupported` | 上述目录不在本地 NTFS/ReFS 卷上，或目录内有链接；移除链接或把用户目录放在本地 NTFS 磁盘。经 junction 迁移的用户目录可正常使用。 |
+
+错误消息以 `[码]` 开头，原始错误保留在 `cause`。
 
 普通产品消费者将错误视为 unknown，收窄后展示错误消息；不需要导入底层诊断错误类。低层 Node 宿主可从 `/runtime` 导入既有 `RuntimeDaemonCapabilityUpgradeError`：其 code 为 `daemon_capability_upgrade_required`，包含 capability、recoverable、restartRequired 和可选 preflight。例如构建或旧启动器问题可标为 runtimeBuild/launcherBuild；应展示具体原因，不据这些字符串构建 UI 业务能力矩阵。recoverable/restartRequired 不授权强停忙碌 Host，也不意味着可以自动重试所有操作。该类不从 `/client` 导出，不属于纯数据契约，也不覆盖全部连接/执行错误。
 
@@ -821,7 +830,7 @@ matcher 匹配。它适用于同一 Agent Home 下的所有 Run，包括带授�
 用户为交互工作授予的持久授权，因此也会放行任务中的相同调用。需要逐次判断的策略应放在扩展 `tool:before` 中：它在授权匹配之后运行，
 抛错或超时即阻止。它可以返回 `{ decision: 'ask', reason }`，在任何权限模式下请人批准这一次调用，
 包括 Full Access 和已有授权的调用；无人回答时按权限超时拒绝。进程内宿主的 `beforeToolExecute` 不会看到已被授权匹配的调用。钩子上下文的 `sessionId` 是用户发起的 Session，子 Agent 的调用也给出这个 Session。`createKodaXHost({ extensions })` 以函数形式传入扩展，钩子可用应用自身的状态。
-**逐次批准的请求。** 以下调用发出带 `reason` 的权限请求，不附授权建议，已有授权不放行，回答只覆盖这一次调用（rc.7 起）：需要用户批准的 KodaX 状态写入（凭据、`config.json`、执行策略、项目 `.kodax/`、`extensions/`、`integrations/`，ADR-091），以及 Full Access 下删除重要文件夹的 Shell 命令（递归删除根目录、盘符或主目录下的顶层文件夹、主目录、项目根或其上级，以及选中其中一个文件夹全部内容的通配如 `rm *`，ADR-092）。Full Access 下写 `extensions/`、`integrations/` 不再询问。直接 SDK 入口把它们交给 `beforeToolExecute`，没有钩子时拦截。
+**逐次批准的请求。** 以下调用发出带 `reason` 的权限请求，不附授权建议，已有授权不放行，回答只覆盖这一次调用（rc.7 起）：Edits 与 Auto 下需要用户批准的 KodaX 状态写入（凭据、`config.json`、执行策略、项目 `.kodax/`、`extensions/`、`integrations/`，ADR-091），以及 Full Access 下删除重要文件夹的 Shell 命令（递归删除文件系统或盘符根、盘符或主目录下的顶层文件夹、主目录、项目根或其上级，以及选中其中全部内容的通配符，带不带 `-r` 均是；ADR-092）。rc.10 起 Full Access 直接写入 `extensions/` 与 `integrations/`，其余命令不再询问，包括 `mkfs`、`dd`、fork 炸弹和项目外更深层的删除。Edits 与 Auto 下的这些写入，以及 Full Access 下的这类删除，直接 SDK 入口交给 `beforeToolExecute`，没有钩子时拦截。
 宿主可用 `permissions.listGrants` 和 `revokeGrant` 查看与撤销授权。
 
 **每个交互都要结算。** 无人值守客户端必须回答或拒绝每个 Interaction。

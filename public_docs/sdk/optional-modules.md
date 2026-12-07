@@ -139,8 +139,15 @@ if (!doctor.ready) {
   `idle_probe_failed`, `sandbox_account_busy` (close sandboxed shells and
   retry), `elevation_timeout`, `elevation_cancelled` (`status` is
   `cancelled`), `elevated_step_failed` (`error` has the step's output),
-  `native_artifact_unavailable` (the native helper or runner is missing or
-  was removed by security software), `launch_probe_failed` (setup finished, but a
+  `native_artifact_missing` (the install folder lacks the native helper,
+  usually quarantined by security software),
+  `native_artifact_removed_after_provision` (security software removed the
+  sandbox copy under `%LOCALAPPDATA%\KodaXNativeArtifactsV3`),
+  `native_artifact_provision_access_denied` (Windows denied access to that
+  folder), `native_artifact_cache_path_unsupported` (not on a local NTFS/ReFS
+  volume or a link sits inside it; a profile moved with a junction works),
+  `native_artifact_unavailable` (any other native helper or runner failure;
+  read `error`), `launch_probe_failed` (setup finished, but a
   sandboxed process still could not start; `error` has the launch failure) or
   `setup_failed`.
 - When doctor reports `[windows_setup_interrupted]`, a previous setup stopped

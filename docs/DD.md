@@ -5,8 +5,8 @@
 > daemons are retired. Internal Runtime and independent libraries remain. See
 > [migration and ownership limits](SDK_MIGRATION.md#统一-host-sdk-收口随-v0797-alpha12-发布).
 
-Last updated: 2026-11-30. Current development tree: FEATURE_298/299/301/302/303/304/305/306 on package
-`0.7.97-rc.7`; `v0.7.96` is the last stable release.
+Last updated: 2026-12-07. Current development tree: FEATURE_298/299/301/302/303/304/305/306 on package
+`0.7.97-rc.11`; `v0.7.96` is the last stable release.
 
 The [Client contract](CLIENT_CONTRACT.md) and [SDK migration guide](SDK_MIGRATION.md)
 define current product integration. Version-labelled release context below does
@@ -132,7 +132,7 @@ reference and does not duplicate every type. It should answer three questions:
 
 ## 2. Published Package And Build Entries
 
-The development package version is `@kodax-ai/kodax@0.7.97-rc.7`, which includes the v2
+The development package version is `@kodax-ai/kodax@0.7.97-rc.11`, which includes the v2
 scoped Provider credential broker (ADR-068) and bounded daemon client
 inventory on top of the v0.7.96-alpha.1 feature set and the v0.7.96-alpha.2
 Windows boot-identity hotfix. The v0.7.96-alpha.1
@@ -336,9 +336,9 @@ and atomically replaces or creates the target. Diff/LSP/presentation work is
 outside the guard. A receipt carries the complete preimage and post-commit
 revision so undo cannot overwrite an intervening user or shell write. A text
 transaction starts no process and is packaged independently from shell
-doctor/setup. Before first load, a fixed System32 provisioner can place already
-hash-verified binding bytes in the protected content-addressed artifact store;
-no text payload enters that bootstrap. The Windows slot mutex is inside a current-host-SID private namespace;
+doctor/setup. Before first load, the Windows binding is hash-checked against the
+embedded manifest and loaded in place from the install folder (ADR-104); no
+text payload enters that check. The Windows slot mutex is inside a current-host-SID private namespace;
 the restricted account cannot squat its public name, and process death leaves
 no lockfile or recovery ticket. Unix uses a fixed per-UID system coordination
  root and private per-slot inode carrying kernel `flock`; the inode is inert
@@ -815,7 +815,8 @@ and the inherited host environment. A completed sandbox execution is final and
 silent. Only a proven pre-start denial or unavailable backend reaches Exec
 Policy and then the Edits user boundary or Auto reviewer. A started or uncertain
 target is never replayed. Full Access skips sandbox and Auto review and runs on
-the host after Exec Policy.
+the host after Exec Policy; it asks only before deleting an important folder
+(ADR-092).
 
 Auto review is lazy and run-owned: sandbox success does not require a reviewer
 model. Host-boundary review uses fixed role/schema and bounded input, a 90-second
@@ -1250,8 +1251,9 @@ Key concepts:
 - Auto review returns allow/deny only at that exact host boundary and never
   manufactures a shared permission request; an allow produces one host attempt;
 - Full Access samples the profile once at Bash entry and skips sandbox, Auto
-  review, and approval prompts; explicit forbidden rules and Codex
-  dangerous-command policy can still block;
+  review, and approval prompts, and asks only before deleting an important
+  folder (ADR-092); explicit forbidden rules and Codex dangerous-command
+  policy can still block;
 - trusted-local workflow scripts require explicit confirmation;
 - extension Stop decisions are respected; missing result evidence is reported as unverified.
 
@@ -1304,7 +1306,8 @@ A completed sandbox invocation returns its result without permission or LLM
 review. A proven pre-start denial/unavailability reaches Exec Policy and the
 profile-specific host boundary; an allow can start the host target once.
 Post-start or uncertain failure never retries the target. Full Access skips the
-sandbox and reviewer and goes directly through Exec Policy. The `/sandbox` command and
+sandbox and reviewer, goes directly through Exec Policy, and asks only before
+deleting an important folder (ADR-092). The `/sandbox` command and
 `tool.sandbox` events expose diagnostics without entering ordinary history.
 The separate `src/sdk-sandbox.ts` API deliberately has no such fallback:
 `runKodaXSandboxed()` returns a typed `unavailable` result when containment

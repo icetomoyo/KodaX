@@ -882,6 +882,24 @@ fn ensure_setup_acl_roots_until(
     Ok(())
 }
 
+/// A path whose shape KodaX cannot protect: a reparse point or alias, a
+/// remote or non-NTFS/ReFS volume, or a case-sensitive directory. The shape
+/// does not change between attempts, so callers report it instead of retrying.
+#[derive(Debug)]
+pub(crate) struct UnsupportedAclPath(String);
+
+impl std::fmt::Display for UnsupportedAclPath {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnsupportedAclPath {}
+
+fn unsupported_path(message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(UnsupportedAclPath(message.into()))
+}
+
 fn is_dos_device_alias(value: &str) -> bool {
     let stem = value
         .split('.')
@@ -909,7 +927,7 @@ pub(crate) fn validate_acl_path(path: &Path) -> Result<ValidatedAclPath> {
     let drive = match components.next() {
         Some(Component::Prefix(prefix)) => match prefix.kind() {
             Prefix::Disk(drive) => drive.to_ascii_uppercase() as char,
-            _ => bail!("Windows sandbox ACL paths must use a local DOS drive"),
+            _ => return Err(unsupported_path("Windows sandbox ACL paths must use a local DOS drive")),
         },
         _ => bail!("Windows sandbox ACL path must be absolute"),
     };
@@ -967,10 +985,12 @@ fn canonical_dos_path(handle: HANDLE) -> Result<String> {
             let raw = String::from_utf16(&buffer[..written as usize])
                 .context("decode canonical Windows sandbox ACL path")?;
             if raw.to_ascii_lowercase().starts_with(r"\\?\unc\") {
-                bail!("remote Windows sandbox ACL paths are unsupported");
+                return Err(unsupported_path("remote Windows sandbox ACL paths are unsupported"));
             }
             let Some(dos) = raw.strip_prefix(r"\\?\") else {
-                bail!("Windows sandbox ACL path did not resolve to a local DOS path");
+                return Err(unsupported_path(
+                    "Windows sandbox ACL path did not resolve to a local DOS path",
+                ));
             };
             return Ok(validate_acl_path(Path::new(dos))?.dos);
         }
@@ -990,10 +1010,11 @@ fn require_supported_filesystem(handle: HANDLE) -> Result<()> {
         .unwrap_or(filesystem.len());
     let name = String::from_utf16(&filesystem[..length])
         .context("decode Windows sandbox ACL filesystem")?;
-    ensure!(
-        name.eq_ignore_ascii_case("NTFS") || name.eq_ignore_ascii_case("ReFS"),
-        "Windows sandbox ACLs require NTFS or ReFS, not {name}",
-    );
+    if !(name.eq_ignore_ascii_case("NTFS") || name.eq_ignore_ascii_case("ReFS")) {
+        return Err(unsupported_path(format!(
+            "Windows sandbox ACLs require NTFS or ReFS, not {name}"
+        )));
+    }
     Ok(())
 }
 
@@ -1066,7 +1087,7 @@ pub(crate) fn nt_create_file(
         if status == STATUS_REPARSE_POINT_ENCOUNTERED {
             return Err(NtOpenFailure {
                 status,
-                error: anyhow!("Windows sandbox ACL path contains a reparse point"),
+                error: unsupported_path("Windows sandbox ACL path contains a reparse point"),
             });
         }
         let code = unsafe { RtlNtStatusToDosError(status) };
@@ -1113,10 +1134,12 @@ pub(crate) fn inspect_opened_acl_target(path: &Path, handle: OwnedHandle) -> Res
         )
         .context("inspect Windows sandbox ACL target")?;
     }
-    ensure!(
-        tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
-        "Windows sandbox ACL target is a reparse point",
-    );
+    if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Err(unsupported_path("Windows sandbox ACL target is a reparse point"));
+    }
+    // Check NTFS/ReFS before NTFS-only queries such as FileCaseSensitiveInfo so
+    // FAT32/exFAT volumes fail with UnsupportedAclPath instead of a generic error.
+    require_supported_filesystem(handle.raw())?;
     let directory = tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
     if directory {
         let mut case_sensitive: FILE_CASE_SENSITIVE_INFO = unsafe { zeroed() };
@@ -1129,10 +1152,11 @@ pub(crate) fn inspect_opened_acl_target(path: &Path, handle: OwnedHandle) -> Res
             )
             .context("inspect Windows sandbox ACL directory case sensitivity")?;
         }
-        ensure!(
-            case_sensitive.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR == 0,
-            "case-sensitive directories are unsupported sandbox ACL targets",
-        );
+        if case_sensitive.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0 {
+            return Err(unsupported_path(
+                "case-sensitive directories are unsupported sandbox ACL targets",
+            ));
+        }
     } else {
         let mut standard: FILE_STANDARD_INFO = unsafe { zeroed() };
         unsafe {
@@ -1149,7 +1173,6 @@ pub(crate) fn inspect_opened_acl_target(path: &Path, handle: OwnedHandle) -> Res
             "hard-linked files are unsupported sandbox ACL targets",
         );
     }
-    require_supported_filesystem(handle.raw())?;
     let mut identity: FILE_ID_INFO = unsafe { zeroed() };
     unsafe {
         GetFileInformationByHandleEx(
@@ -1161,10 +1184,11 @@ pub(crate) fn inspect_opened_acl_target(path: &Path, handle: OwnedHandle) -> Res
         .context("inspect Windows sandbox ACL target identity")?;
     }
     let canonical_path = canonical_dos_path(handle.raw())?;
-    ensure!(
-        canonical_path.eq_ignore_ascii_case(&validated.dos),
-        "Windows sandbox ACL target resolved through a path alias",
-    );
+    if !canonical_path.eq_ignore_ascii_case(&validated.dos) {
+        return Err(unsupported_path(
+            "Windows sandbox ACL target resolved through a path alias",
+        ));
+    }
     Ok(AclTarget {
         handle,
         canonical_path,

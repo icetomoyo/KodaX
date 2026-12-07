@@ -121,8 +121,13 @@ if (!doctor.ready) {
 - 激活失败时 `error` 旁边带 `code`：`setup_lock_busy`、`idle_probe_failed`、
   `sandbox_account_busy`（关闭沙箱中的 shell 后重试）、`elevation_timeout`、
   `elevation_cancelled`（`status` 为 `cancelled`）、`elevated_step_failed`
-  （`error` 含该步骤的输出）、`native_artifact_unavailable`（原生助手或运行器
-  缺失，或被安全软件删除）、`launch_probe_failed`（配置已完成，但沙箱进程仍无法
+  （`error` 含该步骤的输出）、`native_artifact_missing`（安装目录缺少原生助手，
+  通常被安全软件隔离）、`native_artifact_removed_after_provision`（安全软件删
+  除了 `%LOCALAPPDATA%\KodaXNativeArtifactsV3` 中的沙箱副本）、
+  `native_artifact_provision_access_denied`（Windows 拒绝访问该目录）、
+  `native_artifact_cache_path_unsupported`（不在本地 NTFS/ReFS 卷上或目录内
+  含链接；经 junction 迁移的用户目录可用）、`native_artifact_unavailable`（其
+  他原生助手或运行器失败，查看 `error`）、`launch_probe_failed`（配置已完成，但沙箱进程仍无法
   启动；`error` 含启动失败的原因）或 `setup_failed`。
 - doctor 报告 `[windows_setup_interrupted]` 时，上一次配置中途停止了。再次激活即可完成。
 - 在 Linux 和 macOS 上，展示缺少哪些软件包的指引。不要替用户运行 `sudo` 或

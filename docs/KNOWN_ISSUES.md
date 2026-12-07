@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-06_
+_Last Updated: 2026-12-07_
 
 ---
 
@@ -280,13 +280,165 @@ Tests: `child-executor.test.ts` "gives a read-only / write child the tenant
 identity its host named" and "lets a child derive its own identity when the
 parent identity was derived on this machine".
 
+## Issue 479: A Windows profile moved with a junction fails native helper provisioning as an unsupported path
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: native artifact store V3 (no-reparse cache walk)
+- Created / Resolved: 2026-12-06 / 2026-12-06
+- Fixed: `v0.7.97-rc.11`
+- Reported by: Space, from a Windows customer
+
+### Original Problem
+
+Some users move `C:\Users\<name>\AppData` to another disk and leave a
+junction behind. KodaX built the cache path from `%LOCALAPPDATA%` as
+written, and the helper opens every component with `OBJ_DONT_REPARSE`, so
+the junction made provisioning fail. A cache-root environment variable was
+considered as the fix.
+
+### Resolution
+
+`windowsNativeArtifactCacheRoot()` resolves `%LOCALAPPDATA%` to its physical
+folder first and builds the cache below it. The helper still rejects a link
+from that anchor down and still checks the owner and DACL, so the anchor
+change does not weaken the cache. No environment variable was added
+(ADR-104). A cache on a network or non-NTFS volume, or a link inside the
+cache, still fails, now with `native_artifact_cache_path_unsupported`
+(Issue 477).
+
+Files changed: `src/windows-native-artifacts.ts`.
+
+Tests: `windows-native-artifacts.test.ts` "anchors the cache at the physical
+folder behind a short name or a junction".
+
+## Issue 478: The Windows sandbox helper has no version information or application manifest
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `kodax-windows-sandbox.exe` (first release)
+- Created / Resolved: 2026-12-06 / 2026-12-06
+- Fixed: `v0.7.97-rc.11`
+- Reported by: Space, from a Windows customer
+
+### Original Problem
+
+The helper is unsigned and had no VERSIONINFO resource and no manifest.
+Security software rates an image without publisher metadata as more
+suspicious, and Windows could apply installer detection to it. Issue 443
+listed this as a mitigation that was not done.
+
+### Resolution
+
+- `native/windows-sandbox-v2/build.rs` compiles a resource script with the
+  Windows SDK `rc.exe`: CompanyName, ProductName, FileDescription,
+  OriginalFilename, copyright and the KodaX version, plus the `asInvoker`
+  manifest `kodax-windows-sandbox.manifest`.
+- `scripts/build-native.mjs` passes the `package.json` version and, after
+  staging, reads the image's VersionInfo and checks the manifest. A build
+  without them fails, so every later helper release keeps the metadata.
+
+Files changed: `native/windows-sandbox-v2/build.rs` (new),
+`native/windows-sandbox-v2/kodax-windows-sandbox.manifest` (new),
+`scripts/build-native.mjs`.
+
+Tests: `npm run build:native` runs the check. Manual: the built exe shows the
+fields in Properties > Details.
+
+## Issue 477: A Windows native helper failure is a retryable "unavailable" message that lists every folder searched
+
+- Priority: High
+- Status: Resolved
+- Introduced: native artifact store V3
+- Created / Resolved: 2026-12-06 / 2026-12-06
+- Fixed: `v0.7.97-rc.11`
+- Reported by: Space, from a Windows customer
+
+### Original Problem
+
+`__provision-artifact` exited 2 for every failure. KodaX joined the result
+with the error of every candidate folder, so the real cause (access denied,
+os error 5, or a reparse point in the path) sat in the middle of a long
+message that clients truncated. The daemon marked it retryable, and each
+retry met the same state.
+
+### Resolution
+
+- The helper exits 4 when Windows denies access and 5 when the cache path is
+  unsupported (non-local or non-NTFS volume, reparse point, case-sensitive
+  folder, alias). Other failures keep exit 2.
+- `NativeArtifactError` carries a stable `code` and `retryable: false`:
+  `native_artifact_missing`, `native_artifact_removed_after_provision`
+  (replaces `NativeArtifactRemovedError`),
+  `native_artifact_provision_access_denied` and
+  `native_artifact_cache_path_unsupported`. The message starts with
+  `[code]` and says what the user must do.
+- The daemon reads the code from the child's bootstrap log and reports it as
+  the `daemon_startup_failed` reason. Sandbox setup reports it as its
+  `code`.
+- The error names only a candidate that was found and rejected. Absent
+  candidates appear as one list of searched folders.
+
+Files changed: `native/windows-sandbox-v2/src/acl.rs`,
+`native/windows-sandbox-v2/src/artifact_store.rs`,
+`src/windows-native-artifacts.ts`, `src/runtime-daemon/process.ts`,
+`src/sandbox-runtime.ts`, `src/windows-elevated-setup.ts`.
+
+Tests:
+
+- Rust `artifact_store`: a reparse point above the anchor is an unsupported
+  path, a denied directory create is access denied, and other failures keep
+  exit 2.
+- `windows-native-artifacts.test.ts`: helper exits 3, 4 and 5 and a removed
+  image map to their codes; the code is found in error text; only a rejected
+  candidate is named, and a missing image gets `native_artifact_missing`.
+- `process-admission.test.ts`: the daemon reports the code as the reason
+  with `retryable: false`.
+
+## Issue 476: Windows Host startup fails when it cannot copy its own helpers into %LOCALAPPDATA%
+
+- Priority: High
+- Status: Resolved
+- Introduced: native artifact store V3 (`host-only` tier)
+- Created / Resolved: 2026-12-06 / 2026-12-06
+- Fixed: `v0.7.97-rc.11`
+- Reported by: Space, from a Windows customer
+
+### Original Problem
+
+Before it could run `kodax-windows-sandbox.exe` or the text binding, the Host
+copied them into `%LOCALAPPDATA%\KodaXNativeArtifactsV3\...\host-only\`. When
+that copy failed (access denied, a virtual or moved profile, a quarantined
+file), the Host did not start, although it was already running from the
+install folder it copied from.
+
+### Resolution
+
+Host-side uses run the hash-verified shipped image in place: Job
+supervision, the SID probe, the process helper, the text binding and the
+elevated setup helper (ADR-104). The `host-only` tier is removed. A sandbox
+identity still runs a protected copy whose DACL grants it read and execute.
+Sandbox setup no longer provisions a separate Host copy first.
+
+Old `host-only` folders stay on disk unused; they are small and are not
+cleaned up.
+
+Files changed: `src/windows-native-artifacts.ts`, `src/sandbox-runtime.ts`.
+
+Tests: `windows-native-artifacts.test.ts` "runs the shipped image in place
+for the Host without touching %LOCALAPPDATA%" (a tampered image still fails
+the hash check) and "runs the Host image from the physical Electron unpacked
+directory and copies it for the sandbox".
+
+Not covered: no customer machine has re-run startup with this build.
+
 ## Issue 469: The Auto reviewer model in config.json never reaches the Host
 
 - Priority: Medium
 - Status: Resolved
 - Introduced: `5f48c380d` (REPL reads Session settings from the Host), v0.7.97-alpha.1
 - Created / Resolved: 2026-12-03 / 2026-12-03
-- Fixed: unreleased (`KodaX-next-dev`)
+- Fixed: `v0.7.97-rc.10`; first fixed on `KodaX-next-dev`
 
 ### Original Problem
 
@@ -450,7 +602,7 @@ Tests: `npm run build:dts` (its consumer type check) and `npm run typecheck`.
 - Status: Resolved
 - Introduced: `e957d1c2c` (approved text writes outside the workspace), v0.7.97-rc.7
 - Created / Resolved: 2026-12-03 / 2026-12-03
-- Fixed: unreleased (`KodaX-next-dev`)
+- Fixed: `v0.7.97-rc.10`; first fixed on `KodaX-next-dev`
 - Reported by: KBot migration (Windows, v2 Host)
 
 ### Original Problem
@@ -661,7 +813,7 @@ is unavailable, so no prompt eval was run (ADR-033).
 - Status: Resolved
 - Introduced: `9055a4c17` (Worker guidance trimmed by capability, `v0.7.97-alpha.11`)
 - Created / Resolved: 2026-12-02 / 2026-12-02
-- Fixed: unreleased (after `v0.7.97-rc.7`)
+- Fixed: `v0.7.97-rc.10`
 - Reported by: an SDK embedder (an Agent-mode team bot on `v0.7.97-rc.7`)
 
 ### Original Problem
@@ -1729,7 +1881,8 @@ Not covered:
 
 Further mitigations without signing:
 
-- Add a VERSIONINFO resource and an application manifest to the exe.
+- Add a VERSIONINFO resource and an application manifest to the exe. Done
+  in Issue 478; since Issue 476 the Host no longer copies the exe at all.
 - Submit the exe as a false positive to Microsoft WDSI, and to 360 and
   Huorong, for each release.
 - Document the exclusion path
@@ -6444,22 +6597,26 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 479 | Medium | Resolved | A Windows profile moved with a junction fails native helper provisioning as an unsupported path | native artifact store V3 | `v0.7.97-rc.11` | 2026-12-06 | 2026-12-06 |
+| 478 | Medium | Resolved | The Windows sandbox helper has no version information or application manifest | `kodax-windows-sandbox.exe` | `v0.7.97-rc.11` | 2026-12-06 | 2026-12-06 |
+| 477 | High | Resolved | A Windows native helper failure is a retryable "unavailable" message that lists every folder searched | native artifact store V3 | `v0.7.97-rc.11` | 2026-12-06 | 2026-12-06 |
+| 476 | High | Resolved | Windows Host startup fails when it cannot copy its own helpers into %LOCALAPPDATA% | native artifact store V3 (`host-only` tier) | `v0.7.97-rc.11` | 2026-12-06 | 2026-12-06 |
 | 475 | Medium | Resolved | Repeated observe calls between actions read as a stall | `713447a48` (stall detector) | unreleased (`KodaX-next-dev`) | 2026-12-06 | 2026-12-06 |
 | 474 | Medium | Resolved | The stall sidecar sees no text from a tool result that has an image | `9a982fbfe` (stall sidecar middleware) | unreleased (`KodaX-next-dev`) | 2026-12-06 | 2026-12-06 |
 | 473 | Medium | Resolved | The auto reviewer does not know a host-lent tool | `d5ea77884` (host tools as run-scoped tools) | unreleased (`KodaX-next-dev`) | 2026-12-06 | 2026-12-06 |
 | 470 | Medium | Resolved | Child agents of a hosted tenant use the machine's note store | `4cd78c1da` (one note store across child agents) | unreleased (`KodaX-next-dev`) | 2026-12-04 | 2026-12-04 |
-| 469 | Medium | Resolved | The Auto reviewer model in config.json never reaches the Host | `5f48c380d` (REPL reads Session settings from the Host) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
+| 469 | Medium | Resolved | The Auto reviewer model in config.json never reaches the Host | `5f48c380d` (REPL reads Session settings from the Host) | `v0.7.97-rc.10` | 2026-12-03 | 2026-12-03 |
 | 468 | Low | Resolved | A Script executor that cannot run is an internal failure on v2 | `a349eabb9` (work modes) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 467 | Medium | Resolved | A provider refusal of a compaction on a lent key is an internal failure | `9587ab29e` (credential leases) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 466 | Low | Resolved | An input image no codec can read is an internal failure on v2 | `58bca775a` (durable visual recall) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 465 | Low | Resolved | A CLI launch makes the Host write startup progress nobody watches | `3c00658c4` (Host library) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 464 | High | Resolved | The SDK type build fails on `KodaX-next-dev` | `3c00658c4` (Host library) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
-| 463 | Medium | Resolved | Undo of an approved change outside the workspace is refused | `e957d1c2c` (approved outside writes) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
+| 463 | Medium | Resolved | Undo of an approved change outside the workspace is refused | `e957d1c2c` (approved outside writes) | `v0.7.97-rc.10` | 2026-12-03 | 2026-12-03 |
 | 462 | Medium | Resolved | Under the default note memory, the legacy memory curator still runs | `b8e16314f` (note memory) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 461 | Medium | Resolved | Note reflection after a Run on a lent credential fails and is billed to the ended Run | `c8d76236f` (background note reflection) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 460 | High | Resolved | `kodax -p` can print an empty or cut reply when the Host deletes the temporary Session first | `570081697` (one-shot over v2) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
 | 459 | High | Resolved | A Session without the memory tools still gets the Host owner's memory, and A2A Runs read the owner's notes | `b8e16314f` (note memory) | unreleased (`KodaX-next-dev`) | 2026-12-03 | 2026-12-03 |
-| 458 | High | Resolved | An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools | `9055a4c17` (Worker guidance trimmed by capability) | unreleased (after `v0.7.97-rc.7`) | 2026-12-02 | 2026-12-02 |
+| 458 | High | Resolved | An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools | `9055a4c17` (Worker guidance trimmed by capability) | `v0.7.97-rc.10` | 2026-12-02 | 2026-12-02 |
 | 457 | High | Resolved | Host-owned A2A serving holds KodaX at "Initializing Agent connections" until startup times out | FEATURE_298 T21 (A2A serving inside the Host) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
 | 456 | High | Resolved | The Windows sandbox launch probe fails in the Host's cwd, so a ready sandbox reports setup required and every retry asks for UAC | explicit execution doctor (`doctorSandboxExecution`) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
 | 455 | Low | Open | Side chat gaps left after FEATURE_307 | FEATURE_307 (unreleased, `KodaX-next-dev`) | — | 2026-11-24 | — |
@@ -22262,12 +22419,20 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 348 (48 Open including 1 needs-info, 1 ready, 297 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 352 (48 Open including 1 needs-info, 1 ready, 301 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-06: Issues 476, 477, 478 and 479
+
+- The Windows Host runs its native helpers in place and never copies them at
+  startup (ADR-104); helper failures carry non-retryable codes; the helper
+  carries VERSIONINFO and an asInvoker manifest that the build checks; a
+  junction-moved profile no longer fails provisioning. Ships in
+  `v0.7.97-rc.11`.
 
 ### 2026-12-06: FEATURE_332 with Issues 473, 474 and 475
 

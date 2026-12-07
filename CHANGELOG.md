@@ -108,7 +108,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - Deferred tool loading (`deferLoading: true`) and `host_tool` call correlation
-  (`FEATURE_334`, ADR-104, protocol v2 revision 6).
+  (`FEATURE_334`, ADR-105, protocol v2 revision 6).
   - In-process SDK tools (`LocalToolDefinition`), run-scoped tools
     (`RunScopedToolDefinition`) and lent tools (`HostTool`) accept optional
     `deferLoading: true` for infrequent tools. Deferred tools are omitted from
@@ -532,7 +532,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - Lent `host_tool` discovery now goes uniformly through `tool_search`
-  (`FEATURE_334`, ADR-104). Removed the `Host Capability Provider` directory
+  (`FEATURE_334`, ADR-105). Removed the `Host Capability Provider` directory
   prompt section, stopped listing lent tools in `mcp_search`, and stopped
   exposing `mcp_search` / `mcp_describe` / `mcp_call` on lent-only Runs with no
   real MCP servers bound.
@@ -809,7 +809,7 @@ All notable changes to this project will be documented in this file.
 
 - The Worker prompt now omits the `kodax_manual` guide section whenever
   `kodax_manual` is not offered in the turn's tool list, on both the direct and
-  managed runner paths (`FEATURE_334`, ADR-104).
+  managed runner paths (`FEATURE_334`, ADR-105).
 - The stall check no longer reads an observe -> act -> observe loop as a
   stall. Any tool that declares an effect outside the session counts as
   progress, not only KodaX's edit tools (Issue 475).
@@ -891,7 +891,9 @@ All notable changes to this project will be documented in this file.
   provider default first and preselected. Before, it sorted them by name
   length, so the shortest name was preselected and the default could sit
   further down the list.
-
+- The `/mode` completion entry, the ACP mode description and the permission
+  note in `config.example.jsonc` now say Full Access asks only before
+  deleting an important folder. They still described the rc.7 ask.
 - An app that excludes `spawn_agent` is no longer told "Delegation is
   unavailable in this run", so the model uses the app's own delegation tools
   (Issue 458). Agent collaboration rules render only with a child-Agent tool,
@@ -968,6 +970,83 @@ All notable changes to this project will be documented in this file.
   request and tool-call ids intact.
 
 ---
+
+## [0.7.97-rc.11] - 2026-12-07
+
+Release candidate 11 of the v0.7.97 line: Windows Host startup no longer
+depends on `%LOCALAPPDATA%`, and a native helper failure names its cause
+(Issues 476-479, ADR-104). The Host runs its Windows native helpers in
+place from the install folder and writes nothing to `%LOCALAPPDATA%` at
+startup; only the copy a sandbox account runs stays in
+`%LOCALAPPDATA%\KodaXNativeArtifactsV3`, and old `host-only` folders there
+are no longer used. A native helper failure carries one of four
+non-retryable codes instead of a generic "unavailable" message that lists
+every folder searched: `native_artifact_missing`,
+`native_artifact_removed_after_provision`,
+`native_artifact_provision_access_denied` or
+`native_artifact_cache_path_unsupported`. Host startup reports the code as
+the `daemon_startup_failed` reason and sandbox setup as its `code`. A
+Windows profile moved to another disk with a junction works.
+`kodax-windows-sandbox.exe` carries KodaX version information and an
+`asInvoker` manifest, and `npm run build:native` fails without them. Every
+v0.7.96 stable and v0.7.97-alpha.1 through rc.10 client contract is
+retained; the `daemon_startup_failed` reason and the sandbox setup `code`
+can now carry the four codes. npm publication remains a manual maintainer
+action.
+
+### Changed
+
+- On Windows the Host runs its native helpers in place from the install
+  folder and no longer copies them into `%LOCALAPPDATA%` at startup
+  (ADR-104, Issue 476). Only the copy a sandbox account runs stays in
+  `%LOCALAPPDATA%\KodaXNativeArtifactsV3`. Old `host-only` folders there are
+  no longer used.
+- `kodax-windows-sandbox.exe` carries version information and an `asInvoker`
+  manifest, and `npm run build:native` fails without them (Issue 478).
+
+### Fixed
+
+- A native helper failure on Windows names its cause with a non-retryable
+  code instead of a generic "unavailable" message listing every folder
+  searched (Issue 477): `native_artifact_missing`,
+  `native_artifact_removed_after_provision`,
+  `native_artifact_provision_access_denied` or
+  `native_artifact_cache_path_unsupported`. Host startup reports it as the
+  `daemon_startup_failed` reason, and sandbox setup as its `code`.
+- A Windows profile moved to another disk with a junction no longer fails
+  native helper provisioning as an unsupported path (Issue 479).
+
+### Documentation
+
+- `kodax_manual` tells a Windows user to exit a running KodaX before an
+  update, because the running Host keeps its native helper open, and notes
+  that a profile moved with a junction works and how to recognize the
+  genuine `kodax-windows-sandbox.exe`.
+
+## [0.7.97-rc.10] - 2026-12-04
+
+Release candidate 10 of the v0.7.97 line: Full Access asks only before
+deleting an important folder (ADR-092, narrowed) and writes `extensions/`
+and `integrations/` directly (ADR-091, amended), `minimax-coding` adds
+`MiniMax-M4`, and the prompt, undo, redaction, Host config and REPL
+completion repairs of Issues 458, 463 and 469. Full Access asks before
+recursive deletion of the filesystem or a drive root, a top-level folder of
+a drive or of the home directory, the home directory, or the project root or
+an ancestor, and before a glob such as `rm *` that selects everything in one
+of them, with or without `-r`. `mkfs`, `dd` to a device, fork bombs and
+deeper deletions outside the project no longer ask. Under Full Access a text
+tool write to `extensions/` or `integrations/` runs without a prompt; Edits
+and Auto still ask the user, one call at a time. An app that excludes
+`spawn_agent` is no longer told that delegation is unavailable, so it uses
+its own delegation tools (Issue 458). A short provider API key no longer
+splits a streamed reply into one message per token. After the user approves
+a change outside the workspace, an approved `undo` of it runs (Issue 463).
+The Auto reviewer model set in `config.json` now takes effect (Issue 469),
+and `/model provider/` lists models in catalog order with the provider
+default first. Every v0.7.96 stable and v0.7.97-alpha.1 through rc.7 client
+contract is retained; under Full Access the Runtime and the direct SDK entry
+no longer route writes to `extensions/` and `integrations/` to the user. npm
+publication remains a manual maintainer action.
 
 ## [0.7.97-rc.7] - 2026-11-30
 

@@ -3,8 +3,17 @@
 Documentation for KodaX users, product-client integrators and trusted Host developers.
 
 This development tree implements the unified Product Client contract under
-FEATURE_298/299/301/303/304/305/306. The package version is `0.7.97-rc.7`;
-`v0.7.96` remains the last stable release. `v0.7.97-rc.7` sorts text tool
+FEATURE_298/299/301/303/304/305/306. The package version is `0.7.97-rc.11`;
+`v0.7.96` remains the last stable release. `v0.7.97-rc.11` runs the Windows
+native helpers in place from the install folder, so Host startup writes
+nothing to `%LOCALAPPDATA%`, and a native helper failure names its cause
+with a non-retryable code (Issues 476-479, ADR-104). `v0.7.97-rc.10` narrows
+the Full Access ask to the deletion of an important folder (ADR-092), writes
+`extensions/` and `integrations/` directly under Full Access (ADR-091), adds
+`MiniMax-M4` to `minimax-coding`, stops telling an app that excludes
+`spawn_agent` that delegation is unavailable (Issue 458), runs an approved
+`undo` of a change outside the workspace (Issue 463) and reads the Auto
+reviewer model from the Host config (Issue 469). `v0.7.97-rc.7` sorts text tool
 writes to KodaX state into refused, user-approved and open tiers (ADR-091),
 asks under Full Access only before deleting an important folder (ADR-092),
 lets Edits and Plan permission decisions authorize the exact text write
@@ -146,7 +155,7 @@ Actor settlement and saved-history location/turn resolution shipped in
 support and durable visual observations shipped in `v0.7.97-beta.5`; one
 Host per `KODAX_HOME` with the Host-location `profile` removed shipped in
 `v0.7.97-beta.6`; the Space SDK image projection, attachment and
-approval-attribution corrections shipped in `v0.7.97-beta.7`; the Windows daemon native Job startup repairs shipped in `v0.7.97-beta.8`; data root relocation and steer withdrawal shipped in `v0.7.97-beta.9`; merged-input acknowledgement shipped in `v0.7.97-beta.10`; readable history during a busy Run and tool-neutral Skills shipped in `v0.7.97-beta.11`; one prompt chain for every root Run and final Stop outcomes shipped in `v0.7.97-beta.12`; the Space integration repairs and Session-read cost fixes shipped in `v0.7.97-beta.13`; the model catalog refresh and late provider/Host repairs shipped in `v0.7.97-rc.1`; the RepoIntel phase 0 default surface, reasoning-replay repairs and the `glm-5.4` listing shipped in `v0.7.97-rc.2`; MCP on-demand disclosure and annotation-gated calls, the PowerShell-free Windows sandbox helper, per-fix writer lanes and temporal artifact evidence shipped in `v0.7.97-rc.3`; the Windows sandbox setup consent repair shipped in `v0.7.97-rc.4`; request image limits and session recovery for a rejected history shipped in `v0.7.97-rc.5`; the model-turn work budget, size-based image estimates, per-request oversized-frame errors and hashed Script call records shipped in `v0.7.97-rc.6`; KodaX state write tiers and the Full Access ask before commands nobody can undo shipped in `v0.7.97-rc.7`. Read the
+approval-attribution corrections shipped in `v0.7.97-beta.7`; the Windows daemon native Job startup repairs shipped in `v0.7.97-beta.8`; data root relocation and steer withdrawal shipped in `v0.7.97-beta.9`; merged-input acknowledgement shipped in `v0.7.97-beta.10`; readable history during a busy Run and tool-neutral Skills shipped in `v0.7.97-beta.11`; one prompt chain for every root Run and final Stop outcomes shipped in `v0.7.97-beta.12`; the Space integration repairs and Session-read cost fixes shipped in `v0.7.97-beta.13`; the model catalog refresh and late provider/Host repairs shipped in `v0.7.97-rc.1`; the RepoIntel phase 0 default surface, reasoning-replay repairs and the `glm-5.4` listing shipped in `v0.7.97-rc.2`; MCP on-demand disclosure and annotation-gated calls, the PowerShell-free Windows sandbox helper, per-fix writer lanes and temporal artifact evidence shipped in `v0.7.97-rc.3`; the Windows sandbox setup consent repair shipped in `v0.7.97-rc.4`; request image limits and session recovery for a rejected history shipped in `v0.7.97-rc.5`; the model-turn work budget, size-based image estimates, per-request oversized-frame errors and hashed Script call records shipped in `v0.7.97-rc.6`; KodaX state write tiers and the Full Access ask before commands nobody can undo shipped in `v0.7.97-rc.7`; the Full Access ask narrowed to important-folder deletions, direct Full Access `extensions/` and `integrations/` writes, the `MiniMax-M4` route and the Issue 458, 463 and 469 repairs shipped in `v0.7.97-rc.10`; in-place Windows Host helpers and classified native helper failures shipped in `v0.7.97-rc.11`. Read the
 [SDK overview](sdk/overview.md), the [SDK migration guide](../docs/SDK_MIGRATION.md)
 and [one Host per KODAX_HOME](../docs/SDK_MIGRATION.md#one-host-per-kodax_home-profile-removed)
 for compatibility and standalone-library boundaries. Historical first-read

@@ -9274,10 +9274,11 @@ like GLM would compact image-heavy Anthropic sessions far too early.
 ## ADR-091: KodaX State Writes Fall Into Three Tiers, and Only the User Approves the Middle One
 
 **Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7. Amended on
-2026-12-01: Full Access writes `extensions/` and `integrations/` directly.
-Amended on 2026-12-03: text tools read credentials only under Full Access.
-Amended on 2026-12-05: KodaX's seven top-level state directory names match only
-the first path segment under `KODAX_HOME` (`FEATURE_327`).
+2026-12-01: Full Access writes `extensions/` and `integrations/` directly (the
+amendment ships in v0.7.97-rc.10). Amended on 2026-12-03: text tools read
+credentials only under Full Access. Amended on 2026-12-05: KodaX's seven
+top-level state directory names match only the first path segment under
+`KODAX_HOME` (`FEATURE_327`).
 
 **Context**: Text tool writes to KodaX's own state followed four unrelated
 rules. Edits asked for `config.json` but Auto let its reviewer approve it.
@@ -9372,7 +9373,7 @@ boundaries (`isAgentHomeCredentialPath`) are unchanged.
 ## ADR-092: Full Access Asks Only Before Deleting an Important Folder
 
 **Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7. Narrowed on
-2026-12-01 to deletion only.
+2026-12-01 to deletion only. The narrowing ships in v0.7.97-rc.10.
 
 **Context**: Full Access ran every shell command with no sandbox and no
 prompt. One mistaken or injected command could wipe the project or the home
@@ -10752,7 +10753,68 @@ real guardrail; 351 calls, $0.04): `glm-5.3-flash`, `deepseek-flash` and
   compromised. The reviewer stays the judge, and the user and administrator
   policies stay the source of business-risk rules.
 
-## ADR-104: Deferred Tool Loading and Host Tool Call Correlation
+## ADR-104: Host-Side Windows Helpers Run In Place; Only Sandbox Identities Get Protected Copies
+
+**Status**: Accepted (2026-12-06). Shipped in v0.7.97-rc.11. Issues 476-479. Narrows the native
+artifact store V3 rule that every Windows helper runs from a protected
+`%LOCALAPPDATA%` copy.
+
+**Context**: Host startup copied `kodax-windows-sandbox.exe` and the text
+binding into `%LOCALAPPDATA%\KodaXNativeArtifactsV3` before it could run
+them. On customer machines that copy failed: Windows denied access to the
+cache, the profile sat on a moved or virtual disk, or security software
+removed the new file. Each failure stopped the Host, although the Host had
+just run from the install folder it was copying out of. The error listed
+every searched folder and was marked retryable, so the cause was hidden and
+every retry failed the same way.
+
+**Decision**:
+
+- Host-side uses run the hash-verified shipped image in place: the effect
+  Job supervisor, the SID probe, the process helper, the text binding and
+  the elevated setup helper. Host startup never writes to `%LOCALAPPDATA%`.
+- A sandbox identity still runs a protected copy. Its DACL grants that SID
+  read and execute, because the sandbox account may be unable to read the
+  install folder. The `host-only` tier is gone.
+- The cache root is the physical folder behind `%LOCALAPPDATA%`, so a
+  profile moved with a junction works. The helper still rejects any link
+  from that anchor down and still checks the owner and DACL.
+- A native helper failure is a `NativeArtifactError` with a stable code and
+  `retryable: false`: `native_artifact_missing`,
+  `native_artifact_removed_after_provision`,
+  `native_artifact_provision_access_denied` (helper exit 4) or
+  `native_artifact_cache_path_unsupported` (helper exit 5). The message
+  starts with `[code]`, so the daemon recovers the code from the child's
+  bootstrap log and reports it as the `daemon_startup_failed` reason.
+- The error names only a candidate that was found and rejected. Absent
+  candidates are summarized as searched folders.
+- The helper image carries VERSIONINFO and an `asInvoker` manifest.
+  `npm run build:native` fails when either is missing.
+
+**Consequences**:
+
+- The Host trusts its install folder for helpers exactly as it already does
+  for its own code. A process that can rewrite that folder could already
+  replace the Host.
+- Old `host-only` cache folders stay on disk unused. They are small and are
+  not cleaned up.
+- A locked install folder during an update is the same risk the running Host
+  binary already has.
+
+**Rejected alternatives**:
+
+- **Keep the copy, but start the Host detached and degrade when it fails.**
+  The Host would start without the helpers that Job supervision and setup
+  need, and the copy would still fail on the same machines.
+- **An environment variable that moves the cache root.** The physical
+  anchor already handles moved profiles. The remaining failures (network
+  volumes, links inside the cache) need a repair, and a variable would add
+  a configuration surface without a known user who needs it.
+- **Prewarm the cache from the installer.** Host startup no longer needs
+  the cache. The sandbox copy is made when setup or a sandboxed command
+  first needs it, and its failure then carries one of the codes above.
+
+## ADR-105: Deferred Tool Loading and Host Tool Call Correlation
 
 **Status**: Accepted (2026-12-06), `FEATURE_334`. The `host_tool` protocol
 additions ride unreleased protocol v2 revision 6 (`HOST_PROTOCOL_REVISION = 6`).
@@ -10876,7 +10938,7 @@ Context) and `C_line` (name + first sentence in Managed Run Context).
   Routing through `mcp_call` lost the original tool name, `endRun` and `handoff`,
   and exposing `mcp_*` on lent-only Runs created discovery decoys.
 
-## ADR-105: Cross-Scene Taste Elevation (L0 Kernel, L1 Fact-First Ephemeral Reflection, Visual Dual-Skill Split, and L2 Deep Review)
+## ADR-106: Cross-Scene Taste Elevation (L0 Kernel, L1 Fact-First Ephemeral Reflection, Visual Dual-Skill Split, and L2 Deep Review)
 
 **Status**: Accepted (2026-12-07), `FEATURE_335` (`v0.8.0`, zero protocol
 revision bump, zero new public config fields).
@@ -10890,7 +10952,7 @@ partial file reads causing wrong totals, dark-navy 4-KPI-card dashboard clichés
 with thick colored left borders and box-in-box nesting, and unbounded ad-hoc
 visual verification loops. Existing ADRs forbid task classifiers (ADR-043),
 mandatory Sidecar Verifiers (ADR-072 Addendum), bare negative prompt lists
-(ADR-033), Turn-1 prefix bloat (ADR-083 / ADR-104), and speculative config
+(ADR-033), Turn-1 prefix bloat (ADR-083 / ADR-105), and speculative config
 knobs (ADR-042).
 
 **Decision**:

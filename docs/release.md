@@ -17,6 +17,24 @@ on one commit.
 - Commit the release candidate, documentation and feature-design submodule
   pointer first, then run `tests/release-*` locally. A late test-expectation
   commit cancels an in-flight run.
+- Since `v0.7.97-rc.11` a running Host keeps `kodax-windows-sandbox.exe` open
+  in its install folder (ADR-104), so `npm run build:native` fails with
+  `EPERM` while a Host runs from the same checkout's `dist`. Stop that Host
+  or validate in a separate worktree.
+- Leave the real Windows sandbox gates (`KODAX_REAL_WINDOWS_SANDBOX_V2=1`,
+  the governed Memory gate and the packaged Electron daemon gate) to the
+  disposable CI runners. The v2 policy gate's first case widens the DACL of
+  the real `%LOCALAPPDATA%\KodaXNativeArtifactsV3\control-v1`. On a
+  workstation in use the setup it triggers removes
+  `windows-v2-cutover.json` and then refuses to repair that directory
+  while other Hosts hold control files in it, which leaves the sandbox in
+  `windows_setup_interrupted`. Recovery needs the DACL restored
+  (`icacls` without the `BUILTIN\Users` grant) and `kodax sandbox setup`
+  run again. With the marker gone the setup rotates the filesystem
+  capability nonce, so every read root of the profile inherits a new ACE
+  set; on a large profile that exceeds one setup's 15-minute step. A run
+  that times out leaves its elevated session finishing the root it is on,
+  and the next run skips the roots already done.
 - Dispatch the Release workflow on the release branch with `target=all` and
   `release_tag=v<package version>`. Every build job rejects a mismatched tag
   or a partial target in its first minutes.
@@ -57,10 +75,216 @@ on one commit.
   checks its sha256 and audits the sidecars. The tree must be clean, untracked
   files included, and unknown arguments are refused.
 
+## v0.7.97-rc.11 release preparation
+
+Release state: `v0.7.97-rc.11` is a candidate awaiting the publishing
+dispatch. npm publication has not occurred. The candidate carries the
+Windows native helper repair of the v0.7.97 line (Issues 476-479,
+ADR-104). On Windows the Host runs its native helpers in place from the
+install folder and writes nothing to `%LOCALAPPDATA%` at startup; only the
+copy a sandbox account runs stays in `%LOCALAPPDATA%\KodaXNativeArtifactsV3`,
+and old `host-only` folders there are no longer used. A native helper
+failure carries a non-retryable code instead of a generic "unavailable"
+message that lists every folder searched: `native_artifact_missing`,
+`native_artifact_removed_after_provision`,
+`native_artifact_provision_access_denied` or
+`native_artifact_cache_path_unsupported`. Host startup reports it as the
+`daemon_startup_failed` reason and sandbox setup as its `code`. A Windows
+profile moved to another disk with a junction works.
+`kodax-windows-sandbox.exe` carries KodaX version information and an
+`asInvoker` manifest, and `npm run build:native` fails without them. Every
+v0.7.96 stable and v0.7.97-alpha.1 through rc.10 client contract is
+retained; the `daemon_startup_failed` reason and the sandbox setup `code`
+can now carry the four codes.
+
+The CI/Release in-place upgrade gates now pin the published `0.7.97-rc.10`
+tarball (published 2026-12-04T00:29:24.794Z; registry dist.integrity
+sha512-tTh8RA9s…8CxQ== packs to the same bytes as the
+kodax-ai-kodax-0.7.97-rc.10.tgz asset of the v0.7.97-rc.10 GitHub
+Release, sha256 cb205f9e…5392). Run that fixture locally with Windows
+`tar.exe` ahead of Git's GNU `tar` on `PATH`. The gate upgrades a real
+rc.10 Host, whose Job supervisor runs from the retired `host-only` cache
+copy, to this candidate's in-place helpers.
+
+Local candidate validation on Windows. A Host was running from the main
+checkout's `dist`, which keeps `kodax-windows-sandbox.exe` open, so the
+candidate was validated in a separate worktree at `4a9ad1eab` with the
+version, workflow, manual and document changes of the dispatched commit.
+With Node 22.23.1: full build (`dist` carries 0.7.97-rc.11; the CLI bundle
+is 5,207,924 bytes, 44,172 bytes under the ADR-086 tripwire), source and
+test typechecks, the fast tier (3,873 passed, 60 skipped), `test:bundle`
+(110 passed), `test:native` (116 passed), the node half of `test:windows`
+(4 passed), `test:host-cutover` (3 passed), the real published rc.10 Host
+in-place upgrade against the integrity-pinned public tarball (1 passed),
+the trusted text and native-artifact suites (60 passed, 3 skipped), the
+daemon ownership-recovery suites (116 passed, 1 skipped), the Windows
+portable tier (3,321 passed, 35 skipped across both shards), the two
+Windows system shards (953 passed, 29 skipped), the shell-contract set
+(303 passed, 2 skipped), the WFP probe allocation (10 passed), the
+startup-ownership set (173 passed), the text boundary (42 passed, 1
+skipped), the Host startup subset (6 passed, 25 skipped), the SDK
+attach-pressure gate and the Windows real-terminal streaming history gate
+(`--streaming-scroll-only`: startup, streaming-prompt-saved-history-scroll
+and exit passed). One fast-tier run overlapped an Electron toolchain
+install and timed out two `electron-daemon-smoke-fixture` cases at their
+2 s wait; the rerun passed. With Node 20.20.2: full build, source and test typechecks,
+`test:bundle` (110 passed), the fast tier (3,873 passed, 60 skipped), the
+unit tier (14,360 passed, 9 skipped), the contract tier (1,058 passed) and
+the system tier (121 files, 1,801 passed, 29 skipped). The first system run
+failed one case: the fixture of `sdk-runtime.stop-admission`
+(`shared=true`) met `EEXIST` when it created the Session write lock that
+the real Host still held, while two elevated setup sessions were rewriting
+security descriptors under the same Temp tree (see below). The file passed
+alone three times, and the tier passed again with its temp directory
+outside the profile.
+
+`kodax_manual` now carries three facts of the fix, each with a registry
+test: on Windows exit every running KodaX before an update, because a
+running Host keeps its native helper open in the install folder; the
+genuine `kodax-windows-sandbox.exe` is unsigned and shows KodaX as product
+name and company and "KodaX Windows sandbox helper" as its description;
+and a profile moved to another disk through a junction is fine. The
+sandbox guide's two paragraphs on native manifests still described the
+retired `host-only` copies; they now describe the in-place Host-side uses
+and state that the text binding is never staged for the sandbox.
+
+The real Windows sandbox gates were not reproduced locally and stay with
+Full CI's disposable runners. Running the v2 policy gate
+(`KODAX_REAL_WINDOWS_SANDBOX_V2=1`) against a workstation whose sandbox is
+in use is what left the sandbox of that machine in
+`windows_setup_interrupted`; see
+[Current release execution](#current-release-execution).
+
+The win-x64 build job's archive gates were reproduced locally with the
+pinned bun 1.4.4: `kodax.exe --version` prints 0.7.97-rc.11, the archive
+carries all 14 sidecars, the helper reports ProductVersion 0.7.97-rc.11
+with the description "KodaX Windows sandbox helper", and the offline
+work-mode gate passed on that archive (19.6 s). The gate extracts the zip
+with `tar`, so on this workstation Windows `tar.exe` must precede Git's GNU
+`tar` on `PATH`. The local binary is a single-manifest host build; the
+five-manifest universal build in Release CI is authoritative.
+
+This release follows the single publishing dispatch described under
+[Current release execution](#current-release-execution): `target=all`
+with `release_tag=v0.7.97-rc.11` runs Full CI, all five archive builds
+and the npm package gates, then creates the tag at the dispatched
+commit and the GitHub pre-release from that run's artifacts. Ordinary
+branch pushes do not run CI. Cross-platform manual acceptance, installed
+Space/SDK acceptance, the Space dependency bump and npm publication remain
+separate maintainer steps.
+
+## v0.7.97-rc.10 release preparation
+
+Release state: `v0.7.97-rc.10` was published on 2026-12-03 (19:27 UTC) as a
+GitHub prerelease from run 47181387395 at `9248db2f3` (13 assets). npm
+publication followed on 2026-12-04T00:29:24Z (dist-tag `rc`). The universal
+npm tarball asset is `kodax-ai-kodax-0.7.97-rc.10.tgz`, sha256
+`cb205f9e…5392`. The candidate carries the rc.7 follow-ups of the v0.7.97
+line. Full Access asks only before
+deleting an important folder (ADR-092, narrowed): recursive deletion of
+the filesystem or a drive root, a top-level folder of a drive or of the
+home directory, the home directory, or the project root or an ancestor,
+and a glob such as `rm *` that selects everything in one of them, with
+or without `-r`. `mkfs`, `dd` to a device, fork bombs and deeper
+deletions outside the project no longer ask, and routine cleanup still
+runs without a prompt. Full Access writes `extensions/` and
+`integrations/` directly (ADR-091, amended); Edits and Auto still ask the
+user for them, one call at a time. `minimax-coding` adds `MiniMax-M4`
+(1M context, always-on thinking, 262,144-token output ceiling, image
+input) beside the default `MiniMax-M3.1-Flash`, and `MiniMax-M3`,
+`MiniMax-M2.7` and `MiniMax-M2.7-highspeed` leave the catalog because M
+Plan no longer lists them. An app that excludes `spawn_agent` is no
+longer told that delegation is unavailable (Issue 458). A short provider
+API key no longer splits a streamed reply into one message per token. An
+approved `undo` of a change outside the workspace runs (Issue 463). The
+Auto reviewer model in `config.json` reaches the reviewer, and
+`KODAX_AUTO_MODE_CLASSIFIER_MODEL` counts only in the Host's environment
+(Issue 469). `/model provider/` lists models in catalog order with the
+provider default first, and a client that asked to exit can no longer
+register a Host Tool lease. Every v0.7.96 stable and v0.7.97-alpha.1
+through rc.7 client contract is retained; under Full Access the Runtime
+and the direct SDK entry no longer route writes to `extensions/` and
+`integrations/` to the user.
+
+The CI/Release in-place upgrade gates now pin the published
+`0.7.97-rc.7` tarball (published 2026-11-30T13:45:04.946Z; registry
+dist.integrity sha512-tOAQ…tHxQ== packs to the same bytes as the
+kodax-ai-kodax-0.7.97-rc.7.tgz asset of the v0.7.97-rc.7 GitHub
+Release, sha256 1f18bdff…5926). Run that fixture locally with Windows
+`tar.exe` ahead of Git's GNU `tar` on `PATH`.
+
+Local candidate validation on Windows. With Node 22.23.1, on `69a3bb1ea`
+with the description, manual and document changes of the dispatched
+commit: full build (`dist` carries 0.7.97-rc.10; the CLI bundle is 5,206,903
+bytes, 45,193 bytes under the ADR-086 tripwire), source and test
+typechecks, the fast tier (3,868 passed, 60 skipped), `test:bundle` (110
+passed under Node 22 and under Node 20), the node half of `test:windows`
+(4 passed), `test:host-cutover` (3 passed), the real published rc.7 Host
+in-place upgrade against the integrity-pinned public tarball (1 passed),
+the Windows portable tier (3,313 passed, 35 skipped across both shards),
+the two Windows system shards (949 passed, 29 skipped) and the Windows
+real-terminal streaming history gate (`--streaming-scroll-only`: startup,
+streaming-prompt-saved-history-scroll and exit passed in 33 s). With Node
+20.20.2, on the same tree plus the benchmark pricing repair: the contract
+tier (1,058 passed), the system tier (121 files, 1,797 passed, 29 skipped)
+and the unit tier (14,357 passed, 9 skipped). The unit run exited 1 only
+because the `afterAll` teardown of one test file met `ENOTEMPTY` while a
+detached repo-intelligence cache writer was still creating its directory
+under the test home. That file passes alone, the previous run met the same
+race in another file, and none of the failed CI runs on record contains it.
+
+Three descriptions still promised the rc.7 ask: the client contract's
+one-call approval paragraph, the `config.example.jsonc` permission note
+and the `/mode` and ACP mode descriptions. They now name the rc.10
+scope. `kodax_manual` already described the narrowed ask and the direct
+`extensions/` and `integrations/` writes; its providers topic still
+called MiniMax-M4 document-backed, so it now records the 2026-12-03 live
+check, and it gains the `/model provider/` order and the Host-side Auto
+reviewer default, each with a registry test.
+
+Tests in three places were stale on the ten commits since rc.7, which no
+CI run had covered, and were repaired before the dispatch.
+`tests/first-turn-compact-contract.ts` looked only for the
+`REPO INTELLIGENCE TOOLS:` heading, which Issue 458 renames to
+`REVIEW SCOPE:` when no repository tool is offered, so four fast-tier
+tests threw "Missing capability guidance". The `KNOWN_ISSUES.md` summary
+still counted 326 issues and 277 resolved after Issues 458, 463 and 469
+joined the index, which fails `tracker-consistency.test.ts`; it now
+reads 329 and 280. The frozen benchmark experiment contracts of
+features 263, 270, 275 and 277 read their pre-call prices from the
+product cost table, which no longer prices `minimax-coding/MiniMax-M3`,
+so ten unit- and system-tier tests threw "pricing unavailable". The
+benchmark alias map now records the nominal rate that route was last
+listed with, and the four contracts keep its label and fall back to it.
+
+The win-x64 build job's archive gates were reproduced locally with the
+pinned bun 1.4.4: `kodax.exe --version` prints 0.7.97-rc.10, the archive
+carries every required sidecar, and the offline work-mode gate passed on
+that archive (17.3 s). The gate extracts the zip with `tar`, so on this
+workstation Windows `tar.exe` must precede Git's GNU `tar` on `PATH`. The
+local binary is a single-manifest host build; the five-manifest universal
+build in Release CI is authoritative.
+
+This release follows the single publishing dispatch described under
+[Current release execution](#current-release-execution): `target=all`
+with `release_tag=v0.7.97-rc.10` runs Full CI, all five archive builds
+and the npm package gates, then creates the tag at the dispatched
+commit and the GitHub pre-release from that run's artifacts. Ordinary
+branch pushes do not run CI. Cross-platform manual acceptance, installed
+Space/SDK acceptance, the Space dependency bump and npm publication remain
+separate maintainer steps.
+
 ## v0.7.97-rc.7 release preparation
 
-Release state: `v0.7.97-rc.7` is a candidate awaiting the publishing
-dispatch. npm publication has not occurred. The candidate is the seventh
+Release state: `v0.7.97-rc.7` was published on 2026-11-30 as a GitHub
+prerelease from run 46417656832 at `d0ee8b0cd` (13 assets). The first
+attempt failed `Windows source (system 2/2)` on `src/sdk-runtime.test.ts`
+"bounds observation transcripts and pages oversized entries explicitly"
+with `actor_shutdown_not_persisted`, an Actor settlement persistence
+timeout on the loaded runner; the re-run of the failed job passed and
+published. npm publication followed on 2026-11-30T13:45:04Z (dist-tag
+`rc`). The universal npm tarball asset is
+`kodax-ai-kodax-0.7.97-rc.7.tgz`, sha256 `1f18bdff…5926`. The candidate was the seventh
 release candidate of the v0.7.97 line: permission tiers for KodaX state
 writes and the Full Access ask before commands nobody can undo (ADR-091,
 ADR-092), A2A serving that never holds Host startup (Issue 457, ADR-093) and
