@@ -5330,3 +5330,47 @@ describe('FEATURE_166 v0.7.41 follow-up — agent-switch label flip', () => {
     expect(() => buildRunnerAgentChain(makeCtx())).not.toThrow();
   });
 });
+
+describe('FEATURE_330 toolMode storage and leaf fail-closed boundaries', () => {
+  it('fails closed when explicit toolMode script has no writable canonical session storage', async () => {
+    const adapter = vi.fn(async () => ({ textBlocks: [{ text: 'done' }], toolBlocks: [] }));
+    await expect(runManagedTaskViaRunner(
+      { ...makeOptions(), toolMode: 'script' },
+      'Run a script.',
+      adapter,
+    )).rejects.toThrow('Script requires writable canonical Session storage.');
+    expect(adapter).not.toHaveBeenCalled();
+  });
+
+  it('silently falls back to direct when toolMode is omitted without writable session storage', async () => {
+    const seenToolNames: string[][] = [];
+    const adapter = vi.fn(async (_messages: unknown, tools: ReadonlyArray<{ name: string }>) => {
+      seenToolNames.push(tools.map(tool => tool.name));
+      return { textBlocks: [{ text: 'direct-ok' }], toolBlocks: [] };
+    });
+    const result = await runManagedTaskViaRunner(makeOptions(), 'Say hello.', adapter);
+    expect(result.lastText).toBe('direct-ok');
+    expect(seenToolNames[0]).not.toContain('script_exec');
+  });
+
+  it('does not advertise an empty script_exec when no callable script leaves remain active', async () => {
+    const seenToolNames: string[][] = [];
+    const storage = {
+      save: vi.fn(async () => undefined),
+      load: vi.fn(async () => null),
+      appendSessionRecords: vi.fn(async () => true),
+    };
+    const adapter = vi.fn(async (_messages: unknown, tools: ReadonlyArray<{ name: string }>) => {
+      seenToolNames.push(tools.map(tool => tool.name));
+      return { textBlocks: [{ text: 'chat-only' }], toolBlocks: [] };
+    });
+    const base = makeOptions();
+    const result = await runManagedTaskViaRunner({
+      ...base,
+      session: { id: 'tool-less-script-session', storage },
+      context: { ...base.context, toolVisibilityPolicy: () => false },
+    }, 'Chat without tools.', adapter);
+    expect(result.lastText).toBe('chat-only');
+    expect(seenToolNames[0]).toEqual([]);
+  });
+});

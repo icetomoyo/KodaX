@@ -23,7 +23,7 @@ async function fixture(script = false): Promise<FrozenInput & { scriptContracts?
   const leaves = createScriptPilot({ ctx: context, events: {}, activeToolNames: activeTools,
     runtimeSessionState: buildRuntimeSessionState({ activeTools, modelSelection: {} }) },
   { totalBudget: 4, spentBudget: 0, currentHarness: 'H0_DIRECT' }, worker).tools;
-  const entry = script ? withScriptModelTool(worker, context, leaves, async () => { throw new Error('Never execute during capture'); }, () => undefined, 'script') : worker;
+  const entry = script ? withScriptModelTool(worker, context, leaves, async () => { throw new Error('Never execute during capture'); }, () => undefined) : worker;
   let captured: FrozenInput | undefined;
   const adapter = buildRunnerLlmAdapter({ provider: 'anthropic' }, async (messages, tools, system) => {
     // Current production requests are checked in worker-system-contract.test.ts.

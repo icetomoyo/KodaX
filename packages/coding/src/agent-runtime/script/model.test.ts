@@ -8,7 +8,7 @@ import type { ScriptCellResult } from './cell.js';
 const noReader = () => { throw new Error('No receipt in this test.'); };
 it('discloses outer async helper lifetime in the callable code contract', async () => {
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [],
-    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader, 'script');
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader);
   try {
     const entry = agent.tools!.find(tool => tool.name === 'script_exec')!;
     expect(JSON.stringify(entry.input_schema)).toMatch(/await or return.*async helper calls.*cell body/i);
@@ -24,7 +24,7 @@ it('rejects overlapping cells recoverably and separates cancellation request fro
     signal = caller.abortSignal;
     await new Promise<void>(resolve => { finish = resolve; });
     return { cellId: scope.cellId, status: 'cancelled', receipts: [], hadToolErrors: false };
-  }, noReader, 'script');
+  }, noReader);
   const exec = agent.tools!.find(tool => tool.name === 'script_exec') as RunnableTool;
   const wait = agent.tools!.find(tool => tool.name === 'script_wait') as RunnableTool;
   const first = JSON.parse(String((await exec.execute({ code: 'pending', yield_time_ms: 0 }, { agent })).content));
@@ -44,7 +44,7 @@ it('rejects overlapping cells recoverably and separates cancellation request fro
 it('keeps native shell available for background execution outside the foreground-only Script cell', () => {
   const tools = ['read', 'bash', 'undo'].map(name => getToolDefinition(name)!);
   const agent = withScriptModelTool({ name: 'worker', instructions: '', tools }, { backups: new Map() }, tools.slice(0, 2),
-    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader, 'script');
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader);
   const visible = projectScriptModelTools(agent, agent.tools!);
   expect(visible.map(tool => tool.name)).toEqual(['bash', 'undo', 'script_exec', 'script_wait', 'script_read']);
   expect(visible[0]).toEqual(tools[1]);
@@ -56,7 +56,7 @@ it('keeps native image receipts multimodal without treating guest-returned paths
     receipts: [{ id: 1, name: 'read', input: { path: 'trusted.png' }, result: {
       content: [{ type: 'text', text: 'Actual image' }, { type: 'image', path: 'trusted.png', mediaType: 'image/png' }],
     } }],
-  }), noReader, 'script');
+  }), noReader);
   const tool = agent.tools?.find(tool => tool.name === 'script_exec') as RunnableTool;
   const result = await tool.execute({ code: 'return {};' }, { agent });
   expect(Array.isArray(result.content)).toBe(true);
@@ -68,7 +68,7 @@ it('keeps native image receipts multimodal without treating guest-returned paths
 
 it('closes the parent model binding after a host persistence failure but permits invalid argument correction', async () => {
   const run = vi.fn(async () => { throw new Error('receipt persistence failed'); });
-  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], run, noReader, 'script');
+  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], run, noReader);
   const tool = agent.tools![0] as RunnableTool;
   expect((await tool.execute({ code: 1 }, { agent })).isError).toBe(true);
   expect(run).not.toHaveBeenCalled();
@@ -88,7 +88,7 @@ it('does not advertise an uncallable bridge when Script contracts exceed a small
 
 it('recognizes paged read only when a real Script read binding is in the presented menu', () => {
   const worker = { name: 'worker', instructions: '', tools: [getToolDefinition('read')!] };
-  const script = withScriptModelTool(worker, { backups: new Map() }, worker.tools, async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader, 'script');
+  const script = withScriptModelTool(worker, { backups: new Map() }, worker.tools, async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader);
   const menu = projectScriptModelTools(script, script.tools!);
   expect(menu.map(tool => tool.name)).toEqual(['script_exec', 'script_wait', 'script_read']);
   expect(canReadWithModelTools(script, menu)).toBe(true);
@@ -101,7 +101,7 @@ it('tells the shared Worker prompt where leaf tools run only when the Script ent
   const tools = ['read', 'bash', 'tool_call'].map(name => getToolDefinition(name)!);
   const worker = { name: 'worker', instructions: '', tools };
   const script = withScriptModelTool(worker, { backups: new Map() }, tools.slice(0, 2),
-    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader, 'script');
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader);
   const menu = projectScriptModelTools(script, script.tools!);
   const system = withScriptModeGuidance(script, menu, 'BASE');
   expect(system).toMatch(/^BASE\n\nSCRIPT MODE\n/);
@@ -116,11 +116,11 @@ it('exposes structured leaf contracts only behind the unchanged visible Script e
   const leaves = [{ ...getToolDefinition('read')!, input_schema: structuredClone(getToolDefinition('read')!.input_schema) }];
   const worker = { name: 'worker', instructions: '', tools: leaves };
   const script = withScriptModelTool(worker, { backups: new Map() }, leaves,
-    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader, 'script');
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader);
   const menu = projectScriptModelTools(script, script.tools!);
   const bound = getScriptModelContracts(script, menu)!;
   expect(bound.leaves).toEqual(leaves);
-  expect(bound.entry.description).toBe(buildScriptModelDescription(bound.leaves, 'script'));
+  expect(bound.entry.description).toBe(buildScriptModelDescription(bound.leaves));
   expect(getScriptModelContracts(worker, menu)).toBeUndefined();
   expect(getScriptModelContracts(script, [])).toBeUndefined();
   const replaced = [{ ...menu[0]!, description: 'Host custom script entry' }];
@@ -138,7 +138,7 @@ it('pairs each leaf TypeScript signature with its exact executable namespace pat
     input_schema: { type: 'object' as const, properties: { key: { type: 'string' }, limit: { type: 'integer', minimum: 1 } }, required: ['key'] },
   }));
   const original = structuredClone(leaves);
-  const description = buildScriptModelDescription(leaves, 'script');
+  const description = buildScriptModelDescription(leaves);
   expect(description).toContain('Callable tools (TypeScript signatures; each call resolves to a Leaf):');
   expect(description).toContain('text(): string; json(): unknown;');
   for (const leaf of leaves) {
@@ -159,7 +159,7 @@ it('returns what the code selected, failed calls in full and one entry per succe
       { id: 3, name: 'read', input: { path: 'a.ts' }, result: { content: '     1\tsource\n[Showing lines 1-1. Continue with offset=2]',
         metadata: { scriptModelContent: '[Showing lines 1-1. Continue with offset=2]' } } },
     ] };
-  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell, noReader, 'script');
+  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell, noReader);
   try {
     const result = await (agent.tools![0] as RunnableTool).execute({ code: 'return {}' }, { agent });
     const visible = JSON.parse(String(result.content));
@@ -182,7 +182,7 @@ it('includes compact input, preview and non-replay note for settled calls when a
       { id: 1, name: 'send_reminder', input: { account_id: 'acct-1042' }, result: { content: 'Reminder queued: rem-0001 for acct-1042.' } },
       { id: 2, name: 'write_huge', input: { path: 'a.txt', body: 'x'.repeat(500) }, result: { content: 'y'.repeat(300) } },
     ] };
-  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell, noReader, 'script');
+  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => cell, noReader);
   try {
     const result = await (agent.tools![0] as RunnableTool).execute({ code: 'return {}' }, { agent });
     const visible = JSON.parse(String(result.content));
@@ -204,7 +204,7 @@ it('keeps successful results reachable through script_read, which every Script b
   const readReceipt = vi.fn(() => ({ status: 'settled', text: JSON.stringify({ input: { q: 1 }, result: leaf }) }));
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => ({
     cellId: 'kept', status: 'completed', hadToolErrors: false, receipts: [{ id: 1, name: 'lookup', input: { q: 1 }, result: leaf }],
-  }), readReceipt, 'script');
+  }), readReceipt);
   try {
     const entry = agent.tools!.find(tool => tool.name === 'script_exec') as RunnableTool;
     expect(Object.keys((entry.input_schema as { properties: object }).properties)).toEqual(['code', 'yield_time_ms']);
@@ -221,7 +221,7 @@ it('refuses bridged calls to cell leaves in script mode while leaving non-cell t
   const bridge = { ...getToolDefinition('tool_call')!, execute } as RunnableTool;
   const leaves = [getToolDefinition('read')!];
   const agent = withScriptModelTool({ name: 'worker', instructions: '', tools: [bridge] }, { backups: new Map() }, leaves,
-    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader, 'script');
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader);
   try {
     const tool = agent.tools!.find(item => item.name === 'tool_call') as RunnableTool;
     const toLeaf = await tool.execute({ name: 'read', input: { path: 'a.ts' } }, { agent });
@@ -239,7 +239,7 @@ it('refuses direct native calls to hidden cell leaves in script mode while keepi
   const readTool = { ...getToolDefinition('read')!, execute: readExec } as RunnableTool;
   const bashTool = { ...getToolDefinition('bash')!, execute: bashExec } as RunnableTool;
   const agent = withScriptModelTool({ name: 'worker', instructions: '', tools: [readTool, bashTool] }, { backups: new Map() },
-    [readTool, bashTool], async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader, 'script');
+    [readTool, bashTool], async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader);
   try {
     const wrappedRead = agent.tools!.find(item => item.name === 'read') as RunnableTool;
     const wrappedBash = agent.tools!.find(item => item.name === 'bash') as RunnableTool;

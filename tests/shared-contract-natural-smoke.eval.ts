@@ -69,7 +69,7 @@ export function validateSmokeCapture(value: unknown): Capture {
     if (checkpoint.id.startsWith('script-')) {
       const contracts = checkpoint.scriptContracts;
       if (!entry || !contracts || !Array.isArray(contracts.leaves) || inputHash(entry) !== inputHash(contracts.entry)
-        || entry.description !== buildScriptModelDescription(contracts.leaves, 'script')) throw new Error('Invalid structured Script capture');
+        || entry.description !== buildScriptModelDescription(contracts.leaves)) throw new Error('Invalid structured Script capture');
     } else if (entry || checkpoint.scriptContracts) throw new Error('Script metadata in native checkpoint');
   }
   return captured;
@@ -79,7 +79,7 @@ export function projectNaturalSmokeInput(original: FrozenInput, kind: 'root' | '
   if (kind !== 'root') return original;
   const entry = original.tools.find(tool => tool.name === 'script_exec');
   if (mode === 'script' && (!entry || !script || inputHash(entry) !== inputHash(script.entry)
-    || entry.description !== buildScriptModelDescription(script.leaves, 'script'))) throw new Error('Live Script contracts differ from frozen structured capture');
+    || entry.description !== buildScriptModelDescription(script.leaves))) throw new Error('Live Script contracts differ from frozen structured capture');
   if (mode !== 'script' && entry) throw new Error('Live tool menu differs from registered mode');
   const candidate = restructuredContractInput(original, true, mode === 'script' ? script : undefined);
   if (candidate === original || candidate.system === original.system) throw new Error('Candidate did not project eligible root');

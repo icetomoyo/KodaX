@@ -74,7 +74,7 @@ it('uses a proven Script leaf contract and leaves canonical history intact', asy
   const root = buildRunnerAgentChain(context).worker;
   const leaf = getToolDefinition('web_fetch');
   if (!leaf) throw new Error('Missing web fetch');
-  const script = withScriptModelTool(root, context, [leaf], async () => { throw new Error('No Script execution during capture'); }, () => undefined, 'script');
+  const script = withScriptModelTool(root, context, [leaf], async () => { throw new Error('No Script execution during capture'); }, () => undefined);
   const messages = await history();
   const requests: KodaXMessage[][] = [];
   const adapter = buildRunnerLlmAdapter({ provider: 'anthropic' }, async (wire, tools) => {

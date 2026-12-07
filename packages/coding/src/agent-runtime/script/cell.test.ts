@@ -400,7 +400,7 @@ it('exposes non-enumerable text() and json() helpers on leaf results without alt
     globJson: { files: ['a.ts', 'b.ts'] }, hostJson: { c: 3 },
     blocksText: 'line1\nline2', errText: '[Tool Error] rate limited',
     errJsonMsg: '[Tool Error] rate limited',
-    bigErrMsg: expect.stringContaining('read_result'),
+    bigErrMsg: expect.stringMatching(/await read_result\(\d+, 0\)/),
     hostKeys: ['content'],
     storedHost: { content: '{"c":3}' },
   });

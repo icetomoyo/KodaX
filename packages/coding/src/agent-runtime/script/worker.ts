@@ -142,13 +142,13 @@ export async function scriptWorkerMain(): Promise<void> {
       const blocksText = value => typeof value === 'string' ? value
         : Array.isArray(value) ? value.filter(block => block && block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\\n') : '';
       const leafText = function () {
-        if (this.result_ref) throw new Error('Result exceeded transfer limit; use await read_result(result.result_ref.callId, 0).');
+        if (this.result_ref) throw new Error('Result exceeded transfer limit; use await read_result(' + JSON.stringify(this.result_ref.callId) + ', 0).');
         if (this.data && this.data.kind === 'text' && typeof this.data.text === 'string') return this.data.text;
         if (this.sourceContent !== undefined) return blocksText(this.sourceContent);
         return blocksText(this.content);
       };
       const leafJson = function () {
-        if (this.result_ref) throw new Error('Result exceeded transfer limit; use await read_result(result.result_ref.callId, 0).');
+        if (this.result_ref) throw new Error('Result exceeded transfer limit; use await read_result(' + JSON.stringify(this.result_ref.callId) + ', 0).');
         if (this.isError) throw new Error(this.text() || 'Tool call failed');
         if (this.data && this.data.kind === 'json') return this.data.value;
         return JSON.parse(this.text());

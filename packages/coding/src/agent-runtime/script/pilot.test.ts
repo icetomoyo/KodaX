@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createScriptPilot } from './pilot.js';
 import { buildRuntimeSessionState } from '../runtime-session-state.js';
@@ -5,8 +8,9 @@ import { markRegistryManagedAgent } from '../../tools/model-tool-definition.js';
 import { getRegisteredToolDefinition, getToolDefinition, listBuiltinToolDefinitions, listToolDefinitions, registerTool } from '../../tools/registry.js';
 import { isToolDiscoverable } from '../../tools/tool-search.js';
 import type { ExtensionRuntimeContract, RunScopedToolDefinition } from '../../extensions/runtime-contract.js';
-import type { KodaXEvents, KodaXToolExecutionContext } from '../../types.js';
+import type { KodaXEvents, KodaXToolExecutionContext, ManagedMutationTracker } from '../../types.js';
 import { createExtensionRuntime, withExtensionRuntimeContext } from '../../extensions/runtime.js';
+import { createResearchEvidenceTracker } from '../../task-engine/_internal/managed-task/craft-reflection.js';
 
 it('shares canonical leaf text before serialization only for an explicitly supplied ordinary root', () => {
   const ctx: KodaXToolExecutionContext = { backups: new Map() };
@@ -224,4 +228,38 @@ describe('the cell deadline and a person deciding on a leaf', () => {
       expect(result.status).toBe('timed_out');
     } finally { dispose(); }
   });
+});
+
+it('records each script leaf call once in mutationTracker and researchEvidenceTracker', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'kodax-pilot-track-'));
+  const notePath = path.join(dir, 'notes.md');
+  writeFileSync(notePath, 'alpha\nbeta\n', 'utf8');
+  const outPath = path.join(dir, 'out.txt');
+  const mutationTracker: ManagedMutationTracker = { files: new Map(), totalOps: 0 };
+  const researchEvidenceTracker = createResearchEvidenceTracker();
+  const activeToolNames = ['read', 'write'];
+  try {
+    const pilot = createScriptPilot(
+      {
+        ctx: { backups: new Map(), executionCwd: dir, mutationTracker, researchEvidenceTracker },
+        activeToolNames,
+        events: { beforeToolExecute: async () => true },
+        runtimeSessionState: buildRuntimeSessionState({ activeTools: activeToolNames, modelSelection: {} }),
+      },
+      { totalBudget: 6, spentBudget: 0, currentHarness: 'H0_DIRECT' as const },
+    );
+    const result = await pilot.run(
+      `await tools.read({ path: ${JSON.stringify(notePath)} });
+       await tools.write({ path: ${JSON.stringify(outPath)}, content: 'one\\ntwo\\n' });
+       return 'ok';`,
+      { timeoutMs: 5000, memoryBytes: 32 * 1024 * 1024, maxCalls: 8, maxTransferBytes: 64 * 1024 },
+    );
+    expect(result.status, result.error).toBe('completed');
+    expect(mutationTracker.totalOps).toBe(1);
+    expect(mutationTracker.files.size).toBe(1);
+    expect(mutationTracker.viaScript).toBe(true);
+    expect(researchEvidenceTracker.totalReads).toBe(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

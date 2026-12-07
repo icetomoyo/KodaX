@@ -1278,7 +1278,6 @@ function resolveChildModel(
   if (modelOverride !== undefined) return { model: modelOverride, source: 'specialist' };
   if (providerOverride !== undefined) return inheritParent();
   if (hintTier?.model !== undefined) return { model: hintTier.model, source: 'tier' };
-  if (hintTier?.provider !== undefined) return inheritParent();
   return inheritParent();
 }
 

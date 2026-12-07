@@ -2395,7 +2395,6 @@ async function runManagedTaskViaRunnerInner(
       messages: [...caller.transcript ?? runnerInput], agent: caller.agent, toolObserver: scriptLeafObserver,
       save: () => persistManagedBoundary(caller.transcript ?? runnerInput),
     }, SCRIPT_MODEL_LIMITS, runCell => runCell(code), scope), createScriptReceiptReader(runtimeSessionState),
-    toolMode,
   ) : chain.worker;
   const persistManagedBoundary = async (
     messages: readonly KodaXMessage[],

@@ -422,28 +422,3 @@ export function formatScriptActivity(
   const called = code ? extractCalledToolNamesFromCode(code, 3) : [];
   return called.length > 0 ? `Running script (${called.join(", ")})` : "Running script";
 }
-
-/** Concise inline detail parts for `summarizeToolDetails` / `formatToolSummary`. */
-export function summarizeScriptToolInput(
-  name: string,
-  input: ToolCall["input"] | string | undefined,
-): string[] {
-  const base = scriptToolBaseName(name);
-  if (base === "script_read") {
-    const callId = readCallId(typeof input === "string" ? { inputText: input } : { input });
-    return callId ? [`receipt #${callId}`] : ["receipt"];
-  }
-  if (base === "script_wait") {
-    const cancel = readToolInputField(input, "cancel");
-    return cancel === "true" ? ["cancel"] : [];
-  }
-  const tool: Pick<ToolCall, "input" | "inputText"> = typeof input === "string"
-    ? { inputText: input }
-    : { input };
-  const code = extractScriptCode(tool);
-  if (!code) return [];
-  const called = extractCalledToolNamesFromCode(code, 3);
-  if (called.length > 0) return [called.join(", ")];
-  const lineCount = code.split(/\r?\n/).length;
-  return [plural(lineCount, "line", "lines")];
-}

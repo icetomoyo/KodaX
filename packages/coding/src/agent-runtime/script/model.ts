@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isRunnableTool, type Agent, type RunnableTool } from '@kodax-ai/agent';
 import { resolveToolBridgeTarget, TOOL_CALL_NAME } from '../../tools/tool-bridge.js';
 import type { KodaXToolDefinition, KodaXToolUseBlock } from '@kodax-ai/llm';
-import type { KodaXToolExecutionContext, KodaXToolMode } from '../../types.js';
+import type { KodaXToolExecutionContext } from '../../types.js';
 import { markRegistryManagedAgent } from '../../tools/model-tool-definition.js';
 import { validateScriptCell, type ScriptCellResult } from './cell.js';
 import { createScriptModelSession, type ScriptModelRun, type ScriptObservation } from './model-session.js';
@@ -14,12 +14,9 @@ export const SCRIPT_MODEL_TOOL_NAMES: readonly string[] = [SCRIPT_TOOL_NAME, 'sc
 // Safety bounds for one isolated cell, separate from the existing parent work budget.
 export const SCRIPT_MODEL_LIMITS = { timeoutMs: 60_000, memoryBytes: 32 * 1024 * 1024,
   maxCalls: 64, maxTransferBytes: 1024 * 1024 };
-/** The non-direct tool mode that binds a Script entry; `direct` never reaches this module. */
-export type ScriptToolMode = Exclude<KodaXToolMode, 'direct'>;
 interface ScriptModelContracts {
   readonly entry: KodaXToolDefinition;
   readonly leaves: readonly KodaXToolDefinition[];
-  readonly toolMode: ScriptToolMode;
 }
 const scriptContracts = new WeakMap<Agent, ScriptModelContracts>();
 const scriptSessions = new WeakMap<Agent, ReturnType<typeof createScriptModelSession>>();
@@ -91,7 +88,7 @@ export async function closeScriptModelSession(agent: Agent): Promise<void> {
  * Structured contracts are serialized once as concise TypeScript signatures,
  * never recovered by parsing generated teaching.
  */
-export function buildScriptModelDescription(leaves: readonly KodaXToolDefinition[], _toolMode: ScriptToolMode = 'script'): string {
+export function buildScriptModelDescription(leaves: readonly KodaXToolDefinition[]): string {
   const head = `${staticText('script.description')}\n`
     + `Limits: ${SCRIPT_MODEL_LIMITS.timeoutMs / 1000}s cell deadline (admitted host calls drain before return), ${SCRIPT_MODEL_LIMITS.maxCalls} attempted calls, ${SCRIPT_MODEL_LIMITS.memoryBytes / 1024 / 1024}MiB VM memory, ${SCRIPT_MODEL_LIMITS.maxTransferBytes / 1024 / 1024}MiB per transfer.\n`;
   const contracts = leaves.map(tool => {
@@ -151,8 +148,7 @@ function presentCell(cell: ScriptCellResult | ScriptObservation): string {
 /** Only changes the model presentation. Native execution and AMA capability teaching remain intact. */
 export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionContext,
   leaves: readonly KodaXToolDefinition[], run: ScriptModelRun,
-  readReceipt: (cellId: string, callId: number, offset?: number) => unknown,
-  toolMode: ScriptToolMode = 'script'): Agent {
+  readReceipt: (cellId: string, callId: number, offset?: number) => unknown): Agent {
   if (agent.tools?.some(tool => SCRIPT_MODEL_TOOL_NAMES.includes(tool.name))) throw new Error('Script entry conflicts with a host tool.');
   const contracts = Object.freeze(leaves.map(tool => ({ ...tool, input_schema: structuredClone(tool.input_schema) })));
   let closed = false;
@@ -176,7 +172,7 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
   }
   const entry: RunnableTool = {
     name: SCRIPT_TOOL_NAME,
-    description: buildScriptModelDescription(contracts, toolMode),
+    description: buildScriptModelDescription(contracts),
     input_schema: { type: 'object', properties: { code: { type: 'string', description: 'Async function body. Await or return async helper calls before the cell body finishes; return a JSON value.' },
       yield_time_ms: { type: 'integer', minimum: 0, maximum: 60000, description: 'Observation window only; a running cell continues until its independent deadline or cancellation.' } }, required: ['code'] },
     requiresSerialExecution: () => true,
@@ -231,7 +227,7 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
   const bound = markRegistryManagedAgent(Object.freeze({ ...agent, tools: [...native, entry, wait, read] }), context);
   scriptSessions.set(bound, session);
   scriptContracts.set(bound, { entry: { name: entry.name, description: entry.description,
-    input_schema: structuredClone(entry.input_schema) }, leaves: contracts, toolMode });
+    input_schema: structuredClone(entry.input_schema) }, leaves: contracts });
   return bound;
 }
 
