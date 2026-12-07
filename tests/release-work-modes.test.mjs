@@ -146,8 +146,9 @@ test('release archive preserves work modes, partial effects, cancellation and re
       const step = active.requests.length;
       active.requests.push(parsed);
       assert.ok(names.includes('undo') && names.includes('bash') && names.includes('spawn_agent'));
-      assert.equal(names.includes('script_exec'), active.mode === 'script');
-      assert.equal(names.includes('read'), active.mode !== 'script');
+      const expectsScript = active.toolMode === 'script';
+      assert.equal(names.includes('script_exec'), expectsScript);
+      assert.equal(names.includes('read'), !expectsScript);
       // This fixture runs with repoIntelligenceMode 'off', and the AMA Worker
       // now honors that: no repository-intelligence tool ships in any mode.
       assert.equal(names.includes('relationship_scan'), false);
@@ -158,8 +159,8 @@ test('release archive preserves work modes, partial effects, cancellation and re
       if (nativeShellContract) assert.deepEqual(shell, nativeShellContract,
         'All work modes retain the same native shell contract');
       else nativeShellContract = shell;
-      if (active.mode === 'script') {
-        assert.ok(definitions.find(tool => tool.name === 'script_exec').description.includes('Callable contracts (JSON Schema)'));
+      if (expectsScript) {
+        assert.ok(definitions.find(tool => tool.name === 'script_exec').description.includes('Callable tools (TypeScript signatures'));
       } else {
         assert.equal(definitions.find(tool => tool.name === 'glob').description, 'Find file paths by glob.');
       }
@@ -213,11 +214,11 @@ test('release archive preserves work modes, partial effects, cancellation and re
   };
   const readSettings = () => client.call('session.settings.get', { sessionId });
   const update = (patch, ifRevision) => updateSettings(client, sessionId, patch, ifRevision);
-  const run = async (name, mode, code, gated = false) => {
-    phase(`running ${name} (${mode})`);
+  const run = async (name, mode, toolMode, code, gated = false) => {
+    phase(`running ${name} (${mode}/${toolMode})`);
     let enter = () => {};
     const entered = new Promise(resolve => { enter = resolve; });
-    active = { name, mode, code, requests: [], enter,
+    active = { name, mode, toolMode, code, requests: [], enter,
       ...(gated ? { gate: new Promise(resolve => { release = resolve; }) } : {}) };
     const { input } = await client.call('input.submit', { requestId: createRequestId(), sessionId, text: `Release check: ${name}.` });
     assert.ok(input.runId, JSON.stringify(input));
@@ -235,14 +236,15 @@ test('release archive preserves work modes, partial effects, cancellation and re
     const result = await wait(handle.result);
     assert.equal(result.outcome?.status, 'completed', JSON.stringify(result));
     assert.equal(active.requests.length, active.code ? 2 : 1);
-    cases.push({ name: active.name, mode: active.mode, primaryRequests: active.requests.length, outcome: result.outcome.status });
+    cases.push({ name: active.name, mode: active.mode, toolMode: active.toolMode, primaryRequests: active.requests.length, outcome: result.outcome.status });
     phase(`completed ${active.name}`);
   };
-  const newSession = async (title, workMode) => {
+  const newSession = async (title, workMode, toolMode) => {
     const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: workspace, title });
     sessionId = session.id;
     await update({ permissionMode: 'full-access', effort: 'off', repoIntelligenceMode: 'off',
-      ...(workMode === undefined ? {} : { workMode }) });
+      ...(workMode === undefined ? {} : { workMode }),
+      ...(toolMode === undefined ? {} : { toolMode }) });
   };
   try {
     await wait((async () => {
@@ -270,72 +272,80 @@ test('release archive preserves work modes, partial effects, cancellation and re
       const firstHost = await connect();
       await newSession('Default Coding mode');
       assert.equal((await readSettings()).settings.workMode ?? 'coding', 'coding');
-      await complete(await run('default', 'coding'));
-      await newSession('First Agent selection', 'agent');
-      await complete(await run('agent', 'agent', undefined, true));
+      assert.equal((await readSettings()).settings.toolMode ?? 'script', 'script');
+      await complete(await run('default', 'coding', 'script'));
+      await newSession('First Agent selection', 'agent', 'direct');
+      await complete(await run('agent', 'agent', 'direct', undefined, true));
       const locked = await readSettings();
       assert.equal(locked.workModeLocked, true);
       const beforeLockedRequests = primaryRequests.length;
       await assert.rejects(update({ workMode: 'coding' }), { kodaxCode: 'conflict' });
       await assert.rejects(update({ workMode: null }), { kodaxCode: 'conflict' });
       await assert.rejects(update({ workMode: null }, locked.revision), { kodaxCode: 'conflict' });
-      active = { name: 'locked-cli-override', mode: 'coding', requests: [] };
+      active = { name: 'locked-cli-override', mode: 'coding', toolMode: 'direct', requests: [] };
       await assert.rejects(cli(['-p', 'Do not change the locked Agent mode.', '--session', sessionId,
         '--work-mode', 'coding', '--effort', 'off']), error => /Work mode is fixed/.test(String(error.stderr || error.message)));
       assert.equal(primaryRequests.length, beforeLockedRequests);
       assert.equal(active.requests.length, 0);
       assert.equal((await readSettings()).settings.workMode, 'agent');
-      cases.push({ name: active.name, mode: 'agent', primaryRequests: 0, outcome: 'rejected' });
-      await newSession('First Script selection', 'script');
-      await complete(await run('partial', 'script', "await tools.read({path:'fixture.txt'}); await tools.edit({path:'fixture.txt',edits:[{old_string:'RELEASE_VALUE=1',new_string:'RELEASE_VALUE=2'}]}); throw Error('intentional partial stop');"));
+      cases.push({ name: active.name, mode: 'agent', toolMode: 'direct', primaryRequests: 0, outcome: 'rejected' });
+      await newSession('First Script selection', 'coding', 'script');
+      await assert.rejects(update({ workMode: 'script' }), { kodaxCode: 'invalid_params' });
+      await complete(await run('partial', 'coding', 'script', "await tools.read({path:'fixture.txt'}); await tools.edit({path:'fixture.txt',edits:[{old_string:'RELEASE_VALUE=1',new_string:'RELEASE_VALUE=2'}]}); throw Error('intentional partial stop');"));
       assert.equal(await readFile(path.join(workspace, 'fixture.txt'), 'utf8'), 'RELEASE_VALUE=2\n');
       const storage = new FileSessionStorage({ sessionsDir: path.join(configHome, 'sessions'), configHome });
       const before = (await storage.load(sessionId)).extensionRecords.filter(record => record.extensionId === 'kodax.script');
       assert.ok(before.some(record => record.type === 'call.settled'));
       await update({ model: 'fixture-next' });
-      assert.equal((await readSettings()).settings.workMode, 'script');
+      assert.equal((await readSettings()).settings.workMode, 'coding');
+      assert.equal((await readSettings()).settings.toolMode, 'script');
       await stop();
       assert.notEqual(await connect(), firstHost);
-      assert.equal((await readSettings()).settings.workMode, 'script');
+      assert.equal((await readSettings()).settings.workMode, 'coding');
+      assert.equal((await readSettings()).settings.toolMode, 'script');
       const after = (await storage.load(sessionId)).extensionRecords;
       for (const record of before) assert.ok(after.some(saved => JSON.stringify(saved) === JSON.stringify(record)));
-      await complete(await run('restored', 'script', "await tools.read({path:'fixture.txt'});"));
+      await complete(await run('restored', 'coding', 'script', "return (await tools.read({path:'fixture.txt'})).text();"));
       assert.equal(active.requests[0].model, 'fixture-next');
       assert.equal(await readFile(path.join(workspace, 'fixture.txt'), 'utf8'), 'RELEASE_VALUE=2\n');
 
-      const cancellationCode = "await tools.read({path:'fixture.txt'}); const end=Date.now()+5000; while(Date.now()<end) {} await tools.write({path:'cancel-probe.txt',content:'reachable'});";
-      const cancelled = await run('cancelled', 'script', cancellationCode);
+      const cancellationCode = "const read = await tools.read({path:'fixture.txt'}); const end=Date.now()+5000; while(Date.now()<end) {} await tools.write({path:'cancel-probe.txt',content:'reachable'}); return read.text();";
+      const cancelled = await run('cancelled', 'coding', 'script', cancellationCode);
       await until(async () => (await storage.load(sessionId)).extensionRecords.some(record => record.type === 'call.settled' && record.data?.runId === cancelled.runId));
       await client.call('run.stop', { requestId: createRequestId(), runId: cancelled.runId });
       assert.equal((await wait(cancelled.result)).outcome?.status, 'interrupted');
       assert.equal(active.requests.length, 1);
       await assert.rejects(readFile(path.join(workspace, 'cancel-probe.txt')), { code: 'ENOENT' });
-      cases.push({ name: 'cancelled', mode: 'script', primaryRequests: 1, outcome: 'interrupted' });
+      cases.push({ name: 'cancelled', mode: 'coding', toolMode: 'script', primaryRequests: 1, outcome: 'interrupted' });
       // Identical code without cancellation reaches the write; absence above is not an unreachable-code tautology.
-      await complete(await run('cancel-control', 'script', cancellationCode));
+      await complete(await run('cancel-control', 'coding', 'script', cancellationCode));
       assert.equal(await readFile(path.join(workspace, 'cancel-probe.txt'), 'utf8'), 'reachable');
 
       await newSession('First CLI Agent selection');
-      active = { name: 'cli-first-selection', mode: 'agent', requests: [] };
+      active = { name: 'cli-first-selection', mode: 'agent', toolMode: 'script', requests: [] };
       await cli(['-p', 'Check first Agent selection.', '--session', sessionId, '--work-mode', 'agent', '--effort', 'off']);
       assert.equal(active.requests.length, 1);
       const selected = await readSettings();
       assert.equal(selected.settings.workMode, 'agent');
       assert.equal(selected.workModeLocked, true);
-      cases.push({ name: active.name, mode: active.mode, primaryRequests: 1 });
-      await newSession('Clear before first Run', 'agent');
+      cases.push({ name: active.name, mode: active.mode, toolMode: active.toolMode, primaryRequests: 1 });
+      await newSession('Clear before first Run', 'agent', 'direct');
       assert.equal((await readSettings()).workModeLocked, false);
-      await update({ workMode: null });
-      await complete(await run('cleared-default', 'coding'));
-      await newSession('Missing Script worker preflight');
+      await update({ workMode: null, toolMode: null });
+      await complete(await run('cleared-default', 'coding', 'script'));
+      // Stop the daemon so the fresh Host has not cached a proven Script executor.
+      await stop();
       const worker = path.join(packageDir, 'script-worker.cjs');
       await rename(worker, `${worker}.missing`);
       try {
+        await connect();
+        await newSession('Missing Script worker preflight', undefined, 'direct');
         // Completed Runs can still have owned Memory review requests in flight.
         // Missing-worker preflight must not start a new primary generation.
         const requestCount = primaryRequests.length;
-        await assert.rejects(update({ workMode: 'script' }), { kodaxCode: 'unavailable', reason: 'script_executor_unavailable' });
+        await assert.rejects(update({ toolMode: 'script' }), { kodaxCode: 'unavailable', reason: 'script_executor_unavailable' });
         assert.equal((await readSettings()).settings.workMode ?? 'coding', 'coding');
+        assert.equal((await readSettings()).settings.toolMode, 'direct');
         assert.equal(primaryRequests.length, requestCount);
       } finally { await rename(`${worker}.missing`, worker); }
       phase('verifying saved history and exact mutations on the packaged host');

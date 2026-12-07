@@ -31,7 +31,7 @@ describe('Azure native Responses authentication', () => {
     expect(headers.get('api-key')).toBe(type === 'api-key' ? 'azure-secret' : null);
     expect(headers.get('authorization')).toBe(type === 'bearer' ? 'Bearer entra-token' : null);
     expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({ model: 'deployment-a', stream: false, store: false });
-    vi.stubEnv(config.apiKeyEnv, 'must-not-use-ambient');
+    vi.stubEnv(config.apiKeyEnv!, 'must-not-use-ambient');
     await expect(provider.complete([], [], '')).rejects.toThrow(/cloud|broker/i);
     expect(fetch).toHaveBeenCalledOnce();
   });

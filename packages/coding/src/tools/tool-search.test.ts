@@ -31,9 +31,9 @@ import { toolSearchHandler, TOOL_SEARCH_DEFINITION } from './tool-search.js';
 import { buildRunnerAgentChain } from '../task-engine/runner-driven.js';
 import { runToolInvocation } from '../agent-runtime/tool-invocation.js';
 import { LspService } from '../lsp/service.js';
-import type { ToolResult } from './types.js';
+import type { ToolHandlerReturn } from './types.js';
 
-function textOf(result: ToolResult): string {
+function textOf(result: ToolHandlerReturn): string {
   if (typeof result !== 'string') throw new Error('Expected a text tool result.');
   return result;
 }

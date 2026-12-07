@@ -3,6 +3,7 @@ import { KodaXBaseProvider, registerModelProvider, type KodaXMessage, type KodaX
 import { buildRunnerAgentChain } from './agent-chain.js';
 import { buildRunnerLlmAdapter } from './llm-adapter.js';
 import { toolSearchHandler } from '../../../tools/tool-search.js';
+import { isStructuredToolResult } from '../../../tools/types.js';
 import { getToolDefinition, registerTool } from '../../../tools/index.js';
 import { TOOL_SEARCH_DEFINITION } from '../../../tools/tool-search.js';
 import { withScriptModelTool } from '../../../agent-runtime/script/model.js';
@@ -13,7 +14,8 @@ import type { ContextTokenSnapshotRef } from './compaction.js';
 import { createUserInputDegradationCache, cleanupUserInputDegradationCache } from '../../../capacity-recovery.js';
 
 async function history(): Promise<KodaXMessage[]> {
-  const content = await toolSearchHandler({ query: 'select:web_fetch' }, { backups: new Map() });
+  const raw = await toolSearchHandler({ query: 'select:web_fetch' }, { backups: new Map() });
+  const content = isStructuredToolResult(raw) ? raw.content : raw;
   return [
     { role: 'assistant', content: [{ type: 'tool_use', id: 'lookup', name: 'tool_search', input: { query: 'select:web_fetch' } }] },
     { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'lookup', content }] },
@@ -23,7 +25,8 @@ async function history(): Promise<KodaXMessage[]> {
 it('projects only the provider request and retains full canonical tool-search evidence', async () => {
   const context = { backups: new Map<string, string>() };
   const agent = buildRunnerAgentChain(context).worker;
-  const result = await toolSearchHandler({ query: 'select:web_fetch' }, context);
+  const rawResult = await toolSearchHandler({ query: 'select:web_fetch' }, context);
+  const result = isStructuredToolResult(rawResult) ? rawResult.content : rawResult;
   const messages: KodaXMessage[] = [
     { role: 'assistant', content: [{ type: 'tool_use', id: 'lookup', name: 'tool_search', input: { query: 'select:web_fetch' } }] },
     { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'lookup', content: result }] },
@@ -77,7 +80,7 @@ it('uses a proven Script leaf contract and leaves canonical history intact', asy
   const adapter = buildRunnerLlmAdapter({ provider: 'anthropic' }, async (wire, tools) => {
     requests.push([...wire]);
     expect(tools.some(tool => tool.name === 'web_fetch')).toBe(false);
-    expect(tools.find(tool => tool.name === 'script_exec')?.description).toContain('"url"');
+    expect(tools.find(tool => tool.name === 'script_exec')?.description).toContain('url?: string');
     return { textBlocks: [{ text: 'done' }], toolBlocks: [] };
   });
   await adapter(messages, script);
@@ -141,7 +144,8 @@ it('restores the full search schema when actual context fitting removes its nati
     const active = new Set(['read', 'tool_search', 'tool_call', 'host_detail', 'host_other']);
     const context = { backups: new Map<string, string>(), excludeTools: listToolDefinitions().map(tool => tool.name).filter(name => !active.has(name)) };
     const agent = buildRunnerAgentChain(context).worker;
-    const content = await toolSearchHandler({ query: 'select:host_detail' }, context);
+    const rawContent = await toolSearchHandler({ query: 'select:host_detail' }, context);
+    const content = isStructuredToolResult(rawContent) ? rawContent.content : rawContent;
     const messages: KodaXMessage[] = [
       { role: 'assistant', content: [{ type: 'tool_use', id: 'host-help', name: 'tool_search', input: { query: 'select:host_detail' } }] },
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'host-help', content }] },

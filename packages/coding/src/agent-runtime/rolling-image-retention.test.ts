@@ -130,7 +130,7 @@ describe('runKodaX rolling image retention end-to-end (FEATURE_325 R1)', () => {
       {
         provider: 'rolling-r1-provider',
         model: 'fixture',
-        agentMode: 'coding',
+        workMode: 'coding',
         maxIter: 10,
         events: { beforeToolExecute: allowAll },
         context: { executionCwd: tmpDir },

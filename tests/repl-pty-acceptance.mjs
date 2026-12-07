@@ -665,7 +665,7 @@ async function assertSelectedSettings(state) {
 // name for coding with its script-only tool mode (FEATURE_330), so it lands as coding.
 async function checkWorkModeBeforeFirstRun(state) {
   for (const [selected, expected] of [['agent', { workMode: 'agent' }],
-    ['script', { workMode: 'coding', toolMode: 'code_mode_only' }], ['coding', { workMode: 'coding' }]]) {
+    ['script', { workMode: 'coding', toolMode: 'script' }], ['coding', { workMode: 'coding' }]]) {
     await state.terminal.submit(`/work-mode ${selected}`);
     await waitFor(`/work-mode ${selected} updates Host`, async () => {
       const settings = await sessionSettings(state);

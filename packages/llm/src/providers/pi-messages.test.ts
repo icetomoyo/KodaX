@@ -4,8 +4,8 @@ import type { KodaXCustomProviderConfig } from '../types.js';
 import { runWithScopedConfig } from '../run-scoped-config.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
-const config: KodaXCustomProviderConfig = { name: 'messages-test', protocol: 'pi-messages',
-  baseUrl: 'https://gateway.example/v1', apiKeyEnv: 'TEST_MESSAGES_KEY', model: 'chosen' };
+const config = { name: 'messages-test', protocol: 'pi-messages',
+  baseUrl: 'https://gateway.example/v1', apiKeyEnv: 'TEST_MESSAGES_KEY', model: 'chosen' } satisfies KodaXCustomProviderConfig;
 const tool = { name: 'read', description: 'read', input_schema: { type: 'object' as const, properties: {} } };
 const events = [{ type: 'start' }, { type: 'thinking_start', contentIndex: 0 },
   { type: 'thinking_delta', contentIndex: 0, delta: 'plan' }, { type: 'thinking_end', contentIndex: 0, content: 'plan' },

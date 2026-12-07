@@ -5,8 +5,8 @@ import { runWithScopedConfig } from '../run-scoped-config.js';
 import { fileURLToPath } from 'node:url';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
-const config: KodaXCustomProviderConfig = { name: 'native-mistral-test', protocol: 'mistral',
-  baseUrl: 'https://api.mistral.ai/v1', apiKeyEnv: 'TEST_MISTRAL_KEY', model: 'selected-model' };
+const config = { name: 'native-mistral-test', protocol: 'mistral',
+  baseUrl: 'https://api.mistral.ai/v1', apiKeyEnv: 'TEST_MISTRAL_KEY', model: 'selected-model' } satisfies KodaXCustomProviderConfig;
 const tool = { name: 'read', description: 'read', input_schema: { type: 'object' as const, properties: { path: { type: 'string' } } } };
 function sse(events: unknown[]): Response {
   return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });

@@ -666,7 +666,7 @@ interface RunFacts {
     readonly finalText?: string; readonly finalTextTruncated?: boolean; readonly usage?: unknown;
   };
   readonly stop?: { readonly confirmed: boolean };
-  readonly waiting?: unknown;
+  readonly waiting?: { readonly kind?: string; readonly [key: string]: unknown };
 }
 type RunAnswer = { readonly run: RunFacts };
 type InputAnswer = { readonly input: { readonly id: string; readonly state: string; readonly runId?: string } };

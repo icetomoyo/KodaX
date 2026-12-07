@@ -90,7 +90,6 @@ async function createTempHost() {
   mkdirSync(workspaceRoot, { recursive: true });
   const host = await createKodaXHost({
     home: configHome,
-    workspace: { root: workspaceRoot },
   });
   const client = await host.connect({
     client: { name: 'e4-e2e', version: '1.0.0', instanceId: 'e4-e2e-instance' },
@@ -98,7 +97,7 @@ async function createTempHost() {
   cleanup.push(async () => {
     client.close();
     await host.close();
-    await awaitLatestCodingMemoryReviewDrain();
+    await awaitLatestCodingMemoryReviewDrain(5_000);
     await rm(root, { recursive: true, force: true });
   });
   return { root, configHome, workspaceRoot, host, client };

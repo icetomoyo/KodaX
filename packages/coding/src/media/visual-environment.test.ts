@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { createFileVisualObservationOwner, visualObservationImage, type VisualObservation } from '@kodax-ai/agent/media';
 import { setImagePixelCap, withPreparedImageHistory } from '@kodax-ai/llm';
 import type { KodaXToolExecutionContext } from '../types.js';
-import type { ToolHandlerSync } from '../tools/types.js';
+import { isStructuredToolResult, type ToolHandlerSync } from '../tools/types.js';
 import { createVisualEnvironmentTools, type VisualActionFact, type VisualEnvironmentAdapter } from './visual-environment.js';
 
 function gate() { let release!: () => void; const promise = new Promise<void>(resolve => { release = resolve; }); return { promise, release }; }
@@ -47,7 +47,8 @@ async function fixture(initialUnknown = false) {
     async call(name: string, input: Record<string, unknown>, context = ctx, commit = true) {
       const result = await (tools.find(tool => tool.name === name)!.handler as ToolHandlerSync)(input, context);
       if (commit) receipts.push(...pending.splice(0));
-      const text = typeof result === 'string' ? result : result.filter(item => item.type === 'text').map(item => item.text).join('\n');
+      const raw = isStructuredToolResult(result) ? result.content : result;
+      const text = typeof raw === 'string' ? raw : raw.filter(item => item.type === 'text').map(item => item.text).join('\n');
       return JSON.parse(text.split('\n')[0]!) as Record<string, unknown>;
     },
     async close() { await rm(directory, { recursive: true, force: true }); },

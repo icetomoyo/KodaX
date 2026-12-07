@@ -60,10 +60,10 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
       import path from 'node:path';
       globalThis.fetch=async()=>{throw Error('No external requests');};
       process.env.KODAX_PACK_MODE_KEY='offline'; process.env.KODAX_HOME=path.join(process.cwd(),'home');
-      try { await assertWorkModeAvailable({workMode:'script'}); }
+      try { await assertWorkModeAvailable({toolMode:'script'}); }
       catch(error) { process.stdout.write(JSON.stringify({ready:false,error:String(error)})); process.exit(0); }
       assert.equal(KODAX_TOOLS.find(t=>t.name==='glob').description,'Find file paths by glob.');
-      let calls=0; let nativeCalls=0; let workMode='script'; let scriptShell; let scriptQuestion;
+      let calls=0; let nativeCalls=0; let toolMode='script'; let scriptShell; let scriptQuestion;
       const originalSource='PACKED_SOURCE_VALUE';let hostCalls=0;
       const extensionRuntime={
         listRunTools:provider=>provider==='mcp'?[{name:'packed.source',description:'Read a source value.',
@@ -88,7 +88,7 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
           if(tools.some(t=>t.name==='spawn_agent')) assert.match(system,/TRUST AND SCOPE/);
           else assert.doesNotMatch(system,/Delegation is unavailable|PARALLEL-FIRST/);
           assert.match(system,/MUTATION DISCIPLINE:/);
-          if(workMode!=='script') {
+          if(toolMode!=='script') {
             nativeCalls++;
             assert.equal(tools.find(t=>t.name==='glob').description,'Find file paths by glob.');
             const ask=tools.find(t=>t.name==='ask_user_question');
@@ -111,10 +111,13 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
             const block=messages.flatMap(m=>Array.isArray(m.content)?m.content:[])
               .find(b=>b.type==='tool_result' && b.tool_use_id==='packed-cell');
             const cell=JSON.parse(block.content);
-            assert.match(JSON.stringify(cell.receipts),/PACKED_REAL_READ/);
-            assert.deepEqual(cell.value,{source:originalSource,total:42});
-            assert.deepEqual(cell.value_fields_from_receipts,{output:{id:1,field:'content'}});
-            assert.match(cell.value_reference_note,/no additional tool call/);
+            assert.equal(cell.status,'completed');
+            assert.equal(cell.calls.length,2);
+            assert.equal(cell.calls[0].name,'read');
+            assert.equal(cell.calls[1].name,'packed.source');
+            assert.match(cell.value.output,/PACKED_REAL_READ/);
+            assert.equal(cell.value.source,originalSource);
+            assert.equal(cell.value.total,42);
           }
           return {textBlocks:first?[]:[{type:'text',text:'Read verified.'}],thinkingBlocks:[],
             toolBlocks:first?[{type:'tool_use',id:'packed-cell',name:'script_exec',input:{code:"const read=await tools.read({path:'input.txt'});const source=await tools['packed.source']({});return {output:read.content,source:source.sourceContent,total:source.data.value.n+1};"}}]:[],
@@ -126,7 +129,7 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
       await writeFile('input.txt','PACKED_REAL_READ '.repeat(80));
       const storage=new FileSessionStorage({sessionsDir:path.join(process.cwd(),'sessions'),configHome:process.env.KODAX_HOME,cwd:process.cwd()});
       const controller=new AbortController();
-      const result=await runManagedTask({provider:'packed-script',workMode:'script',reasoningMode:'off',lsp:false,abortSignal:controller.signal,extensionRuntime,
+      const result=await runManagedTask({provider:'packed-script',workMode:'coding',toolMode:'script',reasoningMode:'off',lsp:false,abortSignal:controller.signal,extensionRuntime,
         session:{storage},context:{executionCwd:process.cwd(),gitRoot:process.cwd(),repoIntelligenceMode:'off'},
         events:{beforeToolExecute:async name=>name==='read'||name==='packed.source'}},'Read input.txt and report.');
       controller.abort(); await awaitLatestCodingMemoryReviewDrain(5000);
@@ -139,9 +142,10 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
       const settled=saved.extensionRecords.find(r=>r.type==='cell.settled').data.data;
       assert.match(settled.value.output,/PACKED_REAL_READ/);
       assert.equal(settled.value_fields_from_receipts,undefined);
-      for(workMode of ['agent','coding']) {
+      toolMode='direct';
+      for(const workMode of ['agent','coding']) {
         const nativeController=new AbortController();
-        const nativeResult=await runManagedTask({provider:'packed-script',workMode,reasoningMode:'off',lsp:false,
+        const nativeResult=await runManagedTask({provider:'packed-script',workMode,toolMode:'direct',reasoningMode:'off',lsp:false,
           abortSignal:nativeController.signal,context:{executionCwd:process.cwd(),gitRoot:process.cwd(),repoIntelligenceMode:'off'}},'Report the available mode.');
         nativeController.abort(); await awaitLatestCodingMemoryReviewDrain(5000);
         assert.equal(nativeResult.success,true);
@@ -176,11 +180,11 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
         }
       }
       registerModelProvider('packed-todo',()=>new TodoFixture());
-      for(const mode of ['agent','coding','script']) {
+      for(const [mode, tm] of [['agent','direct'],['coding','direct'],['coding','script']]) {
         todoCalls=0;
         const recoveryController=new AbortController();
         try {
-          const recovery=await runManagedTask({provider:'packed-todo',workMode:mode,reasoningMode:'off',lsp:false,
+          const recovery=await runManagedTask({provider:'packed-todo',workMode:mode,toolMode:tm,reasoningMode:'off',lsp:false,
             abortSignal:recoveryController.signal,session:{storage},events:{beforeToolExecute:allowAll},context:{executionCwd:process.cwd(),gitRoot:process.cwd(),repoIntelligenceMode:'off'}},'Create a plan item and report its state.');
           assert.equal(recovery.success,true); assert.equal(todoCalls,3);
         } finally { recoveryController.abort(); await awaitLatestCodingMemoryReviewDrain(5000); }

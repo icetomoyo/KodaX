@@ -9,6 +9,7 @@ import type { ManagedToolActivationFacts } from '../../../tools/managed-tool-act
 import { getRegisteredToolDefinition, registerTool } from '../../../tools/registry.js';
 import { applyDeferredToolLoading } from '../../../agent-runtime/tool-exposure-planner.js';
 import { toolSearchHandler } from '../../../tools/tool-search.js';
+import { isStructuredToolResult } from '../../../tools/types.js';
 import type { ExtensionRuntimeContract, RunScopedToolDefinition } from '../../../extensions/runtime-contract.js';
 import type { ContextTokenSnapshotRef } from './compaction.js';
 import { createUserInputDegradationCache, cleanupUserInputDegradationCache } from '../../../capacity-recovery.js';
@@ -278,9 +279,10 @@ it('runs deferred tool loading after managed activation so both tool_search desc
 
     // tool_search("select:NAME") result stays un-compacted because the deferred tool is absent from wireTools.
     const rawSearch = await toolSearchHandler({ query: 'select:crm_deferred_lookup' }, { backups: new Map() });
+    const rawSearchContent = isStructuredToolResult(rawSearch) ? rawSearch.content : rawSearch;
     const searchHistory: KodaXMessage[] = [
       { role: 'assistant', content: [{ type: 'tool_use', id: 's1', name: 'tool_search', input: { query: 'select:crm_deferred_lookup' } }] },
-      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 's1', content: rawSearch }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 's1', content: rawSearchContent }] },
     ];
     let sentMessages: readonly KodaXMessage[] = [];
     await buildRunnerLlmAdapter({ provider: 'anthropic' }, async (wireMessages) => {
@@ -329,7 +331,12 @@ it('defers run-scoped tools with deferLoading and lets registry win on name coll
   const fakeRuntime: ExtensionRuntimeContract = {
     listRunTools: () => runScopedTools,
     listCapabilityProviders: () => [],
-    executeCapability: async () => ({ kind: 'text', content: 'ok' }),
+    searchCapabilities: async () => [],
+    describeCapability: async () => undefined,
+    executeCapability: async () => ({ kind: 'tool', content: 'ok' }),
+    readCapability: async () => ({ kind: 'resource', content: '' }),
+    getCapabilityPrompt: async () => undefined,
+    getCapabilityPromptContext: async () => undefined,
   };
 
   try {

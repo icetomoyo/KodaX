@@ -54,7 +54,10 @@ async function fixture() {
       let result;
       try { result = await (tool.handler as ToolHandlerSync)(input, ctx); }
       catch (error) { actorResults.push(error instanceof Error ? error.message : String(error)); throw error; }
-      if (tool.name === 'visual_act') actorResults.push(typeof result === 'string' ? result : JSON.stringify(result[0]));
+      if (tool.name === 'visual_act') {
+        const raw = typeof result === 'object' && result !== null && 'content' in result ? result.content : result;
+        actorResults.push(typeof raw === 'string' ? raw : JSON.stringify(raw[0]));
+      }
       return result;
     } }));
   let registrations = install();

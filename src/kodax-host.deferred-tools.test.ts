@@ -207,7 +207,7 @@ describe('createKodaXHost deferred tool loading on managed AMA path (FEATURE_334
         },
         sideEffect: 'mutates-state',
         deferLoading: true,
-        toClassifierInput: (input) => `CrmArchive ${String(input.ticketId ?? '')}`,
+        toClassifierInput: (input) => `CrmArchive ${String((input as Record<string, unknown>).ticketId ?? '')}`,
         handler: archiveHandler,
       });
       api.registerTool({
@@ -469,7 +469,7 @@ describe('createKodaXHost deferred tool loading on managed AMA path (FEATURE_334
         },
         sideEffect: 'mutates-state',
         deferLoading: true,
-        toClassifierInput: (input) => `CrmArchiveDirect ${String(input.ticketId ?? '')}`,
+        toClassifierInput: (input) => `CrmArchiveDirect ${String((input as Record<string, unknown>).ticketId ?? '')}`,
         handler: archiveHandler,
       });
       api.hook('tool:before', (ctx) => {
@@ -1280,7 +1280,7 @@ describe('createKodaXHost conditional kodax_manual guide section (FEATURE_334 D0
     const { session } = await client.call('session.create', {
       requestId: createRequestId(),
       projectRoot: workspace,
-      ...(policy === undefined ? {} : { policy }),
+      ...(policy === undefined ? {} : { policy: { tools: [...policy.tools] } }),
     });
     await client.call('session.settings.update', {
       requestId: createRequestId(),

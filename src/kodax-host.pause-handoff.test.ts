@@ -561,16 +561,16 @@ describe('FEATURE_326: run.pause / run.resume, handoff interaction, tool:before 
     // Part 1: precedence unit check in ExtensionRuntime
     const extRt = createExtensionRuntime();
     extRt.registerHook('tool:before', () => ({ decision: 'ask', reason: 'ask reason' }), {
-      kind: 'runtime', id: 'ext-ask', label: 'ext-ask',
+      source: { kind: 'runtime', id: 'ext-ask', label: 'ext-ask' },
     });
     extRt.registerHook('tool:before', () => ({ decision: 'handoff', reason: 'handoff reason', category: 'payment' }), {
-      kind: 'runtime', id: 'ext-handoff', label: 'ext-handoff',
+      source: { kind: 'runtime', id: 'ext-handoff', label: 'ext-handoff' },
     });
     const handoffOverAsk = await extRt.runHook('tool:before', { name: 'pay', input: {} });
     expect(isExtensionToolBeforeHandoff(handoffOverAsk)).toBe(true);
 
     extRt.registerHook('tool:before', () => 'Blocked by strict policy', {
-      kind: 'runtime', id: 'ext-block', label: 'ext-block',
+      source: { kind: 'runtime', id: 'ext-block', label: 'ext-block' },
     });
     const blockOverHandoff = await extRt.runHook('tool:before', { name: 'pay', input: {} });
     expect(blockOverHandoff).toBe('Blocked by strict policy');

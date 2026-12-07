@@ -111,7 +111,13 @@ class ScriptedPolicyProvider extends KodaXBaseProvider {
         }
       }
     }
-    const lastEnvelopeIndex = currentUserTexts.findLastIndex((text) => text.includes('=== Managed Run Context ==='));
+    let lastEnvelopeIndex = -1;
+    for (let index = currentUserTexts.length - 1; index >= 0; index -= 1) {
+      if (currentUserTexts[index]?.includes('=== Managed Run Context ===')) {
+        lastEnvelopeIndex = index;
+        break;
+      }
+    }
     this.lastTurnUserText = lastEnvelopeIndex >= 0
       ? currentUserTexts.slice(lastEnvelopeIndex).join('\n')
       : (currentUserTexts.at(-1) ?? '');

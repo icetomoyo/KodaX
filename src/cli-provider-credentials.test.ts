@@ -15,7 +15,7 @@ it('keeps deferred OAuth account binding, parallel acquisition, Host replacement
   const configPath = path.join(folder, 'config.json'), store = providerOAuthStore(configPath);
   const connection = { ...createOAuthProviderConfig({ service: 'openrouter', name: 'subscription', model: 'fixture' }), oauthRegistration: 'selected' };
   await store.transact('selected', async () => ({ record: { id: 'selected', service: 'openrouter', clientId: 'own-client', accountId: 'account-a', profile: 'default', credentials: { accessToken: 'selected-account-token' } }, result: undefined }));
-  vi.stubEnv(connection.apiKeyEnv, 'must-never-use-ambient-account');
+  vi.stubEnv(connection.apiKeyEnv!, 'must-never-use-ambient-account');
   const authorizer = await createCliProviderCredentials({ customProviders: [connection] }, { configPath });
   let broker!: RuntimeScopedCredentialBroker, epoch = 'host-a', leases = 0;
   const revoke = vi.fn(async () => true);
@@ -60,7 +60,7 @@ it('isolates an unavailable linked OAuth registration without falling back to it
   const folder = await mkdtemp(path.join(tmpdir(), 'kodax-cli-isolated-oauth-'));
   const healthy = { name: 'healthy', protocol: 'openai' as const, model: 'fixture', baseUrl: 'https://healthy.invalid/v1', apiKeyEnv: 'HEALTHY_FIXTURE_KEY' };
   const broken = { ...createOAuthProviderConfig({ service: 'openai-chatgpt', name: 'broken', model: 'fixture' }), oauthRegistration: 'missing-registration' };
-  vi.stubEnv('HEALTHY_FIXTURE_KEY', 'healthy-key'); vi.stubEnv(broken.apiKeyEnv, 'never-use-this-account');
+  vi.stubEnv('HEALTHY_FIXTURE_KEY', 'healthy-key'); vi.stubEnv(broken.apiKeyEnv!, 'never-use-this-account');
   let broker!: RuntimeScopedCredentialBroker;
   const credentials = { registerScoped: async (_input: unknown, callback: RuntimeScopedCredentialBroker) => {
     broker = callback; return { id: 'lease', providers: ['healthy', 'broken'], brokerVersion: 2 as const };

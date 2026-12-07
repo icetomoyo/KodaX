@@ -32,7 +32,7 @@ describe('broker-only subscription Responses', () => {
     expect(body).toMatchObject({ store: false, stream: true, tools: [{ type: 'namespace', name: 'kodax', tools: [{ type: 'function', name: 'read' }] }],
       tool_choice: { type: 'function', name: 'read' } });
     expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body)).input[0]).toMatchObject({ type: 'function_call', namespace: 'kodax' });
-    vi.stubEnv(config.apiKeyEnv, 'ambient-must-not-be-used');
+    vi.stubEnv(config.apiKeyEnv!, 'ambient-must-not-be-used');
     await expect(provider.complete([], [], '')).rejects.toThrow(/broker|scoped/i);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
