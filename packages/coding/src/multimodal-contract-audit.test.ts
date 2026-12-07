@@ -34,7 +34,12 @@ const image = { type: 'image', path: '/image.png' } as const;
 const pngFixture = new URL('../../../tests/fixtures/images/valid-png.png', import.meta.url);
 class ImageDeliveryProvider extends KodaXAnthropicCompatProvider {
   readonly name = 'anthropic';
-  protected readonly config = { apiKeyEnv: 'AUDIT_UNUSED_KEY', model: 'test', supportsThinking: false };
+  protected readonly config = {
+    apiKeyEnv: 'AUDIT_UNUSED_KEY',
+    model: 'test',
+    supportsThinking: false,
+    capabilityProfile: { transport: 'native-api' as const, multimodalSupport: 'image-input' as const },
+  };
   constructor(client: unknown) { super(); this.client = client as Anthropic; }
   protected override getApiKey(): string { return 'offline-test'; }
 }
