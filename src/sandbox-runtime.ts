@@ -4672,7 +4672,9 @@ function workspaceShellSandboxConfig(
   ));
   const protectedAgentHomeWriteRoots = [
     controlDirectory,
-    ...credentialRoots,
+    // On Windows the credential files' own DACL keeps the sandbox out. A deny-write
+    // root also gets the sandbox group's grant, and that grant would let it read them.
+    ...(process.platform === 'win32' ? [] : credentialRoots),
     ...legacyMemoryRoots,
     ...[agentHome, ...runtimeAgentHomes].flatMap((home) => (
       WORKSPACE_SHELL_INTERNAL_AGENT_HOME_DIRECTORIES.map((directory) => path.join(home, directory))
@@ -4680,7 +4682,7 @@ function workspaceShellSandboxConfig(
   ];
   if (process.platform === 'win32') {
     for (const protectedRoot of protectedAgentHomeWriteRoots) {
-      if (protectedRoot !== credentialFile && !existsSync(protectedRoot) && writeRoots.some((granted) => isInside(granted, protectedRoot))) {
+      if (!existsSync(protectedRoot) && writeRoots.some((granted) => isInside(granted, protectedRoot))) {
         mkdirSync(protectedRoot, { recursive: true });
       }
     }
