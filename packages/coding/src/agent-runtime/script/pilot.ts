@@ -14,7 +14,7 @@ import { incrementManagedBudgetUsage } from '../../task-engine/_internal/managed
 import { recordResearchEvidenceForTool } from '../../task-engine/_internal/managed-task/craft-reflection.js';
 import { recordMutationForTool } from '../../task-engine/_internal/managed-task/tool-wrappers.js';
 import { resolveExecutionCwd } from '../../runtime-paths.js';
-import { applyPostToolProcessing, runToolDispatch, toolExecution,
+import { applyPostToolProcessing, inheritToolExecution, runToolDispatch, toolExecution,
   type AdmittedToolResult, type RunToolDispatchInput } from '../tool-dispatch.js';
 import { readOnlyWithoutApproval } from '../permission-gate.js';
 import { runScriptCell, type ScriptCellLimits, type ScriptCellInput, type ScriptToolResult } from './cell.js';
@@ -132,7 +132,9 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
             if (call.id === block.id) {
               if (admittedParallel && !canParallel(call)) throw new Error('Hook changed Script call to require serial execution; retry explicitly after this cell settles.');
               await prepare({ id: sequence, name: call.name, input: call.input });
-              finalToolBlocks.set(block.id, { type: 'tool_use', ...call });
+              const updated: KodaXToolUseBlock = { type: 'tool_use', ...call };
+              inheritToolExecution(updated, finalToolBlocks.get(block.id) ?? block);
+              finalToolBlocks.set(block.id, updated);
               signal.throwIfAborted();
               assertActive(call.name);
             }

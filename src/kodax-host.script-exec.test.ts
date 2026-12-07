@@ -174,3 +174,105 @@ it('fails closed as unavailable when the Script executor cannot run', async () =
   expect((await client.call('run.list', { sessionId })).items).toEqual([]);
   expect(await scriptItems(client, sessionId)).toEqual([]);
 }, 60_000);
+
+it('records one completed execution fact per script_exec leaf in stats.tools and preserves tool:after isErrorOverride', async () => {
+  const scriptedProviderName = 'script-exec-stats-model-provider';
+  let turns = 0;
+  let observedCellResult = '';
+  class ScriptStatsProvider extends KodaXBaseProvider {
+    readonly name = scriptedProviderName;
+    readonly supportsThinking = false;
+    protected readonly config: KodaXProviderConfig = {
+      apiKeyEnv: 'KODAX_SCRIPT_EXEC_HOST_TEST_KEY',
+      model: scriptedProviderName,
+      supportsThinking: false,
+    };
+    async stream(...[messages, tools]: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+      if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
+        return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{ type: 'tool_use', id: 'review',
+          name: 'commit_episode_learning_review', input: { memoryPlan: { actions: [], warnings: [] } } }] };
+      }
+      turns += 1;
+      if (turns === 1) {
+        return {
+          textBlocks: [],
+          thinkingBlocks: [],
+          stopReason: 'tool_use',
+          toolBlocks: [{
+            type: 'tool_use',
+            id: 'model-script-cell-1',
+            name: 'script_exec',
+            input: {
+              code: `
+                const okRead = await tools.read({ path: 'report.txt' });
+                const badRead = await tools.read({ path: 'does-not-exist.txt' });
+                const overridden = await tools.glob({ pattern: '*.txt' });
+                return {
+                  okError: okRead.isError,
+                  badError: badRead.isError,
+                  overriddenError: overridden.isError,
+                };
+              `,
+            },
+          }],
+        };
+      }
+      const toolResultBlock = messages
+        .flatMap(message => Array.isArray(message.content) ? message.content : [])
+        .find(block => block.type === 'tool_result' && block.tool_use_id === 'model-script-cell-1');
+      if (toolResultBlock && toolResultBlock.type === 'tool_result' && typeof toolResultBlock.content === 'string') {
+        observedCellResult = toolResultBlock.content;
+      }
+      return {
+        textBlocks: [{ type: 'text', text: 'Collected leaf stats.' }],
+        thinkingBlocks: [],
+        toolBlocks: [],
+        stopReason: 'end_turn',
+      };
+    }
+  }
+  const unregisterScripted = registerModelProvider(scriptedProviderName, () => new ScriptStatsProvider());
+  cleanup.push(() => unregisterScripted());
+
+  const { client, sessionId } = await openHost(api => {
+    api.hook('tool:after', ctx => (
+      ctx.name === 'glob' ? { isError: true, content: 'Forced leaf failure by tool:after' } : undefined
+    ));
+  });
+  await client.call('session.settings.update', {
+    requestId: createRequestId(),
+    sessionId,
+    patch: {
+      provider: scriptedProviderName,
+      model: scriptedProviderName,
+      permissionMode: 'full-access',
+      toolMode: 'script',
+    },
+  });
+  const submitted = await client.call('input.submit', {
+    requestId: createRequestId(),
+    sessionId,
+    text: 'Run script cell and verify stats.',
+  });
+  const { run: ended } = await client.call('run.wait', { runId: submitted.input.runId! });
+  expect(ended.outcome?.status).toBe('completed');
+
+  const cell = JSON.parse(observedCellResult) as { readonly status: string; readonly value?: unknown };
+  expect(cell.status).toBe('completed');
+  expect(cell.value).toEqual({ okError: false, badError: true, overriddenError: true });
+
+  const { items: toolFacts } = await client.call('stats.tools', { sessionId });
+  const scriptFacts = toolFacts.filter(fact => fact.name === 'script_exec');
+  const readFacts = toolFacts.filter(fact => fact.name === 'read');
+  const globFacts = toolFacts.filter(fact => fact.name === 'glob');
+  expect(scriptFacts).toHaveLength(1);
+  expect(scriptFacts[0]).toMatchObject({ state: 'completed', result: 'failed' });
+  expect(readFacts).toHaveLength(2);
+  expect(globFacts).toHaveLength(1);
+  expect(readFacts.map(fact => ({ state: fact.state, result: fact.result }))).toEqual([
+    { state: 'completed', result: 'succeeded' },
+    { state: 'completed', result: 'failed' },
+  ]);
+  expect(globFacts[0]).toMatchObject({ state: 'completed', result: 'failed' });
+  expect(toolFacts.filter(fact => fact.state === 'not_executed')).toEqual([]);
+}, 60_000);
