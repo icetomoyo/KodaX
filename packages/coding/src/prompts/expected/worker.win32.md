@@ -1,7 +1,7 @@
 ## Environment
 Working Directory: /fixture
 Platform: Windows
-Shell defaults: Windows shell. Use: dir, move, copy, del, type. Avoid Unix-only tools like `head`, `tail`, `rm`, `cp`, `mv`.
+Shell defaults: Windows cmd. Use: dir, move, copy, del, type. Avoid multi-line inline scripts and Unix-only tools like `head`, `tail`, `rm`, `cp`, `mv`.
 All relative paths you emit in tool calls (read/write/edit/bash) resolve against the Working Directory above. Do NOT `cd` into invented paths or assume a different cwd.
 
 Assigned native agent identity: kodax/role/worker

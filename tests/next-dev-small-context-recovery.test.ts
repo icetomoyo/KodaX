@@ -24,6 +24,10 @@ it.each([32_768, 65_536])('keeps paged and owned evidence recoverable across Run
   const line = Array.from({ length: 16_000 }, (_, index) => `entry-${index}:🙂;`).join('');
   const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
   await writeFile(imagePath, png); await writeFile(textPath, line);
+  // Phase 1 sends 24 identical inspection calls on purpose; the deterministic
+  // loop circuit breaker would end that Run first. This test measures context
+  // recovery, so the stall detector is off.
+  vi.stubEnv('KODAX_STALL_DETECT', '0');
   vi.stubEnv('KODAX_NEXT_SMALL_CONTEXT_KEY', 'offline-fixture');
   vi.stubGlobal('fetch', () => { throw new Error('Small-context acceptance forbids network access.'); });
   let phase = 0, step = 0, cursor = 0, observationId = '';

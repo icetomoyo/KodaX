@@ -4,7 +4,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { connectKodaXClient } from '../src/sdk-client.js';
 import type { RuntimeCredentialLease, RuntimeHostToolLease } from '../src/client-host-authorization.js';
 import type { KodaXProductClient } from '@kodax-ai/coding/client-contract';
@@ -64,6 +64,10 @@ async function startHost(homeDir: string, searchEndpoint?: string): Promise<{ ch
 }
 
 it('preserves Partner ceilings and Coder work modes across an independent Host process', async () => {
+  // Five bridged calls are denied in a row on purpose. The loop circuit breaker
+  // would warn the fixture provider about them and spend its scripted steps on
+  // the stall sidecar, so the fixture Host runs with the detector off.
+  vi.stubEnv('KODAX_STALL_DETECT', '0');
   const homeDir = await mkdtemp(join(tmpdir(), 'kodax-cross-process-sdk-'));
   const requests: WireRequest[] = [];
   const partnerSteps: Array<{ name: string; input: Record<string, unknown> }> = [
@@ -215,6 +219,7 @@ it('preserves Partner ceilings and Coder work modes across an independent Host p
     await client?.disconnect(); await host?.close();
     await new Promise<void>(done => server.close(() => done()));
     await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    vi.unstubAllEnvs();
   }
 }, 120_000);
 

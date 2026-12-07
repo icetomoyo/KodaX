@@ -13,10 +13,15 @@ type AskUserOptions = Parameters<AskUser>[0];
 let workspace: string;
 
 beforeAll(async () => {
+  // The fake model below repeats the same failing reads for hundreds of
+  // turns, which the deterministic loop circuit breaker ends first. These
+  // tests measure the work budget, so the stall detector is off here.
+  vi.stubEnv('KODAX_STALL_DETECT', '0');
   workspace = await mkdtemp(path.join(os.tmpdir(), 'kodax-work-budget-'));
 });
 
 afterAll(async () => {
+  vi.unstubAllEnvs();
   await rm(workspace, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 });
 

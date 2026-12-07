@@ -133,6 +133,9 @@ it.each(['coding', 'managed'] as const)('%s tracks writes dispatched through too
 });
 
 it.each(['coding', 'managed'] as const)('%s preserves early outputs through 260 later reads and automatic compaction', async (mode) => {
+  // 260 identical reads are a loop by design; the circuit breaker would end the
+  // managed Run before the request boundary that compacts, which this test measures.
+  vi.stubEnv('KODAX_STALL_DETECT', '0');
   const readBatch = toolResponse('read', { path: 'early.txt' });
   readBatch.toolBlocks = Array.from({ length: 260 }, (_, index) => ({
     type: 'tool_use', id: `read-${index}`, name: 'read', input: { path: 'early.txt' },

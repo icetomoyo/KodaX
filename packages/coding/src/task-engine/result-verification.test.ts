@@ -118,6 +118,9 @@ describe('managed result verification', () => {
     expect(result.managedProtocolPayload).toBeUndefined();
   });
   it('does not ask for more work budget when one turn makes many tool calls', async () => {
+    // 180 identical calls are a loop by design; the circuit breaker would end
+    // the model loop before the second turn that this budget check counts.
+    vi.stubEnv('KODAX_STALL_DETECT', '0');
     const directory = await mkdtemp(path.join(os.tmpdir(), 'kodax-result-budget-'));
     directories.push(directory);
     const askUser = vi.fn(async () => 'continue');
