@@ -14,6 +14,7 @@ describe('visual tool image route capability', () => {
         name: 'kbot-mixed',
         protocol: 'openai',
         baseUrl: 'https://api.example.com/v1',
+        apiKeyEnv: 'KODAX_VISUAL_MIXED_KEY',
         model: 'deepseek-v4-pro',
         imageInput: false,
         models: [
@@ -25,6 +26,7 @@ describe('visual tool image route capability', () => {
         name: 'kbot-vision-default',
         protocol: 'anthropic',
         baseUrl: 'https://api.example.com',
+        apiKeyEnv: 'KODAX_VISUAL_DEFAULT_KEY',
         model: 'claude-vision',
         imageInput: true,
         models: [
@@ -49,6 +51,7 @@ describe('visual tool image route capability', () => {
         name: 'kbot-mixed-inspect',
         protocol: 'openai',
         baseUrl: 'https://api.example.com/v1',
+        apiKeyEnv: 'KODAX_VISUAL_INSPECT_KEY',
         model: 'deepseek-v4-pro',
         imageInput: false,
         models: [

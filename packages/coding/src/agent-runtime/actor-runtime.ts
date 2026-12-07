@@ -323,7 +323,7 @@ export class CodingActorSession {
     let credentialTurnId: string | undefined;
     const admission = this.controller.spawn('/root', input, {
       ...options,
-      ...(credentialAccess === undefined && options?.executionPrincipalId === undefined
+      ...(credentialAccess === undefined && options?.executionPrincipalId === undefined && environment === undefined
         ? {}
         : {
             beforeLaunch: (plan) => {
@@ -373,7 +373,7 @@ export class CodingActorSession {
           if (actor.kind === 'external') throw externalCredentialBindingError();
           if (actor.currentTurnId !== undefined) throw currentTurnCredentialBindingError(actor.path);
         };
-    const beforeLaunch = credentialAccess === undefined && options?.executionPrincipalId === undefined
+    const beforeLaunch = credentialAccess === undefined && options?.executionPrincipalId === undefined && environment === undefined
       ? undefined
       : (plan: ActorStartPlan) => {
           credentialTurnId = plan.turn.turnId;
