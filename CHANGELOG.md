@@ -6,6 +6,48 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- On Windows, a sandboxed command can no longer read `auth.json` when the
+  KodaX home lies inside a writable root (ADR-091). Credential files are no
+  longer registered as Windows deny-write roots; their own owner-only DACL
+  blocks both reads and writes.
+- Sandboxed commands can no longer read MCP OAuth tokens and client secrets
+  (`mcp-tokens/`, `mcp-clients/`). POSIX sandboxes deny reads of both
+  directories, and Windows applies an owner-only DACL when written and before
+  the first sandboxed command.
+- Skill loading and `skill` tool execution reject symlinks that escape the
+  skill root directory.
+- ADR-091 KodaX state-directory matching now checks only top-level directories
+  under `KODAX_HOME`, avoiding false positives on nested user subtrees.
+
+### Fixed
+
+- On a CRLF file, line-normalized `edit` and `multi_edit` matches keep the
+  trailing line break unless `old_string` ends with one (Issue 444).
+- An SDK or Host Run with no reasoning choice no longer sends an explicit
+  `effort: 'none'`, so always-thinking models use their default effort instead
+  of refusing the first request (Issue 445).
+- The governed Memory episode reviewer drops out-of-set `targetRefIds` with a
+  warning and canonicalizes unsupported `claimKey` characters instead of
+  discarding the whole automatic Memory review (Issues 446, 447).
+- `ask_user_question` in the shared Runtime accepts partial multi-question
+  answer maps where omitted questions are skipped.
+- `kodax execpolicy check` takes `--permission-mode` instead of `--mode`,
+  avoiding the option conflict with the root `kodax --mode` output option.
+- Saved Runtime configuration reads and writes `extensions` in
+  `integrations/extensions.json` once that file exists, matching what the Host
+  actually loads.
+- Child Agent turns honor the smaller of the Run/Session `maxIter` and the
+  child ceiling, and Actor `spawnRoot`/`followupRoot` bind turn environment
+  factories even without a credential lease.
+- Model-level vision capability checks pass the active model to custom and
+  Anthropic-compatible providers, `read` refuses local images when the active
+  model does not support image input, and session history retrieval scopes
+  search and reads to active-branch ancestors across compactions.
+- `script_exec` preserves `ToolExecution` identity across `beforeToolInvoke`
+  hooks instead of minting duplicate execution records.
+
 ## [0.7.97-rc.11] - 2026-12-07
 
 Release candidate 11 of the v0.7.97 line: Windows Host startup no longer
