@@ -881,18 +881,62 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
     return out;
   }
 
-  private resolveMessageCacheBreakpointIndex(
-    rawInput: readonly KodaXMessage[],
+  private hasCleanBreakpointSplit(
+    prefix: readonly KodaXMessage[],
+    tail: readonly KodaXMessage[],
+  ): boolean {
+    const firstTail = tail[0];
+    if (!firstTail) return true;
+    if (firstTail.role === 'user' && Array.isArray(firstTail.content)
+      && firstTail.content.some((block) => block.type === 'tool_result')) {
+      return false;
+    }
+    const lastPrefix = prefix.at(-1);
+    if (lastPrefix?.role === 'assistant' && Array.isArray(lastPrefix.content)
+      && lastPrefix.content.some((block) => block.type === 'tool_use')) {
+      return false;
+    }
+    return true;
+  }
+
+  private async convertMessagesWithCacheControl(
+    rawInput: KodaXMessage[],
+    model: string,
+    repair: boolean,
+    previous: Anthropic.Messages.MessageParam | undefined,
     restoredStart: number,
     breakpoint: KodaXProviderStreamOptions['messageCacheBreakpoint'],
-  ): number | undefined {
-    if (breakpoint === undefined || breakpoint === 'last') return undefined;
-    if (breakpoint === 'none') return -1;
+  ): Promise<Anthropic.Messages.MessageParam[]> {
+    if (breakpoint === 'none') {
+      return this.convertMessages(rawInput, model, repair, previous);
+    }
+    if (breakpoint === undefined || breakpoint === 'last') {
+      return this.applyCacheControlToMessages(
+        await this.convertMessages(rawInput, model, repair, previous),
+      );
+    }
     const adjusted = Math.floor(breakpoint) - restoredStart;
-    if (adjusted <= 0) return -1;
-    const prefixCount = withoutReplayArtifacts(rawInput.slice(0, adjusted))
+    if (adjusted <= 0) {
+      return this.convertMessages(rawInput, model, repair, previous);
+    }
+    if (adjusted >= rawInput.length) {
+      return this.applyCacheControlToMessages(
+        await this.convertMessages(rawInput, model, repair, previous),
+      );
+    }
+    const prefix = rawInput.slice(0, adjusted);
+    const tail = rawInput.slice(adjusted);
+    if (this.hasCleanBreakpointSplit(prefix, tail)) {
+      const convertedPrefix = this.applyCacheControlToMessages(
+        await this.convertMessages(prefix, model, repair, previous),
+      );
+      const convertedTail = await this.convertMessages(tail, model, repair, convertedPrefix.at(-1));
+      return [...convertedPrefix, ...convertedTail];
+    }
+    const converted = await this.convertMessages(rawInput, model, repair, previous);
+    const prefixCount = withoutReplayArtifacts(prefix)
       .filter((message) => message.role !== 'system').length;
-    return prefixCount - 1;
+    return this.applyCacheControlToMessages(converted, Math.max(-1, prefixCount - 1));
   }
 
   override supportsEphemeralSuffix(): boolean {
@@ -928,10 +972,17 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
       const requestMaxOutputTokens = this.getEffectiveMaxOutputTokens(model, streamOptions?.maxOutputTokensOverride);
       retryState.maxOutputTokensLimit ??= requestMaxOutputTokens;
       const maxOutputTokens = Math.min(retryState.maxOutputTokensOverride ?? requestMaxOutputTokens, requestMaxOutputTokens);
-      const convertedMessages = toolNames.project(appendAnthropicEphemeralSuffix(this.applyCacheControlToMessages(
-        await this.convertMessages(native.input, model, !native.restored, native.restored?.messages.at(-1) as unknown as Anthropic.Messages.MessageParam | undefined),
-        this.resolveMessageCacheBreakpointIndex(native.input, native.restored?.start ?? 0, streamOptions?.messageCacheBreakpoint),
-      ), streamOptions?.ephemeralSuffix?.content));
+      const convertedMessages = toolNames.project(appendAnthropicEphemeralSuffix(
+        await this.convertMessagesWithCacheControl(
+          native.input,
+          model,
+          !native.restored,
+          native.restored?.messages.at(-1) as unknown as Anthropic.Messages.MessageParam | undefined,
+          native.restored?.start ?? 0,
+          streamOptions?.messageCacheBreakpoint,
+        ),
+        streamOptions?.ephemeralSuffix?.content,
+      ));
       const initialCapability = normalizedReasoning.enabled
         ? this.getReasoningCapability(model)
         : 'none';
@@ -1463,10 +1514,17 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
       const requestMaxOutputTokens = this.getEffectiveMaxOutputTokens(model, streamOptions?.maxOutputTokensOverride);
       retryState.maxOutputTokensLimit ??= requestMaxOutputTokens;
       const maxOutputTokens = Math.min(retryState.maxOutputTokensOverride ?? requestMaxOutputTokens, requestMaxOutputTokens);
-      const convertedMessages = toolNames.project(appendAnthropicEphemeralSuffix(this.applyCacheControlToMessages(
-        await this.convertMessages(native.input, model, !native.restored, native.restored?.messages.at(-1) as unknown as Anthropic.Messages.MessageParam | undefined),
-        this.resolveMessageCacheBreakpointIndex(native.input, native.restored?.start ?? 0, streamOptions?.messageCacheBreakpoint),
-      ), streamOptions?.ephemeralSuffix?.content));
+      const convertedMessages = toolNames.project(appendAnthropicEphemeralSuffix(
+        await this.convertMessagesWithCacheControl(
+          native.input,
+          model,
+          !native.restored,
+          native.restored?.messages.at(-1) as unknown as Anthropic.Messages.MessageParam | undefined,
+          native.restored?.start ?? 0,
+          streamOptions?.messageCacheBreakpoint,
+        ),
+        streamOptions?.ephemeralSuffix?.content,
+      ));
       const initialCapability = normalizedReasoning.enabled
         ? this.getReasoningCapability(model)
         : 'none';

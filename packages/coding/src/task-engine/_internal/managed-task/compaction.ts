@@ -890,6 +890,7 @@ async function requestManagedCompactionSummary(
     && recorded.messages.length > 0
     && projectedCacheMessages !== undefined
     && projectedCacheMessages.length >= recorded.messages.length
+    && projectedCacheMessages[recorded.messages.length - 1]?.role === recorded.messages.at(-1)?.role
     ? recorded.messages.length
     : 'none';
   const cacheContext = resolvedSystemPrompt !== undefined

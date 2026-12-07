@@ -11347,20 +11347,24 @@ async function createRuntimeRunService(deps: {
           ...(assistantMessage ? [assistantMessage] : []),
           { role: 'user', content: NEXT_STEP_SUGGESTION_PROMPT },
         ];
-        const suggestionReasoning = recorded.reasoning ?? false;
-        const reasoningActive = suggestionReasoning === true
-          || (typeof suggestionReasoning === 'object'
-            && suggestionReasoning.enabled !== false
-            && suggestionReasoning.effort !== 'none');
+        const suggestionReasoning = recorded.reasoning;
         const suggestionModel = recorded.options.modelOverride ?? recorded.provider.getModel();
         const reasoningCapability = recorded.provider.getReasoningCapability?.(suggestionModel);
+        const reasoningExplicitlyOff = suggestionReasoning === false
+          || (typeof suggestionReasoning === 'object'
+            && (suggestionReasoning.enabled === false || suggestionReasoning.effort === 'none'));
+        const reasoningActive = !reasoningExplicitlyOff && (
+          suggestionReasoning === true
+          || typeof suggestionReasoning === 'object'
+          || (reasoningCapability !== undefined && reasoningCapability !== 'none' && reasoningCapability !== 'prompt-only')
+        );
         // Keep 160 output tokens when thinking is off; when thinking is active, avoid starving
         // text output or shrinking Anthropic native-budget thinking.budget_tokens (< 1024 -> 400).
         const suggestionMaxOutputTokens = !reasoningActive
           ? 160
           : reasoningCapability === 'native-budget'
             ? recorded.options.maxOutputTokensOverride
-            : Math.max(1024, recorded.options.maxOutputTokensOverride ?? 0);
+            : Math.max(2048, recorded.options.maxOutputTokensOverride ?? 0);
         const operationId = `suggestion_${randomUUID()}`;
         const result = await runWithProviderRequestObserver(
           (fact) => deps.executionFacts.provider(sessionId, { kind: 'operation', operation: 'session.suggestion', operationId }, fact),

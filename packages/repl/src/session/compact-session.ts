@@ -78,6 +78,33 @@ export interface CompactSessionResult {
   readonly failed?: boolean;
 }
 
+function messageBoundaryText(message: KodaXMessage | undefined): string {
+  if (!message) return '';
+  if (typeof message.content === 'string') return message.content;
+  return message.content
+    .map((block) => (block.type === 'text' ? block.text : block.type))
+    .join('\0');
+}
+
+function recordedMatchesStoredTranscript(
+  recordedMessages: readonly KodaXMessage[],
+  storedMessages: readonly KodaXMessage[],
+): boolean {
+  const recordedComparable = recordedMessages.filter(
+    (m) => m.role !== 'system' && m._source !== 'managed-run-context',
+  );
+  const storedComparable = storedMessages.filter(
+    (m) => m.role !== 'system' && m._source !== 'managed-run-context',
+  );
+  if (recordedComparable.length !== storedComparable.length || storedComparable.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < storedComparable.length; i += 1) {
+    if (recordedComparable[i]?.role !== storedComparable[i]?.role) return false;
+  }
+  return messageBoundaryText(recordedComparable.at(-1)) === messageBoundaryText(storedComparable.at(-1));
+}
+
 function resolveStorage(options?: CompactSessionOptions): FileSessionStorage {
   if (options?.storage) return options.storage;
   return options?.sessionsDir !== undefined
@@ -153,16 +180,20 @@ async function compactStoredSession(
             : []),
         ]
       : undefined;
-    const cacheContext = recorded
+    const validRecorded = recorded && recordedMessages
+      && recordedMatchesStoredTranscript(recordedMessages, messages)
+      ? recorded
+      : undefined;
+    const cacheContext = validRecorded && recordedMessages
       ? {
-          tools: [...recorded.tools],
-          reasoning: recorded.reasoning,
+          tools: [...validRecorded.tools],
+          reasoning: validRecorded.reasoning,
           cacheMessages: recordedMessages,
-          messageCacheBreakpoint: recorded.messages.length > 0 ? recorded.messages.length : 'none' as const,
+          messageCacheBreakpoint: validRecorded.messages.length > 0 ? validRecorded.messages.length : 'none' as const,
         }
       : undefined;
-    const routing = recorded?.options.promptCacheKey
-      ? { promptCacheKey: recorded.options.promptCacheKey }
+    const routing = validRecorded?.options.promptCacheKey
+      ? { promptCacheKey: validRecorded.options.promptCacheKey }
       : undefined;
     const result = await compact(
       messages,
@@ -170,7 +201,7 @@ async function compactStoredSession(
       provider,
       contextWindow,
       options?.customInstructions,
-      recorded?.system,
+      validRecorded?.system,
       currentTokens,
       CODING_SUMMARY_PROMPT,
       CODING_UPDATE_SUMMARY_PROMPT,
