@@ -328,6 +328,41 @@ describe('FEATURE_218 manual registry', () => {
     expect(topic('config')).toContain("environment and wins over it, and a Session's own choice wins over both");
   });
 
+  it('documents the v0.7.97 shell, loop-breaker, compaction and host-option hardening', () => {
+    const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
+
+    expect(topic('compaction')).toContain('clamp(2.5% of the model context window, 12,000..25,000)');
+    expect(topic('compaction')).not.toContain('not 20% of the model');
+    expect(topic('compaction')).toContain('permanent HTTP 401, 402, 403 or quota error');
+    expect(topic('agents')).toContain('the fifth identical call, the fifth round');
+    expect(topic('agents')).toContain('failed eight times in a row');
+    expect(topic('agents')).toContain('`RunResult.endedByTool.reason` is `stall_circuit_breaker`');
+    expect(topic('agents')).toContain('`KODAX_STALL_DETECT=0`');
+    expect(topic('agents')).toContain('That list is by tool name: a tool that an embedder or an extension adds never');
+    expect(topic('agents')).not.toContain('or other state-changing call is a progress boundary');
+    expect(topic('tools')).toContain('Background shell commands are disabled by host policy');
+    expect(topic('tools')).toContain('`-EncodedCommand`');
+    expect(topic('tools')).toContain('fails closed before it starts on a heredoc');
+    expect(topic('tools')).toContain('does not end with a line break keeps the next line');
+    expect(topic('tools')).toContain('`read` refuses a local image when the active model has no image input');
+    expect(topic('commands')).toContain('`kodax execpolicy check --permission-mode <mode> <command>`');
+    expect(topic('commands')).toContain('not `--mode`');
+    expect(topic('skills')).toContain('whose real path leaves the Skill root is rejected or skipped');
+    expect(topic('permissions')).toContain('count only at the top level of the KodaX home');
+    expect(topic('sandbox')).toContain('a sandboxed command cannot read `auth.json` or the MCP');
+    expect(topic('sdk')).toContain('`context.allowBackgroundShell: false`');
+    expect(topic('sdk')).toContain('`RunawayStreamError` (code `RUNAWAY_STREAM`)');
+    expect(topic('sdk')).toContain('that the host, an extension or a Host lease adds never resets its count');
+    expect(topic('agents')).toContain('Since v0.7.97 the detector also blocks by');
+    expect(topic('troubleshooting')).toContain('the loop circuit breaker ended the');
+  });
+
+  it('routes stall, loop-breaker and runaway-stream questions to the topic that answers them', () => {
+    expect(resolveKodaXManual({ query: 'stall detector' }).matchedTopic).toBe('agents');
+    expect(resolveKodaXManual({ query: 'loop breaker' }).matchedTopic).toBe('agents');
+    expect(resolveKodaXManual({ query: 'runaway stream' }).matchedTopic).toBe('troubleshooting');
+  });
+
   it('documents per-fix writer lanes and temporal artifact evidence', () => {
     const agents = resolveKodaXManual({ topic: 'agents' }).content;
     const tools = resolveKodaXManual({ topic: 'tools' }).content;
