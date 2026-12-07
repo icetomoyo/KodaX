@@ -509,6 +509,7 @@ describe('toolRead', () => {
         name: 'read-mixed-custom',
         protocol: 'openai',
         baseUrl: 'https://api.example.com/v1',
+        apiKeyEnv: 'KODAX_READ_MIXED_CUSTOM_KEY',
         model: 'deepseek-v4-pro',
         imageInput: false,
         models: [

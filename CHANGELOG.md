@@ -1020,6 +1020,95 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [0.7.97] - 2026-12-07
+
+Stable release of the v0.7.97 line, finalizing the alpha, beta and rc
+candidates through rc.11 and the credential, Skill and state-directory fixes
+backported from `KodaX-next-dev` after rc.11. The line delivers the product
+Host and client contract simplification (FEATURE_298), the unified Host SDK
+of the alpha.12 cutover, the managed Artifact SDK and PPT review loop with
+the unified `/artifacts*` entry points inside the main package (FEATURE_301),
+independent LLM provider parity (FEATURE_302), proxy and private CA support
+(FEATURE_303), the ask result for extension tool policy (FEATURE_304), one
+Host per `KODAX_HOME` (FEATURE_305), the data root resolver and copy
+(FEATURE_306), the unified prompt chain with SA mode removed (FEATURE_310,
+FEATURE_311), RepoIntel phase 0 (FEATURE_317) and temporal artifact evidence
+(FEATURE_320). It also carries the KodaX state write tiers and the narrowed
+Full Access ask (ADR-091, ADR-092), A2A serving that never holds Host startup
+(Issue 457, ADR-093), the work budget and image token estimates (ADR-088,
+ADR-089, ADR-090) and Windows native helpers that run in place (ADR-104).
+The stable release adds no SDK capability beyond rc.11. On the command line,
+`kodax execpolicy check` takes `--permission-mode` instead of `--mode`. Open
+items remain tracked in `docs/KNOWN_ISSUES.md`. npm publication remains a
+manual maintainer action.
+
+### Security
+
+- On Windows, a sandboxed command can no longer read `auth.json` when the
+  KodaX home lies inside a writable root (ADR-091). Credential files are no
+  longer registered as Windows deny-write roots; their own owner-only DACL
+  blocks both reads and writes.
+- Sandboxed commands can no longer read MCP OAuth tokens and client secrets
+  (`mcp-tokens/`, `mcp-clients/`). POSIX sandboxes deny reads of both
+  directories, and Windows applies an owner-only DACL when written and before
+  the first sandboxed command.
+- Skill loading and `skill` tool execution reject symlinks that escape the
+  skill root directory.
+- ADR-091 KodaX state-directory matching now checks only top-level directories
+  under `KODAX_HOME`, avoiding false positives on nested user subtrees.
+
+### Fixed
+
+- On a CRLF file, line-normalized `edit` and `multi_edit` matches keep the
+  trailing line break unless `old_string` ends with one (Issue 444).
+- An SDK or Host Run with no reasoning choice no longer sends an explicit
+  `effort: 'none'`, so always-thinking models use their default effort instead
+  of refusing the first request (Issue 445).
+- The governed Memory episode reviewer drops out-of-set `targetRefIds` with a
+  warning and canonicalizes unsupported `claimKey` characters instead of
+  discarding the whole automatic Memory review (Issues 446, 447).
+- `ask_user_question` in the shared Runtime accepts partial multi-question
+  answer maps where omitted questions are skipped.
+- `kodax execpolicy check` takes `--permission-mode` instead of `--mode`,
+  avoiding the option conflict with the root `kodax --mode` output option.
+- Saved Runtime configuration reads and writes `extensions` in
+  `integrations/extensions.json` once that file exists, matching what the Host
+  actually loads.
+- Child Agent turns honor the smaller of the Run/Session `maxIter` and the
+  child ceiling, and Actor `spawnRoot`/`followupRoot` bind turn environment
+  factories even without a credential lease.
+- Model-level vision capability checks pass the active model to custom and
+  Anthropic-compatible providers, `read` refuses local images when the active
+  model does not support image input, and session history retrieval scopes
+  search and reads to active-branch ancestors across compactions.
+- `script_exec` preserves `ToolExecution` identity across `beforeToolInvoke`
+  hooks instead of minting duplicate execution records.
+- Hardened Windows shell execution: `powershell` / `pwsh` now invoke commands
+  via UTF-16LE Base64 `-EncodedCommand` with UTF-8 output encoding, silenced
+  PS 5.1 CLIXML progress noise, PS 5.1 `NativeCommandError` / `$LASTEXITCODE`
+  exit handling, and a pre-flight 32K command-line length check; `cmd.exe`
+  fails closed before spawn on raw newlines, heredocs, or multi-line inline
+  interpreter commands; shell default hints follow `shellExecution.shell.kind`.
+- Added deterministic L1 loop circuit-breaking and `beforeTool -> endRun`
+  termination across native and `script_exec` calls: error tool results revoke
+  progress boundaries, read-only shell probe detection covers common Windows
+  and Unix inspection commands while stripping volatile metadata keys,
+  repeated exact calls / period 2–4 alternating cycles / consecutive errors
+  enforce hard blocks or run termination without waiting on L2 sidecar
+  timeouts, and repeated interventions without progress trip
+  `stall_circuit_breaker`.
+- Bounded compaction tail preservation (`min(clamp(floor(contextWindow * 0.025), 12_000, 25_000), floor(triggerTokens * 0.2))`),
+  aligned `POST_COMPACT_TOKEN_BUDGET` to `25_000`, added anti-passive recovery
+  guidance after compaction, and fast-tripped the compaction circuit breaker on
+  permanent HTTP 401/402/403 and quota errors.
+- Added `options.context.allowBackgroundShell?: boolean` (inherited by child
+  agents) so hosts setting `false` reject `run_in_background` and fold `bash`
+  into `script_exec`, and routed `canReadPagedContent` through
+  `canReadWithModelTools` with Script-aware spill recovery hints
+  (`pagedContentUsesScriptRead`).
+- Added `RunawayStreamWatch` to abort degenerate repetitive single-channel
+  streams (>=16 KiB) with `RunawayStreamError` without triggering
+  stalled-stream retries or non-streaming fallback.
 ## [0.7.97-rc.11] - 2026-12-07
 
 Release candidate 11 of the v0.7.97 line: Windows Host startup no longer
