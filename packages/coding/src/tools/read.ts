@@ -8,6 +8,7 @@ import { buildReadFileUnchangedStub } from '../multi-instance/read-file-state-ca
 import { readTransientTextArtifact, recordTransientPageRead, transientPageTokenBudget } from '../transient-text-artifacts.js';
 import { countTokens } from '../tokenizer.js';
 import { readTextFilePage, type ReadLineContinuation as LineContinuation } from './read-text-page.js';
+import { isVisualImageRouteAvailable } from './visual.js';
 import {
   DEFAULT_TOOL_OUTPUT_MAX_BYTES,
   formatSize,
@@ -363,6 +364,10 @@ export async function toolRead(
 
   const imageMimeType = IMAGE_MIME_TYPES[ext];
   if (imageMimeType) {
+    const model = ctx.visualModelSelection?.() ?? ctx.parentAgentConfig;
+    if (model && !isVisualImageRouteAvailable(model)) {
+      return `[Tool Error] Current provider/model does not support image input; cannot inspect image: ${filePath}. Switch to a vision-capable model or use an external vision/OCR tool instead of guessing image contents.`;
+    }
     if (stat.size > READ_IMAGE_MAX_BYTES) {
       return `[Tool Error] Image too large to inline (${formatSize(stat.size)} > ${formatSize(READ_IMAGE_MAX_BYTES)}): ${filePath}. Resize before reading.`;
     }

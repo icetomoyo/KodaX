@@ -6,7 +6,6 @@ import type {
   KodaXSessionMessageEntry,
 } from '../types.js';
 import { COMPACTION_SUMMARY_PREFIX } from './compaction/compaction.js';
-import { getSessionLineagePath } from './kodax-session-lineage.js';
 import { projectVisualInputContent } from '../media/visual-input-display.js';
 
 export type KodaXSessionHistoryScope = 'compacted' | 'all';
@@ -248,8 +247,9 @@ function snippet(text: string, query: string): string {
   return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
 }
 
-function activeEntryIds(lineage: KodaXSessionLineage): Set<string> {
-  return new Set(getSessionLineagePath(lineage).map((entry) => entry.id));
+interface ActiveLineageIds {
+  readonly activeIds: Set<string>;
+  readonly ancestorIds: Set<string>;
 }
 
 function isHistoryNavigableEntry(entry: KodaXSessionEntry): boolean {
@@ -261,37 +261,191 @@ function isHistoryNavigableEntry(entry: KodaXSessionEntry): boolean {
     && entry.type !== 'rewind_marker';
 }
 
-async function activeEntryIdsCooperatively(
+function recordCompactionPredecessor(
+  entry: KodaXSessionEntry,
+  indexById: ReadonlyMap<string, number>,
+  compactionRoots: string[],
+  legacyCutoff: number,
+): number {
+  if (entry.type !== 'compaction' || entry.reason === 'rewind') return legacyCutoff;
+  if (entry.compactedFromEntryId) {
+    compactionRoots.push(entry.compactedFromEntryId);
+    return legacyCutoff;
+  }
+  if (entry.parentId === null) {
+    const index = indexById.get(entry.id) ?? -1;
+    return Math.max(legacyCutoff, index);
+  }
+  return legacyCutoff;
+}
+
+/**
+ * When `applySessionCompaction` is called with kept messages that do not begin
+ * with the rendered compaction summary, the compaction entry sits immediately
+ * before the new island root (`parentId: null`) with `firstKeptEntryId: undefined`
+ * and no navigable children. Recognize that paired compaction anchor so compacted
+ * ancestors stay reachable while abandoned sibling branches remain excluded.
+ */
+function detachedCompactionAnchorForRoot(
+  lineage: KodaXSessionLineage,
+  root: KodaXSessionEntry,
+  indexById: ReadonlyMap<string, number>,
+  parentsWithChildren: ReadonlySet<string>,
+): KodaXSessionEntry | undefined {
+  if (root.parentId !== null || root.type === 'compaction') return undefined;
+  const rootIndex = indexById.get(root.id);
+  if (rootIndex === undefined || rootIndex <= 0) return undefined;
+  const prev = lineage.entries[rootIndex - 1];
+  if (
+    prev?.type === 'compaction'
+    && prev.reason !== 'rewind'
+    && prev.parentId === null
+    && prev.firstKeptEntryId === undefined
+    && !parentsWithChildren.has(prev.id)
+  ) {
+    return prev;
+  }
+  return undefined;
+}
+
+/**
+ * Resolve the active branch path (`activeIds`) and all compacted ancestors on the
+ * active branch (`ancestorIds`). Sibling branches abandoned via `session.branch.select`
+ * are excluded so edits/retries never leak back as compacted history.
+ */
+function collectActiveLineageIds(lineage: KodaXSessionLineage): ActiveLineageIds {
+  const byId = new Map<string, KodaXSessionEntry>();
+  const indexById = new Map<string, number>();
+  const parentsWithChildren = new Set<string>();
+  for (let index = 0; index < lineage.entries.length; index += 1) {
+    const entry = lineage.entries[index]!;
+    if (isHistoryNavigableEntry(entry)) {
+      byId.set(entry.id, entry);
+      indexById.set(entry.id, index);
+      if (entry.parentId !== null) parentsWithChildren.add(entry.parentId);
+    }
+  }
+  const activeIds = new Set<string>();
+  const ancestorIds = new Set<string>();
+  const compactionRoots: string[] = [];
+  let legacyCutoff = -1;
+
+  let current = lineage.activeEntryId ? byId.get(lineage.activeEntryId) : undefined;
+  while (current !== undefined && !activeIds.has(current.id)) {
+    activeIds.add(current.id);
+    ancestorIds.add(current.id);
+    legacyCutoff = recordCompactionPredecessor(current, indexById, compactionRoots, legacyCutoff);
+    const detachedAnchor = detachedCompactionAnchorForRoot(lineage, current, indexById, parentsWithChildren);
+    if (detachedAnchor && !ancestorIds.has(detachedAnchor.id)) {
+      ancestorIds.add(detachedAnchor.id);
+      legacyCutoff = recordCompactionPredecessor(detachedAnchor, indexById, compactionRoots, legacyCutoff);
+    }
+    current = current.parentId ? byId.get(current.parentId) : undefined;
+  }
+
+  while (compactionRoots.length > 0) {
+    let predecessor = byId.get(compactionRoots.pop()!);
+    while (predecessor !== undefined && !ancestorIds.has(predecessor.id)) {
+      ancestorIds.add(predecessor.id);
+      legacyCutoff = recordCompactionPredecessor(predecessor, indexById, compactionRoots, legacyCutoff);
+      const detachedAnchor = detachedCompactionAnchorForRoot(lineage, predecessor, indexById, parentsWithChildren);
+      if (detachedAnchor && !ancestorIds.has(detachedAnchor.id)) {
+        ancestorIds.add(detachedAnchor.id);
+        legacyCutoff = recordCompactionPredecessor(detachedAnchor, indexById, compactionRoots, legacyCutoff);
+      }
+      predecessor = predecessor.parentId ? byId.get(predecessor.parentId) : undefined;
+    }
+  }
+
+  // Legacy compactions created before `compactedFromEntryId` existed have no
+  // explicit predecessor pointer; retain navigable entries preceding that
+  // compaction node while still excluding any later abandoned branches.
+  if (legacyCutoff > 0) {
+    for (let index = 0; index < legacyCutoff; index += 1) {
+      const entry = lineage.entries[index]!;
+      if (isHistoryNavigableEntry(entry)) ancestorIds.add(entry.id);
+    }
+  }
+
+  return { activeIds, ancestorIds };
+}
+
+async function collectActiveLineageIdsCooperatively(
   lineage: KodaXSessionLineage,
   control: KodaXSessionHistorySearchControl,
-): Promise<Set<string>> {
+): Promise<ActiveLineageIds> {
   const byId = new Map<string, KodaXSessionEntry>();
+  const indexById = new Map<string, number>();
+  const parentsWithChildren = new Set<string>();
   for (let index = 0; index < lineage.entries.length; index += 1) {
     control.checkpoint();
     if (index > 0 && index % COOPERATIVE_SEARCH_BATCH_SIZE === 0) {
       await control.yieldControl();
     }
     const entry = lineage.entries[index]!;
-    if (isHistoryNavigableEntry(entry)) byId.set(entry.id, entry);
+    if (isHistoryNavigableEntry(entry)) {
+      byId.set(entry.id, entry);
+      indexById.set(entry.id, index);
+      if (entry.parentId !== null) parentsWithChildren.add(entry.parentId);
+    }
   }
   const activeIds = new Set<string>();
-  const visited = new Set<string>();
+  const ancestorIds = new Set<string>();
+  const compactionRoots: string[] = [];
+  let legacyCutoff = -1;
+  let steps = 0;
+
   let current = lineage.activeEntryId
     ? byId.get(lineage.activeEntryId)
     : undefined;
-  while (current !== undefined && !visited.has(current.id)) {
+  while (current !== undefined && !activeIds.has(current.id)) {
     control.checkpoint();
-    if (
-      activeIds.size > 0
-      && activeIds.size % COOPERATIVE_SEARCH_BATCH_SIZE === 0
-    ) {
+    steps += 1;
+    if (steps % COOPERATIVE_SEARCH_BATCH_SIZE === 0) {
       await control.yieldControl();
     }
-    visited.add(current.id);
     activeIds.add(current.id);
+    ancestorIds.add(current.id);
+    legacyCutoff = recordCompactionPredecessor(current, indexById, compactionRoots, legacyCutoff);
+    const detachedAnchor = detachedCompactionAnchorForRoot(lineage, current, indexById, parentsWithChildren);
+    if (detachedAnchor && !ancestorIds.has(detachedAnchor.id)) {
+      ancestorIds.add(detachedAnchor.id);
+      legacyCutoff = recordCompactionPredecessor(detachedAnchor, indexById, compactionRoots, legacyCutoff);
+    }
     current = current.parentId ? byId.get(current.parentId) : undefined;
   }
-  return activeIds;
+
+  while (compactionRoots.length > 0) {
+    let predecessor = byId.get(compactionRoots.pop()!);
+    while (predecessor !== undefined && !ancestorIds.has(predecessor.id)) {
+      control.checkpoint();
+      steps += 1;
+      if (steps % COOPERATIVE_SEARCH_BATCH_SIZE === 0) {
+        await control.yieldControl();
+      }
+      ancestorIds.add(predecessor.id);
+      legacyCutoff = recordCompactionPredecessor(predecessor, indexById, compactionRoots, legacyCutoff);
+      const detachedAnchor = detachedCompactionAnchorForRoot(lineage, predecessor, indexById, parentsWithChildren);
+      if (detachedAnchor && !ancestorIds.has(detachedAnchor.id)) {
+        ancestorIds.add(detachedAnchor.id);
+        legacyCutoff = recordCompactionPredecessor(detachedAnchor, indexById, compactionRoots, legacyCutoff);
+      }
+      predecessor = predecessor.parentId ? byId.get(predecessor.parentId) : undefined;
+    }
+  }
+
+  if (legacyCutoff > 0) {
+    for (let index = 0; index < legacyCutoff; index += 1) {
+      control.checkpoint();
+      if (index > 0 && index % COOPERATIVE_SEARCH_BATCH_SIZE === 0) {
+        await control.yieldControl();
+      }
+      const entry = lineage.entries[index]!;
+      if (isHistoryNavigableEntry(entry)) ancestorIds.add(entry.id);
+    }
+  }
+
+  return { activeIds, ancestorIds };
 }
 
 function isSyntheticCheckpoint(message: KodaXMessage): boolean {
@@ -323,20 +477,21 @@ export function searchSessionHistory(
   const query = options.query.trim();
   if (!query) return { revision, hits: [] };
 
-  const activeIds = activeEntryIds(lineage);
+  const { activeIds, ancestorIds } = collectActiveLineageIds(lineage);
   const entryOrder = new Map(lineage.entries.map((entry, index) => [entry.id, index]));
   const scope = options.scope ?? 'compacted';
   const queryTerms = lexicalTerms(query);
   const candidates = lineage.entries.flatMap((entry) => {
     if (entry.type !== 'message') return [];
+    if (!ancestorIds.has(entry.id)) return [];
+    const active = activeIds.has(entry.id);
+    if (scope === 'compacted' && active) return [];
+    if (options.role && entry.message.role !== options.role) return [];
     // Historical recovery is an evidence plane for user, assistant, tool, and
     // child-task content. Host instructions and synthetic checkpoints are
     // intentionally excluded so they cannot crowd out or disclose evidence.
     const visible = historyEvidence(entry.message);
     if (!visible) return [];
-    const active = activeIds.has(entry.id);
-    if (scope === 'compacted' && active) return [];
-    if (options.role && entry.message.role !== options.role) return [];
     return [{
       entry,
       entryRevision: entryEvidenceRevision(entry, visible),
@@ -454,7 +609,7 @@ export async function searchSessionHistoryCooperatively(
   const normalizedQuery = normalized(query).trim();
   const queryTerms = lexicalTerms(query);
 
-  const activeIds = await activeEntryIdsCooperatively(lineage, control);
+  const { activeIds, ancestorIds } = await collectActiveLineageIdsCooperatively(lineage, control);
   const entryOrder = new Map<string, number>();
   const candidates: Array<{
     readonly entry: KodaXSessionMessageEntry;
@@ -473,11 +628,12 @@ export async function searchSessionHistoryCooperatively(
     const entry = lineage.entries[index]!;
     entryOrder.set(entry.id, index);
     if (entry.type !== 'message') continue;
-    const visible = historyEvidence(entry.message);
-    if (!visible) continue;
+    if (!ancestorIds.has(entry.id)) continue;
     const active = activeIds.has(entry.id);
     if (scope === 'compacted' && active) continue;
     if (options.role && entry.message.role !== options.role) continue;
+    const visible = historyEvidence(entry.message);
+    if (!visible) continue;
     const metadata = [entry.id, entry.logicalId, entry.sourceEntryId]
       .filter(Boolean)
       .join(' ');
@@ -566,10 +722,13 @@ export function readSessionHistoryEntry(
   options: KodaXSessionHistoryReadOptions,
 ): KodaXSessionHistoryReadResult {
   const revision = historyRevision(lineage);
-  const entry = lineage.entries.find(
-    (candidate): candidate is KodaXSessionMessageEntry =>
-      candidate.type === 'message' && candidate.id === options.entryId,
-  );
+  const { ancestorIds } = collectActiveLineageIds(lineage);
+  const entry = ancestorIds.has(options.entryId)
+    ? lineage.entries.find(
+      (candidate): candidate is KodaXSessionMessageEntry =>
+        candidate.type === 'message' && candidate.id === options.entryId,
+    )
+    : undefined;
   const visible = entry ? historyEvidence(entry.message) : null;
   const entryRevision = entry && visible ? entryEvidenceRevision(entry, visible) : undefined;
   const entryScoped = options.revision?.startsWith('entry:sha256:') === true;

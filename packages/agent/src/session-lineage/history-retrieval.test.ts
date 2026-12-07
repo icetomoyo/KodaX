@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { KodaXMessage } from '@kodax-ai/llm';
 
-import { applySessionCompaction, createSessionLineage, forkSessionLineage, getSessionMessagesFromLineage, rewindSessionLineage } from './kodax-session-lineage.js';
+import { COMPACTED_HISTORY_RECOVERY_GUIDANCE, COMPACTION_SUMMARY_PREFIX } from './compaction/compaction.js';
+import {
+  applySessionCompaction,
+  createSessionLineage,
+  forkSessionLineage,
+  getSessionMessagesFromLineage,
+  rewindSessionLineage,
+  setSessionLineageActiveEntry,
+} from './kodax-session-lineage.js';
 import type { KodaXSessionMessageEntry } from '../types.js';
 import {
   readSessionHistoryEntry,
@@ -429,5 +437,204 @@ describe('FEATURE_272 durable Session history retrieval', () => {
     )).resolves.toMatchObject({
       hits: [{ entryId: largeEntry.entries[0]?.id }],
     });
+  });
+  it('excludes abandoned sibling branches from search, cooperative search, and entry reads', async () => {
+    const base = createSessionLineage([
+      { role: 'user', content: 'shared prompt BASE-101' },
+      { role: 'assistant', content: 'abandoned secret draft ABANDONED-202' },
+    ]);
+    const abandonedHit = searchSessionHistory(base, { query: 'ABANDONED-202', scope: 'all' }).hits[0]!;
+    expect(abandonedHit).toBeDefined();
+
+    const switched = setSessionLineageActiveEntry(base, base.entries[0]!.id)!;
+    const activeBranch = createSessionLineage([
+      ...getSessionMessagesFromLineage(switched),
+      { role: 'assistant', content: 'replacement answer ACTIVE-303' },
+    ], switched);
+
+    expect(searchSessionHistory(activeBranch, { query: 'ABANDONED-202', scope: 'compacted' }).hits).toEqual([]);
+    expect(searchSessionHistory(activeBranch, { query: 'ABANDONED-202', scope: 'all' }).hits).toEqual([]);
+    expect(searchSessionHistory(activeBranch, { query: 'ACTIVE-303', scope: 'all' }).hits).toHaveLength(1);
+
+    const control = {
+      revision: 'branch-revision',
+      checkpoint() {},
+      async yieldControl() {},
+    };
+    await expect(searchSessionHistoryCooperatively(
+      activeBranch,
+      { query: 'ABANDONED-202', scope: 'compacted' },
+      control,
+    )).resolves.toMatchObject({ hits: [] });
+    await expect(searchSessionHistoryCooperatively(
+      activeBranch,
+      { query: 'ABANDONED-202', scope: 'all' },
+      control,
+    )).resolves.toMatchObject({ hits: [] });
+
+    expect(readSessionHistoryEntry(activeBranch, { entryId: abandonedHit.entryId }))
+      .toMatchObject({ status: 'not_found', entryId: abandonedHit.entryId });
+    expect(readSessionHistoryEntry(activeBranch, {
+      entryId: abandonedHit.entryId,
+      revision: abandonedHit.entryRevision,
+    })).toMatchObject({ status: 'not_found', entryId: abandonedHit.entryId });
+  });
+
+  it('keeps multi-round compacted active ancestors searchable while hiding branches abandoned before and after compaction', async () => {
+    const start = createSessionLineage([
+      { role: 'user', content: 'root context ROOT-1' },
+      { role: 'assistant', content: 'pre-compaction abandoned PRE-DEAD-1' },
+    ]);
+    const preDeadId = start.entries[1]!.id;
+
+    const selectedPre = setSessionLineageActiveEntry(start, start.entries[0]!.id)!;
+    const preKept = createSessionLineage([
+      ...getSessionMessagesFromLineage(selectedPre),
+      { role: 'assistant', content: 'round one kept fact ROUND1-KEEP' },
+    ], selectedPre);
+
+    const compacted1 = applySessionCompaction(
+      preKept,
+      [{ role: 'user', content: 'round two kept fact ROUND2-KEEP' }],
+      { summary: 'summary 1' },
+    );
+
+    const midWithAbandoned = createSessionLineage([
+      ...getSessionMessagesFromLineage(compacted1),
+      { role: 'assistant', content: 'mid abandoned MID-DEAD-2' },
+    ], compacted1);
+    const midDeadId = midWithAbandoned.activeEntryId!;
+
+    const selectedMid = setSessionLineageActiveEntry(midWithAbandoned, compacted1.activeEntryId!)!;
+    const midKept = createSessionLineage([
+      ...getSessionMessagesFromLineage(selectedMid),
+      { role: 'assistant', content: 'round two final fact ROUND2-FINAL' },
+    ], selectedMid);
+
+    const compacted2 = applySessionCompaction(
+      midKept,
+      [{ role: 'user', content: 'post-compaction active tail TAIL-NOW' }],
+      { summary: 'summary 2' },
+    );
+
+    const postWithAbandoned = createSessionLineage([
+      ...getSessionMessagesFromLineage(compacted2),
+      { role: 'assistant', content: 'post abandoned POST-DEAD-3' },
+    ], compacted2);
+    const postDeadId = postWithAbandoned.activeEntryId!;
+
+    const selectedPost = setSessionLineageActiveEntry(postWithAbandoned, compacted2.activeEntryId!)!;
+    const finalLineage = createSessionLineage([
+      ...getSessionMessagesFromLineage(selectedPost),
+      { role: 'assistant', content: 'current live answer LIVE-NOW' },
+    ], selectedPost);
+
+    // Every compacted active ancestor across both compaction rounds stays reachable.
+    for (const token of ['ROOT-1', 'ROUND1-KEEP', 'ROUND2-KEEP', 'ROUND2-FINAL']) {
+      const found = searchSessionHistory(finalLineage, { query: token, scope: 'compacted' });
+      expect(found.hits, `expected compacted hit for ${token}`).toHaveLength(1);
+      expect(found.hits[0]?.active).toBe(false);
+      expect(readSessionHistoryEntry(finalLineage, {
+        entryId: found.hits[0]!.entryId,
+        revision: found.hits[0]!.entryRevision,
+      })).toMatchObject({ status: 'ok', content: expect.stringContaining(token) });
+    }
+
+    // Active tail entries remain in scope='all' only.
+    expect(searchSessionHistory(finalLineage, { query: 'LIVE-NOW', scope: 'compacted' }).hits).toEqual([]);
+    expect(searchSessionHistory(finalLineage, { query: 'LIVE-NOW', scope: 'all' }).hits).toHaveLength(1);
+
+    // Abandoned branches from before, between, and after compactions stay invisible.
+    for (const [token, deadId] of [
+      ['PRE-DEAD-1', preDeadId],
+      ['MID-DEAD-2', midDeadId],
+      ['POST-DEAD-3', postDeadId],
+    ] as const) {
+      expect(searchSessionHistory(finalLineage, { query: token, scope: 'compacted' }).hits).toEqual([]);
+      expect(searchSessionHistory(finalLineage, { query: token, scope: 'all' }).hits).toEqual([]);
+      expect(readSessionHistoryEntry(finalLineage, { entryId: deadId })).toMatchObject({
+        status: 'not_found',
+        entryId: deadId,
+      });
+    }
+
+    const cooperative = await searchSessionHistoryCooperatively(
+      finalLineage,
+      { query: 'ROUND1-KEEP', scope: 'compacted' },
+      {
+        revision: 'multi-round-rev',
+        checkpoint() {},
+        async yieldControl() {},
+      },
+    );
+    expect(cooperative.hits).toHaveLength(1);
+  });
+
+  it('retains pre-compaction entries for legacy compactions lacking compactedFromEntryId while excluding later abandoned branches', () => {
+    const { lineage } = compactedFixture();
+    const legacy = {
+      ...lineage,
+      entries: lineage.entries.map((entry) => entry.type === 'compaction'
+        ? { ...entry, compactedFromEntryId: undefined }
+        : entry),
+    };
+    const compactionEntry = legacy.entries.find((entry) => entry.type === 'compaction')!;
+    const withPostAbandoned = createSessionLineage([
+      ...getSessionMessagesFromLineage(legacy),
+      { role: 'assistant', content: 'legacy post abandoned LEGACY-DEAD' },
+    ], legacy);
+    const switchedBack = setSessionLineageActiveEntry(withPostAbandoned, compactionEntry.id)!;
+    const finalLegacy = createSessionLineage([
+      ...getSessionMessagesFromLineage(switchedBack),
+      { role: 'assistant', content: 'legacy replacement LEGACY-LIVE' },
+    ], switchedBack);
+
+    expect(searchSessionHistory(finalLegacy, { query: 'Tests 17 passed', scope: 'compacted' }).hits).toHaveLength(1);
+    expect(searchSessionHistory(finalLegacy, { query: 'LEGACY-DEAD', scope: 'all' }).hits).toEqual([]);
+    expect(searchSessionHistory(finalLegacy, { query: 'LEGACY-LIVE', scope: 'all' }).hits).toHaveLength(1);
+  });
+
+  it('scopes attached compaction-checkpoint islands strictly to active branch ancestors', () => {
+    const start = createSessionLineage([
+      { role: 'user', content: 'attached root ATTACHED-ROOT' },
+      { role: 'assistant', content: 'attached dead sibling ATTACHED-PRE-DEAD' },
+    ]);
+    const preDeadId = start.entries[1]!.id;
+    const keptBranch = createSessionLineage([
+      ...getSessionMessagesFromLineage(setSessionLineageActiveEntry(start, start.entries[0]!.id)!),
+      { role: 'assistant', content: 'attached kept answer ATTACHED-KEPT' },
+    ], setSessionLineageActiveEntry(start, start.entries[0]!.id)!);
+
+    const summary = 'Attached checkpoint summary';
+    const compacted = applySessionCompaction(
+      keptBranch,
+      [
+        {
+          role: 'user',
+          content: `${COMPACTION_SUMMARY_PREFIX}${summary}${COMPACTED_HISTORY_RECOVERY_GUIDANCE}`,
+          _synthetic: true,
+          _source: 'compaction-checkpoint',
+        },
+        { role: 'user', content: 'post checkpoint user ATTACHED-TAIL' },
+      ],
+      { summary },
+    );
+    const withPostDead = createSessionLineage([
+      ...getSessionMessagesFromLineage(compacted),
+      { role: 'assistant', content: 'post checkpoint dead ATTACHED-POST-DEAD' },
+    ], compacted);
+    const postDeadId = withPostDead.activeEntryId!;
+    const switched = setSessionLineageActiveEntry(withPostDead, compacted.activeEntryId!)!;
+    const finalLineage = createSessionLineage([
+      ...getSessionMessagesFromLineage(switched),
+      { role: 'assistant', content: 'post checkpoint live ATTACHED-LIVE' },
+    ], switched);
+
+    expect(searchSessionHistory(finalLineage, { query: 'ATTACHED-ROOT', scope: 'compacted' }).hits).toHaveLength(1);
+    expect(searchSessionHistory(finalLineage, { query: 'ATTACHED-KEPT', scope: 'compacted' }).hits).toHaveLength(1);
+    expect(searchSessionHistory(finalLineage, { query: 'ATTACHED-PRE-DEAD', scope: 'all' }).hits).toEqual([]);
+    expect(searchSessionHistory(finalLineage, { query: 'ATTACHED-POST-DEAD', scope: 'all' }).hits).toEqual([]);
+    expect(readSessionHistoryEntry(finalLineage, { entryId: preDeadId })).toMatchObject({ status: 'not_found' });
+    expect(readSessionHistoryEntry(finalLineage, { entryId: postDeadId })).toMatchObject({ status: 'not_found' });
   });
 });

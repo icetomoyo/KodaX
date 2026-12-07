@@ -202,11 +202,11 @@ function hasSourceBackedImage(provider: string, model: string | undefined): bool
  * Keyless registry lookup — must not require the provider's API key. Uses the
  * RAW provider name (the registry applies its own case-insensitive fallback).
  */
-function hasCustomProviderImageSupport(rawProvider: string): boolean {
+function hasCustomProviderImageSupport(rawProvider: string, rawModel?: string): boolean {
   const trimmed = rawProvider.trim();
   if (!trimmed) return false;
-  const profile = getCustomProviderCapabilityProfile(trimmed);
-  return profile?.multimodalSupport === 'image-input';
+  const profile = getCustomProviderCapabilityProfile(trimmed, rawModel?.trim() || undefined);
+  return profile?.multimodalSupport === 'image-input' || profile?.multimodalSupport === 'full';
 }
 
 function resolveImageCapabilityRoute(
@@ -248,7 +248,7 @@ export function getModelInputCapabilities(
     provider,
     officialImageSupported,
     sourceBackedImage,
-    hasCustomProviderImageSupport(input.provider),
+    hasCustomProviderImageSupport(input.provider, input.model),
   );
   const imageSupported = imageCapabilityRoute !== undefined;
   const videoNative = sourceBackedNativeMedia;

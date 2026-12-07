@@ -1724,7 +1724,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
     // Resolve strict-signature once per call so all three downstream
     // branches share the same answer for the active model.
     const strictSignature = this.getEffectiveStrictThinkingSignature(model);
-    const supportsImages = this.getModelDescriptor(model)?.multimodalSupport !== 'none';
+    const supportsImages = this.getCapabilityProfile(model).multimodalSupport !== 'none';
     const native = this.isNativeHistoryModel(model);
     const pendingSystems: Anthropic.Messages.MessageParam[] = [];
 

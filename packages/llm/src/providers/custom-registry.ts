@@ -134,18 +134,27 @@ export function getCustomProvider(name: string): KodaXBaseProvider | undefined {
  */
 export function getCustomProviderCapabilityProfile(
   name: string,
+  model?: string,
 ): import('../types.js').KodaXProviderCapabilityProfile | undefined {
   const config = customProviders.get(name)
     ?? [...customProviders.entries()].find(
       ([key]) => key.toLowerCase() === name.toLowerCase(),
     )?.[1];
   if (!config) return undefined;
-  return cloneCapabilityProfile(
+  const base = cloneCapabilityProfile(
     mergeCapabilityProfileWithImageInput(
       config.capabilityProfile,
       config.imageInput,
     ) ?? NATIVE_PROVIDER_CAPABILITY_PROFILE,
   );
+  const targetModel = model?.trim() || config.model;
+  const modelDescriptor = (config.models ?? []).find(
+    (entry): entry is import('../types.js').KodaXModelDescriptor =>
+      typeof entry !== 'string' && entry.id === targetModel,
+  );
+  return modelDescriptor?.multimodalSupport === undefined
+    ? base
+    : { ...base, multimodalSupport: modelDescriptor.multimodalSupport };
 }
 
 /**
