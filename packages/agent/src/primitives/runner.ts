@@ -1388,13 +1388,17 @@ async function genericRun<TData>(
       if (opts.toolObserver?.beforeTool) {
         const verdict = await opts.toolObserver.beforeTool(call);
         throwIfAborted();
-        if (verdict === false || typeof verdict === 'string') {
+        if (verdict === false || typeof verdict === 'string' || (typeof verdict === 'object' && verdict !== null)) {
           const blockedMessage = typeof verdict === 'string'
             ? verdict
-            : `Tool "${call.name}" was blocked by policy.`;
+            : typeof verdict === 'object' && verdict !== null
+              ? verdict.block
+              : `Tool "${call.name}" was blocked by policy.`;
+          const endRun = typeof verdict === 'object' && verdict !== null ? verdict.endRun : undefined;
           const blockedResult: RunnerToolResult = {
             content: blockedMessage,
             isError: true,
+            ...(endRun !== undefined ? { endRun } : {}),
           };
           results[index] = blockedResult;
           return;

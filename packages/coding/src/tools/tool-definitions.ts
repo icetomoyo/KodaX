@@ -141,9 +141,13 @@ function toolInputSchema(key: Parameters<typeof staticText>[0]): KodaXToolDefini
 }
 
 /** One shell contract; the Script pilot states its foreground-only boundary in the same place. */
-export function shellToolDescription(execution: 'native' | 'foreground'): string {
+export function shellToolDescription(execution: 'native' | 'foreground' | 'foreground-only'): string {
   return staticText("tool.bash.description") + ' '
-    + (execution === 'native' ? 'Long commands: run_in_background. ' : 'Foreground commands only; use native bash for background commands. ')
+    + (execution === 'native'
+      ? 'Long commands: run_in_background. '
+      : execution === 'foreground-only'
+        ? 'Foreground commands only. '
+        : 'Foreground commands only; use native bash for background commands. ')
     + 'Full output captured; only next-request capacity overflow yields recoverable artifact preview.';
 }
 

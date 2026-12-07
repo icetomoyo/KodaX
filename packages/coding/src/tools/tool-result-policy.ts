@@ -186,10 +186,15 @@ function exceedsToolResultPolicy(content: string, policy: ToolResultPolicy): boo
 
 const REFETCH_HINT = 'The rest is not kept; fetch a narrower page to see more of it.';
 
-function buildToolResultHint(toolName: string): string {
+function buildToolResultHint(toolName: string, useScriptRead = false): string {
+  const readAction = useScriptRead
+    ? 'tools["read"] inside script_exec'
+    : 'read';
   switch (toolName) {
     case 'read':
-      return 'Use read with offset/limit or grep to continue with a smaller slice.';
+      return useScriptRead
+        ? 'Use tools["read"] with offset/limit or tools["grep"] inside script_exec to continue with a smaller slice.'
+        : 'Use read with offset/limit or grep to continue with a smaller slice.';
     case 'bash':
       return 'Narrow the command, or redirect output to a file before reading it.';
     case 'grep':
@@ -197,24 +202,26 @@ function buildToolResultHint(toolName: string): string {
     case 'web_search':
       return 'Refine the query or fetch a specific result URL for higher-confidence source capture.';
     case 'web_fetch':
-      return 'Fetch a narrower page or follow up with read/grep on the saved output file.';
+      return `Fetch a narrower page or follow up with ${readAction} on the saved output file.`;
     case 'code_search':
-      return 'Narrow the search root or query, or follow up with read on the matched file.';
+      return `Narrow the search root or query, or follow up with ${readAction} on the matched file.`;
     case 'semantic_lookup':
       return 'Narrow the query or use symbol_context/module_context for a deeper semantic follow-up.';
     case 'changed_diff':
-      return 'Continue with changed_diff offset/limit, or switch to read for current-file context after identifying the relevant patch slice.';
+      return `Continue with changed_diff offset/limit, or switch to ${readAction} for current-file context after identifying the relevant patch slice.`;
     case 'changed_diff_bundle':
-      return 'Use changed_diff_bundle to sweep high-priority files first, then switch to changed_diff or read for a specific suspicious file.';
+      return `Use changed_diff_bundle to sweep high-priority files first, then switch to changed_diff or ${readAction} for a specific suspicious file.`;
     case 'write':
     case 'edit':
-      return 'Inspect the file with read instead of relying on a huge diff preview.';
+      return `Inspect the file with ${readAction} instead of relying on a huge diff preview.`;
     case 'child_task_summary':
-      return 'Use the Read tool on the saved output path to view the full child task report.';
+      return useScriptRead
+        ? 'Use tools["read"] inside script_exec on the saved output path to view the full child task report.'
+        : 'Use the Read tool on the saved output path to view the full child task report.';
     case 'user_input':
-      return 'Use read with offset/limit on the saved output file to page through the full input.';
+      return `Use ${readAction} with offset/limit on the saved output file to page through the full input.`;
     default:
-      return 'Use read with offset/limit on the saved output file; use line_offset for a long single line.';
+      return `Use ${readAction} with offset/limit on the saved output file; use line_offset for a long single line.`;
   }
 }
 
@@ -452,6 +459,7 @@ export async function applyToolResultGuardrail(
     };
   }
 
+  const useScriptRead = ctx.pagedContentUsesScriptRead === true;
   const guardedContent = maxInlineTokens !== undefined
     ? fitGuardedContentToTokenBudget(
         toolName,
@@ -459,8 +467,9 @@ export async function applyToolResultGuardrail(
         policy,
         outputPath,
         maxInlineTokens,
+        useScriptRead,
       )
-    : formatGuardedContent(toolName, policy, truncation, outputPath, true);
+    : formatGuardedContent(toolName, policy, truncation, outputPath, true, buildToolResultHint(toolName, useScriptRead));
 
   if (process.env.KODAX_DEBUG_TOOL_GUARDRAILS) {
     emitKodaXDiagnostic({
@@ -709,14 +718,17 @@ function fitGuardedContentToTokenBudget(
   policy: ToolResultPolicy,
   outputPath: string | undefined,
   maxInlineTokens: number,
+  useScriptRead = false,
 ): string {
   const truncate = TRUNCATORS[policy.direction];
+  const hint = buildToolResultHint(toolName, useScriptRead);
   const markerOnly = formatGuardedContent(
     toolName,
     policy,
     truncate(content, { maxBytes: 0, maxLines: 0 }),
     outputPath,
     false,
+    hint,
   );
   if (countTokens(markerOnly) > maxInlineTokens) {
     return markerOnly;
@@ -737,6 +749,7 @@ function fitGuardedContentToTokenBudget(
       truncation,
       outputPath,
       false,
+      hint,
     );
     if (countTokens(candidate) <= maxInlineTokens) {
       best = candidate;

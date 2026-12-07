@@ -91,7 +91,8 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
   const tools = [...registrations].map(([name, registration]) => {
     const tool = projectModelToolDefinition(getToolDefinition(name)!, registration.source);
     if (name !== 'bash') return tool;
-    return { ...tool, description: tool.description === shellToolDescription('native') ? shellToolDescription('foreground')
+    const shellMode = dispatch.ctx.allowBackgroundShell === false ? 'foreground-only' : 'foreground';
+    return { ...tool, description: tool.description === shellToolDescription('native') ? shellToolDescription(shellMode)
       : `${tool.description} This Script pilot supports foreground commands only.`,
       input_schema: { ...tool.input_schema, properties: { ...tool.input_schema.properties,
         run_in_background: { type: 'boolean', const: false, description: 'Must be false in this Script pilot.' } } } };
@@ -118,6 +119,7 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
         const artifacts = new Map<string, string>();
         let projection: ToolResultProjection | undefined;
         let shellExecutionOutcome: { success: boolean } | undefined;
+        let observerEndRun: { readonly reason?: string } | undefined;
         let admittedParallel = false;
         const canParallel = (call: { name: string; input: Record<string, unknown> }): boolean => {
           const rootTool = (ordinaryRoot ?? dispatch.guardrailContext?.agent)?.tools?.find(tool => tool.name === call.name);
@@ -158,7 +160,13 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
         const events: typeof dispatch.events = { ...dispatch.events,
           beforeToolExecute: async (...args) => {
             const verdict = await dispatch.toolObserver?.beforeTool?.(currentCall());
-            if (verdict !== undefined && verdict !== true) return verdict;
+            if (verdict !== undefined && verdict !== true) {
+              if (typeof verdict === 'object' && verdict !== null) {
+                if (verdict.endRun !== undefined) observerEndRun = verdict.endRun;
+                return verdict.block;
+              }
+              return verdict;
+            }
             return await awaitPerson(() => (dispatch.events.beforeToolExecute ?? readOnlyWithoutApproval)(...args));
           },
           // Absent, an extension ask is refused; present, it waits for a person.
@@ -230,7 +238,12 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
           viaScript: true,
         });
         dispatch.toolObserver?.onToolResult?.(canonical, settled);
-        return { ...settled, ...leafRunControl(block) };
+        const control = leafRunControl(block);
+        return {
+          ...settled,
+          ...control,
+          ...(observerEndRun !== undefined && control.endRun === undefined ? { endRun: observerEndRun } : {}),
+        };
       },
     }),
   };

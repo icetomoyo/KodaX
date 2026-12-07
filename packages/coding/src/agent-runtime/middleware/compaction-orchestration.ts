@@ -55,11 +55,12 @@
  * baseline — during FEATURE_100 P3.4c.
  */
 
-import type {
-  KodaXBaseProvider,
-  KodaXMessage,
-  KodaXReasoningRequest,
-  KodaXToolDefinition,
+import {
+  isProviderQuotaError,
+  type KodaXBaseProvider,
+  type KodaXMessage,
+  type KodaXReasoningRequest,
+  type KodaXToolDefinition,
 } from '@kodax-ai/llm';
 import {
   ContextCapacityError,
@@ -95,6 +96,37 @@ import {
 import { hasIrreducibleUserInput } from '../../capacity-recovery.js';
 
 export const COMPACT_CIRCUIT_BREAKER_LIMIT = 3;
+
+const PERMANENT_COMPACTION_HTTP_STATUSES = new Set([401, 402, 403]);
+
+/**
+ * Permanent auth/billing/quota errors cannot succeed on subsequent compaction
+ * retries; tripping the circuit breaker immediately prevents burning 3 wasted
+ * summary requests in a row.
+ */
+export function isPermanentCompactionError(error: unknown): boolean {
+  if (isProviderQuotaError(error)) return true;
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current !== null && current !== undefined && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current);
+    const record = current as {
+      readonly status?: unknown;
+      readonly statusCode?: unknown;
+      readonly metadata?: { readonly httpStatus?: unknown };
+      readonly cause?: unknown;
+    };
+    if (
+      (typeof record.status === 'number' && PERMANENT_COMPACTION_HTTP_STATUSES.has(record.status))
+      || (typeof record.statusCode === 'number' && PERMANENT_COMPACTION_HTTP_STATUSES.has(record.statusCode))
+      || (typeof record.metadata?.httpStatus === 'number' && PERMANENT_COMPACTION_HTTP_STATUSES.has(record.metadata.httpStatus))
+    ) {
+      return true;
+    }
+    current = record.cause;
+  }
+  return false;
+}
 
 // ---------------------------------------------------------------------------
 // CAP-060 — tryIntelligentCompact
@@ -396,15 +428,20 @@ export async function tryIntelligentCompact(
     }
     // Error is handled, not swallowed: the counter increment drives the
     // circuit breaker and we fall through to deterministic graceful
-    // degradation below. Report the real failure through diagnostics; raw
-    // console output remains forbidden because it can corrupt Ink rendering.
+    // degradation below. Permanent auth/billing/quota errors trip the breaker
+    // immediately so we do not burn 3 futile compaction retries.
+    const permanent = isPermanentCompactionError(error);
     nextFailures = error instanceof ContextCapacityError && hasIrreducibleInput
       ? input.compactConsecutiveFailures
-      : input.compactConsecutiveFailures + 1;
+      : permanent
+        ? limit
+        : input.compactConsecutiveFailures + 1;
     emitKodaXDiagnostic({
       source: 'coding:compaction',
       level: 'error',
-      message: `Compaction LLM summary failed (attempt ${nextFailures}/${limit}).`,
+      message: permanent
+        ? `Compaction LLM summary hit permanent auth/billing/quota error; tripping circuit breaker immediately (${nextFailures}/${limit}).`
+        : `Compaction LLM summary failed (attempt ${nextFailures}/${limit}).`,
       detail: error,
     });
     // Fall through to graceful degradation: return messages identity.

@@ -35,7 +35,7 @@ import { listRunScopedTools, lookupRunScopedTool, toModelToolDefinition } from '
 type ToolSearchContext = Pick<KodaXToolExecutionContext,
   'extensionRuntime' | 'skillScriptRunner' | 'executionCwd' | 'excludeTools' | 'toolVisibilityPolicy'
   | 'discoveryToolNames' | 'workflowHost' | 'loadSessionHistory' | 'actorControl'
-  | 'lspService' | 'lspNavigationDisabled' | 'repoIntel' | 'workMode' | 'visualObservationOwner' | 'backgroundShells' | 'schedules' | 'sessionMessages'>;
+  | 'lspService' | 'lspNavigationDisabled' | 'repoIntel' | 'workMode' | 'visualObservationOwner' | 'backgroundShells' | 'allowBackgroundShell' | 'schedules' | 'sessionMessages'>;
 
 const LSP_NAVIGATION_TOOL_NAMES = new Set([
   'lsp_definition', 'lsp_hover', 'lsp_references', 'lsp_document_symbols',
@@ -114,7 +114,7 @@ export function isToolDiscoverable(name: string, context: ToolSearchContext): bo
     if (!context.actorControl && ACTOR_BOUND_TOOL_NAMES.has(name)) return false;
     if (!context.repoIntel && REPO_INDEX_TOOL_NAMES.has(name)) return false;
     if (name === 'run_workflow' && !context.workflowHost) return false;
-    if (name === 'background_shells' && !context.backgroundShells) return false;
+    if (name === 'background_shells' && (context.allowBackgroundShell === false || !context.backgroundShells)) return false;
     if ((name === 'schedule' || name === 'schedules') && !context.schedules) return false;
     if ((name === 'list_sessions' || name === 'send_session_message') && !context.sessionMessages) return false;
     if (name === 'run_skill_script' && (!context.skillScriptRunner || !context.executionCwd)) return false;

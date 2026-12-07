@@ -28,6 +28,7 @@ import type {
   KodaXTaskToolPolicy,
   KodaXTaskVerificationContract,
 } from '../../../types.js';
+import { formatShellDefaultHint } from '../../../shell-execution/resolver.js';
 // FEATURE_193 (v0.7.43): MANAGED_TASK_CONTRACT_BLOCK, MANAGED_TASK_VERDICT_BLOCK,
 // and isRepoIntelligenceWorkingToolName removed — only used by deleted V1 cases.
 import {
@@ -142,9 +143,7 @@ export function createRolePrompt(
       // answer from "I'm Claude" to "I'm GLM-5.1".
       workspace.provider ? `Provider: ${workspace.provider}` : undefined,
       workspace.model ? `Model: ${workspace.model}` : undefined,
-      workspace.platform === 'win32'
-        ? 'Shell defaults: Windows shell. Use: dir, move, copy, del, type. Avoid Unix-only tools like `head`, `tail`, `rm`, `cp`, `mv`.'
-        : 'Shell defaults: Unix shell. Use: ls, mv, cp, rm, cat, head, tail.',
+      formatShellDefaultHint(workspace.platform, workspace.shellKind),
       'All relative paths you emit in tool calls (read/write/edit/bash) resolve against the Working Directory above. Do NOT `cd` into invented paths or assume a different cwd.',
     ].filter((line): line is string => Boolean(line)).join('\n')
     : undefined;

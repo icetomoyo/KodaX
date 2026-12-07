@@ -26,9 +26,10 @@ import { estimateTokens } from '../../tokenizer.js';
 
 /**
  * Absolute cap on total post-compact attachment tokens.
- * Mirrors Claude Code's POST_COMPACT_TOKEN_BUDGET (services/compact/compact.ts).
+ * Bounded at 25,000 so raw protected tail (<=25K) + reconstructed files
+ * never re-inflates past ~50K immediately after compaction.
  */
-export const POST_COMPACT_TOKEN_BUDGET = 50_000;
+export const POST_COMPACT_TOKEN_BUDGET = 25_000;
 
 /**
  * Per-file hard cap on content tokens.

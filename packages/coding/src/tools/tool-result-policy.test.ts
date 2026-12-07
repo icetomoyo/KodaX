@@ -577,4 +577,24 @@ describe('tool result guardrail', () => {
     expect(result.entries[0]?.content).toBe(content);
     expect(result.entries[0]?.outputPath).toBeUndefined();
   });
+
+  it('guides spilled results to tools["read"] inside script_exec when pagedContentUsesScriptRead is true', async () => {
+    const content = 'line '.repeat(25_000);
+    const result = await applyToolResultGuardrail(
+      'mcp_call',
+      content,
+      {
+        backups: new Map(),
+        executionCwd: process.cwd(),
+        canReadPagedContent: true,
+        pagedContentUsesScriptRead: true,
+      },
+      { forceSpill: true },
+    );
+
+    expect(result.truncated).toBe(true);
+    expect(result.outputPath).toBeTruthy();
+    expect(result.content).toContain('tools["read"] inside script_exec');
+    expect(result.content).not.toContain('Use read with offset/limit');
+  });
 });

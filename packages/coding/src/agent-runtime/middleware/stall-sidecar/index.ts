@@ -78,34 +78,28 @@ export function createStallSidecarToolObserver(
 
   const observer: RunnerToolObserver = {
     beforeTool: async (call) => {
-      // Pending-nudge consumption — when the previous tool's onToolCall
-      // fired an L1 signal AND the L2 sidecar returned isStuck=true, the
-      // nudge text is sitting in the orchestrator. Returning it as a
-      // string blocks a matching repeated call with the nudge as its synthesized
-      // tool_result — the model sees the nudge instead of the actual
-      // tool output and rethinks. The frame says the call did not run;
-      // a bare nudge read as that tool's own output.
-      const pendingNudge = orchestrator.consumePendingNudge(call);
-      if (pendingNudge !== undefined) {
-        return `${STALL_NUDGE_FRAME}\n${pendingNudge}`;
+      const intervention = orchestrator.consumePendingIntervention(call);
+      if (intervention !== undefined) {
+        const message = `${STALL_NUDGE_FRAME}\n${intervention.text}`;
+        return intervention.endRun !== undefined
+          ? { block: message, endRun: intervention.endRun }
+          : message;
       }
       return true;
     },
     onToolCall: (call) => {
-      // Record into detector + transcript buffer; fires L2 sidecar
-      // non-awaited when stall is detected. Verdict surfaces on the
-      // next beforeTool call via consumePendingNudge() — one-cycle
-      // latency by design (`stall-orchestrator.ts` doc-comment).
       orchestrator.recordToolUse(call);
     },
     onToolResult: (call, result) => {
-      // The sidecar prompt reads text only. Keep a mixed result's text
-      // (a screen observation's facts) and mark each image in place.
       const content =
         typeof result.content === 'string'
           ? result.content
           : result.content.map(item => (item.type === 'text' ? item.text : '[image]')).join('\n');
-      orchestrator.recordToolResult({ id: call.id }, content);
+      orchestrator.recordToolResult(
+        { id: call.id, name: call.name, input: call.input },
+        content,
+        result.isError === true,
+      );
     },
   };
 

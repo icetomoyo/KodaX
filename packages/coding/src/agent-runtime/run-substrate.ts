@@ -239,7 +239,7 @@ import { resolvePerTurnReasoning } from './per-turn-reasoning.js';
 import { buildStreamTimers } from './stream-timers.js';
 import { applyProviderPolicyGate } from './provider-policy-gate.js';
 import { validateInputArtifactsForModel } from '../media/index.js';
-import { buildStreamHandlers } from './stream-handler-wiring.js';
+import { buildStreamHandlers, RunawayStreamError } from './stream-handler-wiring.js';
 import { BoundaryTrackerSession } from './boundary-tracker-session.js';
 import { withDurableCompactionPersistence } from './durable-compaction.js';
 import {
@@ -2163,6 +2163,7 @@ async function runSubstrateInContext(
           // so the recovery pipeline treats it as a stalled-stream rather
           // than a clean user-cancel. User-driven aborts pass through.
           error = await translateAbortError(error, retryTimeoutController, options.abortSignal);
+          if (error instanceof RunawayStreamError) throw error;
           if (error.name === 'AbortError' && options.abortSignal?.aborted) throw error;
 
           // CAP-069: classify → decide → emit (onProviderRecovery + onRetry).

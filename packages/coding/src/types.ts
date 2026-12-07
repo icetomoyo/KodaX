@@ -2175,6 +2175,13 @@ export interface KodaXContextOptions {
    * Child agents of the Session inherit it.
    */
   backgroundShells?: import('./tools/background-shells.js').SessionBackgroundShells;
+  /**
+   * When explicitly `false`, disables all background (`run_in_background`) and
+   * `monitor` shell execution, hides `background_shells`, and folds `bash` into
+   * `script_exec` in Script mode (inherited by child agents). Omitted/`true`
+   * preserves the default behavior.
+   */
+  allowBackgroundShell?: boolean;
   /** The Session's schedules, kept by its Host; without it `schedule` and `schedules` are not offered. */
   schedules?: import('./tools/schedules.js').KodaXSessionSchedules;
   /** Messages to the other Sessions of its Host; without it `list_sessions` and `send_session_message` are not offered. */
@@ -3186,6 +3193,15 @@ export interface KodaXToolExecutionContext {
 
   /** The Session's background shell commands; without it `background_shells` is not offered and they end with the Run. */
   backgroundShells?: import('./tools/background-shells.js').SessionBackgroundShells;
+
+  /** When explicitly `false`, disables background/monitor shell commands and folds `bash` into `script_exec`. */
+  allowBackgroundShell?: boolean;
+
+  /**
+   * When true, `read` is exposed only as a Script leaf (`tools["read"]` inside `script_exec`),
+   * so spilled tool-result recovery hints guide the model there rather than to hidden native `read`.
+   */
+  pagedContentUsesScriptRead?: boolean;
 
   /** The Session's schedules; without them `schedule` and `schedules` are not offered. */
   schedules?: import('./tools/schedules.js').KodaXSessionSchedules;

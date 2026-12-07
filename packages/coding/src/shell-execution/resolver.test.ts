@@ -20,6 +20,9 @@ import {
   buildNodeEnvironmentHelper,
   buildShellProbeArgs,
   clearShellExecutionEnvironmentCache,
+  createShellCommandInvocation,
+  formatShellDefaultHint,
+  PowerShellCommandLengthError,
 } from './resolver.js';
 
 function platformContract(
@@ -609,4 +612,95 @@ describe('shell probe argv contract', () => {
     expect(defaultProfile.at(-2)).toBe('-Command');
     expect(noProfile.at(-2)).toBe('-Command');
   });
+
+  it('encodes PowerShell and pwsh commands as UTF-16LE Base64 via -EncodedCommand with UTF-8 preamble', () => {
+    const command = 'Write-Output "line1"\nWrite-Output "中文"';
+    for (const kind of ['powershell', 'pwsh'] as const) {
+      const invocation = createShellCommandInvocation(
+        {
+          executable: kind === 'pwsh' ? 'pwsh.exe' : 'powershell.exe',
+          commandArgs: ['-NoLogo', '-NonInteractive', '-NoProfile', '-EncodedCommand'],
+          env: {},
+          contract: { version: 1, shell: { kind, profile: 'none' } },
+          contractFingerprint: 'fp',
+        },
+        command,
+      );
+      expect(invocation.args.at(-2)).toBe('-EncodedCommand');
+      const decoded = Buffer.from(invocation.args.at(-1)!, 'base64').toString('utf16le');
+      expect(decoded).toContain('[Console]::OutputEncoding=[System.Text.Encoding]::UTF8');
+      expect(decoded).toContain('$OutputEncoding=[System.Text.Encoding]::UTF8');
+      expect(decoded).toContain(command);
+      if (kind === 'powershell') {
+        expect(decoded).toContain('NativeCommandError');
+      }
+    }
+  });
+
+  it('rejects PowerShell commands that exceed Windows 32K command-line length after Base64 encoding', () => {
+    const hugeCommand = 'Write-Output "' + 'a'.repeat(13_000) + '"';
+    expect(() => createShellCommandInvocation(
+      {
+        executable: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        commandArgs: ['-NoLogo', '-NonInteractive', '-NoProfile', '-EncodedCommand'],
+        env: {},
+        contract: { version: 1, shell: { kind: 'powershell', profile: 'none' } },
+        contractFingerprint: 'fp',
+      },
+      hugeCommand,
+    )).toThrow(PowerShellCommandLengthError);
+    expect(() => createShellCommandInvocation(
+      {
+        executable: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        commandArgs: ['-NoLogo', '-NonInteractive', '-NoProfile', '-EncodedCommand'],
+        env: {},
+        contract: { version: 1, shell: { kind: 'powershell', profile: 'none' } },
+        contractFingerprint: 'fp',
+      },
+      hugeCommand,
+    )).toThrow(/\.ps1/i);
+  });
+
+  it('formats shell prompt defaults based on actual shellExecution kind instead of hardcoding cmd', () => {
+    expect(formatShellDefaultHint('win32', 'powershell')).toContain('PowerShell');
+    expect(formatShellDefaultHint('win32', 'powershell')).not.toContain('Use: dir, move, copy, del, type');
+    expect(formatShellDefaultHint('win32', 'pwsh')).toContain('pwsh');
+    expect(formatShellDefaultHint('win32', 'bash')).toContain('bash');
+    expect(formatShellDefaultHint('win32', 'cmd')).toContain('dir, move, copy, del, type');
+    expect(formatShellDefaultHint('win32', undefined)).toContain('dir, move, copy, del, type');
+    expect(formatShellDefaultHint('linux', undefined)).toContain('ls, mv, cp, rm, cat');
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'preserves UTF-8 output, multi-line quotes, and native exit codes under Windows PowerShell 5.1',
+    async () => {
+      const cwd = await mkdtemp(path.join(tmpdir(), 'kodax-shell-ps51-encoded-'));
+      const psContract: KodaXShellExecutionContract = {
+        version: 1,
+        shell: { kind: 'powershell', profile: 'none' },
+      };
+
+      const utf8AndMultiline = await toolBash(
+        { command: 'Write-Output "第一行"\nWrite-Output "第二行: \'quotes\' & \\"double\\""' },
+        context(cwd, psContract),
+      );
+      expect(utf8AndMultiline).toContain('Exit: 0');
+      expect(utf8AndMultiline).toContain('第一行');
+      expect(utf8AndMultiline).toContain('第二行');
+      expect(utf8AndMultiline).not.toContain('CLIXML');
+
+      const stderrExitZero = await toolBash(
+        { command: `& '${process.execPath.replaceAll("'", "''")}' -e "console.error('info-on-stderr'); process.exit(0)"` },
+        context(cwd, psContract),
+      );
+      expect(stderrExitZero).toContain('Exit: 0');
+      expect(stderrExitZero).toContain('info-on-stderr');
+
+      const nativeExitThree = await toolBash(
+        { command: `& '${process.execPath.replaceAll("'", "''")}' -e "process.exit(3)"` },
+        context(cwd, psContract),
+      );
+      expect(nativeExitThree).toContain('Exit: 3');
+    },
+  );
 });

@@ -102,16 +102,34 @@ export type RunnerLlmReturn = string | RunnerLlmResult;
  * event surface (v0.7.22 agent.ts fired `events.onToolResult` at three
  * sites per invocation).
  */
+/**
+ * Structured block verdict returned from `RunnerToolObserver.beforeTool`.
+ * Allows an observer (such as a loop circuit breaker) to both block the
+ * tool call with a synthetic error message AND end the current run once
+ * the batch settles, without another model call.
+ */
+export interface RunnerBeforeToolBlock {
+  readonly block: string;
+  readonly endRun?: { readonly reason?: string };
+}
+
+export type RunnerBeforeToolVerdict =
+  | boolean
+  | string
+  | RunnerBeforeToolBlock
+  | undefined;
+
 export interface RunnerToolObserver {
   /**
    * Permission / policy gate fired BEFORE each tool invocation. Return
    * `true` (or `undefined`) to allow, `false` to block with a generic
-   * message, or a `string` to block with that message as the tool result.
+   * message, a `string` to block with that message as the tool result,
+   * or `{ block, endRun? }` to block and optionally terminate the run.
    * Used to hook plan-mode / accept-edits / extension `tool:before`
    * policies onto the Runner-driven path (v0.7.22 parity — legacy
    * `events.beforeToolExecute` surface).
    */
-  readonly beforeTool?: (call: RunnerToolCall) => Promise<boolean | string | undefined>;
+  readonly beforeTool?: (call: RunnerToolCall) => Promise<RunnerBeforeToolVerdict>;
   readonly onToolCall?: (call: RunnerToolCall) => void;
   readonly onToolResult?: (call: RunnerToolCall, result: RunnerToolResult) => void;
   readonly onToolExecutionStart?: (call: RunnerToolCall) => void;

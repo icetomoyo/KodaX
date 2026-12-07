@@ -4,6 +4,9 @@ export const DEFAULT_COMPACTION_TRIGGER_PERCENT = 75;
 export const MIN_COMPACTION_TRIGGER_PERCENT = 15;
 export const MAX_COMPACTION_TRIGGER_PERCENT = 90;
 export const COMPACTION_PROTECTION_RATIO = 0.2;
+export const COMPACTION_PROTECTION_WINDOW_RATIO = 0.025;
+export const MIN_COMPACTION_PROTECTION_TOKENS = 12_000;
+export const MAX_COMPACTION_PROTECTION_TOKENS = 25_000;
 
 export type CompactionTriggerSource =
   | 'percentage'
@@ -75,13 +78,25 @@ export function resolveCompactionPolicy(
     candidate.tokens < smallest.tokens ? candidate : smallest
   ));
 
+  const boundedWindowTail = Math.min(
+    MAX_COMPACTION_PROTECTION_TOKENS,
+    Math.max(
+      MIN_COMPACTION_PROTECTION_TOKENS,
+      Math.floor(contextWindow * COMPACTION_PROTECTION_WINDOW_RATIO),
+    ),
+  );
+  const protectionTokens = Math.min(
+    boundedWindowTail,
+    Math.floor(selected.tokens * COMPACTION_PROTECTION_RATIO),
+  );
+
   return {
     config,
     percentageTriggerTokens,
     absoluteTriggerTokens: config.triggerTokens,
     physicalCapacityTokens,
     triggerTokens: selected.tokens,
-    protectionTokens: Math.floor(selected.tokens * COMPACTION_PROTECTION_RATIO),
+    protectionTokens,
     triggerSource: selected.source,
   };
 }

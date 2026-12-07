@@ -17,6 +17,7 @@ export const SCRIPT_MODEL_LIMITS = { timeoutMs: 60_000, memoryBytes: 32 * 1024 *
 interface ScriptModelContracts {
   readonly entry: KodaXToolDefinition;
   readonly leaves: readonly KodaXToolDefinition[];
+  readonly foldBash?: boolean;
 }
 const scriptContracts = new WeakMap<Agent, ScriptModelContracts>();
 const scriptSessions = new WeakMap<Agent, ReturnType<typeof createScriptModelSession>>();
@@ -212,9 +213,10 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
   };
   // Script mode serves its leaves from cells only; direct or bridged native calls would make it direct again.
   const cellOnly = new Set(described);
+  const foldBash = context.allowBackgroundShell === false;
   const native = (agent.tools ?? []).map(tool => !isRunnableTool(tool) ? tool : { ...tool,
     execute: async (input: Parameters<RunnableTool['execute']>[0], caller: Parameters<RunnableTool['execute']>[1]) => {
-      if (!closed && cellOnly.has(tool.name) && tool.name !== 'bash') {
+      if (!closed && cellOnly.has(tool.name) && (foldBash || tool.name !== 'bash')) {
         return { content: `[Tool Error] ${tool.name} runs inside script_exec in this session; call tools["${tool.name}"](input) in a cell.`, isError: true };
       }
       const target = tool.name === TOOL_CALL_NAME ? resolveToolBridgeTarget({ id: '', name: TOOL_CALL_NAME, input }) : undefined;
@@ -227,15 +229,18 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
   const bound = markRegistryManagedAgent(Object.freeze({ ...agent, tools: [...native, entry, wait, read] }), context);
   scriptSessions.set(bound, session);
   scriptContracts.set(bound, { entry: { name: entry.name, description: entry.description,
-    input_schema: structuredClone(entry.input_schema) }, leaves: contracts });
+    input_schema: structuredClone(entry.input_schema) }, leaves: contracts, foldBash });
   return bound;
 }
 
 export function projectScriptModelTools<T extends KodaXToolDefinition>(agent: Agent, tools: readonly T[]): readonly T[] {
   const bound = getScriptModelContracts(agent, tools);
   const leaves = bound && new Set(bound.leaves.map(tool => tool.name));
-  // Script only qualifies foreground shell; keep the full native path directly callable.
-  return leaves ? tools.filter(tool => tool.name === 'bash' || !leaves.has(tool.name)) : tools;
+  // Script only qualifies foreground shell; keep the full native path directly callable
+  // unless the host explicitly disabled background/monitor shell (`allowBackgroundShell: false`).
+  return leaves
+    ? tools.filter(tool => (!bound.foldBash && tool.name === 'bash') || !leaves.has(tool.name))
+    : tools;
 }
 
 /**

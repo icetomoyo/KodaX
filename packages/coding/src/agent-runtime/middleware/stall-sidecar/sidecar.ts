@@ -84,6 +84,7 @@ export const ALLOWED_SUGGESTED_TOOLS: readonly string[] = [
   'grep',
   'glob',
   'bash',
+  'script_exec',
   'interrupt_agent',
 ];
 

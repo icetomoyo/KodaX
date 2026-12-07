@@ -204,6 +204,7 @@ export function buildToolExecutionContext(
     lspNavigationDisabled: lspService === undefined,
     repoIntel: options.context?.repoIntel,
     backgroundShells: options.context?.backgroundShells,
+    allowBackgroundShell: options.context?.allowBackgroundShell,
     schedules: options.context?.schedules,
     sessionMessages: options.context?.sessionMessages,
     executionCwd,

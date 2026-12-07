@@ -179,9 +179,11 @@ export const PROTECTED_TOOL_NAMES: ReadonlySet<string> = PRUNE_PROTECTED_TOOLS;
 export const COMPACTION_SUMMARY_PREFIX = '[\u5bf9\u8bdd\u5386\u53f2\u6458\u8981]\n\n';
 export const COMPACTED_HISTORY_RECOVERY_GUIDANCE = `
 
-## Exact history recovery
-This checkpoint is a semantic summary, not an exact transcript. If a later
-request depends on an omitted historical detail, do not guess. When available,
+## Exact history recovery & continuation
+This checkpoint is a reference summary only, not an exact transcript.
+Prioritize the user's latest message and active request over older goals listed above.
+All tools remain available and callable—continue taking concrete tool actions rather than merely narrating or stopping passively.
+If a later request depends on an omitted historical detail, do not guess. When available,
 use session_history_search to find cited entries, then session_history_read to
 read only the required exact evidence.`;
 

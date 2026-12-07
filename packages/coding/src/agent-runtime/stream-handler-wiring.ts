@@ -39,12 +39,92 @@
  */
 
 import type { KodaXEvents } from '../types.js';
-import type { KodaXProviderStreamOptions } from '@kodax-ai/llm';
+import { KodaXError, type KodaXProviderStreamOptions } from '@kodax-ai/llm';
 import type { StableBoundaryTracker } from '../resilience/stable-boundary.js';
 import type { ExtensionEventMap } from '../extensions/types.js';
 import type { StreamTimers } from './stream-timers.js';
 import { emitProviderRateLimit } from './event-emitter.js';
 import { recordRejectedEffort } from '@kodax-ai/agent';
+
+export const RUNAWAY_STREAM_MIN_CHARS = 16_384;
+const RUNAWAY_WINDOW_CHARS = 4_096;
+const RUNAWAY_PERIOD_WINDOW_CHARS = 2_048;
+const RUNAWAY_MAX_PERIOD = 512;
+const RUNAWAY_CHUNK_SIZE = 64;
+const RUNAWAY_MAX_DISTINCT_CHUNKS = 4;
+const RUNAWAY_CHECK_STRIDE = 512;
+
+export class RunawayStreamError extends KodaXError {
+  constructor(
+    public readonly channel: 'text' | 'thinking' | 'tool_input',
+    public readonly streamedChars: number,
+  ) {
+    super(
+      `Aborted runaway repetitive ${channel} stream after ${streamedChars} characters.`,
+      'RUNAWAY_STREAM',
+    );
+    this.name = 'RunawayStreamError';
+  }
+}
+
+function isDegenerateRepetition(tail: string): boolean {
+  if (tail.length >= RUNAWAY_PERIOD_WINDOW_CHARS) {
+    const periodSlice = tail.slice(tail.length - RUNAWAY_PERIOD_WINDOW_CHARS);
+    for (let period = 1; period <= RUNAWAY_MAX_PERIOD; period += 1) {
+      if (periodSlice.slice(0, periodSlice.length - period) === periodSlice.slice(period)) {
+        return true;
+      }
+    }
+  }
+  if (tail.length >= RUNAWAY_WINDOW_CHARS) {
+    const chunkSlice = tail.slice(tail.length - RUNAWAY_WINDOW_CHARS);
+    const seen = new Set<string>();
+    for (let i = 0; i + RUNAWAY_CHUNK_SIZE <= chunkSlice.length; i += RUNAWAY_CHUNK_SIZE) {
+      seen.add(chunkSlice.slice(i, i + RUNAWAY_CHUNK_SIZE));
+      if (seen.size > RUNAWAY_MAX_DISTINCT_CHUNKS) return false;
+    }
+    return seen.size <= RUNAWAY_MAX_DISTINCT_CHUNKS;
+  }
+  return false;
+}
+
+export interface RunawayStreamWatch {
+  observe(channel: 'text' | 'thinking' | 'tool_input', delta: string): RunawayStreamError | undefined;
+}
+
+export function createRunawayStreamWatch(
+  minChars: number = RUNAWAY_STREAM_MIN_CHARS,
+): RunawayStreamWatch {
+  const state = {
+    text: { total: 0, sinceCheck: 0, tail: '' },
+    thinking: { total: 0, sinceCheck: 0, tail: '' },
+    tool_input: { total: 0, sinceCheck: 0, tail: '' },
+  };
+  let tripped: RunawayStreamError | undefined;
+
+  return {
+    observe(channel, delta) {
+      if (tripped) return tripped;
+      if (delta.length === 0) return undefined;
+      const bucket = state[channel];
+      bucket.total += delta.length;
+      bucket.sinceCheck += delta.length;
+      const combined = bucket.tail + delta;
+      bucket.tail = combined.length > RUNAWAY_WINDOW_CHARS
+        ? combined.slice(combined.length - RUNAWAY_WINDOW_CHARS)
+        : combined;
+      if (bucket.total < minChars || bucket.sinceCheck < RUNAWAY_CHECK_STRIDE) {
+        return undefined;
+      }
+      bucket.sinceCheck = 0;
+      if (isDegenerateRepetition(bucket.tail)) {
+        tripped = new RunawayStreamError(channel, bucket.total);
+        return tripped;
+      }
+      return undefined;
+    },
+  };
+}
 
 /** Generic extension-event emitter signature shared with `runtime.emitEvent` etc. */
 export type ExtensionEventEmitter = <TEvent extends keyof ExtensionEventMap>(
@@ -85,16 +165,25 @@ export type StreamHandlerCallbacks = Pick<
 
 export function buildStreamHandlers(input: StreamHandlerWiringInput): StreamHandlerCallbacks {
   const { events, boundaryTracker, streamTimers, emitActiveExtensionEvent, providerName } = input;
+  const runawayWatch = createRunawayStreamWatch();
+  const checkRunaway = (channel: 'text' | 'thinking' | 'tool_input', delta: string): void => {
+    const runaway = runawayWatch.observe(channel, delta);
+    if (runaway && !streamTimers.retryTimeoutController.signal.aborted) {
+      streamTimers.retryTimeoutController.abort(runaway);
+    }
+  };
   return {
     onTextDelta: (text: string) => {
       streamTimers.resetIdleTimer();
       boundaryTracker.markTextDelta(text);
+      checkRunaway('text', text);
       void emitActiveExtensionEvent('text:delta', { text });
       events.onTextDelta?.(text);
     },
     onThinkingDelta: (text: string) => {
       streamTimers.resetIdleTimer();
       boundaryTracker.markThinkingDelta(text);
+      checkRunaway('thinking', text);
       void emitActiveExtensionEvent('thinking:delta', { text });
       events.onThinkingDelta?.(text);
     },
@@ -106,6 +195,7 @@ export function buildStreamHandlers(input: StreamHandlerWiringInput): StreamHand
     onToolInputDelta: (name, json, meta) => {
       streamTimers.resetIdleTimer();
       boundaryTracker.markToolInputStart(meta?.toolId ?? `pending:${name}`);
+      checkRunaway('tool_input', json);
       events.onToolInputDelta?.(name, json, meta);
     },
     onRateLimit: (rateAttempt, max, delay) => {

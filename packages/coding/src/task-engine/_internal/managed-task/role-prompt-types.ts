@@ -6,6 +6,7 @@
  */
 
 import type {
+  KodaXShellKind,
   KodaXSkillInvocationContext,
 } from '../../../types.js';
 
@@ -33,6 +34,8 @@ export interface ManagedRolePromptContext {
     scratchDir?: string;
     platform: NodeJS.Platform;
     osRelease?: string;
+    /** Active configured shell kind when host supplies `shellExecution`. */
+    shellKind?: KodaXShellKind;
     /**
      * Active provider name (e.g. `ark-coding`, `kimi-code`). Surfaced in the
      * `## Environment` block so the LLM answers identity questions from

@@ -34,6 +34,7 @@ import type {
   KodaXWireReasoningEffort,
 } from './types.js';
 import { resolveExecutionCwd, resolveExecutionPath } from './runtime-paths.js';
+import { formatShellDefaultHint } from './shell-execution/resolver.js';
 import { isLocalMemoryIdentity } from './memory-runtime.js';
 import { actorQueueId } from './agent-runtime/actor-queue.js';
 import { countTokens } from './tokenizer.js';
@@ -217,7 +218,7 @@ export interface ChildExecutorOptions {
   readonly historyStorage?: KodaXSessionStorage;
   readonly parentOptions: Readonly<Partial<
     Pick<KodaXOptions, 'provider' | 'model' | 'effort' | 'reasoningMode' | 'thinking' | 'extensionRuntime' | 'events' | 'compaction' | 'disablePromptCache' | 'sandbox'>
-    & Pick<KodaXContextOptions, 'repoIntelligenceMode' | 'repoIntelligenceTrace' | 'contextDiagnostics' | 'shellExecution' | 'permissionIntent'>
+    & Pick<KodaXContextOptions, 'repoIntelligenceMode' | 'repoIntelligenceTrace' | 'contextDiagnostics' | 'shellExecution' | 'allowBackgroundShell' | 'permissionIntent'>
     & { readonly applicationRules: string }
   >>;
   readonly parentRole: string;
@@ -969,6 +970,7 @@ async function createWorkflowChildDigest(
           executionCwd: input.scopeCtx.executionCwd ?? input.scopeCtx.gitRoot,
           configHome: input.scopeCtx.configHome,
           shellExecution: input.scopeCtx.shellExecution,
+          allowBackgroundShell: input.scopeCtx.allowBackgroundShell,
           assertReadablePath: input.scopeCtx.assertReadablePath,
           toolVisibilityPolicy: input.scopeCtx.toolVisibilityPolicy,
           hostMemory: input.scopeCtx.hostMemory,
@@ -1132,6 +1134,7 @@ async function resolveChildStructuredOutput(input: {
           executionCwd: input.scopeCtx.executionCwd ?? input.scopeCtx.gitRoot,
           configHome: input.scopeCtx.configHome,
           shellExecution: input.scopeCtx.shellExecution,
+          allowBackgroundShell: input.scopeCtx.allowBackgroundShell,
           assertReadablePath: input.scopeCtx.assertReadablePath,
           toolVisibilityPolicy: input.scopeCtx.toolVisibilityPolicy,
           hostMemory: input.scopeCtx.hostMemory,
@@ -1495,6 +1498,7 @@ async function runReadChildBody(
           configHome: scope.ctx.configHome,
           runtimeRunId: scope.ctx.runtimeRunId,
           shellExecution: scope.ctx.shellExecution,
+          allowBackgroundShell: scope.ctx.allowBackgroundShell,
           shellSandbox: scope.ctx.shellSandbox,
           resolveShellPermissionMode: scope.ctx.resolveShellPermissionMode,
           authorizeShellHostExecution: scope.ctx.authorizeShellHostExecution,
@@ -1816,6 +1820,7 @@ async function runWriteChildBody(
           configHome: childCtx.configHome,
           runtimeRunId: childCtx.runtimeRunId,
           shellExecution: childCtx.shellExecution,
+          allowBackgroundShell: childCtx.allowBackgroundShell,
           shellSandbox: childCtx.shellSandbox,
           resolveShellPermissionMode: childCtx.resolveShellPermissionMode,
           authorizeShellHostExecution: childCtx.authorizeShellHostExecution,
@@ -1989,9 +1994,7 @@ async function buildChildBriefing(
   const platform = os.platform();
   const platformLabel =
     platform === 'win32' ? 'Windows' : platform === 'darwin' ? 'macOS' : platform;
-  const shellHint = platform === 'win32'
-    ? 'Shell defaults: Windows. Use: dir, move, copy, del, type. Avoid Unix-only tools like `head`, `tail`, `rm`, `cp`, `mv`.'
-    : 'Shell defaults: Unix. Use: ls, mv, cp, rm, cat, head, tail.';
+  const shellHint = formatShellDefaultHint(platform, ctx.shellExecution?.shell.kind);
   const activeSkillResourceBriefing = buildActiveSkillResourceBriefing(ctx.skillInvocation);
   const referencedSkillBriefing = await buildReferencedSkillBriefing(
     bundle.objective,

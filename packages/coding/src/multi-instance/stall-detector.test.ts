@@ -473,4 +473,103 @@ describe('FEATURE_178 (v0.7.42): L1 stall detector', () => {
       }
     });
   });
+
+  describe('P0-2 deterministic L1 guardrails & progress-boundary hardening', () => {
+    it('classifies dir/ls/type/cat/Get-ChildItem/Get-Content as read-only probes but never python or redirections', () => {
+      const d = createStallDetector({ disabled: false, probeFamilyThreshold: 3 });
+      expect(d.isProgressBoundary('bash', { command: 'dir C:\\project' })).toBe(false);
+      expect(d.isProgressBoundary('bash', { command: 'ls -la src' })).toBe(false);
+      expect(d.isProgressBoundary('bash', { command: 'type README.md' })).toBe(false);
+      expect(d.isProgressBoundary('bash', { command: 'cat package.json' })).toBe(false);
+      expect(d.isProgressBoundary('bash', { command: 'Get-ChildItem .' })).toBe(false);
+      expect(d.isProgressBoundary('bash', { command: 'Get-Content foo.txt' })).toBe(false);
+      expect(d.isProgressBoundary('bash', { command: 'python script.py' })).toBe(true);
+      expect(d.isProgressBoundary('bash', { command: 'python3 -c "print(1)"' })).toBe(true);
+      expect(d.isProgressBoundary('bash', { command: 'type a.txt > b.txt' })).toBe(true);
+    });
+
+    it('never lets a failed mutating call (isError: true) reset the progress boundary', () => {
+      const d = createStallDetector({ disabled: false });
+      d.recordToolUse('read', { path: 'a.ts' }, false, 'c1');
+      d.recordToolResult('c1', false);
+      d.recordToolUse('bash', { command: 'python fix.py' }, false, 'c2');
+      d.recordToolResult('c2', true);
+      d.recordToolUse('read', { path: 'a.ts' }, false, 'c3');
+      d.recordToolResult('c3', false);
+      d.recordToolUse('edit', { path: 'a.ts', old_string: 'x', new_string: 'y' }, false, 'c4');
+      d.recordToolResult('c4', true);
+      const signal = d.recordToolUse('read', { path: 'a.ts' }, false, 'c5');
+      expect(signal.kind).toBe('stall');
+    });
+
+    it('strips volatile metadata keys before comparing repeated inputs', () => {
+      const d = createStallDetector({ disabled: false });
+      d.recordToolUse('bash', { command: 'dir', elapsedMs: 12, cellId: 'cell-1', seq: 1 });
+      d.recordToolUse('bash', { command: 'dir', elapsedMs: 45, cellId: 'cell-2', seq: 2 });
+      const r3 = d.recordToolUse('bash', { command: 'dir', elapsedMs: 99, cellId: 'cell-3', seq: 3 });
+      expect(r3.kind).toBe('stall');
+    });
+
+    it('escalates exact repeat from warning at 3 to deterministic block at 5', () => {
+      const d = createStallDetector({ disabled: false });
+      expect(d.recordToolUse('bash', { command: 'dir' }).kind).toBe('no_stall');
+      expect(d.recordToolUse('bash', { command: 'dir' }).kind).toBe('no_stall');
+      const r3 = d.recordToolUse('bash', { command: 'dir' });
+      expect(r3.kind).toBe('stall');
+      if (r3.kind === 'stall') expect(r3.deterministicAction).toBeUndefined();
+      d.recordToolUse('bash', { command: 'dir' });
+      const r5 = d.recordToolUse('bash', { command: 'dir' });
+      expect(r5.kind).toBe('stall');
+      if (r5.kind === 'stall') expect(r5.deterministicAction).toBe('block');
+    });
+
+    it('detects alternating period 2-4 cycles (3 rounds warn, 5 rounds hard-block)', () => {
+      const d = createStallDetector({ disabled: false });
+      const callA = () => d.recordToolUse('read', { path: 'a.ts' });
+      const callB = () => d.recordToolUse('read', { path: 'b.ts' });
+      // Rounds 1-2: no cycle stall yet
+      callA(); callB();
+      callA(); callB();
+      // Round 3: A hits exact repeat 3, then B completes 3 full A,B cycles
+      callA();
+      const round3 = callB();
+      expect(round3.kind).toBe('stall');
+      // Rounds 4-5: reaches 5 full cycles → deterministic block
+      callA(); callB();
+      callA();
+      const round5 = callB();
+      expect(round5.kind).toBe('stall');
+      if (round5.kind === 'stall') {
+        expect(round5.deterministicAction).toBe('block');
+      }
+    });
+
+    it('detects same-tool consecutive errors with varying inputs (4 warn, 8 end_run)', () => {
+      const d = createStallDetector({ disabled: false });
+      for (let i = 1; i <= 3; i++) {
+        const s = d.recordToolUse('bash', { command: `python try_${i}.py` }, false, `b${i}`);
+        expect(s.kind).toBe('no_stall');
+        d.recordToolResult(`b${i}`, true);
+      }
+      const s4 = d.recordToolUse('bash', { command: 'python try_4.py' }, false, 'b4');
+      d.recordToolResult('b4', true);
+      const s5 = d.recordToolUse('bash', { command: 'python try_5.py' }, false, 'b5');
+      expect(s4.kind === 'no_stall' && s5.kind === 'stall').toBe(true);
+      if (s5.kind === 'stall') {
+        expect(s5.stallReason).toBe('consecutive_errors');
+        expect(s5.deterministicAction).toBeUndefined();
+      }
+      d.recordToolResult('b5', true);
+      for (let i = 6; i <= 8; i++) {
+        d.recordToolUse('bash', { command: `python try_${i}.py` }, false, `b${i}`);
+        d.recordToolResult(`b${i}`, true);
+      }
+      const s9 = d.recordToolUse('bash', { command: 'python try_9.py' }, false, 'b9');
+      expect(s9.kind).toBe('stall');
+      if (s9.kind === 'stall') {
+        expect(s9.stallReason).toBe('consecutive_errors');
+        expect(s9.deterministicAction).toBe('end_run');
+      }
+    });
+  });
 });

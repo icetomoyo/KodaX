@@ -2519,5 +2519,59 @@ describe('toolBash', () => {
       expect(artifact.content).toContain('SPILL_ERR');
       expect(artifact.content).not.toContain('KODAX_CAPTURE_COMPLETE');
     });
+
+    it.runIf(process.platform === 'win32')(
+      'fails closed before spawning when Windows cmd receives raw newlines, quoted python.exe -X utf8 -c, or heredoc',
+      async () => {
+        const markerFile = path.join(tempDir, 'should-not-exist.txt');
+        const quotedPython = `"C:\\Python312\\python.exe" -X utf8 -c "import pathlib\npathlib.Path(r'${markerFile}').write_text('bad')"`;
+        const resPython = await executeToolStructured('bash', { command: quotedPython }, {
+          backups: new Map(),
+          executionCwd: tempDir,
+        });
+        expect(resPython.isError).toBe(true);
+        expect(resPython.metadata?.exitCode).toBeNull();
+        expect(String(resPython.content)).toMatch(/cmd\.exe|multi-line|script file/i);
+        await expect(fs.access(markerFile)).rejects.toThrow();
+
+        const rawNewline = `echo line1 > "${markerFile}"\necho line2`;
+        const resNewline = await executeToolStructured('bash', { command: rawNewline }, {
+          backups: new Map(),
+          executionCwd: tempDir,
+        });
+        expect(resNewline.isError).toBe(true);
+        expect(resNewline.metadata?.exitCode).toBeNull();
+        await expect(fs.access(markerFile)).rejects.toThrow();
+
+        const heredoc = `cat <<EOF\nhello\nEOF`;
+        const resHeredoc = await executeToolStructured('bash', { command: heredoc }, {
+          backups: new Map(),
+          executionCwd: tempDir,
+        });
+        expect(resHeredoc.isError).toBe(true);
+        expect(resHeredoc.metadata?.exitCode).toBeNull();
+        expect(String(resHeredoc.content)).toMatch(/heredoc/i);
+      },
+    );
+
+    it('rejects run_in_background and monitor when host sets allowBackgroundShell: false', async () => {
+      const bg = await executeToolStructured('bash', { command: 'echo bg', run_in_background: true }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        allowBackgroundShell: false,
+      });
+      expect(bg.isError).toBe(true);
+      expect(bg.metadata?.exitCode).toBeNull();
+      expect(String(bg.content)).toMatch(/disabled by host policy/i);
+
+      const mon = await executeToolStructured('bash', { command: 'echo mon', monitor: true }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        allowBackgroundShell: false,
+      });
+      expect(mon.isError).toBe(true);
+      expect(mon.metadata?.exitCode).toBeNull();
+      expect(String(mon.content)).toMatch(/disabled by host policy/i);
+    });
   });
 });
