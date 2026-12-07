@@ -9,7 +9,8 @@ use std::io::Write;
 use std::mem::{size_of, zeroed};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE, WAIT_FAILED, WAIT_OBJECT_0,
+    GetLastError, ERROR_ALREADY_EXISTS, ERROR_BAD_LENGTH, ERROR_FILE_NOT_FOUND, HANDLE, WAIT_FAILED,
+    WAIT_OBJECT_0,
 };
 use windows::Win32::Security::{CheckTokenMembership, EqualSid};
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -173,8 +174,17 @@ fn current_token_is_administrator() -> Result<bool> {
 fn processes_with_sid(expected: &LocalSid) -> Result<BTreeSet<u32>> {
     let mut entries: *mut WTS_PROCESS_INFOW = std::ptr::null_mut();
     let mut count = 0u32;
-    unsafe { WTSEnumerateProcessesW(Some(WTS_CURRENT_SERVER_HANDLE), 0, 1, &mut entries, &mut count) }
-        .context("WTSEnumerateProcessesW")?;
+    // A process that starts or exits between the internal sizing and the copy
+    // fails the call with ERROR_BAD_LENGTH. The answer is unknown then, not
+    // "no processes", so ask again a few times before reporting the error.
+    let mut attempt = 0;
+    loop {
+        match unsafe { WTSEnumerateProcessesW(Some(WTS_CURRENT_SERVER_HANDLE), 0, 1, &mut entries, &mut count) } {
+            Ok(()) => break,
+            Err(error) if error.code() == ERROR_BAD_LENGTH.to_hresult() && attempt < 8 => attempt += 1,
+            Err(error) => return Err(error).context("WTSEnumerateProcessesW"),
+        }
+    }
     let rows = unsafe { std::slice::from_raw_parts(entries, count as usize) };
     let matches = rows
         .iter()
