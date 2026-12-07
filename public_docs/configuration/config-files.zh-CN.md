@@ -72,7 +72,7 @@ kodax -p "Review this repository"
 
 ## 共享 Host 所有权
 
-产品 CLI 使用共享 Daemon Host。产品 SDK 应用使用 `ensureKodaXClient` 或 `connectKodaXClient`。详见 [SDK 迁移指南](../../docs/SDK_MIGRATION.md)。
+产品 CLI 使用共享 Daemon Host。产品 SDK 应用使用 `ensureKodaXHostClient` 或 `connectKodaXHost`（`kodax/2` 协议 v2；迁移期内仍保留 v1 兼容入口 `ensureKodaXClient` / `connectKodaXClient`）。详见 [SDK 迁移指南](../../docs/SDK_MIGRATION.md)。
 
 ```bash
 kodax host start

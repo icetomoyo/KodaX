@@ -245,7 +245,7 @@ kodax /code-review src/
 kodax /tdd packages/repl/src/
 ```
 
-内置 Skill：`code-review`、`tdd`、`git-workflow`、`skill-creator`、`visual-review`。
+内置 Skill：`code-review`、`tdd`、`git-workflow`、`skill-creator`、`visual-review`、`visual-craft`。
 
 自定义 Skill 存放于 `~/.kodax/skills/`。Agent 可通过 `skill-creator` 为你构建新 Skill。
 
@@ -288,21 +288,21 @@ registerCustomProviders([{
 await runKodaX({ provider: 'my-llm' }, '解释这个文件');
 ```
 
-### 共享 Daemon（Space / IDE / 桌面应用）
+### 共享 Host（Space / IDE / 桌面应用）
 
 ```typescript
-import { ensureKodaXClient } from '@kodax-ai/kodax/client';
+import { ensureKodaXHostClient } from '@kodax-ai/kodax/client';
 
-const client = await ensureKodaXClient();
+const client = await ensureKodaXHostClient();
 try {
-  const sessions = await client.sessions.list();
+  const { sessions } = await client.call('session.list', {});
   console.log(`会话数：${sessions.length}`);
 } finally {
-  await client.disconnect(); // Host 和 Run 保持运行
+  await client.close(); // Host 和 Run 保持运行
 }
 ```
 
-Host 负责执行、设置和持久化；UI 提交输入并跟随 Session 视图。详见 [SDK 概览](public_docs/sdk/overview.zh-CN.md)、[Host 客户端指南](public_docs/sdk/host-client.zh-CN.md)和 [Client 契约](docs/CLIENT_CONTRACT.md)。
+Host 使用 `kodax/2` 协议（revision 6）负责执行、设置和持久化；UI 提交输入并跟随 Session 视图。会话默认在 `toolMode: 'script'`（隔离的 QuickJS `script_exec` 单元）下运行，空闲时可通过 `--script` / `--no-script`、`/script [on|off]` 或 `session.update` 切换为 `direct`。详见 [SDK 概览](public_docs/sdk/overview.zh-CN.md)、[Host 客户端指南](public_docs/sdk/host-client.zh-CN.md)和 [Client 契约](docs/CLIENT_CONTRACT.md)。
 
 ### SDK 子路径
 
@@ -312,7 +312,8 @@ Host 负责执行、设置和持久化；UI 提交输入并跟随 Session 视图
 | `@kodax-ai/kodax/agent` | Runner、扇出、会话谱系、MCP、Skills、追踪 |
 | `@kodax-ai/kodax/coding` | 编程 Agent + 50+ 工具 + 仓库智能 |
 | `@kodax-ai/kodax/repl` | 完整 Ink/React 终端 UI |
-| `@kodax-ai/kodax/client` | 共享 Host 连接（`KodaXProductClient`） |
+| `@kodax-ai/kodax/client` | 共享 Host 连接（v2 `ensureKodaXHostClient` / `connectKodaXHost` 与兼容层） |
+| `@kodax-ai/kodax/browser` | 浏览器端 WebSocket Host 连接（`connectKodaXHost`，零 Node 依赖） |
 | `@kodax-ai/kodax/runtime` | 受信 Host Facade——会话/运行/事件/权限 |
 | `@kodax-ai/kodax/sandbox` | 独立 ASRT 能力检测/setup |
 | `@kodax-ai/kodax/a2a` | A2A 1.0 Agent Card 发现与 Runtime 支持的服务端 |
@@ -350,7 +351,7 @@ KodaX/
 └── docs/         # ADR、HLD、DD、PRD、功能设计、测试指南
 ```
 
-四个 Package 作为单一 `@kodax-ai/kodax` 包发布，提供 17 个 SDK 子路径。每个 Package 均可独立使用——无循环依赖，无隐式耦合。
+四个 Package 作为单一 `@kodax-ai/kodax` 包发布，提供 18 个 SDK 子路径。每个 Package 均可独立使用——无循环依赖，无隐式耦合。
 
 完整依赖图和 SDK 接口图详见 [docs/HLD.md](docs/HLD.md)。
 

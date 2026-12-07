@@ -41,6 +41,7 @@ inserts a newline.
 | `Ctrl+O` | Full-screen detail view to read and search everything (`Ctrl+F`, then `n`/`N`); the message keys match `Tab` |
 | Lists and overlays | `↑↓` or `j`/`k` move, `PgUp`/`PgDn` page, `g`/`G` or `Home`/`End` jump to the ends, `q` or `Esc` close |
 | Mouse | The wheel scrolls the pane under the pointer. Click a task-panel entry, a card option, an autocomplete item, a key on the hint line, `Back to live`, or a file name on an `Edited` line; a click moves focus there and presses `Enter` |
+| `/script [on\|off]` | Toggle script tool orchestration (`script_exec`, on by default; changeable while idle; cards collapse code by default) |
 | `/tasks` | Open the Task Panel overlay (todos, subagents, background commands) on narrow/inline terminals |
 | `/rename [title]` | Rename the current session (or omit title to regenerate) |
 | `/side [question]` | Open a side chat in the left pane (`Esc` returns, `/side end` discards) |
@@ -57,13 +58,16 @@ kodax -c "Give me concrete fix suggestions"
 
 ## Basic workflow
 
-Current unreleased sources also support `kodax --work-mode agent` and
-`kodax --work-mode coding` (default). `--work-mode script` is kept as the old
-name for coding with the experimental script-only tool mode.
-In the REPL, `/work-mode` shows the choice and `/work-mode agent` changes it while
-idle. This is separate from `/mode` permission profiles; it does not grant tool
-authority. Shared-session applications use the SDK Session setting described in
-the [Host client guide](../sdk/host-client.md#change-settings).
+Current unreleased sources support `kodax --work-mode agent` and
+`kodax --work-mode coding` (default), plus orthogonal script tool orchestration
+controlled by `--script` / `--no-script` and REPL `/script [on|off]` (default
+`script` on both work modes, changeable at any idle turn). `--work-mode script`
+and `/work-mode script` remain compatibility aliases for coding with script
+enabled. In the REPL, `/work-mode` shows the choice and `/work-mode agent`
+changes it before the first Run; `script_exec` calls render as collapsible cards.
+Both settings are separate from `/mode` permission profiles and do not grant
+tool authority. Shared-session applications use the SDK Session settings
+described in the [Host client guide](../sdk/host-client.md#change-settings).
 
 1. **Open a project** — Run `kodax` inside your project directory. KodaX
    automatically detects the repo structure and builds a repo-intelligence

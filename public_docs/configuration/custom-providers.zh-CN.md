@@ -128,7 +128,16 @@ DeepSeek Chat Completions 使用 `max_tokens`；OpenAI 默认使用 `max_complet
 
 这是本地托管多模态模型（由 vLLM 或 SGLang 以 OpenAI 兼容端点提供服务的 Qwen-VL 类模型）的典型配置。图像以标准 `image_url` 块发送。
 
-对于纯文本模型，保持 `imageInput` 未设置——图像 artifact 在请求发送前会以 `MODEL_INPUT_UNSUPPORTED` 被拒绝。
+对于纯文本模型，保持 `imageInput` 未设置——图像 artifact 在请求发送前会以 `MODEL_INPUT_UNSUPPORTED` 被拒绝，本地 `read` 工具也会直接拒绝读取图片文件，避免把模型不支持的图片块送入请求。
+
+如果同一个自定义网关同时路由视觉模型和纯文本模型，可以在 `models[]` 中按模型覆写 `multimodalSupport`：
+
+```json
+"models": [
+  { "id": "my-vision-model", "multimodalSupport": "image-input" },
+  { "id": "my-text-model", "multimodalSupport": "none" }
+]
+```
 
 单边超过 8000 px 的图像会缩小后发送；文件和对话记录保留原图。如果模型拒绝了一个带有它从未接受过的图像的请求（HTTP 400、413 或 422），KodaX 会把该图像缩到 2000 px 重试，仍被拒绝时就带上 Provider 给出的原因略去它。因此像素上限更低的模型不需要额外配置。
 

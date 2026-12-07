@@ -81,6 +81,16 @@ characters. Log it. `errorClass` names the category, such as `rate_limit`,
 `maxIter` bounds the root agent's model turns. Without it, only a safety fuse
 of 500 turns applies. When the bound is hit, `limitReached` is `true`.
 
+`toolMode` (`'script' | 'direct'`) selects tool orchestration on `runManagedTask`:
+omitting it defaults to `'script'` when writable canonical `session.storage` is
+configured (falling back to `'direct'` without storage), while explicit
+`toolMode: 'script'` fails closed without writable storage. `runKodaX` and
+`startKodaX` stay `'direct'`. When the active model does not support image input,
+`read` refuses local image files before admitting them. Tools returning
+`StructuredToolResult` may set `endRun: { reason? }` to finish the Run cleanly
+after the tool batch settles without another model turn, or `handoff` to suspend
+for human takeover.
+
 ## Approve tool calls
 
 Without `events.beforeToolExecute`, only tools that read run. The session-only

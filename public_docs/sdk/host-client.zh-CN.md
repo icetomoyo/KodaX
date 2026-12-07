@@ -127,7 +127,8 @@ api.registerTool({
 });
 ```
 
-- `handler` 返回模型读到的文字，或者 `KodaXToolResultContentItem[]` 数组（`{ type: 'text', text }` 与 `{ type: 'image', path, mediaType?, retention? }`）。带 `retention: { slot, keepLatest, evictAt?, label? }` 的图片会被 Host 自动 pin 进 Session 的 `.media` 目录并登记 `VisualObservation`；同槽位图片超过滞回高水位 `evictAt`（默认 `max(keepLatest * 2, keepLatest + 2)` 以保护 Prompt Cache，传 `evictAt: keepLatest` 则为严格滑窗）时，更早的帧在发往模型前自动折叠为带 `observationId` 的占位文本，规范历史仍完整保留原图，模型需要时可用 `visual_inspect` 回看。
+- `handler` 返回模型读到的文字、`KodaXToolResultContentItem[]` 数组（`{ type: 'text', text }` 与 `{ type: 'image', path, mediaType?, retention? }`），或 `StructuredToolResult`（`{ content, isError?, metadata?, handoff?, endRun? }`）。带 `retention: { slot, keepLatest, evictAt?, label? }` 的图片会被 Host 自动 pin 进 Session 的 `.media` 目录并登记 `VisualObservation`；同槽位图片超过滞回高水位 `evictAt`（默认 `max(keepLatest * 2, keepLatest + 2)` 以保护 Prompt Cache，传 `evictAt: keepLatest` 则为严格滑窗）时，更早的帧在发往模型前自动折叠为带 `observationId` 的占位文本，规范历史仍完整保留原图，模型需要时可用 `visual_inspect` 回看。
+- 工具定义的可选字段：`scriptCallable`（扩展与出借工具默认 `true`，设 `false` 表示仅限顶层直调、不可进 `script_exec`）、`deferLoading: true`（低频工具从第一轮起不进 `tools[]`，经 `tool_search` 按需取回 schema）与 `describeForReview`（为 Auto 审查者补充目标事实）。返回 `endRun: { reason? }` 可在当前工具批次结算后正常结束 Run（不再采样模型）；返回 `handoff` 则挂起等待人工接管。
 - `sideEffect` 说明工具会改变什么。Plan 模式只运行 `readonly` 工具。其他工具的调用和 KodaX 自带工具一样要经过审批。
 - `toClassifierInput` 是一行简短说明，告诉 Auto 模式的审查器这次调用做什么。不要放文件内容和密钥。
 - 和 KodaX 工具同名的工具会取代它。
@@ -138,14 +139,14 @@ api.registerTool({
 | 用 `runKodaX` 时 | 用自己的 Host 时 |
 |---|---|
 | `events.beforeToolExecute` | 上面的 `tool:before` 钩子 |
-| `context.assertReadablePath` | 没有等价物。`tool:before` 看到的是调用的输入和 `executionCwd`，不是工具打开的每个文件：请检查 `path` 和 `glob` 的 `pattern`，并对 `bash` 发起询问。 |
+| `context.assertReadablePath` | 扩展的 `path:read` 钩子（`api.hook('path:read', ...)`）在目录展开和文件读取前统一拦截 `read`、`glob`、`grep` 与 `assertReadablePath`；`bash` 通过 `tool:before` 管控。 |
 | 扩展运行时的 `registerTool` | 上面的 `api.registerTool` |
 | `context.excludeTools` | Session 的 `policy.tools`，列的是留下的工具。见[去掉哪些](host-platform.zh-CN.md#用-session-策略设上限)。 |
 | `context.prompt` | Session 的 `policy.prompt`，`kodaxGuidance` 和 `context` 含义相同 |
 | `context.resolveShellPermissionMode` | `session.settings.update` 的 `permissionMode` |
 | `context.shellExecution` | `session.settings.update` 的 `shellExecution` |
 | `runWithProviderCredential` | `provider.key.set`，或者用[凭证租约](host-platform.zh-CN.md#出借凭证)把密钥留在你的应用里 |
-| `verifyProviderCredential` | 还没有对应方法 |
+| `verifyProviderCredential` | `provider.verify` |
 | `options.compaction` | 压缩自动进行。`session.settings.update` 的 `compactionTriggerPercent` 和 `compactionTriggerTokens` 决定何时开始；`session.compact` 立即压缩。 |
 | 结果里的 `usage` | `stats.get`、`stats.requests` 和 `stats.tools` |
 | `session.storage` | Host 把每个 Session 都存在自己的 home 里 |
@@ -348,7 +349,7 @@ Run 支持在原子工具边界安全挂起等待人工操作，既支持客户�
 ### 读取历史
 
 - 不带游标的 `history.read` 返回最新的一页，最旧的条目在前。`nextCursor` 读它前面的一页，`newerCursor` 读后面的一页。它的条目和视图条目形状相同。
-- `history.search` 在整个 Session 里查找文本。用 `around: { itemId: hit.itemId }` 调用 `history.read`，就能打开命中结果所在的那一页。
+- `history.search` 在 Session 的当前活动分支内查找文本（包含已压缩的祖先轮次，自动排除 edit/retry 留下的废弃分支）。用 `around: { itemId: hit.itemId }` 调用 `history.read`，就能打开命中结果所在的那一页。
 - 以 `resync_required` 失败的游标或 id 属于 Host 已不再保留的对话。从最新一页重新开始。
 
 ### 修改设置
@@ -365,6 +366,7 @@ await host.call('session.settings.update', {
 - `null` 清除一项设置，让它重新跟随 Host 的默认值。
 - 带 `ifRevision` 时，如果设置在你读取之后变了，更新会以 `conflict` 失败。重新读取，再做决定。
 - 被锁定的设置会以 `forbidden`（reason 为 `locked`）拒绝。
+- `patch.workMode`（`'agent' | 'coding'`，默认 `'coding'`）选择工作面，并在首次 Run 接纳后锁定（`workModeLocked`）。`patch.toolMode`（`'script' | 'direct'`，默认 `'script'`）独立选择工具编排方式，不受 `workModeLocked` 锁死，可在任意空闲边界切换，设 `null` 恢复默认 `'script'`；旧值 `workMode: 'script'`、`'code_mode'` 与 `'code_mode_only'` 均以 `invalid_params` 拒绝。
 - `provider.list` 和 `provider.reasoning.efforts` 用来填充模型和推理强度的选择器。
 - `patch.shellExecution` 只有 `owner` 能发，设置这个 Session 的命令用什么 shell 和环境，和[进程内](in-process.zh-CN.md#shell-执行)的 `context.shellExecution` 一样。`environment.inherit: 'none'` 只给命令留下操作系统需要的变量，`denyPatterns` 按名字去掉变量，比如你的应用放在环境里的密钥。
 - `patch.writableRoots` 和 `patch.readOnlyRoots` 同样只限 `owner` 设置，各最多 16 个已存在的绝对目录（仅会话级生效，不写入 `config.json`）。`readOnlyRoots` 允许在项目目录或 `writableRoots` 内打只读洞，但不能等于或包含项目根或任意 `writableRoot`（否则报 `invalid_params`）。`write`/`edit`/`undo`（含符号链接）在所有权限模式（含 `full-access`）下均硬拒绝写入 `readOnlyRoots`；`plan`/`accept-edits`/`auto` 模式下 Shell 沙箱通过 `denyWrite` 拦截写入（Windows 上同时为外部只读目录补充 `allowRead`），而 `full-access` 保持直连宿主机 `bash` 执行。
@@ -444,7 +446,7 @@ api.hook('tool:before', ({ name, input, sessionId }) => {
 - `command.readPrompt` 返回 prompt 命令会发送的文本，你可以先展示它，或让人先编辑。
 - `skill.list` 和 `skill.get` 显示项目的 Skill。模型需要时会自己加载 Skill；以 `/name` 开头的输入会运行那个 Skill。
 - `review.start` 像 `/review` 一样评审 Session 所在项目的改动。`args` 选择比较什么，比如 `--staged` 或一个基准提交。
-- `run.startTool` 不经过模型，运行人点名的一个工具。工具同样经过权限检查，人的 `text` 成为他们在对话里的消息。
+- `run.startTool` 不经过模型，运行人点名的一个工具。传 `tool: 'script_exec'` 与 `{ code, bindings? }` 可在零 LLM 回合下运行确定性脚本单元格，并注入深冻结只读 `bindings`。工具同样经过权限检查，人的 `text` 成为他们在对话里的消息。
 - `session.notice.append` 添加一行人能看到、模型看不到的内容，比如你自己的命令打印的结果。
 
 REPL 自己的命令（比如 `/model`）不在 `command.list` 里。用本指南里的方法自己实现它们。

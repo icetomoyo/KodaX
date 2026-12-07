@@ -46,6 +46,8 @@ kodax -c "给出具体的修复建议"
 | 命令 | 作用 |
 |---|---|
 | `/mode` | 查看或切换权限模式 |
+| `/script [on\|off]` | 开关脚本编排模式（`script_exec`，默认开启，空闲时随时可切；TUI 默认折叠代码正文） |
+| `/work-mode [agent\|coding]` | 查看或切换工作面（默认 `coding`，首轮 Run 后固定） |
 | `/provider` | 查看或切换 LLM 提供商 |
 | `/model` | 查看或切换模型 |
 | `/effort` | 调整推理强度 |

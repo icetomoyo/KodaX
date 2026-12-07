@@ -73,15 +73,16 @@ guides do not offer it there.
 | Let a person pick the provider, model and effort | `provider.list`, `provider.reasoning.efforts`, `session.settings.update` ([Change settings](host-client.md#change-settings)) | [Models and providers](in-process.md#models-and-providers) |
 | Keep provider keys | `provider.key.set` ([Settings a person manages](host-client.md#settings-a-person-manages)), or a [credential lease](host-platform.md#lend-credentials) that keeps keys in your app | `runWithProviderCredential` from `/llm` |
 | Add a provider | `provider.custom.upsert`, with the fields in [Custom providers](../configuration/custom-providers.md) | `registerCustomProviders` from `/llm` |
-| Check that a key works | No method yet. A Run with a bad key fails. | `verifyProviderCredential` from `/llm` |
+| Check that a key works | `provider.verify` ([protocol reference](host-protocol-reference.md#providerverify)) | `verifyProviderCredential` from `/llm` |
 
 ### Tools and what they may do
 
 | You need to | On a Host | In your process |
 |---|---|---|
 | Approve, ask about or block each tool call | A [`tool:before` hook](host-client.md#a-host-of-your-own) | [`events.beforeToolExecute`](in-process.md#approve-tool-calls) |
-| Give the model your app's tools | `api.registerTool` in an extension, or a [`host_tool` lease](host-platform.md#lend-tools) from a backend | `registerTool` on an extension runtime |
-| Hide KodaX's own tools | The Session's `policy.tools` ([which tools](host-platform.md#set-limits-with-a-session-policy)) | `context.excludeTools` |
+| Give the model your app's tools | `api.registerTool` in an extension, or a [`host_tool` lease](host-platform.md#lend-tools) from a backend (with optional `scriptCallable`, `deferLoading`, `reviewFacts`, `endRun`/`handoff`) | `registerTool` on an extension runtime (with `deferLoading`, `describeForReview`, `endRun`/`handoff`) |
+| Compose multi-step tool calls in an isolated script cell | `toolMode: 'script'` (the default) or `'direct'` in `session.settings.update`; `run.startTool({ tool: 'script_exec' })` for deterministic runs without a model | `toolMode: 'script'` on `runManagedTask` with writable storage (`runKodaX`/`startKodaX` stay direct) |
+| Hide KodaX's own tools or fence read-only directories | The Session's `policy.tools` ([which tools](host-platform.md#set-limits-with-a-session-policy)) and `readOnlyRoots` / `writableRoots` in `session.settings.update` | `context.excludeTools` |
 | Fix limits no person can loosen: tools, budget, interactions | The Session's `policy` ([Set limits with a Session policy](host-platform.md#set-limits-with-a-session-policy)) | Your own `runKodaX` options |
 | Change the system prompt | [Customize the prompt](host-platform.md#customize-the-prompt) | [Shape the prompt](in-process.md#shape-the-prompt) |
 | Choose the shell and environment of commands | `shellExecution` in `session.settings.update`, owner only | [`context.shellExecution`](in-process.md#shell-execution) |
@@ -91,7 +92,7 @@ guides do not offer it there.
 
 | You need to | On a Host | In your process |
 |---|---|---|
-| Find Skills and let the model use them | `skill.list`, `skill.get`. The model loads a Skill with its `skill` tool. | [Skills](in-process.md#skills) |
+| Find Skills and let the model use them | `skill.list`, `skill.get` (built-ins include `code-review`, `tdd`, `git-workflow`, `skill-creator`, `visual-review`, `visual-craft`; filterable via `policy.skills`). The model loads a Skill with its `skill` tool. | [Skills](in-process.md#skills) |
 | Offer slash commands and code review | `command.list`, `command.execute`, `review.start` ([Commands, Skills and review](host-client.md#commands-skills-and-review)) | — |
 | Add MCP servers and let the model find their tools | `mcp.server.*`, `mcp.tool.*`, or `mcpServers` on `session.create`. The model searches the tools when it needs them. ([Settings a person manages](host-client.md#settings-a-person-manages)) | [MCP servers](in-process.md#mcp-servers) |
 | Add hooks, tools and commands as code | Extensions, listed in the Host's [configuration files](../configuration/config-files.md); `extension.list`, `extension.reload` | An extension runtime |
@@ -213,7 +214,7 @@ than the root, and `/repl` is the only one that needs Ink and React.
 
 The Host protocol is `kodax/2`. Within it, the client sends the newest
 `revision` it speaks in `initialize`, and the connection uses the lower of the
-client's and the Host's. This release speaks revision 2. A client and a Host
+client's and the Host's. This release speaks revision 6. A client and a Host
 from different KodaX releases therefore work together, each using what both
 know.
 
@@ -233,8 +234,8 @@ know.
 Before v2, apps used the v1 product client (`ensureKodaXClient`,
 `connectKodaXClient`, `KodaXProductClient` from `/client`) or the low-level
 v1 Runtime from `/runtime` (`ensureKodaXRuntime`, `connectKodaXRuntime`).
-They still work. Host protocol v1 is removed in 0.7.100, or in 0.8.0 if that
-comes first. Move to the v2 client before then.
+They still work during the transition. Host protocol v1 is slated for removal
+in `v0.8.0`. Move to the v2 client before then.
 
 - Do not mix them. A client uses one protocol, not both.
 - [Protocol v2: v1 method mapping](../../docs/SDK_MIGRATION.md#协议-v2v1-方法对照未发布)

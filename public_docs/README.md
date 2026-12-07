@@ -2,8 +2,16 @@
 
 Documentation for KodaX users, product-client integrators and trusted Host developers.
 
-This development tree implements the unified Product Client contract under
-FEATURE_298/299/301/303/304/305/306. The package version is `0.7.97-rc.11`;
+This development tree (`v0.8.0` / `KodaX-next-dev`) runs Host protocol v2
+(`kodax/2`, revision `6`) with two-state `toolMode` (`script` default, `direct`
+opt-out; `--script` / `--no-script`, `/script [on|off]`, collapsible `script_exec`
+cards), deferred tool loading with `toolCallId` lease correlation (ADR-105),
+Auto reviewer target facts (`reviewFacts` / `describeForReview`, ADR-103),
+tool-driven `endRun` / `handoff` (ADR-102), `readOnlyRoots` / `writableRoots`
+(ADR-099), extension `path:read` hooks (ADR-100), `provider.verify`, and
+Cross-Scene Taste Elevation with the built-in `visual-craft` skill (ADR-106).
+It builds on the unified Product Client contract under
+FEATURE_298/299/301/303/304/305/306 and includes all `v0.7.97-rc.11` fixes;
 `v0.7.96` remains the last stable release. `v0.7.97-rc.11` runs the Windows
 native helpers in place from the install folder, so Host startup writes
 nothing to `%LOCALAPPDATA%`, and a native helper failure names its cause

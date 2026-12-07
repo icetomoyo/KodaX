@@ -213,8 +213,14 @@ the Session policy.
   `_`, `.` and `-`. It must not be the name of a tool the Host has.
 - `sideEffect` is `none`, `idempotent` or `non_idempotent`. A `none` tool only reads,
   and the model may call it while it plans. Other tools do not run in plan mode.
+- `scriptCallable` (optional boolean, default `true` for lent tools) controls whether a
+  `script_exec` cell may invoke the tool. Set `false` for client-UI or stateful tools that
+  should only run as direct top-level calls.
 - `content` is what the model reads. Describe the shape of the optional
-  `structuredContent` in `outputSchema`.
+  `structuredContent` in `outputSchema`. Your handler may also return
+  `endRun: { reason? }` (to finish the Run cleanly once the tool batch settles, without
+  another model call) or `handoff: { reason, instructions?, category?, target? }` (to
+  suspend the Run for human takeover).
 - A result may be at most 1 MiB. The Host's `KODAX_HOST_TOOL_MAX_RESULT_BYTES` changes
   that.
 - A call answered with an error reaches the model as a call whose outcome is unknown.

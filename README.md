@@ -245,7 +245,7 @@ kodax /code-review src/
 kodax /tdd packages/repl/src/
 ```
 
-Built-in skills: `code-review`, `tdd`, `git-workflow`, `skill-creator`, `visual-review`.
+Built-in skills: `code-review`, `tdd`, `git-workflow`, `skill-creator`, `visual-review`, `visual-craft`.
 
 Custom skills live in `~/.kodax/skills/`. The agent can build new skills for you with `skill-creator`.
 
@@ -288,21 +288,23 @@ registerCustomProviders([{
 await runKodaX({ provider: 'my-llm' }, 'Explain this file');
 ```
 
-### Shared daemon (Space / IDE / desktop apps)
+### Shared Host (Space / IDE / desktop apps)
 
 ```typescript
-import { ensureKodaXClient } from '@kodax-ai/kodax/client';
+import { ensureKodaXHostClient } from '@kodax-ai/kodax/client';
 
-const client = await ensureKodaXClient();
+const host = await ensureKodaXHostClient({
+  client: { name: 'my-app', version: '1.0.0' },
+});
 try {
-  const sessions = await client.sessions.list();
-  console.log(`Sessions: ${sessions.length}`);
+  const { items } = await host.call('session.list', {});
+  console.log(`Sessions: ${items.length}`);
 } finally {
-  await client.disconnect(); // Host and Runs stay alive
+  await host.close(); // Host and Runs stay alive
 }
 ```
 
-The Host owns execution, settings and persistence; the UI submits inputs and follows the Session view. See the [SDK overview](public_docs/sdk/overview.md), the [Host client guide](public_docs/sdk/host-client.md) and the [Client contract](docs/CLIENT_CONTRACT.md).
+The Host owns execution, settings and persistence (`kodax/2` protocol revision 6); the UI submits inputs and follows the Session view. Sessions default to `toolMode: 'script'` (toggleable with `--script` / `--no-script` or REPL `/script [on|off]`). See the [SDK overview](public_docs/sdk/overview.md), the [Host client guide](public_docs/sdk/host-client.md) and the [Host protocol reference](public_docs/sdk/host-protocol-reference.md).
 
 ### SDK subpaths
 
@@ -312,8 +314,9 @@ The Host owns execution, settings and persistence; the UI submits inputs and fol
 | `@kodax-ai/kodax/agent` | Runner, fan-out, session-lineage, MCP, skills, tracing |
 | `@kodax-ai/kodax/coding` | Coding agent + 50+ tools + repo-intelligence |
 | `@kodax-ai/kodax/repl` | Full Ink/React terminal UI |
-| `@kodax-ai/kodax/client` | Shared Host connection (`KodaXProductClient`) |
-| `@kodax-ai/kodax/runtime` | Trusted Host facade — sessions/runs/events/permissions |
+| `@kodax-ai/kodax/client` | Host v2 client (`ensureKodaXHostClient`, `connectKodaXHost`, `spawnKodaXHostClient`) + legacy v1 client |
+| `@kodax-ai/kodax/browser` | Browser Host v2 client (`connectKodaXHost`, no Node dependency) |
+| `@kodax-ai/kodax/runtime` | In-process Host library (`createKodaXHost`) + data-root helpers |
 | `@kodax-ai/kodax/sandbox` | Standalone ASRT capability/doctor/setup |
 | `@kodax-ai/kodax/a2a` | A2A 1.0 agent card discovery and Runtime-backed server |
 | `@kodax-ai/kodax/skills` | Skills system only (smaller bundle) |
@@ -350,7 +353,7 @@ KodaX/
 └── docs/         # ADR, HLD, DD, PRD, feature designs, test guides
 ```
 
-All four ship as a single `@kodax-ai/kodax` package with 17 SDK subpaths. Each package is independently usable — no circular dependencies, no hidden coupling.
+All four ship as a single `@kodax-ai/kodax` package with 18 SDK subpaths. Each package is independently usable — no circular dependencies, no hidden coupling.
 
 For the full dependency diagram and SDK surface map, see [docs/HLD.md](docs/HLD.md).
 

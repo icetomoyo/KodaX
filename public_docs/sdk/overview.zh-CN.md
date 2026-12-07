@@ -66,15 +66,16 @@ Host 能做的比 `runKodaX` 多：下一节里"在你的进程里"一列没有�
 | 让人选择提供商、模型和推理强度 | `provider.list`、`provider.reasoning.efforts`、`session.settings.update`（[修改设置](host-client.zh-CN.md#修改设置)） | [模型与 provider](in-process.zh-CN.md#模型与-provider) |
 | 保管提供商密钥 | `provider.key.set`（[人管理的设置](host-client.zh-CN.md#人管理的设置)），或者用[凭证租约](host-platform.zh-CN.md#出借凭证)把密钥留在你的应用里 | `/llm` 的 `runWithProviderCredential` |
 | 添加提供商 | `provider.custom.upsert`，字段见[自定义提供商](../configuration/custom-providers.zh-CN.md) | `/llm` 的 `registerCustomProviders` |
-| 检查密钥能不能用 | 还没有对应方法。密钥不对时 Run 会失败。 | `/llm` 的 `verifyProviderCredential` |
+| 检查密钥能不能用 | `provider.verify`（[协议参考](host-protocol-reference.md#providerverify)） | `/llm` 的 `verifyProviderCredential` |
 
 ### 工具和它们能做什么
 
 | 你要 | 在 Host 上 | 在你的进程里 |
 |---|---|---|
 | 逐次批准、询问或拦下工具调用 | [`tool:before` 钩子](host-client.zh-CN.md#自己的-host) | [`events.beforeToolExecute`](in-process.zh-CN.md#审批工具调用) |
-| 让模型使用你应用的工具 | 扩展里的 `api.registerTool`，或者后端用 [`host_tool` 租约](host-platform.zh-CN.md#出借工具)出借 | 扩展运行时的 `registerTool` |
-| 隐藏 KodaX 自带的工具 | Session 的 `policy.tools`（[去掉哪些](host-platform.zh-CN.md#用-session-策略设上限)） | `context.excludeTools` |
+| 让模型使用你应用的工具 | 扩展里的 `api.registerTool`，或者后端用 [`host_tool` 租约](host-platform.zh-CN.md#出借工具)出借（支持 `scriptCallable`、`deferLoading`、`reviewFacts`、`endRun`/`handoff`） | 扩展运行时的 `registerTool`（支持 `deferLoading`、`describeForReview`、`endRun`/`handoff`） |
+| 在隔离脚本单元格里组合多步工具调用 | `session.settings.update` 的 `toolMode: 'script'`（默认）或 `'direct'`；无模型确定性执行用 `run.startTool({ tool: 'script_exec' })` | `runManagedTask` 配可写存储时设 `toolMode: 'script'`（`runKodaX`/`startKodaX` 保持直调） |
+| 隐藏 KodaX 自带的工具或划定只读目录 | Session 的 `policy.tools`（[去掉哪些](host-platform.zh-CN.md#用-session-策略设上限)）与 `session.settings.update` 的 `readOnlyRoots`/`writableRoots` | `context.excludeTools` |
 | 设定谁都放宽不了的上限：工具、预算、交互 | Session 的 `policy`（[用 Session 策略设上限](host-platform.zh-CN.md#用-session-策略设上限)） | 你自己的 `runKodaX` 选项 |
 | 修改系统提示词 | [定制提示词](host-platform.zh-CN.md#定制提示词) | [定制提示词](in-process.zh-CN.md#定制提示词) |
 | 选择命令用的 shell 和环境 | `session.settings.update` 的 `shellExecution`，仅 owner | [`context.shellExecution`](in-process.zh-CN.md#shell-执行) |
@@ -84,7 +85,7 @@ Host 能做的比 `runKodaX` 多：下一节里"在你的进程里"一列没有�
 
 | 你要 | 在 Host 上 | 在你的进程里 |
 |---|---|---|
-| 找到 Skill 并让模型使用 | `skill.list`、`skill.get`。模型用自己的 `skill` 工具加载 Skill。 | [Skill](in-process.zh-CN.md#skill) |
+| 找到 Skill 并让模型使用 | `skill.list`、`skill.get`（内置含 `code-review`、`tdd`、`git-workflow`、`skill-creator`、`visual-review`、`visual-craft`，可用 `policy.skills` 裁剪）。模型用自己的 `skill` 工具加载 Skill。 | [Skill](in-process.zh-CN.md#skill) |
 | 提供斜杠命令和代码评审 | `command.list`、`command.execute`、`review.start`（[命令、Skill 和评审](host-client.zh-CN.md#命令skill-和评审)） | — |
 | 添加 MCP 服务器，让模型找到它们的工具 | `mcp.server.*`、`mcp.tool.*`，或 `session.create` 的 `mcpServers`。模型需要时再搜索这些工具。（[人管理的设置](host-client.zh-CN.md#人管理的设置)） | [MCP 服务器](in-process.zh-CN.md#mcp-服务器) |
 | 用代码添加钩子、工具和命令 | 扩展，列在 Host 的[配置文件](../configuration/config-files.zh-CN.md)里；`extension.list`、`extension.reload` | 扩展运行时 |
@@ -200,7 +201,7 @@ Ink 和 React。
 ## 版本和兼容
 
 Host 协议是 `kodax/2`。在它之内，客户端在 `initialize` 里发送自己支持的最新
-`revision`，连接使用客户端和 Host 两者中较低的那个。这个版本支持 revision 2。
+`revision`，连接使用客户端和 Host 两者中较低的那个。这个版本支持 revision 6。
 所以来自不同 KodaX 版本的客户端和 Host 可以一起工作，各自使用双方都支持的部分。
 
 - 根据握手决定提供什么，不要根据版本号：`methods` 列出这个连接能调用的方法，
@@ -217,9 +218,8 @@ Host 协议是 `kodax/2`。在它之内，客户端在 `initialize` 里发送自
 
 在 v2 之前，应用使用 v1 产品客户端（`/client` 里的 `ensureKodaXClient`、
 `connectKodaXClient`、`KodaXProductClient`），或者 `/runtime` 里的 v1 底层
-Runtime（`ensureKodaXRuntime`、`connectKodaXRuntime`）。它们现在仍然可用。
-Host 协议 v1 会在 0.7.100 删除；如果 0.8.0 先发布，就在 0.8.0 删除。在此之前
-迁移到 v2 客户端。
+Runtime（`ensureKodaXRuntime`、`connectKodaXRuntime`）。过渡期仍可用；
+Host 协议 v1 计划在 `v0.8.0` 删除，请在此之前迁移到 v2 客户端。
 
 - 不要混用。一个客户端只用一种协议，不要两种都用。
 - [协议 v2：v1 方法对照](../../docs/SDK_MIGRATION.md#协议-v2v1-方法对照未发布)

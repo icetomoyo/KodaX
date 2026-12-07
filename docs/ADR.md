@@ -10197,7 +10197,10 @@ runtime gaps:
 ## ADR-101: The Work Surface and the Tool Orchestration Shape Are Separate Selections
 
 **Status**: Accepted (2026-12-05), `FEATURE_330` (protocol v2 revision `4 -> 5`,
-additive on the wire, narrowing for `workMode`).
+additive on the wire, narrowing for `workMode`). **Amended 2026-12-07** (see
+Amendment below): `toolMode` narrowed from three states to two
+(`'direct' | 'script'`), default flipped from `'direct'` to `'script'` on both
+surfaces, and `'code_mode'` / `'code_mode_only'` retired (`invalid_params`).
 
 **Context**: `workMode` carried two unrelated decisions in one enum of three.
 `'agent'` and `'coding'` chose a work surface: `'agent'` hides the built-in

@@ -157,7 +157,8 @@ host.answerToolCalls(async (call) => ({ content: await orders.describe(call.inpu
 
 - 一个租约出借 1 到 64 个工具。名字以字母开头，由字母、数字、`_`、`.` 和 `-` 组成，不能和 Host 已有的工具重名。
 - `sideEffect` 是 `none`、`idempotent` 或 `non_idempotent`。`none` 的工具只读，模型在规划时也能调用。其他工具在计划模式下不运行。
-- `content` 是模型读到的内容。可选的 `structuredContent` 的结构在 `outputSchema` 里描述。
+- `scriptCallable`（可选布尔值，出借工具默认 `true`）控制该工具是否允许在 `script_exec` 单元格内调用；面向界面控制或仅宜顶层直调的工具可设为 `false`。
+- `content` 是模型读到的内容。可选的 `structuredContent` 的结构在 `outputSchema` 里描述。处理函数还可返回 `endRun: { reason? }`（当前工具批次结算后正常结束 Run，不再采样模型）或 `handoff: { reason, instructions?, category?, target? }`（挂起 Run 等待人工接管）。
 - 结果最大 1 MiB。Host 的 `KODAX_HOST_TOOL_MAX_RESULT_BYTES` 可以改这个值。
 - 回答为错误的调用，在模型看来是结果未知的调用。处理函数抛出的错误交给 `onError`。Host 只收到 `host_tool_unavailable` 或 `host_tool_failed`。
 

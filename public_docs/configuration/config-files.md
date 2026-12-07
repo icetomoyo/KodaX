@@ -92,7 +92,9 @@ When a proxy variable is set but some requests would bypass it, the Host writes 
 
 The product CLI uses a shared daemon Host. `runtimeMode`, `KODAX_RUNTIME_MODE`
 and `--runtime-mode` are removed; do not use them to select an execution owner.
-Product SDK applications use `ensureKodaXClient` or passive `connectKodaXClient`.
+Product SDK applications use `ensureKodaXHostClient` or `connectKodaXHost`
+(`kodax/2` protocol v2; legacy v1 compatibility wrappers `ensureKodaXClient` /
+`connectKodaXClient` remain available during migration).
 Explicit low-level `/runtime` embedding remains separate, and Worker-hosted
 embedded Runtime is removed. See the [SDK migration guide](../../docs/SDK_MIGRATION.md).
 

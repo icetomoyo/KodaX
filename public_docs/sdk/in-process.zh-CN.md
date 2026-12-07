@@ -77,6 +77,8 @@ console.log(result.lastText);
 `maxIter` 限制根 agent 的模型轮数。不设置时，只有 500 轮的安全熔断。
 达到上限时，`limitReached` 为 `true`。
 
+在 `runManagedTask` 上，`toolMode` 默认为 `'script'`（将可编排的叶工具组合进隔离的 QuickJS `script_exec` 单元，省略该字段且缺少可写规范会话存储时静默回退到 `'direct'`；显式传入 `'script'` 且无存储时 fail-closed），也可显式传入 `'direct'` 逐次直接调用原生工具。历史值 `'code_mode'` 与 `'code_mode_only'` 已被移除。当当前模型不支持视觉（`multimodalSupport: 'none'`）时，本地 `read` 工具会直接拒绝图片文件，避免把无效的多模态负载送给纯文本模型。工具处理器返回的 `StructuredToolResult` 还可通过 `endRun: true` 与 `handoff` 干净地结束本次 Run 并交由调用方接管后续控制权。
+
 ## 审批工具调用
 
 不设置 `events.beforeToolExecute` 时，只有读取类工具会运行。仅影响会话的工具

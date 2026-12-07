@@ -169,14 +169,21 @@ api.registerTool({
 });
 ```
 
-- `handler` returns the text the model reads, or an array of `KodaXToolResultContentItem`
-  (`{ type: 'text', text }` and `{ type: 'image', path, mediaType?, retention? }`).
+- `handler` returns the text the model reads, an array of `KodaXToolResultContentItem`
+  (`{ type: 'text', text }` and `{ type: 'image', path, mediaType?, retention? }`), or a
+  `StructuredToolResult` (`{ content, isError?, metadata?, handoff?, endRun? }`).
   An image item with `retention: { slot, keepLatest, evictAt?, label? }` is automatically pinned
   into the Session's `.media` store as a `VisualObservation` and folded to a text placeholder with
   its `observationId` once that slot exceeds `evictAt` (default `max(keepLatest * 2, keepLatest + 2)`
   to preserve prompt caches; set `evictAt: keepLatest` for strict sliding-window retention).
   Canonical history keeps every original frame, and the model can inspect folded frames via
   `visual_inspect`.
+- Optional tool definition flags: `scriptCallable` (default `true` for extension/host tools; set
+  `false` to keep a tool direct-only and unreachable inside `script_exec`), `deferLoading: true`
+  (omit infrequent schemas from `tools[]` until discovered via `tool_search`), and
+  `describeForReview` (provide target facts to the Auto reviewer). Returning
+  `endRun: { reason? }` ends the Run cleanly after the tool batch settles without another model
+  call; returning `handoff` suspends the Run for human takeover.
 - `sideEffect` says what the tool changes. Plan mode runs only `readonly` tools. Calls of
   other tools go through approval, as KodaX's own do.
 - `toClassifierInput` is one short line that says what a call does, for the Auto mode
@@ -190,14 +197,14 @@ api.registerTool({
 | With `runKodaX` | With a Host of your own |
 |---|---|
 | `events.beforeToolExecute` | The `tool:before` hook above |
-| `context.assertReadablePath` | Nothing does the same. `tool:before` sees a call's input and `executionCwd`, not each file the tool opens: check `path` and the `glob` `pattern`, and ask about `bash`. |
+| `context.assertReadablePath` | The extension `path:read` hook (`api.hook('path:read', ...)`) guards `read`, `glob`, `grep` and `assertReadablePath` before directory expansion or file reads; ask about `bash` via `tool:before`. |
 | `registerTool` on an extension runtime | `api.registerTool` above |
 | `context.excludeTools` | `policy.tools` of the Session, a list of the tools that stay. See [which to take away](host-platform.md#set-limits-with-a-session-policy). |
 | `context.prompt` | `policy.prompt` of the Session, with the same `kodaxGuidance` and `context` |
 | `context.resolveShellPermissionMode` | `permissionMode` in `session.settings.update` |
 | `context.shellExecution` | `shellExecution` in `session.settings.update` |
 | `runWithProviderCredential` | `provider.key.set`, or a [credential lease](host-platform.md#lend-credentials) that keeps the key in your app |
-| `verifyProviderCredential` | No method yet |
+| `verifyProviderCredential` | `provider.verify` |
 | `options.compaction` | Compaction is automatic. `compactionTriggerPercent` and `compactionTriggerTokens` in `session.settings.update` set when it starts; `session.compact` compacts now. |
 | `usage` in the result | `stats.get`, `stats.requests` and `stats.tools` |
 | `session.storage` | The Host keeps every Session in its home |
@@ -496,7 +503,8 @@ restarts (protocol revision 3):
 
 - `history.read` without a cursor returns the newest page, oldest item first. `nextCursor` reads the
   page before it, `newerCursor` the page after. Its items have the same shape as view items.
-- `history.search` finds text anywhere in the Session. `history.read` with
+- `history.search` finds text anywhere on the active branch of the Session (including compacted
+  ancestors, while excluding abandoned edit/retry sibling branches). `history.read` with
   `around: { itemId: hit.itemId }` opens the page around a hit.
 - A cursor or id that fails with `resync_required` belongs to a conversation the Host no longer
   keeps. Start again from the newest page.
@@ -517,6 +525,11 @@ await host.call('session.settings.update', {
 - With `ifRevision`, the update fails with `conflict` when the settings changed since you read them.
   Read them again, then decide.
 - A locked setting is refused with `forbidden` (reason `locked`).
+- `patch.workMode` (`'agent' | 'coding'`, default `'coding'`) selects the working surface and locks
+  after the Session's first admitted Run (`workModeLocked`). `patch.toolMode` (`'script' | 'direct'`,
+  default `'script'`) selects tool orchestration independently of `workMode`, stays changeable at any
+  idle boundary, and resets to `'script'` when set to `null`. Legacy values `'workMode: "script"'`,
+  `'code_mode'` and `'code_mode_only'` are rejected with `invalid_params`.
 - `provider.list` and `provider.reasoning.efforts` fill model and effort pickers.
 - `patch.shellExecution`, sent only by the `owner`, sets the shell and environment the Session's
   commands get, as `context.shellExecution` does [in process](in-process.md#shell-execution).
@@ -637,7 +650,9 @@ api.hook('tool:before', ({ name, input, sessionId }) => {
   when it needs one, and an input that starts with `/name` runs that Skill.
 - `review.start` reviews the changes in the Session's project, as `/review` does. `args` choose
   what to compare, such as `--staged` or a base commit.
-- `run.startTool` runs one tool the person named, without the model. The tool goes through the
+- `run.startTool` runs one tool the person named, without the model. Passing
+  `tool: 'script_exec'` with `{ code, bindings? }` runs a deterministic Script cell with
+  deep-frozen read-only `bindings` (zero LLM turns). The tool goes through the
   same permission checks, and the person's `text` becomes their message in the conversation.
 - `session.notice.append` adds a line people read and the model does not, such as what a command
   of your own printed.

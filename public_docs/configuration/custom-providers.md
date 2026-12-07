@@ -218,7 +218,19 @@ it works too, but `imageInput` is the one-field version:
 ```
 
 Leave `imageInput` unset for text-only models — image artifacts are then
-rejected with `MODEL_INPUT_UNSUPPORTED` before the request is sent.
+rejected with `MODEL_INPUT_UNSUPPORTED` before the request is sent, and the
+local `read` tool refuses image files up front instead of sending unsupported
+image blocks.
+
+If a single custom provider gateway serves both vision and text-only models,
+override vision capability per model in `models[]` using `"multimodalSupport"`:
+
+```json
+"models": [
+  { "id": "my-vision-model", "multimodalSupport": "image-input" },
+  { "id": "my-text-model", "multimodalSupport": "none" }
+]
+```
 
 KodaX sends an image over 8000 px on a side scaled down; the file and the
 transcript keep the original. If the model rejects a request (HTTP 400, 413

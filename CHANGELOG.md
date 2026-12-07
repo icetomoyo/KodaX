@@ -16,14 +16,18 @@ All notable changes to this project will be documented in this file.
   `endRun` and `handoff` reach the Run. Read `.content` for what it returned
   before (`FEATURE_331`).
 - A Session's work mode is `agent` or `coding`. `script` was never a work
-  surface: it was one way of reaching the tools, and it is now the separate
-  `toolMode: 'code_mode_only'` (FEATURE_330, ADR-101, protocol v2 revision
-  `4 -> 5`). `session.settings.update` over the v2 Host protocol refuses
-  `workMode: 'script'` with `invalid_params`; send
-  `{ workMode: 'coding', toolMode: 'code_mode_only' }` instead. CLI
-  `--work-mode script` and REPL `/work-mode script` keep working as the old
-  name for that pair, and a Session or recovery file written before the split
-  is read as it. `ClientSessionSettings.workMode` and
+  surface: it is an orthogonal tool orchestration mode controlled by
+  `toolMode: 'script' | 'direct'` (FEATURE_330, ADR-101, protocol v2 revision
+  `4 -> 5`, finalized at unreleased revision `6`), **defaulting to `'script'`**
+  on both `agent` and `coding`. `session.settings.update` over the v2 Host
+  protocol refuses `workMode: 'script'`, `toolMode: 'code_mode'` and
+  `toolMode: 'code_mode_only'` with `invalid_params`; omit `toolMode` (or pass
+  `toolMode: 'script'`) for script orchestration and pass `toolMode: 'direct'`
+  for one-call-at-a-time native tool use. CLI `--work-mode script` and REPL
+  `/work-mode script` keep working as compatibility aliases for coding with
+  `toolMode: 'script'`, and legacy Sessions/Runs/recovery files persisted with
+  `workMode: 'script'`, `'code_mode'` or `'code_mode_only'` are lazily
+  normalized to `'script'`. `ClientSessionSettings.workMode` and
   `ClientRunStatus.workMode` no longer include `'script'`.
 - `@kodax-ai/kodax/repl` no longer exports `App`, `SimpleApp`, `AppHandle`,
   `AppProps`, `AppState`, `StatusBar`, `SimpleStatusBar` and
@@ -107,6 +111,25 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Cross-Scene Taste Elevation (`FEATURE_335`, ADR-106, zero protocol revision
+  bump):
+  - L0 zero-delta universal taste kernel inside the Worker `guidance` text
+    (first-turn token delta ≤ 0; omitted under `kodaxGuidance: 'omit'`) plus
+    compaction summary preservation of confirmed design constraints and
+    rejected complex alternatives.
+  - L1 Fact-First ephemeral reflection on the managed AMA path (covering both
+    default `script` and `direct` modes, non-persistent, prompt-cache safe,
+    gated on `effort >= medium` and yielding to `endRun`) for substantive code
+    mutations and research evidence gaps.
+  - Visual dual-skill split: strengthened built-in `visual-review` (Check 0
+    image verification, pixel-fact walkthrough, `0 error ≠ ship`, bounded
+    re-verification with Rolling Image Retention) and new built-in
+    `visual-craft` skill for creation/styling tasks (strictly excluded from
+    bug-fix/fidelity tasks and individually controllable via
+    `session.policy.skills`).
+  - L2 fresh-context read-only review guidance using native
+    `spawn_agent(read_only: true, model_hint: "deep")`, backed by atomic
+    cross-provider child routing and nested `modelTiers` preservation.
 - Deferred tool loading (`deferLoading: true`) and `host_tool` call correlation
   (`FEATURE_334`, ADR-105, protocol v2 revision 6).
   - In-process SDK tools (`LocalToolDefinition`), run-scoped tools
@@ -157,28 +180,40 @@ All notable changes to this project will be documented in this file.
     return accept `endRun` and `handoff`. A malformed one is rejected with
     `invalid_params`. The fields ride protocol revision 5.
 - The work surface and the tool orchestration shape are separate Session
-  selections (`FEATURE_330`, ADR-101, protocol v2 revision `4 -> 5`):
-  - `toolMode: 'direct' | 'code_mode' | 'code_mode_only'` joins `workMode` on
-    `session.settings.get`/`update`. It defaults to `direct`, works on both the
-    `agent` and `coding` surfaces, and `null` clears it back to the default. A
-    general Agent Session can now compose work in a script without pulling in
-    the Coding built-ins or repo-intelligence prewarm.
+  selections (`FEATURE_330`, ADR-101, protocol v2 revision `4 -> 5`, finalized
+  with Phase 2 at unreleased revision `6`):
+  - `toolMode: 'script' | 'direct'` joins `workMode` on
+    `session.settings.get`/`update`. It **defaults to `'script'`** on both the
+    `agent` and `coding` surfaces, and `null` clears an override back to the
+    default `'script'`. A general Agent Session can now compose work in a
+    script without pulling in the Coding built-ins or repo-intelligence prewarm.
+    Safe fallback boundaries (child agents, side chats, and direct
+    `runKodaX`/`startKodaX` entries) stay `'direct'`.
   - `toolMode` is not fixed by `workModeLocked`: it may change at any idle
-    Session boundary, so a long-lived Session can move between direct calls and
-    composed cells as its model or its work changes. The switch invalidates the
+    Session boundary via `session.settings.update`, CLI `--script` /
+    `--no-script`, or REPL `/script [on|off]`. The switch invalidates the
     prompt cache.
-  - `code_mode` offers `script_exec` beside the native tools and lists only the
-    callable tool names in its description, without their JSON Schemas;
-    `code_mode_only` withdraws those tools and embeds the schemas, which is what
-    the retired `script` work mode did.
+  - Script v2 cell contract: `script_exec.description` lists callable leaves
+    with concise TypeScript signatures; cell leaf results provide non-enumerable
+    `r.text()` and `r.json()` helpers; `store()` omits `undefined` object
+    properties like `JSON.stringify`; failed/timed-out/cancelled cells return
+    bounded previews (`input <= 240`, `preview <= 160` chars) of already-settled
+    calls to prevent unsafe replay; hidden leaves reject direct and bridged
+    bypass calls (`bash` stays directly callable).
+  - The interactive TUI renders `script_exec` calls as collapsible cards
+    (code collapsed by default, header summarizing called tools, count, status
+    and errors).
   - `lease.register` host tools take an optional `scriptCallable`. A tool that
     drives the client's own window or state can set `false` to stay directly
     callable while never being reachable from a script cell. Host and extension
     tools default to callable; built-ins stay out of the sandbox unless KodaX
     declares them in.
-  - Selecting a script tool mode runs a tool-free, model-free availability
-    check and fails closed with `script_executor_unavailable` instead of
-    quietly running every turn one call at a time.
+  - Selecting explicit `toolMode: 'script'` requires writable canonical Session
+    storage and runs a tool-free, model-free availability check, failing closed
+    with `script_executor_unavailable` when QuickJS cannot run.
+  - `run.startTool({ tool: 'script_exec', input: { code, bindings } })` lets a
+    Host run a deterministic cell without an LLM turn, with deep-frozen
+    read-only `bindings`.
 - Embedded Host extension contracts, meta-tool Session policies, provider
   verification, and tool runtime security hardening (`FEATURE_328`,
   `FEATURE_329`, ADR-100, protocol v2 revision `3 -> 4`):
@@ -807,6 +842,20 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Clicking `+ New` in the REPL TaskPanel now dismisses active main-pane
+  overlays and guards active interactive cards cleanly.
+- Model-level vision checks now pass the active model to custom and
+  Anthropic-compatible capability profiles; `read` rejects local image reads
+  when the active model does not support image input instead of admitting the
+  image; and `session_history_search` / `readSessionHistoryEntry` scope
+  strictly to active-branch ancestors across compactions (excluding abandoned
+  edit/retry sibling branches).
+- `script_exec` preserves `ToolExecution` identity across `beforeToolInvoke`
+  hooks via `inheritToolExecution`, preventing duplicate `stats.tools` pairs
+  and preserving `tool:after` `isErrorOverride`.
+- Script leaf `.text()` / `.json()` overflow errors now print the concrete
+  `await read_result(<callId>, 0)` call instead of referencing an unbound
+  `result` identifier.
 - The Worker prompt now omits the `kodax_manual` guide section whenever
   `kodax_manual` is not offered in the turn's tool list, on both the direct and
   managed runner paths (`FEATURE_334`, ADR-105).
