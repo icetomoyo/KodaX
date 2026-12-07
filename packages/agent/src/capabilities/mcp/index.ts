@@ -81,6 +81,7 @@ export {
 } from './oauth-discovery.js';
 export type { OAuthLoginConsent, PerformOAuthLoginOptions, OAuthClientInfo } from './oauth-login.js';
 export { performOAuthLogin, loadValidToken, registerOAuthClient } from './oauth-login.js';
+export { protectMcpCredentialDirectories } from './oauth.js';
 
 // v0.7.42 — popout-shape manager facade (`listServers / startServer /
 // stopServer / getServerLogs / listTools`) over the capability-provider-

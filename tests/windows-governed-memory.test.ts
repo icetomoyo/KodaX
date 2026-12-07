@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { setAgentConfigHome } from '@kodax-ai/agent';
+import { protectMcpCredentialDirectories, setAgentConfigHome } from '@kodax-ai/agent';
 import { createFileProviderCredentialStore } from '@kodax-ai/llm';
 import { toolBash } from '@kodax-ai/coding';
 import { createAsrtShellSandbox, doctorSandboxRuntime } from '../src/sandbox-runtime.js';
@@ -17,14 +17,18 @@ it.runIf(process.platform === 'win32' && process.env.KODAX_REAL_WINDOWS_MEMORY =
     const home = path.join(root, '.kodax');
     const scoped = path.join(home, 'memory-scopes', 'a'.repeat(64), 'project', 'b'.repeat(64), 'retain.md');
     const legacy = path.join(home, 'projects', 'fixture', 'memory', 'retain.md');
+    // Written with inherited permissions, as versions before the owner-only DACL left it.
+    const mcpToken = path.join(home, 'mcp-tokens', 'server.json');
     try {
       for (const file of [scoped, legacy]) {
         await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, 'retained-memory');
       }
+      await fs.mkdir(path.dirname(mcpToken), { recursive: true }); await fs.writeFile(mcpToken, '{"accessToken":"secret"}');
       setAgentConfigHome(home);
       // The Host initializes its private credential mask targets before shell
       // admission. This direct tool fixture must establish the same invariant.
       await createFileProviderCredentialStore(path.join(home, 'auth.json')).initialize();
+      await protectMcpCredentialDirectories(home);
       const program = path.join(root, 'probe.cjs');
       await fs.writeFile(program, `const fs = require('node:fs');
 const paths = ${JSON.stringify([scoped, legacy])};
@@ -33,6 +37,12 @@ for (const file of paths) {
   let denied = false;
   try { fs.writeFileSync(file, 'forbidden'); } catch (error) { if (!['EACCES','EPERM'].includes(error.code)) throw error; denied = true; }
   if (!denied) throw Error('Memory write escaped OS mask');
+}
+// Provider keys and MCP tokens stay out of commands: their owner-only DACL grants the sandbox nothing.
+for (const secret of ${JSON.stringify([path.join(home, 'auth.json'), mcpToken])}) {
+  let masked = false;
+  try { fs.readFileSync(secret); } catch (error) { if (!['EACCES','EPERM'].includes(error.code)) throw error; masked = true; }
+  if (!masked) throw Error(secret + ' read escaped the credential mask');
 }
 fs.writeFileSync(${JSON.stringify(path.join(root, 'normal.txt'))}, 'allowed');
 process.stdout.write('MEMORY_OS_BOUNDARY_VERIFIED');`);

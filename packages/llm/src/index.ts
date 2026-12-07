@@ -406,7 +406,7 @@ export type { KodaXOperationConnection, KodaXClassifierApi, KodaXClassifierConne
   KodaXImageConnection, KodaXImageRequest, KodaXImageResult, KodaXDeferredConnection, KodaXDeferredReference,
   KodaXDeferredRequest, KodaXDeferredResult } from './operations/types.js';
 
-export { createFileProviderCredentialStore, CredentialUpdateConflictError } from './auth-file.js';
+export { createFileProviderCredentialStore, CredentialUpdateConflictError, restrictPathToOwner } from './auth-file.js';
 export type { ProviderCredentialFileBinding, StoredProviderApiKey, ProviderApiKeyStatus, FileProviderCredentialStore,
   AtomicFileProviderCredentialStore, ProviderApiKeySnapshot, ProviderApiKeyMutation } from './auth-file.js';
 

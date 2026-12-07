@@ -22,6 +22,7 @@ import {
   isTokenExpired,
   loadToken,
   parseTokenResponse,
+  preparePrivateMcpDirectory,
   safeParseJsonResponse,
   saveToken,
   startOAuthCallbackServer,
@@ -59,7 +60,7 @@ export async function loadClientInfo(serverId: string): Promise<OAuthClientInfo 
 
 /** Persist a dynamically-registered client (owner-only file perms). */
 export async function saveClientInfo(serverId: string, info: OAuthClientInfo): Promise<void> {
-  await fs.mkdir(getClientDir(), { recursive: true, mode: 0o700 });
+  await preparePrivateMcpDirectory(getClientDir());
   const target = getClientPath(serverId);
   await fs.writeFile(target, JSON.stringify(info, null, 2), 'utf-8');
   if (process.platform !== 'win32') {

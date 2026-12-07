@@ -1690,6 +1690,24 @@ async function markSandboxRuntimeUnavailable(): Promise<void> {
 }
 
 describe.skipIf(process.platform === 'win32')('portable ASRT shell adapter', () => {
+  it('keeps MCP OAuth tokens and client secrets out of commands', async () => {
+    const root = await createTestDirectory(path.join(os.tmpdir(), 'kodax-portable-mcp-mask-'));
+    tempRoots.push(root);
+    const prepared = await createAsrtShellSandbox({ workspaceRoot: root, shouldSandbox: () => true }).prepare({
+      toolCallId: 'mcp-mask', toolInput: { command: 'echo ok' }, command: 'echo ok', executable: '/bin/sh',
+      args: ['-c', 'echo ok'], cwd: root, env: process.env, fallbackToNormalExecution: false,
+    });
+    if (prepared?.stdinPrefix === undefined) throw new Error('expected a portable broker');
+    const request = JSON.parse(Buffer.from(prepared.stdinPrefix).toString('utf8')) as {
+      readonly config: { readonly filesystem: { readonly denyRead: readonly string[] } };
+    };
+    const agentHome = path.resolve(process.env.KODAX_HOME!);
+    for (const directory of ['mcp-tokens', 'mcp-clients']) {
+      expect(request.config.filesystem.denyRead).toContain(path.join(agentHome, directory));
+    }
+    await prepared.cleanup({ execution: 'not_started' });
+  });
+
   it('prepares independent per-command brokers without a workspace-session owner', async () => {
     const root = await createTestDirectory(path.join(os.tmpdir(), 'kodax-portable-shell-'));
     tempRoots.push(root);

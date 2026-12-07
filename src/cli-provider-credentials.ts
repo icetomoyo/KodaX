@@ -1,7 +1,7 @@
 import { KODAX_PROVIDER_SNAPSHOTS, createOAuthRefreshDriver, openOAuthSession, createFileProviderCredentialStore, createCustomProvider, getProvider, type KodaXCustomProviderConfig, type OAuthCredentialSession } from '@kodax-ai/llm';
 import path from 'node:path';
 import { getProviderSetupCatalog } from '@kodax-ai/repl';
-import { getAgentConfigPath } from '@kodax-ai/agent';
+import { getAgentConfigPath, protectMcpCredentialDirectories } from '@kodax-ai/agent';
 import { createNativeCloudCredentialResolver } from './native-cloud-credentials.js';
 import { providerOAuthStore, migrateProviderOAuthRegistration, assertProviderOAuthSessionScope } from './provider-oauth-store.js';
 import { createProviderCredentialAuthorizer, type ProviderCredentialAuthorizer, type ProviderCredentialSource } from './provider-credential-authorizer.js';
@@ -61,7 +61,8 @@ function deferredSession(scope: { service: NonNullable<KodaXCustomProviderConfig
 export async function createCliProviderCredentials(config: { customProviders?: KodaXCustomProviderConfig[] }, options: { configPath?: string; profile?: string } = {}) {
   const configPath = options.configPath ?? getAgentConfigPath('config.json'), profile = options.profile ?? 'default';
   const store = createFileProviderCredentialStore(path.join(path.dirname(configPath), 'auth.json'));
-  await store.initialize();
+  // Before any sandboxed command runs, so none can read a provider key or an MCP token.
+  await Promise.all([store.initialize(), protectMcpCredentialDirectories(path.dirname(configPath))]);
   const bindingFor = (name: string, connectionFingerprint: string) => ({ profile, provider: name, connectionFingerprint });
   const sources: ProviderCredentialSource[] = getProviderSetupCatalog().map(provider => {
     const connectionFingerprint = getProvider(provider.name).getCredentialConnectionFingerprint();
