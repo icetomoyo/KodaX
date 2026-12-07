@@ -105,5 +105,35 @@ describe("FullscreenTranscriptLayout", () => {
     expect(frame).toContain("Window 93-110");
     expect(observedWindow).toBe("93-110");
   });
+
+  it("renders styled sticky query headers and reserves 1 row in the transcript window", () => {
+    let observedWindow = "";
+    const { lastFrame } = render(
+      <FullscreenTranscriptLayout
+        top={<Text>TopBar</Text>}
+        topRows={1}
+        stickyHeader={{
+          visible: true,
+          label: "❯ Pinned user query",
+          color: "#ffffff",
+          backgroundColor: "#222222",
+        }}
+        renderTranscriptWindow={(window) => {
+          observedWindow = `${window.start}-${window.end}`;
+          return <Text>{`Window ${window.start}-${window.end}`}</Text>;
+        }}
+        footer={<Text>Footer</Text>}
+        width={40}
+        scrollTop={0}
+        scrollHeight={60}
+        viewportHeight={20}
+      />,
+    );
+
+    const frame = lastFrame();
+    expect(frame).toContain("TopBar");
+    expect(frame).toContain("❯ Pinned user query");
+    expect(observedWindow).toBe("42-60");
+  });
 });
 

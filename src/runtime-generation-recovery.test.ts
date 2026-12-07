@@ -49,8 +49,12 @@ describe('generation recovery admission', () => {
   });
 
   it('keeps what was asked for one Run as configuration, so a continued Run is still held to it', () => {
-    const resume = captureGenerationResume({ prompt: 'Continue', options: { maxIter: 4, maxDurationMs: 60_000, soleInput: true } });
-    expect(resume.options).toMatchObject({ maxIter: 4, maxDurationMs: 60_000, soleInput: true });
+    const resume = captureGenerationResume({ prompt: 'Continue', options: {
+      maxIter: 4, maxDurationMs: 60_000, soleInput: true, context: { allowBackgroundShell: false },
+    } });
+    expect(resume.options).toMatchObject({
+      maxIter: 4, maxDurationMs: 60_000, soleInput: true, context: { allowBackgroundShell: false },
+    });
     expect(resume.requiredBindings).toEqual([]);
   });
 

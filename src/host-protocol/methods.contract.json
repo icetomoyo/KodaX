@@ -2348,6 +2348,9 @@
               },
               "additionalProperties": false
             },
+            "allowBackgroundShell": {
+              "type": "boolean"
+            },
             "budget": {
               "type": "object",
               "properties": {
@@ -3103,6 +3106,9 @@
               },
               "additionalProperties": false
             },
+            "allowBackgroundShell": {
+              "type": "boolean"
+            },
             "budget": {
               "type": "object",
               "properties": {
@@ -3498,6 +3504,9 @@
               },
               "additionalProperties": false
             },
+            "allowBackgroundShell": {
+              "type": "boolean"
+            },
             "budget": {
               "type": "object",
               "properties": {
@@ -3880,6 +3889,9 @@
                 }
               },
               "additionalProperties": false
+            },
+            "allowBackgroundShell": {
+              "type": "boolean"
             },
             "budget": {
               "type": "object",

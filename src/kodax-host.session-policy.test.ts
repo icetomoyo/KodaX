@@ -57,6 +57,7 @@ class ScriptedPolicyProvider extends KodaXBaseProvider {
   readonly observedResults = new Map<string, ObservedToolResult>();
   readonly observedSystems: string[] = [];
   readonly observedUserTexts: string[] = [];
+  readonly observedToolNames: string[][] = [];
   lastTurnUserText = '';
   private scriptedCalls: KodaXToolUseBlock[] = [];
 
@@ -92,6 +93,7 @@ class ScriptedPolicyProvider extends KodaXBaseProvider {
 
     if (typeof system === 'string') {
       this.observedSystems.push(system);
+    this.observedToolNames.push(tools.map((tool) => tool.name));
     }
     const currentUserTexts: string[] = [];
     for (const message of messages) {
@@ -472,5 +474,43 @@ describe('createKodaXHost session.policy mcpServers, skills & skillExecution (FE
     expect(run4Context).not.toContain('- alpha-skill:');
     expect(run4Context).toContain('No longer available: Skills catalog.');
     expect(provider.observedResults.get('skill-alpha-empty')?.text).toContain('[Tool Error] skill:');
+  }, 60_000);
+
+  it('enforces session.policy.allowBackgroundShell: false through Host RPC by folding bash into script_exec and hiding background_shells', async () => {
+    const providerName = 'session-policy-bg-shell-e2e-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName);
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'session-policy-bg-shell-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: { allowBackgroundShell: false },
+    });
+    const stored = await client.call('session.policy.get', { sessionId: session.id });
+    expect(stored.policy).toEqual({ allowBackgroundShell: false });
+
+    provider.queueCalls([]);
+    const runInput = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Inspect tools under allowBackgroundShell: false',
+    });
+    const run = await client.call('run.wait', { runId: runInput.input.runId! });
+    expect(run.run.outcome?.status).toBe('completed');
+
+    const modelTools = provider.observedToolNames.at(-1) ?? [];
+    expect(modelTools).toContain('script_exec');
+    expect(modelTools).not.toContain('bash');
+    expect(modelTools).not.toContain('background_shells');
+
+    const forked = await client.call('session.fork', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+    });
+    const forkedPolicy = await client.call('session.policy.get', { sessionId: forked.session.id });
+    expect(forkedPolicy.policy).toEqual({ allowBackgroundShell: false });
   }, 60_000);
 });

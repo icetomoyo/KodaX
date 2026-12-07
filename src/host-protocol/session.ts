@@ -179,6 +179,8 @@ export const SessionPolicy = z.strictObject({
     dynamicContext: z.boolean().optional(),
     hooks: z.boolean().optional(),
   }).optional(),
+  /** When `false`, disables background/monitor shell execution, hides `background_shells`, and folds `bash` into `script_exec`. Cannot be widened by a child Run. */
+  allowBackgroundShell: z.boolean().optional(),
   budget: RunBudget.optional(),
   /** Who the model is in this Session. */
   agentProfile: z.strictObject({

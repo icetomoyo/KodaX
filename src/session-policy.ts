@@ -208,11 +208,15 @@ export function parseSessionPolicy(value: unknown): ClientSessionPolicy | undefi
   if (!isRecord(value)) throw invalid('must be an object');
   assertKnownFields(
     value,
-    ['tools', 'mcpServers', 'skills', 'skillExecution', 'budget', 'agentProfile', 'prompt', 'interactions', 'leases', 'defaultSkill', 'verification'],
+    ['tools', 'mcpServers', 'skills', 'skillExecution', 'allowBackgroundShell', 'budget', 'agentProfile', 'prompt', 'interactions', 'leases', 'defaultSkill', 'verification'],
     '',
   );
   const budget = value.budget === undefined ? undefined : parseBudget(value.budget);
   const skillExecution = value.skillExecution === undefined ? undefined : parseSkillExecution(value.skillExecution);
+  const { allowBackgroundShell } = value;
+  if (allowBackgroundShell !== undefined && typeof allowBackgroundShell !== 'boolean') {
+    throw invalid('allowBackgroundShell must be a boolean');
+  }
   if (value.prompt !== undefined) assertKodaXPromptSpec(value.prompt);
   const leases = value.leases === undefined ? undefined : parseLeases(value.leases);
   const { interactions } = value;
@@ -224,6 +228,7 @@ export function parseSessionPolicy(value: unknown): ClientSessionPolicy | undefi
     ...(value.mcpServers === undefined ? {} : { mcpServers: parseNameAllowlist(value.mcpServers, 'mcpServers', MAX_MCP_SERVERS) }),
     ...(value.skills === undefined ? {} : { skills: parseNameAllowlist(value.skills, 'skills', MAX_SKILLS) }),
     ...(skillExecution === undefined ? {} : { skillExecution }),
+    ...(allowBackgroundShell === undefined ? {} : { allowBackgroundShell }),
     ...(budget === undefined ? {} : { budget }),
     ...(value.agentProfile === undefined ? {} : { agentProfile: parseAgentProfile(value.agentProfile) }),
     ...(value.prompt === undefined ? {} : { prompt: structuredClone(value.prompt) }),
@@ -317,6 +322,7 @@ export function sessionPolicyLimits(policy: ClientSessionPolicy | undefined): Cl
     ...(policy.mcpServers === undefined ? {} : { mcpServers: policy.mcpServers }),
     ...(policy.skills === undefined ? {} : { skills: policy.skills }),
     ...(policy.skillExecution === undefined ? {} : { skillExecution: { ...policy.skillExecution } }),
+    ...(policy.allowBackgroundShell === undefined ? {} : { allowBackgroundShell: policy.allowBackgroundShell }),
     ...(policy.budget === undefined ? {} : { budget: policy.budget }),
     ...(policy.interactions === undefined ? {} : { interactions: policy.interactions }),
   };
@@ -337,6 +343,7 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
         }
       : undefined;
   const skillExecution = narrowSkillExecution(existingSkillExecution, policy.skillExecution);
+  const allowBackgroundShell = narrowFlag(options.context?.allowBackgroundShell, policy.allowBackgroundShell);
   const maxIter = lower(policy.budget?.maxIter, options.maxIter);
   const maxDurationMs = lower(policy.budget?.maxDurationMs, options.maxDurationMs);
   // The engine reads a persona or a tool limit as a request for the coding mode with direct calls.
@@ -355,6 +362,7 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
       ...(allowedMcpServers === undefined ? {} : { allowedMcpServers }),
       ...(allowedSkills === undefined ? {} : { allowedSkills }),
       ...(skillExecution === undefined ? {} : { skillExecution }),
+      ...(allowBackgroundShell === undefined ? {} : { allowBackgroundShell }),
       ...(policy.agentProfile === undefined ? {} : { agentProfile: structuredClone(policy.agentProfile) }),
       ...(policy.prompt === undefined ? {} : { prompt: joinPrompts(policy.prompt, options.context?.prompt) }),
       ...(policy.verification === undefined ? {} : { taskVerification: structuredClone(policy.verification) }),

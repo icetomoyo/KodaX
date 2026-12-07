@@ -581,6 +581,7 @@ import {
   buildTranscriptChromeModel,
   clampTranscriptScrollOffset,
   isTranscriptItemVisible,
+  resolveStickyQueryHeader,
   resolveTranscriptPageSize,
   resolveTranscriptSearchAnchorItemId,
   resolveTranscriptSelectionOffset,
@@ -4504,29 +4505,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const browseNewRows = useMemo(() => (promptBrowse.display
     ? countNewTranscriptRows(promptBrowse.display.detachedItems, promptDisplayItems, mainPaneWidth) : 0),
   [promptBrowse.display, promptDisplayItems, mainPaneWidth]);
-  const transcriptChrome = useMemo(
-    () => ({ ...buildTranscriptChromeModel({
-      state: transcriptDisplayState,
-      ownsViewport: transcriptOwnsViewport,
-      isAwaitingUserInteraction,
-      isHistorySearchActive,
-      isTranscriptMode,
-      historySearchQuery,
-    }), ...(promptBrowse.display ? {
-      browseHintText: promptBrowse.display.hint,
-      jumpToLatest: { visible: true, label: backToLiveLabel(browseNewRows), hint: 'Ctrl+End', tone: 'accent' as const },
-    } : {}) }),
-    [
-      browseNewRows,
-      historySearchQuery,
-      isAwaitingUserInteraction,
-      isHistorySearchActive,
-      isTranscriptMode,
-      transcriptDisplayState,
-      transcriptOwnsViewport,
-      promptBrowse.display,
-    ],
-  );
 
   useEffect(() => {
     setTranscriptDisplayState((prev) => {
@@ -5196,6 +5174,60 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       setTranscriptScrollHeight(metrics.scrollHeight);
     }
   }, [activeTranscriptRenderModel]);
+  const baseTranscriptViewportRows = Math.max(0, viewportBudget.messageRows - (showTopBar ? 1 : 0));
+  const stickyQueryHeader = useMemo(
+    () => (fullscreenPolicy.enabled && transcriptOwnsViewport && !isTranscriptMode && !isHistorySearchActive
+      ? resolveStickyQueryHeader({
+        items: currentSurfaceItems,
+        renderModel: activeTranscriptRenderModel,
+        scrollHeight: effectiveTranscriptScrollHeight,
+        scrollOffset: historyScrollOffset,
+        baseViewportHeight: baseTranscriptViewportRows,
+        width: mainPaneWidth,
+      })
+      : undefined),
+    [
+      activeTranscriptRenderModel,
+      baseTranscriptViewportRows,
+      currentSurfaceItems,
+      effectiveTranscriptScrollHeight,
+      fullscreenPolicy.enabled,
+      historyScrollOffset,
+      isHistorySearchActive,
+      isTranscriptMode,
+      mainPaneWidth,
+      transcriptOwnsViewport,
+    ],
+  );
+  const transcriptChrome = useMemo(
+    () => ({ ...buildTranscriptChromeModel({
+      state: transcriptDisplayState,
+      ownsViewport: transcriptOwnsViewport,
+      isAwaitingUserInteraction,
+      isHistorySearchActive,
+      isTranscriptMode,
+      historySearchQuery,
+      stickyQuery: stickyQueryHeader,
+    }), ...(promptBrowse.display ? {
+      browseHintText: promptBrowse.display.hint,
+      jumpToLatest: { visible: true, label: backToLiveLabel(browseNewRows), hint: 'Ctrl+End', tone: 'accent' as const },
+    } : {}) }),
+    [
+      browseNewRows,
+      historySearchQuery,
+      isAwaitingUserInteraction,
+      isHistorySearchActive,
+      isTranscriptMode,
+      stickyQueryHeader,
+      transcriptDisplayState,
+      transcriptOwnsViewport,
+      promptBrowse.display,
+    ],
+  );
+  const jumpToStickyQuery = useCallback((startRow: number) => {
+    const targetOffset = Math.max(0, effectiveTranscriptScrollHeight - baseTranscriptViewportRows - startRow);
+    scrollTranscriptTo(targetOffset);
+  }, [baseTranscriptViewportRows, effectiveTranscriptScrollHeight, scrollTranscriptTo]);
   const resolveOwnedTranscriptWindow = useCallback((window: ScrollBoxWindow) => (
     resolveTranscriptOwnedWindowGeometry({
       window,
@@ -12433,7 +12465,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
               onActivateRow={openSessionListRow}
             />
           ) : undefined}
-          stickyHeader={transcriptChrome.stickyHeader}
+          stickyHeader={transcriptChrome.stickyHeader && (
+            transcriptChrome.stickyHeader.startRow !== undefined
+              ? {
+                ...transcriptChrome.stickyHeader,
+                color: theme.colors.hi,
+                backgroundColor: theme.colors.band,
+                onActivate: () => jumpToStickyQuery(transcriptChrome.stickyHeader!.startRow!),
+              }
+              : transcriptChrome.stickyHeader
+          )}
           jumpToLatest={transcriptChrome.jumpToLatest && {
             ...transcriptChrome.jumpToLatest,
             onActivate: () => pressHintKey(transcriptChrome.jumpToLatest?.hint),

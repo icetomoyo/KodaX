@@ -14,6 +14,10 @@ export interface FullscreenChromeSlot {
   label?: string;
   hint?: string;
   tone?: "dim" | "accent";
+  /** Explicit text color (e.g. bright text for a pinned user query). */
+  color?: string;
+  /** Full-width background color (e.g. band strip for a pinned user query). */
+  backgroundColor?: string;
   /** A click on the slot's text runs this, the same action as its hint key. */
   onActivate?: () => void;
 }
@@ -72,10 +76,15 @@ export const FullscreenLayout: React.FC<FullscreenLayoutProps> = ({
     if (!text) {
       return null;
     }
+    const isBandSlot = Boolean(slot?.backgroundColor || slot?.color);
     return (
-      <Box paddingX={1}>
-        <ClickTarget onActivate={slot?.onActivate}>
-          <Text dimColor={slot?.tone !== "accent"}>{text}</Text>
+      <Box
+        paddingX={isBandSlot ? 0 : 1}
+        width={isBandSlot ? "100%" : undefined}
+        backgroundColor={slot?.backgroundColor}
+      >
+        <ClickTarget onActivate={slot?.onActivate} flexGrow={isBandSlot ? 1 : undefined}>
+          <Text color={slot?.color} dimColor={!slot?.color && slot?.tone !== "accent"}>{text}</Text>
         </ClickTarget>
       </Box>
     );

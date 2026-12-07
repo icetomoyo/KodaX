@@ -1021,6 +1021,12 @@ export interface ClientSessionPolicy {
   readonly skills?: readonly string[];
   /** Controls Skill dynamic execution (`!`cmd`` blocks and frontmatter command hooks). `false` cannot be widened. */
   readonly skillExecution?: ClientSessionSkillExecutionPolicy;
+  /**
+   * When `false`, disables background (`run_in_background`) and `monitor` shell
+   * execution, hides `background_shells`, and folds `bash` into `script_exec`
+   * in Script mode. `false` cannot be widened by a child Run.
+   */
+  readonly allowBackgroundShell?: boolean;
   readonly budget?: {
     /** The most model turns one Run may take. */
     readonly maxIter?: number;

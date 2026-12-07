@@ -17598,7 +17598,9 @@ function buildRunOptions(input: {
           }
         : {}),
       ...(record.actorSession ? { actorSession: record.actorSession } : {}),
-      ...(record.actorSession && input.backgroundShells ? { backgroundShells: input.backgroundShells } : {}),
+      ...(record.actorSession && input.backgroundShells && options.context?.allowBackgroundShell !== false
+        ? { backgroundShells: input.backgroundShells }
+        : {}),
       ...(record.actorSession && input.schedules ? { schedules: input.schedules } : {}),
       ...(record.actorSession && input.sessionMessages ? { sessionMessages: input.sessionMessages } : {}),
       ...(record.actorSession || !isForkInvocation ? { interruptInput: {

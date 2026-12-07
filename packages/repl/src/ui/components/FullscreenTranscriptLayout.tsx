@@ -6,6 +6,9 @@ export interface FullscreenTranscriptChromeSlot {
   visible?: boolean;
   label?: string;
   hint?: string;
+  tone?: "dim" | "accent";
+  color?: string;
+  backgroundColor?: string;
   onActivate?: () => void;
 }
 

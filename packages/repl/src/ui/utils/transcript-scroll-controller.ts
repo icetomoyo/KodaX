@@ -9,6 +9,9 @@ import {
 import type { HistoryItem } from "../types.js";
 import type { ScrollBoxHandle } from "../../tui/components/ScrollBox.js";
 import type { TranscriptDisplayState } from "./transcript-state.js";
+import { SYMBOLS } from "../themes/symbols.js";
+import { stripAnsi } from "./strip-ansi.js";
+import { getVisualWidth, truncateByVisualWidth } from "./textUtils.js";
 import {
   buildHistoryItemTranscriptSections,
   type TranscriptRenderModel,
@@ -17,10 +20,106 @@ import {
   resolveScrollOffsetForTranscriptItem,
 } from "./transcript-layout.js";
 
+export interface StickyQueryHeader {
+  itemId: string;
+  startRow: number;
+  label: string;
+}
+
+export interface ResolveStickyQueryHeaderOptions {
+  items: readonly HistoryItem[];
+  renderModel?: TranscriptRenderModel;
+  scrollHeight: number;
+  scrollOffset: number;
+  baseViewportHeight: number;
+  width: number;
+}
+
+const MIN_STICKY_QUERY_VIEWPORT_ROWS = 3;
+
+/**
+ * Resolve the user query that should stay pinned at the top of the fullscreen
+ * transcript viewport while its turn scrolls past the top edge.
+ *
+ * Visibility is computed against `baseViewportHeight` (without the sticky row)
+ * and only triggers when `startRow < baseViewportTop`, so toggling the 1-row
+ * header never oscillates at the boundary or duplicates the query in view.
+ */
+export function resolveStickyQueryHeader(
+  options: ResolveStickyQueryHeaderOptions,
+): StickyQueryHeader | undefined {
+  const {
+    items,
+    renderModel,
+    scrollHeight,
+    scrollOffset,
+    baseViewportHeight,
+    width,
+  } = options;
+
+  if (!renderModel || baseViewportHeight < MIN_STICKY_QUERY_VIEWPORT_ROWS || scrollHeight <= baseViewportHeight) {
+    return undefined;
+  }
+
+  const maxOffset = Math.max(0, scrollHeight - baseViewportHeight);
+  const clampedOffset = Math.min(Math.max(0, scrollOffset), maxOffset);
+  const baseViewportTop = Math.max(0, scrollHeight - clampedOffset - baseViewportHeight);
+  if (baseViewportTop <= 0) {
+    return undefined;
+  }
+
+  type UserHistoryItem = Extract<HistoryItem, { type: "user" }>;
+  const userItemsById = new Map<string, UserHistoryItem>();
+  for (const item of items) {
+    if (item.type === "user") {
+      userItemsById.set(item.id, item);
+    }
+  }
+  if (userItemsById.size === 0) {
+    return undefined;
+  }
+
+  let activeUser: { item: UserHistoryItem; startRow: number } | undefined;
+  let rowCursor = 0;
+  for (const section of renderModel.sections) {
+    if (rowCursor > baseViewportTop) {
+      break;
+    }
+    const userItem = userItemsById.get(section.key);
+    if (userItem) {
+      activeUser = { item: userItem, startRow: rowCursor };
+    }
+    rowCursor += section.rows.length;
+  }
+
+  if (!activeUser || activeUser.startRow >= baseViewportTop) {
+    return undefined;
+  }
+
+  const normalized = stripAnsi(activeUser.item.text).replace(/\s+/g, " ").trim();
+  if (!normalized) {
+    return undefined;
+  }
+
+  const rawLabel = `${SYMBOLS.selected} ${normalized}`;
+  const availableWidth = Math.max(1, Math.floor(width) - 2);
+  const label = getVisualWidth(rawLabel) <= availableWidth
+    ? rawLabel
+    : truncateByVisualWidth(rawLabel, availableWidth, true);
+
+  return {
+    itemId: activeUser.item.id,
+    startRow: activeUser.startRow,
+    label,
+  };
+}
+
 export interface TranscriptChromeModel {
   stickyHeader?: {
     visible: boolean;
     label: string;
+    itemId?: string;
+    startRow?: number;
   };
   jumpToLatest?: {
     visible: boolean;
@@ -36,6 +135,7 @@ export interface TranscriptChromeOptions {
   isHistorySearchActive: boolean;
   isTranscriptMode: boolean;
   historySearchQuery: string;
+  stickyQuery?: StickyQueryHeader;
 }
 
 /** The pill below a detached transcript says how much arrived since it left the bottom. */
@@ -49,10 +149,10 @@ export function buildTranscriptChromeModel(
   const {
     state,
     ownsViewport,
-    isAwaitingUserInteraction,
     isHistorySearchActive,
     isTranscriptMode,
     historySearchQuery,
+    stickyQuery,
   } = options;
 
   let stickyHeader: TranscriptChromeModel["stickyHeader"];
@@ -71,6 +171,14 @@ export function buildTranscriptChromeModel(
         label: "Transcript Mode",
       };
     }
+  }
+  if (!stickyHeader && ownsViewport && state.supportsStickyPrompt && !isHistorySearchActive && !isTranscriptMode && stickyQuery) {
+    stickyHeader = {
+      visible: true,
+      label: stickyQuery.label,
+      itemId: stickyQuery.itemId,
+      startRow: stickyQuery.startRow,
+    };
   }
 
   let jumpToLatest: TranscriptChromeModel["jumpToLatest"];

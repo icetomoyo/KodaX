@@ -342,12 +342,13 @@ describe('binding a Run to its Session policy', () => {
     expect(enabled.skillDynamicContext).toBeUndefined();
   });
 
-  it('includes mcpServers, skills, and skillExecution in sessionPolicyLimits for continued runs', () => {
+  it('includes mcpServers, skills, skillExecution, and allowBackgroundShell in sessionPolicyLimits for continued runs', () => {
     expect(sessionPolicyLimits({
       tools: ['read'],
       mcpServers: ['github'],
       skills: ['review'],
       skillExecution: { dynamicContext: false, hooks: false },
+      allowBackgroundShell: false,
       budget: { maxIter: 4 },
       verification: { summary: 'keep original' },
     })).toEqual({
@@ -355,7 +356,26 @@ describe('binding a Run to its Session policy', () => {
       mcpServers: ['github'],
       skills: ['review'],
       skillExecution: { dynamicContext: false, hooks: false },
+      allowBackgroundShell: false,
       budget: { maxIter: 4 },
     });
+  });
+
+  it('parses and narrows allowBackgroundShell so false always wins', () => {
+    expect(parseSessionPolicy({ allowBackgroundShell: false })).toEqual({ allowBackgroundShell: false });
+    expect(parseSessionPolicy({ allowBackgroundShell: true })).toEqual({ allowBackgroundShell: true });
+    expect(() => parseSessionPolicy({ allowBackgroundShell: 'no' })).toThrow(/allowBackgroundShell must be a boolean/);
+
+    const disabled = applySessionPolicy({}, { allowBackgroundShell: false });
+    expect(disabled.context?.allowBackgroundShell).toBe(false);
+
+    const attemptedWiden = applySessionPolicy(disabled, { allowBackgroundShell: true });
+    expect(attemptedWiden.context?.allowBackgroundShell).toBe(false);
+
+    const preDisabled = applySessionPolicy(
+      { context: { allowBackgroundShell: false } },
+      { allowBackgroundShell: true },
+    );
+    expect(preDisabled.context?.allowBackgroundShell).toBe(false);
   });
 });

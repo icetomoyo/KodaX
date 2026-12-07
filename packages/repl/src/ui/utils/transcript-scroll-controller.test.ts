@@ -7,11 +7,13 @@ import {
   buildTranscriptChromeModel,
   incrementTranscriptScrollOffset,
   isTranscriptItemVisible,
+  resolveStickyQueryHeader,
   resolveTranscriptPageSize,
   resolveTranscriptSearchAnchorItemId,
   resolveTranscriptSelectionOffset,
   resolveTranscriptWheelStep,
 } from "./transcript-scroll-controller.js";
+import { measureFullscreenChromeSlotRows } from "../../tui/components/fullscreen-layout-utils.js";
 import {
   createTranscriptDisplayState,
   enterTranscriptMode,
@@ -225,5 +227,246 @@ describe("transcript-scroll-controller", () => {
       itemId: "assistant-1",
       visibleRows: assistantSection!.rows,
     })).toBe(true);
+  });
+
+  describe("resolveStickyQueryHeader", () => {
+    it("returns undefined when the conversation fits inside the base viewport", () => {
+      const items = [
+        { id: "user-1", type: "user", text: "你好", timestamp: Date.now() },
+        { id: "assistant-1", type: "assistant", text: "你好！有什么可以帮你？", timestamp: Date.now() },
+      ] satisfies HistoryItem[];
+      const renderModel = buildTranscriptRenderModel({
+        items,
+        viewportWidth: 60,
+        windowed: true,
+      });
+
+      expect(resolveStickyQueryHeader({
+        items,
+        renderModel,
+        scrollHeight: renderModel.rows.length,
+        scrollOffset: 0,
+        baseViewportHeight: 20,
+        width: 60,
+      })).toBeUndefined();
+    });
+
+    it("pins the active user query when a long answer pushes it above the viewport and hides without duplication at its start row", () => {
+      const longReply = Array.from({ length: 30 }, (_, index) => `Reply line ${index + 1}`).join("\n");
+      const items = [
+        { id: "user-1", type: "user", text: "分析当前架构并给出优化建议", timestamp: Date.now() },
+        { id: "assistant-1", type: "assistant", text: longReply, timestamp: Date.now() },
+      ] satisfies HistoryItem[];
+      const renderModel = buildTranscriptRenderModel({
+        items,
+        viewportWidth: 60,
+        windowed: true,
+      });
+      const scrollHeight = renderModel.rows.length;
+      const baseViewportHeight = 12;
+
+      // At bottom (scrollOffset = 0): user-1 is above viewport top -> pinned.
+      expect(resolveStickyQueryHeader({
+        items,
+        renderModel,
+        scrollHeight,
+        scrollOffset: 0,
+        baseViewportHeight,
+        width: 60,
+      })).toEqual({
+        itemId: "user-1",
+        startRow: 0,
+        label: "❯ 分析当前架构并给出优化建议",
+      });
+
+      // Scrolled up so baseViewportTop === 1 (1 row past user-1) -> still pinned.
+      expect(resolveStickyQueryHeader({
+        items,
+        renderModel,
+        scrollHeight,
+        scrollOffset: scrollHeight - baseViewportHeight - 1,
+        baseViewportHeight,
+        width: 60,
+      })?.itemId).toBe("user-1");
+
+      // Scrolled right onto user-1 (baseViewportTop === 0) -> hidden (no duplicate).
+      expect(resolveStickyQueryHeader({
+        items,
+        renderModel,
+        scrollHeight,
+        scrollOffset: scrollHeight - baseViewportHeight,
+        baseViewportHeight,
+        width: 60,
+      })).toBeUndefined();
+    });
+
+    it("switches smoothly between turns as the viewport scrolls across turn boundaries", () => {
+      const reply1 = Array.from({ length: 20 }, (_, i) => `Turn 1 line ${i + 1}`).join("\n");
+      const reply2 = Array.from({ length: 20 }, (_, i) => `Turn 2 line ${i + 1}`).join("\n");
+      const items = [
+        { id: "user-1", type: "user", text: "first question", timestamp: Date.now() },
+        { id: "assistant-1", type: "assistant", text: reply1, timestamp: Date.now() },
+        { id: "user-2", type: "user", text: "second question", timestamp: Date.now() },
+        { id: "assistant-2", type: "assistant", text: reply2, timestamp: Date.now() },
+      ] satisfies HistoryItem[];
+      const renderModel = buildTranscriptRenderModel({
+        items,
+        viewportWidth: 60,
+        windowed: true,
+      });
+      const scrollHeight = renderModel.rows.length;
+      const baseViewportHeight = 10;
+      let user2Start = 0;
+      for (const section of renderModel.sections) {
+        if (section.key === "user-2") break;
+        user2Start += section.rows.length;
+      }
+
+      // Bottom of turn 2 -> pins user-2.
+      expect(resolveStickyQueryHeader({
+        items,
+        renderModel,
+        scrollHeight,
+        scrollOffset: 0,
+        baseViewportHeight,
+        width: 60,
+      })).toEqual({
+        itemId: "user-2",
+        startRow: user2Start,
+        label: "❯ second question",
+      });
+
+      // Exactly at user-2 startRow -> hidden (real user-2 is on row 0).
+      expect(resolveStickyQueryHeader({
+        items,
+        renderModel,
+        scrollHeight,
+        scrollOffset: scrollHeight - baseViewportHeight - user2Start,
+        baseViewportHeight,
+        width: 60,
+      })).toBeUndefined();
+
+      // One row above user-2 -> pins user-1 while reading end of turn 1.
+      expect(resolveStickyQueryHeader({
+        items,
+        renderModel,
+        scrollHeight,
+        scrollOffset: scrollHeight - baseViewportHeight - (user2Start - 1),
+        baseViewportHeight,
+        width: 60,
+      })).toEqual({
+        itemId: "user-1",
+        startRow: 0,
+        label: "❯ first question",
+      });
+    });
+
+    it("collapses newlines and truncates wide CJK queries to always occupy 1 chrome row", () => {
+      const longReply = Array.from({ length: 20 }, (_, i) => `Row ${i + 1}`).join("\n");
+      const items = [
+        {
+          id: "user-1",
+          type: "user",
+          text: "第一行问题\n\n  第二行非常非常长的中文问题内容需要安全截断避免换行",
+          timestamp: Date.now(),
+        },
+        { id: "assistant-1", type: "assistant", text: longReply, timestamp: Date.now() },
+      ] satisfies HistoryItem[];
+      const renderModel = buildTranscriptRenderModel({
+        items,
+        viewportWidth: 30,
+        windowed: true,
+      });
+
+      const sticky = resolveStickyQueryHeader({
+        items,
+        renderModel,
+        scrollHeight: renderModel.rows.length,
+        scrollOffset: 0,
+        baseViewportHeight: 10,
+        width: 30,
+      });
+
+      expect(sticky).toBeDefined();
+      expect(sticky!.label.startsWith("❯ 第一行问题 第二行")).toBe(true);
+      expect(sticky!.label.endsWith("…")).toBe(true);
+      expect(sticky!.label).not.toContain("\n");
+      expect(measureFullscreenChromeSlotRows(sticky!.label, 30)).toBe(1);
+    });
+
+    it("suppresses the sticky query when the viewport is too small", () => {
+      const longReply = Array.from({ length: 10 }, (_, i) => `Row ${i + 1}`).join("\n");
+      const items = [
+        { id: "user-1", type: "user", text: "question", timestamp: Date.now() },
+        { id: "assistant-1", type: "assistant", text: longReply, timestamp: Date.now() },
+      ] satisfies HistoryItem[];
+      const renderModel = buildTranscriptRenderModel({
+        items,
+        viewportWidth: 40,
+        windowed: true,
+      });
+
+      expect(resolveStickyQueryHeader({
+        items,
+        renderModel,
+        scrollHeight: renderModel.rows.length,
+        scrollOffset: 0,
+        baseViewportHeight: 2,
+        width: 40,
+      })).toBeUndefined();
+    });
+  });
+
+  it("shows sticky query in prompt-surface fullscreen chrome at bottom and keeps search/transcript priority", () => {
+    const promptAtBottom = createTranscriptDisplayState("native_vt");
+    const stickyQuery = { itemId: "user-1", startRow: 0, label: "❯ help me debug" };
+
+    const promptModel = buildTranscriptChromeModel({
+      state: promptAtBottom,
+      ownsViewport: true,
+      isAwaitingUserInteraction: false,
+      isHistorySearchActive: false,
+      isTranscriptMode: false,
+      historySearchQuery: "",
+      stickyQuery,
+    });
+    expect(promptModel.stickyHeader).toEqual({
+      visible: true,
+      label: "❯ help me debug",
+      itemId: "user-1",
+      startRow: 0,
+    });
+
+    const transcriptState = setTranscriptStickyPromptVisible(
+      enterTranscriptMode(createTranscriptDisplayState("native_vt")),
+      true,
+    );
+    const transcriptModel = buildTranscriptChromeModel({
+      state: transcriptState,
+      ownsViewport: true,
+      isAwaitingUserInteraction: false,
+      isHistorySearchActive: false,
+      isTranscriptMode: true,
+      historySearchQuery: "",
+      stickyQuery,
+    });
+    expect(transcriptModel.stickyHeader).toEqual({
+      visible: true,
+      label: "Transcript Mode",
+    });
+
+    const searchModel = buildTranscriptChromeModel({
+      state: transcriptState,
+      ownsViewport: true,
+      isAwaitingUserInteraction: false,
+      isHistorySearchActive: true,
+      isTranscriptMode: true,
+      historySearchQuery: "debug",
+      stickyQuery,
+    });
+    expect(searchModel.stickyHeader).toEqual({
+      visible: true,
+      label: 'Searching transcript for "debug"',
+    });
   });
 });
