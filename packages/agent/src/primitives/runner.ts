@@ -437,6 +437,8 @@ export interface RunResult<TData = unknown> {
    *  abort reason is in `output`. Sidecar Verifier sets this when it
    *  outputs a `blocked` verdict (halt + surface to user). */
   readonly stoppedByHook?: boolean;
+  /** Set when a tool result or observer ended the run (`RunnerToolResult.endRun`). */
+  readonly endedByTool?: { readonly reason?: string };
 }
 
 /** Non-enumerable recovery payload carried across Runner error boundaries. */
@@ -1380,13 +1382,17 @@ async function genericRun<TData>(
       if (opts.toolObserver?.beforeTool) {
         const verdict = await opts.toolObserver.beforeTool(call);
         throwIfAborted();
-        if (verdict === false || typeof verdict === 'string') {
+        if (verdict === false || typeof verdict === 'string' || (typeof verdict === 'object' && verdict !== null)) {
           const blockedMessage = typeof verdict === 'string'
             ? verdict
-            : `Tool "${call.name}" was blocked by policy.`;
+            : typeof verdict === 'object' && verdict !== null
+              ? verdict.block
+              : `Tool "${call.name}" was blocked by policy.`;
+          const endRun = typeof verdict === 'object' && verdict !== null ? verdict.endRun : undefined;
           const blockedResult: RunnerToolResult = {
             content: blockedMessage,
             isError: true,
+            ...(endRun !== undefined ? { endRun } : {}),
           };
           results[index] = blockedResult;
           return;
@@ -1574,6 +1580,24 @@ async function genericRun<TData>(
         output: extractLastText(assistantMessage),
         messages: transcript,
         sessionId: opts.session?.id,
+      };
+    }
+
+    const endRun = handoffSignal ? undefined : results.find((result) => result.endRun)?.endRun;
+    if (endRun) {
+      opts.terminalContinuation?.closeInputWindow();
+      if (await consumeTerminalContinuation({
+        agent: currentAgent,
+        iteration,
+        lastTurnToolNames: finalCalls.map((call) => call.name),
+      })) {
+        continue;
+      }
+      return {
+        output: extractLastText(assistantMessage),
+        messages: transcript,
+        sessionId: opts.session?.id,
+        endedByTool: endRun,
       };
     }
 

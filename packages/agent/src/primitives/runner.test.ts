@@ -1006,6 +1006,36 @@ describe('Runner', () => {
       expect(executeCalled).toBe(0);
       expect(observedResultContent).toBe('custom blocker reason');
     });
+
+    it('supports observer.beforeTool returning { block, endRun } to stop the run immediately', async () => {
+      const echoTool = makeLocalEchoTool();
+      let executeCalled = 0;
+      const countingTool: RunnableTool = {
+        ...echoTool,
+        execute: async () => { executeCalled += 1; return { content: 'never' }; },
+      };
+      const agent = createAgent({ name: 'obs-endrun-agent', instructions: 'sys', tools: [countingTool] });
+      const llm = vi.fn(async (): Promise<RunnerLlmResult> => ({
+        text: 'stopping',
+        toolCalls: [{ id: 'c1', name: 'echo', input: { text: 'x' } }],
+      }));
+      let observedResult: RunnerToolResult | undefined;
+      const result = await Runner.run(agent, 'hi', {
+        llm,
+        toolObserver: {
+          beforeTool: async () => ({
+            block: 'loop circuit breaker tripped',
+            endRun: { reason: 'stall_circuit_breaker' },
+          }),
+          onToolResult: (_call, toolResult) => { observedResult = toolResult; },
+        },
+      });
+      expect(executeCalled).toBe(0);
+      expect(llm).toHaveBeenCalledTimes(1);
+      expect(observedResult?.isError).toBe(true);
+      expect(observedResult?.content).toBe('loop circuit breaker tripped');
+      expect(result.endedByTool).toEqual({ reason: 'stall_circuit_breaker' });
+    });
   });
 
   describe('input guardrail / session parity (HIGH-1)', () => {

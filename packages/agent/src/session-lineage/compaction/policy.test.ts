@@ -37,14 +37,14 @@ describe('FEATURE_272 compaction policy', () => {
     }
   });
 
-  it('uses the smaller percentage, absolute, and physical threshold', () => {
+  it('uses the smaller percentage, absolute, and physical threshold with bounded tail protection', () => {
     expect(resolveCompactionPolicy(
       { triggerPercent: 40 },
       1_000_000,
       950_000,
     )).toEqual(expect.objectContaining({
       triggerTokens: 400_000,
-      protectionTokens: 80_000,
+      protectionTokens: 25_000,
       triggerSource: 'percentage',
     }));
 
@@ -54,7 +54,7 @@ describe('FEATURE_272 compaction policy', () => {
       950_000,
     )).toEqual(expect.objectContaining({
       triggerTokens: 300_000,
-      protectionTokens: 60_000,
+      protectionTokens: 25_000,
       triggerSource: 'absolute',
     }));
 
@@ -64,8 +64,28 @@ describe('FEATURE_272 compaction policy', () => {
       850_000,
     )).toEqual(expect.objectContaining({
       triggerTokens: 850_000,
-      protectionTokens: 170_000,
+      protectionTokens: 25_000,
       triggerSource: 'physical_capacity',
+    }));
+
+    // Medium window clamps to floor 12_000 while still <= 20% of trigger.
+    expect(resolveCompactionPolicy(
+      { triggerPercent: 75 },
+      200_000,
+      190_000,
+    )).toEqual(expect.objectContaining({
+      triggerTokens: 150_000,
+      protectionTokens: 12_000,
+    }));
+
+    // Small window never starves compaction: capped at floor(triggerTokens * 0.2).
+    expect(resolveCompactionPolicy(
+      { triggerPercent: 75 },
+      32_000,
+      30_000,
+    )).toEqual(expect.objectContaining({
+      triggerTokens: 24_000,
+      protectionTokens: 4_800,
     }));
   });
 });

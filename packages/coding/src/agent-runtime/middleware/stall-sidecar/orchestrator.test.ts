@@ -423,4 +423,57 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
       expect(orch.debug.hasPendingNudge()).toBe(false);
     });
   });
+
+  describe('P0-2 deterministic fallback & consecutive-intervention endRun escalation', () => {
+    it('blocks deterministically on 5th exact repeat even when L2 sidecar fails open, and escalates to endRun after 3 interventions', async () => {
+      const handle = createStallSidecarToolObserver({
+        detector: createStallDetector({ disabled: false }),
+        provider: new CannedSidecarProvider({ isStuck: false }),
+      });
+      const call = { id: 'b', name: 'bash', input: { command: 'dir' } };
+      for (let i = 1; i <= 5; i++) {
+        handle.observer.onToolCall?.({ ...call, id: `b${i}` });
+        handle.observer.onToolResult?.({ ...call, id: `b${i}` }, { content: 'files...', isError: false });
+      }
+      // 1st deterministic block
+      const v1 = await handle.observer.beforeTool?.({ ...call, id: 'b6' });
+      expect(typeof v1).toBe('string');
+      handle.observer.onToolCall?.({ ...call, id: 'b6' });
+      handle.observer.onToolResult?.({ ...call, id: 'b6' }, { content: String(v1), isError: true });
+
+      // 2nd deterministic block
+      const v2 = await handle.observer.beforeTool?.({ ...call, id: 'b7' });
+      expect(typeof v2).toBe('string');
+      handle.observer.onToolCall?.({ ...call, id: 'b7' });
+      handle.observer.onToolResult?.({ ...call, id: `b7` }, { content: String(v2), isError: true });
+
+      // 3rd consecutive intervention without progress → escalates to endRun circuit breaker
+      const v3 = await handle.observer.beforeTool?.({ ...call, id: 'b8' });
+      expect(v3).toEqual(expect.objectContaining({
+        block: expect.any(String),
+        endRun: { reason: 'stall_circuit_breaker' },
+      }));
+    });
+
+    it('trips endRun immediately after 8 consecutive same-tool errors', async () => {
+      const handle = createStallSidecarToolObserver({
+        detector: createStallDetector({ disabled: false }),
+        provider: new CannedSidecarProvider({ isStuck: false }),
+      });
+      for (let i = 1; i <= 8; i++) {
+        const call = { id: `e${i}`, name: 'bash', input: { command: `python fail_${i}.py` } };
+        handle.observer.onToolCall?.(call);
+        handle.observer.onToolResult?.(call, { content: 'SyntaxError', isError: true });
+      }
+      const verdict = await handle.observer.beforeTool?.({
+        id: 'e9',
+        name: 'bash',
+        input: { command: 'python fail_9.py' },
+      });
+      expect(verdict).toEqual(expect.objectContaining({
+        block: expect.any(String),
+        endRun: { reason: 'stall_circuit_breaker' },
+      }));
+    });
+  });
 });

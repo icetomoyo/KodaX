@@ -241,6 +241,8 @@ export type {
   RunnerLlmResult,
   RunnerLlmReturn,
   RunnerToolCall,
+  RunnerBeforeToolBlock,
+  RunnerBeforeToolVerdict,
   RunnerToolContext,
   RunnerToolObserver,
   RunnerToolResult,

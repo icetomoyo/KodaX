@@ -36,6 +36,7 @@
 
 import type { KodaXBaseProvider } from '@kodax-ai/llm';
 import type { KodaXEvents } from '../types.js';
+import { RunawayStreamError } from './stream-handler-wiring.js';
 import {
   classifyResilienceError,
   resolveResilienceConfig,
@@ -147,6 +148,9 @@ export async function translateAbortError(
     && retryTimeoutController.signal.aborted
     && !callerAbortSignal?.aborted
   ) {
+    if (retryTimeoutController.signal.reason instanceof RunawayStreamError) {
+      return retryTimeoutController.signal.reason;
+    }
     const reason = (retryTimeoutController.signal.reason as Error | undefined)?.message ?? 'Stream stalled';
     const { KodaXNetworkError } = await import('@kodax-ai/llm/errors');
     return new KodaXNetworkError(reason, true);

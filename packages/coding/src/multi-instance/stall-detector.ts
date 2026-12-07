@@ -73,6 +73,14 @@ export interface StallDetectorOptions {
   readonly probeFamilyThreshold?: number;
 }
 
+export type StallReason =
+  | 'exact_repeat'
+  | 'probe_family'
+  | 'cycle'
+  | 'consecutive_errors';
+
+export type StallDeterministicAction = 'block' | 'end_run';
+
 export type StallSignal =
   | { readonly kind: 'no_stall' }
   | {
@@ -87,6 +95,18 @@ export type StallSignal =
       readonly cacheHitCount: number;
       /** Semantic family that fired even though exact inputs differed. */
       readonly probeFamily?: 'repository-inspection';
+      /** Specific L1 rule that triggered the signal. */
+      readonly stallReason?: StallReason;
+      /**
+       * When set, L1 deterministically enforces a hard block or immediate
+       * run circuit-break without waiting for L2 sidecar approval.
+       */
+      readonly deterministicAction?: StallDeterministicAction;
+      /** Distinct calls belonging to a detected period 2-4 cycle. */
+      readonly cycleCalls?: readonly {
+        readonly toolName: string;
+        readonly inputJson: string;
+      }[];
       /**
        * The 1-based turn indices (relative to detector creation) where
        * each occurrence was recorded. Stable for sidecar prompts.
@@ -105,24 +125,30 @@ export interface StallDetector {
   /**
    * Record a tool_use observed in the current task. Returns the L1
    * verdict synchronously.
-   *
-   * @param toolName  the tool's registered name (e.g. 'read', 'bash').
-   * @param input     the tool's input object — will be JSON.stringify'd
-   *                  with stable key ordering so equivalent inputs hash
-   *                  identically regardless of key order.
-   * @param cacheHit  did this invocation hit the read-file-state cache
-   *                  (or any equivalent "already known" signal)? When
-   *                  true, the threshold drops from 3 to 2 — the model
-   *                  has been explicitly told nothing changed and is
-   *                  still re-calling.
    */
-  recordToolUse(toolName: string, input: unknown, cacheHit?: boolean): StallSignal;
+  recordToolUse(
+    toolName: string,
+    input: unknown,
+    cacheHit?: boolean,
+    callId?: string,
+  ): StallSignal;
 
   /**
-   * Drop all recorded history. Called by the compaction post-hook —
-   * after the conversation has been summarized, the earlier tool_results
-   * the model was implicitly referencing are gone, so a fresh re-read is
-   * legitimate.
+   * Record the settled result of a previously recorded tool_use.
+   * Failed calls (`isError: true`) never count as a progress boundary
+   * (revoking any prospective boundary set at `recordToolUse` time).
+   */
+  recordToolResult(callId: string, isError: boolean): StallSignal;
+
+  /**
+   * Did this call change something outside the conversation (a repair, an
+   * action)? Repeats are counted only since the last such call by a
+   * different call, and a delayed nudge about earlier calls is dropped.
+   */
+  isProgressBoundary(toolName: string, input: unknown): boolean;
+
+  /**
+   * Drop all recorded history. Called by the compaction post-hook.
    */
   reset(): void;
 
@@ -131,12 +157,37 @@ export interface StallDetector {
 }
 
 interface RecordedEvent {
+  readonly callId?: string;
   readonly toolName: string;
   readonly inputJson: string;
   readonly cacheHit: boolean;
   readonly turn: number;
   readonly probeFamily?: 'repository-inspection';
-  readonly familyEpoch: number;
+  boundary: boolean;
+  isError: boolean;
+}
+
+const VOLATILE_INPUT_KEYS = new Set([
+  'elapsedMs',
+  'durationMs',
+  'timestamp',
+  'cellId',
+  'callId',
+  'seq',
+  'sequence',
+  'requestId',
+  'turnId',
+]);
+
+function stripVolatileMetadata(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(stripVolatileMetadata);
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (VOLATILE_INPUT_KEYS.has(key)) continue;
+    out[key] = stripVolatileMetadata(val);
+  }
+  return out;
 }
 
 /**
@@ -190,8 +241,13 @@ export function buildStallSignalEnvelope(params: {
   );
 }
 
-const DEFAULT_WINDOW_SIZE = 20;
+const DEFAULT_WINDOW_SIZE = 32;
 const DEFAULT_PROBE_FAMILY_THRESHOLD = 8;
+const EXACT_REPEAT_BLOCK_THRESHOLD = 5;
+const CYCLE_WARN_ROUNDS = 3;
+const CYCLE_BLOCK_ROUNDS = 5;
+const CONSECUTIVE_ERRORS_WARN_THRESHOLD = 4;
+const CONSECUTIVE_ERRORS_END_RUN_THRESHOLD = 8;
 const REPOSITORY_PROBE_TOOLS = new Set(REPO_EXPLORER_TOOL_NAMES);
 const PROGRESS_BOUNDARY_TOOLS = new Set([
   'edit',
@@ -207,11 +263,36 @@ const PROGRESS_BOUNDARY_TOOLS = new Set([
   'followup_task',
 ]);
 
+const WRITE_REDIRECTION_RE = /(?:^|[^0-9])>>?(?!\s*(?:&1|&2|nul\b|\/dev\/null\b))/i;
+const PIPE_WRITE_RE = /\|\s*(?:tee|out-file|set-content|add-content)\b/i;
+const INTERPRETER_OR_MUTATOR_RE =
+  /(?:^|[\s|;&(])(?:"[^"]*\b(?:python3?|node|ruby|perl|npm|npx|pnpm|yarn|vitest|jest|pytest|pip|cargo|go|rustc|javac|gcc|clang)(?:\.exe)?"|\b(?:python3?|node|ruby|perl|npm|npx|pnpm|yarn|vitest|jest|pytest|pip|cargo|go|rustc|javac|gcc|clang)(?:\.exe)?)(?:\s|$)/i;
+const READ_ONLY_SEGMENT_HEAD_RE =
+  /^(?:dir|ls|type|cat|head|tail|wc|pwd|where|which|tree|stat|file|rg|grep|findstr|sort|uniq|cut|tr|find|get-childitem|gci|get-content|gc|get-item|gi|select-string|sls|test-path|get-location|gl)(?:\.exe)?(?:\s|$)/i;
+const READ_ONLY_GIT_SEGMENT_RE =
+  /^git(?:\.exe)?\s+(?:grep|log|show|status|diff|ls-files|rev-parse)\b/i;
+
+function isReadOnlySegment(segment: string): boolean {
+  const trimmed = segment.trim();
+  if (trimmed.length === 0) return true;
+  if (READ_ONLY_SEGMENT_HEAD_RE.test(trimmed) || READ_ONLY_GIT_SEGMENT_RE.test(trimmed)) {
+    return true;
+  }
+  if (/^git(?:\.exe)?\s+branch\b/i.test(trimmed)) {
+    return !/^git(?:\.exe)?\s+branch\s+(?:-[dDmMcC]\b|--(?:delete|move|copy)\b)/i.test(trimmed);
+  }
+  return false;
+}
 function isReadOnlyShellProbe(command: string): boolean {
-  const repositoryInspection = /(?:^|[\s|;&])(?:rg|grep|findstr)(?:\s|$)|git\s+(?:grep|log|show|status|diff|ls-files|rev-parse)\b|\b(?:Get-Content|Get-ChildItem|Get-Item|Select-String)\b/i;
-  if (repositoryInspection.test(command)) return true;
-  if (!/\bgit\s+branch\b/i.test(command)) return false;
-  return !/\bgit\s+branch\s+(?:-[dDmMcC]\b|--(?:delete|move|copy)\b)/i.test(command);
+  const trimmed = command.trim();
+  if (trimmed.length === 0) return false;
+  if (WRITE_REDIRECTION_RE.test(trimmed) || PIPE_WRITE_RE.test(trimmed) || INTERPRETER_OR_MUTATOR_RE.test(trimmed)) {
+    return false;
+  }
+  const segments = trimmed.split(/\s*(?:&&|\|\||[;|])\s*/);
+  const nonEmpty = segments.filter((segment) => segment.trim().length > 0);
+  if (nonEmpty.length === 0) return false;
+  return nonEmpty.every(isReadOnlySegment);
 }
 
 function repositoryProbeFamily(
@@ -241,11 +322,68 @@ export function isProbeProgressBoundary(toolName: string, input: unknown): boole
   return status === 'completed' || status === 'cancelled' || status === 'deleted';
 }
 
-/** Bind a delayed intervention to the same exact call or existing probe family. */
+/** Bind a delayed intervention to the same exact call, cycle, error tool, or probe family. */
 export function matchesStallSignal(signal: Extract<StallSignal, { kind: 'stall' }>, toolName: string, input: unknown): boolean {
-  return signal.probeFamily !== undefined
-    ? repositoryProbeFamily(toolName, input) === signal.probeFamily
-    : signal.toolName === toolName && signal.inputJson === stableStringify(input);
+  if (signal.probeFamily !== undefined) {
+    return repositoryProbeFamily(toolName, input) === signal.probeFamily;
+  }
+  if (signal.stallReason === 'consecutive_errors') {
+    return signal.toolName === toolName;
+  }
+  const inputJson = stableStringify(stripVolatileMetadata(input));
+  if (signal.stallReason === 'cycle' && signal.cycleCalls) {
+    return signal.cycleCalls.some((entry) => entry.toolName === toolName && entry.inputJson === inputJson);
+  }
+  return signal.toolName === toolName && signal.inputJson === inputJson;
+}
+
+function detectAlternatingCycle(
+  slice: readonly RecordedEvent[],
+): {
+  readonly period: number;
+  readonly rounds: number;
+  readonly turns: readonly number[];
+  readonly cycleCalls: readonly { readonly toolName: string; readonly inputJson: string }[];
+} | undefined {
+  let best:
+    | {
+        readonly period: number;
+        readonly rounds: number;
+        readonly turns: readonly number[];
+        readonly cycleCalls: readonly { readonly toolName: string; readonly inputJson: string }[];
+      }
+    | undefined;
+  for (const period of [2, 3, 4] as const) {
+    if (slice.length < period * CYCLE_WARN_ROUNDS) continue;
+    const template = slice.slice(slice.length - period);
+    const distinctKeys = new Set(template.map((e) => `${e.toolName}:${e.inputJson}`));
+    if (distinctKeys.size < 2) continue;
+    let rounds = 1;
+    while (slice.length >= (rounds + 1) * period) {
+      const start = slice.length - (rounds + 1) * period;
+      let matches = true;
+      for (let offset = 0; offset < period; offset += 1) {
+        const candidate = slice[start + offset]!;
+        const expected = template[offset]!;
+        if (candidate.toolName !== expected.toolName || candidate.inputJson !== expected.inputJson) {
+          matches = false;
+          break;
+        }
+      }
+      if (!matches) break;
+      rounds += 1;
+    }
+    if (rounds >= CYCLE_WARN_ROUNDS && (!best || rounds > best.rounds)) {
+      const matched = slice.slice(slice.length - rounds * period);
+      best = {
+        period,
+        rounds,
+        turns: matched.map((e) => e.turn),
+        cycleCalls: template.map((e) => ({ toolName: e.toolName, inputJson: e.inputJson })),
+      };
+    }
+  }
+  return best;
 }
 
 /**
@@ -262,6 +400,8 @@ export function createStallDetector(
   if (disabled) {
     return {
       recordToolUse: () => ({ kind: 'no_stall' }),
+      recordToolResult: () => ({ kind: 'no_stall' }),
+      isProgressBoundary: () => false,
       reset: () => {},
       size: () => 0,
     };
@@ -274,95 +414,214 @@ export function createStallDetector(
   );
   const events: RecordedEvent[] = [];
   let nextTurn = 1;
-  let familyEpoch = 0;
-  let firedProbeFamilyEpoch = -1;
+  let firedProbeFamilyBoundaryTurn = -1;
+
+  function trailingConsecutiveErrors(
+    toolName: string,
+    endExclusive: number,
+  ): readonly RecordedEvent[] {
+    const matched: RecordedEvent[] = [];
+    for (let i = endExclusive - 1; i >= 0; i -= 1) {
+      const e = events[i]!;
+      if (e.boundary && !e.isError) break;
+      if (e.toolName === toolName && e.isError) {
+        matched.push(e);
+      } else {
+        break;
+      }
+    }
+    return matched.reverse();
+  }
 
   return {
-    recordToolUse(toolName, input, cacheHit = false) {
-      const inputJson = stableStringify(input);
+    recordToolUse(toolName, input, cacheHit = false, callId) {
+      const inputJson = stableStringify(stripVolatileMetadata(input));
       const turn = nextTurn++;
       const probeFamily = repositoryProbeFamily(toolName, input);
-      if (probeFamily === undefined && isProbeProgressBoundary(toolName, input)) {
-        familyEpoch += 1;
-      }
-      events.push({ toolName, inputJson, cacheHit, turn, probeFamily, familyEpoch });
+      const boundary = probeFamily === undefined && isProbeProgressBoundary(toolName, input);
+      events.push({ callId, toolName, inputJson, cacheHit, turn, probeFamily, boundary, isError: false });
       if (events.length > windowSize) {
         events.splice(0, events.length - windowSize);
       }
 
-      const matches = events.filter(
-        (e) => e.toolName === toolName && e.inputJson === inputJson,
-      );
-      const cacheHitCount = matches.filter((e) => e.cacheHit).length;
-
-      // Two firing rules — matches the F178 design doc.
-      //   (a) ≥3 occurrences in the window (raw repeat).
-      //   (b) ≥2 occurrences AND ≥1 cache_hit (model was told nothing
-      //       changed and still re-called).
-      const ruleA = matches.length >= 3;
-      const ruleB = matches.length >= 2 && cacheHitCount >= 1;
-      if (!ruleA && !ruleB) {
-        if (probeFamily !== undefined) {
-          const familyMatches = events.filter(
-            (event) => event.probeFamily === probeFamily
-              && event.familyEpoch === familyEpoch,
-          );
-          if (
-            familyMatches.length >= probeFamilyThreshold
-            && firedProbeFamilyEpoch !== familyEpoch
-          ) {
-            firedProbeFamilyEpoch = familyEpoch;
-            const familyTurns = familyMatches.map((event) => event.turn);
-            const familyCacheHits = familyMatches.filter((event) => event.cacheHit).length;
-            const distinctCalls = new Set(
-              familyMatches.map((event) => `${event.toolName}:${event.inputJson}`),
-            ).size;
-            const envelope = `${buildStallSignalEnvelope({
-              toolName,
-              inputJson,
-              occurrenceCount: familyMatches.length,
-              cacheHitCount: familyCacheHits,
-              turns: familyTurns,
-            })} probe_family=${probeFamily} family_occurrence_count=${familyMatches.length} distinct_call_count=${distinctCalls}`;
-            return {
-              kind: 'stall',
-              toolName,
-              inputJson,
-              occurrenceCount: familyMatches.length,
-              cacheHitCount: familyCacheHits,
-              probeFamily,
-              turns: familyTurns,
-              envelope,
-            };
-          }
-        }
-        return { kind: 'no_stall' };
+      // 1. Consecutive same-tool errors (even with varying arguments).
+      const priorErrors = trailingConsecutiveErrors(toolName, events.length - 1);
+      if (priorErrors.length >= CONSECUTIVE_ERRORS_WARN_THRESHOLD) {
+        const turns = [...priorErrors.map((e) => e.turn), turn];
+        const deterministicAction: StallDeterministicAction | undefined =
+          priorErrors.length >= CONSECUTIVE_ERRORS_END_RUN_THRESHOLD ? 'end_run' : undefined;
+        const envelope = `${buildStallSignalEnvelope({
+          toolName,
+          inputJson,
+          occurrenceCount: priorErrors.length,
+          cacheHitCount: 0,
+          turns,
+        })} stall_reason=consecutive_errors consecutive_errors=${priorErrors.length}`;
+        return {
+          kind: 'stall',
+          toolName,
+          inputJson,
+          occurrenceCount: priorErrors.length,
+          cacheHitCount: 0,
+          stallReason: 'consecutive_errors',
+          ...(deterministicAction ? { deterministicAction } : {}),
+          turns,
+          envelope,
+        };
       }
 
-      const turns = matches.map((e) => e.turn);
-      const envelope = buildStallSignalEnvelope({
-        toolName,
-        inputJson,
-        occurrenceCount: matches.length,
-        cacheHitCount,
-        turns,
-      });
-      return {
-        kind: 'stall',
-        toolName,
-        inputJson,
-        occurrenceCount: matches.length,
-        cacheHitCount,
-        turns,
-        envelope,
-      };
+      // 2. Exact repeat since last non-error progress boundary by a different call.
+      const sameCall = (e: RecordedEvent) => e.toolName === toolName && e.inputJson === inputJson;
+      let sinceSame = events.length - 1;
+      while (sinceSame >= 0 && !(events[sinceSame]!.boundary && !events[sinceSame]!.isError && !sameCall(events[sinceSame]!))) {
+        sinceSame -= 1;
+      }
+      const matches = events.slice(sinceSame + 1).filter(sameCall);
+      const cacheHitCount = matches.filter((e) => e.cacheHit).length;
+
+      // Also check trailing alternating cycle (period 2-4) since last non-error boundary.
+      let sinceBoundary = events.length - 1;
+      while (sinceBoundary >= 0 && !(events[sinceBoundary]!.boundary && !events[sinceBoundary]!.isError)) {
+        sinceBoundary -= 1;
+      }
+      const postBoundary = events.slice(sinceBoundary + 1);
+      const cycle = detectAlternatingCycle(postBoundary);
+
+      const ruleA = matches.length >= 3;
+      const ruleB = matches.length >= 2 && cacheHitCount >= 1;
+      if (ruleA || ruleB) {
+        const turns = matches.map((e) => e.turn);
+        const deterministicAction: StallDeterministicAction | undefined =
+          matches.length >= EXACT_REPEAT_BLOCK_THRESHOLD
+          || (cycle !== undefined && cycle.rounds >= CYCLE_BLOCK_ROUNDS)
+            ? 'block'
+            : undefined;
+        const envelope = buildStallSignalEnvelope({
+          toolName,
+          inputJson,
+          occurrenceCount: matches.length,
+          cacheHitCount,
+          turns,
+        });
+        return {
+          kind: 'stall',
+          toolName,
+          inputJson,
+          occurrenceCount: matches.length,
+          cacheHitCount,
+          stallReason: 'exact_repeat',
+          ...(deterministicAction ? { deterministicAction } : {}),
+          turns,
+          envelope,
+        };
+      }
+
+      if (cycle !== undefined) {
+        const deterministicAction: StallDeterministicAction | undefined =
+          cycle.rounds >= CYCLE_BLOCK_ROUNDS ? 'block' : undefined;
+        const envelope = `${buildStallSignalEnvelope({
+          toolName,
+          inputJson,
+          occurrenceCount: cycle.rounds,
+          cacheHitCount: 0,
+          turns: cycle.turns,
+        })} stall_reason=cycle cycle_period=${cycle.period} cycle_rounds=${cycle.rounds}`;
+        return {
+          kind: 'stall',
+          toolName,
+          inputJson,
+          occurrenceCount: cycle.rounds,
+          cacheHitCount: 0,
+          stallReason: 'cycle',
+          ...(deterministicAction ? { deterministicAction } : {}),
+          cycleCalls: cycle.cycleCalls,
+          turns: cycle.turns,
+          envelope,
+        };
+      }
+
+      if (probeFamily !== undefined) {
+        const boundaryTurn = sinceBoundary >= 0 ? events[sinceBoundary]!.turn : 0;
+        const familyMatches = postBoundary.filter(
+          (event) => event.probeFamily === probeFamily,
+        );
+        if (
+          familyMatches.length >= probeFamilyThreshold
+          && firedProbeFamilyBoundaryTurn !== boundaryTurn
+        ) {
+          firedProbeFamilyBoundaryTurn = boundaryTurn;
+          const familyTurns = familyMatches.map((event) => event.turn);
+          const familyCacheHits = familyMatches.filter((event) => event.cacheHit).length;
+          const distinctCalls = new Set(
+            familyMatches.map((event) => `${event.toolName}:${event.inputJson}`),
+          ).size;
+          const envelope = `${buildStallSignalEnvelope({
+            toolName,
+            inputJson,
+            occurrenceCount: familyMatches.length,
+            cacheHitCount: familyCacheHits,
+            turns: familyTurns,
+          })} probe_family=${probeFamily} family_occurrence_count=${familyMatches.length} distinct_call_count=${distinctCalls}`;
+          return {
+            kind: 'stall',
+            toolName,
+            inputJson,
+            occurrenceCount: familyMatches.length,
+            cacheHitCount: familyCacheHits,
+            probeFamily,
+            stallReason: 'probe_family',
+            turns: familyTurns,
+            envelope,
+          };
+        }
+      }
+
+      return { kind: 'no_stall' };
     },
+
+    recordToolResult(callId, isError) {
+      let target: RecordedEvent | undefined;
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        if (events[i]!.callId === callId) {
+          target = events[i]!;
+          break;
+        }
+      }
+      if (!target || !isError) return { kind: 'no_stall' };
+      target.isError = true;
+      target.boundary = false;
+
+      const errors = trailingConsecutiveErrors(target.toolName, events.length);
+      if (errors.length >= CONSECUTIVE_ERRORS_END_RUN_THRESHOLD) {
+        const turns = errors.map((e) => e.turn);
+        const envelope = `${buildStallSignalEnvelope({
+          toolName: target.toolName,
+          inputJson: target.inputJson,
+          occurrenceCount: errors.length,
+          cacheHitCount: 0,
+          turns,
+        })} stall_reason=consecutive_errors consecutive_errors=${errors.length}`;
+        return {
+          kind: 'stall',
+          toolName: target.toolName,
+          inputJson: target.inputJson,
+          occurrenceCount: errors.length,
+          cacheHitCount: 0,
+          stallReason: 'consecutive_errors',
+          deterministicAction: 'end_run',
+          turns,
+          envelope,
+        };
+      }
+      return { kind: 'no_stall' };
+    },
+
+    isProgressBoundary: isProbeProgressBoundary,
 
     reset() {
       events.length = 0;
       nextTurn = 1;
-      familyEpoch = 0;
-      firedProbeFamilyEpoch = -1;
+      firedProbeFamilyBoundaryTurn = -1;
     },
 
     size() {

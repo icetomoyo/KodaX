@@ -49,7 +49,19 @@ import {
   type SidecarVerdict,
 } from './sidecar.js';
 import { buildSidecarUserMessage } from './prompts.js';
-import { isProbeProgressBoundary, matchesStallSignal, type StallDetector, type StallSignal } from '../../../multi-instance/stall-detector.js';
+import {
+  matchesStallSignal,
+  type StallDeterministicAction,
+  type StallDetector,
+  type StallSignal,
+} from '../../../multi-instance/stall-detector.js';
+
+const CONSECUTIVE_INTERVENTION_END_RUN_THRESHOLD = 3;
+
+export interface StallIntervention {
+  readonly text: string;
+  readonly endRun?: { readonly reason: string };
+}
 
 /**
  * How many recent tool turns the orchestrator keeps for the sidecar
@@ -101,17 +113,27 @@ export interface StallOrchestrator {
 
   /**
    * Record the tool_result string for a tool_use already passed to
-   * `recordToolUse`. Used to enrich the transcript buffer the sidecar
-   * sees.
+   * `recordToolUse`. Enriches the sidecar transcript and updates L1
+   * error/progress-boundary tracking.
    */
-  recordToolResult(call: { id: string }, content: string): void;
+  recordToolResult(
+    call: { id: string; name?: string; input?: Record<string, unknown> },
+    content: string,
+    isError?: boolean,
+  ): void;
 
   /**
-   * Consume a pending nudge only for its exact repeated call or probe family.
-   * Unrelated calls leave it pending; existing progress boundaries invalidate
-   * it in recordToolUse. Called by the beforeTool gate.
+   * Consume a pending nudge text (backward-compatible helper).
    */
   consumePendingNudge(call: { name: string; input: Record<string, unknown> }): string | undefined;
+
+  /**
+   * Consume a pending intervention (L2 nudge or L1 deterministic block)
+   * with escalation to `endRun` after repeated interventions without progress.
+   */
+  consumePendingIntervention(
+    call: { name: string; input: Record<string, unknown> },
+  ): StallIntervention | undefined;
 
   /**
    * Drop all state. Called on compaction post-hook alongside
@@ -127,13 +149,32 @@ export interface StallOrchestrator {
   };
 }
 
+function buildDeterministicNudge(
+  signal: Extract<StallSignal, { kind: 'stall' }>,
+): string {
+  if (signal.stallReason === 'consecutive_errors') {
+    return `Tool "${signal.toolName}" has failed ${signal.occurrenceCount} times in a row without making progress. Stop repeating failing ${signal.toolName} calls and change strategy or report the blocker clearly.`;
+  }
+  if (signal.stallReason === 'cycle') {
+    return `Detected a repeated alternating tool-call cycle (${signal.occurrenceCount} rounds) without substantive progress. Stop cycling the same inspection calls and take a concrete different action or summarize what is blocked.`;
+  }
+  return `Detected ${signal.occurrenceCount} identical calls to "${signal.toolName}" without substantive progress. Do not repeat the same call again; change approach or report the blocker.`;
+}
+
 export function createStallOrchestrator(
   options: StallOrchestratorOptions,
 ): StallOrchestrator {
   const transcript: KodaXMessage[] = [];
-  let pendingNudge: { text: string; signal: Extract<StallSignal, { kind: 'stall' }> } | undefined;
+  let pendingNudge:
+    | {
+        readonly text: string;
+        readonly signal: Extract<StallSignal, { kind: 'stall' }>;
+        readonly deterministicAction?: StallDeterministicAction;
+      }
+    | undefined;
   let generation = 0;
   let progressGeneration = 0;
+  let consecutiveInterventions = 0;
   let inFlightSignal: Extract<StallSignal, { kind: 'stall' }> | undefined;
   const pendingPromises: Promise<unknown>[] = [];
 
@@ -148,12 +189,39 @@ export function createStallOrchestrator(
     return transcript.map((m) => ({ ...m }));
   }
 
+  function armDeterministic(signal: Extract<StallSignal, { kind: 'stall' }>): void {
+    if (!signal.deterministicAction) return;
+    pendingNudge = {
+      text: buildDeterministicNudge(signal),
+      signal,
+      deterministicAction: signal.deterministicAction,
+    };
+  }
+
+  function consumeInternal(
+    call: { name: string; input: Record<string, unknown> },
+  ): StallIntervention | undefined {
+    if (!pendingNudge || !matchesStallSignal(pendingNudge.signal, call.name, call.input)) {
+      return undefined;
+    }
+    const nudge = pendingNudge;
+    pendingNudge = undefined;
+    consecutiveInterventions += 1;
+    const shouldEndRun =
+      nudge.deterministicAction === 'end_run'
+      || consecutiveInterventions >= CONSECUTIVE_INTERVENTION_END_RUN_THRESHOLD;
+    return {
+      text: nudge.text,
+      ...(shouldEndRun ? { endRun: { reason: 'stall_circuit_breaker' } } : {}),
+    };
+  }
+
   return {
     recordToolUse(call) {
       // Reuse the detector's progress boundaries. Planning alone does not
       // discard an inspection warning, but an actual repair must not receive
       // a delayed verdict about inspection that preceded it.
-      if (isProbeProgressBoundary(call.name, call.input)) {
+      if (options.detector.isProgressBoundary(call.name, call.input)) {
         if (pendingNudge && !matchesStallSignal(pendingNudge.signal, call.name, call.input)) pendingNudge = undefined;
         if (inFlightSignal && !matchesStallSignal(inFlightSignal, call.name, call.input)) progressGeneration++;
       }
@@ -165,8 +233,12 @@ export function createStallOrchestrator(
       };
       pushTranscript({ role: 'assistant', content: [useBlock] });
 
-      const signal = options.detector.recordToolUse(call.name, call.input);
+      const signal = options.detector.recordToolUse(call.name, call.input, false, call.id);
       if (signal.kind !== 'stall') return false;
+      if (signal.deterministicAction) {
+        armDeterministic(signal);
+        return true;
+      }
       if (inFlightSignal) return true;
 
       const snapshot = snapshotTranscript();
@@ -175,11 +247,6 @@ export function createStallOrchestrator(
         recentMessages: snapshot,
       });
 
-      // Capture sidecar kickoff time so the `onVerdict` callback can
-      // surface elapsedMs (FEATURE_187 Phase C opt-in observability).
-      // Wall-clock includes provider.stream + parse + Levenshtein
-      // fuzzy match
-      // line reports.
       const sidecarStartedAt = Date.now();
       const signalGeneration = generation;
       const signalProgressGeneration = progressGeneration;
@@ -196,7 +263,12 @@ export function createStallOrchestrator(
           if (signalGeneration !== generation) return;
           const elapsedMs = Date.now() - sidecarStartedAt;
           options.onVerdict?.(signal, verdict, elapsedMs);
-          if (verdict.isStuck && verdict.nudge && signalProgressGeneration === progressGeneration) {
+          if (
+            verdict.isStuck
+            && verdict.nudge
+            && signalProgressGeneration === progressGeneration
+            && !pendingNudge?.deterministicAction
+          ) {
             pendingNudge = { text: verdict.nudge, signal };
           }
         })
@@ -212,7 +284,7 @@ export function createStallOrchestrator(
       return true;
     },
 
-    recordToolResult(call, content) {
+    recordToolResult(call, content, isError = false) {
       pushTranscript({
         role: 'user',
         content: [
@@ -220,16 +292,26 @@ export function createStallOrchestrator(
             type: 'tool_result',
             tool_use_id: call.id,
             content,
+            ...(isError ? { is_error: true } : {}),
           },
         ],
       });
+      const resultSignal = options.detector.recordToolResult(call.id, isError);
+      if (resultSignal.kind === 'stall' && resultSignal.deterministicAction) {
+        armDeterministic(resultSignal);
+        return;
+      }
+      if (!isError && call.name !== undefined && options.detector.isProgressBoundary(call.name, call.input ?? {})) {
+        consecutiveInterventions = 0;
+      }
     },
 
     consumePendingNudge(call) {
-      if (!pendingNudge || !matchesStallSignal(pendingNudge.signal, call.name, call.input)) return undefined;
-      const nudge = pendingNudge;
-      pendingNudge = undefined;
-      return nudge.text;
+      return consumeInternal(call)?.text;
+    },
+
+    consumePendingIntervention(call) {
+      return consumeInternal(call);
     },
 
     reset() {
@@ -237,9 +319,8 @@ export function createStallOrchestrator(
       pendingNudge = undefined;
       generation += 1;
       progressGeneration = 0;
+      consecutiveInterventions = 0;
       inFlightSignal = undefined;
-      // Existing promises may resolve naturally; the generation fence makes
-      // verdicts from the pre-compaction transcript a no-op.
     },
 
     debug: {

@@ -32,6 +32,7 @@ export interface ScriptCellResult {
   readonly hadToolErrors: boolean;
   readonly outputs?: readonly string[];
   readonly pendingCalls?: readonly (Omit<ScriptReceipt, 'result'> & { readonly status: 'pending' | 'unknown' })[];
+  readonly endRun?: { readonly reason?: string };
 }
 /** Ephemeral Run-owned data; never serialized as a recovery checkpoint. */
 export interface ScriptCellScope {
@@ -108,6 +109,7 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
   };
   let calls = 0;
   const chargeControl = createScriptControlBudget(input.limits);
+  let endRun: ScriptCellResult['endRun'];
   let yielded = false;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout>;
@@ -212,6 +214,12 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
           try { result = await input.invoke(message.name, parameters, controller.signal, message.id, admit, prepare); }
           catch (error) { result = { content: `[Tool Error] ${String(error)}`, isError: true }; }
         }
+        const rawResult = result;
+        if (rawResult.endRun !== undefined) {
+          endRun ??= rawResult.endRun;
+          const { endRun: _stripped, ...rest } = rawResult;
+          result = rest;
+        }
         receipts.push({ id: message.id, name: message.name, input: parameters, result });
         const encoded = encodeScriptResult(result);
         const receipt = receipts.at(-1)!;
@@ -245,7 +253,7 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
     const pendingCalls = started.filter(call => !receipts.some(receipt => receipt.id === call.id)).map(call => ({ ...call, status: 'unknown' as const }));
     return { ...(persistenceFailure === undefined ? result : { status: 'failed' as const, error: String(persistenceFailure) }),
       receipts, hadToolErrors: receipts.some(receipt => receipt.result.isError === true), ...(outputs.length ? { outputs } : {}),
-      ...(pendingCalls.length ? { pendingCalls } : {}) };
+      ...(pendingCalls.length ? { pendingCalls } : {}), ...(endRun ? { endRun } : {}) };
   } finally {
     clearTimeout(timer!); input.signal?.removeEventListener('abort', onAbort);
   }

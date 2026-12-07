@@ -35,6 +35,17 @@ describe('generation recovery admission', () => {
     expect(rebindGenerationOptions(resume, {})).toEqual({});
   });
 
+  it('retains allowBackgroundShell as configuration across generation recovery without requiring a fresh binding', () => {
+    const resume = captureGenerationResume({ prompt: 'Continue', options: {
+      maxIter: 4, context: { allowBackgroundShell: false },
+    } });
+    expect(resume.options).toMatchObject({
+      maxIter: 4, context: { allowBackgroundShell: false },
+    });
+    expect(resume.requiredBindings).toEqual([]);
+    expect(rebindGenerationOptions(resume, {})).toEqual({});
+  });
+
   it('preserves Partner mode composition while requiring a fresh tool-policy binding', () => {
     const resume = captureGenerationResume({ prompt: 'Continue', options: { workMode: 'agent', context: {
       workModePolicy: 'intersect', agentProfile: { id: 'partner' }, excludeTools: ['bash'],

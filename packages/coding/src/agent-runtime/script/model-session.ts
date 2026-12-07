@@ -17,6 +17,7 @@ interface Cell {
   result?: ScriptCellResult;
   failure?: unknown;
   finished: boolean;
+  endRunReported?: true;
 }
 export type ScriptModelRun = (code: string, caller: RunnerToolContext, scope: ScriptCellScope) => Promise<ScriptCellResult>;
 
@@ -27,6 +28,12 @@ export function createScriptModelSession(run: ScriptModelRun) {
   let caller: RunnerToolContext | undefined;
   let closed = false;
   function update(context: RunnerToolContext): void { caller = context; }
+  function reportOnce<T extends { readonly endRun?: ScriptCellResult['endRun'] }>(cell: Cell, value: T): T {
+    if (!value.endRun) return value;
+    if (!cell.endRunReported) { cell.endRunReported = true; return value; }
+    const { endRun: _reported, ...rest } = value;
+    return rest as T;
+  }
   async function observe(cell: Cell, cursor: number, waitMs?: number, initial = false): Promise<ScriptObservation> {
     if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > cell.events.length) throw new Error('Invalid Script observation cursor.');
     if (waitMs !== undefined && (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 60_000)) throw new Error('yield_time_ms must be an integer from 0 to 60000.');
@@ -40,12 +47,12 @@ export function createScriptModelSession(run: ScriptModelRun) {
     const settled = new Set(cell.events.flatMap(event => 'receipt' in event ? [event.receipt.id] : []));
     const pending = new Map(cell.events.flatMap(event => 'call' in event && !settled.has(event.call.id) ? [[event.call.id, event.call] as const] : []));
     const pendingCalls = [...pending.values()].map(call => ({ ...call, status: cell.finished ? 'unknown' as const : 'pending' as const }));
-    return { ...result, cellId: cell.id, status: result?.status ?? (cell.controller.signal.aborted ? 'cancelling' : 'running'),
+    return reportOnce<ScriptObservation>(cell, { ...result, cellId: cell.id, status: result?.status ?? (cell.controller.signal.aborted ? 'cancelling' : 'running'),
       cleanupComplete: cell.finished, cursor: cell.events.length,
       receipts: events.flatMap(event => 'receipt' in event ? [event.receipt] : []),
       outputs: events.flatMap(event => 'output' in event ? [event.output] : []),
       ...(pendingCalls.length ? { pendingCalls } : {}),
-      hadToolErrors: result?.hadToolErrors ?? cell.events.some(event => 'receipt' in event && event.receipt.result.isError === true) };
+      hadToolErrors: result?.hadToolErrors ?? cell.events.some(event => 'receipt' in event && event.receipt.result.isError === true) });
   }
   return {
     update,
@@ -73,7 +80,9 @@ export function createScriptModelSession(run: ScriptModelRun) {
       void promise.then(result => { cell.result = result; cell.finished = true; }, error => { cell.failure = error; cell.finished = true; closed = true; });
       const observation = await observe(cell, 0, waitMs, true);
       // Preserve the synchronous API representation unless observation was requested.
-      return waitMs === undefined && !yielded && cell.result ? cell.result : observation;
+      return waitMs === undefined && !yielded && cell.result
+        ? (observation.endRun ? cell.result : reportOnce(cell, cell.result))
+        : observation;
     },
     async wait(id: string, context: RunnerToolContext, cursor = 0, waitMs = 10_000, cancel = false): Promise<ScriptObservation> {
       update(context);

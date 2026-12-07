@@ -2175,6 +2175,13 @@ export interface KodaXContextOptions {
    * See `packages/coding/src/lsp/service.ts`.
    */
   lspService?: import('./lsp/service.js').LspService;
+
+  /**
+   * When explicitly `false`, disables background (`run_in_background`) shell
+   * execution and folds `bash` into `script_exec` in Script mode (inherited by
+   * child agents). Omitted/`true` preserves the default behavior.
+   */
+  allowBackgroundShell?: boolean;
 }
 
 /**
@@ -3125,6 +3132,15 @@ export interface KodaXToolExecutionContext {
    * A subsequently bound service takes precedence over this snapshot.
    */
   lspNavigationDisabled?: boolean;
+
+  /** When explicitly `false`, disables background shell commands and folds `bash` into `script_exec`. */
+  allowBackgroundShell?: boolean;
+
+  /**
+   * When true, `read` is exposed only as a Script leaf (`tools["read"]` inside `script_exec`),
+   * so spilled tool-result recovery hints guide the model there rather than to hidden native `read`.
+   */
+  pagedContentUsesScriptRead?: boolean;
 
   /**
    * FEATURE_177 v0.7.42 — per-task read-file-state cache (anti-loop).

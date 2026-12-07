@@ -34,6 +34,39 @@ import {
 
 const MAX_PROBE_OUTPUT_BYTES = 3 * 1024 * 1024;
 const MAX_SHELL_ENV_CACHE_ENTRIES = 64;
+const MAX_WINDOWS_COMMAND_LINE_CHARS = 32_767;
+const POWERSHELL_UTF8_PREAMBLE =
+  "$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8";
+const POWERSHELL_51_EXIT_EPILOGUE =
+  "if ($?) { exit 0 }; if ($Error.Count -gt 0 -and $Error[0].FullyQualifiedErrorId -match '^NativeCommandError' -and $LASTEXITCODE -eq 0) { exit 0 }; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; exit 1";
+
+export class PowerShellCommandLengthError extends Error {
+  constructor(encodedLength: number, estimatedCommandLineChars: number) {
+    super(
+      `[Tool Error] PowerShell command exceeds the Windows ${MAX_WINDOWS_COMMAND_LINE_CHARS}-character command-line limit after UTF-16LE Base64 encoding (${encodedLength} encoded chars, ~${estimatedCommandLineChars} total command-line chars). Write the script to a .ps1 or script file and execute that file instead.`,
+    );
+    this.name = 'PowerShellCommandLengthError';
+  }
+}
+
+export function formatShellDefaultHint(
+  platform: NodeJS.Platform,
+  shellKind?: KodaXShellKind,
+): string {
+  if (shellKind === 'pwsh') {
+    return 'Shell defaults: PowerShell (pwsh). Use PowerShell cmdlets (Get-ChildItem, Get-Content, Move-Item, Copy-Item, Remove-Item) and PowerShell syntax.';
+  }
+  if (shellKind === 'powershell') {
+    return 'Shell defaults: Windows PowerShell (powershell). Use PowerShell cmdlets (Get-ChildItem, Get-Content, Move-Item, Copy-Item, Remove-Item) and PowerShell syntax (use `;` rather than `&&` in Windows PowerShell 5.1).';
+  }
+  if (shellKind === 'bash' || shellKind === 'zsh') {
+    return `Shell defaults: ${shellKind} (Unix shell). Use: ls, mv, cp, rm, cat, head, tail.`;
+  }
+  if (shellKind === 'cmd' || platform === 'win32') {
+    return 'Shell defaults: Windows cmd. Use: dir, move, copy, del, type. Avoid multi-line inline scripts and Unix-only tools like `head`, `tail`, `rm`, `cp`, `mv`.';
+  }
+  return 'Shell defaults: Unix shell. Use: ls, mv, cp, rm, cat, head, tail.';
+}
 const NODE_ENV_HELPER_SOURCE = [
   `delete process.env.${BUN_BE_BUN_ENV};`,
   'const s=process.argv[1];',
@@ -206,25 +239,51 @@ function shellResolutionAbortError(): Error {
   );
 }
 
+function encodePowerShellCommand(
+  command: string,
+  kind: 'powershell' | 'pwsh',
+): string {
+  const script = kind === 'powershell'
+    ? `${POWERSHELL_UTF8_PREAMBLE}\n${command}\n${POWERSHELL_51_EXIT_EPILOGUE}`
+    : `${POWERSHELL_UTF8_PREAMBLE}\n${command}`;
+  return Buffer.from(script, 'utf16le').toString('base64');
+}
+
 export function createShellCommandInvocation(
   resolved: ResolvedShellExecution,
   command: string,
 ): ShellCommandInvocation {
+  const kind = resolved.contract.shell.kind;
   const hardened = hardenShellCommandEnvironment(
     resolved.env,
-    resolved.contract.shell.kind,
+    kind,
     process.platform,
   );
-  return {
-    executable: resolved.executable,
-    args: [
+  let args: readonly string[];
+  if (kind === 'powershell' || kind === 'pwsh') {
+    const encoded = encodePowerShellCommand(command, kind);
+    const prefixArgs = resolved.commandArgs.at(-1) === '-Command'
+      ? [...resolved.commandArgs.slice(0, -1), '-EncodedCommand']
+      : resolved.commandArgs;
+    args = [...prefixArgs, encoded];
+    const estimatedCommandLineChars =
+      resolved.executable.length + 2 + args.reduce((sum, arg) => sum + arg.length + 3, 0);
+    if (estimatedCommandLineChars > MAX_WINDOWS_COMMAND_LINE_CHARS) {
+      throw new PowerShellCommandLengthError(encoded.length, estimatedCommandLineChars);
+    }
+  } else {
+    args = [
       ...resolved.commandArgs,
-      resolved.contract.shell.kind === 'cmd' && command.trimStart().startsWith('"')
+      kind === 'cmd' && command.trimStart().startsWith('"')
         ? `"${command.trimStart()}"`
         : command,
-    ],
+    ];
+  }
+  return {
+    executable: resolved.executable,
+    args,
     env: hardened,
-    ...(resolved.contract.shell.kind === 'cmd'
+    ...(kind === 'cmd'
       ? { windowsVerbatimArguments: true }
       : {}),
   };
@@ -460,7 +519,7 @@ function buildCommandArgs(
       '-NoLogo',
       '-NonInteractive',
       '-NoProfile',
-      '-Command',
+      '-EncodedCommand',
     ];
   }
   return kind === 'bash'

@@ -39,6 +39,7 @@ import {
 import { persistToolOutput } from './truncate.js';
 import {
   createShellCommandInvocation,
+  PowerShellCommandLengthError,
   resolveShellExecution,
   type ShellCommandInvocation,
 } from '../shell-execution/resolver.js';
@@ -426,11 +427,35 @@ function decodeCollector(collector: BashOutputCollector): DecodeResult {
   }
 }
 
+const WINDOWS_CMD_INLINE_MULTILINE_RE =
+  /(?:^|[\s&|;])(?:"[^"]*\b(?:python3?|node|ruby|perl)(?:\.exe)?"|\b(?:python3?|node|ruby|perl)(?:\.exe)?)\s+(?:-\w+(?:\s+(?![-"'])\S+)?\s+)*-[ce]\s+["'][\s\S]*[\r\n]/i;
+const WINDOWS_CMD_HEREDOC_RE =
+  /<<-?\s*(['"])?[A-Za-z_][A-Za-z0-9_]*\1?[ \t]*(?:\r?\n|$)/;
+
 /**
- * Y-1/Y-2: Pre-flight detection of Windows cmd gotchas that commonly cause silent
- * failures (exit 0 + no output) because cmd's argument parsing mangles the command
- * before the real interpreter sees it. These hints are appended to tool output so
- * the LLM can recognize the pattern instead of retrying the same broken approach.
+ * Y-1/Y-2: Pre-flight Fail-Closed check for Windows cmd.exe patterns that
+ * cmd silently truncates or mangles (often returning Exit: 0 with no output).
+ */
+function detectWindowsCmdFailClosedError(
+  command: string,
+  usesWindowsCmd: boolean,
+): string | undefined {
+  if (!usesWindowsCmd) return undefined;
+  if (WINDOWS_CMD_HEREDOC_RE.test(command)) {
+    return '[Tool Error] Windows cmd.exe does not support POSIX heredoc (<<EOF). Write a script file with the write tool and execute it instead.';
+  }
+  if (WINDOWS_CMD_INLINE_MULTILINE_RE.test(command)) {
+    return '[Tool Error] Windows cmd.exe truncates multi-line inline scripts passed via -c/-e (often exiting 0 silently without running the body). Write a .py/.js/.rb/.pl file and execute that file instead.';
+  }
+  if (/[\r\n]/.test(command)) {
+    return '[Tool Error] Windows cmd.exe cannot execute commands containing raw newlines (cmd silently truncates at the first newline and may exit 0). Write a script file (e.g. .py/.js/.ps1/.cmd) and execute it instead, or join single-line statements with &&.';
+  }
+  return undefined;
+}
+
+/**
+ * Y-1/Y-2: Post-flight detection of Windows cmd gotchas kept as a defense-in-depth
+ * hint generator for any legacy or timeout paths.
  */
 function detectWindowsCmdGotchas(
   command: string,
@@ -439,23 +464,13 @@ function detectWindowsCmdGotchas(
   if (!usesWindowsCmd) return [];
   const hints: string[] = [];
 
-  // Y-1: python/node/ruby/perl -c/-e with an embedded newline in the quoted string.
-  // Windows cmd splits arguments on newlines before the interpreter runs, so
-  // multi-line inline scripts fail silently (script body is lost or truncated).
-  // Allow other flags between the interpreter and -c/-e (e.g. `python -u -c`,
-  // `python -OO -c`) — the user's exact failure used `python -u -c`.
-  if (/\b(python3?|node|ruby|perl)\s+(?:-\w+\s+)*-[ce]\s+"[^"]*\n/.test(command)) {
+  if (WINDOWS_CMD_INLINE_MULTILINE_RE.test(command)) {
     hints.push(
       '[hint] Windows cmd mangles multi-line inline scripts passed via -c/-e; the script body may not reach the interpreter. Write a .py/.js/.rb/.pl file and run it instead.',
     );
   }
 
-  // Y-2: POSIX heredoc (<<EOF, <<-EOF, <<'EOF') is not supported by cmd.
-  // cmd reads <<EOF as redirection-with-no-source and the "heredoc body" becomes
-  // separate commands that silently fail. Require end-of-line after the delimiter
-  // to avoid false positives on non-heredoc uses like `echo <<word>>` where the
-  // `<<word>` appears mid-line without heredoc semantics.
-  if (/<<-?\s*(['"])?[A-Za-z_][A-Za-z0-9_]*\1?[ \t]*(?:\r?\n|$)/.test(command)) {
+  if (WINDOWS_CMD_HEREDOC_RE.test(command)) {
     hints.push(
       '[hint] Windows cmd does not support heredoc (<<EOF). Write a script file or use PowerShell with a here-string.',
     );
@@ -493,10 +508,19 @@ async function toolBashInHome(input: Record<string, unknown>, ctx: KodaXToolExec
   const deadlineAt = Date.now() + timeout * 1000;
   const capped = userTimeout && userTimeout > KODAX_HARD_TIMEOUT;
   const runInBackground = fixedProcess === undefined ? (toolInput.run_in_background as boolean) ?? false : false;
+  if (ctx.allowBackgroundShell === false && runInBackground) {
+    ctx.reportShellExecutionOutcome?.({ success: false });
+    return '[Tool Error] Background shell commands are disabled by host policy. Run the command in the foreground instead.';
+  }
   const cwd = resolveExecutionCwd(ctx);
   const usesWindowsCmd =
     fixedProcess === undefined && process.platform === 'win32'
     && (ctx.shellExecution === undefined || ctx.shellExecution.shell.kind === 'cmd');
+  const cmdFailClosedError = detectWindowsCmdFailClosedError(command, usesWindowsCmd);
+  if (cmdFailClosedError !== undefined) {
+    ctx.reportShellExecutionOutcome?.({ success: false });
+    return cmdFailClosedError;
+  }
   const legacyEnvSource = ctx.sessionScratchDir
     ? {
       ...process.env,
@@ -540,6 +564,10 @@ async function toolBashInHome(input: Record<string, unknown>, ctx: KodaXToolExec
         ? createShellCommandInvocation(resolved, command)
         : { executable: fixedProcess.executable, args: [...fixedProcess.args], env: resolved.env };
     } catch (error) {
+      if (error instanceof PowerShellCommandLengthError) {
+        ctx.reportShellExecutionOutcome?.({ success: false });
+        return error.message;
+      }
       if (error instanceof Error && error.name === 'AbortError') {
         return cancelledCommandResult(command);
       }

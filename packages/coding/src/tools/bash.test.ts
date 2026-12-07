@@ -2356,4 +2356,46 @@ describe('toolBash', () => {
       expect(allEvents).toMatch(/warn-msg|done/);
     });
   });
+  describe('Windows cmd fail-closed and allowBackgroundShell guard', () => {
+    it.runIf(process.platform === 'win32')(
+      'fails closed before spawning when Windows cmd receives raw newlines, quoted python.exe -X utf8 -c, or heredoc',
+      async () => {
+        const markerFile = path.join(tempDir, 'should-not-exist.txt');
+        const quotedPython = `"C:\\Python312\\python.exe" -X utf8 -c "import pathlib\npathlib.Path(r'${markerFile}').write_text('bad')"`;
+        const resPython = await toolBash({ command: quotedPython }, {
+          backups: new Map(),
+          executionCwd: tempDir,
+        });
+        expect(resPython).toContain('[Tool Error]');
+        expect(resPython).toMatch(/cmd\.exe|multi-line|script file/i);
+        await expect(fs.access(markerFile)).rejects.toThrow();
+
+        const rawNewline = `echo line1 > "${markerFile}"\necho line2`;
+        const resNewline = await toolBash({ command: rawNewline }, {
+          backups: new Map(),
+          executionCwd: tempDir,
+        });
+        expect(resNewline).toContain('[Tool Error]');
+        await expect(fs.access(markerFile)).rejects.toThrow();
+
+        const heredoc = `cat <<EOF\nhello\nEOF`;
+        const resHeredoc = await toolBash({ command: heredoc }, {
+          backups: new Map(),
+          executionCwd: tempDir,
+        });
+        expect(resHeredoc).toContain('[Tool Error]');
+        expect(resHeredoc).toMatch(/heredoc/i);
+      },
+    );
+
+    it('rejects run_in_background when host sets allowBackgroundShell: false', async () => {
+      const bg = await toolBash({ command: 'echo bg', run_in_background: true }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        allowBackgroundShell: false,
+      });
+      expect(bg).toContain('[Tool Error]');
+      expect(bg).toMatch(/disabled by host policy/i);
+    });
+  });
 });

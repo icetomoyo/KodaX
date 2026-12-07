@@ -14,6 +14,7 @@ export const SCRIPT_MODEL_LIMITS = { timeoutMs: 60_000, memoryBytes: 32 * 1024 *
 interface ScriptModelContracts {
   readonly entry: KodaXToolDefinition;
   readonly leaves: readonly KodaXToolDefinition[];
+  readonly foldBash?: boolean;
 }
 const scriptContracts = new WeakMap<Agent, ScriptModelContracts>();
 const scriptSessions = new WeakMap<Agent, ReturnType<typeof createScriptModelSession>>();
@@ -120,7 +121,8 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
   const contracts = Object.freeze(leaves.map(tool => ({ ...tool, input_schema: structuredClone(tool.input_schema) })));
   let closed = false;
   const session = createScriptModelSession(run);
-  function render(result: ScriptCellResult | ScriptObservation, selected: boolean) {
+  function render(observed: ScriptCellResult | ScriptObservation, selected: boolean) {
+    const { endRun, ...result } = observed;
     const images = result.receipts.flatMap(receipt => typeof receipt.result.content === 'string' ? []
       : receipt.result.content.filter(item => item.type === 'image'));
     const readable = readReceipt !== undefined && result.cellId !== undefined;
@@ -132,7 +134,8 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
         const name = call?.name ?? receipt.name;
         const path = (call?.input ?? receipt.input).path;
         return name === 'read' && !receipt.result.isError && typeof path === 'string' ? [path] : [];
-      }), ...(result.status === 'cancelled' ? { cancelled: true } : {}) } };
+      }), ...(result.status === 'cancelled' ? { cancelled: true } : {}) },
+      ...(endRun ? { endRun } : {}) };
   }
   const entry: RunnableTool = {
     name: SCRIPT_TOOL_NAME,
@@ -175,23 +178,31 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
       catch (error) { return { content: `[Tool Error] ${String(error)}`, isError: true }; }
     },
   };
+  const cellOnly = new Set(contracts.map(tool => tool.name));
+  const foldBash = context.allowBackgroundShell === false;
   const native = (agent.tools ?? []).map(tool => !isRunnableTool(tool) ? tool : { ...tool,
     execute: async (input: Parameters<RunnableTool['execute']>[0], caller: Parameters<RunnableTool['execute']>[1]) => {
+      if (!closed && foldBash && cellOnly.has(tool.name) && tool.name === 'bash') {
+        return { content: `[Tool Error] ${tool.name} runs inside script_exec in this session; call tools["${tool.name}"](input) in a cell.`, isError: true };
+      }
       await session.beforeNative(caller);
       return tool.execute(input, caller);
     } });
   const bound = markRegistryManagedAgent(Object.freeze({ ...agent, tools: [...native, entry, wait, ...(readReceipt ? [read] : [])] }), context);
   scriptSessions.set(bound, session);
   scriptContracts.set(bound, { entry: { name: entry.name, description: entry.description,
-    input_schema: structuredClone(entry.input_schema) }, leaves: contracts });
+    input_schema: structuredClone(entry.input_schema) }, leaves: contracts, foldBash });
   return bound;
 }
 
 export function projectScriptModelTools<T extends KodaXToolDefinition>(agent: Agent, tools: readonly T[]): readonly T[] {
   const bound = getScriptModelContracts(agent, tools);
   const leaves = bound && new Set(bound.leaves.map(tool => tool.name));
-  // Script only qualifies foreground shell; keep the full native path directly callable.
-  return leaves ? tools.filter(tool => tool.name === 'bash' || !leaves.has(tool.name)) : tools;
+  // Script only qualifies foreground shell; keep the full native path directly callable
+  // unless the host explicitly disabled background/monitor shell (`allowBackgroundShell: false`).
+  return leaves
+    ? tools.filter(tool => (!bound.foldBash && tool.name === 'bash') || !leaves.has(tool.name))
+    : tools;
 }
 
 /**

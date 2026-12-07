@@ -391,6 +391,33 @@ it('keeps native shell available for background execution outside the foreground
   expect(visible[0]).toEqual(tools[1]);
 });
 
+it('folds bash into script_exec and blocks direct native bash when host sets allowBackgroundShell: false', async () => {
+  const bashExecute = vi.fn(async () => ({ content: 'should not run directly' }));
+  const tools = [
+    getToolDefinition('read')!,
+    { ...getToolDefinition('bash')!, execute: bashExecute } as RunnableTool,
+    getToolDefinition('undo')!,
+  ];
+  const agent = withScriptModelTool(
+    { name: 'worker', instructions: '', tools },
+    { backups: new Map(), allowBackgroundShell: false },
+    tools.slice(0, 2),
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }),
+    () => undefined,
+  );
+  try {
+    const visible = projectScriptModelTools(agent, agent.tools!);
+    expect(visible.map(tool => tool.name)).toEqual(['undo', 'script_exec', 'script_wait', 'script_read']);
+    const wrappedBash = agent.tools!.find(tool => tool.name === 'bash') as RunnableTool;
+    const directAttempt = await wrappedBash.execute({ command: 'echo hi' }, { agent });
+    expect(directAttempt.isError).toBe(true);
+    expect(String(directAttempt.content)).toContain('tools["bash"]');
+    expect(bashExecute).not.toHaveBeenCalled();
+  } finally {
+    await closeScriptModelSession(agent);
+  }
+});
+
 it('keeps native image receipts multimodal without treating guest-returned paths as trusted images', async () => {
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [], async () => ({
     status: 'completed', hadToolErrors: false, value: { type: 'image', path: 'untrusted.png' },

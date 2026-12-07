@@ -1815,6 +1815,9 @@ async function runManagedTaskViaRunnerInner(
     scratchDir: getSessionScratchDir(options),
     platform: process.platform,
     osRelease: os.release(),
+    ...(options.context?.shellExecution?.shell.kind
+      ? { shellKind: options.context.shellExecution.shell.kind }
+      : {}),
     // Forward the active provider/model so each role's `## Environment`
     // block discloses runtime identity.
     provider: options.provider,
@@ -2419,7 +2422,11 @@ async function runManagedTaskViaRunnerInner(
       );
     },
   };
-  baseCtx.canReadPagedContent = entryAgent.tools?.some(tool => tool.name === 'read') === true;
+  const visibleModelTools = projectScriptModelTools(entryAgent, entryAgent.tools ?? []);
+  baseCtx.canReadPagedContent = canReadWithModelTools(entryAgent, visibleModelTools);
+  baseCtx.pagedContentUsesScriptRead = scriptMode
+    && !visibleModelTools.some(tool => tool.name === 'read')
+    && baseCtx.canReadPagedContent;
   baseCtx.maximumInputTokens = resolvedContextCapacity.contextWindow;
   baseCtx.resolveToolResultCapacityTokens = (messages) => (
     resolveRunnerToolResultBudget(messages, toolResultBatchOptions).aggregateInlineTokens
