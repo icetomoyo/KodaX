@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { createScriptPilot } from './pilot.js';
+import { inheritToolExecution, toolExecution } from '../tool-dispatch.js';
 import { buildRuntimeSessionState } from '../runtime-session-state.js';
 import { markRegistryManagedAgent } from '../../tools/model-tool-definition.js';
 import { getRegisteredToolDefinition, getToolDefinition, registerTool } from '../../tools/registry.js';
@@ -36,4 +37,13 @@ it('shares canonical leaf text before serialization only for an explicitly suppl
   const unregister = registerTool({ ...getRegisteredToolDefinition('glob')!, description: 'Host-defined glob', handler: async () => 'host' }, { source: { kind: 'extension' } });
   try { expect(createScriptPilot(dispatch, budget, root).tools.map(tool => tool.name)).toEqual(['bash']); }
   finally { unregister(); }
+});
+
+it('preserves ToolExecution identity when cloning a tool block across beforeToolInvoke', () => {
+  const original = { id: 'call_leaf_1' };
+  const initialRecord = toolExecution(original);
+  const updated = { id: 'call_leaf_1' };
+  inheritToolExecution(updated, original);
+  expect(toolExecution(updated)).toBe(initialRecord);
+  expect(toolExecution(updated).id).toBe(initialRecord.id);
 });

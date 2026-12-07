@@ -10,7 +10,7 @@ import { shellToolDescription } from '../../tools/tool-definitions.js';
 import { emitActiveExtensionEvent } from '../../extensions/runtime.js';
 import { incrementManagedBudgetUsage } from '../../task-engine/_internal/managed-task/budget.js';
 import { recordMutationForTool } from '../../task-engine/_internal/managed-task/tool-wrappers.js';
-import { applyPostToolProcessing, runToolDispatch, type RunToolDispatchInput } from '../tool-dispatch.js';
+import { applyPostToolProcessing, inheritToolExecution, runToolDispatch, type RunToolDispatchInput } from '../tool-dispatch.js';
 import { runScriptCell, type ScriptCellLimits, type ScriptCellInput } from './cell.js';
 import { listRunScopedTools, lookupRunScopedTool, runScopedToolMap, toModelToolDefinition } from '../run-scoped-tools.js';
 import type { ReadFileStateCache } from '../../multi-instance/read-file-state-cache.js';
@@ -96,7 +96,9 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
             if (call.id === block.id) {
               if (admittedParallel && !canParallel(call)) throw new Error('Hook changed Script call to require serial execution; retry explicitly after this cell settles.');
               await prepare({ id: sequence, name: call.name, input: call.input });
-              finalToolBlocks.set(block.id, { type: 'tool_use', ...call });
+              const updated: KodaXToolUseBlock = { type: 'tool_use', ...call };
+              inheritToolExecution(updated, finalToolBlocks.get(block.id) ?? block);
+              finalToolBlocks.set(block.id, updated);
               signal.throwIfAborted();
               assertActive(call.name);
             }

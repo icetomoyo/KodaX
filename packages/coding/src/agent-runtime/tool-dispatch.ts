@@ -660,6 +660,11 @@ export function toolExecution(call: { readonly id: string }): ToolExecution {
   return execution;
 }
 
+/** Preserve a call's existing ToolExecution record on a cloned or hook-updated call block. */
+export function inheritToolExecution(target: { readonly id: string }, source: { readonly id: string }): void {
+  toolExecutions.set(target, toolExecution(source));
+}
+
 /** The model-issued call id a Host uses for this execution's item and progress. */
 export function displayToolCallId(call: { readonly id: string }): string {
   return toolExecution(call).displayId ?? call.id;
