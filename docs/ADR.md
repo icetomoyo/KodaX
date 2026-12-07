@@ -8555,7 +8555,9 @@ like GLM would compact image-heavy Anthropic sessions far too early.
 
 **Status**: Accepted (2026-11-30). Shipped in v0.7.97-rc.7. Amended on
 2026-12-01: Full Access writes `extensions/` and `integrations/` directly. The
-amendment ships in v0.7.97-rc.10.
+amendment ships in v0.7.97-rc.10. Amended on 2026-12-07: the state names count
+only at the top level of the home, and sandboxed commands cannot read the MCP
+credential directories. The second amendment ships in v0.7.97.
 
 **Context**: Text tool writes to KodaX's own state followed four unrelated
 rules. Edits asked for `config.json` but Auto let its reviewer approve it.
@@ -8594,6 +8596,29 @@ request names it. A link to that path does not carry the approval.
 - Paths with no approval channel (the file queue, worktree creation) still
   refuse Host-loaded code.
 - Shell writes are unchanged. The sandbox still masks these directories.
+
+**2026-12-07 amendments**:
+
+- KodaX's state names identify state only at the top level of the home. A
+  folder named `runtime`, `processes`, `learned`, `integrations`,
+  `sandbox-runtime`, `mcp-tokens` or `mcp-clients` that sits nested under an
+  open area, such as `wikis/demo/wiki/runtime`, stays open. Before, the name
+  matched at any depth, so such a nested user folder was sorted as KodaX
+  state. Names that are sensitive at any depth (`config.json`, `auth.json`,
+  `.ssh`, `.env`) are unchanged.
+- A real Windows sandbox run found that a command could read `auth.json` when
+  the KodaX home lay inside a writable folder, such as KodaX started in the
+  user's home folder. To keep the sandbox from writing the file, it was
+  listed as a deny-write root. The native helper gives every root the same
+  ACEs, including a grant to the sandbox group, and the sandbox token
+  restricts only writes, so that grant let it read. On Windows the credential
+  files are no longer deny-write roots; their own DACL keeps the sandbox out
+  of both reads and writes.
+- The same run showed that commands could read the MCP OAuth tokens and client
+  secrets in `mcp-tokens/` and `mcp-clients/`. On POSIX both directories are
+  deny-read for the shell sandbox. On Windows each gets an owner-only DACL
+  when KodaX writes to it and before the first sandboxed command, which also
+  covers directories older versions left with their parent's permissions.
 
 **Rejected alternatives**:
 

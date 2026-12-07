@@ -462,7 +462,7 @@ See `docs/test-guides/ISSUE_456_v0.7.97_REGRESSION_GUIDE.md`.
 - Status: Resolved
 - Introduced: Script cell records (`kodax.script`)
 - Created / Resolved: 2026-11-28 / 2026-11-28
-- Fixed: unreleased (after `v0.7.97-rc.5`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-rc.5`)
 - Reported by: KodaX Space (SDK client), on `v0.7.97-rc.5`, while
   investigating Issue 453
 
@@ -519,7 +519,7 @@ See `docs/test-guides/ISSUE_454_v0.7.97_REGRESSION_GUIDE.md`.
 - Introduced: Runtime Run results that copy every extension record of the
   Session, with the 8 MiB daemon frame limit
 - Created / Resolved: 2026-11-28 / 2026-11-28
-- Fixed: unreleased (after `v0.7.97-rc.5`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-rc.5`)
 - Reported by: KodaX Space (SDK client), on `v0.7.97-rc.5`
 
 ### Original Problem
@@ -589,7 +589,7 @@ See `docs/test-guides/ISSUE_453_v0.7.97_REGRESSION_GUIDE.md`.
 - Status: Resolved
 - Introduced: the flat image estimate in the tokenizer and visual tools
 - Created / Resolved: 2026-11-28 / 2026-11-28
-- Fixed: unreleased (after `v0.7.97-rc.5`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-rc.5`)
 - Reported by: KodaX Space (SDK client), on `v0.7.97-rc.5`
 
 ### Original Problem
@@ -668,7 +668,7 @@ See `docs/test-guides/ISSUE_452_v0.7.97_REGRESSION_GUIDE.md`.
 - Status: Resolved
 - Introduced: the managed work budget charged every tool call, script leaf call and Actor turn
 - Created / Resolved: 2026-11-28 / 2026-11-28
-- Fixed: unreleased (after `v0.7.97-rc.5`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-rc.5`)
 - Reported by: KodaX Space (SDK client), on `v0.7.97-rc.5`
 
 ### Original Problem
@@ -750,7 +750,7 @@ See `docs/test-guides/ISSUE_451_v0.7.97_REGRESSION_GUIDE.md`.
 - Status: Resolved
 - Introduced: session recovery offer (`/recover`, `sessions.recoverSession`) matched only overload and thinking-replay errors
 - Created / Resolved: 2026-11-28 / 2026-11-28
-- Fixed: unreleased (after `v0.7.97-rc.4`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-rc.4`)
 - Reported by: owner, while reviewing Issue 449
 
 ### Original Problem
@@ -824,7 +824,7 @@ model id the provider answers with 400. See
 - Status: Resolved
 - Introduced: image `read` and history image replay (no pixel limit ever existed); recovery crash since Issue 335
 - Created / Resolved: 2026-11-28 / 2026-11-28
-- Fixed: unreleased (after `v0.7.97-rc.4`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-rc.4`)
 - Reported by: owner, on Space `v0.1.47-rc.2` with KodaX `v0.7.97-rc.2`, `deepseek/deepseek-flash`
 
 ### Original Problem
@@ -956,7 +956,7 @@ that measured the 8192 limit used a synthetic image. See
 - Status: Resolved (code); real-UAC acceptance on the customer machine pending
 - Introduced: Windows v2 sandbox setup
 - Created / Resolved: 2026-11-27 / 2026-11-27
-- Fixed: unreleased (after `v0.7.97-rc.3`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-rc.3`)
 - Reported by: Space, from a Windows customer
 
 ### Original Problem
@@ -1077,13 +1077,136 @@ Not covered:
   Windows decides that; the host should tell the user to look in the
   taskbar while the phase is `awaiting-elevation`.
 
+## Issue 447: One badly formed Memory key throws away the whole episode review
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `v0.7.85` (`562572371`, unified episode learning review)
+- Created / Resolved: 2026-11-26 / 2026-12-07
+- Fixed: `v0.7.97`
+- Reported by: FEATURE_309 reviewer A/B (`f309-reviewer-r2`), found on `KodaX-next-dev`
+
+### Original Problem
+
+The episode reviewer names each Memory claim with a `claimKey`, which must
+match `[a-z0-9._:-]{1,160}`. Models often write keys such as
+`procedure/api-client-regen` or `repo:test-framework=vitest`. The normalizer
+rejected the whole plan when any one action had such a key, so every other
+write from that episode was lost too. In the reviewer A/B, 6 of 48 reviews
+were discarded this way.
+
+### Resolution
+
+- `normalizeProviderMemoryPlan` in `memory-control/unified-review.ts` maps a
+  key to the supported form before validation: lower case, `/` and `\` to
+  `.`, other unsupported characters to `-`. A key with non-ASCII text keeps
+  a readable prefix plus a short hash, so different keys stay different.
+- An empty key is still invalid.
+- Tests: `unified-review.test.ts` (key mappings, stable hashed key) and
+  `memory-runtime.test.ts` (a slashed key commits into Memory).
+
+## Issue 446: Automatic Memory writes are rejected when the reviewer cites evidence as a target
+
+- Priority: High
+- Status: Resolved
+- Introduced: `v0.7.85` (`562572371`, unified episode learning review)
+- Created / Resolved: 2026-11-26 / 2026-12-07
+- Fixed: `v0.7.97`
+- Reported by: FEATURE_309 reviewer A/B (`f309-reviewer-r2`), found on `KodaX-next-dev`
+
+### Original Problem
+
+`targetRefIds` in the episode reviewer's plan should only name existing
+Memory records the action updates. Models also put evidence there: tool
+results, verifier checks, digest ids. The governed apply rejects any action
+whose target is outside the frozen candidate set ("review action target was
+not in the frozen candidate set"). When a project had no Memory yet, nearly
+every automatic write was rejected. Earlier evals scored the reviewer's raw
+output, not the apply result, so this went unnoticed.
+
+### Resolution
+
+- `bindMemoryPlanToInput` drops target ids that are not in the review's
+  candidate set and records them in the plan warnings. The controller guard
+  is unchanged.
+- Tests: `unified-review.test.ts` (out-of-set targets dropped with a warning)
+  and `memory-runtime.test.ts` (an evidence target no longer blocks the
+  commit).
+
+## Issue 445: A Run with no reasoning setting fails on a model that always thinks
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `v0.7.57` (`51fb53d32`, single-track reasoning effort)
+- Created / Resolved: 2026-11-26 / 2026-12-07
+- Fixed: `v0.7.97`
+- Reported by: RepoIntel v2 task A/B setup (design doc §11.10), found on
+  `KodaX-next-dev`
+
+### Original Problem
+
+An SDK or Host Session that sets no `effort`, `reasoningMode` or `thinking`
+falls back to reasoning `off`. The managed Run turned that default into an
+explicit `effort: 'none'`. Models that cannot turn thinking off, such as
+`kimi-code` / `k3.1-pro`, refuse an explicit `none`, so the Run failed before
+the first request: `kimi-code/k3.1-pro does not support reasoning effort
+"none"`. The CLI, REPL and ACP default to `auto` and were not affected.
+
+### Resolution
+
+- `resolveManagedProviderReasoning` in `llm-adapter.ts` sends a reasoning-off
+  default without an effort when the caller chose nothing. The provider
+  treats it as a default: an always-thinking model uses its own default
+  effort, and a model that can turn thinking off still runs with it off. An
+  explicit `off` or `none` is still refused on an always-thinking model.
+- The provider hook step keeps that unset effort instead of re-sending it as
+  explicit.
+- Tests: `llm-adapter.unset-reasoning.test.ts` (unset on `k3.1-pro` thinks at
+  `max`; explicit `off` is refused; unset on `k3-256k` stays off).
+
+## Issue 444: A multi-line edit on a CRLF file joins the next line onto the replacement
+
+- Priority: High
+- Status: Resolved
+- Introduced: `v0.7.15` (`c26570911`, normalized block match for edit anchors)
+- Created / Resolved: 2026-11-26 / 2026-12-07
+- Fixed: `v0.7.97`
+- Reported by: RepoIntel v2 task A/B (design doc §11.10), found on
+  `KodaX-next-dev`
+
+### Original Problem
+
+Models write `old_string` with LF line breaks. On a CRLF file the exact match
+always misses, so `edit` and `multi_edit` fall back to the line-normalized
+match. That match covers whole lines including the last line's terminator,
+and the replacement wrote `new_string` over all of it. When `old_string` did
+not end with a line break, the next line joined the end of the replacement:
+`readonly maxPriority: MessagePriority;  /**`. LF files hit the same path when
+the anchor differs only in whitespace.
+
+Most KodaX files and most Windows repositories are CRLF. In the A/B every
+editing Run had 1 to 19 such edits; models usually spent extra turns repairing
+the joined lines, and one Run failed its type-check on a comment joined to
+`export type {`. The old `multi_edit` CRLF test checked only `toContain` and
+passed on the joined output.
+
+### Resolution
+
+- `normalizedReplacementEnd` in `text-anchor.ts`: a normalized replacement
+  keeps the matched block's last line break unless `old_string` ends with one.
+  `edit` and `multi_edit` (and `edit` with `edits`) use it. Exact matches and
+  `insert_after_anchor` are unchanged.
+- Tests: `edit.test.ts` (CRLF doc comment followed by another line),
+  `multi-edit.test.ts` (exact output for CRLF drift; two normalized edits in
+  one batch).
+
 ## Issue 443: Windows Defender quarantines the sandbox helper that PowerShell writes into AppData
 
 - Priority: High
 - Status: Resolved (code); quarantine on a customer machine not yet re-verified
 - Introduced: native artifact store V3 (PowerShell provisioning)
 - Created / Resolved: 2026-11-25 / 2026-11-25
-- Fixed: unreleased (after `v0.7.97-rc.2`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-rc.2`)
 - Reported by: Space, from a Windows customer
 
 ### Original Problem
@@ -1186,7 +1309,7 @@ Further mitigations without signing:
 - Status: Resolved
 - Introduced: `v0.7.97-alpha.12` (`c91152b18`, `e6247c3a5`, FEATURE_302 T08/T09)
 - Created / Resolved: 2026-11-23 / 2026-11-23
-- Fixed: unreleased (after `v0.7.97-rc.1`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-rc.1`)
 - Reported by: follow-up review of Issue 441
 
 ### Original Problem
@@ -1261,7 +1384,7 @@ in 38,724 (all thinking-only) and no reply that copied `'...'`.
 - Status: Resolved
 - Introduced: `v0.7.97-alpha.12` (`363ab1e1e`, FEATURE_302 T06) for lenient providers; the `'...'` placeholder since `v0.7.28`
 - Created / Resolved: 2026-11-23 / 2026-11-23
-- Fixed: unreleased (after `v0.7.97-rc.1`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-rc.1`)
 - Reported by: KodaX Space
 
 ### Original Problem
@@ -1397,7 +1520,7 @@ both paths.
 - Status: Resolved
 - Introduced: exposed by the Issue 435 fix (`49a256325`); the ordering predates it
 - Created / Resolved: 2026-11-23 / 2026-11-23
-- Fixed: unreleased (after `v0.7.97-beta.13`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.13`)
 - Related: Issue 435
 
 ### Original Problem
@@ -1438,7 +1561,7 @@ failed with the Issue 435 scan and passed with the pre-435 scan).
 - Status: Resolved
 - Introduced: `v0.7.43` (`tryGitRemote`); CLI-side probes with Issue 434's scope limit
 - Created / Resolved: 2026-11-22 / 2026-11-23
-- Fixed: unreleased (after `v0.7.97-beta.13`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.13`)
 - Related: Issue 434; the late query display report
 
 ### Original Problem
@@ -1489,7 +1612,7 @@ fsyncs are asynchronous and do not block other sessions.
 - Status: Resolved
 - Introduced: owned renderer bottom-anchored transcript (`ScrollBox`)
 - Created / Resolved: 2026-11-22 / 2026-11-23
-- Fixed: unreleased (after `v0.7.97-beta.13`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.13`)
 
 ### Original Problem
 
@@ -1522,7 +1645,7 @@ disappears at round boundaries.
 - Status: Resolved
 - Introduced: `v0.7.69` (synchronous PowerShell process snapshots in `process-tree.ts`)
 - Created / Resolved: 2026-11-22 / 2026-11-22
-- Fixed: unreleased (after `v0.7.97-beta.13`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.13`)
 - Related: Issue 435; REPL report on `v0.7.97-beta.13` with KodaX Space 0.1.47-beta.3 sharing the Host
 
 ### Original Problem
@@ -1594,7 +1717,7 @@ bash call. The CLI-provider copy in
 - Status: Resolved
 - Introduced: `v0.7.85` (memory review inbox)
 - Created / Resolved: 2026-11-22 / 2026-11-22
-- Fixed: unreleased (after `v0.7.97-beta.13`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.13`)
 - Related: Issues 434, 436 and 437, FEATURE_308
 
 ### Original Problem
@@ -1723,7 +1846,7 @@ code.
 - Status: Resolved
 - Introduced: every version where extension handlers call `scope.invokeTool` or `executeProcess`
 - Created / Resolved: 2026-11-22 / 2026-11-22
-- Fixed: unreleased (after `v0.7.97-beta.13`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.13`)
 - Related: KodaX Space report (0.1.47-beta.3/4 on `v0.7.97-beta.13`), artifacts extension
 
 ### Original Problem
@@ -1795,7 +1918,7 @@ record, and interrupted-Run evidence for that session.
 - Status: Resolved
 - Introduced: every version with `KodaXBaseProvider.isRateLimitError`
 - Created / Resolved: 2026-11-22 / 2026-11-22
-- Fixed: unreleased (after `v0.7.97-beta.13`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.13`)
 - Related: Issue 431 (found in the same comparison)
 - Context: comparison of the LLM access layer with pi-ai 1.6.0
 
@@ -1846,7 +1969,7 @@ mid-stream and routing cases in
 - Status: Resolved
 - Introduced: every version with `strict: 'prefer'` tool constraints
 - Created / Resolved: 2026-11-22 / 2026-11-22
-- Fixed: unreleased (after `v0.7.97-beta.13`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.13`)
 - Related: Issue 432 (found in the same comparison)
 - Context: comparison of the LLM access layer with pi-ai 1.6.0
 
@@ -1887,7 +2010,7 @@ Tests added: the untyped-node and session-memory cases in
 - Status: Resolved
 - Introduced: every version with the daemon preflight
 - Created / Resolved: 2026-11-21 / 2026-11-21
-- Fixed: unreleased (after `v0.7.97-beta.12`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.12`)
 - Related: Issue 429 (the cheaper parts of the same report)
 - Context: Space report on slow preflight, items 1 and 3; plan is stage 1
 
@@ -1959,7 +2082,7 @@ removed.
 - Status: Resolved
 - Introduced: every version with `daemon.management.get`
 - Created / Resolved: 2026-11-21 / 2026-11-21
-- Fixed: unreleased (after `v0.7.97-beta.12`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.12`)
 - Related: Issue 430 (the preflight scan itself)
 - Context: Space report on slow preflight, items 2, 4 and 5
 
@@ -2007,7 +2130,7 @@ read per inline record.
 - Status: Resolved
 - Introduced: the daemon wire since Actor settlement fences existed; visible since `v0.7.97-beta.12` lets a fenced Session heal without a restart
 - Created / Resolved: 2026-11-21 / 2026-11-21
-- Fixed: unreleased (after `v0.7.97-beta.12`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.12`)
 - Related: Issues 412-414; Session-level recovery state is tracked as a feature (FEATURE_LIST)
 - Context: Space report, item II
 
@@ -2047,7 +2170,7 @@ and data for both settlement codes and for `actor_not_found`.
 - Status: Resolved
 - Introduced: `v0.7.97-beta.12` (SA retirement, FEATURE_310/311)
 - Created / Resolved: 2026-11-21 / 2026-11-21
-- Fixed: unreleased (after `v0.7.97-beta.12`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.12`)
 - Context: Space report; beta.12 also had no Breaking section for removed exports
 
 ### Original Problem
@@ -2084,7 +2207,7 @@ check that `warnings` crosses the daemon wire.
 - Status: Resolved
 - Introduced: the managed Worker since it gained a transcript; every root Run since `v0.7.97-beta.12` removed the direct engine
 - Created / Resolved: 2026-11-21 / 2026-11-21
-- Fixed: unreleased (after `v0.7.97-beta.12`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.12`)
 - Context: Space report, embedded mode calls `runManagedTask(options, executionPrompt)` with `context.rawUserInput`
 
 ### Original Problem
@@ -2122,7 +2245,7 @@ request and `result.messages`.
 - Status: Resolved
 - Introduced: every version that reads Sessions through `FileSessionStorage`
 - Created / Resolved: 2026-11-21 / 2026-11-21
-- Fixed: unreleased (after `v0.7.97-beta.12`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.12`)
 - Related: Issue 424
 - Context: Space customer report (macOS) with a 702,603,735-byte `daemon.log`
 
@@ -2177,7 +2300,7 @@ more warning with the new count.
 - Introduced: `v0.7.97-alpha.2` (client exit receipts); recovery reads kept
   the check in `v0.7.97-beta.3`
 - Created / Resolved: 2026-11-21 / 2026-11-21
-- Fixed: unreleased (after `v0.7.97-beta.12`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.12`)
 - Related: Issue 410, Issue 425
 - Context: Space customer report (macOS). Space now logs the blocked receipt
   and starts anyway, but the SDK verdict was still wrong.
@@ -2265,7 +2388,7 @@ It therefore ran a build older than `v0.7.97-beta.5`.
 - Introduced: `v0.7.69` (A2A serving), widened when memory hints, recall and
   background learning review became default-on
 - Created / Resolved: 2026-11-20 / 2026-11-20
-- Fixed: unreleased (after `v0.7.97-beta.11`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.11`)
 
 ### Original Problem
 
@@ -2325,7 +2448,7 @@ Tests: `src/sdk-runtime.a2a-memory.test.ts` (an ordinary Session keeps
 - Introduced: `v0.7.96-alpha.5` (fbbe3ca8c added the protected project
   policy path)
 - Created / Resolved: 2026-11-20 / 2026-11-20
-- Fixed: unreleased (after `v0.7.97-beta.11`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.11`)
 
 ### Original Problem
 
@@ -2396,7 +2519,7 @@ Tests added:
 - Introduced: `v0.7.97-alpha.12` (3a63d8a73 added `redirect: 'error'` to
   every SDK provider fetch); Node 20 and 22 only
 - Created / Resolved: 2026-11-20 / 2026-11-20
-- Fixed: unreleased (after `v0.7.97-beta.11`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.11`)
 
 ### Original Problem
 
@@ -2538,7 +2661,7 @@ sources are reported. Planned as the first part of per-root project trust
 - Status: Resolved
 - Introduced: `v0.7.28` (FEATURE_087/088 constructed tool rehydrate)
 - Created / Resolved: 2026-11-19 / 2026-11-19
-- Fixed: unreleased (after `v0.7.97-beta.11`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.11`)
 
 ### Original Problem
 
@@ -2704,7 +2827,7 @@ None has a field report.
 - Status: Resolved (fixed after `v0.7.97-beta.11`, unreleased)
 - Found: code review during Issue 412, 2026-11-17
 - Introduced: `v0.7.84`–`v0.7.85` (late-settlement reconcile and its Runtime recovery loop)
-- Fixed: unreleased (after `v0.7.97-beta.11`), `actorSettlementConvergence:3`
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.11`), `actorSettlementConvergence:3`
 - Resolution Date: 2026-11-17
 
 Original problem. A review of the Stop and failure paths after Issue 412 found
@@ -2781,7 +2904,7 @@ Issue 414.
   icetomoyo/KodaX#2, 2026-11-15
 - Introduced: `v0.7.84` (same-owner late-settlement reconcile); the strict
   conflict fence was asserted in `v0.7.85`
-- Fixed: unreleased (after `v0.7.97-beta.11`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.11`)
 - Resolution Date: 2026-11-17
 
 A Run had two parallel child Actors, `/root/gen-S1-A` and `/root/gen-S1-B`. The
@@ -5873,42 +5996,46 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 | 458 | High | Resolved | An app that excludes `spawn_agent` is told "Delegation is unavailable" and stops using its own delegation tools | `9055a4c17` (Worker guidance trimmed by capability) | `v0.7.97-rc.10` | 2026-12-02 | 2026-12-02 |
 | 457 | High | Resolved | Host-owned A2A serving holds KodaX at "Initializing Agent connections" until startup times out | FEATURE_298 T21 (A2A serving inside the Host) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
 | 456 | High | Resolved | The Windows sandbox launch probe fails in the Host's cwd, so a ready sandbox reports setup required and every retry asks for UAC | explicit execution doctor (`doctorSandboxExecution`) | `v0.7.97-rc.7` | 2026-11-30 | 2026-11-30 |
-| 454 | Medium | Resolved | Inline base64 images in Script tool calls are stored in the session file several times | Script cell records | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
-| 453 | High | Resolved | One oversized `run.await` result makes the client reconnect forever, and every session stays at "preparing" | Run results copying all Session extension records | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
-| 452 | Medium | Resolved | Image token estimates are a flat 1500, and the auto-compaction notice shows only the size before | flat image estimate | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
-| 451 | High | Resolved | The AMA work-budget dialog counts tool calls, appears near turn 50, and "Stop" does not stop | managed work budget | unreleased (after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
-| 450 | High | Resolved | A session whose history the provider keeps rejecting is never offered recovery | session recovery offer | unreleased (after `v0.7.97-rc.4`) | 2026-11-28 | 2026-11-28 |
-| 449 | High | Resolved | An image over the provider's pixel limit blocks every later request in the session | image `read` / history replay; recovery since Issue 335 | unreleased (after `v0.7.97-rc.4`) | 2026-11-28 | 2026-11-28 |
-| 448 | High | Resolved | Windows sandbox setup fails when UAC is approved late, and its failures have no codes | Windows v2 sandbox setup | unreleased (after `v0.7.97-rc.3`) | 2026-11-27 | 2026-11-27 |
-| 443 | High | Resolved | Windows Defender quarantines the sandbox helper that PowerShell writes into AppData | native artifact store V3 (PowerShell provisioning) | unreleased (after `v0.7.97-rc.2`) | 2026-11-25 | 2026-11-25 |
-| 442 | Medium | Resolved | Gemini and pi-messages replay another model's tool calls as text | `v0.7.97-alpha.12` | unreleased (after `v0.7.97-rc.1`) | 2026-11-23 | 2026-11-23 |
-| 441 | High | Resolved | Replayed reasoning from another model becomes reply text, and models learn to write their thinking into the answer | `v0.7.97-alpha.12` | unreleased (after `v0.7.97-rc.1`) | 2026-11-23 | 2026-11-23 |
+| 454 | Medium | Resolved | Inline base64 images in Script tool calls are stored in the session file several times | Script cell records | `v0.7.97` (landed after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
+| 453 | High | Resolved | One oversized `run.await` result makes the client reconnect forever, and every session stays at "preparing" | Run results copying all Session extension records | `v0.7.97` (landed after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
+| 452 | Medium | Resolved | Image token estimates are a flat 1500, and the auto-compaction notice shows only the size before | flat image estimate | `v0.7.97` (landed after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
+| 451 | High | Resolved | The AMA work-budget dialog counts tool calls, appears near turn 50, and "Stop" does not stop | managed work budget | `v0.7.97` (landed after `v0.7.97-rc.5`) | 2026-11-28 | 2026-11-28 |
+| 450 | High | Resolved | A session whose history the provider keeps rejecting is never offered recovery | session recovery offer | `v0.7.97` (landed after `v0.7.97-rc.4`) | 2026-11-28 | 2026-11-28 |
+| 449 | High | Resolved | An image over the provider's pixel limit blocks every later request in the session | image `read` / history replay; recovery since Issue 335 | `v0.7.97` (landed after `v0.7.97-rc.4`) | 2026-11-28 | 2026-11-28 |
+| 448 | High | Resolved | Windows sandbox setup fails when UAC is approved late, and its failures have no codes | Windows v2 sandbox setup | `v0.7.97` (landed after `v0.7.97-rc.3`) | 2026-11-27 | 2026-11-27 |
+| 447 | Medium | Resolved | One badly formed Memory key throws away the whole episode review | `v0.7.85` | `v0.7.97` | 2026-11-26 | 2026-12-07 |
+| 446 | High | Resolved | Automatic Memory writes are rejected when the reviewer cites evidence as a target | `v0.7.85` | `v0.7.97` | 2026-11-26 | 2026-12-07 |
+| 445 | Medium | Resolved | A Run with no reasoning setting fails on a model that always thinks | `v0.7.57` | `v0.7.97` | 2026-11-26 | 2026-12-07 |
+| 444 | High | Resolved | A multi-line edit on a CRLF file joins the next line onto the replacement | `v0.7.15` | `v0.7.97` | 2026-11-26 | 2026-12-07 |
+| 443 | High | Resolved | Windows Defender quarantines the sandbox helper that PowerShell writes into AppData | native artifact store V3 (PowerShell provisioning) | `v0.7.97` (landed after `v0.7.97-rc.2`) | 2026-11-25 | 2026-11-25 |
+| 442 | Medium | Resolved | Gemini and pi-messages replay another model's tool calls as text | `v0.7.97-alpha.12` | `v0.7.97` (landed after `v0.7.97-rc.1`) | 2026-11-23 | 2026-11-23 |
+| 441 | High | Resolved | Replayed reasoning from another model becomes reply text, and models learn to write their thinking into the answer | `v0.7.97-alpha.12` | `v0.7.97` (landed after `v0.7.97-rc.1`) | 2026-11-23 | 2026-11-23 |
 | 437 | Low | Open | Per-session lock and review directories are never reclaimed | `v0.7.85` | - | 2026-11-22 | - |
 | 436 | Medium | Resolved | Test runs left about 3600 review entries in the real config home | before `v0.7.97` | `fee13b700` (test setup) | 2026-11-22 | 2026-11-22 |
-| 435 | Medium | Resolved | The memory review inbox scan locks every session ever run, and nothing reclaims its directories | `v0.7.85` | unreleased (after `v0.7.97-beta.13`) | 2026-11-22 | 2026-11-22 |
-| 434 | High | Resolved | Windows process snapshots block the Host event loop for about a second per bash call | `v0.7.69` | unreleased (after `v0.7.97-beta.13`) | 2026-11-22 | 2026-11-22 |
-| 433 | High | Resolved | An extension's internal tool calls stay running in the Session view | every version with extension `invokeTool` / `executeProcess` | unreleased (after `v0.7.97-beta.13`) | 2026-11-22 | 2026-11-22 |
-| 432 | Medium | Resolved | LLM retry classification misses transient errors and misreads permanent ones | every version with `KodaXBaseProvider.isRateLimitError` | unreleased (after `v0.7.97-beta.13`) | 2026-11-22 | 2026-11-22 |
-| 431 | Medium | Resolved | Preferred strict tools send untyped schema nodes and repeat the same rejection | every version with `strict: 'prefer'` tool constraints | unreleased (after `v0.7.97-beta.13`) | 2026-11-22 | 2026-11-22 |
-| 430 | High | Resolved | The daemon preflight reads every Session and fails on one busy write | every version with the daemon preflight | unreleased (after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
-| 429 | Medium | Resolved | A status check pays for the full daemon preflight and oversized reads | every version with `daemon.management.get` | unreleased (after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
-| 428 | High | Resolved | The daemon reports a recovering Session as an internal error | daemon wire since Actor settlement fences | unreleased (after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
-| 427 | Medium | Resolved | Retired Run inputs are ignored without telling the caller | `v0.7.97-beta.12` | unreleased (after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
-| 426 | High | Resolved | The managed Worker saves the prepared prompt instead of the user's words | `v0.7.97-beta.12` | unreleased (after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
-| 425 | Medium | Resolved | The same malformed-record warning fills daemon.log | every version | unreleased (after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
-| 424 | High | Resolved | A failed client cleanup blocks every later start after the Host has exited | `v0.7.97-alpha.2` | unreleased (after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
-| 423 | High | Resolved | A2A callers read and write the Host owner's memory | `v0.7.69` | unreleased (after `v0.7.97-beta.11`) | 2026-11-20 | 2026-11-20 |
-| 422 | Medium | Resolved | A directory alias lets text tools rewrite the trusted project Exec Policy | `v0.7.96-alpha.5` | unreleased (after `v0.7.97-beta.11`) | 2026-11-20 | 2026-11-20 |
-| 421 | High | Resolved | A Stop can wait five minutes and end as a network failure | v0.7.97-alpha.12 | unreleased (after `v0.7.97-beta.11`) | 2026-11-20 | 2026-11-20 |
+| 435 | Medium | Resolved | The memory review inbox scan locks every session ever run, and nothing reclaims its directories | `v0.7.85` | `v0.7.97` (landed after `v0.7.97-beta.13`) | 2026-11-22 | 2026-11-22 |
+| 434 | High | Resolved | Windows process snapshots block the Host event loop for about a second per bash call | `v0.7.69` | `v0.7.97` (landed after `v0.7.97-beta.13`) | 2026-11-22 | 2026-11-22 |
+| 433 | High | Resolved | An extension's internal tool calls stay running in the Session view | every version with extension `invokeTool` / `executeProcess` | `v0.7.97` (landed after `v0.7.97-beta.13`) | 2026-11-22 | 2026-11-22 |
+| 432 | Medium | Resolved | LLM retry classification misses transient errors and misreads permanent ones | every version with `KodaXBaseProvider.isRateLimitError` | `v0.7.97` (landed after `v0.7.97-beta.13`) | 2026-11-22 | 2026-11-22 |
+| 431 | Medium | Resolved | Preferred strict tools send untyped schema nodes and repeat the same rejection | every version with `strict: 'prefer'` tool constraints | `v0.7.97` (landed after `v0.7.97-beta.13`) | 2026-11-22 | 2026-11-22 |
+| 430 | High | Resolved | The daemon preflight reads every Session and fails on one busy write | every version with the daemon preflight | `v0.7.97` (landed after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
+| 429 | Medium | Resolved | A status check pays for the full daemon preflight and oversized reads | every version with `daemon.management.get` | `v0.7.97` (landed after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
+| 428 | High | Resolved | The daemon reports a recovering Session as an internal error | daemon wire since Actor settlement fences | `v0.7.97` (landed after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
+| 427 | Medium | Resolved | Retired Run inputs are ignored without telling the caller | `v0.7.97-beta.12` | `v0.7.97` (landed after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
+| 426 | High | Resolved | The managed Worker saves the prepared prompt instead of the user's words | `v0.7.97-beta.12` | `v0.7.97` (landed after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
+| 425 | Medium | Resolved | The same malformed-record warning fills daemon.log | every version | `v0.7.97` (landed after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
+| 424 | High | Resolved | A failed client cleanup blocks every later start after the Host has exited | `v0.7.97-alpha.2` | `v0.7.97` (landed after `v0.7.97-beta.12`) | 2026-11-21 | 2026-11-21 |
+| 423 | High | Resolved | A2A callers read and write the Host owner's memory | `v0.7.69` | `v0.7.97` (landed after `v0.7.97-beta.11`) | 2026-11-20 | 2026-11-20 |
+| 422 | Medium | Resolved | A directory alias lets text tools rewrite the trusted project Exec Policy | `v0.7.96-alpha.5` | `v0.7.97` (landed after `v0.7.97-beta.11`) | 2026-11-20 | 2026-11-20 |
+| 421 | High | Resolved | A Stop can wait five minutes and end as a network failure | v0.7.97-alpha.12 | `v0.7.97` (landed after `v0.7.97-beta.11`) | 2026-11-20 | 2026-11-20 |
 | 420 | High | ready | A repository can pre-approve shell commands through its project config | `v0.4.6` | - | 2026-11-19 | - |
-| 419 | High | Resolved | Opening a repository runs its constructed tool code without approval | `v0.7.28` | unreleased (after `v0.7.97-beta.11`) | 2026-11-19 | 2026-11-19 |
-| 418 | High | Resolved | A2A Tasks in one context lose the earlier conversation | `v0.7.85` (FEATURE_291) | unreleased (after `v0.7.97-beta.11`) | 2026-11-18 | 2026-11-18 |
-| 417 | High | Resolved | Host `create` and `fork` accept session ids that leave the sessions directory | observed on `v0.7.97-beta.11`; first affected version unknown | unreleased (after `v0.7.97-beta.11`) | 2026-11-17 | 2026-11-17 |
-| 416 | High | Resolved | Provider requests carry no session id for gateways | every released version | unreleased (after `v0.7.97-beta.11`) | 2026-11-17 | 2026-11-17 |
-| 415 | High | Resolved | Ordinary requests start with a Skill search, and weak models load unrelated Skills | `v0.7.97-beta.5` (compact Worker projection) | unreleased (after `v0.7.97-beta.11`) | 2026-11-17 | 2026-11-18 |
+| 419 | High | Resolved | Opening a repository runs its constructed tool code without approval | `v0.7.28` | `v0.7.97` (landed after `v0.7.97-beta.11`) | 2026-11-19 | 2026-11-19 |
+| 418 | High | Resolved | A2A Tasks in one context lose the earlier conversation | `v0.7.85` (FEATURE_291) | `v0.7.97` (landed after `v0.7.97-beta.11`) | 2026-11-18 | 2026-11-18 |
+| 417 | High | Resolved | Host `create` and `fork` accept session ids that leave the sessions directory | observed on `v0.7.97-beta.11`; first affected version unknown | `v0.7.97` (landed after `v0.7.97-beta.11`) | 2026-11-17 | 2026-11-17 |
+| 416 | High | Resolved | Provider requests carry no session id for gateways | every released version | `v0.7.97` (landed after `v0.7.97-beta.11`) | 2026-11-17 | 2026-11-17 |
+| 415 | High | Resolved | Ordinary requests start with a Skill search, and weak models load unrelated Skills | `v0.7.97-beta.5` (compact Worker projection) | `v0.7.97` (landed after `v0.7.97-beta.11`) | 2026-11-17 | 2026-11-18 |
 | 414 | Low | Open | Remaining Stop-chain limits after the v3 settlement fence | `v0.7.84` | - | 2026-11-17 | - |
-| 413 | Medium | Resolved | Stop-chain paths that still wait for a restart or retry without end | `v0.7.84`-`v0.7.85` | unreleased (after `v0.7.97-beta.11`) | 2026-11-17 | 2026-11-17 |
-| 412 | High | Resolved | Stop never finishes after a sibling interruption save commits late | `v0.7.84` | unreleased (after `v0.7.97-beta.11`) | 2026-11-17 | 2026-11-17 |
+| 413 | Medium | Resolved | Stop-chain paths that still wait for a restart or retry without end | `v0.7.84`-`v0.7.85` | `v0.7.97` (landed after `v0.7.97-beta.11`) | 2026-11-17 | 2026-11-17 |
+| 412 | High | Resolved | Stop never finishes after a sibling interruption save commits late | `v0.7.84` | `v0.7.97` (landed after `v0.7.97-beta.11`) | 2026-11-17 | 2026-11-17 |
 | 410 | Medium | Resolved | A client exit stop with a connected peer drains the Host and answers late | `v0.7.97-alpha.2` (client exit receipts) | `v0.7.97-beta.9` | 2026-11-13 | 2026-11-13 |
 | 409 | High | Resolved | Windows daemon Job proof and failed-start cleanup prevent recovery | observed in v0.7.97-beta.4 (customer report); PowerShell Job probe since v0.7.97-alpha.7 | `v0.7.97-beta.8` | 2026-11-12 | 2026-11-12 |
 | 408 | Medium | Resolved | Space SDK leaks user image labels, rejects non-PNG attachments and loses extension approval attribution | observed in v0.7.97-beta.6; visual input/tools since beta.5 | `v0.7.97-beta.7` | 2026-11-12 | 2026-11-12 |
@@ -6212,7 +6339,7 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 - Status: Resolved
 - Introduced: `v0.7.85` (FEATURE_291)
 - Created: 2026-11-18
-- Fixed: unreleased (after `v0.7.97-beta.11`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.11`)
 - Resolution Date: 2026-11-18
 - Related: Issue 416, ADR-061, ADR-077
 
@@ -6246,7 +6373,7 @@ Task sent while another runs waits and then sees the first answer. The
 - Status: Resolved
 - Introduced: observed on `v0.7.97-beta.11`; first affected version unknown
 - Created: 2026-11-17
-- Fixed: unreleased (after `v0.7.97-beta.11`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.11`)
 - Resolution Date: 2026-11-17
 - Related: Issue 416, ADR-077
 
@@ -6278,7 +6405,7 @@ opaque id is accepted.
 - Status: Resolved
 - Introduced: every released version
 - Created: 2026-11-17
-- Fixed: unreleased (after `v0.7.97-beta.11`)
+- Fixed: `v0.7.97` (landed after `v0.7.97-beta.11`)
 - Resolution Date: 2026-11-17
 - Related: Issue 215, Issue 248, Issue 417, ADR-077
 - Context: customer report against KodaX CLI and Space with a custom provider
@@ -21667,12 +21794,42 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 333 (47 Open including 1 needs-info, 1 ready, 284 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 337 (47 Open including 1 needs-info, 1 ready, 288 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-07: v0.7.97 stable: Issues 444-447 and the fixes backported from `KodaX-next-dev`
+
+- Sandboxed commands can no longer read MCP OAuth tokens and client secrets:
+  POSIX sandboxes mask `mcp-tokens/` and `mcp-clients/`, and on Windows those
+  directories get an owner-only DACL when written and before the first
+  sandboxed command. On Windows the provider `auth.json` relies on its own
+  owner-only DACL instead of a deny-write root, whose sandbox grant also
+  allowed reads.
+- Skill loading and the `skill` tool reject symlinks that escape the Skill
+  root directory.
+- ADR-091 KodaX state-directory matching checks only top-level directories
+  under `KODAX_HOME`, so a nested user folder such as
+  `wikis/demo/wiki/runtime` stays writable.
+- A normalized `edit` / `multi_edit` match keeps the line break after the
+  replaced block (Issue 444); a Run with no reasoning setting no longer fails
+  on an always-thinking model (Issue 445); the episode reviewer drops
+  out-of-set targets with a warning and maps a badly formed Memory key to a
+  supported one (Issues 446, 447).
+- `ask_user_question` accepts partial multi-question answers; `kodax
+  execpolicy check` takes `--permission-mode`; saved Runtime configuration
+  reads and writes the `extensions` the Host loads from
+  `integrations/extensions.json`; a child turn honors the Run's `maxIter`;
+  model-level vision checks pass the active model to custom and
+  Anthropic-compatible providers, `read` refuses a local image on a model
+  without image input, and history search and reads stay on the active branch
+  across compactions; `script_exec` preserves `ToolExecution` identity across
+  `beforeToolInvoke`.
+- The fixes above and every earlier fix of the line that this ledger still
+  marked unreleased ship in the stable `v0.7.97` release.
 
 ### 2026-12-06: Issues 476, 477, 478 and 479
 
@@ -21717,17 +21874,17 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ### 2026-11-28: Issue 454
 
 - Script call records keep a size and hash in place of an inline base64
-  data URL. The tool still receives the whole image. Unreleased.
+  data URL. The tool still receives the whole image. Ships in `v0.7.97`.
 
 ### 2026-11-28: Issues 452, 453 and 454
 
 - Image token estimates follow the sent size and the model's pixel cap
   (6.1 MP for GLM, 1.15 MP otherwise), and the auto-compaction notice shows
-  the size after compaction. Unreleased.
+  the size after compaction. Ships in `v0.7.97`.
 - A Run result no longer copies every extension record of the Session,
   an oversized daemon response fails only its request with
   `response_too_large`, and oversized notifications degrade per
-  subscription. Unreleased.
+  subscription. Ships in `v0.7.97`.
 - Recorded Issue 454: inline base64 images in Script tool calls are
   stored in the session file several times.
 
@@ -21736,7 +21893,7 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 - The AMA work budget counts model turns of the Run and its sub-agents:
   500 by default, asked at 450, +500 per approval. The dialog uses one unit
   and no English summary, Stop ends the Run, and a headless Run extends
-  silently. Unreleased.
+  silently. Ships in `v0.7.97`.
 
 ### 2026-11-28: Issues 449 and 450
 
@@ -21745,34 +21902,34 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
   omitted, whatever the error text says. The recovery placeholder carries
   the provider's reason, the Anthropic client stops refusing large
   non-streaming requests, and a 4xx is no longer reported as a timeout.
-  Unreleased.
+  Ships in `v0.7.97`.
 - When the same content rejection ends two Runs of a session in a row, the
   failure is marked `historyRejected`. The REPL suggests `/recover`, and
-  Host clients can offer `sessions.recoverSession`. Unreleased.
+  Host clients can offer `sessions.recoverSession`. Ships in `v0.7.97`.
 
 ### 2026-11-27: Issue 448
 
 - Windows sandbox setup asks for UAC once and waits up to 10 minutes for it,
   separately from the setup steps. Failures carry stable codes, a second
   caller waits for the running setup, and an interrupted setup has its own
-  diagnostic. Unreleased.
+  diagnostic. Ships in `v0.7.97`.
 
 ### 2026-11-23: Issue 442
 
 - Gemini and pi-messages replay another model's tool calls as structured
   calls instead of text. Gemini drops unsigned empty parts, and the
   Anthropic-compatible serializer drops empty text blocks, which fixes two
-  400s found by the live matrix. pi is not tested live. Unreleased.
+  400s found by the live matrix. pi is not tested live. Ships in `v0.7.97`.
 
 ### 2026-11-22: Issues 434, 435, 436 and 437
 
 - Windows process snapshots, start identities and exact termination run
   through the native helper instead of PowerShell, and the managed-child
   owner identity is read once. With concurrent bash load a submitted message
-  shows in 1.5–2.1 s instead of 5.3–7.3 s. Unreleased.
+  shows in 1.5–2.1 s instead of 5.3–7.3 s. Ships in `v0.7.97`.
 - The memory review scan takes a session's locks only when that session has
   a stale claim. One scan of a large inbox dropped from about 18 s to about
-  2 s. Unreleased.
+  2 s. Ships in `v0.7.97`.
 - Issue 436 is traced to tests that ran before the per-worker test home
   (`fee13b700`); leaked local data is cleaned with the owner's confirmation.
 - Issue 437 records that per-session directories are never reclaimed.
@@ -21783,7 +21940,7 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
   tool items. Their progress shows on the model-issued call, including calls
   made through `tool_call`. A finished Run leaves no running or
   awaiting-approval items, and old sessions drop the orphan records.
-  Unreleased.
+  Ships in `v0.7.97`.
 
 ### 2026-11-22: Issues 431 and 432
 
@@ -21791,44 +21948,44 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
   type, and a session stops resending constraints its provider already
   rejected. Rate-limit detection no longer matches bare words like "limit".
   Gateway, Cloudflare 520/524/525 and mid-reply cut errors are retried, and
-  `finish_reason: "error"` is treated as an incomplete stream. Unreleased.
+  `finish_reason: "error"` is treated as an incomplete stream. Ships in `v0.7.97`.
 
 ### 2026-11-21: Issue 430
 
 - The daemon preflight reuses unchanged Session metadata and the Session list,
   so a check with no Run takes about 40ms instead of seconds on a large Host.
   A Session busy with another write is retried instead of failing the
-  preflight. Unreleased.
+  preflight. Ships in `v0.7.97`.
 
 ### 2026-11-21: Issues 424 and 425
 
 - A client exit whose cleanup failed no longer blocks every later start once
   the Host exit is verified. A cleanup exception is recorded as `unknown`, and
   the requested Host stop still runs. A Session's malformed-record warning is
-  logged once per process instead of on every read. Unreleased.
+  logged once per process instead of on every read. Ships in `v0.7.97`.
 
 ### 2026-11-20: Issue 423
 
-- A2A Runs no longer read or write the Host owner's memory. Unreleased.
+- A2A Runs no longer read or write the Host owner's memory. Ships in `v0.7.97`.
 
 ### 2026-11-20: Issue 422
 
 - Text tools can no longer rewrite a trusted project's Exec Policy when the
   workspace is reached through a directory alias, and a trusted root now
-  matches its project through an alias. Unreleased.
+  matches its project through an alias. Ships in `v0.7.97`.
 
 ### 2026-11-20: Issue 421
 
 - On Node 20 and 22 a Stop reaches the provider HTTP stream again: undici
   dropped the abort after a GC when a fetch used `redirect: 'error'`, so the
   Run waited for the body timeout and reported a network failure. Managed
-  Runs also stop promptly when a provider ignores its signal. Unreleased.
+  Runs also stop promptly when a provider ignores its signal. Ships in `v0.7.97`.
 
 ### 2026-11-19: Issue 419
 
 - Constructed tools and agents load at startup only with a machine-local
   approval record; a repository can no longer ship an "active" tool that runs
-  on open. Earlier activations need one re-activation; unreleased.
+  on open. Earlier activations need one re-activation; ships in `v0.7.97`.
 
 ### 2026-11-18: Issue 418
 
@@ -21845,10 +22002,10 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 - A Stop whose sibling interruption save commits after its deadline now
   settles instead of failing every retry; Runtime terminal-save failures no
-  longer crash the daemon; unreleased.
+  longer crash the daemon; ships in `v0.7.97`.
 - Issue 413 resolved: an unconfirmed Actor tree now ends the Run `failed`
   with `effectOutcome: unknown` and fences the Session until repair or
-  restart; `actorSettlementConvergence` is `3`; unreleased.
+  restart; `actorSettlementConvergence` is `3`; ships in `v0.7.97`.
 - Remaining limits recorded as Issue 414.
 
 ### 2026-11-13: Issue 410

@@ -6,6 +6,28 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.97] - 2026-12-07
+
+Stable release of the v0.7.97 line, finalizing the alpha, beta and rc
+candidates through rc.11 and the credential, Skill and state-directory fixes
+backported from `KodaX-next-dev` after rc.11. The line delivers the product
+Host and client contract simplification (FEATURE_298), the unified Host SDK
+of the alpha.12 cutover, the managed Artifact SDK and PPT review loop with
+the unified `/artifacts*` entry points inside the main package (FEATURE_301),
+independent LLM provider parity (FEATURE_302), proxy and private CA support
+(FEATURE_303), the ask result for extension tool policy (FEATURE_304), one
+Host per `KODAX_HOME` (FEATURE_305), the data root resolver and copy
+(FEATURE_306), the unified prompt chain with SA mode removed (FEATURE_310,
+FEATURE_311), RepoIntel phase 0 (FEATURE_317) and temporal artifact evidence
+(FEATURE_320). It also carries the KodaX state write tiers and the narrowed
+Full Access ask (ADR-091, ADR-092), A2A serving that never holds Host startup
+(Issue 457, ADR-093), the work budget and image token estimates (ADR-088,
+ADR-089, ADR-090) and Windows native helpers that run in place (ADR-104).
+The stable release adds no SDK capability beyond rc.11. On the command line,
+`kodax execpolicy check` takes `--permission-mode` instead of `--mode`. Open
+items remain tracked in `docs/KNOWN_ISSUES.md`. npm publication remains a
+manual maintainer action.
+
 ### Security
 
 - On Windows, a sandboxed command can no longer read `auth.json` when the
@@ -47,6 +69,32 @@ All notable changes to this project will be documented in this file.
   search and reads to active-branch ancestors across compactions.
 - `script_exec` preserves `ToolExecution` identity across `beforeToolInvoke`
   hooks instead of minting duplicate execution records.
+- Hardened Windows shell execution: `powershell` / `pwsh` now invoke commands
+  via UTF-16LE Base64 `-EncodedCommand` with UTF-8 output encoding, silenced
+  PS 5.1 CLIXML progress noise, PS 5.1 `NativeCommandError` / `$LASTEXITCODE`
+  exit handling, and a pre-flight 32K command-line length check; `cmd.exe`
+  fails closed before spawn on raw newlines, heredocs, or multi-line inline
+  interpreter commands; shell default hints follow `shellExecution.shell.kind`.
+- Added deterministic L1 loop circuit-breaking and `beforeTool -> endRun`
+  termination across native and `script_exec` calls: error tool results revoke
+  progress boundaries, read-only shell probe detection covers common Windows
+  and Unix inspection commands while stripping volatile metadata keys,
+  repeated exact calls / period 2–4 alternating cycles / consecutive errors
+  enforce hard blocks or run termination without waiting on L2 sidecar
+  timeouts, and repeated interventions without progress trip
+  `stall_circuit_breaker`.
+- Bounded compaction tail preservation (`min(clamp(floor(contextWindow * 0.025), 12_000, 25_000), floor(triggerTokens * 0.2))`),
+  aligned `POST_COMPACT_TOKEN_BUDGET` to `25_000`, added anti-passive recovery
+  guidance after compaction, and fast-tripped the compaction circuit breaker on
+  permanent HTTP 401/402/403 and quota errors.
+- Added `options.context.allowBackgroundShell?: boolean` (inherited by child
+  agents) so hosts setting `false` reject `run_in_background` and fold `bash`
+  into `script_exec`, and routed `canReadPagedContent` through
+  `canReadWithModelTools` with Script-aware spill recovery hints
+  (`pagedContentUsesScriptRead`).
+- Added `RunawayStreamWatch` to abort degenerate repetitive single-channel
+  streams (>=16 KiB) with `RunawayStreamError` without triggering
+  stalled-stream retries or non-streaming fallback.
 
 ## [0.7.97-rc.11] - 2026-12-07
 
