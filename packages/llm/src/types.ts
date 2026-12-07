@@ -799,7 +799,33 @@ export interface KodaXListModelsResult {
   readonly durationMs: number;
 }
 
+export type KodaXBuiltinProviderName =
+  | 'anthropic'
+  | 'openai'
+  | 'deepseek'
+  | 'kimi'
+  | 'kimi-code'
+  | 'qwen'
+  | 'qwen-token-plan'
+  | 'zhipu'
+  | 'zhipu-coding'
+  | 'zai-coding'
+  | 'minimax-coding'
+  | 'mimo-coding'
+  | 'mimo'
+  | 'ark-coding'
+  | 'gemini-cli'
+  | 'codex-cli';
+
 export interface KodaXCustomProviderConfig {
+  /**
+   * Optional built-in provider identity for multi-API-key custom aliases pointing
+   * at an official built-in endpoint. Built-in defaults, cost rates, idle cache
+   * warming, and native wire hooks are inherited ONLY when protocol and
+   * normalized `baseUrl` match the official built-in endpoint; mismatches
+   * silently degrade to a plain custom provider.
+   */
+  baseProvider?: KodaXBuiltinProviderName;
   cacheCapabilities?: KodaXCacheCapabilities;
   toolCapabilities?: KodaXToolCapabilities;
   name: string;
@@ -906,6 +932,8 @@ export interface KodaXCustomProviderConfig {
 }
 
 export interface KodaXProviderConfig {
+  /** Verified built-in identity inherited by a custom provider alias (official endpoint match only). */
+  baseProvider?: KodaXBuiltinProviderName;
   cacheCapabilities?: KodaXCacheCapabilities;
   toolCapabilities?: KodaXToolCapabilities;
   apiKeyEnv: string;
@@ -1003,6 +1031,15 @@ export interface KodaXProviderStreamOptions {
   /** Trusted Host supplies its current verified registration/account partition. */
   cachedContent?: { reference: KodaXGoogleCacheReference; accountScope: string };
   cacheRetention?: 'none' | 'short' | 'long';
+  /**
+   * Message-level prompt-cache breakpoint policy for adapters that emit explicit
+   * message checkpoints (Anthropic):
+   * - `'last'` (default): mark the last user message.
+   * - `'none'`: omit the message-level breakpoint while preserving system/tool caching.
+   * - non-negative integer `N`: restrict the breakpoint to the first `N` input messages
+   *   so newly appended tail turns are not written into a disposable cache entry.
+   */
+  messageCacheBreakpoint?: 'last' | 'none' | number;
   /** Trusted Host/SDK extensions. They are not accepted from model tool input. */
   temperature?: number;
   samplingParams?: Readonly<Record<string, unknown>>;

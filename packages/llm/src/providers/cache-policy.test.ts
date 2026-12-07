@@ -92,7 +92,7 @@ it.each(['anthropic-messages', 'openai-completions'] as const)('uses Fireworks %
   await provider.complete([{ role: 'user', content: 'task' }], [tool], 'system', undefined, { promptCacheKey: 'session-fixture' });
   const body = JSON.parse(String(wire.mock.calls[0]?.[1]?.body));
   expect(new Headers(wire.mock.calls[0]?.[1]?.headers).get('x-session-affinity')).toBe('session-fixture');
-  expect(body).not.toHaveProperty('prompt_cache_key'); expect(body.metadata?.user_id).toBeUndefined();
+  expect(body).not.toHaveProperty('prompt_cache_key'); expect(body.metadata).toBeUndefined();
   expect(body.tools[0]).not.toHaveProperty('cache_control');
   await provider.complete([], [], '', undefined, { promptCacheKey: 'session-fixture', cacheRetention: 'none' });
   expect(new Headers(wire.mock.calls[1]?.[1]?.headers).has('x-session-affinity')).toBe(false);

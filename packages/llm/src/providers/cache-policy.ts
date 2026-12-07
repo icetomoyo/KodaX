@@ -59,7 +59,11 @@ export function applyCachePolicy<T extends object>(payload: T, capabilities: Kod
   const output = visit(payload, '', 0) as Record<string, unknown>;
   if (off || capabilities?.affinityHeader) {
     for (const key of ['prompt_cache_key', 'prompt_cache_retention', 'prompt_cache_options']) delete output[key];
-    if (output.metadata && typeof output.metadata === 'object') delete (output.metadata as Record<string, unknown>).user_id;
+    if (output.metadata && typeof output.metadata === 'object') {
+      const metadata = output.metadata as Record<string, unknown>;
+      delete metadata.user_id;
+      if (Object.keys(metadata).length === 0) delete output.metadata;
+    }
   }
   if (capabilities?.dialect === 'openai-options') output.prompt_cache_options = off ? { mode: 'explicit' } : { mode: checkpoints ? 'explicit' : 'implicit', ...(ttl ? { ttl } : {}) };
   if (!off && retention && capabilities?.dialect === 'openai-retention') output.prompt_cache_retention = ttl ?? 'in_memory';

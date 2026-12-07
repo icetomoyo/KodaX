@@ -2182,6 +2182,10 @@ export interface KodaXContextOptions {
    * child agents). Omitted/`true` preserves the default behavior.
    */
   allowBackgroundShell?: boolean;
+  /** True when the Session is temporary (one-off/stateless); omits random per-session scratch headers from messages[0]. */
+  temporary?: boolean;
+  /** Optional stable logical key hashed by the Host to derive provider promptCacheKey / metadata.user_id across temporary sessions. */
+  cacheAffinityKey?: string;
 }
 
 /**
@@ -3135,6 +3139,10 @@ export interface KodaXToolExecutionContext {
 
   /** When explicitly `false`, disables background shell commands and folds `bash` into `script_exec`. */
   allowBackgroundShell?: boolean;
+  /** True when the Session is temporary (one-off/stateless); omits random per-session scratch headers from messages[0]. */
+  temporary?: boolean;
+  /** Optional stable logical key hashed by the Host to derive provider promptCacheKey / metadata.user_id across temporary sessions. */
+  cacheAffinityKey?: string;
 
   /**
    * When true, `read` is exposed only as a Script leaf (`tools["read"]` inside `script_exec`),

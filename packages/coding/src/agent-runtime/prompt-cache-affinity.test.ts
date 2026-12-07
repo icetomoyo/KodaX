@@ -51,4 +51,29 @@ describe('provider prompt-cache affinity identity', () => {
     expect(derivePromptCacheAffinityKey({})).toBeUndefined();
     expect(derivePromptCacheAffinityKey({ logicalSessionId: '' })).toBeUndefined();
   });
+
+  it('derives stable domain-separated affinity from explicit cacheAffinityKey across temporary sessions', () => {
+    const turn1 = derivePromptCacheAffinityKey({
+      logicalSessionId: 'temp-session-1',
+      cacheAffinityKey: 'group-chat-42',
+    });
+    const turn2 = derivePromptCacheAffinityKey({
+      logicalSessionId: 'temp-session-2',
+      cacheAffinityKey: 'group-chat-42',
+    });
+    const sessionWithSameLiteral = derivePromptCacheAffinityKey({
+      logicalSessionId: 'group-chat-42',
+    });
+    const child = derivePromptCacheAffinityKey({
+      logicalSessionId: 'temp-session-1',
+      cacheAffinityKey: 'group-chat-42',
+      agentId: '/root/worker-1',
+    });
+
+    expect(turn1).toBe(turn2);
+    expect(turn1).toMatch(/^[a-f0-9]{64}$/);
+    expect(turn1).not.toContain('group-chat-42');
+    expect(turn1).not.toBe(sessionWithSameLiteral);
+    expect(turn1).not.toBe(child);
+  });
 });

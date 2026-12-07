@@ -4285,8 +4285,10 @@ export class FileSessionStorage implements KodaXSessionStorage {
             ...(existing?.data.runtimeInfo?.sessionPromotion?.sessionId !== id ? {} : {
               sessionPromotion: existing.data.runtimeInfo.sessionPromotion,
             }),
-            // Execution snapshots cannot change the Host-owned Session lifetime.
+            // Execution snapshots cannot change the Host-owned Session lifetime or cache affinity.
             ...(existing?.data.runtimeInfo?.temporary === true ? { temporary: true } : {}),
+            ...(existing?.data.runtimeInfo?.cacheAffinityKey !== undefined
+              ? { cacheAffinityKey: existing.data.runtimeInfo.cacheAffinityKey } : {}),
             // First admission is permanent, including stale execution snapshots.
             ...(existing?.data.runtimeInfo?.workModeLocked === true ? { workModeLocked: true } : {}),
             ...(!acceptSandboxWorktreeRoots

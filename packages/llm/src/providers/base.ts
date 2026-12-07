@@ -269,6 +269,9 @@ export type KodaXOnRetryAfterCallback = (event: KodaXRetryAfterEvent) => void;
 export abstract class KodaXBaseProvider {
   private readonly scopedReasoningRejections = new Map<string, Set<string>>();
   usesScopedReasoningLearning(): boolean { return false; }
+  /** Verified built-in provider identity when this instance is a custom alias pointing at an official endpoint. */
+  getBaseProvider(): import('../types.js').KodaXBuiltinProviderName | undefined { return this.config.baseProvider; }
+  protected getEffectiveProviderIdentity(): string { return this.config.baseProvider ?? this.name; }
   protected getReasoningApi(): string { return 'provider-operation'; }
   protected getCredentialCloudConnection(): import('../types.js').KodaXCloudConnection | undefined { return undefined; }
   getCredentialConnectionFingerprint(): string {

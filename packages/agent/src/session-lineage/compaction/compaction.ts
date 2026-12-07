@@ -372,6 +372,21 @@ export async function compact(
   // queries remain as raw messages. Recording the tail here as well duplicates
   // it and directly consumes the savings the compaction just created.
   const queryLedger = mergeUserQueryLedger(previousQueryLedger, toProcess);
+  const resolvedCacheMessages = cacheContext?.cacheMessages
+    ? [...cacheContext.cacheMessages]
+    : messages;
+  let protectedTailMessageCount = toProtect.length;
+  if (cacheContext?.cacheMessages && toProtect.length > 0) {
+    let remaining = toProtect.length;
+    let tailCount = 0;
+    for (let i = resolvedCacheMessages.length - 1; i >= 0 && remaining > 0; i -= 1) {
+      tailCount += 1;
+      if (resolvedCacheMessages[i]?._source !== 'managed-run-context') {
+        remaining -= 1;
+      }
+    }
+    if (remaining === 0) protectedTailMessageCount = tailCount;
+  }
   const cacheInstructionTokens = countTokens(buildCompactionCacheInstruction(
     buildCompactionPromptSnapshot({
       messages: [],
@@ -382,11 +397,11 @@ export async function compact(
       summaryPrompt,
       updateSummaryPrompt,
     }),
-    toProtect.length,
+    protectedTailMessageCount,
   ));
   const effectiveCacheContext = cacheContext
     && tokensBefore + cacheInstructionTokens <= maxPhysicalInputTokens
-    ? { ...cacheContext, protectedTailMessageCount: toProtect.length }
+    ? { ...cacheContext, protectedTailMessageCount }
     : undefined;
   const summaryRequests: CompactionRequestMetrics[] = [];
   const externalObserver = cacheContext?.observer ?? observer;
@@ -399,10 +414,13 @@ export async function compact(
   };
   const generated = await summarizeCompletePrefix({
     messages: toProcess,
-    cacheMessages: effectiveCacheContext ? messages : undefined,
+    cacheMessages: effectiveCacheContext ? resolvedCacheMessages : undefined,
     cacheContext: effectiveCacheContext ? { ...effectiveCacheContext, observer: requestObserver } : undefined,
     observer: requestObserver,
-    routing: { ...routing, reasoning: config.reasoning },
+    routing: {
+      ...routing,
+      ...(config.reasoning !== undefined ? { reasoning: config.reasoning } : {}),
+    },
     provider,
     customInstructions,
     systemPrompt,

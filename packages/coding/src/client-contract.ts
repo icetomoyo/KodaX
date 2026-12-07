@@ -901,6 +901,8 @@ export interface ClientCreateSessionInput {
   readonly mcpServers?: Readonly<Record<string, ClientMcpServerConfig>>;
   /** Delete this Session when its task ends, including after the client detaches. */
   readonly temporary?: boolean;
+  /** Optional stable logical key hashed by the Host to derive provider promptCacheKey / metadata.user_id across temporary sessions. */
+  readonly cacheAffinityKey?: string;
   readonly sessionId?: string;
   readonly title?: string;
   readonly projectPath?: string;

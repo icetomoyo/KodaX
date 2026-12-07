@@ -47,6 +47,7 @@ export interface SideQueryRequest {
   readonly reasoning?: KodaXReasoningRequest;
   /** Optional per-request cap for small structured sidecar responses. */
   readonly maxOutputTokens?: number;
+  readonly cacheRetention?: 'none' | 'short' | 'long';
   readonly timeoutMs?: number;
   readonly abortSignal?: AbortSignal;
   readonly querySource: string;
@@ -286,6 +287,8 @@ export async function sideQuery(req: SideQueryRequest): Promise<SideQueryResult>
         reasoning,
         {
           modelOverride: req.model,
+          messageCacheBreakpoint: 'none',
+          ...(req.cacheRetention !== undefined ? { cacheRetention: req.cacheRetention } : {}),
           ...(isPositiveInteger(maxOutputTokens)
             ? { maxOutputTokensOverride: maxOutputTokens }
             : {}),

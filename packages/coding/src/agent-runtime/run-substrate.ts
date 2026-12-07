@@ -281,7 +281,6 @@ import {
 // FEATURE_189 Batch 3 B.2 — progressive disclosure: read the per-context
 // unlock set on each turn so deferred tools' full descriptions surface
 // after `tool_search` runs.
-import { getUnlockedDeferredTools } from '../tools/deferred-tools.js';
 // CAP-028 / CAP-062 (`gracefulCompactDegradation`) is wired inside
 // `agent-runtime/middleware/compaction-orchestration.ts` since
 // FEATURE_100 P3.4c.
@@ -1657,14 +1656,15 @@ async function runSubstrateInContext(
       let providerMessages = messages;
       let result!: KodaXStreamResult;
       let attempt = 0;
-      const unlockedDeferredTools = getUnlockedDeferredTools(ctx);
+      // Prompt-cache stability (ADR-105 / P0-2): never rewrite tools[] mid-run after
+      // tool_search; tool_search returns full schemas in its tool_result directly.
       const resolvedActiveToolDefinitions = getActiveToolDefinitions(
         runtimeSessionState.activeTools,
         options.context?.repoIntelligenceMode,
         options.context?.managedProtocolEmission?.enabled === true,
         runtime?.hasCapabilityProvider?.('mcp') ?? !!runtime,
         options.context?.toolConstructionMode,
-        unlockedDeferredTools,
+        undefined,
         // FEATURE_221: white-label the kodax_manual description for this product.
         options.selfManual?.productName,
         options.context?.agentExecutorPlane !== undefined,
@@ -1691,6 +1691,7 @@ async function runSubstrateInContext(
         ? undefined
         : derivePromptCacheAffinityKey({
             logicalSessionId: contextIdentitySessionId,
+            ...(options.context?.cacheAffinityKey ? { cacheAffinityKey: options.context.cacheAffinityKey } : {}),
             ...(currentAgentId !== undefined ? { agentId: currentAgentId } : {}),
           });
       const planningBudgetSnapshotBase = createRuntimeContextBudgetSnapshot({
@@ -1718,7 +1719,6 @@ async function runSubstrateInContext(
         profile: contextOptimizationProfile,
         bridgeAvailable: hasPortableToolBridge(fullActiveToolDefinitions),
         nativeDeferredAvailable: false,
-        unlockedDeferredTools,
       });
       const activeToolDefinitions = fitToolSchemasToContext(applyToolExposurePlan(
         fullActiveToolDefinitions,

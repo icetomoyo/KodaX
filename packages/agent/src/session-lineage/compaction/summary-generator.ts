@@ -234,8 +234,12 @@ export interface KodaXCompactionPromptSnapshot {
 
 export interface CompactionCacheContext {
   readonly tools: readonly KodaXToolDefinition[];
-  /** @deprecated Main-turn reasoning is not a summary policy. Use compaction.reasoning. */
+  /** Main-turn reasoning envelope inherited when compaction.reasoning is not explicitly overridden. */
   readonly reasoning?: boolean | KodaXReasoningRequest;
+  /** Exact wire-projected unstripped messages matching the main turn's cached prefix + new tail. */
+  readonly cacheMessages?: readonly KodaXMessage[];
+  /** Message-level cache breakpoint policy (e.g., pin to already-cached prefix length to avoid 1.25x writes). */
+  readonly messageCacheBreakpoint?: 'last' | 'none' | number;
   /** Opaque Provider cache-routing key inherited from the logical context. */
   readonly promptCacheKey?: string;
   /** Raw tail already present in the cached prefix but excluded from this summary. */
@@ -252,6 +256,7 @@ export interface CompactionProviderRequest {
   readonly modelOverride?: string;
   readonly ephemeralSuffix?: KodaXEphemeralSuffix;
   readonly promptCacheKey?: string;
+  readonly messageCacheBreakpoint?: 'last' | 'none' | number;
   readonly maxOutputTokens?: number;
 }
 
@@ -513,7 +518,11 @@ export async function generateSummary(
   const defaultReasoning = profile?.supportsDisabledThinking === false
     || profile?.localRejectEfforts?.includes('none')
     ? resolveDefaultSideQueryReasoning(profile) : false;
-  const reasoning = routing?.reasoning ?? defaultReasoning ?? false;
+  const reasoning = routing?.reasoning !== undefined
+    ? routing.reasoning
+    : cacheContext?.reasoning !== undefined
+      ? cacheContext.reasoning
+      : (defaultReasoning ?? false);
   const budget = resolveSummaryBudget(provider, modelOverride, routing?.contextWindow);
   const request: CompactionProviderRequest = cacheContext
     ? {
@@ -525,6 +534,9 @@ export async function generateSummary(
         ...(modelOverride ? { modelOverride } : {}),
         ...(promptCacheKey
           ? { promptCacheKey }
+          : {}),
+        ...(cacheContext.messageCacheBreakpoint !== undefined
+          ? { messageCacheBreakpoint: cacheContext.messageCacheBreakpoint }
           : {}),
         ephemeralSuffix: { content: cacheInstruction },
       }
@@ -604,6 +616,9 @@ async function streamSummary(
             ...(request.modelOverride ? { modelOverride: request.modelOverride } : {}),
             ...(request.ephemeralSuffix ? { ephemeralSuffix: request.ephemeralSuffix } : {}),
             ...(request.promptCacheKey ? { promptCacheKey: request.promptCacheKey } : {}),
+            ...(request.messageCacheBreakpoint !== undefined
+              ? { messageCacheBreakpoint: request.messageCacheBreakpoint }
+              : {}),
             onRequestPrepared: projection => {
               try { observer?.onPrepared?.(request, projection); }
               catch { emitKodaXDiagnostic({ source: 'compaction', level: 'warn', message: 'Compaction native projection observer failed' }); }

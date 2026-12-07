@@ -162,6 +162,12 @@ import { createTodoReminderState } from './todo-throttle-reminder.js';
 // fired by the Runner-driven path.
 import type { ManagedRolePromptContext } from './_internal/managed-task/role-prompt-types.js';
 import {
+  buildManagedWireSystem,
+  projectManagedWireMessages,
+  resolveManagedWireTools,
+} from './_internal/managed-task/llm-adapter.js';
+import { clearLastSessionModelRequest } from '../agent-runtime/prompt-cache-warmer.js';
+import {
   buildManagedTaskCompactionHook,
   resolveManagedTaskContextCapacity,
 } from './_internal/managed-task/compaction.js';
@@ -1812,7 +1818,7 @@ async function runManagedTaskViaRunnerInner(
   const managedWorkspace = {
     executionCwd: resolveExecutionCwd(options.context),
     gitRoot: options.context?.gitRoot ?? undefined,
-    scratchDir: getSessionScratchDir(options),
+    scratchDir: options.context?.temporary === true ? undefined : getSessionScratchDir(options),
     platform: process.platform,
     osRelease: os.release(),
     ...(options.context?.shellExecution?.shell.kind
@@ -2361,14 +2367,18 @@ async function runManagedTaskViaRunnerInner(
   };
   await persistManagedBoundary(runnerInput);
   liveTurnController.markInitialInputDurable();
+  const wireCompactionTools = resolveManagedWireTools(entryAgent, options);
   const compactionHook = await buildManagedTaskCompactionHook(options, {
     executionContext: baseCtx,
+    sessionId: resolvedSessionId,
     resolvedContextCapacity,
     contextTokenSnapshotRef,
-    activeToolDefinitions: projectScriptModelTools(entryAgent, entryAgent.tools ?? []),
-    ...(scriptMode ? { canReadPagedContent: canReadWithModelTools(entryAgent, projectScriptModelTools(entryAgent, entryAgent.tools ?? [])) } : {}),
+    activeToolDefinitions: wireCompactionTools,
+    ...(scriptMode ? { canReadPagedContent: canReadWithModelTools(entryAgent, wireCompactionTools) } : {}),
     get reasoning() { return resolveManagedProviderReasoning({ ...options,
       effort: runtimeSessionState.thinkingLevel ?? options.effort }, entryAgent); },
+    projectWireSystem: (rawSystem, tools) => buildManagedWireSystem(entryAgent, tools, rawSystem, options.context),
+    projectWireMessages: (rawMessages, tools) => projectManagedWireMessages(entryAgent, rawMessages, tools, options),
     canonicalManagedContext: () => {
       const snapshot = captureManagedRunContext();
       pendingCompactedRuntimeContext = snapshot.runtimeFingerprint;
@@ -2405,6 +2415,7 @@ async function runManagedTaskViaRunnerInner(
       readFileStateCache.clear();
       stallDetector.reset();
       stallSidecar.reset();
+      if (resolvedSessionId) clearLastSessionModelRequest(resolvedSessionId);
     },
   });
   const toolResultBatchOptions = {

@@ -478,6 +478,8 @@ export interface KodaXSessionRuntimeInfo {
   readonly sessionPromotion?: KodaXSessionPromotionRecord;
   /** Host-owned task lifetime; delete this Session after its task settles. */
   temporary?: boolean;
+  /** Optional stable logical key hashed by the Host for cross-session prompt-cache affinity. */
+  cacheAffinityKey?: string;
   canonicalRepoRoot?: string;
   workspaceRoot?: string;
   executionCwd?: string;

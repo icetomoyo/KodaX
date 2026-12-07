@@ -28,6 +28,11 @@ import {
   cloneCapabilityProfile,
   NATIVE_PROVIDER_CAPABILITY_PROFILE,
 } from './capability-profile.js';
+import {
+  resolveEffectiveCustomProviderConfig,
+  resolveVerifiedBaseProvider,
+} from './builtin-base-provider.js';
+import { setCustomProviderBaseProviders } from '../cost-rates.js';
 
 type CustomProviderFactory = () => KodaXBaseProvider;
 
@@ -105,12 +110,22 @@ export function registerCustomProviders(configs: KodaXCustomProviderConfig[]): v
 
   customProviders.clear();
   customFactories.clear();
+  const baseProviderAliases = new Map<string, string>();
   for (const [name, config] of nextProviders) {
     customProviders.set(name, config);
+    const verified = resolveVerifiedBaseProvider(config);
+    if (verified) {
+      baseProviderAliases.set(name, verified.baseProvider);
+    } else if (config.baseProvider !== undefined) {
+      console.warn(
+        `[kodax] Custom provider "${name}": baseProvider "${config.baseProvider}" did not match protocol/official baseUrl; degrading to plain custom provider.`,
+      );
+    }
   }
   for (const [name, factory] of nextFactories) {
     customFactories.set(name, factory);
   }
+  setCustomProviderBaseProviders(baseProviderAliases);
 }
 
 /**
@@ -136,11 +151,12 @@ export function getCustomProviderCapabilityProfile(
   name: string,
   model?: string,
 ): import('../types.js').KodaXProviderCapabilityProfile | undefined {
-  const config = customProviders.get(name)
+  const rawConfig = customProviders.get(name)
     ?? [...customProviders.entries()].find(
       ([key]) => key.toLowerCase() === name.toLowerCase(),
     )?.[1];
-  if (!config) return undefined;
+  if (!rawConfig) return undefined;
+  const config = resolveEffectiveCustomProviderConfig(rawConfig);
   const base = cloneCapabilityProfile(
     mergeCapabilityProfileWithImageInput(
       config.capabilityProfile,
@@ -194,7 +210,8 @@ export function getCustomProviderList(): Array<{
     capabilityProfile: import('../types.js').KodaXProviderCapabilityProfile;
     custom: true;
   }> = [];
-  for (const [name, config] of customProviders) {
+  for (const [name, rawConfig] of customProviders) {
+    const config = resolveEffectiveCustomProviderConfig(rawConfig);
     const configured = !config.oauth && !config.cloud && !!process.env[config.apiKeyEnv];
     const reasoningProfile = resolveCustomProviderReasoningProfile(config);
     const modelIds = (config.models ?? []).map(entry =>
@@ -234,8 +251,9 @@ export function getCustomProviderList(): Array<{
  * Returns undefined if not a custom provider.
  */
 export function getCustomProviderModels(name: string): string[] | undefined {
-  const config = customProviders.get(name);
-  if (!config) return undefined;
+  const rawConfig = customProviders.get(name);
+  if (!rawConfig) return undefined;
+  const config = resolveEffectiveCustomProviderConfig(rawConfig);
   const modelIds = (config.models ?? []).map(entry =>
     typeof entry === 'string' ? entry : entry.id,
   );
@@ -288,8 +306,9 @@ function customDescriptorToFull(
 export function getCustomProviderModelDescriptors(
   name: string,
 ): KodaXModelDescriptor[] | undefined {
-  const config = customProviders.get(name);
-  if (!config) return undefined;
+  const rawConfig = customProviders.get(name);
+  if (!rawConfig) return undefined;
+  const config = resolveEffectiveCustomProviderConfig(rawConfig);
   // When the default model ALSO has an entry in models[], use that entry (with its
   // contextWindow / maxOutputTokens / displayName / reasoningProfile override) as the
   // default descriptor instead of a bare `{id}` — otherwise a picker UI built on this
@@ -320,8 +339,9 @@ export function getCustomModelCapabilities(
   providerName: string,
   modelId: string,
 ): KodaXModelCapabilities | undefined {
-  const config = customProviders.get(providerName);
-  if (!config) return undefined;
+  const rawConfig = customProviders.get(providerName);
+  if (!rawConfig) return undefined;
+  const config = resolveEffectiveCustomProviderConfig(rawConfig);
   const isDefault = modelId === config.model;
   const providerReasoningProfile = resolveCustomProviderReasoningProfile(config);
   // Prefer an explicit models[] entry FIRST, even when modelId is the default:
@@ -406,7 +426,8 @@ export function getCustomProviderVerifyMetadata(
  */
 export function listCustomProviderModelCapabilities(): KodaXModelCapabilities[] {
   const result: KodaXModelCapabilities[] = [];
-  for (const [name, config] of customProviders) {
+  for (const [name, rawConfig] of customProviders) {
+    const config = resolveEffectiveCustomProviderConfig(rawConfig);
     const defaultCaps = getCustomModelCapabilities(name, config.model);
     if (defaultCaps) result.push(defaultCaps);
     for (const entry of config.models ?? []) {

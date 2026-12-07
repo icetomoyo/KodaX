@@ -727,12 +727,13 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
         break;
       }
       case 'native-budget': {
-        if (this.name === 'qwen') {
+        const providerIdentity = this.getEffectiveProviderIdentity();
+        if (providerIdentity === 'qwen') {
           this.appendExtraBody(params, {
             enable_thinking: true,
             thinking_budget: requestedBudget,
           });
-        } else if (this.name === 'zhipu') {
+        } else if (providerIdentity === 'zhipu') {
           params.thinking = {
             type: 'enabled',
             budget_tokens: requestedBudget,
@@ -741,11 +742,12 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
         break;
       }
       case 'native-toggle': {
-        if (this.name === 'qwen') {
+        const providerIdentity = this.getEffectiveProviderIdentity();
+        if (providerIdentity === 'qwen') {
           this.appendExtraBody(params, {
             enable_thinking: true,
           });
-        } else if (this.name === 'zhipu') {
+        } else if (providerIdentity === 'zhipu') {
           params.thinking = {
             type: 'enabled',
           };

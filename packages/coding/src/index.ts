@@ -748,6 +748,14 @@ export { KodaXClient } from './client.js';
 export {
   runManagedTask,
 } from './task-engine.js';
+export {
+  cancelPromptCacheWarming,
+  clearLastSessionModelRequest,
+  peekLastSessionModelRequest,
+  recordLastSessionModelRequest,
+  takeLastSessionModelRequest,
+  type RecordedSessionModelRequest,
+} from './agent-runtime/prompt-cache-warmer.js';
 
 export type {
   CapabilityKind,

@@ -42,6 +42,10 @@ import { countTokens, estimateTokens } from '../../../tokenizer.js';
 import { resolveContextTokenCount, createOverflowContextTokenSnapshot } from '../../../token-accounting.js';
 import { estimateToolSchemaTokens, type RuntimeContextBudgetSnapshot } from '../../../agent-runtime/context-budget.js';
 import { fitToolSchemasToContext } from '../../../agent-runtime/tool-exposure-planner.js';
+import {
+  clearLastSessionModelRequest,
+  peekLastSessionModelRequest,
+} from '../../../agent-runtime/prompt-cache-warmer.js';
 import { createCompactionPromptCacheObserver } from '../../../agent-runtime/prompt-cache-diagnostics.js';
 import { derivePromptCacheAffinityKey } from '../../../agent-runtime/prompt-cache-affinity.js';
 import {
@@ -77,6 +81,7 @@ export interface ContextTokenSnapshotRef {
 
 export interface BuildManagedTaskCompactionHookOptions {
   readonly executionContext?: KodaXToolExecutionContext;
+  readonly sessionId?: string;
   readonly resolvedContextCapacity?: Awaited<
     ReturnType<typeof resolveManagedTaskContextCapacity>
   >;
@@ -86,6 +91,15 @@ export interface BuildManagedTaskCompactionHookOptions {
   readonly canReadPagedContent?: boolean;
   /** Exact reasoning envelope used by the managed provider request. */
   readonly reasoning?: KodaXReasoningRequest;
+  /** Shared wire projection helpers matching the main turn's exact prefix. */
+  readonly projectWireSystem?: (
+    rawSystem: string,
+    tools: readonly KodaXToolDefinition[],
+  ) => string;
+  readonly projectWireMessages?: (
+    rawMessages: readonly KodaXMessage[],
+    tools: readonly KodaXToolDefinition[],
+  ) => KodaXMessage[];
   readonly onPostCompact?: () => void;
   /** Fresh canonical run context to reinstall outside semantic summaries. */
   readonly canonicalManagedContext?: () => KodaXMessage | undefined;
@@ -104,6 +118,7 @@ interface SummaryCircuitBreaker {
 
 interface ManagedCompactionInput {
   readonly immutableSystem?: KodaXMessage;
+  readonly rawMutableMessages: KodaXMessage[];
   readonly compactableMessages: KodaXMessage[];
   readonly fixedOverheadTokens: number;
   readonly compactableCurrentTokens: number;
@@ -344,6 +359,7 @@ function resolveManagedCompactionInput(
   const fixedOverheadTokens = Math.max(0, currentTokens - estimateTokens(mutableMessages));
   return {
     immutableSystem,
+    rawMutableMessages: mutableMessages,
     compactableMessages,
     fixedOverheadTokens,
     compactableCurrentTokens: stripManagedContext
@@ -779,6 +795,7 @@ async function commitManagedCompactionResult(
     tokensAfter: candidate.finalCompactableTokens,
   }).state;
   notifyPostCompact(input.hookOptions.onPostCompact);
+  if (input.hookOptions.sessionId) clearLastSessionModelRequest(input.hookOptions.sessionId);
   updateSnapshot(input.snapshotRef, candidate.finalMessages, candidate.finalTokens);
   if (candidate.stillOverCapacity) {
     emitKodaXDiagnostic({
@@ -842,11 +859,45 @@ async function requestManagedCompactionSummary(
         disablePromptCache: input.options.disablePromptCache,
       })
     : undefined;
-  const cacheContext = input.systemPrompt !== undefined
-    && input.hookOptions.activeToolDefinitions !== undefined
+  const recordedRaw = input.hookOptions.sessionId
+    ? peekLastSessionModelRequest(input.hookOptions.sessionId)
+    : undefined;
+  const recorded = recordedRaw
+    && recordedRaw.provider.name === input.provider.name
+    && (recordedRaw.options.modelOverride ?? recordedRaw.provider.getModel())
+      === (input.activeModel ?? input.provider.getModel())
+    ? recordedRaw
+    : undefined;
+  const resolvedTools = recorded
+    ? [...recorded.tools]
+    : input.hookOptions.activeToolDefinitions;
+  const resolvedSystemPrompt = recorded
+    ? recorded.system
+    : input.systemPrompt !== undefined
+      ? (resolvedTools && input.hookOptions.projectWireSystem
+          ? input.hookOptions.projectWireSystem(input.systemPrompt, resolvedTools)
+          : input.systemPrompt)
+      : undefined;
+  const resolvedReasoning = recorded ? recorded.reasoning : input.hookOptions.reasoning;
+  const resolvedPromptCacheKey = recorded?.options.promptCacheKey ?? input.promptCacheKey;
+  const projectedCacheMessages = resolvedTools !== undefined && resolvedSystemPrompt !== undefined
+    ? (input.hookOptions.projectWireMessages
+        ? input.hookOptions.projectWireMessages(input.attempt.rawMutableMessages, resolvedTools)
+        : input.attempt.rawMutableMessages)
+    : undefined;
+  const messageCacheBreakpoint: 'none' | number = recorded
+    && recorded.messages.length > 0
+    && projectedCacheMessages !== undefined
+    && projectedCacheMessages.length >= recorded.messages.length
+    ? recorded.messages.length
+    : 'none';
+  const cacheContext = resolvedSystemPrompt !== undefined
+    && resolvedTools !== undefined
     ? {
-        tools: input.hookOptions.activeToolDefinitions,
-        reasoning: input.hookOptions.reasoning,
+        tools: resolvedTools,
+        reasoning: resolvedReasoning,
+        cacheMessages: projectedCacheMessages,
+        messageCacheBreakpoint,
       }
     : undefined;
   return intelligentCompact(
@@ -855,7 +906,7 @@ async function requestManagedCompactionSummary(
     input.provider,
     input.contextWindow,
     undefined,
-    input.systemPrompt,
+    resolvedSystemPrompt,
     input.attempt.compactableCurrentTokens,
     CODING_SUMMARY_PROMPT,
     CODING_UPDATE_SUMMARY_PROMPT,
@@ -864,7 +915,7 @@ async function requestManagedCompactionSummary(
     input.reservedResponseTokens,
     cacheContext,
     observer,
-    input.promptCacheKey !== undefined ? { promptCacheKey: input.promptCacheKey } : undefined,
+    resolvedPromptCacheKey !== undefined ? { promptCacheKey: resolvedPromptCacheKey } : undefined,
   );
 }
 
@@ -966,6 +1017,7 @@ export async function buildManagedTaskCompactionHook(
     ? undefined
     : derivePromptCacheAffinityKey({
         logicalSessionId: diagnosticSessionId,
+        ...(options.context?.cacheAffinityKey ? { cacheAffinityKey: options.context.cacheAffinityKey } : {}),
         ...(diagnosticAgentId !== undefined ? { agentId: diagnosticAgentId } : {}),
       });
   const state: ManagedCompactionState = {

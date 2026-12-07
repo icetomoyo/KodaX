@@ -15619,6 +15619,10 @@ function buildRunOptions(input: {
             ],
           }
         : {}),
+      ...(record.admittedSessionContext?.runtimeInfo?.temporary === true ? { temporary: true } : {}),
+      ...(record.admittedSessionContext?.runtimeInfo?.cacheAffinityKey !== undefined
+        ? { cacheAffinityKey: record.admittedSessionContext.runtimeInfo.cacheAffinityKey }
+        : {}),
       ...(record.actorSession ? { actorSession: record.actorSession } : {}),
       ...(record.actorSession || !isForkInvocation ? { interruptInput: {
         ...(!isForkInvocation ? {
@@ -22057,6 +22061,9 @@ function buildSessionRuntimeInfo(
 ): KodaXSessionRuntimeInfo | undefined {
   const info: KodaXSessionRuntimeInfo = {
     ...(input.temporary === true ? { temporary: true } : {}),
+    ...(typeof input.cacheAffinityKey === 'string' && input.cacheAffinityKey.trim().length > 0
+      ? { cacheAffinityKey: input.cacheAffinityKey.trim() }
+      : {}),
     ...(gitRoot !== undefined ? { canonicalRepoRoot: gitRoot } : {}),
     ...(projectPath !== undefined
       ? { workspaceRoot: projectPath, executionCwd: projectPath }

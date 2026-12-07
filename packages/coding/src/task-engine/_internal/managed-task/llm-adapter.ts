@@ -145,6 +145,7 @@ import {
   normalizeDiagnosticEnvelope,
 } from '../../../agent-runtime/prompt-cache-diagnostics.js';
 import { derivePromptCacheAffinityKey } from '../../../agent-runtime/prompt-cache-affinity.js';
+import { recordLastSessionModelRequest } from '../../../agent-runtime/prompt-cache-warmer.js';
 import {
   createManagedOutputTextFilter,
   sanitizeManagedOutputText,
@@ -172,6 +173,70 @@ import {
  * populate `result.contextTokenSnapshot`. The REPL UI uses the snapshot
  * to refresh its token counter after every run.
  */
+function resolveManagedAssembledTools(
+  agent: Agent,
+  options: KodaXOptions,
+): KodaXToolDefinition[] {
+  const managedContext = getRegistryManagedAgentContext(agent);
+  const registryManaged = managedContext !== undefined;
+  const managedToolView = usesManagedToolView(agent, options.context);
+  let wireTools: KodaXToolDefinition[] = (registryManaged ? filterModelToolAliases(agent.tools ?? []) : agent.tools ?? [])
+    .map(t => ({ name: t.name, description: t.description, input_schema: t.input_schema, ...(t.strict ? { strict: t.strict } : {}), ...(t.grammar ? { grammar: structuredClone(t.grammar) } : {}) }));
+
+  // Presentation only: keep the execution inventory and AMA capability teaching intact.
+  // Unknown extension inventories and child contracts retain native search.
+  if (managedContext && managedToolView
+    && [managedContext.extensionRuntime, options.extensionRuntime].every(runtime =>
+      !runtime || runtime.listCapabilityProviders?.().every(provider => typeof provider.search !== 'function') === true)
+    && ['code_search', 'grep', 'glob', 'read', 'tool_search', 'tool_call'].every(name =>
+      wireTools.some(tool => tool.name === name)
+      && getRegisteredToolDefinition(name)?.source.kind === 'builtin')) {
+    wireTools = wireTools.filter(tool => tool.name !== 'code_search');
+  }
+
+  return [...projectScriptModelTools(agent, wireTools)];
+}
+
+/**
+ * Shared wire-level projection helpers used identically by main turns
+ * (`buildRunnerLlmAdapter`) and shared-prefix compaction (`buildManagedTaskCompactionHook`)
+ * so both requests emit byte-identical `tools[]`, `system`, and `messages[]` prefixes.
+ */
+export function resolveManagedWireTools(
+  agent: Agent,
+  options: KodaXOptions,
+  facts?: ManagedToolActivationFacts,
+): KodaXToolDefinition[] {
+  const assembled = resolveManagedAssembledTools(agent, options);
+  return [...projectManagedToolActivation(agent, assembled, options.context, [], facts)];
+}
+
+export function buildManagedWireSystem(
+  agent: Agent,
+  tools: readonly KodaXToolDefinition[],
+  baseSystem: string,
+  context?: KodaXOptions['context'],
+): string {
+  return withEffectivePermissionContext(withScriptModeGuidance(agent, tools, baseSystem), context);
+}
+
+export function projectManagedWireMessages(
+  agent: Agent,
+  messages: readonly KodaXMessage[],
+  tools: readonly KodaXToolDefinition[],
+  options: KodaXOptions,
+): KodaXMessage[] {
+  let wireMessages = validateAndFixToolHistory(cleanupIncompleteToolCalls([...messages]));
+  wireMessages = options.context?.toolResultRecovery?.project(wireMessages) ?? wireMessages;
+  if (!usesManagedToolView(agent, options.context)
+    || getRegisteredToolDefinition('tool_search')?.source.kind !== 'builtin') {
+    return wireMessages;
+  }
+  const native = new Set(tools.map(tool => tool.name));
+  const leaves = getScriptModelContracts(agent, tools)?.leaves.filter(tool => !native.has(tool.name)) ?? [];
+  return projectToolSearchResultParameters(wireMessages, [...tools, ...leaves]);
+}
+
 export interface RunnerAdapterTokenState {
   totalTokens: number;
   lastUsage?: KodaXTokenUsage;
@@ -575,25 +640,10 @@ export function buildRunnerLlmAdapter(
     const managedContext = getRegistryManagedAgentContext(agent);
     const registryManaged = managedContext !== undefined;
     const managedToolView = usesManagedToolView(agent, options.context);
-    let wireTools = (registryManaged ? filterModelToolAliases(agent.tools ?? []) : agent.tools ?? [])
-      .map(t => ({ name: t.name, description: t.description, input_schema: t.input_schema, ...(t.strict ? { strict: t.strict } : {}), ...(t.grammar ? { grammar: structuredClone(t.grammar) } : {}) }));
-
-    // Presentation only: keep the execution inventory and AMA capability teaching intact.
-    // Unknown extension inventories and child contracts retain native search.
-    if (managedContext && managedToolView
-      && [managedContext.extensionRuntime, options.extensionRuntime].every(runtime =>
-        !runtime || runtime.listCapabilityProviders?.().every(provider => typeof provider.search !== 'function') === true)
-      && ['code_search', 'grep', 'glob', 'read', 'tool_search', 'tool_call'].every(name =>
-        wireTools.some(tool => tool.name === name)
-        && getRegisteredToolDefinition(name)?.source.kind === 'builtin')) {
-      wireTools = wireTools.filter(tool => tool.name !== 'code_search');
-    }
-
-    wireTools = [...projectScriptModelTools(agent, wireTools)];
-    const assembledTools = wireTools;
-    const activateTools = (source: readonly KodaXMessage[]) =>
-      [...projectManagedToolActivation(agent, assembledTools, options.context, source, getToolActivationFacts?.())];
-    wireTools = activateTools(transcript);
+    const assembledTools = resolveManagedAssembledTools(agent, options);
+    const activateTools = (_source: readonly KodaXMessage[]) =>
+      resolveManagedWireTools(agent, options, getToolActivationFacts?.());
+    let wireTools = activateTools(transcript);
     const projectSearchResults = (source: readonly KodaXMessage[], tools: readonly KodaXToolDefinition[] = wireTools): KodaXMessage[] => {
       if (!managedToolView
         || getRegisteredToolDefinition('tool_search')?.source.kind !== 'builtin') return [...source];
@@ -602,7 +652,7 @@ export function buildRunnerLlmAdapter(
       return projectToolSearchResultParameters(source, [...tools, ...leaves]);
     };
     const buildWireSystem = (source: string, tools: readonly KodaXToolDefinition[]) =>
-      withEffectivePermissionContext(withScriptModeGuidance(agent, tools, source), options.context);
+      buildManagedWireSystem(agent, tools, source, options.context);
 
     // Built-in Worker/Script roots inherit the current Session effort.
     // Only an explicitly declared specialist profile adds a role constraint.
@@ -731,6 +781,7 @@ export function buildRunnerLlmAdapter(
         ? undefined
         : derivePromptCacheAffinityKey({
             logicalSessionId: diagnosticSessionId,
+            ...(options.context?.cacheAffinityKey ? { cacheAffinityKey: options.context.cacheAffinityKey } : {}),
             ...(diagnosticAgentId !== undefined ? { agentId: diagnosticAgentId } : {}),
           });
       const emitContextBudgetSnapshot = (
@@ -1068,6 +1119,19 @@ export function buildRunnerLlmAdapter(
         try {
           emitContextBudgetSnapshot(providerMessages, requestMaxOutputTokens);
           let cacheDiagnostic = beginPromptCacheDiagnostic(providerMessages, attempt);
+          const sentAt = Date.now();
+          const finalStreamOptions = {
+            ...streamOptions,
+            ...reasoningCache,
+            onRequestPrepared: (projection: Parameters<typeof emitNativePromptCacheDiagnosticRequest>[2]) => {
+              cacheDiagnostic = emitNativePromptCacheDiagnosticRequest(options.events, cacheDiagnostic, projection);
+            },
+            onReasoningEffortRejected: (event: Parameters<typeof onReasoningEffortRejected>[0]) =>
+              onReasoningEffortRejected(event, requestMeta.providerRequestId),
+            onReasoningResolved: (event: Parameters<NonNullable<NonNullable<KodaXOptions['events']>['onReasoningResolved']>>[0]) =>
+              options.events?.onReasoningResolved?.({ ...event, ...requestMeta }),
+            ...(textRecoveryRetry ? { singleAttempt: true } : {}),
+          };
           raw = await raceManagedProviderStop(withProviderRequestCredential(
             provider,
             'primary',
@@ -1077,15 +1141,27 @@ export function buildRunnerLlmAdapter(
               [...wireTools],
               system,
               providerReasoning,
-              { ...streamOptions, ...reasoningCache,
-                onRequestPrepared: projection => { cacheDiagnostic = emitNativePromptCacheDiagnosticRequest(options.events, cacheDiagnostic, projection); },
-                onReasoningEffortRejected: event => onReasoningEffortRejected(event, requestMeta.providerRequestId),
-                onReasoningResolved: event => options.events?.onReasoningResolved?.({ ...event, ...requestMeta }),
-                ...(textRecoveryRetry ? { singleAttempt: true } : {}), signal: credentialSignal },
+              { ...finalStreamOptions, signal: credentialSignal },
               credentialSignal,
             ),
           ), options.abortSignal, () => retryTimeoutController.abort(new Error('Run stopped')));
           completePromptCacheDiagnostic(cacheDiagnostic, raw.usage);
+          if (!options.context?.currentAgentId && options.session?.id) {
+            recordLastSessionModelRequest(options.session.id, {
+              provider,
+              messages: wireProviderMessages,
+              tools: wireTools,
+              system,
+              reasoning: providerReasoning,
+              options: finalStreamOptions,
+              usage: raw.usage,
+              sentAt,
+              completedAt: Date.now(),
+              assistantContent: raw.contentBlocks
+                ? [...raw.contentBlocks]
+                : [...raw.thinkingBlocks, ...raw.textBlocks, ...raw.toolBlocks],
+            });
+          }
           acceptRequestImages(wireProviderMessages, provider, activeModel);
           // max_tokens escalation: if the capped budget hit the cap and
           // we haven't yet escalated this adapter call, stage

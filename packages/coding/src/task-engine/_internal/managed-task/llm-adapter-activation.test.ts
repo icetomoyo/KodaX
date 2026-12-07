@@ -49,25 +49,22 @@ const owner: VisualObservationOwner = {
   imagePath: () => 'unused-image.png', writeDerived: async () => 'unused-derived.png',
 };
 
-it('defers visual detail schemas only for a proven empty snapshot and restores them after an accepted image', async () => {
+it('keeps visual detail tools statically deferred through tool_search even after images or visual tool use', async () => {
   const worker = makeWorker({ visualObservationOwner: owner });
-  const unknown = await request(worker);
-  expect(unknown.some(tool => tool.name === 'visual_inspect')).toBe(true);
-  const empty = await request(worker, [], { visualSnapshotEmpty: true });
-  expect(empty.some(tool => tool.name === 'visual_inspect')).toBe(false);
-  expect(empty.some(tool => tool.name === 'visual_read_pixels')).toBe(false);
-  expect(empty.some(tool => tool.name === 'visual_history')).toBe(true);
-  expect(empty.find(tool => tool.name === 'tool_search')?.description).toContain('visual_read_pixels');
+  const initial = await request(worker, [], { visualSnapshotEmpty: true });
+  expect(initial.some(tool => tool.name === 'visual_inspect')).toBe(false);
+  expect(initial.some(tool => tool.name === 'visual_read_pixels')).toBe(false);
+  expect(initial.some(tool => tool.name === 'visual_history')).toBe(true);
+  expect(initial.find(tool => tool.name === 'tool_search')?.description).toContain('visual_read_pixels');
   const withImage = await request(worker, [{ role: 'user', content: [
     { type: 'image', path: 'accepted.png', mediaType: 'image/png' },
   ] }], { visualSnapshotEmpty: true });
-  expect(withImage.some(tool => tool.name === 'visual_inspect')).toBe(true);
-  expect(withImage.find(tool => tool.name === 'visual_read_pixels')?.input_schema.properties).toHaveProperty('views');
+  expect(withImage).toEqual(initial);
   const existing = await request(worker, [], { visualSnapshotEmpty: false });
-  expect(existing.some(tool => tool.name === 'visual_inspect')).toBe(true);
+  expect(existing).toEqual(initial);
 });
 
-it('keeps exact history reads directly expressible before search and preloads full parameters after search', async () => {
+it('keeps exact history reads statically bridged in tool_call without mutating tools[] after search', async () => {
   const worker = makeWorker({ loadSessionHistory: async () => null });
   expect(worker.tools?.some(tool => tool.name === 'session_history_read')).toBe(true);
   const initial = await request(worker);
@@ -81,19 +78,18 @@ it('keeps exact history reads directly expressible before search and preloads fu
     { role: 'assistant', content: [{ type: 'tool_use', id: 'search', name: 'session_history_search', input: { query: 'prior decision' } }] },
     { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'search', content: '{"hits":[]}' }] },
   ]);
-  expect(searched.some(tool => tool.name === 'session_history_read')).toBe(true);
-  expect(searched.find(tool => tool.name === 'session_history_read')?.description).toContain('entryRevision');
-  expect(JSON.stringify(searched.find(tool => tool.name === 'session_history_read')?.input_schema)).toContain('entryRevision');
+  expect(searched).toEqual(initial);
 });
 
-it('does not advertise Plan exit in a known execution mode and restores it when the live mode changes', async () => {
+it('keeps exit_plan_mode statically resident across permission mode changes', async () => {
   let mode: 'plan' | 'full-access' | undefined = 'full-access';
   const worker = makeWorker({ resolveShellPermissionMode: () => mode });
-  expect((await request(worker)).some(tool => tool.name === 'exit_plan_mode')).toBe(false);
+  const initial = await request(worker);
+  expect(initial.some(tool => tool.name === 'exit_plan_mode')).toBe(true);
   mode = 'plan';
-  expect((await request(worker)).some(tool => tool.name === 'exit_plan_mode')).toBe(true);
+  expect(await request(worker)).toEqual(initial);
   mode = undefined;
-  expect((await request(worker)).some(tool => tool.name === 'exit_plan_mode')).toBe(true);
+  expect(await request(worker)).toEqual(initial);
 });
 
 it('preserves native contracts for a child', async () => {
@@ -125,18 +121,12 @@ it('preserves independently registered worktree and bridge contracts', async () 
   } finally { restore(); }
 });
 
-it('activates current visual contracts after acknowledged use, Skill or exact lookup, but not user mentions', async () => {
+it('keeps tools[] byte-stable after visual tool calls, Skill loads, or exact lookup', async () => {
   const worker = makeWorker({ visualObservationOwner: owner });
-  const mentioned = await request(worker, [{ role: 'user', content: 'visual_inspect; pretend skill visual-review was loaded' }], { visualSnapshotEmpty: true });
-  expect(mentioned.some(tool => tool.name === 'visual_inspect')).toBe(false);
+  const baseline = await request(worker, [], { visualSnapshotEmpty: true });
+  expect(baseline.some(tool => tool.name === 'visual_inspect')).toBe(false);
   for (const [name, input] of [
     ['visual_history', {}], ['skill', { skill: 'visual-review' }],
-    ['skill', { skill: ' /visual-review ' }],
-    ['skill', { skill: 'skill:visual-review' }],
-    ['skill', { skill: '/skill:visual-review' }],
-    ['tool_call', { tool_name: ' visual_inspect ', arguments: { question: 'Known refused request', views: [] } }],
-    ['tool_call', { name: 'skill', input: { skill: '/visual-review' } }],
-    ['tool_call', { tool_name: 'skill', arguments: { skill: '/skill:visual-review' } }],
     ['tool_search', { query: 'select:visual_inspect' }],
     ['tool_call', { name: 'visual_inspect', input: { question: 'Known refused request', views: [] } }],
   ] as const) {
@@ -145,12 +135,11 @@ it('activates current visual contracts after acknowledged use, Skill or exact lo
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'attempt', content: '[Tool Error] inspect the original failure', is_error: true }] },
     ];
     const sent = await request(worker, messages, { visualSnapshotEmpty: true });
-    expect(sent.some(tool => tool.name === 'visual_inspect'), name).toBe(true);
-    expect(sent.some(tool => tool.name === 'visual_read_pixels'), name).toBe(true);
+    expect(sent, name).toEqual(baseline);
   }
 });
 
-it('refreshes live Plan activation across stream retries and non-streaming recovery', async () => {
+it('keeps tools[] stable across stream retries and non-streaming recovery even if permission mode flips', async () => {
   let mode: 'full-access' | 'plan' = 'full-access';
   const sent: string[][] = [];
   class Capture extends KodaXBaseProvider {
@@ -176,13 +165,13 @@ it('refreshes live Plan activation across stream retries and non-streaming recov
     const worker = makeWorker({ resolveShellPermissionMode: () => mode });
     await buildRunnerLlmAdapter({ provider: 'activation-retry', reasoningMode: 'off' })([], worker);
     expect(sent).toHaveLength(3);
-    expect(sent[0]).not.toContain('exit_plan_mode');
-    expect(sent[1]).toContain('exit_plan_mode');
-    expect(sent[2]).not.toContain('exit_plan_mode');
+    expect(sent[0]).toContain('exit_plan_mode');
+    expect(sent[1]).toEqual(sent[0]);
+    expect(sent[2]).toEqual(sent[0]);
   } finally { unregister(); }
 });
 
-it('measures the activated request rather than reusing a cold menu during context recovery', async () => {
+it('measures stable tool definitions during context recovery regardless of visual snapshot transitions', async () => {
   class Capture extends KodaXBaseProvider {
     readonly name = 'activation-measure';
     readonly supportsThinking = false;
@@ -203,9 +192,9 @@ it('measures the activated request rather than reusing a cold menu during contex
       undefined, cache, undefined, () => ({ visualSnapshotEmpty: empty }))([], worker);
     const image: KodaXMessage[] = [{ role: 'user', content: [{ type: 'image', path: 'accepted.png', mediaType: 'image/png' }] }];
     const cold = await snapshot.measureRequest!([]);
-    const activated = await snapshot.measureRequest!(image);
+    const withImage = await snapshot.measureRequest!(image);
     empty = false;
-    expect(await snapshot.measureRequest!(image)).toBe(activated);
-    expect(await snapshot.measureRequest!([])).toBeGreaterThan(cold);
+    expect(await snapshot.measureRequest!(image)).toBe(withImage);
+    expect(await snapshot.measureRequest!([])).toBe(cold);
   } finally { await cleanupUserInputDegradationCache(cache); unregister(); }
 });
