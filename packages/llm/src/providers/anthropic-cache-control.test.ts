@@ -360,4 +360,71 @@ describe('KodaXAnthropicCompatProvider.applyCacheControlToMessages', () => {
     expect(cc(none[2]!)).toBeUndefined();
     expect(cc(none[4]!)).toBeUndefined();
   });
+
+  it('wire-level: pins cache_control to repaired prefix without overshooting into appended tail or ephemeralSuffix', async () => {
+    vi.stubEnv('TEST_CACHE_KEY', 'sk-test');
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const fetchStub = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      capturedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({
+        content: [{ type: 'text', text: 'ok' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 10, output_tokens: 5 },
+      });
+    });
+
+    // Prefix (indices 0..3) has a non-adjacent tool_result that repairToolCallHistory hoists
+    // and collapses (4 input messages -> 3 wire messages). Tail (indices 4..5) is a newly
+    // appended assistant+tool_result turn that must NOT receive cache_control.
+    const rawMessages: import('../types.js').KodaXMessage[] = [
+      { role: 'user', content: 'start' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'c1', name: 'read', input: {} }] },
+      { role: 'user', content: 'interleaved note' },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'r1' }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'c2', name: 'read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c2', content: 'r2' }] },
+    ];
+    await provider.complete(
+      rawMessages,
+      [],
+      'STATIC SYSTEM',
+      false,
+      {
+        fetch: fetchStub,
+        messageCacheBreakpoint: 4,
+        ephemeralSuffix: { content: 'COMPACT NOW' },
+      },
+    );
+
+    const body = capturedBodies[0] as {
+      system: Array<{ cache_control?: unknown }>;
+      messages: Anthropic.Messages.MessageParam[];
+    };
+    expect(body.system[0]?.cache_control).toEqual({ type: 'ephemeral' });
+    // Repaired prefix ends at index 2 (or 3 if interleaved text kept separately); tail messages
+    // containing 'r2' and 'COMPACT NOW' must have ZERO cache_control.
+    const markedIndices = body.messages
+      .map((m, idx) => (cc(m) ? idx : -1))
+      .filter((idx) => idx >= 0);
+    expect(markedIndices).toHaveLength(1);
+    const markedJson = JSON.stringify(body.messages[markedIndices[0]!]!);
+    expect(markedJson).not.toContain('r2');
+    expect(markedJson).not.toContain('COMPACT NOW');
+
+    // messageCacheBreakpoint: 'none' keeps system cached while omitting all message cache_control.
+    await provider.complete(
+      [{ role: 'user', content: 'one-off prompt' }],
+      [],
+      'STATIC SYSTEM',
+      false,
+      { fetch: fetchStub, messageCacheBreakpoint: 'none' },
+    );
+    const oneShotBody = capturedBodies[1] as {
+      system: Array<{ cache_control?: unknown }>;
+      messages: Anthropic.Messages.MessageParam[];
+    };
+    expect(oneShotBody.system[0]?.cache_control).toEqual({ type: 'ephemeral' });
+    expect(cc(oneShotBody.messages[0]!)).toBeUndefined();
+    vi.unstubAllEnvs();
+  });
 });

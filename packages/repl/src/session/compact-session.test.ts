@@ -28,6 +28,14 @@ import {
   type CompactionResult,
 } from '@kodax-ai/agent';
 
+import {
+  cancelPromptCacheWarming,
+  resolveProvider,
+} from '@kodax-ai/coding';
+import {
+  runWithPromptCacheWarming,
+  streamKeepingCacheWarm,
+} from '../../../coding/src/agent-runtime/prompt-cache-warmer.js';
 import { FileSessionStorage } from '../interactive/storage.js';
 import { compactSession } from './compact-session.js';
 import { createSessionManager } from './public-api.js';
@@ -200,5 +208,102 @@ describe('FEATURE_247 R6: compactSession', () => {
     expect(persisted?.messages).toEqual(lineageMessages);
     expect(activeCompaction?.tokensAfter).toBe(compacted.tokensAfter);
     expect(compacted.tokensAfter).toBeGreaterThan(result.tokensAfter);
+  });
+
+  it('reuses warm recorded prefix on manual /compact only when it matches stored transcript, and rejects stale snapshots', async () => {
+    const sessionsDir = tmpDir('warm-match');
+    const storage = new FileSessionStorage({ sessionsDir });
+    const sessionId = `warm-${randomUUID()}`;
+    const provider = resolveProvider('anthropic');
+    const model = provider.getModel();
+
+    const baseMessages = [
+      { role: 'user' as const, content: 'first prompt' },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'first reply' }] },
+    ];
+    await storage.save(sessionId, {
+      id: sessionId,
+      title: 'warm session',
+      messages: baseMessages,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      runtimeInfo: { provider: 'anthropic', model },
+    });
+
+    // Record a matching completed root request in prompt-cache-warmer.
+    const fakeWarmProvider = {
+      name: 'anthropic',
+      getModel: () => model,
+      getCacheCapabilities: () => undefined,
+      getReasoningCapability: () => 'none' as const,
+      getReasoningProfile: () => undefined,
+      stream: async () => ({
+        textBlocks: [{ type: 'text' as const, text: 'first reply' }],
+        toolBlocks: [],
+        thinkingBlocks: [],
+      }),
+    };
+    const recordWarm = async () => {
+      await runWithPromptCacheWarming({ session: { id: sessionId } }, () =>
+        streamKeepingCacheWarm(
+          fakeWarmProvider,
+          [
+            { role: 'user', content: '=== Managed Run Context ===', _synthetic: true, _source: 'managed-run-context' },
+            { role: 'user', content: 'first prompt' },
+          ],
+          [{ name: 'read', description: 'Read file', input_schema: { type: 'object', properties: {} } }],
+          'WARM SYSTEM PROMPT',
+          { enabled: true, effort: 'high' },
+          { modelOverride: model, promptCacheKey: 'affinity-123' },
+          undefined,
+        ),
+      );
+    };
+
+    try {
+      await recordWarm();
+      compactMock.mockResolvedValue({
+        compacted: false,
+        messages: baseMessages,
+        tokensBefore: 100,
+        tokensAfter: 100,
+        entriesRemoved: 0,
+      } satisfies CompactionResult);
+
+      await compactSession(sessionId, { storage, provider: 'anthropic', model });
+      expect(compactMock).toHaveBeenCalledTimes(1);
+      // Matching warm snapshot is reused with system, tools, reasoning, cacheMessages, breakpoint, and promptCacheKey.
+      expect(compactMock.mock.calls[0]?.[5]).toBe('WARM SYSTEM PROMPT');
+      expect(compactMock.mock.calls[0]?.[12]).toMatchObject({
+        tools: [{ name: 'read' }],
+        reasoning: { enabled: true, effort: 'high' },
+        messageCacheBreakpoint: 2,
+      });
+      expect(compactMock.mock.calls[0]?.[14]).toEqual({ promptCacheKey: 'affinity-123' });
+
+      // Now diverge the stored transcript on disk (simulating an extra turn or rewind).
+      const divergedMessages = [
+        ...baseMessages,
+        { role: 'user' as const, content: 'newer turn not in recorded snapshot' },
+      ];
+      await storage.save(sessionId, {
+        id: sessionId,
+        title: 'warm session',
+        messages: divergedMessages,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        runtimeInfo: { provider: 'anthropic', model },
+      });
+
+      compactMock.mockClear();
+      await compactSession(sessionId, { storage, provider: 'anthropic', model });
+      expect(compactMock).toHaveBeenCalledTimes(1);
+      // Stale snapshot must be rejected so newer stored messages are never dropped.
+      expect(compactMock.mock.calls[0]?.[5]).toBeUndefined();
+      expect(compactMock.mock.calls[0]?.[12]).toBeUndefined();
+      expect(compactMock.mock.calls[0]?.[14]).toBeUndefined();
+    } finally {
+      cancelPromptCacheWarming(sessionId);
+    }
   });
 });
