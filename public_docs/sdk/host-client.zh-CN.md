@@ -111,6 +111,7 @@ const kodax = await createKodaXHost({ home, extensions: [(api) => {
 - 什么都不返回，调用照常进行；返回字符串，调用被拦下，这段文字作为工具结果；返回 `false`，调用被拦下并给出标准提示。
 - 返回 `{ decision: 'ask', reason }` 会去问人：客户端看到一个带你的原因、没有 `grantSuggestions` 的 `permission` 交互，只能用 `allow_once` 或 `reject` 回答。任何一个钩子拦下都优先。
 - `sessionId` 是用户开启的那个 Session，子 Agent 发起的调用也报它。`executionCwd` 是调用运行的目录。
+- `tool:before`、`tool:after` 与 `path:read` 钩子上下文还提供可选的 `actorPath`（规范子 Actor 路径，如 `/root/researcher`）与 `actorTurnId`，在子 Agent 调用工具时（含 `script_exec` 嵌套调用）填充，根 Run 省略这两个字段；因此 `actorPath !== undefined` 即可识别子 Actor，同时保持 `sessionId` 为父会话 ID 不变。
 - 每个函数的形状和扩展文件的默认导出一样。它们在 home 自己的扩展之后运行，`extension.reload` 后依然保留。其中一个抛错，`createKodaXHost` 就失败。
 - `spawnKodaXHostClient` 和其他 Host 只接受放在 home 里的扩展文件。
 
@@ -319,7 +320,7 @@ async function waitForOutcome(runId: string) {
 
 - `run.wait` 在 Run 有了结果时回答，或者过了 `timeoutMs`（最多 60 秒）以 `timeout` 失败。Run 会继续；再问一次即可。
 - `outcome.status` 是 `completed`、`failed`、`cancelled`、`interrupted` 或 `unknown`。`unknown` 不是成功：Host 暂时还说不准。
-- `outcome.effects` 说明 Run 在对话之外改了什么是否已知。`code` 对程序是稳定的。
+- `outcome.effects` 说明 Run 在对话之外改了什么是否已知。`code` 对程序是稳定的——例如触及 `budget.maxDurationMs` / `budget.maxTokens` 时的 `time_limit` / `token_limit`（`status: 'interrupted'`），以及开启 `budget.wrapUpOnLastIter: true` 末轮无工具收尾时的 `iteration_limit_wrapped_up`（`status: 'completed'` 且带回 `finalText`）。`budget`（`maxTokens`、`wrapUpOnLastIter`）、`allowPrivateNetwork` 见 [Session 策略](host-platform.zh-CN.md#用-session-策略设上限)；单工具 `timeoutMs`、`lease.cancel` 与 `answerToolCalls((call, { signal }) => ...)` 见[出借工具](host-platform.zh-CN.md#出借工具)。
 - `outcome.failure.historyRejected: true` 表示该 Session 的上一个 Run 也以同样的 Provider 内容拒绝结束，历史很可能是原因。可以提示用户用 `session.recover` 继续；Host 不会自动改动任何东西。
 - `finalText` 是模型最后的文本，截断在 64,000 个字符（`finalTextTruncated`）。`run.list` 不包含它。
 

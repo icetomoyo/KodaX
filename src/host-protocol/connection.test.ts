@@ -160,6 +160,11 @@ describe('host connection handshake', () => {
     expect(reply.result.revision).toBe(HOST_PROTOCOL_REVISION);
     expect(higher.admitted[0]?.revision).toBe(HOST_PROTOCOL_REVISION);
 
+    const rev6 = harness();
+    const rev6Reply = await rev6.request('i', 'initialize', { ...INITIALIZE, revision: 6 }) as HostRpcSuccess;
+    expect(rev6Reply.result.revision).toBe(6);
+    expect(rev6.admitted[0]?.revision).toBe(6);
+
     const older = harness();
     const olderReply = await older.request('i', 'initialize', { ...INITIALIZE, revision: 3 }) as HostRpcSuccess;
     expect(olderReply.result.revision).toBe(3);

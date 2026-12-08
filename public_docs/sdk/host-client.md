@@ -151,6 +151,10 @@ const kodax = await createKodaXHost({ home, extensions: [(api) => {
   reason and no `grantSuggestions`, answered with `allow_once` or `reject`. A block from any hook wins.
 - `sessionId` is the Session the user started, also for calls its child Agents make. `executionCwd`
   is the directory the call runs in.
+- `tool:before`, `tool:after` and `path:read` hook contexts also carry optional `actorPath`
+  (canonical child actor path, such as `/root/researcher`) and `actorTurnId` when a child
+  Agent invokes a tool (including nested `script_exec` calls). Root Runs omit both fields,
+  so `actorPath !== undefined` identifies a child Actor without changing `sessionId`.
 - Each function has the shape of an extension file's default export. They run after the home's own
   extensions and survive `extension.reload`. One that throws fails `createKodaXHost`.
 - `spawnKodaXHostClient` and other Hosts take extensions only as files in their home.
@@ -430,7 +434,13 @@ async function waitForOutcome(runId: string) {
 - `outcome.status` is `completed`, `failed`, `cancelled`, `interrupted` or `unknown`. `unknown` is
   not success: the Host cannot tell yet.
 - `outcome.effects` says whether what the Run changed outside the conversation is known. `code` is
-  stable for programs.
+  stable for programs — for example `time_limit` or `token_limit` (`status: 'interrupted'` when
+  `budget.maxDurationMs` or `budget.maxTokens` is reached), and `iteration_limit_wrapped_up`
+  (`status: 'completed'` with `finalText` when `budget.wrapUpOnLastIter: true` synthesizes on the
+  final turn). See [Session policy](host-platform.md#set-limits-with-a-session-policy) for
+  `budget` (`maxTokens`, `wrapUpOnLastIter`), `allowPrivateNetwork`, and
+  [Lend tools](host-platform.md#lend-tools) for per-tool `timeoutMs`, `lease.cancel`, and
+  `answerToolCalls((call, { signal }) => ...)`.
 - `outcome.failure.historyRejected: true` means the Session's previous Run ended with the same
   provider content rejection, so the history is the likely cause. You may offer `session.recover`;
   the Host changes nothing by itself.

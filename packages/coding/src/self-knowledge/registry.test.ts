@@ -708,7 +708,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(content).toContain('18 SDK subpaths');
     expect(content).toContain('@kodax-ai/kodax/browser');
     expect(content).toContain('kodax/2');
-    expect(content).toContain('revision 6');
+    expect(content).toContain('revision 7');
     expect(content).toContain('provider.verify');
     expect(content).toContain('readOnlyRoots');
     expect(content).toContain('no separate @kodax-ai/artifacts npm publication exists.');
@@ -850,7 +850,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(result.content).toContain('Apache-2.0');
   });
 
-  it('documents v0.8.0 Host protocol v2 revision 6, script v2, vision guard, visual-craft, and active-branch history', () => {
+  it('documents v0.8.0 Host protocol v2 revision 7, script v2, vision guard, visual-craft, and active-branch history', () => {
     const sdk = resolveKodaXManual({ topic: 'sdk' }).content;
     const tools = resolveKodaXManual({ topic: 'tools' }).content;
     const skills = resolveKodaXManual({ topic: 'skills' }).content;
@@ -863,13 +863,21 @@ describe('FEATURE_218 manual registry', () => {
     expect(sdk).toContain('reviewFacts');
     expect(sdk).toContain('endRun');
     expect(sdk).toContain('path:read');
+    expect(sdk).toContain('HostTool.timeoutMs');
+    expect(sdk).toContain('lease.cancel');
+    expect(sdk).toContain('RunBudget.maxTokens');
+    expect(sdk).toContain('wrapUpOnLastIter');
+    expect(sdk).toContain('allowPrivateNetwork');
     expect(tools).toContain("multimodalSupport: 'none'");
     expect(tools).toContain('await read_result(<callId>, 0)');
     expect(tools).toContain('scriptCallable: false');
+    expect(tools).toContain('credential-bearing URLs');
+    expect(tools).toContain('allowPrivateNetwork: false');
     expect(tools).toContain('visual-craft');
     expect(skills).toContain('visual-craft');
     expect(skills).toContain('Skill root boundary');
     expect(extensions).toContain('path:read');
+    expect(extensions).toContain('actorPath');
     expect(extensions).toContain('describeForReview');
     expect(compaction).toContain('active branch only');
     expect(customProviders).toContain('multimodalSupport');

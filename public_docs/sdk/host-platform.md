@@ -64,7 +64,8 @@ const { session } = await host.call('session.create', {
 | Field | What it fixes |
 |---|---|
 | `tools` | The only tools a Run may use, by name. Absent leaves the Host's own limit. |
-| `budget` | `maxIter`, the most model turns of a Run, and `maxDurationMs`. |
+| `budget` | `maxIter` (most model turns), `maxDurationMs`, `maxTokens` (cumulative Run + child tokens), and `wrapUpOnLastIter`. |
+| `allowPrivateNetwork` | Defaults to `true` (keeps localhost/intranet access). Set `false` to block direct private/loopback `web_fetch` targets from hop 0 (monotonic; child Runs and child Actors cannot widen it). |
 | `agentProfile` | Who the model is: `id`, `name`, `version`, `surface`, `instructions`. |
 | `prompt` | Rules and references every Run starts with. See the next section. |
 | `interactions` | `wait` puts questions and approvals to a person. `reject` answers them at once. |
@@ -99,7 +100,24 @@ model is not shown the memory index, and nothing after a Run writes to the memor
 
 - `maxDurationMs` counts from when the Run starts working, time spent waiting for a
   person included. A Run that reaches it ends `interrupted` with the code `time_limit`.
-- A Run that used all its turns has `limitReached: true` in its outcome.
+- `maxTokens` (revision 7) caps cumulative `inputTokens + outputTokens` across the Run
+  and any child Agents it spawns. Where both Session policy and `input.submit.budget` set
+  `maxTokens`, the lower holds. Once reached after a model turn, the Run stops without
+  dispatching further tools or turns and ends `interrupted` with the code `token_limit`.
+- `wrapUpOnLastIter` (revision 7, default `false`): when `true` and a Run that already
+  executed at least one tool turn reaches its final `maxIter` turn, the Host strips tools
+  for that last turn (in both `direct` and `script` modes) and prompts the model to write
+  its final synthesis without exceeding `maxIter`. The Run ends `completed` with `finalText`
+  and `code: 'iteration_limit_wrapped_up'`. `maxIter: 1` never strips Turn 1 tools. Once set
+  to `true` in Session policy, a Run cannot turn it back to `false`.
+- A Run that used all its turns without wrapping up has `limitReached: true` in its outcome.
+- `allowPrivateNetwork` (revision 7, default `true`): built-in `web_fetch` always refuses
+  cloud metadata addresses, public-to-private redirects, and credential-bearing URLs
+  (`username:password@`, on initial requests and redirects). Leaving `allowPrivateNetwork`
+  omitted or `true` preserves default `localhost` and intranet access. Setting it to `false`
+  blocks direct loopback, private, link-local and CGNAT targets from hop 0 (including DNS
+  resolution) across the Run and its child Actors, while still allowing public hostnames
+  reached through a local HTTP proxy (`NODE_USE_ENV_PROXY=1`).
 - A Session a service creates without `interactions` is `reject`. One a person creates
   is `wait`.
 - `session.policy.get` reads the policy. `session.policy.update` replaces all of it for
@@ -203,7 +221,9 @@ await host.call('lease.register', {
     sideEffect: 'none',
   }],
 });
-host.answerToolCalls(async (call) => ({ content: await orders.describe(call.input.id) }));
+host.answerToolCalls(async (call, { signal }) => ({
+  content: await orders.describe(call.input.id, { signal }),
+}));
 ```
 
 Then send `leases: { hostTools: 'acme-tools' }` on `input.submit`, or bind the lease in
@@ -216,6 +236,19 @@ the Session policy.
 - `scriptCallable` (optional boolean, default `true` for lent tools) controls whether a
   `script_exec` cell may invoke the tool. Set `false` for client-UI or stateful tools that
   should only run as direct top-level calls.
+- `timeoutMs` (revision 7, optional integer from `1_000` to `3_600_000` ms) overrides the
+  Host's default reverse-call timeout (`KODAX_REVERSE_CALL_TIMEOUT_MS`, 60 seconds) for
+  that specific tool, so long-running business tools can run beyond 60 s without raising the
+  process-wide limit. `timeoutMs` is part of `lease.register` idempotency: reusing a
+  `requestId` with a different `timeoutMs` fails with `conflict`.
+- **Cancellation (`lease.cancel` and `AbortSignal`, revision 7)**: when the Host stops
+  waiting for an in-flight `host_tool` call — because the parent Run stopped (`run_stopped`),
+  the call's timeout expired (`timeout`), or the lease was revoked (`lease_revoked`) — the
+  Host sends a best-effort one-way notification `lease.cancel { callId, leaseId, reason }`.
+  `KodaXHostClient` aborts the `{ signal }` passed as the second argument to
+  `answerToolCalls((call, { signal }) => ...)` (and also aborts it if the connection drops
+  or the client closes), suppressing any late `lease.complete` once aborted. Existing 1-arg
+  handlers (`answerToolCalls((call) => ...)`) keep working unchanged.
 - `content` is what the model reads. Describe the shape of the optional
   `structuredContent` in `outputSchema`. Your handler may also return
   `endRun: { reason? }` (to finish the Run cleanly once the tool batch settles, without
@@ -336,8 +369,9 @@ A lease belongs to your client instance, not to one connection.
   away.
 - After a Host restart, `lease.resume` fails with `not_found`. Register again under the
   same `requestId`.
-- Each key request and tool call waits at most 60 seconds, time you are away included.
-  The Host's `KODAX_REVERSE_CALL_TIMEOUT_MS` changes that. A key request also ends at
+- Each key request and tool call waits at most 60 seconds by default, time you are away
+  included. The Host's `KODAX_REVERSE_CALL_TIMEOUT_MS` changes that default, and a `host_tool`
+  may set its own per-tool `timeoutMs` (`1_000`–`3_600_000` ms). A key request also ends at
   the lease's `expiresAt`.
 - When a Host is replaced while a Run is part-way, the SDK continues the Run on the new
   Host. Pass `recoveryLeases: async (runId) => ({ credential: 'acme-keys' })` to

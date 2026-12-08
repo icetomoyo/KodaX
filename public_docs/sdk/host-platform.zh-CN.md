@@ -49,7 +49,8 @@ const { session } = await host.call('session.create', {
 | 字段 | 固定什么 |
 |---|---|
 | `tools` | Run 能用的全部工具，按名字列出。不设时沿用 Host 自己的上限。 |
-| `budget` | `maxIter`（一个 Run 最多几轮模型调用）和 `maxDurationMs`。 |
+| `budget` | `maxIter`（最多模型轮次）、`maxDurationMs`、`maxTokens`（含子 Agent 累计 Token 上限）和 `wrapUpOnLastIter`。 |
+| `allowPrivateNetwork` | 默认 `true`（兼容本机与内网访问）。设 `false` 时 `web_fetch` 从首跳即阻断私网/回环目标（单调收紧，子 Run 和子 Agent 不可放宽）。 |
 | `agentProfile` | 模型是谁：`id`、`name`、`version`、`surface`、`instructions`。 |
 | `prompt` | 每个 Run 开始时带的规则和参考资料。见下一节。 |
 | `interactions` | `wait` 把提问和审批交给人。`reject` 立刻回绝。 |
@@ -74,7 +75,10 @@ const { session } = await host.call('session.create', {
 去掉记忆工具后，Session 不再使用 Host 所有者的记忆：模型看不到记忆索引，Run 结束后也不会写入记忆。
 
 - `maxDurationMs` 从 Run 开始工作时算起，等人回答的时间也算在内。到时的 Run 以 `interrupted` 结束，code 为 `time_limit`。
-- 用完全部轮次的 Run，结局里有 `limitReached: true`。
+- `maxTokens`（revision 7）限制本 Run 及其派生子 Agent 累计消耗的 `inputTokens + outputTokens`。Session 策略和 `input.submit.budget` 同时设置时取较小值。模型轮次结算后达到上限即不再派发后续工具或轮次，Run 以 `interrupted` 结束，`code` 为 `token_limit`。
+- `wrapUpOnLastIter`（revision 7，默认 `false`）：设为 `true` 时，若此前至少执行过一轮工具的 Run 到达 `maxIter` 最后一轮，Host 会清空该轮工具列表（覆盖 `direct` 与 `script` 模式）并提示模型立即输出最终总结（严格不超出 `maxIter`），Run 以 `completed`、`code: 'iteration_limit_wrapped_up'` 结束并带回完整 `finalText`。`maxIter: 1` 不会剥夺首轮工具；Session 策略设为 `true` 后，子 Run 不可关回 `false`。
+- 未启用收尾而用完全部轮次的 Run，结局里有 `limitReached: true`。
+- `allowPrivateNetwork`（revision 7，默认 `true`）：内置 `web_fetch` 始终拒绝云元数据地址、公网到私网的重定向，以及带凭据的 URL（`username:password@`，含初始请求与每一跳重定向）。省略或 `true` 保留默认的 `localhost` 与内网访问；设为 `false` 后，整个 Run 及其子 Agent 从首跳起即阻断直连回环、私网、链路本地与 CGNAT 地址（含连接时 DNS 校验），同时不误杀经本机 HTTP 代理（`NODE_USE_ENV_PROXY=1`）访问的公网域名。
 - `service` 创建 Session 时不设 `interactions`，就是 `reject`。人创建的是 `wait`。
 - `session.policy.get` 读取策略。`session.policy.update` 整个替换策略，对之后开始的 Run 生效；已经在工作的 Run 保持开始时的策略。
 - 设了 `defaultSkill` 时，点名另一个 Skill 的输入（`/summarize the memo`）改走那个 Skill。Skill 在 Run 开始时才查找，所以排队中的输入用的是那时 Session 的设置。项目里没有这个名字的 Skill，输入报 `not_found`，reason 为 `default_skill_unavailable`。不基于 Skill 构建的 Agent，不设这个字段即可。
@@ -150,7 +154,9 @@ await host.call('lease.register', {
     sideEffect: 'none',
   }],
 });
-host.answerToolCalls(async (call) => ({ content: await orders.describe(call.input.id) }));
+host.answerToolCalls(async (call, { signal }) => ({
+  content: await orders.describe(call.input.id, { signal }),
+}));
 ```
 
 然后在 `input.submit` 上发送 `leases: { hostTools: 'acme-tools' }`，或者把租约绑到 Session 策略里。
@@ -158,6 +164,8 @@ host.answerToolCalls(async (call) => ({ content: await orders.describe(call.inpu
 - 一个租约出借 1 到 64 个工具。名字以字母开头，由字母、数字、`_`、`.` 和 `-` 组成，不能和 Host 已有的工具重名。
 - `sideEffect` 是 `none`、`idempotent` 或 `non_idempotent`。`none` 的工具只读，模型在规划时也能调用。其他工具在计划模式下不运行。
 - `scriptCallable`（可选布尔值，出借工具默认 `true`）控制该工具是否允许在 `script_exec` 单元格内调用；面向界面控制或仅宜顶层直调的工具可设为 `false`。
+- `timeoutMs`（revision 7，可选整数，`1_000`–`3_600_000` 毫秒）为单个工具覆盖 Host 默认反向调用超时（`KODAX_REVERSE_CALL_TIMEOUT_MS`，默认 60 秒），让长耗时业务工具可超过 60 秒运行而不拉高全局超时。`timeoutMs` 参与 `lease.register` 幂等校验：复用同一 `requestId` 但修改 `timeoutMs` 会报 `conflict`。
+- **取消通知（`lease.cancel` 与 `AbortSignal`，revision 7）**：当 Host 因父 Run 停止（`run_stopped`）、单工具超时（`timeout`）或租约撤销（`lease_revoked`）不再等待在途 `host_tool` 调用时，会尽力发送单向通知 `lease.cancel { callId, leaseId, reason }`。`KodaXHostClient` 会中止 `answerToolCalls((call, { signal }) => ...)` 第二参数传入的 `signal`（断连或客户端关闭时同样中止），并在中止后抑制晚到的 `lease.complete`。既有单参回调（`answerToolCalls((call) => ...)`）保持完全兼容。
 - `content` 是模型读到的内容。可选的 `structuredContent` 的结构在 `outputSchema` 里描述。处理函数还可返回 `endRun: { reason? }`（当前工具批次结算后正常结束 Run，不再采样模型）或 `handoff: { reason, instructions?, category?, target? }`（挂起 Run 等待人工接管）。
 - 结果最大 1 MiB。Host 的 `KODAX_HOST_TOOL_MAX_RESULT_BYTES` 可以改这个值。
 - 回答为错误的调用，在模型看来是结果未知的调用。处理函数抛出的错误交给 `onError`。Host 只收到 `host_tool_unavailable` 或 `host_tool_failed`。
@@ -247,7 +255,7 @@ host.answerToolCalls(async (call) => {
 - 用同样的 `instanceId` 和 `instanceSecret` 重连，租约就还在。没有 `instanceSecret` 时，租约随每条连接结束。
 - SDK 不会替你恢复租约。重连后，用 `kind` 和 `leaseId` 调用 `lease.resume`。工具租约随后会收到你不在时等着的调用。
 - Host 重启后，`lease.resume` 报 `not_found`。用同一个 `requestId` 重新注册。
-- 每个 key 请求和工具调用最多等 60 秒，你不在线的时间也算在内。Host 的 `KODAX_REVERSE_CALL_TIMEOUT_MS` 可以改这个值。key 请求到租约的 `expiresAt` 也会结束。
+- 每个 key 请求和工具调用默认最多等 60 秒，你不在线的时间也算在内。Host 的 `KODAX_REVERSE_CALL_TIMEOUT_MS` 可以改这个默认值，`host_tool` 还可按工具设置独立 `timeoutMs`（`1_000`–`3_600_000` 毫秒）。key 请求到租约的 `expiresAt` 也会结束。
 - Run 进行到一半时 Host 被替换，SDK 会在新 Host 上继续这个 Run。给 `connectKodaXHost` 传 `recoveryLeases: async (runId) => ({ credential: 'acme-keys' })`，继续的 Run 就能拿到你的租约。
 
 `lease.call.get` 按 `callId` 告诉你一次工具调用的结果。Host 保留最近 1000 次调用：

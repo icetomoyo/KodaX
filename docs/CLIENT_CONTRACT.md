@@ -829,7 +829,12 @@ matcher 匹配。它适用于同一 Agent Home 下的所有 Run，包括带授�
 查询授权；Auto 与 Full Access 先由各自策略决定，沙箱边界升级总是重新询问。
 用户为交互工作授予的持久授权，因此也会放行任务中的相同调用。需要逐次判断的策略应放在扩展 `tool:before` 中：它在授权匹配之后运行，
 抛错或超时即阻止。它可以返回 `{ decision: 'ask', reason }`，在任何权限模式下请人批准这一次调用，
-包括 Full Access 和已有授权的调用；无人回答时按权限超时拒绝。进程内宿主的 `beforeToolExecute` 不会看到已被授权匹配的调用。钩子上下文的 `sessionId` 是用户发起的 Session，子 Agent 的调用也给出这个 Session。`createKodaXHost({ extensions })` 以函数形式传入扩展，钩子可用应用自身的状态。
+包括 Full Access 和已有授权的调用；无人回答时按权限超时拒绝。进程内宿主的 `beforeToolExecute` 不会看到已被授权匹配的调用。钩子上下文的 `sessionId` 是用户发起的 Session，子 Agent 的调用也给出这个 Session；`tool:before`、`tool:after` 与 `path:read` 还提供可选 `actorPath` / `actorTurnId`（根 Run 省略，子 Actor 含 `script_exec` 嵌套调用填充），便于宿主按子 Actor 实施差异化守卫。`createKodaXHost({ extensions })` 以函数形式传入扩展，钩子可用应用自身的状态。
+
+**Host v2 revision 7 预算、长耗时工具取消与网络策略（FEATURE_337，ADR-107）。**
+- **`ClientSessionPolicy.budget` / `RunBudget`**：在既有 `maxIter`、`maxDurationMs` 基础上新增可选 `maxTokens`（累计主 Run 与派生子 Agent 的 `inputTokens + outputTokens`，Session 与 Run 取较小值，触顶以 `status: 'interrupted'`、`code: 'token_limit'` 终止）与 `wrapUpOnLastIter`（布尔值，默认 `false`，Session 设为 `true` 后子 Run 不可关回；此前至少执行过一轮工具且到达 `maxIter` 最后一轮时清空工具并提示输出最终总结，严格不超 `maxIter`，以 `status: 'completed'`、`code: 'iteration_limit_wrapped_up'` 返回完整 `finalText`，`maxIter: 1` 不剥夺首轮工具）。
+- **`ClientSessionPolicy.allowPrivateNetwork` 与 `web_fetch`**：内置 `web_fetch` 默认拒绝带 `username:password@` 凭据的 URL（含初始请求与每一跳重定向）；`allowPrivateNetwork` 省略/默认 `true`（兼容 `localhost` 与内网访问），设为 `false` 时首跳即阻断直连私网/回环/链路本地/CGNAT 目标且子 Run 与子 Actor 不可放宽，同时不误杀经本机 HTTP 代理访问的公网域名。
+- **`HostTool.timeoutMs`、`lease.cancel` 与 `AbortSignal`**：`host_tool` 租约中的每个工具可声明独立 `timeoutMs`（`1_000`–`3_600_000` ms，省略沿用 `KODAX_REVERSE_CALL_TIMEOUT_MS` 默认 60s，参与 `lease.register` 幂等比对）。父 Run 停止（`run_stopped`）、单工具超时（`timeout`）或租约撤销（`lease_revoked`）时，Host 尽力发送单向通知 `lease.cancel { callId, leaseId, reason }`；`KodaXHostClient.answerToolCalls((call, { signal }) => ...)` 第二参数透传 `AbortSignal`（断连或客户端关闭时同样中止，中止后抑制晚到 `lease.complete`，兼容既有单参回调）。
 **逐次批准的请求。** 以下调用发出带 `reason` 的权限请求，不附授权建议，已有授权不放行，回答只覆盖这一次调用（rc.7 起）：Edits 与 Auto 下需要用户批准的 KodaX 状态写入（凭据、`config.json`、执行策略、项目 `.kodax/`、`extensions/`、`integrations/`，ADR-091），以及 Full Access 下删除重要文件夹的 Shell 命令（递归删除文件系统或盘符根、盘符或主目录下的顶层文件夹、主目录、项目根或其上级，以及选中其中全部内容的通配符，带不带 `-r` 均是；ADR-092）。rc.10 起 Full Access 直接写入 `extensions/` 与 `integrations/`，其余命令不再询问，包括 `mkfs`、`dd`、fork 炸弹和项目外更深层的删除。Edits 与 Auto 下的这些写入，以及 Full Access 下的这类删除，直接 SDK 入口交给 `beforeToolExecute`，没有钩子时拦截。
 宿主可用 `permissions.listGrants` 和 `revokeGrant` 查看与撤销授权。
 

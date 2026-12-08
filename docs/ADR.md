@@ -11056,3 +11056,142 @@ blinded pairwise review):
   `session.policy.skills`.
 - **Pre-adding dedicated research/report craft Skills before eval.**
   L0 + L1 Fact-First cues won 5/6 Report and 4/6 Research pairs without catalog bloat.
+
+## ADR-107: Host v2 Subagent Identity, Host Tool Cancellation, Run Budgets, and Web Fetch Policy Hardening
+
+**Status**: Accepted (2026-12-08), `FEATURE_337` (`v0.8.0`, Host protocol v2 revision 7,
+`HOST_PROTOCOL_REVISION = 7`, shared with planned `FEATURE_336`).
+
+**Context**: Third-party Host v2 embedders (notably KBot on `v0.7.97`, protocol v2
+revision 6) integrating read-only subagents, non-coding `agent` surfaces, and
+long-running business `host_tool` leases surfaced four contract/observability gaps
+and three universal Host v2 primitives needed across desktop, IDE, workflow, and
+unattended service hosts:
+- `forkTurns` documentation described cloning `/root` turns whereas the runtime
+  replays only the child Actor's own prior turns across `followup` calls.
+- Extension hooks (`tool:before`, `tool:after`, `path:read`) received only the
+  parent `sessionId`, leaving hosts unable to distinguish child Actor tool calls
+  from root Runs for per-actor policy or state isolation.
+- Ordinary non-specialist child Agents were forced back to `workMode: 'coding'`
+  even when the parent Session ran in `workMode: 'agent'`, activating coding tools
+  and repo-intelligence unexpectedly.
+- `actor.spawn` with `capabilities.filesystem: 'none'` did not exclude filesystem
+  and shell tools in the Actor tool-pruning layer, and the `spawn_agent(read_only: true)`
+  boundary (retaining `bash` under `full-access` when permitted by session policy)
+  was undocumented.
+- All `host_tool` calls shared a single process-wide timeout
+  (`KODAX_REVERSE_CALL_TIMEOUT_MS`, default 60 s) with no Host → Client cancel
+  signal or `AbortSignal` in `answerToolCalls`, leaving long-running host tools
+  running orphaned after `run.stop`, timeout, or `lease.revoke`.
+- `RunBudget` had `maxIter` and `maxDurationMs` but no cumulative token cap
+  (`maxTokens`) and no opt-in final-iteration synthesis (`wrapUpOnLastIter`), causing
+  research/investigation Runs that hit `maxIter` to stop empty.
+- Built-in `web_fetch` blocked cloud metadata addresses and public-to-private
+  redirects, but did not refuse credential-bearing URLs (`username:password@`) by
+  default and offered no session-monotonic switch to block direct private/loopback
+  targets from hop 0 for unattended read-only sessions.
+
+Constraints: zero performance degradation, zero coding-intelligence drift, zero
+breaking changes to existing read-only verification workflows or localhost/intranet
+users, and zero new external dependencies.
+
+**Decision**:
+
+- **Subagent hook identity (`actorPath` / `actorTurnId`)**:
+  - Extended `tool:before`, `tool:after`, and `path:read` hook contexts with optional
+    `actorPath?: string` (canonical child path, e.g. `/root/researcher`) and
+    `actorTurnId?: string`, propagated across ordinary tool dispatch, bridged
+    `tool_call`, managed tasks, and nested `script_exec` leaf calls.
+  - Root Runs omit both fields, so `actorPath !== undefined` identifies a child
+    Actor cleanly without a redundant `isChild` flag, while `sessionId` remains the
+    parent Session id.
+- **Decoupled child `workMode` and `toolMode` resolution**:
+  - Separated `resolveWorkMode` from `resolveToolMode` for child Actors: ordinary
+    non-specialist child Agents inherit the parent Session's `workMode` (e.g.
+    staying in `'agent'` without activating coding tools or repo-intelligence),
+    while keeping `toolMode: 'direct'` per ADR-101 (`runLeafAgent` stays lightweight).
+    Explicit custom surfaces (`agentProfile` without `workModePolicy: 'intersect'`,
+    `toolVisibilityPolicy`, specialist overrides) retain existing `'coding'` behavior.
+- **`forkTurns` alignment and `capabilities.filesystem: 'none'` hardening (Scheme A+)**:
+  - Aligned `actor.spawn`, `spawn_agent`, protocol reference, and SDK guides so
+    `forkTurns` accurately documents per-actor `followup` history window semantics
+    (initial `spawn` always starts clean from `objective`).
+  - Enforced `capabilities.filesystem === 'none'` in Actor tool pruning to exclude
+    `reads-fs`, `mutates-fs`, and `mutates-shell` (`bash`, `run_skill_script`),
+    symmetrical with `capabilities.network === false`, while keeping non-filesystem
+    tools (`web_fetch`, lent `host_tool`s) available.
+  - Kept `capabilities.filesystem: 'read'` and `spawn_agent(read_only: true)`
+    behavior and tool schema unchanged (`read`/`glob`/`grep` and verification `bash`
+    intact) and documented three deterministic host-side zero-shell controls:
+    `SessionPolicy.tools`, `capabilities.tools`, and `tool:before({ actorPath })`.
+- **Per-tool `HostTool.timeoutMs` and `lease.cancel` / `AbortSignal` (rev 7)**:
+  - Added optional `timeoutMs?: number` (integer `1_000`–`3_600_000` ms) to
+    `HostTool` in `lease.register`; omitted falls back to `KODAX_REVERSE_CALL_TIMEOUT_MS`
+    (60 s). `timeoutMs` participates in `lease.register` idempotency comparison
+    (reusing `requestId` with a different `timeoutMs` fails with `conflict`).
+  - Wired `AbortSignal` into reverse-bridge `executeCapability` and added one-way
+    best-effort Host → Client notification
+    `lease.cancel { callId, leaseId, reason: 'run_stopped' | 'timeout' | 'lease_revoked' }`.
+    Already-dispatched calls still settle honestly as `unknown` at the Host.
+  - Updated `KodaXHostClient.answerToolCalls((call, { signal }) => ...)` to manage
+    per-call `AbortController`s aborted on matching `lease.cancel`, connection drop,
+    or client close, suppressing late `lease.complete` calls while staying 100%
+    compatible with legacy 1-arg handlers.
+- **`RunBudget` extensions (`maxTokens` and `wrapUpOnLastIter`, rev 7)**:
+  - Added optional `maxTokens?: number` (`>= 1`) to `RunBudget` (`SessionPolicy.budget`
+    and `input.submit.budget`; stricter/lower value wins). Counts cumulative
+    `inputTokens + outputTokens` across the Run and its spawned child Agents via the
+    existing descendant usage sink; once reached after a model turn, the Run stops
+    before dispatching further tools or turns with `status: 'interrupted'` and
+    `code: 'token_limit'`.
+  - Added optional `wrapUpOnLastIter?: boolean` (default `false`; once `true` on
+    `SessionPolicy.budget`, a Run cannot widen it back to `false`). Strictly honors
+    `maxIter` (never runs `maxIter + 1`), activates only on the final allowed turn
+    (`iter === iterationLimit - 1`) after at least one prior tool turn (so
+    `maxIter: 1` never strips Turn 1 tools), strips all tools in both `direct` and
+    `script` modes, appends a synthesis wrap-up prompt, and completes with
+    `status: 'completed'`, `code: 'iteration_limit_wrapped_up'`, and `finalText`.
+- **`web_fetch` policy hardening (rev 7)**:
+  - Refused credential-bearing URLs (`username` or `password` present in URL) by
+    default in `guardedHttpGet` on initial requests and every redirect hop, matching
+    A2A safe-fetch hygiene with no breaking impact.
+  - Added monotonic `SessionPolicy.allowPrivateNetwork?: boolean` (omitted/default
+    `true` for localhost and intranet compatibility; `false` cannot be widened by
+    child Runs or child Actors). When `false`, `guardedHttpGet` blocks literal and
+    DNS-resolved loopback, private, link-local, and CGNAT targets from hop 0 while
+    preserving local HTTP proxy (`NODE_USE_ENV_PROXY=1`) access to public hostnames
+    via `directSockets` distinction.
+- **Protocol revision 6/7 backward compatibility**:
+  - `HOST_PROTOCOL_REVISION` is raised to `7` (shared with planned `FEATURE_336`).
+  - A revision 6 client negotiates `revision: 6` cleanly with a rev 7 Host, ignores
+    unknown `lease.cancel` notifications without dropping the connection, and gets
+    identical rev-6 behavior when rev-7 fields are omitted.
+
+**Rejected alternatives**:
+
+- **Changing `forkTurns` to clone `/root` conversation history by default.**
+  Cloning parent turns inflates input tokens, breaks prompt-cache prefixes, and
+  exposes unrelated parent context to scoped child tasks. Keeping per-actor
+  `followup` window semantics and correcting the documentation solves the mismatch
+  without regressing cost or isolation.
+- **Adding `allow_shell` to `spawn_agent`, removing `bash` from `read_only: true`,
+  or implementing a shell command string blacklist.**
+  Removing `bash` from `read_only: true` breaks coding/Workflow verification
+  subagents that run tests or `git` inspection; command string blacklists are
+  incomplete and bypassable; adding `allow_shell` bloats the model tool schema.
+  Scheme A+ (`capabilities.filesystem: 'none'` hardening plus three deterministic
+  host-side zero-shell controls) keeps the security boundary exact and zero-drift.
+- **Defaulting `SessionPolicy.allowPrivateNetwork` to `false`.**
+  Breaking `localhost` dev servers and corporate intranet docs for interactive CLI
+  and desktop users by default would cause immediate regressions; defaulting to
+  `true` with monotonic `false` opt-in protects unattended sessions cleanly.
+- **Enabling `toolMode: 'script'` inside child Agents.**
+  Violates ADR-101's lightweight `runLeafAgent` design and would couple child
+  execution to nested QuickJS workers and managed storage.
+- **Two-way `lease.cancel` acknowledgments or automatic host-tool retries.**
+  Adds state and latency without changing the physical fact that a dispatched
+  `host_tool` call's side effects are `unknown` once cancelled; best-effort one-way
+  `lease.cancel` + `AbortSignal` is minimal and honest.
+- **Running an extra `maxIter + 1` turn for `wrapUpOnLastIter`.**
+  Violates the caller's hard `maxIter` budget guarantee; wrapping up within the
+  final allowed iteration keeps `maxIter` exact.
