@@ -377,6 +377,24 @@ const { actorPath, turnId } = await host.call('actor.spawn', {
   spawn always starts clean from `objective`.
 - `capabilities` narrows what the child may do: `tools`, `filesystem` (`none`, `read`
   or `write`), `network`, `providers` and `canAskUser`.
+  - `filesystem: 'none'` excludes local filesystem read/write tools and shell tools
+    (`bash`, `run_skill_script`), while keeping non-filesystem tools (such as `web_fetch`
+    when `network: true` or lent `host_tool`s).
+  - `filesystem: 'read'` (also used by `spawn_agent({ read_only: true })`) excludes
+    built-in file writers (`write`, `edit`, `multi_edit`, `insert_after_anchor`, `undo`)
+    while keeping read and verification tools (including `bash` when permitted by the
+    Session's tool ceiling and permission mode).
+  - `filesystem: 'write'` permits file edits within the parent permission ceiling.
+- When a `full-access` Session requires strict zero-shell isolation for child Agents, use
+  one of three deterministic controls:
+  1. **Session-wide**: omit `bash` from `SessionPolicy.tools` so neither the root nor any
+     child can see or call `bash`.
+  2. **Per-child allowlist**: pass `capabilities: { filesystem: 'read', tools: ['read', 'glob', 'grep'] }`
+     (or any explicit tool list without `bash`) to `actor.spawn`, while keeping `bash` on
+     the root Run.
+  3. **Per-actor extension hook**: inspect `ctx.actorPath` in a `tool:before` hook and
+     return a refusal string when `ctx.actorPath !== undefined && ctx.name === 'bash'`
+     (root Runs omit `actorPath`, so root `bash` calls continue unaffected).
 - A child turn runs within its Session's tools, time limit and leases, and within the
   Host's tools.
 - `actor.followup` gives a child a new objective. An idle child starts a turn

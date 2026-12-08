@@ -46,7 +46,7 @@ const Actor = z.object({
   state: z.string(),
   capabilities: z.object({
     tools: z.array(z.string()),
-    /** `none`, `read` or `write`. */
+    /** `none` excludes local filesystem and shell tools; `read` excludes built-in file writers while keeping read/verification tools; `write` permits file edits. */
     filesystem: z.string(),
     network: z.boolean(),
     providers: z.array(z.string()),
@@ -165,6 +165,7 @@ const Target = { sessionId: SessionRef, actorPath: ActorPath };
 /** What a child may do, inside what its Session allows. Absent fields take the defaults of a child. */
 const Capabilities = z.strictObject({
   tools: z.array(z.string().min(1).max(256)).max(256).optional(),
+  /** `none` excludes local filesystem and shell tools; `read` excludes built-in file writers while keeping read/verification tools; `write` permits file edits. */
   filesystem: z.enum(['none', 'read', 'write']).optional(),
   network: z.boolean().optional(),
   providers: z.array(z.string().min(1).max(128)).max(64).optional(),

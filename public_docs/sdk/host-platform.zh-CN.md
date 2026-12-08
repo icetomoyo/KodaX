@@ -278,6 +278,13 @@ const { actorPath, turnId } = await host.call('actor.spawn', {
 - `taskName` 给出路径 `/root/<taskName>`。名字已被占用时报 `conflict`。
 - `forkTurns` 控制子 Agent 在后续 `followup` 轮次中回放多少轮它自己的历史：`all`（默认）、`none`，或正整数轮数；首次 `spawn` 始终仅从 `objective` 干净启动。
 - `capabilities` 收窄子 Agent 能做的事：`tools`、`filesystem`（`none`、`read` 或 `write`）、`network`、`providers` 和 `canAskUser`。
+  - `filesystem: 'none'` 排除本地文件读写工具与 shell 工具（`bash`、`run_skill_script`），保留非文件系统工具（例如 `network: true` 时的 `web_fetch` 或出借的 `host_tool`）。
+  - `filesystem: 'read'`（同时也是 `spawn_agent({ read_only: true })` 的语义）排除内置文件写入工具（`write`、`edit`、`multi_edit`、`insert_after_anchor`、`undo`），保留只读检索与验证工具（在 Session 工具上限与权限模式允许时包含 `bash`）。
+  - `filesystem: 'write'` 允许在父权限上限内编辑文件。
+- 当 `full-access` 会话需要对子 Agent 实施严格零 shell 隔离时，可使用三条确定性防线之一：
+  1. **会话级裁剪**：从 `SessionPolicy.tools` 中移除 `bash`，使主 Agent 与所有子 Agent 均不可见也不可调用 `bash`。
+  2. **按子 Agent 白名单**：调用 `actor.spawn` 时传入 `capabilities: { filesystem: 'read', tools: ['read', 'glob', 'grep'] }`（或不含 `bash` 的显式工具白名单），同时保留主 Run 的 `bash`。
+  3. **按子 Actor 扩展钩子**：在 `tool:before` 钩子中检查 `ctx.actorPath`，当 `ctx.actorPath !== undefined && ctx.name === 'bash'` 时返回拒绝原因（主 Run 不含 `actorPath`，因此主 Run 的 `bash` 不受影响）。
 - 子 Agent 的一轮在 Session 的工具、时限和租约之内运行，也在 Host 的工具之内。
 - `actor.followup` 给子 Agent 一个新目标。空闲的子 Agent 开始新的一轮（`started_turn`）。忙着的子 Agent 把它并入当前这一轮（`current_turn`）。`ifRevision` 是子 Agent 必须仍然处于的 actor `revision`。
 - 两个方法的 `leases` 都按 [Run 用哪把 key](#run-用哪把-key) 的规则。出借的 key 只用于新的一轮；发给进行中的一轮，报 `invalid_params`。

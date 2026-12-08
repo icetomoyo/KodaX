@@ -1307,7 +1307,7 @@ Start a named direct child; returns canonical path. Runtime atomically enforces 
     },
     "read_only": {
       "type": "boolean",
-      "description": "Default true; false retains parent permission ceiling."
+      "description": "Default true (excludes file-write tools; read/verification tools stay within parent ceiling); false permits edits within parent ceiling."
     },
     "scope": {
       "type": "string",

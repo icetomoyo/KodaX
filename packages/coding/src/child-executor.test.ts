@@ -636,6 +636,131 @@ describe('executeChildAgents — guardrails propagation (FEATURE_092 phase 2b.7b
     expect(childOptions.context?.excludeTools).not.toContain('read');
   });
 
+  it('enforces capabilities.filesystem none/read/write tiers on child tool exposure and runtime block floor (FEATURE_337 K02)', async () => {
+    mockRunKodaX.mockResolvedValue(okResult('inspected'));
+    const runtime = hostToolRuntime();
+    const baseRunTools = runtime.listRunTools!;
+    runtime.listRunTools = () => [
+      ...baseRunTools(),
+      {
+        name: 'fixture_host_mutates_fs',
+        description: 'Host fs writer fixture',
+        inputSchema: { type: 'object' },
+        capabilityId: 'host:mutates-fs',
+        sideEffect: 'mutates-fs' as const,
+        planModeAllowed: false,
+      },
+      {
+        name: 'fixture_host_mutates_shell',
+        description: 'Host shell fixture',
+        inputSchema: { type: 'object' },
+        capabilityId: 'host:mutates-shell',
+        sideEffect: 'mutates-shell' as const,
+        planModeAllowed: false,
+      },
+    ];
+
+    // 1. filesystem: 'none' excludes local fs readers, fs writers, and shell tools while keeping web + non-fs host tools
+    await executeChildAgents([createBundle({ readOnly: true })], createCtx(), createOptions({
+      parentOptions: { provider: 'anthropic', extensionRuntime: runtime, events: { beforeToolExecute: allowAll } },
+      actorCapabilities: {
+        tools: ['*'],
+        filesystem: 'none',
+        network: true,
+        providers: ['anthropic'],
+        canAskUser: false,
+      },
+    }));
+    const noneOptions = mockRunKodaX.mock.calls.at(-1)?.[0] as KodaXOptions;
+    const noneExcluded = noneOptions.context?.excludeTools ?? [];
+    expect(noneExcluded).toEqual(expect.arrayContaining([
+      'read',
+      'glob',
+      'grep',
+      'code_search',
+      'repo_overview',
+      'changed_scope',
+      'file_outline',
+      'symbol_context',
+      'lsp_definition',
+      'write',
+      'edit',
+      'multi_edit',
+      'insert_after_anchor',
+      'undo',
+      'bash',
+      'run_skill_script',
+      'background_shells',
+      'fixture_host_mutates_fs',
+      'fixture_host_mutates_shell',
+    ]));
+    expect(noneExcluded).not.toContain('web_fetch');
+    expect(noneExcluded).not.toContain('web_search');
+    expect(noneExcluded).not.toContain('fixture_host_readonly');
+    expect(noneExcluded).not.toContain('tool_search');
+
+    // Runtime block floor rejects hallucinated local fs / shell calls even before parent beforeToolExecute
+    const parentBefore = vi.fn(allowAll);
+    await executeChildAgents([createBundle({ readOnly: true })], createCtx(), createOptions({
+      parentOptions: { provider: 'anthropic', extensionRuntime: runtime, events: { beforeToolExecute: parentBefore } },
+      actorCapabilities: {
+        tools: ['*'],
+        filesystem: 'none',
+        network: true,
+        providers: ['anthropic'],
+        canAskUser: false,
+      },
+    }));
+    const noneEvents = (mockRunKodaX.mock.calls.at(-1)?.[0] as KodaXOptions).events;
+    for (const denied of ['read', 'glob', 'grep', 'bash', 'write', 'edit', 'fixture_host_mutates_fs', 'fixture_host_mutates_shell']) {
+      const verdict = await noneEvents!.beforeToolExecute!(denied, {});
+      expect(typeof verdict).toBe('string');
+      expect(verdict).toContain('[Tool Error]');
+    }
+    expect(parentBefore).not.toHaveBeenCalled();
+    await expect(noneEvents!.beforeToolExecute!('web_fetch', { url: 'https://example.com' })).resolves.toBe(true);
+    expect(parentBefore).toHaveBeenCalledTimes(1);
+
+    // 2. filesystem: 'read' keeps read/glob/grep/changed_scope/code_search/file_outline/symbol_context/web/bash and excludes file writers
+    await executeChildAgents([createBundle({ readOnly: true })], createCtx(), createOptions({
+      parentOptions: { provider: 'anthropic', extensionRuntime: runtime },
+      actorCapabilities: {
+        tools: ['*'],
+        filesystem: 'read',
+        network: true,
+        providers: ['anthropic'],
+        canAskUser: false,
+      },
+    }));
+    const readExcluded = (mockRunKodaX.mock.calls.at(-1)?.[0] as KodaXOptions).context?.excludeTools ?? [];
+    for (const kept of ['read', 'glob', 'grep', 'changed_scope', 'code_search', 'file_outline', 'symbol_context', 'web_fetch', 'web_search', 'bash']) {
+      expect(readExcluded).not.toContain(kept);
+    }
+    expect(readExcluded).toEqual(expect.arrayContaining([
+      'write',
+      'edit',
+      'multi_edit',
+      'insert_after_anchor',
+      'undo',
+    ]));
+
+    // 3. filesystem: 'write' (with readOnly: false) keeps file writers, readers, and bash
+    await executeChildAgents([createBundle({ readOnly: false })], createCtx(), createOptions({
+      parentOptions: { provider: 'anthropic', extensionRuntime: runtime },
+      actorCapabilities: {
+        tools: ['*'],
+        filesystem: 'write',
+        network: true,
+        providers: ['anthropic'],
+        canAskUser: false,
+      },
+    }));
+    const writeExcluded = (mockRunKodaX.mock.calls.at(-1)?.[0] as KodaXOptions).context?.excludeTools ?? [];
+    for (const kept of ['read', 'glob', 'grep', 'write', 'edit', 'multi_edit', 'insert_after_anchor', 'undo', 'bash', 'web_fetch']) {
+      expect(writeExcluded).not.toContain(kept);
+    }
+  });
+
   const okResult = (lastText = 'done') => ({
     success: true,
     lastText,

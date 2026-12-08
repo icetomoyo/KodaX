@@ -81,9 +81,14 @@ import {
   constructedAgentToolCeiling,
   resolveConstructedAgentEntry,
 } from './construction/agent-resolver.js';
-import { getAllRegisteredTools } from './tools/registry.js';
+import {
+  getAllRegisteredTools,
+  getRegisteredToolDefinition,
+  REPO_INTELLIGENCE_WORKING_TOOL_NAMES,
+} from './tools/registry.js';
+import type { ToolSideEffect } from './tools/side-effect.js';
 import { readOnlyWithoutApproval } from './agent-runtime/permission-gate.js';
-import { listRunScopedTools } from './agent-runtime/run-scoped-tools.js';
+import { listRunScopedTools, lookupRunScopedTool } from './agent-runtime/run-scoped-tools.js';
 import {
   applyToolResultBatchGuardrail,
   ToolResultBatchCapacityError,
@@ -476,6 +481,43 @@ export const CHILD_COLLABORATION_TOOLS: readonly string[] = [
   'emit_managed_protocol',
 ];
 
+/** Built-in local filesystem and workspace inspection tools denied when `capabilities.filesystem === 'none'`. */
+const CHILD_FILESYSTEM_NONE_TOOLS = new Set<string>([
+  'read',
+  'glob',
+  'grep',
+  'code_search',
+  'background_shells',
+  ...REPO_INTELLIGENCE_WORKING_TOOL_NAMES,
+  'lsp_definition',
+  'lsp_hover',
+  'lsp_references',
+  'lsp_document_symbols',
+  'lsp_workspace_symbols',
+  'lsp_implementation',
+  'lsp_prepare_call_hierarchy',
+  'lsp_incoming_calls',
+  'lsp_outgoing_calls',
+]);
+
+function isFilesystemNoneDeniedTool(tool: {
+  readonly name: string;
+  readonly sideEffect: ToolSideEffect;
+}): boolean {
+  return tool.sideEffect === 'mutates-fs'
+    || tool.sideEffect === 'mutates-shell'
+    || CHILD_FILESYSTEM_NONE_TOOLS.has(tool.name);
+}
+
+function isFilesystemNoneDeniedToolName(
+  name: string,
+  runtime?: KodaXOptions['extensionRuntime'],
+): boolean {
+  if (CHILD_FILESYSTEM_NONE_TOOLS.has(name)) return true;
+  const def = getRegisteredToolDefinition(name) ?? lookupRunScopedTool(runtime, name);
+  return def !== undefined && isFilesystemNoneDeniedTool(def);
+}
+
 function childToolDefinitions(runtime: KodaXOptions['extensionRuntime']) {
   return [...getAllRegisteredTools(), ...listRunScopedTools(runtime)];
 }
@@ -491,10 +533,11 @@ function restrictToolsForActor(
   const excluded = new Set(excludedTools);
   for (const tool of childToolDefinitions(runtime)) {
     const outsideExplicitCeiling = !allowAll && !allowedTools.has(tool.name);
+    const filesystemDenied = capabilities.filesystem === 'none' && isFilesystemNoneDeniedTool(tool);
     const networkDenied = !capabilities.network
       && (tool.sideEffect === 'reads-network' || tool.sideEffect === 'mutates-network');
     const userInteractionDenied = !capabilities.canAskUser && tool.name === 'ask_user_question';
-    if (outsideExplicitCeiling || networkDenied || userInteractionDenied) excluded.add(tool.name);
+    if (outsideExplicitCeiling || filesystemDenied || networkDenied || userInteractionDenied) excluded.add(tool.name);
   }
   return [...excluded];
 }
@@ -1388,7 +1431,7 @@ async function runReadChildBody(
     options.maxIterationsPerChild,
     true,
     (current) => { iteration = current; options.onIteration?.(current); },
-    { control: recoveryControl, turnId: options.actorTurnId, capabilities: options.actorCapabilities, isolation: scope },
+    { control: recoveryControl, turnId: options.actorTurnId, capabilities: options.actorCapabilities, isolation: scope, extensionRuntime: options.parentOptions.extensionRuntime },
   );
 
   // FEATURE_191 — specialist override switch (no-op when bundle.specialistName
@@ -1696,7 +1739,7 @@ async function runWriteChildBody(
     options.maxIterationsPerChild,
     false,
     (current) => { iteration = current; options.onIteration?.(current); },
-    { control: recoveryControl, turnId: options.actorTurnId, capabilities: options.actorCapabilities, isolation: scope },
+    { control: recoveryControl, turnId: options.actorTurnId, capabilities: options.actorCapabilities, isolation: scope, extensionRuntime: options.parentOptions.extensionRuntime },
   );
   // FEATURE_117 v2 (v0.7.38): write children inherit AGENTS.md mutation
   // policy. Read-only children stay on the bare `CHILD_AGENT_SYSTEM_PROMPT`
@@ -2425,6 +2468,7 @@ export function buildChildEvents(
     readonly turnId?: string;
     readonly capabilities?: AgentCapabilities;
     readonly isolation?: ChildIsolationScope;
+    readonly extensionRuntime?: KodaXOptions['extensionRuntime'];
   },
 ): KodaXEvents | undefined {
   let iterationCount = 0;
@@ -2612,6 +2656,12 @@ export function buildChildEvents(
     ) => {
       if (blockedTools.has(tool)) {
         return `[Tool Error] ${tool}: Not available in child agent context.`;
+      }
+      if (
+        recovery?.capabilities?.filesystem === 'none'
+        && isFilesystemNoneDeniedToolName(tool, recovery.extensionRuntime)
+      ) {
+        return `[Tool Error] ${tool}: Not available in child agent context (filesystem capability is 'none').`;
       }
       if (planModeBlockCheck) {
         const reason = planModeBlockCheck(tool, input);

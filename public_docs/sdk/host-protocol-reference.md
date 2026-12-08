@@ -2542,7 +2542,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `forkTurns` | "all" or "none" or integer | no | How many of this child actor's own prior turns are replayed on follow-up turns: `all` (the default), `none`, or a positive turn count. The initial spawn always starts clean from `objective`. |
 | `capabilities` | object | no |  |
 | `capabilities.tools` | string[] | no |  |
-| `capabilities.filesystem` | "none" or "read" or "write" | no |  |
+| `capabilities.filesystem` | "none" or "read" or "write" | no | `none` excludes local filesystem and shell tools; `read` excludes built-in file writers while keeping read/verification tools; `write` permits file edits. |
 | `capabilities.network` | boolean | no |  |
 | `capabilities.providers` | string[] | no |  |
 | `capabilities.canAskUser` | boolean | no |  |
