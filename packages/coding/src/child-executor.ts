@@ -325,12 +325,12 @@ function inheritHostedMemoryIdentity(ctx: KodaXToolExecutionContext): Pick<KodaX
     ? { memoryIdentity: ctx.memoryIdentity } : {};
 }
 
-function inheritAllowPrivateNetwork(
-  ctxFlag: boolean | undefined,
-  parentFlag: boolean | undefined,
+export function narrowAllowPrivateNetwork(
+  primary: boolean | undefined,
+  fallback: boolean | undefined,
 ): boolean | undefined {
-  if (ctxFlag === false || parentFlag === false) return false;
-  return ctxFlag ?? parentFlag;
+  if (primary === false || fallback === false) return false;
+  return primary ?? fallback;
 }
 
 function inheritRepoIntelligenceContext(
@@ -1025,7 +1025,7 @@ async function createWorkflowChildDigest(
           configHome: input.scopeCtx.configHome,
           shellExecution: input.scopeCtx.shellExecution,
           allowBackgroundShell: input.scopeCtx.allowBackgroundShell,
-          allowPrivateNetwork: inheritAllowPrivateNetwork(input.scopeCtx.allowPrivateNetwork, input.options.parentOptions.allowPrivateNetwork),
+          allowPrivateNetwork: narrowAllowPrivateNetwork(input.scopeCtx.allowPrivateNetwork, input.options.parentOptions.allowPrivateNetwork),
           assertReadablePath: input.scopeCtx.assertReadablePath,
           toolVisibilityPolicy: input.scopeCtx.toolVisibilityPolicy,
           hostMemory: input.scopeCtx.hostMemory,
@@ -1193,7 +1193,7 @@ async function resolveChildStructuredOutput(input: {
           configHome: input.scopeCtx.configHome,
           shellExecution: input.scopeCtx.shellExecution,
           allowBackgroundShell: input.scopeCtx.allowBackgroundShell,
-          allowPrivateNetwork: inheritAllowPrivateNetwork(input.scopeCtx.allowPrivateNetwork, input.options.parentOptions.allowPrivateNetwork),
+          allowPrivateNetwork: narrowAllowPrivateNetwork(input.scopeCtx.allowPrivateNetwork, input.options.parentOptions.allowPrivateNetwork),
           assertReadablePath: input.scopeCtx.assertReadablePath,
           toolVisibilityPolicy: input.scopeCtx.toolVisibilityPolicy,
           hostMemory: input.scopeCtx.hostMemory,
@@ -1561,7 +1561,7 @@ async function runReadChildBody(
           runtimeRunId: scope.ctx.runtimeRunId,
           shellExecution: scope.ctx.shellExecution,
           allowBackgroundShell: scope.ctx.allowBackgroundShell,
-          allowPrivateNetwork: inheritAllowPrivateNetwork(scope.ctx.allowPrivateNetwork, options.parentOptions.allowPrivateNetwork),
+          allowPrivateNetwork: narrowAllowPrivateNetwork(scope.ctx.allowPrivateNetwork, options.parentOptions.allowPrivateNetwork),
           shellSandbox: scope.ctx.shellSandbox,
           resolveShellPermissionMode: scope.ctx.resolveShellPermissionMode,
           authorizeShellHostExecution: scope.ctx.authorizeShellHostExecution,
@@ -1888,7 +1888,7 @@ async function runWriteChildBody(
           runtimeRunId: childCtx.runtimeRunId,
           shellExecution: childCtx.shellExecution,
           allowBackgroundShell: childCtx.allowBackgroundShell,
-          allowPrivateNetwork: inheritAllowPrivateNetwork(childCtx.allowPrivateNetwork, options.parentOptions.allowPrivateNetwork),
+          allowPrivateNetwork: narrowAllowPrivateNetwork(childCtx.allowPrivateNetwork, options.parentOptions.allowPrivateNetwork),
           shellSandbox: childCtx.shellSandbox,
           resolveShellPermissionMode: childCtx.resolveShellPermissionMode,
           authorizeShellHostExecution: childCtx.authorizeShellHostExecution,

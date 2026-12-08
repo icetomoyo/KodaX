@@ -11195,3 +11195,9 @@ users, and zero new external dependencies.
 - **Running an extra `maxIter + 1` turn for `wrapUpOnLastIter`.**
   Violates the caller's hard `maxIter` budget guarantee; wrapping up within the
   final allowed iteration keeps `maxIter` exact.
+
+**Prompt-change discipline (ADR-033)**: The `tool-definitions.schemas.json` edits to
+`spawn_agent` (`fork_turns` / `read_only`) are strictly factual documentation alignment with
+existing runtime behavior, and `WRAP_UP_ON_LAST_ITER_INSTRUCTION` is opt-in
+(`wrapUpOnLastIter` defaults to `false`, with zero Turn-1 default behavioral change), so a
+paid LLM eval is not required.

@@ -643,8 +643,8 @@ describe('executeChildAgents — guardrails propagation (FEATURE_092 phase 2b.7b
     mockRunKodaX.mockResolvedValue(okResult('inspected'));
     const runtime = hostToolRuntime();
     const baseRunTools = runtime.listRunTools!;
-    runtime.listRunTools = () => [
-      ...baseRunTools(),
+    runtime.listRunTools = (providerId) => [
+      ...baseRunTools(providerId),
       {
         name: 'fixture_host_mutates_fs',
         description: 'Host fs writer fixture',

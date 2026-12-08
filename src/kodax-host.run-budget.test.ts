@@ -28,7 +28,7 @@ import { createKodaXHost } from './kodax-host.js';
 const cleanup: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
-  await awaitLatestCodingMemoryReviewDrain();
+  await awaitLatestCodingMemoryReviewDrain(5_000);
   clearRuntimeModelProviders();
   vi.unstubAllEnvs();
   for (const task of cleanup.splice(0).reverse()) {
@@ -143,7 +143,7 @@ async function startBudgetHost(input: {
   readonly provider: ScriptedBudgetProvider;
   readonly extensions?: readonly ((api: KodaXExtensionAPI) => void)[];
 }): Promise<{
-  readonly client: KodaXHostClient;
+  readonly client: KodaXHostClient<'local'>;
   readonly workspace: string;
 }> {
   vi.stubEnv('KODAX_RUN_BUDGET_TEST_KEY', 'offline-test-key');
@@ -413,6 +413,88 @@ describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
     });
   });
 
+  it('reports token_limit in direct mode when a child agent exhausts maxTokens during the final iteration tool batch', async () => {
+    const providerName = 'budget-direct-post-tool-final-iter-tokens';
+    let parentTurns = 0;
+    let childTurns = 0;
+
+    const provider = new ScriptedBudgetProvider(providerName, (_turn, recorded) => {
+      const serialized = JSON.stringify(recorded.messages);
+      const isChild = serialized.includes('FINAL_ITER_CHILD_PROBE')
+        && !serialized.includes('Run child on final iter.');
+      if (isChild) {
+        childTurns += 1;
+        return {
+          textBlocks: [{ type: 'text', text: 'Child finished with heavy usage.' }],
+          thinkingBlocks: [],
+          toolBlocks: [],
+          stopReason: 'end_turn',
+          usage: usage(650, 200), // 850 tokens from child during parent's final iteration wait_agent!
+        };
+      }
+
+      parentTurns += 1;
+      if (parentTurns === 1) {
+        return {
+          textBlocks: [],
+          thinkingBlocks: [],
+          toolBlocks: [{
+            type: 'tool_use',
+            id: 'spawn-final-1',
+            name: 'spawn_agent',
+            input: {
+              task_name: 'final_iter_worker',
+              objective: 'FINAL_ITER_CHILD_PROBE: inspect and report.',
+              read_only: true,
+            },
+          } satisfies KodaXToolUseBlock],
+          stopReason: 'tool_use',
+          usage: usage(100, 50), // 150 parent tokens (< 900)
+        };
+      }
+      // Final allowed iteration (maxIter: 2): parent itself stays under 900 (150 + 100 = 250),
+      // then waits on child whose 850 tokens push cumulative total to 1100 >= 900 during the tool batch.
+      return {
+        textBlocks: [],
+        thinkingBlocks: [],
+        toolBlocks: [{
+          type: 'tool_use',
+          id: 'wait-final-1',
+          name: 'wait_agent',
+          input: { actor_path: '/root/final_iter_worker', timeout_ms: 5_000 },
+        } satisfies KodaXToolUseBlock],
+        stopReason: 'tool_use',
+        usage: usage(60, 40),
+      };
+    });
+
+    const { client, workspace } = await startBudgetHost({ providerName, provider });
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Run child on final iter.',
+      budget: { maxIter: 2, maxTokens: 900 },
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 15_000 });
+
+    expect(childTurns).toBe(1);
+    expect(parentTurns).toBe(2);
+    expect(run.outcome).toMatchObject({
+      status: 'interrupted',
+      code: 'token_limit',
+    });
+  });
+
   it('wraps up on the final iteration in direct mode with tools: [] and ephemeral instruction without exceeding maxIter', async () => {
     const providerName = 'budget-wrap-up-direct';
     const provider = new ScriptedBudgetProvider(providerName, (turn) => {
@@ -669,22 +751,142 @@ describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
 
   it('does not let a turn:complete stop hook reanimate past maxIter on a wrap-up turn', async () => {
     const providerName = 'budget-wrap-up-no-reanimate';
+    let stopHookCalls = 0;
+    let reanimatedOnce = false;
     const provider = new ScriptedBudgetProvider(providerName, (turn) => {
       if (turn === 0) {
         return {
           textBlocks: [],
           thinkingBlocks: [],
-          toolBlocks: [{ type: 'tool_use', id: 'scan-1', name: 'scan_once', input: {} }],
+          toolBlocks: [{
+            type: 'tool_use',
+            id: 'scan-script-1',
+            name: 'script_exec',
+            input: { code: 'return { scanned: true };' },
+          }],
           stopReason: 'tool_use',
           usage: usage(100, 30),
         };
       }
+      if (turn === 1) {
+        return {
+          textBlocks: [{ type: 'text', text: 'Wrapped-up final answer.' }],
+          thinkingBlocks: [],
+          toolBlocks: [],
+          stopReason: 'end_turn',
+          usage: usage(120, 40),
+        };
+      }
+      if (turn === 2) {
+        return {
+          textBlocks: [{ type: 'text', text: 'Initial non-wrap-up answer.' }],
+          thinkingBlocks: [],
+          toolBlocks: [],
+          stopReason: 'end_turn',
+          usage: usage(80, 20),
+        };
+      }
       return {
-        textBlocks: [{ type: 'text', text: 'Wrapped-up final answer.' }],
+        textBlocks: [{ type: 'text', text: 'Reanimated verification answer.' }],
         thinkingBlocks: [],
         toolBlocks: [],
         stopReason: 'end_turn',
-        usage: usage(120, 40),
+        usage: usage(80, 20),
+      };
+    });
+
+    const { client, workspace } = await startBudgetHost({
+      providerName,
+      provider,
+      extensions: [(api) => {
+        api.hook('turn:complete', () => {
+          stopHookCalls += 1;
+          if (!reanimatedOnce) {
+            reanimatedOnce = true;
+            return 'Please run one more verification turn!';
+          }
+          return undefined;
+        });
+      }],
+    });
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'script' },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Scan and conclude.',
+      budget: { maxIter: 2, wrapUpOnLastIter: true },
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 10_000 });
+
+    expect(provider.recordedTurns).toHaveLength(2);
+    expect(stopHookCalls).toBe(0);
+    expect(run.outcome).toMatchObject({
+      status: 'completed',
+      code: 'iteration_limit_wrapped_up',
+      finalText: 'Wrapped-up final answer.',
+    });
+
+    // Control Run without hitting wrap-up proves the turn:complete stop hook is live and reanimates normally.
+    const { input: controlInput } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Normal turn with stop hook.',
+      budget: { maxIter: 4 },
+    });
+    const { run: controlRun } = await client.call('run.wait', { runId: controlInput.runId!, timeoutMs: 10_000 });
+
+    expect(stopHookCalls).toBe(2);
+    expect(provider.recordedTurns).toHaveLength(4);
+    expect(controlRun.outcome).toMatchObject({
+      status: 'completed',
+      code: 'completed',
+      finalText: 'Reanimated verification answer.',
+    });
+  });
+
+  it('defensively strips unexpected tool_use blocks on a direct-mode wrap-up turn without executing them', async () => {
+    const providerName = 'budget-direct-wrap-up-strip-tools';
+    const executedSteps: number[] = [];
+    const provider = new ScriptedBudgetProvider(providerName, (turn) => {
+      if (turn === 0) {
+        return {
+          textBlocks: [],
+          thinkingBlocks: [],
+          toolBlocks: [{ type: 'tool_use', id: 'probe-wrap-1', name: 'probe_wrap', input: { step: 1 } }],
+          stopReason: 'tool_use',
+          usage: usage(100, 30),
+        };
+      }
+      if (turn === 1) {
+        // Non-compliant provider emits a tool_use block despite tools: [].
+        return {
+          textBlocks: [{ type: 'text', text: 'Direct wrap-up synthesis ignoring rogue tool call.' }],
+          thinkingBlocks: [],
+          toolBlocks: [{ type: 'tool_use', id: 'probe-wrap-rogue', name: 'probe_wrap', input: { step: 2 } }],
+          contentBlocks: [
+            { type: 'text', text: 'Direct wrap-up synthesis ignoring rogue tool call.' },
+            { type: 'tool_use', id: 'probe-wrap-rogue', name: 'probe_wrap', input: { step: 2 } },
+          ],
+          stopReason: 'tool_use',
+          usage: usage(120, 40),
+        };
+      }
+      return {
+        textBlocks: [{ type: 'text', text: 'Follow-up after stripped wrap-up.' }],
+        thinkingBlocks: [],
+        toolBlocks: [],
+        stopReason: 'end_turn',
+        usage: usage(60, 20),
       };
     });
 
@@ -693,14 +895,16 @@ describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
       provider,
       extensions: [(api) => {
         api.registerTool({
-          name: 'scan_once',
-          description: 'Scan once.',
+          name: 'probe_wrap',
+          description: 'Record wrap-up probe execution.',
           sideEffect: 'readonly',
           toClassifierInput: () => '',
-          input_schema: { type: 'object', properties: {} },
-          handler: async (): Promise<StructuredToolResult> => ({ content: 'scanned' }),
+          input_schema: { type: 'object', properties: { step: { type: 'number' } } },
+          handler: async (input): Promise<StructuredToolResult> => {
+            executedSteps.push(Number(input.step));
+            return { content: `step:${String(input.step)}` };
+          },
         });
-        api.on('turn:complete', () => 'Please run one more verification turn!');
       }],
     });
 
@@ -717,17 +921,30 @@ describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
     const { input } = await client.call('input.submit', {
       requestId: createRequestId(),
       sessionId: session.id,
-      text: 'Scan and conclude.',
+      text: 'Probe and wrap up.',
       budget: { maxIter: 2, wrapUpOnLastIter: true },
     });
     const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 10_000 });
 
+    expect(executedSteps).toEqual([1]);
     expect(provider.recordedTurns).toHaveLength(2);
+    expect(provider.recordedTurns[1]!.tools).toEqual([]);
     expect(run.outcome).toMatchObject({
       status: 'completed',
       code: 'iteration_limit_wrapped_up',
-      finalText: 'Wrapped-up final answer.',
+      finalText: 'Direct wrap-up synthesis ignoring rogue tool call.',
     });
+
+    // Follow-up turn must see a clean transcript with no dangling rogue tool_use block.
+    const { input: nextInput } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Next turn.',
+    });
+    const { run: nextRun } = await client.call('run.wait', { runId: nextInput.runId!, timeoutMs: 10_000 });
+    expect(nextRun.outcome).toMatchObject({ status: 'completed', finalText: 'Follow-up after stripped wrap-up.' });
+    assertNoDanglingToolUse(provider.recordedTurns[2]!.messages);
+    expect(JSON.stringify(provider.recordedTurns[2]!.messages)).not.toContain('probe-wrap-rogue');
   });
 
   it('does not let an active goal continuation loop past maxIter on a wrap-up turn', async () => {

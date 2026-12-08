@@ -147,7 +147,7 @@ async function setupHostWorkspace(providerName: string): Promise<{
   const provider = new ScriptedWebFetchProvider(providerName);
   const unregister = registerModelProvider(providerName, () => provider);
   cleanup.push(async () => {
-    await awaitLatestCodingMemoryReviewDrain();
+    await awaitLatestCodingMemoryReviewDrain(5_000);
     unregister();
   });
   const home = path.join(root, 'home');
@@ -158,7 +158,7 @@ async function setupHostWorkspace(providerName: string): Promise<{
 }
 
 async function waitForActorTerminal(
-  client: KodaXHostClient,
+  client: KodaXHostClient<'local'>,
   sessionId: string,
   actorPath: string,
   turnId: string,

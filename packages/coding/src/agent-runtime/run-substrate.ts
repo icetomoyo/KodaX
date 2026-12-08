@@ -657,7 +657,9 @@ async function runSubstrateInContext(
   const userInputDegradationCache = createUserInputDegradationCache();
   try {
   const maxIter = Math.min(options.maxIter ?? 200, options.session?.generationCheckpoint?.remainingIterations ?? Infinity);
-  const absoluteIterationLimit = maxIter + (options.session?.generationCheckpoint?.remainingContinuationIterations ?? MAX_INTERRUPT_CONTINUATION_ITERATIONS);
+  const absoluteIterationLimit = options.wrapUpOnLastIter === true
+    ? maxIter
+    : maxIter + (options.session?.generationCheckpoint?.remainingContinuationIterations ?? MAX_INTERRUPT_CONTINUATION_ITERATIONS);
   let iterationLimit = maxIter;
   const reserveInterruptContinuation = (iteration: number): boolean => {
     if (iteration + 1 < iterationLimit) return true;
@@ -1527,10 +1529,11 @@ async function runSubstrateInContext(
       events.getCostReport.current = () => formatCostReport(getSummary(turnState.costTracker));
     }
 
-    await consumeSideMessages();
-    let hadPriorToolTurn = false;
-    for (let iter = 0; iter < iterationLimit; iter++) {
-    if (runTokenBudget?.isExhausted()) {
+    const finalizeTokenLimitResult = async (turnEnd?: {
+      readonly iteration: number;
+      readonly hadToolCalls: boolean;
+      readonly emitTurnEndEvent?: boolean;
+    }): Promise<KodaXResult> => {
       options.context?.interruptInput?.closeInputWindow();
       await saveSessionSnapshot(options, sessionId, {
         messages,
@@ -1538,6 +1541,18 @@ async function runSubstrateInContext(
         gitRoot: options.context?.gitRoot ?? undefined,
         runtimeSessionState,
       });
+      if (turnEnd) {
+        emitIterationEnd(turnEnd.iteration, contextTokenSnapshot);
+        if (turnEnd.emitTurnEndEvent !== false) {
+          await emitActiveExtensionEvent('turn:end', {
+            sessionId,
+            iteration: turnEnd.iteration,
+            lastText: turnState.lastText,
+            hadToolCalls: turnEnd.hadToolCalls,
+            signal: undefined,
+          });
+        }
+      }
       return finalizeCompletedProtocolResult({
         success: true,
         lastText: turnState.lastText,
@@ -1549,6 +1564,13 @@ async function runSubstrateInContext(
         tokenLimitReached: true,
         limitReached: false,
       });
+    };
+
+    await consumeSideMessages();
+    let hadPriorToolTurn = false;
+    for (let iter = 0; iter < iterationLimit; iter++) {
+    if (runTokenBudget?.isExhausted()) {
+      return await finalizeTokenLimitResult();
     }
     const goalTurnStartedAt = Date.now();
     const isWrapUpTurn = options.wrapUpOnLastIter === true
@@ -1915,6 +1937,10 @@ async function runSubstrateInContext(
         typeof streamProvider.supportsEphemeralSuffix === 'function'
         && streamProvider.supportsEphemeralSuffix();
       const nativeEphemeralSuffix = supportsNativeEphemeralSuffix ? memorySuffix : undefined;
+      const appendSyntheticMemorySuffix = (baseMessages: KodaXMessage[]): KodaXMessage[] =>
+        !supportsNativeEphemeralSuffix && memorySuffix?.content
+          ? [...baseMessages, { role: 'user' as const, content: memorySuffix.content, _synthetic: true as const }]
+          : baseMessages;
       throwCallerAbort(options.abortSignal);
       const budgetSnapshot = {
         ...createRuntimeContextBudgetSnapshot({
@@ -2136,9 +2162,7 @@ async function runSubstrateInContext(
             attempt,
           });
           reportDescendantCallUsage = captureDescendantUsage();
-          const requestWireMessages = !supportsNativeEphemeralSuffix && memorySuffix?.content
-            ? [...wireMessages, { role: 'user' as const, content: memorySuffix.content, _synthetic: true as const }]
-            : wireMessages;
+          const requestWireMessages = appendSyntheticMemorySuffix(wireMessages);
           result = await withProviderRequestCredential(
             streamProvider,
             'primary',
@@ -2254,9 +2278,7 @@ async function runSubstrateInContext(
               transport: 'complete',
             });
             reportDescendantCallUsage = captureDescendantUsage();
-            const fallbackWireMessages = !supportsNativeEphemeralSuffix && memorySuffix?.content
-              ? [...wireMessages, { role: 'user' as const, content: memorySuffix.content, _synthetic: true as const }]
-              : wireMessages;
+            const fallbackWireMessages = appendSyntheticMemorySuffix(wireMessages);
             const fallbackOutcome = await executeNonStreamingFallback({
               events,
               streamProvider,
@@ -2427,7 +2449,6 @@ async function runSubstrateInContext(
         : rebaseContextTokenSnapshot(messages, estimatedRequestTokenSnapshot);
 
       if (runTokenBudget?.isExhausted()) {
-        options.context?.interruptInput?.closeInputWindow();
         if (turnState.lastText.trim().length > 0) {
           const textOnlyContent = guardEmptyAssistantContent(reconcileAssistantContent(result.contentBlocks, {
             ...result, toolBlocks: [],
@@ -2445,31 +2466,23 @@ async function runSubstrateInContext(
         contextTokenSnapshot = reportedStoppedTokenSnapshot.source === 'api'
           ? reportedStoppedTokenSnapshot
           : rebaseContextTokenSnapshot(messages, preAssistantTokenSnapshot);
-        await saveSessionSnapshot(options, sessionId, {
-          messages,
-          title,
-          gitRoot: options.context?.gitRoot ?? undefined,
-          runtimeSessionState,
-        });
-        emitIterationEnd(iter + 1, contextTokenSnapshot);
-        await emitActiveExtensionEvent('turn:end', {
-          sessionId,
-          iteration: iter + 1,
-          lastText: turnState.lastText,
-          hadToolCalls: false,
-          signal: undefined,
-        });
-        return finalizeCompletedProtocolResult({
-          success: true,
-          lastText: turnState.lastText,
-          messages,
-          sessionId,
-          routingDecision: currentRoutingDecision(),
-          contextTokenSnapshot,
-          interrupted: true,
-          tokenLimitReached: true,
-          limitReached: false,
-        });
+        return await finalizeTokenLimitResult({ iteration: iter + 1, hadToolCalls: false });
+      }
+
+      // Defensive guard: a wrap-up turn always passes `tools: []`, so strip any
+      // unexpected tool_use blocks emitted by a non-compliant provider/gateway
+      // before persisting the assistant turn or considering tool dispatch.
+      if (
+        isWrapUpTurn
+        && (result.toolBlocks.length > 0 || result.contentBlocks?.some((block) => block.type === 'tool_use'))
+      ) {
+        result = {
+          ...result,
+          toolBlocks: [],
+          ...(result.contentBlocks !== undefined
+            ? { contentBlocks: result.contentBlocks.filter((block) => block.type !== 'tool_use') }
+            : {}),
+        };
       }
 
       // Conservative tool-name repair ONCE per turn (`Write` → `write`), before
@@ -2580,7 +2593,7 @@ async function runSubstrateInContext(
         : rebaseContextTokenSnapshot(messages, preAssistantTokenSnapshot);
       contextTokenSnapshot = completedTurnTokenSnapshot;
 
-      if (isWrapUpTurn && result.toolBlocks.length === 0) {
+      if (isWrapUpTurn) {
         emitIterationEnd(iter + 1, completedTurnTokenSnapshot);
         await emitActiveExtensionEvent('turn:end', {
           sessionId,
@@ -3172,6 +3185,13 @@ async function runSubstrateInContext(
       });
       await commitActorNotificationReceipts(ctx, messages);
       contextTokenSnapshot = settleOutcome.contextTokenSnapshot;
+      if (runTokenBudget?.isExhausted()) {
+        return await finalizeTokenLimitResult({
+          iteration: iter + 1,
+          hadToolCalls: true,
+          emitTurnEndEvent: !settleOutcome.drainedQueuedMessages,
+        });
+      }
       if (preparationBefore !== pagedInputProgress(userInputDegradationCache)) iter -= 1;
       const consumedInterruptInput = await consumeRuntimeInterruptInput(iter + 1 < absoluteIterationLimit);
       if (consumedInterruptInput) {

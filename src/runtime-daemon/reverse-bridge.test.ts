@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
+import { setKodaXDiagnosticSink, type KodaXDiagnostic } from '@kodax-ai/agent';
 
 import {
   createRuntimeDaemonReverseBridge,
@@ -1181,8 +1182,10 @@ describe('runtime daemon reverse bridge', () => {
       bridge.close();
     });
 
-    it('cancels in-flight dispatched calls with lease_revoked on revokeHostTools and swallows cancel transport errors', async () => {
+    it('cancels in-flight dispatched calls with lease_revoked on revokeHostTools and logs cancel transport errors', async () => {
       let failCancelSend = false;
+      const diagnostics: KodaXDiagnostic[] = [];
+      const restoreDiagnostics = setKodaXDiagnosticSink((diagnostic) => diagnostics.push(diagnostic));
       const notifications: RuntimeDaemonReverseCall[] = [];
       const bridge = createRuntimeDaemonReverseBridge((notification) => {
         if (notification.method === 'lease.cancel' && failCancelSend) {
@@ -1190,6 +1193,7 @@ describe('runtime daemon reverse bridge', () => {
         }
         notifications.push(notification);
       });
+      try {
       bridge.registerHostTools({
         leaseId: 'revokable-tools',
         tools: [{
@@ -1217,7 +1221,7 @@ describe('runtime daemon reverse bridge', () => {
         params: { callId: firstCallId, leaseId: 'revokable-tools', reason: 'lease_revoked' },
       });
 
-      // Even if transport throws on lease.cancel, settlement still completes cleanly.
+      // Even if transport throws on lease.cancel, settlement still completes cleanly and logs a warning diagnostic.
       bridge.registerHostTools({
         leaseId: 'revokable-tools-2',
         tools: [{
@@ -1237,7 +1241,15 @@ describe('runtime daemon reverse bridge', () => {
       failCancelSend = true;
       expect(() => bridge.revokeHostTools('revokable-tools-2')).not.toThrow();
       await secondRejected;
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        source: 'runtime.reverse-bridge',
+        level: 'warn',
+        message: expect.stringContaining('lease.cancel'),
+      }));
       bridge.close();
+      } finally {
+        restoreDiagnostics();
+      }
     });
   });
 });

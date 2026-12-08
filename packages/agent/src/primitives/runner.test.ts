@@ -1582,6 +1582,58 @@ describe('Runner', () => {
       // iter 2 is terminal so hook not called.
       expect(seenIterations).toEqual([0, 1]);
     });
+
+    it('defensively strips unexpected tool_use calls on a wrapUpOnLastIter turn without executing them', async () => {
+      const execute = vi.fn(async () => ({ content: 'tool-ran' }));
+      const probeTool: RunnableTool = {
+        name: 'probe',
+        description: 'Probe tool',
+        input_schema: { type: 'object', properties: {} },
+        execute,
+      };
+      const agent = createAgent({
+        name: 'wrap-up-strip-tools',
+        instructions: 'sys',
+        tools: [probeTool],
+      });
+      let turn = 0;
+      const wrapUpStates: boolean[] = [];
+      const llm = vi.fn(async (): Promise<RunnerLlmResult> => {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            text: '',
+            toolCalls: [{ id: 'c1', name: 'probe', input: {} }],
+          };
+        }
+        // Misbehaving provider ignores tools: [] on the final wrap-up turn and emits tool_use anyway.
+        return {
+          text: 'Synthesized final answer despite rogue tool_use.',
+          toolCalls: [{ id: 'c2-rogue', name: 'probe', input: {} }],
+          contentBlocks: [
+            { type: 'text', text: 'Synthesized final answer despite rogue tool_use.' },
+            { type: 'tool_use', id: 'c2-rogue', name: 'probe', input: {} },
+          ],
+        };
+      });
+
+      const result = await Runner.run(agent, 'hi', {
+        llm,
+        maxToolLoopIterations: 2,
+        maxTotalIterations: 2,
+        wrapUpOnLastIter: true,
+        onWrapUpTurn: (active) => { wrapUpStates.push(active); },
+      });
+
+      expect(wrapUpStates).toEqual([false, true, false]);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(result.wrappedUpAtIterationLimit).toBe(true);
+      expect(result.output).toBe('Synthesized final answer despite rogue tool_use.');
+      const lastAssistant = result.messages.at(-1);
+      expect(lastAssistant?.role).toBe('assistant');
+      expect(JSON.stringify(lastAssistant?.content)).not.toContain('c2-rogue');
+      expect(JSON.stringify(lastAssistant?.content)).not.toContain('"tool_use"');
+    });
   });
 
   describe('runStream', () => {

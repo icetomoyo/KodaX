@@ -3,7 +3,7 @@ import { createExecutionBindingChannel } from './execution-bindings.js';
 import * as fs from 'node:fs';
 import path from 'node:path';
 
-import type { CapabilityResult } from '@kodax-ai/agent';
+import { emitKodaXDiagnostic, type CapabilityResult } from '@kodax-ai/agent';
 import { getTool } from '@kodax-ai/coding';
 import type {
   ExtensionRuntimeContract,
@@ -353,8 +353,14 @@ export function createRuntimeDaemonReverseBridge(
         method: 'lease.cancel',
         params: { callId: invocationId, leaseId, reason },
       });
-    } catch {
+    } catch (error) {
       // Best-effort one-way notification: transport send failures never abort settlement.
+      emitKodaXDiagnostic({
+        source: 'runtime.reverse-bridge',
+        level: 'warn',
+        message: `Failed to send lease.cancel for host tool invocation ${invocationId} (${reason}).`,
+        detail: error,
+      });
     }
   };
 

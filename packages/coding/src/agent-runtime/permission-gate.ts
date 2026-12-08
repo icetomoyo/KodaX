@@ -130,12 +130,7 @@ export async function getToolExecutionOverride(
     gitRoot,
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(targetPath !== undefined ? { targetPath } : {}),
-    ...(actorIdentity?.actorPath !== undefined
-      ? {
-          actorPath: actorIdentity.actorPath,
-          ...(actorIdentity.actorTurnId !== undefined ? { actorTurnId: actorIdentity.actorTurnId } : {}),
-        }
-      : {}),
+    ...actorIdentity,
   });
   if (extensionOverride === false) {
     recovery?.denyRead(name, input);

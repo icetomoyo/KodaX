@@ -592,12 +592,7 @@ function createReadablePathEntryGuard(
     }
     const payload: ExtensionPathReadHookContext = {
       ...(sessionId !== undefined ? { sessionId } : {}),
-      ...(actorIdentity.actorPath !== undefined
-        ? {
-            actorPath: actorIdentity.actorPath,
-            ...(actorIdentity.actorTurnId !== undefined ? { actorTurnId: actorIdentity.actorTurnId } : {}),
-          }
-        : {}),
+      ...actorIdentity,
       path: candidate,
       kind,
     };

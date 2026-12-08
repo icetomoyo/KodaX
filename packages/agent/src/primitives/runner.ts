@@ -966,19 +966,27 @@ async function genericRun<TData>(
     }
     return true;
   };
+  const returnTokenLimitReached = (): RunResult<TData> => {
+    opts.terminalContinuation?.closeInputWindow();
+    const lastAssistant = [...transcript].reverse().find((message) => message.role === 'assistant');
+    return {
+      output: lastAssistant ? extractLastText(lastAssistant) : '',
+      messages: transcript,
+      sessionId: opts.session?.id,
+      tokenLimitReached: true,
+    };
+  };
+  const stripToolCallsFromLlmResult = (turn: RunnerLlmResult): RunnerLlmResult => ({
+    ...turn,
+    toolCalls: [],
+    ...(turn.contentBlocks !== undefined
+      ? { contentBlocks: turn.contentBlocks.filter((block) => block.type !== 'tool_use') }
+      : {}),
+  });
   try {
   for (let iteration = 0; iteration < iterationLimit; iteration += 1) {
     throwIfAborted();
-    if (opts.isTokenBudgetExhausted?.()) {
-      opts.terminalContinuation?.closeInputWindow();
-      const lastAssistant = [...transcript].reverse().find((message) => message.role === 'assistant');
-      return {
-        output: lastAssistant ? extractLastText(lastAssistant) : '',
-        messages: transcript,
-        sessionId: opts.session?.id,
-        tokenLimitReached: true,
-      };
-    }
+    if (opts.isTokenBudgetExhausted?.()) return returnTokenLimitReached();
     const isWrapUpTurn = opts.wrapUpOnLastIter === true
       && hadPriorToolTurn
       && iteration === iterationLimit - 1;
@@ -1064,13 +1072,7 @@ async function genericRun<TData>(
     }
     if (opts.isTokenBudgetExhausted?.()) {
       opts.terminalContinuation?.closeInputWindow();
-      const textOnlyTurn: RunnerLlmResult = {
-        ...turn,
-        toolCalls: [],
-        ...(turn.contentBlocks !== undefined
-          ? { contentBlocks: turn.contentBlocks.filter((block) => block.type !== 'tool_use') }
-          : {}),
-      };
+      const textOnlyTurn = stripToolCallsFromLlmResult(turn);
       const hasAssistantText = textOnlyTurn.text.trim().length > 0;
       if (hasAssistantText) {
         let textAssistant: AgentMessage = wasPlainString
@@ -1091,7 +1093,8 @@ async function genericRun<TData>(
         tokenLimitReached: true,
       };
     }
-    const toolCalls = turn.toolCalls ?? [];
+    const effectiveTurn = isWrapUpTurn ? stripToolCallsFromLlmResult(turn) : turn;
+    const toolCalls = effectiveTurn.toolCalls ?? [];
     if (
       toolCalls.length > 0
       && opts.terminalContinuation
@@ -1106,8 +1109,8 @@ async function genericRun<TData>(
     // reading the same shape. Tool-loop turns always emit block content.
     let assistantMessage: AgentMessage =
       wasPlainString && toolCalls.length === 0
-        ? { role: 'assistant', content: turn.text }
-        : buildAssistantMessageFromLlmResult(turn);
+        ? { role: 'assistant', content: effectiveTurn.text }
+        : buildAssistantMessageFromLlmResult(effectiveTurn);
     // GOAL 2: stamp finalize-time (when the LLM stream completed) so the session
     // entry carries a real per-message time instead of the save-batch time.
     // Additive; the lineage fingerprint (role:synthetic:content) ignores it.
@@ -1661,16 +1664,7 @@ async function genericRun<TData>(
       };
     }
 
-    if (opts.isTokenBudgetExhausted?.()) {
-      opts.terminalContinuation?.closeInputWindow();
-      const lastAssistant = [...transcript].reverse().find((message) => message.role === 'assistant');
-      return {
-        output: lastAssistant ? extractLastText(lastAssistant) : '',
-        messages: transcript,
-        sessionId: opts.session?.id,
-        tokenLimitReached: true,
-      };
-    }
+    if (opts.isTokenBudgetExhausted?.()) return returnTokenLimitReached();
 
     if (turn.contextPreparationProgress?.()) iteration -= 1;
 

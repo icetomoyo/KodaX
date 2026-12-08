@@ -11,9 +11,9 @@ import type { KodaXEphemeralSuffix, KodaXTokenUsage } from '@kodax-ai/llm';
  * `budget.wrapUpOnLastIter === true` after at least one prior tool turn.
  */
 export const WRAP_UP_ON_LAST_ITER_INSTRUCTION =
-  '[Iteration budget reached] This is your final turn and tools have been disabled. '
-  + 'Do not attempt to call any tools. Immediately provide your complete, concise final answer '
-  + 'synthesized from the evidence gathered so far, noting any remaining gaps if applicable.';
+  '[Iteration budget reached] Tools are unavailable on this final wrap-up turn because the '
+  + 'iteration budget has been reached; synthesize your complete, concise final answer directly '
+  + 'from the evidence already gathered, noting any remaining gaps if applicable.';
 
 export const WRAP_UP_ON_LAST_ITER_SUFFIX: KodaXEphemeralSuffix = {
   content: WRAP_UP_ON_LAST_ITER_INSTRUCTION,
