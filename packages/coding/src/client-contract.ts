@@ -1032,6 +1032,10 @@ export interface ClientSessionPolicy {
     readonly maxIter?: number;
     /** The longest one Run may work, in milliseconds. The Host stops a Run that reaches it. */
     readonly maxDurationMs?: number;
+    /** The most cumulative tokens (`inputTokens + outputTokens`, including child Agents) one Run may use. */
+    readonly maxTokens?: number;
+    /** When `true`, runs the final iteration without tools after prior tool turns so the model outputs a final synthesis. */
+    readonly wrapUpOnLastIter?: boolean;
   };
   /** Who the model is in this Session. Its verification contract is `verification` below. */
   readonly agentProfile?: Omit<KodaXAgentProfile, 'verification'>;

@@ -101,7 +101,7 @@ export const PromptSpec = z.strictObject({
 
 const ProfileName = z.string().min(1).max(128).optional();
 
-/** Limits on one Run. Where the Session and the Run both set one, the lower holds. */
+/** Limits on one Run. Where the Session and the Run both set one, the stricter holds. */
 export const RunBudget = z.strictObject({
   /** The most model turns the Run may take. */
   maxIter: z.int().min(1).optional(),
@@ -111,6 +111,21 @@ export const RunBudget = z.strictObject({
    * that reaches it; its outcome then has the code `time_limit`.
    */
   maxDurationMs: z.int().min(1).max(2 ** 31 - 1).optional(),
+  /**
+   * The most cumulative tokens (`inputTokens + outputTokens`) the Run and its
+   * child Agents may use. When reached after a model turn, the Run stops before
+   * dispatching further tools or iterations; its outcome has status `interrupted`
+   * and code `token_limit`.
+   */
+  maxTokens: z.int().min(1).optional(),
+  /**
+   * When `true`, if a Run that already executed at least one tool turn reaches
+   * its final allowed turn (`maxIter`), that final turn runs without tools and
+   * prompts the model to output its final synthesis instead of stopping empty;
+   * its outcome has status `completed` and code `iteration_limit_wrapped_up`.
+   * Once set to `true` on the Session policy, a Run cannot disable it.
+   */
+  wrapUpOnLastIter: z.boolean().optional(),
 });
 
 const VerificationText = z.string().max(4000);

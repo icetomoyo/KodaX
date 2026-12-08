@@ -1473,11 +1473,13 @@ function runtimeTerminalFactSchema(): RuntimeDaemonJsonSchema {
     code: {
       enum: [
         'completed',
+        'iteration_limit_wrapped_up',
         'run_failed',
         'blocked',
         'cancelled',
         'interrupted',
         'time_limit',
+        'token_limit',
         'runtime_restarted',
         'daemon_crashed',
         'credential_unavailable',

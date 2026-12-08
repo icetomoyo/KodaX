@@ -1035,6 +1035,7 @@ async function createWorkflowChildDigest(
           contextIdentitySessionId:
             input.scopeCtx.contextIdentitySessionId ?? input.scopeCtx.sessionId,
           goalUsageSink: input.scopeCtx.goalUsageSink,
+          runTokenUsageSink: input.scopeCtx.runTokenUsageSink,
           ownsContextRevision: false,
           currentAgentId: childContextAgentId(input.bundle, input.options),
           parentAgentId: childContextParentAgentId(input.scopeCtx, input.options),
@@ -1202,6 +1203,7 @@ async function resolveChildStructuredOutput(input: {
           contextIdentitySessionId:
             input.scopeCtx.contextIdentitySessionId ?? input.scopeCtx.sessionId,
           goalUsageSink: input.scopeCtx.goalUsageSink,
+          runTokenUsageSink: input.scopeCtx.runTokenUsageSink,
           ownsContextRevision: false,
           currentAgentId: childContextAgentId(input.bundle, input.options),
           parentAgentId: childContextParentAgentId(input.scopeCtx, input.options),
@@ -1589,6 +1591,7 @@ async function runReadChildBody(
           actorHost: options.actorHost,
           managedWorkBudget: scope.ctx.managedWorkBudget,
           goalUsageSink: scope.ctx.goalUsageSink,
+          runTokenUsageSink: scope.ctx.runTokenUsageSink,
           // Propagate Actor identity/control so the child runtime can receive
           // messages and recursively collaborate within its inherited ceiling.
           currentAgentId: childContextAgentId(bundle, options),
@@ -1914,6 +1917,7 @@ async function runWriteChildBody(
           actorHost: options.actorHost,
           managedWorkBudget: childCtx.managedWorkBudget,
           goalUsageSink: childCtx.goalUsageSink,
+          runTokenUsageSink: childCtx.runTokenUsageSink,
           // FEATURE_123 v0.7.44 — write children share the same peer-
           // routing surface as read children (same agentId + registry
           // propagation rules).

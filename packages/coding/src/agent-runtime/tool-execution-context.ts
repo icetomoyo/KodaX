@@ -43,6 +43,7 @@ import {
 import type {
   KodaXManagedProtocolPayload,
   KodaXOptions,
+  KodaXTokenUsage,
   KodaXToolExecutionContext,
   WorkflowToolHost,
   WorkflowToolHostResult,
@@ -112,6 +113,8 @@ export interface ToolExecutionContextInput {
    * `finalizeManagedProtocolResult`).
    */
   readonly managedProtocolPayloadRef: { current: KodaXManagedProtocolPayload | undefined };
+  /** Per-Run cumulative token sink propagated to descendant Agent runs (`budget.maxTokens`). */
+  readonly runTokenUsageSink?: (usage: KodaXTokenUsage) => void;
 }
 
 export function buildToolExecutionContext(
@@ -174,6 +177,7 @@ export function buildToolExecutionContext(
     managedWorkBudget: options.context?.managedWorkBudget,
     goalUsageSink: options.context?.goalRuntime?.lifecycleCtx.chargeDescendantUsage
       ?? options.context?.goalUsageSink,
+    runTokenUsageSink: input.runTokenUsageSink ?? options.context?.runTokenUsageSink,
     permissionIntent: options.context?.permissionIntent,
     gitRoot: options.context?.gitRoot ?? undefined,
     // FEATURE_247 (R7) — session/profile attribution for host-registered tools
@@ -314,6 +318,7 @@ export function buildToolExecutionContext(
     sessionId,
     context.actorControl,
     context.actorHost,
+    context.runTokenUsageSink,
   );
   return context;
 }
@@ -348,6 +353,7 @@ function buildWorkflowToolHost(
   sessionId?: string,
   actorControl?: KodaXToolExecutionContext['actorControl'],
   actorHost?: KodaXToolExecutionContext['actorHost'],
+  runTokenUsageSink?: KodaXToolExecutionContext['runTokenUsageSink'],
 ): WorkflowToolHost | undefined {
   const runsBaseDir = options.workflowRunsBaseDir;
   // Opt-in diagnostic for "the Worker has no run_workflow" reports: shows the
@@ -409,7 +415,15 @@ function buildWorkflowToolHost(
     const workflowOptions: KodaXOptions = {
       ...options,
       abortSignal: runSignal,
-      ...(actorControl && actorHost ? { context: { ...options.context, actorControl, actorHost } } : {}),
+      ...(actorControl && actorHost || runTokenUsageSink !== undefined
+        ? {
+            context: {
+              ...options.context,
+              ...(actorControl && actorHost ? { actorControl, actorHost } : {}),
+              ...(runTokenUsageSink !== undefined ? { runTokenUsageSink } : {}),
+            },
+          }
+        : {}),
     };
     const parentCredentialProviders = currentProviderCredentialLeaseProviders();
     const workflowRunId = parentCredentialProviders === undefined

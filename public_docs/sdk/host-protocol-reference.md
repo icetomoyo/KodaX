@@ -1717,6 +1717,8 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `budget` | object | no | Only owner and service may send it. |
 | `budget.maxIter` | integer | no | The most model turns the Run may take. |
 | `budget.maxDurationMs` | integer | no | The longest the Run may work, in milliseconds, counted from when it starts working and including time it waits for a person. The Host stops a Run that reaches it; its outcome then has the code `time_limit`. |
+| `budget.maxTokens` | integer | no | The most cumulative tokens (`inputTokens + outputTokens`) the Run and its child Agents may use. When reached after a model turn, the Run stops before dispatching further tools or iterations; its outcome has status `interrupted` and code `token_limit`. |
+| `budget.wrapUpOnLastIter` | boolean | no | When `true`, if a Run that already executed at least one tool turn reaches its final allowed turn (`maxIter`), that final turn runs without tools and prompts the model to output its final synthesis instead of stopping empty; its outcome has status `completed` and code `iteration_limit_wrapped_up`. Once set to `true` on the Session policy, a Run cannot disable it. |
 | `prompt` | object | no | Read by the model after the entries of the Session. An entry may not reuse a key of the Session. They hold for this Run: the next Run of the Session tells the model that they are no longer available. Only owner and service may send it. |
 | `prompt.kodaxGuidance` | "keep" or "omit" | no | `omit` leaves out the Host's own working guidance. |
 | `prompt.context` | object[] | no | Each key names one entry. All the text together stays within 8,000 characters. |

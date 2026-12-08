@@ -20,7 +20,8 @@ import { createExecutionToolPolicy, intersectExecutionToolCeilings } from './exe
 import type { RuntimeKodaXOptions } from './sdk-runtime.js';
 
 const PROFILE_FIELDS = ['surface', 'id', 'version', 'name', 'instructions'] as const;
-const BUDGET_FIELDS = ['maxIter', 'maxDurationMs'] as const;
+const BUDGET_NUMBER_FIELDS = ['maxIter', 'maxDurationMs', 'maxTokens'] as const;
+const BUDGET_FIELDS = [...BUDGET_NUMBER_FIELDS, 'wrapUpOnLastIter'] as const;
 const LEASE_FIELDS = ['credential', 'hostTools', 'holder'] as const;
 const SKILL_EXECUTION_FIELDS = ['dynamicContext', 'hooks'] as const;
 const LONGEST_POLICY_NAME = 256;
@@ -81,8 +82,13 @@ function parseSkillExecution(value: unknown): ClientSessionSkillExecutionPolicy 
 function parseBudget(value: unknown, what?: string): NonNullable<ClientSessionPolicy['budget']> | undefined {
   if (!isRecord(value)) throw invalid('budget must be an object', what);
   assertKnownFields(value, BUDGET_FIELDS, 'budget.', what);
-  const budget: { -readonly [Field in typeof BUDGET_FIELDS[number]]?: number } = {};
-  for (const name of BUDGET_FIELDS) {
+  const budget: {
+    maxIter?: number;
+    maxDurationMs?: number;
+    maxTokens?: number;
+    wrapUpOnLastIter?: boolean;
+  } = {};
+  for (const name of BUDGET_NUMBER_FIELDS) {
     const limit = value[name];
     if (limit === undefined) continue;
     if (!Number.isSafeInteger(limit) || Number(limit) < 1) throw invalid(`budget.${name} must be a positive whole number`, what);
@@ -90,6 +96,12 @@ function parseBudget(value: unknown, what?: string): NonNullable<ClientSessionPo
   }
   if (budget.maxDurationMs !== undefined && budget.maxDurationMs > LONGEST_DURATION_MS) {
     throw invalid(`budget.maxDurationMs must be at most ${LONGEST_DURATION_MS}`, what);
+  }
+  if (value.wrapUpOnLastIter !== undefined) {
+    if (typeof value.wrapUpOnLastIter !== 'boolean') {
+      throw invalid('budget.wrapUpOnLastIter must be a boolean', what);
+    }
+    budget.wrapUpOnLastIter = value.wrapUpOnLastIter;
   }
   return Object.keys(budget).length > 0 ? budget : undefined;
 }
@@ -295,6 +307,11 @@ function narrowFlag(existing: boolean | undefined, incoming: boolean | undefined
   return existing ?? incoming;
 }
 
+function requireFlag(existing: boolean | undefined, incoming: boolean | undefined): boolean | undefined {
+  if (existing === true || incoming === true) return true;
+  return existing ?? incoming;
+}
+
 function narrowSkillExecution(
   existing: KodaXSkillExecutionPolicy | undefined,
   incoming: ClientSessionSkillExecutionPolicy | undefined,
@@ -346,6 +363,8 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
   const allowBackgroundShell = narrowFlag(options.context?.allowBackgroundShell, policy.allowBackgroundShell);
   const maxIter = lower(policy.budget?.maxIter, options.maxIter);
   const maxDurationMs = lower(policy.budget?.maxDurationMs, options.maxDurationMs);
+  const maxTokens = lower(policy.budget?.maxTokens, options.maxTokens);
+  const wrapUpOnLastIter = requireFlag(options.wrapUpOnLastIter, policy.budget?.wrapUpOnLastIter);
   // The engine reads a persona or a tool limit as a request for the coding mode with direct calls.
   // The policy fixes neither, so the Run keeps the modes it had without them.
   const keepsWorkMode = ceiling !== undefined || policy.agentProfile !== undefined;
@@ -354,6 +373,8 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
     ...(keepsWorkMode ? { workMode: resolveWorkMode(options), toolMode: resolveToolMode(options) } : {}),
     ...(maxIter === undefined ? {} : { maxIter }),
     ...(maxDurationMs === undefined ? {} : { maxDurationMs }),
+    ...(maxTokens === undefined ? {} : { maxTokens }),
+    ...(wrapUpOnLastIter === undefined ? {} : { wrapUpOnLastIter }),
     ...(policy.interactions === 'reject' ? { interactions: 'reject' as const } : {}),
     ...(executionToolCeiling === undefined ? {} : { executionToolCeiling }),
     ...(skillExecution?.dynamicContext === false ? { skillDynamicContext: { disable: true } } : {}),

@@ -2245,6 +2245,8 @@ export type RuntimeDaemonKodaXOptions = Pick<
   | "agentMode"
   | "workMode"
   | "maxIter"
+  | "maxTokens"
+  | "wrapUpOnLastIter"
   | "toolInvocation"
   | "workflowHostPolicy"
   | "workflowRunsBaseDir"
@@ -2452,11 +2454,13 @@ interface RuntimeSessionStopRecord extends RuntimeSessionCancelInput {
 
 export type RuntimeTerminalCode =
   | "completed"
+  | "iteration_limit_wrapped_up"
   | "run_failed"
   | "blocked"
   | "cancelled"
   | "interrupted"
   | "time_limit"
+  | "token_limit"
   | "runtime_restarted"
   | "daemon_crashed"
   | "credential_unavailable"
@@ -4340,6 +4344,7 @@ const RUNTIME_ACTOR_FINALIZATION_MS = 30_000;
 export const RUNTIME_REDIRECT_STOP_REASON = "runtime run redirected by user";
 /** Durable Stop reason of a Run the Host stopped because it reached its time limit. */
 export const RUNTIME_TIME_LIMIT_STOP_REASON = "The Run reached its time limit.";
+export const RUNTIME_TOKEN_LIMIT_STOP_REASON = "The Run reached its token limit.";
 const RUNTIME_ACTOR_REPAIR_INITIAL_RETRY_MS = 100;
 const RUNTIME_ACTOR_REPAIR_MAX_RETRY_MS = 30_000;
 // Several File Session writer-eligibility bounds (65 s). After this a Run
@@ -12412,6 +12417,19 @@ async function createRuntimeRunService(deps: {
         failureKind: detail.failureKind,
       };
     }
+    if (value.tokenLimitReached === true) {
+      return {
+        code: "token_limit",
+        effectOutcome: "known",
+        message: RUNTIME_TOKEN_LIMIT_STOP_REASON,
+      };
+    }
+    if (phase === "completed" && value.wrappedUpAtIterationLimit === true) {
+      return {
+        code: "iteration_limit_wrapped_up",
+        effectOutcome: "known",
+      };
+    }
     if (!value.success && !value.interrupted && value.signal === "BLOCKED") {
       return {
         code: "blocked",
@@ -13409,7 +13427,19 @@ async function createRuntimeRunService(deps: {
       throw new Error('A tool inputId requires a tool invocation and nonempty raw prompt.');
     }
     if (input.options?.context?.prompt !== undefined) assertKodaXPromptSpec(input.options.context.prompt);
-    if (input.options?.maxDurationMs !== undefined) parseRunOptions({ budget: { maxDurationMs: input.options.maxDurationMs } });
+    if (
+      input.options?.maxDurationMs !== undefined
+      || input.options?.maxTokens !== undefined
+      || input.options?.wrapUpOnLastIter !== undefined
+    ) {
+      parseRunOptions({
+        budget: {
+          ...(input.options.maxDurationMs !== undefined ? { maxDurationMs: input.options.maxDurationMs } : {}),
+          ...(input.options.maxTokens !== undefined ? { maxTokens: input.options.maxTokens } : {}),
+          ...(input.options.wrapUpOnLastIter !== undefined ? { wrapUpOnLastIter: input.options.wrapUpOnLastIter } : {}),
+        },
+      });
+    }
     const productInput = trustedInput.productInput ?? (input.inputId === undefined ? undefined : {
       sessionId: input.sessionId, inputId: input.inputId, text: input.prompt!,
     });
@@ -21842,11 +21872,13 @@ function isRuntimeTerminalKind(
 function isRuntimeTerminalCode(value: unknown): value is RuntimeTerminalCode {
   return (
     value === "completed" ||
+    value === "iteration_limit_wrapped_up" ||
     value === "run_failed" ||
     value === "blocked" ||
     value === "cancelled" ||
     value === "interrupted" ||
     value === "time_limit" ||
+    value === "token_limit" ||
     value === "runtime_restarted" ||
     value === "daemon_crashed" ||
     value === "credential_unavailable" ||

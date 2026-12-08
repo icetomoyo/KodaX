@@ -134,6 +134,21 @@ export interface RunOptions {
   /** Trusted authority context kept separate from the conversation transcript. */
   readonly permissionIntent?: GuardrailPermissionIntent;
   /**
+   * Optional run-budget check evaluated before each model turn, immediately
+   * after a model turn settles (before tool dispatch), and after tool results
+   * commit. When `true`, the Runner stops without running pending tool calls or
+   * another iteration and sets `tokenLimitReached: true` on `RunResult`.
+   */
+  readonly isTokenBudgetExhausted?: () => boolean;
+  /**
+   * When `true` and at least one prior iteration executed tool calls, the
+   * final iteration (`iteration === iterationLimit - 1`) runs as a no-tools
+   * wrap-up turn and cannot be reanimated past `iterationLimit`.
+   */
+  readonly wrapUpOnLastIter?: boolean;
+  /** Notifies the LLM adapter whether the upcoming generation is a wrap-up turn. */
+  readonly onWrapUpTurn?: (isWrapUp: boolean) => void;
+  /**
    * Per-run override for the tool-loop iteration cap. When omitted, the
    * loop uses `MAX_TOOL_LOOP_ITERATIONS` (20), a safe ceiling for
    * stand-alone runs. Terminal continuations may consume the Runner's small
@@ -444,6 +459,10 @@ export interface RunResult<TData = unknown> {
   readonly stoppedByHook?: boolean;
   /** Set when a tool result ended the run (`RunnerToolResult.endRun`). */
   readonly endedByTool?: { readonly reason?: string };
+  /** Set when the run stopped because `isTokenBudgetExhausted` returned `true`. */
+  readonly tokenLimitReached?: boolean;
+  /** Set when the run completed on a `wrapUpOnLastIter` final turn. */
+  readonly wrappedUpAtIterationLimit?: boolean;
 }
 
 /** Non-enumerable recovery payload carried across Runner error boundaries. */
@@ -911,6 +930,7 @@ async function genericRun<TData>(
   // more accurate error if the iteration cap is reached via a reanimate
   // loop rather than a runaway tool loop.
   let allIterationsWereReanimates = true;
+  let hadPriorToolTurn = false;
   const reserveContinuationIteration = (iteration: number): boolean => {
     if (iteration + 1 < iterationLimit) return true;
     if (iterationLimit >= absoluteIterationLimit) return false;
@@ -946,8 +966,23 @@ async function genericRun<TData>(
     }
     return true;
   };
+  try {
   for (let iteration = 0; iteration < iterationLimit; iteration += 1) {
     throwIfAborted();
+    if (opts.isTokenBudgetExhausted?.()) {
+      opts.terminalContinuation?.closeInputWindow();
+      const lastAssistant = [...transcript].reverse().find((message) => message.role === 'assistant');
+      return {
+        output: lastAssistant ? extractLastText(lastAssistant) : '',
+        messages: transcript,
+        sessionId: opts.session?.id,
+        tokenLimitReached: true,
+      };
+    }
+    const isWrapUpTurn = opts.wrapUpOnLastIter === true
+      && hadPriorToolTurn
+      && iteration === iterationLimit - 1;
+    opts.onWrapUpTurn?.(isWrapUpTurn);
     // Close before the last absolute generation starts. Waiting until its
     // terminal candidate would admit input that no bounded next turn can
     // consume.
@@ -1027,6 +1062,35 @@ async function genericRun<TData>(
       transcript.push(injectedInputMessage);
       await commitMessage(opts, injectedInputMessage, transcript);
     }
+    if (opts.isTokenBudgetExhausted?.()) {
+      opts.terminalContinuation?.closeInputWindow();
+      const textOnlyTurn: RunnerLlmResult = {
+        ...turn,
+        toolCalls: [],
+        ...(turn.contentBlocks !== undefined
+          ? { contentBlocks: turn.contentBlocks.filter((block) => block.type !== 'tool_use') }
+          : {}),
+      };
+      const hasAssistantText = textOnlyTurn.text.trim().length > 0;
+      if (hasAssistantText) {
+        let textAssistant: AgentMessage = wasPlainString
+          ? { role: 'assistant', content: textOnlyTurn.text }
+          : buildAssistantMessageFromLlmResult(textOnlyTurn);
+        textAssistant = {
+          ...textAssistant,
+          ...(turn.outputId !== undefined ? { outputId: turn.outputId } : {}),
+          timestamp: new Date().toISOString(),
+        };
+        transcript.push(textAssistant);
+        await commitMessage(opts, textAssistant, transcript);
+      }
+      return {
+        output: hasAssistantText ? textOnlyTurn.text : '',
+        messages: transcript,
+        sessionId: opts.session?.id,
+        tokenLimitReached: true,
+      };
+    }
     const toolCalls = turn.toolCalls ?? [];
     if (
       toolCalls.length > 0
@@ -1077,6 +1141,19 @@ async function genericRun<TData>(
         typeof assistantMessage.content === 'string'
           ? assistantMessage.content
           : extractLastText(assistantMessage);
+
+      if (isWrapUpTurn) {
+        if (invariantSession) {
+          const dispatch = invariantSession.assertTerminal();
+          enforceInvariant(dispatch.results);
+        }
+        return {
+          output: finalText,
+          messages: transcript,
+          sessionId: opts.session?.id,
+          wrappedUpAtIterationLimit: true,
+        };
+      }
 
       if (await consumeTerminalContinuation({
         agent: currentAgent,
@@ -1268,6 +1345,7 @@ async function genericRun<TData>(
     // runaway tool loops from runaway stop-hook reanimate loops
     // (FEATURE_184).
     allIterationsWereReanimates = false;
+    hadPriorToolTurn = true;
     const recoverableTranscriptBeforeToolTurn = transcript[0]?.role === 'system'
       ? transcript.slice(1)
       : [...transcript];
@@ -1583,6 +1661,17 @@ async function genericRun<TData>(
       };
     }
 
+    if (opts.isTokenBudgetExhausted?.()) {
+      opts.terminalContinuation?.closeInputWindow();
+      const lastAssistant = [...transcript].reverse().find((message) => message.role === 'assistant');
+      return {
+        output: lastAssistant ? extractLastText(lastAssistant) : '',
+        messages: transcript,
+        sessionId: opts.session?.id,
+        tokenLimitReached: true,
+      };
+    }
+
     if (turn.contextPreparationProgress?.()) iteration -= 1;
 
     // FEATURE_164 (v0.7.41) — mid-turn message injection hook.
@@ -1618,6 +1707,9 @@ async function genericRun<TData>(
         }
       }
     }
+  }
+  } finally {
+    opts.onWrapUpTurn?.(false);
   }
 
   // FEATURE_184 (v0.7.45): distinguish runaway tool loops from runaway

@@ -31,7 +31,7 @@ export function resolveGenerationRecoveryModes(resume: RuntimeGenerationResume,
 }
 
 const OPTION_KEYS = new Set(['provider', 'model', 'modelOverride', 'effort', 'thinking', 'reasoningMode',
-  'agentMode', 'workMode', 'toolMode', 'maxIter', 'maxDurationMs', 'soleInput', 'workflowHostPolicy', 'workflowRunsBaseDir', 'modelTiers', 'maxOutputTokens',
+  'agentMode', 'workMode', 'toolMode', 'maxIter', 'maxDurationMs', 'maxTokens', 'wrapUpOnLastIter', 'soleInput', 'workflowHostPolicy', 'workflowRunsBaseDir', 'modelTiers', 'maxOutputTokens',
   'disablePromptCache', 'cacheWarming', 'lsp', 'workflow', 'selfManual', 'compaction', 'timeouts', 'sandbox', 'maxConcurrentThreadsPerSession',
   'executionToolCeiling', 'executionBinding', 'executionWorkMode']);
 const CONTEXT_KEYS = new Set(['gitRoot', 'executionCwd', 'shellExecution', 'contextTokenSnapshot',

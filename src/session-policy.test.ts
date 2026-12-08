@@ -15,7 +15,7 @@ describe('reading a Session policy', () => {
       mcpServers: ['github', 'linear', 'github'],
       skills: ['review', 'deploy', 'review'],
       skillExecution: { dynamicContext: false, hooks: false },
-      budget: { maxIter: 12, maxDurationMs: 60_000 },
+      budget: { maxIter: 12, maxDurationMs: 60_000, maxTokens: 50_000, wrapUpOnLastIter: true },
       agentProfile: { name: 'Clerk', instructions: 'You are the release clerk.' },
       prompt: { kodaxGuidance: 'omit', context: [{ key: 'tone', kind: 'rule', text: 'Answer in one sentence.' }] },
       interactions: 'reject',
@@ -63,9 +63,16 @@ describe('reading a Session policy', () => {
     ['a non-boolean skillExecution.dynamicContext', { skillExecution: { dynamicContext: 'no' } }],
     ['a non-boolean skillExecution.hooks', { skillExecution: { hooks: 0 } }],
     ['a token budget, which no Run enforces yet', { budget: { tokenBudget: 1000 } }],
+    ['a token limit below one', { budget: { maxTokens: 0 } }],
+    ['a negative token limit', { budget: { maxTokens: -10 } }],
+    ['a token limit that is not a whole number', { budget: { maxTokens: 100.5 } }],
+    ['a non-number token limit', { budget: { maxTokens: '1000' } }],
+    ['a non-boolean wrapUpOnLastIter', { budget: { wrapUpOnLastIter: 'yes' } }],
     ['an iteration limit below one', { budget: { maxIter: 0 } }],
     ['an iteration limit that is not a whole number', { budget: { maxIter: 1.5 } }],
     ['a time limit below one millisecond', { budget: { maxDurationMs: 0 } }],
+    ['a token limit below one', { budget: { maxTokens: 0 } }],
+    ['a non-boolean wrapUpOnLastIter', { budget: { wrapUpOnLastIter: 1 } }],
     ['a time limit no timer can hold', { budget: { maxDurationMs: 2 ** 31 } }],
     ['a persona with a verification contract', { agentProfile: { name: 'Clerk', verification: {} } }],
     ['a persona field that is not text', { agentProfile: { name: 7 } }],
@@ -161,7 +168,7 @@ describe('the hand-written verification check', () => {
 describe('reading the options of one Run', () => {
   it('keeps limits and application prompt entries, and reads none as none', () => {
     const options = {
-      budget: { maxIter: 2, maxDurationMs: 30_000 },
+      budget: { maxIter: 2, maxDurationMs: 30_000, maxTokens: 4_000, wrapUpOnLastIter: true },
       prompt: { context: [{ key: 'order', kind: 'reference', text: 'Order 42 shipped on Friday.' }] },
     };
     expect(parseRunOptions(options)).toEqual(options);
@@ -175,6 +182,8 @@ describe('reading the options of one Run', () => {
     ['a persona, which only the Session fixes', { agentProfile: { name: 'Clerk' } }],
     ['whether a person is asked, which only the Session fixes', { interactions: 'reject' }],
     ['a time limit below one millisecond', { budget: { maxDurationMs: 0 } }],
+    ['a token limit below one', { budget: { maxTokens: 0 } }],
+    ['a non-boolean wrapUpOnLastIter', { budget: { wrapUpOnLastIter: 1 } }],
     ['a malformed application prompt', { prompt: { context: [{ key: 'Tone', kind: 'rule', text: 'x' }] } }],
   ])('refuses %s', (_what, value) => {
     expect(() => parseRunOptions(value)).toThrow(expect.objectContaining({ code: 'invalid_params' }));
@@ -234,6 +243,22 @@ describe('binding a Run to its Session policy', () => {
     expect(applySessionPolicy({ maxDurationMs: 5_000 }, { budget: { maxDurationMs: 60_000 } }).maxDurationMs).toBe(5_000);
     expect(applySessionPolicy({ maxDurationMs: 90_000 }, { budget: { maxDurationMs: 60_000 } }).maxDurationMs).toBe(60_000);
     expect(applySessionPolicy({ maxDurationMs: 5_000 }, { tools: ['read'] }).maxDurationMs).toBe(5_000);
+  });
+
+  it('takes the lower token limit', () => {
+    expect(applySessionPolicy({}, { budget: { maxTokens: 10_000 } }).maxTokens).toBe(10_000);
+    expect(applySessionPolicy({ maxTokens: 2_000 }, { budget: { maxTokens: 10_000 } }).maxTokens).toBe(2_000);
+    expect(applySessionPolicy({ maxTokens: 25_000 }, { budget: { maxTokens: 10_000 } }).maxTokens).toBe(10_000);
+    expect(applySessionPolicy({ maxTokens: 2_000 }, { tools: ['read'] }).maxTokens).toBe(2_000);
+  });
+
+  it('narrows wrapUpOnLastIter monotonically so true cannot be disabled by a Run', () => {
+    expect(applySessionPolicy({}, { budget: { wrapUpOnLastIter: true } }).wrapUpOnLastIter).toBe(true);
+    expect(applySessionPolicy({ wrapUpOnLastIter: false }, { budget: { wrapUpOnLastIter: true } }).wrapUpOnLastIter).toBe(true);
+    expect(applySessionPolicy({ wrapUpOnLastIter: true }, { budget: { wrapUpOnLastIter: false } }).wrapUpOnLastIter).toBe(true);
+    expect(applySessionPolicy({ wrapUpOnLastIter: false }, { budget: { wrapUpOnLastIter: false } }).wrapUpOnLastIter).toBe(false);
+    expect(applySessionPolicy({}, { budget: { wrapUpOnLastIter: false } }).wrapUpOnLastIter).toBe(false);
+    expect(applySessionPolicy({ wrapUpOnLastIter: true }, { tools: ['read'] }).wrapUpOnLastIter).toBe(true);
   });
 
   it('tells a Run not to wait for a person when the Session does not', () => {

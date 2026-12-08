@@ -186,6 +186,41 @@ describe('host method definitions', () => {
     });
   });
 
+  // FEATURE_337 K04: RunBudget maxTokens and wrapUpOnLastIter.
+  describe('what RunBudget accepts on session.create and input.submit', () => {
+    const submit = (budget: unknown) => HOST_METHODS['input.submit'].params.safeParse({
+      requestId: 'r', sessionId: 's', text: 'Do work', budget,
+    });
+    const create = (budget: unknown) => HOST_METHODS['session.create'].params.safeParse({
+      requestId: 'r', policy: { budget },
+    });
+
+    it('accepts positive integer maxTokens and boolean wrapUpOnLastIter', () => {
+      for (const budget of [
+        { maxTokens: 1 },
+        { maxTokens: 50_000, wrapUpOnLastIter: true },
+        { maxIter: 3, wrapUpOnLastIter: false },
+      ]) {
+        expect(submit(budget).success).toBe(true);
+        expect(create(budget).success).toBe(true);
+      }
+    });
+
+    it('rejects non-positive or non-integer maxTokens and non-boolean wrapUpOnLastIter', () => {
+      for (const bad of [
+        { maxTokens: 0 },
+        { maxTokens: -5 },
+        { maxTokens: 12.5 },
+        { maxTokens: '100' },
+        { wrapUpOnLastIter: 'true' },
+        { wrapUpOnLastIter: 1 },
+      ]) {
+        expect(submit(bad).success).toBe(false);
+        expect(create(bad).success).toBe(false);
+      }
+    });
+  });
+
   it('hands the SDK the commands it must not send again', async () => {
     // Generated so the SDK, which loads no schemas, needs no copy kept by hand. Update it with vitest -u.
     const never = entries.filter(([, spec]) => spec.resend === 'never').map(([name]) => `  '${name}',`).sort();

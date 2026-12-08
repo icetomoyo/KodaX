@@ -1889,6 +1889,11 @@ export interface KodaXContextOptions {
    * Agent run. A run without its own `goalRuntime` reports each provider call here.
    */
   goalUsageSink?: import('./goal/lifecycle.js').GoalUsageSink;
+  /**
+   * Runtime-internal per-Run cumulative token sink inherited by descendant Agent
+   * runs so child token consumption counts toward `options.maxTokens`.
+   */
+  runTokenUsageSink?: (usage: KodaXTokenUsage) => void;
   /** FEATURE_260 runtime-owned identity used for scoped memory reads. */
   memoryIdentity?: MemoryContextIdentity;
   /**
@@ -2293,6 +2298,10 @@ export interface KodaXOptions {
   /** Total concurrent Agent turns for one session, including the root. Defaults to 4. */
   maxConcurrentThreadsPerSession?: number;
   maxIter?: number;
+  /** Maximum cumulative tokens (`inputTokens + outputTokens`, including child Agents) for this Run. */
+  maxTokens?: number;
+  /** When `true`, if this Run already executed tool calls and reaches its final `maxIter` turn, run that turn without tools to produce a final synthesis. */
+  wrapUpOnLastIter?: boolean;
   session?: KodaXSessionOptions;
   context?: KodaXContextOptions;
   events?: KodaXEvents;
@@ -2705,6 +2714,10 @@ export interface KodaXResult {
   interrupted?: boolean;
   /** 是否达到迭代上限 */
   limitReached?: boolean;
+  /** 是否达到 Run 累计 token 上限 (`budget.maxTokens`) */
+  tokenLimitReached?: boolean;
+  /** 是否在触及迭代上限的最后一轮完成了禁工具收尾 (`budget.wrapUpOnLastIter`) */
+  wrappedUpAtIterationLimit?: boolean;
   /** Error metadata for recovery - 错误元数据用于恢复 */
   errorMetadata?: SessionErrorMetadata;
   /** Terminal execution failure, independent of assistant text. */
@@ -2801,6 +2814,8 @@ export interface KodaXToolExecutionContext {
   managedWorkBudget?: KodaXManagedWorkBudget;
   /** Root `/goal` charge point handed to every descendant Agent run. */
   goalUsageSink?: import('./goal/lifecycle.js').GoalUsageSink;
+  /** Per-Run cumulative token sink handed to every descendant Agent run for `budget.maxTokens`. */
+  runTokenUsageSink?: (usage: KodaXTokenUsage) => void;
   /** Trusted permission authority inherited independently of child transcripts. */
   permissionIntent?: import('@kodax-ai/agent').GuardrailPermissionIntent;
   /** Trusted host operations that are intentionally absent from model-facing clients. */

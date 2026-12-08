@@ -282,6 +282,7 @@ import { MANAGED_RUNNER_PANIC_ITERATIONS } from '../constants.js';
 // FEATURE_074 (set_permission_mode NOT forwarded) and FEATURE_067
 // (onChildProgress undefined) invariants so AMA and the direct engine can't drift.
 import { buildToolExecutionContext } from '../agent-runtime/tool-execution-context.js';
+import { createRunTokenBudgetTracker, WRAP_UP_ON_LAST_ITER_SUFFIX } from '../agent-runtime/run-budget.js';
 // FEATURE_192 v0.7.44 — `/goal` lifecycle adapter. Owns the
 // composition of FEATURE_164 mid-turn drain + FEATURE_192 goal
 // accounting/continuation + FEATURE_123 per-turn flood counter
@@ -1475,6 +1476,10 @@ async function runManagedTaskViaRunnerInner(
   const managedProtocolPayloadRef: { current: KodaXManagedProtocolPayload | undefined } = {
     current: undefined,
   };
+  const runTokenBudget = options.maxTokens !== undefined
+    ? createRunTokenBudgetTracker(options.maxTokens, options.context?.runTokenUsageSink)
+    : undefined;
+  const runTokenUsageSink = runTokenBudget?.recordUsage ?? options.context?.runTokenUsageSink;
   const substrateBaseCtx = buildToolExecutionContext({
     options,
     // FEATURE_247 (R7) — same session id `sessionIdRef` uses below, so tool
@@ -1482,6 +1487,7 @@ async function runManagedTaskViaRunnerInner(
     sessionId: options.session?.id ?? resolvedSessionId,
     runtime: extensionRuntime,
     managedProtocolPayloadRef,
+    ...(runTokenUsageSink !== undefined ? { runTokenUsageSink } : {}),
   });
   if (noteMemoryAppliesTo(options)) {
     substrateBaseCtx.memoryNotes = createNoteMemoryBinding(
@@ -2128,7 +2134,9 @@ async function runManagedTaskViaRunnerInner(
     managedRuntimeContextBaseline = currentRuntimeFingerprint;
     return runtimeContextMessage;
   };
+  const wrapUpTurnActiveRef = { current: false };
   const getEphemeralSuffix = (): KodaXEphemeralSuffix | undefined => {
+    if (wrapUpTurnActiveRef.current) return WRAP_UP_ON_LAST_ITER_SUFFIX;
     const effort = runtimeSessionState.thinkingLevel ?? resolveInitialRuntimeThinkingLevel(options);
     return composeEphemeralSuffixes(
       consumeCodeCraftReflectionSuffix({
@@ -2173,6 +2181,13 @@ async function runManagedTaskViaRunnerInner(
         : undefined,
     }),
     () => runtimeSessionState,
+    runTokenUsageSink !== undefined || runTokenBudget !== undefined || options.wrapUpOnLastIter === true
+      ? {
+          onUsage: runTokenUsageSink,
+          isTokenBudgetExhausted: runTokenBudget?.isExhausted,
+          isWrapUpTurn: () => wrapUpTurnActiveRef.current,
+        }
+      : undefined,
   );
 
   // FEATURE_143 (v0.7.36) — `plan.promptOverlay` (routing-notes block:
@@ -2973,9 +2988,21 @@ async function runManagedTaskViaRunnerInner(
       // and is far too low for a multi-step managed task.
       // A fresh Runner pass resets this counter. The fuse catches one uninterrupted runaway tool loop;
       // only an explicit maxIter (see runOnce) adds a cumulative root budget.
+      ...(runTokenBudget !== undefined ? { isTokenBudgetExhausted: runTokenBudget.isExhausted } : {}),
+      ...(options.wrapUpOnLastIter === true
+        ? {
+            wrapUpOnLastIter: true,
+            onWrapUpTurn: (active: boolean) => { wrapUpTurnActiveRef.current = active; },
+          }
+        : {}),
       maxToolLoopIterations: iterationCap,
-      maxTotalIterations: Math.min(MANAGED_RUNNER_PANIC_ITERATIONS, resumedBudget?.remainingIterations === undefined
-        ? Infinity : resumedBudget.remainingIterations + (resumedBudget.remainingContinuationIterations ?? 0)),
+      maxTotalIterations: Math.min(
+        MANAGED_RUNNER_PANIC_ITERATIONS,
+        resumedBudget?.remainingIterations === undefined
+          ? Infinity
+          : resumedBudget.remainingIterations + (resumedBudget.remainingContinuationIterations ?? 0),
+        options.wrapUpOnLastIter === true && options.maxIter !== undefined ? iterationCap : Infinity,
+      ),
     });
   };
 
@@ -3046,8 +3073,14 @@ async function runManagedTaskViaRunnerInner(
 
   const effectiveRunResult = runResult;
 
+  const tokenLimitReached = effectiveRunResult.tokenLimitReached === true;
+  const wrappedUpAtIterationLimit = !tokenLimitReached && effectiveRunResult.wrappedUpAtIterationLimit === true;
   const lastText = extractUserFacingText(effectiveRunResult);
-  const signal: KodaXResult['signal'] = effectiveRunResult.stoppedByHook ? 'BLOCKED' : 'COMPLETE';
+  const signal: KodaXResult['signal'] = tokenLimitReached
+    ? undefined
+    : effectiveRunResult.stoppedByHook
+      ? 'BLOCKED'
+      : 'COMPLETE';
   const reason = effectiveRunResult.stoppedByHook && typeof effectiveRunResult.output === 'string'
     ? effectiveRunResult.output : undefined;
   const userAnswer = lastText;
@@ -3139,6 +3172,8 @@ async function runManagedTaskViaRunnerInner(
     // legacy path.
     routingDecision: plan?.decision,
     ...(limitReachedRef.current ? { limitReached: true } : {}),
+    ...(wrappedUpAtIterationLimit ? { wrappedUpAtIterationLimit: true } : {}),
+    ...(tokenLimitReached ? { interrupted: true, tokenLimitReached: true } : {}),
     ...(tokenState.runUsage !== undefined ? { usage: tokenState.runUsage } : {}),
   };
   const runtimeSessionSnapshot = snapshotRuntimeSessionState(

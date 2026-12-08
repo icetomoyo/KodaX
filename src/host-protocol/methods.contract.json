@@ -2363,6 +2363,14 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 2147483647
+                },
+                "maxTokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "wrapUpOnLastIter": {
+                  "type": "boolean"
                 }
               },
               "additionalProperties": false
@@ -3126,6 +3134,14 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 2147483647
+                },
+                "maxTokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "wrapUpOnLastIter": {
+                  "type": "boolean"
                 }
               },
               "additionalProperties": false
@@ -3524,6 +3540,14 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 2147483647
+                },
+                "maxTokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "wrapUpOnLastIter": {
+                  "type": "boolean"
                 }
               },
               "additionalProperties": false
@@ -3910,6 +3934,14 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 2147483647
+                },
+                "maxTokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "wrapUpOnLastIter": {
+                  "type": "boolean"
                 }
               },
               "additionalProperties": false
@@ -15403,6 +15435,14 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 2147483647
+            },
+            "maxTokens": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "wrapUpOnLastIter": {
+              "type": "boolean"
             }
           },
           "additionalProperties": false

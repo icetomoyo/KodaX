@@ -230,6 +230,7 @@ import {
 } from '../tools/session-history.js';
 import { assertProviderConfigured } from './provider-config-check.js';
 import { buildToolExecutionContext } from './tool-execution-context.js';
+import { createRunTokenBudgetTracker, WRAP_UP_ON_LAST_ITER_SUFFIX } from './run-budget.js';
 import { bindVisualObservationAdmission } from '../media/visual-owner.js';
 import { createVisualOutputReservations } from '../task-engine/visual-output-reservations.js';
 import { emitEffectiveTaskConfig } from './effective-config.js';
@@ -892,6 +893,11 @@ async function runSubstrateInContext(
       : undefined,
   };
 
+  const runTokenBudget = options.maxTokens !== undefined
+    ? createRunTokenBudgetTracker(options.maxTokens, options.context?.runTokenUsageSink)
+    : undefined;
+  const runTokenUsageSink = runTokenBudget?.recordUsage ?? options.context?.runTokenUsageSink;
+
   const ctx = buildToolExecutionContext({
     options,
     // FEATURE_247 (R7) — thread the resolved session id so tool handlers can
@@ -899,6 +905,7 @@ async function runSubstrateInContext(
     sessionId,
     runtime: runtime ?? undefined,
     managedProtocolPayloadRef,
+    ...(runTokenUsageSink !== undefined ? { runTokenUsageSink } : {}),
   });
   const writtenFiles = new Map<string, KodaXWrittenFile>();
   ctx.writtenFiles = writtenFiles;
@@ -1521,8 +1528,32 @@ async function runSubstrateInContext(
     }
 
     await consumeSideMessages();
+    let hadPriorToolTurn = false;
     for (let iter = 0; iter < iterationLimit; iter++) {
+    if (runTokenBudget?.isExhausted()) {
+      options.context?.interruptInput?.closeInputWindow();
+      await saveSessionSnapshot(options, sessionId, {
+        messages,
+        title,
+        gitRoot: options.context?.gitRoot ?? undefined,
+        runtimeSessionState,
+      });
+      return finalizeCompletedProtocolResult({
+        success: true,
+        lastText: turnState.lastText,
+        messages,
+        sessionId,
+        routingDecision: currentRoutingDecision(),
+        contextTokenSnapshot,
+        interrupted: true,
+        tokenLimitReached: true,
+        limitReached: false,
+      });
+    }
     const goalTurnStartedAt = Date.now();
+    const isWrapUpTurn = options.wrapUpOnLastIter === true
+      && hadPriorToolTurn
+      && iter === iterationLimit - 1;
     let generationPending = true;
     const selectionRevision = runtimeSessionState.selectionRevision ?? 0;
     const capacityRevision = events.getContextRecoveryRevision?.();
@@ -1754,11 +1785,13 @@ async function runSubstrateInContext(
         exposedToolDefinitions,
         collectDeferredToolNames(exposedToolDefinitions, runScopedToolDefs),
       );
-      const activeToolDefinitions = fitToolSchemasToContext(deferredAdjustedToolDefinitions, {
-        contextWindow,
-        systemTokens: countTokens(effectiveSystemPrompt),
-        reservedResponseTokens: streamProvider.getEffectiveMaxOutputTokens(turnState.currentModelOverride),
-      });
+      const activeToolDefinitions = isWrapUpTurn
+        ? []
+        : fitToolSchemasToContext(deferredAdjustedToolDefinitions, {
+            contextWindow,
+            systemTokens: countTokens(effectiveSystemPrompt),
+            reservedResponseTokens: streamProvider.getEffectiveMaxOutputTokens(turnState.currentModelOverride),
+          });
       const reservedResponseTokens = streamProvider.getEffectiveMaxOutputTokens(
         turnState.currentModelOverride,
       );
@@ -1875,6 +1908,13 @@ async function runSubstrateInContext(
         noteFailurePending = false;
         memorySuffix = noteFailureReminder(notePlace);
       }
+      if (isWrapUpTurn) {
+        memorySuffix = WRAP_UP_ON_LAST_ITER_SUFFIX;
+      }
+      const supportsNativeEphemeralSuffix =
+        typeof streamProvider.supportsEphemeralSuffix === 'function'
+        && streamProvider.supportsEphemeralSuffix();
+      const nativeEphemeralSuffix = supportsNativeEphemeralSuffix ? memorySuffix : undefined;
       throwCallerAbort(options.abortSignal);
       const budgetSnapshot = {
         ...createRuntimeContextBudgetSnapshot({
@@ -1974,7 +2014,8 @@ async function runSubstrateInContext(
                   provider: turnState.currentProviderName, model: turnState.currentModelOverride ?? streamProvider.getModel(),
                   inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
                   cacheReadTokens: usage.cachedReadTokens, cacheWriteTokens: usage.cachedWriteTokens });
-                  reportUsage?.(usage); },
+                  reportUsage?.(usage);
+                  runTokenUsageSink?.(usage); },
               });
             } },
         );
@@ -2095,13 +2136,16 @@ async function runSubstrateInContext(
             attempt,
           });
           reportDescendantCallUsage = captureDescendantUsage();
+          const requestWireMessages = !supportsNativeEphemeralSuffix && memorySuffix?.content
+            ? [...wireMessages, { role: 'user' as const, content: memorySuffix.content, _synthetic: true as const }]
+            : wireMessages;
           result = await withProviderRequestCredential(
             streamProvider,
             'primary',
             retrySignal,
             (credentialSignal) => streamKeepingCacheWarm(
               streamProvider,
-              wireMessages,
+              requestWireMessages,
               activeToolDefinitions,
               effectiveSystemPrompt,
               effectiveProviderReasoning,
@@ -2114,7 +2158,7 @@ async function runSubstrateInContext(
                 onRetryAfter: wrappedRetryAfter,
                 modelOverride: turnState.currentModelOverride,
                 maxOutputTokensOverride: requestMaxOutputTokens,
-                ephemeralSuffix: memorySuffix,
+                ephemeralSuffix: nativeEphemeralSuffix,
                 signal: credentialSignal,
               },
               credentialSignal,
@@ -2210,10 +2254,13 @@ async function runSubstrateInContext(
               transport: 'complete',
             });
             reportDescendantCallUsage = captureDescendantUsage();
+            const fallbackWireMessages = !supportsNativeEphemeralSuffix && memorySuffix?.content
+              ? [...wireMessages, { role: 'user' as const, content: memorySuffix.content, _synthetic: true as const }]
+              : wireMessages;
             const fallbackOutcome = await executeNonStreamingFallback({
               events,
               streamProvider,
-              providerMessages: wireMessages,
+              providerMessages: fallbackWireMessages,
               activeToolDefinitions,
               effectiveSystemPrompt,
               effectiveProviderReasoning,
@@ -2221,7 +2268,7 @@ async function runSubstrateInContext(
               promptCacheKey,
               modelOverride: turnState.currentModelOverride,
               maxOutputTokensOverride: requestMaxOutputTokens,
-              ephemeralSuffix: memorySuffix,
+              ephemeralSuffix: nativeEphemeralSuffix,
               hardTimeoutMs: API_HARD_TIMEOUT_MS,
               boundarySession,
               emitActiveExtensionEvent,
@@ -2302,7 +2349,8 @@ async function runSubstrateInContext(
                 provider: turnState.currentProviderName, model: turnState.currentModelOverride ?? streamProvider.getModel(),
                 inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
                 cacheReadTokens: usage.cachedReadTokens, cacheWriteTokens: usage.cachedWriteTokens });
-                reportRecoveryUsage?.(usage); },
+                reportRecoveryUsage?.(usage);
+                runTokenUsageSink?.(usage); },
             });
             // An image step needs no model call and changes each image once, so it keeps this retry slot
             // and the diagnostic stays available. The diagnostic itself consumes one more slot.
@@ -2352,6 +2400,7 @@ async function runSubstrateInContext(
           ...(result.usage.cachedWriteTokensByTtl ? { cacheWriteTokensByTtl: result.usage.cachedWriteTokensByTtl } : {}),
         });
         reportDescendantCallUsage?.(result.usage);
+        runTokenUsageSink?.(result.usage);
       } else {
         turnState.usageComplete = false;
       }
@@ -2376,6 +2425,52 @@ async function runSubstrateInContext(
       const preAssistantTokenSnapshot = reportedPreAssistantTokenSnapshot.source === 'api'
         ? reportedPreAssistantTokenSnapshot
         : rebaseContextTokenSnapshot(messages, estimatedRequestTokenSnapshot);
+
+      if (runTokenBudget?.isExhausted()) {
+        options.context?.interruptInput?.closeInputWindow();
+        if (turnState.lastText.trim().length > 0) {
+          const textOnlyContent = guardEmptyAssistantContent(reconcileAssistantContent(result.contentBlocks, {
+            ...result, toolBlocks: [],
+          }));
+          messages.push({
+            role: 'assistant',
+            content: textOnlyContent,
+            ...(result.nativeHistory ? { nativeHistory: retainAnthropicNativeHistory(result.nativeHistory, textOnlyContent) } : {}),
+            outputId,
+            turnId: liveTurnScopeRef.current.turnId,
+            timestamp: new Date().toISOString(),
+          });
+        }
+        const reportedStoppedTokenSnapshot = createCompletedTurnTokenSnapshot(messages, result.usage);
+        contextTokenSnapshot = reportedStoppedTokenSnapshot.source === 'api'
+          ? reportedStoppedTokenSnapshot
+          : rebaseContextTokenSnapshot(messages, preAssistantTokenSnapshot);
+        await saveSessionSnapshot(options, sessionId, {
+          messages,
+          title,
+          gitRoot: options.context?.gitRoot ?? undefined,
+          runtimeSessionState,
+        });
+        emitIterationEnd(iter + 1, contextTokenSnapshot);
+        await emitActiveExtensionEvent('turn:end', {
+          sessionId,
+          iteration: iter + 1,
+          lastText: turnState.lastText,
+          hadToolCalls: false,
+          signal: undefined,
+        });
+        return finalizeCompletedProtocolResult({
+          success: true,
+          lastText: turnState.lastText,
+          messages,
+          sessionId,
+          routingDecision: currentRoutingDecision(),
+          contextTokenSnapshot,
+          interrupted: true,
+          tokenLimitReached: true,
+          limitReached: false,
+        });
+      }
 
       // Conservative tool-name repair ONCE per turn (`Write` → `write`), before
       // ANY consumer reads `result.toolBlocks` — history (assistant message),
@@ -2484,6 +2579,41 @@ async function runSubstrateInContext(
         ? reportedCompletedTurnTokenSnapshot
         : rebaseContextTokenSnapshot(messages, preAssistantTokenSnapshot);
       contextTokenSnapshot = completedTurnTokenSnapshot;
+
+      if (isWrapUpTurn && result.toolBlocks.length === 0) {
+        emitIterationEnd(iter + 1, completedTurnTokenSnapshot);
+        await emitActiveExtensionEvent('turn:end', {
+          sessionId,
+          iteration: iter + 1,
+          lastText: turnState.lastText,
+          hadToolCalls: false,
+          signal: signal === 'COMPLETE' ? 'COMPLETE' : undefined,
+        });
+        const iterTerminal = await applyIterationLimitTerminal({
+          options,
+          sessionId,
+          messages,
+          title,
+          runtimeSessionState,
+          lastText: turnState.lastText,
+        });
+        await emitActiveExtensionEvent('complete', {
+          success: true,
+          signal: iterTerminal.finalSignal || undefined,
+        });
+        return finalizeCompletedProtocolResult({
+          success: true,
+          lastText: turnState.lastText,
+          signal: iterTerminal.finalSignal,
+          signalReason: iterTerminal.finalReason,
+          messages,
+          sessionId,
+          routingDecision: currentRoutingDecision(),
+          contextTokenSnapshot,
+          limitReached: false,
+          wrappedUpAtIterationLimit: true,
+        });
+      }
 
       if (signal === 'COMPLETE') {
         await settleExtensionTurn(sessionId, turnState.lastText, runtimeSessionState, {
@@ -3028,6 +3158,7 @@ async function runSubstrateInContext(
       // rebase the snapshot, settle, drain the queue. If the drain
       // surfaced new messages, the helper emits `turn:end` itself and
       // we `continue` to consume them in the next iteration.
+      hadPriorToolTurn = true;
       const settleOutcome = await pushToolResultsAndSettle({
         messages,
         toolResults,

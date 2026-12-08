@@ -488,6 +488,11 @@ export function buildRunnerLlmAdapter(
   hasPendingRecoveryInput?: () => boolean,
   getToolActivationFacts?: () => ManagedToolActivationFacts,
   getRuntimeSelection?: () => Pick<RuntimeSessionState, 'modelSelection' | 'thinkingLevel' | 'selectionRevision'>,
+  runBudgetControls?: {
+    readonly onUsage?: (usage: KodaXTokenUsage) => void;
+    readonly isTokenBudgetExhausted?: () => boolean;
+    readonly isWrapUpTurn?: () => boolean;
+  },
 ): (messages: readonly KodaXMessage[], agent: Agent) => Promise<RunnerLlmResult> {
   // FEATURE_072 parity: the REPL's token-count indicator reads
   // `onIterationEnd` to refresh after each worker LLM turn. The iteration
@@ -657,7 +662,9 @@ export function buildRunnerLlmAdapter(
     const managedToolView = usesManagedToolView(agent, options.context);
     const assembledTools = resolveManagedAssembledTools(agent, options);
     const activateTools = (_source: readonly KodaXMessage[]) =>
-      resolveManagedWireTools(agent, options, getToolActivationFacts?.());
+      runBudgetControls?.isWrapUpTurn?.()
+        ? []
+        : resolveManagedWireTools(agent, options, getToolActivationFacts?.());
     let wireTools = activateTools(transcript);
     const projectSearchResults = (source: readonly KodaXMessage[], tools: readonly KodaXToolDefinition[] = wireTools): KodaXMessage[] => {
       if (!managedToolView
@@ -748,6 +755,7 @@ export function buildRunnerLlmAdapter(
         system,
         ephemeralSuffix,
       );
+      if (streamResult.usage) runBudgetControls?.onUsage?.(streamResult.usage);
     } else {
       const provider = resolveProvider(options.provider ?? 'anthropic');
       // Image estimates in this call follow the model it goes to (ADR-090).
@@ -956,7 +964,8 @@ export function buildRunnerLlmAdapter(
               onUsage: usage => { costTracker = recordCostUsage(costTracker, {
                 provider: providerName, model: activeModel ?? provider.getModel(), inputTokens: usage.inputTokens,
                 outputTokens: usage.outputTokens, cacheReadTokens: usage.cachedReadTokens,
-                cacheWriteTokens: usage.cachedWriteTokens, ...(usage.cachedWriteTokensByTtl ? { cacheWriteTokensByTtl: usage.cachedWriteTokensByTtl } : {}) }); },
+                cacheWriteTokens: usage.cachedWriteTokens, ...(usage.cachedWriteTokensByTtl ? { cacheWriteTokensByTtl: usage.cachedWriteTokensByTtl } : {}) });
+                runBudgetControls?.onUsage?.(usage); },
             }) },
         );
         requestMaxOutputTokens = applyContextCapacityReserveOverride(provider, {
@@ -1435,7 +1444,8 @@ export function buildRunnerLlmAdapter(
                 attempt, maxAttempts: resilienceCfg.maxRetries, delayMs: 0, recoveryAction: 'text_diagnosis', ladderStep: 4, fallbackUsed: false }),
               onUsage: usage => { costTracker = recordCostUsage(costTracker, { provider: providerName,
                 model: activeModel ?? provider.getModel(), inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
-                cacheReadTokens: usage.cachedReadTokens, cacheWriteTokens: usage.cachedWriteTokens, ...(usage.cachedWriteTokensByTtl ? { cacheWriteTokensByTtl: usage.cachedWriteTokensByTtl } : {}) }); },
+                cacheReadTokens: usage.cachedReadTokens, cacheWriteTokens: usage.cachedWriteTokens, ...(usage.cachedWriteTokensByTtl ? { cacheWriteTokensByTtl: usage.cachedWriteTokensByTtl } : {}) });
+                runBudgetControls?.onUsage?.(usage); },
             });
             // An image step needs no model call and changes each image once, so it keeps this retry slot
             // and the diagnostic stays available. The diagnostic itself consumes one more slot.
@@ -1471,6 +1481,8 @@ export function buildRunnerLlmAdapter(
         }
       }
 
+      if (raw.usage) runBudgetControls?.onUsage?.(raw.usage);
+
       // Refuse no-public-output turns after all same-turn recovery attempts;
       // returning one would commit an empty assistant turn into the runner
       // transcript.
@@ -1504,6 +1516,8 @@ export function buildRunnerLlmAdapter(
         && (raw.toolBlocks?.length ?? 0) === 0
         && accumulatedText.trim().length > 0
         && l5Retries < KODAX_MAX_MAXTOKENS_RETRIES
+        && !runBudgetControls?.isTokenBudgetExhausted?.()
+        && !runBudgetControls?.isWrapUpTurn?.()
       ) {
         throwIfManagedProviderAborted(options.abortSignal, recoveryTranscript);
         l5Retries += 1;
@@ -1624,6 +1638,7 @@ export function buildRunnerLlmAdapter(
             ),
           ), l5Signal, () => undefined);
           completePromptCacheDiagnostic(cacheDiagnostic, raw.usage);
+          if (raw.usage) runBudgetControls?.onUsage?.(raw.usage);
         } catch (error: unknown) {
           rethrowObservedManagedProviderAbort(
             options.abortSignal,

@@ -58,7 +58,8 @@ const WithdrawnInput = z.object({
  * known to have failed while what it changed is not known.
  *   cancelled   — stopped before it did anything
  *   interrupted — stopped part-way: by a Stop, at its time limit (`time_limit`),
- *                 or because the Host ended; `code` says which
+ *                 at its token limit (`token_limit`), or because the Host ended;
+ *                 `code` says which
  * A status of `unknown` means the Host cannot tell yet whether the Run ended;
  * a later read may answer with what happened.
  */
