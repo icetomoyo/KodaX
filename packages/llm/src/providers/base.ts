@@ -383,6 +383,14 @@ export abstract class KodaXBaseProvider {
   }
 
   /**
+   * Optional per-provider hard request timeout (ms) configured on a custom
+   * provider. Undefined when the provider uses KodaX's default (600_000ms).
+   */
+  public getRequestTimeoutMs(): number | undefined {
+    return this.config.requestTimeoutMs;
+  }
+
+  /**
    * Resolves whether OpenAI-compat `reasoning_content` should echo back
    * on replayed assistant messages for the given model. Same cascade as
    * `getStreamMaxDurationMs`. Defaults to false when neither layer sets it.

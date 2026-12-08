@@ -571,5 +571,33 @@ describe('FEATURE_178 (v0.7.42): L1 stall detector', () => {
         expect(s9.deterministicAction).toBe('end_run');
       }
     });
+
+    it('tracks isolated tool outcomes (e.g. script_exec) without polluting exact-repeat detection and resets on success', () => {
+      const d = createStallDetector({ disabled: false });
+      for (let i = 1; i <= 3; i++) {
+        expect(d.recordIsolatedToolOutcome('script_exec', { code: `bad_${i}()` }, true).kind).toBe('no_stall');
+      }
+      const fourth = d.recordIsolatedToolOutcome('script_exec', { code: 'bad_4()' }, true);
+      expect(fourth.kind).toBe('stall');
+      if (fourth.kind === 'stall') {
+        expect(fourth.toolName).toBe('script_exec');
+        expect(fourth.stallReason).toBe('consecutive_errors');
+        expect(fourth.deterministicAction).toBe('block');
+      }
+      // A single success resets the streak cleanly.
+      expect(d.recordIsolatedToolOutcome('script_exec', { code: 'ok()' }, false).kind).toBe('no_stall');
+      expect(d.recordIsolatedToolOutcome('script_exec', { code: 'bad_again()' }, true).kind).toBe('no_stall');
+      // 8 consecutive failures escalate to immediate end_run.
+      let last = d.recordIsolatedToolOutcome('script_exec', { code: 'f2()' }, true);
+      for (let i = 3; i <= 8; i++) {
+        last = d.recordIsolatedToolOutcome('script_exec', { code: `f${i}()` }, true);
+      }
+      expect(last.kind).toBe('stall');
+      if (last.kind === 'stall') {
+        expect(last.deterministicAction).toBe('end_run');
+      }
+      // Isolated outcomes never pollute the regular ring buffer.
+      expect(d.size()).toBe(0);
+    });
   });
 });

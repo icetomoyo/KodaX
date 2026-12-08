@@ -462,6 +462,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
       apiKey: key,
       organization: broker ? null : requestEnvironment('OPENAI_ORG_ID') ?? null, project: broker ? null : requestEnvironment('OPENAI_PROJECT_ID') ?? null,
       baseURL: this.getBaseUrl(),
+      ...(this.config.requestTimeoutMs !== undefined ? { timeout: this.config.requestTimeoutMs } : {}),
       // Some OpenAI-compatible gateways block the SDK's default
       // "OpenAI/JS ..." user agent even when the payload itself is valid.
       ...(defaultHeaders ? { defaultHeaders } : {}),
@@ -872,14 +873,15 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
     }
 
     if (usesReasoningEffortLadder(capability)) {
-      const effort = intent.disabled ? 'none' : intent.effort;
+      const disabledWire = capability.effortAliases?.none ?? 'none';
+      const effort = intent.disabled ? disabledWire : intent.effort;
       if (capability.effortStrategy === 'openai-responses-effort') {
         if (effort) params.reasoning = { effort };
         return;
       }
       if (intent.disabled) {
         if (capability.supportsDisabledThinking !== false) {
-          params.reasoning_effort = 'none';
+          params.reasoning_effort = disabledWire;
         }
         return;
       }
@@ -1043,9 +1045,10 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
           if (this.skipRejectedReasoning(attemptParams, model, streamOptions, reasoningResolution)) break;
           reasoningResolution.sentEffort = this.sentReasoningEffort(attemptParams);
           try {
+            const requestTimeout = streamOptions?.requestTimeoutMs ?? this.config.requestTimeoutMs;
             stream = await client.chat.completions.create(
               await prepareProviderPayload(attemptParams),
-              { ...(signal ? { signal } : {}), maxRetries: 0 },
+              { ...(signal ? { signal } : {}), ...(requestTimeout !== undefined ? { timeout: requestTimeout } : {}), maxRetries: 0 },
             ).catch(error => { recordRejectedImage(error, attemptParams); throw error; });
           } catch (error) {
             const rejected = this.recordReasoningRejection(error, attemptParams, model, streamOptions, reasoningResolution);
@@ -1330,9 +1333,10 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
           if (this.skipRejectedReasoning(attemptParams, model, streamOptions, reasoningResolution)) break;
           reasoningResolution.sentEffort = this.sentReasoningEffort(attemptParams);
           try {
+            const requestTimeout = streamOptions?.requestTimeoutMs ?? this.config.requestTimeoutMs;
             response = await client.chat.completions.create(
               await prepareProviderPayload(attemptParams),
-              { ...(signal ? { signal } : {}), maxRetries: 0 },
+              { ...(signal ? { signal } : {}), ...(requestTimeout !== undefined ? { timeout: requestTimeout } : {}), maxRetries: 0 },
             ).catch(error => { recordRejectedImage(error, attemptParams); throw error; }) as OpenAI.Chat.Completions.ChatCompletion;
           } catch (error) {
             const rejected = this.recordReasoningRejection(error, attemptParams, model, streamOptions, reasoningResolution);

@@ -98,3 +98,15 @@ it('passes Vercel JSON routing while rejecting nested credential/cache overrides
   }
   expect(wire).toHaveBeenCalledOnce();
 });
+
+it('uses long-timeout undici transport (headersTimeout=0, bodyTimeout=0) when globalThis.fetch is unmodified, and respects global mocks', async () => {
+  const { getDefaultProviderTransportConfig, requestExtensionFetch } = await import('./request-extensions.js');
+  expect(getDefaultProviderTransportConfig()).toEqual({ headersTimeout: 0, bodyTimeout: 0 });
+
+  // When globalThis.fetch is stubbed, requestExtensionFetch must delegate to the stub.
+  const mocked = vi.fn(async () => new Response('mocked-ok', { status: 200 }));
+  vi.stubGlobal('fetch', mocked);
+  const res = await requestExtensionFetch(globalThis.fetch)('https://example.invalid/test');
+  expect(await res.text()).toBe('mocked-ok');
+  expect(mocked).toHaveBeenCalledOnce();
+});

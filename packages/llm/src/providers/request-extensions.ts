@@ -121,6 +121,91 @@ export function observePreparedProviderPayload(prepared: object): void {
 }
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
 const bodySignalOwners = new WeakMap<ReadableStream<Uint8Array>, Request>();
+const NATIVE_GLOBAL_FETCH = globalThis.fetch;
+const DEFAULT_PROVIDER_TRANSPORT_CONFIG = Object.freeze({ headersTimeout: 0, bodyTimeout: 0 });
+
+interface ResponseLike {
+  readonly status: number;
+  readonly statusText: string;
+  readonly headers: Headers;
+  readonly body: ReadableStream<Uint8Array> | null;
+  readonly url: string;
+}
+
+interface UndiciLongTimeoutTransport {
+  readonly fetch: (input: string | URL, init?: Record<string, unknown>) => Promise<ResponseLike>;
+  readonly dispatcher: unknown;
+}
+
+let undiciTransportPromise: Promise<UndiciLongTimeoutTransport> | undefined;
+
+export function getDefaultProviderTransportConfig(): Readonly<{ headersTimeout: number; bodyTimeout: number }> {
+  return DEFAULT_PROVIDER_TRANSPORT_CONFIG;
+}
+
+function getUndiciLongTimeoutTransport(): Promise<UndiciLongTimeoutTransport> {
+  if (!undiciTransportPromise) {
+    undiciTransportPromise = import('undici').then((undici) => {
+      const dispatcher = new undici.Agent({
+        headersTimeout: DEFAULT_PROVIDER_TRANSPORT_CONFIG.headersTimeout,
+        bodyTimeout: DEFAULT_PROVIDER_TRANSPORT_CONFIG.bodyTimeout,
+      });
+      return {
+        fetch: undici.fetch as unknown as UndiciLongTimeoutTransport['fetch'],
+        dispatcher,
+      };
+    });
+  }
+  return undiciTransportPromise;
+}
+
+function normalizeGlobalResponse(response: ResponseLike): Response {
+  if (response instanceof Response) return response;
+  const body = NULL_BODY_STATUSES.has(response.status) ? null : response.body;
+  const wrapped = new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+  return Object.defineProperty(wrapped, 'url', { value: response.url });
+}
+
+async function fetchWithLongTimeout(
+  input: Parameters<typeof globalThis.fetch>[0],
+  init: RequestInit | undefined,
+): Promise<Response> {
+  const { fetch: undiciFetch, dispatcher } = await getUndiciLongTimeoutTransport();
+  let url: string | URL;
+  const merged: Record<string, unknown> = { ...(init ?? {}), dispatcher };
+  if (input instanceof Request) {
+    url = input.url;
+    if (merged.method === undefined) merged.method = input.method;
+    if (merged.headers === undefined) merged.headers = input.headers;
+    if (merged.signal === undefined && input.signal) merged.signal = input.signal;
+    if (merged.redirect === undefined) merged.redirect = input.redirect;
+    if (merged.body === undefined && input.body !== null) {
+      merged.body = input.body;
+      merged.duplex = 'half';
+    }
+  } else {
+    url = input;
+    if (merged.body instanceof ReadableStream && merged.duplex === undefined) {
+      merged.duplex = 'half';
+    }
+  }
+  return normalizeGlobalResponse(await undiciFetch(url, merged));
+}
+
+function resolveDefaultTransport(fallback: typeof globalThis.fetch): typeof globalThis.fetch {
+  if (
+    fallback === NATIVE_GLOBAL_FETCH
+    && globalThis.fetch === NATIVE_GLOBAL_FETCH
+    && process.env.NODE_USE_ENV_PROXY !== '1'
+  ) {
+    return fetchWithLongTimeout;
+  }
+  return fallback;
+}
 /**
  * Node 20/22 bundle undici 6, which links a fetch to its caller's signal only
  * through a WeakRef to the internal Request. With `redirect: 'error'` nothing
@@ -145,10 +230,11 @@ function bindBodyToSignal(response: Response, input: Parameters<typeof globalThi
 export function requestExtensionFetch(fallback: typeof globalThis.fetch): typeof globalThis.fetch {
   return async (input, init) => {
     const current = requests.getStore();
-    if (!current) return bindBodyToSignal(await fallback(input, init), input, init);
+    if (!current) return bindBodyToSignal(await resolveDefaultTransport(fallback)(input, init), input, init);
     const headers = requestHeaders(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     current.measuredCacheWrites = undefined;
-    const response = bindBodyToSignal(await (current.options.fetch ?? fallback)(input, { ...init, headers, redirect: 'error' }), input, init);
+    const transport = current.options.fetch ?? resolveDefaultTransport(fallback);
+    const response = bindBodyToSignal(await transport(input, { ...init, headers, redirect: 'error' }), input, init);
     const short = response.headers.get('Msh-Usage-Cache-Write-Tokens-5m');
     const long = response.headers.get('Msh-Usage-Cache-Write-Tokens-1h');
     if (short !== null || long !== null) {

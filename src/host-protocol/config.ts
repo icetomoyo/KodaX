@@ -51,6 +51,8 @@ const ConfigPatch = z.strictObject({
   cacheWarming: z.enum(['off', 'run', 'idle']).nullable(),
   /** Whether the Host suggests a next prompt after a completed Run. Default true. */
   nextStepSuggestion: z.boolean().nullable(),
+  /** Whether the Host generates a session title automatically on first input. Default true. */
+  autoTitle: z.boolean().nullable(),
   lsp: z.boolean().nullable(),
   lspAutoDownload: z.boolean().nullable(),
   acpLogLevel: Name.nullable(),

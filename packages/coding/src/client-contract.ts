@@ -1416,6 +1416,7 @@ export interface ClientConfig {
   readonly disablePromptCache?: boolean;
   readonly cacheWarming?: 'off' | 'run' | 'idle';
   readonly nextStepSuggestion?: boolean;
+  readonly autoTitle?: boolean;
   readonly lsp?: boolean;
   readonly lspAutoDownload?: boolean;
   readonly acpLogLevel?: string;
@@ -1447,6 +1448,7 @@ export interface ClientEffectiveExecutionConfig {
   readonly disablePromptCache?: ClientEffectiveConfigValue<boolean | undefined>;
   readonly cacheWarming?: ClientEffectiveConfigValue<'off' | 'run' | 'idle' | undefined>;
   readonly nextStepSuggestion?: ClientEffectiveConfigValue<boolean | undefined>;
+  readonly autoTitle?: ClientEffectiveConfigValue<boolean | undefined>;
   readonly lsp?: ClientEffectiveConfigValue<boolean | undefined>;
   /** Saved defaults take effect at this boundary; Session overrides retain their own lifecycle. */
   readonly application?: Readonly<Partial<Record<keyof ClientConfig, 'immediate' | 'next_run' | 'restart' | 'extension_reload'>>>;

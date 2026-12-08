@@ -57,6 +57,7 @@ import {
 } from '../../../multi-instance/stall-detector.js';
 
 const CONSECUTIVE_INTERVENTION_END_RUN_THRESHOLD = 3;
+const MAX_CONSECUTIVE_SIDECAR_TIMEOUTS = 2;
 
 export interface StallIntervention {
   readonly text: string;
@@ -123,6 +124,15 @@ export interface StallOrchestrator {
   ): void;
 
   /**
+   * Record the settled outcome of an isolated entry tool (e.g. `script_exec`)
+   * without adding it to the leaf ring buffer or invoking L2 sidecar.
+   */
+  recordIsolatedToolOutcome(
+    call: { name: string; input?: Record<string, unknown> },
+    isError?: boolean,
+  ): void;
+
+  /**
    * Consume a pending nudge text (backward-compatible helper).
    */
   consumePendingNudge(call: { name: string; input: Record<string, unknown> }): string | undefined;
@@ -175,6 +185,8 @@ export function createStallOrchestrator(
   let generation = 0;
   let progressGeneration = 0;
   let consecutiveInterventions = 0;
+  let consecutiveTimeouts = 0;
+  let sidecarPausedForTimeouts = false;
   let inFlightSignal: Extract<StallSignal, { kind: 'stall' }> | undefined;
   const pendingPromises: Promise<unknown>[] = [];
 
@@ -239,6 +251,12 @@ export function createStallOrchestrator(
         armDeterministic(signal);
         return true;
       }
+      if (sidecarPausedForTimeouts) {
+        if (signal.stallReason === 'consecutive_errors') {
+          armDeterministic({ ...signal, deterministicAction: 'block' });
+        }
+        return true;
+      }
       if (inFlightSignal) return true;
 
       const snapshot = snapshotTranscript();
@@ -263,6 +281,21 @@ export function createStallOrchestrator(
           if (signalGeneration !== generation) return;
           const elapsedMs = Date.now() - sidecarStartedAt;
           options.onVerdict?.(signal, verdict, elapsedMs);
+          if (verdict.trace === 'timeout') {
+            consecutiveTimeouts += 1;
+            if (consecutiveTimeouts >= MAX_CONSECUTIVE_SIDECAR_TIMEOUTS) {
+              sidecarPausedForTimeouts = true;
+              if (
+                signal.stallReason === 'consecutive_errors'
+                && signalProgressGeneration === progressGeneration
+                && !pendingNudge
+              ) {
+                armDeterministic({ ...signal, deterministicAction: 'block' });
+              }
+            }
+            return;
+          }
+          consecutiveTimeouts = 0;
           if (
             verdict.isStuck
             && verdict.nudge
@@ -306,6 +339,24 @@ export function createStallOrchestrator(
       }
     },
 
+    recordIsolatedToolOutcome(call, isError = false) {
+      const outcomeSignal = options.detector.recordIsolatedToolOutcome(
+        call.name,
+        call.input ?? {},
+        isError,
+      );
+      if (outcomeSignal.kind === 'stall' && outcomeSignal.deterministicAction) {
+        armDeterministic(outcomeSignal);
+        return;
+      }
+      if (!isError) {
+        if (pendingNudge && pendingNudge.signal.toolName === call.name) {
+          pendingNudge = undefined;
+        }
+        consecutiveInterventions = 0;
+      }
+    },
+
     consumePendingNudge(call) {
       return consumeInternal(call)?.text;
     },
@@ -320,6 +371,8 @@ export function createStallOrchestrator(
       generation += 1;
       progressGeneration = 0;
       consecutiveInterventions = 0;
+      consecutiveTimeouts = 0;
+      sidecarPausedForTimeouts = false;
       inFlightSignal = undefined;
     },
 

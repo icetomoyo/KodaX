@@ -496,5 +496,128 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
         endRun: { reason: 'stall_circuit_breaker' },
       }));
     });
+
+    it('truncates oversized tool_result entries in sidecar transcripts while preserving short ones', async () => {
+      const provider = new CannedSidecarProvider({ isStuck: false });
+      const orch = createStallOrchestrator({
+        detector: createStallDetector({ disabled: false }),
+        provider,
+        systemPrompt: SIDECAR_SYSTEM_PROMPT,
+        reportTool: FAKE_REPORT_TOOL,
+      });
+      const huge = `HEAD_MARKER_${'x'.repeat(5000)}_TAIL_MARKER`;
+      const call = { name: 'read', id: 'r1', input: { path: 'big.log' } };
+      orch.recordToolUse(call);
+      orch.recordToolResult(call, huge);
+      orch.recordToolUse({ ...call, id: 'r2' });
+      orch.recordToolResult({ ...call, id: 'r2' }, 'short_ok_result');
+      orch.recordToolUse({ ...call, id: 'r3' });
+      await Promise.all(orch.debug.pendingSidecarPromises());
+
+      const body = String(provider.captured[0]!.messages[0]!.content);
+      expect(body).toContain('HEAD_MARKER_');
+      expect(body).toContain('_TAIL_MARKER');
+      expect(body).toContain('chars truncated');
+      expect(body).toContain('short_ok_result');
+      expect(body.length).toBeLessThan(3500);
+    });
+
+    it('pauses L2 sidecar after 2 consecutive timeouts, falls back to L1 consecutive-error nudge, and resumes after reset', async () => {
+      let streamCalls = 0;
+      class SlowTimeoutProvider extends KodaXBaseProvider {
+        readonly name = 'slow-timeout';
+        readonly supportsThinking = false;
+        protected readonly config: KodaXProviderConfig = {
+          apiKeyEnv: 'SLOW',
+          model: 'slow-local',
+          supportsThinking: false,
+          contextWindow: 100000,
+        };
+        override async stream(
+          _m: KodaXMessage[], _t: KodaXToolDefinition[], _s: string,
+          _r?: boolean, _o?: KodaXProviderStreamOptions, signal?: AbortSignal,
+        ): Promise<KodaXStreamResult> {
+          streamCalls += 1;
+          await new Promise<void>((_, reject) => {
+            signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          });
+          return { textBlocks: [], toolBlocks: [], thinkingBlocks: [] };
+        }
+      }
+
+      const orch = createStallOrchestrator({
+        detector: createStallDetector({ disabled: false }),
+        provider: new SlowTimeoutProvider(),
+        systemPrompt: SIDECAR_SYSTEM_PROMPT,
+        reportTool: FAKE_REPORT_TOOL,
+        timeoutMs: 15,
+      });
+
+      // Trigger 1st L2 timeout via exact repeat (3rd identical read)
+      for (let i = 1; i <= 3; i++) {
+        orch.recordToolUse({ name: 'read', id: `r${i}`, input: { path: 'a.ts' } });
+      }
+      await Promise.all(orch.debug.pendingSidecarPromises());
+      expect(streamCalls).toBe(1);
+
+      // Trigger 2nd L2 timeout via consecutive bash errors (4 errors + 5th attempt)
+      for (let i = 1; i <= 4; i++) {
+        const c = { name: 'bash', id: `b${i}`, input: { command: `fail_${i}` } };
+        orch.recordToolUse(c);
+        orch.recordToolResult(c, 'err', true);
+      }
+      orch.recordToolUse({ name: 'bash', id: 'b5', input: { command: 'fail_5' } });
+      await Promise.all(orch.debug.pendingSidecarPromises());
+      expect(streamCalls).toBe(2);
+
+      // Because 2nd timeout hit during consecutive_errors, L1 deterministic nudge is armed.
+      const nudge = orch.consumePendingIntervention({ name: 'bash', input: { command: 'fail_6' } });
+      expect(nudge?.text).toContain('failed 4 times in a row');
+
+      // Further L1 stall signals must NOT invoke the slow sidecar while paused.
+      orch.recordToolResult({ id: 'b5', name: 'bash' }, 'err', true);
+      orch.recordToolUse({ name: 'bash', id: 'b6', input: { command: 'fail_6' } });
+      await Promise.all(orch.debug.pendingSidecarPromises());
+      expect(streamCalls).toBe(2);
+      // L1 still arms deterministic nudge directly while L2 is paused.
+      expect(orch.consumePendingIntervention({ name: 'bash', input: { command: 'fail_7' } })?.text)
+        .toContain('failed 5 times in a row');
+
+      // Reset lifts the pause.
+      orch.reset();
+      for (let i = 1; i <= 3; i++) {
+        orch.recordToolUse({ name: 'read', id: `after${i}`, input: { path: 'b.ts' } });
+      }
+      await Promise.all(orch.debug.pendingSidecarPromises());
+      expect(streamCalls).toBe(3);
+    });
+
+    it('scriptEntryObserver catches consecutive script_exec failures and escalates to endRun', async () => {
+      const handle = createStallSidecarToolObserver({
+        detector: createStallDetector({ disabled: false }),
+        provider: new CannedSidecarProvider({ isStuck: false }),
+      });
+
+      for (let i = 1; i <= 4; i++) {
+        const c = { id: `sc${i}`, name: 'script_exec', input: { code: `throw new Error(${i})` } };
+        expect(await handle.scriptEntryObserver.beforeTool?.(c)).toBe(true);
+        handle.scriptEntryObserver.onToolResult?.(c, { content: 'Error', isError: true });
+      }
+      // 5th attempt gets nudged deterministically.
+      const v1 = await handle.scriptEntryObserver.beforeTool?.({ id: 'sc5', name: 'script_exec', input: { code: 'bad5()' } });
+      expect(typeof v1).toBe('string');
+
+      // One more failure → 2nd intervention; another failure → 3rd intervention escalates to endRun.
+      handle.scriptEntryObserver.onToolResult?.({ id: 'sc6', name: 'script_exec', input: { code: 'bad6()' } }, { content: 'Error', isError: true });
+      const v2 = await handle.scriptEntryObserver.beforeTool?.({ id: 'sc7', name: 'script_exec', input: { code: 'bad7()' } });
+      expect(typeof v2).toBe('string');
+
+      handle.scriptEntryObserver.onToolResult?.({ id: 'sc8', name: 'script_exec', input: { code: 'bad8()' } }, { content: 'Error', isError: true });
+      const v3 = await handle.scriptEntryObserver.beforeTool?.({ id: 'sc9', name: 'script_exec', input: { code: 'bad9()' } });
+      expect(v3).toEqual(expect.objectContaining({
+        block: expect.any(String),
+        endRun: { reason: 'stall_circuit_breaker' },
+      }));
+    });
   });
 });

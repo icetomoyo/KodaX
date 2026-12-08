@@ -3047,6 +3047,68 @@ describe('buildRunnerLlmAdapter — empty-completion retry', () => {
     expect(callLog.length).toBe(1); // tool call present → not empty → no retry
     expect(result.toolCalls?.length).toBe(1);
   }, 15_000);
+
+  it('re-streams when text is only the bare "..." placeholder, then returns the recovered answer', async () => {
+    const callLog: number[] = [];
+    registerScriptedProvider(
+      [
+        { textBlocks: [{ type: 'text', text: '  ...  ' }], toolBlocks: [], stopReason: 'stop' },
+        { textBlocks: [{ type: 'text', text: 'real answer' }], stopReason: 'stop' },
+      ],
+      callLog,
+    );
+
+    const adapter = buildRunnerLlmAdapter(makeEmptyAdapterOptions());
+    const result = await adapter(
+      [{ role: 'system', content: 'sys' }, { role: 'user', content: 'do work' }],
+      { name: 'scout', instructions: '' },
+    );
+
+    expect(callLog.length).toBe(2);
+    expect(result.text).toBe('real answer');
+  }, 15_000);
+
+  it('re-streams when text sanitizes to empty after stripping managed protocol markers', async () => {
+    const callLog: number[] = [];
+    registerScriptedProvider(
+      [
+        {
+          textBlocks: [{ type: 'text', text: 'Tool policy: read only\n```kodax-task-handoff\n{}\n```' }],
+          toolBlocks: [],
+          stopReason: 'end_turn',
+        },
+        { textBlocks: [{ type: 'text', text: 'clean summary' }], stopReason: 'end_turn' },
+      ],
+      callLog,
+    );
+
+    const adapter = buildRunnerLlmAdapter(makeEmptyAdapterOptions());
+    const result = await adapter(
+      [{ role: 'system', content: 'sys' }, { role: 'user', content: 'do work' }],
+      { name: 'scout', instructions: '' },
+    );
+
+    expect(callLog.length).toBe(2);
+    expect(result.text).toBe('clean summary');
+  }, 15_000);
+
+  it('refuses to commit when every retry produces only sanitized-empty output', async () => {
+    const { KODAX_MAX_EMPTY_COMPLETION_RETRIES } = await import('../constants.js');
+    const callLog: number[] = [];
+    const turns: ScriptedTurn[] = [];
+    for (let i = 0; i < KODAX_MAX_EMPTY_COMPLETION_RETRIES + 1; i += 1) {
+      turns.push({ textBlocks: [{ type: 'text', text: '...' }], toolBlocks: [], stopReason: 'stop' });
+    }
+    registerScriptedProvider(turns, callLog);
+
+    const adapter = buildRunnerLlmAdapter(makeEmptyAdapterOptions());
+    await expect(adapter(
+      [{ role: 'system', content: 'sys' }, { role: 'user', content: 'do work' }],
+      { name: 'scout', instructions: '' },
+    )).rejects.toThrow(/no user-visible text or tool calls/);
+
+    expect(callLog.length).toBe(KODAX_MAX_EMPTY_COMPLETION_RETRIES + 1);
+  }, 15_000);
 });
 
 describe('runManagedTaskViaRunner — end-to-end', () => {

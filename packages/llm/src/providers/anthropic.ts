@@ -95,6 +95,7 @@ const SDK_DEFAULT_TIMEOUT_MS = 10 * 60_000;
 interface AnthropicRequestOptions {
   readonly signal?: AbortSignal;
   readonly headers?: Record<string, string>;
+  readonly timeout?: number;
 }
 
 function appendAnthropicEphemeralSuffix(
@@ -362,6 +363,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
       // the request with 401, and an inherited Anthropic token leaks to them.
       authToken: this.config.authentication === 'bearer' ? key : null,
       baseURL: this.getBaseUrl(),
+      ...(this.config.requestTimeoutMs !== undefined ? { timeout: this.config.requestTimeoutMs } : {}),
       // Some Anthropic-compatible gateways block the SDK's default
       // "Anthropic/JS ..." user agent even when the request is otherwise valid.
       ...(defaultHeaders ? { defaultHeaders } : {}),
@@ -379,15 +381,18 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
     params: Anthropic.Messages.MessageCreateParams,
     model: string,
     signal?: AbortSignal,
+    requestTimeoutMs?: number,
   ): AnthropicRequestOptions {
     const capability = this.getReasoningProfile(model);
     const betas = [...(capability?.requiresEffortBetaHeader && hasAnthropicOutputEffort(params) ? [KODAX_ANTHROPIC_EFFORT_BETA_HEADER] : []),
       ...(hasThinkingBinding(params) ? [THINKING_BINDING_BETA] : []),
       ...(this.isNativeHistoryModel(model) ? ['inline-tools-2026-09-15', 'mid-conversation-output-config-2026-07-01'] : [])];
     const headers = betas.length ? { 'anthropic-beta': betas.join(',') } : undefined;
+    const timeout = requestTimeoutMs ?? this.config.requestTimeoutMs;
     return {
       ...(signal ? { signal } : {}),
       ...(headers ? { headers } : {}),
+      ...(timeout !== undefined ? { timeout } : {}),
     };
   }
 
@@ -1136,7 +1141,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             resolution.sentEffort = this.controlEffort(request);
             response = await client.messages.create(
               request,
-              { ...this.buildMessageCreateOptions(request, model, signal), maxRetries: 0 },
+              { ...this.buildMessageCreateOptions(request, model, signal, streamOptions?.requestTimeoutMs), maxRetries: 0 },
             ).catch(error => { recordRejectedImage(error, request!); throw error; });
             acceptedRequest = request as unknown as Record<string, unknown>;
           } catch (error) {
@@ -1646,7 +1651,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             resolution.sentEffort = this.controlEffort(request);
             response = await client.messages.create(
               request,
-              { ...this.buildMessageCreateOptions(request, model, signal), maxRetries: 0 },
+              { ...this.buildMessageCreateOptions(request, model, signal, streamOptions?.requestTimeoutMs), maxRetries: 0 },
             ).catch(error => { recordRejectedImage(error, request!); throw error; });
             acceptedRequest = request as unknown as Record<string, unknown>;
           } catch (error) {

@@ -180,6 +180,13 @@ function buildReasoningProfileFromSimple(
   const supportedEfforts = wireEfforts.map((value) =>
     value === defaultWire ? { value, isDefault: true } : { value },
   );
+  const effortAliases = simple.effortAliases && typeof simple.effortAliases === 'object' && !Array.isArray(simple.effortAliases)
+    ? Object.fromEntries(
+        Object.entries(simple.effortAliases)
+          .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim().length > 0)
+          .map(([k, v]) => [k === 'off' ? 'none' : k, v.trim()]),
+      )
+    : undefined;
   return {
     // anthropic-compat: most anthropic-compatible endpoints front NON-Claude models
     // (zhipu/kimi/minimax/deepseek), whose thinking dialect is {type:'enabled'} +
@@ -192,6 +199,7 @@ function buildReasoningProfileFromSimple(
     ...(protocol === 'anthropic' ? { thinkingStrategy: 'provider-toggle' as const } : {}),
     ...(defaultWire !== undefined ? { defaultEffort: defaultWire } : {}),
     supportedEfforts,
+    ...(effortAliases && Object.keys(effortAliases).length > 0 ? { effortAliases } : {}),
     ...(canDisable
       ? { disabledEfforts: ['none'], supportsDisabledThinking: true }
       : { localRejectEfforts: ['none'], supportsDisabledThinking: false }),
@@ -428,6 +436,19 @@ export function validateCustomProviderConfig(
     );
   }
 
+  if (custom.requestTimeoutMs !== undefined) {
+    if (
+      typeof custom.requestTimeoutMs !== 'number'
+      || !Number.isInteger(custom.requestTimeoutMs)
+      || custom.requestTimeoutMs <= 0
+      || custom.requestTimeoutMs > 2_147_483_647
+    ) {
+      throw new Error(
+        `Custom provider "${custom.name}": requestTimeoutMs must be a positive integer no greater than 2147483647.`,
+      );
+    }
+  }
+
   optionalOutputTokenLimit(custom.outputTokenLimit, custom.name);
 
   validateMaxOutputTokensField(
@@ -544,6 +565,7 @@ function buildProviderConfig(custom: KodaXCustomProviderConfig): KodaXProviderCo
     replayReasoningContent: custom.replayReasoningContent ?? false,
     strictThinkingSignature: custom.oauth === 'anthropic' || (custom.strictThinkingSignature ?? false),
     streamMaxDurationMs: custom.streamMaxDurationMs,
+    requestTimeoutMs: custom.requestTimeoutMs,
     // FEATURE_216 v0.7.45 — explicit verifyStrategy wins; otherwise
     // derive from protocol per the table in the type's JSDoc.
     verifyStrategy:

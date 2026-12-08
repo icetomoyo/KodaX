@@ -2687,7 +2687,11 @@ async function runManagedTaskViaRunnerInner(
     todoDriftObserver,
     memoryObserver,
   );
-  const observerFor = (name: string) => scriptMode && name === SCRIPT_TOOL_NAME ? permissionEventsObserver : nativeToolObserver;
+  const scriptEntryObserver = composeToolObservers(
+    stallSidecar.scriptEntryObserver,
+    permissionEventsObserver,
+  );
+  const observerFor = (name: string) => scriptMode && name === SCRIPT_TOOL_NAME ? scriptEntryObserver : nativeToolObserver;
   const runnerToolObserver: RunnerToolObserver = !scriptMode ? nativeToolObserver : {
     beforeTool: call => observerFor(call.name).beforeTool?.(call) ?? Promise.resolve(true),
     onToolCall: call => observerFor(call.name).onToolCall?.(call),

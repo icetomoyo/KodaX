@@ -109,9 +109,18 @@ export function buildResilienceSession(
   tracker: StableBoundaryTracker,
   timeouts?: KodaXTimeoutConfig,
 ): ResilienceSession {
+  const providerRequestTimeoutMs = streamProvider.getRequestTimeoutMs?.();
+  const explicitTimeouts = providerResilienceConfigFromTimeouts(timeouts);
+  const effectiveTimeouts =
+    providerRequestTimeoutMs !== undefined || explicitTimeouts !== undefined
+      ? {
+          ...(providerRequestTimeoutMs !== undefined ? { requestTimeoutMs: providerRequestTimeoutMs } : {}),
+          ...(explicitTimeouts ?? {}),
+        }
+      : undefined;
   const resilienceCfg = resolveResilienceConfig(
     providerName,
-    providerResilienceConfigFromTimeouts(timeouts),
+    effectiveTimeouts,
   );
   const recoveryCoordinator = new ProviderRecoveryCoordinator(tracker, {
     ...resilienceCfg,

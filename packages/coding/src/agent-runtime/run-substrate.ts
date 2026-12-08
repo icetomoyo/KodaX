@@ -2182,6 +2182,7 @@ async function runSubstrateInContext(
                 onRetryAfter: wrappedRetryAfter,
                 modelOverride: turnState.currentModelOverride,
                 maxOutputTokensOverride: requestMaxOutputTokens,
+                requestTimeoutMs: API_HARD_TIMEOUT_MS,
                 ephemeralSuffix: nativeEphemeralSuffix,
                 signal: credentialSignal,
               },

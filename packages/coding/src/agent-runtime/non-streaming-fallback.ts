@@ -169,6 +169,7 @@ export async function executeNonStreamingFallback(
           },
           modelOverride: input.modelOverride,
           maxOutputTokensOverride: input.maxOutputTokensOverride,
+          requestTimeoutMs: input.hardTimeoutMs,
           ephemeralSuffix: input.ephemeralSuffix,
           signal: credentialSignal,
         },

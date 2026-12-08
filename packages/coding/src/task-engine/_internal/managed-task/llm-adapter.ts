@@ -155,6 +155,7 @@ import { derivePromptCacheAffinityKey } from '../../../agent-runtime/prompt-cach
 import {
   createManagedOutputTextFilter,
   sanitizeManagedOutputText,
+  sanitizeManagedUserFacingText,
 } from './sanitize.js';
 import type { ContextTokenSnapshotRef } from './compaction.js';
 import { incrementManagedBudgetUsage } from './budget.js';
@@ -270,9 +271,11 @@ function isEmptyCompletion(raw: {
   textBlocks?: readonly { text: string }[];
   toolBlocks?: readonly KodaXToolUseBlock[];
 }): boolean {
-  const text = (raw.textBlocks ?? []).map((b) => b.text).join('').trim();
   const toolCount = raw.toolBlocks?.length ?? 0;
-  return text.length === 0 && toolCount === 0;
+  if (toolCount > 0) return false;
+  const rawText = (raw.textBlocks ?? []).map((b) => b.text).join('');
+  const visible = sanitizeManagedUserFacingText(rawText).trim();
+  return visible.length === 0 || visible === '...';
 }
 
 function managedProviderAbortError(): Error {
@@ -908,9 +911,16 @@ export function buildRunnerLlmAdapter(
       // Mirrors the legacy loop: classify → decide → onProviderRecovery →
       // optional non-streaming fallback → executeRecovery (prune
       // incomplete tool_use turns) → waitForRetryDelay → retry.
+      const providerRequestTimeoutMs = provider.getRequestTimeoutMs?.();
+      const explicitTimeouts = providerResilienceConfigFromTimeouts(options.timeouts);
       const resilienceCfg = resolveResilienceConfig(
         providerName,
-        providerResilienceConfigFromTimeouts(options.timeouts),
+        providerRequestTimeoutMs !== undefined || explicitTimeouts !== undefined
+          ? {
+              ...(providerRequestTimeoutMs !== undefined ? { requestTimeoutMs: providerRequestTimeoutMs } : {}),
+              ...(explicitTimeouts ?? {}),
+            }
+          : undefined,
       );
       const API_HARD_TIMEOUT_MS = resilienceCfg.requestTimeoutMs;
       const API_IDLE_TIMEOUT_MS = resilienceCfg.streamIdleTimeoutMs;
@@ -1108,6 +1118,7 @@ export function buildRunnerLlmAdapter(
           promptCacheKey,
           modelOverride: activeModel,
           maxOutputTokensOverride: requestMaxOutputTokens,
+          requestTimeoutMs: API_HARD_TIMEOUT_MS,
           ephemeralSuffix: nativeEphemeralSuffix,
           onTextDelta: (text: string) => {
             boundaryTracker.markTextDelta(text);
@@ -1375,6 +1386,7 @@ export function buildRunnerLlmAdapter(
                       options.events?.onToolInputDelta?.(name, json, { ...meta, ...fallbackMeta }),
                     modelOverride: activeModel,
                     maxOutputTokensOverride: requestMaxOutputTokens,
+                    requestTimeoutMs: API_HARD_TIMEOUT_MS,
                     ephemeralSuffix: nativeEphemeralSuffix,
                     onTextDelta: (text: string) => {
                       boundaryTracker.markTextDelta(text);

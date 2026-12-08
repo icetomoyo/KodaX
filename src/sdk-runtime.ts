@@ -256,6 +256,8 @@ import {
   runWithProviderCredential,
   withProviderRequestCredential,
   installCliWindowsProcessHelper,
+  resolveDefaultSideQueryReasoning,
+  resolveSideQueryMaxOutputTokens,
 } from "@kodax-ai/llm";
 import {
   appendGoalEntry,
@@ -821,6 +823,7 @@ const RUNTIME_CONFIG_PATCH_KEYS = [
   "disablePromptCache",
   "cacheWarming",
   "nextStepSuggestion",
+  "autoTitle",
   "lsp",
   "lspAutoDownload",
   "acpLogLevel",
@@ -7645,10 +7648,14 @@ function createRuntimeSessionService(
     const settings = (await settingsOwner.read(sessionId)).value;
     const rawConfig = readRuntimeConfig(path.join(configHome, 'config.json'));
     const clientConfig = toClientConfig(rawConfig);
-    const currentProvider = settings.provider ?? data.runtimeInfo?.provider ?? hostDefault.provider ?? KODAX_DEFAULT_PROVIDER;
+    const configProvider = typeof clientConfig.provider === 'string' ? clientConfig.provider : undefined;
+    const configModel = typeof clientConfig.model === 'string' ? clientConfig.model : undefined;
+    const currentProvider = settings.provider ?? data.runtimeInfo?.provider ?? configProvider ?? hostDefault.provider ?? KODAX_DEFAULT_PROVIDER;
     const currentModel = settings.model ?? (currentProvider === data.runtimeInfo?.provider
       ? data.runtimeInfo.model
-      : currentProvider === hostDefault.provider ? hostDefault.model : undefined);
+      : currentProvider === configProvider
+        ? configModel
+        : currentProvider === hostDefault.provider ? hostDefault.model : undefined);
     const selection = resolveTitleModelSelection({
       currentProvider,
       currentModel,
@@ -7656,6 +7663,15 @@ function createRuntimeSessionService(
       configFastModel: typeof clientConfig.fastModel === 'string' ? clientConfig.fastModel : undefined,
     });
     const provider = resolveProvider(selection.provider);
+    const titleModel = selection.model ?? provider.getModel();
+    const reasoningProfile = provider.getReasoningProfile?.(titleModel);
+    const titleReasoning = resolveDefaultSideQueryReasoning(reasoningProfile) ?? false;
+    const titleMaxOutputTokens = resolveSideQueryMaxOutputTokens(
+      128,
+      reasoningProfile,
+      typeof titleReasoning === 'boolean' ? undefined : titleReasoning,
+      true,
+    ) ?? 128;
     const operationId = `${operation}_${randomUUID()}`;
     const result = await runWithProviderRequestObserver(
       (fact) => executionFacts.provider(sessionId, { kind: 'operation', operation, operationId }, fact),
@@ -7667,10 +7683,10 @@ function createRuntimeSessionService(
           [{ role: 'user', content: promptText }],
           [],
           SESSION_TITLE_SYSTEM_PROMPT,
-          false,
+          titleReasoning,
           {
             ...(selection.model !== undefined ? { modelOverride: selection.model } : {}),
-            maxOutputTokensOverride: 128,
+            maxOutputTokensOverride: titleMaxOutputTokens,
             cacheRetention: 'none',
             messageCacheBreakpoint: 'none',
             singleAttempt: true,
@@ -7687,6 +7703,7 @@ function createRuntimeSessionService(
   const scheduleAutoTitle = (sessionId: string, userText: string): void => {
     // The Vitest setup sets this so a scripted test Provider sees only the requests its test makes.
     if (process.env.KODAX_INTERNAL_TEST_AUTO_TITLE_OFF === '1') return;
+    if (toClientConfig(readRuntimeConfig(path.join(configHome, 'config.json'))).autoTitle === false) return;
     if (closingTitles || isSideId(sessionId) || attemptedAutoTitles.has(sessionId)) return;
     if (!userText.trim()) return;
     attemptedAutoTitles.add(sessionId);

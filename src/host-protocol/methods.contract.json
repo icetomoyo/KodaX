@@ -27058,6 +27058,16 @@
                 }
               ]
             },
+            "autoTitle": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "lsp": {
               "anyOf": [
                 {

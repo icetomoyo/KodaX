@@ -153,7 +153,7 @@ export function resolveDefaultSideQueryReasoning(
     : undefined;
 }
 
-function resolveSideQueryMaxOutputTokens(
+export function resolveSideQueryMaxOutputTokens(
   requestedTokens: number | undefined,
   profile: KodaXReasoningProfile | undefined,
   reasoning: KodaXReasoningRequest | undefined,

@@ -144,7 +144,8 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
       const rejected = [...(this.rejectedResponseEfforts.get(learningKey) ?? []),
         ...(options?.resolveRejectedReasoningEfforts?.(learningKey) ?? options?.rejectedReasoningEfforts ?? [])];
       const fallbacks: NonNullable<KodaXStreamResult['reasoningResolution']>['fallbacks'] = [];
-      for (const candidate of candidates) {
+      for (const rawCandidate of candidates) {
+        const candidate = rawCandidate === 'none' ? (profile?.effortAliases?.none ?? 'none') : rawCandidate;
         const cachedRejection = rejected.includes('*') || rejected.includes('parameter:reasoning')
           || rejected.includes('parameter:effort') || (candidate !== undefined && rejected.includes(candidate));
         if (candidate !== undefined && cachedRejection) {
@@ -163,7 +164,13 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
           ...(this.config.promptCacheAffinity && options?.promptCacheKey && !resolvePromptCacheDisabled()
             ? { prompt_cache_key: options.promptCacheKey } : {}),
         });
-        const requestOptions = { signal, maxRetries: 0, headers: this.responseRequestHeaders(messages) };
+        const requestTimeout = options?.requestTimeoutMs ?? this.config.requestTimeoutMs;
+        const requestOptions = {
+          signal,
+          ...(requestTimeout !== undefined ? { timeout: requestTimeout } : {}),
+          maxRetries: 0,
+          headers: this.responseRequestHeaders(messages),
+        };
         let response: OpenAIResponse | undefined;
         try {
           if (streaming || this.requiresResponseStream() || (options?.transport !== undefined && options.transport !== 'sse')) {

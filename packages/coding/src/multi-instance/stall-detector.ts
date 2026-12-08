@@ -151,6 +151,17 @@ export interface StallDetector {
   recordToolResult(callId: string, isError: boolean): StallSignal;
 
   /**
+   * Record the settled outcome of an isolated entry tool (such as `script_exec`)
+   * without adding it to the main ring buffer (avoids double-counting with its
+   * leaf tool calls). Tracks consecutive failures only and resets on success.
+   */
+  recordIsolatedToolOutcome(
+    toolName: string,
+    input: unknown,
+    isError: boolean,
+  ): StallSignal;
+
+  /**
    * Did this call change something outside the conversation (a repair, an
    * action)? Repeats are counted only since the last such call by a
    * different call, and a delayed nudge about earlier calls is dropped.
@@ -415,6 +426,7 @@ export function createStallDetector(
     return {
       recordToolUse: () => ({ kind: 'no_stall' }),
       recordToolResult: () => ({ kind: 'no_stall' }),
+      recordIsolatedToolOutcome: () => ({ kind: 'no_stall' }),
       isProgressBoundary: () => false,
       reset: () => {},
       size: () => 0,
@@ -433,6 +445,7 @@ export function createStallDetector(
     options.probeFamilyThreshold ?? DEFAULT_PROBE_FAMILY_THRESHOLD,
   );
   const events: RecordedEvent[] = [];
+  const isolatedErrorStreaks = new Map<string, number[]>();
   let nextTurn = 1;
   let firedProbeFamilyBoundaryTurn = -1;
 
@@ -636,10 +649,46 @@ export function createStallDetector(
       return { kind: 'no_stall' };
     },
 
+    recordIsolatedToolOutcome(toolName, input, isError) {
+      if (!isError) {
+        isolatedErrorStreaks.delete(toolName);
+        return { kind: 'no_stall' };
+      }
+      const turns = isolatedErrorStreaks.get(toolName) ?? [];
+      turns.push(nextTurn++);
+      isolatedErrorStreaks.set(toolName, turns);
+      if (turns.length < CONSECUTIVE_ERRORS_WARN_THRESHOLD) {
+        return { kind: 'no_stall' };
+      }
+      const inputJson = stableStringify(stripVolatileMetadata(input));
+      const deterministicAction: StallDeterministicAction =
+        turns.length >= CONSECUTIVE_ERRORS_END_RUN_THRESHOLD ? 'end_run' : 'block';
+      const snapshotTurns = [...turns];
+      const envelope = `${buildStallSignalEnvelope({
+        toolName,
+        inputJson,
+        occurrenceCount: turns.length,
+        cacheHitCount: 0,
+        turns: snapshotTurns,
+      })} stall_reason=consecutive_errors consecutive_errors=${turns.length}`;
+      return {
+        kind: 'stall',
+        toolName,
+        inputJson,
+        occurrenceCount: turns.length,
+        cacheHitCount: 0,
+        stallReason: 'consecutive_errors',
+        deterministicAction,
+        turns: snapshotTurns,
+        envelope,
+      };
+    },
+
     isProgressBoundary,
 
     reset() {
       events.length = 0;
+      isolatedErrorStreaks.clear();
       nextTurn = 1;
       firedProbeFamilyBoundaryTurn = -1;
     },

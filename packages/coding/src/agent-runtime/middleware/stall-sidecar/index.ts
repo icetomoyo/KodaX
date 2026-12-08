@@ -54,6 +54,12 @@ export interface CreateStallSidecarToolObserverOptions {
  */
 export interface StallSidecarHandle {
   readonly observer: RunnerToolObserver;
+  /**
+   * Dedicated observer for `script_exec` itself: tracks consecutive cell
+   * failures and consumes `script_exec` interventions without double-counting
+   * leaf tool calls executed inside the cell.
+   */
+  readonly scriptEntryObserver: RunnerToolObserver;
   readonly reset: () => void;
 }
 
@@ -76,17 +82,19 @@ export function createStallSidecarToolObserver(
     onVerdict: options.onVerdict,
   });
 
+  const beforeToolGate: NonNullable<RunnerToolObserver['beforeTool']> = async (call) => {
+    const intervention = orchestrator.consumePendingIntervention(call);
+    if (intervention !== undefined) {
+      const message = `${STALL_NUDGE_FRAME}\n${intervention.text}`;
+      return intervention.endRun !== undefined
+        ? { block: message, endRun: intervention.endRun }
+        : message;
+    }
+    return true;
+  };
+
   const observer: RunnerToolObserver = {
-    beforeTool: async (call) => {
-      const intervention = orchestrator.consumePendingIntervention(call);
-      if (intervention !== undefined) {
-        const message = `${STALL_NUDGE_FRAME}\n${intervention.text}`;
-        return intervention.endRun !== undefined
-          ? { block: message, endRun: intervention.endRun }
-          : message;
-      }
-      return true;
-    },
+    beforeTool: beforeToolGate,
     onToolCall: (call) => {
       orchestrator.recordToolUse(call);
     },
@@ -103,8 +111,19 @@ export function createStallSidecarToolObserver(
     },
   };
 
+  const scriptEntryObserver: RunnerToolObserver = {
+    beforeTool: beforeToolGate,
+    onToolResult: (call, result) => {
+      orchestrator.recordIsolatedToolOutcome(
+        { name: call.name, input: call.input },
+        result.isError === true,
+      );
+    },
+  };
+
   return {
     observer,
+    scriptEntryObserver,
     reset: () => orchestrator.reset(),
   };
 }

@@ -72,6 +72,23 @@ describe('CAP-065: buildResilienceSession — config resolution', () => {
     expect(resilienceCfg.maxRetryDelayMs).toBe(90_000);
   });
 
+  it('CAP-RESILIENCE-SETUP-001d: honors provider requestTimeoutMs when SDK timeouts omit it, while explicit SDK timeouts win', () => {
+    const tracker = new StableBoundaryTracker();
+    const slowProvider = {
+      ...fakeProvider(true),
+      name: 'local-slow',
+      getRequestTimeoutMs: () => 1_200_000,
+    } as unknown as KodaXBaseProvider;
+
+    const fromProvider = buildResilienceSession('local-slow', slowProvider, tracker);
+    expect(fromProvider.resilienceCfg.requestTimeoutMs).toBe(1_200_000);
+
+    const fromExplicit = buildResilienceSession('local-slow', slowProvider, tracker, {
+      llm: { requestTimeoutSec: 300 },
+    });
+    expect(fromExplicit.resilienceCfg.requestTimeoutMs).toBe(300_000);
+  });
+
   it('CAP-RESILIENCE-SETUP-001b: enableNonStreamingFallback respects provider veto', () => {
     const tracker = new StableBoundaryTracker();
     const withFallback = buildResilienceSession('anthropic', fakeProvider(true), tracker);

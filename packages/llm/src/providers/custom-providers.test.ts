@@ -562,6 +562,78 @@ describe('custom providers', () => {
     expect(provider.getStreamMaxDurationMs()).toBe(250_000);
   });
 
+  it('passes through requestTimeoutMs to provider getter and SDK client timeout, and rejects invalid values', async () => {
+    vi.stubEnv('CUSTOM_OPENAI_API_KEY', 'test-key');
+    vi.stubEnv('CUSTOM_ANTHROPIC_API_KEY', 'test-key');
+    const openaiProvider = createCustomProvider({
+      ...cloneConfig(OPENAI_CUSTOM),
+      requestTimeoutMs: 1_200_000,
+    }) as any;
+    expect(openaiProvider.getRequestTimeoutMs()).toBe(1_200_000);
+    expect((await openaiProvider.getClient()).timeout).toBe(1_200_000);
+
+    const anthropicProvider = createCustomProvider({
+      ...cloneConfig(ANTHROPIC_CUSTOM),
+      requestTimeoutMs: 900_000,
+    }) as any;
+    expect(anthropicProvider.getRequestTimeoutMs()).toBe(900_000);
+    expect((await anthropicProvider.getClient()).timeout).toBe(900_000);
+
+    for (const bad of [0, -1, 1.5, Number.NaN, 2_147_483_648]) {
+      expect(() =>
+        createCustomProvider({ ...cloneConfig(OPENAI_CUSTOM), requestTimeoutMs: bad }),
+      ).toThrow(/requestTimeoutMs/);
+    }
+  });
+
+  it('forwards effortAliases from friendly reasoning config and honors effortAliases.none on OpenAI Chat and Responses', async () => {
+    vi.stubEnv('CUSTOM_OPENAI_API_KEY', 'test-key');
+
+    const chatBodies: Array<Record<string, unknown>> = [];
+    const chatFetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      chatBodies.push(JSON.parse(String(init?.body)));
+      return Response.json({
+        choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+      });
+    });
+
+    const chatWithAlias = createCustomProvider({
+      ...cloneConfig(OPENAI_CUSTOM),
+      reasoning: {
+        efforts: ['off', 'low', 'high'],
+        default: 'high',
+        effortAliases: { none: 'off' },
+      },
+    });
+    expect(chatWithAlias.getReasoningProfile()?.effortAliases).toEqual({ none: 'off' });
+    await chatWithAlias.complete([{ role: 'user', content: 'hi' }], [], 'sys', false, { fetch: chatFetch });
+    expect(chatBodies[0]?.reasoning_effort).toBe('off');
+
+    const chatDefault = createCustomProvider({
+      ...cloneConfig(OPENAI_CUSTOM),
+      reasoning: { efforts: ['off', 'low', 'high'], default: 'high' },
+    });
+    await chatDefault.complete([{ role: 'user', content: 'hi' }], [], 'sys', false, { fetch: chatFetch });
+    expect(chatBodies[1]?.reasoning_effort).toBe('none');
+
+    const respBodies: Array<Record<string, unknown>> = [];
+    const respFetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      respBodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ status: 'completed', output: [] });
+    });
+    const respWithAlias = createCustomProvider({
+      ...cloneConfig(OPENAI_CUSTOM),
+      api: 'responses',
+      reasoning: {
+        efforts: ['off', 'low', 'high'],
+        default: 'high',
+        effortAliases: { none: 'off' },
+      },
+    });
+    await respWithAlias.complete([{ role: 'user', content: 'hi' }], [], 'sys', false, { fetch: respFetch });
+    expect(respBodies[0]?.reasoning).toEqual({ effort: 'off' });
+  });
+
   it('honours per-model overrides of cascade fields above provider defaults', () => {
     vi.stubEnv('CUSTOM_OPENAI_API_KEY', 'test-key');
     // Real-world shape: a single gateway routing models that need

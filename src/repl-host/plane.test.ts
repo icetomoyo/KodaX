@@ -219,6 +219,43 @@ describe('the REPL client plane over v2', () => {
     expect(loadedSide.session.titleSource).not.toBe('generated');
   });
 
+  it('honors config.update autoTitle: false to skip background session title generation and re-enables on true', async () => {
+    const { client, homeDir, plane } = await replHost('answer');
+
+    await client.call('config.update', { requestId: createRequestId(), patch: { autoTitle: false } });
+    const { session: disabledSession } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: homeDir,
+      draft: true,
+    });
+    const first = await plane.submit({
+      sessionId: disabledSession.id,
+      text: 'Keep my first input as title',
+      inputId: createRequestId(),
+    });
+    await plane.awaitRun(disabledSession.id, first.runId!);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const afterDisabled = await client.call('session.get', { sessionId: disabledSession.id });
+    expect(afterDisabled.session.titleSource).not.toBe('generated');
+    expect(afterDisabled.session.title).toContain('Keep my first input');
+
+    // Re-enabling restores automatic title generation on new sessions.
+    await client.call('config.update', { requestId: createRequestId(), patch: { autoTitle: true } });
+    const { session: enabledSession } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: homeDir,
+      draft: true,
+    });
+    const second = await plane.submit({
+      sessionId: enabledSession.id,
+      text: 'Generate title again',
+      inputId: createRequestId(),
+    });
+    await plane.awaitRun(enabledSession.id, second.runId!);
+    const titledView = await viewWhere(plane, enabledSession.id, view => view.session.titleSource === 'generated');
+    expect(titledView.session.title).toBe('Scripted Session Title');
+  });
+
   it('generates a cache-reusing next-step suggestion after a completed Run, clears on next input, and honors config toggle and plan mode', async () => {
     const { client, sessionId, plane } = await replHost('suggest');
 

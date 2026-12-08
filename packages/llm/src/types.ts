@@ -479,6 +479,8 @@ export interface KodaXReasoningProfile {
 export interface KodaXSimpleReasoningConfig {
   readonly efforts: readonly string[];
   readonly default?: string;
+  /** Optional canonical-effort → wire-value alias map (e.g. `{ none: 'off' }` for gateways expecting `"off"`). */
+  readonly effortAliases?: Readonly<Record<string, string>>;
 }
 
 /** User-facing reasoning declaration: friendly form, `"none"`, or (advanced) a raw profile override. */
@@ -944,6 +946,12 @@ export interface KodaXCustomProviderConfig {
    */
   streamMaxDurationMs?: number;
   /**
+   * Optional per-provider request hard timeout (ms). Defaults to KodaX's
+   * resilience default (600_000ms) when omitted. Useful for slow self-hosted
+   * endpoints whose long-context prefill exceeds 10 minutes.
+   */
+  requestTimeoutMs?: number;
+  /**
    * FEATURE_216 v0.7.45 — Which verify primitive this provider supports.
    * Optional: when unset, the SDK derives a default from `protocol`
    * (anthropic → count-tokens / openai → models-list). Set explicitly when
@@ -1030,6 +1038,8 @@ export interface KodaXProviderConfig {
    * the ~RTT margin between client send and server kill timestamp).
    */
   streamMaxDurationMs?: number;
+  /** Optional per-provider request hard timeout (ms) overriding the 600s default. */
+  requestTimeoutMs?: number;
   /**
    * FEATURE_216 v0.7.45 — Which verify primitive this provider's compat
    * base class uses for `verifyCredential()`. Sourced from
@@ -1080,6 +1090,8 @@ export interface KodaXProviderStreamOptions {
   onRequestPrepared?: (projection: KodaXProviderRequestProjection) => void;
   /** Recovery requests must not multiply their caller-owned attempt budget. */
   singleAttempt?: boolean;
+  /** Effective caller request timeout (ms) forwarded to SDK clients so they do not undercut outer timers. */
+  requestTimeoutMs?: number;
   /** Request-only tail context. Providers must not mutate persisted messages. */
   ephemeralSuffix?: KodaXEphemeralSuffix;
   /**

@@ -256,4 +256,96 @@ describe('runtime config patch validation', () => {
       await host.close();
     }
   });
+
+  it('uses low effort and +1024 thinking budget reserve when generating titles on an always-thinking custom OpenAI provider', async () => {
+    const home = path.join(tempRoot, 'host-title-budget', '.kodax');
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const { createServer } = await import('node:http');
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        capturedBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: 'Compact Local Title' }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+        res.end('data: [DONE]\n\n');
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('no port');
+    const baseUrl = `http://127.0.0.1:${addr.port}/v1`;
+
+    process.env.ALWAYS_THINK_KEY = 'test-key';
+    const prevFastProvider = process.env.KODAX_FAST_PROVIDER;
+    const prevFastModel = process.env.KODAX_FAST_MODEL;
+    delete process.env.KODAX_FAST_PROVIDER;
+    delete process.env.KODAX_FAST_MODEL;
+    vi.resetModules();
+    const { createKodaXHost } = await import('./kodax-host.js');
+    const { createRequestId } = await import('./host-protocol/host-client.js');
+    const host = await createKodaXHost({ home });
+    try {
+      const client = await host.connect({ client: { name: 'title-budget-test', version: '1.0.0' } });
+      await client.call('provider.custom.upsert', {
+        requestId: createRequestId(),
+        provider: {
+          name: 'local-always-think',
+          protocol: 'openai',
+          baseUrl,
+          apiKeyEnv: 'ALWAYS_THINK_KEY',
+          model: 'qwen4-local',
+          requestTimeoutMs: 900_000,
+          reasoning: { efforts: ['low', 'high'], default: 'high' },
+        },
+      });
+      await client.call('config.update', {
+        requestId: createRequestId(),
+        patch: { provider: 'local-always-think', model: 'qwen4-local', autoTitle: false },
+      });
+      const { session } = await client.call('session.create', {
+        requestId: createRequestId(),
+        projectRoot: tempRoot,
+        draft: true,
+      });
+      const started = await client.call('input.submit', {
+        requestId: createRequestId(),
+        sessionId: session.id,
+        text: 'Explain slow local model prefill',
+      });
+      expect(started.input.runId).toBeTruthy();
+      // Wait for the run to settle; autoTitle: false must skip background title call.
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('run timeout')), 10_000);
+        const poll = async () => {
+          const got = await client.call('run.get', { runId: started.input.runId! });
+          if (got.run.phase === 'completed' || got.run.phase === 'failed') {
+            clearTimeout(timer);
+            resolve();
+            return;
+          }
+          setTimeout(() => void poll(), 30);
+        };
+        void poll();
+      });
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(capturedBodies).toHaveLength(1); // Only main run; no auto-title call.
+
+      const renamed = await client.call('session.rename', {
+        requestId: createRequestId(),
+        sessionId: session.id,
+      });
+      expect(renamed.session.title).toBe('Compact Local Title');
+      expect(capturedBodies).toHaveLength(2);
+      expect(capturedBodies[1]?.reasoning_effort).toBe('low');
+      expect(capturedBodies[1]?.max_completion_tokens).toBe(1152);
+    } finally {
+      await host.close();
+      delete process.env.ALWAYS_THINK_KEY;
+      if (prevFastProvider !== undefined) process.env.KODAX_FAST_PROVIDER = prevFastProvider;
+      if (prevFastModel !== undefined) process.env.KODAX_FAST_MODEL = prevFastModel;
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
 });

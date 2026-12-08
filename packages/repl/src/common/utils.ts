@@ -1066,6 +1066,7 @@ export function loadConfig(): {
   disablePromptCache?: boolean;
   cacheWarming?: 'off' | 'run' | 'idle';
   nextStepSuggestion?: boolean;
+  autoTitle?: boolean;
   lsp?: boolean;
   lspAutoDownload?: boolean;
   acpLogLevel?: string;
@@ -1118,6 +1119,7 @@ export function loadConfig(): {
         disablePromptCache?: boolean;
         cacheWarming?: 'off' | 'run' | 'idle';
         nextStepSuggestion?: boolean;
+        autoTitle?: boolean;
         lsp?: boolean;
         lspAutoDownload?: boolean;
         acpLogLevel?: string;
@@ -1405,6 +1407,7 @@ export function saveConfig(config: {
   disablePromptCache?: boolean;
   cacheWarming?: 'off' | 'run' | 'idle';
   nextStepSuggestion?: boolean;
+  autoTitle?: boolean;
   lsp?: boolean;
   lspAutoDownload?: boolean;
   acpLogLevel?: string;

@@ -23,12 +23,12 @@ export const CLIENT_CONFIG_KEYS = [
   'permissionMode', 'agentMode', 'locale', 'providerModels', 'extensions',
   'fallbackProviders', 'repoIntelligenceMode', 'repoIntelligenceTrace',
   'stallLog', 'fastProvider', 'fastModel', 'deepProvider', 'deepModel',
-  'maxOutputTokens', 'disablePromptCache', 'cacheWarming', 'nextStepSuggestion', 'lsp', 'lspAutoDownload', 'acpLogLevel',
+  'maxOutputTokens', 'disablePromptCache', 'cacheWarming', 'nextStepSuggestion', 'autoTitle', 'lsp', 'lspAutoDownload', 'acpLogLevel',
   'sessionRetentionDays', 'repoIntelligence', 'workflow',
 ] as const satisfies readonly (keyof ClientConfig)[];
 
 export const CLIENT_CONFIG_APPLICATION = Object.fromEntries(CLIENT_CONFIG_KEYS.map(key => [key,
-  ['fallbackProviders', 'stallLog', 'nextStepSuggestion'].includes(key) ? 'immediate'
+  ['fallbackProviders', 'stallLog', 'nextStepSuggestion', 'autoTitle'].includes(key) ? 'immediate'
     : key === 'extensions' ? 'extension_reload'
     : ['locale', 'providerModels', 'lspAutoDownload', 'acpLogLevel', 'sessionRetentionDays', 'repoIntelligence'].includes(key)
       ? 'restart' : 'next_run',
@@ -72,6 +72,7 @@ export function toClientEffectiveConfig({ entries, application }: {
       disablePromptCache: optional('disablePromptCache', asFlag) as ClientEffectiveExecutionConfig['disablePromptCache'],
       cacheWarming: optional('cacheWarming', String) as ClientEffectiveExecutionConfig['cacheWarming'],
       nextStepSuggestion: optional('nextStepSuggestion', asFlag) as ClientEffectiveExecutionConfig['nextStepSuggestion'],
+      autoTitle: optional('autoTitle', asFlag) as ClientEffectiveExecutionConfig['autoTitle'],
       lsp: optional('lsp', asFlag) as ClientEffectiveExecutionConfig['lsp'],
     }),
     stallLog: project('stallLog', asFlag(entries.stallLog?.value)),

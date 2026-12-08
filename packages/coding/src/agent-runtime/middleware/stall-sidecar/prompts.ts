@@ -93,6 +93,16 @@ export const REPORT_TOOL: KodaXToolDefinition = {
  * delimiters. Assistant turns are 1-indexed so the sidecar can refer
  * to them by ordinal in `reason`.
  */
+const MAX_SIDECAR_TOOL_RESULT_CHARS = 2000;
+const SIDECAR_TOOL_RESULT_HEAD_CHARS = 1200;
+const SIDECAR_TOOL_RESULT_TAIL_CHARS = 400;
+
+function truncateSidecarToolResult(content: string): string {
+  if (content.length <= MAX_SIDECAR_TOOL_RESULT_CHARS) return content;
+  const omitted = content.length - SIDECAR_TOOL_RESULT_HEAD_CHARS - SIDECAR_TOOL_RESULT_TAIL_CHARS;
+  return `${content.slice(0, SIDECAR_TOOL_RESULT_HEAD_CHARS)}\n... [${omitted} chars truncated] ...\n${content.slice(-SIDECAR_TOOL_RESULT_TAIL_CHARS)}`;
+}
+
 export function renderTranscript(
   messages: readonly KodaXMessage[],
 ): string {
@@ -119,7 +129,7 @@ export function renderTranscript(
         if (toolResults.length > 0) {
           for (const tr of toolResults) {
             const trBlock = tr as { tool_use_id: string; content: string };
-            lines.push('', `[TOOL_RESULT for ${trBlock.tool_use_id}]`, trBlock.content);
+            lines.push('', `[TOOL_RESULT for ${trBlock.tool_use_id}]`, truncateSidecarToolResult(trBlock.content));
           }
         } else {
           const text = m.content
