@@ -9,7 +9,7 @@ export const HOST_PROTOCOL = 'kodax/2';
  * of the two sides' revisions, so raise it only together with the change that
  * needs it.
  */
-export const HOST_PROTOCOL_REVISION = 6;
+export const HOST_PROTOCOL_REVISION = 7;
 
 /**
  * The longest answer to a `host_tool_review` request, in characters. It lives
@@ -17,6 +17,10 @@ export const HOST_PROTOCOL_REVISION = 6;
  * zod at CLI startup.
  */
 export const MAX_HOST_TOOL_REVIEW_FACTS_LENGTH = 1024;
+
+/** Allowed per-tool `timeoutMs` bounds for `host_tool` leases, in milliseconds. */
+export const MIN_HOST_TOOL_TIMEOUT_MS = 1_000;
+export const MAX_HOST_TOOL_TIMEOUT_MS = 3_600_000;
 
 /**
  * What a client should do about a failure. The set is closed: a new code needs

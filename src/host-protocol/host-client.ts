@@ -10,7 +10,7 @@ import type { z } from 'zod/v4';
 import type { HostRpcClient } from './client.js';
 import { HostProtocolError, MAX_HOST_TOOL_REVIEW_FACTS_LENGTH } from './codec.js';
 import type {
-  HostCredentialRequest, HostLeaseRequest, HostToolCall, HostToolResult, HostToolReviewRequest,
+  HostCredentialRequest, HostLeaseCancel, HostLeaseCancelReason, HostLeaseRequest, HostToolCall, HostToolResult, HostToolReviewRequest,
 } from './lease.js';
 import type {
   HOST_METHODS,
@@ -109,17 +109,27 @@ export interface HostSessionObservation {
   close(): void;
 }
 
-export type { HostCredentialRequest, HostLeaseRequest, HostToolCall, HostToolResult, HostToolReviewRequest };
+export type {
+  HostCredentialRequest, HostLeaseCancel, HostLeaseCancelReason, HostLeaseRequest, HostToolCall, HostToolResult, HostToolReviewRequest,
+};
 
 /** Gives the key a Run asked for under one of this client's leases, or `undefined` when there is none to give. */
 export type HostLeaseHandler = (request: HostCredentialRequest) => Promise<string | undefined>;
+
+export interface HostToolCallContext {
+  /** Aborted when the Host cancels this call (`lease.cancel`) or the connection ends. */
+  readonly signal: AbortSignal;
+}
 
 /**
  * Runs one call of a tool this client lends. `content` is what the model reads. Resolve with
  * `isError` for a call that ran and failed; a throw tells the model the outcome is unknown.
  * `endRun` ends the Run and `handoff` hands it to a person, as an in-process tool's result does.
  */
-export type HostToolHandler = (call: HostToolCall) => Promise<HostToolResult>;
+export type HostToolHandler = (
+  call: HostToolCall,
+  context: HostToolCallContext,
+) => Promise<HostToolResult> | HostToolResult;
 
 /**
  * Says what one call of a tool lent with `reviewFacts` would act on, before
@@ -249,8 +259,16 @@ function createHostLink(options: KodaXHostClientOptions, lifetime: AbortControll
   let leaseHandler: HostLeaseHandler | undefined;
   let toolHandler: HostToolHandler | undefined;
   let reviewHandler: HostToolReviewHandler | undefined;
+  const inFlightToolCalls = new Map<string, AbortController>();
   let resolveClosed: () => void = () => undefined;
   const closed = new Promise<void>((resolve) => { resolveClosed = resolve; });
+
+  const abortToolCalls = (reason: HostProtocolError): void => {
+    for (const [callId, controller] of [...inFlightToolCalls]) {
+      inFlightToolCalls.delete(callId);
+      controller.abort(reason);
+    }
+  };
 
   const report = (error: unknown): void => options.onError?.(error);
   const setState = (next: HostConnectionState): void => {
@@ -268,6 +286,7 @@ function createHostLink(options: KodaXHostClientOptions, lifetime: AbortControll
     if (finished) return;
     finished = true;
     ending = error ?? new HostProtocolError('unavailable', 'The client is closed.', { reason: 'client_closed', retryable: false });
+    abortToolCalls(ending);
     lifetime.abort(ending);
     const connection = current;
     current = undefined;
@@ -301,6 +320,18 @@ function createHostLink(options: KodaXHostClientOptions, lifetime: AbortControll
           : request.kind === 'host_tool_review' ? answerToolReview(request) : answerLease(request));
         return;
       }
+      if (method === 'lease.cancel') {
+        const cancel = params as Partial<HostLeaseCancel>;
+        if (typeof cancel.callId === 'string') {
+          const controller = inFlightToolCalls.get(cancel.callId);
+          if (controller !== undefined) {
+            inFlightToolCalls.delete(cancel.callId);
+            const reason = typeof cancel.reason === 'string' ? cancel.reason : 'cancelled';
+            controller.abort(new HostProtocolError('cancelled', `Host cancelled tool call (${reason}).`, { reason }));
+          }
+        }
+        return;
+      }
       for (const observation of [...observations]) observation.receive(connection, method, params);
     });
     void connection.closed.then(() => lost(connection));
@@ -313,6 +344,9 @@ function createHostLink(options: KodaXHostClientOptions, lifetime: AbortControll
   const lost = (connection: HostRpcClient): void => {
     if (current !== connection || finished) return;
     current = undefined;
+    abortToolCalls(new HostProtocolError('unavailable', 'The connection closed while the tool call was in flight.', {
+      reason: 'connection_closed',
+    }));
     if (leaving) {
       finish();
       return;
@@ -426,13 +460,25 @@ function createHostLink(options: KodaXHostClientOptions, lifetime: AbortControll
 
   /** Fixed words only on failure, for the reason `answerLease` gives. */
   const answerToolCall = async (request: HostToolCall): Promise<void> => {
-    let answer: { readonly result: Awaited<ReturnType<HostToolHandler>> } | { readonly error: string };
+    if (toolHandler === undefined) {
+      await call('lease.complete', {
+        requestId: createRequestId(), kind: 'host_tool', callId: request.callId, error: 'host_tool_unavailable',
+      }).catch((error: unknown) => report(error));
+      return;
+    }
+    const controller = new AbortController();
+    inFlightToolCalls.set(request.callId, controller);
+    let answer: { readonly result: HostToolResult } | { readonly error: string };
     try {
-      answer = toolHandler === undefined ? { error: 'host_tool_unavailable' } : { result: await toolHandler(request) };
+      answer = { result: await toolHandler(request, { signal: controller.signal }) };
     } catch (error: unknown) {
+      if (controller.signal.aborted) return;
       report(error);
       answer = { error: 'host_tool_failed' };
+    } finally {
+      if (inFlightToolCalls.get(request.callId) === controller) inFlightToolCalls.delete(request.callId);
     }
+    if (controller.signal.aborted) return;
     await call('lease.complete', { requestId: createRequestId(), kind: 'host_tool', callId: request.callId, ...answer })
       .catch((error: unknown) => report(error));
   };

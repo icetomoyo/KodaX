@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
 
 import { HOST_METHODS, hostMethodContract, type HostMethodSpec } from './methods.js';
+import { LEASE_NOTIFICATIONS } from './lease.js';
 import { HOST_NO_RESEND } from './no-resend.js';
 
 type JsonSchema = { readonly [key: string]: unknown };
@@ -154,6 +155,34 @@ describe('host method definitions', () => {
         lease: { id: 'l', kind: 'host_tool', tools: [{ ...tool, deferLoading: true }] },
       });
       expect(lease.success && lease.data).toMatchObject({ lease: { tools: [{ name: 'archive_ticket', deferLoading: true }] } });
+    });
+  });
+
+  // FEATURE_337 K03: per-tool timeoutMs and host-to-client lease.cancel notification.
+  describe('what a lease says about per-tool timeout and cancellation', () => {
+    const tool = { name: 'run_report', description: 'Run a long report.', inputSchema: { type: 'object' }, sideEffect: 'none' as const };
+    const register = (timeoutMs?: unknown) => HOST_METHODS['lease.register'].params.safeParse({
+      requestId: 'r', kind: 'host_tool', tools: [timeoutMs === undefined ? tool : { ...tool, timeoutMs }],
+    });
+
+    it('takes an integer timeoutMs within 1_000..3_600_000 or leaves it omitted', () => {
+      for (const value of [undefined, 1_000, 120_000, 3_600_000]) expect(register(value).success).toBe(true);
+      for (const bad of [0, -1, 999, 3_600_001, 1500.5, '60000']) expect(register(bad).success).toBe(false);
+    });
+
+    it('tells the client back the timeoutMs it registered', () => {
+      const lease = HOST_METHODS['lease.register'].result!.safeParse({
+        lease: { id: 'l', kind: 'host_tool', tools: [{ ...tool, timeoutMs: 180_000 }] },
+      });
+      expect(lease.success && lease.data).toMatchObject({ lease: { tools: [{ name: 'run_report', timeoutMs: 180_000 }] } });
+    });
+
+    it('defines the one-way lease.cancel notification with closed reason set', () => {
+      const schema = LEASE_NOTIFICATIONS['lease.cancel'].params;
+      for (const reason of ['run_stopped', 'timeout', 'lease_revoked'] as const) {
+        expect(schema.safeParse({ callId: 'c1', leaseId: 'l1', reason }).success).toBe(true);
+      }
+      expect(schema.safeParse({ callId: 'c1', leaseId: 'l1', reason: 'other' }).success).toBe(false);
     });
   });
 

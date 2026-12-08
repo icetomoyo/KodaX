@@ -32,7 +32,11 @@
  */
 import { z } from 'zod/v4';
 
-import { MAX_HOST_TOOL_REVIEW_FACTS_LENGTH } from './codec.js';
+import {
+  MAX_HOST_TOOL_REVIEW_FACTS_LENGTH,
+  MAX_HOST_TOOL_TIMEOUT_MS,
+  MIN_HOST_TOOL_TIMEOUT_MS,
+} from './codec.js';
 import { HostId, hostCommandParams, hostParams, hostResult, type HostMethodRegistry } from './schema.js';
 
 const Kind = z.enum(['credential', 'host_tool']);
@@ -70,6 +74,12 @@ const HostTool = z.strictObject({
   reviewFacts: z.boolean().optional(),
   /** `true` keeps the tool out of the model's tool list until it finds it with tool_search; calls go through tool_call. */
   deferLoading: z.boolean().optional(),
+  /**
+   * How long the Host waits for one call of this tool before timing out, in
+   * milliseconds (1,000 to 3,600,000). Absent uses the Host's default
+   * (`KODAX_REVERSE_CALL_TIMEOUT_MS`, 60,000 ms).
+   */
+  timeoutMs: z.int().min(MIN_HOST_TOOL_TIMEOUT_MS).max(MAX_HOST_TOOL_TIMEOUT_MS).optional(),
 });
 
 /** What one call of a lent tool returned. */
@@ -334,9 +344,24 @@ export const LEASE_NOTIFICATIONS = {
       }),
     ]),
   },
+  /**
+   * Tells the client that a `host_tool` call already sent to it has ended at
+   * the Host (the Run stopped, the call timed out, or its lease was revoked),
+   * so the handler can stop work early. Best-effort and one-way.
+   */
+  'lease.cancel': {
+    params: z.object({
+      callId: z.string(),
+      leaseId: z.string(),
+      reason: z.enum(['run_stopped', 'timeout', 'lease_revoked']),
+      _meta: Meta,
+    }),
+  },
 } as const;
 
 export type HostLeaseRequest = z.output<(typeof LEASE_NOTIFICATIONS)['lease.request']['params']>;
 export type HostCredentialRequest = Extract<HostLeaseRequest, { readonly kind: 'credential' }>;
 export type HostToolCall = Extract<HostLeaseRequest, { readonly kind: 'host_tool' }>;
 export type HostToolReviewRequest = Extract<HostLeaseRequest, { readonly kind: 'host_tool_review' }>;
+export type HostLeaseCancel = z.output<(typeof LEASE_NOTIFICATIONS)['lease.cancel']['params']>;
+export type HostLeaseCancelReason = HostLeaseCancel['reason'];

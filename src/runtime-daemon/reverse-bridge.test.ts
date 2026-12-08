@@ -1020,6 +1020,226 @@ describe('runtime daemon reverse bridge', () => {
       bridge.close();
     });
   });
+
+  describe('per-tool timeoutMs and lease.cancel propagation (FEATURE_337 K03)', () => {
+    it('validates per-tool timeoutMs bounds on host tool registration', () => {
+      const bridge = createRuntimeDaemonReverseBridge(() => {});
+      const baseTool = {
+        name: 'long_report',
+        description: 'Generate a report',
+        inputSchema: { type: 'object' },
+        sideEffect: 'none' as const,
+      };
+      for (const bad of [0, -100, 999, 3_600_001, 1500.5, Number.NaN, '5000' as unknown as number]) {
+        expect(() => bridge.registerHostTools({
+          leaseId: 'bad-timeout',
+          tools: [{ ...baseTool, timeoutMs: bad }],
+        })).toThrow(/timeoutMs/i);
+      }
+      const lease = bridge.registerHostTools({
+        leaseId: 'good-timeout',
+        tools: [
+          { ...baseTool, name: 'min_tool', timeoutMs: 1_000 },
+          { ...baseTool, name: 'max_tool', timeoutMs: 3_600_000 },
+          { ...baseTool, name: 'default_tool' },
+        ],
+      });
+      expect(lease.tools.map(t => t.timeoutMs)).toEqual([1_000, 3_600_000, undefined]);
+      bridge.close();
+    });
+
+    it('uses per-tool timeoutMs instead of default timeout and emits lease.cancel on timeout', async () => {
+      vi.useFakeTimers();
+      vi.stubEnv('KODAX_REVERSE_CALL_TIMEOUT_MS', '3000');
+      try {
+        const notifications: RuntimeDaemonReverseCall[] = [];
+        const bridge = createRuntimeDaemonReverseBridge((notification) => notifications.push(notification));
+        bridge.registerHostTools({
+          leaseId: 'timed-tools',
+          tools: [
+            {
+              name: 'fast_tool',
+              description: 'Times out quickly',
+              inputSchema: { type: 'object' },
+              sideEffect: 'none',
+              timeoutMs: 1_000,
+            },
+            {
+              name: 'slow_tool',
+              description: 'Allowed to exceed default timeout',
+              inputSchema: { type: 'object' },
+              sideEffect: 'none',
+              timeoutMs: 10_000,
+            },
+          ],
+        });
+        const runtime = bridge.createHostToolRuntime({
+          leaseId: 'timed-tools',
+          sessionId: 'session-timed',
+          runId: 'run-timed',
+        });
+
+        const fastCall = runtime.executeCapability('mcp', 'host:timed-tools:fast_tool', {});
+        const fastRejected = expect(fastCall).rejects.toMatchObject({ code: 'host_tool_unknown' });
+        const slowCall = runtime.executeCapability('mcp', 'host:timed-tools:slow_tool', {});
+
+        const fastCallId = readString(notifications[0]?.params, 'callId');
+        const slowCallId = readString(notifications[1]?.params, 'callId');
+
+        // Advance past fast_tool's 1_000 ms timeout; slow_tool must remain active.
+        await vi.advanceTimersByTimeAsync(1_000);
+        await fastRejected;
+        expect(bridge.getHostToolInvocation(fastCallId)?.state).toBe('unknown');
+        expect(notifications).toContainEqual({
+          method: 'lease.cancel',
+          params: { callId: fastCallId, leaseId: 'timed-tools', reason: 'timeout' },
+        });
+
+        // Advance past the 3_000 ms process default; slow_tool (10_000 ms) still completes.
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(bridge.getHostToolInvocation(slowCallId)?.state).toBe('dispatched');
+        expect(bridge.completeHostTool({ invocationId: slowCallId, result: { content: 'slow-ok' } })).toBe(true);
+        await expect(slowCall).resolves.toMatchObject({ content: 'slow-ok' });
+        bridge.close();
+      } finally {
+        vi.unstubAllEnvs();
+        vi.useRealTimers();
+      }
+    });
+
+    it('cancels dispatched call with run_stopped when executeCapability signal aborts', async () => {
+      const notifications: RuntimeDaemonReverseCall[] = [];
+      const bridge = createRuntimeDaemonReverseBridge((notification) => notifications.push(notification));
+      bridge.registerHostTools({
+        leaseId: 'abort-tools',
+        tools: [{
+          name: 'long_op',
+          description: 'Long running op',
+          inputSchema: { type: 'object' },
+          sideEffect: 'non_idempotent',
+          timeoutMs: 120_000,
+        }],
+      });
+      const runtime = bridge.createHostToolRuntime({
+        leaseId: 'abort-tools',
+        sessionId: 'session-abort',
+        runId: 'run-abort',
+      });
+
+      // Already-aborted signal fails immediately without dispatching lease.request or lease.cancel.
+      const preAborted = new AbortController();
+      preAborted.abort();
+      await expect(runtime.executeCapability('mcp', 'host:abort-tools:long_op', {}, { signal: preAborted.signal }))
+        .rejects.toMatchObject({ code: 'host_tool_unavailable' });
+      expect(notifications).toHaveLength(0);
+
+      // Dispatched call aborted mid-flight settles as host_tool_unknown and emits lease.cancel.
+      const controller = new AbortController();
+      const pending = runtime.executeCapability('mcp', 'host:abort-tools:long_op', {}, { signal: controller.signal });
+      const pendingRejected = expect(pending).rejects.toMatchObject({ code: 'host_tool_unknown' });
+      const callId = readString(notifications[0]?.params, 'callId');
+
+      controller.abort();
+      await pendingRejected;
+      expect(bridge.getHostToolInvocation(callId)?.state).toBe('unknown');
+      expect(notifications[1]).toEqual({
+        method: 'lease.cancel',
+        params: { callId, leaseId: 'abort-tools', reason: 'run_stopped' },
+      });
+      // Late completion is ignored after cancellation.
+      expect(bridge.completeHostTool({ invocationId: callId, result: { content: 'late' } })).toBe(false);
+      bridge.close();
+    });
+
+    it('settles undispatched waiting calls as host_tool_unavailable without emitting lease.cancel', async () => {
+      const notifications: RuntimeDaemonReverseCall[] = [];
+      const bridge = createRuntimeDaemonReverseBridge(undefined);
+      const transport = bridge.attachTransport((notification) => notifications.push(notification));
+      bridge.registerHostTools({
+        leaseId: 'queued-tools',
+        tools: [{
+          name: 'queued_op',
+          description: 'Queued op',
+          inputSchema: { type: 'object' },
+          sideEffect: 'none',
+        }],
+      });
+      const runtime = bridge.createHostToolRuntime({
+        leaseId: 'queued-tools',
+        sessionId: 'session-queued',
+        runId: 'run-queued',
+      });
+      // Detach transport so the call stays prepared / undispatched.
+      transport.close();
+
+      const controller = new AbortController();
+      const pending = runtime.executeCapability('mcp', 'host:queued-tools:queued_op', {}, { signal: controller.signal });
+      const pendingRejected = expect(pending).rejects.toMatchObject({ code: 'host_tool_unavailable' });
+      controller.abort();
+      await pendingRejected;
+      expect(notifications).toEqual([]);
+      bridge.close();
+    });
+
+    it('cancels in-flight dispatched calls with lease_revoked on revokeHostTools and swallows cancel transport errors', async () => {
+      let failCancelSend = false;
+      const notifications: RuntimeDaemonReverseCall[] = [];
+      const bridge = createRuntimeDaemonReverseBridge((notification) => {
+        if (notification.method === 'lease.cancel' && failCancelSend) {
+          throw new Error('transport write failed');
+        }
+        notifications.push(notification);
+      });
+      bridge.registerHostTools({
+        leaseId: 'revokable-tools',
+        tools: [{
+          name: 'wait_forever',
+          description: 'Waits until revoked',
+          inputSchema: { type: 'object' },
+          sideEffect: 'non_idempotent',
+        }],
+      });
+      const runtime = bridge.createHostToolRuntime({
+        leaseId: 'revokable-tools',
+        sessionId: 'session-revoke',
+        runId: 'run-revoke',
+      });
+
+      const first = runtime.executeCapability('mcp', 'host:revokable-tools:wait_forever', { n: 1 });
+      const firstRejected = expect(first).rejects.toMatchObject({ code: 'host_tool_unknown' });
+      const firstCallId = readString(notifications[0]?.params, 'callId');
+
+      expect(bridge.revokeHostTools('revokable-tools')).toBe(true);
+      await firstRejected;
+      expect(bridge.getHostToolInvocation(firstCallId)?.state).toBe('unknown');
+      expect(notifications).toContainEqual({
+        method: 'lease.cancel',
+        params: { callId: firstCallId, leaseId: 'revokable-tools', reason: 'lease_revoked' },
+      });
+
+      // Even if transport throws on lease.cancel, settlement still completes cleanly.
+      bridge.registerHostTools({
+        leaseId: 'revokable-tools-2',
+        tools: [{
+          name: 'wait_forever',
+          description: 'Waits until revoked',
+          inputSchema: { type: 'object' },
+          sideEffect: 'non_idempotent',
+        }],
+      });
+      const runtime2 = bridge.createHostToolRuntime({
+        leaseId: 'revokable-tools-2',
+        sessionId: 'session-revoke',
+        runId: 'run-revoke-2',
+      });
+      const second = runtime2.executeCapability('mcp', 'host:revokable-tools-2:wait_forever', { n: 2 });
+      const secondRejected = expect(second).rejects.toMatchObject({ code: 'host_tool_unknown' });
+      failCancelSend = true;
+      expect(() => bridge.revokeHostTools('revokable-tools-2')).not.toThrow();
+      await secondRejected;
+      bridge.close();
+    });
+  });
 });
 
 function readString(value: unknown, key: string): string {

@@ -30468,6 +30468,11 @@
                   },
                   "deferLoading": {
                     "type": "boolean"
+                  },
+                  "timeoutMs": {
+                    "type": "integer",
+                    "minimum": 1000,
+                    "maximum": 3600000
                   }
                 },
                 "required": [
@@ -30585,6 +30590,11 @@
                       },
                       "deferLoading": {
                         "type": "boolean"
+                      },
+                      "timeoutMs": {
+                        "type": "integer",
+                        "minimum": 1000,
+                        "maximum": 3600000
                       }
                     },
                     "required": [
@@ -30742,6 +30752,11 @@
                       },
                       "deferLoading": {
                         "type": "boolean"
+                      },
+                      "timeoutMs": {
+                        "type": "integer",
+                        "minimum": 1000,
+                        "maximum": 3600000
                       }
                     },
                     "required": [

@@ -2524,10 +2524,17 @@ export async function resumeRun(
 function v1ReverseCalls(
   notify: RuntimeDaemonNotificationSink, bridge: () => RuntimeDaemonReverseBridge,
 ): RuntimeDaemonReverseCallSink {
-  return call => notify(v1ReverseNotification(call, bridge()));
+  return (call) => {
+    // v1 clients have no `lease.cancel` notification.
+    if (call.method === 'lease.cancel') return;
+    notify(v1ReverseNotification(call, bridge()));
+  };
 }
 
-function v1ReverseNotification(call: RuntimeDaemonReverseCall, bridge: RuntimeDaemonReverseBridge): RuntimeDaemonNotification {
+function v1ReverseNotification(
+  call: Exclude<RuntimeDaemonReverseCall, { readonly method: 'lease.cancel' }>,
+  bridge: RuntimeDaemonReverseBridge,
+): RuntimeDaemonNotification {
   if (call.method === 'execution.resolve') return createRuntimeDaemonNotification(call.method, call.params);
   const { params } = call;
   if (params.kind === 'host_tool') {

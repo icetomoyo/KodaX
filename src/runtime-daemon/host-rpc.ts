@@ -14,7 +14,7 @@ import {
 import type { HostCloseReason } from '../host-protocol/close.js';
 import type { HostIncident } from '../host-protocol/codec.js';
 import { HostProtocolError, hostRpcNotification, newHostIncident } from '../host-protocol/codec.js';
-import type { HostLeaseRequest } from '../host-protocol/lease.js';
+import type { HostLeaseCancel, HostLeaseRequest } from '../host-protocol/lease.js';
 import type { HostInitializeParams, HostLimits, HostMethodName, HostParams } from '../host-protocol/methods.js';
 import type {
   ClientCommandResult, ClientExecutionFactsPage, ClientExitReceipt, ClientHistoryTurnResolution, ClientHistoryTurnSelector,
@@ -2177,6 +2177,12 @@ function askClient(request: HostLeaseRequest, send: (frame: string) => void, pro
   send(JSON.stringify(hostRpcNotification('lease.request', params)));
 }
 
+/** Tells the client that a dispatched `host_tool` call ended at the Host. Best-effort, one-way. */
+function cancelClientLeaseCall(cancel: HostLeaseCancel, send: (frame: string) => void, protocol: HostRpcProtocol): void {
+  const params = protocol.LEASE_NOTIFICATIONS['lease.cancel'].params.parse(cancel);
+  send(JSON.stringify(hostRpcNotification('lease.cancel', params)));
+}
+
 /** A v1 Session in v2 terms. Host paths stay in; the contract of the caller's role decides whether they are sent. */
 async function toSession(session: RuntimeSession, caller: HostCaller): Promise<Readonly<Record<string, unknown>>> {
   return toSessionResource(session,
@@ -2355,9 +2361,16 @@ export function createRuntimeDaemonHostRpcPeer(
         disconnect: () => options.disconnect('replaced'),
         // The Host's calls to this client go out on this connection. A reconnect of the same instance takes its leases over.
         reverseCallSink: (call) => {
+          if (call.method === 'lease.request') {
+            askClient(call.params, options.send, options.protocol);
+            return;
+          }
+          if (call.method === 'lease.cancel') {
+            cancelClientLeaseCall(call.params, options.send, options.protocol);
+            return;
+          }
           // v2 has no execution bindings; a call this connection cannot carry fails at the Host.
-          if (call.method !== 'lease.request') throw new Error('A v2 connection holds no execution binding.');
-          askClient(call.params, options.send, options.protocol);
+          throw new Error('A v2 connection holds no execution binding.');
         },
       });
       let managed: RuntimeDaemonManagedLifecycle;

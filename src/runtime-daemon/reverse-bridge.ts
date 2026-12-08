@@ -21,8 +21,12 @@ import type {
   RuntimeScopedCredentialTarget,
   RuntimeSubscription,
 } from '../sdk-runtime.js';
-import { MAX_HOST_TOOL_REVIEW_FACTS_LENGTH } from '../host-protocol/codec.js';
-import type { HostLeaseRequest } from '../host-protocol/lease.js';
+import {
+  MAX_HOST_TOOL_REVIEW_FACTS_LENGTH,
+  MAX_HOST_TOOL_TIMEOUT_MS,
+  MIN_HOST_TOOL_TIMEOUT_MS,
+} from '../host-protocol/codec.js';
+import type { HostLeaseCancel, HostLeaseCancelReason, HostLeaseRequest } from '../host-protocol/lease.js';
 import type { ExecutionResolveCall } from './execution-bindings.js';
 import type { RuntimeDaemonErrorCode } from './protocol.js';
 
@@ -33,6 +37,7 @@ import type { RuntimeDaemonErrorCode } from './protocol.js';
  */
 export type RuntimeDaemonReverseCall =
   | { readonly method: 'lease.request'; readonly params: HostLeaseRequest }
+  | { readonly method: 'lease.cancel'; readonly params: HostLeaseCancel }
   | ExecutionResolveCall;
 
 export type RuntimeDaemonReverseCallSink = (call: RuntimeDaemonReverseCall) => void;
@@ -64,9 +69,11 @@ interface PendingCredential {
 
 interface PendingHostTool {
   readonly invocationId: string;
+  readonly toolName: string;
   readonly resolve: (result: RuntimeHostToolResult) => void;
   readonly reject: (error: Error) => void;
   readonly timer: ReturnType<typeof setTimeout>;
+  readonly releaseAbort?: () => void;
   readonly call: RuntimeDaemonReverseCall;
   readonly leaseId: string;
   dispatched: boolean;
@@ -325,12 +332,54 @@ export function createRuntimeDaemonReverseBridge(
       if (!pending.dispatched) continue;
       pendingHostTools.delete(invocationId);
       clearTimeout(pending.timer);
+      pending.releaseAbort?.();
       updateHostToolInvocation(invocationId, 'unknown');
       pending.reject(bridgeError(
         'host_tool_unknown',
         'Host tool client disconnected; the side-effect outcome is unknown.',
       ));
     }
+  };
+
+  const emitHostToolCancel = (
+    invocationId: string,
+    leaseId: string,
+    reason: HostLeaseCancelReason,
+  ): void => {
+    const transport = activeTransport;
+    if (closed || transport === undefined) return;
+    try {
+      transport.notify({
+        method: 'lease.cancel',
+        params: { callId: invocationId, leaseId, reason },
+      });
+    } catch {
+      // Best-effort one-way notification: transport send failures never abort settlement.
+    }
+  };
+
+  const cancelPendingHostTool = (
+    invocationId: string,
+    reason: HostLeaseCancelReason,
+    dispatchedMessage: string,
+    undispatchedMessage: string,
+  ): void => {
+    const pending = pendingHostTools.get(invocationId);
+    if (!pending) return;
+    pendingHostTools.delete(invocationId);
+    clearTimeout(pending.timer);
+    pending.releaseAbort?.();
+    updateHostToolInvocation(
+      invocationId,
+      pending.dispatched ? 'unknown' : 'not_dispatched',
+    );
+    if (pending.dispatched) {
+      emitHostToolCancel(invocationId, pending.leaseId, reason);
+    }
+    pending.reject(bridgeError(
+      pending.dispatched ? 'host_tool_unknown' : 'host_tool_unavailable',
+      pending.dispatched ? dispatchedMessage : undispatchedMessage,
+    ));
   };
 
   const takeHostToolReview = (callId: string): PendingHostToolReview | undefined => {
@@ -421,8 +470,10 @@ export function createRuntimeDaemonReverseBridge(
       pending.dispatched = true;
       transport.notify(pending.call);
     } catch {
+      if (pendingHostTools.get(invocationId) !== pending) return;
       pendingHostTools.delete(invocationId);
       clearTimeout(pending.timer);
+      pending.releaseAbort?.();
       updateHostToolInvocation(invocationId, 'unknown');
       pending.reject(bridgeError(
         'host_tool_unknown',
@@ -438,10 +489,14 @@ export function createRuntimeDaemonReverseBridge(
     readonly runId: string;
     readonly toolInput: Record<string, unknown>;
     readonly toolCallId?: string;
+    readonly signal?: AbortSignal;
   }): Promise<RuntimeHostToolResult> => {
     requireOpen();
     if (hostTools.get(input.lease.id) !== input.lease) {
       throw bridgeError('host_tool_unavailable', 'Host tool lease was revoked.');
+    }
+    if (input.signal?.aborted) {
+      throw bridgeError('host_tool_unavailable', `Host tool ${input.descriptor.name} was cancelled before dispatch.`);
     }
     const invocationId = `hostcall_${randomUUID().replace(/-/g, '')}`;
     const call: RuntimeDaemonReverseCall = { method: 'lease.request', params: {
@@ -474,32 +529,40 @@ export function createRuntimeDaemonReverseBridge(
     options.onInvocationsChanged?.([...nextInvocations.values()]);
     hostToolInvocations.clear();
     for (const [id, status] of nextInvocations) hostToolInvocations.set(id, status);
+    const timeoutMs = input.descriptor.timeoutMs ?? limits.callTimeoutMs;
     const result = new Promise<RuntimeHostToolResult>((resolve, reject) => {
       const timer = setTimeout(() => {
-        const pending = pendingHostTools.get(invocationId);
-        if (!pending) return;
-        pendingHostTools.delete(invocationId);
-        updateHostToolInvocation(
+        cancelPendingHostTool(
           invocationId,
-          pending.dispatched ? 'unknown' : 'not_dispatched',
+          'timeout',
+          `Host tool ${input.descriptor.name} did not return a certain result before timeout.`,
+          `Host tool ${input.descriptor.name} had no connected host before timeout.`,
         );
-        reject(bridgeError(
-          pending.dispatched ? 'host_tool_unknown' : 'host_tool_unavailable',
-          pending.dispatched
-            ? `Host tool ${input.descriptor.name} did not return a certain result before timeout.`
-            : `Host tool ${input.descriptor.name} had no connected host before timeout.`,
-        ));
-      }, limits.callTimeoutMs);
+      }, timeoutMs);
       timer.unref?.();
+      const onAbort = (): void => {
+        cancelPendingHostTool(
+          invocationId,
+          'run_stopped',
+          `Host tool ${input.descriptor.name} was cancelled while in flight; the side-effect outcome is unknown.`,
+          `Host tool ${input.descriptor.name} was cancelled before dispatch.`,
+        );
+      };
+      const releaseAbort = input.signal === undefined
+        ? undefined
+        : () => input.signal?.removeEventListener('abort', onAbort);
       pendingHostTools.set(invocationId, {
         invocationId,
+        toolName: input.descriptor.name,
         resolve,
         reject,
         timer,
+        releaseAbort,
         call,
         leaseId: input.lease.id,
         dispatched: false,
       });
+      input.signal?.addEventListener('abort', onAbort, { once: true });
     });
     const pending = pendingHostTools.get(invocationId);
     if (pending) dispatchPendingHostCall(invocationId, pending);
@@ -787,7 +850,20 @@ export function createRuntimeDaemonReverseBridge(
       return lease === undefined ? undefined : { id: lease.id, tools: lease.tools };
     },
     revokeHostTools(leaseId) {
-      return hostTools.delete(leaseId);
+      const existed = hostTools.delete(leaseId);
+      activeHostLeases.delete(leaseId);
+      if (existed) {
+        for (const [invocationId, pending] of [...pendingHostTools]) {
+          if (pending.leaseId !== leaseId) continue;
+          cancelPendingHostTool(
+            invocationId,
+            'lease_revoked',
+            `Host tool ${pending.toolName} lease was revoked while in flight; the side-effect outcome is unknown.`,
+            `Host tool ${pending.toolName} lease was revoked before dispatch.`,
+          );
+        }
+      }
+      return existed;
     },
     completeHostTool(input) {
       const pending = pendingHostTools.get(input.invocationId);
@@ -804,6 +880,7 @@ export function createRuntimeDaemonReverseBridge(
       }
       pendingHostTools.delete(input.invocationId);
       clearTimeout(pending.timer);
+      pending.releaseAbort?.();
       if (input.result !== undefined) {
         updateHostToolInvocation(input.invocationId, 'completed');
         pending.resolve(input.result);
@@ -865,6 +942,7 @@ export function createRuntimeDaemonReverseBridge(
             runId: input.runId,
             toolInput,
             ...(callOptions?.toolCallId !== undefined ? { toolCallId: callOptions.toolCallId } : {}),
+            ...(callOptions?.signal !== undefined ? { signal: callOptions.signal } : {}),
           });
           // The answer's endRun/handoff ride through to the Run (validated in completeHostTool).
           return result as unknown as CapabilityResult & RunScopedToolControl;
@@ -940,6 +1018,7 @@ export function createRuntimeDaemonReverseBridge(
       rejectPendingCredentialRequests('Credential client disconnected.');
       for (const pending of pendingHostTools.values()) {
         clearTimeout(pending.timer);
+        pending.releaseAbort?.();
         updateHostToolInvocation(
           pending.invocationId,
           pending.dispatched ? 'unknown' : 'not_dispatched',
@@ -1190,6 +1269,20 @@ function validateHostToolDescriptor(tool: RuntimeHostToolDescriptor): void {
   }
   if (tool.deferLoading !== undefined && typeof tool.deferLoading !== 'boolean') {
     throw bridgeError('invalid_params', `Host tool deferLoading must be a boolean: ${tool.name}.`);
+  }
+  if (
+    tool.timeoutMs !== undefined
+    && (
+      typeof tool.timeoutMs !== 'number'
+      || !Number.isSafeInteger(tool.timeoutMs)
+      || tool.timeoutMs < MIN_HOST_TOOL_TIMEOUT_MS
+      || tool.timeoutMs > MAX_HOST_TOOL_TIMEOUT_MS
+    )
+  ) {
+    throw bridgeError(
+      'invalid_params',
+      `Host tool timeoutMs must be an integer between ${MIN_HOST_TOOL_TIMEOUT_MS} and ${MAX_HOST_TOOL_TIMEOUT_MS}: ${tool.name}.`,
+    );
   }
   if (!/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(tool.name)) {
     throw bridgeError('invalid_params', 'Host tool name is invalid.');

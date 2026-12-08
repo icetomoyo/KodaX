@@ -3543,6 +3543,7 @@ Kind: command · Resend: auto · Who: owner, service
 | `tools[].scriptCallable` | boolean | no | `false` keeps the tool out of the Script sandbox, where calls are composed in code: the model still calls it one call at a time. Absent means a Script cell may call it, as a client's tools otherwise do. |
 | `tools[].reviewFacts` | boolean | no | `true` lets the Auto reviewer ask the client what one call would act on, with a `host_tool_review` request, before it judges a call that changes something. Absent means the reviewer judges from the call's input alone. |
 | `tools[].deferLoading` | boolean | no | `true` keeps the tool out of the model's tool list until it finds it with tool_search; calls go through tool_call. |
+| `tools[].timeoutMs` | integer | no | How long the Host waits for one call of this tool before timing out, in milliseconds (1,000 to 3,600,000). Absent uses the Host's default (`KODAX_REVERSE_CALL_TIMEOUT_MS`, 60,000 ms). |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |

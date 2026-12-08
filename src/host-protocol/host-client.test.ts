@@ -619,11 +619,103 @@ describe('answering the Host for a call of a leased tool', () => {
     host.answerLeaseRequests(keys);
     sequence.latest().notify('lease.request', call);
     await vi.waitFor(() => expect(answers(sequence.latest())).toHaveLength(1));
-    expect(handler).toHaveBeenCalledWith(call);
+    expect(handler).toHaveBeenCalledWith(call, { signal: expect.any(AbortSignal) });
     expect(keys).not.toHaveBeenCalled();
     expect(answers(sequence.latest())[0]).toEqual({
       requestId: expect.any(String), kind: 'host_tool', callId: 'call_1',
       result: { content: 'Ships on Friday.', structuredContent: { ships: 'Friday' } },
+    });
+  });
+
+  it('aborts the tool handler signal on lease.cancel and suppresses redundant lease.complete', async () => {
+    const onError = vi.fn();
+    const sequence = hostSequence(() => ({ status: 'accepted' }));
+    const host = await client(sequence.open, onError);
+    const seenSignals = new Map<string, AbortSignal>();
+    const resolvers = new Map<string, (value: { content: string }) => void>();
+    const rejectors = new Map<string, (reason: unknown) => void>();
+    host.answerToolCalls((toolCall, { signal }) => {
+      seenSignals.set(toolCall.callId, signal);
+      return new Promise((resolve, reject) => {
+        resolvers.set(toolCall.callId, resolve);
+        rejectors.set(toolCall.callId, reject);
+      });
+    });
+
+    sequence.latest().notify('lease.request', { ...call, callId: 'call_stop' });
+    sequence.latest().notify('lease.request', { ...call, callId: 'call_timeout' });
+    sequence.latest().notify('lease.request', { ...call, callId: 'call_keep' });
+    await vi.waitFor(() => expect(seenSignals.size).toBe(3));
+
+    const stopSignal = seenSignals.get('call_stop')!;
+    const timeoutSignal = seenSignals.get('call_timeout')!;
+    const keepSignal = seenSignals.get('call_keep')!;
+    expect(stopSignal.aborted).toBe(false);
+
+    sequence.latest().notify('lease.cancel', { callId: 'call_stop', leaseId: 'tools_1', reason: 'run_stopped' });
+    sequence.latest().notify('lease.cancel', { callId: 'call_timeout', leaseId: 'tools_1', reason: 'timeout' });
+    // Unknown callId is ignored cleanly.
+    sequence.latest().notify('lease.cancel', { callId: 'call_missing', leaseId: 'tools_1', reason: 'lease_revoked' });
+
+    expect(stopSignal.aborted).toBe(true);
+    expect(stopSignal.reason).toMatchObject({ kodaxCode: 'cancelled', reason: 'run_stopped' });
+    expect(timeoutSignal.aborted).toBe(true);
+    expect(timeoutSignal.reason).toMatchObject({ kodaxCode: 'cancelled', reason: 'timeout' });
+    expect(keepSignal.aborted).toBe(false);
+
+    // Late resolve or reject after abort must not emit lease.complete or onError.
+    resolvers.get('call_stop')!({ content: 'too late' });
+    rejectors.get('call_timeout')!(new Error('aborted locally'));
+    resolvers.get('call_keep')!({ content: 'still alive' });
+
+    await vi.waitFor(() => expect(answers(sequence.latest())).toHaveLength(1));
+    expect(answers(sequence.latest())).toEqual([
+      { requestId: expect.any(String), kind: 'host_tool', callId: 'call_keep', result: { content: 'still alive' } },
+    ]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('aborts in-flight tool handler signals when the connection drops or the client closes', async () => {
+    const onError = vi.fn();
+    const sequence = hostSequence(() => ({ status: 'accepted' }));
+    const host = await client(sequence.open, onError);
+    const seenSignals: AbortSignal[] = [];
+    const resolvers: Array<(value: { content: string }) => void> = [];
+    host.answerToolCalls((_toolCall, { signal }) => {
+      seenSignals.push(signal);
+      return new Promise((resolve) => { resolvers.push(resolve); });
+    });
+
+    sequence.latest().notify('lease.request', { ...call, callId: 'call_drop' });
+    await vi.waitFor(() => expect(seenSignals).toHaveLength(1));
+    expect(seenSignals[0]!.aborted).toBe(false);
+
+    sequence.hosts[0]!.drop();
+    await vi.waitFor(() => expect(seenSignals[0]!.aborted).toBe(true));
+    resolvers[0]!({ content: 'late after drop' });
+
+    await vi.waitUntil(() => sequence.hosts[1]);
+    sequence.latest().notify('lease.request', { ...call, callId: 'call_close' });
+    await vi.waitFor(() => expect(seenSignals).toHaveLength(2));
+    expect(seenSignals[1]!.aborted).toBe(false);
+
+    host.close();
+    expect(seenSignals[1]!.aborted).toBe(true);
+    resolvers[1]!({ content: 'late after close' });
+    await Promise.resolve();
+    expect(answers(sequence.hosts[1]!)).toEqual([]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('supports legacy 1-arg and synchronous tool handlers', async () => {
+    const sequence = hostSequence(() => ({ status: 'accepted' }));
+    const host = await client(sequence.open);
+    host.answerToolCalls((toolCall) => ({ content: `sync:${toolCall.tool}` }));
+    sequence.latest().notify('lease.request', { ...call, callId: 'call_sync' });
+    await vi.waitFor(() => expect(answers(sequence.latest())).toHaveLength(1));
+    expect(answers(sequence.latest())[0]).toMatchObject({
+      callId: 'call_sync',
+      result: { content: 'sync:lookup_order' },
     });
   });
 

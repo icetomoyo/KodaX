@@ -183,6 +183,8 @@ export interface RuntimeHostToolDescriptor {
   readonly reviewFacts?: boolean;
   /** `true` keeps the tool out of the model's tool list until it finds it with tool_search; calls go through tool_call. */
   readonly deferLoading?: boolean;
+  /** Optional per-tool call timeout in milliseconds (1_000..3_600_000). Absent uses the Host's default. */
+  readonly timeoutMs?: number;
 }
 
 export interface RuntimeHostToolInvocation {
