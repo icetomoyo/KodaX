@@ -1027,6 +1027,13 @@ export interface ClientSessionPolicy {
    * in Script mode. `false` cannot be widened by a child Run.
    */
   readonly allowBackgroundShell?: boolean;
+  /**
+   * When `false`, `web_fetch` refuses direct loopback, private, link-local,
+   * and CGNAT targets from hop 0 (while keeping local HTTP proxy access to
+   * public hostnames working). Omitted/`true` preserves default local and
+   * intranet access; `false` cannot be widened by a child Run or child Actor.
+   */
+  readonly allowPrivateNetwork?: boolean;
   readonly budget?: {
     /** The most model turns one Run may take. */
     readonly maxIter?: number;

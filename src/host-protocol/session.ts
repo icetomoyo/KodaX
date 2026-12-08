@@ -196,6 +196,8 @@ export const SessionPolicy = z.strictObject({
   }).optional(),
   /** When `false`, disables background/monitor shell execution, hides `background_shells`, and folds `bash` into `script_exec`. Cannot be widened by a child Run. */
   allowBackgroundShell: z.boolean().optional(),
+  /** When `false`, `web_fetch` refuses direct private/loopback targets from hop 0 (while keeping proxied public hostnames working). Defaults to `true`; `false` cannot be widened by a child Run or child Actor. */
+  allowPrivateNetwork: z.boolean().optional(),
   budget: RunBudget.optional(),
   /** Who the model is in this Session. */
   agentProfile: z.strictObject({

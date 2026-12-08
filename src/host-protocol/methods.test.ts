@@ -221,6 +221,18 @@ describe('host method definitions', () => {
     });
   });
 
+  // FEATURE_337 K05: SessionPolicy.allowPrivateNetwork.
+  describe('what SessionPolicy accepts for allowPrivateNetwork', () => {
+    const create = (allowPrivateNetwork: unknown) => HOST_METHODS['session.create'].params.safeParse({
+      requestId: 'r', policy: { allowPrivateNetwork },
+    });
+
+    it('accepts boolean allowPrivateNetwork and rejects non-boolean values', () => {
+      for (const value of [true, false]) expect(create(value).success).toBe(true);
+      for (const bad of ['false', 0, null]) expect(create(bad).success).toBe(false);
+    });
+  });
+
   it('hands the SDK the commands it must not send again', async () => {
     // Generated so the SDK, which loads no schemas, needs no copy kept by hand. Update it with vitest -u.
     const never = entries.filter(([, spec]) => spec.resend === 'never').map(([name]) => `  '${name}',`).sort();

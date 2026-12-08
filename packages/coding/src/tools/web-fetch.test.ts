@@ -9,7 +9,7 @@ import { DEFERRED_TOOL_HINTS } from './deferred-tools.js';
 import { createFetchHttpFixture } from '../../../../tests/fetch-http-fixture.js';
 
 const network = vi.hoisted(() => ({
-  dnsAnswers: new Map<string, string>(),
+  dnsAnswers: new Map<string, string | readonly string[]>(),
   publicAddresses: new Set<string>(),
 }));
 
@@ -25,7 +25,11 @@ vi.mock('node:dns', async (importOriginal) => {
       actual.lookup(hostname, { ...options, all: true }, callback);
       return;
     }
-    callback(null, [{ address: answer, family: answer.includes(':') ? 6 : 4 }]);
+    const entries = (Array.isArray(answer) ? answer : [answer]).map((address) => ({
+      address,
+      family: address.includes(':') ? 6 : 4,
+    }));
+    callback(null, entries);
   };
   return { ...actual, default: { ...actual, lookup }, lookup };
 });
@@ -284,6 +288,33 @@ describe('toolWebFetch', () => {
       expect(result).toContain('proxied body');
       expect(result).toContain('http://proxied-next.example.test/page');
     });
+
+    it('allows public hostnames through a local proxy when allowPrivateNetwork is false, while still refusing literal private IPs and localhost', async () => {
+      let proxyHits = 0;
+      await routeThroughProxy((_request, response) => {
+        proxyHits += 1;
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end(`proxied ok ${proxyHits}`);
+      });
+      const restrictedCtx = { ...ctx(), allowPrivateNetwork: false };
+
+      const first = await toolWebFetch({ url: 'http://proxied-public.example.test/page' }, restrictedCtx);
+      expect(first).toContain('proxied ok 1');
+      // Second request may reuse the pooled keep-alive proxy socket and must still succeed.
+      const second = await toolWebFetch({ url: 'http://proxied-public.example.test/page' }, restrictedCtx);
+      expect(second).toContain('proxied ok 2');
+
+      for (const privateUrl of [
+        'http://127.0.0.1:3000/secret',
+        'http://[::1]:3000/secret',
+        'http://10.0.0.5/secret',
+        'http://localhost:3000/secret',
+      ]) {
+        const refused = await toolWebFetch({ url: privateUrl }, restrictedCtx);
+        expect(refused).toMatch(/^\[Tool Error\] web_fetch: .*private network/i);
+      }
+      expect(proxyHits).toBe(2);
+    });
   });
 
   it('reads a private network target that the user asked for directly', async () => {
@@ -296,6 +327,116 @@ describe('toolWebFetch', () => {
     const result = await toolWebFetch({ url: `http://intranet.example.test:${port}/page` }, ctx());
     expect(result).toContain('intranet body');
     expect(result).toContain(`http://intranet.example.test:${port}/page`);
+  });
+
+  describe('credential-bearing URL rejection (FEATURE_337 K05)', () => {
+    it.each([
+      ['user and password on loopback', (port: string) => `http://alice:s3cr3t@127.0.0.1:${port}/secret`, 's3cr3t'],
+      ['token-only username', (_port: string) => 'https://tok_live_999@example.test/data', 'tok_live_999'],
+      ['password-only credentials', (port: string) => `http://:onlypass@127.0.0.1:${port}/secret`, 'onlypass'],
+    ])('refuses initial URL with %s before connecting', async (_label, makeUrl, secret) => {
+      let hits = 0;
+      const base = await listenLocal((_, response) => {
+        hits += 1;
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('should not be reached');
+      });
+      const port = new URL(base).port;
+      const result = await toolWebFetch({ url: makeUrl(port) }, ctx());
+      expect(result).toMatch(/^\[Tool Error\] web_fetch: .*credential/i);
+      expect(result).not.toContain(secret);
+      expect(hits).toBe(0);
+    });
+
+    it('refuses a redirect target carrying embedded credentials before following it', async () => {
+      let targetHits = 0;
+      const base = await listenLocal((request, response) => {
+        if (request.url === '/start') {
+          const port = new URL(base).port;
+          response.writeHead(302, { location: `http://bob:redirSecret@127.0.0.1:${port}/target` });
+          response.end();
+          return;
+        }
+        targetHits += 1;
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('secret target');
+      });
+      const result = await toolWebFetch({ url: `${base}/start` }, ctx());
+      expect(result).toMatch(/^\[Tool Error\] web_fetch: .*credential/i);
+      expect(result).not.toContain('redirSecret');
+      expect(targetHits).toBe(0);
+    });
+  });
+
+  describe('allowPrivateNetwork policy (FEATURE_337 K05)', () => {
+    it.each([undefined, true])('allows direct loopback fetch when allowPrivateNetwork=%s', async (allowPrivateNetwork) => {
+      const base = await listenLocal((_, response) => {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('local ok');
+      });
+      const result = await toolWebFetch(
+        { url: `${base}/ok` },
+        allowPrivateNetwork === undefined ? ctx() : { ...ctx(), allowPrivateNetwork },
+      );
+      expect(result).toContain('local ok');
+    });
+
+    it.each([
+      'http://127.0.0.1:8080/secret',
+      'http://[::1]:8080/secret',
+      'http://10.0.0.5/secret',
+      'http://100.64.0.1/secret',
+      'http://localhost:8080/secret',
+    ])('refuses hop-0 private literal or loopback target %s when allowPrivateNetwork is false', async (url) => {
+      const result = await toolWebFetch({ url }, { ...ctx(), allowPrivateNetwork: false });
+      expect(result).toMatch(/^\[Tool Error\] web_fetch: .*private network/i);
+    });
+
+    it('refuses hop-0 hostname resolving to private network (including mixed DNS results) when allowPrivateNetwork is false', async () => {
+      let hits = 0;
+      const base = await listenLocal((_, response) => {
+        hits += 1;
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('private dns target');
+      });
+      const port = new URL(base).port;
+      network.dnsAnswers.set('private-only.example.test', '127.0.0.1');
+      network.dnsAnswers.set('mixed.example.test', ['93.184.216.34', '127.0.0.1']);
+
+      const privateOnly = await toolWebFetch(
+        { url: `http://private-only.example.test:${port}/data` },
+        { ...ctx(), allowPrivateNetwork: false },
+      );
+      expect(privateOnly).toMatch(/^\[Tool Error\] web_fetch: .*private network/i);
+
+      const mixed = await toolWebFetch(
+        { url: `http://mixed.example.test:${port}/data` },
+        { ...ctx(), allowPrivateNetwork: false },
+      );
+      expect(mixed).toMatch(/^\[Tool Error\] web_fetch: .*private network/i);
+      expect(hits).toBe(0);
+    });
+
+    it('refuses a pooled keep-alive direct socket to a private host when allowPrivateNetwork is false', async () => {
+      let hits = 0;
+      const base = await listenLocal((_, response) => {
+        hits += 1;
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('pooled private');
+      });
+      const port = new URL(base).port;
+      network.dnsAnswers.set('pooled-direct.example.test', '127.0.0.1');
+      const targetUrl = `http://pooled-direct.example.test:${port}/item`;
+
+      // Prime the keep-alive pool with a default (allowPrivateNetwork=true) fetch.
+      expect(await toolWebFetch({ url: targetUrl }, ctx())).toContain('pooled private');
+      expect(hits).toBe(1);
+
+      // A restricted fetch reusing the pooled direct socket must still be refused.
+      const refused = await toolWebFetch({ url: targetUrl }, { ...ctx(), allowPrivateNetwork: false });
+      expect(refused).toMatch(/^\[Tool Error\] web_fetch: .*private network/i);
+      expect(hits).toBe(1);
+    });
   });
 
   it.each([

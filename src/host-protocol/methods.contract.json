@@ -2351,6 +2351,9 @@
             "allowBackgroundShell": {
               "type": "boolean"
             },
+            "allowPrivateNetwork": {
+              "type": "boolean"
+            },
             "budget": {
               "type": "object",
               "properties": {
@@ -3122,6 +3125,9 @@
             "allowBackgroundShell": {
               "type": "boolean"
             },
+            "allowPrivateNetwork": {
+              "type": "boolean"
+            },
             "budget": {
               "type": "object",
               "properties": {
@@ -3528,6 +3534,9 @@
             "allowBackgroundShell": {
               "type": "boolean"
             },
+            "allowPrivateNetwork": {
+              "type": "boolean"
+            },
             "budget": {
               "type": "object",
               "properties": {
@@ -3920,6 +3929,9 @@
               "additionalProperties": false
             },
             "allowBackgroundShell": {
+              "type": "boolean"
+            },
+            "allowPrivateNetwork": {
               "type": "boolean"
             },
             "budget": {

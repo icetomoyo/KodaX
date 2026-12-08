@@ -367,13 +367,14 @@ describe('binding a Run to its Session policy', () => {
     expect(enabled.skillDynamicContext).toBeUndefined();
   });
 
-  it('includes mcpServers, skills, skillExecution, and allowBackgroundShell in sessionPolicyLimits for continued runs', () => {
+  it('includes mcpServers, skills, skillExecution, allowBackgroundShell, and allowPrivateNetwork in sessionPolicyLimits for continued runs', () => {
     expect(sessionPolicyLimits({
       tools: ['read'],
       mcpServers: ['github'],
       skills: ['review'],
       skillExecution: { dynamicContext: false, hooks: false },
       allowBackgroundShell: false,
+      allowPrivateNetwork: false,
       budget: { maxIter: 4 },
       verification: { summary: 'keep original' },
     })).toEqual({
@@ -382,6 +383,7 @@ describe('binding a Run to its Session policy', () => {
       skills: ['review'],
       skillExecution: { dynamicContext: false, hooks: false },
       allowBackgroundShell: false,
+      allowPrivateNetwork: false,
       budget: { maxIter: 4 },
     });
   });
@@ -402,5 +404,29 @@ describe('binding a Run to its Session policy', () => {
       { allowBackgroundShell: true },
     );
     expect(preDisabled.context?.allowBackgroundShell).toBe(false);
+  });
+
+  it('parses and narrows allowPrivateNetwork monotonically so false always wins', () => {
+    expect(parseSessionPolicy({ allowPrivateNetwork: false })).toEqual({ allowPrivateNetwork: false });
+    expect(parseSessionPolicy({ allowPrivateNetwork: true })).toEqual({ allowPrivateNetwork: true });
+    expect(() => parseSessionPolicy({ allowPrivateNetwork: 'no' })).toThrow(/allowPrivateNetwork must be a boolean/);
+    expect(SessionPolicy.safeParse({ allowPrivateNetwork: false }).success).toBe(true);
+    expect(SessionPolicy.safeParse({ allowPrivateNetwork: true }).success).toBe(true);
+    expect(SessionPolicy.safeParse({ allowPrivateNetwork: 'no' }).success).toBe(false);
+
+    const disabled = applySessionPolicy({}, { allowPrivateNetwork: false });
+    expect(disabled.context?.allowPrivateNetwork).toBe(false);
+
+    const attemptedWiden = applySessionPolicy(disabled, { allowPrivateNetwork: true });
+    expect(attemptedWiden.context?.allowPrivateNetwork).toBe(false);
+
+    const preDisabled = applySessionPolicy(
+      { context: { allowPrivateNetwork: false } },
+      { allowPrivateNetwork: true },
+    );
+    expect(preDisabled.context?.allowPrivateNetwork).toBe(false);
+
+    const preserved = applySessionPolicy(disabled, { budget: { maxIter: 5 } });
+    expect(preserved.context?.allowPrivateNetwork).toBe(false);
   });
 });

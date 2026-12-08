@@ -111,6 +111,8 @@ export async function toolWebFetchStructured(
     const response = await guardedHttpGet(url, createFetchTimeoutSignal(FETCH_TIMEOUT_MS), {
       'user-agent': 'KodaX/0.7 retrieval',
       accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.8',
+    }, {
+      allowPrivateNetwork: ctx.allowPrivateNetwork,
     });
     const finalUrl = response.url;
     resolvedUrl = finalUrl;

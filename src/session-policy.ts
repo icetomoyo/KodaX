@@ -220,14 +220,17 @@ export function parseSessionPolicy(value: unknown): ClientSessionPolicy | undefi
   if (!isRecord(value)) throw invalid('must be an object');
   assertKnownFields(
     value,
-    ['tools', 'mcpServers', 'skills', 'skillExecution', 'allowBackgroundShell', 'budget', 'agentProfile', 'prompt', 'interactions', 'leases', 'defaultSkill', 'verification'],
+    ['tools', 'mcpServers', 'skills', 'skillExecution', 'allowBackgroundShell', 'allowPrivateNetwork', 'budget', 'agentProfile', 'prompt', 'interactions', 'leases', 'defaultSkill', 'verification'],
     '',
   );
   const budget = value.budget === undefined ? undefined : parseBudget(value.budget);
   const skillExecution = value.skillExecution === undefined ? undefined : parseSkillExecution(value.skillExecution);
-  const { allowBackgroundShell } = value;
+  const { allowBackgroundShell, allowPrivateNetwork } = value;
   if (allowBackgroundShell !== undefined && typeof allowBackgroundShell !== 'boolean') {
     throw invalid('allowBackgroundShell must be a boolean');
+  }
+  if (allowPrivateNetwork !== undefined && typeof allowPrivateNetwork !== 'boolean') {
+    throw invalid('allowPrivateNetwork must be a boolean');
   }
   if (value.prompt !== undefined) assertKodaXPromptSpec(value.prompt);
   const leases = value.leases === undefined ? undefined : parseLeases(value.leases);
@@ -241,6 +244,7 @@ export function parseSessionPolicy(value: unknown): ClientSessionPolicy | undefi
     ...(value.skills === undefined ? {} : { skills: parseNameAllowlist(value.skills, 'skills', MAX_SKILLS) }),
     ...(skillExecution === undefined ? {} : { skillExecution }),
     ...(allowBackgroundShell === undefined ? {} : { allowBackgroundShell }),
+    ...(allowPrivateNetwork === undefined ? {} : { allowPrivateNetwork }),
     ...(budget === undefined ? {} : { budget }),
     ...(value.agentProfile === undefined ? {} : { agentProfile: parseAgentProfile(value.agentProfile) }),
     ...(value.prompt === undefined ? {} : { prompt: structuredClone(value.prompt) }),
@@ -340,6 +344,7 @@ export function sessionPolicyLimits(policy: ClientSessionPolicy | undefined): Cl
     ...(policy.skills === undefined ? {} : { skills: policy.skills }),
     ...(policy.skillExecution === undefined ? {} : { skillExecution: { ...policy.skillExecution } }),
     ...(policy.allowBackgroundShell === undefined ? {} : { allowBackgroundShell: policy.allowBackgroundShell }),
+    ...(policy.allowPrivateNetwork === undefined ? {} : { allowPrivateNetwork: policy.allowPrivateNetwork }),
     ...(policy.budget === undefined ? {} : { budget: policy.budget }),
     ...(policy.interactions === undefined ? {} : { interactions: policy.interactions }),
   };
@@ -361,6 +366,7 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
       : undefined;
   const skillExecution = narrowSkillExecution(existingSkillExecution, policy.skillExecution);
   const allowBackgroundShell = narrowFlag(options.context?.allowBackgroundShell, policy.allowBackgroundShell);
+  const allowPrivateNetwork = narrowFlag(options.context?.allowPrivateNetwork, policy.allowPrivateNetwork);
   const maxIter = lower(policy.budget?.maxIter, options.maxIter);
   const maxDurationMs = lower(policy.budget?.maxDurationMs, options.maxDurationMs);
   const maxTokens = lower(policy.budget?.maxTokens, options.maxTokens);
@@ -384,6 +390,7 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
       ...(allowedSkills === undefined ? {} : { allowedSkills }),
       ...(skillExecution === undefined ? {} : { skillExecution }),
       ...(allowBackgroundShell === undefined ? {} : { allowBackgroundShell }),
+      ...(allowPrivateNetwork === undefined ? {} : { allowPrivateNetwork }),
       ...(policy.agentProfile === undefined ? {} : { agentProfile: structuredClone(policy.agentProfile) }),
       ...(policy.prompt === undefined ? {} : { prompt: joinPrompts(policy.prompt, options.context?.prompt) }),
       ...(policy.verification === undefined ? {} : { taskVerification: structuredClone(policy.verification) }),

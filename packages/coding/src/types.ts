@@ -2187,6 +2187,12 @@ export interface KodaXContextOptions {
    * preserves the default behavior.
    */
   allowBackgroundShell?: boolean;
+  /**
+   * When explicitly `false`, `web_fetch` refuses direct loopback, private,
+   * link-local, and CGNAT targets from hop 0 (inherited by child agents and
+   * cannot be widened). Omitted/`true` preserves default local/intranet access.
+   */
+  allowPrivateNetwork?: boolean;
   /** True when the Session is temporary (one-off/stateless); omits random per-session scratch headers from messages[0]. */
   temporary?: boolean;
   /** Optional stable logical key hashed by the Host to derive provider promptCacheKey / metadata.user_id across temporary sessions. */
@@ -3217,6 +3223,8 @@ export interface KodaXToolExecutionContext {
 
   /** When explicitly `false`, disables background/monitor shell commands and folds `bash` into `script_exec`. */
   allowBackgroundShell?: boolean;
+  /** When explicitly `false`, `web_fetch` refuses direct private/loopback targets from hop 0. */
+  allowPrivateNetwork?: boolean;
   /** True when the Session is temporary (one-off/stateless); omits random per-session scratch headers from messages[0]. */
   temporary?: boolean;
   /** Optional stable logical key hashed by the Host to derive provider promptCacheKey / metadata.user_id across temporary sessions. */

@@ -217,6 +217,7 @@ export function buildToolExecutionContext(
     repoIntel: options.context?.repoIntel,
     backgroundShells: options.context?.backgroundShells,
     allowBackgroundShell: options.context?.allowBackgroundShell,
+    allowPrivateNetwork: options.context?.allowPrivateNetwork,
     schedules: options.context?.schedules,
     sessionMessages: options.context?.sessionMessages,
     executionCwd,

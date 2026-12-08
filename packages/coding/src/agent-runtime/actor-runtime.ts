@@ -741,6 +741,10 @@ async function executeCodingActorTurn(
           ?? options.disablePromptCache,
         shellExecution: parentConfig?.shellExecution
           ?? options.context?.shellExecution,
+        allowPrivateNetwork:
+          options.context?.allowPrivateNetwork === false || parentCtx.allowPrivateNetwork === false
+            ? false
+            : (options.context?.allowPrivateNetwork ?? parentCtx.allowPrivateNetwork),
         sandbox: parentConfig?.sandbox ?? options.sandbox,
         permissionIntent: parentConfig?.permissionIntent
           ?? options.context?.permissionIntent,
