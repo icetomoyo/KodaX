@@ -860,10 +860,6 @@ export interface ClientViewItem {
   readonly textRevision?: number;
   /** Host recovery metadata; clients render the supplied item order. */
   readonly afterInputId?: string;
-  /** Host recovery metadata: canonical output that started after this item, if any. */
-  readonly beforeOutputId?: string;
-  /** Host recovery metadata: canonical output that emitted or committed before this item, if any. */
-  readonly afterOutputId?: string;
   readonly id: string;
   /** Accepted input identity of a canonical user message; absent on legacy history. */
   readonly inputId?: string;

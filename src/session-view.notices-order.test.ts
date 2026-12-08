@@ -160,6 +160,11 @@ it('keeps retry, recovery, and auto-compact notices before thinking/assistant ac
 
     // 1. Live streaming before commit.
     await expect.poll(() => format(views.at(-1))).toEqual(expectedOrder);
+    // Internal anchor metadata must never leak onto the public ClientViewItem wire payload.
+    for (const item of views.at(-1)!.items) {
+      expect('beforeOutputId' in item).toBe(false);
+      expect('afterOutputId' in item).toBe(false);
+    }
 
     // 2. Commit assistant message (same ms or slightly after notices) and refresh live view.
     data.messages.push({
@@ -174,6 +179,10 @@ it('keeps retry, recovery, and auto-compact notices before thinking/assistant ac
     owner.changed('session', true);
     await expect.poll(() => views.at(-1)?.items.find(item => item.type === 'assistant')?.outputState).toBe('committed');
     expect(format(views.at(-1))).toEqual(expectedOrder);
+    for (const item of views.at(-1)!.items) {
+      expect('beforeOutputId' in item).toBe(false);
+      expect('afterOutputId' in item).toBe(false);
+    }
 
     // 3. Final checkpoint prunes committed outputId drafts from data.uiHistory.
     owner.checkpoint('session');
@@ -186,6 +195,129 @@ it('keeps retry, recovery, and auto-compact notices before thinking/assistant ac
     const reopenedObs = await reopened.observe('session', view => { reopenedView = view; });
     try {
       expect(format(reopenedView)).toEqual(expectedOrder);
+      for (const item of reopenedView!.items) {
+        expect('beforeOutputId' in item).toBe(false);
+        expect('afterOutputId' in item).toBe(false);
+      }
+    } finally {
+      reopenedObs.close();
+      await reopened.close();
+    }
+  } finally {
+    observation.close();
+    await owner.close();
+  }
+});
+
+it('re-anchors recovery notices before replacement output after a mid-stream partial delta fails and retries with mode replace', async () => {
+  const data: KodaXSessionData = {
+    title: 'Mid-stream replace recovery',
+    gitRoot: '',
+    messages: [{ role: 'user', inputId: 'in-1', content: '你好', timestamp: '2026-12-08T07:43:10.000Z' }],
+  };
+  const views: ClientSessionView[] = [];
+  const createOwner = () => new SessionViewOwner(async (_session, _history, _previous, live) => ({
+    session: { id: 'session', title: data.title },
+    settings: {},
+    queue: [],
+    interactions: [],
+    runs: [],
+    items: restoreSessionViewItems('session', data, data.messages, live),
+    committedOutputIds: [...committedSessionOutputIds(data)],
+  }), async (_session, _runs, items) => {
+    const committed = committedSessionOutputIds(data);
+    data.uiHistory = persistSessionViewItems(items).filter(item =>
+      item.type === 'tool_group' || !item.outputId || !committed.has(item.outputId));
+  });
+
+  const owner = createOwner();
+  const observation = await owner.observe('session', view => views.push(view));
+  try {
+    const events = owner.events('session', 'run1', undefined, () => 'in-1');
+    // Attempt 1 emits partial thinking + text deltas, then breaks mid-stream.
+    events.onOutputSegmentStart?.({ responseId: 'turn-1', outputId: 'out-1', providerRequestId: 'req-1', mode: 'append' });
+    events.onThinkingDelta?.('残缺思考...', { providerRequestId: 'req-1' });
+    events.onTextDelta?.('残缺回答', { providerRequestId: 'req-1' });
+    await expect.poll(() => views.at(-1)?.items.find(item => item.type === 'assistant')?.text).toBe('残缺回答');
+
+    events.onProviderRecovery?.({
+      stage: 'mid_stream_text',
+      errorClass: 'incomplete_stream',
+      attempt: 1,
+      maxAttempts: 4,
+      delayMs: 2_000,
+      recoveryAction: 'fresh_connection_retry',
+      ladderStep: 1,
+      fallbackUsed: false,
+    });
+
+    // Attempt 2 replaces attempt 1 completely, then fails before first byte and switches to non-streaming.
+    events.onOutputSegmentStart?.({ responseId: 'turn-1', outputId: 'out-1', providerRequestId: 'req-2', mode: 'replace' });
+    events.onProviderRecovery?.({
+      stage: 'before_first_delta',
+      errorClass: 'incomplete_stream',
+      attempt: 2,
+      maxAttempts: 4,
+      delayMs: 0,
+      recoveryAction: 'non_streaming_fallback',
+      ladderStep: 2,
+      fallbackUsed: true,
+    });
+
+    // Attempt 3 succeeds via non-streaming fallback and emits final thinking + text.
+    events.onOutputSegmentStart?.({ responseId: 'turn-1', outputId: 'out-1', providerRequestId: 'req-3', mode: 'replace' });
+    events.onThinkingDelta?.('完整思考...', { providerRequestId: 'req-3' });
+    events.onTextDelta?.('你好！完整回答。', { providerRequestId: 'req-3' });
+    events.onStreamEnd?.({ providerRequestId: 'req-3' });
+
+    const expectedOrder = [
+      'user:你好',
+      'info:Stream interrupted after partial output · retrying 1/4 in 2s',
+      'info:Stream unstable, switching to non-streaming mode',
+      'thinking:完整思考...',
+      'assistant:你好！完整回答。',
+    ];
+    const format = (view: ClientSessionView | undefined) => view?.items.map(item => `${item.type}:${item.text}`);
+
+    // 1. Live view after replacement must place both recovery notices before the replacement output and bump textRevision.
+    await expect.poll(() => format(views.at(-1))).toEqual(expectedOrder);
+    expect(views.at(-1)?.items.find(item => item.type === 'assistant')).toMatchObject({
+      outputId: 'out-1',
+      outputState: 'draft',
+      textRevision: 1,
+    });
+    for (const item of views.at(-1)!.items) {
+      expect('beforeOutputId' in item).toBe(false);
+      expect('afterOutputId' in item).toBe(false);
+    }
+
+    // 2. Commit and refresh live view (same ms timestamp to prove causal anchor, not clock).
+    const sameTs = new Date().toISOString();
+    data.messages.push({
+      role: 'assistant',
+      outputId: 'out-1',
+      timestamp: sameTs,
+      content: [
+        { type: 'thinking', thinking: '完整思考...' },
+        { type: 'text', text: '你好！完整回答。' },
+      ],
+    });
+    owner.changed('session', true);
+    await expect.poll(() => views.at(-1)?.items.find(item => item.type === 'assistant')?.outputState).toBe('committed');
+    expect(format(views.at(-1))).toEqual(expectedOrder);
+
+    // 3. Final checkpoint prunes committed drafts; reopening must keep the exact order without leaking internal anchors.
+    owner.checkpoint('session');
+    await owner.flush('session');
+    const reopened = createOwner();
+    let reopenedView: ClientSessionView | undefined;
+    const reopenedObs = await reopened.observe('session', view => { reopenedView = view; });
+    try {
+      expect(format(reopenedView)).toEqual(expectedOrder);
+      for (const item of reopenedView!.items) {
+        expect('beforeOutputId' in item).toBe(false);
+        expect('afterOutputId' in item).toBe(false);
+      }
     } finally {
       reopenedObs.close();
       await reopened.close();
