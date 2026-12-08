@@ -48,7 +48,7 @@ import type {
   WorkflowToolHostResult,
 } from '../types.js';
 import type { CapabilityRuntimeContract } from '../extensions/runtime-contract.js';
-import type { ExtensionPathReadHookContext } from '../extensions/types.js';
+import type { ExtensionActorIdentity, ExtensionPathReadHookContext } from '../extensions/types.js';
 import { isPromiseLike } from '../extensions/path-read-bridge.js';
 import {
   runActivePathReadHook,
@@ -131,11 +131,19 @@ export function buildToolExecutionContext(
     options.context?.toolVisibilityPolicy,
   );
   const hookSessionId = options.context?.contextIdentitySessionId ?? sessionId;
+  const actorPath = options.context?.currentAgentId;
+  const actorTurnId = actorPath !== undefined
+    ? (options.session?.generationCheckpoint?.turnId ?? options.context?.liveTurn?.turnId)
+    : undefined;
+  const actorIdentity: ExtensionActorIdentity = actorPath !== undefined
+    ? { actorPath, ...(actorTurnId !== undefined ? { actorTurnId } : {}) }
+    : {};
   const baseAssertReadablePath = unwrapBaseReadablePathGuard(options.context?.assertReadablePath);
   const assertReadablePathEntry = createReadablePathEntryGuard(
     baseAssertReadablePath,
     runtime,
     hookSessionId,
+    actorIdentity,
   );
   const assertReadablePath = createSyncReadablePathGuard(
     assertReadablePathEntry,
@@ -276,6 +284,7 @@ export function buildToolExecutionContext(
     // `bundle.id` (self) + the parent's currentAgentId (parent) when
     // spawning a sub-runtime.
     currentAgentId: options.context?.currentAgentId,
+    ...(actorTurnId !== undefined ? { actorTurnId } : {}),
     parentAgentId: options.context?.parentAgentId,
     // FEATURE_192 v0.7.44 Phase F — pull the goal-tools context from
     // the host-supplied binding (built by `buildGoalRuntimeBinding`).
@@ -560,6 +569,7 @@ function createReadablePathEntryGuard(
   baseAssertReadablePath: ((candidate: string) => void) | undefined,
   runtime: CapabilityRuntimeContract | undefined,
   sessionId: string | undefined,
+  actorIdentity: ExtensionActorIdentity,
 ): (candidate: string, kind: 'file' | 'directory') => void | Promise<void> {
   return (candidate, kind) => {
     if (kind === 'file' && baseAssertReadablePath !== undefined) {
@@ -567,6 +577,12 @@ function createReadablePathEntryGuard(
     }
     const payload: ExtensionPathReadHookContext = {
       ...(sessionId !== undefined ? { sessionId } : {}),
+      ...(actorIdentity.actorPath !== undefined
+        ? {
+            actorPath: actorIdentity.actorPath,
+            ...(actorIdentity.actorTurnId !== undefined ? { actorTurnId: actorIdentity.actorTurnId } : {}),
+          }
+        : {}),
       path: candidate,
       kind,
     };

@@ -146,7 +146,7 @@ import { executeRunScopedTool, lookupRunScopedTool, toModelToolDefinition } from
 import { isToolDiscoverable } from '../tools/tool-search.js';
 import { emitActiveExtensionEvent, runActiveToolAfterHook } from '../extensions/runtime.js';
 import { isVisibleToolName } from './event-emitter.js';
-import { getToolExecutionOverride, resolveUndoTargetPath } from './permission-gate.js';
+import { extensionActorIdentity, getToolExecutionOverride, resolveUndoTargetPath } from './permission-gate.js';
 import {
   type RunnableToolCall,
   maybeBlockExistingFileWrite,
@@ -209,9 +209,11 @@ async function executeWithToolAfter(params: ExecuteWithToolAfterParams): Promise
     ? await withMcpFallbackHint(params.name, params.ctx, raw.content)
     : raw.content;
   const sessionId = params.ctx.contextIdentitySessionId ?? params.ctx.sessionId;
+  const actorIdentity = extensionActorIdentity(params.ctx);
   const afterOutcome = await runActiveToolAfterHook(
     {
       ...(sessionId !== undefined ? { sessionId } : {}),
+      ...actorIdentity,
       ...(params.ctx.runtimeRunId !== undefined ? { runId: params.ctx.runtimeRunId } : {}),
       toolCallId: params.toolCallId,
       name: params.name,
@@ -302,6 +304,7 @@ export async function executeToolCall(
       ctx.toolResultRecovery,
       ctx.contextIdentitySessionId ?? ctx.sessionId,
       toolCall.name === 'undo' ? resolveUndoTargetPath(ctx.backups) : undefined,
+      extensionActorIdentity(ctx),
     );
     if (override !== undefined) {
       return override;
@@ -601,6 +604,7 @@ async function executeBridgeToolCall(input: {
     input.ctx.toolResultRecovery,
     input.ctx.contextIdentitySessionId ?? input.ctx.sessionId,
     targetName === 'undo' ? resolveUndoTargetPath(input.ctx.backups) : undefined,
+    extensionActorIdentity(input.ctx),
   );
   if (override !== undefined) {
     return override;

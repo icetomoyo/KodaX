@@ -17,12 +17,10 @@ function assertModeInputs(options: ModeOptions): void {
 }
 
 /**
- * A specialist child owns its declaration even if a host copies its root context,
- * and an SDK profile, prompt override or visibility policy that did not opt in
+ * An SDK profile, prompt override or visibility policy that did not opt in
  * through `workModePolicy` is read as a request for the coding surface.
  */
-function usesOwnSurface(context: KodaXOptions['context']): boolean {
-  if (context?.currentAgentId) return true;
+function usesCustomSurface(context: KodaXOptions['context']): boolean {
   return context?.workModePolicy !== 'intersect'
     && Boolean(context?.agentProfile || context?.systemPromptOverride || context?.toolVisibilityPolicy);
 }
@@ -30,14 +28,14 @@ function usesOwnSurface(context: KodaXOptions['context']): boolean {
 /** Resolve the effective work surface from the final run options, without replacing host authority. */
 export function resolveWorkMode(options: ModeOptions): KodaXWorkMode {
   assertModeInputs(options);
-  if (usesOwnSurface(options.context)) return 'coding';
+  if (usesCustomSurface(options.context)) return 'coding';
   return options.workMode ?? 'coding';
 }
 
-/** Resolve the effective tool orchestration shape. The surfaces that own their own tools stay direct. */
+/** Resolve the effective tool orchestration shape. Child actors and custom surfaces stay direct. */
 export function resolveToolMode(options: ModeOptions): KodaXToolMode {
   assertModeInputs(options);
-  if (usesOwnSurface(options.context)) return 'direct';
+  if (options.context?.currentAgentId || usesCustomSurface(options.context)) return 'direct';
   return options.toolMode ?? 'script';
 }
 

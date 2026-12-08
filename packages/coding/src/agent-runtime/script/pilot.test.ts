@@ -263,3 +263,63 @@ it('records each script leaf call once in mutationTracker and researchEvidenceTr
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('propagates child actorPath and actorTurnId into tool:before, tool:after, and path:read for script_exec leaf calls', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'kodax-pilot-actor-id-'));
+  const notePath = path.join(dir, 'note.txt');
+  writeFileSync(notePath, 'hello actor\n', 'utf8');
+  const runtime = createExtensionRuntime();
+  const seenBefore: Array<{ readonly sessionId?: string; readonly actorPath?: string; readonly actorTurnId?: string }> = [];
+  const seenAfter: Array<{ readonly sessionId?: string; readonly actorPath?: string; readonly actorTurnId?: string }> = [];
+  const seenPathRead: Array<{ readonly sessionId?: string; readonly actorPath?: string; readonly actorTurnId?: string }> = [];
+  runtime.registerHook('tool:before', (ctx) => {
+    seenBefore.push({ sessionId: ctx.sessionId, actorPath: ctx.actorPath, actorTurnId: ctx.actorTurnId });
+  });
+  runtime.registerHook('tool:after', (ctx) => {
+    seenAfter.push({ sessionId: ctx.sessionId, actorPath: ctx.actorPath, actorTurnId: ctx.actorTurnId });
+  });
+  runtime.registerHook('path:read', (ctx) => {
+    seenPathRead.push({ sessionId: ctx.sessionId, actorPath: ctx.actorPath, actorTurnId: ctx.actorTurnId });
+  });
+  try {
+    const { buildToolExecutionContext } = await import('../tool-execution-context.js');
+    const ctx = buildToolExecutionContext({
+      options: {
+        provider: 'mock',
+        context: {
+          executionCwd: dir,
+          contextIdentitySessionId: 'root-sess-1',
+          currentAgentId: '/root/script-child',
+          liveTurn: { deliveryKind: 'initial', turnId: 'turn-script-9' },
+        },
+      },
+      sessionId: 'worker-sess-9',
+      runtime,
+      managedProtocolPayloadRef: { current: undefined },
+    });
+    const activeToolNames = ['read'];
+    const pilot = createScriptPilot(
+      {
+        ctx,
+        activeToolNames,
+        events: { beforeToolExecute: async () => true },
+        runtimeSessionState: buildRuntimeSessionState({ activeTools: activeToolNames, modelSelection: {} }),
+      },
+      { totalBudget: 4, spentBudget: 0, currentHarness: 'H0_DIRECT' as const },
+    );
+    const result = await withExtensionRuntimeContext(
+      () => pilot.run(
+        `return (await tools.read({ path: ${JSON.stringify(notePath)} })).content;`,
+        { timeoutMs: 5000, memoryBytes: 32 * 1024 * 1024, maxCalls: 4, maxTransferBytes: 64 * 1024 },
+      ),
+      runtime,
+    );
+    expect(result.status, result.error).toBe('completed');
+    expect(seenBefore).toEqual([{ sessionId: 'root-sess-1', actorPath: '/root/script-child', actorTurnId: 'turn-script-9' }]);
+    expect(seenAfter).toEqual([{ sessionId: 'root-sess-1', actorPath: '/root/script-child', actorTurnId: 'turn-script-9' }]);
+    expect(seenPathRead).toEqual([{ sessionId: 'root-sess-1', actorPath: '/root/script-child', actorTurnId: 'turn-script-9' }]);
+  } finally {
+    await runtime.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

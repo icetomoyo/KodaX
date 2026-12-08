@@ -7,6 +7,7 @@ const toolModes = ['direct', 'script'] as const;
 it.each(['agent', 'coding'] as const)('resolves %s without changing Coder defaults or specialist children', workMode => {
   expect(resolveWorkMode({})).toBe('coding');
   expect(resolveWorkMode({ workMode })).toBe(workMode);
+  expect(resolveWorkMode({ workMode, context: { currentAgentId: '/root/child' } })).toBe(workMode);
   const declarations: KodaXContextOptions[] = [
     { agentProfile: { id: 'partner' } },
     { toolVisibilityPolicy: () => true },
@@ -14,10 +15,11 @@ it.each(['agent', 'coding'] as const)('resolves %s without changing Coder defaul
   ];
   for (const context of declarations) {
     expect(resolveWorkMode({ workMode, context })).toBe('coding');
+    expect(resolveWorkMode({ workMode, context: { ...context, currentAgentId: '/root/expert' } })).toBe('coding');
     expect(resolveWorkMode({ workMode, context: { ...context, workModePolicy: 'intersect' } })).toBe(workMode);
     expect(resolveWorkMode({ workMode, context: {
-      ...context, workModePolicy: 'intersect', currentAgentId: '/root/expert',
-    } })).toBe('coding');
+      ...context, workModePolicy: 'intersect', currentAgentId: '/root/child',
+    } })).toBe(workMode);
   }
 });
 

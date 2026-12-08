@@ -87,17 +87,23 @@ it('keeps Coding wire contracts unchanged and removes only the 18 specialist ent
   ]));
 });
 
-it('preserves SDK profiles, custom declarations and specialist children instead of inheriting the root preset', async () => {
-  const contexts: NonNullable<KodaXOptions['context']>[] = [
+it('preserves SDK profiles, custom declarations and specialist children while letting ordinary children inherit the root preset', async () => {
+  const customContexts: NonNullable<KodaXOptions['context']>[] = [
     { agentProfile: { id: 'partner', instructions: 'Caller-owned contract.' } },
-    { currentAgentId: '/root/explorer', excludeTools: ['write', 'edit'] },
-    { currentAgentId: '/root/expert', workModePolicy: 'intersect', agentProfile: { id: 'expert' }, excludeTools: ['write', 'edit'] },
+    { currentAgentId: '/root/expert', agentProfile: { id: 'expert' }, excludeTools: ['write', 'edit'] },
+    { currentAgentId: '/root/specialist', systemPromptOverride: 'Specialist instructions.', excludeTools: ['write', 'edit'] },
     { systemPromptOverride: 'Caller-owned standalone agent.' },
     { toolVisibilityPolicy: ({ name }) => ['read', 'lsp_definition'].includes(name) },
   ];
-  for (const context of contexts) {
+  for (const context of customContexts) {
     expect(await menu({ workMode: 'agent', context })).toEqual(await menu({ context }));
   }
+  const ordinaryChild = await menu({
+    ...semanticSurface,
+    workMode: 'agent',
+    context: { ...semanticSurface.context, currentAgentId: '/root/explorer', excludeTools: ['write', 'edit'] },
+  });
+  expect(ordinaryChild.filter(tool => specialized.includes(tool.name))).toHaveLength(0);
 });
 
 it('opts a Partner profile into Agent by intersecting its existing tool ceiling', async () => {

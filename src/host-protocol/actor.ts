@@ -90,7 +90,7 @@ const Turn = z.object({
   sequence: z.int(),
   state: z.string(),
   objective: z.string(),
-  /** How much of its parent's conversation the turn started from: `all`, `none` or a number of turns. */
+  /** How many of this child actor's own prior turns were replayed for this turn: `all`, `none`, or a positive turn count (initial spawn starts clean from `objective`). */
   forkTurns: z.union([z.string(), z.int()]),
   createdAt: z.int(),
   startedAt: z.int().optional(),
@@ -292,7 +292,7 @@ export const ACTOR_METHODS = {
       sessionId: SessionRef,
       taskName: z.string().min(1).max(64),
       objective: z.string().min(1).max(32_768),
-      /** How much of the root's conversation the child starts from: `all` (the default), `none` or a number of turns. */
+      /** How many of this child actor's own prior turns are replayed on follow-up turns: `all` (the default), `none`, or a positive turn count. The initial spawn always starts clean from `objective`. */
       forkTurns: z.union([z.enum(['all', 'none']), z.int().min(1)]).optional(),
       capabilities: Capabilities.optional(),
       leases: RunLeases.optional(),

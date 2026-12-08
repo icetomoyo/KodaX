@@ -10,6 +10,7 @@ import {
   type ToolHandlerReturn,
 } from '../../../tools/types.js';
 import { runActiveToolAfterHook } from '../../../extensions/runtime.js';
+import { extensionActorIdentity } from '../../../agent-runtime/permission-gate.js';
 import type {
   RunnableTool,
   RunnerToolContext,
@@ -279,10 +280,12 @@ export function wrapCodingToolAsRunnable(
         ...(structuredEndRun ? { endRun: structuredEndRun } : {}),
       };
       const sessionId = baseCtx.contextIdentitySessionId ?? baseCtx.sessionId;
+      const actorIdentity = extensionActorIdentity(baseCtx);
       const effectiveToolCallId = toolCallId ?? call.id;
       const afterOutcome = await runActiveToolAfterHook(
         {
           ...(sessionId !== undefined ? { sessionId } : {}),
+          ...actorIdentity,
           ...(baseCtx.runtimeRunId !== undefined ? { runId: baseCtx.runtimeRunId } : {}),
           ...(effectiveToolCallId !== undefined ? { toolCallId: effectiveToolCallId } : {}),
           name: definition.name,

@@ -428,6 +428,7 @@ export async function executeChildAgents(
  * semantic of the FEATURE_191 design.
  */
 interface SpecialistOverride {
+  readonly isSpecialist?: boolean;
   systemPromptOverride: string;
   excludeTools: readonly string[];
   /**
@@ -953,6 +954,7 @@ async function createWorkflowChildDigest(
         ...(input.model ? { model: input.model } : {}),
         effort: input.effort ?? input.options.parentOptions.effort,
         reasoningMode: input.options.parentOptions.reasoningMode,
+        ...(input.scopeCtx.workMode !== undefined ? { workMode: input.scopeCtx.workMode } : {}),
         maxIter: 1,
         abortSignal: controller.signal,
         extensionRuntime: input.options.parentOptions.extensionRuntime,
@@ -966,6 +968,7 @@ async function createWorkflowChildDigest(
         guardrails: input.options.guardrails,
         session: { initialMessages: input.result.messages },
         context: {
+          workModePolicy: 'intersect',
           gitRoot: input.scopeCtx.gitRoot,
           executionCwd: input.scopeCtx.executionCwd ?? input.scopeCtx.gitRoot,
           configHome: input.scopeCtx.configHome,
@@ -1117,6 +1120,7 @@ async function resolveChildStructuredOutput(input: {
         ...(input.model ? { model: input.model } : {}),
         effort: input.effort ?? input.options.parentOptions.effort,
         reasoningMode: input.options.parentOptions.reasoningMode,
+        ...(input.scopeCtx.workMode !== undefined ? { workMode: input.scopeCtx.workMode } : {}),
         maxIter: 1,
         abortSignal: controller.signal,
         extensionRuntime: input.options.parentOptions.extensionRuntime,
@@ -1130,6 +1134,7 @@ async function resolveChildStructuredOutput(input: {
         guardrails: input.options.guardrails,
         session: { initialMessages: input.result.messages },
         context: {
+          workModePolicy: 'intersect',
           gitRoot: input.scopeCtx.gitRoot,
           executionCwd: input.scopeCtx.executionCwd ?? input.scopeCtx.gitRoot,
           configHome: input.scopeCtx.configHome,
@@ -1215,13 +1220,13 @@ function resolveSpecialistOverride(
     // Specialist declared no tools — fall back to defaults so the child
     // still has the standard CHILD_EXCLUDE_TOOLS_BASE/READONLY guard
     // rather than an unrestricted toolset.
-    return { systemPromptOverride, excludeTools: defaultExcludeTools, ...modelProviderEffort };
+    return { isSpecialist: true, systemPromptOverride, excludeTools: defaultExcludeTools, ...modelProviderEffort };
   }
   const specialistToolNames = new Set(effectiveToolNames ?? []);
   const alwaysExcluded = new Set(defaultExcludeTools);
   const allToolNames = childToolDefinitions(runtime).map(t => t.name);
   const excludeTools = allToolNames.filter(n => alwaysExcluded.has(n) || !specialistToolNames.has(n));
-  return { systemPromptOverride, excludeTools, ...modelProviderEffort };
+  return { isSpecialist: true, systemPromptOverride, excludeTools, ...modelProviderEffort };
 }
 
 function normalizeChildEffort(
@@ -1389,7 +1394,7 @@ async function runReadChildBody(
   // FEATURE_191 — specialist override switch (no-op when bundle.specialistName
   // is undefined; falls through to v0.7.42 defaults).
   // FEATURE_102 Phase 1 — also surfaces the specialist's explicit model/provider/effort.
-  const { systemPromptOverride, excludeTools: specialistExcludeTools, modelOverride, providerOverride, effortOverride, reasoningProfile } =
+  const { isSpecialist, systemPromptOverride, excludeTools: specialistExcludeTools, modelOverride, providerOverride, effortOverride, reasoningProfile } =
     resolveSpecialistOverride(
       bundle,
       CHILD_AGENT_SYSTEM_PROMPT,
@@ -1492,7 +1497,9 @@ async function runReadChildBody(
         // broker-mediated host is silently bypassed for every dispatched child.
         skillDynamicContext: scope.ctx.skillDynamicContext,
         sandbox: options.parentOptions.sandbox ?? scope.ctx.sandbox,
+        ...(!isSpecialist && scope.ctx.workMode !== undefined ? { workMode: scope.ctx.workMode } : {}),
         context: {
+          ...(!isSpecialist ? { workModePolicy: 'intersect' as const } : {}),
           gitRoot: scope.ctx.gitRoot,
           executionCwd: scope.ctx.executionCwd ?? scope.ctx.gitRoot,
           configHome: scope.ctx.configHome,
@@ -1698,6 +1705,7 @@ async function runWriteChildBody(
   // semantic as the read path: unknown specialist falls back to defaults.
   // FEATURE_102 Phase 1 — also surfaces the specialist's explicit model/provider/effort.
   const {
+    isSpecialist,
     systemPromptOverride: specialistSystemPrompt,
     excludeTools: specialistExcludeTools,
     modelOverride,
@@ -1814,7 +1822,9 @@ async function runWriteChildBody(
         // dynamic-context policy so their skill tool is equally gated.
         skillDynamicContext: childCtx.skillDynamicContext,
         sandbox: options.parentOptions.sandbox ?? childCtx.sandbox,
+        ...(!isSpecialist && childCtx.workMode !== undefined ? { workMode: childCtx.workMode } : {}),
         context: {
+          ...(!isSpecialist ? { workModePolicy: 'intersect' as const } : {}),
           gitRoot: childCtx.gitRoot,
           executionCwd: childCtx.executionCwd ?? childCtx.gitRoot,
           configHome: childCtx.configHome,

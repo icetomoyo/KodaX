@@ -2232,7 +2232,7 @@ Start a named direct child; returns canonical path. Runtime atomically enforces 
       "description": "Default shared: edits are visible in the root workspace; do not reapply them. Worktree needs an explicit merge-back strategy."
     },
     "fork_turns": {
-      "description": "History: all (default), none, or positive recent-turn count."
+      "description": "Child actor's own prior turns replayed on follow-up turns: all (default), none, or positive recent-turn count; initial spawn starts clean from objective."
     },
     "quality_strategy": {
       "type": "object",

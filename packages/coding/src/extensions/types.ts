@@ -192,7 +192,14 @@ export interface ExtensionCommandContext {
   logger: ExtensionLogger;
 }
 
-export interface ExtensionToolBeforeHookContext {
+export interface ExtensionActorIdentity {
+  /** Canonical actor path (e.g. '/root/researcher'); omitted on root Runs. */
+  readonly actorPath?: string;
+  /** Active actor turn id; omitted on root Runs. */
+  readonly actorTurnId?: string;
+}
+
+export interface ExtensionToolBeforeHookContext extends ExtensionActorIdentity {
   name: string;
   input: Record<string, unknown>;
   toolId?: string;
@@ -209,7 +216,7 @@ export interface ExtensionToolBeforeHookContext {
  * Runs after the tool handler returns (both built-in tools and `host_tool` leases)
  * and strictly before canonical history persistence or provider dispatch.
  */
-export interface ExtensionToolAfterHookContext {
+export interface ExtensionToolAfterHookContext extends ExtensionActorIdentity {
   readonly sessionId?: string;
   readonly runId?: string;
   readonly toolCallId?: string;
@@ -233,7 +240,7 @@ export interface ExtensionToolAfterResult {
  * Invoked before directory expansion (`kind: 'directory'`) and candidate
  * admission or file read (`kind: 'file'`).
  */
-export interface ExtensionPathReadHookContext {
+export interface ExtensionPathReadHookContext extends ExtensionActorIdentity {
   /** The Session the user started, also for calls made by its child Agents. */
   readonly sessionId?: string;
   readonly path: string;

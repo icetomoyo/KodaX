@@ -2539,7 +2539,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `sessionId` | string | yes |  |
 | `taskName` | string | yes |  |
 | `objective` | string | yes |  |
-| `forkTurns` | "all" or "none" or integer | no | How much of the root's conversation the child starts from: `all` (the default), `none` or a number of turns. |
+| `forkTurns` | "all" or "none" or integer | no | How many of this child actor's own prior turns are replayed on follow-up turns: `all` (the default), `none`, or a positive turn count. The initial spawn always starts clean from `objective`. |
 | `capabilities` | object | no |  |
 | `capabilities.tools` | string[] | no |  |
 | `capabilities.filesystem` | "none" or "read" or "write" | no |  |

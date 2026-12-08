@@ -6189,7 +6189,7 @@ async function createKodaXRuntimeInternal(
             { kind: 'actor_turn', actorPath: execution.actor.path, turnId: execution.turn.turnId }, fact),
             () => runWithProviderRequestAbortSignal(signal, operation)),
           parentCtx: {
-          ...runOptions.context, gitRoot: runOptions.context?.gitRoot ?? session.gitRoot,
+          ...runOptions.context, workMode: resolveWorkMode(runOptions), gitRoot: runOptions.context?.gitRoot ?? session.gitRoot,
           executionCwd: runOptions.context?.executionCwd ?? session.gitRoot,
           backups: new Map<string, string>(), sessionId, parentEvents: events,
           parentAgentConfig: { provider, model: effective.modelOverride ?? effective.model,

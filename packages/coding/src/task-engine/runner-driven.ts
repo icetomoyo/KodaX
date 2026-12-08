@@ -261,7 +261,7 @@ import {
 // `toolObserver.beforeTool` delegates to this so the extension
 // `tool:before` hook fires on AMA path (pre-FEATURE_100 only the direct
 // engine hit it).
-import { getToolExecutionOverride, resolveUndoTargetPath } from '../agent-runtime/permission-gate.js';
+import { extensionActorIdentity, getToolExecutionOverride, resolveUndoTargetPath } from '../agent-runtime/permission-gate.js';
 import { applyToolVisibilityPolicy, filterExcludedTools } from '../agent-runtime/tool-resolution.js';
 import { listRunScopedTools, lookupRunScopedTool, runScopedToolMap } from '../agent-runtime/run-scoped-tools.js';
 import {
@@ -2552,6 +2552,7 @@ async function runManagedTaskViaRunnerInner(
         baseCtx.toolResultRecovery,
         baseCtx.contextIdentitySessionId ?? baseCtx.sessionId,
         call.name === 'undo' ? resolveUndoTargetPath(baseCtx.backups) : undefined,
+        extensionActorIdentity(baseCtx),
       );
       return override ?? true;
     },

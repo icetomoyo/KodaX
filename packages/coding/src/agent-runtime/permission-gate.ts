@@ -33,8 +33,9 @@
 
 import { approvalMissingToolResult, approvalUnavailableToolResult, CANCELLED_TOOL_RESULT_MESSAGE } from '../constants.js';
 import { isExtensionToolBeforeAsk, isExtensionToolBeforeHandoff, runActiveExtensionHook } from '../extensions/runtime.js';
+import type { ExtensionActorIdentity } from '../extensions/types.js';
 import { isToolMutation } from '../tools/registry.js';
-import type { KodaXEvents } from '../types.js';
+import type { KodaXEvents, KodaXToolExecutionContext } from '../types.js';
 import type { ToolResultRecovery } from '../tool-result-recovery.js';
 
 /**
@@ -87,6 +88,16 @@ export function resolveUndoTargetPath(
   return lastPath;
 }
 
+export function extensionActorIdentity(
+  ctx: Pick<KodaXToolExecutionContext, 'currentAgentId' | 'actorTurnId'> | undefined,
+): ExtensionActorIdentity {
+  if (ctx?.currentAgentId === undefined) return {};
+  return {
+    actorPath: ctx.currentAgentId,
+    ...(ctx.actorTurnId !== undefined ? { actorTurnId: ctx.actorTurnId } : {}),
+  };
+}
+
 export async function getToolExecutionOverride(
   events: KodaXEvents,
   name: string,
@@ -97,6 +108,7 @@ export async function getToolExecutionOverride(
   recovery?: ToolResultRecovery,
   sessionId?: string,
   targetPath?: string,
+  actorIdentity?: ExtensionActorIdentity,
 ): Promise<string | undefined> {
   const approve = events.beforeToolExecute ?? readOnlyWithoutApproval;
   const allowed = await approve(name, input, { toolId });
@@ -118,6 +130,12 @@ export async function getToolExecutionOverride(
     gitRoot,
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(targetPath !== undefined ? { targetPath } : {}),
+    ...(actorIdentity?.actorPath !== undefined
+      ? {
+          actorPath: actorIdentity.actorPath,
+          ...(actorIdentity.actorTurnId !== undefined ? { actorTurnId: actorIdentity.actorTurnId } : {}),
+        }
+      : {}),
   });
   if (extensionOverride === false) {
     recovery?.denyRead(name, input);

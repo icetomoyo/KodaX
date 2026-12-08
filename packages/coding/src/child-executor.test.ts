@@ -699,6 +699,68 @@ describe('executeChildAgents — guardrails propagation (FEATURE_092 phase 2b.7b
     const childGuardrails = (mockRunKodaX.mock.calls[0]![0] as { guardrails?: readonly unknown[] }).guardrails;
     expect(childGuardrails![0]).toBe(fakeGuardrail); // identity, not equality
   });
+
+  it('inherits parent workMode for ordinary read and write children while keeping specialist children on coding and all children on direct toolMode', async () => {
+    const { resolveToolMode, resolveWorkMode } = await import('./work-mode.js');
+    mockRunKodaX.mockResolvedValue(okResult('done'));
+    const agentParentCtx = { ...createCtx(), workMode: 'agent' as const };
+    const codingParentCtx = { ...createCtx(), workMode: 'coding' as const };
+
+    await executeChildAgents(
+      [createBundle({ id: '/root/ordinary-read', readOnly: true, objective: 'inspect' })],
+      agentParentCtx,
+      createOptions(),
+    );
+    const ordinaryReadOpts = mockRunKodaX.mock.calls.at(-1)![0] as KodaXOptions;
+    expect(resolveWorkMode(ordinaryReadOpts)).toBe('agent');
+    expect(resolveToolMode(ordinaryReadOpts)).toBe('direct');
+
+    await executeChildAgents(
+      [createBundle({ id: '/root/ordinary-write', readOnly: false, objective: 'edit' })],
+      agentParentCtx,
+      createOptions(),
+    );
+    const ordinaryWriteOpts = mockRunKodaX.mock.calls.at(-1)![0] as KodaXOptions;
+    expect(resolveWorkMode(ordinaryWriteOpts)).toBe('agent');
+    expect(resolveToolMode(ordinaryWriteOpts)).toBe('direct');
+
+    await executeChildAgents(
+      [createBundle({ id: '/root/coding-child', readOnly: true, objective: 'inspect' })],
+      codingParentCtx,
+      createOptions(),
+    );
+    const codingChildOpts = mockRunKodaX.mock.calls.at(-1)![0] as KodaXOptions;
+    expect(resolveWorkMode(codingChildOpts)).toBe('coding');
+    expect(resolveToolMode(codingChildOpts)).toBe('direct');
+
+    const specialistArtifact: AgentArtifact = {
+      kind: 'agent',
+      name: 'workmode-specialist',
+      version: '1.0.0',
+      content: {
+        instructions: 'Specialist instructions.',
+        tools: [{ ref: 'builtin:read' }, { ref: 'builtin:grep' }],
+        description: 'Specialist probe',
+      },
+      status: 'active',
+      createdAt: Date.now(),
+      testedAt: Date.now(),
+      activatedAt: Date.now(),
+    };
+    registerConstructedAgent(specialistArtifact);
+    try {
+      await executeChildAgents(
+        [createBundle({ id: '/root/specialist-child', readOnly: true, specialistName: 'workmode-specialist', objective: 'review' })],
+        agentParentCtx,
+        createOptions(),
+      );
+      const specialistOpts = mockRunKodaX.mock.calls.at(-1)![0] as KodaXOptions;
+      expect(resolveWorkMode(specialistOpts)).toBe('coding');
+      expect(resolveToolMode(specialistOpts)).toBe('direct');
+    } finally {
+      _resetAgentResolverForTesting();
+    }
+  });
 });
 
 describe('executeChildAgents — workflow accounting and isolation cleanup', () => {

@@ -3099,6 +3099,8 @@ export interface KodaXToolExecutionContext {
    * via `options.context.currentAgentId`.
    */
   currentAgentId?: string;
+  /** Active Actor turn id for child Actor runs; omitted on root Runs. */
+  actorTurnId?: string;
   /**
    * FEATURE_123 v0.7.44 — agentId of the agent that dispatched the one
    * owning this context. `undefined` for the Worker (top of the tree)

@@ -276,7 +276,7 @@ const { actorPath, turnId } = await host.call('actor.spawn', {
 ```
 
 - `taskName` 给出路径 `/root/<taskName>`。名字已被占用时报 `conflict`。
-- `forkTurns` 是子 Agent 从主对话的多少内容开始：`all`（默认）、`none`，或者轮数。
+- `forkTurns` 控制子 Agent 在后续 `followup` 轮次中回放多少轮它自己的历史：`all`（默认）、`none`，或正整数轮数；首次 `spawn` 始终仅从 `objective` 干净启动。
 - `capabilities` 收窄子 Agent 能做的事：`tools`、`filesystem`（`none`、`read` 或 `write`）、`network`、`providers` 和 `canAskUser`。
 - 子 Agent 的一轮在 Session 的工具、时限和租约之内运行，也在 Host 的工具之内。
 - `actor.followup` 给子 Agent 一个新目标。空闲的子 Agent 开始新的一轮（`started_turn`）。忙着的子 Agent 把它并入当前这一轮（`current_turn`）。`ifRevision` 是子 Agent 必须仍然处于的 actor `revision`。

@@ -372,8 +372,9 @@ const { actorPath, turnId } = await host.call('actor.spawn', {
 ```
 
 - `taskName` gives the path `/root/<taskName>`. A name in use fails with `conflict`.
-- `forkTurns` is how much of the main conversation the child starts from: `all` (the
-  default), `none`, or a number of turns.
+- `forkTurns` controls how many of the child actor's own prior turns are replayed on
+  follow-up turns: `all` (the default), `none`, or a positive turn count. The initial
+  spawn always starts clean from `objective`.
 - `capabilities` narrows what the child may do: `tools`, `filesystem` (`none`, `read`
   or `write`), `network`, `providers` and `canAskUser`.
 - A child turn runs within its Session's tools, time limit and leases, and within the

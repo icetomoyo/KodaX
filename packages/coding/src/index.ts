@@ -818,6 +818,7 @@ export type {
   ExtensionContributionSource,
   ExtensionLoadSource,
   ExtensionLogger,
+  ExtensionActorIdentity,
   ExtensionPathReadHookContext,
   ExtensionToolAfterHookContext,
   ExtensionToolAfterResult,

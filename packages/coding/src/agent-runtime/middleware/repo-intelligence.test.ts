@@ -50,7 +50,12 @@ it('CAP-REPO-INTEL-004: repository source failures preserve caller context and r
   expect(result).not.toContain('## Active Module Intelligence');
 });
 
-it.each([{}, { workModePolicy: 'intersect' as const, agentProfile: { id: 'partner' }, toolVisibilityPolicy: () => true }])('skips automatic repository scans in Agent while preserving caller-owned repository material (%j)', async context => {
+it.each([
+  {},
+  { currentAgentId: '/root/explorer' },
+  { currentAgentId: '/root/explorer', systemPromptOverride: 'Child prompt', workModePolicy: 'intersect' as const },
+  { workModePolicy: 'intersect' as const, agentProfile: { id: 'partner' }, toolVisibilityPolicy: () => true },
+])('skips automatic repository scans in Agent while preserving caller-owned repository material (%j)', async context => {
   const caller = 'Caller supplied repository facts and instructions.';
   sources.buildRepoIntelligenceContext.mockResolvedValue('unrequested automatic repository overview');
   const result = await buildAutoRepoIntelligenceContext({ provider: 'offline-fixture', workMode: 'agent', context: {
@@ -66,10 +71,10 @@ it.each([{}, { workModePolicy: 'intersect' as const, agentProfile: { id: 'partne
 
 it.each([
   { agentProfile: { id: 'custom-profile' } },
-  { currentAgentId: '/root/explorer' },
+  { currentAgentId: '/root/specialist', systemPromptOverride: 'Specialist instructions' },
   { systemPromptOverride: 'Custom instructions' },
   { toolVisibilityPolicy: () => true },
-])('keeps the existing automatic repository context for explicit SDK or child declarations (%j)', async context => {
+])('keeps the existing automatic repository context for explicit SDK or specialist declarations (%j)', async context => {
   sources.buildRepoIntelligenceContext.mockResolvedValue('Existing repository evidence');
   sources.getRepoPreturnBundle.mockResolvedValue(null);
   sources.getModuleContext.mockResolvedValue(null);

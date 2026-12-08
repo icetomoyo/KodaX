@@ -68,7 +68,7 @@ import {
 } from './role-prompts.js';
 import { getAmaRoleEffectiveExclude } from './role-exclude.js';
 import { wrapCodingToolAsRunnable } from './tool-wrappers.js';
-import { getToolExecutionOverride, resolveUndoTargetPath } from '../../../agent-runtime/permission-gate.js';
+import { extensionActorIdentity, getToolExecutionOverride, resolveUndoTargetPath } from '../../../agent-runtime/permission-gate.js';
 import { NULL_OBSERVER } from './observer-bridge.js';
 import type { AmaRole, ObserverBridge, RunnerChainPromptContext } from './types.js';
 import type { ExtensionRuntimeContract } from '../../../extensions/runtime-contract.js';
@@ -273,6 +273,7 @@ function buildManagedToolCallBridge(
         ctx.toolResultRecovery,
         ctx.contextIdentitySessionId ?? ctx.sessionId,
         parsed.name === 'undo' ? resolveUndoTargetPath(ctx.backups) : undefined,
+        extensionActorIdentity(ctx),
       );
       throwIfManagedToolAborted(runnerCtx.abortSignal);
       if (permissionOverride !== undefined) {

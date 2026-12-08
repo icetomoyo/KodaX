@@ -499,4 +499,59 @@ describe('F270 actor principal wiring', () => {
       await runtime.dispose();
     }
   });
+
+  it('threads actorPath and actorTurnId into path:read for child contexts and omits them on root contexts', async () => {
+    const seen: Array<{ readonly sessionId?: string; readonly actorPath?: string; readonly actorTurnId?: string; readonly hasActorPath: boolean; readonly hasActorTurnId: boolean }> = [];
+    const runtime = createExtensionRuntime();
+    runtime.registerHook('path:read', (payload) => {
+      seen.push({
+        sessionId: payload.sessionId,
+        actorPath: payload.actorPath,
+        actorTurnId: payload.actorTurnId,
+        hasActorPath: 'actorPath' in payload,
+        hasActorTurnId: 'actorTurnId' in payload,
+      });
+    });
+    try {
+      const rootCtx = buildToolExecutionContext({
+        options: {
+          provider: 'mock',
+          context: {
+            liveTurn: { deliveryKind: 'initial', turnId: 'root-turn-1' },
+          },
+        },
+        sessionId: 'sess-root',
+        runtime,
+        managedProtocolPayloadRef: { current: undefined },
+      });
+      rootCtx.assertReadablePath?.('/workspace/root.txt');
+      await rootCtx.assertReadablePathEntry?.('/workspace/root-dir', 'directory');
+
+      const childCtx = buildToolExecutionContext({
+        options: {
+          provider: 'mock',
+          context: {
+            contextIdentitySessionId: 'sess-root',
+            currentAgentId: '/root/researcher',
+            liveTurn: { deliveryKind: 'initial', turnId: 'actor-turn-42' },
+            assertReadablePath: rootCtx.assertReadablePath,
+          },
+        },
+        sessionId: 'worker-child-session',
+        runtime,
+        managedProtocolPayloadRef: { current: undefined },
+      });
+      childCtx.assertReadablePath?.('/workspace/child.txt');
+      await childCtx.assertReadablePathEntry?.('/workspace/child-dir', 'directory');
+
+      expect(seen).toEqual([
+        { sessionId: 'sess-root', actorPath: undefined, actorTurnId: undefined, hasActorPath: false, hasActorTurnId: false },
+        { sessionId: 'sess-root', actorPath: undefined, actorTurnId: undefined, hasActorPath: false, hasActorTurnId: false },
+        { sessionId: 'sess-root', actorPath: '/root/researcher', actorTurnId: 'actor-turn-42', hasActorPath: true, hasActorTurnId: true },
+        { sessionId: 'sess-root', actorPath: '/root/researcher', actorTurnId: 'actor-turn-42', hasActorPath: true, hasActorTurnId: true },
+      ]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
 });
