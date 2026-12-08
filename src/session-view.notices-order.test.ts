@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import type { KodaXMessage, KodaXSessionData, KodaXSessionEntry } from '@kodax-ai/agent';
-import { persistSessionViewItems, restoreSessionViewItems, SessionViewOwner } from './session-view.js';
+import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
+import { committedSessionOutputIds, mergeSessionViewItems, persistSessionViewItems, restoreSessionViewItems, SessionViewOwner } from './session-view.js';
 
 it.each([false, true])('restores notices before the following input and output (legacy: %s)', async legacy => {
   const messages: KodaXMessage[] = [
@@ -90,4 +91,155 @@ it('positions a notice before retained tools outside the conversation page by ca
   };
   expect(restoreSessionViewItems('session', data, structuredClone(messages.slice(2))).map(item => item.text))
     .toEqual(['Before tools', 'Old evidence', 'Recent evidence']);
+});
+
+it('keeps retry, recovery, and auto-compact notices before thinking/assistant across live commit, checkpoint pruning, and reopen', async () => {
+  const data: KodaXSessionData = {
+    title: 'Recovery order',
+    gitRoot: '',
+    messages: [{ role: 'user', inputId: 'in-1', content: '你好', timestamp: '2026-12-08T07:43:10.000Z' }],
+  };
+  const views: ClientSessionView[] = [];
+  const createOwner = () => new SessionViewOwner(async (_session, _history, _previous, live) => ({
+    session: { id: 'session', title: data.title },
+    settings: {},
+    queue: [],
+    interactions: [],
+    runs: [],
+    items: restoreSessionViewItems('session', data, data.messages, live),
+    committedOutputIds: [...committedSessionOutputIds(data)],
+  }), async (_session, _runs, items) => {
+    const committed = committedSessionOutputIds(data);
+    // Mirror sdk-runtime.ts mutateUiHistory: committed outputId drafts are pruned on disk.
+    data.uiHistory = persistSessionViewItems(items).filter(item =>
+      item.type === 'tool_group' || !item.outputId || !committed.has(item.outputId));
+  });
+
+  const owner = createOwner();
+  const observation = await owner.observe('session', view => views.push(view));
+  try {
+    const events = owner.events('session', 'run1', undefined, () => 'in-1');
+    events.onCompact?.(20_000);
+    events.onOutputSegmentStart?.({ responseId: 'turn-1', outputId: 'out-1', providerRequestId: 'req-1', mode: 'append' });
+    events.onProviderRecovery?.({
+      stage: 'before_first_delta',
+      errorClass: 'request_timeout',
+      attempt: 1,
+      maxAttempts: 4,
+      delayMs: 2_000,
+      recoveryAction: 'fresh_connection_retry',
+      ladderStep: 1,
+      fallbackUsed: false,
+    });
+    events.onProviderRecovery?.({
+      stage: 'mid_stream_text',
+      errorClass: 'incomplete_stream',
+      attempt: 2,
+      maxAttempts: 4,
+      delayMs: 0,
+      recoveryAction: 'non_streaming_fallback',
+      ladderStep: 2,
+      fallbackUsed: true,
+    });
+    events.onOutputSegmentStart?.({ responseId: 'turn-1', outputId: 'out-1', providerRequestId: 'req-2', mode: 'replace' });
+    events.onThinkingDelta?.('思考中...', { providerRequestId: 'req-2' });
+    events.onTextDelta?.('你好！已就位。', { providerRequestId: 'req-2' });
+    events.onOutputNotice?.({ code: 'model_refused' }, { providerRequestId: 'req-2' });
+    events.onStreamEnd?.({ providerRequestId: 'req-2' });
+
+    const expectedOrder = [
+      'user:你好',
+      'info:Context auto-compacted (was ~20k tokens)',
+      'info:Provider request timed out · retrying 1/4 in 2s',
+      'info:Stream unstable, switching to non-streaming mode',
+      'thinking:思考中...',
+      'assistant:你好！已就位。',
+      'info:[Model] The provider declined to answer.',
+    ];
+    const format = (view: ClientSessionView | undefined) => view?.items.map(item => `${item.type}:${item.text}`);
+
+    // 1. Live streaming before commit.
+    await expect.poll(() => format(views.at(-1))).toEqual(expectedOrder);
+
+    // 2. Commit assistant message (same ms or slightly after notices) and refresh live view.
+    data.messages.push({
+      role: 'assistant',
+      outputId: 'out-1',
+      timestamp: new Date(Date.now() + 50).toISOString(),
+      content: [
+        { type: 'thinking', thinking: '思考中...' },
+        { type: 'text', text: '你好！已就位。' },
+      ],
+    });
+    owner.changed('session', true);
+    await expect.poll(() => views.at(-1)?.items.find(item => item.type === 'assistant')?.outputState).toBe('committed');
+    expect(format(views.at(-1))).toEqual(expectedOrder);
+
+    // 3. Final checkpoint prunes committed outputId drafts from data.uiHistory.
+    owner.checkpoint('session');
+    await owner.flush('session');
+    expect(data.uiHistory?.some(item => 'outputId' in item && item.outputId === 'out-1')).toBe(false);
+
+    // 4. Reopen session from persisted data alone.
+    const reopened = createOwner();
+    let reopenedView: ClientSessionView | undefined;
+    const reopenedObs = await reopened.observe('session', view => { reopenedView = view; });
+    try {
+      expect(format(reopenedView)).toEqual(expectedOrder);
+    } finally {
+      reopenedObs.close();
+      await reopened.close();
+    }
+  } finally {
+    observation.close();
+    await owner.close();
+  }
+});
+
+it('positions live notices ahead of committed output in mergeSessionViewItems by causal anchor and timestamp fallback', () => {
+  // Without beforeOutputId (e.g. legacy/direct caller): falls back to timestamp within the turn window.
+  const byTimestamp = mergeSessionViewItems(
+    [
+      { id: 'u1', type: 'user', inputId: 'in-1', text: '你好', timestamp: 10_000 },
+      { id: 't1', type: 'thinking', outputId: 'out-1', outputState: 'committed', text: '思考中...', timestamp: 20_000 },
+      { id: 'a1', type: 'assistant', outputId: 'out-1', outputState: 'committed', text: '回答', timestamp: 20_000 },
+    ],
+    [
+      { id: 'rec1', type: 'info', text: 'retrying 1/4', afterInputId: 'in-1', timestamp: 12_000 },
+      { id: 'rec2', type: 'info', text: 'non-streaming', afterInputId: 'in-1', timestamp: 14_000 },
+    ],
+  );
+  expect(byTimestamp.map(item => `${item.type}:${item.text}`)).toEqual([
+    'user:你好',
+    'info:retrying 1/4',
+    'info:non-streaming',
+    'thinking:思考中...',
+    'assistant:回答',
+  ]);
+
+  // With beforeOutputId / afterOutputId: deterministic even without timestamps.
+  const byAnchor = mergeSessionViewItems(
+    [
+      { id: 'u1', type: 'user', inputId: 'in-1', text: '你好' },
+      { id: 't1', type: 'thinking', outputId: 'out-1', outputState: 'committed', text: '思考中...' },
+      { id: 'a1', type: 'assistant', outputId: 'out-1', outputState: 'committed', text: '回答' },
+      { id: 'u2', type: 'user', inputId: 'in-2', text: '下一轮' },
+      { id: 'a2', type: 'assistant', outputId: 'out-2', outputState: 'committed', text: '回答2' },
+    ],
+    [
+      { id: 'rec1', type: 'info', text: 'retry-turn-1', afterInputId: 'in-1', beforeOutputId: 'out-1' },
+      { id: 'post1', type: 'info', text: 'refused-turn-1', afterInputId: 'in-1', afterOutputId: 'out-1' },
+      { id: 'rec2', type: 'info', text: 'retry-turn-2', afterInputId: 'in-2', beforeOutputId: 'out-2' },
+    ],
+  );
+  expect(byAnchor.map(item => `${item.type}:${item.text}`)).toEqual([
+    'user:你好',
+    'info:retry-turn-1',
+    'thinking:思考中...',
+    'assistant:回答',
+    'info:refused-turn-1',
+    'user:下一轮',
+    'info:retry-turn-2',
+    'assistant:回答2',
+  ]);
 });

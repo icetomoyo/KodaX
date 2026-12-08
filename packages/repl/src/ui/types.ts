@@ -442,6 +442,10 @@ export interface HistoryItemBase {
   textRevision?: number;
   /** Source input boundary for retained Host output. */
   afterInputId?: string;
+  /** Canonical output that started after this display item, if any. */
+  beforeOutputId?: string;
+  /** Canonical output that had already emitted or committed before this display item, if any. */
+  afterOutputId?: string;
   id: string;
   /** Accepted input identity used to join saved history to a frozen browse snapshot. */
   inputId?: string;

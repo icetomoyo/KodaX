@@ -19,6 +19,8 @@ export interface RestoreHistoryItemsFromSessionInput {
   historyBoundaries?: ReadonlyMap<KodaXMessage, NonNullable<CreatableHistoryItem['historyBoundary']>>;
   /** Product owns canonical task reports; CLI keeps its existing presentation ownership. */
   structuredTaskResults?: boolean;
+  /** Output IDs already committed in the session, including messages outside this page. */
+  committedOutputIds?: ReadonlySet<string>;
   messages: readonly KodaXMessage[];
   uiHistory?: readonly KodaXSessionUiHistoryItem[];
   /** Canonical history pages must retain all blocks; live restoration stays bounded. */
@@ -72,6 +74,8 @@ function toCreatableTextHistoryItem(
     ...(item.timestamp === undefined ? {} : { timestamp: item.timestamp }),
     ...(item.inputId ? { inputId: item.inputId } : {}),
     ...(item.afterInputId ? { afterInputId: item.afterInputId } : {}),
+    ...(item.beforeOutputId ? { beforeOutputId: item.beforeOutputId } : {}),
+    ...(item.afterOutputId ? { afterOutputId: item.afterOutputId } : {}),
   };
   const presentationOnly = item.presentationOnly === true
     ? { isSessionUiOnly: true as const }
@@ -177,8 +181,11 @@ function matchesTimestampSource(
   // notice has independent ownership and must not supply the report's anchor.
   if (item.taskResult !== undefined || candidate.taskResult !== undefined) return false;
   // Identified generated output is owned by its canonical message, never by
-  // an unrelated same-text display item (including a legacy item).
-  if (item.outputId !== undefined || candidate.outputId !== undefined) return false;
+  // an unrelated same-text display item (including a legacy item). Matching
+  // same-outputId drafts preserves positional anchors for surrounding notices.
+  if (item.outputId !== undefined || candidate.outputId !== undefined) {
+    return item.outputId !== undefined && item.outputId === candidate.outputId;
+  }
   if (item.inputId !== undefined || candidate.inputId !== undefined) return item.inputId === candidate.inputId;
   if (item.type === "tool_group" && candidate.type === "tool_group") {
     return item.tools.map(toolIdentity).join("\n")
@@ -349,6 +356,7 @@ function buildCanonicalItems(
 ): CreatableHistoryItem[] {
   return derivedItems.map((item, index): CreatableHistoryItem => {
     if (item.type !== "tool_group") {
+      if (item.outputId !== undefined) return item;
       const persistedIndex = anchors.get(index);
       const persisted = persistedIndex === undefined ? undefined : persistedItems[persistedIndex];
       return persisted ? overlayCanonicalTextItem(item, persisted) : item;
@@ -402,12 +410,23 @@ function markUiOnlyItem(
     : { ...item, isSessionUiOnly: true };
 }
 
+function itemBelongsToOutput(
+  item: CreatableHistoryItem,
+  outputId: string,
+): boolean {
+  if (item.type === "tool_group") {
+    return item.tools.some((tool) => tool.assistantOutputId === outputId);
+  }
+  return item.outputId === outputId;
+}
+
 function collectUiOnlyInsertions(
   persistedItems: readonly CreatableHistoryItem[],
   anchors: ReadonlyMap<number, number>,
   excludedIndices: ReadonlySet<number>,
   canonicalItems: readonly CreatableHistoryItem[],
   canonicalToolIds: ReadonlySet<string>,
+  committedOutputs: ReadonlySet<string>,
   allowOrdinaryText: boolean,
 ): ReadonlyMap<number, readonly CreatableHistoryItem[]> {
   const persistedToDerived = invertAnchors(anchors);
@@ -424,6 +443,7 @@ function collectUiOnlyInsertions(
     }
     const item = persistedItems[index];
     if (!item || excludedIndices.has(index)) continue;
+    if (item.type !== "tool_group" && item.outputId !== undefined && committedOutputs.has(item.outputId)) continue;
     const nextDerivedIndex = nextAnchors[index];
     if (isLegacyToolSummary(item, canonicalItems, previousDerivedIndex, nextDerivedIndex)) continue;
     const uiOnly = markUiOnlyItem(item, canonicalToolIds, allowOrdinaryText);
@@ -438,9 +458,54 @@ function collectUiOnlyInsertions(
     // ahead of its own query. Legacy items retain their existing placement.
     const sourceIndex = item.afterInputId === undefined ? -1
       : canonicalItems.findIndex(candidate => candidate.type === 'user' && candidate.inputId === item.afterInputId);
+    let lowerBound = previousDerivedIndex === undefined ? 0 : previousDerivedIndex + 1;
+    let upperBound = nextDerivedIndex ?? canonicalItems.length;
     if (sourceIndex >= 0) {
       const nextInput = canonicalItems.findIndex((candidate, position) => position > sourceIndex && candidate.type === 'user');
-      boundary = Math.min(Math.max(boundary, sourceIndex + 1), nextInput < 0 ? canonicalItems.length : nextInput);
+      const turnStart = sourceIndex + 1;
+      const turnEnd = nextInput < 0 ? canonicalItems.length : nextInput;
+      boundary = Math.min(Math.max(boundary, turnStart), turnEnd);
+      lowerBound = previousDerivedIndex !== undefined && previousDerivedIndex >= turnStart && previousDerivedIndex < turnEnd
+        ? previousDerivedIndex + 1
+        : turnStart;
+      upperBound = nextDerivedIndex !== undefined && nextDerivedIndex >= turnStart && nextDerivedIndex <= turnEnd
+        ? nextDerivedIndex
+        : turnEnd;
+    }
+    if (item.type !== "tool_group" && item.afterOutputId !== undefined) {
+      let lastOutputIndex = -1;
+      for (let pos = lowerBound; pos < upperBound; pos += 1) {
+        if (itemBelongsToOutput(canonicalItems[pos]!, item.afterOutputId)) lastOutputIndex = pos;
+      }
+      if (lastOutputIndex >= 0) {
+        lowerBound = Math.max(lowerBound, lastOutputIndex + 1);
+        boundary = Math.max(boundary, lowerBound);
+      }
+    }
+    let anchoredBeforeOutput = false;
+    if (item.type !== "tool_group" && item.beforeOutputId !== undefined) {
+      let firstOutputIndex = -1;
+      for (let pos = lowerBound; pos < upperBound; pos += 1) {
+        if (itemBelongsToOutput(canonicalItems[pos]!, item.beforeOutputId)) {
+          firstOutputIndex = pos;
+          break;
+        }
+      }
+      if (firstOutputIndex >= 0) {
+        upperBound = Math.min(upperBound, firstOutputIndex);
+        boundary = Math.min(boundary, firstOutputIndex);
+        anchoredBeforeOutput = true;
+      }
+    }
+    if (!anchoredBeforeOutput && sourceIndex >= 0 && item.timestamp !== undefined) {
+      const scanEnd = Math.min(boundary, upperBound);
+      for (let pos = lowerBound; pos < scanEnd; pos += 1) {
+        const candidateTime = canonicalItems[pos]?.timestamp;
+        if (candidateTime !== undefined && item.timestamp < candidateTime) {
+          boundary = pos;
+          break;
+        }
+      }
     }
     const boundaryItems = insertions.get(boundary) ?? [];
     boundaryItems.push(uiOnly);
@@ -467,6 +532,7 @@ function enrichCanonicalUiHistory(
   derivedItems: readonly CreatableHistoryItem[],
   fullDerivedItems: readonly CreatableHistoryItem[],
   windowStartIndex: number,
+  committedOutputs: ReadonlySet<string>,
   allowOrdinaryText: boolean,
 ): CreatableHistoryItem[] {
   const alignment = alignCanonicalWindow(persistedItems, fullDerivedItems, windowStartIndex);
@@ -482,6 +548,7 @@ function enrichCanonicalUiHistory(
     alignment.outOfWindowPersistedIndices,
     canonicalItems,
     collectCanonicalToolIds(fullDerivedItems),
+    committedOutputs,
     allowOrdinaryText,
   );
   return mergeAtCanonicalBoundaries(canonicalItems, insertions);
@@ -490,20 +557,26 @@ function enrichCanonicalUiHistory(
 export function restoreHistoryItemsFromSession(
   input: RestoreHistoryItemsFromSessionInput,
 ): CreatableHistoryItem[] {
-  const committedOutputs = new Set(input.messages.flatMap(message => message.outputId ? [message.outputId] : []));
+  const inMessagesOutputs = new Set(input.messages.flatMap(message => message.outputId ? [message.outputId] : []));
+  const committedOutputs = new Set<string>(input.committedOutputIds ?? []);
+  for (const outputId of inMessagesOutputs) committedOutputs.add(outputId);
   const taskMessages = input.structuredTaskResults ? input.messages
     .filter(message => message.inputId !== undefined)
     .map(message => ({ message, reports: readTaskResultReports(message) }))
     .filter(({ reports }) => reports.length > 0) : [];
   const persistedHistory = normalizePersistedUiHistory(input.uiHistory?.filter(item =>
-    (item.type === 'tool_group' || !item.outputId || !committedOutputs.has(item.outputId))
+    // Drop committed drafts whose canonical message is outside this page;
+    // retain in-page committed drafts through alignment so surrounding notices
+    // keep their positional anchors, then retire them in collectUiOnlyInsertions.
+    (item.type === 'tool_group' || !item.outputId || !committedOutputs.has(item.outputId) || inMessagesOutputs.has(item.outputId))
     // Body equality is not provenance. Only an identified mirror of this exact
     // task message can retire its old presentation; ambiguous notices survive.
     && (item.type !== 'event' && item.type !== 'info' || !taskMessages.some(({ message, reports }) =>
       item.inputId !== undefined && (message.inputId === item.inputId || message.inputIds?.includes(item.inputId))
       && (item.sourceTurnId === undefined || message.turnId === item.sourceTurnId)
       && (item.text === extractTextContent(message.content) || reports.some(report => item.text === report.summary))))));
-  const hasPersistedUiHistory = Boolean(persistedHistory?.length);
+  const hasPersistedUiHistory = Boolean(persistedHistory?.some(item =>
+    item.type === 'tool_group' || !item.outputId || !committedOutputs.has(item.outputId)));
   const fullDerivedItems = extractHistorySeedsFromMessages(input.messages, input.structuredTaskResults, input.historyBoundaries)
     .filter((seed) => !hasPersistedUiHistory || seed.type !== "task_completed")
     .map(seedToHistoryItem);
@@ -536,6 +609,7 @@ export function restoreHistoryItemsFromSession(
     derivedItems,
     fullDerivedItems,
     windowStartIndex,
+    committedOutputs,
     input.messages.length === 0,
   ));
 }

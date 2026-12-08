@@ -40,4 +40,24 @@ describe('session JSON guards', () => {
       presentationOnly: false,
     })).toBe(false);
   });
+
+  it('validates optional output-boundary anchors on UI text history items', () => {
+    expect(isKodaXSessionUiHistoryItem({
+      type: 'info',
+      text: 'Retrying 1/4',
+      afterInputId: 'in-1',
+      beforeOutputId: 'out-1',
+      afterOutputId: 'out-0',
+    })).toBe(true);
+    expect(isKodaXSessionUiHistoryItem({
+      type: 'info',
+      text: 'Bad beforeOutputId',
+      beforeOutputId: 123,
+    })).toBe(false);
+    expect(isKodaXSessionUiHistoryItem({
+      type: 'info',
+      text: 'Bad afterOutputId',
+      afterOutputId: null,
+    })).toBe(false);
+  });
 });

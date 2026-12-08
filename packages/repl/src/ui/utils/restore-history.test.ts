@@ -829,3 +829,263 @@ describe("trimPersistedUiHistorySnapshot / sidecar items are retained in trim wi
     expect(trimmed.some((item) => item.type === "sidecar")).toBe(true);
   });
 });
+
+describe("restore-history / intra-turn notice ordering", () => {
+  it.each([true, false])(
+    "keeps retry and recovery notices before thinking and assistant after commit (withDrafts: %s)",
+    (withDrafts) => {
+      const messages: KodaXMessage[] = [
+        { role: "user", content: "你好", inputId: "in-1", timestamp: "2026-12-08T07:43:10.000Z" },
+        {
+          role: "assistant",
+          outputId: "out-1",
+          timestamp: "2026-12-08T07:43:20.000Z",
+          content: [
+            { type: "thinking", thinking: "思考中..." },
+            { type: "text", text: "你好！我是 KodaX 的 Worker，已就位。" },
+          ],
+        },
+      ];
+      const uiHistory: KodaXSessionUiHistoryItem[] = [
+        {
+          id: "run1:rec1",
+          type: "info",
+          icon: "⏳",
+          text: "Provider request timed out · retrying 1/4 in 2s",
+          afterInputId: "in-1",
+          timestamp: Date.parse("2026-12-08T07:43:12.000Z"),
+          presentationOnly: true,
+        },
+        {
+          id: "run1:rec2",
+          type: "info",
+          icon: "⏳",
+          text: "Stream unstable, switching to non-streaming mode",
+          afterInputId: "in-1",
+          timestamp: Date.parse("2026-12-08T07:43:14.000Z"),
+          presentationOnly: true,
+        },
+        ...(withDrafts
+          ? ([
+              {
+                id: "s1:output:out-1:thinking:0",
+                type: "thinking",
+                outputId: "out-1",
+                text: "思考中...",
+                afterInputId: "in-1",
+                timestamp: Date.parse("2026-12-08T07:43:18.000Z"),
+              },
+              {
+                id: "s1:output:out-1:assistant:0",
+                type: "assistant",
+                outputId: "out-1",
+                text: "你好！我是 KodaX 的 Worker，已就位。",
+                afterInputId: "in-1",
+                timestamp: Date.parse("2026-12-08T07:43:20.000Z"),
+              },
+            ] satisfies KodaXSessionUiHistoryItem[])
+          : []),
+      ];
+
+      const restored = restoreHistoryItemsFromSession({
+        messages,
+        uiHistory,
+        historyScope: "all",
+        structuredTaskResults: true,
+      });
+
+      expect(restored.map((item) => (item.type === "tool_group" ? "tool_group" : `${item.type}:${item.text}`))).toEqual([
+        "user:你好",
+        "info:Provider request timed out · retrying 1/4 in 2s",
+        "info:Stream unstable, switching to non-streaming mode",
+        "thinking:思考中...",
+        "assistant:你好！我是 KodaX 的 Worker，已就位。",
+      ]);
+      // Canonical committed output keeps its immutable canonical timestamp rather than draft timestamps.
+      expect(restored[3]?.timestamp).toBe(Date.parse("2026-12-08T07:43:20.000Z"));
+      expect(restored[4]?.timestamp).toBe(Date.parse("2026-12-08T07:43:20.000Z"));
+    },
+  );
+
+  it("anchors notices before committed output via draft outputId even when timestamps are absent", () => {
+    const restored = restoreHistoryItemsFromSession({
+      messages: [
+        { role: "user", content: "hi", inputId: "in-1" },
+        {
+          role: "assistant",
+          outputId: "out-1",
+          content: [
+            { type: "thinking", thinking: "plan" },
+            { type: "text", text: "done" },
+          ],
+        },
+      ],
+      uiHistory: [
+        { id: "r1", type: "info", text: "Retrying 1/4", afterInputId: "in-1", presentationOnly: true },
+        { id: "d1", type: "thinking", outputId: "out-1", text: "plan", afterInputId: "in-1" },
+        { id: "d2", type: "assistant", outputId: "out-1", text: "done", afterInputId: "in-1" },
+      ],
+      historyScope: "all",
+    });
+
+    expect(restored.map((item) => (item.type === "tool_group" ? "tool_group" : `${item.type}:${item.text}`))).toEqual([
+      "user:hi",
+      "info:Retrying 1/4",
+      "thinking:plan",
+      "assistant:done",
+    ]);
+  });
+
+  it("orders multi-turn and multi-iteration notices around tools, thinking, assistant, and verifier", () => {
+    const messages: KodaXMessage[] = [
+      { role: "user", content: "turn 1", inputId: "in-1", timestamp: "2026-12-08T07:00:00.000Z" },
+      {
+        role: "assistant",
+        outputId: "out-1a",
+        timestamp: "2026-12-08T07:00:05.000Z",
+        content: [
+          { type: "thinking", thinking: "t1" },
+          { type: "tool_use", id: "call-1", name: "read", input: {} },
+        ],
+      },
+      {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "call-1", content: "file body" }],
+      },
+      {
+        role: "assistant",
+        outputId: "out-1b",
+        timestamp: "2026-12-08T07:00:12.000Z",
+        content: [
+          { type: "thinking", thinking: "t2" },
+          { type: "text", text: "answer 1" },
+        ],
+      },
+      { role: "user", content: "turn 2", inputId: "in-2", timestamp: "2026-12-08T07:01:00.000Z" },
+      {
+        role: "assistant",
+        outputId: "out-2",
+        timestamp: "2026-12-08T07:01:10.000Z",
+        content: [{ type: "text", text: "answer 2" }],
+      },
+    ];
+    const uiHistory: KodaXSessionUiHistoryItem[] = [
+      {
+        id: "retry-1",
+        type: "info",
+        text: "[Rate Limit] Retrying in 2s (1/4)...",
+        afterInputId: "in-1",
+        timestamp: Date.parse("2026-12-08T07:00:02.000Z"),
+        presentationOnly: true,
+      },
+      {
+        id: "tool-1",
+        type: "tool_group",
+        afterInputId: "in-1",
+        timestamp: Date.parse("2026-12-08T07:00:06.000Z"),
+        tools: [{ id: "call-1", assistantOutputId: "out-1a", name: "read", status: "success", output: "file body" }],
+      },
+      {
+        id: "compact-1",
+        type: "info",
+        text: "Context auto-compacted (was ~80k tokens, now ~20k)",
+        afterInputId: "in-1",
+        timestamp: Date.parse("2026-12-08T07:00:08.000Z"),
+        presentationOnly: true,
+      },
+      {
+        id: "verifier-1",
+        type: "event",
+        text: "Verifier accepted",
+        afterInputId: "in-1",
+        presentationOnly: true,
+      },
+      {
+        id: "retry-2",
+        type: "info",
+        text: "Provider request timed out · retrying 1/4 in 2s",
+        afterInputId: "in-2",
+        timestamp: Date.parse("2026-12-08T07:01:04.000Z"),
+        presentationOnly: true,
+      },
+    ];
+
+    const restored = restoreHistoryItemsFromSession({ messages, uiHistory, historyScope: "all" });
+
+    expect(restored.map((item) => (item.type === "tool_group" ? "tool:call-1" : `${item.type}:${item.text}`))).toEqual([
+      "user:turn 1",
+      "info:[Rate Limit] Retrying in 2s (1/4)...",
+      "thinking:t1",
+      "tool:call-1",
+      "info:Context auto-compacted (was ~80k tokens, now ~20k)",
+      "thinking:t2",
+      "assistant:answer 1",
+      "event:Verifier accepted",
+      "user:turn 2",
+      "info:Provider request timed out · retrying 1/4 in 2s",
+      "assistant:answer 2",
+    ]);
+  });
+
+  it("honors explicit beforeOutputId and afterOutputId even under same-ms timestamps or commit-time skew", () => {
+    const sameTs = Date.parse("2026-12-08T07:43:20.000Z");
+    const restored = restoreHistoryItemsFromSession({
+      messages: [
+        { role: "user", content: "hi", inputId: "in-1", timestamp: "2026-12-08T07:43:20.000Z" },
+        {
+          role: "assistant",
+          outputId: "out-1",
+          timestamp: "2026-12-08T07:43:20.000Z",
+          content: [
+            { type: "thinking", thinking: "thought" },
+            { type: "text", text: "partial reply" },
+          ],
+        },
+      ],
+      uiHistory: [
+        {
+          id: "pre",
+          type: "info",
+          text: "Retrying 1/4",
+          afterInputId: "in-1",
+          beforeOutputId: "out-1",
+          timestamp: sameTs,
+          presentationOnly: true,
+        },
+        {
+          id: "post",
+          type: "info",
+          text: "[Model] The provider declined to answer.",
+          afterInputId: "in-1",
+          afterOutputId: "out-1",
+          timestamp: sameTs - 10,
+          presentationOnly: true,
+        },
+      ],
+      historyScope: "all",
+    });
+
+    expect(restored.map((item) => (item.type === "tool_group" ? "tool_group" : `${item.type}:${item.text}`))).toEqual([
+      "user:hi",
+      "info:Retrying 1/4",
+      "thinking:thought",
+      "assistant:partial reply",
+      "info:[Model] The provider declined to answer.",
+    ]);
+  });
+
+  it("never resurrects an out-of-page committed output draft supplied via committedOutputIds", () => {
+    const restored = restoreHistoryItemsFromSession({
+      messages: [{ role: "user", content: "latest", inputId: "in-2" }],
+      committedOutputIds: new Set(["old-out"]),
+      uiHistory: [
+        { id: "stale", type: "assistant", outputId: "old-out", text: "old draft" },
+      ],
+      historyScope: "all",
+    });
+
+    expect(restored.map((item) => (item.type === "tool_group" ? "tool_group" : `${item.type}:${item.text}`))).toEqual([
+      "user:latest",
+    ]);
+  });
+});

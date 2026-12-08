@@ -78,7 +78,7 @@ interface SessionViewReadResult extends ClientSessionView {
 
 /** Generated identities that view consumers join on; display content around them is still redacted. */
 const VIEW_IDENTITY_KEYS: ReadonlySet<string> = new Set(['id', 'outputId', 'assistantOutputId', 'sourceRunId', 'sourceTurnId',
-  'inputId', 'inputIds', 'afterInputId', 'callId', 'itemId', 'runId', 'providerRequestId', 'contextId', 'workerId',
+  'inputId', 'inputIds', 'afterInputId', 'beforeOutputId', 'afterOutputId', 'callId', 'itemId', 'runId', 'providerRequestId', 'contextId', 'workerId',
   'observationId', 'entryId', 'sourceRevision']);
 const redactViewContent = <T>(value: T): T => redactScopedProviderCredentialContent(value, VIEW_IDENTITY_KEYS);
 
@@ -137,6 +137,7 @@ export class SessionViewOwner {
     state.activityRunId = runId;
     let segmentInputId: string | undefined;
     let outputId: string | undefined;
+    const emittedOutputIds = new Set<string>();
     const toolItemId = (callId: string): string => outputId
       ? outputItemId(sessionId, outputId, `tool:${callId}`) : `${runId}:tool:${callId}`;
     const toolInputTexts = new Map<string, string>();
@@ -151,13 +152,27 @@ export class SessionViewOwner {
       // Capture safe display facts while the exact credential scope is active;
       // the later coalesced view/checkpoint runs after that scope may expire.
       const index = state.items.findIndex((current) => current.id === item.id);
-      const afterInputId = index >= 0 ? state.items[index]!.afterInputId : source ? source.inputId : inputSource?.();
-      item = redactViewContent({ sourceRunId: runId, ...item, afterInputId });
+      const existing = index >= 0 ? state.items[index]! : undefined;
+      const afterInputId = existing ? existing.afterInputId : source ? source.inputId : inputSource?.();
+      let outputAnchors: { beforeOutputId?: string; afterOutputId?: string } = {};
+      if (existing) {
+        outputAnchors = {
+          ...(existing.beforeOutputId ? { beforeOutputId: existing.beforeOutputId } : {}),
+          ...(existing.afterOutputId ? { afterOutputId: existing.afterOutputId } : {}),
+        };
+      } else if (item.outputId === undefined && item.type !== 'tool' && outputId !== undefined && segmentInputId === afterInputId) {
+        if (emittedOutputIds.has(outputId) || state.committedOutputIds.has(outputId)) {
+          outputAnchors = { afterOutputId: item.afterOutputId ?? outputId };
+        } else {
+          outputAnchors = { beforeOutputId: item.beforeOutputId ?? outputId };
+        }
+      }
+      item = redactViewContent({ sourceRunId: runId, ...item, afterInputId, ...outputAnchors });
       if (index < 0) state.items.push(item);
       else state.items[index] = { ...item,
-        ...(item.outputId ? { textRevision: revisesText ? revisedTextVersion(state.items[index], item.text)
-          : state.items[index]!.textRevision ?? 0 } : {}),
-        timestamp: state.items[index]!.timestamp };
+        ...(item.outputId ? { textRevision: revisesText ? revisedTextVersion(existing, item.text)
+          : existing!.textRevision ?? 0 } : {}),
+        timestamp: existing!.timestamp };
       this.changed(sessionId);
     };
     const delta = (kind: 'assistant' | 'thinking', text: string, meta?: KodaXActivityEventMeta): void => {
@@ -168,6 +183,7 @@ export class SessionViewOwner {
       const reduced = reduceOutputSegmentProjection(current, { type: `${kind}.delta`, providerRequestId: meta.providerRequestId, text });
       if (!reduced.accepted || !reduced.state.active) return;
       state.segments.set(runId, reduced.state);
+      if (outputId) emittedOutputIds.add(outputId);
       const id = outputId ? outputItemId(sessionId, outputId, kind) : `${runId}:${meta.providerRequestId}:${kind}`;
       const previous = outputId ? state.items.find(item => item.id === id) : undefined;
       upsert({ id, type: kind, ...(outputId ? { outputId, outputState: 'draft' as const } : {}),
@@ -234,6 +250,16 @@ export class SessionViewOwner {
           if (startsOutput || !outputId) segmentInputId = inputSource?.();
           activity({ streaming: undefined, reasoning: undefined });
         }
+        if (startsOutput && outputId) {
+          // Any same-turn UI-only notices already buffered before this output
+          // started (e.g. auto-compact, repo-intel trace) precede this output.
+          for (let index = 0; index < state.items.length; index += 1) {
+            const existing = state.items[index]!;
+            if (existing.outputId !== undefined || existing.type === 'tool' || existing.beforeOutputId !== undefined) continue;
+            if (existing.afterInputId !== segmentInputId) continue;
+            state.items[index] = { ...existing, beforeOutputId: outputId };
+          }
+        }
         if (!outputId && segment.mode === 'replace' && current.active?.responseId === segment.responseId
           && current.active.providerRequestId !== segment.providerRequestId) {
           const replaced = `${runId}:${current.active.providerRequestId}:`;
@@ -294,6 +320,7 @@ export class SessionViewOwner {
           activity({ streaming: undefined });
         }
         const timestamp = Date.now();
+        if (outputId) emittedOutputIds.add(outputId);
         upsert({ id: toolItemId(tool.id), type: 'tool', text: '', timestamp, sourceTurnId: meta?.turnId,
           tool: { assistantOutputId: outputId, callId: tool.id, name: tool.name, status: 'running', startedAt: timestamp,
             ...(tool.input ? { inputText: JSON.stringify(tool.input) } : {}) } });
@@ -665,6 +692,10 @@ export class SessionViewOwner {
   }
 }
 
+function viewItemBelongsToOutput(item: ClientViewItem, outputId: string): boolean {
+  return item.outputId === outputId || item.tool?.assistantOutputId === outputId;
+}
+
 export function mergeSessionViewItems(history: readonly ClientViewItem[], live: readonly ClientViewItem[]): ClientViewItem[] {
   const items = [...history];
   let nextPosition = items.length;
@@ -683,9 +714,48 @@ export function mergeSessionViewItems(history: readonly ClientViewItem[], live: 
     } else {
       const sourceIndex = item.afterInputId === undefined ? -1
         : items.findIndex(candidate => candidate.type === 'user' && candidate.inputId === item.afterInputId);
+      let lowerBound = 0;
+      let upperBound = items.length;
       if (sourceIndex >= 0) {
         const nextInput = items.findIndex((candidate, index) => index > sourceIndex && candidate.type === 'user');
-        nextPosition = Math.min(Math.max(nextPosition, sourceIndex + 1), nextInput < 0 ? items.length : nextInput);
+        lowerBound = sourceIndex + 1;
+        upperBound = nextInput < 0 ? items.length : nextInput;
+        nextPosition = Math.min(Math.max(nextPosition, lowerBound), upperBound);
+      }
+      if (item.afterOutputId !== undefined) {
+        let lastOutputIndex = -1;
+        for (let index = lowerBound; index < upperBound; index += 1) {
+          if (viewItemBelongsToOutput(items[index]!, item.afterOutputId)) lastOutputIndex = index;
+        }
+        if (lastOutputIndex >= 0) {
+          lowerBound = Math.max(lowerBound, lastOutputIndex + 1);
+          nextPosition = Math.max(nextPosition, lowerBound);
+        }
+      }
+      let anchoredBeforeOutput = false;
+      if (item.beforeOutputId !== undefined) {
+        let firstOutputIndex = -1;
+        for (let index = lowerBound; index < upperBound; index += 1) {
+          if (viewItemBelongsToOutput(items[index]!, item.beforeOutputId)) {
+            firstOutputIndex = index;
+            break;
+          }
+        }
+        if (firstOutputIndex >= 0) {
+          upperBound = Math.min(upperBound, firstOutputIndex);
+          nextPosition = Math.min(nextPosition, firstOutputIndex);
+          anchoredBeforeOutput = true;
+        }
+      }
+      if (!anchoredBeforeOutput && sourceIndex >= 0 && item.timestamp !== undefined) {
+        const scanEnd = Math.min(nextPosition, upperBound);
+        for (let index = lowerBound; index < scanEnd; index += 1) {
+          const candidateTime = items[index]!.timestamp;
+          if (candidateTime !== undefined && item.timestamp < candidateTime) {
+            nextPosition = index;
+            break;
+          }
+        }
       }
       items.splice(nextPosition, 0, item);
     }
@@ -829,6 +899,8 @@ function restorePersistedViewItems(history: readonly KodaXSessionUiHistoryItem[]
       ...(item.textRevision !== undefined ? { textRevision: item.textRevision } : {}),
       text: item.text, ...(item.inputId !== undefined ? { inputId: item.inputId } : {}),
       ...(item.afterInputId ? { afterInputId: item.afterInputId } : {}),
+      ...(item.beforeOutputId ? { beforeOutputId: item.beforeOutputId } : {}),
+      ...(item.afterOutputId ? { afterOutputId: item.afterOutputId } : {}),
       ...(item.timestamp !== undefined ? { timestamp: item.timestamp } : {}),
       ...(item.type === 'sidecar' && (verdict || delivery) ? { sidecar: {
         ...(verdict ? { verdict } : {}), ...(delivery ? { delivery } : {}),
@@ -987,8 +1059,7 @@ export function restoreSessionContentItems(
     return undefined;
   };
   const occurrences = new Map<string, number>();
-  const restored = restoreHistoryItemsFromSession({ historyBoundaries, structuredTaskResults: true, historyScope: 'all', messages: historyMessages, uiHistory: uiHistory.filter(item =>
-    item.type === 'tool_group' || !item.outputId || !committedOutputs.has(item.outputId)) });
+  const restored = restoreHistoryItemsFromSession({ historyBoundaries, structuredTaskResults: true, historyScope: 'all', messages: historyMessages, uiHistory, committedOutputIds: committedOutputs });
   const projectItem = (item: CreatableHistoryItem): ClientViewItem[] => {
     if (item.type !== 'tool_group' && item.taskResult) {
       const taskResult = item.taskResult;
