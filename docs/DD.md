@@ -6,7 +6,7 @@
 > [migration and ownership limits](SDK_MIGRATION.md#统一-host-sdk-收口随-v0797-alpha12-发布).
 
 Last updated: 2026-12-07. Current development tree: FEATURE_298/299/301/302/303/304/305/306 on package
-`0.7.97-rc.11`; `v0.7.96` is the last stable release.
+`0.7.97`, the stable release of the v0.7.97 line.
 
 The [Client contract](CLIENT_CONTRACT.md) and [SDK migration guide](SDK_MIGRATION.md)
 define current product integration. Version-labelled release context below does
@@ -57,6 +57,14 @@ a preview. Without a saved original reference, the normal body is returned.
 already in `text`/full reads. `/session` transcript entries use
 `KodaXTaskResultReport[]`, including optional identities and `unknown` status.
 Live and restored paths share projection; independent notices are preserved.
+A UI-only item (a retry, recovery, rate-limit or auto-compact notice) records
+`beforeOutputId` or `afterOutputId` on the Host-internal `SessionViewItem`;
+`boundedViewItems` strips both before a public `ClientViewItem` leaves the
+Host. The anchors keep a notice ahead of the thinking and answer of its
+attempt when in-page drafts are aligned with canonical history, when the live
+view is merged and when history is restored. A full `mode: 'replace'` retry
+that wipes the partial output of a failed attempt re-anchors that attempt's
+recovery notices to `beforeOutputId`.
 `SessionViewOwner` estimates complete thinking and identified tool-argument
 text once per coalesced view. Partial arguments are transient memory, omitted
 from public/persisted views and released at their lifecycle boundary.
@@ -132,7 +140,7 @@ reference and does not duplicate every type. It should answer three questions:
 
 ## 2. Published Package And Build Entries
 
-The development package version is `@kodax-ai/kodax@0.7.97-rc.11`, which includes the v2
+The development package version is `@kodax-ai/kodax@0.7.97`, which includes the v2
 scoped Provider credential broker (ADR-068) and bounded daemon client
 inventory on top of the v0.7.96-alpha.1 feature set and the v0.7.96-alpha.2
 Windows boot-identity hotfix. The v0.7.96-alpha.1
@@ -567,8 +575,14 @@ Each role has one prompt source. Every root entry (`runKodaX`, `startKodaX`,
 `ama` root) the Worker emits its full sections; otherwise it emits the trimmed
 sections. No regex rewrite or second Worker exists. Each builtin tool has one
 description, in `text/tools/tool-definitions.md`. `projectManagedToolActivation`
-only appends to `tool_call` the direct contracts of deferred tools the Run
-actually has, and to `tool_search` a note when no visual tool is loaded. The leaf
+keeps that list the same for the whole Session: `worktree_create`,
+`worktree_remove` and `session_history_read` always ride `tool_call` as direct
+contracts written into its description, `visual_inspect` and
+`visual_read_pixels` always stay behind `tool_search`, and `exit_plan_mode`
+stays listed and is refused when called outside Plan mode. Nothing is added
+to or removed from `tools[]` mid-Session; `tool_search` returns a selected
+tool's full schema in its result. The direct Agent path follows the same
+rule: `run-substrate.ts` passes no unlocked set to the exposure planner. The leaf
 executor (`runLeafAgent` in `agent.ts`) runs child Agents, specialists and
 one-shot digest or repair calls. It has no Worker and throws without
 `systemPromptOverride` or `agentProfile.instructions`. `tests/f311-entry-matrix.test.ts`
@@ -579,7 +593,9 @@ Application prompt specs (`context.prompt`, `KodaXPromptSpec` in
 `prompts/prompt-spec.ts` at `runManagedTask` (which `runKodaX` delegates to) and
 Runtime `startRun`. Only the internal leaf executor rejects a spec, through
 `assertPromptSpecOnManagedRun`. Under `omit`, `createRolePrompt` filters the
-Worker section table by its guidance tag and uses the neutral routing line.
+Worker section table by its guidance tag and drops the routing decision
+summary. The `## Session Environment` block is emitted only when the agent
+has a tool that uses the scratch directory.
 `parallel-work` is tagged capability in both section tables, and the ULTRA policy
 line is gated on `spawn_agent` alone, so both survive `omit` while the tool is offered.
 `renderApplicationContextSections` emits one
@@ -709,6 +725,13 @@ the daemon consumes and deletes the file before extension loading. The client
 protocol never carries these fields. Supplying them while attaching an existing
 daemon fails closed instead of mutating or silently reusing a different
 administrator policy.
+
+Extension loading waits for ownership: `serveDaemonCommand` creates the
+daemon-owned extension runtime inside the lease's `createRuntime`, after
+`acquireRuntimeDaemonLease` has made this process the owner. A second
+`kodax daemon serve` that finds the slot owned exits without creating one. At
+Runtime creation the persisted per-Session MCP servers of every known,
+unarchived Session are rebuilt together, not one Session after another.
 
 `RuntimeSessionSettings.permissionMode` persists one of four profiles:
 `plan`, `accept-edits`, `auto`, or `full-access`. `auto-in-project` is accepted
@@ -959,6 +982,27 @@ Important contracts:
   Actor turns store validated opaque metadata; coding derives a bounded,
   fact-only `PatternTrace` for the existing Sidecar rather than adding a
   scheduler or quality gate.
+- The tool loop is guarded deterministically (v0.7.97).
+  `multi-instance/stall-detector.ts` keeps a 32-call window per task. An
+  identical call (tool name plus input with volatile keys stripped) repeated
+  since the last progress boundary raises a signal at 3 and blocks at 5; an
+  alternating cycle of period 2-4 raises at 3 rounds and blocks at 5; one tool
+  failing in a row warns after 4 errors, and a call to it after 8 ends the
+  loop. A failed call never counts as progress, and read-only shell probes are
+  one inspection family. The stall orchestrator turns a deterministic action
+  into a `beforeTool` verdict at once, without the sidecar model, and three
+  interventions in a row without progress escalate to
+  `endRun: { reason: 'stall_circuit_breaker' }`. `KODAX_STALL_DETECT=0`
+  disables the detector.
+- `RunnerToolObserver.beforeTool` may return `{ block, endRun? }`. The Runner
+  writes `block` as the tool result, does not execute the call, and with
+  `endRun` returns after the batch settles with `RunResult.endedByTool` and no
+  further model call, unless a handoff or terminal continuation applies. A tool
+  result carries `endRun` the same way; a Script cell lifts a leaf's `endRun`
+  into the cell result. On this line the managed engine does not read
+  `endedByTool`: the Run reports `COMPLETE` without a signal reason (Issue 480).
+  A progress boundary is decided by tool name: a tool that an embedder, an
+  extension or a Host lease adds is never one (Issue 481, open).
 
 ## 5. Provider Design
 
@@ -970,6 +1014,13 @@ Important contracts:
   bridges.
 - `side-query.ts`: out-of-band provider calls for verifier-style use.
 - shared stream/result types and error normalization.
+- `agent-runtime/stream-handler-wiring.ts`: stream timers and the
+  runaway-stream guard (v0.7.97). `RunawayStreamWatch` aborts a channel that
+  repeats, once it has streamed 16,384 characters: a period of at most 512
+  characters over the last 2,048, or at most four distinct 64-character chunks
+  in the last 4,096. `RunawayStreamError` (`RUNAWAY_STREAM`) passes through
+  the recovery pipeline without a stalled-stream retry or non-streaming
+  fallback.
 
 Built-in aliases are:
 
@@ -1067,6 +1118,32 @@ custom gateways default off. `provider.cache.diagnostics` reports a separate
 the hash does not enter `requestEnvelopeHash` because routing metadata does not
 change prompt bytes.
 
+`context.cacheAffinityKey` replaces the Session identity in that derivation.
+A host passes it on `session.create` for one-off Sessions that share one
+system prompt and tool list (a group chat or a scheduled job). The Host keeps
+it in the Session runtime info, the root key is derived from it, and a child
+Agent's key from it plus the Agent id. A temporary Session (`temporary: true`)
+gets no scratch directory, so its prompt has no `## Session Environment`
+block. A `customProviders` entry may declare `baseProvider` to inherit a
+built-in provider's model list, limits, reasoning settings, cost rates and
+wire details; `builtin-base-provider.ts` honors it only while the protocol
+and the normalized `baseUrl` are the official ones.
+
+The Session's last completed root model request is recorded in
+`prompt-cache-warmer.ts` (bounded to 16 Sessions). A compaction summary
+request reuses its tools, system prompt, reasoning setting and
+`promptCacheKey`, projects the current messages with the wire projection of
+the main turn (`resolveManagedWireTools`, `buildManagedWireSystem`,
+`projectManagedWireMessages`), and sets `messageCacheBreakpoint` to the
+recorded message count, so the provider reads the cached prefix and writes
+only the new tail. The record is used only while it is from the same provider
+and model and its boundary still matches the stored transcript
+(`recordedMatchesStoredTranscript` for `/compact`, a role check for
+automatic compaction); a compaction commit clears it. Without
+`compaction.reasoning` the summary request inherits the recorded reasoning
+setting. Side queries (`sideQuery`, the LLM judge, the blob summarizer) pass
+`messageCacheBreakpoint: 'none'`.
+
 `KodaXRunScopedConfig.sessionId` names the conversation; it is not a provider
 option. Coding's `deriveRunScopedConfig` sets it from
 `contextIdentitySessionId ?? session.id ?? enclosing scope`, so a child agent
@@ -1150,6 +1227,17 @@ Current tool families:
 - child tasks: dispatch/send/stop/output;
 - product state: goals and todos;
 - construction: tool generation, agent generation, self-modify staging.
+
+`bash` on Windows is hardened (v0.7.97). `shell-execution/resolver.ts` passes
+a `powershell` / `pwsh` command as a UTF-16LE Base64 `-EncodedCommand` with a
+UTF-8 output preamble and, on Windows PowerShell 5.1, an exit epilogue, and
+refuses before spawn when the encoded command line would exceed 32,767
+characters. `tools/bash.ts` fails closed before spawn when `cmd.exe` would
+receive a heredoc, a multi-line inline interpreter script or a raw newline,
+which cmd used to truncate silently. `context.allowBackgroundShell: false`
+rejects `run_in_background`, and in Script mode folds `bash` into
+`script_exec`. The role prompt's `## Environment` block names the active
+shell through `formatShellDefaultHint`.
 
 ## 7. Permissions And Guardrails
 
@@ -2197,7 +2285,8 @@ The agent layer owns one normalized policy:
 ```text
 percent = clamp(triggerPercent ?? 75, 15, 90)
 effective = min(contextWindow * percent, positive(triggerTokens), physicalCapacity)
-protectedTail = floor(effective * 0.20)
+windowTail  = clamp(floor(contextWindow * 0.025), 12_000, 25_000)
+protectedTail = min(windowTail, floor(effective * 0.20))
 ```
 
 Automatic triggering is request-bound and cannot be disabled. One major wave
@@ -2205,8 +2294,9 @@ partitions atomic tool groups into the complete eligible prefix and protected
 raw tail. It summarizes the full eligible prefix once, using map/reduce only
 when that request cannot physically fit. Temporary summaries never mutate
 canonical history. The committed synthetic user checkpoint combines the
-structured semantic summary with an exact JSONL ledger of genuine user queries.
-Emergency fallback returns the original array when mandatory content cannot be
+structured semantic summary with an exact JSONL ledger of genuine user queries,
+and its recovery note tells the model to prioritize the latest request and keep
+taking tool actions. Emergency fallback returns the original array when mandatory content cannot be
 reduced. Its gate accepts a candidate only when token count strictly decreases
 and the full request fits physical capacity; only then may success stats fire.
 

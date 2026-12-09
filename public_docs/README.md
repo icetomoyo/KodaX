@@ -3,8 +3,29 @@
 Documentation for KodaX users, product-client integrators and trusted Host developers.
 
 This development tree implements the unified Product Client contract under
-FEATURE_298/299/301/303/304/305/306. The package version is `0.7.97-rc.11`;
-`v0.7.96` remains the last stable release. `v0.7.97-rc.11` runs the Windows
+FEATURE_298/299/301/303/304/305/306. The package version is `0.7.97`, the
+stable release of the v0.7.97 line. Beyond rc.11 it hardens the Windows
+shell (`powershell` and `pwsh` commands run as a UTF-16LE Base64
+`-EncodedCommand`; `cmd.exe` fails closed on a heredoc, a multi-line inline
+script or a raw newline instead of truncating it silently), breaks tool-call
+loops deterministically (the fifth identical call, the fifth round of an
+alternating cycle or a call to a tool that failed eight times in a row is
+blocked, and repeated interventions end the model loop), bounds the
+compaction tail to at most 25,000 tokens, aborts a runaway repetitive
+provider stream (`RUNAWAY_STREAM`), and adds the
+`context.allowBackgroundShell` host option. It keeps a Session's tool list
+unchanged so that the provider's prompt cache keeps hitting, lets
+compaction reuse the cached prefix, and adds `baseProvider` (a second key
+for an official endpoint inherits its built-in provider) and
+`cacheAffinityKey` (one-off Sessions share a prompt-cache entry). It also keeps the next line's
+break after a normalized edit on a CRLF file (Issue 444), lets a Run with
+no reasoning choice run on an always-thinking model (Issue 445), refuses an
+image `read` on a model without image input, rejects Skill symlinks that
+escape the Skill root, keeps sandboxed commands out of the MCP credential
+directories, matches KodaX state names only at the top level of the home,
+and renames the option of `kodax execpolicy check` to `--permission-mode`
+(ADR-091 amended; Issues 480 to 482 open). Session views keep retry and
+recovery notices ahead of the output they belong to. `v0.7.97-rc.11` runs the Windows
 native helpers in place from the install folder, so Host startup writes
 nothing to `%LOCALAPPDATA%`, and a native helper failure names its cause
 with a non-retryable code (Issues 476-479, ADR-104). `v0.7.97-rc.10` narrows

@@ -1,9 +1,17 @@
 # KodaX SDK — Product Client and Host Integration
 
 This page describes the current FEATURE_298/299/301/303/304/305/306 development tree, checked against
-package version `0.7.97-rc.11`. The version alone does not claim that all current
+package version `0.7.97`, the stable release of the v0.7.97 line. The
+version alone does not claim that all current
 working-tree changes are already published to npm. Check the installed
 package exports and the connected Host's capabilities when migrating.
+The stable release adds only optional surface beyond rc.11: the host option
+`context.allowBackgroundShell`, `cacheAffinityKey` on `session.create` and
+`baseProvider` on a custom provider. The `beforeTool` block verdict, the loop
+circuit breaker and the `RUNAWAY_STREAM` abort are described in
+[Foreground-only shell and loop protection](#foreground-only-shell-and-loop-protection-v0797-stable);
+the prompt-cache behavior, the unchanged tool list and the Session-view
+anchors in [Prompt cache, Session views and Host startup](#prompt-cache-session-views-and-host-startup-v0797-stable).
 The rc.11 Windows native helper change (the Host runs its helpers in place
 from the install folder and a failure names its cause with a non-retryable
 code; Issues 476-479, ADR-104), the
@@ -359,6 +367,89 @@ Import the named `KodaXTaskResultReport` type from `@kodax-ai/kodax/agent`;
 The [item contract](../../docs/CLIENT_CONTRACT.md#显示项流式文本与工具) describes presentation.
 Startup progress is unchanged; Issue 371's historical first-read latency remains
 open despite the verified-exited Windows process recovery optimization.
+
+#### Foreground-only shell and loop protection (v0.7.97 stable)
+
+For an embedding host the stable release adds one Run option and these
+runtime behaviors:
+
+- `context.allowBackgroundShell: false` in the root Run's `options.context`
+  (`KodaXContextOptions`) rejects a `bash` call with `run_in_background`
+  before it starts, and in Script mode folds `bash` into `script_exec`, so
+  the model calls `tools["bash"](input)` inside a cell. Child agents inherit
+  it and generation recovery keeps it. Omit it or pass `true` to keep the
+  default.
+- A `RunnerToolObserver.beforeTool` hook may return `{ block, endRun? }`
+  (`RunnerBeforeToolBlock`). The call does not run and `block` is its tool
+  result; with `endRun` the Runner returns once the batch settles with
+  `RunResult.endedByTool`, without another model call.
+- The stall detector blocks a repeated or failing tool call deterministically
+  and ends the model loop after repeated interventions. The managed Run then
+  completes with its last assistant text and no separate signal reason
+  (Issue 480). `KODAX_STALL_DETECT=0` in the Host environment turns the
+  detector off.
+- The breaker decides progress by tool name. A tool that the host, an
+  extension or a Host lease adds is on no list, so it never resets the count:
+  an agent that sends one action five times in a row, with or without the same
+  observation between the calls, has the fifth call blocked (Issue 481), and
+  a third blocked retry in a row ends the Run. Such a process needs
+  `KODAX_STALL_DETECT=0`.
+- A provider stream that keeps repeating on one channel is aborted with
+  `RunawayStreamError` (code `RUNAWAY_STREAM`) after at least 16,384
+  characters. It is not retried and does not fall back to non-streaming, so
+  the Run fails with that code; resubmit, or change the model if it repeats.
+
+#### Prompt cache, Session views and Host startup (v0.7.97 stable)
+
+- `cacheAffinityKey` on `session.create` (`ClientCreateSessionInput`) and on
+  Run `context` (`KodaXContextOptions`) is an optional stable key, such as a
+  group chat or job id. The Host hashes it into the provider's prompt-cache
+  routing key, so temporary Sessions that share it, a system prompt and a
+  tool list reuse one prompt-cache entry. A child Agent gets its own key
+  derived from the same value. A temporary Session (`temporary: true`) sends
+  no Session scratch directory in its prompt.
+- A `customProviders` entry can declare `baseProvider`. A second API key for
+  an official endpoint then inherits that provider's model list, limits,
+  reasoning settings, cost rates and request details; a field on the entry
+  still wins. The declaration is honored only while the protocol and
+  `baseUrl` are the official ones. The same field exists on
+  `KodaXCustomProviderConfig` for `registerCustomProviders()` and
+  `createCustomProvider()`.
+- The tool list of a managed Run stays the same for the whole Session.
+  `worktree_create`, `worktree_remove` and `session_history_read` are reached
+  through `tool_call`; `visual_inspect` and `visual_read_pixels` through
+  `tool_search("select:NAME")` and then `tool_call`. A host that reads the
+  request's tools no longer finds the visual detail tools there once image
+  evidence exists. `exit_plan_mode` stays listed outside Plan mode and is
+  refused when called there.
+- A compaction summary request reuses the tools, system prompt, reasoning
+  setting and prompt-cache key of the Session's last root model request and
+  keeps the cache breakpoint on the cached messages. It applies while that
+  record is from the same provider and model and matches the stored
+  transcript. Without `compaction.reasoning` the summary request inherits the
+  main turn's reasoning setting.
+- The instruction of such a summary request travels in
+  `streamOptions.ephemeralSuffix`. `sessions.compact()` and `/compact` reuse
+  the recorded prefix only while the Provider returns `true` from
+  `supportsEphemeralSuffix()`; another Provider keeps the plain summary
+  request. Automatic compaction does not check that yet, so a Provider class
+  registered with `registerModelProvider()` must append
+  `options.ephemeralSuffix.content` to the last user message itself and
+  report `true` (Issue 482).
+- `KodaXProviderStreamOptions.messageCacheBreakpoint` (`'last'`, `'none'` or
+  a message count) and `SideQueryRequest.cacheRetention` are new provider
+  options. `@kodax-ai/kodax/coding` exports
+  `recordLastSessionModelRequest`, `peekLastSessionModelRequest`,
+  `takeLastSessionModelRequest`, `clearLastSessionModelRequest` and
+  `cancelPromptCacheWarming`.
+- In Session views, a retry, recovery, rate-limit or auto-compact notice
+  stays ahead of the thinking and answer of its attempt: live, after commit
+  and after a reload. The `beforeOutputId` and `afterOutputId` anchors are
+  Host-internal, so the public `ClientViewItem` payload is unchanged.
+- `kodax daemon serve` creates the extension runtime only after the process
+  owns the daemon slot, so a redundant invocation loads no extension module.
+  The Host rebuilds the persisted per-Session MCP servers of all Sessions in
+  parallel at startup.
 
 ### Choose the connection entry
 
