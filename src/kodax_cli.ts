@@ -886,8 +886,7 @@ async function serveDaemonCommand(input: {
       );
     }
   }
-  reportDaemonStartupPhase('extensions');
-  const extensions = await createDaemonOwnedExtensionRuntime(daemonConfigHome);
+  let extensions: Awaited<ReturnType<typeof createDaemonOwnedExtensionRuntime>> | undefined;
   const a2aIntegration = createConfiguredA2ARuntimeIntegration({
     configHome: daemonConfigHome,
     onEvent: (message) => console.error(chalk.dim(`[integrations] ${message}`)),
@@ -1027,7 +1026,7 @@ async function serveDaemonCommand(input: {
       keepAlive: () => hostedA2AServing?.active() === true,
       commitStartup,
       integrationStatuses: () => [
-        ...extensions.hotReload.statuses(),
+        ...(extensions?.hotReload.statuses() ?? []),
         ...a2aIntegrationStatus(
           a2aHandle?.status() ?? hostedA2AConfigController?.status(),
           hostedA2AServing?.diagnostic(),
@@ -1035,6 +1034,8 @@ async function serveDaemonCommand(input: {
       ],
       ...(input.orphanExitMs !== undefined ? { orphanExitMs: input.orphanExitMs } : {}),
       createRuntime: async (runtimeId) => {
+        reportDaemonStartupPhase('extensions');
+        extensions = await createDaemonOwnedExtensionRuntime(daemonConfigHome);
         const usesCanonicalHome = isSameRuntimeDaemonPath(
           daemonConfigHome,
           path.join(input.homeDir, '.kodax'),
@@ -1173,8 +1174,10 @@ async function serveDaemonCommand(input: {
       closeA2A: () => {
         void closeHostedA2AServing();
       },
-      closeHotReload: () => extensions.hotReload.close(),
-      disposeExtensions: () => extensions.runtime.dispose(),
+      closeHotReload: () => {
+        extensions?.hotReload.close();
+      },
+      disposeExtensions: () => extensions ? extensions.runtime.dispose() : Promise.resolve(),
     });
   } catch (error: unknown) {
     cleanupError = normalizeCliError(error);
