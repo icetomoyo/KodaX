@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { KodaXAssistantBlock, KodaXGenerationSource, KodaXMessage, KodaXToolUseBlock, KodaXImageBlock, KodaXToolResultImageItem } from '../types.js';
 import { prepareImageBlock, UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER } from './image-serialization.js';
+import { UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
 import { repairCloudToolHistory, sameCloudSource } from './cloud-history.js';
 import { withoutReplayArtifacts } from './reasoning-replay.js';
 
@@ -68,6 +69,10 @@ export async function projectGoogleMessages(messages: readonly KodaXMessage[], s
         }
         case 'image': {
           parts.push(...await imageParts(block, images));
+          break;
+        }
+        case 'video': {
+          parts.push({ text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER });
           break;
         }
         case 'cache-boundary': case 'redacted_thinking': break;

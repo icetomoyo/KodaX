@@ -150,6 +150,9 @@ function visibleMessage(message: KodaXMessage, skipToolUseIds?: ReadonlySet<stri
       case 'image':
         parts.push(`[image: ${block.path}]`);
         break;
+      case 'video':
+        parts.push(`[video: ${block.path}]`);
+        break;
       case 'thinking':
       case 'redacted_thinking':
         redactedBlockCount += 1;

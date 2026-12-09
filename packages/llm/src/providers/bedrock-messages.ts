@@ -1,6 +1,7 @@
 import type { ContentBlock, Message, ConverseCommandInput, ToolResultContentBlock } from '@aws-sdk/client-bedrock-runtime';
 import type { KodaXGenerationSource, KodaXMessage, KodaXImageBlock, KodaXToolResultImageItem } from '../types.js';
 import { prepareImageBlock, UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER } from './image-serialization.js';
+import { UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
 import { repairCloudToolHistory, sameCloudSource } from './cloud-history.js';
 import { withoutReplayArtifacts } from './reasoning-replay.js';
 import { resolvePromptCacheDisabled } from '../run-scoped-config.js';
@@ -42,6 +43,7 @@ export async function projectBedrockMessages(messages: readonly KodaXMessage[], 
           content.push({ toolResult: { toolUseId: block.tool_use_id, content: output.length ? output : [{ text: '(empty tool result)' }], status: block.is_error ? 'error' : 'success' } }); break;
         }
         case 'image': content.push(...await image(block, images)); break;
+        case 'video': content.push({ text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }); break;
         case 'cache-boundary': if (cache && !resolvePromptCacheDisabled() && content.length) content.push({ cachePoint: { type: 'default' } }); break;
       }
     }

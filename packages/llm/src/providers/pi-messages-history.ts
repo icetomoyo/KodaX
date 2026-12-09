@@ -3,6 +3,7 @@ import type { KodaXAssistantBlock, KodaXGenerationSource, KodaXImageBlock, KodaX
 import { repairCloudToolHistory, sameCloudSource } from './cloud-history.js';
 import { withoutReplayArtifacts } from './reasoning-replay.js';
 import { prepareImageBlock, UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER } from './image-serialization.js';
+import { UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
 
 export function piBlockHash(block: KodaXAssistantBlock): string {
   const value = block.type === 'tool_use' ? [block.type, block.id, block.name, block.input]
@@ -72,6 +73,7 @@ export async function projectPiMessages(messages: readonly KodaXMessage[], sourc
           break;
         }
         case 'image': content.push(...await imagePart(block, images)); break;
+        case 'video': content.push({ type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }); break;
         case 'cache-boundary': break;
       }
     }

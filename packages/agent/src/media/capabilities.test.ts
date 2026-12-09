@@ -274,4 +274,53 @@ describe('getModelInputCapabilities: custom providers', () => {
     expect(getModelInputCapabilities({ provider: 'mixed-vision-default', model: 'text-only-sub' }).image.status).toBe('unsupported');
     expect(getModelInputCapabilities({ provider: 'mixed-vision-default', model: 'unlisted-model' }).image.status).toBe('supported');
   });
+
+  it('supports native video input for custom OpenAI-compat providers declaring videoInput:true with per-model overrides and maxBytes', () => {
+    registerCustomProviders([{
+      name: 'Qwen4-Local',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'QWEN4_KEY',
+      model: 'qwen4-35b-a3b',
+      videoInput: true,
+      maxVideoBytes: 15 * 1024 * 1024,
+      models: [
+        { id: 'qwen4-35b-a3b', maxVideoBytes: 10 * 1024 * 1024 },
+        { id: 'qwen4-text', videoInput: false },
+      ],
+    }, {
+      name: 'legacy-full-custom',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8001/v1',
+      apiKeyEnv: 'LEGACY_FULL_KEY',
+      model: 'legacy-model',
+      capabilityProfile: {
+        transport: 'native-api',
+        conversationSemantics: 'full-history',
+        mcpSupport: 'none',
+        multimodalSupport: 'full',
+      },
+    }]);
+
+    const mainCaps = getModelInputCapabilities({ provider: 'qwen4-local', model: 'qwen4-35b-a3b' });
+    expect(mainCaps.video.status).toBe('supported');
+    expect(mainCaps.video.nativeSupported).toBe(true);
+    expect(mainCaps.video.sdkSupported).toBe(true);
+    expect(mainCaps.video.mediaTypes).toContain('video/mp4');
+    expect(mainCaps.video.maxBytes).toBe(10 * 1024 * 1024);
+
+    const unlistedCaps = getModelInputCapabilities({ provider: 'qwen4-local', model: 'qwen4-other' });
+    expect(unlistedCaps.video.status).toBe('supported');
+    expect(unlistedCaps.video.maxBytes).toBe(15 * 1024 * 1024);
+
+    const disabledCaps = getModelInputCapabilities({ provider: 'qwen4-local', model: 'qwen4-text' });
+    expect(disabledCaps.video.status).toBe('unsupported');
+    expect(disabledCaps.video.sdkSupported).toBe(false);
+
+    // Legacy multimodalSupport:'full' must NOT implicitly enable video input
+    const legacyCaps = getModelInputCapabilities({ provider: 'legacy-full-custom', model: 'legacy-model' });
+    expect(legacyCaps.image.status).toBe('supported');
+    expect(legacyCaps.video.status).toBe('unsupported');
+    expect(legacyCaps.video.sdkSupported).toBe(false);
+  });
 });

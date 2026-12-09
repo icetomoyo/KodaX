@@ -68,6 +68,21 @@ it('persists the explicit Responses API through setup without changing omitted A
     customProviders: [{ name: 'responses', protocol: 'openai', api: 'responses' }],
   });
 });
+it('preserves videoInput and maxVideoBytes through setup persistence without stripping', () => {
+  const readiness = inspectProviderSetupReadiness({ configPath, catalog, environment: {} });
+  persistProviderSetupChoice({ configPath, expectedRevision: readiness.configRevision, catalog, choice: {
+    kind: 'custom', provider: {
+      name: 'qwen4-local', protocol: 'openai',
+      model: 'Qwen/Qwen4-35B-A3B', baseUrl: 'http://127.0.0.1:8000/v1', apiKeyEnv: 'QWEN4_KEY',
+      videoInput: true, maxVideoBytes: 15 * 1024 * 1024,
+    },
+  } });
+  expect(JSON.parse(readFileSync(configPath, 'utf8'))).toMatchObject({
+    customProviders: [{
+      name: 'qwen4-local', protocol: 'openai', videoInput: true, maxVideoBytes: 15 * 1024 * 1024,
+    }],
+  });
+});
 it('preserves explicit gateway authentication through setup persistence', () => {
   const readiness = inspectProviderSetupReadiness({ configPath, catalog, environment: {} });
   persistProviderSetupChoice({ configPath, catalog, expectedRevision: readiness.configRevision, choice: { kind: 'custom', provider: {

@@ -20,6 +20,7 @@ export type {
   KodaXInputTransformation,
   KodaXGenerationSource,
   KodaXImageBlock,
+  KodaXVideoBlock,
   KodaXTextBlock,
   KodaXToolUseBlock,
   KodaXToolResultBlock,
@@ -215,6 +216,7 @@ export {
   registerCustomProviders,
   getCustomProvider,
   getCustomProviderCapabilityProfile,
+  getCustomProviderVideoCapabilities,
   isCustomProviderName,
   getCustomProviderNames,
   getCustomProviderList,
@@ -245,7 +247,7 @@ export {
   runVerifyCredential,
   classifyVerifyError,
 } from './providers/index.js';
-export type { ProviderName, KodaXModelCapabilities } from './providers/index.js';
+export type { ProviderName, KodaXModelCapabilities, KodaXCustomProviderVideoCapabilities } from './providers/index.js';
 export type {
   VerifyPrimitiveRunner,
   RunVerifyCredentialOpts,
@@ -390,6 +392,25 @@ export { inspectPreparedImage, markPreparedImagesAccepted, reducePreparedImages,
 export { getRejectedImageHash } from './providers/rejected-image.js';
 export { getPreparedImageDiagnostic, validateImageBytesInRun, UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER } from './providers/image-serialization.js';
 export { MISSING_IMAGE_PLACEHOLDER, UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER } from './providers/image-serialization.js';
+export {
+  DEFAULT_MAX_VIDEO_BYTES,
+  UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER,
+  MISSING_VIDEO_PLACEHOLDER,
+  OVERSIZED_VIDEO_PLACEHOLDER,
+  INVALID_VIDEO_PLACEHOLDER,
+  detectVideoMediaType,
+  prepareVideoBlock,
+  prepareVideoFile,
+  withPreparedVideoHistory,
+  estimateVideoTokens,
+  estimateVideoTokensForBytes,
+  getPreparedVideoDiagnostic,
+} from './providers/video-serialization.js';
+export type {
+  PreparedVideo,
+  PreparedVideoData,
+  PreparedVideoDiagnostic,
+} from './providers/video-serialization.js';
 export { openOAuthSession, OAuthCredentialError } from './oauth/session.js';
 export type { OAuthService, OAuthTokens, OAuthSessionRecord, OAuthSessionStore, OAuthRefreshDriver, OAuthCredentialSession } from './oauth/session.js';
 export { createOAuthRefreshDriver } from './oauth/drivers.js';

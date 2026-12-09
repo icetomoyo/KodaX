@@ -59,6 +59,7 @@ import {
   prepareImageBlock,
   UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER,
 } from './image-serialization.js';
+import { UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
 import { resolvePromptCacheDisabled } from '../run-scoped-config.js';
 import {
   hasProviderCredentialContext,
@@ -1956,6 +1957,8 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
                 },
               } as Anthropic.Messages.ImageBlockParam);
             }
+          } else if (b.type === 'video' && m.role === 'user') {
+            content.push({ type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER });
           }
         }
       }

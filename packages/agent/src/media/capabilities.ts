@@ -1,5 +1,6 @@
 import {
   getCustomProviderCapabilityProfile,
+  getCustomProviderVideoCapabilities,
   KODAX_PROVIDER_SNAPSHOTS,
   normalizeCapabilityProfile,
 } from '@kodax-ai/llm';
@@ -138,6 +139,21 @@ function supportedImage(
   };
 }
 
+function supportedVideo(
+  reason: string,
+  maxBytes?: number,
+): KodaXModalityInputCapability<KodaXVideoMediaType> {
+  return {
+    nativeSupported: true,
+    sdkSupported: true,
+    status: 'supported',
+    mediaTypes: KODAX_VIDEO_MEDIA_TYPES,
+    nativeMediaTypes: KODAX_VIDEO_MEDIA_TYPES,
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
+    reason,
+  };
+}
+
 function nativeVideoUnwired(
   reason: string,
 ): KodaXModalityInputCapability<KodaXVideoMediaType> {
@@ -209,6 +225,25 @@ function hasCustomProviderImageSupport(rawProvider: string, rawModel?: string): 
   return profile?.multimodalSupport === 'image-input' || profile?.multimodalSupport === 'full';
 }
 
+function resolveCustomProviderVideoCapability(
+  rawProvider: string,
+  rawModel?: string,
+): KodaXModalityInputCapability<KodaXVideoMediaType> | undefined {
+  const trimmed = rawProvider.trim();
+  if (!trimmed) return undefined;
+  const customVideo = getCustomProviderVideoCapabilities(trimmed, rawModel?.trim() || undefined);
+  if (!customVideo || !customVideo.videoInput) return undefined;
+  if (customVideo.protocol === 'openai' && customVideo.api !== 'responses') {
+    return supportedVideo(
+      'Custom OpenAI-compatible model route supports KodaX native video input.',
+      customVideo.maxVideoBytes,
+    );
+  }
+  return nativeVideoUnwired(
+    'Custom model route declares videoInput, but KodaX SDK video sending for this protocol is not wired yet. Reject or downgrade before send.',
+  );
+}
+
 function resolveImageCapabilityRoute(
   provider: string,
   officialImageSupported: boolean,
@@ -251,6 +286,7 @@ export function getModelInputCapabilities(
     hasCustomProviderImageSupport(input.provider, input.model),
   );
   const imageSupported = imageCapabilityRoute !== undefined;
+  const customVideoCapability = resolveCustomProviderVideoCapability(input.provider, input.model);
   const videoNative = sourceBackedNativeMedia;
 
   return {
@@ -258,9 +294,10 @@ export function getModelInputCapabilities(
     image: imageSupported
       ? supportedImage(imageCapabilityReason(imageCapabilityRoute))
       : unsupported('No verified KodaX image-input route for this provider/model.'),
-    video: videoNative
-      ? nativeVideoUnwired('Model route is native-video capable, but KodaX SDK video sending is not wired yet. Reject or downgrade before send.')
-      : unsupported('No verified native video route for this provider/model.'),
+    video: customVideoCapability
+      ?? (videoNative
+        ? nativeVideoUnwired('Model route is native-video capable, but KodaX SDK video sending is not wired yet. Reject or downgrade before send.')
+        : unsupported('No verified native video route for this provider/model.')),
     file: unsupported('File artifact contract is stable, but KodaX SDK file sending/extraction is not wired yet. Reject or downgrade before send.'),
   };
 }

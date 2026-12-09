@@ -34,6 +34,7 @@ import {
   resolveVerifiedBaseProvider,
 } from './builtin-base-provider.js';
 import { setCustomProviderBaseProviders } from '../cost-rates.js';
+import { DEFAULT_MAX_VIDEO_BYTES } from './video-serialization.js';
 
 type CustomProviderFactory = () => KodaXBaseProvider;
 
@@ -172,6 +173,47 @@ export function getCustomProviderCapabilityProfile(
   return modelDescriptor?.multimodalSupport === undefined
     ? base
     : { ...base, multimodalSupport: modelDescriptor.multimodalSupport };
+}
+
+export interface KodaXCustomProviderVideoCapabilities {
+  readonly videoInput: boolean;
+  readonly maxVideoBytes: number;
+  readonly protocol: KodaXCustomProviderConfig['protocol'];
+  readonly api?: KodaXCustomProviderConfig['api'];
+}
+
+/**
+ * Effective native video capability for a custom provider/model, read from stored config
+ * WITHOUT instantiation (keyless). Model-level `videoInput` / `maxVideoBytes` override
+ * provider-level config; legacy `multimodalSupport: 'full'` never implicitly enables video.
+ */
+export function getCustomProviderVideoCapabilities(
+  name: string,
+  model?: string,
+): KodaXCustomProviderVideoCapabilities | undefined {
+  const rawConfig = customProviders.get(name)
+    ?? [...customProviders.entries()].find(
+      ([key]) => key.toLowerCase() === name.toLowerCase(),
+    )?.[1];
+  if (!rawConfig) return undefined;
+  const config = resolveEffectiveCustomProviderConfig(rawConfig);
+  const targetModel = model?.trim() || config.model;
+  const descriptors = (config.models ?? []).filter(
+    (entry): entry is KodaXModelDescriptor => typeof entry !== 'string',
+  );
+  const directDescriptor = descriptors.find((entry) => entry.id === targetModel);
+  const wireDescriptor = directDescriptor?.wireModel
+    ? descriptors.find((entry) => entry.id === directDescriptor.wireModel)
+    : undefined;
+  const effectiveDescriptor = directDescriptor
+    ? (wireDescriptor ? { ...wireDescriptor, ...directDescriptor } : directDescriptor)
+    : undefined;
+  return {
+    videoInput: effectiveDescriptor?.videoInput ?? (config.videoInput === true),
+    maxVideoBytes: effectiveDescriptor?.maxVideoBytes ?? config.maxVideoBytes ?? DEFAULT_MAX_VIDEO_BYTES,
+    protocol: config.protocol,
+    ...(config.api !== undefined ? { api: config.api } : {}),
+  };
 }
 
 /**
@@ -387,9 +429,13 @@ export function getCustomModelCapabilities(
          'none');
   const toolCapabilities = descriptor.toolCapabilities ?? config.toolCapabilities;
   const cacheCapabilities = descriptor.cacheCapabilities ?? config.cacheCapabilities;
+  const videoInput = descriptor.videoInput ?? config.videoInput;
+  const maxVideoBytes = descriptor.maxVideoBytes ?? config.maxVideoBytes;
   return {
     ...(toolCapabilities ? { toolCapabilities: structuredClone(toolCapabilities) } : {}),
     ...(cacheCapabilities ? { cacheCapabilities: structuredClone(cacheCapabilities) } : {}),
+    ...(videoInput !== undefined ? { videoInput } : {}),
+    ...(maxVideoBytes !== undefined ? { maxVideoBytes } : {}),
     multimodalSupport: descriptor.multimodalSupport ?? getCustomProviderCapabilityProfile(providerName)?.multimodalSupport,
     provider: providerName,
     model: descriptor.id,

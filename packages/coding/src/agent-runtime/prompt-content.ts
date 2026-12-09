@@ -35,18 +35,27 @@ export function buildPromptMessageContent(
 
   const blocks: KodaXContentBlock[] = [{ type: 'text', text: prompt }];
   for (const artifact of inputArtifacts) {
-    if (artifact.kind !== 'image') {
-      throw new KodaXMediaError(
-        'MODEL_INPUT_UNSUPPORTED',
-        `${artifact.kind} artifacts cannot be attached to the provider prompt yet.`,
-        { detail: 'Only image artifacts are currently lowered into provider prompt content.' },
-      );
+    if (artifact.kind === 'image') {
+      blocks.push({
+        type: 'image',
+        path: artifact.path,
+        mediaType: artifact.mediaType,
+      });
+      continue;
     }
-    blocks.push({
-      type: 'image',
-      path: artifact.path,
-      mediaType: artifact.mediaType,
-    });
+    if (artifact.kind === 'video') {
+      blocks.push({
+        type: 'video',
+        path: artifact.path,
+        mediaType: artifact.mediaType,
+      });
+      continue;
+    }
+    throw new KodaXMediaError(
+      'MODEL_INPUT_UNSUPPORTED',
+      `${artifact.kind} artifacts cannot be attached to the provider prompt yet.`,
+      { detail: 'Only image and video artifacts are currently lowered into provider prompt content.' },
+    );
   }
   return blocks;
 }

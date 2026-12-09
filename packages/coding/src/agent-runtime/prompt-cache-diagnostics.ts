@@ -23,9 +23,11 @@ import {
   KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
   resolvePromptCacheDisabled,
   getPreparedImageDiagnostic,
+  getPreparedVideoDiagnostic,
   MISSING_IMAGE_PLACEHOLDER,
   UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER,
   UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER,
+  UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER,
 } from '@kodax-ai/llm';
 import type {
   CompactionProviderObserver,
@@ -99,6 +101,15 @@ function projectProviderVisibleBlock(block: KodaXContentBlock): unknown | undefi
       return undefined;
     case 'image':
       return projectImage(block);
+    case 'video': {
+      const diag = getPreparedVideoDiagnostic(block);
+      if (diag && 'placeholder' in diag) return { type: 'text', text: diag.placeholder };
+      return {
+        type: 'video',
+        mediaType: diag?.mediaType ?? block.mediaType ?? 'video/mp4',
+        ...(diag ? { dataHash: diag.dataHash } : { path: block.path }),
+      };
+    }
     case 'tool_use':
       return {
         type: 'tool_use',
@@ -268,20 +279,33 @@ function projectOpenAIMessages(
         block.type === 'text')
       .map((block) => block.text)
       .join('\n');
-    const images = blocks.filter(
-      (block): block is Extract<KodaXContentBlock, { type: 'image' }> =>
-        block.type === 'image',
+    const mediaBlocks = blocks.filter(
+      (block): block is Extract<KodaXContentBlock, { type: 'image' | 'video' }> =>
+        block.type === 'image' || block.type === 'video',
     );
-    if (images.length === 0) {
+    if (mediaBlocks.length === 0) {
       if (text) projected.push({ role: 'user', content: text });
       continue;
     }
+    const supportsVideo = provider.supportsVideoInput(model);
     projected.push({
       role: 'user',
       content: [
         ...(text ? [{ type: 'text', text }] : []),
-        ...images.flatMap((block) => provider.getModelDescriptor(model)?.multimodalSupport === 'none'
-          ? [{ type: 'text', text: UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER }] : projectPreparedImage(block, 'image_url')),
+        ...mediaBlocks.flatMap((block) => {
+          if (block.type === 'video') {
+            if (!supportsVideo) return [{ type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }];
+            const diag = getPreparedVideoDiagnostic(block);
+            if (diag && 'placeholder' in diag) return [{ type: 'text', text: diag.placeholder }];
+            return [{
+              type: 'video_url',
+              mediaType: diag?.mediaType ?? block.mediaType ?? 'video/mp4',
+              ...(diag ? { dataHash: diag.dataHash } : { path: block.path }),
+            }];
+          }
+          return provider.getModelDescriptor(model)?.multimodalSupport === 'none'
+            ? [{ type: 'text', text: UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER }] : projectPreparedImage(block, 'image_url');
+        }),
       ],
     });
   }
@@ -401,6 +425,8 @@ function projectAnthropicMessages(
         content.push({ type: 'text', text: block.text });
       } else if (block.type === 'image' && role === 'user') {
         content.push(...(supportsImages ? projectPreparedImage(block, 'image') : [{ type: 'text', text: UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER }]));
+      } else if (block.type === 'video' && role === 'user') {
+        content.push({ type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER });
       }
     }
     const effectivelyEmpty = content.length === 0 || content.every((block) =>

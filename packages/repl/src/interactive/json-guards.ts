@@ -134,6 +134,9 @@ function isKodaXContentBlock(value: unknown): value is KodaXContentBlock {
     case 'image':
       return typeof value.path === 'string'
         && (value.mediaType === undefined || typeof value.mediaType === 'string');
+    case 'video':
+      return typeof value.path === 'string'
+        && (value.mediaType === undefined || typeof value.mediaType === 'string');
     case 'thinking':
       return typeof value.thinking === 'string'
         && (value.signature === undefined || typeof value.signature === 'string');

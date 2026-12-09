@@ -9,6 +9,7 @@ import {
     cloneCapabilityProfile,
 } from './capability-profile.js';
 import { stripCacheBoundaries } from '../cache-control.js';
+import { UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
 import type {
     KodaXImageBlock,
     KodaXMessage,
@@ -223,6 +224,8 @@ export abstract class KodaXAcpProvider extends KodaXBaseProvider {
                 } else if (block.type === 'image') {
                     const token = this.serializeImageBlockToPromptToken(block);
                     if (token) parts.push(token);
+                } else if (block.type === 'video') {
+                    parts.push(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
                 }
             }
             promptText = parts.join('\n');

@@ -75,6 +75,7 @@ import {
   cloneCapabilityProfile,
   NATIVE_PROVIDER_CAPABILITY_PROFILE,
 } from './capability-profile.js';
+import { DEFAULT_MAX_VIDEO_BYTES } from './video-serialization.js';
 import {
   KODAX_STABLE_EFFORT_INTENTS,
   getReasoningCapability,
@@ -580,6 +581,31 @@ export abstract class KodaXBaseProvider {
     );
     const modality = this.getModelDescriptor(modelOverride)?.multimodalSupport;
     return modality === undefined ? profile : { ...profile, multimodalSupport: modality };
+  }
+
+  /**
+   * Resolves whether native video input is explicitly enabled for the given model.
+   * Per-model `videoInput` overrides provider-level `videoInput`. Legacy
+   * `multimodalSupport: 'full'` never implicitly enables video input.
+   */
+  public supportsVideoInput(modelOverride?: string): boolean {
+    const descriptorValue = this.getModelDescriptor(modelOverride)?.videoInput;
+    if (descriptorValue !== undefined) {
+      return descriptorValue;
+    }
+    return this.config.videoInput === true;
+  }
+
+  /**
+   * Resolves the inline video size limit (bytes) for the given model.
+   * Per-model `maxVideoBytes` overrides provider-level `maxVideoBytes`, falling back to 20 MiB.
+   */
+  public getMaxVideoBytes(modelOverride?: string): number {
+    const descriptorValue = this.getModelDescriptor(modelOverride)?.maxVideoBytes;
+    if (descriptorValue !== undefined) {
+      return descriptorValue;
+    }
+    return this.config.maxVideoBytes ?? DEFAULT_MAX_VIDEO_BYTES;
   }
 
   getConfiguredReasoningCapability(modelOverride?: string): KodaXReasoningCapability {

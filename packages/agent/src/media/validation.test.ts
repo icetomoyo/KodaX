@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { registerCustomProviders } from '@kodax-ai/llm';
 
 import type { KodaXInputArtifact } from './types.js';
 import {
@@ -172,5 +174,61 @@ describe('validateInputArtifactsForModel', () => {
       provider: 'kimi',
       model: 'k2.6',
     })).toThrow(KodaXMediaError);
+  });
+
+  describe('native video input validation (FEATURE_338 MV01)', () => {
+    afterEach(() => {
+      registerCustomProviders([]);
+    });
+
+    it('accepts supported video artifacts on custom OpenAI-compat videoInput:true routes', () => {
+      registerCustomProviders([{
+        name: 'qwen4-local',
+        protocol: 'openai',
+        baseUrl: 'http://127.0.0.1:8000/v1',
+        apiKeyEnv: 'QWEN4_KEY',
+        model: 'Qwen/Qwen4-35B-A3B',
+        videoInput: true,
+      }]);
+
+      expect(() => validateInputArtifactsForModel([
+        {
+          kind: 'video',
+          path: '/tmp/demo.mp4',
+          mediaType: 'video/mp4',
+        },
+        {
+          kind: 'video',
+          path: '/tmp/demo.webm',
+          mediaType: 'video/webm',
+        },
+      ], {
+        provider: 'qwen4-local',
+        model: 'Qwen/Qwen4-35B-A3B',
+      })).not.toThrow();
+    });
+
+    it('rejects video artifacts on unsupported routes with artifact_open/artifact_capture guidance', () => {
+      try {
+        validateInputArtifactsForModel([
+          {
+            kind: 'video',
+            path: '/tmp/demo.mp4',
+            mediaType: 'video/mp4',
+          },
+        ], {
+          provider: 'openai',
+          model: 'gpt-5',
+        });
+      } catch (error) {
+        expect(error).toBeInstanceOf(KodaXMediaError);
+        const mediaError = error as KodaXMediaError;
+        expect(mediaError.code).toBe('MODEL_INPUT_UNSUPPORTED');
+        expect(mediaError.detail).toContain('artifact_open');
+        expect(mediaError.detail).toContain('artifact_capture');
+        return;
+      }
+      throw new Error('Expected validation to reject video on unsupported route');
+    });
   });
 });

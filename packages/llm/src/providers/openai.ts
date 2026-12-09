@@ -59,6 +59,10 @@ import {
   UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER,
   UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER,
 } from './image-serialization.js';
+import {
+  prepareVideoBlock,
+  UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER,
+} from './video-serialization.js';
 import { resolvePromptCacheDisabled } from '../run-scoped-config.js';
 import { buildReasoningEffortLadder, usesReasoningEffortLadder } from '../reasoning-ladder.js';
 import { classifyReasoningEffortRejection } from './reasoning-effort-rejection.js';
@@ -1572,8 +1576,9 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
       .filter((block): block is KodaXTextBlock => block.type === 'text')
       .map((block) => block.text)
       .join('\n');
-    const imageBlocks = contentBlocks.filter(
-      (block): block is Extract<KodaXContentBlock, { type: 'image' }> => block.type === 'image',
+    const mediaBlocks = contentBlocks.filter(
+      (block): block is Extract<KodaXContentBlock, { type: 'image' | 'video' }> =>
+        block.type === 'image' || block.type === 'video',
     );
 
     for (const block of contentBlocks) {
@@ -1584,7 +1589,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
       }
     }
 
-    if (imageBlocks.length === 0) {
+    if (mediaBlocks.length === 0) {
       if (text) {
         results.push({
           role: 'user',
@@ -1601,7 +1606,27 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
         text,
       });
     }
-    for (const block of imageBlocks) {
+    const supportsVideo = this.supportsVideoInput(model);
+    const maxVideoBytes = this.getMaxVideoBytes(model);
+    for (const block of mediaBlocks) {
+      if (block.type === 'video') {
+        if (!supportsVideo) {
+          content.push({ type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER });
+          continue;
+        }
+        const video = await prepareVideoBlock(block, maxVideoBytes);
+        if ('placeholder' in video) {
+          content.push({ type: 'text', text: video.placeholder });
+        } else {
+          content.push({
+            type: 'video_url',
+            video_url: {
+              url: `data:${video.mediaType};base64,${video.data}`,
+            },
+          });
+        }
+        continue;
+      }
       if (this.getModelDescriptor(model)?.multimodalSupport === 'none') {
         content.push({ type: 'text', text: UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER });
         continue;

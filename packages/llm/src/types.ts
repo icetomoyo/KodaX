@@ -122,6 +122,12 @@ export interface KodaXImageBlock {
   mediaType?: string;
 }
 
+export interface KodaXVideoBlock {
+  type: 'video';
+  path: string;
+  mediaType?: string;
+}
+
 export interface KodaXThinkingBlock {
   type: 'thinking';
   /** Present on newly generated signed reasoning; absent on legacy history. */
@@ -185,6 +191,7 @@ export type KodaXContentBlock =
     | KodaXToolUseBlock
     | KodaXToolResultBlock
     | KodaXImageBlock
+    | KodaXVideoBlock
     | KodaXThinkingBlock
     | KodaXRedactedThinkingBlock
     | KodaXCacheBoundary;
@@ -682,6 +689,10 @@ export interface KodaXNormalizedReasoningRequest {
 export interface KodaXModelDescriptor {
   /** Model-specific modality override; omission inherits the connection's profile. */
   multimodalSupport?: KodaXProviderMultimodalSupport;
+  /** Explicit per-model native video input toggle; overrides provider-level videoInput. */
+  videoInput?: boolean;
+  /** Explicit per-model video byte limit (positive integer); overrides provider-level maxVideoBytes. */
+  maxVideoBytes?: number;
   cacheCapabilities?: KodaXCacheCapabilities;
   toolCapabilities?: KodaXToolCapabilities;
   id: string;
@@ -903,6 +914,14 @@ export interface KodaXCustomProviderConfig {
    * leaves an explicit `capabilityProfile` untouched.
    */
   imageInput?: boolean;
+  /**
+   * Explicit native video-input opt-in for multimodal endpoints (e.g. self-hosted
+   * vLLM/SGLang serving Qwen4-35B-A3B over OpenAI Chat Completions). Defaults to
+   * false; legacy `multimodalSupport: 'full'` does NOT implicitly enable video.
+   */
+  videoInput?: boolean;
+  /** Maximum local video file size in bytes before rejecting/omitting (default: 20 MiB). */
+  maxVideoBytes?: number;
   capabilityProfile?: KodaXProviderCapabilityProfile;
   contextWindow?: number;
   maxOutputTokens?: number;
@@ -982,6 +1001,10 @@ export interface KodaXProviderConfig {
   reasoningCapability?: KodaXReasoningCapability;
   reasoningProfile?: KodaXReasoningProfile;
   capabilityProfile?: KodaXProviderCapabilityProfile;
+  /** Explicit native video input support for this provider (model descriptors may override). */
+  videoInput?: boolean;
+  /** Maximum local video file size in bytes (default: 20 MiB; model descriptors may override). */
+  maxVideoBytes?: number;
   /** 模型的上下文窗口大小 (tokens) */
   contextWindow?: number;
   /** Provider 允许的最大输出 token */

@@ -1,0 +1,517 @@
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { KodaXMessage, KodaXVideoBlock } from '../types.js';
+import {
+  createCustomProvider,
+  getCustomModelCapabilities,
+  getCustomProviderVideoCapabilities,
+  registerCustomProviders,
+  validateCustomProviderConfig,
+  withPreparedImageHistory,
+} from '../index.js';
+import {
+  DEFAULT_MAX_VIDEO_BYTES,
+  INVALID_VIDEO_PLACEHOLDER,
+  MISSING_VIDEO_PLACEHOLDER,
+  OVERSIZED_VIDEO_PLACEHOLDER,
+  UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER,
+  detectVideoMediaType,
+  estimateVideoTokens,
+  prepareVideoBlock,
+  withPreparedVideoHistory,
+} from './video-serialization.js';
+import { projectResponsesMessages } from './responses-messages.js';
+import { projectGoogleMessages } from './google-messages.js';
+import { projectBedrockMessages } from './bedrock-messages.js';
+import { projectMistralMessages } from './mistral-messages.js';
+import { projectPiMessages } from './pi-messages-history.js';
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeIsoBmff(majorBrand: string, compatibleBrands: readonly string[] = []): Buffer {
+  const boxSize = 16 + compatibleBrands.length * 4;
+  const buf = Buffer.alloc(boxSize + 8);
+  buf.writeUInt32BE(boxSize, 0);
+  buf.write('ftyp', 4, 'ascii');
+  buf.write(majorBrand.padEnd(4, ' ').slice(0, 4), 8, 'ascii');
+  buf.writeUInt32BE(0, 12);
+  compatibleBrands.forEach((brand, index) => {
+    buf.write(brand.padEnd(4, ' ').slice(0, 4), 16 + index * 4, 'ascii');
+  });
+  buf.write('moov', boxSize + 4, 'ascii');
+  return buf;
+}
+
+function makeEbml(docType: 'webm' | 'matroska'): Buffer {
+  const name = Buffer.from(docType, 'ascii');
+  const lenByte = 0x80 | name.length;
+  return Buffer.concat([
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x82, lenByte]),
+    name,
+    Buffer.from([0x42, 0x87, 0x81, 0x02]),
+  ]);
+}
+
+function makeAvi(): Buffer {
+  const buf = Buffer.alloc(24);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(16, 4);
+  buf.write('AVI ', 8, 'ascii');
+  buf.write('LIST', 12, 'ascii');
+  return buf;
+}
+
+function makeFlv(): Buffer {
+  return Buffer.from([0x46, 0x4c, 0x56, 0x01, 0x05, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x00]);
+}
+
+function makeMpegPs(): Buffer {
+  return Buffer.from([0x00, 0x00, 0x01, 0xba, 0x44, 0x00, 0x04, 0x00, 0x04, 0x01, 0x01, 0x89]);
+}
+
+function makeMpegSeq(): Buffer {
+  return Buffer.from([0x00, 0x00, 0x01, 0xb3, 0x14, 0x00, 0xf0, 0x13]);
+}
+
+function makeWmv(): Buffer {
+  return Buffer.from([
+    0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11,
+    0xa6, 0xd9, 0x00, 0xaa, 0x00, 0x62, 0xce, 0x6c,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
+}
+
+afterEach(async () => {
+  registerCustomProviders([]);
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  for (const dir of tempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe('FEATURE_338 MV01: custom provider video configuration & keyless capability queries', () => {
+  it('validates videoInput and maxVideoBytes across provider and model descriptors', () => {
+    expect(() => validateCustomProviderConfig({
+      name: 'qwen4-local',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'LOCAL_KEY',
+      model: 'Qwen/Qwen4-35B-A3B',
+      videoInput: true,
+      maxVideoBytes: 10 * 1024 * 1024,
+      models: [
+        { id: 'Qwen/Qwen4-35B-A3B', videoInput: true, maxVideoBytes: 8 * 1024 * 1024 },
+        { id: 'Qwen/Qwen4-TextOnly', videoInput: false },
+      ],
+    })).not.toThrow();
+
+    expect(() => validateCustomProviderConfig({
+      name: 'bad-responses',
+      protocol: 'openai',
+      api: 'responses',
+      baseUrl: 'https://example.test/v1',
+      apiKeyEnv: 'KEY',
+      model: 'gpt-x',
+      videoInput: true,
+    })).toThrow(/responses/i);
+
+    expect(() => validateCustomProviderConfig({
+      name: 'bad-responses-model',
+      protocol: 'openai',
+      api: 'responses',
+      baseUrl: 'https://example.test/v1',
+      apiKeyEnv: 'KEY',
+      model: 'gpt-x',
+      models: [{ id: 'gpt-x', videoInput: true }],
+    })).toThrow(/responses/i);
+
+    expect(() => validateCustomProviderConfig({
+      name: 'bad-mistral',
+      protocol: 'mistral',
+      baseUrl: 'https://api.mistral.ai/v1',
+      apiKeyEnv: 'KEY',
+      model: 'mistral-large',
+      videoInput: true,
+    })).toThrow(/mistral/i);
+
+    expect(() => validateCustomProviderConfig({
+      name: 'bad-pi',
+      protocol: 'pi-messages',
+      baseUrl: 'https://pi.example/v1',
+      apiKeyEnv: 'KEY',
+      model: 'pi-model',
+      videoInput: true,
+    })).toThrow(/pi-messages/i);
+
+    expect(() => validateCustomProviderConfig({
+      name: 'bad-max-zero',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'KEY',
+      model: 'm',
+      maxVideoBytes: 0,
+    })).toThrow(/maxVideoBytes/i);
+
+    expect(() => validateCustomProviderConfig({
+      name: 'bad-max-float',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'KEY',
+      model: 'm',
+      models: [{ id: 'm', maxVideoBytes: 12.5 }],
+    })).toThrow(/maxVideoBytes/i);
+  });
+
+  it('exposes effective videoInput and maxVideoBytes via keyless queries and provider methods without treating multimodalSupport:full as videoInput', () => {
+    registerCustomProviders([
+      {
+        name: 'Qwen-Local',
+        protocol: 'openai',
+        baseUrl: 'http://127.0.0.1:8000/v1',
+        apiKeyEnv: 'UNSET_LOCAL_KEY',
+        model: 'qwen4-35b-a3b',
+        videoInput: true,
+        maxVideoBytes: 12 * 1024 * 1024,
+        models: [
+          { id: 'qwen4-35b-a3b', maxVideoBytes: 7 * 1024 * 1024 },
+          { id: 'qwen4-text', videoInput: false },
+        ],
+      },
+      {
+        name: 'legacy-full',
+        protocol: 'openai',
+        baseUrl: 'http://127.0.0.1:8001/v1',
+        apiKeyEnv: 'UNSET_LEGACY_KEY',
+        model: 'legacy-m',
+        capabilityProfile: {
+          transport: 'native-api',
+          conversationSemantics: 'full-history',
+          mcpSupport: 'none',
+          multimodalSupport: 'full',
+        },
+      },
+    ]);
+
+    expect(getCustomModelCapabilities('Qwen-Local', 'qwen4-35b-a3b')).toMatchObject({
+      videoInput: true,
+      maxVideoBytes: 7 * 1024 * 1024,
+    });
+    expect(getCustomModelCapabilities('Qwen-Local', 'qwen4-text')).toMatchObject({
+      videoInput: false,
+      maxVideoBytes: 12 * 1024 * 1024,
+    });
+    expect(getCustomProviderVideoCapabilities('qwen-local', 'qwen4-35b-a3b')).toMatchObject({
+      videoInput: true,
+      maxVideoBytes: 7 * 1024 * 1024,
+      protocol: 'openai',
+    });
+    expect(getCustomProviderVideoCapabilities('qwen-local', 'unlisted-model')).toMatchObject({
+      videoInput: true,
+      maxVideoBytes: 12 * 1024 * 1024,
+    });
+    expect(getCustomProviderVideoCapabilities('legacy-full', 'legacy-m')).toMatchObject({
+      videoInput: false,
+      maxVideoBytes: DEFAULT_MAX_VIDEO_BYTES,
+    });
+
+    const provider = createCustomProvider({
+      name: 'Qwen-Local',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'UNSET_LOCAL_KEY',
+      model: 'qwen4-35b-a3b',
+      videoInput: true,
+      maxVideoBytes: 12 * 1024 * 1024,
+      models: [
+        { id: 'qwen4-35b-a3b', maxVideoBytes: 7 * 1024 * 1024 },
+        { id: 'qwen4-text', videoInput: false },
+      ],
+    });
+    expect(provider.supportsVideoInput()).toBe(true);
+    expect(provider.getMaxVideoBytes()).toBe(7 * 1024 * 1024);
+    expect(provider.supportsVideoInput('qwen4-text')).toBe(false);
+    expect(provider.getMaxVideoBytes('qwen4-text')).toBe(12 * 1024 * 1024);
+    expect(provider.supportsVideoInput('unlisted-model')).toBe(true);
+    expect(provider.getMaxVideoBytes('unlisted-model')).toBe(12 * 1024 * 1024);
+
+    const legacyProvider = createCustomProvider({
+      name: 'legacy-full',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8001/v1',
+      apiKeyEnv: 'UNSET_LEGACY_KEY',
+      model: 'legacy-m',
+      capabilityProfile: {
+        transport: 'native-api',
+        conversationSemantics: 'full-history',
+        mcpSupport: 'none',
+        multimodalSupport: 'full',
+      },
+    });
+    expect(legacyProvider.supportsVideoInput()).toBe(false);
+    expect(legacyProvider.getMaxVideoBytes()).toBe(DEFAULT_MAX_VIDEO_BYTES);
+  });
+});
+
+describe('FEATURE_338 MV01: video-serialization sniffing, stat-first protection, and run-scoped snapshot', () => {
+  it('sniffs valid video containers and rejects image/audio/TypeScript files', () => {
+    expect(detectVideoMediaType(makeIsoBmff('isom', ['iso2', 'mp41']))).toBe('video/mp4');
+    expect(detectVideoMediaType(makeIsoBmff('qt  '))).toBe('video/quicktime');
+    expect(detectVideoMediaType(makeIsoBmff('3gp4'))).toBe('video/3gpp');
+    expect(detectVideoMediaType(makeEbml('webm'))).toBe('video/webm');
+    expect(detectVideoMediaType(makeEbml('matroska'))).toBe('video/x-matroska');
+    expect(detectVideoMediaType(makeAvi())).toBe('video/x-msvideo');
+    expect(detectVideoMediaType(makeFlv())).toBe('video/x-flv');
+    expect(detectVideoMediaType(makeMpegPs())).toBe('video/mpeg');
+    expect(detectVideoMediaType(makeMpegSeq())).toBe('video/mpeg');
+    expect(detectVideoMediaType(makeWmv())).toBe('video/x-ms-wmv');
+
+    // Reject ISO-BMFF image & audio brands
+    expect(detectVideoMediaType(makeIsoBmff('avif'))).toBeUndefined();
+    expect(detectVideoMediaType(makeIsoBmff('heic'))).toBeUndefined();
+    expect(detectVideoMediaType(makeIsoBmff('mif1', ['avif']))).toBeUndefined();
+    expect(detectVideoMediaType(makeIsoBmff('M4A '))).toBeUndefined();
+
+    // Never misclassify TypeScript source (including leading 'G' = 0x47 sync byte) as MPEG-TS
+    const tsBytes = Buffer.from('GlobalThis.export = "not mpeg-ts";\n'.repeat(20), 'utf8');
+    expect(tsBytes[0]).toBe(0x47);
+    expect(detectVideoMediaType(tsBytes)).toBeUndefined();
+  });
+
+  it('stats first to reject missing, empty, non-file, oversized, and invalid containers before full read', async () => {
+    const dir = await makeTempDir('kodax-video-ser-');
+    const mp4Path = path.join(dir, 'clip.mp4');
+    const emptyPath = path.join(dir, 'empty.mp4');
+    const fakePath = path.join(dir, 'fake.mp4');
+    const tsPath = path.join(dir, 'index.ts');
+    const subDir = path.join(dir, 'dir.mp4');
+
+    const mp4Bytes = makeIsoBmff('isom', ['mp41']);
+    await writeFile(mp4Path, mp4Bytes);
+    await writeFile(emptyPath, Buffer.alloc(0));
+    await writeFile(fakePath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    await writeFile(tsPath, 'GenericType = string;\n', 'utf8');
+    await mkdir(subDir);
+
+    const prepared = await prepareVideoBlock({ type: 'video', path: mp4Path, mediaType: 'video/mp4' });
+    expect(prepared).toEqual({
+      data: mp4Bytes.toString('base64'),
+      mediaType: 'video/mp4',
+      rawBytes: mp4Bytes.length,
+      sha256: createHash('sha256').update(mp4Bytes).digest('hex'),
+    });
+
+    expect(await prepareVideoBlock({ type: 'video', path: path.join(dir, 'missing.mp4') }))
+      .toEqual({ placeholder: MISSING_VIDEO_PLACEHOLDER });
+    expect(await prepareVideoBlock({ type: 'video', path: emptyPath }))
+      .toEqual({ placeholder: INVALID_VIDEO_PLACEHOLDER });
+    expect(await prepareVideoBlock({ type: 'video', path: subDir }))
+      .toEqual({ placeholder: INVALID_VIDEO_PLACEHOLDER });
+    expect(await prepareVideoBlock({ type: 'video', path: fakePath, mediaType: 'video/mp4' }))
+      .toEqual({ placeholder: INVALID_VIDEO_PLACEHOLDER });
+    expect(await prepareVideoBlock({ type: 'video', path: tsPath }))
+      .toEqual({ placeholder: INVALID_VIDEO_PLACEHOLDER });
+
+    // Oversized check happens via stat before reading file content or sniffing magic bytes
+    const oversized = await prepareVideoBlock({ type: 'video', path: mp4Path }, mp4Bytes.length - 1);
+    expect(oversized).toEqual({
+      placeholder: OVERSIZED_VIDEO_PLACEHOLDER(mp4Bytes.length, mp4Bytes.length - 1, mp4Path),
+    });
+    expect('placeholder' in oversized && oversized.placeholder).toContain('artifact_capture');
+
+    const oversizedInvalidPath = path.join(dir, 'big-junk.mp4');
+    await writeFile(oversizedInvalidPath, Buffer.alloc(64, 0x58));
+    const oversizedJunk = await prepareVideoBlock({ type: 'video', path: oversizedInvalidPath }, 16);
+    expect(oversizedJunk).toEqual({
+      placeholder: OVERSIZED_VIDEO_PLACEHOLDER(64, 16, oversizedInvalidPath),
+    });
+  });
+
+  it('snapshots admitted video bytes within withPreparedVideoHistory and withPreparedImageHistory and estimates tokens', async () => {
+    const dir = await makeTempDir('kodax-video-snap-');
+    const videoPath = path.join(dir, 'demo.webm');
+    const original = Buffer.concat([makeEbml('webm'), Buffer.alloc(750_000, 0x01)]);
+    const replacement = makeIsoBmff('isom');
+    await writeFile(videoPath, original);
+
+    const block: KodaXVideoBlock = { type: 'video', path: videoPath, mediaType: 'video/webm' };
+    expect(estimateVideoTokens(block)).toBe(4000);
+
+    await withPreparedImageHistory(async () => {
+      const first = await prepareVideoBlock(block);
+      expect('data' in first).toBe(true);
+      if (!('data' in first)) throw new Error('Expected prepared video');
+      expect(first.mediaType).toBe('video/webm');
+      expect(first.rawBytes).toBe(original.length);
+      expect(estimateVideoTokens(block)).toBe(Math.max(1500, Math.ceil(original.length / 375)));
+
+      // Replace and delete file mid-run — snapshot stays stable
+      await writeFile(videoPath, replacement);
+      await rm(videoPath);
+      const second = await prepareVideoBlock(block);
+      expect(second).toEqual(first);
+    });
+
+    // Standalone withPreparedVideoHistory also snapshots independently
+    await writeFile(videoPath, replacement);
+    await withPreparedVideoHistory(async () => {
+      const first = await prepareVideoBlock(block);
+      expect('data' in first && first.mediaType).toBe('video/mp4');
+      await rm(videoPath);
+      const second = await prepareVideoBlock(block);
+      expect(second).toEqual(first);
+    });
+  });
+});
+
+describe('FEATURE_338 MV01: OpenAI-compat video_url wire serialization and fail-closed on other protocols', () => {
+  it('sends video_url data URL on OpenAI-compat when videoInput:true and degrades when model disables video', async () => {
+    vi.stubEnv('QWEN_LOCAL_KEY', 'offline');
+    const dir = await makeTempDir('kodax-video-wire-');
+    const mp4Path = path.join(dir, 'demo.mp4');
+    const mp4Bytes = makeIsoBmff('isom', ['mp41']);
+    await writeFile(mp4Path, mp4Bytes);
+
+    const payloads: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      payloads.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({
+        choices: [{ message: { role: 'assistant', content: 'I see the video.' }, finish_reason: 'stop' }],
+      });
+    }));
+
+    const provider = createCustomProvider({
+      name: 'qwen4-local',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'QWEN_LOCAL_KEY',
+      model: 'qwen4-35b-a3b',
+      videoInput: true,
+      models: [
+        { id: 'qwen4-35b-a3b', videoInput: true },
+        { id: 'qwen4-text', videoInput: false },
+      ],
+      maxOutputTokens: 128,
+    });
+
+    const messages: KodaXMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Describe this clip.' },
+          { type: 'video', path: mp4Path, mediaType: 'video/mp4' },
+        ],
+      },
+    ];
+    const snapshot = structuredClone(messages);
+
+    await provider.complete(messages, [], 'sys', false, { modelOverride: 'qwen4-35b-a3b' });
+    await provider.complete(messages, [], 'sys', false, { modelOverride: 'qwen4-text' });
+
+    expect(messages).toEqual(snapshot);
+
+    const videoWireMessages = payloads[0]!.messages as Array<{ role: string; content: unknown }>;
+    expect(videoWireMessages[1]).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Describe this clip.' },
+        {
+          type: 'video_url',
+          video_url: { url: `data:video/mp4;base64,${mp4Bytes.toString('base64')}` },
+        },
+      ],
+    });
+
+    const degradedWireMessages = payloads[1]!.messages as Array<{ role: string; content: unknown }>;
+    expect(degradedWireMessages[1]).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Describe this clip.' },
+        { type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER },
+      ],
+    });
+  });
+
+  it('fails closed with UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER across Responses, Anthropic, Google, Bedrock, Mistral, and Pi Messages', async () => {
+    const dir = await makeTempDir('kodax-video-failclosed-');
+    const mp4Path = path.join(dir, 'demo.mp4');
+    await writeFile(mp4Path, makeIsoBmff('isom'));
+
+    const messages: KodaXMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Check video.' },
+          { type: 'video', path: mp4Path, mediaType: 'video/mp4' },
+        ],
+      },
+    ];
+
+    const responsesInput = projectResponsesMessages(
+      messages,
+      { provider: 'openai', api: 'openai-responses', model: 'gpt-5' },
+      () => [],
+    );
+    expect(JSON.stringify(responsesInput)).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+    expect(JSON.stringify(responsesInput)).not.toContain('video_url');
+
+    const googleInput = await projectGoogleMessages(
+      messages,
+      { provider: 'google', api: 'google-generate-content', model: 'gemini-2.5-pro' },
+      true,
+    );
+    expect(JSON.stringify(googleInput)).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+    expect(JSON.stringify(googleInput)).not.toContain('inlineData');
+
+    const bedrockInput = await projectBedrockMessages(
+      messages,
+      { provider: 'bedrock', api: 'bedrock-converse', model: 'amazon.nova-pro-v1:0' },
+      false,
+      true,
+    );
+    expect(JSON.stringify(bedrockInput)).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+
+    const mistralInput = await projectMistralMessages(
+      messages,
+      { provider: 'mistral', api: 'mistral-chat', model: 'mistral-large' },
+      true,
+    );
+    expect(JSON.stringify(mistralInput)).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+
+    const piInput = await projectPiMessages(
+      messages,
+      { provider: 'pi', api: 'pi-messages', model: 'pi-1' },
+      true,
+    );
+    expect(JSON.stringify(piInput)).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+
+    vi.stubEnv('ANTHROPIC_CUSTOM_KEY', 'offline');
+    let anthropicBody = '';
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      anthropicBody = String(init?.body);
+      return Response.json({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' });
+    }));
+    const anthropicProvider = createCustomProvider({
+      name: 'anthropic-compat-video',
+      protocol: 'anthropic',
+      baseUrl: 'https://anthropic.example/v1',
+      apiKeyEnv: 'ANTHROPIC_CUSTOM_KEY',
+      model: 'compat-m',
+      videoInput: true,
+      maxOutputTokens: 128,
+    });
+    await anthropicProvider.complete(messages, [], 'sys', false);
+    expect(anthropicBody).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+    expect(anthropicBody).not.toContain('"type":"video"');
+  });
+});
