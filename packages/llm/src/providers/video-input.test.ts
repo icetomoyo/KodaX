@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -255,7 +256,67 @@ describe('FEATURE_338 MV01: custom provider video configuration & keyless capabi
     expect(provider.getMaxVideoBytes('qwen4-text')).toBe(12 * 1024 * 1024);
     expect(provider.supportsVideoInput('unlisted-model')).toBe(true);
     expect(provider.getMaxVideoBytes('unlisted-model')).toBe(12 * 1024 * 1024);
+  });
 
+  it('inherits videoInput and maxVideoBytes through wireModel aliases in getCustomModelCapabilities', () => {
+    const config = {
+      name: 'wire-alias-video',
+      protocol: 'openai' as const,
+      baseUrl: 'http://127.0.0.1:8002/v1',
+      apiKeyEnv: 'UNSET_WIRE_KEY',
+      model: 'video-main',
+      models: [
+        { id: 'video-main', videoInput: true, maxVideoBytes: 9 * 1024 * 1024 },
+        { id: 'video-fast-alias', wireModel: 'video-main' },
+      ],
+    };
+    registerCustomProviders([config]);
+
+    const provider = createCustomProvider(config);
+    expect(provider.supportsVideoInput('video-fast-alias')).toBe(true);
+    expect(provider.getMaxVideoBytes('video-fast-alias')).toBe(9 * 1024 * 1024);
+    expect(getCustomProviderVideoCapabilities('wire-alias-video', 'video-fast-alias')).toMatchObject({
+      videoInput: true,
+      maxVideoBytes: 9 * 1024 * 1024,
+    });
+    expect(getCustomModelCapabilities('wire-alias-video', 'video-fast-alias')).toMatchObject({
+      videoInput: true,
+      maxVideoBytes: 9 * 1024 * 1024,
+    });
+  });
+
+  it('warns on unexpected statSync errors in estimateVideoBytes without warning on expected ENOENT lookups', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const statSpy = vi.spyOn(fs, 'statSync');
+
+    const missingBlock: KodaXVideoBlock = { type: 'video', path: '/nonexistent/kodax-missing-clip.mp4' };
+    statSpy.mockImplementationOnce(() => {
+      const err = new Error('ENOENT: no such file') as NodeJS.ErrnoException;
+      err.code = 'ENOENT';
+      throw err;
+    });
+    expect(estimateVideoBytes(missingBlock)).toBeUndefined();
+    expect(warnSpy).not.toHaveBeenCalled();
+
+    const ioErrorBlock: KodaXVideoBlock = { type: 'video', path: '/broken-mount/kodax-io-clip.mp4' };
+    statSpy.mockImplementationOnce(() => {
+      const err = new Error('EIO: i/o error') as NodeJS.ErrnoException;
+      err.code = 'EIO';
+      throw err;
+    });
+    expect(estimateVideoBytes(ioErrorBlock)).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0]?.[0]).toContain('EIO');
+
+    // Transient unexpected errors must not be cached as undefined
+    statSpy.mockImplementationOnce(() => ({ isFile: () => true, size: 4096 } as fs.Stats));
+    expect(estimateVideoBytes(ioErrorBlock)).toBe(4096);
+
+    statSpy.mockRestore();
+    warnSpy.mockRestore();
+  });
+
+  it('keeps legacy multimodalSupport:full from enabling videoInput', () => {
     const legacyProvider = createCustomProvider({
       name: 'legacy-full',
       protocol: 'openai',

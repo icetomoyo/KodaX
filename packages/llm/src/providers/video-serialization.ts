@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { statSync } from 'node:fs';
+import fs from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { KodaXMessage, KodaXToolResultVideoItem, KodaXVideoBlock } from '../types.js';
@@ -8,10 +8,30 @@ import type { KodaXMessage, KodaXToolResultVideoItem, KodaXVideoBlock } from '..
 export type KodaXVideoItem = KodaXVideoBlock | KodaXToolResultVideoItem;
 
 export const DEFAULT_MAX_VIDEO_BYTES = 20 * 1024 * 1024;
+export const MAX_ALLOWED_VIDEO_BYTES = 2_147_483_647;
 const HEADER_READ_BYTES = 4096;
 const MIN_VIDEO_TOKENS = 1500;
 const VIDEO_BYTES_PER_TOKEN = 375;
 const UNKNOWN_VIDEO_TOKENS = 4000;
+
+/** Shared validation for catalog JSON and custom provider `maxVideoBytes`. */
+export function validateMaxVideoBytes(
+  value: unknown,
+  contextLabel: string,
+): number | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'number'
+    || !Number.isInteger(value)
+    || value <= 0
+    || value > MAX_ALLOWED_VIDEO_BYTES
+  ) {
+    throw new Error(
+      `${contextLabel} must be a positive integer no greater than ${MAX_ALLOWED_VIDEO_BYTES}.`,
+    );
+  }
+  return value;
+}
 
 export const UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER =
   '[Video content omitted: the selected model does not support native video input. Use artifact_open and artifact_capture to inspect frames instead.]';
@@ -99,17 +119,7 @@ export function detectVideoMediaType(bytes: Uint8Array): string | undefined {
   // ISO-BMFF container (`ftyp` box at offset 4..8): mp4 / mov / 3gp, excluding image & audio brands.
   if (bytes.length >= 12 && ascii(bytes, 4, 8) === 'ftyp') {
     const brand = ascii(bytes, 8, 12);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const rawBoxSize = view.getUint32(0);
-    const boxEnd = rawBoxSize === 0 ? bytes.length : Math.min(rawBoxSize, bytes.length);
-    const compatibleCount = Math.max(0, Math.floor((boxEnd - 16) / 4));
-    const compatible = Array.from({ length: compatibleCount }, (_, index) =>
-      ascii(bytes, 16 + index * 4, 20 + index * 4),
-    );
     if (ISO_IMAGE_BRANDS.has(brand) || ISO_AUDIO_BRANDS.has(brand)) return undefined;
-    if ((brand === 'mif1' || brand === 'msf1') && compatible.some((entry) => ISO_IMAGE_BRANDS.has(entry))) {
-      return undefined;
-    }
     if (brand === 'qt  ') return 'video/quicktime';
     if (brand.startsWith('3gp') || brand.startsWith('3g2')) return 'video/3gpp';
     return 'video/mp4';
@@ -181,6 +191,15 @@ export function collectVideoBlocks(messages: readonly KodaXMessage[]): KodaXVide
   return blocks;
 }
 
+const EXPECTED_VIDEO_STAT_ERROR_CODES = new Set([
+  'ENOENT',
+  'ENOTDIR',
+  'EACCES',
+  'EPERM',
+  'EINVAL',
+  'ENAMETOOLONG',
+]);
+
 /**
  * Resolve raw byte size for a video block:
  * 1. Prefer the run-scoped admitted byte length when already prepared in this run.
@@ -205,21 +224,19 @@ export function estimateVideoBytes(block: KodaXVideoItem): number | undefined {
 
   let size: number | undefined;
   try {
-    const fileStat = statSync(block.path);
+    const fileStat = fs.statSync(block.path);
     size = fileStat.isFile() && fileStat.size > 0 ? fileStat.size : undefined;
   } catch (error) {
     // Expected for missing/inaccessible local paths: token and budget estimators
-    // fall back to UNKNOWN_VIDEO_TOKENS without throwing.
+    // fall back to UNKNOWN_VIDEO_TOKENS without throwing. Unexpected I/O errors
+    // are surfaced via console.warn and left uncached so transient failures recover.
     const code = (error as NodeJS.ErrnoException).code;
-    if (
-      code !== 'ENOENT'
-      && code !== 'ENOTDIR'
-      && code !== 'EACCES'
-      && code !== 'EPERM'
-      && code !== 'EINVAL'
-      && code !== 'ENAMETOOLONG'
-    ) {
-      size = undefined;
+    if (!code || !EXPECTED_VIDEO_STAT_ERROR_CODES.has(code)) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.warn(
+        `[kodax] Failed to stat video "${block.path}" for size estimation (${code ?? 'unknown'}): ${detail}`,
+      );
+      return undefined;
     }
   }
   videoStatSizeCache.set(block, { path: block.path, size });

@@ -4346,7 +4346,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     };
     if (this.isDraft(id) && !merged.messages.some(message => message.role === 'user'
       && (typeof message.content === 'string' ? message.content.trim().length > 0
-        : message.content.some(block => block.type === 'image' || (block.type === 'text' && block.text.trim().length > 0))))) {
+        : message.content.some(block => block.type === 'image' || block.type === 'video' || (block.type === 'text' && block.text.trim().length > 0))))) {
       this.drafts.set(id, structuredClone(merged));
       return;
     }

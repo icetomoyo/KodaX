@@ -26,6 +26,7 @@ import type {
   KodaXVerifyStrategy,
 } from '../types.js';
 import { optionalOutputTokenLimit } from './output-token-limit.js';
+import { validateMaxVideoBytes } from './video-serialization.js';
 
 /**
  * Capability profile names that the loader resolves to the concrete
@@ -245,16 +246,6 @@ function optionalImagePixelCap(value: unknown, path: string): number | undefined
   if (value === undefined) return undefined;
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     throw new Error(`provider-capabilities.json: ${path} must be a positive finite number`);
-  }
-  return value;
-}
-
-function optionalMaxVideoBytes(value: unknown, path: string): number | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0 || value > 2_147_483_647) {
-    throw new Error(
-      `provider-capabilities.json: ${path} must be a positive integer no greater than 2147483647`,
-    );
   }
   return value;
 }
@@ -600,7 +591,10 @@ function validateModelDescriptor(
   );
   const imagePixelCap = optionalImagePixelCap(raw.imagePixelCap, `${path}.imagePixelCap`);
   const videoInput = optionalBoolean(raw.videoInput, `${path}.videoInput`);
-  const maxVideoBytes = optionalMaxVideoBytes(raw.maxVideoBytes, `${path}.maxVideoBytes`);
+  const maxVideoBytes = validateMaxVideoBytes(
+    raw.maxVideoBytes,
+    `provider-capabilities.json: ${path}.maxVideoBytes`,
+  );
   const reasoningCapability =
     raw.reasoningCapability === undefined
       ? undefined
@@ -689,9 +683,9 @@ function validateProviderEntry(
     raw.videoInput,
     `providers.${name}.videoInput`,
   );
-  const maxVideoBytes = optionalMaxVideoBytes(
+  const maxVideoBytes = validateMaxVideoBytes(
     raw.maxVideoBytes,
-    `providers.${name}.maxVideoBytes`,
+    `provider-capabilities.json: providers.${name}.maxVideoBytes`,
   );
   const modelReasoningCapabilities = validateModelReasoningCapabilities(
     raw.modelReasoningCapabilities,

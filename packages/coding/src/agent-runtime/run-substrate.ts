@@ -153,6 +153,7 @@ import {
   collectGuardrails,
   createAgent,
   ContextCapacityError,
+  createRollingVideoRetentionState,
   evictRollingVideos,
   foldRollingSlotImages,
   GenerationSuspensionError,
@@ -649,6 +650,7 @@ async function runSubstrateInContext(
   sessionId: string,
 ): Promise<KodaXResult> {
   const textRecovery = createTextRecoveryState();
+  const rollingVideoRetentionState = createRollingVideoRetentionState();
   const previousActiveRuntime = getActiveExtensionRuntime();
   const runtime = options.extensionRuntime ?? previousActiveRuntime;
   const activeRegistryRuntime = options.extensionRuntime instanceof KodaXExtensionRuntime
@@ -1740,7 +1742,10 @@ async function runSubstrateInContext(
       const API_HARD_TIMEOUT_MS = resilienceCfg.requestTimeoutMs; // Issue 084: 10-min hard timeout
       const API_IDLE_TIMEOUT_MS = resilienceCfg.streamIdleTimeoutMs; // Issue 084: 60s idle, reset on delta
       let providerMessages = foldRollingSlotImages(messages).messages;
-      const planningVideoProjected = evictRollingVideos(providerMessages).messages;
+      const planningVideoProjected = evictRollingVideos(providerMessages, {
+        state: rollingVideoRetentionState,
+        dryRun: true,
+      }).messages;
       let result!: KodaXStreamResult;
       let attempt = 0;
       // Prompt-cache stability (ADR-105 / P0-2): never rewrite tools[] mid-run after
@@ -1883,7 +1888,10 @@ async function runSubstrateInContext(
       const compactionLifecycle = await runCompactionLifecycle(compactionInput);
       messages = compactionLifecycle.messages;
       providerMessages = foldRollingSlotImages(messages).messages;
-      const postCompactVideoProjected = evictRollingVideos(providerMessages).messages;
+      const postCompactVideoProjected = evictRollingVideos(providerMessages, {
+        state: rollingVideoRetentionState,
+        dryRun: true,
+      }).messages;
       turnState.compactConsecutiveFailures = compactionLifecycle.nextCompactConsecutiveFailures;
       turnState.compactAntiThrash = compactionLifecycle.nextCompactionAntiThrash;
       if (compactionLifecycle.contextTokenSnapshot !== undefined) {
@@ -2036,7 +2044,9 @@ async function runSubstrateInContext(
       // rejection routes to classification, never a resend.
       const buildCapacityRequestMessages = () => {
         const recoveredMessages = ctx.toolResultRecovery?.project(providerMessages) ?? providerMessages;
-        const requestMessages = evictRollingVideos(recoveredMessages).messages;
+        const requestMessages = evictRollingVideos(recoveredMessages, {
+          state: rollingVideoRetentionState,
+        }).messages;
         return degradeIrreducibleUserInputs(
           requestMessages, ctx, contextWindow, userInputDegradationCache,
           { currentTokens: resolveContextTokenCount(requestMessages, estimatedRequestTokenSnapshot), reservedResponseTokens,

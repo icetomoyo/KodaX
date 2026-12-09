@@ -57,6 +57,7 @@ import {
 } from '@kodax-ai/llm';
 import {
   attachRunnerRecoveryTranscript,
+  createRollingVideoRetentionState,
   evictRollingVideos,
   foldRollingSlotImages,
   GenerationSuspensionError,
@@ -65,6 +66,7 @@ import {
   recordRejectedEffort,
   buildAssistantMessageFromLlmResult,
   type Agent,
+  type RollingVideoRetentionState,
   type RunnerLlmResult,
 } from '@kodax-ai/agent';
 import { resolveProvider } from '../../../providers/index.js';
@@ -243,11 +245,15 @@ export function projectManagedWireMessages(
   messages: readonly KodaXMessage[],
   tools: readonly KodaXToolDefinition[],
   options: KodaXOptions,
+  rollingVideoRetentionState?: RollingVideoRetentionState,
 ): KodaXMessage[] {
   let wireMessages = validateAndFixToolHistory(cleanupIncompleteToolCalls([...messages]));
   wireMessages = options.context?.toolResultRecovery?.project(wireMessages) ?? wireMessages;
   wireMessages = foldRollingSlotImages(wireMessages).messages;
-  wireMessages = evictRollingVideos(wireMessages).messages;
+  wireMessages = evictRollingVideos(
+    wireMessages,
+    rollingVideoRetentionState ? { state: rollingVideoRetentionState, dryRun: true } : undefined,
+  ).messages;
   if (!usesManagedToolView(agent, options.context)
     || getRegisteredToolDefinition('tool_search')?.source.kind !== 'builtin') {
     return wireMessages;
@@ -504,6 +510,7 @@ export function buildRunnerLlmAdapter(
     readonly isTokenBudgetExhausted?: () => boolean;
     readonly isWrapUpTurn?: () => boolean;
   },
+  rollingVideoRetentionState?: RollingVideoRetentionState,
 ): (messages: readonly KodaXMessage[], agent: Agent) => Promise<RunnerLlmResult> {
   // FEATURE_072 parity: the REPL's token-count indicator reads
   // `onIterationEnd` to refresh after each worker LLM turn. The iteration
@@ -513,6 +520,7 @@ export function buildRunnerLlmAdapter(
   // before every fresh idle-yield `runOnce` invocation.
   const localIterationState = { current: 0 };
   const textRecovery = createTextRecoveryState();
+  const videoRetention = rollingVideoRetentionState ?? createRollingVideoRetentionState();
   const iterationState = iterationStateRef ?? localIterationState;
   const MAX_ITER_HINT = MANAGED_RUNNER_PANIC_ITERATIONS;
   let pendingRuntimeReminders: string[] = [];
@@ -957,7 +965,7 @@ export function buildRunnerLlmAdapter(
       providerMessages = validateAndFixToolHistory(providerMessages);
       providerMessages = options.context?.toolResultRecovery?.project(providerMessages) ?? providerMessages;
       providerMessages = foldRollingSlotImages(providerMessages).messages;
-      providerMessages = evictRollingVideos(providerMessages).messages;
+      providerMessages = evictRollingVideos(providerMessages, { state: videoRetention }).messages;
       // FEATURE_296 T5/T6 (ADR-067): degrade irreducibly oversized fresh user
       // inputs on the request copy, then shrink the wire-level output reserve
       // while the assembled request is still over capacity so the request
@@ -1021,6 +1029,7 @@ export function buildRunnerLlmAdapter(
             foldRollingSlotImages(
               options.context?.toolResultRecovery?.project(canonical) ?? canonical,
             ).messages,
+            { state: videoRetention, dryRun: true },
           ).messages;
           const projected = await degradeIrreducibleUserInputs(clean, userInputSpillCtx, window,
             requireUserInputDegradationCache(), {

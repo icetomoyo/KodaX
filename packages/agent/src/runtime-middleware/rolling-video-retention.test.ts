@@ -6,6 +6,7 @@ import {
   DEFAULT_ROLLING_VIDEO_TARGET_COUNT,
   DEFAULT_ROLLING_VIDEO_TRIGGER_BYTES,
   DEFAULT_ROLLING_VIDEO_TRIGGER_COUNT,
+  createRollingVideoRetentionState,
   evictRollingVideos,
 } from './rolling-video-retention.js';
 
@@ -183,5 +184,77 @@ describe('evictRollingVideos (FEATURE_338 MV04)', () => {
     const projectedTokens = estimateTokens(evicted.messages);
     expect(evicted.evictedCount).toBe(2);
     expect(projectedTokens).toBeLessThan(rawTokens * 0.5);
+  });
+
+  it('preserves true hysteresis across turns with RollingVideoRetentionState (clip #4 keeps #3 and #4 active; clip #5 batch-evicts #3 and #4)', () => {
+    const state = createRollingVideoRetentionState();
+    const clip1 = userVideoMsg('/tmp/clip1.mp4');
+    const clip2 = userVideoMsg('/tmp/clip2.mp4');
+    const clip3 = userVideoMsg('/tmp/clip3.mp4');
+    const clip4 = userVideoMsg('/tmp/clip4.mp4');
+    const clip5 = userVideoMsg('/tmp/clip5.mp4');
+
+    // Turn 1-2: <= 2 active clips -> untouched
+    const turn2Messages: KodaXMessage[] = [clip1, assistantAck(true), clip2, assistantAck(true)];
+    const turn2 = evictRollingVideos(turn2Messages, { state, getVideoBytes: () => 5 * MIB });
+    expect(turn2.messages).toBe(turn2Messages);
+    expect(turn2.evictedCount).toBe(0);
+    expect(turn2.newlyEvictedCount).toBe(0);
+
+    // Turn 3 (clip #3 arrives): dryRun previews eviction without mutating state
+    const turn3Messages: KodaXMessage[] = [...turn2Messages, clip3, assistantAck(true)];
+    const turn3DryRun = evictRollingVideos(turn3Messages, { state, dryRun: true, getVideoBytes: () => 5 * MIB });
+    expect(turn3DryRun.evictedCount).toBe(2);
+    expect(turn3DryRun.newlyEvictedCount).toBe(2);
+    expect(countVideos(turn3DryRun.messages)).toBe(1);
+
+    // Turn 3 actual wire projection commits #1 & #2 to state.evicted, keeping #3 active
+    const turn3 = evictRollingVideos(turn3Messages, { state, getVideoBytes: () => 5 * MIB });
+    expect(turn3.evictedCount).toBe(2);
+    expect(turn3.newlyEvictedCount).toBe(2);
+    expect(countVideos(turn3.messages)).toBe(1);
+    expect((turn3.messages[4]!.content as KodaXVideoBlock[])[1]).toEqual({
+      type: 'video',
+      path: '/tmp/clip3.mp4',
+      mediaType: 'video/mp4',
+    });
+
+    // Turn 4 (clip #4 arrives): #1 & #2 stay projected as evicted placeholders,
+    // while active clips are [#3, #4] (2 clips, 10 MiB <= trigger) -> BOTH #3 and #4 stay active!
+    const turn4Messages: KodaXMessage[] = [...turn3Messages, clip4, assistantAck(true)];
+    const turn4 = evictRollingVideos(turn4Messages, { state, getVideoBytes: () => 5 * MIB });
+    expect(turn4.evictedCount).toBe(2);
+    expect(turn4.newlyEvictedCount).toBe(0);
+    expect(turn4.earliestModifiedIndex).toBe(0);
+    expect(countVideos(turn4.messages)).toBe(2);
+    // Prefix through #3 is byte-identical to Turn 3 (prompt-cache preservation)
+    expect(turn4.messages.slice(0, turn3.messages.length)).toEqual(turn3.messages);
+    expect((turn4.messages[4]!.content as KodaXVideoBlock[])[1]).toEqual({
+      type: 'video',
+      path: '/tmp/clip3.mp4',
+      mediaType: 'video/mp4',
+    });
+    expect((turn4.messages[6]!.content as KodaXVideoBlock[])[1]).toEqual({
+      type: 'video',
+      path: '/tmp/clip4.mp4',
+      mediaType: 'video/mp4',
+    });
+    // nativeHistory still stripped from earliestModifiedIndex onward
+    expect(turn4.messages[1]!.nativeHistory).toBeUndefined();
+    expect(turn4.messages[7]!.nativeHistory).toBeUndefined();
+
+    // Turn 5 (clip #5 arrives): active clips [#3, #4, #5] exceed trigger -> batch-evicts #3 & #4, keeps #5
+    const turn5Messages: KodaXMessage[] = [...turn4Messages, clip5];
+    const turn5 = evictRollingVideos(turn5Messages, { state, getVideoBytes: () => 5 * MIB });
+    expect(turn5.evictedCount).toBe(4);
+    expect(turn5.newlyEvictedCount).toBe(2);
+    expect(countVideos(turn5.messages)).toBe(1);
+    expect((turn5.messages[8]!.content as KodaXVideoBlock[])[1]).toEqual({
+      type: 'video',
+      path: '/tmp/clip5.mp4',
+      mediaType: 'video/mp4',
+    });
+    // Canonical messages remain untouched
+    expect(countVideos(turn5Messages)).toBe(5);
   });
 });

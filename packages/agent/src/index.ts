@@ -618,12 +618,14 @@ export {
   DEFAULT_ROLLING_VIDEO_TRIGGER_COUNT,
   DEFAULT_ROLLING_VIDEO_TARGET_BYTES,
   DEFAULT_ROLLING_VIDEO_TARGET_COUNT,
+  createRollingVideoRetentionState,
   evictRollingVideos,
 } from './runtime-middleware/index.js';
 export type {
   RollingImageFoldResult,
   RollingVideoBudgetConfig,
   RollingVideoEvictionResult,
+  RollingVideoRetentionState,
 } from './runtime-middleware/index.js';
 
 // FEATURE_215 (v0.7.49) — Generic LLM-judged stop-hook primitive.

@@ -126,15 +126,8 @@ function projectProviderVisibleBlock(block: KodaXContentBlock): unknown | undefi
       return undefined;
     case 'image':
       return projectImage(block);
-    case 'video': {
-      const diag = getPreparedVideoDiagnostic(block);
-      if (diag && 'placeholder' in diag) return { type: 'text', text: diag.placeholder };
-      return {
-        type: 'video',
-        mediaType: diag?.mediaType ?? block.mediaType ?? 'video/mp4',
-        ...(diag ? { dataHash: diag.dataHash } : { path: block.path }),
-      };
-    }
+    case 'video':
+      return projectPreparedVideo(block, 'video');
     case 'tool_use':
       return {
         type: 'tool_use',
@@ -337,21 +330,17 @@ function projectOpenAIMessages(
       if (text) projected.push({ role: 'user', content: text });
       continue;
     }
-    const supportsVideo = provider.supportsVideoInput(model);
     projected.push({
       role: 'user',
       content: [
         ...(text ? [{ type: 'text', text }] : []),
         ...mediaBlocks.flatMap((block) => {
           if (block.type === 'video') {
-            if (!supportsVideo) return [{ type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }];
-            const diag = getPreparedVideoDiagnostic(block);
-            if (diag && 'placeholder' in diag) return [{ type: 'text', text: diag.placeholder }];
-            return [{
-              type: 'video_url',
-              mediaType: diag?.mediaType ?? block.mediaType ?? 'video/mp4',
-              ...(diag ? { dataHash: diag.dataHash } : { path: block.path }),
-            }];
+            return [
+              supportsVideos
+                ? projectPreparedVideo(block, 'video_url')
+                : { type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER },
+            ];
           }
           return provider.getModelDescriptor(model)?.multimodalSupport === 'none'
             ? [{ type: 'text', text: UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER }] : projectPreparedImage(block, 'image_url');

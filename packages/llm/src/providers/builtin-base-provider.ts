@@ -122,6 +122,34 @@ export function isOfficialAnthropicEndpoint(baseUrl: string | undefined): boolea
   return normalized !== undefined && officialUrls.includes(normalized);
 }
 
+export interface OfficialAnthropicRouteCandidate {
+  readonly name?: string;
+  readonly protocol?: string;
+  readonly baseProvider?: string;
+  readonly rawBaseProvider?: string;
+  readonly oauth?: string;
+  readonly baseUrl?: string;
+}
+
+/**
+ * Shared guard identifying whether a built-in or custom route targets official Anthropic (Claude).
+ * Used consistently across config validation, keyless capability queries, and runtime providers.
+ */
+export function isOfficialAnthropicRoute(
+  candidate: OfficialAnthropicRouteCandidate,
+): boolean {
+  if (candidate.protocol !== undefined && candidate.protocol !== 'anthropic') {
+    return false;
+  }
+  return (
+    candidate.name === 'anthropic'
+    || candidate.baseProvider === 'anthropic'
+    || candidate.rawBaseProvider === 'anthropic'
+    || candidate.oauth === 'anthropic'
+    || isOfficialAnthropicEndpoint(candidate.baseUrl)
+  );
+}
+
 export interface VerifiedBaseProviderResolution {
   readonly baseProvider: KodaXBuiltinProviderName;
   readonly spec: BuiltinProviderEndpointSpec;

@@ -42,6 +42,7 @@ import {
   isRunnerIterationLimitError,
   readRunnerRecoveryTranscript,
   cleanupIncompleteToolCalls,
+  createRollingVideoRetentionState,
   validateAndFixToolHistory,
   registerActiveRootQueueRoute,
   toolUseIds,
@@ -2152,6 +2153,7 @@ async function runManagedTaskViaRunnerInner(
     );
   };
   const userInputDegradationCache = createUserInputDegradationCache();
+  const rollingVideoRetentionState = createRollingVideoRetentionState();
   const llm = buildRunnerLlmAdapter(
     options,
     adapterOverride,
@@ -2188,6 +2190,7 @@ async function runManagedTaskViaRunnerInner(
           isWrapUpTurn: () => wrapUpTurnActiveRef.current,
         }
       : undefined,
+    rollingVideoRetentionState,
   );
 
   // FEATURE_143 (v0.7.36) — `plan.promptOverlay` (routing-notes block:
@@ -2447,7 +2450,9 @@ async function runManagedTaskViaRunnerInner(
     get reasoning() { return resolveManagedProviderReasoning({ ...options,
       effort: runtimeSessionState.thinkingLevel ?? options.effort }, entryAgent); },
     projectWireSystem: (rawSystem, tools) => buildManagedWireSystem(entryAgent, tools, rawSystem, options.context),
-    projectWireMessages: (rawMessages, tools) => projectManagedWireMessages(entryAgent, rawMessages, tools, options),
+    projectWireMessages: (rawMessages, tools) =>
+      projectManagedWireMessages(entryAgent, rawMessages, tools, options, rollingVideoRetentionState),
+    rollingVideoRetentionState,
     canonicalManagedContext: () => {
       const snapshot = captureManagedRunContext();
       pendingCompactedRuntimeContext = snapshot.runtimeFingerprint;

@@ -33,9 +33,10 @@ import { optionalOutputTokenLimit } from './output-token-limit.js';
 import { validateToolCapabilities } from './tool-constraints.js';
 import { validateCacheCapabilities } from './cache-policy.js';
 import {
-  isOfficialAnthropicEndpoint,
+  isOfficialAnthropicRoute,
   resolveEffectiveCustomProviderConfig,
 } from './builtin-base-provider.js';
+import { validateMaxVideoBytes } from './video-serialization.js';
 
 const VALID_CUSTOM_PROVIDER_USER_AGENT_MODES = new Set(['compat', 'sdk']);
 const VALID_OPENAI_MAX_OUTPUT_TOKEN_FIELDS = new Set<KodaXOpenAICompatMaxOutputTokensField>([
@@ -71,24 +72,6 @@ function defaultVerifyStrategyForProtocol(
   protocol: KodaXProtocolFamily,
 ): KodaXVerifyStrategy {
   return protocol === 'anthropic' ? 'count-tokens' : protocol === 'openai' ? 'models-list' : 'minimal-message';
-}
-
-function validateMaxVideoBytes(
-  custom: KodaXCustomProviderConfig,
-  value: unknown,
-  path: string,
-): void {
-  if (value === undefined) return;
-  if (
-    typeof value !== 'number'
-    || !Number.isInteger(value)
-    || value <= 0
-    || value > 2_147_483_647
-  ) {
-    throw new Error(
-      `Custom provider "${custom.name}": ${path} must be a positive integer no greater than 2147483647.`,
-    );
-  }
 }
 
 function validateMaxOutputTokensField(
@@ -465,7 +448,7 @@ export function validateCustomProviderConfig(
       `Custom provider "${custom.name}": videoInput must be a boolean.`,
     );
   }
-  validateMaxVideoBytes(custom, custom.maxVideoBytes, 'maxVideoBytes');
+  validateMaxVideoBytes(custom.maxVideoBytes, `Custom provider "${custom.name}": maxVideoBytes`);
 
   const enablesVideo =
     custom.videoInput === true
@@ -481,14 +464,12 @@ export function validateCustomProviderConfig(
         `Custom provider "${custom.name}": videoInput is not supported for protocol="${custom.protocol}".`,
       );
     }
-    if (
-      custom.protocol === 'anthropic'
-      && (
-        custom.baseProvider === 'anthropic'
-        || custom.oauth === 'anthropic'
-        || isOfficialAnthropicEndpoint(custom.baseUrl)
-      )
-    ) {
+    if (isOfficialAnthropicRoute({
+      protocol: custom.protocol,
+      baseProvider: custom.baseProvider,
+      oauth: custom.oauth,
+      baseUrl: custom.baseUrl,
+    })) {
       throw new Error(
         `Custom provider "${custom.name}": videoInput is not supported for official Anthropic endpoints (Claude does not support native video input).`,
       );
@@ -527,7 +508,10 @@ export function validateCustomProviderConfig(
           `Custom provider "${custom.name}": models[${index}].videoInput must be a boolean.`,
         );
       }
-      validateMaxVideoBytes(custom, model.maxVideoBytes, `models[${index}].maxVideoBytes`);
+      validateMaxVideoBytes(
+        model.maxVideoBytes,
+        `Custom provider "${custom.name}": models[${index}].maxVideoBytes`,
+      );
       validateMaxOutputTokensField(
         custom,
         model.maxOutputTokensField,

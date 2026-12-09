@@ -597,4 +597,31 @@ describe('tool result guardrail', () => {
     expect(result.content).toContain('tools["read"] inside script_exec');
     expect(result.content).not.toContain('Use read with offset/limit');
   });
+
+  it('accounts for inline video item tokens when enforcing multimodal tool-result budget', async () => {
+    const longText = 'video-metadata-line '.repeat(400);
+    const textTokens = countTokens(longText);
+    const videoItem = { type: 'video' as const, path: '/nonexistent/clip-budget.mp4', mediaType: 'video/mp4' };
+    // UNKNOWN_VIDEO_TOKENS is 4000; budget of 4200 fits the text alone (textTokens < 4200)
+    // if video tokens were ignored, so truncation proves video tokens are subtracted from budget.
+    expect(textTokens).toBeGreaterThan(500);
+    expect(textTokens).toBeLessThan(4200);
+    const result = await applyToolResultGuardrail(
+      'read',
+      [
+        { type: 'text', text: longText },
+        videoItem,
+      ],
+      { backups: new Map(), executionCwd: process.cwd() },
+      { maxInlineTokens: 4200 },
+    );
+
+    expect(result.truncated).toBe(true);
+    expect(Array.isArray(result.content)).toBe(true);
+    const blocks = result.content as Array<{ type: string; text?: string; path?: string }>;
+    expect(blocks.some((b) => b.type === 'video' && b.path === videoItem.path)).toBe(true);
+    const textBlock = blocks.find((b) => b.type === 'text');
+    expect(textBlock?.text).toContain('KODAX_RESULT_INCOMPLETE');
+    expect(countTokens(textBlock?.text ?? '')).toBeLessThan(textTokens);
+  });
 });

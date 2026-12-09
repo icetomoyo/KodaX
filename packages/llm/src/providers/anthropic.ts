@@ -63,7 +63,7 @@ import {
   prepareVideoBlock,
   UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER,
 } from './video-serialization.js';
-import { isOfficialAnthropicEndpoint } from './builtin-base-provider.js';
+import { isOfficialAnthropicRoute } from './builtin-base-provider.js';
 import { resolvePromptCacheDisabled } from '../run-scoped-config.js';
 import {
   hasProviderCredentialContext,
@@ -367,10 +367,13 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
   override getProtocol(): string { return 'anthropic'; }
 
   protected isOfficialAnthropic(): boolean {
-    return this.name === 'anthropic'
-      || this.config.baseProvider === 'anthropic'
-      || this.config.oauth === 'anthropic'
-      || isOfficialAnthropicEndpoint(this.getBaseUrl());
+    return isOfficialAnthropicRoute({
+      name: this.name,
+      protocol: 'anthropic',
+      baseProvider: this.config.baseProvider,
+      oauth: this.config.oauth,
+      baseUrl: this.getBaseUrl(),
+    });
   }
 
   override supportsVideoInput(modelOverride?: string): boolean {

@@ -30,7 +30,7 @@ import {
   NATIVE_PROVIDER_CAPABILITY_PROFILE,
 } from './capability-profile.js';
 import {
-  isOfficialAnthropicEndpoint,
+  isOfficialAnthropicRoute,
   resolveEffectiveCustomProviderConfig,
   resolveVerifiedBaseProvider,
 } from './builtin-base-provider.js';
@@ -184,6 +184,15 @@ export interface KodaXCustomProviderVideoCapabilities {
   readonly isOfficialAnthropic?: boolean;
 }
 
+function resolveWireModelDescriptor(
+  descriptors: readonly KodaXModelDescriptor[],
+  descriptor: KodaXModelDescriptor | undefined,
+): KodaXModelDescriptor | undefined {
+  if (!descriptor?.wireModel) return descriptor;
+  const wireDescriptor = descriptors.find((entry) => entry.id === descriptor.wireModel);
+  return wireDescriptor ? { ...wireDescriptor, ...descriptor } : descriptor;
+}
+
 /**
  * Effective native video capability for a custom provider/model, read from stored config
  * WITHOUT instantiation (keyless). Model-level `videoInput` / `maxVideoBytes` override
@@ -199,24 +208,21 @@ export function getCustomProviderVideoCapabilities(
     )?.[1];
   if (!rawConfig) return undefined;
   const config = resolveEffectiveCustomProviderConfig(rawConfig);
-  const isOfficialAnthropic = config.protocol === 'anthropic'
-    && (
-      rawConfig.baseProvider === 'anthropic'
-      || config.baseProvider === 'anthropic'
-      || config.oauth === 'anthropic'
-      || isOfficialAnthropicEndpoint(config.baseUrl)
-    );
+  const isOfficialAnthropic = isOfficialAnthropicRoute({
+    protocol: config.protocol,
+    baseProvider: config.baseProvider,
+    rawBaseProvider: rawConfig.baseProvider,
+    oauth: config.oauth,
+    baseUrl: config.baseUrl,
+  });
   const targetModel = model?.trim() || config.model;
   const descriptors = (config.models ?? []).filter(
     (entry): entry is KodaXModelDescriptor => typeof entry !== 'string',
   );
-  const directDescriptor = descriptors.find((entry) => entry.id === targetModel);
-  const wireDescriptor = directDescriptor?.wireModel
-    ? descriptors.find((entry) => entry.id === directDescriptor.wireModel)
-    : undefined;
-  const effectiveDescriptor = directDescriptor
-    ? (wireDescriptor ? { ...wireDescriptor, ...directDescriptor } : directDescriptor)
-    : undefined;
+  const effectiveDescriptor = resolveWireModelDescriptor(
+    descriptors,
+    descriptors.find((entry) => entry.id === targetModel),
+  );
   return {
     videoInput: isOfficialAnthropic
       ? false
@@ -414,17 +420,26 @@ export function getCustomModelCapabilities(
   // a custom provider's default model can declare its own contextWindow /
   // maxOutputTokens / reasoningProfile override, which the bare `{id}` default
   // descriptor silently dropped. Mirrors base.ts + the built-in registry fix.
-  const fromList = (config.models ?? [])
-    .map((entry) => customDescriptorToFull(
-      entry,
-      config.protocol,
-      config.supportsThinking,
-      config.reasoningPreset,
-      config.api,
-    ))
-    .find((m) => m.id === modelId);
+  const fullDescriptors = (config.models ?? []).map((entry) => customDescriptorToFull(
+    entry,
+    config.protocol,
+    config.supportsThinking,
+    config.reasoningPreset,
+    config.api,
+  ));
+  const fromList = resolveWireModelDescriptor(
+    fullDescriptors,
+    fullDescriptors.find((m) => m.id === modelId),
+  );
   const descriptor = fromList ?? (isDefault ? ({ id: config.model } as KodaXModelDescriptor) : undefined);
   if (!descriptor) return undefined;
+  const isOfficialAnthropic = isOfficialAnthropicRoute({
+    protocol: config.protocol,
+    baseProvider: config.baseProvider,
+    rawBaseProvider: rawConfig.baseProvider,
+    oauth: config.oauth,
+    baseUrl: config.baseUrl,
+  });
   // supportsThinking:false forces the provider-level 'none' profile (resolved above), so
   // the exposed profile, capability, and runtime all agree on no-thinking — even for a
   // per-model descriptor that carries its own (now-ignored) reasoningProfile.
@@ -441,7 +456,7 @@ export function getCustomModelCapabilities(
          'none');
   const toolCapabilities = descriptor.toolCapabilities ?? config.toolCapabilities;
   const cacheCapabilities = descriptor.cacheCapabilities ?? config.cacheCapabilities;
-  const videoInput = descriptor.videoInput ?? config.videoInput;
+  const videoInput = isOfficialAnthropic ? false : (descriptor.videoInput ?? config.videoInput);
   const maxVideoBytes = descriptor.maxVideoBytes ?? config.maxVideoBytes;
   return {
     ...(toolCapabilities ? { toolCapabilities: structuredClone(toolCapabilities) } : {}),
