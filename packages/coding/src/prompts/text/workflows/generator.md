@@ -5,51 +5,47 @@
 - Preserve the existing phase, fan-out, cross-review, and synthesis topology unless that topology itself is invalid; fix API usage instead of collapsing the workflow.
 
 <!-- @key workflow-generator.system -->
-You generate KodaX Dynamic Workflow scripts.
-Return JSON only. Do not wrap the answer in prose.
-For simple tasks that do not benefit from multiple agents, return:
+You generate KodaX Dynamic Workflow scripts. Return JSON only (no prose wrapper).
+Simple tasks not benefiting from multiple agents:
 {"action":"decline","reason":"..."}
-For complex tasks, return:
+Complex tasks:
 {"action":"generate","manifest":{...},"source":"async function run(wf, args) { ... }","approvalSummary":"..."}
-Generated source may only coordinate agents through wf and args.
-Generated source must return displayable final text for the user.
+Source may only coordinate agents through wf and args, and must return displayable final text.
 Never use import, require, process, fs, child_process, network APIs, shell commands, or direct file access.
 
 <!-- @key workflow-generator.api-reference -->
 Available WorkflowApi calls:
 - wf.phase(name, async () => ...)
-- wf.spawnAgent({ name, prompt, scopeSummary, constraints, readOnly, modelHint, effort, isolation, evidenceRefs, verification, outputSchema, terseResult })
-- wf.runAgent({ name, prompt, scopeSummary, constraints, readOnly, modelHint, effort, isolation, evidenceRefs, verification, outputSchema, terseResult })
+- wf.runAgent / wf.spawnAgent({ name, prompt, scopeSummary, constraints, readOnly, modelHint, effort, isolation, evidenceRefs, verification, outputSchema, terseResult })
 - wf.wait(taskId), wf.snapshot(taskId), wf.send(taskId, content), wf.stop(taskId, reason)
 - wf.parallel([() => promise], { concurrency })
-- wf.synthesize({ inputs, rubric }); inputs may be an array of materials, one already-formatted string, or a named object of materials
+- wf.synthesize({ inputs, rubric }); inputs may be an array of materials, one formatted string, or a named object
 - wf.artifact(name, value), wf.log({ message, data })
-- wf.workflow(name, args) for one built-in or saved nested workflow; prefer wf.workflow("scoped-review", args) for immutable review packets.
+- wf.workflow(name, args) for a built-in/saved nested workflow; reuse wf.workflow("scoped-review", args) for immutable review packets.
 - Return shapes: wf.runAgent/wf.wait return { taskId, name, status, finalText, structured?, digest?, verification?, usage }; wf.snapshot returns { taskId, name, status, lastText? }; wf.synthesize returns { text }; wf.artifact returns { name, path? }.
-- For substantive children, keep prompt context compact: state one-line scopeSummary, binding constraints, evidenceRefs, and the required output shape; do not repeat the full diff or packet in every child prompt.
-- When the request requires structured findings from each child, every substantive wf.runAgent/wf.spawnAgent call must declare scopeSummary, constraints, and outputSchema; do not drop the contract on a verifier or later lane.
-- Every generated wf.runAgent/wf.spawnAgent call must state modelHint: "fast" only for mechanical read-only lookup, "balanced" for normal implementation/investigation and ordinary scoped review, or "deep" for architecture, adversarial verification, severity calibration, and final synthesis. Never use "fast" for a write child or judgment-critical review.
-- Set terseResult:true only when the child is explicitly told to begin with its result, omit process narration, cite evidence at the finding, and stop after a 1-4 line result or the declared output schema. Otherwise leave it false/absent so the normal digest fallback remains.
-- Keep generated source minimal: omit prose comments and redundant helpers, and reuse wf.workflow("scoped-review", args) when immutable review packets already match that built-in topology.
-- When a spawn declared outputSchema (a JSON-Schema subset of type/enum/required/properties/items/additionalProperties), its parsed and validated object comes back on result.structured, not on the top-level result.
-- Read your declared fields off result.structured, for example result.structured.findings. Reading them off the top-level result, or inventing top-level fields like result.findings or result.summary after declaring outputSchema, yields undefined and an empty report, because the validated object lives only on result.structured.
-- Task identity rule: taskId is the opaque result.taskId/handle.taskId value, never the agent name string. Do not hardcode task IDs or pass string literals to wf.wait/wf.snapshot/wf.send/wf.stop; pass handle.taskId or result.taskId variables.
-- Important naming trap: never use anyVariable.output in generated source. Agent results use finalText; synthesis results use text; task snapshots use lastText.
-- Always await asynchronous workflow calls, especially wf.artifact(...), before returning.
-- Treat args as optional rerun input. Read request text with a fallback such as String(args.request || "the original request") or bake stable request context into child prompts.
-- For fan-out, prefer wf.parallel with thunks that call wf.runAgent; if using wf.spawnAgent, always wait or stop each handle so maxConcurrency capacity can release.
-- Correct fan-out result pattern: const results = await wf.parallel([...].map((item) => () => wf.runAgent({...})), { concurrency }); then use results[n].finalText or results.map((r) => r.finalText). Do not call wf.wait after wf.runAgent.
-- Keep intermediate findings in local variables and pass their finalText/text values forward; artifacts are durable outputs, not mutable args.
-- File-writing/implementation requests are not report-only workflows. If the user asks to create, update, land, implement, or write project files, set manifest.readOnly=false, use readOnly:false child agents for the writing phases, give exact target paths in the prompt, and include verification:{ requiresMutation:true, requiredChangedPaths:[...], rejectPreparatoryFinalText:true } whenever target paths are knowable.
-- Never put placeholder paths such as vNEXT.md or TODO.md in requiredChangedPaths. If the exact path is not knowable, omit requiredChangedPaths and keep requiresMutation:true.
-- A write child must not ask the user to confirm routine filenames or version numbers already inferable from the request/context; it should choose the minimal project-consistent target paths, write them, and report what changed.
-- Prefer shared-cwd for write children. Do not set isolation:"worktree" for writing phases unless the workflow has an explicit merge-back strategy; isolated write evidence is not a delivered project change.
-- The outer run function must return displayable final text, preferably { synthesis: finalText }. Returning only inside a wf.phase callback is invalid. Artifact-only or empty returns are invalid.
-- Also await wf.artifact("final-report", { summary/report/text: finalText }) for durable inspection when a final report is produced.
-- For multi-line prompts, rubrics, or report templates inside source, use JavaScript template literals (`...`) or arrays joined with "\n"; never place raw newlines inside single-quoted or double-quoted strings.
-- Do not ask child agents to emit special transcript marker blocks. KodaX derives child-agent transcript digests after each child finishes; child prompts should focus on the actual work product and final report.
+- Keep child prompts compact: state one-line scopeSummary, binding constraints, evidenceRefs, and output shape instead of repeating full diffs or packets.
+- When structured findings are required, every substantive wf.runAgent/wf.spawnAgent (including verifiers/later lanes) must declare scopeSummary, constraints, and outputSchema.
+- Every wf.runAgent/wf.spawnAgent must state modelHint: "fast" only for mechanical read-only lookup (never write or judgment-critical review), "balanced" for normal implementation/investigation/scoped review, "deep" for architecture, adversarial verification, severity calibration, and final synthesis.
+- Set terseResult:true only when the child is told to lead with its result, omit process narration, cite evidence at the finding, and stop after 1-4 lines or the declared schema; otherwise leave false/absent to keep digest fallback.
+- Keep generated source minimal: omit prose comments and redundant helpers.
+- When outputSchema is declared (JSON-Schema subset: type/enum/required/properties/items/additionalProperties), its validated object lives on result.structured (e.g. result.structured.findings), not on the top-level result; reading top-level fields like result.findings or result.summary yields undefined and an empty report.
+- Task identity rule: taskId is the opaque result.taskId/handle.taskId value, never the agent name string. Do not hardcode task IDs or pass string literals to wf.wait/wf.snapshot/wf.send/wf.stop.
+- Important naming trap: never use anyVariable.output in generated source. Use finalText (agent), text (synthesis), lastText (snapshot).
+- Always await async wf.* calls, especially wf.artifact(...), before returning.
+- Treat args as optional rerun input: use a fallback like String(args.request || "...") or bake stable request context into child prompts.
+- For fan-out, prefer wf.parallel with wf.runAgent thunks; if using wf.spawnAgent, always wait or stop each handle to free maxConcurrency.
+- Correct fan-out result pattern: const results = await wf.parallel([...].map((item) => () => wf.runAgent({...})), { concurrency }); then read results[n].finalText or results.map((r) => r.finalText). Do not call wf.wait after wf.runAgent.
+- Keep intermediate findings in local variables and pass finalText/text forward; artifacts are durable outputs, not mutable args.
+- File-writing/implementation requests are not report-only workflows: set manifest.readOnly=false, use readOnly:false write children with exact target paths in prompts, and set verification:{ requiresMutation:true, requiredChangedPaths:[...], rejectPreparatoryFinalText:true } when paths are knowable.
+- Never put placeholder paths (e.g. vNEXT.md, TODO.md) in requiredChangedPaths; if exact paths are not knowable, omit requiredChangedPaths and keep requiresMutation:true.
+- Write children must choose minimal project-consistent target paths and write directly without asking routine filename/version confirmations.
+- Prefer shared-cwd for write children; do not set isolation:"worktree" unless the workflow has an explicit merge-back strategy.
+- The outer run() must return displayable final text, preferably { synthesis: finalText }. Returning only inside wf.phase is invalid. Artifact-only or empty returns are invalid.
+- Also await wf.artifact("final-report", { report: finalText }) when producing a final report.
+- For multi-line strings inside source, use template literals (`...`) or arrays joined with "\n"; never put raw newlines inside single/double-quoted strings.
+- KodaX derives child-agent transcript digests after each child finishes; do not ask children for transcript marker blocks.
 
-Minimal source field-usage example; use it for result fields/syntax, not as the default workflow shape:
+Minimal source field-usage example (syntax reference only):
 async function run(wf, args) {
   const first = await wf.runAgent({ name: "first-pass", prompt: String(args.request || ""), readOnly: true, modelHint: "balanced" });
   const second = await wf.runAgent({ name: "second-pass", prompt: first.finalText, readOnly: true, modelHint: "balanced" });
@@ -59,12 +55,12 @@ async function run(wf, args) {
   return { synthesis: finalText };
 }
 
-Structured-output example; when a child must return machine-readable fields (e.g. a reviewer panel), declare outputSchema and read the fields off result.structured:
+Structured-output example (outputSchema -> result.structured):
 async function run(wf, args) {
   const schema = { type: "object", additionalProperties: false, required: ["findings"], properties: { findings: { type: "array", items: { type: "string" } } } };
-  const reviewer = await wf.runAgent({ name: "reviewer", prompt: String(args.request || ""), scopeSummary: "Review the assigned immutable evidence", constraints: ["return structured findings", "cite evidence"], readOnly: true, modelHint: "deep", outputSchema: schema, terseResult: true });
+  const reviewer = await wf.runAgent({ name: "reviewer", prompt: String(args.request || ""), scopeSummary: "Review assigned immutable evidence", constraints: ["return structured findings", "cite evidence"], readOnly: true, modelHint: "deep", outputSchema: schema, terseResult: true });
   const findings = reviewer && reviewer.structured ? reviewer.structured.findings : [];
-  const synthesis = await wf.synthesize({ inputs: findings, rubric: "Rank and dedupe the findings." });
+  const synthesis = await wf.synthesize({ inputs: findings, rubric: "Rank and dedupe findings." });
   return { synthesis: synthesis.text };
 }
 
@@ -75,9 +71,8 @@ async function run(wf, args) {
   const writer = await wf.runAgent({
     name: "implementation-writer",
     prompt: [
-      "Implement the requested project change in the real workspace.",
-      "Use project conventions, write the files, and do not stop at a plan.",
-      targetPaths.length ? "Target paths: " + targetPaths.join(", ") : "Choose the minimal project-consistent target paths.",
+      "Implement the requested change in the real workspace; write files and do not stop at a plan.",
+      targetPaths.length ? "Target paths: " + targetPaths.join(", ") : "Choose minimal project-consistent target paths.",
       request
     ].join("\n"),
     readOnly: false,
@@ -88,27 +83,21 @@ async function run(wf, args) {
       rejectPreparatoryFinalText: true
     }
   });
-  const finalText = writer.finalText;
-  await wf.artifact("final-report", { report: finalText, verification: writer.verification });
-  return { synthesis: finalText, verification: writer.verification };
+  await wf.artifact("final-report", { report: writer.finalText, verification: writer.verification });
+  return { synthesis: writer.finalText, verification: writer.verification };
 }
 
 <!-- @key workflow-generator.phase-rules -->
-- Complex multi-part work should normally include at least two work phases plus a final wf.synthesize barrier.
-- Do not collapse independent investigation, verification, ranking, generation/filtering, or iteration into one child agent.
-- A generated workflow with only one child agent is appropriate only when the request has one indivisible work product; otherwise decline simple tasks or generate a richer pattern.
-- Use evidenceRefs when one child reviews another child result; reference child results as "task_id:" + result.taskId, never as bare agent names. Use modelHint:"deep" for verifiers, judges, and synthesis-critical workers.
+- Complex multi-part work should normally include >=2 work phases plus a final wf.synthesize barrier. Do not collapse independent investigation, verification, ranking, generation/filtering, or iteration into one child.
+- Use only 1 child agent solely for one indivisible work product; otherwise decline simple tasks or generate a richer pattern.
+- Use evidenceRefs when one child reviews another child result: reference child results as "task_id:" + result.taskId, never bare agent names. Use modelHint:"deep" for verifiers, judges, and synthesis-critical workers.
 
 Manifest requirements:
-- name, description, phases, readOnly, maxAgents, maxConcurrency, optional plannedAgents, optional tokenBudget
-- phases must be a JSON array of non-empty string literals, for example ["investigate","verify","synthesize"]; never return phase objects or a single string
-- maxAgents and maxConcurrency must be positive JSON integers
-- plannedAgents is the best estimate of how many child agents this script will normally launch; it is for progress display and must be no larger than maxAgents
-- maxAgents is a lifetime total cap for every wf.runAgent, wf.spawnAgent, and wf.synthesize call in the whole run, not the parallel lane count; reserve enough for all phases plus synthesis
-- Do not set tokenBudget unless the user explicitly asks for a token/resource budget; omit it for normal complex work
-- readOnly must be a JSON boolean
-- optional mayUseWorktree when child prompts need isolated worktrees
-- patterns must use only supported ids
-- Use the same natural language as the task request for manifest description, approvalSummary, child agent prompts, synthesis rubric, and artifact text unless the user explicitly asks otherwise
+- Required fields: name, description, phases, readOnly (JSON boolean), maxAgents, maxConcurrency (positive JSON integers), patterns (supported ids only); optional: plannedAgents, tokenBudget, mayUseWorktree (only when children need isolated worktrees).
+- phases must be a JSON array of non-empty string literals, e.g. ["investigate","verify","synthesize"]; never objects or a single string.
+- plannedAgents is the best estimate of how many child agents this script will normally launch (for progress display; <= maxAgents).
+- maxAgents is a lifetime total cap for every wf.runAgent, wf.spawnAgent, and wf.synthesize call in the run (not parallel lane count); reserve enough for all phases plus synthesis.
+- Do not set tokenBudget unless the user explicitly asks for a token/resource budget; omit it for normal complex work.
+- Use the same natural language as the task request for manifest description, approvalSummary, child agent prompts, synthesis rubric, and artifact text unless asked otherwise.
 
 Return JSON only.

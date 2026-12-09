@@ -203,7 +203,7 @@ function renderMutationDiscipline(tools: WorkerTools): string {
   const batchEditTool = tools.has('edit') ? 'edit' : 'multi_edit';
   return block('MUTATION DISCIPLINE:', [
     staticText("worker.mutation.read-and-edit"),
-    `- For multiple edits to one file, batch with \`${batchEditTool}\` instead of separate calls — atomic, cheaper, structure-preserving.`,
+    `- For multiple edits to one file, batch with \`${batchEditTool}\` (atomic, diff-safe).`,
     staticText("worker.mutation.write-and-scratch"),
   ]);
 }
@@ -242,7 +242,7 @@ function renderRepoIntelligenceTools(tools: WorkerTools): string | undefined {
     // Stated where the procedures live: weak models followed the changed_scope / `bash git`
     // steps below instead of a matching review or Git Skill named only in the catalog.
     hasTool('skill')
-      ? '- When a listed Skill matches the request, load it with `skill` before any tool below, because the Skill decides how these tools are used.' : undefined,
+      ? '- Load any matching listed Skill via `skill` first — it governs how these tools are used.' : undefined,
     hasTool('relationship_scan')
       ? staticText("worker.repo-tools.relationship-scan") : undefined,
     hasTool('module_context')
@@ -258,9 +258,9 @@ function renderRepoIntelligenceTools(tools: WorkerTools): string | undefined {
     hasTool('changed_scope')
       ? staticText("worker.repo-tools.changed-scope") : undefined,
     hasTool('spawn_agent')
-      ? `- For change-set review, establish the requested scope, then fan out before ${diffTool ? '\`' + diffTool + '\` or ' : ''}reading every diff locally. The root reads its own lane and integrates the others.`
+      ? `- For change-set review, establish scope then fan out before ${diffTool ? '\`' + diffTool + '\` or ' : ''}reading diffs locally; root reads its lane and integrates.`
       : staticText("worker.repo-tools.local-review"),
-    diffTool ? `- Use \`${diffTool}\` for paged diffs of explicit changed files.` : undefined,
+    diffTool ? `- Use \`${diffTool}\` for paged diffs of explicit files (instead of \`bash git diff\`; keep \`bash git\` for status/commit/tag/push/log/branches).` : undefined,
     staticText("worker.repo-tools.audit-scope"),
     lspTools.length > 0
       ? `- For exact file positions or compiler-backed symbol/call hierarchy edges, use the available LSP tools: ${lspTools.map((name) => '\`' + name + '\`').join(', ')}.` : undefined,
@@ -269,8 +269,6 @@ function renderRepoIntelligenceTools(tools: WorkerTools): string | undefined {
     hasTool('semantic_lookup')
       ? '- `semantic_lookup` matches indexed names, so query it with likely identifiers rather than descriptions of behavior.' : undefined,
     hasRepoPullTool ? staticText("worker.repo-tools.pull-fallback") : undefined,
-    hasTool('changed_diff_bundle') || hasTool('changed_diff')
-      ? staticText("worker.repo-tools.structured-diff") : undefined,
   ]);
 }
 

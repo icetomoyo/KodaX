@@ -23,7 +23,7 @@ Read bounded output/activity and legacy/structured artifact references for a kno
 
 ## ask_user_question
 
-Ask one flat question or 1–4 independent select questions via questions[] (overrides flat question/options; each item requires options). kind=input: flat free text only; select (default): options required. multi_select returns an array, bounded by min/max_selections. Option value defaults to label. Do not add Other: custom input defaults true; false only for closed safety/protocol choices. Batch custom settings inherit flat settings unless overridden. Defaults are suggestions, never submitted automatically. Wait indefinitely unless the Host sets a timeout. Skip/timeout returns unanswered; only Stop interrupts the Run. Continue or explain missing information.
+Ask one flat question or 1–4 independent select questions via questions[] (overrides flat fields; each item requires options). kind=input: flat free text; select (default): options required (value defaults to label; multi_select returns array). Do not add "Other": custom input defaults true (false only for closed safety/protocol choices). Batch custom settings inherit flat settings. Defaults are never submitted automatically. Skip/timeout returns unanswered; only Stop interrupts.
 
 ```json
 {
@@ -168,7 +168,7 @@ Shell: tests/build/lint, packages, Git/processes, queries without dedicated tool
     },
     "description": {
       "type": "string",
-      "description": "Concise command purpose."
+      "description": "Short purpose."
     },
     "timeout": {
       "type": "number",
@@ -176,11 +176,11 @@ Shell: tests/build/lint, packages, Git/processes, queries without dedicated tool
     },
     "run_in_background": {
       "type": "boolean",
-      "description": "Return immediately with output path; read it later."
+      "description": "Return output path immediately."
     },
     "monitor": {
       "type": "boolean",
-      "description": "Run in the background and hand you each line the command prints to stdout as an event, also after this turn ends. Use it to react to a log, a server or a polling loop. Print only the lines you need to react to, because each one reaches you. With timeout, it is stopped after that many seconds."
+      "description": "Run in background and deliver each stdout line as an event (even after turn ends). Emit only lines you need to react to; timeout stops it."
     }
   },
   "required": [
@@ -191,7 +191,7 @@ Shell: tests/build/lint, packages, Git/processes, queries without dedicated tool
 
 ## changed_diff
 
-Read paged diffs for one or more explicit changed paths. Prefer this over broad git diff output during reviews. Includes untracked files; use base_ref and optional target_ref for a comparison range. offset and limit_per_path apply independently to every path. Follow per-path continuation hints when truncated; at most 64 unique paths per call.
+Read paged diffs for 1–64 explicit changed paths (incl. untracked; pass base_ref/target_ref for compare ranges). Prefer over raw git diff. offset and limit_per_path apply per path; follow continuation hints.
 
 ```json
 {
@@ -199,15 +199,15 @@ Read paged diffs for one or more explicit changed paths. Prefer this over broad 
   "properties": {
     "target_path": {
       "type": "string",
-      "description": "Optional path inside the workspace to resolve the repository root from"
+      "description": "Repo root hint."
     },
     "base_ref": {
       "type": "string",
-      "description": "Optional base git ref for compare-range review"
+      "description": "Compare base ref."
     },
     "target_ref": {
       "type": "string",
-      "description": "Optional target git ref for compare-range review (defaults to HEAD when base_ref is provided)"
+      "description": "Compare target ref (default HEAD)."
     },
     "paths": {
       "type": "array",
@@ -216,19 +216,19 @@ Read paged diffs for one or more explicit changed paths. Prefer this over broad 
       },
       "minItems": 1,
       "maxItems": 64,
-      "description": "Changed paths inside the workspace; one path is valid"
+      "description": "Changed paths (1–64)."
     },
     "limit_per_path": {
       "type": "number",
-      "description": "Maximum diff lines per path (default 200, maximum 800)"
+      "description": "Max diff lines/path (default 200, max 800)."
     },
     "offset": {
       "type": "number",
-      "description": "1-based diff line offset for pagination"
+      "description": "1-based diff line offset."
     },
     "context_lines": {
       "type": "number",
-      "description": "Unified diff context lines to request"
+      "description": "Unified diff context lines."
     }
   },
   "required": [
@@ -294,7 +294,7 @@ For change-set reviews, list worktree/range changes to set scope; keep explicit 
   "properties": {
     "target_path": {
       "type": "string",
-      "description": "Optional path inside the workspace to resolve the repository root from"
+      "description": "Repo root hint."
     },
     "scope": {
       "type": "string",
@@ -304,20 +304,20 @@ For change-set reviews, list worktree/range changes to set scope; keep explicit 
         "all",
         "compare"
       ],
-      "description": "Which git change set to inspect. Defaults to all."
+      "description": "Default all."
     },
     "base_ref": {
       "type": "string",
-      "description": "Base ref used when scope=compare. Defaults to HEAD~1."
+      "description": "Base ref for compare (default HEAD~1)."
     },
     "refresh_overview": {
       "type": "boolean",
-      "description": "When true, rebuild the repo overview snapshot before analyzing changes"
+      "description": "Rebuild repo overview."
     },
     "offset": {
       "type": "integer",
       "minimum": 0,
-      "description": "Index of the first changed file to list. Use the offset named in the previous result to page through a long change set. Defaults to 0."
+      "description": "Pagination offset (default 0)."
     }
   }
 }
@@ -387,7 +387,7 @@ Create only on explicit user/system/developer request, never infer from ordinary
 
 ## edit
 
-Read first so each old_string matches the current text. Apply edits sequentially to one existing file; each old_string must be unique in the whole current file unless replace_all. Exact matching, then normalized anchors. Later anchors refer to earlier edits’ results. Commit once; any failure leaves file unchanged. On failure inspect edit index, reread or use a smaller unique anchor, never full-file rewrite to bypass failure. Split oversized replacements.
+Read first so old_string matches current text. Applies edits sequentially and atomically (exact match, then normalized anchors; each old_string must be unique in the file unless replace_all). Later edits see earlier results. On failure inspect edit index, reread or use a smaller unique anchor — never full-file rewrite. Split oversized replacements.
 
 ```json
 {
@@ -520,19 +520,19 @@ Search file contents: regex by default, literal:true for verbatim/long text; glo
     },
     "literal": {
       "type": "boolean",
-      "description": "Default false."
+      "description": "Verbatim match; default false."
     },
     "path": {
       "type": "string",
-      "description": "File/directory; default cwd."
+      "description": "File/dir; default cwd."
     },
     "glob": {
       "type": "string",
-      "description": "File glob, e.g. *.{ts,tsx}."
+      "description": "e.g. *.{ts,tsx}."
     },
     "type": {
       "type": "string",
-      "description": "ts includes ts/tsx/mts/cts; glob for exact extension."
+      "description": "Language group (ts=ts/tsx/mts/cts); use glob for exact ext."
     },
     "output_mode": {
       "type": "string",
@@ -541,23 +541,22 @@ Search file contents: regex by default, literal:true for verbatim/long text; glo
         "files_with_matches",
         "count"
       ],
-      "description": "Default content (lines); files_with_matches (paths); count (per-file counts)."
+      "description": "Default content."
     },
     "ignore_case": {
-      "type": "boolean",
-      "description": "Default false."
+      "type": "boolean"
     },
     "-A": {
       "type": "number",
-      "description": "Following lines; content mode."
+      "description": "Lines after (content)."
     },
     "-B": {
       "type": "number",
-      "description": "Preceding lines; content mode."
+      "description": "Lines before (content)."
     },
     "context": {
       "type": "number",
-      "description": "Both sides; content mode."
+      "description": "Lines around (content)."
     },
     "multiline": {
       "type": "boolean",
@@ -565,7 +564,7 @@ Search file contents: regex by default, literal:true for verbatim/long text; glo
     },
     "head_limit": {
       "type": "number",
-      "description": "Entry cap, default 250; 0 uncaps count, not source bytes."
+      "description": "Default 250; 0 uncaps count, not source bytes."
     },
     "offset": {
       "type": "number",
@@ -573,7 +572,7 @@ Search file contents: regex by default, literal:true for verbatim/long text; glo
     },
     "scan_offset": {
       "type": "number",
-      "description": "Candidate files skipped for SOURCE_INCOMPLETE continuation."
+      "description": "Resume cursor after SOURCE_INCOMPLETE."
     }
   },
   "required": [
@@ -1181,7 +1180,7 @@ Each `old_string` must be unique in the WHOLE current file, not just in the wind
 
 ## read
 
-Read line-numbered bounded text. Continue offset/limit; partial lines require exact line_offset cursor. Context recovery’s kodax-transient://text/ is a local run-scoped capability: read directly, not network or user re-paste. PNG/JPG/JPEG/GIF/WEBP return inline vision, so inspect them rather than rejecting as binary. Attached or inlined images are already visible; rereading only repeats them.
+Read line-numbered bounded text (offset/limit; partial lines require exact line_offset cursor). kodax-transient://text/ is local run-scoped storage: read directly. PNG/JPG/JPEG/GIF/WEBP return inline vision (don't reject as binary or re-read already visible images).
 
 ```json
 {
@@ -1220,11 +1219,11 @@ Workspace structure snapshot for repository work that needs structure. Reuse a s
   "properties": {
     "target_path": {
       "type": "string",
-      "description": "Optional path inside the workspace to resolve the repository root from"
+      "description": "Repo root hint."
     },
     "refresh": {
       "type": "boolean",
-      "description": "When true, rebuild the repo overview snapshot before returning it"
+      "description": "Rebuild snapshot."
     }
   }
 }
@@ -1240,15 +1239,14 @@ Message, no new turn: running receives at next safe boundary; idle retains until
   "properties": {
     "to": {
       "type": "string",
-      "description": "Visible canonical path, child/peer name, parent, or * broadcast. Self rejected."
+      "description": "Canonical path, child/peer name, parent, or *."
     },
     "content": {
-      "type": "string",
-      "description": "Body; Runtime authenticates agent-message frame."
+      "type": "string"
     },
     "forwarded_message_id": {
       "type": "string",
-      "description": "Received agent-message ID only when forwarding; Runtime derives chain. Fresh message: omit."
+      "description": "Received message ID when forwarding; omit otherwise."
     },
     "classification": {
       "type": "string",
@@ -1257,7 +1255,7 @@ Message, no new turn: running receives at next safe boundary; idle retains until
         "internal",
         "sensitive"
       ],
-      "description": "Default internal; cannot downgrade source classification."
+      "description": "Default internal; cannot downgrade."
     }
   },
   "required": [
@@ -1269,7 +1267,7 @@ Message, no new turn: running receives at next safe boundary; idle retains until
 
 ## skill
 
-Required before other work when the user names a listed Skill or its description clearly covers the request; otherwise do not call it. Returns expanded/resolved instructions for next turn. Load via skill, never read SKILL.md, which bypasses the resolver. Optional free-form args forwarded for template substitution (most ignore it).
+Load a listed Skill before other work when named or clearly matching the request (otherwise skip). Always load via skill, never read SKILL.md directly. Optional args forwards template input.
 
 ```json
 {
@@ -1291,7 +1289,7 @@ Required before other work when the user names a listed Skill or its description
 
 ## spawn_agent
 
-Start a named direct child; returns canonical path. Runtime atomically enforces shared session concurrency/work budgets. For broad multi-file reviews, launch distinct read-only lanes once scope is known. Implementation lanes require read_only:false and a disjoint owned module or file set, including generated outputs; the child may diagnose its lane before patching. quality_strategy is optional telemetry, never admission control; invalid/conflicting data is ignored.
+Start a named direct child (returns canonical path; enforces shared concurrency/work budgets). For broad multi-file reviews, launch distinct read-only lanes once scope is known. Implementation lanes require read_only:false and a disjoint owned module or file set (incl. generated outputs); the child may diagnose its lane before patching. quality_strategy is optional telemetry, never admission control.
 
 ```json
 {
@@ -1299,11 +1297,11 @@ Start a named direct child; returns canonical path. Runtime atomically enforces 
   "properties": {
     "task_name": {
       "type": "string",
-      "description": "Stable direct-child name."
+      "description": "Stable child name."
     },
     "objective": {
       "type": "string",
-      "description": "Bounded goal, constraints, evidence and output shape."
+      "description": "Goal, constraints, evidence, output shape."
     },
     "read_only": {
       "type": "boolean",
@@ -1311,14 +1309,14 @@ Start a named direct child; returns canonical path. Runtime atomically enforces 
     },
     "scope": {
       "type": "string",
-      "description": "Bounded scope hint."
+      "description": "Scope hint."
     },
     "evidence_refs": {
       "type": "array",
       "items": {
         "type": "string"
       },
-      "description": "file:/diff:/finding:/agent-turn:<canonical-path>#turn=<id>; legacy agent:<path> means latest. Actor output must be terminal/visible."
+      "description": "file:/diff:/finding:/agent-turn:<path>#turn=<id> (legacy agent:<path>=latest; actor output must be terminal/visible)."
     },
     "constraints": {
       "type": "array",
@@ -1333,23 +1331,23 @@ Start a named direct child; returns canonical path. Runtime atomically enforces 
         "balanced",
         "deep"
       ],
-      "description": "balanced: ordinary work (default); fast: read-only mechanical lookup; deep: architecture/adversarial checks/severity/final synthesis. Unconfigured tiers inherit; write-capable fast stays on parent tier. Omit if unsure."
+      "description": "balanced: ordinary work (default); fast: read-only mechanical lookup; deep: architecture/adversarial/synthesis. Unconfigured tiers inherit; write-capable fast stays on parent tier."
     },
     "agent_id": {
       "type": "string",
-      "description": "Matching specialist canonical ID."
+      "description": "Specialist canonical ID."
     },
     "provider": {
       "type": "string",
-      "description": "Deliberate cross-family override; unconfigured/omitted inherits."
+      "description": "Provider override; omitted inherits."
     },
     "model": {
       "type": "string",
-      "description": "Paired provider model ID; omitted inherits."
+      "description": "Model ID; omitted inherits."
     },
     "effort": {
       "type": "string",
-      "description": "off/low/medium/high/xhigh/max; omitted/auto inherits. agent_id locks specialist effort; conflicts/unsupported values rejected."
+      "description": "off/low/medium/high/xhigh/max; omitted/auto inherits. agent_id locks effort; conflicts rejected."
     },
     "isolation": {
       "type": "string",
@@ -1360,7 +1358,7 @@ Start a named direct child; returns canonical path. Runtime atomically enforces 
       "description": "Default shared: edits are visible in the root workspace; do not reapply them. Worktree needs an explicit merge-back strategy."
     },
     "fork_turns": {
-      "description": "Child actor's own prior turns replayed on follow-up turns: all (default), none, or positive recent-turn count; initial spawn starts clean from objective."
+      "description": "Prior child turns replayed on follow-up: all (default), none, or N."
     },
     "quality_strategy": {
       "type": "object",
@@ -1376,7 +1374,7 @@ Start a named direct child; returns canonical path. Runtime atomically enforces 
 
 ## todo_create
 
-Add one semantic milestone without replacing existing items. Returns {ok:true,id}; reuse this generated id, never supply one. This records planned work, not execution. Plan work with several distinct deliverables. Skip trivial or informational tasks, because a one-step plan only adds noise. Resume existing milestones and inspect the plan only when uncertain to avoid duplicates. Milestones are deliverables, not child Agents; several Agents may support one. Use the requested language, otherwise the request primary language, for subject/description/activeForm; retain source identifiers, paths, commands and quotes. Inactive store, invalid input or extension veto returns {ok:false,reason}.
+Add one semantic milestone (returns generated {ok:true,id}; never supply an id; records plan, not execution). Plan multi-deliverable work, skip trivial/one-step tasks; inspect plan only when uncertain. Milestones are deliverables, not child Agents; several Agents may support one. Use the requested language, otherwise the request primary language, for subject/description/activeForm; keep source identifiers/paths/commands/quotes.
 
 ```json
 {
@@ -1384,7 +1382,7 @@ Add one semantic milestone without replacing existing items. Returns {ok:true,id
   "properties": {
     "subject": {
       "type": "string",
-      "description": "Nonempty imperative plan-row title."
+      "description": "Imperative milestone title."
     },
     "status": {
       "type": "string",
@@ -1392,11 +1390,11 @@ Add one semantic milestone without replacing existing items. Returns {ok:true,id
         "pending",
         "in_progress"
       ],
-      "description": "Default pending; use in_progress for work starting now, avoiding a separate activation call. Creation never completes work."
+      "description": "Default pending; use in_progress if starting now."
     },
     "description": {
       "type": "string",
-      "description": "Full-detail multiline context, absent from compact row; omit if title suffices."
+      "description": "Optional context; omit if title suffices."
     },
     "activeForm": {
       "type": "string",
@@ -1409,11 +1407,11 @@ Add one semantic milestone without replacing existing items. Returns {ok:true,id
         "test",
         "lint"
       ],
-      "description": "When wired, completion runs build/test/lint = npm run build/npm test/npm run lint; failure returns stderr. Sparingly for real checks."
+      "description": "Optional completion check (npm run build/test/lint); use sparingly."
     },
     "metadata": {
       "type": "object",
-      "description": "Opaque hook/eval data, not UI; omit if unused."
+      "description": "Optional opaque hook data."
     }
   },
   "required": [
@@ -1443,7 +1441,7 @@ Read one existing todo by stable id, including its subject, description, status,
 
 ## todo_list
 
-Read plan and canonical ids: without id returns {ok:true,count,items}; with id returns {ok:true,item} including description/status/activeForm/note/evaluator/owner/metadata. Refresh only if state may have changed externally or is unknown; clear patches need no read. Inactive store returns {ok:false,reason}; continue without more todo calls.
+Read plan and canonical ids: omit id for summary list, pass id for full item details. Refresh only if state is unknown or changed externally. Inactive store returns {ok:false,reason}; stop todo calls.
 
 ```json
 {
@@ -1459,7 +1457,7 @@ Read plan and canonical ids: without id returns {ok:true,count,items}; with id r
 
 ## todo_update
 
-Patch one existing todo by stable id; omitted fields survive. Add work with todo_create. Mark in_progress with activeForm before work, completed only after finishing. Keep one in_progress item per owner. Use the requested language, otherwise the request primary language, for subject/description/activeForm/note; retain source identifiers, paths, commands and quotes. Completion may run its evaluator and be vetoed by a hook: after rejection/blocked-by-hook re-read and revise before retrying. Avoid unchanged updates; read details when state is uncertain, list for unknown ids. Inactive store: continue without more todo calls.
+Patch one todo by id (omitted fields survive). Mark in_progress with activeForm before work, completed only after finishing. Keep one in_progress item per owner. Use the requested language, otherwise the request primary language, for subject/description/activeForm/note; keep source identifiers/paths/commands/quotes. On evaluator/hook rejection, re-read and revise before retrying; skip no-op patches. Inactive store: stop todo calls.
 
 ```json
 {
@@ -1467,7 +1465,7 @@ Patch one existing todo by stable id; omitted fields survive. Add work with todo
   "properties": {
     "id": {
       "type": "string",
-      "description": "Canonical current-plan ID."
+      "description": "Plan item ID."
     },
     "status": {
       "type": "string",
@@ -1479,23 +1477,23 @@ Patch one existing todo by stable id; omitted fields survive. Add work with todo
         "cancelled",
         "deleted"
       ],
-      "description": "failed: retry needed; skipped: unnecessary; cancelled: breadcrumb; deleted: remove. Only Runtime restores pending after revise."
+      "description": "failed: retry; skipped: unneeded; cancelled: keep record; deleted: remove."
     },
     "note": {
       "type": "string",
-      "description": "Reason/detail; omitted preserves."
+      "description": "Reason/detail."
     },
     "activeForm": {
       "type": "string",
-      "description": "Required present-continuous label for in_progress; omit terminal transition to preserve."
+      "description": "Present-continuous spinner label (required for in_progress)."
     },
     "subject": {
       "type": "string",
-      "description": "Nonempty replacement imperative title."
+      "description": "Imperative title."
     },
     "description": {
       "type": "string",
-      "description": "Replacement multiline context; empty clears."
+      "description": "Context; empty clears."
     },
     "evaluator": {
       "type": "string",
@@ -1504,11 +1502,11 @@ Patch one existing todo by stable id; omitted fields survive. Add work with todo
         "test",
         "lint"
       ],
-      "description": "When wired: build/test/lint → npm run build/npm test/npm run lint on completion; failure returns stderr."
+      "description": "Runs npm run build/test/lint on completion."
     },
     "metadata": {
       "type": "object",
-      "description": "Opaque, not UI. Shallow merge, not deep merge; null values delete keys; whole-field null clears (handler accepts despite object schema)."
+      "description": "Opaque shallow-merged data; null value deletes key, whole-field null clears."
     }
   },
   "required": [
@@ -1600,7 +1598,7 @@ Revert the last file modification.
 
 ## update_goal
 
-Complete only when objective and all requirements are evidenced; disclose unverified scope. Bookkeeping is not quality certification. blocked requires external unblock and same blocker_kind for 3 consecutive turns; Runtime rejects earlier. Pause/resume/budget-limited are user-controlled. Never call merely to stop work.
+Complete only with verified evidence for all requirements (disclose unverified scope). blocked requires external unblock and 3 consecutive turns with the same blocker_kind (rejected earlier). Never call just to stop work.
 
 ```json
 {
@@ -1626,7 +1624,7 @@ Complete only when objective and all requirements are evidenced; disclose unveri
 
 ## wait_agent
 
-Yield for Agent mailbox evidence, root user input, interruption or timeout. Continue useful non-overlapping work first; wait sparingly when required Agent evidence is on the critical path. Progress is UI/SDK-only and never wakes the model. Returns a wake acknowledgement, not the evidence: read the following mailbox. After any mailbox evidence, integrate it and reconcile the affected semantic milestone before waiting again.
+Yield for Agent mailbox evidence, user input, interruption, or timeout; wait sparingly when required Agent evidence is on the critical path (progress never wakes the model). Returns only a wake ack — read the following mailbox and reconcile the affected semantic milestone before waiting again.
 
 ```json
 {
@@ -1652,15 +1650,15 @@ Read a URL as bounded plain text, or an extension resource via provider_id + cap
   "properties": {
     "url": {
       "type": "string",
-      "description": "Remote URL to fetch"
+      "description": "URL to fetch."
     },
     "provider_id": {
       "type": "string",
-      "description": "Optional extension capability provider id for provider-backed fetch"
+      "description": "Extension provider ID."
     },
     "capability_id": {
       "type": "string",
-      "description": "Optional provider capability id for provider-backed fetch"
+      "description": "Provider capability ID."
     }
   }
 }
@@ -1742,7 +1740,7 @@ Keep/remove a Git worktree directory and optionally its branch.
 
 ## write
 
-Direct UTF-8 write for explicitly requested new file/full rewrite; existing changes: edit. Large diffs may summarize. Oversized/stream-failed content: smaller skeleton/placeholders then edit sections. Shell wrappers bypass mutation/diff checks and shift streaming limits. Chinese/emoji need no encoding workaround.
+Write UTF-8 new file or explicitly requested full rewrite (use edit for existing files). Avoid shell redirection/heredocs (bypasses diff/mutation tracking). For oversized files, write a skeleton then edit sections.
 
 ```json
 {

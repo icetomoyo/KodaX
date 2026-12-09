@@ -67,7 +67,5 @@ export function projectManagedToolActivation(agent: Agent, tools: readonly KodaX
       + '\nDirect contracts below: call tool_call({name,input}) with the stated input object; no discovery is required. Policies, permissions and shared budgets still apply.\n'
       + [...compact.values()].join('\n\n') }
     : tool.name === 'tool_search' && hidden.size ? { ...tool, description: tool.description
-      + '\nVisual detail tools: visual_inspect inspects accepted image regions; visual_read_pixels measures original raster samples. '
-      + 'Read a local image or use visual_history for its observationId first. '
-      + 'Use tool_search("select:NAME") to fetch full parameters and call through tool_call when needed.' } : tool);
+      + '\nVisual detail tools: visual_inspect (image regions); visual_read_pixels (raw raster samples). Read an image or visual_history for observationId, then tool_search("select:NAME") and call via tool_call.' } : tool);
 }

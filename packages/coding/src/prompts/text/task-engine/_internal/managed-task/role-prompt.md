@@ -1,6 +1,3 @@
-<!-- @key managed-worker.closing.completion-authority -->
-Do not claim completion authority unless your role explicitly owns final judgment — a premature complete signal from a non-authoritative role causes the runner to terminate the task before the owning role validates the result.
-
 <!-- @key managed-worker.workspace-discipline -->
 Workspace discipline:
 - Helper scripts / scratch files are a last resort, not a default recovery path.
@@ -15,7 +12,7 @@ Cross-platform shell:
 
 <!-- @key managed-worker.workspace-discipline.known-host -->
 Workspace discipline:
-Helper scripts / scratch files are a last resort, not default recovery. write creates parents; do not mkdir first. For an empty directory use the current shell (mkdir on Windows, mkdir -p on Unix). If command lookup fails ("not recognized" / "不是内部或外部命令"), use the host platform equivalent.
+Helper scripts / scratch files are a last resort. write creates parents; do not mkdir first (for empty dirs use host mkdir). If command lookup fails, use the host shell equivalent.
 
 <!-- @key managed-worker.closing.known-host -->
-Preserve any exact machine-readable closing contract requested by the original task. Do not claim completion authority unless your role owns final judgment: a premature signal can terminate before validation. On Actor-event resume, retain the original request's language. Commands you run, and examples for this machine, follow the current host OS/shell because Unix-only tools fail on Windows. When the user asks about another system, such as a Linux server, a container or a remote host, write for that system.
+Preserve any exact machine-readable closing contract requested by the original task. Match host OS/shell locally; When the user asks about another system, write for the target OS/container/remote host.

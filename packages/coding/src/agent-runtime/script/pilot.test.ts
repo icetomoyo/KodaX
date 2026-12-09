@@ -323,3 +323,18 @@ it('propagates child actorPath and actorTurnId into tool:before, tool:after, and
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('omits background-only bash monitor in script pilot and rejects monitor: true', async () => {
+  const pilot = pilotFor(['bash', 'read']);
+  const shell = pilot.tools.find(tool => tool.name === 'bash')!;
+  expect(shell.input_schema.properties).not.toHaveProperty('monitor');
+  expect(getToolDefinition('bash')!.input_schema.properties).toHaveProperty('monitor');
+
+  const result = await pilot.run(
+    'return await tools.bash({ command: "echo hi", monitor: true });',
+    { timeoutMs: 5000, memoryBytes: 32 * 1024 * 1024, maxCalls: 4, maxTransferBytes: 64 * 1024 },
+  );
+  expect(result.hadToolErrors).toBe(true);
+  expect(result.receipts[0]?.result.isError).toBe(true);
+  expect(String(result.receipts[0]?.result.content)).toContain('Script pilot supports foreground shell commands only.');
+});

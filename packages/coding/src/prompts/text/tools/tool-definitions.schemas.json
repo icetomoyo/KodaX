@@ -154,19 +154,19 @@
       },
       "literal": {
         "type": "boolean",
-        "description": "Default false."
+        "description": "Verbatim match; default false."
       },
       "path": {
         "type": "string",
-        "description": "File/directory; default cwd."
+        "description": "File/dir; default cwd."
       },
       "glob": {
         "type": "string",
-        "description": "File glob, e.g. *.{ts,tsx}."
+        "description": "e.g. *.{ts,tsx}."
       },
       "type": {
         "type": "string",
-        "description": "ts includes ts/tsx/mts/cts; glob for exact extension."
+        "description": "Language group (ts=ts/tsx/mts/cts); use glob for exact ext."
       },
       "output_mode": {
         "type": "string",
@@ -175,11 +175,10 @@
           "files_with_matches",
           "count"
         ],
-        "description": "Default content (lines); files_with_matches (paths); count (per-file counts)."
+        "description": "Default content."
       },
       "ignore_case": {
-        "type": "boolean",
-        "description": "Default false."
+        "type": "boolean"
       },
       "-i": {
         "type": "boolean",
@@ -187,11 +186,11 @@
       },
       "-A": {
         "type": "number",
-        "description": "Following lines; content mode."
+        "description": "Lines after (content)."
       },
       "-B": {
         "type": "number",
-        "description": "Preceding lines; content mode."
+        "description": "Lines before (content)."
       },
       "-C": {
         "type": "number",
@@ -199,7 +198,7 @@
       },
       "context": {
         "type": "number",
-        "description": "Both sides; content mode."
+        "description": "Lines around (content)."
       },
       "multiline": {
         "type": "boolean",
@@ -207,7 +206,7 @@
       },
       "head_limit": {
         "type": "number",
-        "description": "Entry cap, default 250; 0 uncaps count, not source bytes."
+        "description": "Default 250; 0 uncaps count, not source bytes."
       },
       "offset": {
         "type": "number",
@@ -215,7 +214,7 @@
       },
       "scan_offset": {
         "type": "number",
-        "description": "Candidate files skipped for SOURCE_INCOMPLETE continuation."
+        "description": "Resume cursor after SOURCE_INCOMPLETE."
       }
     },
     "required": [
@@ -227,11 +226,11 @@
     "properties": {
       "task_name": {
         "type": "string",
-        "description": "Stable direct-child name."
+        "description": "Stable child name."
       },
       "objective": {
         "type": "string",
-        "description": "Bounded goal, constraints, evidence and output shape."
+        "description": "Goal, constraints, evidence, output shape."
       },
       "read_only": {
         "type": "boolean",
@@ -239,14 +238,14 @@
       },
       "scope": {
         "type": "string",
-        "description": "Bounded scope hint."
+        "description": "Scope hint."
       },
       "evidence_refs": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "file:/diff:/finding:/agent-turn:<canonical-path>#turn=<id>; legacy agent:<path> means latest. Actor output must be terminal/visible."
+        "description": "file:/diff:/finding:/agent-turn:<path>#turn=<id> (legacy agent:<path>=latest; actor output must be terminal/visible)."
       },
       "constraints": {
         "type": "array",
@@ -261,23 +260,23 @@
           "balanced",
           "deep"
         ],
-        "description": "balanced: ordinary work (default); fast: read-only mechanical lookup; deep: architecture/adversarial checks/severity/final synthesis. Unconfigured tiers inherit; write-capable fast stays on parent tier. Omit if unsure."
+        "description": "balanced: ordinary work (default); fast: read-only mechanical lookup; deep: architecture/adversarial/synthesis. Unconfigured tiers inherit; write-capable fast stays on parent tier."
       },
       "agent_id": {
         "type": "string",
-        "description": "Matching specialist canonical ID."
+        "description": "Specialist canonical ID."
       },
       "provider": {
         "type": "string",
-        "description": "Deliberate cross-family override; unconfigured/omitted inherits."
+        "description": "Provider override; omitted inherits."
       },
       "model": {
         "type": "string",
-        "description": "Paired provider model ID; omitted inherits."
+        "description": "Model ID; omitted inherits."
       },
       "effort": {
         "type": "string",
-        "description": "off/low/medium/high/xhigh/max; omitted/auto inherits. agent_id locks specialist effort; conflicts/unsupported values rejected."
+        "description": "off/low/medium/high/xhigh/max; omitted/auto inherits. agent_id locks effort; conflicts rejected."
       },
       "isolation": {
         "type": "string",
@@ -288,7 +287,7 @@
         "description": "Default shared: edits are visible in the root workspace; do not reapply them. Worktree needs an explicit merge-back strategy."
       },
       "fork_turns": {
-        "description": "Child actor's own prior turns replayed on follow-up turns: all (default), none, or positive recent-turn count; initial spawn starts clean from objective."
+        "description": "Prior child turns replayed on follow-up: all (default), none, or N."
       },
       "quality_strategy": {
         "type": "object",
@@ -580,7 +579,7 @@
       },
       "id": {
         "type": "string",
-        "description": "Canonical current-plan ID."
+        "description": "Plan item ID."
       },
       "status": {
         "type": "string",
@@ -592,23 +591,23 @@
           "cancelled",
           "deleted"
         ],
-        "description": "failed: retry needed; skipped: unnecessary; cancelled: breadcrumb; deleted: remove. Only Runtime restores pending after revise."
+        "description": "failed: retry; skipped: unneeded; cancelled: keep record; deleted: remove."
       },
       "note": {
         "type": "string",
-        "description": "Reason/detail; omitted preserves."
+        "description": "Reason/detail."
       },
       "activeForm": {
         "type": "string",
-        "description": "Required present-continuous label for in_progress; omit terminal transition to preserve."
+        "description": "Present-continuous spinner label (required for in_progress)."
       },
       "subject": {
         "type": "string",
-        "description": "Nonempty replacement imperative title."
+        "description": "Imperative title."
       },
       "description": {
         "type": "string",
-        "description": "Replacement multiline context; empty clears."
+        "description": "Context; empty clears."
       },
       "evaluator": {
         "type": "string",
@@ -617,11 +616,11 @@
           "test",
           "lint"
         ],
-        "description": "When wired: build/test/lint → npm run build/npm test/npm run lint on completion; failure returns stderr."
+        "description": "Runs npm run build/test/lint on completion."
       },
       "metadata": {
         "type": "object",
-        "description": "Opaque, not UI. Shallow merge, not deep merge; null values delete keys; whole-field null clears (handler accepts despite object schema)."
+        "description": "Opaque shallow-merged data; null value deletes key, whole-field null clears."
       }
     }
   },
@@ -630,7 +629,7 @@
     "properties": {
       "subject": {
         "type": "string",
-        "description": "Nonempty imperative plan-row title."
+        "description": "Imperative milestone title."
       },
       "status": {
         "type": "string",
@@ -638,11 +637,11 @@
           "pending",
           "in_progress"
         ],
-        "description": "Default pending; use in_progress for work starting now, avoiding a separate activation call. Creation never completes work."
+        "description": "Default pending; use in_progress if starting now."
       },
       "description": {
         "type": "string",
-        "description": "Full-detail multiline context, absent from compact row; omit if title suffices."
+        "description": "Optional context; omit if title suffices."
       },
       "activeForm": {
         "type": "string",
@@ -655,11 +654,11 @@
           "test",
           "lint"
         ],
-        "description": "When wired, completion runs build/test/lint = npm run build/npm test/npm run lint; failure returns stderr. Sparingly for real checks."
+        "description": "Optional completion check (npm run build/test/lint); use sparingly."
       },
       "metadata": {
         "type": "object",
-        "description": "Opaque hook/eval data, not UI; omit if unused."
+        "description": "Optional opaque hook data."
       }
     },
     "required": [
@@ -671,19 +670,19 @@
     "properties": {
       "target_path": {
         "type": "string",
-        "description": "Optional path inside the workspace to resolve the repository root from"
+        "description": "Repo root hint."
       },
       "base_ref": {
         "type": "string",
-        "description": "Optional base git ref for compare-range review"
+        "description": "Compare base ref."
       },
       "target_ref": {
         "type": "string",
-        "description": "Optional target git ref for compare-range review (defaults to HEAD when base_ref is provided)"
+        "description": "Compare target ref (default HEAD)."
       },
       "path": {
         "type": "string",
-        "description": "Changed file path to inspect, relative to the workspace root or absolute inside it"
+        "description": "Changed file path."
       },
       "paths": {
         "type": "array",
@@ -692,23 +691,23 @@
         },
         "minItems": 1,
         "maxItems": 64,
-        "description": "Changed paths inside the workspace; one path is valid"
+        "description": "Changed paths (1–64)."
       },
       "limit_per_path": {
         "type": "number",
-        "description": "Maximum diff lines per path (default 200, maximum 800)"
+        "description": "Max diff lines/path (default 200, max 800)."
       },
       "offset": {
         "type": "number",
-        "description": "1-based diff line offset for pagination"
+        "description": "1-based diff line offset."
       },
       "limit": {
         "type": "number",
-        "description": "Maximum diff lines to return in this slice"
+        "description": "Max diff lines."
       },
       "context_lines": {
         "type": "number",
-        "description": "Unified diff context lines to request"
+        "description": "Unified diff context lines."
       }
     },
     "required": []
@@ -870,7 +869,7 @@
       },
       "description": {
         "type": "string",
-        "description": "Concise command purpose."
+        "description": "Short purpose."
       },
       "timeout": {
         "type": "number",
@@ -878,11 +877,11 @@
       },
       "run_in_background": {
         "type": "boolean",
-        "description": "Return immediately with output path; read it later."
+        "description": "Return output path immediately."
       },
       "monitor": {
         "type": "boolean",
-        "description": "Run in the background and hand you each line the command prints to stdout as an event, also after this turn ends. Use it to react to a log, a server or a polling loop. Print only the lines you need to react to, because each one reaches you. With timeout, it is stopped after that many seconds."
+        "description": "Run in background and deliver each stdout line as an event (even after turn ends). Emit only lines you need to react to; timeout stops it."
       }
     },
     "required": [
@@ -931,15 +930,14 @@
     "properties": {
       "to": {
         "type": "string",
-        "description": "Visible canonical path, child/peer name, parent, or * broadcast. Self rejected."
+        "description": "Canonical path, child/peer name, parent, or *."
       },
       "content": {
-        "type": "string",
-        "description": "Body; Runtime authenticates agent-message frame."
+        "type": "string"
       },
       "forwarded_message_id": {
         "type": "string",
-        "description": "Received agent-message ID only when forwarding; Runtime derives chain. Fresh message: omit."
+        "description": "Received message ID when forwarding; omit otherwise."
       },
       "classification": {
         "type": "string",
@@ -948,7 +946,7 @@
           "internal",
           "sensitive"
         ],
-        "description": "Default internal; cannot downgrade source classification."
+        "description": "Default internal; cannot downgrade."
       }
     },
     "required": [
@@ -1099,7 +1097,7 @@
     "properties": {
       "target_path": {
         "type": "string",
-        "description": "Optional path inside the workspace to resolve the repository root from"
+        "description": "Repo root hint."
       },
       "scope": {
         "type": "string",
@@ -1109,20 +1107,20 @@
           "all",
           "compare"
         ],
-        "description": "Which git change set to inspect. Defaults to all."
+        "description": "Default all."
       },
       "base_ref": {
         "type": "string",
-        "description": "Base ref used when scope=compare. Defaults to HEAD~1."
+        "description": "Base ref for compare (default HEAD~1)."
       },
       "refresh_overview": {
         "type": "boolean",
-        "description": "When true, rebuild the repo overview snapshot before analyzing changes"
+        "description": "Rebuild repo overview."
       },
       "offset": {
         "type": "integer",
         "minimum": 0,
-        "description": "Index of the first changed file to list. Use the offset named in the previous result to page through a long change set. Defaults to 0."
+        "description": "Pagination offset (default 0)."
       }
     }
   },
@@ -1392,15 +1390,15 @@
     "properties": {
       "url": {
         "type": "string",
-        "description": "Remote URL to fetch"
+        "description": "URL to fetch."
       },
       "provider_id": {
         "type": "string",
-        "description": "Optional extension capability provider id for provider-backed fetch"
+        "description": "Extension provider ID."
       },
       "capability_id": {
         "type": "string",
-        "description": "Optional provider capability id for provider-backed fetch"
+        "description": "Provider capability ID."
       }
     }
   },
@@ -1581,11 +1579,11 @@
     "properties": {
       "target_path": {
         "type": "string",
-        "description": "Optional path inside the workspace to resolve the repository root from"
+        "description": "Repo root hint."
       },
       "refresh": {
         "type": "boolean",
-        "description": "When true, rebuild the repo overview snapshot before returning it"
+        "description": "Rebuild snapshot."
       }
     }
   },
@@ -1623,7 +1621,7 @@
     "properties": {
       "stop": {
         "type": "string",
-        "description": "The id of a running background command to stop"
+        "description": "Background command id to stop."
       }
     }
   },
@@ -1632,15 +1630,15 @@
     "properties": {
       "prompt": {
         "type": "string",
-        "description": "What you will read and act on when it fires"
+        "description": "Prompt delivered when schedule fires."
       },
       "cron": {
         "type": "string",
-        "description": "Five-field cron in the Host's local time, for a repeating schedule, such as 0 9 * * 1-5"
+        "description": "5-field local-time cron (e.g. 0 9 * * 1-5)."
       },
       "delay_seconds": {
         "type": "number",
-        "description": "Seconds from now, at least 60, for a schedule that fires once"
+        "description": "One-shot delay >= 60s."
       }
     },
     "required": ["prompt"]
@@ -1650,7 +1648,7 @@
     "properties": {
       "delete": {
         "type": "string",
-        "description": "The id of a schedule to delete"
+        "description": "Schedule id to delete."
       }
     }
   },
@@ -1663,11 +1661,11 @@
     "properties": {
       "session_id": {
         "type": "string",
-        "description": "The id of the Session to send to, from list_sessions"
+        "description": "Target Session id (from list_sessions)."
       },
       "message": {
         "type": "string",
-        "description": "The message, complete without this conversation"
+        "description": "Self-contained message."
       }
     },
     "required": ["session_id", "message"]

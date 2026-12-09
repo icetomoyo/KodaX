@@ -5,6 +5,7 @@ import type { KodaXToolResultBlock, KodaXToolUseBlock } from '@kodax-ai/llm';
 import type { KodaXManagedWorkBudget, ToolResultProjection } from '../../types.js';
 import type { ToolResult } from '../../tools/types.js';
 import { getRegisteredToolDefinition, getToolDefinition, getBuiltinToolDefinition, isToolMutation } from '../../tools/index.js';
+import { withManualToolBranding } from '../../self-knowledge/tool-description.js';
 import { isToolDiscoverable } from '../../tools/tool-search.js';
 import { isToolDeferredLoading, isToolScriptCallable } from '../../tools/registry.js';
 import { projectModelToolDefinition } from '../../tools/model-tool-definition.js';
@@ -89,12 +90,16 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
     && !(deferredLoadingActive && isToolDeferredLoading(tool.name, tool))
     && !getRegisteredToolDefinition(tool.name) && activeToolNames.includes(tool.name) && isToolDiscoverable(tool.name, dispatch.ctx)));
   const tools = [...registrations].map(([name, registration]) => {
-    const tool = projectModelToolDefinition(getToolDefinition(name)!, registration.source);
+    const tool = withManualToolBranding(
+      projectModelToolDefinition(getToolDefinition(name)!, registration.source),
+      dispatch.ctx.selfManual?.productName,
+    );
     if (name !== 'bash') return tool;
     const shellMode = dispatch.ctx.allowBackgroundShell === false ? 'foreground-only' : 'foreground';
+    const { monitor: _monitor, ...shellProps } = tool.input_schema.properties;
     return { ...tool, description: tool.description === shellToolDescription('native') ? shellToolDescription(shellMode)
       : `${tool.description} This Script pilot supports foreground commands only.`,
-      input_schema: { ...tool.input_schema, properties: { ...tool.input_schema.properties,
+      input_schema: { ...tool.input_schema, properties: { ...shellProps,
         run_in_background: { type: 'boolean', const: false, description: 'Must be false in this Script pilot.' } } } };
   }).concat([...scoped.values()].map(toModelToolDefinition));
   const signals = [dispatch.abortSignal, dispatch.ctx.abortSignal].filter((signal): signal is AbortSignal => signal !== undefined);
@@ -199,7 +204,7 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
           onToolCallsPrepared: async blocks => {
             for (const prepared of blocks) {
               assertActive(prepared.name);
-              if (prepared.name === 'bash' && prepared.input?.run_in_background) {
+              if (prepared.name === 'bash' && (prepared.input?.run_in_background || prepared.input?.monitor)) {
                 throw new Error('Script pilot supports foreground shell commands only.');
               }
             }

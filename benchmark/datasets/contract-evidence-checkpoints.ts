@@ -1,7 +1,7 @@
 import type { KodaXMessage } from '../../packages/llm/src/types.js';
 
 /** Experimental replacement only; production instructions are unchanged. */
-export const CONTRACT_EVIDENCE_BASE = '- `read` first when the file is non-trivial. Copy anchors from current file content to avoid failed edits and retry rounds.';
+export const CONTRACT_EVIDENCE_BASE = '- Read non-trivial files first; prefer `edit` over `write` for existing files (use `write` only for new files or requested full rewrites).';
 export const CONTRACT_EVIDENCE_CANDIDATE = '- `read` non-trivial files before editing and copy anchors from current content. Establish relevant behavior and compatibility constraints from code, nearby documentation and tests. Batch independent missing evidence with these reads; reuse current evidence rather than adding a fixed discovery step.';
 
 export function candidateEvidenceSystem(system: string): string {

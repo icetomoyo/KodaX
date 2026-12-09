@@ -17,7 +17,7 @@ import type { KodaXToolDefinition } from '@kodax-ai/llm';
 import { buildReflectionRequest, REFLECT_TOOL_NAME } from '../../../packages/coding/src/memory/note-reflection.js';
 
 /** The production paragraph the candidate paragraph follows. */
-const ANCHOR = 'a wrong note of that kind sends every later session around a problem that does not exist.';
+const ANCHOR = 'Never claim a tool is uninstalled unless actually searched and absent.';
 
 export const GUARD_PARAGRAPH = [
   'Sometimes the session\'s own action did damage, and the session found out how.',

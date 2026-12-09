@@ -61,7 +61,6 @@ import {
 // Without a workspace block the Worker does not know the host shell, so these spell out both platforms.
 const WORKER_CLOSING_RULE = [
     'Preserve any exact machine-readable closing contract requested by the original task.',
-    staticText("managed-worker.closing.completion-authority"),
     'Language continuity also applies to Actor-event resume summaries: match the primary natural language of the original user request.',
     'When running shell commands, or giving command examples for this machine, match the current host OS and shell, because Unix-only tools such as head fail on Windows.',
     // Unscoped, this rule pulled answers about Linux servers and containers toward the Windows host.
