@@ -21,6 +21,13 @@ on one commit.
   in its install folder (ADR-104), so `npm run build:native` fails with
   `EPERM` while a Host runs from the same checkout's `dist`. Stop that Host
   or validate in a separate worktree.
+- For a local Windows validation with its own `TEMP`, create that directory
+  with a Windows tool (PowerShell `New-Item`), not Git Bash `mkdir`: an
+  MSYS-created directory copies its parent's ACEs as explicit entries, so
+  the native ACL and integrity-label fixtures fail there. Keep the path
+  short, 43 characters or less for the directory itself: the native
+  artifact fixture grows by 216 characters and Windows PowerShell 5.1 cannot
+  read the ACL of a path past `MAX_PATH`.
 - Leave the real Windows sandbox gates (`KODAX_REAL_WINDOWS_SANDBOX_V2=1`,
   the governed Memory gate and the packaged Electron daemon gate) to the
   disposable CI runners. The v2 policy gate's first case widens the DACL of
@@ -43,6 +50,11 @@ on one commit.
   commit and the GitHub Release from that run's own artifacts. It refuses to
   move a tag that already exists. A tag created by the workflow token does
   not start a second run.
+- A tag without a prerelease label (`v0.7.97`, not `v0.7.97-rc.11`) makes
+  the same run publish a full GitHub release instead of a pre-release, and
+  `npm run release` then publishes the CI-built tarball with `--tag=latest`.
+  The dist-tag is the label after the first dash of the package version, or
+  `latest` when there is none.
 - If a job fails, re-run failed jobs on the same run; the publish job runs
   when they pass. A source or workflow fix needs a new commit and dispatch.
 - Dispatch without `release_tag` for a candidate-only run. Pushing a `v*` tag
@@ -75,11 +87,168 @@ on one commit.
   checks its sha256 and audits the sidecars. The tree must be clean, untracked
   files included, and unknown arguments are refused.
 
+## v0.7.97 release preparation
+
+Release state: `v0.7.97` is the stable release of the v0.7.97 line. It
+finalizes the alpha, beta and rc candidates through rc.11 and carries three
+groups of fixes backported from `KodaX-next-dev` after rc.11: the
+credential, Skill and state-directory fixes (Issues 444-447, ADR-091
+amended), the Windows shell, loop circuit-breaking, compaction, Script
+folding and runaway-stream hardening (`792bf1483`), and the prompt-cache
+stabilization (`0d3562fe8`, `f1e100be8`): a Session's tool list no longer
+changes, a compaction summary request reuses the prefix the Provider has
+already cached, and a custom provider entry can name a `baseProvider`. Two
+Host fixes ship with it: a Session-view notice stays ahead of the output of
+its attempt (`76218e8f3`, `f72a2c052`), and a redundant `kodax daemon serve`
+loads no extension while the per-Session MCP servers of all Sessions
+rebuild in parallel at startup. Beyond rc.11 the release adds only
+optional, additive surface: the `context.allowBackgroundShell` Run option
+and `cacheAffinityKey` on `session.create` for SDK hosts, and
+`baseProvider` on a custom provider. The interface change on the command
+line is `kodax execpolicy check --permission-mode` in place of `--mode`.
+Every v0.7.96 stable and v0.7.97-alpha.1 through rc.11 client contract is
+retained. Before the maintainer publishes this tarball, npm `latest` is
+`0.7.96` and npm `rc` is `0.7.97-rc.11`; see
+[v0.7.97-rc.11](#v0797-rc11-release-preparation) for that candidate.
+
+Three items are open and are stated where users and embedders meet them.
+Issue 480: a tripped loop breaker ends the managed Run with `COMPLETE` and
+no signal reason; the reason is in `RunResult.endedByTool` only. Issue 481:
+the breaker decides progress by tool name, so a tool that an embedder, an
+extension or a Host lease adds never resets its count, and an agent that
+repeats one action five times has the fifth call blocked.
+`KODAX_STALL_DETECT=0` turns the detector off. Both are fixed on
+`KodaX-next-dev` (FEATURE_331 and FEATURE_332) and were not backported: the
+first changes the client-visible Run status and the second changes how the
+Auto reviewer classifies lent, extension and visual tools. Issue 482: an
+automatic compaction summary request carries its instruction only through
+`ephemeralSuffix`, which every built-in Provider lowers onto the wire. A
+Provider that an embedder registers at runtime and that does not lower the
+suffix receives the conversation with no instruction. Manual compaction
+(`sessions.compact()` and `/compact`) therefore reuses the recorded prefix
+only for a Provider that lowers the suffix; automatic compaction is
+unchanged in this release.
+
+The CI/Release in-place upgrade gate keeps the published `0.7.97-rc.10`
+tarball, as for rc.11. The gate upgrades a real old Host while it runs and
+replaces `dist` to do so. Since rc.11 a running Host keeps
+`kodax-windows-sandbox.exe` open inside `dist` on Windows, so no test can
+upgrade a running rc.11 Host in place; rc.10 to stable is the path a gate
+can exercise. Users update from rc.11 by exiting every running KodaX first,
+as the install topic of `kodax_manual` says.
+
+Local test runs after `792bf1483` found stale fixtures before dispatch:
+
+- The Windows Worker root prompt snapshot (`rendered-prompts`, "system,
+  win32") still carried the shell line that the backport changed.
+- `runner-driven.work-budget` has its fake model read three missing files
+  on every turn for up to 520 turns; the error limit ended the Run on the
+  eighth failed read.
+- `result-verification` sends 180 identical `todo_list` calls in one turn
+  and checks that no budget ask follows; the third blocked call ended the
+  Run before its second turn.
+- `agent.written-files` sends 260 identical reads and expects automatic
+  compaction; the ended Run never compacted.
+- `next-dev-small-context-recovery` sends 24 identical `visual_inspect`
+  calls, and the ended Run skipped the recovery it measures.
+- `sdk-client-contract.e2e` denies five bridged calls in a row. The stall
+  warning made the fixture provider spend its scripted steps on the sidecar
+  call, so later steps went to the wrong request.
+
+The snapshot is updated. The five tests set `KODAX_STALL_DETECT=0` for the
+Run they measure, with a comment that says why; the Host of the e2e test
+inherits it because `startHost` forwards the environment. Benchmark
+datasets that quote the old shell line are recorded baselines and are not
+regression tests.
+
+The prompt-cache commits brought one regression and two stale tests to
+light when the tiers ran again at `f72a2c052`; all three were fixed before
+dispatch:
+
+- Manual compaction reuse was a product regression. `sessions.compact()`
+  and `/compact` sent the recorded prefix to any Provider, and three
+  product-client tests whose Providers do not lower `ephemeralSuffix`
+  never received their custom instructions. Reuse is now limited to a
+  Provider that reports `supportsEphemeralSuffix()`; a regression test
+  covers the other case.
+- `sdk-client.live-settings` still expected a summary request to be
+  independent of the main turn. Without `compaction.reasoning` it inherits
+  the reasoning setting of the turn that triggered it.
+- Six cases of the native visual harness
+  (`benchmark/visual-harness/native-task-cell.test.ts`) told a summary
+  request from a primary one by the absence of `todo_update` in `tools`.
+  A summary request that reuses the recorded prefix carries the primary
+  tools, so the fixture transports now also look for the compaction
+  instruction on the wire.
+
+One native fix ships with the release. On this workstation `test:native`
+failed at random: `WTSEnumerateProcessesW` returns `ERROR_BAD_LENGTH` when
+a process starts or exits between its internal sizing and its copy, and
+the sandbox SID probe reported that error instead of asking again.
+`processes_with_sid` now asks again up to eight times. After the change
+`test:native` passed three times in a row and `build:native` still enforces
+the helper's version resource and manifest.
+
+Local Windows validation used separate worktrees and `TEMP` directories
+created by PowerShell. The Node 20 and 22 builds, type checks, fast tests,
+and bundle gates passed. The Node 20 unit and contract suites, the four
+Windows portable and system shards, the native tests, the rc.10 upgrade,
+the shell contract, and the real-terminal streaming regression also passed.
+The Node 20 system run identified 14 outdated assertions across the visual
+and explicit tool invocation fixtures. The updated fixtures passed all 16
+cases on rerun. A bounded Windows cleanup retry was added for the slow MCP
+startup fixture. The Bun 1.4.4 Windows archive reported version `0.7.97` and
+passed the offline work-mode gate from the extracted archive.
+
+`kodax_manual` follows the code for all three groups and the Host fixes,
+and a registry test pins each new fact. Compaction: the protected tail is
+the smaller of 20% of the effective trigger and clamp(2.5% of the model
+context window, 12,000..25,000) tokens; at most 25,000 tokens of the
+artifact ledger and recently edited files are attached again; a permanent
+401, 402, 403 or quota error trips the compaction breaker at once; and the
+summary request reuses what the Provider has already cached while
+`compaction.reasoning` still overrides the reasoning setting. Tools: the
+Windows shell hardening, the CRLF edit fix (Issue 444), `read` refusing an
+image on a model without image input, `context.allowBackgroundShell: false`
+and the spill hints; and the tool list that stays unchanged within a
+Session: `worktree_create`, `worktree_remove` and `session_history_read`
+always ride `tool_call`, `visual_inspect` and `visual_read_pixels` stay
+behind `tool_search` (`select:NAME` returns their parameters), and
+`exit_plan_mode` answers outside Plan mode that it is not. Agents: the
+stall detector's thresholds, `RunResult.endedByTool`, `KODAX_STALL_DETECT=0`
+and the by-name progress boundary rule, with `stall`, `loop breaker`,
+`circuit breaker`, `卡死` and `死循环` as aliases. Commands: `kodax
+execpolicy check --permission-mode` and that no chosen effort sends none.
+Permissions: state names count only at the top level of the home. Sandbox:
+sandboxed commands cannot read `auth.json`, `mcp-tokens/` or `mcp-clients/`.
+Skills: a symlink cannot leave the Skill root. Extensions: they load once a
+process owns the daemon slot. MCP: the Session-scoped servers of every
+Session are rebuilt together at Host startup. Sessions: a retry or recovery
+notice stays ahead of the output of its attempt. SDK:
+`context.allowBackgroundShell`, `RunnerToolObserver.beforeTool`,
+`RunawayStreamError`, the by-name rule for host tools, `cacheAffinityKey`
+and `baseProvider`. Troubleshooting: `RUNAWAY_STREAM` and a Run that ends
+right after repeated calls.
+
+This release follows the single publishing dispatch described under
+[Current release execution](#current-release-execution): `target=all`
+with `release_tag=v0.7.97` runs Full CI, all five archive builds and the
+npm package gates, then creates the tag at the dispatched commit and the
+full GitHub release from that run's artifacts. A tag without a
+prerelease label makes `npm run release` publish with `--tag=latest`.
+Ordinary branch pushes do not run CI. Cross-platform manual acceptance,
+installed Space/SDK acceptance, the Space dependency bump and npm
+publication remain separate maintainer steps.
+
 ## v0.7.97-rc.11 release preparation
 
-Release state: `v0.7.97-rc.11` is a candidate awaiting the publishing
-dispatch. npm publication has not occurred. The candidate carries the
-Windows native helper repair of the v0.7.97 line (Issues 476-479,
+Release state: `v0.7.97-rc.11` was published on 2026-12-06 (18:32 UTC) as a
+GitHub prerelease from run 47683777762 at `309d6268a` (13 assets). The
+maintainer published the CI-built tarball to npm as `rc` on 2026-12-06
+(23:58 UTC; its sha256 `e195ff8f…879d0e` is the `kodax-ai-kodax-npm.sha256`
+of that Release), so npm `rc` is `0.7.97-rc.11` and npm `latest` remains
+`0.7.96` until the stable is published. The candidate
+carried the Windows native helper repair of the v0.7.97 line (Issues 476-479,
 ADR-104). On Windows the Host runs its native helpers in place from the
 install folder and writes nothing to `%LOCALAPPDATA%` at startup; only the
 copy a sandbox account runs stays in `%LOCALAPPDATA%\KodaXNativeArtifactsV3`,

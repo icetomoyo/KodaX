@@ -88,7 +88,7 @@ export ZHIPU_API_KEY=your_key   # 或 ANTHROPIC_API_KEY / OPENAI_API_KEY / DEEPS
 kodax
 ```
 
-你就进入了 REPL。目标机器上没有 Node？从 [GitHub Releases](https://github.com/icetomoyo/KodaX/releases) 下载单文件二进制即可。
+你就进入了 REPL。无需 Node 的安装方式是下载对应平台的压缩包，将可执行文件和随包文件一起解压。Windows 上覆盖安装前，请先退出所有运行中的 KodaX 实例。[最新正式版](https://github.com/icetomoyo/KodaX/releases/latest)
 
 ```bash
 # 交互式配置向导——自动读取已有 Key，不收集 Key

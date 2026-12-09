@@ -1,6 +1,8 @@
 # SDK 统一 Client 契约迁移指南
 
-适用范围：当前工作树的 FEATURE_298/299/301/303/304/305 实现；本次核对的包版本为 `0.7.97-beta.6`，随 `v0.7.97-beta.6` 标签发布（npm 发布为手动步骤）。接入前应核对所安装包的导出和 Host 能力；下文带日期的 beta.1/beta.2/beta.3/beta.4 记录保留各自历史范围，beta.5 的变化见 [SDK hardening migration](#sdk-hardening-migration-shipped-in-v0797-beta5)。beta.6 的破坏性变更见 [One Host per KODAX_HOME](#one-host-per-kodax_home-profile-removed)：Host 位置的 `profile` 已删除。
+本指南覆盖 `0.7.97` 正式版的 Product Client 契约。接入前应核对已安装包的导出和 Host 能力。升级自早期版本时，请检查 [beta.5 SDK 加固](#sdk-hardening-migration-shipped-in-v0797-beta5) 与 [每个 KODAX_HOME 一个 Host](#one-host-per-kodax_home-profile-removed)，其中 Host 位置的 `profile` 已在 beta.6 删除。
+
+从 `0.7.97-rc.11` 升级时，已有 Product Client 调用保持兼容。SDK 宿主可通过 `context.allowBackgroundShell: false` 禁用后台 Shell，通过 `session.create` 的 `cacheAffinityKey` 让同一聊天或任务的一次性 Session 共用提示缓存键。官方端点的自定义提供商可以通过 `baseProvider` 继承内置提供商能力。依赖 CLI 的脚本需将 `kodax execpolicy check --mode` 改为 `--permission-mode`。Windows 上更新前请先退出所有运行中的 KodaX 实例，释放安装目录中的原生 helper。[宿主与缓存行为](../public_docs/sdk/embedder-guide.md#prompt-cache-session-views-and-host-startup-v0797-stable)
 
 Space 的可信授权绑定、canonical Fork/Retry/Rewind、宿主配置、附件/统计与退出恢复范围见 [SDK/Host 接缝](SPACE_SDK_SEAMS.md)。
 

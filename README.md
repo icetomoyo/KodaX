@@ -88,7 +88,7 @@ export ZHIPU_API_KEY=your_key   # or ANTHROPIC_API_KEY / OPENAI_API_KEY / DEEPSE
 kodax
 ```
 
-You're in the REPL. No Node on the target machine? Download a single binary from [GitHub Releases](https://github.com/icetomoyo/KodaX/releases).
+You're in the REPL. For a Node-free install, download the archive for your platform and keep the executable with its bundled files. On Windows, exit all running KodaX instances before replacing an installation. [Latest stable release](https://github.com/icetomoyo/KodaX/releases/latest)
 
 ```bash
 # Interactive setup wizard — picks up existing keys, no key collection
