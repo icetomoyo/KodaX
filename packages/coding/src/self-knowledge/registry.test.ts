@@ -363,6 +363,29 @@ describe('FEATURE_218 manual registry', () => {
     expect(resolveKodaXManual({ query: 'runaway stream' }).matchedTopic).toBe('troubleshooting');
   });
 
+  it('documents the prompt-cache, Session-view and Host-startup fixes of the stable', () => {
+    const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
+
+    expect(topic('tools')).not.toContain('the detail tools appear once the Session holds image evidence');
+    expect(topic('tools')).toContain('the tool list sent to the model stays');
+    expect(topic('tools')).toContain('call `tool_search("select:NAME")` for the full');
+    expect(topic('tools')).toContain('`exit_plan_mode` stays listed outside Plan mode');
+    expect(topic('compaction')).toContain('The summary request reuses what the provider has already cached');
+    expect(topic('compaction')).toContain('`compaction.reasoning` still overrides');
+    expect(topic('custom-providers')).toContain('A second key for an official endpoint can inherit its built-in provider');
+    expect(topic('custom-providers')).toContain('`baseProvider` is ignored');
+    expect(topic('sdk')).toContain('`cacheAffinityKey` on session create gives one-off Sessions a shared prompt cache');
+    expect(topic('mcp')).toContain('all at once rather than one Session after another');
+    expect(topic('extensions')).toContain('after it owns the daemon slot');
+    expect(topic('sessions')).toContain('a retry, recovery, rate-limit or auto-compact notice stays ahead');
+  });
+
+  it('routes cache-affinity, base-provider and prompt-cache questions to the topic that answers them', () => {
+    expect(resolveKodaXManual({ query: 'cacheAffinityKey' }).matchedTopic).toBe('sdk');
+    expect(resolveKodaXManual({ query: 'baseProvider' }).matchedTopic).toBe('custom-providers');
+    expect(resolveKodaXManual({ query: 'prompt cache' }).matchedTopic).toBe('compaction');
+  });
+
   it('documents per-fix writer lanes and temporal artifact evidence', () => {
     const agents = resolveKodaXManual({ topic: 'agents' }).content;
     const tools = resolveKodaXManual({ topic: 'tools' }).content;
