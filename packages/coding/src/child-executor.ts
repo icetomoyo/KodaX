@@ -223,7 +223,7 @@ export interface ChildExecutorOptions {
   readonly historyStorage?: KodaXSessionStorage;
   readonly parentOptions: Readonly<Partial<
     Pick<KodaXOptions, 'provider' | 'model' | 'effort' | 'reasoningMode' | 'thinking' | 'extensionRuntime' | 'events' | 'compaction' | 'disablePromptCache' | 'sandbox'>
-    & Pick<KodaXContextOptions, 'repoIntelligenceMode' | 'repoIntelligenceTrace' | 'contextDiagnostics' | 'shellExecution' | 'allowBackgroundShell' | 'allowPrivateNetwork' | 'permissionIntent'>
+    & Pick<KodaXContextOptions, 'repoIntelligenceMode' | 'repoIntelligenceTrace' | 'contextDiagnostics' | 'shellExecution' | 'allowBackgroundShell' | 'allowPrivateNetwork' | 'maxBashTimeoutSeconds' | 'permissionIntent'>
     & { readonly applicationRules: string }
   >>;
   readonly parentRole: string;
@@ -331,6 +331,15 @@ export function narrowAllowPrivateNetwork(
 ): boolean | undefined {
   if (primary === false || fallback === false) return false;
   return primary ?? fallback;
+}
+
+export function narrowMaxBashTimeoutSeconds(
+  primary: number | undefined,
+  fallback: number | undefined,
+): number | undefined {
+  if (primary === undefined) return fallback;
+  if (fallback === undefined) return primary;
+  return Math.min(primary, fallback);
 }
 
 function inheritRepoIntelligenceContext(
@@ -1026,6 +1035,7 @@ async function createWorkflowChildDigest(
           shellExecution: input.scopeCtx.shellExecution,
           allowBackgroundShell: input.scopeCtx.allowBackgroundShell,
           allowPrivateNetwork: narrowAllowPrivateNetwork(input.scopeCtx.allowPrivateNetwork, input.options.parentOptions.allowPrivateNetwork),
+          maxBashTimeoutSeconds: narrowMaxBashTimeoutSeconds(input.scopeCtx.maxBashTimeoutSeconds, input.options.parentOptions.maxBashTimeoutSeconds),
           assertReadablePath: input.scopeCtx.assertReadablePath,
           toolVisibilityPolicy: input.scopeCtx.toolVisibilityPolicy,
           hostMemory: input.scopeCtx.hostMemory,
@@ -1194,6 +1204,7 @@ async function resolveChildStructuredOutput(input: {
           shellExecution: input.scopeCtx.shellExecution,
           allowBackgroundShell: input.scopeCtx.allowBackgroundShell,
           allowPrivateNetwork: narrowAllowPrivateNetwork(input.scopeCtx.allowPrivateNetwork, input.options.parentOptions.allowPrivateNetwork),
+          maxBashTimeoutSeconds: narrowMaxBashTimeoutSeconds(input.scopeCtx.maxBashTimeoutSeconds, input.options.parentOptions.maxBashTimeoutSeconds),
           assertReadablePath: input.scopeCtx.assertReadablePath,
           toolVisibilityPolicy: input.scopeCtx.toolVisibilityPolicy,
           hostMemory: input.scopeCtx.hostMemory,
@@ -1562,6 +1573,7 @@ async function runReadChildBody(
           shellExecution: scope.ctx.shellExecution,
           allowBackgroundShell: scope.ctx.allowBackgroundShell,
           allowPrivateNetwork: narrowAllowPrivateNetwork(scope.ctx.allowPrivateNetwork, options.parentOptions.allowPrivateNetwork),
+          maxBashTimeoutSeconds: narrowMaxBashTimeoutSeconds(scope.ctx.maxBashTimeoutSeconds, options.parentOptions.maxBashTimeoutSeconds),
           shellSandbox: scope.ctx.shellSandbox,
           resolveShellPermissionMode: scope.ctx.resolveShellPermissionMode,
           authorizeShellHostExecution: scope.ctx.authorizeShellHostExecution,
@@ -1889,6 +1901,7 @@ async function runWriteChildBody(
           shellExecution: childCtx.shellExecution,
           allowBackgroundShell: childCtx.allowBackgroundShell,
           allowPrivateNetwork: narrowAllowPrivateNetwork(childCtx.allowPrivateNetwork, options.parentOptions.allowPrivateNetwork),
+          maxBashTimeoutSeconds: narrowMaxBashTimeoutSeconds(childCtx.maxBashTimeoutSeconds, options.parentOptions.maxBashTimeoutSeconds),
           shellSandbox: childCtx.shellSandbox,
           resolveShellPermissionMode: childCtx.resolveShellPermissionMode,
           authorizeShellHostExecution: childCtx.authorizeShellHostExecution,

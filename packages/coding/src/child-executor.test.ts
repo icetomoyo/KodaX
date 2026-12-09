@@ -184,10 +184,10 @@ describe('executeChildAgents — guardrails propagation (FEATURE_092 phase 2b.7b
     const runTokenUsageSink = vi.fn();
     const runtimeHome = join(tmpdir(), 'runtime-home');
     const guardrail = { kind: 'tool' as const, name: 'parent-boundary', beforeTool: async () => ({ action: 'block' as const, reason: 'Parent policy refusal' }) };
-    await executeChildAgents([createBundle({ readOnly })], { ...createCtx(), managedWorkBudget, goalUsageSink, runTokenUsageSink, allowPrivateNetwork: false, configHome: runtimeHome }, createOptions({
+    await executeChildAgents([createBundle({ readOnly })], { ...createCtx(), managedWorkBudget, goalUsageSink, runTokenUsageSink, allowPrivateNetwork: false, maxBashTimeoutSeconds: 120, configHome: runtimeHome }, createOptions({
       maxIterationsPerChild: 7,
       guardrails: [guardrail],
-      parentOptions: { provider: 'anthropic', permissionIntent: { rootUserIntent: 'Inspect the assigned task', bindingConstraints: ['Do not publish'] } },
+      parentOptions: { provider: 'anthropic', maxBashTimeoutSeconds: 600, permissionIntent: { rootUserIntent: 'Inspect the assigned task', bindingConstraints: ['Do not publish'] } },
     }));
     const options = mockRunKodaX.mock.calls[0]?.[0] as KodaXOptions;
     expect(options.context?.systemPromptOverride).toContain(`- ${TOOL_RECOVERY_GUIDANCE}`);
@@ -198,6 +198,7 @@ describe('executeChildAgents — guardrails propagation (FEATURE_092 phase 2b.7b
     expect(options.context?.goalUsageSink).toBe(goalUsageSink);
     expect(options.context?.runTokenUsageSink).toBe(runTokenUsageSink);
     expect(options.context?.allowPrivateNetwork).toBe(false);
+    expect(options.context?.maxBashTimeoutSeconds).toBe(120);
     // Notes, reasoning caches and user agents live in the runtime's home, not the process's.
     expect(options.context?.configHome).toBe(runtimeHome);
     expect(options.maxIter).toBe(7);
@@ -207,6 +208,28 @@ describe('executeChildAgents — guardrails propagation (FEATURE_092 phase 2b.7b
     expect(tools.some(tool => tool.name === 'edit')).toBe(!readOnly);
     expect(options.context?.systemPromptOverride).not.toContain('## Shared tool obligations');
     expect(mockRunKodaX).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { readOnly: true, ctxCeiling: 600, parentCeiling: 90, expected: 90 },
+    { readOnly: false, ctxCeiling: 600, parentCeiling: 90, expected: 90 },
+    { readOnly: true, ctxCeiling: 90, parentCeiling: 600, expected: 90 },
+    { readOnly: false, ctxCeiling: undefined, parentCeiling: 45, expected: 45 },
+    { readOnly: true, ctxCeiling: 600, parentCeiling: undefined, expected: 600 },
+  ])('narrows maxBashTimeoutSeconds monotonically for child agents (%j)', async ({ readOnly, ctxCeiling, parentCeiling, expected }) => {
+    mockRunKodaX.mockResolvedValue(okResult('inspected'));
+    await executeChildAgents(
+      [createBundle({ readOnly })],
+      { ...createCtx(), ...(ctxCeiling === undefined ? {} : { maxBashTimeoutSeconds: ctxCeiling }) },
+      createOptions({
+        parentOptions: {
+          provider: 'anthropic',
+          ...(parentCeiling === undefined ? {} : { maxBashTimeoutSeconds: parentCeiling }),
+        },
+      }),
+    );
+    const options = mockRunKodaX.mock.calls[0]?.[0] as KodaXOptions;
+    expect(options.context?.maxBashTimeoutSeconds).toBe(expected);
   });
 
   it('forwards the shared managed-run budget into a child runtime', async () => {
@@ -1006,7 +1029,7 @@ describe('executeChildAgents — workflow accounting and isolation cleanup', () 
     const goalUsageSink = vi.fn();
     const result = await executeChildAgents(
       [createBundle({ id: 'cb-digest', readOnly: true })],
-      { ...createCtx(), sessionId: 'test-session', goalUsageSink, allowedMcpServers: ['docs'], allowedSkills: ['review'], skillExecution: { hooks: false }, allowPrivateNetwork: false },
+      { ...createCtx(), sessionId: 'test-session', goalUsageSink, allowedMcpServers: ['docs'], allowedSkills: ['review'], skillExecution: { hooks: false }, allowPrivateNetwork: false, maxBashTimeoutSeconds: 450 },
       // FEATURE_217: digest gates on `workflowChild`, NOT parentHarness — the
       // workflow runner keeps parentHarness:'tool-dispatch' for write children.
       createOptions({
@@ -1053,7 +1076,7 @@ describe('executeChildAgents — workflow accounting and isolation cleanup', () 
     };
     expect(digestOptions.context?.goalUsageSink).toBe(goalUsageSink);
     expect(digestOptions.maxIter).toBe(1);
-    expect(digestOptions.context).toMatchObject({ allowedMcpServers: ['docs'], allowedSkills: ['review'], skillExecution: { hooks: false }, allowPrivateNetwork: false });
+    expect(digestOptions.context).toMatchObject({ allowedMcpServers: ['docs'], allowedSkills: ['review'], skillExecution: { hooks: false }, allowPrivateNetwork: false, maxBashTimeoutSeconds: 450 });
     expect(digestOptions.disablePromptCache).toBe(true);
     expect(digestOptions.context?.contextDiagnostics).toBe(true);
     expect(digestOptions.events?.onContextBudgetSnapshot).toBe(onContextBudgetSnapshot);
@@ -1223,7 +1246,7 @@ describe('executeChildAgents — workflow accounting and isolation cleanup', () 
           properties: { summary: { type: 'string' } },
         },
       })],
-      { ...createCtx(), sessionId: 'test-session', goalUsageSink, allowedMcpServers: ['docs'], allowedSkills: ['review'], skillExecution: { hooks: false }, allowPrivateNetwork: false },
+      { ...createCtx(), sessionId: 'test-session', goalUsageSink, allowedMcpServers: ['docs'], allowedSkills: ['review'], skillExecution: { hooks: false }, allowPrivateNetwork: false, maxBashTimeoutSeconds: 450 },
       createOptions({
         actorControl: {} as NonNullable<ChildExecutorOptions['actorControl']>,
         actorParentAgentId: '/root/repair-parent',
@@ -1261,7 +1284,7 @@ describe('executeChildAgents — workflow accounting and isolation cleanup', () 
       };
     };
     expect(repairOptions.context?.goalUsageSink).toBe(goalUsageSink);
-    expect(repairOptions.context).toMatchObject({ allowedMcpServers: ['docs'], allowedSkills: ['review'], skillExecution: { hooks: false }, allowPrivateNetwork: false });
+    expect(repairOptions.context).toMatchObject({ allowedMcpServers: ['docs'], allowedSkills: ['review'], skillExecution: { hooks: false }, allowPrivateNetwork: false, maxBashTimeoutSeconds: 450 });
     expect(repairOptions.disablePromptCache).toBe(true);
     expect(repairOptions.context?.contextDiagnostics).toBe(true);
     expect(repairOptions.events?.onContextBudgetSnapshot).toBe(onContextBudgetSnapshot);

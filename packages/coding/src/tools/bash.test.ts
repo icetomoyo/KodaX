@@ -2574,4 +2574,128 @@ describe('toolBash', () => {
       expect(String(mon.content)).toMatch(/disabled by host policy/i);
     });
   });
+
+  describe('maxBashTimeoutSeconds foreground ceiling (FEATURE_339 S02)', () => {
+    it('preserves default 300s cap and suggests retrying up to 300s when omitted', async () => {
+      const cappedSuccess = await executeToolStructured('bash', {
+        command: nodeOutputCommand('ok'),
+        timeout: 301,
+      }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+      });
+      expect(cappedSuccess.isError).toBe(false);
+      expect(String(cappedSuccess.content)).toContain('[Note] Timeout capped at 300s');
+
+      const timedOut = await executeToolStructured('bash', {
+        command: 'node -e "setTimeout(() => {}, 10000)"',
+        timeout: 1,
+      }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+      });
+      expect(timedOut.isError).toBe(true);
+      expect(String(timedOut.content)).toContain('[Timeout] Command interrupted after 1s');
+      expect(String(timedOut.content)).not.toContain('(capped at');
+      expect(String(timedOut.content)).toContain('retry with a higher timeout (up to 300s)');
+    });
+
+    it('honors widened maxBashTimeoutSeconds up to 3600s without capping below the configured ceiling', async () => {
+      const uncapped = await executeToolStructured('bash', {
+        command: nodeOutputCommand('widened-ok'),
+        timeout: 450,
+      }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        maxBashTimeoutSeconds: 600,
+      });
+      expect(uncapped.isError).toBe(false);
+      expect(String(uncapped.content)).not.toContain('[Note] Timeout capped');
+
+      const cappedAt600 = await executeToolStructured('bash', {
+        command: nodeOutputCommand('capped-600'),
+        timeout: 900,
+      }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        maxBashTimeoutSeconds: 600,
+      });
+      expect(cappedAt600.isError).toBe(false);
+      expect(String(cappedAt600.content)).toContain('[Note] Timeout capped at 600s');
+
+      const timedOutUnderCeiling = await executeToolStructured('bash', {
+        command: 'node -e "setTimeout(() => {}, 10000)"',
+        timeout: 1,
+      }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        maxBashTimeoutSeconds: 600,
+      });
+      expect(timedOutUnderCeiling.isError).toBe(true);
+      expect(String(timedOutUnderCeiling.content)).toContain('retry with a higher timeout (up to 600s)');
+    });
+
+    it('bounds omitted default timeout when maxBashTimeoutSeconds < 60 and labels capped timeouts accurately', async () => {
+      const defaultBounded = await executeToolStructured('bash', {
+        command: 'node -e "setTimeout(() => {}, 10000)"',
+      }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        maxBashTimeoutSeconds: 1,
+      });
+      expect(defaultBounded.isError).toBe(true);
+      expect(defaultBounded.metadata?.interrupted).toBe(true);
+      expect(String(defaultBounded.content)).toContain('[Timeout] Command interrupted after 1s');
+      expect(String(defaultBounded.content)).not.toContain('(capped at');
+      expect(String(defaultBounded.content)).not.toContain('retry with a higher timeout');
+
+      const cappedTimeout = await executeToolStructured('bash', {
+        command: 'node -e "setTimeout(() => {}, 10000)"',
+        timeout: 5,
+      }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        maxBashTimeoutSeconds: 1,
+      });
+      expect(cappedTimeout.isError).toBe(true);
+      expect(cappedTimeout.metadata?.interrupted).toBe(true);
+      expect(String(cappedTimeout.content)).toContain('[Timeout] Command interrupted after 1s (capped at 1s)');
+      expect(String(cappedTimeout.content)).not.toContain('retry with a higher timeout');
+
+      const cappedQuick = await executeToolStructured('bash', {
+        command: nodeOutputCommand('fast'),
+        timeout: 5,
+      }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        maxBashTimeoutSeconds: 1,
+      });
+      expect(cappedQuick.isError).toBe(false);
+      expect(String(cappedQuick.content)).toContain('[Note] Timeout capped at 1s');
+    });
+
+    it('clamps out-of-range SDK maxBashTimeoutSeconds safely to 1..3600', async () => {
+      const upperClamped = await executeToolStructured('bash', {
+        command: nodeOutputCommand('upper'),
+        timeout: 4000,
+      }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        maxBashTimeoutSeconds: 9999,
+      });
+      expect(upperClamped.isError).toBe(false);
+      expect(String(upperClamped.content)).toContain('[Note] Timeout capped at 3600s');
+
+      const lowerClamped = await executeToolStructured('bash', {
+        command: nodeOutputCommand('lower'),
+        timeout: 5,
+      }, {
+        backups: new Map(),
+        executionCwd: tempDir,
+        maxBashTimeoutSeconds: 0,
+      });
+      expect(lowerClamped.isError).toBe(false);
+      expect(String(lowerClamped.content)).toContain('[Note] Timeout capped at 1s');
+    });
+  });
 });

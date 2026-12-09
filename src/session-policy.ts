@@ -31,6 +31,8 @@ const MAX_SKILLS = 256;
 const LONGEST_SKILL_NAME = 128;
 /** The longest wait a timer of the platform holds. */
 const LONGEST_DURATION_MS = 2 ** 31 - 1;
+/** Maximum configurable foreground bash timeout in seconds (1 hour, aligned with ADR-107). */
+const MAX_BASH_TIMEOUT_SECONDS = 3_600;
 
 const SESSION_POLICY = 'Session policy';
 const RUN_OPTIONS = 'Run options';
@@ -220,17 +222,28 @@ export function parseSessionPolicy(value: unknown): ClientSessionPolicy | undefi
   if (!isRecord(value)) throw invalid('must be an object');
   assertKnownFields(
     value,
-    ['tools', 'mcpServers', 'skills', 'skillExecution', 'allowBackgroundShell', 'allowPrivateNetwork', 'budget', 'agentProfile', 'prompt', 'interactions', 'leases', 'defaultSkill', 'verification'],
+    ['tools', 'mcpServers', 'skills', 'skillExecution', 'allowBackgroundShell', 'allowPrivateNetwork', 'maxBashTimeoutSeconds', 'budget', 'agentProfile', 'prompt', 'interactions', 'leases', 'defaultSkill', 'verification'],
     '',
   );
   const budget = value.budget === undefined ? undefined : parseBudget(value.budget);
   const skillExecution = value.skillExecution === undefined ? undefined : parseSkillExecution(value.skillExecution);
-  const { allowBackgroundShell, allowPrivateNetwork } = value;
+  const { allowBackgroundShell, allowPrivateNetwork, maxBashTimeoutSeconds } = value;
   if (allowBackgroundShell !== undefined && typeof allowBackgroundShell !== 'boolean') {
     throw invalid('allowBackgroundShell must be a boolean');
   }
   if (allowPrivateNetwork !== undefined && typeof allowPrivateNetwork !== 'boolean') {
     throw invalid('allowPrivateNetwork must be a boolean');
+  }
+  if (
+    maxBashTimeoutSeconds !== undefined
+    && (
+      typeof maxBashTimeoutSeconds !== 'number'
+      || !Number.isSafeInteger(maxBashTimeoutSeconds)
+      || maxBashTimeoutSeconds < 1
+      || maxBashTimeoutSeconds > MAX_BASH_TIMEOUT_SECONDS
+    )
+  ) {
+    throw invalid(`maxBashTimeoutSeconds must be a whole number between 1 and ${MAX_BASH_TIMEOUT_SECONDS}`);
   }
   if (value.prompt !== undefined) assertKodaXPromptSpec(value.prompt);
   const leases = value.leases === undefined ? undefined : parseLeases(value.leases);
@@ -245,6 +258,7 @@ export function parseSessionPolicy(value: unknown): ClientSessionPolicy | undefi
     ...(skillExecution === undefined ? {} : { skillExecution }),
     ...(allowBackgroundShell === undefined ? {} : { allowBackgroundShell }),
     ...(allowPrivateNetwork === undefined ? {} : { allowPrivateNetwork }),
+    ...(maxBashTimeoutSeconds === undefined ? {} : { maxBashTimeoutSeconds }),
     ...(budget === undefined ? {} : { budget }),
     ...(value.agentProfile === undefined ? {} : { agentProfile: parseAgentProfile(value.agentProfile) }),
     ...(value.prompt === undefined ? {} : { prompt: structuredClone(value.prompt) }),
@@ -345,6 +359,7 @@ export function sessionPolicyLimits(policy: ClientSessionPolicy | undefined): Cl
     ...(policy.skillExecution === undefined ? {} : { skillExecution: { ...policy.skillExecution } }),
     ...(policy.allowBackgroundShell === undefined ? {} : { allowBackgroundShell: policy.allowBackgroundShell }),
     ...(policy.allowPrivateNetwork === undefined ? {} : { allowPrivateNetwork: policy.allowPrivateNetwork }),
+    ...(policy.maxBashTimeoutSeconds === undefined ? {} : { maxBashTimeoutSeconds: policy.maxBashTimeoutSeconds }),
     ...(policy.budget === undefined ? {} : { budget: policy.budget }),
     ...(policy.interactions === undefined ? {} : { interactions: policy.interactions }),
   };
@@ -367,6 +382,7 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
   const skillExecution = narrowSkillExecution(existingSkillExecution, policy.skillExecution);
   const allowBackgroundShell = narrowFlag(options.context?.allowBackgroundShell, policy.allowBackgroundShell);
   const allowPrivateNetwork = narrowFlag(options.context?.allowPrivateNetwork, policy.allowPrivateNetwork);
+  const maxBashTimeoutSeconds = lower(policy.maxBashTimeoutSeconds, options.context?.maxBashTimeoutSeconds);
   const maxIter = lower(policy.budget?.maxIter, options.maxIter);
   const maxDurationMs = lower(policy.budget?.maxDurationMs, options.maxDurationMs);
   const maxTokens = lower(policy.budget?.maxTokens, options.maxTokens);
@@ -391,6 +407,7 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
       ...(skillExecution === undefined ? {} : { skillExecution }),
       ...(allowBackgroundShell === undefined ? {} : { allowBackgroundShell }),
       ...(allowPrivateNetwork === undefined ? {} : { allowPrivateNetwork }),
+      ...(maxBashTimeoutSeconds === undefined ? {} : { maxBashTimeoutSeconds }),
       ...(policy.agentProfile === undefined ? {} : { agentProfile: structuredClone(policy.agentProfile) }),
       ...(policy.prompt === undefined ? {} : { prompt: joinPrompts(policy.prompt, options.context?.prompt) }),
       ...(policy.verification === undefined ? {} : { taskVerification: structuredClone(policy.verification) }),

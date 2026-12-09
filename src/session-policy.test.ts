@@ -367,7 +367,7 @@ describe('binding a Run to its Session policy', () => {
     expect(enabled.skillDynamicContext).toBeUndefined();
   });
 
-  it('includes mcpServers, skills, skillExecution, allowBackgroundShell, and allowPrivateNetwork in sessionPolicyLimits for continued runs', () => {
+  it('includes mcpServers, skills, skillExecution, allowBackgroundShell, allowPrivateNetwork, and maxBashTimeoutSeconds in sessionPolicyLimits for continued runs', () => {
     expect(sessionPolicyLimits({
       tools: ['read'],
       mcpServers: ['github'],
@@ -375,6 +375,7 @@ describe('binding a Run to its Session policy', () => {
       skillExecution: { dynamicContext: false, hooks: false },
       allowBackgroundShell: false,
       allowPrivateNetwork: false,
+      maxBashTimeoutSeconds: 600,
       budget: { maxIter: 4 },
       verification: { summary: 'keep original' },
     })).toEqual({
@@ -384,6 +385,7 @@ describe('binding a Run to its Session policy', () => {
       skillExecution: { dynamicContext: false, hooks: false },
       allowBackgroundShell: false,
       allowPrivateNetwork: false,
+      maxBashTimeoutSeconds: 600,
       budget: { maxIter: 4 },
     });
   });
@@ -428,5 +430,45 @@ describe('binding a Run to its Session policy', () => {
 
     const preserved = applySessionPolicy(disabled, { budget: { maxIter: 5 } });
     expect(preserved.context?.allowPrivateNetwork).toBe(false);
+  });
+
+  it('parses, validates (1..3600 integer), and narrows maxBashTimeoutSeconds monotonically', () => {
+    for (const valid of [1, 30, 300, 600, 3600]) {
+      expect(parseSessionPolicy({ maxBashTimeoutSeconds: valid })).toEqual({ maxBashTimeoutSeconds: valid });
+      expect(SessionPolicy.safeParse({ maxBashTimeoutSeconds: valid }).success).toBe(true);
+    }
+    for (const bad of [0, -1, 3601, 12.5, '60', Number.NaN, Number.POSITIVE_INFINITY, null]) {
+      expect(() => parseSessionPolicy({ maxBashTimeoutSeconds: bad })).toThrow(/maxBashTimeoutSeconds/);
+      try {
+        parseSessionPolicy({ maxBashTimeoutSeconds: bad });
+      } catch (error) {
+        expect((error as { code?: string }).code).toBe('invalid_params');
+      }
+      expect(SessionPolicy.safeParse({ maxBashTimeoutSeconds: bad }).success).toBe(false);
+    }
+
+    const widenedFromDefault = applySessionPolicy({}, { maxBashTimeoutSeconds: 900 });
+    expect(widenedFromDefault.context?.maxBashTimeoutSeconds).toBe(900);
+
+    const narrowedBelowDefault = applySessionPolicy({}, { maxBashTimeoutSeconds: 30 });
+    expect(narrowedBelowDefault.context?.maxBashTimeoutSeconds).toBe(30);
+
+    const narrowedFurther = applySessionPolicy(widenedFromDefault, { maxBashTimeoutSeconds: 120 });
+    expect(narrowedFurther.context?.maxBashTimeoutSeconds).toBe(120);
+
+    const attemptedWiden = applySessionPolicy(narrowedFurther, { maxBashTimeoutSeconds: 900 });
+    expect(attemptedWiden.context?.maxBashTimeoutSeconds).toBe(120);
+
+    const hostBounded = applySessionPolicy(
+      { context: { maxBashTimeoutSeconds: 180 } },
+      { maxBashTimeoutSeconds: 600 },
+    );
+    expect(hostBounded.context?.maxBashTimeoutSeconds).toBe(180);
+
+    const preserved = applySessionPolicy(narrowedFurther, { budget: { maxIter: 5 } });
+    expect(preserved.context?.maxBashTimeoutSeconds).toBe(120);
+
+    const omitted = applySessionPolicy({}, { budget: { maxIter: 5 } });
+    expect(omitted.context?.maxBashTimeoutSeconds).toBeUndefined();
   });
 });

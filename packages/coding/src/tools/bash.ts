@@ -53,6 +53,14 @@ import {
 
 const BACKGROUND_ABORT_KILL_MS = process.platform === 'win32' ? 5_000 : 2_000;
 const FOREGROUND_CLOSE_DRAIN_MS = process.platform === 'win32' ? 2_000 : 1_000;
+const MAX_CONFIGURABLE_BASH_TIMEOUT_SECONDS = 3_600;
+
+function resolveMaxBashTimeoutSeconds(configured: number | undefined): number {
+  if (configured === undefined || typeof configured !== 'number' || !Number.isFinite(configured)) {
+    return KODAX_HARD_TIMEOUT;
+  }
+  return Math.min(MAX_CONFIGURABLE_BASH_TIMEOUT_SECONDS, Math.max(1, Math.floor(configured)));
+}
 
 type ManagedChildProcess = Parameters<typeof killChildProcessTree>[0];
 type KillChildProcessTreeOptions = NonNullable<Parameters<typeof killChildProcessTree>[1]>;
@@ -268,8 +276,14 @@ function cancelledCommandResult(command: string): string {
   return `Command: ${command}\n[Cancelled] Operation cancelled by user`;
 }
 
-function commandPreparationTimeoutResult(command: string, timeout: number): string {
-  return `Command: ${command}\n[Timeout] Command was not started because preparation exceeded ${timeout}s`;
+function commandPreparationTimeoutResult(
+  command: string,
+  timeout: number,
+  maxTimeout: number,
+  capped: boolean,
+): string {
+  const capNote = capped ? ` (capped at ${maxTimeout}s)` : '';
+  return `Command: ${command}\n[Timeout] Command was not started because preparation exceeded ${timeout}s${capNote}`;
 }
 
 function exposeCurrentRuntimeOnPath(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -539,6 +553,7 @@ interface PreparedShellCommand {
   readonly cwd: string;
   readonly invocation: ShellCommandInvocation;
   readonly timeout: number;
+  readonly maxTimeout: number;
   readonly deadlineAt: number;
   readonly capped: boolean;
   readonly runInBackground: boolean;
@@ -571,10 +586,14 @@ async function toolBashInHome(
   const directHostExecution = permissionMode === 'full-access';
   const command = toolInput.command as string;
   const fixedProcess = getManagedProcessInvocation(command);
-  const userTimeout = fixedProcess?.timeoutSeconds ?? toolInput.timeout as number | undefined;
-  const timeout = userTimeout ? Math.min(KODAX_HARD_TIMEOUT, userTimeout) : KODAX_DEFAULT_TIMEOUT;
+  const maxTimeout = resolveMaxBashTimeoutSeconds(ctx.maxBashTimeoutSeconds);
+  const rawUserTimeout = fixedProcess?.timeoutSeconds ?? toolInput.timeout as number | undefined;
+  const validUserTimeout = typeof rawUserTimeout === 'number' && Number.isFinite(rawUserTimeout) && rawUserTimeout > 0
+    ? rawUserTimeout
+    : undefined;
+  const timeout = Math.min(maxTimeout, validUserTimeout ?? KODAX_DEFAULT_TIMEOUT);
   const deadlineAt = Date.now() + timeout * 1000;
-  const capped = userTimeout && userTimeout > KODAX_HARD_TIMEOUT;
+  const capped = validUserTimeout !== undefined && validUserTimeout > maxTimeout;
   // A monitor is a background command whose output lines reach the Session as events.
   const monitor = fixedProcess === undefined && toolInput.monitor === true;
   const runInBackground = fixedProcess === undefined
@@ -698,7 +717,7 @@ async function toolBashInHome(
         });
       }
       if (Date.now() >= deadlineAt) {
-        return bashResult(commandPreparationTimeoutResult(command, timeout), {
+        return bashResult(commandPreparationTimeoutResult(command, timeout, maxTimeout, capped), {
           isError: true, exitCode: null, interrupted: true, hasStderr: false,
         });
       }
@@ -713,10 +732,11 @@ async function toolBashInHome(
     cwd,
     invocation: ordinaryInvocation,
     timeout,
+    maxTimeout,
     deadlineAt,
-    capped: Boolean(capped),
+    capped,
     runInBackground,
-    ...(monitor ? { monitor: userTimeout === undefined ? {} : { timeoutMs: userTimeout * 1000 } } : {}),
+    ...(monitor ? { monitor: rawUserTimeout === undefined ? {} : { timeoutMs: rawUserTimeout * 1000 } } : {}),
     usesWindowsCmd,
   };
   const executeAtHostBoundary = async (
@@ -801,7 +821,7 @@ async function toolBashInHome(
       });
     }
     if (Date.now() >= deadlineAt) {
-      return bashResult(commandPreparationTimeoutResult(command, timeout), {
+      return bashResult(commandPreparationTimeoutResult(command, timeout, maxTimeout, capped), {
         isError: true, exitCode: null, interrupted: true, hasStderr: false,
       });
     }
@@ -825,7 +845,7 @@ async function executePreparedShellCommand(
   sandboxInvocation?: KodaXPreparedShellSandboxInvocation,
 ): Promise<StructuredToolResult> {
   const {
-    command, cwd, timeout, deadlineAt, capped, runInBackground, monitor, usesWindowsCmd,
+    command, cwd, timeout, maxTimeout, deadlineAt, capped, runInBackground, monitor, usesWindowsCmd,
     invocation: ordinaryInvocation,
   } = prepared;
   let sandboxCleanup:
@@ -928,7 +948,7 @@ async function executePreparedShellCommand(
   }
   if (Date.now() >= deadlineAt) {
     await cleanupSandbox();
-    return bashResult(withSandboxCleanupFailure(commandPreparationTimeoutResult(command, timeout)), {
+    return bashResult(withSandboxCleanupFailure(commandPreparationTimeoutResult(command, timeout, maxTimeout, capped)), {
       isError: true, exitCode: null, interrupted: true, hasStderr: false,
     });
   }
@@ -1268,7 +1288,7 @@ async function executePreparedShellCommand(
       logStream.destroy();
       await cleanupSandbox();
       if (error instanceof Error && error.name === 'TimeoutError') {
-        return bashResult(withSandboxCleanupFailure(commandPreparationTimeoutResult(command, timeout)), {
+        return bashResult(withSandboxCleanupFailure(commandPreparationTimeoutResult(command, timeout, maxTimeout, capped)), {
           isError: true, exitCode: null, interrupted: true, hasStderr: false,
         });
       }
@@ -1388,7 +1408,7 @@ async function executePreparedShellCommand(
   } catch (error) {
     disposeCollectors();
     if (error instanceof Error && error.name === 'TimeoutError') {
-      return bashResult(withSandboxCleanupFailure(commandPreparationTimeoutResult(command, timeout)), {
+      return bashResult(withSandboxCleanupFailure(commandPreparationTimeoutResult(command, timeout, maxTimeout, capped)), {
         isError: true, exitCode: null, interrupted: true, hasStderr: false,
       });
     }
@@ -1537,7 +1557,11 @@ async function executePreparedShellCommand(
       if (reason === 'timeout') {
         const gotchaHints = detectWindowsCmdGotchas(command, usesWindowsCmd);
         const gotchaNote = gotchaHints.length > 0 ? `\n${gotchaHints.join('\n')}` : '';
-        return `Command: ${command}\n[Timeout] Command interrupted after ${timeout}s\n\nPartial output:\n${partial}${gotchaNote}${warningNote}\n\n[Suggestion] The command took too long. Consider:\n- Is this a watch/dev server? Run in a separate terminal.\n- Can the task be broken into smaller steps?\n- Is there an error causing it to hang?`;
+        const capNote = capped ? ` (capped at ${maxTimeout}s)` : '';
+        const retryHint = !capped && timeout < maxTimeout
+          ? `\n- If the command legitimately needs more time, retry with a higher timeout (up to ${maxTimeout}s).`
+          : '';
+        return `Command: ${command}\n[Timeout] Command interrupted after ${timeout}s${capNote}\n\nPartial output:\n${partial}${gotchaNote}${warningNote}\n\n[Suggestion] The command took too long. Consider:\n- Is this a watch/dev server? Run in a separate terminal.\n- Can the task be broken into smaller steps?\n- Is there an error causing it to hang?${retryHint}`;
       }
 
       let result = `Command: ${command}\n[Cancelled] Operation cancelled by user`;
@@ -1551,7 +1575,7 @@ async function executePreparedShellCommand(
       lifecycleWarnings: readonly string[],
     ): string => {
       const status = reason === 'timeout'
-        ? `[Timeout] Command interrupted after ${timeout}s`
+        ? `[Timeout] Command interrupted after ${timeout}s${capped ? ` (capped at ${maxTimeout}s)` : ''}`
         : '[Cancelled] Operation cancelled by user';
       const streamLine = (name: 'stdout' | 'stderr', value: StreamRecovery): string => {
         if (value.path) {
@@ -1567,6 +1591,9 @@ async function executePreparedShellCommand(
         streamLine('stdout', recovery.stdout),
         streamLine('stderr', recovery.stderr),
         `Drain continues after this result. An artifact is complete only after [${BASH_CAPTURE_COMPLETE_MARKER}] appears at its end.`,
+        ...(reason === 'timeout' && !capped && timeout < maxTimeout
+          ? [`[Suggestion] If the command legitimately needs more time, retry with a higher timeout (up to ${maxTimeout}s).`]
+          : []),
         ...lifecycleWarnings,
       ].join('\n');
     };
@@ -1829,7 +1856,7 @@ async function executePreparedShellCommand(
             out += `\n[stderr]\n${stderrText}`;
           }
           if (capped) {
-            out += `\n[Note] Timeout capped at ${KODAX_HARD_TIMEOUT}s`;
+            out += `\n[Note] Timeout capped at ${maxTimeout}s`;
           }
 
           // Y-3: Surface the existing UTF-8 → GBK fallback so the LLM knows output

@@ -2194,6 +2194,12 @@ export interface KodaXContextOptions {
    * cannot be widened). Omitted/`true` preserves default local/intranet access.
    */
   allowPrivateNetwork?: boolean;
+  /**
+   * Maximum foreground `bash` timeout in seconds (integer `1..3600`; inherited
+   * by child agents and cannot be widened). Omitted defaults to `300`s
+   * (`KODAX_HARD_TIMEOUT`).
+   */
+  maxBashTimeoutSeconds?: number;
   /** True when the Session is temporary (one-off/stateless); omits random per-session scratch headers from messages[0]. */
   temporary?: boolean;
   /** Optional stable logical key hashed by the Host to derive provider promptCacheKey / metadata.user_id across temporary sessions. */
@@ -3226,6 +3232,8 @@ export interface KodaXToolExecutionContext {
   allowBackgroundShell?: boolean;
   /** When explicitly `false`, `web_fetch` refuses direct private/loopback targets from hop 0. */
   allowPrivateNetwork?: boolean;
+  /** Maximum foreground `bash` timeout in seconds (integer `1..3600`). Omitted defaults to `300`s (`KODAX_HARD_TIMEOUT`). */
+  maxBashTimeoutSeconds?: number;
   /** True when the Session is temporary (one-off/stateless); omits random per-session scratch headers from messages[0]. */
   temporary?: boolean;
   /** Optional stable logical key hashed by the Host to derive provider promptCacheKey / metadata.user_id across temporary sessions. */

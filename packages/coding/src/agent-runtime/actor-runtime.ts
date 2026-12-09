@@ -39,7 +39,7 @@ import {
   type ProviderCredentialLeaseScope,
 } from '@kodax-ai/llm';
 
-import { executeChildAgents, narrowAllowPrivateNetwork } from '../child-executor.js';
+import { executeChildAgents, narrowAllowPrivateNetwork, narrowMaxBashTimeoutSeconds } from '../child-executor.js';
 import { loadGenerationCheckpoint, parseGenerationCheckpoint } from '../generation-checkpoint.js';
 import type {
   KodaXChildContextBundle,
@@ -744,6 +744,10 @@ async function executeCodingActorTurn(
         allowPrivateNetwork: narrowAllowPrivateNetwork(
           options.context?.allowPrivateNetwork,
           parentCtx.allowPrivateNetwork,
+        ),
+        maxBashTimeoutSeconds: narrowMaxBashTimeoutSeconds(
+          options.context?.maxBashTimeoutSeconds,
+          parentCtx.maxBashTimeoutSeconds,
         ),
         sandbox: parentConfig?.sandbox ?? options.sandbox,
         permissionIntent: parentConfig?.permissionIntent

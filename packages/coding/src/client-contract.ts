@@ -1034,6 +1034,11 @@ export interface ClientSessionPolicy {
    * intranet access; `false` cannot be widened by a child Run or child Actor.
    */
   readonly allowPrivateNetwork?: boolean;
+  /**
+   * Maximum foreground `bash` timeout in seconds (integer `1..3600`).
+   * Omitted defaults to `300`s (`KODAX_HARD_TIMEOUT`). Cannot be widened by a child Run or child Actor.
+   */
+  readonly maxBashTimeoutSeconds?: number;
   readonly budget?: {
     /** The most model turns one Run may take. */
     readonly maxIter?: number;

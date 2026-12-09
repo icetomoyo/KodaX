@@ -2354,6 +2354,11 @@
             "allowPrivateNetwork": {
               "type": "boolean"
             },
+            "maxBashTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
             "budget": {
               "type": "object",
               "properties": {
@@ -3128,6 +3133,11 @@
             "allowPrivateNetwork": {
               "type": "boolean"
             },
+            "maxBashTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
             "budget": {
               "type": "object",
               "properties": {
@@ -3537,6 +3547,11 @@
             "allowPrivateNetwork": {
               "type": "boolean"
             },
+            "maxBashTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
             "budget": {
               "type": "object",
               "properties": {
@@ -3933,6 +3948,11 @@
             },
             "allowPrivateNetwork": {
               "type": "boolean"
+            },
+            "maxBashTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
             },
             "budget": {
               "type": "object",

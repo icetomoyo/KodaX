@@ -218,6 +218,7 @@ export function buildToolExecutionContext(
     backgroundShells: options.context?.backgroundShells,
     allowBackgroundShell: options.context?.allowBackgroundShell,
     allowPrivateNetwork: options.context?.allowPrivateNetwork,
+    maxBashTimeoutSeconds: options.context?.maxBashTimeoutSeconds,
     schedules: options.context?.schedules,
     sessionMessages: options.context?.sessionMessages,
     executionCwd,

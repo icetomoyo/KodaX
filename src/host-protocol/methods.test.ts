@@ -233,6 +233,25 @@ describe('host method definitions', () => {
     });
   });
 
+  // FEATURE_339 S02: SessionPolicy.maxBashTimeoutSeconds.
+  describe('what SessionPolicy accepts for maxBashTimeoutSeconds', () => {
+    const create = (maxBashTimeoutSeconds: unknown) => HOST_METHODS['session.create'].params.safeParse({
+      requestId: 'r', policy: { maxBashTimeoutSeconds },
+    });
+    const settingsUpdate = (patch: Record<string, unknown>) => HOST_METHODS['session.settings.update'].params.safeParse({
+      requestId: 'r', sessionId: 's', patch,
+    });
+
+    it('accepts integer maxBashTimeoutSeconds in 1..3600 and rejects out-of-range or non-integer values', () => {
+      for (const value of [1, 30, 300, 900, 3600]) expect(create(value).success).toBe(true);
+      for (const bad of [0, -1, 3601, 12.5, '60', null]) expect(create(bad).success).toBe(false);
+    });
+
+    it('keeps maxBashTimeoutSeconds out of session.settings.update', () => {
+      expect(settingsUpdate({ maxBashTimeoutSeconds: 600 }).success).toBe(false);
+    });
+  });
+
   describe('what session.compact answers with memorySeed', () => {
     const parse = (value: unknown) => HOST_METHODS['session.compact'].result!.safeParse(value);
 
