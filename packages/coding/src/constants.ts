@@ -15,6 +15,9 @@ export {
   PROMISE_PATTERN,
 } from '@kodax-ai/agent';
 
+/** Maximum configurable foreground bash timeout in seconds (1 hour, aligned with ADR-107). */
+export const KODAX_MAX_BASH_TIMEOUT_SECONDS = 3_600;
+
 /**
  * Empty-completion retry budget for the managed-task LLM adapter.
  *

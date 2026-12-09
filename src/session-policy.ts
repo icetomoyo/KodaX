@@ -5,7 +5,12 @@
  */
 import { isDeepStrictEqual } from 'node:util';
 
-import { assertKodaXPromptSpec, resolveToolMode, resolveWorkMode } from '@kodax-ai/coding';
+import {
+  assertKodaXPromptSpec,
+  KODAX_MAX_BASH_TIMEOUT_SECONDS,
+  resolveToolMode,
+  resolveWorkMode,
+} from '@kodax-ai/coding';
 import type {
   ClientRunOptions,
   ClientSessionLeases,
@@ -31,8 +36,6 @@ const MAX_SKILLS = 256;
 const LONGEST_SKILL_NAME = 128;
 /** The longest wait a timer of the platform holds. */
 const LONGEST_DURATION_MS = 2 ** 31 - 1;
-/** Maximum configurable foreground bash timeout in seconds (1 hour, aligned with ADR-107). */
-const MAX_BASH_TIMEOUT_SECONDS = 3_600;
 
 const SESSION_POLICY = 'Session policy';
 const RUN_OPTIONS = 'Run options';
@@ -212,6 +215,18 @@ function parseVerification(value: unknown): NonNullable<ClientSessionPolicy['ver
   return structuredClone(value) as NonNullable<ClientSessionPolicy['verification']>;
 }
 
+function parseMaxBashTimeoutSeconds(value: unknown): number {
+  if (
+    typeof value !== 'number'
+    || !Number.isSafeInteger(value)
+    || value < 1
+    || value > KODAX_MAX_BASH_TIMEOUT_SECONDS
+  ) {
+    throw invalid(`maxBashTimeoutSeconds must be a whole number between 1 and ${KODAX_MAX_BASH_TIMEOUT_SECONDS}`);
+  }
+  return value;
+}
+
 /**
  * Reads the policy a client sent or a Session stored. A field this Host does
  * not enforce is refused, so no limit is accepted and then ignored. A policy
@@ -227,24 +242,16 @@ export function parseSessionPolicy(value: unknown): ClientSessionPolicy | undefi
   );
   const budget = value.budget === undefined ? undefined : parseBudget(value.budget);
   const skillExecution = value.skillExecution === undefined ? undefined : parseSkillExecution(value.skillExecution);
-  const { allowBackgroundShell, allowPrivateNetwork, maxBashTimeoutSeconds } = value;
+  const { allowBackgroundShell, allowPrivateNetwork } = value;
   if (allowBackgroundShell !== undefined && typeof allowBackgroundShell !== 'boolean') {
     throw invalid('allowBackgroundShell must be a boolean');
   }
   if (allowPrivateNetwork !== undefined && typeof allowPrivateNetwork !== 'boolean') {
     throw invalid('allowPrivateNetwork must be a boolean');
   }
-  if (
-    maxBashTimeoutSeconds !== undefined
-    && (
-      typeof maxBashTimeoutSeconds !== 'number'
-      || !Number.isSafeInteger(maxBashTimeoutSeconds)
-      || maxBashTimeoutSeconds < 1
-      || maxBashTimeoutSeconds > MAX_BASH_TIMEOUT_SECONDS
-    )
-  ) {
-    throw invalid(`maxBashTimeoutSeconds must be a whole number between 1 and ${MAX_BASH_TIMEOUT_SECONDS}`);
-  }
+  const maxBashTimeoutSeconds = value.maxBashTimeoutSeconds === undefined
+    ? undefined
+    : parseMaxBashTimeoutSeconds(value.maxBashTimeoutSeconds);
   if (value.prompt !== undefined) assertKodaXPromptSpec(value.prompt);
   const leases = value.leases === undefined ? undefined : parseLeases(value.leases);
   const { interactions } = value;

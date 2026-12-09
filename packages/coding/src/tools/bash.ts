@@ -14,7 +14,11 @@ import {
   WindowsManagedProcessStartError,
   withManagedChildProcessConfigHome,
 } from '@kodax-ai/agent';
-import { KODAX_DEFAULT_TIMEOUT, KODAX_HARD_TIMEOUT } from '../constants.js';
+import {
+  KODAX_DEFAULT_TIMEOUT,
+  KODAX_HARD_TIMEOUT,
+  KODAX_MAX_BASH_TIMEOUT_SECONDS,
+} from '../constants.js';
 import type {
   KodaXPreparedShellSandboxInvocation,
   KodaXToolExecutionContext,
@@ -53,13 +57,22 @@ import {
 
 const BACKGROUND_ABORT_KILL_MS = process.platform === 'win32' ? 5_000 : 2_000;
 const FOREGROUND_CLOSE_DRAIN_MS = process.platform === 'win32' ? 2_000 : 1_000;
-const MAX_CONFIGURABLE_BASH_TIMEOUT_SECONDS = 3_600;
 
 function resolveMaxBashTimeoutSeconds(configured: number | undefined): number {
   if (configured === undefined || typeof configured !== 'number' || !Number.isFinite(configured)) {
     return KODAX_HARD_TIMEOUT;
   }
-  return Math.min(MAX_CONFIGURABLE_BASH_TIMEOUT_SECONDS, Math.max(1, Math.floor(configured)));
+  return Math.min(KODAX_MAX_BASH_TIMEOUT_SECONDS, Math.max(1, Math.floor(configured)));
+}
+
+function timeoutCapSuffix(maxTimeout: number, capped: boolean): string {
+  return capped ? ` (capped at ${maxTimeout}s)` : '';
+}
+
+function higherTimeoutRetryHint(timeout: number, maxTimeout: number, capped: boolean): string | undefined {
+  return !capped && timeout < maxTimeout
+    ? `If the command legitimately needs more time, retry with a higher timeout (up to ${maxTimeout}s).`
+    : undefined;
 }
 
 type ManagedChildProcess = Parameters<typeof killChildProcessTree>[0];
@@ -282,8 +295,7 @@ function commandPreparationTimeoutResult(
   maxTimeout: number,
   capped: boolean,
 ): string {
-  const capNote = capped ? ` (capped at ${maxTimeout}s)` : '';
-  return `Command: ${command}\n[Timeout] Command was not started because preparation exceeded ${timeout}s${capNote}`;
+  return `Command: ${command}\n[Timeout] Command was not started because preparation exceeded ${timeout}s${timeoutCapSuffix(maxTimeout, capped)}`;
 }
 
 function exposeCurrentRuntimeOnPath(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -1557,11 +1569,9 @@ async function executePreparedShellCommand(
       if (reason === 'timeout') {
         const gotchaHints = detectWindowsCmdGotchas(command, usesWindowsCmd);
         const gotchaNote = gotchaHints.length > 0 ? `\n${gotchaHints.join('\n')}` : '';
-        const capNote = capped ? ` (capped at ${maxTimeout}s)` : '';
-        const retryHint = !capped && timeout < maxTimeout
-          ? `\n- If the command legitimately needs more time, retry with a higher timeout (up to ${maxTimeout}s).`
-          : '';
-        return `Command: ${command}\n[Timeout] Command interrupted after ${timeout}s${capNote}\n\nPartial output:\n${partial}${gotchaNote}${warningNote}\n\n[Suggestion] The command took too long. Consider:\n- Is this a watch/dev server? Run in a separate terminal.\n- Can the task be broken into smaller steps?\n- Is there an error causing it to hang?${retryHint}`;
+        const retryHint = higherTimeoutRetryHint(timeout, maxTimeout, capped);
+        const retryNote = retryHint === undefined ? '' : `\n- ${retryHint}`;
+        return `Command: ${command}\n[Timeout] Command interrupted after ${timeout}s${timeoutCapSuffix(maxTimeout, capped)}\n\nPartial output:\n${partial}${gotchaNote}${warningNote}\n\n[Suggestion] The command took too long. Consider:\n- Is this a watch/dev server? Run in a separate terminal.\n- Can the task be broken into smaller steps?\n- Is there an error causing it to hang?${retryNote}`;
       }
 
       let result = `Command: ${command}\n[Cancelled] Operation cancelled by user`;
@@ -1575,7 +1585,7 @@ async function executePreparedShellCommand(
       lifecycleWarnings: readonly string[],
     ): string => {
       const status = reason === 'timeout'
-        ? `[Timeout] Command interrupted after ${timeout}s${capped ? ` (capped at ${maxTimeout}s)` : ''}`
+        ? `[Timeout] Command interrupted after ${timeout}s${timeoutCapSuffix(maxTimeout, capped)}`
         : '[Cancelled] Operation cancelled by user';
       const streamLine = (name: 'stdout' | 'stderr', value: StreamRecovery): string => {
         if (value.path) {
@@ -1584,6 +1594,7 @@ async function executePreparedShellCommand(
         }
         return `${name} recovery unavailable: ${value.error ?? 'artifact creation failed'}`;
       };
+      const retryHint = reason === 'timeout' ? higherTimeoutRetryHint(timeout, maxTimeout, capped) : undefined;
       return [
         `Command: ${command}`,
         status,
@@ -1591,9 +1602,7 @@ async function executePreparedShellCommand(
         streamLine('stdout', recovery.stdout),
         streamLine('stderr', recovery.stderr),
         `Drain continues after this result. An artifact is complete only after [${BASH_CAPTURE_COMPLETE_MARKER}] appears at its end.`,
-        ...(reason === 'timeout' && !capped && timeout < maxTimeout
-          ? [`[Suggestion] If the command legitimately needs more time, retry with a higher timeout (up to ${maxTimeout}s).`]
-          : []),
+        ...(retryHint === undefined ? [] : [`[Suggestion] ${retryHint}`]),
         ...lifecycleWarnings,
       ].join('\n');
     };

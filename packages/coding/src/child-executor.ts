@@ -342,6 +342,18 @@ export function narrowMaxBashTimeoutSeconds(
   return Math.min(primary, fallback);
 }
 
+function inheritShellPolicyContext(
+  ctx: KodaXToolExecutionContext,
+  options: ChildExecutorOptions,
+): Pick<KodaXContextOptions, 'shellExecution' | 'allowBackgroundShell' | 'allowPrivateNetwork' | 'maxBashTimeoutSeconds'> {
+  return {
+    shellExecution: ctx.shellExecution,
+    allowBackgroundShell: ctx.allowBackgroundShell,
+    allowPrivateNetwork: narrowAllowPrivateNetwork(ctx.allowPrivateNetwork, options.parentOptions.allowPrivateNetwork),
+    maxBashTimeoutSeconds: narrowMaxBashTimeoutSeconds(ctx.maxBashTimeoutSeconds, options.parentOptions.maxBashTimeoutSeconds),
+  };
+}
+
 function inheritRepoIntelligenceContext(
   options: ChildExecutorOptions,
   ctx: KodaXToolExecutionContext,
@@ -1032,10 +1044,7 @@ async function createWorkflowChildDigest(
           gitRoot: input.scopeCtx.gitRoot,
           executionCwd: input.scopeCtx.executionCwd ?? input.scopeCtx.gitRoot,
           configHome: input.scopeCtx.configHome,
-          shellExecution: input.scopeCtx.shellExecution,
-          allowBackgroundShell: input.scopeCtx.allowBackgroundShell,
-          allowPrivateNetwork: narrowAllowPrivateNetwork(input.scopeCtx.allowPrivateNetwork, input.options.parentOptions.allowPrivateNetwork),
-          maxBashTimeoutSeconds: narrowMaxBashTimeoutSeconds(input.scopeCtx.maxBashTimeoutSeconds, input.options.parentOptions.maxBashTimeoutSeconds),
+          ...inheritShellPolicyContext(input.scopeCtx, input.options),
           assertReadablePath: input.scopeCtx.assertReadablePath,
           toolVisibilityPolicy: input.scopeCtx.toolVisibilityPolicy,
           hostMemory: input.scopeCtx.hostMemory,
@@ -1201,10 +1210,7 @@ async function resolveChildStructuredOutput(input: {
           gitRoot: input.scopeCtx.gitRoot,
           executionCwd: input.scopeCtx.executionCwd ?? input.scopeCtx.gitRoot,
           configHome: input.scopeCtx.configHome,
-          shellExecution: input.scopeCtx.shellExecution,
-          allowBackgroundShell: input.scopeCtx.allowBackgroundShell,
-          allowPrivateNetwork: narrowAllowPrivateNetwork(input.scopeCtx.allowPrivateNetwork, input.options.parentOptions.allowPrivateNetwork),
-          maxBashTimeoutSeconds: narrowMaxBashTimeoutSeconds(input.scopeCtx.maxBashTimeoutSeconds, input.options.parentOptions.maxBashTimeoutSeconds),
+          ...inheritShellPolicyContext(input.scopeCtx, input.options),
           assertReadablePath: input.scopeCtx.assertReadablePath,
           toolVisibilityPolicy: input.scopeCtx.toolVisibilityPolicy,
           hostMemory: input.scopeCtx.hostMemory,
@@ -1570,10 +1576,7 @@ async function runReadChildBody(
           executionCwd: scope.ctx.executionCwd ?? scope.ctx.gitRoot,
           configHome: scope.ctx.configHome,
           runtimeRunId: scope.ctx.runtimeRunId,
-          shellExecution: scope.ctx.shellExecution,
-          allowBackgroundShell: scope.ctx.allowBackgroundShell,
-          allowPrivateNetwork: narrowAllowPrivateNetwork(scope.ctx.allowPrivateNetwork, options.parentOptions.allowPrivateNetwork),
-          maxBashTimeoutSeconds: narrowMaxBashTimeoutSeconds(scope.ctx.maxBashTimeoutSeconds, options.parentOptions.maxBashTimeoutSeconds),
+          ...inheritShellPolicyContext(scope.ctx, options),
           shellSandbox: scope.ctx.shellSandbox,
           resolveShellPermissionMode: scope.ctx.resolveShellPermissionMode,
           authorizeShellHostExecution: scope.ctx.authorizeShellHostExecution,
@@ -1898,10 +1901,7 @@ async function runWriteChildBody(
           executionCwd: childCtx.executionCwd ?? childCtx.gitRoot,
           configHome: childCtx.configHome,
           runtimeRunId: childCtx.runtimeRunId,
-          shellExecution: childCtx.shellExecution,
-          allowBackgroundShell: childCtx.allowBackgroundShell,
-          allowPrivateNetwork: narrowAllowPrivateNetwork(childCtx.allowPrivateNetwork, options.parentOptions.allowPrivateNetwork),
-          maxBashTimeoutSeconds: narrowMaxBashTimeoutSeconds(childCtx.maxBashTimeoutSeconds, options.parentOptions.maxBashTimeoutSeconds),
+          ...inheritShellPolicyContext(childCtx, options),
           shellSandbox: childCtx.shellSandbox,
           resolveShellPermissionMode: childCtx.resolveShellPermissionMode,
           authorizeShellHostExecution: childCtx.authorizeShellHostExecution,

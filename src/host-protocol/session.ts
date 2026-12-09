@@ -3,6 +3,7 @@
  * history and its Runs have their own methods; these create, find and retire it.
  */
 import { z } from 'zod/v4';
+import { KODAX_MAX_BASH_TIMEOUT_SECONDS } from '@kodax-ai/coding';
 
 import {
   HostId, HostPath, WorkspacePath, hostCommandParams, hostList, hostParams, hostResult, type HostMethodRegistry,
@@ -199,7 +200,7 @@ export const SessionPolicy = z.strictObject({
   /** When `false`, `web_fetch` refuses direct private/loopback targets from hop 0 (while keeping proxied public hostnames working). Defaults to `true`; `false` cannot be widened by a child Run or child Actor. */
   allowPrivateNetwork: z.boolean().optional(),
   /** Maximum foreground `bash` timeout in seconds (integer `1..3600`). Omitted defaults to `300`s (`KODAX_HARD_TIMEOUT`). Cannot be widened by a child Run or child Actor. */
-  maxBashTimeoutSeconds: z.int().min(1).max(3_600).optional(),
+  maxBashTimeoutSeconds: z.int().min(1).max(KODAX_MAX_BASH_TIMEOUT_SECONDS).optional(),
   budget: RunBudget.optional(),
   /** Who the model is in this Session. */
   agentProfile: z.strictObject({
