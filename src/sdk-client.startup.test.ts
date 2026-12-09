@@ -95,6 +95,8 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
       await client.disconnect();
       if (owner) await waitForRuntimeDaemonOwnerExit(owner, 30_000);
     }
-    await rm(homeDir, { recursive: true, force: true });
+    // On Windows a file of the daemon directory can still be held right after
+    // the owner exits.
+    await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }, 90_000);
