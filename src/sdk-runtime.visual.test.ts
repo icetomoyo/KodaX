@@ -32,7 +32,8 @@ it('recalls the accepted user image through Runtime, native inspect and the real
     provider.stream = async (messages, tools, system) => {
       if (!tools.some(tool => tool.name === 'todo_update')) return { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
       await provider.complete(messages, tools, system);
-      expect(tools.map(tool => tool.name)).toContain('visual_inspect');
+      // The detail tools stay behind tool_search for the whole Session.
+      expect(tools.find(tool => tool.name === 'tool_search')?.description).toContain('visual_inspect');
       observationId ||= JSON.stringify(messages).match(/obs_[a-f0-9-]+/)?.[0] ?? '';
       expect(observationId).not.toBe('');
       if (turn++ === 0) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [{ type: 'tool_use', id: 'repeated-id', name: 'visual_inspect',

@@ -23,6 +23,17 @@ function lastToolText(wire: unknown, protocol: 'openai' | 'anthropic'): string {
   return content;
 }
 
+type LookedUpContract = {
+  name: string; description: string;
+  parameters: { properties: { views: { items: { properties: { observationId: { description?: string } } } } } };
+};
+
+/** tool_search("select:NAME") answers with one function block per requested contract. */
+function lookedUpContracts(text: string): Record<string, LookedUpContract> {
+  return Object.fromEntries([...text.matchAll(/<function>(.*)<\/function>/g)]
+    .map(match => { const contract = JSON.parse(match[1]!) as LookedUpContract; return [contract.name, contract] as const; }));
+}
+
 it.each(cases)('reads, discovers exact history IDs and inspects immutable bytes: $workMode/$protocol bridge=$bridge', async ({ workMode, protocol, bridge }) => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-visual-source-'));
   const firstPath = path.join(homeDir, 'first.png'); const secondPath = path.join(homeDir, 'second.png');
@@ -32,7 +43,7 @@ it.each(cases)('reads, discovers exact history IDs and inspects immutable bytes:
   await writeFile(firstPath, original); await writeFile(secondPath, other);
   vi.stubEnv('KODAX_VISUAL_SOURCE_TEST', 'offline-only');
   const wires: unknown[] = [];
-  let ids: string[] = []; let turn = 0; let leafReceiptPinned = false;
+  let ids: string[] = []; let turn = 0; let leafReceiptPinned = false; let lookup = '';
   let history: { observationId: string; sourceKey: string }[] = [];
   const save = FileSessionStorage.prototype.save;
   const saveSpy = vi.spyOn(FileSessionStorage.prototype, 'save').mockImplementation(async function (this: FileSessionStorage, id, data) {
@@ -51,41 +62,32 @@ it.each(cases)('reads, discovers exact history IDs and inspects immutable bytes:
     Reflect.set(provider, '_client', protocol === 'openai' ? { chat: { completions: { create } } } : { messages: { create } });
     provider.stream = async (messages, tools, system) => {
       if (!tools.some(tool => tool.name === 'todo_update')) return { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
-      if (turn === 0) {
-        for (const name of ['visual_inspect', 'visual_read_pixels']) {
-          expect(tools.some(tool => tool.name === name), `${name} detail schema waits for visual evidence or an acknowledged call`).toBe(false);
-        }
-      } else if (turn === 1) {
-        for (const name of ['visual_inspect', 'visual_read_pixels']) {
-          const contract = tools.find(tool => tool.name === name);
-          expect(contract, `${name} detail schema returns after the original rejected call is acknowledged`).toBeDefined();
-          const views = contract!.input_schema.properties.views as {
-            items: { properties: { observationId: { description?: string } } };
-          };
-          const referenceHelp = views.items.properties.observationId.description;
-          expect(referenceHelp, `${name} must explain the source of its accepted ID`).toEqual(expect.stringContaining('visual_history'));
-          expect(referenceHelp).toMatch(/filename|path|label/);
-          expect(contract!.description).toMatch(/read.*first.*Runtime/);
-        }
+      // The list sent to the model never changes within a Session: the detail
+      // tools stay out of it and their contracts come from tool_search.
+      for (const name of ['visual_inspect', 'visual_read_pixels']) {
+        expect(tools.some(tool => tool.name === name), `${name} stays behind tool_search`).toBe(false);
       }
       await provider.complete(messages, tools, system);
       if (turn === 1) expect(lastToolText(wires.at(-1), protocol)).toContain('Visual observation unavailable or access denied');
+      if (turn === 2) lookup = lastToolText(wires.at(-1), protocol);
       const call = (name: string, input: Record<string, unknown>) => ({ type: 'tool_use' as const, id: 'duplicate-provider-id',
         name: bridge ? 'tool_call' : name, input: bridge ? { name, input } : input });
       if (turn++ === 0) return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [call('visual_inspect', {
         question: 'Inspect a file using an invented label.', views: [{ label: firstPath, observationId: 'sheet03' }],
       })] };
-      if (turn === 2) return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: workMode === 'script'
+      if (turn === 2) return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{ type: 'tool_use', id: 'lookup-detail-schema',
+        name: 'tool_search', input: { query: 'select:visual_inspect,visual_read_pixels' } }] };
+      if (turn === 3) return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: workMode === 'script'
         ? [{ type: 'tool_use', id: 'duplicate-provider-id', name: 'script_exec', input: {
           code: `await tools.read({path:${JSON.stringify(firstPath)}}); return await tools.read({path:${JSON.stringify(secondPath)}});` } }]
         : [call('read', { path: firstPath }), call('read', { path: secondPath })] };
-      if (turn === 3) {
+      if (turn === 4) {
         ids = [...new Set(JSON.stringify(messages).match(/obs_[a-f0-9-]{36}/g) ?? [])];
         return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [call('visual_history', {
           sourceKey: `read:${firstPath}`, limit: 1,
         })] };
       }
-      if (turn === 4) {
+      if (turn === 5) {
         history = (JSON.parse(lastToolText(wires.at(-1), protocol)) as { observations: typeof history }).observations;
         ids[0] = history[0]!.observationId;
         await writeFile(firstPath, other);
@@ -97,7 +99,7 @@ it.each(cases)('reads, discovers exact history IDs and inspects immutable bytes:
           ],
         })] };
       }
-      if (turn === 5) return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [call('visual_read_pixels', {
+      if (turn === 6) return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [call('visual_read_pixels', {
         question: 'Verify the old green and red pixels.', views: [
           { label: 'green grid', observationId: ids[0], region: { x: 0, y: 0, width: 2, height: 2 }, rows: 2, columns: 2 },
           { label: 'red pixel', observationId: ids[1], region: { x: 0, y: 0, width: 1, height: 1 }, rows: 1, columns: 1 },
@@ -119,16 +121,13 @@ it.each(cases)('reads, discovers exact history IDs and inspects immutable bytes:
     expect(history).toEqual([expect.objectContaining({ observationId: ids[0], sourceKey: `read:${firstPath}` })]);
     const published = JSON.stringify(wires);
     expect(published).toContain('Visual observation unavailable or access denied');
-    if (workMode === 'coding' && protocol === 'openai' && !bridge) {
-      const declarations = (wires[1] as { tools: Array<{ function: { name: string; description: string;
-        parameters: { properties: { views: { items: { properties: { observationId: { description?: string } } } } } } } }> }).tools;
-      for (const name of ['visual_inspect', 'visual_read_pixels']) {
-        const contract = declarations.find(tool => tool.function.name === name)!.function;
-        const referenceHelp = contract.parameters.properties.views.items.properties.observationId.description;
-        expect(referenceHelp, `${name} must explain the source of its accepted ID`).toEqual(expect.stringContaining('visual_history'));
-        expect(referenceHelp).toMatch(/filename|path|label/);
-        expect(contract.description).toMatch(/read.*first.*Runtime/);
-      }
+    for (const name of ['visual_inspect', 'visual_read_pixels']) {
+      const contract = lookedUpContracts(lookup)[name];
+      expect(contract, `${name} schema comes from tool_search("select:NAME")`).toBeDefined();
+      const referenceHelp = contract!.parameters.properties.views.items.properties.observationId.description;
+      expect(referenceHelp, `${name} must explain the source of its accepted ID`).toEqual(expect.stringContaining('visual_history'));
+      expect(referenceHelp).toMatch(/filename|path|label/);
+      expect(contract!.description).toMatch(/read.*first.*Runtime/);
     }
     expect(JSON.stringify(wires.at(-1)).includes(expectedCrop.toString('base64')),
       JSON.stringify(toolMessages.messages?.filter(message => message.role === 'tool' || message.role === 'user')).slice(-4000)).toBe(true);
