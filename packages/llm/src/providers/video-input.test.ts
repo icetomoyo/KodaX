@@ -25,8 +25,12 @@ import {
   UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER,
   collectVideoBlocks,
   detectVideoMediaType,
+  estimateVideoBytes,
   estimateVideoTokens,
+  inspectPreparedVideo,
+  markPreparedVideosAccepted,
   prepareVideoBlock,
+  unacceptedPreparedVideos,
   withPreparedVideoHistory,
 } from './video-serialization.js';
 import { projectResponsesMessages } from './responses-messages.js';
@@ -352,7 +356,8 @@ describe('FEATURE_338 MV01: video-serialization sniffing, stat-first protection,
     await writeFile(videoPath, original);
 
     const block: KodaXVideoBlock = { type: 'video', path: videoPath, mediaType: 'video/webm' };
-    expect(estimateVideoTokens(block)).toBe(4000);
+    expect(estimateVideoTokens(block)).toBe(Math.max(1500, Math.ceil(original.length / 375)));
+    expect(estimateVideoTokens({ type: 'video', path: path.join(dir, 'nonexistent.webm') })).toBe(4000);
 
     await withPreparedImageHistory(async () => {
       const first = await prepareVideoBlock(block);
@@ -1370,5 +1375,76 @@ describe('FEATURE_338 MV03: tool-result video hoisting across all protocols', ()
       true,
     );
     expect(JSON.stringify(piWire)).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+  });
+});
+
+describe('FEATURE_338 MV04: video byte estimation, acceptedVideos tracking, and inspectPreparedVideo', () => {
+  it('tracks accepted vs unaccepted prepared videos per provider/model target', async () => {
+    const dir = await makeTempDir('kodax-mv04-accepted-');
+    const clip1Path = path.join(dir, 'clip1.mp4');
+    const clip2Path = path.join(dir, 'clip2.mp4');
+    await writeFile(clip1Path, Buffer.concat([makeIsoBmff('isom', ['mp41']), Buffer.from('ONE')]));
+    await writeFile(clip2Path, Buffer.concat([makeIsoBmff('isom', ['mp41']), Buffer.from('TWO')]));
+
+    const block1: KodaXVideoBlock = { type: 'video', path: clip1Path, mediaType: 'video/mp4' };
+    const block2: KodaXToolResultVideoItem = { type: 'video', path: clip2Path, mediaType: 'video/mp4' };
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: [block1] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2', content: [block2] }] },
+    ];
+
+    const targetA = 'mv04-provider\0model-a';
+    const targetB = 'mv04-provider\0model-b';
+
+    await withPreparedVideoHistory(async () => {
+      await prepareVideoBlock(block1);
+      await prepareVideoBlock(block2);
+
+      expect(unacceptedPreparedVideos(messages, targetA)).toEqual([block1, block2]);
+
+      markPreparedVideosAccepted([messages[0]!], targetA);
+      expect(unacceptedPreparedVideos(messages, targetA)).toEqual([block2]);
+      // Different model target still sees both as unaccepted
+      expect(unacceptedPreparedVideos(messages, targetB)).toEqual([block1, block2]);
+    });
+  });
+
+  it('estimates raw bytes via cached statSync before preparation and prefers prepared rawBytes afterwards', async () => {
+    const dir = await makeTempDir('kodax-mv04-bytes-');
+    const mp4Path = path.join(dir, 'sample.mp4');
+    const payload = Buffer.concat([makeIsoBmff('isom', ['mp41']), Buffer.alloc(600_000)]);
+    await writeFile(mp4Path, payload);
+
+    const block: KodaXVideoBlock = { type: 'video', path: mp4Path, mediaType: 'video/mp4' };
+    expect(estimateVideoBytes(block)).toBe(payload.length);
+    expect(estimateVideoTokens(block)).toBe(Math.max(1500, Math.ceil(payload.length / 375)));
+
+    const missing: KodaXVideoBlock = { type: 'video', path: path.join(dir, 'missing.mp4'), mediaType: 'video/mp4' };
+    expect(estimateVideoBytes(missing)).toBeUndefined();
+    expect(estimateVideoTokens(missing)).toBe(4000);
+  });
+
+  it('inspectPreparedVideo returns diagnostic hash for valid video and placeholder for invalid/missing video without throwing', async () => {
+    const dir = await makeTempDir('kodax-mv04-inspect-');
+    const validPath = path.join(dir, 'ok.mp4');
+    const badPath = path.join(dir, 'bad.mp4');
+    const bytes = makeIsoBmff('isom', ['mp41']);
+    await writeFile(validPath, bytes);
+    await writeFile(badPath, Buffer.from('not a video container'));
+
+    await withPreparedVideoHistory(async () => {
+      const validDiag = await inspectPreparedVideo({ type: 'video', path: validPath, mediaType: 'video/mp4' });
+      expect(validDiag).toEqual({
+        dataHash: createHash('sha256').update(bytes).digest('hex'),
+        mediaType: 'video/mp4',
+        rawBytes: bytes.length,
+      });
+
+      const badDiag = await inspectPreparedVideo({ type: 'video', path: badPath, mediaType: 'video/mp4' });
+      expect(badDiag).toEqual({ placeholder: INVALID_VIDEO_PLACEHOLDER });
+
+      const missingDiag = await inspectPreparedVideo({ type: 'video', path: path.join(dir, 'gone.mp4'), mediaType: 'video/mp4' });
+      expect(missingDiag).toEqual({ placeholder: MISSING_VIDEO_PLACEHOLDER });
+    });
   });
 });

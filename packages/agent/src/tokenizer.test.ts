@@ -1,10 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   prepareValidatedImageBlock,
+  prepareVideoBlock,
   setImagePixelCap,
   withPreparedImageHistory,
+  withPreparedVideoHistory,
   type KodaXImageBlock,
   type KodaXMessage,
+  type KodaXVideoBlock,
 } from '@kodax-ai/llm';
 
 import {
@@ -223,5 +229,69 @@ describe('estimateTokens — provider-aware image size', () => {
       return [unknown, glm, estimateTokens(messages)];
     });
     expect(counts).toEqual([4 + 1500, 4 + Math.ceil(GLM_PIXEL_CAP / 750), 4 + Math.ceil(1_150_000 / 750)]);
+  });
+});
+
+describe('estimateTokens — video block accounting (FEATURE_338 MV04)', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    for (const dir of tempDirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  function makeMinimalMp4(): Buffer {
+    const buf = Buffer.alloc(28);
+    buf.writeUInt32BE(20, 0);
+    buf.write('ftyp', 4, 'ascii');
+    buf.write('isom', 8, 'ascii');
+    buf.writeUInt32BE(0, 12);
+    buf.write('mp41', 16, 'ascii');
+    buf.writeUInt32BE(8, 20);
+    buf.write('moov', 24, 'ascii');
+    return buf;
+  }
+
+  it('uses UNKNOWN_VIDEO_TOKENS (4000) when video file size is unavailable', () => {
+    const messages: KodaXMessage[] = [
+      {
+        role: 'user',
+        content: [{ type: 'video', path: '/nonexistent/missing-demo.mp4', mediaType: 'video/mp4' }],
+      },
+    ];
+    expect(estimateTokens(messages)).toBe(4 + 4000);
+  });
+
+  it('estimates tokens from raw file bytes for a 15 MiB video before provider preparation', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kodax-tok-vid-'));
+    tempDirs.push(dir);
+    const filePath = path.join(dir, 'large.mp4');
+    const sizeBytes = 15 * 1024 * 1024;
+    await writeFile(filePath, makeMinimalMp4());
+    await truncate(filePath, sizeBytes);
+
+    const block: KodaXVideoBlock = { type: 'video', path: filePath, mediaType: 'video/mp4' };
+    const tokens = estimateTokens([{ role: 'user', content: [block] }]);
+    expect(tokens).toBe(4 + Math.max(1500, Math.ceil(sizeBytes / 375)));
+  });
+
+  it('enforces MIN_VIDEO_TOKENS (1500) floor for small videos and accounts for tool_result video items', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kodax-tok-vid-small-'));
+    tempDirs.push(dir);
+    const filePath = path.join(dir, 'tiny.mp4');
+    await writeFile(filePath, makeMinimalMp4());
+
+    const tokens = await withPreparedVideoHistory(async () => {
+      const videoItem = { type: 'video' as const, path: filePath, mediaType: 'video/mp4' };
+      await prepareVideoBlock(videoItem);
+      return estimateTokens([
+        {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'call_1', content: [videoItem] }],
+        },
+      ]);
+    });
+    expect(tokens).toBe(4 + 4 + 1500);
   });
 });

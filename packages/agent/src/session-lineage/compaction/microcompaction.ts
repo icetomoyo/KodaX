@@ -124,9 +124,13 @@ export function microcompact(
       }
 
       const toolResult = block as KodaXToolResultBlock;
+      const hasImage = Array.isArray(toolResult.content)
+        && toolResult.content.some((item) => item.type === 'image');
+      const hasVideo = Array.isArray(toolResult.content)
+        && toolResult.content.some((item) => item.type === 'video');
       // Nested images have the same preservation contract as top-level images.
-      if (Array.isArray(toolResult.content)
-        && toolResult.content.some((item) => item.type === 'image')) return block;
+      // Video items are NOT exempted once aged (FEATURE_338 Decision 4).
+      if (hasImage && !hasVideo) return block;
 
       // Already cleared
       if (typeof toolResult.content === 'string' && (toolResult.content.startsWith('[Cleared:') || toolResult.content.startsWith('[Pruned:'))) {
@@ -146,7 +150,16 @@ export function microcompact(
       const preview = toolInfo?.preview ?? toolName ?? 'unknown';
 
       blockChanged = true;
-      const placeholder = `[Cleared: ${preview}]`;
+      if (hasImage && hasVideo && Array.isArray(toolResult.content)) {
+        const videoPlaceholder = `[Cleared: ${preview} (video)]`;
+        return {
+          ...toolResult,
+          content: toolResult.content.map((item) =>
+            item.type === 'video' ? { type: 'text' as const, text: videoPlaceholder } : item,
+          ),
+        };
+      }
+      const placeholder = hasVideo ? `[Cleared: ${preview} (video)]` : `[Cleared: ${preview}]`;
       return {
         ...toolResult,
         content: preserveToolResultRecovery(toolResult.content, placeholder, toolResult.metadata),

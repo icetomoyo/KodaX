@@ -39,7 +39,7 @@ import type {
   KodaXOptions,
 } from '../../../types.js';
 import { countTokens, estimateTokens } from '../../../tokenizer.js';
-import { foldRollingSlotImages } from '@kodax-ai/agent';
+import { evictRollingVideos, foldRollingSlotImages } from '@kodax-ai/agent';
 import { resolveContextTokenCount, createOverflowContextTokenSnapshot } from '../../../token-accounting.js';
 import { estimateToolSchemaTokens, type RuntimeContextBudgetSnapshot } from '../../../agent-runtime/context-budget.js';
 import { fitToolSchemasToContext } from '../../../agent-runtime/tool-exposure-planner.js';
@@ -1043,7 +1043,7 @@ export async function buildManagedTaskCompactionHook(
     );
     const effectiveTriggerTokens = policy.triggerTokens;
     const messages = transcript as unknown as KodaXMessage[];
-    const projectedMessages = foldRollingSlotImages(messages).messages;
+    const projectedMessages = evictRollingVideos(foldRollingSlotImages(messages).messages).messages;
     const snapshot = initializeEnvelopeEstimate(
       snapshotRef,
       projectedMessages,

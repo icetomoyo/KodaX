@@ -337,4 +337,280 @@ describe('FEATURE_338 MV01: video input lowering and end-to-end runtime tracer b
     });
     expect(JSON.stringify(result.messages)).not.toContain(mp4Bytes.toString('base64'));
   }, 30000);
+
+  it('MV04: rolling video budget evicts oldest clips on wire (>2 clips) while keeping canonical transcript intact', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kodax-mv04-rolling-e2e-'));
+    tempDirs.push(dir);
+    const clip1 = path.join(dir, 'clip1.mp4');
+    const clip2 = path.join(dir, 'clip2.mp4');
+    const clip3 = path.join(dir, 'clip3.mp4');
+    const mp41 = Buffer.concat([makeMinimalMp4(), Buffer.from('CLIP1')]);
+    const mp42 = Buffer.concat([makeMinimalMp4(), Buffer.from('CLIP2')]);
+    const mp43 = Buffer.concat([makeMinimalMp4(), Buffer.from('CLIP3')]);
+    await writeFile(clip1, mp41);
+    await writeFile(clip2, mp42);
+    await writeFile(clip3, mp43);
+
+    vi.stubEnv('QWEN4_MV04_KEY', 'test-only');
+    const requests: Array<Record<string, unknown>> = [];
+    let turn = 0;
+    const paths = [clip1, clip2, clip3];
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      turn += 1;
+      if (turn <= 3) {
+        const targetPath = paths[turn - 1]!;
+        const sse = [
+          `data: ${JSON.stringify({
+            id: `c${turn}`,
+            object: 'chat.completion.chunk',
+            choices: [{
+              index: 0,
+              delta: {
+                role: 'assistant',
+                tool_calls: [{
+                  index: 0,
+                  id: `call_read_${turn}`,
+                  type: 'function',
+                  function: { name: 'read', arguments: JSON.stringify({ path: targetPath }) },
+                }],
+              },
+              finish_reason: null,
+            }],
+          })}`,
+          `data: ${JSON.stringify({
+            id: `c${turn}`,
+            object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+          })}`,
+          'data: [DONE]',
+        ].join('\n\n') + '\n\n';
+        return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
+      }
+      const sse = [
+        `data: ${JSON.stringify({
+          id: 'c4',
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: { role: 'assistant', content: 'Reviewed all three clips.' }, finish_reason: null }],
+        })}`,
+        `data: ${JSON.stringify({
+          id: 'c4',
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        })}`,
+        'data: [DONE]',
+      ].join('\n\n') + '\n\n';
+      return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
+    }));
+
+    registerCustomProviders([{
+      name: 'qwen4-mv04-rolling',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'QWEN4_MV04_KEY',
+      model: 'Qwen/Qwen4-35B-A3B',
+      videoInput: true,
+      maxOutputTokens: 256,
+    }]);
+
+    const result = await runSubstrate(
+      {
+        provider: 'qwen4-mv04-rolling',
+        maxIter: 6,
+        reasoningMode: 'off',
+        context: {
+          systemPromptOverride: 'You are a test assistant.',
+          gitRoot: dir,
+          workingDir: dir,
+        },
+      },
+      'Read all 3 clips in order.',
+    );
+
+    expect(result.success).toBe(true);
+    expect(requests).toHaveLength(4);
+
+    const countWireVideos = (req: Record<string, unknown>): number =>
+      (JSON.stringify(req.messages).match(/"type":"video_url"/g) ?? []).length;
+
+    // Turn 1: 0 videos, Turn 2: 1 video, Turn 3: 2 videos (hysteresis holds <=2), Turn 4: 3 > 2 -> batch evicted to newest 1!
+    expect(requests.map(countWireVideos)).toEqual([0, 1, 2, 1]);
+
+    const turn4Str = JSON.stringify(requests[3]!.messages);
+    expect(turn4Str).toContain(mp43.toString('base64'));
+    expect(turn4Str).not.toContain(mp41.toString('base64'));
+    expect(turn4Str).not.toContain(mp42.toString('base64'));
+    expect(turn4Str).toContain('[Historical video omitted to fit request budget: clip1.mp4.');
+    expect(turn4Str).toContain('[Historical video omitted to fit request budget: clip2.mp4.');
+
+    // Canonical session history still preserves all 3 original video tool_result items
+    const canonicalVideos = JSON.stringify(result.messages).match(/"type":"video"/g) ?? [];
+    expect(canonicalVideos).toHaveLength(3);
+  }, 30000);
+
+  it('MV04: auto-omits rejected video on HTTP 413 and retries successfully through runSubstrate without diagnostic LLM call', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kodax-mv04-413-e2e-'));
+    tempDirs.push(dir);
+    const mp4Path = path.join(dir, 'rejected.mp4');
+    const mp4Bytes = makeMinimalMp4();
+    await writeFile(mp4Path, mp4Bytes);
+
+    vi.stubEnv('QWEN4_MV04_413_KEY', 'test-only');
+    const requests: Array<Record<string, unknown>> = [];
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      requests.push(body);
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({ error: { message: 'Request payload too large for video input' } }),
+          { status: 413, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const sse = [
+        `data: ${JSON.stringify({
+          id: 'c_retry',
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: { role: 'assistant', content: 'Recovered after video omission.' }, finish_reason: null }],
+        })}`,
+        `data: ${JSON.stringify({
+          id: 'c_retry',
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        })}`,
+        'data: [DONE]',
+      ].join('\n\n') + '\n\n';
+      return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
+    }));
+
+    registerCustomProviders([{
+      name: 'qwen4-mv04-413',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'QWEN4_MV04_413_KEY',
+      model: 'Qwen/Qwen4-35B-A3B',
+      videoInput: true,
+      maxOutputTokens: 256,
+    }]);
+
+    const result = await runSubstrate(
+      {
+        provider: 'qwen4-mv04-413',
+        maxIter: 2,
+        reasoningMode: 'off',
+        context: {
+          systemPromptOverride: 'You are a test assistant.',
+          inputArtifacts: [
+            { kind: 'video', path: mp4Path, mediaType: 'video/mp4', source: 'user-inline' },
+          ],
+        },
+      },
+      'Summarize this video.',
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.lastText).toContain('Recovered after video omission.');
+    // Only 2 calls: rejected stream + auto-omitted retry (0 non-streaming diagnostic calls)
+    expect(requests).toHaveLength(2);
+    expect(requests.every((r) => r.stream === true)).toBe(true);
+    expect(JSON.stringify(requests[0]!.messages)).toContain('"type":"video_url"');
+    const retryStr = JSON.stringify(requests[1]!.messages);
+    expect(retryStr).not.toContain('"type":"video_url"');
+    expect(retryStr).toContain('Request payload too large for video input');
+    expect(retryStr).toContain('artifact_open');
+    expect(retryStr).toContain('artifact_capture');
+
+    // Canonical transcript keeps original path-referenced KodaXVideoBlock
+    expect(result.messages[0]?.content).toEqual([
+      { type: 'text', text: 'Summarize this video.' },
+      { type: 'video', path: mp4Path, mediaType: 'video/mp4' },
+    ]);
+  }, 30000);
+
+  it('MV04: strips stale Anthropic nativeHistory after rolling video eviction in runSubstrate (kimi-code/k3)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kodax-mv04-anth-native-'));
+    tempDirs.push(dir);
+    const clip1 = path.join(dir, 'v1.mp4');
+    const clip2 = path.join(dir, 'v2.mp4');
+    const clip3 = path.join(dir, 'v3.mp4');
+    await writeFile(clip1, Buffer.concat([makeMinimalMp4(), Buffer.from('V1')]));
+    await writeFile(clip2, Buffer.concat([makeMinimalMp4(), Buffer.from('V2')]));
+    await writeFile(clip3, Buffer.concat([makeMinimalMp4(), Buffer.from('V3')]));
+
+    vi.stubEnv('KIMI_API_KEY', 'test-only');
+    const requests: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      const sse = [
+        `event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { id: 'm1', type: 'message', role: 'assistant', content: [], model: 'k3', stop_reason: null, usage: { input_tokens: 10, output_tokens: 0 } } })}`,
+        `event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })}`,
+        `event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Reviewed v3.' } })}`,
+        `event: content_block_stop\ndata: ${JSON.stringify({ type: 'content_block_stop', index: 0 })}`,
+        `event: message_delta\ndata: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } })}`,
+        `event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}`,
+      ].join('\n\n') + '\n\n';
+      return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
+    }));
+
+    // Seed 2 prior video turns with Anthropic nativeHistory containing a stale marker, then send clip3.
+    const initialMessages = [
+      {
+        role: 'user' as const,
+        content: [{ type: 'video' as const, path: clip1, mediaType: 'video/mp4' }],
+      },
+      {
+        role: 'assistant' as const,
+        content: [{ type: 'text' as const, text: 'Saw v1.' }],
+        nativeHistory: {
+          version: 1 as const,
+          model: 'k3',
+          blocks: [{ type: 'text', text: 'STALE_NATIVE_V1_MARKER' }],
+        },
+      },
+      {
+        role: 'user' as const,
+        content: [{ type: 'video' as const, path: clip2, mediaType: 'video/mp4' }],
+      },
+      {
+        role: 'assistant' as const,
+        content: [{ type: 'text' as const, text: 'Saw v2.' }],
+        nativeHistory: {
+          version: 1 as const,
+          model: 'k3',
+          blocks: [{ type: 'text', text: 'STALE_NATIVE_V2_MARKER' }],
+        },
+      },
+    ];
+
+    const result = await runSubstrate(
+      {
+        provider: 'kimi-code',
+        model: 'k3',
+        maxIter: 1,
+        reasoningMode: 'off',
+        session: { initialMessages },
+        context: {
+          systemPromptOverride: 'You are a test assistant.',
+          inputArtifacts: [
+            { kind: 'video', path: clip3, mediaType: 'video/mp4', source: 'user-inline' },
+          ],
+        },
+      },
+      'Compare with v3.',
+    );
+
+    expect(result.success).toBe(true);
+    expect(requests).toHaveLength(1);
+    const wireStr = JSON.stringify(requests[0]!.messages);
+    // Oldest 2 evicted, newest 1 sent; stale nativeHistory blocks after earliestModifiedIndex (0) stripped!
+    expect((wireStr.match(/"type":"video"/g) ?? [])).toHaveLength(1);
+    expect(wireStr).toContain('[Historical video omitted to fit request budget: v1.mp4.');
+    expect(wireStr).toContain('[Historical video omitted to fit request budget: v2.mp4.');
+    expect(wireStr).not.toContain('STALE_NATIVE_V1_MARKER');
+    expect(wireStr).not.toContain('STALE_NATIVE_V2_MARKER');
+    // Canonical history retains all 3 videos and untouched nativeHistory
+    expect((JSON.stringify(result.messages).match(/"type":"video"/g) ?? [])).toHaveLength(3);
+    expect(result.messages[1]?.nativeHistory).toBeDefined();
+  }, 30000);
 });

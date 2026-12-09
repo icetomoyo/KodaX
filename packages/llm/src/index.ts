@@ -404,11 +404,16 @@ export {
   prepareVideoBlock,
   prepareVideoFile,
   withPreparedVideoHistory,
+  estimateVideoBytes,
   estimateVideoTokens,
   estimateVideoTokensForBytes,
   getPreparedVideoDiagnostic,
+  inspectPreparedVideo,
+  markPreparedVideosAccepted,
+  unacceptedPreparedVideos,
 } from './providers/video-serialization.js';
 export type {
+  KodaXVideoItem,
   PreparedVideo,
   PreparedVideoData,
   PreparedVideoDiagnostic,

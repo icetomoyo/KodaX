@@ -72,6 +72,74 @@ describe('microcompaction', () => {
     expect(microcompact(messages)).toBe(messages);
   });
 
+  it('clears aged tool_result blocks containing video items while preserving recent video results and image-only results', () => {
+    const agedVideoResult: KodaXMessage = {
+      role: 'user',
+      content: [{
+        type: 'tool_result',
+        tool_use_id: 'old_vid',
+        content: [
+          { type: 'text', text: 'Video read successfully: demo.mp4 (2.0 MiB)' },
+          { type: 'video', path: 'out/demo.mp4', mediaType: 'video/mp4' },
+        ],
+      }],
+    };
+    const recentVideoResult: KodaXMessage = {
+      role: 'user',
+      content: [{
+        type: 'tool_result',
+        tool_use_id: 'new_vid',
+        content: [
+          { type: 'text', text: 'Video read successfully: recent.mp4 (1.0 MiB)' },
+          { type: 'video', path: 'out/recent.mp4', mediaType: 'video/mp4' },
+        ],
+      }],
+    };
+    const agedMixedResult: KodaXMessage = {
+      role: 'user',
+      content: [{
+        type: 'tool_result',
+        tool_use_id: 'mixed',
+        content: [
+          { type: 'image', path: '/keep.png', mediaType: 'image/png' },
+          { type: 'video', path: 'out/drop.mp4', mediaType: 'video/mp4' },
+        ],
+      }],
+    };
+    const messages: KodaXMessage[] = [
+      createToolUseMessage('read', 'old_vid', { path: 'out/demo.mp4' }),
+      agedVideoResult,
+      createToolUseMessage('read', 'mixed', { path: 'out/drop.mp4' }),
+      agedMixedResult,
+      ...filler(3),
+      createToolUseMessage('read', 'new_vid', { path: 'out/recent.mp4' }),
+      recentVideoResult,
+    ];
+    const original = structuredClone(messages);
+
+    const result = microcompact(messages, { enabled: true, maxAge: 2, protectedTools: [] });
+
+    // Aged video-only tool_result cleared to `[Cleared: <preview> (video)]`
+    expect(result[1]).toMatchObject({
+      content: [{ type: 'tool_result', tool_use_id: 'old_vid', content: '[Cleared: read demo.mp4 (video)]' }],
+    });
+    // Mixed image+video tool_result preserves image and clears aged video item
+    expect(result[3]).toMatchObject({
+      content: [{
+        type: 'tool_result',
+        tool_use_id: 'mixed',
+        content: [
+          { type: 'image', path: '/keep.png', mediaType: 'image/png' },
+          { type: 'text', text: '[Cleared: read drop.mp4 (video)]' },
+        ],
+      }],
+    });
+    // Recent video tool_result preserved untouched
+    expect(result[result.length - 1]).toBe(recentVideoResult);
+    // Input never mutated
+    expect(messages).toEqual(original);
+  });
+
   it('returns the same array when disabled', () => {
     const messages: KodaXMessage[] = [
       createTextMessage('user', 'hello'),

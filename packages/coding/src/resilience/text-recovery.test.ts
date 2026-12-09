@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto';
 import { createCustomProvider, createProviderCredentialLeaseScope, runWithProviderCredentialLeaseScope,
   withProviderRequestCredential, KodaXProviderError, type KodaXMessage } from '@kodax-ai/llm';
 import * as images from '../../../llm/src/providers/image-serialization.js';
+import * as videos from '../../../llm/src/providers/video-serialization.js';
 import { recordRejectedImage } from '../../../llm/src/providers/rejected-image.js';
-import { createTextRecoveryState, projectTextRecovery, tryTextRecovery, type TextRecoveryInput } from './text-recovery.js';
+import { acceptRequestVideos, createTextRecoveryState, projectTextRecovery, tryTextRecovery, type TextRecoveryInput } from './text-recovery.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -341,4 +342,75 @@ it('tells the model that an omitted image could not be decoded', async () => {
   const { input } = imageSetup();
   expect(await tryTextRecovery(input)).toBe(true);
   expect(JSON.stringify(projectTextRecovery(input.messages, input.state))).toContain('cannot be decoded');
+});
+
+it.each([400, 413, 422])('omits unaccepted prepared videos on HTTP %i content rejection without spending a diagnostic call and strips nativeHistory', async (status) => {
+  const { input, complete } = setup({ action: 'stop', reason: 'no evidence' });
+  const topVideo = { type: 'video' as const, path: 'clip-a.mp4', mediaType: 'video/mp4' };
+  const toolVideo = { type: 'video' as const, path: 'clip-b.mp4', mediaType: 'video/mp4' };
+  input.messages = [
+    { role: 'assistant', content: [{ type: 'text', text: 'earlier' }], nativeHistory: { version: 1, model: 'k3', blocks: [] } as never },
+    { role: 'user', content: [topVideo] },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'c1', name: 'read', input: { path: 'clip-b.mp4' } }], nativeHistory: { version: 1, model: 'k3', blocks: [] } as never },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c1', content: [{ type: 'text', text: 'ok' }, toolVideo] }] },
+  ];
+  const original = structuredClone(input.messages);
+  input.error = new KodaXProviderError(
+    `${status} {"error":{"message":"Video payload exceeds gateway limit"}}`,
+    input.provider.name,
+    { httpStatus: status },
+  );
+  vi.spyOn(images, 'reducePreparedImages').mockResolvedValue(false);
+  vi.spyOn(images, 'unacceptedPreparedImages').mockReturnValue([]);
+  const unacceptedVideos = vi.spyOn(videos, 'unacceptedPreparedVideos').mockReturnValue([topVideo, toolVideo]);
+
+  expect(await tryTextRecovery(input)).toBe(true);
+  expect(unacceptedVideos).toHaveBeenCalledWith(input.messages, 'recovery-test\0test-model');
+  expect(complete).not.toHaveBeenCalled();
+  expect(input.state.used).toBe(false);
+
+  const projected = projectTextRecovery(input.messages, input.state);
+  const serialized = JSON.stringify(projected);
+  expect(serialized).not.toContain('clip-a.mp4');
+  expect(serialized).not.toContain('"type":"video"');
+  expect(serialized).toContain('Video payload exceeds gateway limit');
+  expect(serialized).toContain('artifact_open');
+  expect(serialized).toContain('artifact_capture');
+  // Earlier assistant message keeps nativeHistory; assistant at index >= earliestModifiedIndex (1) has it stripped
+  expect(projected[0]!.nativeHistory).toBeDefined();
+  expect(projected[2]!.nativeHistory).toBeUndefined();
+  // Canonical input untouched
+  expect(input.messages).toEqual(original);
+});
+
+it('records video blocks as inspectable video attachments in diagnosticContext rather than Opaque reasoning omitted', async () => {
+  const { input, complete } = setup({ action: 'omit_attachment', attachmentId: 'm0/b0' });
+  const badVideo = { type: 'video' as const, path: 'corrupt.mp4', mediaType: 'video/mp4' };
+  input.messages = [{ role: 'user', content: [badVideo] }];
+  input.error = new KodaXProviderError('Invalid video container', input.provider.name, { httpStatus: 400 });
+  vi.spyOn(images, 'reducePreparedImages').mockResolvedValue(false);
+  vi.spyOn(images, 'unacceptedPreparedImages').mockReturnValue([]);
+  vi.spyOn(videos, 'unacceptedPreparedVideos').mockReturnValue([]);
+  vi.spyOn(videos, 'inspectPreparedVideo').mockResolvedValue({ placeholder: videos.INVALID_VIDEO_PLACEHOLDER });
+
+  expect(await tryTextRecovery(input)).toBe(true);
+  expect(complete).toHaveBeenCalledOnce();
+  const diagPrompt = String(complete.mock.calls[0]![0][0]!.content);
+  const historyLine = diagPrompt.split('History:\n')[1]!;
+  const record = JSON.parse(historyLine) as { role: string; content: string };
+  expect(JSON.parse(record.content)).toMatchObject({
+    attachmentId: 'm0/b0',
+    kind: 'video',
+    path: 'corrupt.mp4',
+    mediaType: 'video/mp4',
+  });
+  expect(diagPrompt).not.toContain('[Opaque reasoning omitted]');
+  expect(JSON.stringify(projectTextRecovery(input.messages, input.state))).not.toContain('"type":"video"');
+});
+
+it('acceptRequestVideos marks prepared videos accepted for the provider/model target', () => {
+  const { input } = setup();
+  const markSpy = vi.spyOn(videos, 'markPreparedVideosAccepted').mockImplementation(() => undefined);
+  acceptRequestVideos(input.messages, input.provider, 'custom-video-model');
+  expect(markSpy).toHaveBeenCalledWith(input.messages, 'recovery-test\0custom-video-model');
 });

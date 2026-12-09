@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
+import { statSync } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { KodaXMessage, KodaXToolResultVideoItem, KodaXVideoBlock } from '../types.js';
@@ -57,6 +58,16 @@ const preparedVideoHistory = new AsyncLocalStorage<{
   readonly videos: WeakMap<KodaXVideoItem, PreparedVideoEntry>;
   readonly signal?: AbortSignal;
 }>();
+
+/**
+ * `target\0sha256` of video payloads a provider/model has answered successfully, across runs of this
+ * process. Bounded and in memory only: losing it costs at most one rejected request.
+ */
+const acceptedVideos = new Set<string>();
+const ACCEPTED_VIDEOS_LIMIT = 4096;
+
+/** Per-block stat fallback cache so repeated token/budget checks do not hammer disk. */
+const videoStatSizeCache = new WeakMap<KodaXVideoItem, { readonly path: string; readonly size: number | undefined }>();
 
 const ASF_HEADER_GUID: readonly number[] = [
   0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11,
@@ -170,12 +181,56 @@ export function collectVideoBlocks(messages: readonly KodaXMessage[]): KodaXVide
   return blocks;
 }
 
-/** Uses the admitted byte length when prepared in this run; otherwise flat conservative fallback. */
+/**
+ * Resolve raw byte size for a video block:
+ * 1. Prefer the run-scoped admitted byte length when already prepared in this run.
+ * 2. Fall back to a WeakMap-cached synchronous statSync for regular non-empty files.
+ * Returns undefined when the file is unavailable or already prepared as a placeholder.
+ */
+export function estimateVideoBytes(block: KodaXVideoItem): number | undefined {
+  const entry = preparedVideoHistory.getStore()?.videos.get(block);
+  if (
+    entry
+    && entry.path === block.path
+    && entry.mediaType === block.mediaType
+    && entry.result
+    && 'video' in entry.result
+  ) {
+    const video = entry.result.video;
+    return 'rawBytes' in video ? video.rawBytes : undefined;
+  }
+
+  const cached = videoStatSizeCache.get(block);
+  if (cached && cached.path === block.path) return cached.size;
+
+  let size: number | undefined;
+  try {
+    const fileStat = statSync(block.path);
+    size = fileStat.isFile() && fileStat.size > 0 ? fileStat.size : undefined;
+  } catch (error) {
+    // Expected for missing/inaccessible local paths: token and budget estimators
+    // fall back to UNKNOWN_VIDEO_TOKENS without throwing.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (
+      code !== 'ENOENT'
+      && code !== 'ENOTDIR'
+      && code !== 'EACCES'
+      && code !== 'EPERM'
+      && code !== 'EINVAL'
+      && code !== 'ENAMETOOLONG'
+    ) {
+      size = undefined;
+    }
+  }
+  videoStatSizeCache.set(block, { path: block.path, size });
+  return size;
+}
+
+/** Uses the admitted byte length or cached file stat when available; otherwise flat conservative fallback. */
 export function estimateVideoTokens(block: KodaXVideoItem): number {
-  const result = preparedVideoHistory.getStore()?.videos.get(block)?.result;
-  const video = result && 'video' in result ? result.video : undefined;
-  return video && 'rawBytes' in video
-    ? estimateVideoTokensForBytes(video.rawBytes)
+  const rawBytes = estimateVideoBytes(block);
+  return rawBytes !== undefined
+    ? estimateVideoTokensForBytes(rawBytes)
     : UNKNOWN_VIDEO_TOKENS;
 }
 
@@ -188,6 +243,51 @@ export function getPreparedVideoDiagnostic(block: KodaXVideoItem): PreparedVideo
   return 'placeholder' in video
     ? video
     : { dataHash: video.sha256, mediaType: video.mediaType, rawBytes: video.rawBytes };
+}
+
+function sentVideoHash(block: KodaXVideoItem): string | undefined {
+  const diagnostic = getPreparedVideoDiagnostic(block);
+  return diagnostic && 'dataHash' in diagnostic ? diagnostic.dataHash : undefined;
+}
+
+/** Call after `target` (provider and model) answered a request carrying `messages`. */
+export function markPreparedVideosAccepted(messages: readonly KodaXMessage[], target: string): void {
+  for (const block of collectVideoBlocks(messages)) {
+    const hash = sentVideoHash(block);
+    if (hash === undefined) continue;
+    const key = `${target}\0${hash}`;
+    acceptedVideos.delete(key);
+    acceptedVideos.add(key);
+    if (acceptedVideos.size > ACCEPTED_VIDEOS_LIMIT) {
+      acceptedVideos.delete(acceptedVideos.values().next().value!);
+    }
+  }
+}
+
+/** Videos of `messages` sent in this run whose exact payload `target` has never answered. */
+export function unacceptedPreparedVideos(messages: readonly KodaXMessage[], target: string): KodaXVideoItem[] {
+  return collectVideoBlocks(messages).filter((block) => {
+    const hash = sentVideoHash(block);
+    return hash !== undefined && !acceptedVideos.has(`${target}\0${hash}`);
+  });
+}
+
+/** Non-throwing read-only failure inspection using the admitted payload when available. */
+export async function inspectPreparedVideo(
+  block: KodaXVideoItem,
+): Promise<PreparedVideoDiagnostic> {
+  const existing = getPreparedVideoDiagnostic(block);
+  if (existing) return existing;
+  try {
+    const prepared = await prepareVideoBlock(block);
+    return 'placeholder' in prepared
+      ? prepared
+      : { dataHash: prepared.sha256, mediaType: prepared.mediaType, rawBytes: prepared.rawBytes };
+  } catch (error) {
+    if (preparedVideoHistory.getStore()?.signal?.aborted) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    return { placeholder: `[Video unavailable: inspection failed (${detail}).]` };
+  }
 }
 
 function waitForVideoPreparation<T>(value: Promise<T>): Promise<T> {
