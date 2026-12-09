@@ -273,19 +273,25 @@ if (pasted) {
 
 `getModelInputCapabilities({ provider, model })` answers for one provider and
 model together. The same model name behind another route is not assumed to
-take images. A custom provider registered with `imageInput: true` counts as
-taking images.
+take images or video. A custom provider registered with `imageInput: true`
+counts as taking images, and one registered with `videoInput: true` on a
+supported protocol (OpenAI Chat Completions, non-official Anthropic-compatible,
+Google native, or Bedrock Converse) counts as taking native video.
 
 | Field | Meaning |
 |---|---|
 | `image.status: 'supported'` | KodaX can send images to this model. |
-| `video.status: 'provider-native-unwired'` | The model takes video, but KodaX does not send video yet. |
+| `video.status: 'supported'` | KodaX can send native video directly to this model (default 20 MiB cap, configurable via `maxVideoBytes`). |
+| `video.status: 'provider-native-unwired'` | The model documents native video upstream, but this route is not wired or live-verified in KodaX yet. |
 | `file.status: 'unsupported'` | KodaX does not send files yet. |
 
 `validateInputArtifactsForModel()` applies the same rules and throws
 `KodaXMediaError` with a stable `code` and a `detail`. Use them to disable
 sending or explain why. To use a file anyway, extract its text yourself and
-put the text in the prompt.
+put the text in the prompt. For videos larger than `video.maxBytes` (default
+20 MiB) or models without `video.sdkSupported`, use the Artifact SDK's
+`artifact_open` + `artifact_capture` (with `ffmpegExecutable`) to sample frames
+as PNGs instead.
 
 ### Artifacts
 
@@ -295,14 +301,17 @@ put the text in the prompt.
 - `file`: built with `createFileArtifactFromPath()`.
 - `video`: MP4, MPEG, MOV, AVI, FLV, WebM, WMV or 3GP. Built with
   `createVideoArtifactFromPath()`, which throws `KodaXMediaError`
-  (`UNSUPPORTED_MEDIA_TYPE`) when the type is unknown.
+  (`UNSUPPORTED_MEDIA_TYPE`) when the type is unknown. Sent lazily from the
+  path reference after `stat()` size check and container magic-byte sniffing
+  (so canonical transcripts never store raw video Base64).
 
 - Clipboard images come out as static PNG or JPEG. An animated GIF may lose
   its animation.
 - A GIF sent from a path stays a GIF. How the model treats animation is up to
   the provider.
 - `validateInputArtifactsForModel()` checks shapes and the model only. It does
-  not look at the files.
+  not look at the files; file size and container headers are verified lazily
+  before wire serialization.
 
 ### Follow-up input during a run
 

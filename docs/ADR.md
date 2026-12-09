@@ -11201,3 +11201,63 @@ users, and zero new external dependencies.
 existing runtime behavior, and `WRAP_UP_ON_LAST_ITER_INSTRUCTION` is opt-in
 (`wrapUpOnLastIter` defaults to `false`, with zero Turn-1 default behavioral change), so a
 paid LLM eval is not required.
+
+## ADR-108: Path-Referenced Native Video Input, Four-Protocol Wire Hoisting, and Multi-Turn Video Budgets
+
+**Status**: Accepted (2026-12-09), `FEATURE_338` (`v0.8.0`, zero Host protocol bump — reuses existing `HOST_PROTOCOL_REVISION = 7` `kind: 'video'` attachment contract).
+
+**Context**: Native video-capable multimodal models — including self-hosted `Qwen/Qwen4-35B-A3B` (vLLM / SGLang / llama.cpp), built-in coding-plan routes (`kimi-code`, `zhipu-coding`, `zai-coding`, `minimax-coding`, `qwen-token-plan`), Google Gemini/Vertex, and AWS Bedrock Converse — accept short video clips directly, preserving spatiotemporal motion and audio cues without requiring local `ffmpeg`. Previously KodaX:
+- had no `KodaXVideoBlock` or `KodaXToolResultVideoItem` in `@kodax-ai/llm`;
+- rejected every `kind: 'video'` input artifact unconditionally in `@kodax-ai/agent/media` (`MODEL_INPUT_UNSUPPORTED`);
+- treated local video files as unsupported binaries in `read` and ignored video extensions in REPL `@path` parsing;
+- offered only `imageInput` on custom providers with no declarative video capability or multi-turn video budget protection.
+
+Constraints: preserve path-referenced session storage (never store Base64 video in Session `.jsonl` or cross the Host Daemon 8 MiB IPC frame limit from ADR-089), keep `FEATURE_320` FFmpeg frame sampling (`artifact_open` / `artifact_capture`) untouched, never misclassify `.ts`/`.mts`/`.cts` TypeScript source files as `video/mp2t`, fail closed on unsupported/unverified endpoints, and add zero external runtime dependencies.
+
+**Decision**:
+
+- **Path-referenced canonical blocks & lazy stat-then-sniff serialization**:
+  - Canonical `KodaXMessage` and Session `.jsonl` persist only `{ type: 'video', path, mediaType? }` (`KodaXVideoBlock`) and `KodaXToolResultVideoItem` — never raw video Base64 bytes.
+  - Run-scoped `AsyncLocalStorage` preparation (`packages/llm/src/providers/video-serialization.ts`) enforces a strict 3-step pipeline before encoding: (1) `stat(path)` regular-file and `0 < size <= maxVideoBytes` check (default 20 MiB = `20 * 1024 * 1024`; oversized files return an actionable placeholder without reading the file); (2) 4 KiB header container magic-byte sniffing (ISO-BMFF `ftyp` distinguishing `mp4`/`mov`/`3gp`, EBML `webm`, `RIFF AVI `, `FLV`, MPEG, ASF/WMV — strictly rejecting spoofed extensions and `.ts`/`.mts`/`.cts`); (3) full read into Base64/bytes with cached `rawBytes` and `sha256` for token estimation and `acceptedVideos` tracking.
+- **Explicit capability gating & 2026-12-09 live-verified built-in routes**:
+  - Added explicit `videoInput?: boolean` (default `false`) and `maxVideoBytes?: number` (positive integer, default 20 MiB) on `KodaXCustomProviderConfig` and `KodaXModelDescriptor` (model-level overrides provider-level; exposed keyless via `getCustomProviderVideoCapabilities` / `getCustomModelCapabilities` and preserved through setup validation/persistence and interactive setup).
+  - Config validation rejects `videoInput: true` combined with `api: 'responses'`, `protocol: 'mistral'`, `protocol: 'pi-messages'`, or official Anthropic endpoints (`baseProvider: 'anthropic'`, `oauth: 'anthropic'`, or `api.anthropic.com`).
+  - Built-in video capability lives in `provider-capabilities.json` (read by `packages/agent/src/media/capabilities.ts`). A 2026-12-09 live probe with a 20 KB MP4 verified and enabled:
+    - `kimi-code`: `k3`, `kimi-for-coding`, `kimi-for-coding-highspeed` (Anthropic-compatible);
+    - `zhipu-coding`, `zai-coding`, `zhipu`: `glm-5.3-flash` (Anthropic-compatible and OpenAI-compatible Base64 both verified);
+    - `minimax-coding`: `MiniMax-M3.1-Flash`, `MiniMax-M4` (Anthropic-compatible);
+    - `qwen-token-plan`: `qwen3.8-flash` (Anthropic-compatible `/apps/anthropic`; OpenAI-compat path returned 404).
+  - Unverified scope stays disabled by default: `mimo`, `mimo-coding`, `ark-coding`, and public `kimi` (probe account balance/subscription unavailable on 2026-12-09) and LAN self-hosted `qwen4-35b-a3b-compact` (offline during probe). Official `anthropic` (Claude), `openai`, and `deepseek` remain fail-closed.
+- **Four-protocol wire adapters & uniform tool-result hoisting**:
+  - **OpenAI Chat Completions** (`KodaXOpenAICompatProvider`): emits `{"type":"video_url","video_url":{"url":"data:<mime>;base64,..."}}`; tool-result videos hoist to a trailing `user` message.
+  - **Anthropic-compatible** (`KodaXAnthropicCompatProvider`, non-official endpoints only): emits `{"type":"video","source":{"type":"base64","media_type":"<mime>","data":"..."}}`; tool-result videos are NOT nested inside `tool_result.content` — instead `tool_result` keeps text confirmation and video blocks hoist to trailing blocks of the same `user` message after `tool_result`, maintaining strict user/assistant alternation while avoiding gateway drop/rejection on nested video. Official `anthropic` always downgrades video blocks to `[Video content omitted: ...]`.
+  - **Google Native** (`KodaXGoogleProvider` Gemini/Vertex): emits `{ inlineData: { mimeType, data } }` with tool-result videos hoisted as sibling parts in the same `user` turn.
+  - **AWS Bedrock Converse** (`KodaXBedrockProvider`): emits `{ video: { format, source: { bytes } } }` mapped to Bedrock's supported format enum (unsupported formats downgrade to placeholder), with tool-result videos uniformly hoisted.
+  - **Fail-closed protocols & cross-model switching**: OpenAI Responses, Mistral, Pi Messages, ACP, and non-video models downgrade historical video blocks to `[Video content omitted: ...]` cleanly without failing the session.
+- **Dual entry points & clear division with `FEATURE_320`**:
+  - User attachments (`inputArtifacts` / REPL `@demo.mp4` for 10 allowlisted extensions across 8 MIME types, excluding `.ts`/`.mts`/`.cts`, with `restorePromptInputArtifacts` recall) and `read` tool video branch (enforcing ADR-091 / `FEATURE_328` read-path guards, stat size cap, and magic-byte sniffing) both feed the same canonical `KodaXVideoBlock` / `KodaXToolResultVideoItem` pipeline.
+  - Files exceeding `maxVideoBytes` or routes without native video fail upfront with actionable guidance pointing to `artifact_open` / `artifact_capture` (FFmpeg frame sampling for up to 1 GiB recordings) rather than silently transcoding or sampling frames.
+- **Multi-turn safeguards (tokenizer, hysteresis rolling budget, microcompaction, 4xx recovery)**:
+  - `tokenizer` distinguishes video from image items and estimates `Math.max(1500, Math.ceil(rawBytes / 375))` tokens (`UNKNOWN_VIDEO_TOKENS = 4000` fallback).
+  - Pre-request hysteresis rolling video retention (`foldRollingVideos`) triggers when total video payload exceeds `30 MiB` or `2` videos and folds oldest videos in one batch down to `<= 20 MiB` and `<= 1` video (replacing them with readable placeholders in the request projection only, preserving canonical transcripts, and stripping `nativeHistory` from `earliestModifiedIndex` onward to protect prompt-cache prefixes and avoid stale replay).
+  - `microcompaction` clears aged tool-result video entries to `[Cleared: read <path> (video)]`.
+  - `text-recovery` tracks `acceptedVideos` and automatically omits newly introduced rejected videos on HTTP `400`/`413`/`422` for one bounded retry without misclassifying video blocks as `[Opaque reasoning omitted]`.
+
+**Rejected alternatives**:
+
+- **Storing Base64 video payloads in canonical `KodaXMessage` / Session `.jsonl` or Host IPC frames.**
+  A single 20 MiB video becomes ~26.7 MiB in Base64, immediately breaching the 8 MiB Host Daemon IPC frame cap (ADR-089) and bloating session history files. Path references with lazy request-time serialization keep transcripts tiny and IPC frames within bounds.
+- **Implicitly enabling video input via legacy `multimodalSupport: 'full'`.**
+  Existing custom provider configs using `multimodalSupport: 'full'` expect image-only behavior; implicitly emitting `video_url` blocks would break image-only gateways. Explicit `videoInput: true` keeps migration zero-surprise.
+- **Nesting `type: "video"` inside `tool_result.content` on Anthropic-compatible gateways or Bedrock.**
+  Nested tool-result video compatibility across compatible gateways and Bedrock models was unverified and prone to silent frame drops or 400 rejections. Uniform hoisting into the `user` content turn after `tool_result` preserves user/assistant alternation and works consistently across all four protocols.
+- **Silently downgrading oversized or unsupported videos via FFmpeg frame extraction.**
+  Silent substitution hides loss of temporal/audio fidelity and creates unexpected external `ffmpeg` dependencies. Explicit rejection with clear guidance to `artifact_open` / `artifact_capture` keeps behavior honest and predictable.
+- **Uploading videos through cloud Files APIs (Google `fileData`, Moonshot `/v1/files`, S3) in this slice.**
+  Adds stateful remote lifecycle, credential/cleanup complexity, and non-local upload protocols; deferred out of scope for `FEATURE_338`.
+
+**Invariants**:
+- Canonical transcripts and Host IPC payloads never contain inline Base64 video bytes.
+- `.ts`, `.mts`, and `.cts` files are never recognized as video attachments or video `read` targets.
+- Official Anthropic Claude, OpenAI Responses, Mistral, Pi Messages, and undeclared custom routes never transmit native video wire blocks.
+- `HOST_PROTOCOL_REVISION` remains `7` with zero breaking schema changes.
