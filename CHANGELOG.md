@@ -1047,11 +1047,17 @@ All notable changes to this project will be documented in this file.
 
 ---
 
-## [0.7.97] - 2026-12-07
+## [0.7.97] - 2026-12-09
 
 Stable release of the v0.7.97 line, finalizing the alpha, beta and rc
-candidates through rc.11 and the credential, Skill and state-directory fixes
-backported from `KodaX-next-dev` after rc.11. The line delivers the product
+candidates through rc.11 and three groups of fixes backported from
+`KodaX-next-dev` after rc.11: the credential, Skill and state-directory
+fixes; the Windows shell, loop circuit-breaking, compaction, Script folding
+and runaway-stream hardening; and the prompt-cache stabilization, which
+keeps a Session's tool list unchanged, lets compaction reuse the cached
+prefix, and adds `baseProvider` and `cacheAffinityKey`. Session-view notices
+keep their order, a redundant `kodax daemon serve` loads no extension, and
+per-Session MCP servers rebuild in parallel at Host startup. The line delivers the product
 Host and client contract simplification (FEATURE_298), the unified Host SDK
 of the alpha.12 cutover, the managed Artifact SDK and PPT review loop with
 the unified `/artifacts*` entry points inside the main package (FEATURE_301),
@@ -1064,10 +1070,119 @@ FEATURE_311), RepoIntel phase 0 (FEATURE_317) and temporal artifact evidence
 Full Access ask (ADR-091, ADR-092), A2A serving that never holds Host startup
 (Issue 457, ADR-093), the work budget and image token estimates (ADR-088,
 ADR-089, ADR-090) and Windows native helpers that run in place (ADR-104).
-The stable release adds no SDK capability beyond rc.11. On the command line,
+Beyond rc.11 the stable release adds only optional, additive surface: the
+`context.allowBackgroundShell` Run option and `cacheAffinityKey` on
+`session.create` for SDK hosts, and `baseProvider` on a custom provider. On
+the command line,
 `kodax execpolicy check` takes `--permission-mode` instead of `--mode`. Open
-items remain tracked in `docs/KNOWN_ISSUES.md`. npm publication remains a
-manual maintainer action.
+items remain tracked in `docs/KNOWN_ISSUES.md`: Issues 480 and 481 concern
+the new loop circuit breaker, and Issue 482 the summary instruction of
+automatic compaction. npm publication remains a manual maintainer
+action.
+
+### Added
+
+- `context.allowBackgroundShell?: boolean` on SDK Run options, inherited by
+  child agents and kept across generation recovery. A host that sets `false`
+  rejects `run_in_background` ("Background shell commands are disabled by
+  host policy. Run the command in the foreground instead.") and folds `bash`
+  into `script_exec` in Script mode: a direct `bash` call returns an error
+  that points to `tools["bash"](input)` in a cell, and the Script pilot's
+  `bash` description says "Foreground commands only." Omitted or `true`
+  keeps the default behavior.
+- `RunawayStreamWatch` aborts a degenerate repetitive stream on one channel
+  (`text`, `thinking` or `tool_input`) with `RunawayStreamError` (code
+  `RUNAWAY_STREAM`) without triggering stalled-stream retries or
+  non-streaming fallback. It trips once the channel has streamed at least
+  16,384 characters and its tail repeats: a period of at most 512 characters
+  across the last 2,048, or at most four distinct 64-character chunks in the
+  last 4,096.
+- `RunnerToolObserver.beforeTool` may return `{ block, endRun? }`
+  (`RunnerBeforeToolBlock`): the call is blocked with that text as its tool
+  result and, with `endRun`, the Runner returns once the batch settles
+  (`RunResult.endedByTool`) without another model call. A tool result carries
+  `endRun` the same way, including a leaf called inside `script_exec`.
+- The stall sidecar may suggest `script_exec`.
+- `cacheAffinityKey` on `session.create` (`ClientCreateSessionInput` and the
+  daemon schema) and on Run `context`. The Host hashes the key into the
+  provider's prompt-cache routing key, so temporary Sessions that belong to
+  one group chat or job share a prompt-cache entry instead of one per
+  Session. A child Agent gets its own key derived from the same value. A
+  temporary Session (`temporary: true`) also sends no Session scratch
+  directory in its prompt, which keeps that prefix identical.
+- `baseProvider` on a `customProviders` entry and on
+  `KodaXCustomProviderConfig`: a second API key for an official endpoint
+  inherits the built-in provider's model list, context and output limits,
+  reasoning settings, cache capabilities, cost rates and wire details. The
+  inheritance applies only when the protocol and the normalized `baseUrl`
+  are the official ones; otherwise the entry stays a plain custom provider
+  and registration warns.
+- `KodaXProviderStreamOptions.messageCacheBreakpoint` (`'last'`, `'none'` or
+  a message count) and `SideQueryRequest.cacheRetention`. The
+  `@kodax-ai/kodax/coding` entry exports the recorded-request helpers that
+  compaction reuse is built on: `recordLastSessionModelRequest`,
+  `peekLastSessionModelRequest`, `takeLastSessionModelRequest`,
+  `clearLastSessionModelRequest`, `cancelPromptCacheWarming` and the type
+  `RecordedSessionModelRequest`.
+
+### Changed
+
+- Hardened Windows shell execution: `powershell` / `pwsh` now invoke commands
+  via UTF-16LE Base64 `-EncodedCommand` with UTF-8 output encoding, silenced
+  PS 5.1 CLIXML progress noise, PS 5.1 `NativeCommandError` / `$LASTEXITCODE`
+  exit handling, and a pre-flight 32K command-line length check that tells
+  the model to write a `.ps1` or script file; `cmd.exe` fails closed before
+  spawn on raw newlines, heredocs, or multi-line inline interpreter commands,
+  which cmd used to truncate silently, often with exit 0 and no output; shell
+  default hints follow `shellExecution.shell.kind` in the managed role
+  prompt's `## Environment` block and in child agent briefings.
+- Added deterministic L1 loop circuit-breaking and `beforeTool -> endRun`
+  termination across native and `script_exec` calls: error tool results revoke
+  progress boundaries, read-only shell probe detection covers common Windows
+  and Unix inspection commands while stripping volatile metadata keys,
+  repeated exact calls / period 2–4 alternating cycles / consecutive errors
+  enforce hard blocks or run termination without waiting on L2 sidecar
+  timeouts, and repeated interventions without progress trip
+  `stall_circuit_breaker`. An exact repeat warns at 3 and blocks at 5, an
+  alternating cycle warns at 3 rounds and blocks at 5, the same tool failing
+  in a row with any arguments warns at 4 and ends the model loop at 8, and
+  three interventions in a row without progress end it. The managed Run then
+  completes with its last assistant text and no separate signal reason; the
+  reason is in the Runner result only (Issue 480). Progress is decided by
+  tool name: a tool that an embedder, an extension or a Host lease adds never
+  resets the count (Issue 481).
+- Bounded compaction tail preservation (`min(clamp(floor(contextWindow * 0.025), 12_000, 25_000), floor(triggerTokens * 0.2))`),
+  aligned `POST_COMPACT_TOKEN_BUDGET` to `25_000`, added anti-passive recovery
+  guidance after compaction, and fast-tripped the compaction circuit breaker
+  on permanent HTTP 401/402/403 and quota errors.
+- Routed `canReadPagedContent` through `canReadWithModelTools` with
+  Script-aware spill recovery hints: when `read` is exposed only as a Script
+  leaf (`pagedContentUsesScriptRead`), a spilled tool result points to
+  `tools["read"]` inside `script_exec`.
+- The prompt cache stays stable within a Session. The managed Worker's tool
+  list is no longer rewritten mid-Session: `worktree_create`,
+  `worktree_remove` and `session_history_read` always ride `tool_call` as
+  direct contracts, `visual_inspect` and `visual_read_pixels` always stay
+  behind `tool_search` (`select:NAME` returns their parameters), and
+  `exit_plan_mode` stays listed outside Plan mode, where a call answers that
+  it is valid only in Plan mode. The direct Agent path no longer adds an
+  unlocked tool's full description to `tools[]` after `tool_search`; the
+  search result carries the schema.
+- Compaction reuses the cached prefix. The summary request carries the
+  tools, system prompt, reasoning setting and prompt-cache key of the
+  Session's last root model request, and pins the Anthropic message-level
+  cache breakpoint to the messages the provider already cached, so the new
+  tail is not written into a throwaway cache entry. Automatic compaction and
+  manual `/compact` both do this while the recorded request is from the same
+  provider and model and still matches the stored transcript. Without an
+  explicit `compaction.reasoning`, the summary request inherits the main
+  turn's reasoning setting.
+- Side queries (the LLM judge and the blob summarizer) send no message-level
+  cache breakpoint. A request whose cache-affinity fields are removed no
+  longer carries an empty `metadata` object.
+- Under an application persona (`omit`), the Worker prompt carries no
+  routing decision summary. The `## Session Environment` block is emitted
+  only when the agent has a tool that uses the scratch directory.
 
 ### Security
 
@@ -1110,32 +1225,40 @@ manual maintainer action.
   search and reads to active-branch ancestors across compactions.
 - `script_exec` preserves `ToolExecution` identity across `beforeToolInvoke`
   hooks instead of minting duplicate execution records.
-- Hardened Windows shell execution: `powershell` / `pwsh` now invoke commands
-  via UTF-16LE Base64 `-EncodedCommand` with UTF-8 output encoding, silenced
-  PS 5.1 CLIXML progress noise, PS 5.1 `NativeCommandError` / `$LASTEXITCODE`
-  exit handling, and a pre-flight 32K command-line length check; `cmd.exe`
-  fails closed before spawn on raw newlines, heredocs, or multi-line inline
-  interpreter commands; shell default hints follow `shellExecution.shell.kind`.
-- Added deterministic L1 loop circuit-breaking and `beforeTool -> endRun`
-  termination across native and `script_exec` calls: error tool results revoke
-  progress boundaries, read-only shell probe detection covers common Windows
-  and Unix inspection commands while stripping volatile metadata keys,
-  repeated exact calls / period 2–4 alternating cycles / consecutive errors
-  enforce hard blocks or run termination without waiting on L2 sidecar
-  timeouts, and repeated interventions without progress trip
-  `stall_circuit_breaker`.
-- Bounded compaction tail preservation (`min(clamp(floor(contextWindow * 0.025), 12_000, 25_000), floor(triggerTokens * 0.2))`),
-  aligned `POST_COMPACT_TOKEN_BUDGET` to `25_000`, added anti-passive recovery
-  guidance after compaction, and fast-tripped the compaction circuit breaker on
-  permanent HTTP 401/402/403 and quota errors.
-- Added `options.context.allowBackgroundShell?: boolean` (inherited by child
-  agents) so hosts setting `false` reject `run_in_background` and fold `bash`
-  into `script_exec`, and routed `canReadPagedContent` through
-  `canReadWithModelTools` with Script-aware spill recovery hints
-  (`pagedContentUsesScriptRead`).
-- Added `RunawayStreamWatch` to abort degenerate repetitive single-channel
-  streams (>=16 KiB) with `RunawayStreamError` without triggering
-  stalled-stream retries or non-streaming fallback.
+- The Windows sandbox SID probe asks again when a process starts or exits
+  while the process list is read, instead of reporting a bad-length error
+  from `WTSEnumerateProcessesW`. The same call made one native test fail
+  intermittently under process churn.
+- A retry, recovery, rate-limit or auto-compact notice stays ahead of the
+  thinking and answer of its attempt in the Session view: on commit, during
+  live streaming and after a reload, also when a full `replace` retry wipes
+  the partial output of a failed attempt. The public `ClientViewItem`
+  payload is unchanged; the `beforeOutputId` and `afterOutputId` anchors
+  stay inside the Host.
+- `kodax daemon serve` loads Host extensions only after it owns the daemon
+  slot. A second invocation that found the slot owned already reported
+  "already owned" and exited, but had loaded every extension module in its
+  own process first.
+- `sessions.compact()` and `/compact` reuse the recorded prefix only while
+  the Provider lowers `ephemeralSuffix` onto the wire. A runtime-registered
+  Provider that does not had received the conversation without the summary
+  instruction. Automatic compaction has the same gap (Issue 482, open).
+- The Host rebuilds the persisted per-Session MCP servers of all Sessions in
+  parallel at startup instead of one Session after another.
+
+### Documentation
+
+- `kodax_manual` describes the stable: the Windows shell rules, the
+  background-shell host option and the CRLF edit in the tools topic, the loop
+  circuit breaker in the agents topic, the bounded compaction tail,
+  `kodax execpolicy check --permission-mode`, Skill symlinks, the top-level
+  state-directory rule, unreadable MCP credentials and `RUNAWAY_STREAM`.
+- `kodax_manual` also covers the prompt-cache work and the Host-startup
+  fixes: the unchanged tool list and `tool_search("select:NAME")` in the
+  tools topic, the cached-prefix reuse of compaction, `baseProvider`,
+  `cacheAffinityKey` in the sdk topic, extension loading after daemon
+  ownership and the parallel MCP rebuild.
+- `docs/release.md` records the v0.7.97 preparation and its validation.
 ## [0.7.97-rc.11] - 2026-12-07
 
 Release candidate 11 of the v0.7.97 line: Windows Host startup no longer

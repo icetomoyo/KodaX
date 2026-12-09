@@ -416,6 +416,10 @@ export interface KodaXSessionUiTextHistoryItem {
   textRevision?: number;
   /** Source input boundary for retained output without a canonical message. */
   afterInputId?: string;
+  /** Canonical output that started after this display item, if any. */
+  beforeOutputId?: string;
+  /** Canonical output that had already emitted or committed before this display item, if any. */
+  afterOutputId?: string;
   /** Stable display identity, retained when a live item becomes history. */
   id?: string;
   type: KodaXSessionUiTextHistoryItemType;

@@ -7,6 +7,7 @@ import { withKodaXFileLock } from '@kodax-ai/agent';
 import { createExtensionRuntime } from '@kodax-ai/coding';
 import { executeCommand } from '@kodax-ai/repl';
 import { KodaXBaseProvider, registerModelProvider, type KodaXProviderConfig, type KodaXStreamResult } from '@kodax-ai/llm';
+import { NATIVE_PROVIDER_CAPABILITY_PROFILE } from '../packages/llm/src/providers/capability-profile.js';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { connectTestHost } from '../tests/repl-v2-host.js';
 import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
@@ -60,6 +61,8 @@ it('executes explicit tools over v2 with permissions, view items and durable his
     readonly supportsThinking = false;
     protected readonly config: KodaXProviderConfig = {
       apiKeyEnv: 'KODAX_EXPLICIT_TOOLS_TEST_KEY', model: 'offline', supportsThinking: false,
+      // `read` admits an image only for a model with image input.
+      capabilityProfile: { ...NATIVE_PROVIDER_CAPABILITY_PROFILE, multimodalSupport: 'image-input' },
     };
     async stream(): Promise<KodaXStreamResult> {
       providerCalls();

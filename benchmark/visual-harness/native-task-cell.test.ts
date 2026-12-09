@@ -35,6 +35,12 @@ function nativeResponse(content: Record<string, unknown>[], streaming: boolean):
     { headers: { 'content-type': 'text/event-stream' } });
 }
 
+// A summary request that reuses the Session's prefix carries the primary tools;
+// the instruction it adds to the wire tells it apart.
+const isPrimaryRequest = (wire: Record<string, unknown>): boolean =>
+  (JSON.stringify(wire.tools) ?? '').includes('todo_update')
+  && !JSON.stringify(wire.messages ?? '').includes('CRITICAL COMPACTION MODE');
+
 it('continues an interrupted persisted session without replaying its real history or compaction', async () => {
   vi.stubEnv('KIMI_CODE_API_KEY', 'offline-test-key');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'kodax-native-continuation-'));
@@ -46,7 +52,7 @@ it('continues an interrupted persisted session without replaying its real histor
       prompt: 'ORIGINAL-FINAL-QUESTION', history: [{ text: 'FIRST-REAL-HISTORY', images: [] }, { text: 'SECOND-REAL-HISTORY', images: [] }],
       transportFetch: async (source, init) => {
         const wire = JSON.parse(await new Request(source, init).text()) as Record<string, unknown>;
-        if (!(JSON.stringify(wire.tools) ?? '').includes('todo_update')) return nativeResponse([{ type: 'text', text: '## Goal\nCOMPACTED-HISTORY-MARKER\n## Progress\nBoth historical rounds completed.\n## Next steps\nAnswer the original final task.' }], wire.stream === true);
+        if (!isPrimaryRequest(wire)) return nativeResponse([{ type: 'text', text: '## Goal\nCOMPACTED-HISTORY-MARKER\n## Progress\nBoth historical rounds completed.\n## Next steps\nAnswer the original final task.' }], wire.stream === true);
         primaryCalls++;
         if (primaryCalls <= 2) return nativeResponse([{ type: 'text', text: `REAL-HISTORY-ANSWER-${primaryCalls}` }], wire.stream === true);
         if (primaryCalls === 3) return nativeResponse([{ type: 'tool_use', id: 'persisted-read', name: 'read', input: { path: 'evidence.txt' } }], wire.stream === true);
@@ -117,7 +123,7 @@ it('records an accounted truncated optional review after history and still compl
             .replaceAll('"stop_reason":"end_turn"', '"stop_reason":"max_tokens"');
           return new Response(body, { headers: response.headers });
         }
-        if (!(JSON.stringify(wire.tools) ?? '').includes('todo_update')) return nativeResponse([{ type: 'text', text:
+        if (!isPrimaryRequest(wire)) return nativeResponse([{ type: 'text', text:
           '## Goal\nRetain the two historical previews.\n## Progress\nThe first batch included a real check that optional.txt is absent; the second batch was received.\n## Next steps\nCompare the original evidence for the final question.' }], wire.stream === true);
         primaryCalls++;
         if (primaryCalls <= 3) expect(raw).not.toContain('FINAL-HISTORY-REVIEW-QUESTION');
@@ -171,7 +177,7 @@ it('finishes a historical round beyond four responses before the second round, r
         if (new URL(request.url).pathname.endsWith('/count_tokens')) return Response.json({ input_tokens: 100 });
         const raw = await request.text();
         const wire = JSON.parse(raw) as Record<string, unknown>;
-        if (!(JSON.stringify(wire.tools) ?? '').includes('todo_update')) return nativeResponse([{ type: 'text', text:
+        if (!isPrimaryRequest(wire)) return nativeResponse([{ type: 'text', text:
           '## Goal\nRetain both historical batches.\n## Progress\nThe first batch was checked through five real reads, then the assistant reported its observed facts.\n## Next steps\nCompare retained evidence after the final question.' }], wire.stream === true);
         primaryCalls++;
         if (primaryCalls <= 8) expect(raw).not.toContain('FINAL-HISTORY-QUESTION');
@@ -230,7 +236,7 @@ it('continues the real Runtime after its production stall sidequery times out wi
             controller.enqueue(new TextEncoder().encode(`event: message_start\ndata: ${JSON.stringify(start)}\n\n`));
           } }), { headers: { 'content-type': 'text/event-stream' } });
         }
-        if (!(JSON.stringify(wire.tools) ?? '').includes('todo_update')) return nativeResponse([{ type: 'text', text: '{"candidates":[]}' }], wire.stream === true);
+        if (!isPrimaryRequest(wire)) return nativeResponse([{ type: 'text', text: '{"candidates":[]}' }], wire.stream === true);
         primaryCalls++;
         return nativeResponse(primaryCalls <= 3
           ? [{ type: 'tool_use', id: `repeat-read-${primaryCalls}`, name: 'read', input: { path: 'value.txt' } }]
@@ -272,7 +278,7 @@ it('preserves successful foreground output and timing when default background wo
         const request = new Request(source, init);
         if (new URL(request.url).pathname.endsWith('/count_tokens')) return Response.json({ input_tokens: 100 });
         const wire = JSON.parse(await request.text()) as Record<string, unknown>;
-        if (!(JSON.stringify(wire.tools) ?? '').includes('todo_update')) {
+        if (!isPrimaryRequest(wire)) {
           backgroundCalls++;
           throw new Error('controlled background transport failure');
         }
@@ -306,7 +312,7 @@ it('returns captured historical evidence and a phase error when history fails be
         const raw = await request.text();
         const wire = JSON.parse(raw) as Record<string, unknown>;
         expect(raw).not.toContain('THE-FINAL-QUESTION-MUST-NOT-RUN');
-        if (!(JSON.stringify(wire.tools) ?? '').includes('todo_update')) return nativeResponse([{ type: 'text', text: '{"candidates":[]}' }], wire.stream === true);
+        if (!isPrimaryRequest(wire)) return nativeResponse([{ type: 'text', text: '{"candidates":[]}' }], wire.stream === true);
         primaryCalls++;
         if (primaryCalls === 2) throw new Error('historical transport failed');
         return nativeResponse([{ type: 'tool_use', id: 'history-read', name: 'read', input: { path: 'history.txt' } }], wire.stream === true);
@@ -342,7 +348,7 @@ it('runs four-response history rounds and more than twelve main responses under 
         if (new URL(request.url).pathname.endsWith('/count_tokens')) return Response.json({ input_tokens: 100 });
         const raw = await request.text();
         const wire = JSON.parse(raw) as Record<string, unknown>;
-        if (!(JSON.stringify(wire.tools) ?? '').includes('todo_update')) return nativeResponse([{ type: 'text', text:
+        if (!isPrimaryRequest(wire)) return nativeResponse([{ type: 'text', text:
           '## Goal\nKeep the real historical evidence batches available.\n## Progress\nThe first batch was inspected using three successful file reads and the generated response confirmed the observed content.\n## Next steps\nCompare the retained evidence for the final task.' }], wire.stream === true);
         primaryCalls++;
         const historyTurn = ((primaryCalls - 1) % 4) + 1;
@@ -383,7 +389,7 @@ it('completes nine real evidence reads and a final answer within the frozen twel
         if (new URL(request.url).pathname.endsWith('/count_tokens')) return Response.json({ input_tokens: 100 });
         const raw = await request.text();
         const wire = JSON.parse(raw) as Record<string, unknown>;
-        if (!(JSON.stringify(wire.tools) ?? '').includes('todo_update')) return nativeResponse([{ type: 'text', text: '{"candidates":[]}' }], wire.stream === true);
+        if (!isPrimaryRequest(wire)) return nativeResponse([{ type: 'text', text: '{"candidates":[]}' }], wire.stream === true);
         primaryCalls++;
         if (primaryCalls <= 9) return nativeResponse([{ type: 'tool_use', id: `evidence-read-${primaryCalls}`, name: 'read', input: { path: `evidence-${primaryCalls}.txt` } }], wire.stream === true);
         expect(raw).toContain('confirmed fact 9');
@@ -411,7 +417,7 @@ it('uses the native provider and real Runtime tools, preserving requests, respon
       prompt: 'Read value.txt and report its value.', transportFetch: async (source, init) => {
         const request = new Request(source, init); expect(request.url).toContain('api.kimi.com/coding/');
         const raw = await request.text(); wires.push(raw); const wire = JSON.parse(raw) as Record<string, unknown>;
-        const primary = JSON.stringify(wire.tools).includes('todo_update');
+        const primary = isPrimaryRequest(wire);
         if (!primary) return nativeResponse([{ type: 'text', text: '{"candidates":[]}' }], wire.stream === true);
         expect(wire.max_tokens).toBe(4096);
         const thinking = wire.thinking as { budget_tokens?: number } | undefined;
@@ -443,7 +449,7 @@ it('sends the explicitly frozen 8192 output cap through the native provider requ
         const request = new Request(source, init);
         if (new URL(request.url).pathname.endsWith('/count_tokens')) return Response.json({ input_tokens: 100 });
         const body = JSON.parse(await request.text()) as Record<string, unknown>;
-        if ((JSON.stringify(body.tools) ?? '').includes('todo_update')) wire = body;
+        if (isPrimaryRequest(body)) wire = body;
         return nativeResponse([{ type: 'text', text: 'acknowledged' }], body.stream === true);
       } });
     expect(result.answer).toBe('acknowledged');
@@ -484,7 +490,7 @@ it('caps executed tools across responses while preserving the 32 completed resul
         const request = new Request(source, init);
         if (new URL(request.url).pathname.endsWith('/count_tokens')) return Response.json({ input_tokens: 100 });
         const wire = JSON.parse(await request.text()) as Record<string, unknown>;
-        if (!(JSON.stringify(wire.tools) ?? '').includes('todo_update')) return nativeResponse([{ type: 'text', text: '{"candidates":[]}' }], wire.stream === true);
+        if (!isPrimaryRequest(wire)) return nativeResponse([{ type: 'text', text: '{"candidates":[]}' }], wire.stream === true);
         calls++;
         return nativeResponse(Array.from({ length: 8 }, (_, index) => ({ type: 'tool_use', id: `read-${calls}-${index}`, name: 'read', input: { path: `safe-${calls}-${index}.txt` } })), wire.stream === true);
       } });
@@ -505,7 +511,7 @@ it('blocks host-file reads but allows recovery using a workspace file', async ()
     const result = await runNativeTaskCell({ workspace: directory, home: path.join(directory, 'home'), provider: 'kimi-code', model: 'kimi-for-coding',
       prompt: 'Inspect the fixture.', transportFetch: async (source, init) => {
         const wire = JSON.parse(await new Request(source, init).text()) as Record<string, unknown>;
-        if (!(JSON.stringify(wire.tools) ?? '').includes('todo_update')) return nativeResponse([{ type: 'text', text: '{"candidates":[]}' }], wire.stream === true);
+        if (!isPrimaryRequest(wire)) return nativeResponse([{ type: 'text', text: '{"candidates":[]}' }], wire.stream === true);
         calls++;
         return nativeResponse(calls < 3 ? [{ type: 'tool_use', id: `read-${calls}`, name: 'read', input: { path: calls === 1 ? '../host/oracle.json' : 'safe.txt' } }]
           : [{ type: 'text', text: 'public fixture verified' }], wire.stream === true);
@@ -549,7 +555,7 @@ it('establishes both history rounds through real image admission and generated r
       transportFetch: async (source, init) => {
         const raw = await new Request(source, init).text(); wires.push(raw);
         const wire = JSON.parse(raw) as Record<string, unknown>;
-        const primary = (JSON.stringify(wire.tools) ?? '').includes('todo_update');
+        const primary = isPrimaryRequest(wire);
         if (primary) main++;
         return nativeResponse([{ type: 'text', text: primary ? `GENUINE-REPLY-${main}` : '## Goal\nRetain the supplied screenshot chronology.\n## Progress\nTwo genuine history rounds completed.\n## Next steps\nRead originals to answer the final question.' }], wire.stream === true);
       } });
@@ -604,7 +610,7 @@ it('allows each historical round to read real evidence and answer before compact
         if (new URL(request.url).pathname.endsWith('/count_tokens')) return Response.json({ input_tokens: 100 });
         const raw = await request.text();
         const wire = JSON.parse(raw) as Record<string, unknown>;
-        if (!(JSON.stringify(wire.tools) ?? '').includes('todo_update')) {
+        if (!isPrimaryRequest(wire)) {
           return nativeResponse([{ type: 'text', text: '## Goal\nRetain the supplied previews and actual build identities.\n## Progress\nThe first historical round read its manifest and identified build r205 on release/sep-export.\n## Next steps\nCompare original evidence when the final question arrives.' }], wire.stream === true);
         }
         primaryCalls++;

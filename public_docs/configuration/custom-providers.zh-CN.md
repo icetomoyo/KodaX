@@ -103,6 +103,27 @@ DeepSeek Chat Completions 使用 `max_tokens`；OpenAI 默认使用 `max_complet
 
 如果自定义端点确认支持缓存亲和路由，设置 `"promptCacheAffinity": true`。Anthropic 兼容请求将以 `metadata.user_id` 发送不透明的逻辑上下文 Key；OpenAI 兼容请求使用 `prompt_cache_key`。默认为 `false`，因为某些严格的兼容网关会拒绝未知请求字段。
 
+## 官方端点的第二个 Key
+
+用另一个 API Key 访问官方端点的条目可以继承内置提供商。将 `baseProvider` 设为内置提供商的名称：
+
+```json
+{
+  "customProviders": [
+    {
+      "name": "anthropic-work",
+      "baseProvider": "anthropic",
+      "protocol": "anthropic",
+      "baseUrl": "https://api.anthropic.com",
+      "apiKeyEnv": "WORK_ANTHROPIC_API_KEY",
+      "model": "claude-sonnet-5-5"
+    }
+  ]
+}
+```
+
+该别名随后使用内置提供商的模型列表、上下文和输出上限、推理设置、成本费率和请求细节；条目上显式设置的字段仍然优先。继承只在 `protocol` 和 `baseUrl` 是官方值时生效；换成其他值时 `baseProvider` 被忽略，该条目就是普通的自定义提供商。
+
 ## 会话请求头
 
 发往 Provider HTTP 端点的每个请求都带 `X-Session-Id` 请求头，值为 KodaX 会话 id。子 Agent、Workflow 和压缩发出的请求使用根会话的 id，网关可以据此把同一个会话的请求归到一起。会话 id 采用 UUIDv7，前 12 位十六进制数字是毫秒级创建时间，端点可以由此看出会话的开始时间。如果请求选项已经设置了 `X-Session-Id`，KodaX 保留该值。

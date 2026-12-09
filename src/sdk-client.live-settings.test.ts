@@ -108,9 +108,10 @@ it.each([
     if (compact) {
       expect(compactionStartedCount).toBeGreaterThan(0);
       expect(summaryRequests.length).toBeGreaterThan(0);
-      // Summary policy is independent of main-turn effort; every physical summary request disables thinking by default.
+      // Without `compaction.reasoning` a summary request inherits the
+      // reasoning setting of the main turn that triggered it.
       for (const summary of summaryRequests) expect(summary).toEqual({
-        provider: 'live-settings-next', model: 'next-model', reasoning: false,
+        provider: 'live-settings-next', model: 'next-model', reasoning: { enabled: false, effort: 'none' },
       });
       release[1]!.resolve();
       expect((await runtime.runs.await(accepted.runId)).phase).toBe('completed');

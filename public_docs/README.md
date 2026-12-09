@@ -3,16 +3,33 @@
 Documentation for KodaX users, product-client integrators and trusted Host developers.
 
 This development tree (`v0.8.0` / `KodaX-next-dev`) runs Host protocol v2
-(`kodax/2`, revision `6`) with two-state `toolMode` (`script` default, `direct`
+(`kodax/2`, revision `7`) with two-state `toolMode` (`script` default, `direct`
 opt-out; `--script` / `--no-script`, `/script [on|off]`, collapsible `script_exec`
 cards), deferred tool loading with `toolCallId` lease correlation (ADR-105),
 Auto reviewer target facts (`reviewFacts` / `describeForReview`, ADR-103),
 tool-driven `endRun` / `handoff` (ADR-102), `readOnlyRoots` / `writableRoots`
-(ADR-099), extension `path:read` hooks (ADR-100), `provider.verify`, and
-Cross-Scene Taste Elevation with the built-in `visual-craft` skill (ADR-106).
-It builds on the unified Product Client contract under
-FEATURE_298/299/301/303/304/305/306 and includes all `v0.7.97-rc.11` fixes;
-`v0.7.96` remains the last stable release. `v0.7.97-rc.11` runs the Windows
+(ADR-099), extension `path:read` hooks (ADR-100), `provider.verify`,
+Cross-Scene Taste Elevation with the built-in `visual-craft` skill (ADR-106),
+subagent identity / long-running `host_tool` cancellation / Run budgets /
+`allowPrivateNetwork` (ADR-107), native multimodal video input (ADR-108), and
+guest-only Script cell deadlines with session-scoped `maxBashTimeoutSeconds`
+(ADR-109). It builds on the unified Product Client contract under
+FEATURE_298/299/301/303/304/305/306 and includes all `v0.7.97` stable fixes
+(`v0.7.97` is the current stable release).
+
+`v0.7.97` stable (beyond rc.11) hardens the Windows shell (`powershell` and
+`pwsh` commands run as a UTF-16LE Base64 `-EncodedCommand`; `cmd.exe` fails
+closed on a heredoc, a multi-line inline script or a raw newline instead of
+truncating it silently), breaks tool-call loops deterministically, bounds the
+compaction tail to at most 25,000 tokens, aborts a runaway repetitive provider
+stream (`RUNAWAY_STREAM`), adds `context.allowBackgroundShell`, stabilizes the
+prompt cache (fixed per-Session tool list, cached-prefix compaction reuse,
+`baseProvider`, and `cacheAffinityKey`), fixes CRLF normalized edits (Issue
+444), unset-reasoning on always-thinking models (Issue 445), image `read` on
+non-vision models, escaping Skill symlinks, MCP credential directory protection,
+top-level KodaX state-directory matching, `kodax execpolicy check
+--permission-mode`, Session-view retry/recovery notice ordering, and parallel
+per-Session MCP startup rebuilds. `v0.7.97-rc.11` runs the Windows
 native helpers in place from the install folder, so Host startup writes
 nothing to `%LOCALAPPDATA%`, and a native helper failure names its cause
 with a non-retryable code (Issues 476-479, ADR-104). `v0.7.97-rc.10` narrows

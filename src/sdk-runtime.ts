@@ -5612,6 +5612,7 @@ async function createKodaXRuntimeInternal(
         return undefined;
       }
     };
+    const sessionIdsToRebuild: string[] = [];
     for (const entry of fs.readdirSync(sessionMcpDir)) {
       const sessionId = decodeSessionId(entry);
       if (
@@ -5623,7 +5624,12 @@ async function createKodaXRuntimeInternal(
         continue;
       }
       if (archivedSessions.has(sessionId)) continue;
-      await rebuildSessionMcpResources(sessionId);
+      sessionIdsToRebuild.push(sessionId);
+    }
+    if (sessionIdsToRebuild.length > 0) {
+      await Promise.all(
+        sessionIdsToRebuild.map((sessionId) => rebuildSessionMcpResources(sessionId)),
+      );
     }
   }
   // FEATURE_298 T31 — shared manual-compaction occupancy: the Session

@@ -27,6 +27,7 @@ import {
   getSessionMessagesFromLineage,
   type CompactionResult,
 } from '@kodax-ai/agent';
+import { KodaXBaseProvider, registerModelProvider, type KodaXProviderConfig } from '@kodax-ai/llm';
 
 import {
   cancelPromptCacheWarming,
@@ -354,6 +355,78 @@ describe('FEATURE_247 R6: compactSession', () => {
       expect(compactMock.mock.calls[0]?.[14]).toBeUndefined();
     } finally {
       cancelPromptCacheWarming(sessionId);
+    }
+  });
+
+  it('keeps the plain summary request for a Provider that does not lower the ephemeral suffix', async () => {
+    const sessionsDir = tmpDir('no-ephemeral-suffix');
+    const storage = new FileSessionStorage({ sessionsDir });
+    const sessionId = `plain-${randomUUID()}`;
+    // Extends the base class without `supportsEphemeralSuffix()`, so it reports that it
+    // does not put `streamOptions.ephemeralSuffix` onto the wire.
+    class PlainProvider extends KodaXBaseProvider {
+      readonly name = 'compact-plain-provider';
+      readonly supportsThinking = false;
+      protected readonly config: KodaXProviderConfig = {
+        apiKeyEnv: 'KODAX_COMPACT_PLAIN_TEST_KEY', model: 'plain-model', supportsThinking: false,
+      };
+    }
+    const unregister = registerModelProvider('compact-plain-provider', () => new PlainProvider());
+    vi.stubEnv('KODAX_COMPACT_PLAIN_TEST_KEY', 'test-only');
+    const messages = [
+      { role: 'user' as const, content: 'first prompt' },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'first reply' }] },
+    ];
+    await storage.save(sessionId, {
+      id: sessionId,
+      title: 'plain session',
+      messages,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      runtimeInfo: { provider: 'compact-plain-provider', model: 'plain-model' },
+    });
+    try {
+      // A warm snapshot that matches the stored transcript.
+      await runWithPromptCacheWarming({ session: { id: sessionId } }, () =>
+        streamKeepingCacheWarm(
+          {
+            name: 'compact-plain-provider',
+            getModel: () => 'plain-model',
+            getCacheCapabilities: () => undefined,
+            getReasoningCapability: () => 'none',
+            getReasoningProfile: () => undefined,
+            stream: async () => ({
+              textBlocks: [{ type: 'text', text: 'first reply' }],
+              toolBlocks: [],
+              thinkingBlocks: [],
+            }),
+          },
+          [{ role: 'user', content: 'first prompt' }],
+          [],
+          'WARM SYSTEM PROMPT',
+          undefined,
+          { modelOverride: 'plain-model' },
+          undefined,
+        ),
+      );
+      compactMock.mockResolvedValue({
+        compacted: false,
+        messages,
+        tokensBefore: 100,
+        tokensAfter: 100,
+        entriesRemoved: 0,
+      } satisfies CompactionResult);
+
+      await compactSession(sessionId, { storage, provider: 'compact-plain-provider', model: 'plain-model' });
+      expect(compactMock).toHaveBeenCalledTimes(1);
+      // The summary instruction rides the ephemeral suffix. Reusing the warm prefix here
+      // would ask for a summary without any instruction, so the plain request is kept.
+      expect(compactMock.mock.calls[0]?.[5]).toBeUndefined();
+      expect(compactMock.mock.calls[0]?.[12]).toBeUndefined();
+    } finally {
+      cancelPromptCacheWarming(sessionId);
+      vi.unstubAllEnvs();
+      unregister();
     }
   });
 });

@@ -1850,6 +1850,34 @@ describe('daemon CLI smoke', () => {
       finally { await staleStop; }
     }
   }, 90_000);
+
+  it('does not load Host extensions before acquiring daemon ownership in daemon serve', async () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-daemon-serve-lock-first-'));
+    tempRoots.push(homeDir);
+    const extDir = path.join(homeDir, '.kodax', 'extensions');
+    const loadLog = path.join(homeDir, 'extension-loads.log');
+    fs.mkdirSync(extDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(extDir, 'probe.mjs'),
+      `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(loadLog)}, \`\${process.pid}\\n\`);\nexport default function () {}\n`,
+      'utf8',
+    );
+
+    const started = await runDaemonCommand([
+      'start', '--home', homeDir, '--provider', 'mock-provider', '--timeout-ms', '30000', '--json',
+    ]);
+    expect(started).toMatchObject({ started: true, health: 'ready' });
+    const ownerPid = readDaemonResultPid(started, RUNTIME_HOST_SLOT);
+    const loadsBefore = fs.readFileSync(loadLog, 'utf8').trim().split(/\r?\n/).filter(Boolean);
+    expect(loadsBefore).toContain(String(ownerPid));
+
+    await expect(runKodaXCommand(
+      ['host', 'serve', '--home', homeDir, '--provider', 'mock-provider'],
+      { KODAX_HOME: path.join(homeDir, '.kodax') },
+    )).rejects.toThrow(/already served by a Host \(PID /i);
+    const loadsAfter = fs.readFileSync(loadLog, 'utf8').trim().split(/\r?\n/).filter(Boolean);
+    expect(loadsAfter).toEqual(loadsBefore);
+  }, 90_000);
 });
 
 /**

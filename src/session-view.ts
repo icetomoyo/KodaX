@@ -60,11 +60,17 @@ export interface SessionViewObserveOptions extends ClientObserveOptions {
  */
 export type ItemBoundedSessionView = ClientSessionView & { readonly epoch: string };
 
+/** Host-internal view item carrying causal output anchors stripped before wire delivery. */
+export type SessionViewItem = ClientViewItem & {
+  readonly beforeOutputId?: string;
+  readonly afterOutputId?: string;
+};
+
 interface ObservedSession {
   committedOutputIds: ReadonlySet<string>;
   view?: ClientSessionView;
   /** Every item of `view` before bounding. */
-  viewItems?: readonly ClientViewItem[];
+  viewItems?: readonly SessionViewItem[];
   epoch: string;
   loading?: Promise<void>;
   timer?: ReturnType<typeof setTimeout>;
@@ -72,9 +78,9 @@ interface ObservedSession {
   historyDirty: boolean;
   generation: number;
   readonly listeners: Map<(view: ClientSessionView) => void, (status: ClientObservationStatus) => void>;
-  items: ClientViewItem[];
+  items: SessionViewItem[];
   readonly segments: Map<string, KodaXOutputSegmentProjection>;
-  history: readonly ClientViewItem[];
+  history: readonly SessionViewItem[];
   readonly runIds: Set<string>;
   /** Live Runs' failure writers; the terminal event settles each exactly once. */
   readonly runFailures: Map<string, (text: string) => void>;
@@ -103,7 +109,8 @@ function settleFlushWaiters(state: ObservedSession, all: boolean): void {
   }
 }
 
-interface SessionViewReadResult extends ClientSessionView {
+interface SessionViewReadResult extends Omit<ClientSessionView, 'items'> {
+  readonly items: readonly SessionViewItem[];
   /** Internal ownership facts, including messages outside the visible window. */
   readonly committedOutputIds?: readonly string[];
   readonly sideReceipts?: readonly ClientViewItem[];
@@ -111,7 +118,7 @@ interface SessionViewReadResult extends ClientSessionView {
 
 /** Generated identities that view consumers join on; display content around them is still redacted. */
 const VIEW_IDENTITY_KEYS: ReadonlySet<string> = new Set(['id', 'outputId', 'assistantOutputId', 'sourceRunId', 'sourceTurnId',
-  'inputId', 'inputIds', 'afterInputId', 'callId', 'itemId', 'runId', 'providerRequestId', 'contextId', 'workerId',
+  'inputId', 'inputIds', 'afterInputId', 'beforeOutputId', 'afterOutputId', 'callId', 'itemId', 'runId', 'providerRequestId', 'contextId', 'workerId',
   'observationId', 'entryId', 'sourceRevision']);
 const redactViewContent = <T>(value: T): T => redactScopedProviderCredentialContent(value, VIEW_IDENTITY_KEYS);
 
@@ -167,8 +174,8 @@ export class SessionViewOwner {
 
   constructor(
     private readonly read: (sessionId: string, includeHistory: boolean, previous: ClientSessionView | undefined,
-      liveItems: readonly ClientViewItem[]) => Promise<SessionViewReadResult>,
-    private readonly save: (sessionId: string, runIds: readonly string[], items: readonly ClientViewItem[]) => Promise<void>,
+      liveItems: readonly SessionViewItem[]) => Promise<SessionViewReadResult>,
+    private readonly save: (sessionId: string, runIds: readonly string[], items: readonly SessionViewItem[]) => Promise<void>,
     private readonly readCommittedItem?: (sessionId: string, itemId: string) => Promise<ClientViewItem | null>,
   ) {}
 
@@ -193,6 +200,8 @@ export class SessionViewOwner {
     state.activityRunId = runId;
     let segmentInputId: string | undefined;
     let outputId: string | undefined;
+    const emittedOutputIds = new Set<string>();
+    const replacedRevisions = new Map<string, number>();
     const toolItemId = (callId: string): string => outputId
       ? outputItemId(sessionId, outputId, `tool:${callId}`) : `${runId}:tool:${callId}`;
     const toolInputTexts = new Map<string, string>();
@@ -202,18 +211,39 @@ export class SessionViewOwner {
     const isPrimary = (meta?: KodaXActivityEventMeta) =>
       meta?.contextKind !== 'child' && !meta?.childAgentId
       && !meta?.workflowCorrelation?.workflowRunId && !meta?.workflowCorrelation?.childAgentId;
-    const upsert = (item: ClientViewItem, source?: { inputId: string | undefined }, revisesText = false): void => {
+    const upsert = (item: SessionViewItem, source?: { inputId: string | undefined }, revisesText = false): void => {
       if (item.outputId && state.committedOutputIds.has(item.outputId)) return;
       // Capture safe display facts while the exact credential scope is active;
       // the later coalesced view/checkpoint runs after that scope may expire.
       const index = state.items.findIndex((current) => current.id === item.id);
-      const afterInputId = index >= 0 ? state.items[index]!.afterInputId : source ? source.inputId : inputSource?.();
-      item = redactViewContent({ sourceRunId: runId, ...item, afterInputId });
+      const existing = index >= 0 ? state.items[index]! : undefined;
+      const afterInputId = existing ? existing.afterInputId : source ? source.inputId : inputSource?.();
+      let outputAnchors: { beforeOutputId?: string; afterOutputId?: string } = {};
+      if (existing) {
+        outputAnchors = {
+          ...(existing.beforeOutputId ? { beforeOutputId: existing.beforeOutputId } : {}),
+          ...(existing.afterOutputId ? { afterOutputId: existing.afterOutputId } : {}),
+        };
+      } else if (item.outputId === undefined && item.type !== 'tool' && outputId !== undefined && segmentInputId === afterInputId) {
+        if (emittedOutputIds.has(outputId) || state.committedOutputIds.has(outputId)) {
+          outputAnchors = { afterOutputId: item.afterOutputId ?? outputId };
+        } else {
+          outputAnchors = { beforeOutputId: item.beforeOutputId ?? outputId };
+        }
+      }
+      const initialRevision = !existing && item.outputId !== undefined ? replacedRevisions.get(item.id) : undefined;
+      item = redactViewContent({
+        sourceRunId: runId,
+        ...item,
+        ...(initialRevision !== undefined ? { textRevision: initialRevision } : {}),
+        afterInputId,
+        ...outputAnchors,
+      });
       if (index < 0) state.items.push(item);
       else state.items[index] = { ...item,
-        ...(item.outputId ? { textRevision: revisesText ? revisedTextVersion(state.items[index], item.text)
-          : state.items[index]!.textRevision ?? 0 } : {}),
-        timestamp: state.items[index]!.timestamp };
+        ...(item.outputId ? { textRevision: revisesText ? revisedTextVersion(existing, item.text)
+          : existing!.textRevision ?? 0 } : {}),
+        timestamp: existing!.timestamp };
       this.changed(sessionId);
     };
     // The thinking item still receiving text; the next answer text, tool call
@@ -232,6 +262,7 @@ export class SessionViewOwner {
       const reduced = reduceOutputSegmentProjection(current, { type: `${kind}.delta`, providerRequestId: meta.providerRequestId, text });
       if (!reduced.accepted || !reduced.state.active) return;
       state.segments.set(runId, reduced.state);
+      if (outputId) emittedOutputIds.add(outputId);
       const id = outputId ? outputItemId(sessionId, outputId, kind) : `${runId}:${meta.providerRequestId}:${kind}`;
       const previous = outputId ? state.items.find(item => item.id === id) : undefined;
       upsert({ id, type: kind, ...(outputId ? { outputId, outputState: 'draft' as const } : {}),
@@ -304,6 +335,16 @@ export class SessionViewOwner {
           if (startsOutput || !outputId) segmentInputId = inputSource?.();
           activity({ streaming: undefined, reasoning: undefined });
         }
+        if (startsOutput && outputId) {
+          // Any same-turn UI-only notices already buffered before this output
+          // started (e.g. auto-compact, repo-intel trace) precede this output.
+          for (let index = 0; index < state.items.length; index += 1) {
+            const existing = state.items[index]!;
+            if (existing.outputId !== undefined || existing.type === 'tool' || existing.beforeOutputId !== undefined) continue;
+            if (existing.afterInputId !== segmentInputId) continue;
+            state.items[index] = { ...existing, beforeOutputId: outputId };
+          }
+        }
         if (!outputId && segment.mode === 'replace' && current.active?.responseId === segment.responseId
           && current.active.providerRequestId !== segment.providerRequestId) {
           const replaced = `${runId}:${current.active.providerRequestId}:`;
@@ -314,11 +355,47 @@ export class SessionViewOwner {
           state.historyDirty = true;
           this.checkpoint(sessionId);
         }
-        state.segments.set(runId, reduceOutputSegmentProjection(current, { type: 'segment.started', ...segment }).state);
+        const nextProjection = reduceOutputSegmentProjection(current, { type: 'segment.started', ...segment }).state;
+        state.segments.set(runId, nextProjection);
         if (outputId && segment.mode === 'replace') {
-          for (const kind of ['assistant', 'thinking'] as const) {
-            const item = state.items.find(candidate => candidate.id === outputItemId(sessionId, outputId!, kind));
-            if (item) upsert({ ...item, text: effectiveOutputSegmentText(state.segments.get(runId)!, kind) }, undefined, true);
+          const hasRetainedOutput = effectiveOutputSegmentText(nextProjection, 'assistant').length > 0
+            || effectiveOutputSegmentText(nextProjection, 'thinking').length > 0
+            || state.items.some(candidate => candidate.tool?.assistantOutputId === outputId);
+          if (!hasRetainedOutput) {
+            // A full replace wipes the failed attempt's partial drafts so
+            // recovery notices emitted after that attempt stay ahead of the
+            // replacement output, while preserving textRevision monotonicity.
+            const wipedIds = new Set<string>();
+            for (const kind of ['assistant', 'thinking'] as const) {
+              const id = outputItemId(sessionId, outputId, kind);
+              wipedIds.add(id);
+              const previous = state.items.find(candidate => candidate.id === id)
+                ?? state.history.find(candidate => candidate.id === id);
+              if (previous) {
+                replacedRevisions.set(id, (previous.textRevision ?? replacedRevisions.get(id) ?? 0) + 1);
+              }
+            }
+            emittedOutputIds.delete(outputId);
+            const hadWipedHistory = state.history.some(candidate => wipedIds.has(candidate.id));
+            state.items = state.items
+              .filter(candidate => !wipedIds.has(candidate.id))
+              .map(candidate => {
+                if (candidate.outputId === undefined && candidate.type !== 'tool' && candidate.afterOutputId === outputId) {
+                  const { afterOutputId: _after, ...rest } = candidate;
+                  return { ...rest, beforeOutputId: outputId };
+                }
+                return candidate;
+              });
+            if (hadWipedHistory) {
+              state.history = state.history.filter(candidate => !wipedIds.has(candidate.id));
+              state.generation += 1;
+              state.historyDirty = true;
+            }
+          } else {
+            for (const kind of ['assistant', 'thinking'] as const) {
+              const item = state.items.find(candidate => candidate.id === outputItemId(sessionId, outputId!, kind));
+              if (item) upsert({ ...item, text: effectiveOutputSegmentText(nextProjection, kind) }, undefined, true);
+            }
           }
           this.checkpoint(sessionId);
         }
@@ -370,6 +447,7 @@ export class SessionViewOwner {
           activity({ streaming: undefined });
         }
         const timestamp = Date.now();
+        if (outputId) emittedOutputIds.add(outputId);
         upsert({ id: toolItemId(tool.id), type: 'tool', text: '', timestamp, sourceTurnId: meta?.turnId,
           tool: { assistantOutputId: outputId, callId: tool.id, name: tool.name, status: 'running', startedAt: timestamp,
             ...(tool.input ? { inputText: JSON.stringify(tool.input) } : {}) } });
@@ -781,7 +859,7 @@ export class SessionViewOwner {
  * keeps the Session, a thinking item rebuilt from history keeps the span it had
  * live; after a restart it has none.
  */
-function keepThinkingSpans(items: readonly ClientViewItem[], prior: readonly ClientViewItem[]): ClientViewItem[] {
+function keepThinkingSpans(items: readonly SessionViewItem[], prior: readonly SessionViewItem[]): SessionViewItem[] {
   const spans = new Map(prior.flatMap(item => item.type === 'thinking' && item.endedAt !== undefined ? [[item.id, item] as const] : []));
   if (spans.size === 0) return [...items];
   return items.map((item) => {
@@ -790,7 +868,11 @@ function keepThinkingSpans(items: readonly ClientViewItem[], prior: readonly Cli
   });
 }
 
-export function mergeSessionViewItems(history: readonly ClientViewItem[], live: readonly ClientViewItem[]): ClientViewItem[] {
+function viewItemBelongsToOutput(item: SessionViewItem, outputId: string): boolean {
+  return item.outputId === outputId || item.tool?.assistantOutputId === outputId;
+}
+
+export function mergeSessionViewItems(history: readonly SessionViewItem[], live: readonly SessionViewItem[]): SessionViewItem[] {
   const items = [...history];
   let nextPosition = items.length;
   // Canonical entries own their positions. Unsaved text keeps its live order
@@ -808,9 +890,48 @@ export function mergeSessionViewItems(history: readonly ClientViewItem[], live: 
     } else {
       const sourceIndex = item.afterInputId === undefined ? -1
         : items.findIndex(candidate => candidate.type === 'user' && candidate.inputId === item.afterInputId);
+      let lowerBound = 0;
+      let upperBound = items.length;
       if (sourceIndex >= 0) {
         const nextInput = items.findIndex((candidate, index) => index > sourceIndex && candidate.type === 'user');
-        nextPosition = Math.min(Math.max(nextPosition, sourceIndex + 1), nextInput < 0 ? items.length : nextInput);
+        lowerBound = sourceIndex + 1;
+        upperBound = nextInput < 0 ? items.length : nextInput;
+        nextPosition = Math.min(Math.max(nextPosition, lowerBound), upperBound);
+      }
+      if (item.afterOutputId !== undefined) {
+        let lastOutputIndex = -1;
+        for (let index = lowerBound; index < upperBound; index += 1) {
+          if (viewItemBelongsToOutput(items[index]!, item.afterOutputId)) lastOutputIndex = index;
+        }
+        if (lastOutputIndex >= 0) {
+          lowerBound = Math.max(lowerBound, lastOutputIndex + 1);
+          nextPosition = Math.max(nextPosition, lowerBound);
+        }
+      }
+      let anchoredBeforeOutput = false;
+      if (item.beforeOutputId !== undefined) {
+        let firstOutputIndex = -1;
+        for (let index = lowerBound; index < upperBound; index += 1) {
+          if (viewItemBelongsToOutput(items[index]!, item.beforeOutputId)) {
+            firstOutputIndex = index;
+            break;
+          }
+        }
+        if (firstOutputIndex >= 0) {
+          upperBound = Math.min(upperBound, firstOutputIndex);
+          nextPosition = Math.min(nextPosition, firstOutputIndex);
+          anchoredBeforeOutput = true;
+        }
+      }
+      if (!anchoredBeforeOutput && sourceIndex >= 0 && item.timestamp !== undefined) {
+        const scanEnd = Math.min(nextPosition, upperBound);
+        for (let index = lowerBound; index < scanEnd; index += 1) {
+          const candidateTime = items[index]!.timestamp;
+          if (candidateTime !== undefined && item.timestamp < candidateTime) {
+            nextPosition = index;
+            break;
+          }
+        }
       }
       items.splice(nextPosition, 0, item);
     }
@@ -913,7 +1034,7 @@ function sessionActivityEvents(
   };
 }
 
-function boundedViewItems(items: readonly ClientViewItem[]): ClientViewItem[] {
+function boundedViewItems(items: readonly SessionViewItem[]): ClientViewItem[] {
   // Bound the complete replacement, including escaped Unicode and tool inputs.
   // The original content stays in the Session owner for readItem/copy.
   const window = items.slice(-SESSION_VIEW_ITEM_LIMIT);
@@ -934,7 +1055,8 @@ function boundedViewItems(items: readonly ClientViewItem[]): ClientViewItem[] {
     reserved -= previewSize(input);
     const inputText = input?.slice(0, Math.min(8192, remaining - reserved));
     remaining -= inputText?.length ?? 0;
-    result.push({ ...item, text,
+    const { beforeOutputId: _beforeOutputId, afterOutputId: _afterOutputId, ...publicItem } = item;
+    result.push({ ...publicItem, text,
       ...(offset > 0 ? { textOffset: offset, totalTextLength: item.text.length } : {}),
       ...(item.tool ? { tool: { ...item.tool, inputText,
         ...(input !== undefined && inputText?.length !== input.length ? { totalInputLength: input.length } : {}) } } : {}) });
@@ -947,27 +1069,28 @@ function itemBoundedView(state: ObservedSession): ItemBoundedSessionView {
   return { ...state.view, items: itemBoundedViewItems(state.viewItems ?? []), epoch: state.epoch };
 }
 
-function itemBoundedViewItems(items: readonly ClientViewItem[]): ClientViewItem[] {
+function itemBoundedViewItems(items: readonly SessionViewItem[]): ClientViewItem[] {
   return items.slice(-SESSION_VIEW_ITEM_LIMIT).map(boundViewItem);
 }
 
 /** One item cut to what a view sends of it: the end of a long text, the start of a long tool input. */
-export function boundViewItem(item: ClientViewItem): ClientViewItem {
-  const excess = item.text.length - ITEM_TEXT_UNITS;
+export function boundViewItem(item: SessionViewItem): ClientViewItem {
+  const { beforeOutputId: _beforeOutputId, afterOutputId: _afterOutputId, ...publicItem } = item;
+  const excess = publicItem.text.length - ITEM_TEXT_UNITS;
   let offset = excess > 0 ? Math.ceil(excess / ITEM_TEXT_STEP) * ITEM_TEXT_STEP : 0;
-  if (offset > 0 && /[\uDC00-\uDFFF]/u.test(item.text.charAt(offset))) offset += 1;
-  const input = item.tool?.inputText;
+  if (offset > 0 && /[\uDC00-\uDFFF]/u.test(publicItem.text.charAt(offset))) offset += 1;
+  const input = publicItem.tool?.inputText;
   let inputEnd = input !== undefined && input.length > ITEM_INPUT_UNITS ? ITEM_INPUT_UNITS : undefined;
   if (inputEnd !== undefined && /[\uD800-\uDBFF]/u.test(input!.charAt(inputEnd - 1))) inputEnd -= 1;
-  if (offset === 0 && inputEnd === undefined) return item;
-  return { ...item,
-    ...(offset > 0 ? { text: item.text.slice(offset), textOffset: offset, totalTextLength: item.text.length } : {}),
-    ...(item.tool && inputEnd !== undefined
-      ? { tool: { ...item.tool, inputText: input!.slice(0, inputEnd), totalInputLength: input!.length } } : {}) };
+  if (offset === 0 && inputEnd === undefined) return publicItem;
+  return { ...publicItem,
+    ...(offset > 0 ? { text: publicItem.text.slice(offset), textOffset: offset, totalTextLength: publicItem.text.length } : {}),
+    ...(publicItem.tool && inputEnd !== undefined
+      ? { tool: { ...publicItem.tool, inputText: input!.slice(0, inputEnd), totalInputLength: input!.length } } : {}) };
 }
 
-function restorePersistedViewItems(history: readonly KodaXSessionUiHistoryItem[] | undefined): ClientViewItem[] {
-  return (history ?? []).flatMap((item, index): ClientViewItem[] => {
+function restorePersistedViewItems(history: readonly KodaXSessionUiHistoryItem[] | undefined): SessionViewItem[] {
+  return (history ?? []).flatMap((item, index): SessionViewItem[] => {
     if (item.type === 'tool_group') return item.tools.map((tool) => ({
       sourceRunId: item.sourceRunId, sourceTurnId: item.sourceTurnId, id: item.id ?? `tool:${tool.id}`, type: 'tool' as const, text: tool.output ?? tool.error ?? '', timestamp: item.timestamp,
       ...(item.afterInputId ? { afterInputId: item.afterInputId } : {}),
@@ -981,6 +1104,8 @@ function restorePersistedViewItems(history: readonly KodaXSessionUiHistoryItem[]
       ...(item.textRevision !== undefined ? { textRevision: item.textRevision } : {}),
       text: item.text, ...(item.inputId !== undefined ? { inputId: item.inputId } : {}),
       ...(item.afterInputId ? { afterInputId: item.afterInputId } : {}),
+      ...(item.beforeOutputId ? { beforeOutputId: item.beforeOutputId } : {}),
+      ...(item.afterOutputId ? { afterOutputId: item.afterOutputId } : {}),
       ...(item.timestamp !== undefined ? { timestamp: item.timestamp } : {}),
       ...(item.endedAt !== undefined ? { endedAt: item.endedAt } : {}),
       ...(item.type === 'sidecar' && (verdict || delivery) ? { sidecar: {
@@ -1034,7 +1159,7 @@ function noticeAnchors(data: KodaXSessionData, messages: readonly KodaXMessage[]
   });
 }
 
-function restoreLineageNotices(data: KodaXSessionData, messages: readonly KodaXMessage[], items: ClientViewItem[]): ClientViewItem[] {
+function restoreLineageNotices(data: KodaXSessionData, messages: readonly KodaXMessage[], items: SessionViewItem[]): SessionViewItem[] {
   const entries = data.lineage?.entries ?? [];
   if (!entries.some(entry => entry.type === 'client_notice')) return items;
   const sources = noticeAnchors(data, messages, items);
@@ -1081,9 +1206,9 @@ export function restoreSessionViewItems(
   sessionId: string,
   data: KodaXSessionData | null | undefined,
   conversation?: readonly KodaXMessage[] | null,
-  liveItems: readonly ClientViewItem[] = [],
+  liveItems: readonly SessionViewItem[] = [],
   historyBoundaries?: ReadonlyMap<KodaXMessage, NonNullable<ClientViewItem['historyBoundary']>>,
-): ClientViewItem[] {
+): SessionViewItem[] {
   // A long turn can fill the window without its query. Advancing to the next
   // query would discard that entire visible turn as soon as new input arrives.
   return restoreSessionContentItems(sessionId, data, conversation, liveItems, historyBoundaries).slice(-SESSION_VIEW_ITEM_LIMIT);
@@ -1094,9 +1219,9 @@ export function restoreSessionContentItems(
   sessionId: string,
   data: KodaXSessionData | null | undefined,
   conversation?: readonly KodaXMessage[] | null,
-  liveItems: readonly ClientViewItem[] = [],
+  liveItems: readonly SessionViewItem[] = [],
   historyBoundaries?: ReadonlyMap<KodaXMessage, NonNullable<ClientViewItem['historyBoundary']>>,
-): ClientViewItem[] {
+): SessionViewItem[] {
   if (!data) return [];
   const historyMessages = conversation && conversation.length > 0 ? conversation : data.messages.slice(-30);
   const userAttachments = new Map<string, NonNullable<ClientViewItem['attachments']>>();
@@ -1124,14 +1249,14 @@ export function restoreSessionContentItems(
   // checkpoints. Other identified items join by inputId only. Legacy items
   // may borrow an unowned text/time lookalike at most once; they never borrow
   // an accepted input's identity.
-  const consumed = new Set<ClientViewItem>();
-  const persistedByInputId = new Map<string, ClientViewItem>();
+  const consumed = new Set<SessionViewItem>();
+  const persistedByInputId = new Map<string, SessionViewItem>();
   for (const candidate of persisted) {
     if (candidate.inputId !== undefined && !persistedByInputId.has(candidate.inputId)) {
       persistedByInputId.set(candidate.inputId, candidate);
     }
   }
-  const findLegacyDisplayMatch = (item: { type: ClientViewItem['type']; text: string; timestamp?: number }): ClientViewItem | undefined => {
+  const findLegacyDisplayMatch = (item: { type: ClientViewItem['type']; text: string; timestamp?: number }): SessionViewItem | undefined => {
     for (const candidate of persisted) {
       if (consumed.has(candidate) || candidate.outputId !== undefined || candidate.inputId !== undefined) continue;
       if (candidate.type === item.type && candidate.text === item.text && candidate.timestamp === item.timestamp) {
@@ -1142,9 +1267,8 @@ export function restoreSessionContentItems(
     return undefined;
   };
   const occurrences = new Map<string, number>();
-  const restored = restoreHistoryItemsFromSession({ historyBoundaries, structuredTaskResults: true, historyScope: 'all', messages: historyMessages, uiHistory: uiHistory.filter(item =>
-    item.type === 'tool_group' || !item.outputId || !committedOutputs.has(item.outputId)) });
-  const projectItem = (item: CreatableHistoryItem): ClientViewItem[] => {
+  const restored = restoreHistoryItemsFromSession({ historyBoundaries, structuredTaskResults: true, historyScope: 'all', messages: historyMessages, uiHistory, committedOutputIds: committedOutputs });
+  const projectItem = (item: CreatableHistoryItem): SessionViewItem[] => {
     if (item.type !== 'tool_group' && item.taskResult) {
       const taskResult = item.taskResult;
       const identity = createHash('sha256').update(JSON.stringify([taskResult.source, taskResult.runId,
@@ -1189,7 +1313,7 @@ export function restoreSessionContentItems(
         ...(item.timestamp !== undefined ? { timestamp: item.timestamp } : {}),
         ...(userAttachments.has(item.inputId) ? { attachments: userAttachments.get(item.inputId) } : {}) }];
     }
-    let previous: ClientViewItem | undefined;
+    let previous: SessionViewItem | undefined;
     if (item.inputId !== undefined) {
       const identified = persistedByInputId.get(item.inputId);
       if (identified !== undefined && !consumed.has(identified)) {
@@ -1212,7 +1336,7 @@ export function restoreSessionContentItems(
   return restoreLineageNotices(data, historyMessages, items);
 }
 
-export function persistSessionViewItems(items: readonly ClientViewItem[]): KodaXSessionUiHistoryItem[] {
+export function persistSessionViewItems(items: readonly SessionViewItem[]): KodaXSessionUiHistoryItem[] {
   return items.flatMap((item): KodaXSessionUiHistoryItem[] => {
     if (item.outputState === 'committed' || item.taskResult) return [];
     if (item.type !== 'tool') {

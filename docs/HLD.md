@@ -15,7 +15,7 @@ before printing and never dispatches management operations. See the
 > [migration and ownership limits](SDK_MIGRATION.md#统一-host-sdk-收口随-v0797-alpha12-发布).
 
 Last updated: 2026-12-07. Current development tree: FEATURE_298/299/301/302/303/304/305/306 on package
-`0.7.97-rc.11`, with `v0.7.96` as the last stable release; publication is separate.
+`0.7.97`, the stable release of the v0.7.97 line; publication is separate.
 
 Product integrations use `KodaXProductClient` through `/client`. Read the
 [Client contract](CLIENT_CONTRACT.md) and [SDK migration guide](SDK_MIGRATION.md)
@@ -802,6 +802,12 @@ so retries, fallback, resume, and compaction reuse it without exposing Session
 or Agent names or changing ACP conversation mapping. Kimi Code lowers it to
 Anthropic-compatible `metadata.user_id`; public Kimi and official OpenAI lower
 it to `prompt_cache_key`. Unverified compatible endpoints remain unchanged.
+A host may pass `cacheAffinityKey` on `session.create` in place of the
+Session identity, so one-off Sessions of one group chat or job share a cache
+entry. The tool list of a managed Run does not change within a Session, and a
+compaction summary request reuses the tools, system prompt and cache key of
+the Session's last root model request with the cache breakpoint kept on the
+cached messages.
 
 Separately, every provider HTTP request carries `X-Session-Id` with the raw root
 logical session id, so gateways can reconcile a conversation across child
@@ -908,7 +914,8 @@ The permission boundary treats `gitRoot` as an allowed repository boundary and
 script or regular-expression source into a filesystem path. Permission events
 carry a bounded, credential-redacted JSON summary plus the effective execution
 directory. `exit_plan_mode` is part of a tool scope only when a trusted host
-has supplied its plan-approval callback.
+has supplied its plan-approval callback. In the managed request view it stays
+listed outside Plan mode and is refused when called there.
 
 ## 7. Child Tasks
 
@@ -998,7 +1005,8 @@ Session management is a product feature, not merely a debug log.
 Major context compaction is an always-on, request-bound Session transaction.
 One normalized policy takes the minimum of a 15-90% trigger (75% default), an
 optional positive absolute token threshold, and physical provider capacity.
-The protected recent tail is 20% of that effective trigger. Everything older
+The protected recent tail is the smaller of 20% of that effective trigger and
+clamp(2.5% of the model context window, 12,000..25,000) tokens. Everything older
 is one complete eligible prefix: it is summarized once, or map/reduced only
 when one summary request cannot physically fit. A synthetic user checkpoint
 combines the semantic summary with an exact genuine-user-query ledger.

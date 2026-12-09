@@ -67,3 +67,53 @@ it.each(['save-failure', 'existing-sidecar', 'cleanup-failure', 'post-rename-cle
     await rm(homeDir, { recursive: true, force: true, maxRetries: 3 });
   }
 });
+
+it('rebuilds persisted per-Session MCP resources in parallel on startup', async () => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-mcp-parallel-rebuild-'));
+  await mkdir(path.join(homeDir, 'mcp-a'), { recursive: true });
+  await mkdir(path.join(homeDir, 'mcp-b'), { recursive: true });
+  const fixtureA = await createMcpTestServerFixture(path.join(homeDir, 'mcp-a'));
+  const fixtureB = await createMcpTestServerFixture(path.join(homeDir, 'mcp-b'));
+  const barrierFlag = path.join(homeDir, 'barrier.enabled');
+  const activeA = path.join(homeDir, 'a.active');
+  const activeB = path.join(homeDir, 'b.active');
+  const overlapMarker = path.join(homeDir, 'overlap.txt');
+  const wrapWithBarrier = async (scriptPath: string, ownActive: string, peerActive: string): Promise<void> => {
+    const prelude = `
+const __fs = require('node:fs');
+if (__fs.existsSync(${JSON.stringify(barrierFlag)})) {
+  __fs.writeFileSync(${JSON.stringify(ownActive)}, String(process.pid));
+  const __deadline = Date.now() + 800;
+  while (Date.now() < __deadline) {
+    if (__fs.existsSync(${JSON.stringify(peerActive)})) {
+      __fs.writeFileSync(${JSON.stringify(overlapMarker)}, '1');
+      break;
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+  __fs.rmSync(${JSON.stringify(ownActive)}, { force: true });
+}
+`;
+    await writeFile(scriptPath, `${prelude}\n${await readFile(scriptPath, 'utf8')}`);
+  };
+  await wrapWithBarrier(fixtureA.scriptPath, activeA, activeB);
+  await wrapWithBarrier(fixtureB.scriptPath, activeB, activeA);
+
+  let runtime1: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
+  let runtime2: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
+  try {
+    runtime1 = await createKodaXRuntime({ homeDir, mode: 'embedded' });
+    await runtime1.sessions.create({ sessionId: 'parallel-a', projectPath: homeDir, mcpServers: fixtureA.servers });
+    await runtime1.sessions.create({ sessionId: 'parallel-b', projectPath: homeDir, mcpServers: fixtureB.servers });
+    await runtime1.close();
+    runtime1 = undefined;
+
+    await writeFile(barrierFlag, '1');
+    runtime2 = await createKodaXRuntime({ homeDir, mode: 'embedded' });
+    expect(fs.existsSync(overlapMarker)).toBe(true);
+  } finally {
+    await runtime1?.close();
+    await runtime2?.close();
+    await rm(homeDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

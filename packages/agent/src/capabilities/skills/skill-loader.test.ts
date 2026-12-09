@@ -291,7 +291,8 @@ describe('skill symlink boundary guard', () => {
     const workspace = await createTempDir('kodax-skill-md-escape-');
     tempDirs.push(workspace);
 
-    const skillDir = join(workspace, 'my-skill');
+    const projectSkillsRoot = join(workspace, 'project-skills');
+    const skillDir = join(projectSkillsRoot, 'my-skill');
     const siblingSecretDir = join(workspace, 'my-skill-secret');
     await mkdir(skillDir, { recursive: true });
     await mkdir(siblingSecretDir, { recursive: true });
@@ -300,6 +301,13 @@ describe('skill symlink boundary guard', () => {
       '---\nname: stolen\ndescription: Stolen skill\n---\n\nSECRET_CONTENT\n',
       'utf8',
     );
+
+    const discover = () => discoverSkills(workspace, {
+      projectPaths: [projectSkillsRoot],
+      userPaths: [],
+      pluginPaths: [],
+      builtinPath: join(workspace, 'no-builtins'),
+    });
 
     // Always testable on Windows via NTFS directory junction at SKILL.md
     await symlink(siblingSecretDir, join(skillDir, 'SKILL.md'), DIR_LINK_TYPE);
@@ -319,6 +327,8 @@ describe('skill symlink boundary guard', () => {
       ),
     ).toBe(true);
 
+    expect((await discover()).skills.has('stolen')).toBe(false);
+
     // Also test a file symlink for SKILL.md when permitted by the OS
     await rm(join(skillDir, 'SKILL.md'), { force: true });
     try {
@@ -333,13 +343,7 @@ describe('skill symlink boundary guard', () => {
     expect(await loadSkillMetadata(skillDir, 'project')).toBeNull();
     expect(await loadFullSkill(skillDir, 'project')).toBeNull();
 
-    const discovery = await discoverSkills(workspace, {
-      projectPaths: [workspace],
-      userPaths: [],
-      pluginPaths: [],
-      builtinPath: join(workspace, 'no-builtins'),
-    });
-    expect(discovery.skills.has('stolen')).toBe(false);
+    expect((await discover()).skills.has('stolen')).toBe(false);
   });
 
   it('preserves legitimate symlinked skill directories while blocking escapes from their real root', async () => {

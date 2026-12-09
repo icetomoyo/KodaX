@@ -47,6 +47,91 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 482: Automatic compaction sends its summary instruction only through the ephemeral suffix
+
+- Priority: Medium
+- Status: Open
+- Introduced: the shared-prefix compaction request (before v0.7.97)
+- Created: 2026-12-09
+- Fixed: -
+
+### Original Problem
+
+A compaction summary request that reuses the Session's prefix carries its
+instruction, custom instructions included, in `streamOptions.ephemeralSuffix`
+and not in `messages`. Every built-in Provider lowers that suffix onto the
+wire. A Provider that an embedder registers at runtime and that does not
+override `supportsEphemeralSuffix()` reports `false`, as the base class
+documents, and receives the cached conversation with no instruction at all.
+The model answers the conversation and that answer becomes the summary.
+
+Automatic compaction has worked this way since the shared-prefix summary
+request exists. v0.7.97 extended the reuse to `sessions.compact()` and
+`/compact`; there the recorded prefix is reused only while the Provider
+lowers the suffix (`compact-session.ts`, with a regression test in
+`compact-session.test.ts`), so other Providers keep the plain summary
+request. Found by `src/sdk-client.domains.test.ts` and
+`src/sdk-client.exit.test.ts` while preparing v0.7.97: their Providers never
+received the custom instructions.
+
+Expected: `generateSummary` falls back to a request-only copy of the messages
+with the instruction appended, as the main-turn adapter does for managed
+context. Until then, an embedder whose Provider class does not lower the
+suffix appends `options.ephemeralSuffix.content` to the last user message in
+`stream()` and returns `true` from `supportsEphemeralSuffix()`.
+
+## Issue 481: A tool outside the built-in list never resets the loop circuit breaker
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `792bf1483` (v0.7.97 backport of the L1 loop circuit-breaking)
+- Created / Resolved: 2026-12-07 / 2026-12-06 (pre-resolved on `KodaX-next-dev`; Open on `v0.7.97` line)
+- Fixed: unreleased (`KodaX-next-dev`, `FEATURE_332` / `ADR-103`, Issues 473 & 475)
+
+### Original Problem
+
+The stall detector decides what counts as progress by tool name: the built-in
+edit tools, `spawn_agent`, `followup_task`, a `todo_update` that closes an
+item, and a `bash` command that is not a read-only probe. A tool that an
+embedder, an extension or a Host lease adds is on no list, so it never resets
+the repeat count or the cycle count, whatever it declares as its side effect.
+`visual_act` has the same gap: it declares `mutates-state`, which the
+detector does not read.
+
+Before v0.7.97 the detector only warned and the sidecar model decided.
+v0.7.97 added the block on the fifth identical call and the end of the model
+loop after three blocked interventions in a row, so an agent that drives a
+custom action tool now reaches that block. A GUI agent that presses the same
+key or scrolls with the same input five times in a row has the fifth call
+blocked, and the third blocked call in a row ends the Run.
+
+On `KodaX-next-dev`, FEATURE_332 fixed this in two steps (`f545b3c72`,
+ADR-103): Issue 473 declares lent writes, undeclared extension tools and
+`visual_act` as `mutates-network`, and Issue 475 gives the detector a
+`sideEffectOf` lookup, so a tool that declares `mutates-fs`, `mutates-shell`
+or `mutates-network` is a progress boundary.
+
+## Issue 480: A tripped loop circuit breaker ends the Run with no reason a client can show
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `792bf1483` (v0.7.97 backport of the L1 loop circuit-breaking)
+- Created / Resolved: 2026-12-07 / 2026-12-05 (pre-resolved on `KodaX-next-dev`; Open on `v0.7.97` line)
+- Fixed: unreleased (`KodaX-next-dev`, `FEATURE_331` / `ADR-102`)
+
+### Original Problem
+
+v0.7.97 backported the deterministic loop circuit breaker from
+`KodaX-next-dev`. When it trips, the tool call is blocked, the Runner's
+model loop ends without another model call, and the Runner result carries
+`endedByTool: { reason: 'stall_circuit_breaker' }`. On `v0.7.97` nothing reads
+that field: the managed engine still reports the Run as `signal: 'COMPLETE'`
+with no `signalReason`, and its final text is whatever the last assistant
+message said before the blocked call.
+
+On `KodaX-next-dev`, FEATURE_331 (`fbc01b233`, ADR-102) carries `endRun`
+through the managed engine and reports it with `signal` and `signalReason`.
+
 ## Issue 475: Repeated observe calls between actions read as a stall
 
 - Priority: Medium
@@ -6599,6 +6684,9 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 482 | Medium | Open | Automatic compaction sends its summary instruction only through the ephemeral suffix | shared-prefix compaction request | - | 2026-12-09 | - |
+| 481 | Medium | Resolved | A tool outside the built-in list never resets the loop circuit breaker (Open on `v0.7.97`) | `792bf1483` | `v0.8.0` (`FEATURE_332`) | 2026-12-07 | 2026-12-06 |
+| 480 | Medium | Resolved | A tripped loop circuit breaker ends the Run with no reason a client can show (Open on `v0.7.97`) | `792bf1483` | `v0.8.0` (`FEATURE_331`) | 2026-12-07 | 2026-12-05 |
 | 479 | Medium | Resolved | A Windows profile moved with a junction fails native helper provisioning as an unsupported path | native artifact store V3 | `v0.7.97-rc.11` | 2026-12-06 | 2026-12-06 |
 | 478 | Medium | Resolved | The Windows sandbox helper has no version information or application manifest | `kodax-windows-sandbox.exe` | `v0.7.97-rc.11` | 2026-12-06 | 2026-12-06 |
 | 477 | High | Resolved | A Windows native helper failure is a retryable "unavailable" message that lists every folder searched | native artifact store V3 | `v0.7.97-rc.11` | 2026-12-06 | 2026-12-06 |
@@ -22421,12 +22509,104 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 ---
 
 ## Summary
-- Total: 352 (48 Open including 1 needs-info, 1 ready, 301 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 355 (49 Open including 1 needs-info, 1 ready, 303 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-09: v0.7.97 prompt-cache stabilization, Session-view notice order and Host startup
+
+- Prompt cache: the tool list of a managed Run no longer changes within a
+  Session. `worktree_create`, `worktree_remove` and `session_history_read`
+  always ride `tool_call`, `visual_inspect` and `visual_read_pixels` always
+  stay behind `tool_search`, and `exit_plan_mode` stays listed outside Plan
+  mode and is refused there. The direct Agent path no longer rewrites
+  `tools[]` after `tool_search`. A compaction summary request reuses the
+  tools, system prompt, reasoning setting and cache key of the Session's
+  last root model request and keeps the cache breakpoint on the cached
+  messages; a record that no longer matches the stored transcript is not
+  used. Without `compaction.reasoning` the summary request inherits the main
+  turn's reasoning setting. Side queries send no message-level cache
+  breakpoint. New optional surface: `cacheAffinityKey` on `session.create`,
+  `baseProvider` on a custom provider entry and
+  `KodaXProviderStreamOptions.messageCacheBreakpoint`. Cherry-picked from
+  `KodaX-next-dev` (`6332fac24`, `6787fa6a8`) without the idle cache warmer
+  and without next-step suggestions.
+- Manual compaction guard: `sessions.compact()` and `/compact` reuse the
+  recorded prefix only while the Provider lowers `ephemeralSuffix` onto the
+  wire. Three product-client compaction tests failed because their Providers
+  never received the custom instructions. Automatic compaction has the same
+  gap for runtime-registered Providers (Issue 482, open).
+- One stale assertion: a summary request inherits the reasoning setting of
+  the main turn when `compaction.reasoning` is not set; the live-settings
+  test still expected `false`.
+- Six stale cases of the native visual harness
+  (`benchmark/visual-harness/native-task-cell.test.ts`): each fixture
+  transport told a summary request from a primary one by the absence of
+  `todo_update` in `tools`. A summary request that reuses the recorded
+  prefix carries the primary tools, so the transports now also check for
+  the compaction instruction on the wire.
+- Session view: a retry, recovery, rate-limit or auto-compact notice stays
+  ahead of the thinking and answer of its attempt on commit, during live
+  streaming and after a reload, also when a full `replace` retry wipes the
+  partial output of a failed attempt. The anchors stay Host-internal; the
+  public `ClientViewItem` is unchanged.
+- `kodax daemon serve` loads Host extensions only after it owns the daemon
+  slot. A redundant invocation had loaded every extension module before it
+  reported that the daemon is already owned.
+- The Host rebuilds the persisted per-Session MCP servers of all Sessions in
+  parallel at startup instead of one after another.
+- These changes carry no issue number: they were found and fixed without a
+  recorded issue. Ships in `v0.7.97`.
+
+### 2026-12-07: v0.7.97 shell, loop-breaker, compaction and stream hardening backported from `KodaX-next-dev`
+
+- Windows shell: `powershell` and `pwsh` commands run through a UTF-16LE
+  Base64 `-EncodedCommand` with UTF-8 output encoding, so multi-line quotes
+  and non-ASCII output survive and PS 5.1 prints no CLIXML progress noise;
+  a native command's exit code is kept and stderr alone no longer turns
+  exit 0 into a failure. A command whose encoded form exceeds the Windows
+  32,767-character command-line limit fails before it starts and says to
+  write a script file. Under `cmd.exe` a heredoc, a multi-line inline
+  interpreter command or a raw line break fails closed with the same advice;
+  cmd used to truncate the command silently and often exit 0 without output.
+  The shell line in a prompt's `## Environment` block and in a child agent's
+  briefing follows the configured `shellExecution.shell.kind`.
+- Loop circuit breaker: the in-process detector warns on the third exact
+  repeat and blocks the fifth, warns after three rounds and blocks after
+  five rounds of an alternating cycle of two to four calls, and warns after
+  four and ends the Run after eight failures of the same tool in a row,
+  whatever the arguments. Volatile metadata keys are ignored when two calls
+  are compared, a failed call never counts as progress, and a deterministic
+  block does not wait for the sidecar verdict. Three interventions in a row
+  without progress end the Run with `stall_circuit_breaker` and no further
+  model call, for native and `script_exec` calls alike. That reason reaches
+  only the Runner result; the managed Run reports `COMPLETE` without it
+  (Issue 480, open). Progress is decided by tool name, so a tool that an
+  embedder, an extension or a Host lease adds never resets the count
+  (Issue 481, open).
+- Compaction: the protected tail is at most 25,000 tokens and never more
+  than a fifth of the trigger, the post-compaction attachment budget is
+  25,000 tokens instead of 50,000, the checkpoint tells the model to keep
+  taking tool actions, and a permanent 401, 402, 403 or quota error trips the
+  compaction circuit breaker at once instead of after three attempts.
+- `context.allowBackgroundShell: false` makes a host reject
+  `run_in_background` and offer `bash` only inside `script_exec`; child
+  agents inherit it. When `read` is only a Script leaf, a spilled tool result
+  points to `tools["read"]` inside `script_exec`.
+- A repetitive runaway stream on one channel (text, thinking or tool input)
+  is aborted after at least 16,384 characters with `RunawayStreamError`
+  instead of being retried as a stalled stream.
+- Windows sandbox SID probe: `WTSEnumerateProcessesW` fails with
+  `ERROR_BAD_LENGTH` when a process starts or exits during the call, which
+  made the probe fail at random on a busy machine. It now asks again up to
+  eight times before it reports the error. Found by the native test
+  `current_user_has_processes_and_the_probe_tree_is_ignored`; no issue
+  number.
+- These changes carry no issue number except Issues 480 and 481: they were
+  found and fixed on `KodaX-next-dev`. Ships in `v0.7.97`.
 
 ### 2026-12-07: v0.7.97 stable: Issues 444-447 and the fixes backported from `KodaX-next-dev`
 

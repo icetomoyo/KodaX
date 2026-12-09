@@ -11,16 +11,16 @@
 
 | Item | Value |
 |---|---|
-| Current released version | `v0.7.97-rc.11` (Git tag); `v0.7.96` remains the last stable release |
-| Current package version | `@kodax-ai/kodax@0.7.97-rc.11`; npm `rc` is `0.7.97-rc.10` (published 2026-12-04T00:29:24Z); rc.11 npm publication remains a manual maintainer step |
+| Current released version | `v0.7.97` (Git tag), the stable release of the v0.7.97 line |
+| Current package version | `@kodax-ai/kodax@0.7.97`; npm `rc` is `0.7.97-rc.11` (published 2026-12-06T23:58:30Z) and npm `latest` is `0.7.96`; the stable npm publication remains a manual maintainer step |
 | Workspace baseline | `llm / agent / coding / repl` 4 core packages + private optional `artifacts` source workspace; one public npm package |
 | Released implementation | [FEATURE_301 v0.7.97](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) — managed Artifact SDK and PPT review loop, released in `v0.7.97-alpha.4` and extended with the unified Artifact SDK in `v0.7.97-alpha.5`; [FEATURE_298 v0.7.97](features/v0.7.97.md#feature_298-product-host-and-client-contract-simplification) — unified product Host and client contract, T01–T56 implemented, released through `v0.7.97-alpha.3` and extended with startup streamlining, Session recency ordering, draft admission, concurrent-launch recovery and shared-Session Host ownership resolution through `v0.7.97-alpha.7`; [FEATURE_299 v0.7.96](features/v0.7.96.md#feature_299-unified-stop-full-access-and-extension-execution-contracts) remains stable through `v0.7.96` |
 | Result review | Main-agent evidence checks + universal visual-review skill; verifier retirement released in alpha.4; missing visual capabilities remain unverified; [design](ADR.md#verification-responsibility-and-tradeoffs) |
 | Artifact distribution revision | `2026-10-18` — one `@kodax-ai/kodax` npm package; four `/artifacts` subpaths and resources staged in the main tarball; local implementation, not yet published |
 | Current Artifact SDK additions | Unified visual evidence SDK and format backends released in `v0.7.97-alpha.5`: nine public operations, PDF/image/SVG/DOCX evidence, local HTML/SMIL capture and same-Host PNG reads; [support and limits](ARTIFACT_SDK.md) |
-| Current development | `v0.7.97-rc.11` Windows native helpers — the Host runs its Windows native helpers in place from the install folder and writes nothing to `%LOCALAPPDATA%` at startup; only the copy a sandbox account runs stays in `%LOCALAPPDATA%\KodaXNativeArtifactsV3` (ADR-104, Issue 476); a native helper failure carries a non-retryable code (`native_artifact_missing`, `native_artifact_removed_after_provision`, `native_artifact_provision_access_denied`, `native_artifact_cache_path_unsupported`; Issue 477); `kodax-windows-sandbox.exe` carries KodaX version information and an `asInvoker` manifest that `npm run build:native` enforces (Issue 478); a Windows profile moved with a junction works (Issue 479) |
+| Current development | `v0.7.97` stable — the v0.7.97 line finalized through rc.11 plus three groups of fixes backported from `KodaX-next-dev`: hardened Windows shell execution, a deterministic loop circuit breaker with `beforeTool -> endRun` termination, a bounded compaction tail, the `context.allowBackgroundShell` host option, the runaway-stream guard, the CRLF edit fix (Issue 444), the unset-reasoning fix (Issue 445), Skill symlink rejection, the ADR-091 state-directory amendments and `kodax execpolicy check --permission-mode`, the prompt-cache stabilization (a Session's tool list stays unchanged and compaction reuses the cached prefix; `cacheAffinityKey` and `baseProvider`), Session-view notice order, extension loading after daemon ownership and the parallel per-Session MCP rebuild; a tripped breaker reports its reason only in the Runner result (Issue 480, open), a tool outside the built-in list never resets it (Issue 481, open), and automatic compaction sends its summary instruction only through the ephemeral suffix (Issue 482, open) |
 | Visual harness implementation | P3/P4/P5/P6 implemented within declared scope and released in `v0.7.97-beta.5` through the next-dev integration; [final ID/receipt contract delivery](designs/visual-harness-id-contract-delivery-2026-10-30.md). P7 task-value evaluation concluded **mixed; net task-quality/token value unproven**, against optimized pre-visual 1826cc22; [final review and limits](designs/visual-harness-current-version-closure-2026-10-30.md). The 2026-10-29 plan's "not executed" state and old r3 single-response results are historical, not the current outcome. Historical default suite 18,094 passed / 0 failed; earlier failures and unlocated causes remain recorded; [mainline integration acceptance](designs/next-dev-integration-execution-2026-11-09.md). No new feature ID/version assigned |
-| Roadmap updated | `2026-12-09` — `origin/KodaX` rc.10–rc.11 merged into `KodaX-next-dev` (in-place Windows native helpers ADR-104 / Issues 476–479, Full Access ask narrowed to important-folder deletions ADR-092, direct Full Access `extensions/` and `integrations/` writes ADR-091 amended, `MiniMax-M4`, Issues 458/463/469); `2026-12-01`–`2026-12-09` `KodaX-next-dev` carries the unreleased SDK v2 (`v0.8.0`) work (FEATURE_307–308, 312–316, 318, 321–339): ADR-094 Host library, FEATURE_323 Session wake (absorbs 279), FEATURE_324/333 TUI v2 & REPL unification, FEATURE_325/326 rolling images & pause/handoff (ADR-098), FEATURE_327 read-only roots (ADR-099), FEATURE_328/329 tool hardening & `provider.verify` (ADR-100), FEATURE_330 orthogonal `toolMode` `direct\|script` (ADR-101), FEATURE_331 `endRun` (ADR-102), FEATURE_332 Auto reviewer review facts + Issues 473–475 (ADR-103), FEATURE_334 deferred tool loading & `toolCallId` correlation (ADR-105, renumbered from ADR-104 to preserve published rc.11 ADR-104), FEATURE_335 Cross-Scene Taste Elevation (ADR-106, renumbered from ADR-105), FEATURE_336 Rewind with Workspace File Checkpoints and Safe Rollback (Planned, protocol v2 revision 7), FEATURE_337 Host v2 Subagent Identity, Long-Running Host Tool Cancellation, Run Budgets, and Web Fetch Policy Hardening (Completed on `KodaX-next-dev`, ADR-107, protocol v2 revision 7), FEATURE_338 Native Video Input for Multimodal Providers (Completed on `KodaX-next-dev`, ADR-108, zero protocol revision bump, MV01–MV05), and FEATURE_339 Script Cell Guest-Only Deadline and Session-Scoped Foreground Bash Timeout Ceiling (Completed on `KodaX-next-dev`, ADR-109, rides protocol v2 revision 7, S01–S03); FEATURE_300 remains Planned |
+| Roadmap updated | `2026-12-09` — `origin/KodaX` `v0.7.97` stable (including rc.10–rc.11, Session-view notice ordering, Host startup repairs, and v0.7.97 release docs) merged into `KodaX-next-dev`; `2026-12-01`–`2026-12-09` `KodaX-next-dev` carries the unreleased SDK v2 (`v0.8.0`) work (FEATURE_307–308, 312–316, 318, 321–339): ADR-094 Host library, FEATURE_323 Session wake (absorbs 279), FEATURE_324/333 TUI v2 & REPL unification, FEATURE_325/326 rolling images & pause/handoff (ADR-098), FEATURE_327 read-only roots (ADR-099), FEATURE_328/329 tool hardening & `provider.verify` (ADR-100), FEATURE_330 orthogonal `toolMode` `direct\|script` (ADR-101), FEATURE_331 `endRun` (ADR-102), FEATURE_332 Auto reviewer review facts + Issues 473–475 (ADR-103), FEATURE_334 deferred tool loading & `toolCallId` correlation (ADR-105, renumbered from ADR-104 to preserve published rc.11 ADR-104), FEATURE_335 Cross-Scene Taste Elevation (ADR-106, renumbered from ADR-105), FEATURE_336 Rewind with Workspace File Checkpoints and Safe Rollback (Planned, protocol v2 revision 7), FEATURE_337 Host v2 Subagent Identity, Long-Running Host Tool Cancellation, Run Budgets, and Web Fetch Policy Hardening (Completed on `KodaX-next-dev`, ADR-107, protocol v2 revision 7), FEATURE_338 Native Video Input for Multimodal Providers (Completed on `KodaX-next-dev`, ADR-108, zero protocol revision bump, MV01–MV05), and FEATURE_339 Script Cell Guest-Only Deadline and Session-Scoped Foreground Bash Timeout Ceiling (Completed on `KodaX-next-dev`, ADR-109, rides protocol v2 revision 7, S01–S03); FEATURE_300 remains Planned |
 | Artifact SDK | `2026-10-15` — complete preparation/evidence-read SDK and existing Host bridge shipped in `v0.7.97-alpha.5`; PDF/image/SVG, candidate DOCX, local HTML/SMIL backends; bundle acceptance requires prepared Chromium; [actual contract/support](ARTIFACT_SDK.md), [design](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) |
 | Total tracked features | `123` |
 | InProgress | `2` |
@@ -558,6 +558,40 @@ Final frozen package **80** and historical/real-alpha.11 Host gates **4** passed
 and build fingerprints remained unchanged throughout. See the J guide for exact checkpoints.
 Space stays independently at `da531f0a`; its historical I counts do not certify a newly paired
 Space build. No push/publication.
+
+## v0.7.97 Release Record
+
+`v0.7.97` is the stable release of the v0.7.97 line. It finalizes the
+alpha, beta and rc candidates through rc.11 and carries three groups of fixes
+backported from `KodaX-next-dev` after rc.11: the credential, Skill and
+state-directory fixes (Issues 444-447, ADR-091 amended); the Windows shell,
+loop circuit-breaking, compaction, Script folding and runaway-stream
+hardening; and the prompt-cache stabilization, which keeps a Session's tool
+list unchanged, lets compaction reuse the cached prefix and adds
+`baseProvider` and `cacheAffinityKey`. It also keeps Session-view notices
+ahead of their output, loads extensions only after the daemon owns its slot
+and rebuilds per-Session MCP servers in parallel. Beyond rc.11 it adds only
+optional surface: the `context.allowBackgroundShell` Run option and
+`cacheAffinityKey` on `session.create` for SDK hosts, and `baseProvider` on a
+custom provider; on the command
+line, `kodax execpolicy check` takes `--permission-mode` instead of
+`--mode`. A tripped loop circuit breaker reports its reason only in the
+Runner result, so the managed Run completes with no separate signal reason
+(Issue 480, open). The breaker decides progress by tool name, so a tool
+that an embedder, an extension or a Host lease adds never resets its count
+(Issue 481, open). Automatic compaction sends its summary instruction only
+through the ephemeral suffix, which a runtime-registered Provider may not
+lower onto the wire (Issue 482, open). Every v0.7.96 stable and v0.7.97-alpha.1 through rc.11
+client contract is retained. The changes are listed in the
+[CHANGELOG](../CHANGELOG.md). The CI/Release in-place upgrade gate keeps
+the published rc.10 tarball: an rc.10 Host keeps its helpers in the retired
+`host-only` cache copy, so the new build can replace `dist` while that
+Host lives. Since rc.11 a running Host holds the helper inside `dist` open
+on Windows, so the rc.11 to stable path is the documented one: exit the
+running KodaX before updating. Cross-platform manual acceptance, installed
+Space/SDK acceptance, the Space dependency bump and npm publication remain
+manual maintainer steps; publishing moves npm `latest` from `0.7.96` to
+`0.7.97`.
 
 ## v0.7.97-rc.11 Release Record
 

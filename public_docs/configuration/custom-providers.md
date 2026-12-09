@@ -161,6 +161,32 @@ opaque logical-context key as `metadata.user_id`; OpenAI-compatible requests
 receive `prompt_cache_key`. The default is `false` because some strict
 compatible gateways reject unknown request fields.
 
+## A second key for an official endpoint
+
+An entry that reaches an official endpoint with another API key can inherit
+the built-in provider. Set `baseProvider` to the built-in name:
+
+```json
+{
+  "customProviders": [
+    {
+      "name": "anthropic-work",
+      "baseProvider": "anthropic",
+      "protocol": "anthropic",
+      "baseUrl": "https://api.anthropic.com",
+      "apiKeyEnv": "WORK_ANTHROPIC_API_KEY",
+      "model": "claude-sonnet-5-5"
+    }
+  ]
+}
+```
+
+The alias then uses that provider's model list, context and output limits,
+reasoning settings, cost rates and request details. A field set on the entry
+still wins. The inheritance applies only while the protocol and `baseUrl`
+are the official ones; with any other value `baseProvider` is ignored and the
+entry is a plain custom provider.
+
 ## Session header
 
 Every request to a provider's HTTP endpoint carries an `X-Session-Id` header

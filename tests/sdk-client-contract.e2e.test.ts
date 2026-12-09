@@ -84,6 +84,10 @@ async function runStatus(client: KodaXHostClient<'local'>, runId: string): Promi
 }
 
 it('preserves Partner ceilings and Coder work modes across an independent Host process', async () => {
+  // Five bridged calls are denied in a row on purpose. The loop circuit breaker
+  // would warn the fixture provider about them and spend its scripted steps on
+  // the stall sidecar, so the fixture Host runs with the detector off.
+  vi.stubEnv('KODAX_STALL_DETECT', '0');
   const homeDir = await mkdtemp(join(tmpdir(), 'kodax-cross-process-sdk-'));
   const requests: WireRequest[] = [];
   const partnerSteps: Array<{ name: string; input: Record<string, unknown> }> = [
