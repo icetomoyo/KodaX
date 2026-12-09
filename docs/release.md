@@ -200,6 +200,14 @@ cases on rerun. A bounded Windows cleanup retry was added for the slow MCP
 startup fixture. The Bun 1.4.4 Windows archive reported version `0.7.97` and
 passed the offline work-mode gate from the extracted archive.
 
+The first publishing dispatch found two fixture problems. The Skill discovery
+test scanned the link target as a separate project Skill. The Windows MCP
+credential test used `Get-Acl`, which failed to load its module when Windows
+PowerShell inherited a PowerShell 7 module path. The corrected tests isolate
+the link target from discovery and read the Windows ACL through .NET. Both
+failures were reproduced and the corrections verified locally before the
+next dispatch.
+
 `kodax_manual` follows the code for all three groups and the Host fixes,
 and a registry test pins each new fact. Compaction: the protected tail is
 the smaller of 20% of the effective trigger and clamp(2.5% of the model
