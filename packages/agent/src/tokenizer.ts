@@ -91,7 +91,7 @@ function estimateMessage(message: KodaXMessage): MessageEstimate {
         } else {
           for (const item of block.content) {
             if (item.type === 'text') text += countTextTokens(item.text);
-            else images.push(item);
+            else if (item.type === 'image') images.push(item);
           }
         }
       } else if (block.type === 'thinking') {

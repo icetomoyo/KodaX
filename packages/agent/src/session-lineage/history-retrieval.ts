@@ -98,7 +98,7 @@ function boundedInteger(value: number | undefined, fallback: number, min: number
 function visibleToolResult(block: Extract<KodaXContentBlock, { type: 'tool_result' }>): string {
   if (typeof block.content === 'string') return block.content;
   return block.content
-    .map((item) => item.type === 'text' ? item.text : `[image: ${item.path}]`)
+    .map((item) => item.type === 'text' ? item.text : item.type === 'video' ? `[video: ${item.path}]` : `[image: ${item.path}]`)
     .join('\n');
 }
 

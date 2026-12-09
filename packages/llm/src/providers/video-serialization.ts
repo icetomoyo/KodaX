@@ -2,7 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { open, stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { KodaXVideoBlock } from '../types.js';
+import type { KodaXMessage, KodaXToolResultVideoItem, KodaXVideoBlock } from '../types.js';
+
+export type KodaXVideoItem = KodaXVideoBlock | KodaXToolResultVideoItem;
 
 export const DEFAULT_MAX_VIDEO_BYTES = 20 * 1024 * 1024;
 const HEADER_READ_BYTES = 4096;
@@ -52,7 +54,7 @@ interface PreparedVideoEntry {
 }
 
 const preparedVideoHistory = new AsyncLocalStorage<{
-  readonly videos: WeakMap<KodaXVideoBlock, PreparedVideoEntry>;
+  readonly videos: WeakMap<KodaXVideoItem, PreparedVideoEntry>;
   readonly signal?: AbortSignal;
 }>();
 
@@ -150,8 +152,26 @@ export function estimateVideoTokensForBytes(rawBytes: number): number {
   return Math.max(MIN_VIDEO_TOKENS, Math.ceil(rawBytes / VIDEO_BYTES_PER_TOKEN));
 }
 
+/** Collect all video blocks from both top-level message content and tool_result content arrays. */
+export function collectVideoBlocks(messages: readonly KodaXMessage[]): KodaXVideoItem[] {
+  const blocks: KodaXVideoItem[] = [];
+  for (const message of messages) {
+    if (typeof message.content === 'string') continue;
+    for (const block of message.content) {
+      if (block.type === 'video') {
+        blocks.push(block);
+      } else if (block.type === 'tool_result' && typeof block.content !== 'string') {
+        for (const item of block.content) {
+          if (item.type === 'video') blocks.push(item);
+        }
+      }
+    }
+  }
+  return blocks;
+}
+
 /** Uses the admitted byte length when prepared in this run; otherwise flat conservative fallback. */
-export function estimateVideoTokens(block: KodaXVideoBlock): number {
+export function estimateVideoTokens(block: KodaXVideoItem): number {
   const result = preparedVideoHistory.getStore()?.videos.get(block)?.result;
   const video = result && 'video' in result ? result.video : undefined;
   return video && 'rawBytes' in video
@@ -160,7 +180,7 @@ export function estimateVideoTokens(block: KodaXVideoBlock): number {
 }
 
 /** Synchronous diagnostic lookup for prepared video blocks without extra filesystem I/O. */
-export function getPreparedVideoDiagnostic(block: KodaXVideoBlock): PreparedVideoDiagnostic | undefined {
+export function getPreparedVideoDiagnostic(block: KodaXVideoItem): PreparedVideoDiagnostic | undefined {
   const entry = preparedVideoHistory.getStore()?.videos.get(block);
   if (!entry || entry.path !== block.path || entry.mediaType !== block.mediaType) return undefined;
   if (!entry.result || !('video' in entry.result)) return undefined;
@@ -189,7 +209,7 @@ function waitForVideoPreparation<T>(value: Promise<T>): Promise<T> {
 
 function isCurrentEntry(
   entry: PreparedVideoEntry,
-  block: KodaXVideoBlock,
+  block: KodaXVideoItem,
   maxVideoBytes: number,
 ): boolean {
   return entry.path === block.path
@@ -203,7 +223,7 @@ function isCurrentEntry(
  * run-scoped snapshot; unmanaged SDK callers retain fresh-file semantics.
  */
 export async function prepareVideoBlock(
-  block: KodaXVideoBlock,
+  block: KodaXVideoItem,
   maxVideoBytes = DEFAULT_MAX_VIDEO_BYTES,
 ): Promise<PreparedVideo> {
   const store = preparedVideoHistory.getStore();

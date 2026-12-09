@@ -49,7 +49,15 @@ export async function projectMistralMessages(messages: readonly KodaXMessage[], 
           break;
         case 'tool_use': toolCalls.push({ id: ids.get(block.id), type: 'function', function: { name: block.name, arguments: JSON.stringify(block.input) } }); break;
         case 'tool_result': {
-          const text = typeof block.content === 'string' ? block.content : block.content.filter(b => b.type === 'text').map(b => b.text).join('\n');
+          const text = typeof block.content === 'string'
+            ? block.content
+            : block.content
+              .flatMap((b) => (b.type === 'text'
+                ? [b.text]
+                : b.type === 'video'
+                  ? [UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER]
+                  : []))
+              .join('\n');
           result.push({ role: 'tool', tool_call_id: ids.get(block.tool_use_id), content: text });
           content.push(...await receiptImages(block.content, images));
           break;

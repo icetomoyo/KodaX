@@ -514,7 +514,7 @@ async function guardMultimodalToolResult(
   if (guarded.content === text) return { ...guarded, content };
   let textEmitted = false;
   const replacement = content.flatMap((item): typeof content[number][] => {
-    if (item.type === 'image') return [item];
+    if (item.type === 'image' || item.type === 'video') return [item];
     if (textEmitted) return [];
     textEmitted = true;
     return [{ type: 'text', text: guarded.content }];

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { KodaXMessage, KodaXVideoBlock } from '../types.js';
+import type { KodaXMessage, KodaXToolResultVideoItem, KodaXVideoBlock } from '../types.js';
 import {
   createCustomProvider,
   getCustomModelCapabilities,
@@ -23,6 +23,7 @@ import {
   MISSING_VIDEO_PLACEHOLDER,
   OVERSIZED_VIDEO_PLACEHOLDER,
   UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER,
+  collectVideoBlocks,
   detectVideoMediaType,
   estimateVideoTokens,
   prepareVideoBlock,
@@ -959,5 +960,415 @@ describe('FEATURE_338 MV02: multi-protocol native video (Anthropic-compat, Googl
 
     // Canonical history is never mutated during cross-model downgrade
     expect(history).toEqual(snapshot);
+  });
+});
+
+describe('FEATURE_338 MV03: tool-result video hoisting across all protocols', () => {
+  it('collects and caches both top-level KodaXVideoBlock and tool_result KodaXToolResultVideoItem', async () => {
+    const dir = await makeTempDir('kodax-mv03-collect-');
+    const mp4A = path.join(dir, 'a.mp4');
+    const mp4B = path.join(dir, 'b.mp4');
+    await writeFile(mp4A, makeIsoBmff('isom', ['mp41']));
+    await writeFile(mp4B, makeIsoBmff('isom', ['mp41']));
+
+    const topBlock: KodaXVideoBlock = { type: 'video', path: mp4A, mediaType: 'video/mp4' };
+    const toolItem: KodaXToolResultVideoItem = { type: 'video', path: mp4B, mediaType: 'video/mp4' };
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: 'check' }, topBlock] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'c1', name: 'read', input: { path: mp4B } }] },
+      {
+        role: 'user',
+        content: [{
+          type: 'tool_result',
+          tool_use_id: 'c1',
+          content: [{ type: 'text', text: 'Video read successfully: b.mp4 (28 B)' }, toolItem],
+        }],
+      },
+    ];
+
+    expect(collectVideoBlocks(messages)).toEqual([topBlock, toolItem]);
+
+    await withPreparedVideoHistory(async () => {
+      const first = await prepareVideoBlock(toolItem);
+      expect('data' in first).toBe(true);
+      await rm(mp4B, { force: true });
+      const second = await prepareVideoBlock(toolItem);
+      expect(second).toEqual(first);
+    });
+  });
+
+  it('hoists tool_result videos in OpenAI-compat into trailing user message and degrades unsupported/failed cleanly', async () => {
+    vi.stubEnv('LOCAL_VIDEO_KEY', 'offline');
+    const dir = await makeTempDir('kodax-mv03-openai-');
+    const mp4Path = path.join(dir, 'demo.mp4');
+    const mp4Bytes = makeIsoBmff('isom', ['mp41']);
+    await writeFile(mp4Path, mp4Bytes);
+
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({
+        choices: [{ message: { role: 'assistant', content: 'analyzed' }, finish_reason: 'stop' }],
+      });
+    }));
+
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: 'Inspect demo.mp4' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'call_v1', name: 'read', input: { path: mp4Path } }] },
+      {
+        role: 'user',
+        content: [{
+          type: 'tool_result',
+          tool_use_id: 'call_v1',
+          content: [
+            { type: 'text', text: 'Video read successfully: demo.mp4 (28 B)' },
+            { type: 'video', path: mp4Path, mediaType: 'video/mp4' },
+          ],
+        }],
+      },
+    ];
+
+    const videoProvider = createCustomProvider({
+      name: 'mv03-openai-video',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'LOCAL_VIDEO_KEY',
+      model: 'Qwen/Qwen4-35B-A3B',
+      videoInput: true,
+    });
+    await videoProvider.complete(messages, [], 'sys', false);
+
+    const wireMessages = bodies[0]!.messages as Array<{ role: string; content: unknown; tool_call_id?: string }>;
+    const toolMsg = wireMessages.find((m) => m.role === 'tool' && m.tool_call_id === 'call_v1');
+    expect(typeof toolMsg?.content).toBe('string');
+    expect(toolMsg?.content).toContain('Video read successfully: demo.mp4');
+    expect(toolMsg?.content).toContain('[Videos from this tool result follow in a user message.]');
+    expect(String(toolMsg?.content)).not.toContain('video_url');
+
+    const toolIdx = wireMessages.indexOf(toolMsg!);
+    const hoistedUser = wireMessages[toolIdx + 1];
+    expect(hoistedUser).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Videos from tool result call_v1:' },
+        { type: 'video_url', video_url: { url: `data:video/mp4;base64,${mp4Bytes.toString('base64')}` } },
+      ],
+    });
+
+    // Non-video OpenAI-compat model emits placeholder inside tool message and does NOT hoist user message
+    const textOnlyProvider = createCustomProvider({
+      name: 'mv03-openai-text',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'LOCAL_VIDEO_KEY',
+      model: 'text-only',
+      videoInput: false,
+    });
+    await textOnlyProvider.complete(messages, [], 'sys', false);
+    const textOnlyWire = bodies[1]!.messages as Array<{ role: string; content: unknown; tool_call_id?: string }>;
+    const textOnlyTool = textOnlyWire.find((m) => m.role === 'tool' && m.tool_call_id === 'call_v1');
+    expect(String(textOnlyTool?.content)).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+    expect(JSON.stringify(textOnlyWire)).not.toContain('video_url');
+    expect(textOnlyWire.indexOf(textOnlyTool!)).toBe(textOnlyWire.length - 1);
+
+    // Oversized video emits placeholder inside tool message and does NOT hoist user message
+    const tinyCapProvider = createCustomProvider({
+      name: 'mv03-openai-tiny',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'LOCAL_VIDEO_KEY',
+      model: 'Qwen/Qwen4-35B-A3B',
+      videoInput: true,
+      maxVideoBytes: 8,
+    });
+    await tinyCapProvider.complete(messages, [], 'sys', false);
+    const tinyWire = bodies[2]!.messages as Array<{ role: string; content: unknown; tool_call_id?: string }>;
+    const tinyTool = tinyWire.find((m) => m.role === 'tool' && m.tool_call_id === 'call_v1');
+    expect(String(tinyTool?.content)).toContain(OVERSIZED_VIDEO_PLACEHOLDER(mp4Bytes.length, 8, mp4Path));
+    expect(JSON.stringify(tinyWire)).not.toContain('video_url');
+    expect(tinyWire.indexOf(tinyTool!)).toBe(tinyWire.length - 1);
+  });
+
+  it('hoists tool_result videos in Anthropic-compat into same user message after all tool_result blocks, keeping cache_control off video and official anthropic fail-closed', async () => {
+    vi.stubEnv('KIMI_API_KEY', 'offline');
+    vi.stubEnv('ANTHROPIC_API_KEY', 'offline');
+    const dir = await makeTempDir('kodax-mv03-anthropic-');
+    const mp4Path = path.join(dir, 'demo.mp4');
+    const mp4Bytes = makeIsoBmff('isom', ['mp41']);
+    await writeFile(mp4Path, mp4Bytes);
+
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({ content: [{ type: 'text', text: 'analyzed' }], stop_reason: 'end_turn' });
+    }));
+
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: 'Read demo.mp4 and note.txt' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'tu_v1', name: 'read', input: { path: mp4Path } },
+          { type: 'tool_use', id: 'tu_t2', name: 'read', input: { path: 'note.txt' } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu_v1',
+            content: [
+              { type: 'text', text: 'Video read successfully: demo.mp4 (28 B)' },
+              { type: 'video', path: mp4Path, mediaType: 'video/mp4' },
+            ],
+          },
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu_t2',
+            content: 'hello note',
+          },
+        ],
+      },
+    ];
+
+    // Verified built-in Anthropic-compat video route (kimi-code/k3)
+    await getProvider('kimi-code').complete(messages, [], 'sys', false, { modelOverride: 'k3' });
+    const kimiWire = bodies[0]!.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    // Strict alternation preserved: user -> assistant -> user (3 messages total)
+    expect(kimiWire.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    const resultTurn = kimiWire[2]!.content;
+    // All tool_result blocks come FIRST, hoisted video block follows in section 2b of the SAME user message
+    expect(resultTurn.map((b) => b.type)).toEqual(['tool_result', 'tool_result', 'video']);
+    const firstResult = resultTurn[0] as { type: string; tool_use_id: string; content: Array<Record<string, unknown>> };
+    expect(firstResult.tool_use_id).toBe('tu_v1');
+    expect(firstResult.content.some((c) => c.type === 'video')).toBe(false);
+    expect(firstResult.content.map((c) => c.text).join('\n')).toContain('Video read successfully: demo.mp4');
+    // Hoisted video block matches Anthropic-compat base64 wire format and has no cache_control
+    const hoistedVideo = resultTurn[2]!;
+    expect(hoistedVideo).toEqual({
+      type: 'video',
+      source: {
+        type: 'base64',
+        media_type: 'video/mp4',
+        data: mp4Bytes.toString('base64'),
+      },
+    });
+    expect(hoistedVideo.cache_control).toBeUndefined();
+    // cache_control lands on the last non-video block (the second tool_result)
+    expect(resultTurn[1]!.cache_control).toEqual({ type: 'ephemeral' });
+
+    // Official anthropic stays fail-closed (text placeholder inside tool_result, NO hoisted video block)
+    await getProvider('anthropic').complete(messages, [], 'sys', false);
+    const claudeWire = bodies[1]!.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    const claudeResultTurn = claudeWire[2]!.content;
+    expect(claudeResultTurn.map((b) => b.type)).toEqual(['tool_result', 'tool_result']);
+    expect(JSON.stringify(claudeResultTurn[0])).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+    expect(JSON.stringify(claudeWire)).not.toContain('"type":"video"');
+  });
+
+  it('hoists tool_result videos in Google Native as sibling inlineData parts in the same user turn', async () => {
+    const dir = await makeTempDir('kodax-mv03-google-');
+    const mp4Path = path.join(dir, 'demo.mp4');
+    const mp4Bytes = makeIsoBmff('isom', ['mp41']);
+    await writeFile(mp4Path, mp4Bytes);
+
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: 'Inspect demo.mp4' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'g1', name: 'read', input: { path: mp4Path } }] },
+      {
+        role: 'user',
+        content: [{
+          type: 'tool_result',
+          tool_use_id: 'g1',
+          content: [
+            { type: 'text', text: 'Video read successfully: demo.mp4 (28 B)' },
+            { type: 'video', path: mp4Path, mediaType: 'video/mp4' },
+          ],
+        }],
+      },
+    ];
+    const source = { provider: 'gemini', api: 'google-generate-content' as const, model: 'gemini-2.5-pro' };
+
+    const enabled = await projectGoogleMessages(messages, source, true, true);
+    expect(enabled.map((t) => t.role)).toEqual(['user', 'model', 'user']);
+    expect(enabled[2]!.parts).toEqual([
+      { functionResponse: { name: 'read', response: { output: 'Video read successfully: demo.mp4 (28 B)' } } },
+      { inlineData: { mimeType: 'video/mp4', data: mp4Bytes.toString('base64') } },
+    ]);
+
+    const disabled = await projectGoogleMessages(messages, source, true, false);
+    expect(disabled[2]!.parts).toEqual([
+      {
+        functionResponse: {
+          name: 'read',
+          response: { output: `Video read successfully: demo.mp4 (28 B)\n${UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER}` },
+        },
+      },
+    ]);
+  });
+
+  it('hoists tool_result videos in Bedrock Converse after all toolResult blocks on the same user message', async () => {
+    const dir = await makeTempDir('kodax-mv03-bedrock-');
+    const mp4Path = path.join(dir, 'demo.mp4');
+    const aviPath = path.join(dir, 'clip.avi');
+    const mp4Bytes = makeIsoBmff('isom', ['mp41']);
+    await writeFile(mp4Path, mp4Bytes);
+    await writeFile(aviPath, makeAvi());
+
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: 'Inspect demo.mp4 and note.txt' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'b1', name: 'read', input: { path: mp4Path } },
+          { type: 'tool_use', id: 'b2', name: 'read', input: { path: 'note.txt' } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'b1',
+            content: [
+              { type: 'text', text: 'Video read successfully: demo.mp4 (28 B)' },
+              { type: 'video', path: mp4Path, mediaType: 'video/mp4' },
+            ],
+          },
+          { type: 'tool_result', tool_use_id: 'b2', content: 'note text' },
+        ],
+      },
+    ];
+    const source = { provider: 'bedrock', api: 'bedrock-converse' as const, model: 'amazon.nova-pro-v1:0' };
+
+    const enabled = await projectBedrockMessages(messages, source, false, true, true);
+    expect(enabled.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    const userContent = enabled[2]!.content!;
+    expect(userContent).toHaveLength(3);
+    expect('toolResult' in userContent[0]!).toBe(true);
+    expect('toolResult' in userContent[1]!).toBe(true);
+    // toolResult.content NEVER contains nested video block
+    expect(JSON.stringify(userContent[0])).not.toContain('"video"');
+    expect(userContent[2]).toEqual({
+      video: { format: 'mp4', source: { bytes: mp4Bytes } },
+    });
+
+    // Unsupported Bedrock video format (AVI) degrades to text inside toolResult without hoisting
+    const aviMessages: KodaXMessage[] = [
+      { role: 'user', content: 'Inspect clip.avi' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'b3', name: 'read', input: { path: aviPath } }] },
+      {
+        role: 'user',
+        content: [{
+          type: 'tool_result',
+          tool_use_id: 'b3',
+          content: [
+            { type: 'text', text: 'Video read successfully: clip.avi (24 B)' },
+            { type: 'video', path: aviPath, mediaType: 'video/x-msvideo' },
+          ],
+        }],
+      },
+    ];
+    const aviProjected = await projectBedrockMessages(aviMessages, source, false, true, true);
+    expect(aviProjected[2]!.content).toHaveLength(1);
+    const aviToolResult = (aviProjected[2]!.content![0] as { toolResult?: { content?: Array<{ text?: string }> } }).toolResult;
+    expect(aviToolResult?.content?.map((c) => c.text).join('\n')).toContain('Bedrock Converse does not support "video/x-msvideo"');
+    expect(JSON.stringify(aviProjected)).not.toContain('"video":');
+  });
+
+  it('drops hoisted tool_result videos when the owning tool_result is orphaned in OpenAI-compat and Anthropic-compat', async () => {
+    vi.stubEnv('LOCAL_VIDEO_KEY', 'offline');
+    vi.stubEnv('KIMI_API_KEY', 'offline');
+    const dir = await makeTempDir('kodax-mv03-orphan-');
+    const mp4Path = path.join(dir, 'orphan.mp4');
+    await writeFile(mp4Path, makeIsoBmff('isom', ['mp41']));
+
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      if (String(url).includes('kimi')) {
+        return Response.json({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' });
+      }
+      return Response.json({
+        choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      });
+    }));
+
+    const orphanMessages: KodaXMessage[] = [
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: [{ type: 'text', text: 'no tool calls here' }] },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'ghost_call',
+            content: [
+              { type: 'text', text: 'Video read successfully: orphan.mp4 (28 B)' },
+              { type: 'video', path: mp4Path, mediaType: 'video/mp4' },
+            ],
+          },
+          { type: 'text', text: 'continue' },
+        ],
+      },
+    ];
+
+    const openaiVideo = createCustomProvider({
+      name: 'mv03-orphan-openai',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'LOCAL_VIDEO_KEY',
+      model: 'Qwen/Qwen4-35B-A3B',
+      videoInput: true,
+    });
+    await openaiVideo.complete(orphanMessages, [], 'sys', false);
+    expect(JSON.stringify(bodies[0])).not.toContain('video_url');
+
+    await getProvider('kimi-code').complete(orphanMessages, [], 'sys', false, { modelOverride: 'k3' });
+    expect(JSON.stringify(bodies[1])).not.toContain('"type":"video"');
+  });
+
+  it('degrades tool_result video items cleanly on Responses, Mistral, and Pi Messages', async () => {
+    const dir = await makeTempDir('kodax-mv03-degrade-');
+    const mp4Path = path.join(dir, 'demo.mp4');
+    await writeFile(mp4Path, makeIsoBmff('isom', ['mp41']));
+
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: 'Inspect demo.mp4' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'call12345', name: 'read', input: { path: mp4Path } }] },
+      {
+        role: 'user',
+        content: [{
+          type: 'tool_result',
+          tool_use_id: 'call12345',
+          content: [
+            { type: 'text', text: 'Video read successfully: demo.mp4 (28 B)' },
+            { type: 'video', path: mp4Path, mediaType: 'video/mp4' },
+          ],
+        }],
+      },
+    ];
+
+    const responsesWire = projectResponsesMessages(
+      messages,
+      { provider: 'openai', api: 'openai-responses', model: 'gpt-5' },
+      () => [],
+    );
+    expect(JSON.stringify(responsesWire)).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+
+    const mistralWire = await projectMistralMessages(
+      messages,
+      { provider: 'mistral', api: 'mistral-chat', model: 'mistral-large' },
+      true,
+    );
+    expect(JSON.stringify(mistralWire)).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+
+    const piWire = await projectPiMessages(
+      messages,
+      { provider: 'pi', api: 'pi-messages', model: 'pi-1' },
+      true,
+    );
+    expect(JSON.stringify(piWire)).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
   });
 });

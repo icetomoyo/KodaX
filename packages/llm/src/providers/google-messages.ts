@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { KodaXAssistantBlock, KodaXGenerationSource, KodaXMessage, KodaXToolUseBlock, KodaXImageBlock, KodaXToolResultImageItem, KodaXVideoBlock } from '../types.js';
+import type { KodaXAssistantBlock, KodaXGenerationSource, KodaXMessage, KodaXToolUseBlock, KodaXImageBlock, KodaXToolResultImageItem, KodaXToolResultVideoItem, KodaXVideoBlock } from '../types.js';
 import { prepareImageBlock, UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER } from './image-serialization.js';
 import { DEFAULT_MAX_VIDEO_BYTES, prepareVideoBlock, UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
 import { repairCloudToolHistory, sameCloudSource } from './cloud-history.js';
@@ -21,7 +21,7 @@ async function imageParts(block: KodaXImageBlock | KodaXToolResultImageItem, ena
   return 'placeholder' in prepared ? [{ text: prepared.placeholder }]
     : [...(prepared.notice ? [{ text: prepared.notice }] : []), { inlineData: { mimeType: prepared.mediaType, data: prepared.data } }];
 }
-async function videoParts(block: KodaXVideoBlock, enabled: boolean, maxVideoBytes: number): Promise<GooglePart[]> {
+async function videoParts(block: KodaXVideoBlock | KodaXToolResultVideoItem, enabled: boolean, maxVideoBytes: number): Promise<GooglePart[]> {
   if (!enabled) return [{ text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }];
   const prepared = await prepareVideoBlock(block, maxVideoBytes);
   return 'placeholder' in prepared ? [{ text: prepared.placeholder }]
@@ -70,13 +70,32 @@ export async function projectGoogleMessages(
         case 'tool_result': {
           const call = calls.get(block.tool_use_id);
           if (!call) break;
-          const text = typeof block.content === 'string' ? block.content : block.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+          const textParts = typeof block.content === 'string'
+            ? [block.content]
+            : block.content.filter(item => item.type === 'text').map(item => item.text);
+          const mediaParts: GooglePart[] = [];
+          if (typeof block.content !== 'string') {
+            for (const item of block.content) {
+              if (item.type === 'image') {
+                mediaParts.push(...await imageParts(item, images));
+              } else if (item.type === 'video') {
+                if (!videos) {
+                  textParts.push(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+                } else {
+                  const prepared = await prepareVideoBlock(item, maxVideoBytes);
+                  if ('placeholder' in prepared) {
+                    textParts.push(prepared.placeholder);
+                  } else {
+                    mediaParts.push({ inlineData: { mimeType: prepared.mediaType, data: prepared.data } });
+                  }
+                }
+              }
+            }
+          }
+          const text = textParts.join('\n');
           parts.push({ functionResponse: { ...(call.callId ? { id: call.callId } : {}),
             name: call.block.name, response: block.is_error ? { error: text } : { output: text } } });
-          const imagesInResult = typeof block.content === 'string' ? [] : block.content.filter(item => item.type === 'image');
-          for (const item of imagesInResult) {
-            parts.push(...await imageParts(item, images));
-          }
+          parts.push(...mediaParts);
           calls.delete(block.tool_use_id); break;
         }
         case 'image': {

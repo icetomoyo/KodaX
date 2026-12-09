@@ -1,7 +1,12 @@
 import fs from 'fs/promises';
 import path from 'node:path';
 import type { KodaXToolResultContentItem } from '@kodax-ai/llm';
-import { prepareValidatedImageBlock, validateImageBytesInRun } from '@kodax-ai/llm';
+import {
+  DEFAULT_MAX_VIDEO_BYTES,
+  detectVideoMediaType,
+  prepareValidatedImageBlock,
+  validateImageBytesInRun,
+} from '@kodax-ai/llm';
 import type { KodaXToolExecutionContext } from '../types.js';
 import { resolveExecutionCwd, resolveExecutionPath } from '../runtime-paths.js';
 import { checkReadablePathEntry } from './readable-path-guard.js';
@@ -9,7 +14,7 @@ import { buildReadFileUnchangedStub } from '../multi-instance/read-file-state-ca
 import { readTransientTextArtifact, recordTransientPageRead, transientPageTokenBudget } from '../transient-text-artifacts.js';
 import { countTokens } from '../tokenizer.js';
 import { readTextFilePage, type ReadLineContinuation as LineContinuation } from './read-text-page.js';
-import { isVisualImageRouteAvailable } from './visual.js';
+import { getVideoInputRoute, isVisualImageRouteAvailable } from './visual.js';
 import {
   DEFAULT_TOOL_OUTPUT_MAX_BYTES,
   formatSize,
@@ -33,6 +38,36 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
   '.gif': 'image/gif',
   '.webp': 'image/webp',
 };
+
+// Strictly allowlisted video extensions (8 supported MIME families).
+// NEVER include .ts / .mts / .cts so TypeScript source files are never misclassified.
+const VIDEO_MIME_TYPES: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.mpeg': 'video/mpeg',
+  '.mpg': 'video/mpeg',
+  '.mov': 'video/quicktime',
+  '.avi': 'video/x-msvideo',
+  '.flv': 'video/x-flv',
+  '.webm': 'video/webm',
+  '.wmv': 'video/x-ms-wmv',
+  '.3gp': 'video/3gpp',
+  '.3gpp': 'video/3gpp',
+};
+
+const ALLOWED_VIDEO_MEDIA_TYPES = new Set(Object.values(VIDEO_MIME_TYPES));
+
+async function sniffVideoHeaderMediaType(filePath: string, fileSize: number): Promise<string | undefined> {
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const sampleSize = Math.min(BINARY_SAMPLE_BYTES, fileSize);
+    const sample = Buffer.alloc(sampleSize);
+    const { bytesRead } = await handle.read(sample, 0, sampleSize, 0);
+    if (bytesRead <= 0) return undefined;
+    return detectVideoMediaType(sample.subarray(0, bytesRead));
+  } finally {
+    await handle.close();
+  }
+}
 
 // Cap on inline image size. 10 MB is generous for screenshots / diagrams
 // and well below most providers' single-request token limits (Anthropic
@@ -390,6 +425,39 @@ export async function toolRead(
         text: `[Read image: ${filePath} (${formatSize(stat.size)}, ${mediaType})] — image content delivered as inline vision below; describe what you see in your next response.${notice}`,
       },
       ...accepted ?? [image],
+    ];
+  }
+
+  const videoMimeType = VIDEO_MIME_TYPES[ext];
+  if (videoMimeType) {
+    const model = ctx.visualModelSelection?.() ?? ctx.parentAgentConfig;
+    const videoRoute = model
+      ? getVideoInputRoute(model)
+      : { available: true, maxBytes: DEFAULT_MAX_VIDEO_BYTES };
+    if (!videoRoute.available) {
+      return `[Tool Error] Current provider/model does not support native video input; cannot inspect video: ${filePath}. Use artifact_open and artifact_capture to sample frames (when ffmpeg is available) or switch to a video-capable model.`;
+    }
+    if (stat.size === 0) {
+      return `[Tool Error] Video file is empty (0 B): ${filePath}.`;
+    }
+    if (stat.size > videoRoute.maxBytes) {
+      return `[Tool Error] Video too large to inline (${formatSize(stat.size)} > ${formatSize(videoRoute.maxBytes)}): ${filePath}. Use artifact_open and artifact_capture to sample frames instead.`;
+    }
+    const detectedMediaType = await sniffVideoHeaderMediaType(filePath, stat.size);
+    ctx.abortSignal?.throwIfAborted();
+    if (!detectedMediaType || !ALLOWED_VIDEO_MEDIA_TYPES.has(detectedMediaType)) {
+      return `[Tool Error] File is not a valid supported video container: ${filePath}. Verify the file format or use artifact_open and artifact_capture to inspect frames.`;
+    }
+    return [
+      {
+        type: 'text',
+        text: `Video read successfully: ${path.basename(filePath)} (${formatSize(stat.size)})`,
+      },
+      {
+        type: 'video',
+        path: filePath,
+        mediaType: detectedMediaType,
+      },
     ];
   }
 

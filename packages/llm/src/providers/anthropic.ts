@@ -1857,6 +1857,11 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
     const supportsVideos = this.supportsVideoInput(model);
     const maxVideoBytes = this.getMaxVideoBytes(model);
     const native = this.isNativeHistoryModel(model);
+    const willRepair = repair || (native && Boolean(previous));
+    const toolResultVideos = new WeakMap<
+      Anthropic.Messages.ToolResultBlockParam,
+      Anthropic.Messages.ContentBlockParam[]
+    >();
     const pendingSystems: Anthropic.Messages.MessageParam[] = [];
 
     for (const m of withoutReplayArtifacts(messages)) {
@@ -1930,14 +1935,18 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
         // user turns.
 
         // 2a. tool_result blocks first
+        const hoistedToolVideos: Anthropic.Messages.ContentBlockParam[] = [];
         for (const b of m.content) {
           if (b.type === 'tool_result' && m.role === 'user') {
             // Tool_result content can be (a) a plain string — passed through
             // as-is (Anthropic accepts string), or (b) an array of typed
             // content items — each item lowered to Anthropic's wire shape.
             // Image items are read from disk and base64-encoded just like
-            // top-level image blocks above.
+            // top-level image blocks above. Video items are NEVER nested
+            // inside tool_result.content; they are hoisted into section 2b
+            // of the same user message right after all tool_result blocks.
             let serializedContent: Anthropic.Messages.ToolResultBlockParam['content'];
+            const blockHoistedVideos: Anthropic.Messages.ContentBlockParam[] = [];
             if (typeof b.content === 'string') {
               serializedContent = b.content;
             } else {
@@ -1964,20 +1973,54 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
                       },
                     } as Anthropic.Messages.ImageBlockParam);
                   }
+                } else if (item.type === 'video') {
+                  if (!supportsVideos) {
+                    items.push({ type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER });
+                    continue;
+                  }
+                  const video = await prepareVideoBlock(item, maxVideoBytes);
+                  if ('placeholder' in video) {
+                    items.push({ type: 'text', text: video.placeholder });
+                  } else {
+                    items.push({
+                      type: 'text',
+                      text: '[Video from this tool result follows below in this user message.]',
+                    });
+                    const videoBlock: AnthropicVideoBlockParam = {
+                      type: 'video',
+                      source: {
+                        type: 'base64',
+                        media_type: video.mediaType,
+                        data: video.data,
+                      },
+                    };
+                    blockHoistedVideos.push(videoBlock as unknown as Anthropic.Messages.ContentBlockParam);
+                  }
                 }
               }
               serializedContent = items;
             }
-            content.push({
+            const toolResultBlock = {
               type: 'tool_result',
               tool_use_id: b.tool_use_id,
               content: serializedContent,
               ...(b.is_error === true ? { is_error: true } : {}),
-            } as Anthropic.Messages.ToolResultBlockParam);
+            } as Anthropic.Messages.ToolResultBlockParam;
+            content.push(toolResultBlock);
+            if (blockHoistedVideos.length > 0) {
+              if (willRepair) {
+                toolResultVideos.set(toolResultBlock, blockHoistedVideos);
+              } else {
+                hoistedToolVideos.push(...blockHoistedVideos);
+              }
+            }
           }
         }
 
-        // 2b. text/image blocks (after tool_result in user messages)
+        // 2b. hoisted tool_result videos + text/image/video blocks (after tool_result in user messages)
+        if (hoistedToolVideos.length > 0) {
+          content.push(...hoistedToolVideos);
+        }
         for (const b of m.content) {
           if (b.type === 'text') {
             content.push({ type: 'text', text: b.text });
@@ -2052,8 +2095,8 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
     }
 
     if (pendingSystems.length) throw new KodaXProviderError('Native system changes require the next user turn and complete tool results.', this.name, { retryable: false });
-    if (native && previous) return this.repairToolCallHistory([previous, ...converted], true).slice(1);
-    return repair ? this.repairToolCallHistory(converted, native) : converted;
+    if (native && previous) return this.repairToolCallHistory([previous, ...converted], true, toolResultVideos).slice(1);
+    return repair ? this.repairToolCallHistory(converted, native, toolResultVideos) : converted;
   }
 
   /**
@@ -2080,6 +2123,10 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
   private repairToolCallHistory(
     messages: Anthropic.Messages.MessageParam[],
     native = false,
+    toolResultVideos?: WeakMap<
+      Anthropic.Messages.ToolResultBlockParam,
+      Anthropic.Messages.ContentBlockParam[]
+    >,
   ): Anthropic.Messages.MessageParam[] {
     const repaired: Anthropic.Messages.MessageParam[] = [];
     let openCallIds = new Set<string>();
@@ -2131,6 +2178,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
         // (text, images) carry over after the answers so chronology and
         // user/assistant alternation survive.
         const answerById = new Map<string, Anthropic.Messages.ToolResultBlockParam>();
+        const hoistedVideos: Anthropic.Messages.ContentBlockParam[] = [];
         const carried: Anthropic.Messages.ContentBlockParam[] = [];
         const deferredSystems: Anthropic.Messages.MessageParam[] = [];
         let cursor = index + 1;
@@ -2146,7 +2194,10 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
                 if (typeof b.tool_use_id === 'string'
                   && openCallIds.has(b.tool_use_id)
                   && !answerById.has(b.tool_use_id)) {
-                  answerById.set(b.tool_use_id, block as Anthropic.Messages.ToolResultBlockParam);
+                  const toolResultBlock = block as Anthropic.Messages.ToolResultBlockParam;
+                  answerById.set(b.tool_use_id, toolResultBlock);
+                  const videos = toolResultVideos?.get(toolResultBlock);
+                  if (videos) hoistedVideos.push(...videos);
                 }
                 // Foreign and duplicate results cannot be carried as user content.
                 continue;
@@ -2176,7 +2227,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
           content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
           is_error: true,
         } as Anthropic.Messages.ToolResultBlockParam);
-        repaired.push({ role: 'user', content: [...answers, ...carried] });
+        repaired.push({ role: 'user', content: [...answers, ...hoistedVideos, ...carried] });
         repaired.push(...deferredSystems);
         index = cursor;
         continue;

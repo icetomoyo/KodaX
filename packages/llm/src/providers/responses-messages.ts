@@ -67,7 +67,11 @@ export function projectResponsesMessages(
           if (!pending.delete(block.tool_use_id)) break;
           input.push({ type: kind === 'custom' ? 'custom_tool_call_output' : 'function_call_output', call_id: block.tool_use_id,
             output: typeof block.content === 'string' ? block.content : block.content.flatMap(item =>
-              item.type === 'text' ? [{ type: 'input_text' as const, text: item.text }] : image(item)) });
+              item.type === 'text'
+                ? [{ type: 'input_text' as const, text: item.text }]
+                : item.type === 'video'
+                  ? [{ type: 'input_text' as const, text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }]
+                  : image(item)) });
           break;
         }
         case 'thinking': {

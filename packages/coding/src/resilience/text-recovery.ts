@@ -69,7 +69,11 @@ async function diagnosticContext(messages: KodaXMessage[], signal: AbortSignal, 
     if (block.type === 'tool_use') return safeText(JSON.stringify({ toolCall: block.id, name: block.name, input: block.input }));
     if (block.type !== 'tool_result') return '[Opaque reasoning omitted]';
     const content = typeof block.content === 'string' ? safeText(block.content) : (await Promise.all(block.content.map(
-      (item, i) => item.type === 'image' ? image(item, `${id}/i${i}`) : safeText(item.text)))).join('\n');
+      (item, i) => item.type === 'image'
+        ? image(item, `${id}/i${i}`)
+        : item.type === 'text'
+          ? safeText(item.text)
+          : safeText(JSON.stringify({ video: item.path, mediaType: item.mediaType }))))).join('\n');
     return JSON.stringify({ completedToolResult: block.tool_use_id, isError: block.is_error ?? false, content });
   };
   const records: string[] = [];

@@ -1,5 +1,5 @@
 import type { ContentBlock, Message, ConverseCommandInput, ToolResultContentBlock, VideoFormat } from '@aws-sdk/client-bedrock-runtime';
-import type { KodaXGenerationSource, KodaXMessage, KodaXImageBlock, KodaXToolResultImageItem, KodaXVideoBlock } from '../types.js';
+import type { KodaXGenerationSource, KodaXMessage, KodaXImageBlock, KodaXToolResultImageItem, KodaXToolResultVideoItem, KodaXVideoBlock } from '../types.js';
 import { prepareImageBlock, UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER } from './image-serialization.js';
 import { DEFAULT_MAX_VIDEO_BYTES, prepareVideoBlock, UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
 import { repairCloudToolHistory, sameCloudSource } from './cloud-history.js';
@@ -37,7 +37,7 @@ function unsupportedBedrockVideoFormatPlaceholder(mediaType: string): string {
   return `[Video content omitted: Bedrock Converse does not support "${mediaType}" format. Use artifact_open and artifact_capture to inspect frames instead.]`;
 }
 
-async function video(block: KodaXVideoBlock, enabled: boolean, maxVideoBytes: number): Promise<ContentBlock[]> {
+async function video(block: KodaXVideoBlock | KodaXToolResultVideoItem, enabled: boolean, maxVideoBytes: number): Promise<ContentBlock[]> {
   if (!enabled) return [{ text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }];
   const prepared = await prepareVideoBlock(block, maxVideoBytes);
   if ('placeholder' in prepared) return [{ text: prepared.placeholder }];
@@ -57,8 +57,13 @@ export async function projectBedrockMessages(
   const result: Message[] = [];
   for (const message of repairCloudToolHistory(withoutReplayArtifacts(messages))) {
     const content: ContentBlock[] = [];
+    const hoistedVideos: ContentBlock[] = [];
+    const flushHoistedVideos = (): void => {
+      if (hoistedVideos.length > 0) content.push(...hoistedVideos.splice(0));
+    };
     if (typeof message.content === 'string') { if (message.content) content.push({ text: message.content }); }
     else for (const block of message.content) {
+      if (block.type !== 'tool_result') flushHoistedVideos();
       switch (block.type) {
         case 'text': if (block.text) content.push({ text: block.text }); break;
         case 'thinking':
@@ -70,7 +75,22 @@ export async function projectBedrockMessages(
         case 'tool_result': {
           const output: ToolResultContentBlock[] = [];
           if (typeof block.content === 'string') output.push({ text: block.content || '(empty tool result)' });
-          else for (const item of block.content) output.push(...(item.type === 'text' ? [{ text: item.text || '(empty tool result)' }] : await image(item, images)));
+          else for (const item of block.content) {
+            if (item.type === 'text') {
+              output.push({ text: item.text || '(empty tool result)' });
+            } else if (item.type === 'image') {
+              output.push(...await image(item, images));
+            } else if (item.type === 'video') {
+              for (const part of await video(item, videos, maxVideoBytes)) {
+                if ('video' in part) {
+                  output.push({ text: '[Video from this tool result follows below in this user message.]' });
+                  hoistedVideos.push(part);
+                } else if ('text' in part && part.text) {
+                  output.push({ text: part.text });
+                }
+              }
+            }
+          }
           content.push({ toolResult: { toolUseId: block.tool_use_id, content: output.length ? output : [{ text: '(empty tool result)' }], status: block.is_error ? 'error' : 'success' } }); break;
         }
         case 'image': content.push(...await image(block, images)); break;
@@ -78,6 +98,7 @@ export async function projectBedrockMessages(
         case 'cache-boundary': if (cache && !resolvePromptCacheDisabled() && content.length) content.push({ cachePoint: { type: 'default' } }); break;
       }
     }
+    flushHoistedVideos();
     if (!content.length) continue;
     const role = message.role === 'assistant' ? 'assistant' : 'user';
     const previous = result.at(-1);

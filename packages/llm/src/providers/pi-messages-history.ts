@@ -20,7 +20,9 @@ async function receiptParts(content: KodaXToolResultBlock['content'], images: bo
   if (typeof content === 'string') return [{ type: 'text', text: content }];
   const result: Record<string, unknown>[] = [];
   for (const item of content) {
-    if (item.type === 'text') result.push({ type: 'text', text: item.text }); else result.push(...await imagePart(item, images));
+    if (item.type === 'text') result.push({ type: 'text', text: item.text });
+    else if (item.type === 'video') result.push({ type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER });
+    else result.push(...await imagePart(item, images));
   }
   return result;
 }

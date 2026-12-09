@@ -155,7 +155,7 @@ function isKodaXContentBlock(value: unknown): value is KodaXContentBlock {
 function isKodaXToolResultContentItem(value: unknown): boolean {
   if (!isRecord(value)) return false;
   if (value.type === 'text') return typeof value.text === 'string';
-  return value.type === 'image'
+  return (value.type === 'image' || value.type === 'video')
     && typeof value.path === 'string'
     && (value.mediaType === undefined || typeof value.mediaType === 'string');
 }

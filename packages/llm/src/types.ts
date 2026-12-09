@@ -92,9 +92,17 @@ export interface KodaXToolResultImageItem {
   observationId?: string;
 }
 
+export interface KodaXToolResultVideoItem {
+  type: 'video';
+  /** Absolute path to the video file. Provider serializers read it at wire-send time. */
+  path: string;
+  mediaType?: string;
+}
+
 export type KodaXToolResultContentItem =
     | KodaXToolResultTextItem
-    | KodaXToolResultImageItem;
+    | KodaXToolResultImageItem
+    | KodaXToolResultVideoItem;
 
 export interface KodaXToolResultBlock {
   type: 'tool_result';
