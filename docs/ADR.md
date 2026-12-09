@@ -11261,3 +11261,40 @@ Constraints: preserve path-referenced session storage (never store Base64 video 
 - `.ts`, `.mts`, and `.cts` files are never recognized as video attachments or video `read` targets.
 - Official Anthropic Claude, OpenAI Responses, Mistral, Pi Messages, and undeclared custom routes never transmit native video wire blocks.
 - `HOST_PROTOCOL_REVISION` remains `7` with zero breaking schema changes.
+
+## ADR-109: Script Cell Guest-Only Deadline and Session-Scoped Foreground Bash Timeout Ceiling
+
+**Status**: Accepted (2026-12-09), `FEATURE_339` (`v0.8.0`, rides unreleased Host protocol v2 revision 7, `HOST_PROTOCOL_REVISION = 7`, zero breaking changes and zero new external dependencies).
+
+**Context**: Third-party Host v2 embedders (notably KBot) running default `toolMode: 'script'` (ADR-101) combined with `SessionPolicy.allowBackgroundShell: false` (which disables background/monitor shells and folds `bash` into `script_exec`) hit two timeout architecture conflicts and one latent QuickJS VM timer defect on long-running foreground commands (>60 s and >300 s):
+- **Cell deadline prematurely killed admitted long-running host tools**: `createCellDeadline` in `packages/coding/src/agent-runtime/script/cell.ts` paused only while waiting for a human permission decision (`awaitPerson`, Issue 472), not while an admitted host tool was executing. Any admitted tool taking longer than 60 s was aborted by the cell deadline — breaking folded `bash({ timeout: 180..300 })`, `mcp_call` (default 300 s with progress renewal), and ADR-107 per-tool `HostTool.timeoutMs` (up to 3,600 s, default `scriptCallable: true`), violating the ADR-072 / ADR-101 / Issue 472 invariant that call mode must not change tool semantics.
+- **QuickJS worker wall-clock interrupt bug**: `packages/coding/src/agent-runtime/script/worker.ts` set `setInterruptHandler(() => Date.now() >= deadline)` from worker startup wall-clock time. Even when the host paused its cell deadline (including for Issue 472 `awaitPerson` approvals), returning to QuickJS after >60 s wall-clock elapsed caused non-trivial JS post-processing loops to fail with `InternalError: interrupted`.
+- **Hardcoded 300 s foreground `bash` ceiling**: When `allowBackgroundShell: false` removes `run_in_background` and `monitor` escape hatches, legitimate indivisible foreground commands >5 minutes (full builds, large test suites, multi-repo sync scripts) had no governed foreground ceiling, tempting models to work around `allowBackgroundShell: false` with `Start-Process` / `nohup` + polling loops that break process-tree cleanup on cancellation. Conversely, latency-sensitive sessions could not tighten the per-command ceiling below 300 s (or below the 60 s default timeout).
+
+Constraints: zero coding-intelligence drift, zero Turn-1 prompt/schema inflation, zero observable runtime overhead, and full backward compatibility with Host protocol v2 revision 6/7.
+
+**Decision**:
+
+- **Guest-only cell deadline + QuickJS active-slice interrupt accounting (uniform across all admitted tools, no `bash` special-casing)**:
+  - Generalized `createCellDeadline` in `packages/coding/src/agent-runtime/script/cell.ts` to ref-counted `enterPause()` / `leavePause()` holds shared by `awaitPerson` and admitted host tool invocations. A leaf enters pause only after passing `admit()` (post-preparation, ordering, cancellation, and run-control checks) and symmetrically leaves pause in `invoke`'s `finally` block. Overlapping concurrent read-only calls stay paused until all settle; rejected/blocked calls never leak pause holds.
+  - Replaced wall-clock `deadline` in `packages/coding/src/agent-runtime/script/worker.ts` with accumulated active guest execution time (`guestElapsedMs` + `guestSliceStart` via `runGuest(fn)` wrapping top-level `evalCode`/`drain` and IPC resolution callbacks). Idle event-loop wait during host tool execution or human approvals does not advance guest time, while both pure guest infinite loops and concurrent "launch slow host tool then spin in `while (true) {}`" attacks still interrupt within `limits.timeoutMs` and abort in-flight host calls.
+  - External `AbortSignal` (`run.stop`, user cancel, `budget.maxDurationMs`) and `script_wait({ cancel: true })` always bypass deadline pauses, immediately abort in-flight host calls, and await drain cleanup.
+  - Aligned factual wording in `script_exec` (`60s guest deadline (admitted host calls run under their own timeout)`) and `script_wait` (`guest deadline`) without adding negative prohibitions or redundant `script_wait` guidance fields.
+- **Monotonic `SessionPolicy.maxBashTimeoutSeconds` (rides rev 7, omitted from `session.settings`)**:
+  - Added optional integer `maxBashTimeoutSeconds` (`1..3600` seconds, aligned with ADR-107 `HostTool.timeoutMs`'s 1-hour cap) to `ClientSessionPolicy`, Host protocol v2 Zod schema (`session.create`, `session.policy.get`, `session.policy.update`), `sessionPolicyLimits`, `runtime-generation-recovery`, `KodaXContextOptions` / `KodaXToolExecutionContext`, and all child-executor propagation paths.
+  - Omitted defaults to `undefined` → `KODAX_HARD_TIMEOUT` (`300` s), preserving 100% existing behavior.
+  - Enforces strict `Host ⊇ Session ⊇ Run / Child Actor` monotonic narrowing via `lower(policy.maxBashTimeoutSeconds, options.context?.maxBashTimeoutSeconds)` (and `narrowMaxBashTimeoutSeconds` in `child-executor.ts`); preserved across `session.fork` and generation recovery; invalid values (`<= 0`, `> 3600`, non-integers) are rejected with `invalid_params`.
+  - Foreground `bash` resolves `maxTimeout = ctx.maxBashTimeoutSeconds ?? KODAX_HARD_TIMEOUT` (clamped safely to `1..3600` at the SDK edge) and `timeout = Math.min(maxTimeout, validUserTimeout ?? KODAX_DEFAULT_TIMEOUT)` so `maxTimeout < 60` bounds omitted default timeouts too. Runtime output reflects `maxTimeout` accurately (`[Note] Timeout capped at <maxTimeout>s`, `(capped at <maxTimeout>s)`, and a factual retry hint up to `<maxTimeout>s` only when `timeout < maxTimeout`).
+
+**Rejected alternatives**:
+
+- **Special-casing `bash` inside `script_exec` (or globally bumping `SCRIPT_MODEL_LIMITS.timeoutMs` to 600 s+).**
+  Special-casing `bash` would still break `mcp_call` and ADR-107 `HostTool.timeoutMs` inside default `script` mode and leave the QuickJS worker wall-clock bug unresolved. Bumping the guest deadline to 600 s+ would weaken runaway guest infinite-loop protection tenfold. Separating guest execution time from admitted host tool time solves every tool uniformly while keeping guest loops bounded at 60 s.
+- **Placing `maxBashTimeoutSeconds` in `session.settings`.**
+  Foreground command ceiling is a host/session resource-governance boundary alongside `allowBackgroundShell`, `allowPrivateNetwork`, and `budget.maxDurationMs`; placing it in `session.settings` would allow mid-session widening outside `SessionPolicy` monotonicity.
+- **Changing `KODAX_DEFAULT_TIMEOUT` (60 s) or default `KODAX_HARD_TIMEOUT` (300 s).**
+  Raising defaults globally would make genuinely hung commands without an explicit `timeout` wait much longer for all users. Keeping 60 s default and 300 s omitted ceiling preserves fast failure by default while letting hosts opt into higher or lower ceilings per session.
+- **Injecting verbose guidance text into `script_wait` JSON responses or changing `bash` input schema.**
+  Adding prompt-like prose to `script_wait` violates ADR-033 and bloats tool results; keeping `tool.bash.input_schema` byte-identical preserves Turn-1 prompt-cache stability and zero intelligence drift.
+
+**Prompt-change discipline (ADR-033)**: `tool.bash.input_schema` is byte-identical, no new `script_wait` guidance fields were added, and the edits to `script_exec` / `script_wait` descriptions (`cell deadline` → `guest deadline (admitted host calls run under their own timeout)`) are minimal factual contract alignment with existing runtime behavior (~+4 tokens, zero behavioral rules or negative bans), so no paid LLM eval is required.

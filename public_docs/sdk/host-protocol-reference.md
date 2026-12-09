@@ -779,6 +779,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `policy.skillExecution` | object | no | Controls Skill dynamic execution (`!`cmd`` blocks and frontmatter command hooks). Setting either to `false` cannot be widened by a child Run. |
 | `policy.allowBackgroundShell` | boolean | no | When `false`, disables background/monitor shell execution, hides `background_shells`, and folds `bash` into `script_exec`. Cannot be widened by a child Run. |
 | `policy.allowPrivateNetwork` | boolean | no | When `false`, `web_fetch` refuses direct private/loopback targets from hop 0 (while keeping proxied public hostnames working). Defaults to `true`; `false` cannot be widened by a child Run or child Actor. |
+| `policy.maxBashTimeoutSeconds` | integer | no | Maximum foreground `bash` timeout in seconds (integer `1..3600`). Omitted defaults to `300`s (`KODAX_HARD_TIMEOUT`). Cannot be widened by a child Run or child Actor. |
 | `policy.budget` | object | no |  |
 | `policy.agentProfile` | object | no | Who the model is in this Session. |
 | `policy.prompt` | object | no | What every Run starts with. A Run adds its own entries after these. |
@@ -833,6 +834,7 @@ Kind: query · Who: owner, user, service
 | `policy.skillExecution` | object | no | Controls Skill dynamic execution (`!`cmd`` blocks and frontmatter command hooks). Setting either to `false` cannot be widened by a child Run. |
 | `policy.allowBackgroundShell` | boolean | no | When `false`, disables background/monitor shell execution, hides `background_shells`, and folds `bash` into `script_exec`. Cannot be widened by a child Run. |
 | `policy.allowPrivateNetwork` | boolean | no | When `false`, `web_fetch` refuses direct private/loopback targets from hop 0 (while keeping proxied public hostnames working). Defaults to `true`; `false` cannot be widened by a child Run or child Actor. |
+| `policy.maxBashTimeoutSeconds` | integer | no | Maximum foreground `bash` timeout in seconds (integer `1..3600`). Omitted defaults to `300`s (`KODAX_HARD_TIMEOUT`). Cannot be widened by a child Run or child Actor. |
 | `policy.budget` | object | no |  |
 | `policy.agentProfile` | object | no | Who the model is in this Session. |
 | `policy.prompt` | object | no | What every Run starts with. A Run adds its own entries after these. |
@@ -858,6 +860,7 @@ Kind: command · Resend: auto · Who: owner, service
 | `policy.skillExecution` | object | no | Controls Skill dynamic execution (`!`cmd`` blocks and frontmatter command hooks). Setting either to `false` cannot be widened by a child Run. |
 | `policy.allowBackgroundShell` | boolean | no | When `false`, disables background/monitor shell execution, hides `background_shells`, and folds `bash` into `script_exec`. Cannot be widened by a child Run. |
 | `policy.allowPrivateNetwork` | boolean | no | When `false`, `web_fetch` refuses direct private/loopback targets from hop 0 (while keeping proxied public hostnames working). Defaults to `true`; `false` cannot be widened by a child Run or child Actor. |
+| `policy.maxBashTimeoutSeconds` | integer | no | Maximum foreground `bash` timeout in seconds (integer `1..3600`). Omitted defaults to `300`s (`KODAX_HARD_TIMEOUT`). Cannot be widened by a child Run or child Actor. |
 | `policy.budget` | object | no |  |
 | `policy.agentProfile` | object | no | Who the model is in this Session. |
 | `policy.prompt` | object | no | What every Run starts with. A Run adds its own entries after these. |
@@ -875,6 +878,7 @@ Kind: command · Resend: auto · Who: owner, service
 | `policy.skillExecution` | object | no | Controls Skill dynamic execution (`!`cmd`` blocks and frontmatter command hooks). Setting either to `false` cannot be widened by a child Run. |
 | `policy.allowBackgroundShell` | boolean | no | When `false`, disables background/monitor shell execution, hides `background_shells`, and folds `bash` into `script_exec`. Cannot be widened by a child Run. |
 | `policy.allowPrivateNetwork` | boolean | no | When `false`, `web_fetch` refuses direct private/loopback targets from hop 0 (while keeping proxied public hostnames working). Defaults to `true`; `false` cannot be widened by a child Run or child Actor. |
+| `policy.maxBashTimeoutSeconds` | integer | no | Maximum foreground `bash` timeout in seconds (integer `1..3600`). Omitted defaults to `300`s (`KODAX_HARD_TIMEOUT`). Cannot be widened by a child Run or child Actor. |
 | `policy.budget` | object | no |  |
 | `policy.agentProfile` | object | no | Who the model is in this Session. |
 | `policy.prompt` | object | no | What every Run starts with. A Run adds its own entries after these. |
