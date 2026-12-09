@@ -30,6 +30,7 @@ import {
   NATIVE_PROVIDER_CAPABILITY_PROFILE,
 } from './capability-profile.js';
 import {
+  isOfficialAnthropicEndpoint,
   resolveEffectiveCustomProviderConfig,
   resolveVerifiedBaseProvider,
 } from './builtin-base-provider.js';
@@ -180,6 +181,7 @@ export interface KodaXCustomProviderVideoCapabilities {
   readonly maxVideoBytes: number;
   readonly protocol: KodaXCustomProviderConfig['protocol'];
   readonly api?: KodaXCustomProviderConfig['api'];
+  readonly isOfficialAnthropic?: boolean;
 }
 
 /**
@@ -197,6 +199,13 @@ export function getCustomProviderVideoCapabilities(
     )?.[1];
   if (!rawConfig) return undefined;
   const config = resolveEffectiveCustomProviderConfig(rawConfig);
+  const isOfficialAnthropic = config.protocol === 'anthropic'
+    && (
+      rawConfig.baseProvider === 'anthropic'
+      || config.baseProvider === 'anthropic'
+      || config.oauth === 'anthropic'
+      || isOfficialAnthropicEndpoint(config.baseUrl)
+    );
   const targetModel = model?.trim() || config.model;
   const descriptors = (config.models ?? []).filter(
     (entry): entry is KodaXModelDescriptor => typeof entry !== 'string',
@@ -209,10 +218,13 @@ export function getCustomProviderVideoCapabilities(
     ? (wireDescriptor ? { ...wireDescriptor, ...directDescriptor } : directDescriptor)
     : undefined;
   return {
-    videoInput: effectiveDescriptor?.videoInput ?? (config.videoInput === true),
+    videoInput: isOfficialAnthropic
+      ? false
+      : (effectiveDescriptor?.videoInput ?? (config.videoInput === true)),
     maxVideoBytes: effectiveDescriptor?.maxVideoBytes ?? config.maxVideoBytes ?? DEFAULT_MAX_VIDEO_BYTES,
     protocol: config.protocol,
     ...(config.api !== undefined ? { api: config.api } : {}),
+    ...(isOfficialAnthropic ? { isOfficialAnthropic: true } : {}),
   };
 }
 

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_MAX_VIDEO_BYTES,
   getCustomProviderCapabilityProfile,
   getCustomProviderVideoCapabilities,
   KODAX_PROVIDER_SNAPSHOTS,
@@ -225,6 +226,46 @@ function hasCustomProviderImageSupport(rawProvider: string, rawModel?: string): 
   return profile?.multimodalSupport === 'image-input' || profile?.multimodalSupport === 'full';
 }
 
+function resolveBuiltinVideoCapability(
+  provider: string,
+  model: string | undefined,
+): KodaXModalityInputCapability<KodaXVideoMediaType> | undefined {
+  if (provider === 'anthropic') return undefined;
+  const snapshots: Record<string, {
+    readonly model: string;
+    readonly models?: ReadonlyArray<{
+      readonly id: string;
+      readonly wireModel?: string;
+      readonly videoInput?: boolean;
+      readonly maxVideoBytes?: number;
+    }>;
+    readonly videoInput?: boolean;
+    readonly maxVideoBytes?: number;
+  }> = KODAX_PROVIDER_SNAPSHOTS;
+  const snapshot = snapshots[provider];
+  if (!snapshot) return undefined;
+
+  const targetModel = model?.trim() || snapshot.model;
+  const normalizedTarget = targetModel.toLowerCase();
+  const findDescriptor = (id: string) =>
+    snapshot.models?.find((entry) => entry.id.toLowerCase() === id.toLowerCase());
+  const direct = findDescriptor(normalizedTarget);
+  const wire = direct?.wireModel ? findDescriptor(direct.wireModel) : undefined;
+  const effectiveDescriptor = direct ? (wire ? { ...wire, ...direct } : direct) : undefined;
+
+  const isKnownModel = effectiveDescriptor !== undefined
+    || normalizedTarget === snapshot.model.toLowerCase();
+  if (!isKnownModel) return undefined;
+
+  const videoInput = effectiveDescriptor?.videoInput ?? (snapshot.videoInput === true);
+  if (!videoInput) return undefined;
+
+  return supportedVideo(
+    'Built-in model route supports KodaX native video input.',
+    effectiveDescriptor?.maxVideoBytes ?? snapshot.maxVideoBytes ?? DEFAULT_MAX_VIDEO_BYTES,
+  );
+}
+
 function resolveCustomProviderVideoCapability(
   rawProvider: string,
   rawModel?: string,
@@ -236,6 +277,24 @@ function resolveCustomProviderVideoCapability(
   if (customVideo.protocol === 'openai' && customVideo.api !== 'responses') {
     return supportedVideo(
       'Custom OpenAI-compatible model route supports KodaX native video input.',
+      customVideo.maxVideoBytes,
+    );
+  }
+  if (customVideo.protocol === 'anthropic' && !customVideo.isOfficialAnthropic) {
+    return supportedVideo(
+      'Custom Anthropic-compatible model route supports KodaX native video input.',
+      customVideo.maxVideoBytes,
+    );
+  }
+  if (customVideo.protocol === 'google') {
+    return supportedVideo(
+      'Custom Google Gemini/Vertex model route supports KodaX native video input.',
+      customVideo.maxVideoBytes,
+    );
+  }
+  if (customVideo.protocol === 'bedrock') {
+    return supportedVideo(
+      'Custom AWS Bedrock Converse model route supports KodaX native video input.',
       customVideo.maxVideoBytes,
     );
   }
@@ -286,6 +345,7 @@ export function getModelInputCapabilities(
     hasCustomProviderImageSupport(input.provider, input.model),
   );
   const imageSupported = imageCapabilityRoute !== undefined;
+  const builtinVideoCapability = resolveBuiltinVideoCapability(provider, model);
   const customVideoCapability = resolveCustomProviderVideoCapability(input.provider, input.model);
   const videoNative = sourceBackedNativeMedia;
 
@@ -294,7 +354,8 @@ export function getModelInputCapabilities(
     image: imageSupported
       ? supportedImage(imageCapabilityReason(imageCapabilityRoute))
       : unsupported('No verified KodaX image-input route for this provider/model.'),
-    video: customVideoCapability
+    video: builtinVideoCapability
+      ?? customVideoCapability
       ?? (videoNative
         ? nativeVideoUnwired('Model route is native-video capable, but KodaX SDK video sending is not wired yet. Reject or downgrade before send.')
         : unsupported('No verified native video route for this provider/model.')),

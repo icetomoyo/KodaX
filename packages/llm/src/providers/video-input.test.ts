@@ -8,10 +8,15 @@ import {
   createCustomProvider,
   getCustomModelCapabilities,
   getCustomProviderVideoCapabilities,
+  getProvider,
   registerCustomProviders,
+  runWithProviderCredential,
   validateCustomProviderConfig,
   withPreparedImageHistory,
 } from '../index.js';
+import { createCloudProviderConfig } from '../cloud/provider-config.js';
+import { serializeCloudCredential } from '../cloud/credentials.js';
+import { resetBuiltinProviderCache } from './registry.js';
 import {
   DEFAULT_MAX_VIDEO_BYTES,
   INVALID_VIDEO_PLACEHOLDER,
@@ -92,6 +97,7 @@ function makeWmv(): Buffer {
 
 afterEach(async () => {
   registerCustomProviders([]);
+  resetBuiltinProviderCache();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -442,7 +448,7 @@ describe('FEATURE_338 MV01: OpenAI-compat video_url wire serialization and fail-
     });
   });
 
-  it('fails closed with UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER across Responses, Anthropic, Google, Bedrock, Mistral, and Pi Messages', async () => {
+  it('fails closed with UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER across Responses, Mistral, Pi Messages, and non-video Google/Bedrock', async () => {
     const dir = await makeTempDir('kodax-video-failclosed-');
     const mp4Path = path.join(dir, 'demo.mp4');
     await writeFile(mp4Path, makeIsoBmff('isom'));
@@ -469,6 +475,7 @@ describe('FEATURE_338 MV01: OpenAI-compat video_url wire serialization and fail-
       messages,
       { provider: 'google', api: 'google-generate-content', model: 'gemini-2.5-pro' },
       true,
+      false,
     );
     expect(JSON.stringify(googleInput)).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
     expect(JSON.stringify(googleInput)).not.toContain('inlineData');
@@ -478,6 +485,7 @@ describe('FEATURE_338 MV01: OpenAI-compat video_url wire serialization and fail-
       { provider: 'bedrock', api: 'bedrock-converse', model: 'amazon.nova-pro-v1:0' },
       false,
       true,
+      false,
     );
     expect(JSON.stringify(bedrockInput)).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
 
@@ -494,24 +502,462 @@ describe('FEATURE_338 MV01: OpenAI-compat video_url wire serialization and fail-
       true,
     );
     expect(JSON.stringify(piInput)).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+  });
+});
 
+describe('FEATURE_338 MV02: multi-protocol native video (Anthropic-compat, Google Native, Bedrock Converse) & official Anthropic guard', () => {
+  it('rejects videoInput on official Anthropic custom configs and inherits verified built-in baseProvider video capabilities', () => {
+    expect(() => validateCustomProviderConfig({
+      name: 'claude-base-provider',
+      protocol: 'anthropic',
+      baseProvider: 'anthropic',
+      baseUrl: 'https://api.anthropic.com',
+      apiKeyEnv: 'ANTHROPIC_API_KEY',
+      model: 'claude-sonnet-5-5',
+      videoInput: true,
+    })).toThrow(/official Anthropic/i);
+
+    expect(() => validateCustomProviderConfig({
+      name: 'claude-direct-url',
+      protocol: 'anthropic',
+      baseUrl: 'https://api.anthropic.com/v1',
+      apiKeyEnv: 'ANTHROPIC_API_KEY',
+      model: 'claude-sonnet-5-5',
+      models: [{ id: 'claude-sonnet-5-5', videoInput: true }],
+    })).toThrow(/official Anthropic/i);
+
+    expect(() => validateCustomProviderConfig({
+      name: 'claude-oauth',
+      protocol: 'anthropic',
+      oauth: 'anthropic',
+      authentication: 'bearer',
+      baseUrl: 'https://api.anthropic.com',
+      model: 'claude-sonnet-5-5',
+      videoInput: true,
+    })).toThrow(/official Anthropic/i);
+
+    expect(() => validateCustomProviderConfig({
+      name: 'claude-proxy-base-provider',
+      protocol: 'anthropic',
+      baseProvider: 'anthropic',
+      baseUrl: 'https://proxy.example/anthropic',
+      apiKeyEnv: 'ANTHROPIC_API_KEY',
+      model: 'claude-sonnet-5-5',
+      videoInput: true,
+    })).toThrow(/official Anthropic/i);
+
+    registerCustomProviders([{
+      name: 'kimi-code-alias',
+      protocol: 'anthropic',
+      baseProvider: 'kimi-code',
+      baseUrl: 'https://api.kimi.com/coding',
+      apiKeyEnv: 'KIMI_CODE_ALIAS_KEY',
+      model: 'k3',
+    }]);
+    expect(getCustomProviderVideoCapabilities('kimi-code-alias', 'k3')).toMatchObject({
+      videoInput: true,
+      protocol: 'anthropic',
+    });
+    expect(getCustomProviderVideoCapabilities('kimi-code-alias', 'k3-256k')).toMatchObject({
+      videoInput: false,
+      protocol: 'anthropic',
+    });
+  });
+
+  it('serializes base64 video blocks on verified built-in & custom Anthropic-compat routes, preserves video-only turns, and never sends video to official anthropic', async () => {
+    vi.stubEnv('KIMI_CODE_API_KEY', 'offline');
+    vi.stubEnv('ZHIPU_CODING_API_KEY', 'offline');
+    vi.stubEnv('MINIMAX_CODING_API_KEY', 'offline');
+    vi.stubEnv('QWEN_TOKEN_API_KEY', 'offline');
+    vi.stubEnv('ANTHROPIC_API_KEY', 'offline');
     vi.stubEnv('ANTHROPIC_CUSTOM_KEY', 'offline');
-    let anthropicBody = '';
+
+    const dir = await makeTempDir('kodax-video-anthropic-');
+    const mp4Path = path.join(dir, 'clip.mp4');
+    const mp4Bytes = makeIsoBmff('isom', ['mp41']);
+    await writeFile(mp4Path, mp4Bytes);
+
+    const payloads: Array<Record<string, unknown>> = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
-      anthropicBody = String(init?.body);
+      payloads.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
       return Response.json({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' });
     }));
-    const anthropicProvider = createCustomProvider({
+
+    const userMessages: KodaXMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Analyze this clip.' },
+          { type: 'video', path: mp4Path, mediaType: 'video/mp4' },
+        ],
+      },
+    ];
+
+    // Live-verified built-in Anthropic-compat routes send { type: 'video', source: { type: 'base64', ... } }
+    vi.stubEnv('ZAI_CODING_API_KEY', 'offline');
+    vi.stubEnv('ZHIPU_API_KEY', 'offline');
+    for (const [providerName, modelOverride] of [
+      ['kimi-code', 'k3'],
+      ['zhipu-coding', 'glm-5.3-flash'],
+      ['zai-coding', 'glm-5.3-flash'],
+      ['minimax-coding', 'MiniMax-M4'],
+      ['qwen-token-plan', 'qwen3.8-flash'],
+    ] as const) {
+      payloads.length = 0;
+      const provider = getProvider(providerName);
+      expect(provider.supportsVideoInput(modelOverride)).toBe(true);
+      await provider.complete(userMessages, [], 'sys', false, { modelOverride });
+      const wireMessages = payloads[0]!.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+      expect(wireMessages).toHaveLength(1);
+      expect(wireMessages[0]!.content[0]).toMatchObject({
+        type: 'text',
+        text: 'Analyze this clip.',
+        cache_control: { type: 'ephemeral' },
+      });
+      // Video block must NOT receive cache_control
+      expect(wireMessages[0]!.content[1]).toEqual({
+        type: 'video',
+        source: {
+          type: 'base64',
+          media_type: 'video/mp4',
+          data: mp4Bytes.toString('base64'),
+        },
+      });
+    }
+
+    // Video-only user message must NOT be treated as effectively empty
+    payloads.length = 0;
+    const customCompat = createCustomProvider({
       name: 'anthropic-compat-video',
       protocol: 'anthropic',
-      baseUrl: 'https://anthropic.example/v1',
+      baseUrl: 'https://anthropic-compat.example/v1',
       apiKeyEnv: 'ANTHROPIC_CUSTOM_KEY',
       model: 'compat-m',
       videoInput: true,
+      maxVideoBytes: 1024,
       maxOutputTokens: 128,
     });
-    await anthropicProvider.complete(messages, [], 'sys', false);
-    expect(anthropicBody).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
-    expect(anthropicBody).not.toContain('"type":"video"');
+    await customCompat.complete(
+      [{ role: 'user', content: [{ type: 'video', path: mp4Path, mediaType: 'video/mp4' }] }],
+      [],
+      'sys',
+      false,
+    );
+    const videoOnlyWire = payloads[0]!.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    expect(videoOnlyWire[0]!.content).toEqual([
+      {
+        type: 'video',
+        source: {
+          type: 'base64',
+          media_type: 'video/mp4',
+          data: mp4Bytes.toString('base64'),
+        },
+      },
+    ]);
+
+    // Oversized video degrades to placeholder on supported Anthropic-compat route
+    payloads.length = 0;
+    const tinyCapCompat = createCustomProvider({
+      name: 'anthropic-compat-tiny',
+      protocol: 'anthropic',
+      baseUrl: 'https://anthropic-compat.example/v1',
+      apiKeyEnv: 'ANTHROPIC_CUSTOM_KEY',
+      model: 'compat-m',
+      videoInput: true,
+      maxVideoBytes: mp4Bytes.length - 1,
+      maxOutputTokens: 128,
+    });
+    await tinyCapCompat.complete(userMessages, [], 'sys', false);
+    expect(JSON.stringify(payloads[0])).toContain(
+      OVERSIZED_VIDEO_PLACEHOLDER(mp4Bytes.length, mp4Bytes.length - 1, mp4Path),
+    );
+    expect(JSON.stringify(payloads[0])).not.toContain('"type":"video"');
+
+    // Official built-in anthropic MUST stay fail-closed
+    payloads.length = 0;
+    const officialAnthropic = getProvider('anthropic');
+    expect(officialAnthropic.supportsVideoInput('claude-sonnet-5-5')).toBe(false);
+    await officialAnthropic.complete(userMessages, [], 'sys', false, { modelOverride: 'claude-sonnet-5-5' });
+    expect(JSON.stringify(payloads[0])).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+    expect(JSON.stringify(payloads[0])).not.toContain('"type":"video"');
+
+    // Non-video models on verified providers (e.g. kimi-code/k3-256k, zhipu-coding/glm-5.3) also degrade cleanly
+    payloads.length = 0;
+    await getProvider('kimi-code').complete(userMessages, [], 'sys', false, { modelOverride: 'k3-256k' });
+    expect(JSON.stringify(payloads[0])).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+    expect(JSON.stringify(payloads[0])).not.toContain('"type":"video"');
+
+    // Built-in zhipu/glm-5.3-flash (OpenAI-compat) emits video_url data URL from provider-capabilities.json
+    payloads.length = 0;
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      payloads.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({
+        choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      });
+    }));
+    const zhipuProvider = getProvider('zhipu');
+    expect(zhipuProvider.supportsVideoInput('glm-5.3-flash')).toBe(true);
+    expect(zhipuProvider.supportsVideoInput('glm-5.3')).toBe(false);
+    await zhipuProvider.complete(userMessages, [], 'sys', false, { modelOverride: 'glm-5.3-flash' });
+    expect(JSON.stringify(payloads[0])).toContain(`data:video/mp4;base64,${mp4Bytes.toString('base64')}`);
+  });
+
+  it('serializes Google Native inlineData video blocks and respects per-model overrides and maxVideoBytes', async () => {
+    const dir = await makeTempDir('kodax-video-google-');
+    const webmPath = path.join(dir, 'clip.webm');
+    const webmBytes = makeEbml('webm');
+    await writeFile(webmPath, webmBytes);
+
+    const payloads: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      payloads.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({
+        candidates: [{ content: { role: 'model', parts: [{ text: 'I see the webm.' }] }, finishReason: 'STOP' }],
+      });
+    }));
+
+    const config = {
+      ...createCloudProviderConfig({ service: 'gemini', name: 'gemini-video', model: 'gemini-2.5-pro' }),
+      videoInput: true,
+      maxVideoBytes: 4096,
+      models: [
+        { id: 'gemini-2.5-pro', videoInput: true },
+        { id: 'gemini-tiny-cap', videoInput: true, maxVideoBytes: webmBytes.length - 1 },
+        { id: 'gemini-text-only', videoInput: false },
+      ],
+    };
+    const provider = createCustomProvider(config);
+    const messages: KodaXMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Summarize this video.' },
+          { type: 'video', path: webmPath, mediaType: 'video/webm' },
+        ],
+      },
+    ];
+
+    await runWithProviderCredential(
+      config.name,
+      serializeCloudCredential(config.name, { type: 'api-key', key: 'google-key' }),
+      async () => {
+        await provider.complete(messages, [], 'sys', undefined, { modelOverride: 'gemini-2.5-pro' });
+        await provider.complete(messages, [], 'sys', undefined, { modelOverride: 'gemini-tiny-cap' });
+        await provider.complete(messages, [], 'sys', undefined, { modelOverride: 'gemini-text-only' });
+      },
+    );
+
+    expect(payloads[0]!.contents).toEqual([
+      {
+        role: 'user',
+        parts: [
+          { text: 'Summarize this video.' },
+          { inlineData: { mimeType: 'video/webm', data: webmBytes.toString('base64') } },
+        ],
+      },
+    ]);
+    expect(payloads[1]!.contents).toEqual([
+      {
+        role: 'user',
+        parts: [
+          { text: 'Summarize this video.' },
+          { text: OVERSIZED_VIDEO_PLACEHOLDER(webmBytes.length, webmBytes.length - 1, webmPath) },
+        ],
+      },
+    ]);
+    expect(payloads[2]!.contents).toEqual([
+      {
+        role: 'user',
+        parts: [
+          { text: 'Summarize this video.' },
+          { text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER },
+        ],
+      },
+    ]);
+  });
+
+  it('serializes Bedrock Converse video blocks for supported formats and falls back cleanly for unsupported AVI format', async () => {
+    const dir = await makeTempDir('kodax-video-bedrock-');
+    const mp4Path = path.join(dir, 'clip.mp4');
+    const movPath = path.join(dir, 'clip.mov');
+    const threeGpPath = path.join(dir, 'clip.3gp');
+    const mkvPath = path.join(dir, 'clip.mkv');
+    const aviPath = path.join(dir, 'clip.avi');
+
+    const mp4Bytes = makeIsoBmff('isom', ['mp41']);
+    const movBytes = makeIsoBmff('qt  ');
+    const threeGpBytes = makeIsoBmff('3gp4');
+    const mkvBytes = makeEbml('matroska');
+    const aviBytes = makeAvi();
+
+    await writeFile(mp4Path, mp4Bytes);
+    await writeFile(movPath, movBytes);
+    await writeFile(threeGpPath, threeGpBytes);
+    await writeFile(mkvPath, mkvBytes);
+    await writeFile(aviPath, aviBytes);
+
+    // Direct projection covers Bedrock format mapping & unsupported AVI fallback
+    const projected = await projectBedrockMessages(
+      [
+        {
+          role: 'user',
+          content: [
+            { type: 'video', path: mp4Path },
+            { type: 'video', path: movPath },
+            { type: 'video', path: threeGpPath },
+            { type: 'video', path: mkvPath },
+            { type: 'video', path: aviPath },
+          ],
+        },
+      ],
+      { provider: 'bedrock', api: 'bedrock-converse', model: 'amazon.nova-pro-v1:0' },
+      false,
+      true,
+      true,
+    );
+    expect(projected).toEqual([
+      {
+        role: 'user',
+        content: [
+          { video: { format: 'mp4', source: { bytes: mp4Bytes } } },
+          { video: { format: 'mov', source: { bytes: movBytes } } },
+          { video: { format: 'three_gp', source: { bytes: threeGpBytes } } },
+          { video: { format: 'mkv', source: { bytes: mkvBytes } } },
+          { text: expect.stringContaining('video/x-msvideo') },
+        ],
+      },
+    ]);
+
+    // End-to-end Bedrock provider wire test via Converse HTTP payload
+    const payloads: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      payloads.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({
+        output: { message: { role: 'assistant', content: [{ text: 'I see the Bedrock video.' }] } },
+        stopReason: 'end_turn',
+      });
+    }));
+
+    const config = {
+      ...createCloudProviderConfig({
+        service: 'bedrock',
+        name: 'bedrock-video',
+        model: 'amazon.nova-pro-v1:0',
+        region: 'us-east-1',
+      }),
+      videoInput: true,
+      models: [
+        { id: 'amazon.nova-pro-v1:0', videoInput: true },
+        { id: 'anthropic.claude-sonnet', videoInput: false },
+      ],
+    };
+    const provider = createCustomProvider(config);
+    const messages: KodaXMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Inspect clip.' },
+          { type: 'video', path: mp4Path, mediaType: 'video/mp4' },
+        ],
+      },
+    ];
+
+    await runWithProviderCredential(
+      config.name,
+      serializeCloudCredential(config.name, { type: 'bearer', token: 'bedrock-token' }),
+      async () => {
+        await provider.complete(messages, [], 'sys', undefined, { modelOverride: 'amazon.nova-pro-v1:0' });
+        await provider.complete(messages, [], 'sys', undefined, { modelOverride: 'anthropic.claude-sonnet' });
+      },
+    );
+
+    expect(payloads[0]!.messages).toEqual([
+      {
+        role: 'user',
+        content: [
+          { text: 'Inspect clip.' },
+          { video: { format: 'mp4', source: { bytes: mp4Bytes.toString('base64') } } },
+        ],
+      },
+    ]);
+    expect(payloads[1]!.messages).toEqual([
+      {
+        role: 'user',
+        content: [
+          { text: 'Inspect clip.' },
+          { text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER },
+        ],
+      },
+    ]);
+  });
+
+  it('degrades shared video history cleanly when switching mid-session to non-video providers (anthropic, openai, deepseek, responses, mistral, pi-messages)', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', 'offline');
+    vi.stubEnv('OPENAI_API_KEY', 'offline');
+    vi.stubEnv('DEEPSEEK_API_KEY', 'offline');
+
+    const dir = await makeTempDir('kodax-video-switch-');
+    const mp4Path = path.join(dir, 'history.mp4');
+    await writeFile(mp4Path, makeIsoBmff('isom', ['mp41']));
+
+    const history: KodaXMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'First turn with video.' },
+          { type: 'video', path: mp4Path, mediaType: 'video/mp4' },
+        ],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: 'Saw it.' }] },
+      { role: 'user', content: 'Follow-up after model switch.' },
+    ];
+    const snapshot = structuredClone(history);
+
+    const seenBodies: Record<string, string> = {};
+    vi.stubGlobal('fetch', vi.fn(async (url: unknown, init?: RequestInit) => {
+      const target = String(url);
+      const body = String(init?.body);
+      if (target.includes('api.anthropic.com')) {
+        seenBodies.anthropic = body;
+        return Response.json({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' });
+      }
+      if (target.includes('api.deepseek.com')) {
+        seenBodies.deepseek = body;
+        return Response.json({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' });
+      }
+      seenBodies.openai = body;
+      return Response.json({
+        choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      });
+    }));
+
+    await getProvider('anthropic').complete(history, [], 'sys', false);
+    await getProvider('openai').complete(history, [], 'sys', false);
+    await getProvider('deepseek').complete(history, [], 'sys', false);
+
+    for (const providerName of ['anthropic', 'openai', 'deepseek'] as const) {
+      expect(seenBodies[providerName]).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+      expect(seenBodies[providerName]).not.toContain('"type":"video"');
+      expect(seenBodies[providerName]).not.toContain('video_url');
+    }
+
+    expect(JSON.stringify(projectResponsesMessages(
+      history,
+      { provider: 'openai', api: 'openai-responses', model: 'gpt-5' },
+      () => [],
+    ))).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+    expect(JSON.stringify(await projectMistralMessages(
+      history,
+      { provider: 'mistral', api: 'mistral-chat', model: 'mistral-large' },
+      true,
+    ))).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+    expect(JSON.stringify(await projectPiMessages(
+      history,
+      { provider: 'pi', api: 'pi-messages', model: 'pi-1' },
+      true,
+    ))).toContain(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+
+    // Canonical history is never mutated during cross-model downgrade
+    expect(history).toEqual(snapshot);
   });
 });

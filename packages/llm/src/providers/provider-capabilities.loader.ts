@@ -203,7 +203,7 @@ function buildSnapshot(
   }
   if (!entry.cliBridge) {
     for (const field of ['models', 'modelReasoningCapabilities', 'contextWindow', 'maxOutputTokens',
-      'outputTokenLimit', 'maxOutputTokensField', 'thinkingBudgetCap'] as const) {
+      'outputTokenLimit', 'maxOutputTokensField', 'thinkingBudgetCap', 'videoInput', 'maxVideoBytes'] as const) {
       if (entry[field] !== undefined) Object.assign(snapshot, { [field]: entry[field] });
     }
   }

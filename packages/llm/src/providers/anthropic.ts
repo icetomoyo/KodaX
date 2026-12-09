@@ -59,7 +59,11 @@ import {
   prepareImageBlock,
   UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER,
 } from './image-serialization.js';
-import { UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
+import {
+  prepareVideoBlock,
+  UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER,
+} from './video-serialization.js';
+import { isOfficialAnthropicEndpoint } from './builtin-base-provider.js';
 import { resolvePromptCacheDisabled } from '../run-scoped-config.js';
 import {
   hasProviderCredentialContext,
@@ -97,6 +101,15 @@ interface AnthropicRequestOptions {
   readonly signal?: AbortSignal;
   readonly headers?: Record<string, string>;
   readonly timeout?: number;
+}
+
+interface AnthropicVideoBlockParam {
+  readonly type: 'video';
+  readonly source: {
+    readonly type: 'base64';
+    readonly media_type: string;
+    readonly data: string;
+  };
 }
 
 function appendAnthropicEphemeralSuffix(
@@ -352,6 +365,20 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
 
   override getBaseUrl(): string { return this.config.baseUrl ?? requestEnvironment('ANTHROPIC_BASE_URL') ?? 'https://api.anthropic.com'; }
   override getProtocol(): string { return 'anthropic'; }
+
+  protected isOfficialAnthropic(): boolean {
+    return this.name === 'anthropic'
+      || this.config.baseProvider === 'anthropic'
+      || this.config.oauth === 'anthropic'
+      || isOfficialAnthropicEndpoint(this.getBaseUrl());
+  }
+
+  override supportsVideoInput(modelOverride?: string): boolean {
+    if (this.isOfficialAnthropic()) {
+      return false;
+    }
+    return super.supportsVideoInput(modelOverride);
+  }
 
   protected buildClient(): Anthropic | Promise<Anthropic> {
     const defaultHeaders = getAnthropicCompatDefaultHeaders(this.config);
@@ -875,12 +902,26 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
     }
 
     const blocks = target.content;
-    const last = blocks[blocks.length - 1]!;
-    const markedLast = {
-      ...last,
+    let markIdx = -1;
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const candidate = blocks[i] as unknown as { type?: string };
+      if (candidate?.type !== 'video') {
+        markIdx = i;
+        break;
+      }
+    }
+    if (markIdx === -1) {
+      return messages;
+    }
+    const marked = {
+      ...blocks[markIdx]!,
       cache_control: { type: 'ephemeral' as const },
     } as Anthropic.Messages.ContentBlockParam;
-    const newContent = [...blocks.slice(0, -1), markedLast];
+    const newContent = [
+      ...blocks.slice(0, markIdx),
+      marked,
+      ...blocks.slice(markIdx + 1),
+    ];
 
     const out = messages.slice();
     out[targetIdx] = { ...target, content: newContent };
@@ -1813,6 +1854,8 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
     // branches share the same answer for the active model.
     const strictSignature = this.getEffectiveStrictThinkingSignature(model);
     const supportsImages = this.getCapabilityProfile(model).multimodalSupport !== 'none';
+    const supportsVideos = this.supportsVideoInput(model);
+    const maxVideoBytes = this.getMaxVideoBytes(model);
     const native = this.isNativeHistoryModel(model);
     const pendingSystems: Anthropic.Messages.MessageParam[] = [];
 
@@ -1958,7 +2001,24 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
               } as Anthropic.Messages.ImageBlockParam);
             }
           } else if (b.type === 'video' && m.role === 'user') {
-            content.push({ type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER });
+            if (!supportsVideos) {
+              content.push({ type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER });
+              continue;
+            }
+            const video = await prepareVideoBlock(b, maxVideoBytes);
+            if ('placeholder' in video) {
+              content.push({ type: 'text', text: video.placeholder });
+            } else {
+              const videoBlock: AnthropicVideoBlockParam = {
+                type: 'video',
+                source: {
+                  type: 'base64',
+                  media_type: video.mediaType,
+                  data: video.data,
+                },
+              };
+              content.push(videoBlock as unknown as Anthropic.Messages.ContentBlockParam);
+            }
           }
         }
       }

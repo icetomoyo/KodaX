@@ -32,7 +32,10 @@ import { createReasoningProfileFromPreset } from '../reasoning.js';
 import { optionalOutputTokenLimit } from './output-token-limit.js';
 import { validateToolCapabilities } from './tool-constraints.js';
 import { validateCacheCapabilities } from './cache-policy.js';
-import { resolveEffectiveCustomProviderConfig } from './builtin-base-provider.js';
+import {
+  isOfficialAnthropicEndpoint,
+  resolveEffectiveCustomProviderConfig,
+} from './builtin-base-provider.js';
 
 const VALID_CUSTOM_PROVIDER_USER_AGENT_MODES = new Set(['compat', 'sdk']);
 const VALID_OPENAI_MAX_OUTPUT_TOKEN_FIELDS = new Set<KodaXOpenAICompatMaxOutputTokensField>([
@@ -476,6 +479,18 @@ export function validateCustomProviderConfig(
     if (custom.protocol === 'mistral' || custom.protocol === 'pi-messages') {
       throw new Error(
         `Custom provider "${custom.name}": videoInput is not supported for protocol="${custom.protocol}".`,
+      );
+    }
+    if (
+      custom.protocol === 'anthropic'
+      && (
+        custom.baseProvider === 'anthropic'
+        || custom.oauth === 'anthropic'
+        || isOfficialAnthropicEndpoint(custom.baseUrl)
+      )
+    ) {
+      throw new Error(
+        `Custom provider "${custom.name}": videoInput is not supported for official Anthropic endpoints (Claude does not support native video input).`,
       );
     }
   }

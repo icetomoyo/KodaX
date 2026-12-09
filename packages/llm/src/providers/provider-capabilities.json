@@ -639,6 +639,7 @@
         {
           "id": "k3",
           "displayName": "Kimi K3 (1M, Allegretto+)",
+          "videoInput": true,
           "contextWindow": 1048576,
           "reasoningCapability": "native-effort",
           "reasoningProfile": {
@@ -697,11 +698,13 @@
         {
           "id": "kimi-for-coding",
           "displayName": "Kimi K2.7 Code",
+          "videoInput": true,
           "contextWindow": 262144
         },
         {
           "id": "kimi-for-coding-highspeed",
           "displayName": "Kimi K2.7 Code HighSpeed",
+          "videoInput": true,
           "contextWindow": 262144
         }
       ],
@@ -766,7 +769,8 @@
       "models": [
         {
           "id": "qwen3.8-flash",
-          "displayName": "Qwen 3.8 Flash"
+          "displayName": "Qwen 3.8 Flash",
+          "videoInput": true
         },
         {
           "id": "qwen3.7-max",
@@ -1020,6 +1024,7 @@
         {
           "id": "glm-5.3-flash",
           "displayName": "GLM-5.3 Flash",
+          "videoInput": true,
           "imagePixelCap": 6100000,
           "contextWindow": 1000000,
           "maxOutputTokens": 131072,
@@ -1222,6 +1227,7 @@
         {
           "id": "glm-5.3-flash",
           "displayName": "GLM-5.3 Flash",
+          "videoInput": true,
           "imagePixelCap": 6100000,
           "contextWindow": 1000000,
           "maxOutputTokens": 131072,
@@ -1443,6 +1449,7 @@
         {
           "id": "glm-5.3-flash",
           "displayName": "GLM-5.3 Flash",
+          "videoInput": true,
           "imagePixelCap": 6100000,
           "contextWindow": 1000000,
           "maxOutputTokens": 131072,
@@ -1619,6 +1626,7 @@
         "supportsDisabledThinking": false
       },
       "capabilityProfile": "image-input-native",
+      "videoInput": true,
       "supportsThinking": true,
       "contextWindow": 1000000,
       "maxOutputTokens": 131072,

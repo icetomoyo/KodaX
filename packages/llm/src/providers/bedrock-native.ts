@@ -58,8 +58,16 @@ export class KodaXBedrockProvider extends KodaXNativeCloudProvider {
       if (thinking.additionalModelRequestFields && typeof thinking.additionalModelRequestFields === 'object') {
         applyAnthropicThinkingOptions(thinking.additionalModelRequestFields, request.profile, request.options, this.name, true);
       } else if (request.options?.thinkingDisplay !== undefined) applyAnthropicThinkingOptions({}, request.profile, request.options, this.name, true);
+      const modelOverride = request.options?.modelOverride;
       const params: ConverseCommandInput = await prepareProviderPayload({ modelId: request.model,
-        messages: await projectBedrockMessages(request.messages, request.source, this.config.promptCacheAffinity === true, this.getCapabilityProfile(request.options?.modelOverride).multimodalSupport !== 'none'),
+        messages: await projectBedrockMessages(
+          request.messages,
+          request.source,
+          this.config.promptCacheAffinity === true,
+          this.getCapabilityProfile(modelOverride).multimodalSupport !== 'none',
+          this.supportsVideoInput(modelOverride),
+          this.getMaxVideoBytes(modelOverride),
+        ),
         ...(request.system ? { system: [{ text: request.system }] } : {}), inferenceConfig: { maxTokens: request.maxOutputTokens },
         ...(request.tools.length ? { toolConfig: { tools: request.tools.map(t => {
           const constraints = toolParameters(t, request.toolCapabilities, this.name);

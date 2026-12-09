@@ -103,7 +103,7 @@ describe('validateInputArtifactsForModel', () => {
     })).toThrow(KodaXMediaError);
   });
 
-  it('fails closed for future video artifacts until runtime send path exists', () => {
+  it('fails closed for unwired native-video routes until verified and wired', () => {
     try {
       validateInputArtifactsForModel([
         {
@@ -112,8 +112,8 @@ describe('validateInputArtifactsForModel', () => {
           mediaType: 'video/mp4',
         },
       ], {
-        provider: 'minimax-coding',
-        model: 'MiniMax-M4',
+        provider: 'kimi',
+        model: 'kimi-k3',
       });
     } catch (error) {
       expect(error).toBeInstanceOf(KodaXMediaError);
@@ -121,7 +121,7 @@ describe('validateInputArtifactsForModel', () => {
       expect((error as KodaXMediaError).detail).toContain('provider-native-unwired');
       return;
     }
-    throw new Error('Expected validation to reject video artifacts');
+    throw new Error('Expected validation to reject unwired video artifacts');
   });
 
   it('rejects unsupported video media types before capability status checks', () => {
@@ -229,6 +229,65 @@ describe('validateInputArtifactsForModel', () => {
         return;
       }
       throw new Error('Expected validation to reject video on unsupported route');
+    });
+
+    it.each([
+      { provider: 'kimi-code', model: 'k3' },
+      { provider: 'zhipu-coding', model: 'glm-5.3-flash' },
+      { provider: 'zai-coding', model: 'glm-5.3-flash' },
+      { provider: 'zhipu', model: 'glm-5.3-flash' },
+      { provider: 'minimax-coding', model: 'MiniMax-M4' },
+      { provider: 'minimax-coding', model: 'MiniMax-M3.1-Flash' },
+      { provider: 'qwen-token-plan', model: 'qwen3.8-flash' },
+    ] as const)('accepts supported video artifacts on live-verified built-in route $provider/$model', ({ provider, model }) => {
+      expect(() => validateInputArtifactsForModel([
+        { kind: 'video', path: '/tmp/demo.mp4', mediaType: 'video/mp4' },
+      ], { provider, model })).not.toThrow();
+    });
+
+    it('accepts supported video artifacts on custom Anthropic-compat, Google Native, and Bedrock Converse video routes and rejects official anthropic', () => {
+      registerCustomProviders([
+        {
+          name: 'custom-anthropic-video',
+          protocol: 'anthropic',
+          baseUrl: 'https://compat.example/anthropic',
+          apiKeyEnv: 'COMPAT_KEY',
+          model: 'compat-m',
+          videoInput: true,
+        },
+        {
+          name: 'custom-google-video',
+          protocol: 'google',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+          apiKeyEnv: 'KODAX_CLOUD_BROKER_ONLY',
+          cloud: { service: 'gemini' },
+          model: 'gemini-2.5-pro',
+          videoInput: true,
+        },
+        {
+          name: 'custom-bedrock-video',
+          protocol: 'bedrock',
+          baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com',
+          apiKeyEnv: 'KODAX_CLOUD_BROKER_ONLY',
+          cloud: { service: 'bedrock', region: 'us-east-1' },
+          model: 'amazon.nova-pro-v1:0',
+          videoInput: true,
+        },
+      ]);
+
+      for (const route of [
+        { provider: 'custom-anthropic-video', model: 'compat-m' },
+        { provider: 'custom-google-video', model: 'gemini-2.5-pro' },
+        { provider: 'custom-bedrock-video', model: 'amazon.nova-pro-v1:0' },
+      ]) {
+        expect(() => validateInputArtifactsForModel([
+          { kind: 'video', path: '/tmp/demo.mp4', mediaType: 'video/mp4' },
+        ], route)).not.toThrow();
+      }
+
+      expect(() => validateInputArtifactsForModel([
+        { kind: 'video', path: '/tmp/demo.mp4', mediaType: 'video/mp4' },
+      ], { provider: 'anthropic', model: 'claude-sonnet-5-5' })).toThrow(KodaXMediaError);
     });
   });
 });

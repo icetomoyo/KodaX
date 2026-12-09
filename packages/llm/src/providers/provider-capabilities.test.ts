@@ -921,4 +921,151 @@ describe('FEATURE_198 — validator failure modes', () => {
       /cliBridge entry but verifyStrategy=/,
     );
   });
+
+  // FEATURE_338 MV02 — provider/model videoInput & maxVideoBytes validation
+  it('validates provider- and model-level videoInput and maxVideoBytes and forbids videoInput on official anthropic', () => {
+    const valid = validateProviderCapabilitiesJson({
+      version: 1,
+      updatedAt: '2026-12-09',
+      providers: {
+        compat: {
+          apiKeyEnv: 'COMPAT_KEY',
+          model: 'm1',
+          videoInput: true,
+          maxVideoBytes: 10 * 1024 * 1024,
+          models: [
+            { id: 'm1', videoInput: true, maxVideoBytes: 8 * 1024 * 1024 },
+            { id: 'm2', videoInput: false },
+          ],
+          reasoningCapability: 'none',
+          capabilityProfile: 'image-input-native',
+          verifyStrategy: 'count-tokens',
+        },
+      },
+    });
+    expect(valid.providers.compat.videoInput).toBe(true);
+    expect(valid.providers.compat.maxVideoBytes).toBe(10 * 1024 * 1024);
+    expect(valid.providers.compat.models?.[0]?.videoInput).toBe(true);
+    expect(valid.providers.compat.models?.[0]?.maxVideoBytes).toBe(8 * 1024 * 1024);
+    expect(valid.providers.compat.models?.[1]?.videoInput).toBe(false);
+
+    shouldThrow(
+      {
+        version: 1,
+        updatedAt: '2026-12-09',
+        providers: {
+          compat: {
+            apiKeyEnv: 'COMPAT_KEY',
+            model: 'm1',
+            videoInput: 'yes',
+            reasoningCapability: 'none',
+            capabilityProfile: 'native',
+            verifyStrategy: 'count-tokens',
+          },
+        },
+      },
+      /videoInput must be a boolean/,
+    );
+
+    shouldThrow(
+      {
+        version: 1,
+        updatedAt: '2026-12-09',
+        providers: {
+          compat: {
+            apiKeyEnv: 'COMPAT_KEY',
+            model: 'm1',
+            maxVideoBytes: 0,
+            reasoningCapability: 'none',
+            capabilityProfile: 'native',
+            verifyStrategy: 'count-tokens',
+          },
+        },
+      },
+      /maxVideoBytes must be a positive integer/,
+    );
+
+    shouldThrow(
+      {
+        version: 1,
+        updatedAt: '2026-12-09',
+        providers: {
+          compat: {
+            apiKeyEnv: 'COMPAT_KEY',
+            model: 'm1',
+            models: [{ id: 'm1', maxVideoBytes: 12.5 }],
+            reasoningCapability: 'none',
+            capabilityProfile: 'native',
+            verifyStrategy: 'count-tokens',
+          },
+        },
+      },
+      /maxVideoBytes must be a positive integer/,
+    );
+
+    shouldThrow(
+      {
+        version: 1,
+        updatedAt: '2026-12-09',
+        providers: {
+          anthropic: {
+            apiKeyEnv: 'ANTHROPIC_API_KEY',
+            model: 'claude-sonnet-5-5',
+            videoInput: true,
+            reasoningCapability: 'native-adaptive',
+            capabilityProfile: 'image-input-native',
+            verifyStrategy: 'count-tokens',
+          },
+        },
+      },
+      /anthropic.*videoInput/i,
+    );
+
+    shouldThrow(
+      {
+        version: 1,
+        updatedAt: '2026-12-09',
+        providers: {
+          anthropic: {
+            apiKeyEnv: 'ANTHROPIC_API_KEY',
+            model: 'claude-sonnet-5-5',
+            models: [{ id: 'claude-sonnet-5-5', videoInput: true }],
+            reasoningCapability: 'native-adaptive',
+            capabilityProfile: 'image-input-native',
+            verifyStrategy: 'count-tokens',
+          },
+        },
+      },
+      /anthropic.*videoInput/i,
+    );
+  });
+
+  it('exposes videoInput only on live-verified built-in routes in provider-capabilities.json', () => {
+    const snap = getProviderSnapshots();
+    expect(snap.anthropic.videoInput).toBeUndefined();
+    expect(snap.anthropic.models?.some((m) => m.videoInput === true)).toBe(false);
+
+    expect(snap['kimi-code'].videoInput).toBeUndefined();
+    expect(snap['kimi-code'].models?.find((m) => m.id === 'k3')?.videoInput).toBe(true);
+    expect(snap['kimi-code'].models?.find((m) => m.id === 'kimi-for-coding')?.videoInput).toBe(true);
+    expect(snap['kimi-code'].models?.find((m) => m.id === 'kimi-for-coding-highspeed')?.videoInput).toBe(true);
+    expect(snap['kimi-code'].models?.find((m) => m.id === 'k3-256k')?.videoInput).toBeUndefined();
+
+    expect(snap['zhipu-coding'].models?.find((m) => m.id === 'glm-5.3-flash')?.videoInput).toBe(true);
+    expect(snap['zhipu-coding'].models?.find((m) => m.id === 'glm-5.3')?.videoInput).toBeUndefined();
+    expect(snap['zai-coding'].models?.find((m) => m.id === 'glm-5.3-flash')?.videoInput).toBe(true);
+    expect(snap.zhipu.models?.find((m) => m.id === 'glm-5.3-flash')?.videoInput).toBe(true);
+
+    expect(snap['minimax-coding'].videoInput).toBe(true);
+
+    expect(snap['qwen-token-plan'].videoInput).toBeUndefined();
+    expect(snap['qwen-token-plan'].models?.find((m) => m.id === 'qwen3.8-flash')?.videoInput).toBe(true);
+    expect(snap['qwen-token-plan'].models?.find((m) => m.id === 'qwen3.7-max')?.videoInput).toBeUndefined();
+
+    // Unverified routes remain without videoInput
+    for (const provider of ['mimo', 'mimo-coding', 'ark-coding', 'kimi', 'openai', 'deepseek'] as const) {
+      expect(snap[provider].videoInput).toBeUndefined();
+      expect(snap[provider].models?.some((m) => m.videoInput === true)).toBeFalsy();
+    }
+  });
 });

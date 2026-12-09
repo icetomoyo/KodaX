@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import type { KodaXAssistantBlock, KodaXGenerationSource, KodaXMessage, KodaXToolUseBlock, KodaXImageBlock, KodaXToolResultImageItem } from '../types.js';
+import type { KodaXAssistantBlock, KodaXGenerationSource, KodaXMessage, KodaXToolUseBlock, KodaXImageBlock, KodaXToolResultImageItem, KodaXVideoBlock } from '../types.js';
 import { prepareImageBlock, UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER } from './image-serialization.js';
-import { UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
+import { DEFAULT_MAX_VIDEO_BYTES, prepareVideoBlock, UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
 import { repairCloudToolHistory, sameCloudSource } from './cloud-history.js';
 import { withoutReplayArtifacts } from './reasoning-replay.js';
 
@@ -21,6 +21,12 @@ async function imageParts(block: KodaXImageBlock | KodaXToolResultImageItem, ena
   return 'placeholder' in prepared ? [{ text: prepared.placeholder }]
     : [...(prepared.notice ? [{ text: prepared.notice }] : []), { inlineData: { mimeType: prepared.mediaType, data: prepared.data } }];
 }
+async function videoParts(block: KodaXVideoBlock, enabled: boolean, maxVideoBytes: number): Promise<GooglePart[]> {
+  if (!enabled) return [{ text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }];
+  const prepared = await prepareVideoBlock(block, maxVideoBytes);
+  return 'placeholder' in prepared ? [{ text: prepared.placeholder }]
+    : [{ inlineData: { mimeType: prepared.mediaType, data: prepared.data } }];
+}
 /**
  * Gemini 3 rejects a model step whose first functionCall has no signature. Calls written by
  * another model or edited since carry Google's documented skip value instead, base64-encoded
@@ -31,7 +37,13 @@ function signFirstCall(parts: GooglePart[]): void {
   const first = parts.find(part => part.functionCall);
   if (first && !first.thoughtSignature) first.thoughtSignature = SKIP_SIGNATURE;
 }
-export async function projectGoogleMessages(messages: readonly KodaXMessage[], source: KodaXGenerationSource, images = false): Promise<{ role: 'user' | 'model'; parts: GooglePart[] }[]> {
+export async function projectGoogleMessages(
+  messages: readonly KodaXMessage[],
+  source: KodaXGenerationSource,
+  images = false,
+  videos = false,
+  maxVideoBytes = DEFAULT_MAX_VIDEO_BYTES,
+): Promise<{ role: 'user' | 'model'; parts: GooglePart[] }[]> {
   const result: { role: 'user' | 'model'; parts: GooglePart[] }[] = [];
   const calls = new Map<string, { block: KodaXToolUseBlock; callId?: string }>();
   for (const message of repairCloudToolHistory(withoutReplayArtifacts(messages))) {
@@ -72,7 +84,7 @@ export async function projectGoogleMessages(messages: readonly KodaXMessage[], s
           break;
         }
         case 'video': {
-          parts.push({ text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER });
+          parts.push(...await videoParts(block, videos, maxVideoBytes));
           break;
         }
         case 'cache-boundary': case 'redacted_thinking': break;

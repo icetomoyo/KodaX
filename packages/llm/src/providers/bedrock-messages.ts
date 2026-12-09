@@ -1,7 +1,7 @@
-import type { ContentBlock, Message, ConverseCommandInput, ToolResultContentBlock } from '@aws-sdk/client-bedrock-runtime';
-import type { KodaXGenerationSource, KodaXMessage, KodaXImageBlock, KodaXToolResultImageItem } from '../types.js';
+import type { ContentBlock, Message, ConverseCommandInput, ToolResultContentBlock, VideoFormat } from '@aws-sdk/client-bedrock-runtime';
+import type { KodaXGenerationSource, KodaXMessage, KodaXImageBlock, KodaXToolResultImageItem, KodaXVideoBlock } from '../types.js';
 import { prepareImageBlock, UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER } from './image-serialization.js';
-import { UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
+import { DEFAULT_MAX_VIDEO_BYTES, prepareVideoBlock, UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
 import { repairCloudToolHistory, sameCloudSource } from './cloud-history.js';
 import { withoutReplayArtifacts } from './reasoning-replay.js';
 import { resolvePromptCacheDisabled } from '../run-scoped-config.js';
@@ -22,7 +22,38 @@ async function image(block: KodaXImageBlock | KodaXToolResultImageItem, enabled:
   if (!['png', 'jpeg', 'gif', 'webp'].includes(format!)) throw new Error('Unsupported Bedrock image format.');
   return [...(prepared.notice ? [{ text: prepared.notice }] : []), { image: { format: format as 'png' | 'jpeg' | 'gif' | 'webp', source: { bytes: Buffer.from(prepared.data, 'base64') } } }];
 }
-export async function projectBedrockMessages(messages: readonly KodaXMessage[], source: KodaXGenerationSource, cache: boolean, images = false): Promise<Message[]> {
+const BEDROCK_VIDEO_FORMATS: Readonly<Record<string, VideoFormat>> = {
+  'video/mp4': 'mp4',
+  'video/mpeg': 'mpeg',
+  'video/quicktime': 'mov',
+  'video/x-flv': 'flv',
+  'video/webm': 'webm',
+  'video/x-ms-wmv': 'wmv',
+  'video/3gpp': 'three_gp',
+  'video/x-matroska': 'mkv',
+};
+
+function unsupportedBedrockVideoFormatPlaceholder(mediaType: string): string {
+  return `[Video content omitted: Bedrock Converse does not support "${mediaType}" format. Use artifact_open and artifact_capture to inspect frames instead.]`;
+}
+
+async function video(block: KodaXVideoBlock, enabled: boolean, maxVideoBytes: number): Promise<ContentBlock[]> {
+  if (!enabled) return [{ text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }];
+  const prepared = await prepareVideoBlock(block, maxVideoBytes);
+  if ('placeholder' in prepared) return [{ text: prepared.placeholder }];
+  const format = BEDROCK_VIDEO_FORMATS[prepared.mediaType];
+  if (!format) return [{ text: unsupportedBedrockVideoFormatPlaceholder(prepared.mediaType) }];
+  return [{ video: { format, source: { bytes: Buffer.from(prepared.data, 'base64') } } }];
+}
+
+export async function projectBedrockMessages(
+  messages: readonly KodaXMessage[],
+  source: KodaXGenerationSource,
+  cache: boolean,
+  images = false,
+  videos = false,
+  maxVideoBytes = DEFAULT_MAX_VIDEO_BYTES,
+): Promise<Message[]> {
   const result: Message[] = [];
   for (const message of repairCloudToolHistory(withoutReplayArtifacts(messages))) {
     const content: ContentBlock[] = [];
@@ -43,7 +74,7 @@ export async function projectBedrockMessages(messages: readonly KodaXMessage[], 
           content.push({ toolResult: { toolUseId: block.tool_use_id, content: output.length ? output : [{ text: '(empty tool result)' }], status: block.is_error ? 'error' : 'success' } }); break;
         }
         case 'image': content.push(...await image(block, images)); break;
-        case 'video': content.push({ text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }); break;
+        case 'video': content.push(...await video(block, videos, maxVideoBytes)); break;
         case 'cache-boundary': if (cache && !resolvePromptCacheDisabled() && content.length) content.push({ cachePoint: { type: 'default' } }); break;
       }
     }
