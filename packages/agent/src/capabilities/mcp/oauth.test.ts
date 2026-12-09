@@ -194,13 +194,19 @@ describe('OAuth', () => {
       return [sid, 'S-1-5-18'].sort();
     }
     async function acl(target: string): Promise<{ readonly protected: boolean; readonly sids: string[] }> {
-      const script = '$a=Get-Acl -LiteralPath $env:KODAX_ACL_TARGET;'
-        + '[pscustomobject]@{p=$a.AreAccessRulesProtected;s=@($a.Access|%{$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value})}|ConvertTo-Json -Compress';
+      // Windows PowerShell may inherit PowerShell 7's module search path.
+      const script = [
+        "$ErrorActionPreference='Stop'",
+        '$target=$env:KODAX_ACL_TARGET',
+        '$acl=if([IO.Directory]::Exists($target)){[IO.Directory]::GetAccessControl($target)}else{[IO.File]::GetAccessControl($target)}',
+        '$rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])',
+        '[pscustomobject]@{p=$acl.AreAccessRulesProtected;s=@($rules|ForEach-Object{$_.IdentityReference.Value})}|ConvertTo-Json -Compress',
+      ].join(';');
       const { stdout } = await run(path.join(systemDirectory, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
         ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
         { windowsHide: true, env: { ...process.env, KODAX_ACL_TARGET: target } });
-      const parsed = JSON.parse(stdout) as { readonly p: boolean; readonly s: string | string[] };
-      return { protected: parsed.p, sids: [...new Set([parsed.s].flat())].sort() };
+      const parsed = JSON.parse(stdout) as { readonly p: boolean; readonly s: string[] };
+      return { protected: parsed.p, sids: [...new Set(parsed.s)].sort() };
     }
 
     it('grants only this user and SYSTEM on saved tokens and client secrets', async () => {
