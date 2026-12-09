@@ -30,10 +30,12 @@ import {
   NATIVE_PROVIDER_CAPABILITY_PROFILE,
 } from './capability-profile.js';
 import {
+  isOfficialAnthropicRoute,
   resolveEffectiveCustomProviderConfig,
   resolveVerifiedBaseProvider,
 } from './builtin-base-provider.js';
 import { setCustomProviderBaseProviders } from '../cost-rates.js';
+import { DEFAULT_MAX_VIDEO_BYTES } from './video-serialization.js';
 
 type CustomProviderFactory = () => KodaXBaseProvider;
 
@@ -172,6 +174,64 @@ export function getCustomProviderCapabilityProfile(
   return modelDescriptor?.multimodalSupport === undefined
     ? base
     : { ...base, multimodalSupport: modelDescriptor.multimodalSupport };
+}
+
+export interface KodaXCustomProviderVideoCapabilities {
+  readonly videoInput: boolean;
+  readonly maxVideoBytes: number;
+  readonly protocol: KodaXCustomProviderConfig['protocol'];
+  readonly api?: KodaXCustomProviderConfig['api'];
+  readonly isOfficialAnthropic?: boolean;
+}
+
+function resolveWireModelDescriptor(
+  descriptors: readonly KodaXModelDescriptor[],
+  descriptor: KodaXModelDescriptor | undefined,
+): KodaXModelDescriptor | undefined {
+  if (!descriptor?.wireModel) return descriptor;
+  const wireDescriptor = descriptors.find((entry) => entry.id === descriptor.wireModel);
+  return wireDescriptor ? { ...wireDescriptor, ...descriptor } : descriptor;
+}
+
+/**
+ * Effective native video capability for a custom provider/model, read from stored config
+ * WITHOUT instantiation (keyless). Model-level `videoInput` / `maxVideoBytes` override
+ * provider-level config; legacy `multimodalSupport: 'full'` never implicitly enables video.
+ */
+export function getCustomProviderVideoCapabilities(
+  name: string,
+  model?: string,
+): KodaXCustomProviderVideoCapabilities | undefined {
+  const rawConfig = customProviders.get(name)
+    ?? [...customProviders.entries()].find(
+      ([key]) => key.toLowerCase() === name.toLowerCase(),
+    )?.[1];
+  if (!rawConfig) return undefined;
+  const config = resolveEffectiveCustomProviderConfig(rawConfig);
+  const isOfficialAnthropic = isOfficialAnthropicRoute({
+    protocol: config.protocol,
+    baseProvider: config.baseProvider,
+    rawBaseProvider: rawConfig.baseProvider,
+    oauth: config.oauth,
+    baseUrl: config.baseUrl,
+  });
+  const targetModel = model?.trim() || config.model;
+  const descriptors = (config.models ?? []).filter(
+    (entry): entry is KodaXModelDescriptor => typeof entry !== 'string',
+  );
+  const effectiveDescriptor = resolveWireModelDescriptor(
+    descriptors,
+    descriptors.find((entry) => entry.id === targetModel),
+  );
+  return {
+    videoInput: isOfficialAnthropic
+      ? false
+      : (effectiveDescriptor?.videoInput ?? (config.videoInput === true)),
+    maxVideoBytes: effectiveDescriptor?.maxVideoBytes ?? config.maxVideoBytes ?? DEFAULT_MAX_VIDEO_BYTES,
+    protocol: config.protocol,
+    ...(config.api !== undefined ? { api: config.api } : {}),
+    ...(isOfficialAnthropic ? { isOfficialAnthropic: true } : {}),
+  };
 }
 
 /**
@@ -360,17 +420,26 @@ export function getCustomModelCapabilities(
   // a custom provider's default model can declare its own contextWindow /
   // maxOutputTokens / reasoningProfile override, which the bare `{id}` default
   // descriptor silently dropped. Mirrors base.ts + the built-in registry fix.
-  const fromList = (config.models ?? [])
-    .map((entry) => customDescriptorToFull(
-      entry,
-      config.protocol,
-      config.supportsThinking,
-      config.reasoningPreset,
-      config.api,
-    ))
-    .find((m) => m.id === modelId);
+  const fullDescriptors = (config.models ?? []).map((entry) => customDescriptorToFull(
+    entry,
+    config.protocol,
+    config.supportsThinking,
+    config.reasoningPreset,
+    config.api,
+  ));
+  const fromList = resolveWireModelDescriptor(
+    fullDescriptors,
+    fullDescriptors.find((m) => m.id === modelId),
+  );
   const descriptor = fromList ?? (isDefault ? ({ id: config.model } as KodaXModelDescriptor) : undefined);
   if (!descriptor) return undefined;
+  const isOfficialAnthropic = isOfficialAnthropicRoute({
+    protocol: config.protocol,
+    baseProvider: config.baseProvider,
+    rawBaseProvider: rawConfig.baseProvider,
+    oauth: config.oauth,
+    baseUrl: config.baseUrl,
+  });
   // supportsThinking:false forces the provider-level 'none' profile (resolved above), so
   // the exposed profile, capability, and runtime all agree on no-thinking — even for a
   // per-model descriptor that carries its own (now-ignored) reasoningProfile.
@@ -387,9 +456,13 @@ export function getCustomModelCapabilities(
          'none');
   const toolCapabilities = descriptor.toolCapabilities ?? config.toolCapabilities;
   const cacheCapabilities = descriptor.cacheCapabilities ?? config.cacheCapabilities;
+  const videoInput = isOfficialAnthropic ? false : (descriptor.videoInput ?? config.videoInput);
+  const maxVideoBytes = descriptor.maxVideoBytes ?? config.maxVideoBytes;
   return {
     ...(toolCapabilities ? { toolCapabilities: structuredClone(toolCapabilities) } : {}),
     ...(cacheCapabilities ? { cacheCapabilities: structuredClone(cacheCapabilities) } : {}),
+    ...(videoInput !== undefined ? { videoInput } : {}),
+    ...(maxVideoBytes !== undefined ? { maxVideoBytes } : {}),
     multimodalSupport: descriptor.multimodalSupport ?? getCustomProviderCapabilityProfile(providerName)?.multimodalSupport,
     provider: providerName,
     model: descriptor.id,

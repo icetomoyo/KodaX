@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { scaleImageBytes, validateImageBytes, type ImageValidation } from '../image-validation.js';
 import type { KodaXImageBlock, KodaXMessage, KodaXToolResultImageItem } from '../types.js';
+import { withPreparedVideoHistory } from './video-serialization.js';
 
 const IMAGE_MEDIA_TYPES: Record<string, string> = {
   ".gif": "image/gif",
@@ -73,7 +74,8 @@ const ACCEPTED_IMAGES_LIMIT = 4096;
 export function withPreparedImageHistory<T>(run: () => Promise<T>, signal?: AbortSignal,
   shouldPrepare?: () => boolean, expectedImageHash?: (filePath: string) => string | undefined): Promise<T> {
   return preparedHistory.run({ images: new WeakMap(), signal, shouldPrepare, expectedImageHash,
-    maxSide: PROVIDER_MAX_SIDE, reduced: new WeakSet(), imagePixelCap: DEFAULT_IMAGE_PIXEL_CAP }, run);
+    maxSide: PROVIDER_MAX_SIDE, reduced: new WeakSet(), imagePixelCap: DEFAULT_IMAGE_PIXEL_CAP },
+  () => withPreparedVideoHistory(run, signal));
 }
 
 /** Set by the run for each turn's model; `undefined` means the model declares no cap. */

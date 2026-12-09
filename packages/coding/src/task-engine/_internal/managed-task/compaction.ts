@@ -39,7 +39,11 @@ import type {
   KodaXOptions,
 } from '../../../types.js';
 import { countTokens, estimateTokens } from '../../../tokenizer.js';
-import { foldRollingSlotImages } from '@kodax-ai/agent';
+import {
+  evictRollingVideos,
+  foldRollingSlotImages,
+  type RollingVideoRetentionState,
+} from '@kodax-ai/agent';
 import { resolveContextTokenCount, createOverflowContextTokenSnapshot } from '../../../token-accounting.js';
 import { estimateToolSchemaTokens, type RuntimeContextBudgetSnapshot } from '../../../agent-runtime/context-budget.js';
 import { fitToolSchemasToContext } from '../../../agent-runtime/tool-exposure-planner.js';
@@ -101,6 +105,8 @@ export interface BuildManagedTaskCompactionHookOptions {
     rawMessages: readonly KodaXMessage[],
     tools: readonly KodaXToolDefinition[],
   ) => KodaXMessage[];
+  /** Per-run rolling video retention state shared with the main turn wire adapter. */
+  readonly rollingVideoRetentionState?: RollingVideoRetentionState;
   readonly onPostCompact?: () => void;
   /** Fresh canonical run context to reinstall outside semantic summaries. */
   readonly canonicalManagedContext?: () => KodaXMessage | undefined;
@@ -1043,7 +1049,12 @@ export async function buildManagedTaskCompactionHook(
     );
     const effectiveTriggerTokens = policy.triggerTokens;
     const messages = transcript as unknown as KodaXMessage[];
-    const projectedMessages = foldRollingSlotImages(messages).messages;
+    const projectedMessages = evictRollingVideos(
+      foldRollingSlotImages(messages).messages,
+      hookOptions.rollingVideoRetentionState
+        ? { state: hookOptions.rollingVideoRetentionState, dryRun: true }
+        : undefined,
+    ).messages;
     const snapshot = initializeEnvelopeEstimate(
       snapshotRef,
       projectedMessages,

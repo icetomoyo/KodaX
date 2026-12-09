@@ -3,6 +3,7 @@ import type { KodaXGenerationSource, KodaXImageBlock, KodaXMessage, KodaXToolRes
 import { sameCloudSource, repairCloudToolHistory } from './cloud-history.js';
 import { withoutReplayArtifacts } from './reasoning-replay.js';
 import { prepareImageBlock, UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER } from './image-serialization.js';
+import { UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
 
 type Part = { type: 'text'; text: string } | { type: 'thinking'; thinking: { type: 'text'; text: string }[] }
   | { type: 'image_url'; image_url: { url: string } };
@@ -48,12 +49,21 @@ export async function projectMistralMessages(messages: readonly KodaXMessage[], 
           break;
         case 'tool_use': toolCalls.push({ id: ids.get(block.id), type: 'function', function: { name: block.name, arguments: JSON.stringify(block.input) } }); break;
         case 'tool_result': {
-          const text = typeof block.content === 'string' ? block.content : block.content.filter(b => b.type === 'text').map(b => b.text).join('\n');
+          const text = typeof block.content === 'string'
+            ? block.content
+            : block.content
+              .flatMap((b) => (b.type === 'text'
+                ? [b.text]
+                : b.type === 'video'
+                  ? [UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER]
+                  : []))
+              .join('\n');
           result.push({ role: 'tool', tool_call_id: ids.get(block.tool_use_id), content: text });
           content.push(...await receiptImages(block.content, images));
           break;
         }
         case 'image': content.push(...await imageParts(block, images)); break;
+        case 'video': content.push({ type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }); break;
         case 'redacted_thinking': case 'cache-boundary': break;
       }
     }

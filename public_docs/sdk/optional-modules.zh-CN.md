@@ -243,18 +243,23 @@ if (pasted) {
 ### 模型接受什么
 
 `getModelInputCapabilities({ provider, model })` 针对提供商和模型的组合作答。
-同名模型换一条接入路径，不会被默认为能接收图片。以 `imageInput: true` 注册的
-自定义提供商算作能接收图片。
+同名模型换一条接入路径，不会被默认为能接收图片或视频。以 `imageInput: true`
+注册的自定义提供商算作能接收图片；在受支持协议（OpenAI Chat Completions、
+非官方 Anthropic 兼容、Google 原生或 Bedrock Converse）上以 `videoInput: true`
+注册的自定义提供商算作能接收原生视频。
 
 | 字段 | 含义 |
 |---|---|
 | `image.status: 'supported'` | KodaX 可以把图片发给这个模型。 |
-| `video.status: 'provider-native-unwired'` | 模型能接收视频，但 KodaX 还不发送视频。 |
+| `video.status: 'supported'` | KodaX 可以把原生视频直传给这个模型（默认 20 MiB 上限，可通过 `maxVideoBytes` 配置）。 |
+| `video.status: 'provider-native-unwired'` | 模型上游声明支持原生视频，但该路由尚未在 KodaX 接通或通过实测。 |
 | `file.status: 'unsupported'` | KodaX 还不发送文件。 |
 
 `validateInputArtifactsForModel()` 使用同样的规则，并抛出带稳定 `code` 和
 `detail` 的 `KodaXMediaError`。用它们来禁用发送或说明原因。如果仍想使用某个
-文件，自己提取文本并放进提示词。
+文件，自己提取文本并放进提示词。对于超过 `video.maxBytes`（默认 20 MiB）的
+视频或 `video.sdkSupported` 为 `false` 的模型，请改用 Artifact SDK 的
+`artifact_open` + `artifact_capture`（配置 `ffmpegExecutable`）按时间点抽帧为 PNG。
 
 ### 构件
 
@@ -264,11 +269,13 @@ if (pasted) {
 - `file`：用 `createFileArtifactFromPath()` 构建。
 - `video`：MP4、MPEG、MOV、AVI、FLV、WebM、WMV 或 3GP。用
   `createVideoArtifactFromPath()` 构建；类型无法识别时，它抛出
-  `KodaXMediaError`（`UNSUPPORTED_MEDIA_TYPE`）。
+  `KodaXMediaError`（`UNSUPPORTED_MEDIA_TYPE`）。发送时从路径引用延迟读取，
+  先执行 `stat()` 体积校验与容器魔数嗅探再编码（规范会话记录永不存原始视频 Base64）。
 
 - 剪贴板图片输出为静态 PNG 或 JPEG。动画 GIF 可能失去动画。
 - 从路径发送的 GIF 仍然是 GIF。模型怎样处理动画取决于提供商。
-- `validateInputArtifactsForModel()` 只检查结构和模型，不会查看文件本身。
+- `validateInputArtifactsForModel()` 只检查结构和模型，不会查看文件本身；
+  文件体积与容器头部会在 wire 序列化前延迟校验。
 
 ### 运行中追加输入
 

@@ -71,11 +71,11 @@ async function sendTerminalAnswers(
 
 describe('runProviderSetupWizard', () => {
   it.each([
-    { service: 'vertex', texts: ['native', 'project', 'global', 'NATIVE_KEY', 'fixture'] },
-    { service: 'bedrock', texts: ['native', 'us-east-1', 'NATIVE_KEY', 'fixture'] },
-    { service: 'azure', texts: ['native', 'https://native.openai.azure.com', 'NATIVE_KEY', 'fixture'] },
-  ])('preserves native $service routing through setup', async ({ service, texts }) => {
-    const scripted = scriptedInteraction({ choices: ['custom', service], texts, confirm: true });
+    { service: 'vertex', choices: ['custom', 'vertex', 'no'], texts: ['native', 'project', 'global', 'NATIVE_KEY', 'fixture'] },
+    { service: 'bedrock', choices: ['custom', 'bedrock', 'no'], texts: ['native', 'us-east-1', 'NATIVE_KEY', 'fixture'] },
+    { service: 'azure', choices: ['custom', 'azure'], texts: ['native', 'https://native.openai.azure.com', 'NATIVE_KEY', 'fixture'] },
+  ])('preserves native $service routing through setup', async ({ service, choices, texts }) => {
+    const scripted = scriptedInteraction({ choices, texts, confirm: true });
     expect((await runProviderSetupWizard({ configPath, catalog, interaction: scripted.interaction })).status).toBe('configured');
     expect(JSON.parse(readFileSync(configPath, 'utf8')).customProviders[0].cloud.service).toBe(service);
   });
@@ -231,7 +231,7 @@ describe('runProviderSetupWizard', () => {
   });
 
   it('offers native Gemini setup and persists cloud metadata with an environment name only', async () => {
-    const scripted = scriptedInteraction({ choices: ['custom', 'gemini'], texts: ['native-gemini', 'GEMINI_API_KEY', 'gemini-fixture'], confirm: true });
+    const scripted = scriptedInteraction({ choices: ['custom', 'gemini', 'no'], texts: ['native-gemini', 'GEMINI_API_KEY', 'gemini-fixture'], confirm: true });
     const result = await runProviderSetupWizard({ configPath, catalog, interaction: scripted.interaction });
     expect(result.status).toBe('configured');
     expect(JSON.parse(readFileSync(configPath, 'utf8')).customProviders[0]).toMatchObject({ name: 'native-gemini', protocol: 'google', cloud: { service: 'gemini' }, apiKeyEnv: 'GEMINI_API_KEY', model: 'gemini-fixture' });
@@ -239,7 +239,7 @@ describe('runProviderSetupWizard', () => {
 
   it('persists only public custom-provider metadata', async () => {
     const scripted = scriptedInteraction({
-      choices: ['custom', 'openai'],
+      choices: ['custom', 'openai', 'no'],
       texts: ['local', 'https://example.test/v1', 'LOCAL_API_KEY', 'local-model'],
       confirm: true,
     });
@@ -254,11 +254,12 @@ describe('runProviderSetupWizard', () => {
     const persisted = readFileSync(configPath, 'utf8');
     expect(persisted).toContain('LOCAL_API_KEY');
     expect(persisted).not.toMatch(/apiKeyValue|secret|token/i);
+    expect(JSON.parse(persisted).customProviders[0]).not.toHaveProperty('videoInput');
   });
 
   it('supports a custom-only route with explanatory prompts', async () => {
     const scripted = scriptedInteraction({
-      choices: ['anthropic'],
+      choices: ['anthropic', 'no'],
       texts: ['private-relay', 'https://relay.example.test', 'RELAY_API_KEY', 'relay-model'],
       confirm: true,
     });
@@ -296,5 +297,124 @@ describe('runProviderSetupWizard', () => {
     })).rejects.toThrow(/must not contain credentials/i);
     expect(scripted.prompts.join('\n')).not.toContain(privateUrl);
     expect(() => readFileSync(configPath, 'utf8')).toThrow();
+  });
+
+  it('persists videoInput: true when enabled in interactive custom OpenAI setup', async () => {
+    const scripted = scriptedInteraction({
+      choices: ['custom', 'openai', 'yes'],
+      texts: ['qwen4-local', 'http://127.0.0.1:8000/v1', 'QWEN4_API_KEY', 'Qwen/Qwen4-35B-A3B'],
+      confirm: true,
+    });
+
+    const result = await runProviderSetupWizard({
+      configPath,
+      catalog,
+      interaction: scripted.interaction,
+    });
+
+    expect(result.status).toBe('configured');
+    expect(scripted.prompts.join('\n')).toMatch(/video input/i);
+    expect(scripted.prompts.at(-1)).toContain('videoInput=true');
+    expect(JSON.parse(readFileSync(configPath, 'utf8')).customProviders[0]).toMatchObject({
+      name: 'qwen4-local',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'QWEN4_API_KEY',
+      model: 'Qwen/Qwen4-35B-A3B',
+      videoInput: true,
+    });
+  });
+
+  it('supports enabling videoInput on custom Anthropic-compatible, Gemini, and Bedrock routes while rejecting official Anthropic', async () => {
+    const compat = scriptedInteraction({
+      choices: ['anthropic', 'yes'],
+      texts: ['relay-video', 'https://relay.example.test/anthropic', 'RELAY_KEY', 'glm-5.3-flash'],
+      confirm: true,
+    });
+    expect((await runProviderSetupWizard({
+      configPath,
+      catalog,
+      interaction: compat.interaction,
+      customOnly: true,
+    })).status).toBe('configured');
+    expect(JSON.parse(readFileSync(configPath, 'utf8')).customProviders[0]).toMatchObject({
+      name: 'relay-video',
+      protocol: 'anthropic',
+      videoInput: true,
+    });
+
+    const gemini = scriptedInteraction({
+      choices: ['gemini', 'yes'],
+      texts: ['native-gemini-video', 'GEMINI_KEY', 'gemini-2.5-pro'],
+      confirm: true,
+    });
+    expect((await runProviderSetupWizard({
+      configPath,
+      catalog,
+      interaction: gemini.interaction,
+      customOnly: true,
+    })).status).toBe('configured');
+    expect(JSON.parse(readFileSync(configPath, 'utf8')).customProviders[1]).toMatchObject({
+      name: 'native-gemini-video',
+      protocol: 'google',
+      videoInput: true,
+    });
+
+    const bedrock = scriptedInteraction({
+      choices: ['bedrock', 'yes'],
+      texts: ['native-bedrock-video', 'us-east-1', 'BEDROCK_KEY', 'amazon.nova-pro-v1:0'],
+      confirm: true,
+    });
+    expect((await runProviderSetupWizard({
+      configPath,
+      catalog,
+      interaction: bedrock.interaction,
+      customOnly: true,
+    })).status).toBe('configured');
+    expect(JSON.parse(readFileSync(configPath, 'utf8')).customProviders[2]).toMatchObject({
+      name: 'native-bedrock-video',
+      protocol: 'bedrock',
+      videoInput: true,
+    });
+
+    const officialAnthropic = scriptedInteraction({
+      choices: ['anthropic', 'yes'],
+      texts: ['official-claude', 'https://api.anthropic.com', 'ANTHROPIC_KEY', 'claude-sonnet-5-5'],
+      confirm: true,
+    });
+    await expect(runProviderSetupWizard({
+      configPath,
+      catalog,
+      interaction: officialAnthropic.interaction,
+      customOnly: true,
+    })).rejects.toThrow(/official Anthropic/i);
+  });
+
+  it('does not ask for videoInput on OpenAI Responses or Mistral routes', async () => {
+    const responses = scriptedInteraction({
+      choices: ['responses'],
+      texts: ['my-responses', 'https://example.test/v1', 'RESP_KEY', 'gpt-5'],
+      confirm: true,
+    });
+    expect((await runProviderSetupWizard({
+      configPath,
+      catalog,
+      interaction: responses.interaction,
+      customOnly: true,
+    })).status).toBe('configured');
+    expect(responses.prompts.join('\n')).not.toMatch(/video input/i);
+
+    const mistral = scriptedInteraction({
+      choices: ['mistral'],
+      texts: ['my-mistral', 'https://api.mistral.ai/v1', 'MISTRAL_KEY', 'mistral-large'],
+      confirm: true,
+    });
+    expect((await runProviderSetupWizard({
+      configPath,
+      catalog,
+      interaction: mistral.interaction,
+      customOnly: true,
+    })).status).toBe('configured');
+    expect(mistral.prompts.join('\n')).not.toMatch(/video input/i);
   });
 });

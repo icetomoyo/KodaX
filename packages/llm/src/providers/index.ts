@@ -33,6 +33,7 @@ export {
   registerCustomProviders,
   getCustomProvider,
   getCustomProviderCapabilityProfile,
+  getCustomProviderVideoCapabilities,
   isCustomProviderName,
   getCustomProviderNames,
   getCustomProviderList,
@@ -42,6 +43,7 @@ export {
   getCustomModelCapabilities,
   listCustomProviderModelCapabilities,
 } from './custom-registry.js';
+export type { KodaXCustomProviderVideoCapabilities } from './custom-registry.js';
 export {
   registerModelProvider,
   getRuntimeModelProvider,

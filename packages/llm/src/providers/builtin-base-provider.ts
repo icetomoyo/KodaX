@@ -115,6 +115,41 @@ export function normalizeProviderBaseUrl(baseUrl: string): string | undefined {
   }
 }
 
+export function isOfficialAnthropicEndpoint(baseUrl: string | undefined): boolean {
+  if (!baseUrl) return false;
+  const normalized = normalizeProviderBaseUrl(baseUrl);
+  const officialUrls = BUILTIN_PROVIDER_ENDPOINT_SPECS.anthropic?.baseUrls ?? [];
+  return normalized !== undefined && officialUrls.includes(normalized);
+}
+
+export interface OfficialAnthropicRouteCandidate {
+  readonly name?: string;
+  readonly protocol?: string;
+  readonly baseProvider?: string;
+  readonly rawBaseProvider?: string;
+  readonly oauth?: string;
+  readonly baseUrl?: string;
+}
+
+/**
+ * Shared guard identifying whether a built-in or custom route targets official Anthropic (Claude).
+ * Used consistently across config validation, keyless capability queries, and runtime providers.
+ */
+export function isOfficialAnthropicRoute(
+  candidate: OfficialAnthropicRouteCandidate,
+): boolean {
+  if (candidate.protocol !== undefined && candidate.protocol !== 'anthropic') {
+    return false;
+  }
+  return (
+    candidate.name === 'anthropic'
+    || candidate.baseProvider === 'anthropic'
+    || candidate.rawBaseProvider === 'anthropic'
+    || candidate.oauth === 'anthropic'
+    || isOfficialAnthropicEndpoint(candidate.baseUrl)
+  );
+}
+
 export interface VerifiedBaseProviderResolution {
   readonly baseProvider: KodaXBuiltinProviderName;
   readonly spec: BuiltinProviderEndpointSpec;
@@ -190,6 +225,12 @@ export function resolveEffectiveCustomProviderConfig(
     cacheCapabilities: custom.cacheCapabilities ?? snapshot.cacheCapabilities,
     toolCapabilities: custom.toolCapabilities ?? snapshot.toolCapabilities,
     capabilityProfile: custom.capabilityProfile ?? snapshot.capabilityProfile,
+    ...(baseProvider !== 'anthropic' && (custom.videoInput ?? snapshot.videoInput) !== undefined
+      ? { videoInput: custom.videoInput ?? snapshot.videoInput }
+      : {}),
+    ...(baseProvider !== 'anthropic' && (custom.maxVideoBytes ?? snapshot.maxVideoBytes) !== undefined
+      ? { maxVideoBytes: custom.maxVideoBytes ?? snapshot.maxVideoBytes }
+      : {}),
     contextWindow: custom.contextWindow ?? snapshot.contextWindow,
     maxOutputTokens: custom.maxOutputTokens ?? snapshot.maxOutputTokens,
     outputTokenLimit: custom.outputTokenLimit ?? snapshot.outputTokenLimit,

@@ -254,6 +254,49 @@ built-in `deepseek` alias the default `deepseek-flash` (DeepSeek-V4.1-Flash)
 takes images natively; the legacy `deepseek-v4-pro` id and Codex-CLI are
 text-only; custom providers need to opt in.
 
+## Native video input
+
+If a custom provider's model accepts video input directly, opt in explicitly
+with `"videoInput": true` (default `false`). Legacy `"multimodalSupport": "full"`
+does not implicitly enable video input so existing image-only gateways are never
+sent unexpected video blocks.
+
+```json
+{
+  "provider": "qwen4-local",
+  "customProviders": [
+    {
+      "name": "qwen4-local",
+      "protocol": "openai",
+      "baseUrl": "http://localhost:8000/v1",
+      "apiKeyEnv": "QWEN4_API_KEY",
+      "model": "Qwen/Qwen4-35B-A3B",
+      "imageInput": true,
+      "videoInput": true,
+      "maxVideoBytes": 20971520
+    }
+  ]
+}
+```
+
+- **Supported custom protocols**:
+  - `protocol: "openai"` (Chat Completions only — omit `api` or set `"chat-completions"`): sends `{"type":"video_url","video_url":{"url":"data:<mime>;base64,..."}}`, compatible with self-hosted vLLM, SGLang, llama.cpp, and OpenAI-compatible gateways.
+  - `protocol: "anthropic"` (non-official Anthropic-compatible endpoints only): sends `{"type":"video","source":{"type":"base64","media_type":"<mime>","data":"..."}}`. Official Anthropic endpoints (`api.anthropic.com`) cannot enable `videoInput` because Claude does not accept native video blocks.
+  - `protocol: "google"` (Gemini / Vertex native): sends `{ inlineData: { mimeType, data } }`.
+  - `protocol: "bedrock"` (Amazon Bedrock Converse): sends `{ video: { format, source: { bytes } } }`.
+- **Disallowed combinations**: setting `"videoInput": true` with `"api": "responses"` (OpenAI Responses / Azure OpenAI Responses), `protocol: "mistral"`, `protocol: "pi-messages"`, or official Anthropic endpoints fails config validation up front.
+- **Size cap (`maxVideoBytes`)**: positive integer byte cap per video file, defaulting to 20 MiB (`20971520` bytes). Lower it for stricter gateways (for example DashScope's 10 MB Base64 ceiling, roughly 7.5 MiB raw) or raise it for local vLLM/SGLang servers.
+- **Per-model overrides**: when one gateway serves mixed models, set `"videoInput"` and `"maxVideoBytes"` per entry in `models[]` (model-level values override provider-level settings):
+
+```json
+"models": [
+  { "id": "Qwen/Qwen4-35B-A3B", "imageInput": true, "videoInput": true, "maxVideoBytes": 15728640 },
+  { "id": "Qwen/Qwen4-Text", "videoInput": false }
+]
+```
+
+- **Usage and safeguards**: attach local videos in the REPL with `@demo.mp4` (supports `.mp4`, `.mpeg`, `.mpg`, `.mov`, `.avi`, `.flv`, `.webm`, `.wmv`, `.3gp`, `.3gpp`; `.ts`/`.mts`/`.cts` source files are never treated as video) or let the model call `read("demo.mp4")`. KodaX checks file size before reading and sniffs container magic bytes before encoding, folds older videos out of multi-turn requests under a rolling budget (`> 30 MiB` or `> 2` videos folds to `<= 20 MiB` and `<= 1` video), automatically retries with an omission placeholder if a gateway rejects an unaccepted video with HTTP 400/413/422, and keeps canonical session transcripts path-referenced without storing Base64 blobs. For oversized recordings or non-video models, use `artifact_open` + `artifact_capture` (FFmpeg frame sampling).
+
 ## See also
 
 - [Providers](./providers.md) — Built-in provider aliases

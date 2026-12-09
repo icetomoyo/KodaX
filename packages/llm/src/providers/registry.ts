@@ -90,6 +90,8 @@ type ProviderSnapshot = {
     Record<string, KodaXReasoningCapability>
   >;
   readonly capabilityProfile: KodaXProviderCapabilityProfile;
+  readonly videoInput?: boolean;
+  readonly maxVideoBytes?: number;
   /** Maximum input context window (tokens). Provider-level default. */
   readonly contextWindow?: number;
   /** Per-turn output token cap KodaX requests. Provider-level default. */
@@ -173,6 +175,8 @@ function buildProviderConfig<K extends ProviderName>(
     thinkingBudgetCap: snapshot.thinkingBudgetCap,
     supportsThinking: snapshot.supportsThinking ?? false,
     capabilityProfile: snapshot.capabilityProfile,
+    ...(snapshot.videoInput !== undefined ? { videoInput: snapshot.videoInput } : {}),
+    ...(snapshot.maxVideoBytes !== undefined ? { maxVideoBytes: snapshot.maxVideoBytes } : {}),
     verifyStrategy: snapshot.verifyStrategy,
     ...extras,
   };
@@ -560,6 +564,10 @@ export function isProviderName(name: string): name is ProviderName {
 export interface KodaXModelCapabilities {
   /** Effective model modality, without opening a credential or Provider client. */
   multimodalSupport?: KodaXProviderCapabilityProfile['multimodalSupport'];
+  /** Explicit native video input support for this model, when declared. */
+  videoInput?: boolean;
+  /** Maximum local video file size in bytes for this model, when declared. */
+  maxVideoBytes?: number;
   cacheCapabilities?: KodaXCacheCapabilities;
   /** Explicit tool constraints; omission does not advertise support. */
   toolCapabilities?: KodaXToolCapabilities;
@@ -620,9 +628,13 @@ function effectiveCapabilities(
   const isDefault = descriptor.id === snapshot.model;
   const toolCapabilities = descriptor.toolCapabilities ?? snapshot.toolCapabilities;
   const cacheCapabilities = descriptor.cacheCapabilities ?? snapshot.cacheCapabilities;
+  const videoInput = descriptor.videoInput ?? snapshot.videoInput;
+  const maxVideoBytes = descriptor.maxVideoBytes ?? snapshot.maxVideoBytes;
   return {
     ...(toolCapabilities ? { toolCapabilities: structuredClone(toolCapabilities) } : {}),
     ...(cacheCapabilities ? { cacheCapabilities: structuredClone(cacheCapabilities) } : {}),
+    ...(videoInput !== undefined ? { videoInput } : {}),
+    ...(maxVideoBytes !== undefined ? { maxVideoBytes } : {}),
     multimodalSupport: descriptor.multimodalSupport ?? snapshot.capabilityProfile.multimodalSupport,
     provider: providerName,
     model: descriptor.id,

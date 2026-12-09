@@ -2,6 +2,7 @@ import type { ResponseInput, ResponseInputContent } from 'openai/resources/respo
 import type { KodaXGenerationSource, KodaXImageBlock, KodaXMessage, KodaXToolResultImageItem } from '../types.js';
 import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from '../constants.js';
 import { withoutReplayArtifacts } from './reasoning-replay.js';
+import { UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER } from './video-serialization.js';
 
 function sameSource(left: KodaXGenerationSource | undefined, right: KodaXGenerationSource): boolean {
   return !!left && left.api === right.api && left.provider === right.provider && left.model === right.model
@@ -49,6 +50,7 @@ export function projectResponsesMessages(
       switch (block.type) {
         case 'text': input.push({ role: message.role, content: block.text }); break;
         case 'image': input.push({ role: 'user', content: image(block) }); break;
+        case 'video': input.push({ role: 'user', content: [{ type: 'input_text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }] }); break;
         case 'tool_use': {
           if (!block.id || seen.has(block.id)) throw new Error('Responses history contains an empty or duplicate tool call ID.');
           seen.add(block.id);
@@ -65,7 +67,11 @@ export function projectResponsesMessages(
           if (!pending.delete(block.tool_use_id)) break;
           input.push({ type: kind === 'custom' ? 'custom_tool_call_output' : 'function_call_output', call_id: block.tool_use_id,
             output: typeof block.content === 'string' ? block.content : block.content.flatMap(item =>
-              item.type === 'text' ? [{ type: 'input_text' as const, text: item.text }] : image(item)) });
+              item.type === 'text'
+                ? [{ type: 'input_text' as const, text: item.text }]
+                : item.type === 'video'
+                  ? [{ type: 'input_text' as const, text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }]
+                  : image(item)) });
           break;
         }
         case 'thinking': {

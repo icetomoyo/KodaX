@@ -121,9 +121,9 @@ rollback route. The overseas `zai-coding` alias also defaults to `glm-5.3`
 to GLM-5.3 upstream as well).
 
 `glm-5.3-flash` (published 2026-08-26) is available on `zhipu`, `zhipu-coding`,
-and `zai-coding`. It is the first natively multimodal GLM — image input works
-out of the box (`@path` an image or paste from clipboard); native video input
-exists upstream but is not wired in KodaX yet. It has a 1M context window,
+and `zai-coding`. It is the first natively multimodal GLM — both image input
+(`@path` an image or paste from clipboard) and native video input (`@video.mp4`
+or `read("video.mp4")`, live-verified on 2026-12-09) work out of the box. It has a 1M context window,
 cannot disable thinking (same effort mapping as `glm-5.3`), and is priced at
 1/10 of GLM-5.3 ($0.15 input / $0.50 output per million tokens, $0.03 cached
 input). On the GLM Coding Plan it comes with 3x plan quota.
@@ -264,10 +264,11 @@ Callers can override the budget within that ceiling. Historical model budgets
 remain independent. See the [Anthropic compatibility contract](https://platform.minimax.cn/docs/api-reference/text-anthropic-api)
 and [message-generation schema](https://platform.minimax.cn/docs/api-reference/text-chat-anthropic).
 
-Images are enabled on the three new Coding model routes. MiniMax and public
-MiMo document native video, but SDK video remains unwired. MiMo Token Plan
-video entitlement is unverified, so its route is not advertised as video
-capable. MiniMax and public MiMo retain Messages thinking/signature replay;
+Images are enabled on the three new Coding model routes. On `minimax-coding`,
+native video input is wired and live-verified (2026-12-09); public `mimo`
+documents native video upstream, but its SDK video route stays unwired until
+live verification succeeds. MiMo Token Plan video entitlement is unverified, so
+its route is not advertised as video capable. MiniMax and public MiMo retain Messages thinking/signature replay;
 MiMo Coding projects readable historical thinking into Chat Completions
 `reasoning_content`, without forwarding Messages signatures. Existing nominal accounting rates remain placeholders, not
 published subscription Credit prices or cash rates.
@@ -292,12 +293,40 @@ reasoning contract as M3.1 Flash: native `output_config.effort`
 low/medium/high/xhigh/max, server default max, and local rejection of off.
 Its output hard limit is 262,144 tokens, half of M3.1 Flash's. KodaX keeps
 the 131,072 default request budget and caps larger requests at 262,144.
-M4 accepts image input; SDK video stays unwired.
+M4 accepts both image input and native video input (video live-verified on
+2026-12-09).
 
 A live check on 2026-12-03 used an M Plan subscription key against
 `https://api.minimax.cn/anthropic`. M4 answered text, adaptive-thinking and
 image requests. `max_tokens` 262,144 was accepted and 262,145 was rejected.
 `thinking.type: disabled` returned 400 (error 2013).
+
+## Native video input routes (2026-12-09)
+
+KodaX enables built-in native video input only on routes verified by live probe
+(2026-12-09) with a 20 MiB per-file default cap (`@demo.mp4` in REPL,
+`inputArtifacts`, or `read("demo.mp4")`):
+
+| Built-in alias | Enabled models | Wire route & verification note |
+|---|---|---|
+| `kimi-code` | `k3`, `kimi-for-coding`, `kimi-for-coding-highspeed` | Anthropic-compatible (`type: "video"`), live-verified 2026-12-09 |
+| `zhipu-coding`, `zai-coding`, `zhipu` | `glm-5.3-flash` | Anthropic-compatible & OpenAI-compatible Base64 live-verified 2026-12-09 |
+| `minimax-coding` | `MiniMax-M3.1-Flash`, `MiniMax-M4` | Anthropic-compatible (`type: "video"`), live-verified 2026-12-09 |
+| `qwen-token-plan` | `qwen3.8-flash` | Anthropic-compatible `/apps/anthropic` live-verified 2026-12-09 (OpenAI-compat path returned 404) |
+
+- **Unverified / disabled by default**: `mimo`, `mimo-coding`, `ark-coding`, and
+  public `kimi` were not live-verified on 2026-12-09 (unavailable test
+  subscription/balance) and remain disabled by default. Built-in `anthropic`
+  (Claude), `openai`, and `deepseek` stay fail-closed (no native video blocks
+  sent).
+- **Custom and native cloud providers**: self-hosted OpenAI Chat Completions
+  endpoints (such as vLLM / SGLang serving `Qwen/Qwen4-35B-A3B`), custom
+  Anthropic-compatible gateways, Google Gemini/Vertex, and AWS Bedrock Converse
+  can opt in with `"videoInput": true`; see [Custom providers](./custom-providers.md#native-video-input).
+- **Oversized or non-video routes**: files larger than the route's byte limit
+  (default 20 MiB) or models without native video support are rejected up front
+  with guidance to use `artifact_open` + `artifact_capture` (FFmpeg frame
+  sampling).
 
 ## Output budgets and quota recovery (FEATURE_302, shipped in v0.7.97-alpha.12)
 

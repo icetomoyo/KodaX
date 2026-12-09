@@ -196,16 +196,25 @@ async function collectCustomChoice(
     'Model identifier from the provider documentation, for example provider/model-name',
   );
   if (!model) return undefined;
+  const baseMetadata = validateProviderSetupCustomMetadata({
+    name,
+    protocol: protocol === 'responses' ? 'openai' : protocol as 'openai' | 'anthropic' | 'mistral' | 'pi-messages',
+    ...(protocol === 'responses' ? { api: 'responses' as const } : {}),
+    baseUrl,
+    apiKeyEnv,
+    model,
+  });
+  let videoInput: boolean | undefined;
+  if (protocol === 'openai' || protocol === 'anthropic') {
+    const selectedVideo = await collectVideoInputChoice(interaction);
+    if (selectedVideo === undefined) return undefined;
+    if (selectedVideo) videoInput = true;
+  }
   return {
     kind: 'custom',
-    provider: validateProviderSetupCustomMetadata({
-      name,
-      protocol: protocol === 'responses' ? 'openai' : protocol as 'openai' | 'anthropic' | 'mistral' | 'pi-messages',
-      ...(protocol === 'responses' ? { api: 'responses' as const } : {}),
-      baseUrl,
-      apiKeyEnv,
-      model,
-    }),
+    provider: videoInput
+      ? validateProviderSetupCustomMetadata({ ...baseMetadata, videoInput: true })
+      : baseMetadata,
   };
 }
 
@@ -239,7 +248,34 @@ async function collectCloudChoice(interaction: ProviderSetupInteraction, name: s
   const apiKeyEnv = await requiredText(interaction, 'Environment-variable name only; native cloud identities may use the trusted Host credential resolver instead.');
   const model = apiKeyEnv && await requiredText(interaction, 'Model identifier from the provider documentation');
   if (!apiKeyEnv || !model) return undefined;
-  return { kind: 'custom', provider: validateProviderSetupCustomMetadata({ ...connection, apiKeyEnv, model }) };
+  const baseMetadata = validateProviderSetupCustomMetadata({ ...connection, apiKeyEnv, model });
+  let videoInput: boolean | undefined;
+  if (service === 'gemini' || service === 'vertex' || service === 'bedrock') {
+    const selectedVideo = await collectVideoInputChoice(interaction);
+    if (selectedVideo === undefined) return undefined;
+    if (selectedVideo) videoInput = true;
+  }
+  return {
+    kind: 'custom',
+    provider: videoInput
+      ? validateProviderSetupCustomMetadata({ ...baseMetadata, videoInput: true })
+      : baseMetadata,
+  };
+}
+
+async function collectVideoInputChoice(
+  interaction: ProviderSetupInteraction,
+): Promise<boolean | undefined> {
+  const answer = await interaction.choose(
+    'Native video input (enable only if this endpoint and model accept video blocks directly)',
+    [
+      { value: 'no', label: 'No (default)' },
+      { value: 'yes', label: 'Yes (enable videoInput)' },
+    ],
+  );
+  if (answer === 'yes') return true;
+  if (answer === 'no') return false;
+  return undefined;
 }
 
 async function requiredText(
@@ -257,7 +293,8 @@ function summarizeChoice(
 ): string {
   if (choice.kind === 'custom') {
     const provider = choice.provider;
-    return `provider=${provider.name}, protocol=${provider.protocol}, baseUrl=${provider.baseUrl}, model=${provider.model}, apiKeyEnv=${provider.apiKeyEnv}`;
+    const videoSuffix = provider.videoInput ? ', videoInput=true' : '';
+    return `provider=${provider.name}, protocol=${provider.protocol}, baseUrl=${provider.baseUrl}, model=${provider.model}, apiKeyEnv=${provider.apiKeyEnv}${videoSuffix}`;
   }
   const provider = catalog.find((entry) => entry.name === choice.provider);
   return `provider=${choice.provider}, model=${choice.model}, apiKeyEnv=${provider?.apiKeyEnv ?? '<unknown>'}`;

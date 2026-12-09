@@ -35,7 +35,7 @@ K3.1 始终开启思考：支持的强度为 `low`、`high` 和 `max`，默认�
 
 `zhipu-coding` 默认使用 `glm-5.3`，保留 `glm-5.2` 作为显式回退路由。海外 `zai-coding` 别名同样默认 `glm-5.3`（2026-08-15 起）。`ark-coding` 同样默认 `glm-5.3`（1M 上下文，128K 输出上限）并保留 `glm-5.2`。
 
-`glm-5.3-flash`（2026-08-26 发布）在 `zhipu`、`zhipu-coding` 和 `zai-coding` 上可用。它是第一个原生多模态 GLM——图像输入开箱即用（通过 `@路径` 或剪贴板粘贴）；拥有 1M 上下文窗口，无法关闭思考（与 `glm-5.3` 相同的强度映射），定价为 GLM-5.3 的十分之一。
+`glm-5.3-flash`（2026-08-26 发布）在 `zhipu`、`zhipu-coding` 和 `zai-coding` 上可用。它是第一个原生多模态 GLM——图像输入（通过 `@路径` 或剪贴板粘贴）与原生视频输入（`@video.mp4` 或 `read("video.mp4")`，2026-12-09 实测通过）均开箱即用；拥有 1M 上下文窗口，无法关闭思考（与 `glm-5.3` 相同的强度映射），定价为 GLM-5.3 的十分之一。
 
 `zhipu-coding` 另提供 `glm-5.4`（2026-11-23 上线 Coding Plan，暂无官方文档）。KodaX 沿用 `glm-5.3-flash` 的上下文、输出上限和强度映射。图像输入尚未通过实测，暂不开启。默认模型仍为 `glm-5.3`，可通过 `--model glm-5.4` 或 `/model` 选择。
 
@@ -72,9 +72,24 @@ MiniMax M3.1 Flash 支持原生 `output_config.effort`，思考无法关闭。Ko
 
 M Plan 各付费档（Go、Explore、Build、Scale）现在只列出两个文本模型：`MiniMax-M4` 和 `MiniMax-M3.1-Flash`。`minimax-coding` 仍默认 M3.1 Flash，新增 M4 作为可选模型，并从目录中移除 `MiniMax-M3`、`MiniMax-M2.7` 和 `MiniMax-M2.7-highspeed`。保存的配置中显式指定这些旧模型的，需要改选 M4 或 M3.1 Flash。
 
-M4 为 1,000,000 token 上下文，思考始终开启，推理参数与 M3.1 Flash 相同：原生 `output_config.effort` low/medium/high/xhigh/max，服务器默认 max，`off` 在本地被拒绝。它的输出硬上限是 262,144 token（M3.1 Flash 的一半）；KodaX 默认请求预算仍为 131,072，更大的请求会被截到 262,144。M4 支持图片输入，SDK 视频输入仍未接通。
+M4 为 1,000,000 token 上下文，思考始终开启，推理参数与 M3.1 Flash 相同：原生 `output_config.effort` low/medium/high/xhigh/max，服务器默认 max，`off` 在本地被拒绝。它的输出硬上限是 262,144 token（M3.1 Flash 的一半）；KodaX 默认请求预算仍为 131,072，更大的请求会被截到 262,144。M4 同时支持图片输入与原生视频输入（视频于 2026-12-09 实测通过）。
 
 2026-12-03 用 M Plan 订阅 Key 对 `https://api.minimax.cn/anthropic` 做过实测：M4 的文本、自适应思考和图片请求均成功；`max_tokens` 262,144 可用、262,145 被拒；`thinking.type: disabled` 返回 400（错误码 2013）。
+
+## 原生视频输入路由（2026-12-09）
+
+KodaX 仅为 2026-12-09 实测验证通过的内置路由默认启用原生视频输入（默认单文件上限 20 MiB，支持 REPL `@demo.mp4`、`inputArtifacts` 与 `read("demo.mp4")`）：
+
+| 内置别名 | 已启用视频输入的模型 | 协议与实测说明 |
+|---|---|---|
+| `kimi-code` | `k3`、`kimi-for-coding`、`kimi-for-coding-highspeed` | Anthropic 兼容（`type: "video"`），2026-12-09 实测通过 |
+| `zhipu-coding`、`zai-coding`、`zhipu` | `glm-5.3-flash` | Anthropic 兼容与 OpenAI 兼容 Base64 均于 2026-12-09 实测通过 |
+| `minimax-coding` | `MiniMax-M3.1-Flash`、`MiniMax-M4` | Anthropic 兼容（`type: "video"`），2026-12-09 实测通过 |
+| `qwen-token-plan` | `qwen3.8-flash` | Anthropic 兼容 `/apps/anthropic` 于 2026-12-09 实测通过（OpenAI 兼容路径返回 404） |
+
+- **未实测 / 默认关闭的路由**：`mimo`、`mimo-coding`、`ark-coding` 与公开 `kimi` 在 2026-12-09 探针时因测试账号余额/订阅不可用未能完成实测，默认保持关闭；内置 `anthropic`（Claude）、`openai`、`deepseek` 严格保持 fail-closed（不发送视频块）。
+- **自定义与原生云路由**：自建 OpenAI Chat Completions 端点（如 vLLM / SGLang 托管的 `Qwen/Qwen4-35B-A3B`）、自定义 Anthropic 兼容网关、Google Gemini/Vertex 与 AWS Bedrock Converse 可通过 `"videoInput": true` 开启，详见 [自定义提供商](./custom-providers.zh-CN.md#原生视频输入)。
+- **超限或不支持视频的路由**：超过单文件上限（默认 20 MiB）或使用非视频模型时会在读取前直接拦截，并引导改用 `artifact_open` + `artifact_capture`（FFmpeg 抽帧）。
 
 ## 设置 API Key
 

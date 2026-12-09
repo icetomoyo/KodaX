@@ -5,9 +5,9 @@ import { resolveToolBridgeTarget } from './tools/tool-bridge.js';
 
 type Content = KodaXToolResultBlock['content'];
 
-// Native image identity owns its Run-admitted bytes in the Provider cache.
+// Native media identity owns its Run-admitted bytes in the Provider cache.
 const copyContent = (content: Content): Content => typeof content === 'string' ? content
-  : content.map(item => item.type === 'image' ? item : { ...item });
+  : content.map(item => item.type === 'image' || item.type === 'video' ? item : { ...item });
 
 /** Run-owned snapshots of authorized results, never a filesystem read capability. */
 export function createToolResultRecovery(cwd: string) {

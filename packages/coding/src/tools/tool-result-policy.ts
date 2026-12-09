@@ -495,7 +495,7 @@ export async function applyToolResultGuardrail(
   };
 }
 
-/** Image blocks remain inline; only text can be spilled to a text artifact. */
+/** Image and video blocks remain inline; only text can be spilled to a text artifact. */
 async function guardMultimodalToolResult(
   toolName: string,
   content: Exclude<ToolResult, string>,
@@ -504,17 +504,17 @@ async function guardMultimodalToolResult(
 ): Promise<GuardedToolResult<ToolResult>> {
   const text = toolResultText(content);
   if (!text) return { content, truncated: false, policy: getToolResultPolicy(toolName) };
-  const images = content.filter((item) => item.type === 'image');
-  const imageTokens = countToolResultTokens(images) - TOOL_RESULT_ENTRY_STRUCTURAL_TOKENS;
+  const media = content.filter((item) => item.type === 'image' || item.type === 'video');
+  const mediaTokens = countToolResultTokens(media) - TOOL_RESULT_ENTRY_STRUCTURAL_TOKENS;
   const totalBudget = options?.maxInlineTokens ?? options?.toolResultBudget?.aggregateInlineTokens;
   const guarded = await applyToolResultGuardrail(toolName, text, ctx, {
     ...options,
-    ...(totalBudget === undefined ? {} : { maxInlineTokens: Math.max(0, totalBudget - imageTokens) }),
+    ...(totalBudget === undefined ? {} : { maxInlineTokens: Math.max(0, totalBudget - mediaTokens) }),
   });
   if (guarded.content === text) return { ...guarded, content };
   let textEmitted = false;
   const replacement = content.flatMap((item): typeof content[number][] => {
-    if (item.type === 'image') return [item];
+    if (item.type === 'image' || item.type === 'video') return [item];
     if (textEmitted) return [];
     textEmitted = true;
     return [{ type: 'text', text: guarded.content }];

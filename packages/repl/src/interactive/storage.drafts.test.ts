@@ -34,3 +34,33 @@ it('keeps draft edits and history boundaries isolated until meaningful input is 
     );
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+it('promotes a draft to persisted storage when a video-only user message is saved', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-storage-video-draft-'));
+  const sessionsDir = path.join(root, 'sessions');
+  const owner = new FileSessionStorage({ sessionsDir });
+  const reader = new FileSessionStorage({ sessionsDir });
+  try {
+    await owner.createDraft('video-draft', { title: '', gitRoot: '', messages: [] });
+    expect(owner.isDraft('video-draft')).toBe(true);
+    await owner.save('video-draft', {
+      title: 'Video only',
+      gitRoot: '',
+      messages: [
+        {
+          role: 'user',
+          inputId: 'video-only-input',
+          content: [{ type: 'video', path: '/tmp/demo.mp4', mediaType: 'video/mp4' }],
+        },
+      ],
+    });
+    expect(owner.isDraft('video-draft')).toBe(false);
+    const loaded = await reader.load('video-draft');
+    expect(loaded?.messages).toContainEqual(
+      expect.objectContaining({
+        inputId: 'video-only-input',
+        content: [{ type: 'video', path: '/tmp/demo.mp4', mediaType: 'video/mp4' }],
+      }),
+    );
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

@@ -1,5 +1,5 @@
 import { executeVisualTool, getModelInputCapabilities, VISUAL_TOOL_DEFINITIONS } from '@kodax-ai/agent/media';
-import { resolveProvider } from '@kodax-ai/llm';
+import { DEFAULT_MAX_VIDEO_BYTES, resolveProvider } from '@kodax-ai/llm';
 import type { LocalToolDefinition } from './types.js';
 import { getToolResultAdmissionLimits } from './tool-result-policy.js';
 
@@ -15,6 +15,33 @@ export function isVisualImageRouteAvailable(
   } catch {
     return getModelInputCapabilities(model).image.sdkSupported;
   }
+}
+
+export function getVideoInputRoute(
+  model: { readonly provider: string; readonly model?: string },
+): { readonly available: boolean; readonly maxBytes: number } {
+  const capability = getModelInputCapabilities(model).video;
+  if (capability.sdkSupported) {
+    return {
+      available: true,
+      maxBytes: capability.maxBytes ?? DEFAULT_MAX_VIDEO_BYTES,
+    };
+  }
+  try {
+    const provider = resolveProvider(model.provider);
+    if (provider.getCapabilityProfile(model.model).transport !== 'native-api') {
+      return { available: false, maxBytes: DEFAULT_MAX_VIDEO_BYTES };
+    }
+    if (provider.supportsVideoInput(model.model)) {
+      return {
+        available: true,
+        maxBytes: provider.getMaxVideoBytes(model.model),
+      };
+    }
+  } catch {
+    // Keyless/unknown provider — trust getModelInputCapabilities result above.
+  }
+  return { available: false, maxBytes: DEFAULT_MAX_VIDEO_BYTES };
 }
 
 export const VISUAL_CODING_TOOLS: LocalToolDefinition[] = VISUAL_TOOL_DEFINITIONS.map(definition => ({

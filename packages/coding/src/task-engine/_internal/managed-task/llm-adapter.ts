@@ -57,6 +57,8 @@ import {
 } from '@kodax-ai/llm';
 import {
   attachRunnerRecoveryTranscript,
+  createRollingVideoRetentionState,
+  evictRollingVideos,
   foldRollingSlotImages,
   GenerationSuspensionError,
   reclaimReservedResponseTokens,
@@ -64,10 +66,17 @@ import {
   recordRejectedEffort,
   buildAssistantMessageFromLlmResult,
   type Agent,
+  type RollingVideoRetentionState,
   type RunnerLlmResult,
 } from '@kodax-ai/agent';
 import { resolveProvider } from '../../../providers/index.js';
-import { acceptRequestImages, createTextRecoveryState, projectTextRecovery, tryTextRecovery } from '../../../resilience/text-recovery.js';
+import {
+  acceptRequestImages,
+  acceptRequestVideos,
+  createTextRecoveryState,
+  projectTextRecovery,
+  tryTextRecovery,
+} from '../../../resilience/text-recovery.js';
 import {
   KODAX_MAX_MAXTOKENS_RETRIES,
   KODAX_MAX_EMPTY_COMPLETION_RETRIES,
@@ -236,10 +245,15 @@ export function projectManagedWireMessages(
   messages: readonly KodaXMessage[],
   tools: readonly KodaXToolDefinition[],
   options: KodaXOptions,
+  rollingVideoRetentionState?: RollingVideoRetentionState,
 ): KodaXMessage[] {
   let wireMessages = validateAndFixToolHistory(cleanupIncompleteToolCalls([...messages]));
   wireMessages = options.context?.toolResultRecovery?.project(wireMessages) ?? wireMessages;
   wireMessages = foldRollingSlotImages(wireMessages).messages;
+  wireMessages = evictRollingVideos(
+    wireMessages,
+    rollingVideoRetentionState ? { state: rollingVideoRetentionState, dryRun: true } : undefined,
+  ).messages;
   if (!usesManagedToolView(agent, options.context)
     || getRegisteredToolDefinition('tool_search')?.source.kind !== 'builtin') {
     return wireMessages;
@@ -496,6 +510,7 @@ export function buildRunnerLlmAdapter(
     readonly isTokenBudgetExhausted?: () => boolean;
     readonly isWrapUpTurn?: () => boolean;
   },
+  rollingVideoRetentionState?: RollingVideoRetentionState,
 ): (messages: readonly KodaXMessage[], agent: Agent) => Promise<RunnerLlmResult> {
   // FEATURE_072 parity: the REPL's token-count indicator reads
   // `onIterationEnd` to refresh after each worker LLM turn. The iteration
@@ -505,6 +520,7 @@ export function buildRunnerLlmAdapter(
   // before every fresh idle-yield `runOnce` invocation.
   const localIterationState = { current: 0 };
   const textRecovery = createTextRecoveryState();
+  const videoRetention = rollingVideoRetentionState ?? createRollingVideoRetentionState();
   const iterationState = iterationStateRef ?? localIterationState;
   const MAX_ITER_HINT = MANAGED_RUNNER_PANIC_ITERATIONS;
   let pendingRuntimeReminders: string[] = [];
@@ -949,6 +965,7 @@ export function buildRunnerLlmAdapter(
       providerMessages = validateAndFixToolHistory(providerMessages);
       providerMessages = options.context?.toolResultRecovery?.project(providerMessages) ?? providerMessages;
       providerMessages = foldRollingSlotImages(providerMessages).messages;
+      providerMessages = evictRollingVideos(providerMessages, { state: videoRetention }).messages;
       // FEATURE_296 T5/T6 (ADR-067): degrade irreducibly oversized fresh user
       // inputs on the request copy, then shrink the wire-level output reserve
       // while the assembled request is still over capacity so the request
@@ -1008,8 +1025,11 @@ export function buildRunnerLlmAdapter(
           }) : candidateAvailableTools;
           const candidateSystem = buildWireSystem(candidateBaseSystem, candidateTools);
           const canonical = validateAndFixToolHistory(cleanupIncompleteToolCalls([...candidate.slice(leading)]));
-          const clean = foldRollingSlotImages(
-            options.context?.toolResultRecovery?.project(canonical) ?? canonical,
+          const clean = evictRollingVideos(
+            foldRollingSlotImages(
+              options.context?.toolResultRecovery?.project(canonical) ?? canonical,
+            ).messages,
+            { state: videoRetention, dryRun: true },
           ).messages;
           const projected = await degradeIrreducibleUserInputs(clean, userInputSpillCtx, window,
             requireUserInputDegradationCache(), {
@@ -1178,6 +1198,7 @@ export function buildRunnerLlmAdapter(
           ), options.abortSignal, () => retryTimeoutController.abort(new Error('Run stopped')));
           completePromptCacheDiagnostic(cacheDiagnostic, raw.usage);
           acceptRequestImages(wireProviderMessages, provider, activeModel);
+          acceptRequestVideos(wireProviderMessages, provider, activeModel);
           // max_tokens escalation: if the capped budget hit the cap and
           // we haven't yet escalated this adapter call, stage
           // KODAX_ESCALATED_MAX_OUTPUT_TOKENS for the next iteration and
@@ -1406,6 +1427,8 @@ export function buildRunnerLlmAdapter(
                 ),
               );
               completePromptCacheDiagnostic(fallbackCacheDiagnostic, raw.usage);
+              acceptRequestImages(wireFallbackMessages, provider, activeModel);
+              acceptRequestVideos(wireFallbackMessages, provider, activeModel);
               break;
             } catch (fallbackError) {
               error = fallbackError instanceof Error ? fallbackError : new Error(String(fallbackError));

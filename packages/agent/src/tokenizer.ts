@@ -8,10 +8,13 @@
 
 import {
   estimateImageTokens,
+  estimateVideoTokens,
   type KodaXContentBlock,
   type KodaXImageBlock,
   type KodaXMessage,
   type KodaXToolResultImageItem,
+  type KodaXToolResultVideoItem,
+  type KodaXVideoBlock,
 } from '@kodax-ai/llm';
 
 const DENSE_ENCODED_MINIMUM_RUN = 512;
@@ -64,16 +67,19 @@ function countTextTokens(text: string): number {
 }
 
 type ImageBlock = KodaXImageBlock | KodaXToolResultImageItem;
+type VideoBlock = KodaXVideoBlock | KodaXToolResultVideoItem;
 
-/** Text tokens are fixed per message; images are kept so their size-based cost is read at each call. */
+/** Text tokens are fixed per message; media blocks are kept so their size-based cost is read at each call. */
 interface MessageEstimate {
   readonly text: number;
   readonly images: readonly ImageBlock[];
+  readonly videos: readonly VideoBlock[];
 }
 
 function estimateMessage(message: KodaXMessage): MessageEstimate {
   let text = 4;
   const images: ImageBlock[] = [];
+  const videos: VideoBlock[] = [];
 
   if (typeof message.content === 'string') {
     text += countTextTokens(message.content);
@@ -91,18 +97,21 @@ function estimateMessage(message: KodaXMessage): MessageEstimate {
         } else {
           for (const item of block.content) {
             if (item.type === 'text') text += countTextTokens(item.text);
-            else images.push(item);
+            else if (item.type === 'image') images.push(item);
+            else if (item.type === 'video') videos.push(item);
           }
         }
       } else if (block.type === 'thinking') {
         text += countTextTokens(block.thinking);
       } else if (block.type === 'image') {
         images.push(block);
+      } else if (block.type === 'video') {
+        videos.push(block);
       }
     }
   }
 
-  return { text, images };
+  return { text, images, videos };
 }
 
 /** Messages are immutable, so repeated budget checks only estimate new tails. */
@@ -118,8 +127,9 @@ export function estimateTokens(messages: readonly KodaXMessage[]): number {
       messageEstimateCache.set(message, estimate);
     }
     total += estimate.text;
-    // The run learns an image's size when it serializes it, and the model can change between turns.
+    // The run learns a media attachment's size when it prepares/stats it, and the model can change between turns.
     for (const image of estimate.images) total += estimateImageTokens(image);
+    for (const video of estimate.videos) total += estimateVideoTokens(video);
   }
 
   return total;

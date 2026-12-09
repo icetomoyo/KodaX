@@ -75,7 +75,7 @@ export type ProviderSetupChoice =
 /** The setup flow accepts public connection metadata, never provider secrets. */
 export interface ProviderSetupCustomProviderMetadata extends Pick<KodaXCustomProviderConfig,
   'oauthRegistration' | 'models' | 'toolCapabilities' | 'cacheCapabilities' | 'reasoningProfile' | 'reasoningCapability' | 'reasoningPreset' | 'reasoning'
-  | 'contextWindow' | 'maxOutputTokens' | 'supportsThinking' | 'imageInput' | 'promptCacheAffinity'
+  | 'contextWindow' | 'maxOutputTokens' | 'supportsThinking' | 'imageInput' | 'videoInput' | 'maxVideoBytes' | 'promptCacheAffinity'
   | 'replayReasoningContent' | 'strictThinkingSignature' | 'verifyStrategy'> {
   readonly name: string;
   readonly protocol: KodaXCustomProviderConfig['protocol'];
@@ -515,7 +515,7 @@ export function validateProviderSetupCustomMetadata(
     model: provider.model.trim(),
   };
   for (const key of ['oauthRegistration', 'models', 'toolCapabilities', 'cacheCapabilities', 'reasoningProfile', 'reasoningCapability', 'reasoningPreset', 'reasoning',
-    'contextWindow', 'maxOutputTokens', 'supportsThinking', 'imageInput', 'promptCacheAffinity',
+    'contextWindow', 'maxOutputTokens', 'supportsThinking', 'imageInput', 'videoInput', 'maxVideoBytes', 'promptCacheAffinity',
     'replayReasoningContent', 'strictThinkingSignature', 'verifyStrategy'] as const) {
     if (provider[key] !== undefined) Object.assign(normalized, { [key]: structuredClone(provider[key]) });
   }

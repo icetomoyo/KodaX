@@ -34,6 +34,18 @@ export {
 } from './rolling-image-retention.js';
 
 export {
+  DEFAULT_ROLLING_VIDEO_TRIGGER_BYTES,
+  DEFAULT_ROLLING_VIDEO_TRIGGER_COUNT,
+  DEFAULT_ROLLING_VIDEO_TARGET_BYTES,
+  DEFAULT_ROLLING_VIDEO_TARGET_COUNT,
+  createRollingVideoRetentionState,
+  evictRollingVideos,
+  type RollingVideoBudgetConfig,
+  type RollingVideoEvictionResult,
+  type RollingVideoRetentionState,
+} from './rolling-video-retention.js';
+
+export {
   editDistance,
   findFuzzyToolMatch,
   invokeLlmJudge,

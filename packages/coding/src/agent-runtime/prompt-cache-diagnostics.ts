@@ -23,9 +23,11 @@ import {
   KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
   resolvePromptCacheDisabled,
   getPreparedImageDiagnostic,
+  getPreparedVideoDiagnostic,
   MISSING_IMAGE_PLACEHOLDER,
   UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER,
   UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER,
+  UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER,
 } from '@kodax-ai/llm';
 import type {
   CompactionProviderObserver,
@@ -83,14 +85,39 @@ function projectPreparedImage(block: Extract<KodaXContentBlock, { type: 'image' 
   ];
 }
 
+function projectPreparedVideo(
+  block: Extract<KodaXContentBlock, { type: 'video' }>,
+  type: 'video' | 'video_url',
+): Readonly<Record<string, unknown>> {
+  const diag = getPreparedVideoDiagnostic(block);
+  if (diag && 'placeholder' in diag) return { type: 'text', text: diag.placeholder };
+  return {
+    type,
+    mediaType: diag?.mediaType ?? block.mediaType ?? 'video/mp4',
+    ...(diag ? { dataHash: diag.dataHash } : { path: block.path }),
+  };
+}
+
 function projectToolResultContent(
   block: Extract<KodaXContentBlock, { type: 'tool_result' }>,
   supportsImages = true,
+  supportsVideos = false,
+  hoistedVideos?: Array<Readonly<Record<string, unknown>>>,
 ): unknown {
   if (typeof block.content === 'string') return block.content;
-  return block.content.flatMap((item) => item.type === 'image'
-    ? supportsImages ? projectPreparedImage(item, 'image') : [{ type: 'text', text: UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER }]
-    : [{ type: 'text', text: item.text }]);
+  return block.content.flatMap((item) => {
+    if (item.type === 'text') return [{ type: 'text', text: item.text }];
+    if (item.type === 'image') {
+      return supportsImages
+        ? projectPreparedImage(item, 'image')
+        : [{ type: 'text', text: UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER }];
+    }
+    if (!supportsVideos) return [{ type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER }];
+    const projected = projectPreparedVideo(item, 'video');
+    if (projected.type === 'text') return [projected];
+    hoistedVideos?.push(projected);
+    return [{ type: 'text', text: '[Video from this tool result follows below in this user message.]' }];
+  });
 }
 
 function projectProviderVisibleBlock(block: KodaXContentBlock): unknown | undefined {
@@ -99,6 +126,8 @@ function projectProviderVisibleBlock(block: KodaXContentBlock): unknown | undefi
       return undefined;
     case 'image':
       return projectImage(block);
+    case 'video':
+      return projectPreparedVideo(block, 'video');
     case 'tool_use':
       return {
         type: 'tool_use',
@@ -164,31 +193,55 @@ function diagnosticImageMissing(filePath: string): boolean {
 function projectOpenAIToolResult(
   block: Extract<KodaXContentBlock, { type: 'tool_result' }>,
   supportsImages: boolean,
+  supportsVideos: boolean,
   attachments: Map<DiagnosticOpenAIWireMessage, DiagnosticOpenAIWireMessage>,
 ): DiagnosticOpenAIWireMessage {
   const text: string[] = [];
-  const images: unknown[] = [];
+  const media: unknown[] = [];
+  let hasImages = false;
+  let hasVideos = false;
   if (typeof block.content === 'string') text.push(block.content);
   else for (const item of block.content) {
     if (item.type === 'text') text.push(item.text);
-    else if (supportsImages && getPreparedImageDiagnostic(item)) {
-      for (const part of projectPreparedImage(item, 'image_url')) {
+    else if (item.type === 'image') {
+      if (supportsImages && getPreparedImageDiagnostic(item)) {
+        for (const part of projectPreparedImage(item, 'image_url')) {
+          if (part.type === 'text') text.push(String(part.text));
+          else { media.push(part); hasImages = true; }
+        }
+      } else if (diagnosticImageMissing(item.path)) {
+        text.push(MISSING_IMAGE_PLACEHOLDER);
+      } else if (supportsImages) {
+        media.push({ type: 'image_url',
+          mediaType: resolveDiagnosticImageMediaType(item.path, item.mediaType), dataHash: hashImageFile(item.path) });
+        hasImages = true;
+      } else text.push(UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER);
+    } else if (item.type === 'video') {
+      if (!supportsVideos) {
+        text.push(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+      } else {
+        const part = projectPreparedVideo(item, 'video_url');
         if (part.type === 'text') text.push(String(part.text));
-        else images.push(part);
+        else { media.push(part); hasVideos = true; }
       }
-    } else if (diagnosticImageMissing(item.path)) {
-      text.push(MISSING_IMAGE_PLACEHOLDER);
-    } else if (supportsImages) images.push({ type: 'image_url',
-      mediaType: resolveDiagnosticImageMediaType(item.path, item.mediaType), dataHash: hashImageFile(item.path) });
-    else text.push(UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER);
+    }
   }
-  if (images.length > 0) text.push('[Images from this tool result follow in a user message.]');
+  if (hasImages && !hasVideos) text.push('[Images from this tool result follow in a user message.]');
+  else if (hasVideos && !hasImages) text.push('[Videos from this tool result follow in a user message.]');
+  else if (hasImages && hasVideos) text.push('[Media from this tool result follow in a user message.]');
   const message: DiagnosticOpenAIWireMessage = {
     role: 'tool', tool_call_id: block.tool_use_id, content: text.join('\n'),
   };
-  if (images.length > 0) attachments.set(message, { role: 'user', content: [
-    { type: 'text', text: `Images from tool result ${block.tool_use_id}:` }, ...images,
-  ] });
+  if (media.length > 0) {
+    const label = hasImages && !hasVideos
+      ? `Images from tool result ${block.tool_use_id}:`
+      : hasVideos && !hasImages
+        ? `Videos from tool result ${block.tool_use_id}:`
+        : `Media from tool result ${block.tool_use_id}:`;
+    attachments.set(message, { role: 'user', content: [
+      { type: 'text', text: label }, ...media,
+    ] });
+  }
   return message;
 }
 
@@ -201,6 +254,7 @@ function projectOpenAIMessages(
   const attachments = new Map<DiagnosticOpenAIWireMessage, DiagnosticOpenAIWireMessage>();
   const multimodal = provider.getCapabilityProfile(model).multimodalSupport;
   const supportsImages = multimodal === 'image-input' || multimodal === 'full';
+  const supportsVideos = provider.supportsVideoInput(model);
   for (const message of withoutReplayArtifacts(messages)) {
     if (typeof message.content === 'string') {
       projected.push({
@@ -261,18 +315,18 @@ function projectOpenAIMessages(
     }
     for (const block of blocks) {
       if (block.type !== 'tool_result') continue;
-      projected.push(projectOpenAIToolResult(block, supportsImages, attachments));
+      projected.push(projectOpenAIToolResult(block, supportsImages, supportsVideos, attachments));
     }
     const text = blocks
       .filter((block): block is Extract<KodaXContentBlock, { type: 'text' }> =>
         block.type === 'text')
       .map((block) => block.text)
       .join('\n');
-    const images = blocks.filter(
-      (block): block is Extract<KodaXContentBlock, { type: 'image' }> =>
-        block.type === 'image',
+    const mediaBlocks = blocks.filter(
+      (block): block is Extract<KodaXContentBlock, { type: 'image' | 'video' }> =>
+        block.type === 'image' || block.type === 'video',
     );
-    if (images.length === 0) {
+    if (mediaBlocks.length === 0) {
       if (text) projected.push({ role: 'user', content: text });
       continue;
     }
@@ -280,8 +334,17 @@ function projectOpenAIMessages(
       role: 'user',
       content: [
         ...(text ? [{ type: 'text', text }] : []),
-        ...images.flatMap((block) => provider.getModelDescriptor(model)?.multimodalSupport === 'none'
-          ? [{ type: 'text', text: UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER }] : projectPreparedImage(block, 'image_url')),
+        ...mediaBlocks.flatMap((block) => {
+          if (block.type === 'video') {
+            return [
+              supportsVideos
+                ? projectPreparedVideo(block, 'video_url')
+                : { type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER },
+            ];
+          }
+          return provider.getModelDescriptor(model)?.multimodalSupport === 'none'
+            ? [{ type: 'text', text: UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER }] : projectPreparedImage(block, 'image_url');
+        }),
       ],
     });
   }
@@ -349,6 +412,7 @@ function projectAnthropicMessages(
 ): readonly DiagnosticAnthropicWireMessage[] {
   const strictSignature = provider.getEffectiveStrictThinkingSignature(model);
   const supportsImages = provider.getModelDescriptor(model)?.multimodalSupport !== 'none';
+  const supportsVideos = provider.supportsVideoInput(model);
   const projected: DiagnosticAnthropicWireMessage[] = [];
   for (const message of withoutReplayArtifacts(messages)) {
     if (message.role === 'system') continue;
@@ -374,14 +438,18 @@ function projectAnthropicMessages(
       }
     }
     if (role === 'user') {
+      const hoistedVideos: Array<Readonly<Record<string, unknown>>> = [];
       for (const block of blocks) {
         if (block.type !== 'tool_result') continue;
         content.push({
           type: 'tool_result',
           tool_use_id: block.tool_use_id,
-          content: projectToolResultContent(block, supportsImages),
+          content: projectToolResultContent(block, supportsImages, supportsVideos, hoistedVideos),
           ...(block.is_error === true ? { is_error: true } : {}),
         });
+      }
+      if (hoistedVideos.length > 0) {
+        content.push(...hoistedVideos);
       }
     } else {
       for (const block of blocks) {
@@ -401,6 +469,10 @@ function projectAnthropicMessages(
         content.push({ type: 'text', text: block.text });
       } else if (block.type === 'image' && role === 'user') {
         content.push(...(supportsImages ? projectPreparedImage(block, 'image') : [{ type: 'text', text: UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER }]));
+      } else if (block.type === 'video' && role === 'user') {
+        content.push(supportsVideos
+          ? projectPreparedVideo(block, 'video')
+          : { type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER });
       }
     }
     const effectivelyEmpty = content.length === 0 || content.every((block) =>

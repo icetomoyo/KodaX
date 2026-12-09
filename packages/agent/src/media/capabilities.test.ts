@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { registerCustomProviders } from '@kodax-ai/llm';
+import {
+  DEFAULT_MAX_VIDEO_BYTES,
+  registerCustomProviders,
+} from '@kodax-ai/llm';
 
 import { getModelInputCapabilities } from './capabilities.js';
 
@@ -51,7 +54,10 @@ describe('getModelInputCapabilities', () => {
     expect(getModelInputCapabilities({ provider: 'kimi', model: 'kimi-k2.5' }).image.status).toBe('supported');
     expect(getModelInputCapabilities({ provider: 'kimi-code', model: 'k3' }).image.status).toBe('supported');
     expect(getModelInputCapabilities({ provider: 'kimi-code', model: 'k3-256k' }).image.status).toBe('supported');
-    expect(getModelInputCapabilities({ provider: 'kimi-code', model: 'k3' }).video.status).toBe('provider-native-unwired');
+    expect(getModelInputCapabilities({ provider: 'kimi-code', model: 'k3' }).video.status).toBe('supported');
+    expect(getModelInputCapabilities({ provider: 'kimi-code', model: 'k3' }).video.maxBytes).toBe(DEFAULT_MAX_VIDEO_BYTES);
+    expect(getModelInputCapabilities({ provider: 'kimi-code', model: 'kimi-for-coding' }).video.status).toBe('supported');
+    expect(getModelInputCapabilities({ provider: 'kimi-code', model: 'kimi-for-coding-highspeed' }).video.status).toBe('supported');
     expect(getModelInputCapabilities({ provider: 'kimi-code', model: 'k3-256k' }).video.status).toBe('unsupported');
     expect(getModelInputCapabilities({ provider: 'kimi-code' }).video.status).toBe('unsupported');
     expect(getModelInputCapabilities({ provider: 'kimi-code', model: 'kimi-for-coding-highspeed' }).image.status).toBe('supported');
@@ -76,8 +82,9 @@ describe('getModelInputCapabilities', () => {
   it.each(QWEN_TOKEN_PLAN_IMAGE_MODELS)(
     'supports image input for verified Qwen Token Plan route %s',
     (model) => {
-      expect(getModelInputCapabilities({ provider: 'qwen-token-plan', model }).image.status)
-        .toBe('supported');
+      const caps = getModelInputCapabilities({ provider: 'qwen-token-plan', model });
+      expect(caps.image.status).toBe('supported');
+      expect(caps.video.status).toBe(model === 'qwen3.8-flash' ? 'supported' : 'unsupported');
     },
   );
 
@@ -108,22 +115,35 @@ describe('getModelInputCapabilities', () => {
     expect(getModelInputCapabilities({ provider: 'deepseek' }).image.status).toBe('supported');
   });
 
-  it('supports documented non-official image models and their current defaults', () => {
+  it('supports documented non-official image & verified native video models while keeping unwired routes fail-closed', () => {
     const supported = getModelInputCapabilities({
       provider: 'minimax-coding',
       model: 'minimax-m4',
     });
     expect(supported.image.status).toBe('supported');
-    expect(supported.video.status).toBe('provider-native-unwired');
+    expect(supported.video.status).toBe('supported');
     expect(supported.video.nativeSupported).toBe(true);
-    expect(supported.video.sdkSupported).toBe(false);
-    expect(supported.video.mediaTypes).toEqual([]);
-    expect(supported.video.nativeMediaTypes).toContain('video/mp4');
-    expect(supported.video.reason).toContain('not wired');
+    expect(supported.video.sdkSupported).toBe(true);
+    expect(supported.video.mediaTypes).toContain('video/mp4');
+    expect(supported.video.maxBytes).toBe(DEFAULT_MAX_VIDEO_BYTES);
     expect(supported.file.maxCount).toBe(0);
 
+    const unwired = getModelInputCapabilities({
+      provider: 'mimo',
+      model: 'mimo-v2.6-pro',
+    });
+    expect(unwired.image.status).toBe('supported');
+    expect(unwired.video.status).toBe('provider-native-unwired');
+    expect(unwired.video.nativeSupported).toBe(true);
+    expect(unwired.video.sdkSupported).toBe(false);
+    expect(unwired.video.mediaTypes).toEqual([]);
+    expect(unwired.video.nativeMediaTypes).toContain('video/mp4');
+    expect(unwired.video.reason).toContain('not wired');
+
     expect(getModelInputCapabilities({ provider: 'minimax-coding' }).image.status).toBe('supported');
+    expect(getModelInputCapabilities({ provider: 'minimax-coding' }).video.status).toBe('supported');
     expect(getModelInputCapabilities({ provider: 'mimo-coding' }).image.status).toBe('supported');
+    expect(getModelInputCapabilities({ provider: 'anthropic', model: 'claude-sonnet-5-5' }).video.status).toBe('unsupported');
   });
 
   it.each(['mimo-v2.6-pro', 'mimo-v2.6-flash'])('supports images on both %s routes without assuming Token Plan video', (model) => {
@@ -135,11 +155,12 @@ describe('getModelInputCapabilities', () => {
     }
   });
 
-  it.each(['MiniMax-M4', 'MiniMax-M3.1-Flash'])('supports documented %s images and keeps native video unwired', (model) => {
+  it.each(['MiniMax-M4', 'MiniMax-M3.1-Flash'])('supports documented %s images and live-verified native video', (model) => {
     const caps = getModelInputCapabilities({ provider: 'minimax-coding', model });
     expect(caps.image.status).toBe('supported');
-    expect(caps.video.status).toBe('provider-native-unwired');
-    expect(caps.video.sdkSupported).toBe(false);
+    expect(caps.video.status).toBe('supported');
+    expect(caps.video.sdkSupported).toBe(true);
+    expect(caps.video.maxBytes).toBe(DEFAULT_MAX_VIDEO_BYTES);
   });
 
   it.each([
@@ -147,12 +168,14 @@ describe('getModelInputCapabilities', () => {
     { provider: 'zhipu-coding', model: 'glm-5.3-flash' },
     { provider: 'zhipu', model: 'glm-5.3-flash' },
   ] as const)(
-    'supports image (native video unwired) for the GLM-5.3 Flash multimodal route $provider/$model',
+    'supports image and live-verified native video for the GLM-5.3 Flash multimodal route $provider/$model',
     ({ provider, model }) => {
       const caps = getModelInputCapabilities({ provider, model });
       expect(caps.image.status).toBe('supported');
-      expect(caps.video.status).toBe('provider-native-unwired');
+      expect(caps.video.status).toBe('supported');
       expect(caps.video.nativeSupported).toBe(true);
+      expect(caps.video.sdkSupported).toBe(true);
+      expect(caps.video.maxBytes).toBe(DEFAULT_MAX_VIDEO_BYTES);
     },
   );
 
@@ -273,5 +296,115 @@ describe('getModelInputCapabilities: custom providers', () => {
     expect(getModelInputCapabilities({ provider: 'mixed-vision-default', model: 'vision-main' }).image.status).toBe('supported');
     expect(getModelInputCapabilities({ provider: 'mixed-vision-default', model: 'text-only-sub' }).image.status).toBe('unsupported');
     expect(getModelInputCapabilities({ provider: 'mixed-vision-default', model: 'unlisted-model' }).image.status).toBe('supported');
+  });
+
+  it('supports native video input for custom OpenAI-compat providers declaring videoInput:true with per-model overrides and maxBytes', () => {
+    registerCustomProviders([{
+      name: 'Qwen4-Local',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'QWEN4_KEY',
+      model: 'qwen4-35b-a3b',
+      videoInput: true,
+      maxVideoBytes: 15 * 1024 * 1024,
+      models: [
+        { id: 'qwen4-35b-a3b', maxVideoBytes: 10 * 1024 * 1024 },
+        { id: 'qwen4-text', videoInput: false },
+      ],
+    }, {
+      name: 'legacy-full-custom',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:8001/v1',
+      apiKeyEnv: 'LEGACY_FULL_KEY',
+      model: 'legacy-model',
+      capabilityProfile: {
+        transport: 'native-api',
+        conversationSemantics: 'full-history',
+        mcpSupport: 'none',
+        multimodalSupport: 'full',
+      },
+    }]);
+
+    const mainCaps = getModelInputCapabilities({ provider: 'qwen4-local', model: 'qwen4-35b-a3b' });
+    expect(mainCaps.video.status).toBe('supported');
+    expect(mainCaps.video.nativeSupported).toBe(true);
+    expect(mainCaps.video.sdkSupported).toBe(true);
+    expect(mainCaps.video.mediaTypes).toContain('video/mp4');
+    expect(mainCaps.video.maxBytes).toBe(10 * 1024 * 1024);
+
+    const unlistedCaps = getModelInputCapabilities({ provider: 'qwen4-local', model: 'qwen4-other' });
+    expect(unlistedCaps.video.status).toBe('supported');
+    expect(unlistedCaps.video.maxBytes).toBe(15 * 1024 * 1024);
+
+    const disabledCaps = getModelInputCapabilities({ provider: 'qwen4-local', model: 'qwen4-text' });
+    expect(disabledCaps.video.status).toBe('unsupported');
+    expect(disabledCaps.video.sdkSupported).toBe(false);
+
+    // Legacy multimodalSupport:'full' must NOT implicitly enable video input
+    const legacyCaps = getModelInputCapabilities({ provider: 'legacy-full-custom', model: 'legacy-model' });
+    expect(legacyCaps.image.status).toBe('supported');
+    expect(legacyCaps.video.status).toBe('unsupported');
+    expect(legacyCaps.video.sdkSupported).toBe(false);
+  });
+
+  it('supports native video input for custom Anthropic-compat, Google Native, and Bedrock Converse providers while keeping official Anthropic disabled', () => {
+    registerCustomProviders([
+      {
+        name: 'my-anthropic-compat',
+        protocol: 'anthropic',
+        baseUrl: 'https://compat.example/anthropic',
+        apiKeyEnv: 'COMPAT_KEY',
+        model: 'compat-video',
+        videoInput: true,
+        maxVideoBytes: 12 * 1024 * 1024,
+      },
+      {
+        name: 'my-official-claude-alias',
+        protocol: 'anthropic',
+        baseProvider: 'anthropic',
+        baseUrl: 'https://api.anthropic.com',
+        apiKeyEnv: 'ANTHROPIC_API_KEY',
+        model: 'claude-sonnet-5-5',
+      },
+      {
+        name: 'my-gemini',
+        protocol: 'google',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        apiKeyEnv: 'KODAX_CLOUD_BROKER_ONLY',
+        cloud: { service: 'gemini' },
+        model: 'gemini-2.5-pro',
+        videoInput: true,
+        maxVideoBytes: 18 * 1024 * 1024,
+      },
+      {
+        name: 'my-bedrock',
+        protocol: 'bedrock',
+        baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com',
+        apiKeyEnv: 'KODAX_CLOUD_BROKER_ONLY',
+        cloud: { service: 'bedrock', region: 'us-east-1' },
+        model: 'amazon.nova-pro-v1:0',
+        videoInput: true,
+        maxVideoBytes: 16 * 1024 * 1024,
+      },
+    ]);
+
+    const compatCaps = getModelInputCapabilities({ provider: 'my-anthropic-compat', model: 'compat-video' });
+    expect(compatCaps.video.status).toBe('supported');
+    expect(compatCaps.video.sdkSupported).toBe(true);
+    expect(compatCaps.video.maxBytes).toBe(12 * 1024 * 1024);
+
+    const claudeAliasCaps = getModelInputCapabilities({ provider: 'my-official-claude-alias', model: 'claude-sonnet-5-5' });
+    expect(claudeAliasCaps.video.status).toBe('unsupported');
+    expect(claudeAliasCaps.video.sdkSupported).toBe(false);
+
+    const geminiCaps = getModelInputCapabilities({ provider: 'my-gemini', model: 'gemini-2.5-pro' });
+    expect(geminiCaps.video.status).toBe('supported');
+    expect(geminiCaps.video.sdkSupported).toBe(true);
+    expect(geminiCaps.video.maxBytes).toBe(18 * 1024 * 1024);
+
+    const bedrockCaps = getModelInputCapabilities({ provider: 'my-bedrock', model: 'amazon.nova-pro-v1:0' });
+    expect(bedrockCaps.video.status).toBe('supported');
+    expect(bedrockCaps.video.sdkSupported).toBe(true);
+    expect(bedrockCaps.video.maxBytes).toBe(16 * 1024 * 1024);
   });
 });

@@ -32,7 +32,11 @@ import { createReasoningProfileFromPreset } from '../reasoning.js';
 import { optionalOutputTokenLimit } from './output-token-limit.js';
 import { validateToolCapabilities } from './tool-constraints.js';
 import { validateCacheCapabilities } from './cache-policy.js';
-import { resolveEffectiveCustomProviderConfig } from './builtin-base-provider.js';
+import {
+  isOfficialAnthropicRoute,
+  resolveEffectiveCustomProviderConfig,
+} from './builtin-base-provider.js';
+import { validateMaxVideoBytes } from './video-serialization.js';
 
 const VALID_CUSTOM_PROVIDER_USER_AGENT_MODES = new Set(['compat', 'sdk']);
 const VALID_OPENAI_MAX_OUTPUT_TOKEN_FIELDS = new Set<KodaXOpenAICompatMaxOutputTokensField>([
@@ -436,6 +440,42 @@ export function validateCustomProviderConfig(
     );
   }
 
+  if (
+    custom.videoInput !== undefined
+    && typeof custom.videoInput !== 'boolean'
+  ) {
+    throw new Error(
+      `Custom provider "${custom.name}": videoInput must be a boolean.`,
+    );
+  }
+  validateMaxVideoBytes(custom.maxVideoBytes, `Custom provider "${custom.name}": maxVideoBytes`);
+
+  const enablesVideo =
+    custom.videoInput === true
+    || (custom.models ?? []).some((model) => typeof model !== 'string' && model.videoInput === true);
+  if (enablesVideo) {
+    if (custom.protocol === 'openai' && custom.api === 'responses') {
+      throw new Error(
+        `Custom provider "${custom.name}": videoInput is not supported with api="responses". Use OpenAI Chat Completions (omit api or set api="chat-completions").`,
+      );
+    }
+    if (custom.protocol === 'mistral' || custom.protocol === 'pi-messages') {
+      throw new Error(
+        `Custom provider "${custom.name}": videoInput is not supported for protocol="${custom.protocol}".`,
+      );
+    }
+    if (isOfficialAnthropicRoute({
+      protocol: custom.protocol,
+      baseProvider: custom.baseProvider,
+      oauth: custom.oauth,
+      baseUrl: custom.baseUrl,
+    })) {
+      throw new Error(
+        `Custom provider "${custom.name}": videoInput is not supported for official Anthropic endpoints (Claude does not support native video input).`,
+      );
+    }
+  }
+
   if (custom.requestTimeoutMs !== undefined) {
     if (
       typeof custom.requestTimeoutMs !== 'number'
@@ -463,6 +503,15 @@ export function validateCustomProviderConfig(
       if (cap !== undefined && !(Number.isFinite(cap) && cap > 0)) {
         throw new Error(`Custom provider "${custom.name}": models[${index}].imagePixelCap must be a positive finite number.`);
       }
+      if (model.videoInput !== undefined && typeof model.videoInput !== 'boolean') {
+        throw new Error(
+          `Custom provider "${custom.name}": models[${index}].videoInput must be a boolean.`,
+        );
+      }
+      validateMaxVideoBytes(
+        model.maxVideoBytes,
+        `Custom provider "${custom.name}": models[${index}].maxVideoBytes`,
+      );
       validateMaxOutputTokensField(
         custom,
         model.maxOutputTokensField,
@@ -552,6 +601,8 @@ function buildProviderConfig(custom: KodaXCustomProviderConfig): KodaXProviderCo
       custom.capabilityProfile,
       custom.imageInput,
     ),
+    ...(custom.videoInput !== undefined ? { videoInput: custom.videoInput } : {}),
+    ...(custom.maxVideoBytes !== undefined ? { maxVideoBytes: custom.maxVideoBytes } : {}),
     contextWindow: custom.contextWindow,
     maxOutputTokens: custom.maxOutputTokens,
     outputTokenLimit: custom.outputTokenLimit,

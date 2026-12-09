@@ -46,7 +46,13 @@ import {
   type CostTracker,
 } from '@kodax-ai/llm';
 import path from 'path';
-import { acceptRequestImages, createTextRecoveryState, projectTextRecovery, tryTextRecovery } from '../resilience/text-recovery.js';
+import {
+  acceptRequestImages,
+  acceptRequestVideos,
+  createTextRecoveryState,
+  projectTextRecovery,
+  tryTextRecovery,
+} from '../resilience/text-recovery.js';
 import { waitForContextRecovery } from '../context-recovery-wait.js';
 import { prepareUserInputMemory } from '../user-input-memory.js';
 import { countTokens, estimateTokens } from '../tokenizer.js';
@@ -147,6 +153,8 @@ import {
   collectGuardrails,
   createAgent,
   ContextCapacityError,
+  createRollingVideoRetentionState,
+  evictRollingVideos,
   foldRollingSlotImages,
   GenerationSuspensionError,
   readRunnerRecoveryTranscript,
@@ -642,6 +650,7 @@ async function runSubstrateInContext(
   sessionId: string,
 ): Promise<KodaXResult> {
   const textRecovery = createTextRecoveryState();
+  const rollingVideoRetentionState = createRollingVideoRetentionState();
   const previousActiveRuntime = getActiveExtensionRuntime();
   const runtime = options.extensionRuntime ?? previousActiveRuntime;
   const activeRegistryRuntime = options.extensionRuntime instanceof KodaXExtensionRuntime
@@ -1733,6 +1742,10 @@ async function runSubstrateInContext(
       const API_HARD_TIMEOUT_MS = resilienceCfg.requestTimeoutMs; // Issue 084: 10-min hard timeout
       const API_IDLE_TIMEOUT_MS = resilienceCfg.streamIdleTimeoutMs; // Issue 084: 60s idle, reset on delta
       let providerMessages = foldRollingSlotImages(messages).messages;
+      const planningVideoProjected = evictRollingVideos(providerMessages, {
+        state: rollingVideoRetentionState,
+        dryRun: true,
+      }).messages;
       let result!: KodaXStreamResult;
       let attempt = 0;
       // Prompt-cache stability (ADR-105 / P0-2): never rewrite tools[] mid-run after
@@ -1783,7 +1796,7 @@ async function runSubstrateInContext(
         contextWindow,
         systemPrompt: effectiveSystemPrompt,
         toolDefinitions: fullActiveToolDefinitions,
-        messages: providerMessages,
+        messages: planningVideoProjected,
       });
       const contextOptimizationProfile = selectRuntimeContextOptimizationProfile(
         planningBudgetSnapshotBase,
@@ -1831,15 +1844,15 @@ async function runSubstrateInContext(
         contextWindow,
         systemPrompt: effectiveSystemPrompt,
         toolDefinitions: activeToolDefinitions,
-        messages: providerMessages,
+        messages: planningVideoProjected,
       });
       const currentTokens = Math.max(
-        resolveContextTokenCount(providerMessages, contextTokenSnapshot),
+        resolveContextTokenCount(planningVideoProjected, contextTokenSnapshot),
         requestBudgetSnapshot.usedTokens,
       );
       let compactionBudget: import('./context-budget.js').RuntimeContextBudgetSnapshot['compactionBudget'];
       const needsCompact = shouldCompact({
-        messages: providerMessages,
+        messages: planningVideoProjected,
         compactionConfig,
         contextWindow,
         currentTokens,
@@ -1875,6 +1888,10 @@ async function runSubstrateInContext(
       const compactionLifecycle = await runCompactionLifecycle(compactionInput);
       messages = compactionLifecycle.messages;
       providerMessages = foldRollingSlotImages(messages).messages;
+      const postCompactVideoProjected = evictRollingVideos(providerMessages, {
+        state: rollingVideoRetentionState,
+        dryRun: true,
+      }).messages;
       turnState.compactConsecutiveFailures = compactionLifecycle.nextCompactConsecutiveFailures;
       turnState.compactAntiThrash = compactionLifecycle.nextCompactionAntiThrash;
       if (compactionLifecycle.contextTokenSnapshot !== undefined) {
@@ -1953,7 +1970,7 @@ async function runSubstrateInContext(
           contextWindow,
           systemPrompt: effectiveSystemPrompt,
           toolDefinitions: activeToolDefinitions,
-          messages: providerMessages,
+          messages: postCompactVideoProjected,
           ...(memorySuffix?.content ? { pendingInput: memorySuffix.content } : {}),
           reservedResponseTokens,
         }),
@@ -1964,9 +1981,9 @@ async function runSubstrateInContext(
       // estimate consists of that prompt, active schemas, and transcript once.
       // Keep this physical-envelope baseline for providers that omit usage.
       let estimatedRequestTokenSnapshot = {
-        ...createContextTokenSnapshot(providerMessages),
+        ...createContextTokenSnapshot(postCompactVideoProjected),
         currentTokens: Math.max(
-          resolveContextTokenCount(providerMessages, contextTokenSnapshot),
+          resolveContextTokenCount(postCompactVideoProjected, contextTokenSnapshot),
           budgetSnapshot.usedTokens - budgetSnapshot.tokenBreakdown.reservedResponse,
         ),
       };
@@ -2026,7 +2043,10 @@ async function runSubstrateInContext(
       // request is over capacity, so the provider request is legal; a
       // rejection routes to classification, never a resend.
       const buildCapacityRequestMessages = () => {
-        const requestMessages = ctx.toolResultRecovery?.project(providerMessages) ?? providerMessages;
+        const recoveredMessages = ctx.toolResultRecovery?.project(providerMessages) ?? providerMessages;
+        const requestMessages = evictRollingVideos(recoveredMessages, {
+          state: rollingVideoRetentionState,
+        }).messages;
         return degradeIrreducibleUserInputs(
           requestMessages, ctx, contextWindow, userInputDegradationCache,
           { currentTokens: resolveContextTokenCount(requestMessages, estimatedRequestTokenSnapshot), reservedResponseTokens,
@@ -2192,6 +2212,7 @@ async function runSubstrateInContext(
           );
           emitPromptCacheDiagnosticResponse(events, cacheDiagnostic, result.usage);
           acceptRequestImages(wireMessages, streamProvider, turnState.currentModelOverride);
+          acceptRequestVideos(wireMessages, streamProvider, turnState.currentModelOverride);
 
           messages = providerMessages;
           break;
@@ -2311,6 +2332,8 @@ async function runSubstrateInContext(
                 fallbackCacheDiagnostic,
                 result.usage,
               );
+              acceptRequestImages(wireMessages, streamProvider, turnState.currentModelOverride);
+              acceptRequestVideos(wireMessages, streamProvider, turnState.currentModelOverride);
               messages = providerMessages;
               break;
             }

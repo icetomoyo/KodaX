@@ -79,11 +79,16 @@ export function validateInputArtifactsForModel(
           { detail: `Supported video media types: ${KODAX_VIDEO_MEDIA_TYPES.join(', ')}` },
         );
       }
-      throw new KodaXMediaError(
-        'MODEL_INPUT_UNSUPPORTED',
-        `Provider/model cannot consume video artifacts through this SDK runtime: ${routeLabel(options)}.`,
-        { detail: capabilityDetail(capabilities.video) },
-      );
+      if (!capabilities.video.nativeSupported || !capabilities.video.sdkSupported) {
+        throw new KodaXMediaError(
+          'MODEL_INPUT_UNSUPPORTED',
+          `Provider/model cannot consume video artifacts through this SDK runtime: ${routeLabel(options)}. Use artifact_open and artifact_capture to sample frames instead.`,
+          {
+            detail: `${capabilityDetail(capabilities.video)} Use artifact_open and artifact_capture to sample frames instead.`,
+          },
+        );
+      }
+      continue;
     }
 
     if (candidate.kind === 'file') {

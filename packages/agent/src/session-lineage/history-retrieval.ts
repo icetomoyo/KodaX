@@ -98,7 +98,7 @@ function boundedInteger(value: number | undefined, fallback: number, min: number
 function visibleToolResult(block: Extract<KodaXContentBlock, { type: 'tool_result' }>): string {
   if (typeof block.content === 'string') return block.content;
   return block.content
-    .map((item) => item.type === 'text' ? item.text : `[image: ${item.path}]`)
+    .map((item) => item.type === 'text' ? item.text : item.type === 'video' ? `[video: ${item.path}]` : `[image: ${item.path}]`)
     .join('\n');
 }
 
@@ -149,6 +149,9 @@ function visibleMessage(message: KodaXMessage, skipToolUseIds?: ReadonlySet<stri
         break;
       case 'image':
         parts.push(`[image: ${block.path}]`);
+        break;
+      case 'video':
+        parts.push(`[video: ${block.path}]`);
         break;
       case 'thinking':
       case 'redacted_thinking':

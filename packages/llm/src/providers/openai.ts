@@ -59,6 +59,10 @@ import {
   UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER,
   UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER,
 } from './image-serialization.js';
+import {
+  prepareVideoBlock,
+  UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER,
+} from './video-serialization.js';
 import { resolvePromptCacheDisabled } from '../run-scoped-config.js';
 import { buildReasoningEffortLadder, usesReasoningEffortLadder } from '../reasoning-ladder.js';
 import { classifyReasoningEffortRejection } from './reasoning-effort-rejection.js';
@@ -1531,34 +1535,71 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
     model?: string,
   ): Promise<OpenAI.Chat.ChatCompletionToolMessageParam> {
     const text: string[] = [];
-    const images: OpenAI.Chat.ChatCompletionContentPart[] = [];
+    const media: Array<Record<string, unknown>> = [];
+    let hasImages = false;
+    let hasVideos = false;
     const multimodal = this.getCapabilityProfile(model).multimodalSupport;
     const supportsImages = multimodal === 'image-input' || multimodal === 'full';
+    const supportsVideos = this.supportsVideoInput(model);
+    const maxVideoBytes = this.getMaxVideoBytes(model);
     if (typeof block.content === 'string') text.push(block.content);
     else for (const item of block.content) {
       if (item.type === 'text') {
         text.push(item.text);
-      } else if (supportsImages) {
-        const image = await prepareImageBlock(item);
-        if ('placeholder' in image) text.push(image.placeholder);
-        else {
-          if (image.notice) text.push(image.notice);
-          images.push({ type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } });
+      } else if (item.type === 'image') {
+        if (supportsImages) {
+          const image = await prepareImageBlock(item);
+          if ('placeholder' in image) text.push(image.placeholder);
+          else {
+            if (image.notice) text.push(image.notice);
+            media.push({ type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } });
+            hasImages = true;
+          }
+        } else {
+          text.push(await isImageFileMissing(item.path)
+            ? MISSING_IMAGE_PLACEHOLDER : UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER);
         }
-      } else {
-        text.push(await isImageFileMissing(item.path)
-          ? MISSING_IMAGE_PLACEHOLDER : UNSUPPORTED_TOOL_RESULT_IMAGE_PLACEHOLDER);
+      } else if (item.type === 'video') {
+        if (!supportsVideos) {
+          text.push(UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER);
+        } else {
+          const video = await prepareVideoBlock(item, maxVideoBytes);
+          if ('placeholder' in video) {
+            text.push(video.placeholder);
+          } else {
+            media.push({
+              type: 'video_url',
+              video_url: { url: `data:${video.mediaType};base64,${video.data}` },
+            });
+            hasVideos = true;
+          }
+        }
       }
     }
-    if (images.length > 0) text.push('[Images from this tool result follow in a user message.]');
+    if (hasImages && !hasVideos) {
+      text.push('[Images from this tool result follow in a user message.]');
+    } else if (hasVideos && !hasImages) {
+      text.push('[Videos from this tool result follow in a user message.]');
+    } else if (hasImages && hasVideos) {
+      text.push('[Media from this tool result follow in a user message.]');
+    }
     const message: OpenAI.Chat.ChatCompletionToolMessageParam = {
       role: 'tool', tool_call_id: block.tool_use_id, content: text.join('\n'),
     };
-    if (images.length > 0) attachments.set(message, {
-      role: 'user', content: [
-        { type: 'text', text: `Images from tool result ${block.tool_use_id}:` }, ...images,
-      ],
-    });
+    if (media.length > 0) {
+      const label = hasImages && !hasVideos
+        ? `Images from tool result ${block.tool_use_id}:`
+        : hasVideos && !hasImages
+          ? `Videos from tool result ${block.tool_use_id}:`
+          : `Media from tool result ${block.tool_use_id}:`;
+      attachments.set(message, {
+        role: 'user',
+        content: [
+          { type: 'text', text: label },
+          ...media,
+        ],
+      } as unknown as OpenAI.Chat.ChatCompletionUserMessageParam);
+    }
     return message;
   }
 
@@ -1572,8 +1613,9 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
       .filter((block): block is KodaXTextBlock => block.type === 'text')
       .map((block) => block.text)
       .join('\n');
-    const imageBlocks = contentBlocks.filter(
-      (block): block is Extract<KodaXContentBlock, { type: 'image' }> => block.type === 'image',
+    const mediaBlocks = contentBlocks.filter(
+      (block): block is Extract<KodaXContentBlock, { type: 'image' | 'video' }> =>
+        block.type === 'image' || block.type === 'video',
     );
 
     for (const block of contentBlocks) {
@@ -1584,7 +1626,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
       }
     }
 
-    if (imageBlocks.length === 0) {
+    if (mediaBlocks.length === 0) {
       if (text) {
         results.push({
           role: 'user',
@@ -1601,7 +1643,27 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
         text,
       });
     }
-    for (const block of imageBlocks) {
+    const supportsVideo = this.supportsVideoInput(model);
+    const maxVideoBytes = this.getMaxVideoBytes(model);
+    for (const block of mediaBlocks) {
+      if (block.type === 'video') {
+        if (!supportsVideo) {
+          content.push({ type: 'text', text: UNSUPPORTED_MODEL_VIDEO_PLACEHOLDER });
+          continue;
+        }
+        const video = await prepareVideoBlock(block, maxVideoBytes);
+        if ('placeholder' in video) {
+          content.push({ type: 'text', text: video.placeholder });
+        } else {
+          content.push({
+            type: 'video_url',
+            video_url: {
+              url: `data:${video.mediaType};base64,${video.data}`,
+            },
+          });
+        }
+        continue;
+      }
       if (this.getModelDescriptor(model)?.multimodalSupport === 'none') {
         content.push({ type: 'text', text: UNSUPPORTED_MODEL_IMAGE_PLACEHOLDER });
         continue;

@@ -26,6 +26,7 @@ import type {
   KodaXVerifyStrategy,
 } from '../types.js';
 import { optionalOutputTokenLimit } from './output-token-limit.js';
+import { validateMaxVideoBytes } from './video-serialization.js';
 
 /**
  * Capability profile names that the loader resolves to the concrete
@@ -61,6 +62,8 @@ export interface ProviderCapabilityJsonEntry {
     Record<string, KodaXReasoningCapability>
   >;
   readonly capabilityProfile: CapabilityProfileName;
+  readonly videoInput?: boolean;
+  readonly maxVideoBytes?: number;
   readonly contextWindow?: number;
   readonly maxOutputTokens?: number;
   /** Documented service output ceiling; independent of the default request budget. */
@@ -102,6 +105,8 @@ export interface ProviderSnapshot {
     Record<string, KodaXReasoningCapability>
   >;
   readonly capabilityProfile: KodaXProviderCapabilityProfile;
+  readonly videoInput?: boolean;
+  readonly maxVideoBytes?: number;
   readonly contextWindow?: number;
   readonly maxOutputTokens?: number;
   /** Documented service output ceiling; independent of the default request budget. */
@@ -585,6 +590,11 @@ function validateModelDescriptor(
     `${path}.streamMaxDurationMs`,
   );
   const imagePixelCap = optionalImagePixelCap(raw.imagePixelCap, `${path}.imagePixelCap`);
+  const videoInput = optionalBoolean(raw.videoInput, `${path}.videoInput`);
+  const maxVideoBytes = validateMaxVideoBytes(
+    raw.maxVideoBytes,
+    `provider-capabilities.json: ${path}.maxVideoBytes`,
+  );
   const reasoningCapability =
     raw.reasoningCapability === undefined
       ? undefined
@@ -596,7 +606,7 @@ function validateModelDescriptor(
   const descriptor: KodaXModelDescriptor = { id, ...constraintMetadata(raw, path) };
   for (const [field, value] of Object.entries({ wireModel, displayName, multimodalSupport, contextWindow, maxOutputTokens,
     outputTokenLimit, maxOutputTokensField, thinkingBudgetCap, reasoningCapability, reasoningProfile,
-    replayReasoningContent, strictThinkingSignature, streamMaxDurationMs, imagePixelCap })) {
+    replayReasoningContent, strictThinkingSignature, streamMaxDurationMs, imagePixelCap, videoInput, maxVideoBytes })) {
     if (value !== undefined) Object.assign(descriptor, { [field]: value });
   }
   return descriptor;
@@ -669,6 +679,14 @@ function validateProviderEntry(
     raw.supportsThinking,
     `providers.${name}.supportsThinking`,
   );
+  const videoInput = optionalBoolean(
+    raw.videoInput,
+    `providers.${name}.videoInput`,
+  );
+  const maxVideoBytes = validateMaxVideoBytes(
+    raw.maxVideoBytes,
+    `provider-capabilities.json: providers.${name}.maxVideoBytes`,
+  );
   const modelReasoningCapabilities = validateModelReasoningCapabilities(
     raw.modelReasoningCapabilities,
     `providers.${name}.modelReasoningCapabilities`,
@@ -713,6 +731,15 @@ function validateProviderEntry(
     }
   }
 
+  if (
+    name === 'anthropic'
+    && (videoInput === true || (models?.some((descriptor) => descriptor.videoInput === true) ?? false))
+  ) {
+    throw new Error(
+      'provider-capabilities.json: providers.anthropic cannot enable videoInput (official Claude does not support native video input)',
+    );
+  }
+
   const entry: ProviderCapabilityJsonEntry = {
     ...constraintMetadata(raw, `providers.${name}`),
     apiKeyEnv,
@@ -722,7 +749,7 @@ function validateProviderEntry(
   };
   for (const [field, value] of Object.entries({ reasoningProfile, model, models, contextWindow,
     maxOutputTokens, outputTokenLimit, maxOutputTokensField, thinkingBudgetCap, supportsThinking,
-    modelReasoningCapabilities })) {
+    modelReasoningCapabilities, videoInput, maxVideoBytes })) {
     if (value !== undefined) Object.assign(entry, { [field]: value });
   }
   if (cliBridge) {

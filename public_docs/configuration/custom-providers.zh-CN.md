@@ -149,6 +149,46 @@ DeepSeek Chat Completions 使用 `max_tokens`；OpenAI 默认使用 `max_complet
 
 内置支持视觉的别名（Anthropic、OpenAI、Kimi、Qwen、Zhipu、MiniMax、MiMo、Ark 以及 Gemini-CLI）已默认启用图像输入。在内置 `deepseek` 别名上，默认 `deepseek-flash`（DeepSeek-V4.1-Flash）原生支持图像；旧版 `deepseek-v4-pro` 和 Codex-CLI 为纯文本；自定义提供商需要显式选择启用。
 
+## 原生视频输入
+
+如果自定义提供商的底层模型原生支持视频输入，请显式设置 `"videoInput": true`（默认 `false`）。历史配置中的 `"multimodalSupport": "full"` 不会隐式开启视频输入，以避免向只接受图片的既有网关发送意外的视频块。
+
+```json
+{
+  "provider": "qwen4-local",
+  "customProviders": [
+    {
+      "name": "qwen4-local",
+      "protocol": "openai",
+      "baseUrl": "http://localhost:8000/v1",
+      "apiKeyEnv": "QWEN4_API_KEY",
+      "model": "Qwen/Qwen4-35B-A3B",
+      "imageInput": true,
+      "videoInput": true,
+      "maxVideoBytes": 20971520
+    }
+  ]
+}
+```
+
+- **支持的自定义协议**：
+  - `protocol: "openai"`（仅限 Chat Completions —— 省略 `api` 或设为 `"chat-completions"`）：发送 `{"type":"video_url","video_url":{"url":"data:<mime>;base64,..."}}`，兼容自建 vLLM、SGLang、llama.cpp 及 OpenAI 兼容网关。
+  - `protocol: "anthropic"`（仅限非官方 Anthropic 兼容端点）：发送 `{"type":"video","source":{"type":"base64","media_type":"<mime>","data":"..."}}`。官方 Anthropic 端点（`api.anthropic.com`）不允许启用 `videoInput`（Claude 不支持原生视频块）。
+  - `protocol: "google"`（Gemini / Vertex 原生）：发送 `{ inlineData: { mimeType, data } }`。
+  - `protocol: "bedrock"`（Amazon Bedrock Converse）：发送 `{ video: { format, source: { bytes } } }`。
+- **禁止的组合**：将 `"videoInput": true` 与 `"api": "responses"`（OpenAI Responses / Azure OpenAI Responses）、`protocol: "mistral"`、`protocol: "pi-messages"` 或官方 Anthropic 端点组合时，配置校验会直接报错拦截。
+- **单文件大小上限（`maxVideoBytes`）**：正整数字节上限，默认 20 MiB（`20971520` 字节）。针对限制更严的网关（如 DashScope Base64 < 10 MB，原始文件约 7.5 MiB）可调低，局域网 vLLM/SGLang 可按需调高。
+- **按模型覆盖**：若同一网关路由混合模型，可在 `models[]` 中按模型覆写 `"videoInput"` 与 `"maxVideoBytes"`（模型级优先于 Provider 级）：
+
+```json
+"models": [
+  { "id": "Qwen/Qwen4-35B-A3B", "imageInput": true, "videoInput": true, "maxVideoBytes": 15728640 },
+  { "id": "Qwen/Qwen4-Text", "videoInput": false }
+]
+```
+
+- **使用方式与保护机制**：在 REPL 中直接用 `@demo.mp4` 附加本地视频（支持 `.mp4`、`.mpeg`、`.mpg`、`.mov`、`.avi`、`.flv`、`.webm`、`.wmv`、`.3gp`、`.3gpp`；严格排除 `.ts`/`.mts`/`.cts` 源码），或由模型调用 `read("demo.mp4")`。KodaX 会在全量读盘前先校验体积与容器魔数，在多轮请求中按滞回预算自动淘汰旧视频（超过 `30 MiB` 或 `2` 个视频时折叠至 `<= 20 MiB` 且 `<= 1` 个），上游对未确认视频返回 HTTP 400/413/422 时自动省略并重试一次，且会话记录仅保存路径引用而不写入 Base64。超大录屏或非视频模型请改用 `artifact_open` + `artifact_capture`（FFmpeg 抽帧）。
+
 ## 另见
 
 - [提供商](./providers.zh-CN.md) — 内置提供商别名

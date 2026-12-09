@@ -35,11 +35,18 @@ export class KodaXGoogleProvider extends KodaXNativeCloudProvider {
     const cacheName = cached ? validateGoogleCacheUse({ name: this.name, model: request.model, baseUrl: this.config.baseUrl!, cloud: this.cloud,
       accountScope: cached.accountScope, toolCapabilities: request.toolCapabilities }, cached.reference, request.system, request.tools, request.options?.forcedToolName) : undefined;
     const url = `${this.config.baseUrl!.replace(/\/$/, '')}/models/${encodeURIComponent(request.model)}:${request.streaming ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
+    const modelOverride = request.options?.modelOverride;
     const response = await nativeResponse(url, { method: 'POST', redirect: 'error', signal: request.signal,
       headers: { 'content-type': 'application/json', ...(credential.type === 'api-key'
         ? this.config.authentication === 'bearer' ? { authorization: `Bearer ${credential.key}` } : { 'x-goog-api-key': credential.key }
         : { authorization: `Bearer ${credential.token}` }) },
-      body: JSON.stringify(await prepareProviderPayload({ contents: await projectGoogleMessages(request.messages, request.source, this.getCapabilityProfile(request.options?.modelOverride).multimodalSupport !== 'none'),
+      body: JSON.stringify(await prepareProviderPayload({ contents: await projectGoogleMessages(
+        request.messages,
+        request.source,
+        this.getCapabilityProfile(modelOverride).multimodalSupport !== 'none',
+        this.supportsVideoInput(modelOverride),
+        this.getMaxVideoBytes(modelOverride),
+      ),
         ...(cacheName ? { cachedContent: cacheName } : {}),
         ...(!cacheName && request.system ? { systemInstruction: { parts: [{ text: request.system }] } } : {}),
         ...(!cacheName && tools.tools.length ? tools : {}),
