@@ -11,7 +11,7 @@ import type {
   KodaXReasoningRequest, KodaXStreamResult, KodaXTokenUsage, KodaXToolDefinition, KodaXVerifyCredentialResult,
 } from '../types.js';
 import { KodaXProviderError } from '../errors.js';
-import { observeProviderStreamUsage } from '../provider-request-observation.js';
+import { currentProviderRequestPurpose, observeProviderStreamUsage } from '../provider-request-observation.js';
 import { withProviderRequestCredential, getScopedProviderCredential } from '../provider-credential-context.js';
 import { resolvePromptCacheDisabled } from '../run-scoped-config.js';
 import { KodaXOpenAICompatProvider } from './openai.js';
@@ -213,7 +213,12 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
         if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
         if (response.error) throw this.upstreamError(response.error.message, response.error.code);
         if (response.status !== 'completed') {
-          throw this.protocolError(`Responses ${response.status}: ${response.incomplete_details?.reason ?? 'no completed output'}`);
+          const allowedCacheRefreshIncomplete = response.status === 'incomplete'
+            && response.incomplete_details?.reason === 'max_output_tokens'
+            && currentProviderRequestPurpose() === 'cache_refresh';
+          if (!allowedCacheRefreshIncomplete) {
+            throw this.protocolError(`Responses ${response.status}: ${response.incomplete_details?.reason ?? 'no completed output'}`);
+          }
         }
         const contentBlocks = this.parseOutput(response, source, toolPlan.customProperties);
         const textBlocks = contentBlocks.filter(b => b.type === 'text');

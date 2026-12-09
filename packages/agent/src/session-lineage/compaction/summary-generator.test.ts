@@ -11,6 +11,10 @@ import { KodaXBaseProvider } from '@kodax-ai/llm';
 import type { CompactionRequestMetrics } from './types.js';
 import { setKodaXDiagnosticSink } from '../../diagnostics.js';
 import {
+  COMPACT_MEMORY_SEED_MAX_ITEM_CHARS,
+  COMPACT_MEMORY_SEED_MAX_ITEMS,
+  COMPACT_MEMORY_SEED_MAX_OBJECTIVE_CHARS,
+  boundCompactMemorySeed,
   buildCompactionPromptSnapshot,
   generateSummary,
 } from './summary-generator.js';
@@ -433,5 +437,27 @@ describe('buildCompactionPromptSnapshot', () => {
       [{ role: 'user', content: 'continue' }], provider,
       { readFiles: [], modifiedFiles: [] },
     )).resolves.toBe(summary);
+  });
+
+  it('bounds compact memory seeds to contract item and character ceilings', () => {
+    const oversized = {
+      objective: 'O'.repeat(COMPACT_MEMORY_SEED_MAX_OBJECTIVE_CHARS + 50),
+      constraints: Array.from({ length: COMPACT_MEMORY_SEED_MAX_ITEMS + 5 }, (_, i) => `c-${i}-${'x'.repeat(COMPACT_MEMORY_SEED_MAX_ITEM_CHARS + 20)}`),
+      progress: {
+        completed: ['done'],
+        inProgress: ['wip'],
+        blockers: ['blocked'],
+      },
+      keyDecisions: ['keep strict types'],
+      nextSteps: ['verify tests'],
+      keyContext: ['ctx'],
+      importantTargets: ['src/index.ts'],
+      tombstones: ['avoid hack'],
+    };
+    const bounded = boundCompactMemorySeed(oversized);
+    expect(bounded.objective).toHaveLength(COMPACT_MEMORY_SEED_MAX_OBJECTIVE_CHARS);
+    expect(bounded.constraints).toHaveLength(COMPACT_MEMORY_SEED_MAX_ITEMS);
+    expect(bounded.constraints[0]).toHaveLength(COMPACT_MEMORY_SEED_MAX_ITEM_CHARS);
+    expect(bounded.keyDecisions).toEqual(['keep strict types']);
   });
 });

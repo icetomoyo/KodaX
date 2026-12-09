@@ -1043,6 +1043,15 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `compacted` | boolean | yes | False when the conversation was too short to need it. |
 | `tokensBefore` | number | yes | The size of the conversation, in the model's tokens, before and after. |
 | `tokensAfter` | number | yes |  |
+| `memorySeed` | object | no | Structured decisions and context extracted from the summary, when compaction committed. |
+| `memorySeed.objective` | string | no |  |
+| `memorySeed.constraints` | string[] | yes |  |
+| `memorySeed.progress` | object | yes |  |
+| `memorySeed.keyDecisions` | string[] | yes |  |
+| `memorySeed.nextSteps` | string[] | yes |  |
+| `memorySeed.keyContext` | string[] | yes |  |
+| `memorySeed.importantTargets` | string[] | yes |  |
+| `memorySeed.tombstones` | string[] | yes |  |
 
 ### `session.lineage.get`
 
@@ -3116,6 +3125,7 @@ Kind: command · Resend: auto · Who: owner, user
 | `patch.disablePromptCache` | boolean or null | no |  |
 | `patch.cacheWarming` | "off" or "run" or "idle" or null | no |  |
 | `patch.nextStepSuggestion` | boolean or null | no |  |
+| `patch.autoTitle` | boolean or null | no |  |
 | `patch.lsp` | boolean or null | no |  |
 | `patch.lspAutoDownload` | boolean or null | no |  |
 | `patch.acpLogLevel` | string or null | no |  |

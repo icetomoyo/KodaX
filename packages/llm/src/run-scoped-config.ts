@@ -13,6 +13,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type { CacheWarmingMode } from './cache-warming.js';
+import type { CostRate } from './cost-rates.js';
 
 export interface KodaXRunScopedConfig {
   readonly modelTiers?: {
@@ -22,6 +23,7 @@ export interface KodaXRunScopedConfig {
   readonly maxOutputTokens?: number;
   readonly disablePromptCache?: boolean;
   readonly cacheWarming?: CacheWarmingMode;
+  readonly costRateOverrides?: Readonly<Record<string, Readonly<Record<string, CostRate>>>>;
   readonly lsp?: boolean;
   readonly workflow?: {
     /** Ceiling on concurrent workflow child agents (a run_workflow spawns). */

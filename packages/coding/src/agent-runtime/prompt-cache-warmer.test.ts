@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runWithProviderCredential, runWithProviderRequestObserver, runWithScopedConfig, withProviderRequestCredential,
   type KodaXBaseProvider, type KodaXProviderStreamOptions, type ProviderRequestObservation } from '@kodax-ai/llm';
 import type { KodaXOptions } from '../types.js';
-import { MAX_RECORDED_SESSION_REQUESTS, cancelPromptCacheWarming, clearLastSessionModelRequest,
-  peekLastSessionModelRequest, runWithPromptCacheWarming, streamKeepingCacheWarm,
+import { MAX_RECORDED_SESSION_REQUESTS, MAX_SESSION_WARMERS, cancelPromptCacheWarming, clearLastSessionModelRequest,
+  peekLastSessionModelRequest, runWithPromptCacheWarming, stopPromptCacheWarming, streamKeepingCacheWarm,
   takeLastSessionModelRequest } from './prompt-cache-warmer.js';
 
 const MINUTE = 60_000;
@@ -12,12 +12,28 @@ function usage(inputTokens: number) {
   return { textBlocks: [], toolBlocks: [], thinkingBlocks: [], usage: { inputTokens, outputTokens: 1, totalTokens: inputTokens + 1 } };
 }
 
-function fakeProvider(overrides: { model?: string; capability?: string; shortTtl?: '5m' | undefined; promptTokens?: number } = {}) {
+function fakeProvider(overrides: {
+  name?: string;
+  model?: string;
+  capability?: string;
+  shortTtl?: '5m' | undefined;
+  longTtl?: '30m' | '1h' | undefined;
+  dialect?: 'anthropic' | 'openai-options';
+  promptTokens?: number;
+  baseUrl?: string;
+  baseProvider?: string;
+} = {}) {
   const calls: KodaXProviderStreamOptions[] = [];
   const provider = {
-    name: 'anthropic',
+    name: overrides.name ?? 'anthropic',
     getModel: () => overrides.model ?? 'claude-sonnet-4-6',
-    getCacheCapabilities: () => ({ dialect: 'anthropic', ...('shortTtl' in overrides ? overrides.shortTtl ? { shortTtl: overrides.shortTtl } : {} : { shortTtl: '5m' }) }),
+    getBaseUrl: () => overrides.baseUrl,
+    getBaseProvider: () => overrides.baseProvider,
+    getCacheCapabilities: () => ({
+      dialect: overrides.dialect ?? 'anthropic',
+      ...('shortTtl' in overrides ? overrides.shortTtl ? { shortTtl: overrides.shortTtl } : {} : { shortTtl: '5m' }),
+      ...(overrides.longTtl ? { longTtl: overrides.longTtl } : {}),
+    }),
     getReasoningCapability: () => overrides.capability ?? 'native-adaptive',
     getReasoningProfile: () => undefined,
     stream: vi.fn(async (_m: unknown, _t: unknown, _s: unknown, _r: unknown, options: KodaXProviderStreamOptions) => {
@@ -153,12 +169,74 @@ describe('prompt cache warming during a Run', () => {
 describe('prompt cache warming after a Run, while the Session is idle', () => {
   const session = { session: { id: 'session-1' } } as Partial<KodaXOptions>;
 
-  it('keeps a large prompt warm for thirty minutes after the last request', async () => {
+  it('caps idle refreshes per idle window instead of refreshing indefinitely', async () => {
     const { provider, calls } = fakeProvider(LARGE);
     await runWithGap(provider, 0, session);
     await vi.advanceTimersByTimeAsync(60 * MINUTE);
-    // Refreshes at 4.5, 9 ... 27 minutes.
-    expect(calls).toHaveLength(1 + 6);
+    // Refreshes at 4.5, 9, and 13.5 minutes (max 3 idle refreshes).
+    expect(calls).toHaveLength(1 + 3);
+  });
+
+  it('uses the 16-token minimum output cap for OpenAI Responses cache refreshes', async () => {
+    const { provider, calls } = fakeProvider({
+      name: 'custom-responses',
+      model: 'gpt-5',
+      dialect: 'openai-options',
+      shortTtl: undefined,
+      longTtl: '30m',
+      promptTokens: 400_000,
+    });
+    await runWithScopedConfig({
+      costRateOverrides: {
+        'custom-responses': {
+          'gpt-5': {
+            inputPer1M: 5,
+            outputPer1M: 20,
+            cacheReadPer1M: 0.5,
+            cacheWritePer1M: 6.25,
+            cacheWritePer1MByTtl: { '30m': 6.25 },
+          },
+        },
+      },
+    }, async () => {
+      await runWithPromptCacheWarming({} as KodaXOptions, async () => {
+        await modelTurn(provider, { cacheRetention: 'long' });
+        await vi.advanceTimersByTimeAsync(28 * MINUTE);
+      });
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toMatchObject({ maxOutputTokensOverride: 16, singleAttempt: true });
+  });
+
+  it('excludes nominal (Coding Plan) providers and local private endpoints even with declared TTLs', async () => {
+    const nominal = fakeProvider({ name: 'zhipu-coding', model: 'glm-5.4', promptTokens: 400_000 });
+    const local = fakeProvider({ baseUrl: 'http://127.0.0.1:8000/v1', promptTokens: 400_000 });
+    await runWithGap(nominal.provider, 10 * MINUTE);
+    await runWithGap(local.provider, 10 * MINUTE);
+    expect(nominal.calls).toHaveLength(1);
+    expect(local.calls).toHaveLength(1);
+  });
+
+  it('evicts the oldest idle session warmer once MAX_SESSION_WARMERS is exceeded', async () => {
+    const providers = Array.from({ length: MAX_SESSION_WARMERS + 2 }, () => fakeProvider(LARGE));
+    for (let index = 0; index < providers.length; index += 1) {
+      await runWithGap(providers[index]!.provider, 0, { session: { id: `warm-session-${index}` } } as Partial<KodaXOptions>);
+    }
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    // The two oldest sessions were evicted and never sent an idle refresh.
+    expect(providers[0]!.calls).toHaveLength(1);
+    expect(providers[1]!.calls).toHaveLength(1);
+    // The newest sessions remain warm and refreshed.
+    expect(providers[providers.length - 1]!.calls).toHaveLength(2);
+  });
+
+  it('stops warming timers without discarding the recorded request snapshot via stopPromptCacheWarming', async () => {
+    const { provider, calls } = fakeProvider(LARGE);
+    await runWithGap(provider, 0, session);
+    stopPromptCacheWarming('session-1');
+    await vi.advanceTimersByTimeAsync(20 * MINUTE);
+    expect(calls).toHaveLength(1);
+    expect(peekLastSessionModelRequest('session-1')?.system).toBe('system');
   });
 
   it('lets an idle prompt expire when a 15% chance of reuse does not pay for refreshing it', async () => {

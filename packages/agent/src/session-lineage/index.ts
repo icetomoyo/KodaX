@@ -140,6 +140,10 @@ export {
 } from './compaction/utils.js';
 
 export {
+  COMPACT_MEMORY_SEED_MAX_ITEMS,
+  COMPACT_MEMORY_SEED_MAX_ITEM_CHARS,
+  COMPACT_MEMORY_SEED_MAX_OBJECTIVE_CHARS,
+  boundCompactMemorySeed,
   generateSummary,
   buildCompactionPromptSnapshot,
   buildCompactionCacheInstruction,

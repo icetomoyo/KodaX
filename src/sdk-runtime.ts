@@ -23,7 +23,7 @@ import {
 import { sameRequester, type RuntimeRequester } from './requester-identity.js';
 import { SIDE_INSTRUCTIONS, SideChats, type SideBinding, isSideId, sideRequester, sideBranch, sideCanDeliver, sideLetterRejection, sideMessage, sideToolRuntime } from './side-chat.js';
 import { createClientStartupProgressReporter } from './client-startup-progress.js';
-import { sessionMetadataRevision, promoteSessionMetadata } from '@kodax-ai/agent';
+import { boundCompactMemorySeed, sessionMetadataRevision, promoteSessionMetadata, type KodaXCompactMemorySeed } from '@kodax-ai/agent';
 import type { ClientStartupProgress } from '@kodax-ai/coding/client-contract';
 import { createSessionRecoveryTracker, type SessionRecoveryTracker } from './session-recovery.js';
 import type { RuntimeExecutionBindingService, RuntimeExecutionBindingSnapshot } from './client-host-authorization.js';
@@ -234,6 +234,7 @@ import {
   parseInlineSkillReferences,
   parseBareInlineSlashReferences,
   cancelPromptCacheWarming,
+  stopPromptCacheWarming,
   peekLastSessionModelRequest,
   NEXT_STEP_SUGGESTION_PROMPT,
   SESSION_TITLE_SYSTEM_PROMPT,
@@ -2936,6 +2937,7 @@ export interface RuntimeContextCompactionMessagesEventPayload {
     readonly artifactLedgerEntryCount: number;
     readonly postCompactAttachmentCount: number;
     readonly exactSnapshotAvailable: boolean;
+    readonly memorySeed?: KodaXCompactMemorySeed;
   };
   readonly meta?: KodaXActivityEventMeta;
 }
@@ -10378,9 +10380,14 @@ function createRuntimeSessionService(
     },
 
     async updateSettings(sessionId, patch) {
-      // Its prompt cache entry no longer matches the next request.
-      cancelPromptCacheWarming(sessionId);
       const canonicalPatch = canonicalizeRuntimeSessionSettingsPatch(patch);
+      // Only discard the recorded last request when a prefix-affecting setting changed;
+      // unrelated updates (e.g. compaction thresholds) must preserve warm-prefix reuse.
+      if (settingsPatchInvalidatesPromptPrefix(canonicalPatch)) {
+        cancelPromptCacheWarming(sessionId);
+      } else {
+        stopPromptCacheWarming(sessionId);
+      }
       return mutateActiveSession(sessionId, async (sessionData) => {
         await assertModePatchAllowed(
           canonicalPatch,
@@ -10398,8 +10405,12 @@ function createRuntimeSessionService(
     },
 
     async updateSettingsVersioned(sessionId, patch, options) {
-      cancelPromptCacheWarming(sessionId);
       const canonicalPatch = canonicalizeRuntimeSessionSettingsPatch(patch);
+      if (settingsPatchInvalidatesPromptPrefix(canonicalPatch)) {
+        cancelPromptCacheWarming(sessionId);
+      } else {
+        stopPromptCacheWarming(sessionId);
+      }
       return mutateActiveSession(
         sessionId,
         async (sessionData) => {
@@ -10675,6 +10686,7 @@ function createRuntimeSessionService(
           const done: RuntimeCompactSessionResult = {
             compacted: true, tokensBefore: made.tokensBefore ?? 0, tokensAfter: made.tokensAfter ?? 0,
             messages: data.messages, session: toRuntimeSession(input.sessionId, data),
+            ...(made.memorySeed !== undefined ? { memorySeed: boundCompactMemorySeed(made.memorySeed) } : {}),
           };
           return { done };
         }
@@ -10773,6 +10785,9 @@ function createRuntimeSessionService(
           loaded?.lineage?.entries.filter(
             (entry) => entry.type === "compaction",
           ).length ?? admissionResult.beforeRevision;
+        const boundedSeed = result.memorySeed !== undefined
+          ? boundCompactMemorySeed(result.memorySeed)
+          : undefined;
         bus.emit(
             "context.compaction.finished",
             {
@@ -10787,6 +10802,7 @@ function createRuntimeSessionService(
               beforeRevision: admissionResult.beforeRevision,
               afterRevision: finalRevision,
               ...(result.report ?? {}),
+              ...(boundedSeed !== undefined ? { memorySeed: boundedSeed } : {}),
               ...(result.reason !== undefined ? { reason: result.reason } : {}),
             },
             { sessionId: input.sessionId, runId: input.sessionId },
@@ -10800,6 +10816,7 @@ function createRuntimeSessionService(
                   compacted: result.compacted,
                   tokensBefore: result.tokensBefore,
                   tokensAfter: result.tokensAfter,
+                  ...(boundedSeed !== undefined ? { memorySeed: boundedSeed } : {}),
                 },
                 ...(session !== undefined ? { session } : {}),
               },
@@ -10808,6 +10825,7 @@ function createRuntimeSessionService(
           }
           return {
             ...result,
+            ...(boundedSeed !== undefined ? { memorySeed: boundedSeed } : {}),
             ...(session !== undefined ? { session } : {}),
           };
       } finally {
@@ -16513,7 +16531,8 @@ function createRuntimeConfigService(
       patchRuntimeConfig(configFile, normalized, patchOptions?.expectedRevision);
       clearRemovedExecutionConfig(toClientConfig(readRuntimeConfig(configFile)));
       replApi.applyExecutionConfigEnvironment(normalized, true);
-      if ('cacheWarming' in normalized || 'disablePromptCache' in normalized) cancelPromptCacheWarming();
+      if ('disablePromptCache' in normalized) cancelPromptCacheWarming();
+      else if ('cacheWarming' in normalized) stopPromptCacheWarming();
       options.onChanged?.();
       return redactRuntimeConfig(readRuntimeConfigView(configFile));
     },
@@ -23640,6 +23659,7 @@ function wrapKodaXEvents(input: {
       externalCallbacks()?.onCompactStats?.(info);
     },
     async onCompactedMessages(messages, update, meta) {
+      const rawMemorySeed = update?.memorySeed ?? update?.anchor?.memorySeed;
       const boundedUpdate =
         update === undefined
           ? undefined
@@ -23662,6 +23682,9 @@ function wrapKodaXEvents(input: {
                 update.postCompactAttachments?.length ?? 0,
               exactSnapshotAvailable:
                 update.preCompactionMessages !== undefined,
+              ...(rawMemorySeed !== undefined
+                ? { memorySeed: boundCompactMemorySeed(rawMemorySeed) }
+                : {}),
             };
       emit(
         "context.compaction.messages",
@@ -23676,10 +23699,14 @@ function wrapKodaXEvents(input: {
     },
     onContextCompactionFinished(event) {
       const afterRevision = event.contextRevision ?? 0;
+      const boundedSeed = event.memorySeed !== undefined
+        ? boundCompactMemorySeed(event.memorySeed)
+        : undefined;
       emit(
         "context.compaction.finished",
         {
           ...event,
+          ...(boundedSeed !== undefined ? { memorySeed: boundedSeed } : {}),
           contextId: event.contextId ?? record.sessionId,
           contextKind: event.contextKind ?? "root",
           contextRevision: afterRevision,
@@ -25675,6 +25702,25 @@ function canonicalJson(value: unknown): string {
   const record = value as Record<string, unknown>;
   return `{${Object.keys(record).filter(key => record[key] !== undefined).sort()
     .map(key => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
+}
+
+const SETTINGS_PREFIX_INVALIDATION_KEYS: ReadonlySet<string> = new Set([
+  "provider",
+  "model",
+  "effort",
+  "planModeEffort",
+  "permissionMode",
+  "workMode",
+  "toolMode",
+  "repoIntelligenceMode",
+]);
+
+function settingsPatchInvalidatesPromptPrefix(
+  patch: RuntimeSessionSettingsPatch,
+): boolean {
+  return Object.keys(patch).some((key) =>
+    SETTINGS_PREFIX_INVALIDATION_KEYS.has(key),
+  );
 }
 
 function canonicalizeRuntimeSessionSettingsPatch(

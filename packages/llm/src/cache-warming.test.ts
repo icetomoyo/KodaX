@@ -4,10 +4,13 @@ import { getCostRate } from './cost-rates.js';
 import { getProvider } from './providers/registry.js';
 import {
   CACHE_WARMING_IDLE_CONTINUATION_PROBABILITY,
+  CACHE_WARMING_MAX_IDLE_REFRESHES,
   CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS,
   cacheRefreshDelayMs,
+  cacheRefreshMaxOutputTokens,
   cacheRefreshPrices,
   decideCacheWarming,
+  isLocalProviderBaseUrl,
   promptCacheLifetime,
   promptCacheLifetimeMs,
   replaysWithOutputCap,
@@ -150,5 +153,68 @@ describe('whether a refresh pays for itself', () => {
     expect(decideCacheWarming({ refresh: 0.001, loss: 0.0509 }, 'run').action).toBe('stop');
     expect(decideCacheWarming({ refresh: 0.001, loss: 0.052 }, 'run').action).toBe('warm');
     expect(CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS).toBe(0.05);
+  });
+
+  it('caps idle refresh count and cumulative idle warming spend against avoided miss cost', () => {
+    const rich = { refresh: 0.06, loss: 0.9 };
+    expect(CACHE_WARMING_MAX_IDLE_REFRESHES).toBe(3);
+    expect(decideCacheWarming(rich, 'idle', { refreshCount: 2, spentUsd: 0.12 }).action).toBe('warm');
+    expect(decideCacheWarming(rich, 'idle', { refreshCount: 3, spentUsd: 0.18 }).action).toBe('stop');
+    expect(decideCacheWarming(rich, 'idle', { refreshCount: 1, spentUsd: 0.84 }).action).toBe('warm');
+    expect(decideCacheWarming(rich, 'idle', { refreshCount: 1, spentUsd: 0.85 }).action).toBe('stop');
+    // During an active Run continuation is certain, so idle caps do not trigger sunk-cost aborts.
+    expect(decideCacheWarming(rich, 'run', { refreshCount: 5, spentUsd: 0.95 }).action).toBe('warm');
+  });
+});
+
+describe('cache refresh output floor and local endpoint guardrails', () => {
+  it('uses 16 output tokens for OpenAI Responses and 1 otherwise', () => {
+    expect(cacheRefreshMaxOutputTokens({
+      getCacheCapabilities: () => ({ dialect: 'anthropic', shortTtl: '5m' }),
+    })).toBe(1);
+    expect(cacheRefreshMaxOutputTokens({
+      getCacheCapabilities: () => ({ dialect: 'openai-options', longTtl: '30m' }),
+    })).toBe(16);
+    expect(cacheRefreshMaxOutputTokens({
+      getCacheCapabilities: () => ({ dialect: 'openai-retention', longTtl: '24h' }),
+    })).toBe(16);
+    expect(cacheRefreshMaxOutputTokens({
+      getCacheCapabilities: () => undefined,
+      getGenerationSource: () => ({ provider: 'custom', api: 'openai-responses', model: 'gpt-5' }),
+    })).toBe(16);
+  });
+
+  it('prices refresh output using the chosen output token cap', () => {
+    const rate = getCostRate('anthropic', 'claude-sonnet-4-6')!;
+    const one = cacheRefreshPrices(rate, 100_000, '5m', 1)!;
+    const sixteen = cacheRefreshPrices(rate, 100_000, '5m', 16)!;
+    expect(sixteen.refresh - one.refresh).toBeCloseTo(15 * 15 / 1e6, 9);
+  });
+
+  it('identifies loopback and private-network local provider endpoints', () => {
+    for (const local of [
+      'http://localhost:11434/v1',
+      'http://127.0.0.1:8000/v1',
+      'http://[::1]:8080/v1',
+      'http://0.0.0.0:8000/v1',
+      'http://10.0.0.5:8000/v1',
+      'http://192.168.1.20:1234/v1',
+      'http://172.16.0.10:8000/v1',
+      'http://172.31.255.1:8000/v1',
+      'http://vllm.local:8000/v1',
+    ]) {
+      expect(isLocalProviderBaseUrl(local), local).toBe(true);
+    }
+    for (const remote of [
+      undefined,
+      '',
+      'https://api.anthropic.com',
+      'https://api.openai.com/v1',
+      'https://172.32.0.1/v1',
+      'https://172.15.0.1/v1',
+      'https://open.bigmodel.cn/api/coding/paas/v4',
+    ]) {
+      expect(isLocalProviderBaseUrl(remote), String(remote)).toBe(false);
+    }
   });
 });

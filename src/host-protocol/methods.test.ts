@@ -233,6 +233,44 @@ describe('host method definitions', () => {
     });
   });
 
+  describe('what session.compact answers with memorySeed', () => {
+    const parse = (value: unknown) => HOST_METHODS['session.compact'].result!.safeParse(value);
+
+    it('accepts an optional bounded memorySeed and preserves backwards compatibility without it', () => {
+      expect(parse({ compacted: false, tokensBefore: 100, tokensAfter: 100 }).success).toBe(true);
+      const withSeed = parse({
+        compacted: true,
+        tokensBefore: 10_000,
+        tokensAfter: 1_500,
+        memorySeed: {
+          objective: 'Optimize prompt cache lifecycle',
+          constraints: ['Keep layer independence'],
+          progress: { completed: ['Warmer caps'], inProgress: [], blockers: [] },
+          keyDecisions: ['Use allowlist for cold pruning'],
+          nextSteps: ['Run grayscale evaluation'],
+          keyContext: ['KBot uses script mode'],
+          importantTargets: ['packages/llm/src/cache-warming.ts'],
+          tombstones: [],
+        },
+      });
+      expect(withSeed.success && withSeed.data.memorySeed?.keyDecisions).toEqual(['Use allowlist for cold pruning']);
+      expect(parse({
+        compacted: true,
+        tokensBefore: 10_000,
+        tokensAfter: 1_500,
+        memorySeed: {
+          constraints: Array.from({ length: 40 }, (_, i) => `item-${i}`),
+          progress: { completed: [], inProgress: [], blockers: [] },
+          keyDecisions: [],
+          nextSteps: [],
+          keyContext: [],
+          importantTargets: [],
+          tombstones: [],
+        },
+      }).success).toBe(false);
+    });
+  });
+
   it('hands the SDK the commands it must not send again', async () => {
     // Generated so the SDK, which loads no schemas, needs no copy kept by hand. Update it with vitest -u.
     const never = entries.filter(([, spec]) => spec.resend === 'never').map(([name]) => `  '${name}',`).sort();

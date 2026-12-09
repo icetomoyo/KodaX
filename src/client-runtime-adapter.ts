@@ -154,6 +154,7 @@ export function toKodaXProductClient(
           compacted: result.compacted, messages: result.messages,
           tokensBefore: result.tokensBefore, tokensAfter: result.tokensAfter,
           ...(result.report !== undefined ? { report: result.report } : {}),
+          ...(result.memorySeed !== undefined ? { memorySeed: result.memorySeed } : {}),
           ...(result.reason !== undefined ? { reason: result.reason } : {}),
         };
       },

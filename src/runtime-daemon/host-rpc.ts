@@ -7,7 +7,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import {
-  emitKodaXDiagnostic, externalAgentControl, type AgentActor, type AgentMailboxMessage, type AgentProgressItem, type AgentTurn,
+  boundCompactMemorySeed, emitKodaXDiagnostic, externalAgentControl, type AgentActor, type AgentMailboxMessage, type AgentProgressItem, type AgentTurn,
   type AgentPreflightResult, type DispatchableAgentDescriptor, type DispatchableAgentListing,
 } from '@kodax-ai/agent';
 
@@ -328,7 +328,10 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
         reason: 'compaction_failed',
       });
     }
-    return result;
+    const rawMemorySeed = 'memorySeed' in result ? result.memorySeed : undefined;
+    return rawMemorySeed !== undefined
+      ? { ...result, memorySeed: boundCompactMemorySeed(rawMemorySeed) }
+      : result;
   },
 
   'session.lineage.get': async ({ sessionId, limit = 200, cursor }, { engine }) => {

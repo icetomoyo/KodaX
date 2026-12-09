@@ -19,6 +19,7 @@ import {
   estimateTokens,
   getSessionMessagesFromLineage,
   normalizeCompactionConfig,
+  type KodaXCompactMemorySeed,
   type KodaXMessage,
   type CompactionReport,
   type CompactionConfig,
@@ -72,6 +73,8 @@ export interface CompactSessionResult {
   readonly messages: KodaXMessage[];
   /** Canonical component accounting for a committed compaction. */
   readonly report?: CompactionReport;
+  /** Structured decisions and context extracted from the compaction summary. */
+  readonly memorySeed?: KodaXCompactMemorySeed;
   /** Populated when `compacted` is false to explain why (not-found / no-op / error). */
   readonly reason?: string;
   /** True when compaction could not be done; `reason` says why. Absent when there was nothing to compact. */
@@ -230,6 +233,7 @@ async function compactStoredSession(
       summary: result.summary ?? '',
       tokensBefore: result.tokensBefore,
       tokensAfter: result.tokensAfter,
+      ...(result.memorySeed !== undefined ? { memorySeed: result.memorySeed } : {}),
       ...result.anchor,
       reason: 'manual',
       ...(options?.requestId !== undefined ? { requestId: options.requestId } : {}),
@@ -275,12 +279,14 @@ async function compactStoredSession(
     cancelPromptCacheWarming(sessionId);
     const commitMs = performance.now() - commitStartedAt;
 
+    const memorySeed = result.memorySeed ?? result.anchor?.memorySeed;
     return {
       compacted: true,
       tokensBefore: result.tokensBefore,
       tokensAfter: finalTokensAfter,
       messages: finalMessages,
       report: result.report ? { ...result.report, commitMs } : undefined,
+      ...(memorySeed !== undefined ? { memorySeed } : {}),
     };
   } catch (error) {
     if (options?.propagateErrors === true) throw error;

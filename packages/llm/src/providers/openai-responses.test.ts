@@ -115,6 +115,28 @@ describe('native Responses transport', () => {
     expect(terminals[0]).toMatchObject({ partialUsage: { inputTokens: 20, outputTokens: 8 } });
     expect(terminals[0]?.usage).toBeUndefined();
   });
+  it('tolerates incomplete(max_output_tokens) only for cache_refresh probes', async () => {
+    const incompleteMax = { ...response([], 'incomplete'), incomplete_details: { reason: 'max_output_tokens' } };
+    mockTransport(true, [{ type: 'response.incomplete', response: incompleteMax }], incompleteMax);
+    const provider = createCustomProvider(config);
+    const facts: ProviderRequestObservation[] = [];
+    const refreshed = await runWithProviderCredential(config.name, 'lease-a', () =>
+      runWithProviderRequestObserver(f => facts.push(f), () =>
+        withProviderRequestCredential(config.name, 'cache_refresh', undefined, signal =>
+          provider.stream([], [], '', undefined, { maxOutputTokensOverride: 16, singleAttempt: true, signal }, signal))));
+    expect(refreshed.usage).toMatchObject({ inputTokens: 20, outputTokens: 8 });
+    expect(facts.filter(f => f.purpose === 'cache_refresh' && f.state === 'succeeded')).not.toHaveLength(0);
+    await expect(runWithProviderCredential(config.name, 'lease-a', () =>
+      withProviderRequestCredential(config.name, 'primary', undefined, signal =>
+        provider.stream([], [], '', undefined, { maxOutputTokensOverride: 16, singleAttempt: true, signal }, signal))))
+      .rejects.toThrow(/incomplete/);
+    const incompleteFilter = { ...response([], 'incomplete'), incomplete_details: { reason: 'content_filter' } };
+    mockTransport(true, [{ type: 'response.incomplete', response: incompleteFilter }], incompleteFilter);
+    await expect(runWithProviderCredential(config.name, 'lease-a', () =>
+      withProviderRequestCredential(config.name, 'cache_refresh', undefined, signal =>
+        provider.stream([], [], '', undefined, { maxOutputTokensOverride: 16, singleAttempt: true, signal }, signal))))
+      .rejects.toThrow(/incomplete/);
+  });
   it('keeps SDK retries disabled for singleAttempt and does not learn from a 429', async () => {
     const fetch = mockTransport(false);
     fetch.mockImplementation(async () => Response.json({ error: { message: 'rate limited', type: 'rate_limit_error' } }, { status: 429 }));

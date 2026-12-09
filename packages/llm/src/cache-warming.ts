@@ -5,6 +5,7 @@ import { calculateCost, calculateCostWithCacheLifetimes, type CostRate } from '.
 import { normalizeReasoningRequest } from './reasoning.js';
 import type {
   KodaXCacheCapabilities,
+  KodaXGenerationSource,
   KodaXProviderStreamOptions,
   KodaXReasoningCapability,
   KodaXReasoningProfile,
@@ -22,6 +23,12 @@ export const CACHE_WARMING_MAX_RUN_AGE_MS = 60 * 60_000;
 
 /** Idle warming stops sooner: the chance of another request falls with time. */
 export const CACHE_WARMING_MAX_IDLE_AGE_MS = 30 * 60_000;
+
+/** Maximum idle refreshes per idle window before letting the entry expire. */
+export const CACHE_WARMING_MAX_IDLE_REFRESHES = 3;
+
+/** OpenAI Responses enforces a 16-token minimum for `max_output_tokens`. */
+export const CACHE_WARMING_OPENAI_RESPONSES_MIN_OUTPUT_TOKENS = 16;
 
 /** A refresh goes out only when it is expected to save at least this many dollars. */
 export const CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS = 0.05;
@@ -77,8 +84,56 @@ export function replaysWithOutputCap(
   return provider.getReasoningCapability(model) !== 'native-budget';
 }
 
+export interface CacheRefreshOutputCapSource {
+  getCacheCapabilities(model?: string): KodaXCacheCapabilities | undefined;
+  readonly getGenerationSource?: (model?: string) => KodaXGenerationSource | undefined;
+}
+
+/** Minimum valid output-token cap for a cache-refresh replay on this provider/model. */
+export function cacheRefreshMaxOutputTokens(
+  provider: CacheRefreshOutputCapSource,
+  model?: string,
+): number {
+  const dialect = provider.getCacheCapabilities(model)?.dialect;
+  if (
+    dialect === 'openai-options'
+    || dialect === 'openai-retention'
+    || provider.getGenerationSource?.(model)?.api === 'openai-responses'
+  ) {
+    return CACHE_WARMING_OPENAI_RESPONSES_MIN_OUTPUT_TOKENS;
+  }
+  return 1;
+}
+
+/** True when `baseUrl` points to a loopback or private-network local inference endpoint. */
+export function isLocalProviderBaseUrl(baseUrl: string | undefined): boolean {
+  if (!baseUrl) return false;
+  let hostname: string;
+  try {
+    hostname = new URL(baseUrl).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  const bare = hostname.startsWith('[') && hostname.endsWith(']')
+    ? hostname.slice(1, -1)
+    : hostname;
+  if (bare === 'localhost' || bare === '::1' || bare === '0.0.0.0' || bare.endsWith('.local')) {
+    return true;
+  }
+  if (/^127\./.test(bare) || /^10\./.test(bare) || /^192\.168\./.test(bare)) {
+    return true;
+  }
+  const match172 = /^172\.(\d{1,3})\./.exec(bare);
+  if (match172) {
+    const second = Number.parseInt(match172[1]!, 10);
+    if (second >= 16 && second <= 31) return true;
+  }
+  if (/^(fc|fd|fe80:)/i.test(bare)) return true;
+  return false;
+}
+
 export interface CacheRefreshPrices {
-  /** One refresh: a cache read of the prompt plus one output token. */
+  /** One refresh: a cache read of the prompt plus minimal output tokens. */
   readonly refresh: number;
   /** What the next request pays extra when the entry is gone: a rewrite instead of a read. */
   readonly loss: number;
@@ -89,12 +144,20 @@ export function cacheRefreshPrices(
   rate: CostRate,
   promptTokens: number,
   lifetime: PromptCacheLifetime,
+  outputTokens = 1,
 ): CacheRefreshPrices | undefined {
   if (promptTokens <= 0 || lifetime === '24h') return undefined;
   const read = calculateCost(rate, promptTokens, 0, promptTokens, 0);
   const write = calculateCostWithCacheLifetimes(rate, promptTokens, 0, 0, promptTokens, { [lifetime]: promptTokens });
   if (write === null) return undefined;
-  return { refresh: calculateCost(rate, promptTokens, 1, promptTokens, 0), loss: Math.max(0, write - read) };
+  return { refresh: calculateCost(rate, promptTokens, outputTokens, promptTokens, 0), loss: Math.max(0, write - read) };
+}
+
+export interface CacheWarmingBudget {
+  /** Cumulative USD already spent warming the current entry since the last real request. */
+  readonly spentUsd?: number;
+  /** Number of refreshes already completed in the current warming window. */
+  readonly refreshCount?: number;
 }
 
 export interface CacheWarmingDecision {
@@ -106,10 +169,22 @@ export interface CacheWarmingDecision {
   readonly action: 'warm' | 'stop';
 }
 
-/** Whether the next refresh pays for itself (pi's `evaluateCacheWarming`). */
-export function decideCacheWarming(prices: CacheRefreshPrices, phase: CacheWarmingPhase): CacheWarmingDecision {
+/** Whether the next refresh pays for itself (pi's `evaluateCacheWarming`) within idle budget caps. */
+export function decideCacheWarming(
+  prices: CacheRefreshPrices,
+  phase: CacheWarmingPhase,
+  budget?: CacheWarmingBudget,
+): CacheWarmingDecision {
   const continuationProbability = phase === 'idle' ? CACHE_WARMING_IDLE_CONTINUATION_PROBABILITY : 1;
   const expectedSavings = continuationProbability * prices.loss - prices.refresh;
-  const action = expectedSavings >= CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS ? 'warm' : 'stop';
+  const idleCountExhausted = phase === 'idle'
+    && budget?.refreshCount !== undefined
+    && budget.refreshCount >= CACHE_WARMING_MAX_IDLE_REFRESHES;
+  const idleBudgetExhausted = phase === 'idle'
+    && budget?.spentUsd !== undefined
+    && budget.spentUsd + prices.refresh > prices.loss;
+  const action = !idleCountExhausted && !idleBudgetExhausted && expectedSavings >= CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS
+    ? 'warm'
+    : 'stop';
   return { phase, continuationProbability, expectedSavings, action };
 }

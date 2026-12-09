@@ -975,6 +975,7 @@ function emitCommittedCompaction(
     committed: true,
     elapsedMs: Date.now() - startedAt,
     ...(result.report ?? {}),
+    ...(result.memorySeed !== undefined ? { memorySeed: result.memorySeed } : {}),
   }), 'Canonical compaction observer failed.');
 }
 

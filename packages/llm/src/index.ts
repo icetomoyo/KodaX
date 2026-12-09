@@ -287,12 +287,15 @@ export type { KodaXStopClass } from './stop-reason.js';
 export { DEFAULT_COST_RATES, getCostRate, getCostRateBasis, calculateCost, calculateCostWithCacheLifetimes } from './cost-rates.js';
 export type { CostRate } from './cost-rates.js';
 export {
-  CACHE_WARMING_IDLE_CONTINUATION_PROBABILITY, CACHE_WARMING_MAX_IDLE_AGE_MS, CACHE_WARMING_MAX_RUN_AGE_MS,
-  CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS, cacheRefreshDelayMs, cacheRefreshPrices, decideCacheWarming,
-  promptCacheLifetime, promptCacheLifetimeMs, replaysWithOutputCap,
+  CACHE_WARMING_IDLE_CONTINUATION_PROBABILITY, CACHE_WARMING_MAX_IDLE_AGE_MS, CACHE_WARMING_MAX_IDLE_REFRESHES,
+  CACHE_WARMING_MAX_RUN_AGE_MS, CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS,
+  CACHE_WARMING_OPENAI_RESPONSES_MIN_OUTPUT_TOKENS, cacheRefreshDelayMs, cacheRefreshMaxOutputTokens,
+  cacheRefreshPrices, decideCacheWarming, isLocalProviderBaseUrl, promptCacheLifetime, promptCacheLifetimeMs,
+  replaysWithOutputCap,
 } from './cache-warming.js';
 export type {
-  CacheRefreshPrices, CacheWarmingDecision, CacheWarmingMode, CacheWarmingPhase, PromptCacheLifetime,
+  CacheRefreshOutputCapSource, CacheRefreshPrices, CacheWarmingBudget, CacheWarmingDecision, CacheWarmingMode,
+  CacheWarmingPhase, PromptCacheLifetime,
 } from './cache-warming.js';
 
 export {

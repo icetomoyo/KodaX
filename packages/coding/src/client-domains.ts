@@ -1,6 +1,6 @@
 /** Existing product domain operations. This module has no Host or UI dependencies. */
 import type {
-  CompactionReport, KodaXMessage, MemoryActionProposal, MemoryApplyResult,
+  CompactionReport, KodaXCompactMemorySeed, KodaXMessage, MemoryActionProposal, MemoryApplyResult,
   MemoryBodySnapshot, MemoryItemRef, MemoryLifecycleOperationResult,
   MemoryRefFilter, MemoryRejectResult, MemoryRememberInput, MemoryRememberResult,
   PendingEpisodeReviewSummary,
@@ -13,6 +13,7 @@ export interface ClientCompactSessionResult {
   /** Host-committed context, or the unchanged context for a no-op. */
   readonly messages: KodaXMessage[];
   readonly report?: CompactionReport;
+  readonly memorySeed?: KodaXCompactMemorySeed;
   /** A no-op or failure explanation; a lost reply never implies success. */
   readonly reason?: string;
 }

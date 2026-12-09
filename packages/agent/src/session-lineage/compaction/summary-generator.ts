@@ -715,6 +715,42 @@ function readSingleParagraph(section: string): string | undefined {
   return cleaned || undefined;
 }
 
+export const COMPACT_MEMORY_SEED_MAX_ITEMS = 32;
+export const COMPACT_MEMORY_SEED_MAX_ITEM_CHARS = 500;
+export const COMPACT_MEMORY_SEED_MAX_OBJECTIVE_CHARS = 1_000;
+
+function boundSeedText(value: string, maxChars: number): string {
+  return value.length <= maxChars ? value : value.slice(0, maxChars);
+}
+
+function boundSeedList(items: readonly string[]): string[] {
+  return items
+    .slice(0, COMPACT_MEMORY_SEED_MAX_ITEMS)
+    .map((item) => boundSeedText(item, COMPACT_MEMORY_SEED_MAX_ITEM_CHARS));
+}
+
+/** Bound a compact memory seed so RPC responses and event buses stay size-capped. */
+export function boundCompactMemorySeed(
+  seed: KodaXCompactMemorySeed,
+): KodaXCompactMemorySeed {
+  return {
+    ...(seed.objective !== undefined
+      ? { objective: boundSeedText(seed.objective, COMPACT_MEMORY_SEED_MAX_OBJECTIVE_CHARS) }
+      : {}),
+    constraints: boundSeedList(seed.constraints),
+    progress: {
+      completed: boundSeedList(seed.progress.completed),
+      inProgress: boundSeedList(seed.progress.inProgress),
+      blockers: boundSeedList(seed.progress.blockers),
+    },
+    keyDecisions: boundSeedList(seed.keyDecisions),
+    nextSteps: boundSeedList(seed.nextSteps),
+    keyContext: boundSeedList(seed.keyContext),
+    importantTargets: boundSeedList(seed.importantTargets),
+    tombstones: boundSeedList(seed.tombstones),
+  };
+}
+
 export function extractCompactMemorySeed(
   summary: string,
   details: CompactionDetails,

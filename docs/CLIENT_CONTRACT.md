@@ -133,7 +133,7 @@ Host owner 实际销毁视图服务时，先停止新的读取、刷新和监听
 | `commands` | `execute`, `readPrompt` | 按注册名称/参数执行，或只取可编辑纯文本；可信 hooks/model/tools/fork 元数据不返回客户端 |
 | `review` | `start` | Host 捕获 git diff、构造普通 review 或既有 scoped-review workflow，并返回对应 Run |
 | `agents` 审查 | `reviewLean` | Host 读取该 Session 项目的 AGENTS.md 并启动精简审查；缺文件明确返回失败消息 |
-| `sessions` 压缩 | `compact` | 手动压缩接受自定义指令；Host 检查 idle、执行并提交，返回 tokens/messages/report 或明确失败原因 |
+| `sessions` 压缩 | `compact` | 手动压缩接受自定义指令；Host 检查 idle、执行并提交，返回 tokens/messages/report、可选有界 `memorySeed` 或明确失败原因 |
 | `memory` | `forProject` | Host 派生项目身份；返回 refs/inbox/proposal/reviews 查询、remember/forget/approve/reject、rebuild 和可信 open target |
 | `learning` | `list`, `get`, `getSnapshot`, `events`, `subscribe`, `acknowledge`, `snooze`, `reject`, `disable`, `rollback`, `promote`, `review`, `trust` | 客户端通知状态保持原作用域；治理动作修改 Host 共享事实，沿用已有订阅流 |
 | `sessions` 基本管理 | `create`, `list`, `read`, `delete`, `archive`, `unarchive` | 创建、查询、删除和归档 Host 所有的 Session；`list` 接受项目、scope、归档、分页、tag、surface 过滤 |

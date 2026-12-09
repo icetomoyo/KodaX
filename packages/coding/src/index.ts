@@ -795,9 +795,11 @@ export {
   runManagedTask,
 } from './task-engine.js';
 export {
+  MAX_SESSION_WARMERS,
   cancelPromptCacheWarming,
   clearLastSessionModelRequest,
   peekLastSessionModelRequest,
+  stopPromptCacheWarming,
   takeLastSessionModelRequest,
   type RecordedSessionModelRequest,
 } from './agent-runtime/prompt-cache-warmer.js';

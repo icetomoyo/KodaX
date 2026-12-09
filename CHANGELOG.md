@@ -111,6 +111,15 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Bounded `memorySeed` passthrough on compaction (zero extra LLM calls, zero
+  protocol revision bump):
+  - `boundCompactMemorySeed` in `@kodax-ai/agent` caps `objective` (`<= 1000`
+    chars) and each string list (`<= 32` items, `<= 500` chars/item) before
+    persistence and transport.
+  - `CompactSessionResult` (`@kodax-ai/repl`), Host RPC `session.compact`
+    result (`src/host-protocol/session.ts`), `onCompactedMessages`, and
+    `context.compaction.finished` events now carry optional `memorySeed` so
+    hosts can sync structured compaction decisions without reparsing summaries.
 - Cross-Scene Taste Elevation (`FEATURE_335`, ADR-106, zero protocol revision
   bump):
   - L0 zero-delta universal taste kernel inside the Worker `guidance` text
@@ -566,6 +575,11 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- `script_exec` tool guidance (`script.description`) now states the context
+  lifecycle consequence of `return` and `text()` in one sentence so models
+  shape/filter leaf outputs in JS and return only what the next step needs
+  without over-summarizing code review/edit reads (validated across 7 models:
+  4 weak/floor + 3 strong, 96 blind pairs).
 - Lent `host_tool` discovery now goes uniformly through `tool_search`
   (`FEATURE_334`, ADR-105). Removed the `Host Capability Provider` directory
   prompt section, stopped listing lent tools in `mcp_search`, and stopped
@@ -842,6 +856,19 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Prompt cache warming (`FEATURE_316`) hardening across `@kodax-ai/llm`,
+  `@kodax-ai/coding`, and `src/sdk-runtime.ts`:
+  - Decoupled `stopPromptCacheWarming` (stop idle timer only, preserving
+    `lastSessionRequests`) from `cancelPromptCacheWarming` (clear snapshot on
+    real prefix invalidation) so unrelated `session.settings.update` patches no
+    longer break warm-prefix reuse during `session.compact`.
+  - Set OpenAI Responses reasoning models' refresh floor to
+    `maxOutputTokensOverride: 16` (avoiding 400 `>= 16` rejections) and tolerate
+    `incomplete(max_output_tokens)` on `cache_refresh` calls.
+  - Added `MAX_SESSION_WARMERS = 16` LRU cap, per-idle refresh count and
+    cumulative spend cap (`spentUsd + warmCost <= avoidedMissCost`), explicit
+    exclusion of `nominal` (Coding Plan) and loopback/private local endpoints,
+    and `costRateOverrides` passthrough to `getCostRate`.
 - Clicking `+ New` in the REPL TaskPanel now dismisses active main-pane
   overlays and guards active interactive cards cleanly.
 - Model-level vision checks now pass the active model to custom and

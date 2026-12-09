@@ -381,6 +381,7 @@ export interface KodaXContextCompactionFinishedEvent
   readonly summaryTokens?: number;
   readonly queryLedgerTokens?: number;
   readonly summaryRequests?: import('@kodax-ai/agent').CompactionReport['summaryRequests'];
+  readonly memorySeed?: import('@kodax-ai/agent').KodaXCompactMemorySeed;
   readonly commitMs?: number;
 }
 

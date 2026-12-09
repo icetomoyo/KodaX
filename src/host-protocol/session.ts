@@ -311,6 +311,24 @@ const Done = hostResult({});
 const SessionAnswer = { result: hostResult({ session: Session }), localResult: hostResult({ session: LocalSession }) };
 const GoalAnswer = hostResult({ goal: Goal });
 
+const CompactMemorySeedList = z.array(z.string().max(500)).max(32);
+
+/** Structured decisions and context extracted from a compaction summary without extra model calls. */
+export const CompactMemorySeed = z.object({
+  objective: z.string().max(1_000).optional(),
+  constraints: CompactMemorySeedList,
+  progress: z.object({
+    completed: CompactMemorySeedList,
+    inProgress: CompactMemorySeedList,
+    blockers: CompactMemorySeedList,
+  }),
+  keyDecisions: CompactMemorySeedList,
+  nextSteps: CompactMemorySeedList,
+  keyContext: CompactMemorySeedList,
+  importantTargets: CompactMemorySeedList,
+  tombstones: CompactMemorySeedList,
+});
+
 export const SESSION_METHODS = {
   /** The Sessions, a page at a time. */
   'session.list': {
@@ -492,6 +510,8 @@ export const SESSION_METHODS = {
       /** The size of the conversation, in the model's tokens, before and after. */
       tokensBefore: z.number(),
       tokensAfter: z.number(),
+      /** Structured decisions and context extracted from the summary, when compaction committed. */
+      memorySeed: CompactMemorySeed.optional(),
     }),
   },
 

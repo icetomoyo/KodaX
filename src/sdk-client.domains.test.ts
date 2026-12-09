@@ -21,7 +21,7 @@ import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
 import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
 
 let requests: KodaXMessage[][] = [];
-let requestOptions: { system: string; model?: string; sidecar: boolean }[] = [];
+let requestOptions: { system: string; model?: string; sidecar: boolean; ephemeralSuffix?: string }[] = [];
 let onProviderRequest: ((messages: KodaXMessage[]) => Promise<void>) | undefined;
 class DomainProvider extends KodaXBaseProvider {
   readonly name = 'product-domains-test';
@@ -32,7 +32,7 @@ class DomainProvider extends KodaXBaseProvider {
   async stream(messages: KodaXMessage[], _tools: KodaXToolDefinition[], system: string, _reasoning?: boolean | KodaXReasoningRequest, options?: KodaXProviderStreamOptions): Promise<KodaXStreamResult> {
     requests.push(structuredClone(messages));
     const sidecar = _tools.some(tool => tool.name === 'emit_sidecar_verdict');
-    requestOptions.push({ system, model: options?.modelOverride, sidecar });
+    requestOptions.push({ system, model: options?.modelOverride, sidecar, ephemeralSuffix: options?.ephemeralSuffix?.content });
     if (sidecar) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [{ type: 'tool_use', id: 'sidecar-accept', name: 'emit_sidecar_verdict', input: { verdict: 'accept' } }], stopReason: 'tool_use' };
     await onProviderRequest?.(messages);
     return { textBlocks: [{ type: 'text', text: 'The user is preparing a release. Preserve the release gate decisions and the supplied evidence. Run the agreed checks before shipping and retain any unresolved verification requirements.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
@@ -118,7 +118,9 @@ it('compacts through the product client with custom instructions and shared comm
   expect(compacted.compacted, compacted.reason).toBe(true);
   expect(compacted.tokensBefore).toBeGreaterThan(0);
   expect(compacted.tokensAfter).toBeGreaterThan(0);
-  expect(requests.some((messages) => JSON.stringify(messages).includes('Keep the release gate decisions verbatim.'))).toBe(true);
+  const reachedProvider = requests.some((messages) => JSON.stringify(messages).includes('Keep the release gate decisions verbatim.'))
+    || requestOptions.some((opts) => opts.ephemeralSuffix?.includes('Keep the release gate decisions verbatim.') === true);
+  expect(reachedProvider).toBe(true);
   expect((await second.sessions.readLineage(session.id))?.entries.some((entry) => entry.type === 'compaction')).toBe(true);
   expect((await second.sessions.readHistory(session.id)).items.length).toBeGreaterThan(0);
 }, 60_000);

@@ -14,10 +14,14 @@ import {
   CACHE_WARMING_MAX_IDLE_AGE_MS,
   CACHE_WARMING_MAX_RUN_AGE_MS,
   cacheRefreshDelayMs,
+  cacheRefreshMaxOutputTokens,
   cacheRefreshPrices,
   decideCacheWarming,
   getCostRate,
+  getCostRateBasis,
+  getRunScopedConfig,
   hasScopedProviderCredentialAuthority,
+  isLocalProviderBaseUrl,
   promptCacheLifetime,
   promptCacheLifetimeMs,
   replaysWithOutputCap,
@@ -28,6 +32,7 @@ import {
   type CacheWarmingPhase,
   type KodaXBaseProvider,
   type KodaXContentBlock,
+  type KodaXGenerationSource,
   type KodaXMessage,
   type KodaXProviderStreamOptions,
   type KodaXReasoningRequest,
@@ -40,6 +45,8 @@ import type { KodaXOptions } from '../types.js';
 type WarmableProvider = Pick<KodaXBaseProvider, 'name' | 'stream' | 'getModel' | 'getCacheCapabilities'
   | 'getReasoningCapability' | 'getReasoningProfile'> & {
   readonly getBaseProvider?: () => string | undefined;
+  readonly getBaseUrl?: () => string | undefined;
+  readonly getGenerationSource?: (model?: string) => KodaXGenerationSource | undefined;
 };
 
 type RunContext = <R>(fn: () => R) => R;
@@ -72,15 +79,21 @@ interface WarmTarget extends ModelRequest {
   readonly lifetimeMs: number;
   readonly delayMs: number;
   readonly prices: CacheRefreshPrices;
+  readonly maxOutputTokens: number;
   /** The async context of the Run that sent the request: its credentials, config and observers. */
   readonly context: RunContext;
   /** When the entry was last read or written: the real request, then each refresh. */
   touchedAt: number;
+  /** Idle refreshes completed and cumulative idle USD spent since the Run settled. */
+  idleRefreshCount: number;
+  idleSpentUsd: number;
 }
 
 interface PromptCacheWarmer {
   /** Session id for root warmers (undefined for child/nested warmers). */
   readonly sessionId?: string;
+  /** True while the warmer is keeping an idle Session warm after its Run settled. */
+  readonly idle: boolean;
   /** A Run starts using this warmer; refreshes run in its async context. */
   enter(context: RunContext): void;
   /** A real request starts: it reads the entry itself, so no refresh goes out meanwhile. */
@@ -133,7 +146,10 @@ function createPromptCacheWarmer(
     if (Date.now() > armed.touchedAt + armed.delayMs + (armed.lifetimeMs - armed.delayMs) / 2) { stop(); return; }
     const mode = resolveCacheWarmingMode();
     if (mode === 'off' || (mode === 'run' && phase === 'idle')) { stop(); return; }
-    if (decideCacheWarming(armed.prices, phase).action === 'stop') { stop(); return; }
+    if (decideCacheWarming(armed.prices, phase, {
+      spentUsd: armed.idleSpentUsd,
+      refreshCount: armed.idleRefreshCount,
+    }).action === 'stop') { stop(); return; }
     // A borrowed key ends with the Run or operation that borrowed it; asking for it would only fail.
     if (hasScopedProviderCredentialAuthority(armed.provider.name) === false) { stop(); return; }
     const controller = new AbortController();
@@ -142,8 +158,12 @@ function createPromptCacheWarmer(
     try {
       await withProviderRequestCredential(armed.provider, 'cache_refresh', controller.signal, signal =>
         armed.provider.stream(armed.messages, armed.tools, armed.system, armed.reasoning,
-          { ...armed.options, maxOutputTokensOverride: 1, singleAttempt: true, signal }, signal));
+          { ...armed.options, maxOutputTokensOverride: armed.maxOutputTokens, singleAttempt: true, signal }, signal));
       armed.touchedAt = startedAt;
+      if (phase === 'idle') {
+        armed.idleRefreshCount += 1;
+        armed.idleSpentUsd += armed.prices.refresh;
+      }
     } catch {
       // Best effort: the provider observation already records the failed request in the
       // Session statistics, and the Run must not notice. A retry would come after the entry
@@ -158,9 +178,16 @@ function createPromptCacheWarmer(
 
   const self: PromptCacheWarmer = {
     sessionId,
+    get idle() {
+      return phase === 'idle';
+    },
     enter(runContext) {
       context = runContext;
       phase = 'run';
+      if (target) {
+        target.idleRefreshCount = 0;
+        target.idleSpentUsd = 0;
+      }
     },
     requestStarted() {
       requests += 1;
@@ -171,7 +198,15 @@ function createPromptCacheWarmer(
       if (completed && context) {
         // The newest request replaces the older entry even when it cannot be warmed itself.
         const entry = rememberable(completed.request, completed.promptTokens);
-        target = entry && { ...completed.request, ...entry, context, sentAt: completed.sentAt, touchedAt: completed.sentAt };
+        target = entry && {
+          ...completed.request,
+          ...entry,
+          context,
+          sentAt: completed.sentAt,
+          touchedAt: completed.sentAt,
+          idleRefreshCount: 0,
+          idleSpentUsd: 0,
+        };
       }
       arm();
     },
@@ -179,6 +214,8 @@ function createPromptCacheWarmer(
       context = undefined;
       if (!idle || !target || resolveCacheWarmingModeIn(target) !== 'idle') { stop(); return; }
       phase = 'idle';
+      target.idleRefreshCount = 0;
+      target.idleSpentUsd = 0;
       arm();
     },
     cancel() {
@@ -199,22 +236,55 @@ function resolveCacheWarmingModeIn(target: WarmTarget): ReturnType<typeof resolv
 /** Lifetime, timing and prices of a request's entry; undefined when it cannot or should not be warmed. */
 function rememberable(request: ModelRequest, promptTokens: number | undefined) {
   if (resolveCacheWarmingMode() === 'off') return undefined;
+  if (isLocalProviderBaseUrl(request.provider.getBaseUrl?.())) return undefined;
   const model = request.options.modelOverride ?? request.provider.getModel();
   const lifetime = promptCacheLifetime(request.provider.getCacheCapabilities(model),
     request.options.cacheRetention, resolvePromptCacheDisabled());
   if (!lifetime || !replaysWithOutputCap(request.provider, model, request.reasoning)) return undefined;
   const lifetimeMs = promptCacheLifetimeMs(lifetime);
   const delayMs = cacheRefreshDelayMs(lifetimeMs);
-  const rate = getCostRate(request.provider.name, model, undefined, request.provider.getBaseProvider?.());
-  const prices = rate && promptTokens !== undefined ? cacheRefreshPrices(rate, promptTokens, lifetime) : undefined;
+  const userOverrides = getRunScopedConfig()?.costRateOverrides;
+  const baseProvider = request.provider.getBaseProvider?.();
+  // Never run background warming on subscription/nominal-plan providers.
+  if (getCostRateBasis(request.provider.name, model, userOverrides, baseProvider) === 'nominal') return undefined;
+  const maxOutputTokens = cacheRefreshMaxOutputTokens(request.provider, model);
+  const rate = getCostRate(request.provider.name, model, userOverrides, baseProvider);
+  const prices = rate && promptTokens !== undefined ? cacheRefreshPrices(rate, promptTokens, lifetime, maxOutputTokens) : undefined;
   if (delayMs === undefined || !prices) return undefined;
-  return { lifetimeMs, delayMs, prices };
+  return { lifetimeMs, delayMs, prices, maxOutputTokens };
 }
 
 const warmerStorage = new AsyncLocalStorage<PromptCacheWarmer>();
 
 /** Warmers that outlive their root Run, one per Session, while they keep an entry warm. */
 const sessionWarmers = new Map<string, PromptCacheWarmer>();
+export const MAX_SESSION_WARMERS = 16;
+
+function rememberSessionWarmer(sessionId: string, warmer: PromptCacheWarmer): void {
+  sessionWarmers.delete(sessionId);
+  sessionWarmers.set(sessionId, warmer);
+  while (sessionWarmers.size > MAX_SESSION_WARMERS) {
+    let victimId: string | undefined;
+    for (const [candidateId, candidate] of sessionWarmers) {
+      if (candidateId !== sessionId && candidate.idle) {
+        victimId = candidateId;
+        break;
+      }
+    }
+    if (victimId === undefined) {
+      for (const candidateId of sessionWarmers.keys()) {
+        if (candidateId !== sessionId) {
+          victimId = candidateId;
+          break;
+        }
+      }
+    }
+    if (victimId === undefined) break;
+    const victim = sessionWarmers.get(victimId);
+    sessionWarmers.delete(victimId);
+    victim?.cancel();
+  }
+}
 
 /**
  * Last completed root model request per Session, recorded even when cache warming is off.
@@ -249,15 +319,27 @@ export function takeLastSessionModelRequest(sessionId: string): RecordedSessionM
   return request;
 }
 
-/** Stop warming a Session's entry, or every Session's: its conversation or model changed, or it closed. */
-export function cancelPromptCacheWarming(sessionId?: string): void {
+/**
+ * Stop warming timers for a Session (or every Session) without discarding
+ * recorded last-request snapshots (used when settings change without altering
+ * the cached prompt prefix).
+ */
+export function stopPromptCacheWarming(sessionId?: string): void {
   const warmers = sessionId === undefined ? [...sessionWarmers.values()] : [sessionWarmers.get(sessionId)];
   for (const warmer of warmers) warmer?.cancel();
   if (sessionId === undefined) {
     sessionWarmers.clear();
-    lastSessionRequests.clear();
   } else {
     sessionWarmers.delete(sessionId);
+  }
+}
+
+/** Stop warming a Session's entry and forget its recorded request snapshot: its conversation or model changed, or it closed. */
+export function cancelPromptCacheWarming(sessionId?: string): void {
+  stopPromptCacheWarming(sessionId);
+  if (sessionId === undefined) {
+    lastSessionRequests.clear();
+  } else {
     lastSessionRequests.delete(sessionId);
   }
 }
@@ -273,7 +355,7 @@ export async function runWithPromptCacheWarming<T extends Pick<KodaXOptions, 'se
   const sessionId = warmerStorage.getStore() ? undefined : options.session?.id;
   const warmer = (sessionId !== undefined ? sessionWarmers.get(sessionId) : undefined)
     ?? createPromptCacheWarmer(sessionId === undefined ? undefined : stopped => forget(sessionId, stopped), sessionId);
-  if (sessionId !== undefined) sessionWarmers.set(sessionId, warmer);
+  if (sessionId !== undefined) rememberSessionWarmer(sessionId, warmer);
   warmer.enter(AsyncLocalStorage.snapshot());
   try {
     return await warmerStorage.run(warmer, () => run(options));

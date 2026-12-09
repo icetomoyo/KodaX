@@ -250,7 +250,8 @@ vi.mock("@kodax-ai/repl/headless", async (importOriginal) => {
       return {
         ...manager,
         async compactSession(...input: Parameters<typeof manager.compactSession>) {
-          replMock.compactSession(...input);
+          const mocked = await replMock.compactSession(...input);
+          if (mocked !== undefined) return mocked;
           return manager.compactSession(...input);
         },
         async loadSession(sessionId: string) {
@@ -3400,6 +3401,157 @@ describe("createKodaXRuntime", () => {
       },
     });
     await runtime.close();
+  });
+
+  it("forwards bounded memorySeed through manual compact and compaction events", async () => {
+    const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
+    const runtime = await createKodaXRuntime({
+      homeDir: tempRoot,
+      sessionsDir: path.join(tempRoot, "sessions"),
+      defaultProvider: "mock-provider",
+    });
+    const session = await runtime.sessions.create({ title: "Memory Seed Forward" });
+    const rawSeed = {
+      objective: "O".repeat(1200),
+      constraints: Array.from({ length: 40 }, (_, i) => `constraint-${i}`),
+      progress: { completed: ["warmer"], inProgress: [], blockers: [] },
+      keyDecisions: ["use allowlist"],
+      nextSteps: ["grayscale"],
+      keyContext: ["script mode"],
+      importantTargets: ["packages/llm/src/cache-warming.ts"],
+      tombstones: [],
+    };
+    replMock.compactSession.mockResolvedValueOnce({
+      compacted: true,
+      tokensBefore: 25_000,
+      tokensAfter: 3_000,
+      messages: [{ role: "user", content: "compacted" }],
+      memorySeed: rawSeed,
+    });
+
+    const finishedEvents: unknown[] = [];
+    const compactedEvents: unknown[] = [];
+    runtime.events.subscribe({ sessionId: session.id }, (event) => {
+      if (event.type === "context.compaction.finished") finishedEvents.push(event.payload);
+      if (event.type === "session.compacted") compactedEvents.push(event.payload);
+    });
+
+    const result = await runtime.sessions.compact({
+      sessionId: session.id,
+      provider: "mock-provider",
+    });
+
+    expect(result.compacted).toBe(true);
+    expect(result.memorySeed?.objective).toHaveLength(1_000);
+    expect(result.memorySeed?.constraints).toHaveLength(32);
+    expect(result.memorySeed?.keyDecisions).toEqual(["use allowlist"]);
+    expect(finishedEvents[0]).toMatchObject({
+      memorySeed: { keyDecisions: ["use allowlist"] },
+    });
+    expect(compactedEvents[0]).toMatchObject({
+      result: { memorySeed: { keyDecisions: ["use allowlist"] } },
+    });
+
+    // Also verify automatic run compaction forwards bounded memorySeed through both runtime events.
+    const autoFinishedEvents: unknown[] = [];
+    const autoMessageEvents: unknown[] = [];
+    runtime.events.subscribe({ sessionId: session.id }, (event) => {
+      if (event.type === "context.compaction.finished") autoFinishedEvents.push(event.payload);
+      if (event.type === "context.compaction.messages") autoMessageEvents.push(event.payload);
+    });
+    codingMock.runManagedTask.mockImplementationOnce(async (options: KodaXOptions): Promise<KodaXResult> => {
+      await options.events?.onCompactedMessages?.(
+        [{ role: "user", content: "auto compacted" }],
+        {
+          preCompactionMessages: [{ role: "user", content: "before" }],
+          anchor: {
+            summary: "Auto summary",
+            tokensBefore: 20_000,
+            tokensAfter: 2_000,
+            memorySeed: rawSeed,
+          },
+          memorySeed: rawSeed,
+        },
+      );
+      options.events?.onContextCompactionFinished?.({
+        source: "automatic_threshold",
+        tokensBefore: 20_000,
+        tokensAfter: 2_000,
+        committed: true,
+        elapsedMs: 12,
+        memorySeed: rawSeed,
+      });
+      return {
+        success: true,
+        lastText: "done",
+        messages: [{ role: "user", content: "auto compacted" }],
+        sessionId: session.id,
+        interrupted: false,
+      };
+    });
+    const run = await runtime.runs.start({ sessionId: session.id, prompt: "continue" });
+    await run.result;
+    expect(autoMessageEvents[0]).toMatchObject({
+      update: { memorySeed: { keyDecisions: ["use allowlist"] } },
+    });
+    expect(autoFinishedEvents[0]).toMatchObject({
+      memorySeed: { keyDecisions: ["use allowlist"] },
+    });
+    await runtime.close();
+  });
+
+  it("preserves last recorded model request across non-prefix session settings updates", async () => {
+    const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
+    const {
+      cancelPromptCacheWarming,
+      peekLastSessionModelRequest,
+      runWithPromptCacheWarming,
+      streamKeepingCacheWarm,
+    } = await import("../packages/coding/src/agent-runtime/prompt-cache-warmer.js");
+    const runtime = await createKodaXRuntime({
+      homeDir: tempRoot,
+      sessionsDir: path.join(tempRoot, "sessions"),
+      defaultProvider: "mock-provider",
+    });
+    const session = await runtime.sessions.create({ title: "Settings Cache Snapshot" });
+    const fakeProvider = {
+      name: "anthropic",
+      getModel: () => "claude-sonnet-4-6",
+      getCacheCapabilities: () => ({ dialect: "anthropic" as const, shortTtl: "5m" as const }),
+      getReasoningCapability: () => "native-adaptive" as const,
+      getReasoningProfile: () => undefined,
+      stream: vi.fn(async () => ({
+        textBlocks: [{ type: "text" as const, text: "ok" }],
+        toolBlocks: [],
+        thinkingBlocks: [],
+        usage: { inputTokens: 1000, outputTokens: 10, totalTokens: 1010 },
+      })),
+    };
+    try {
+      await runWithPromptCacheWarming({ session: { id: session.id } }, async () => {
+        await streamKeepingCacheWarm(
+          fakeProvider,
+          [{ role: "user", content: "hello" }],
+          [],
+          "system",
+          false,
+          {},
+          undefined,
+        );
+      });
+      expect(peekLastSessionModelRequest(session.id)).toBeDefined();
+
+      // Non-prefix settings update (compaction threshold) must NOT erase the warm prefix snapshot.
+      await runtime.sessions.updateSettings(session.id, { compactionTriggerTokens: 50_000 });
+      expect(peekLastSessionModelRequest(session.id)?.system).toBe("system");
+
+      // Prefix-affecting settings update (model) MUST clear the snapshot.
+      await runtime.sessions.updateSettings(session.id, { model: "claude-opus-5-5" });
+      expect(peekLastSessionModelRequest(session.id)).toBeUndefined();
+    } finally {
+      cancelPromptCacheWarming(session.id);
+      await runtime.close();
+    }
   });
 
   it("rejects the effective manual-compaction Provider outside its lease before a no-op", async () => {

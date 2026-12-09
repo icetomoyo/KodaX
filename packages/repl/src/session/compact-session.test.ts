@@ -73,6 +73,50 @@ describe('FEATURE_247 R6: compactSession', () => {
       expect(JSON.stringify(result.messages)).toContain('EXACT_MODIFIED_FILE_CONTENT');
     } finally { fs.unlinkSync(file); }
   });
+
+  it('passes through and persists memorySeed when compaction produces one', async () => {
+    const storage = new FileSessionStorage({ sessionsDir: tmpDir('memory-seed') });
+    await storage.save('seed-session', {
+      messages: [
+        { role: 'user', content: 'Keep API strict' },
+        { role: 'assistant', content: 'Acknowledged.' },
+      ],
+      title: 'Seed',
+      gitRoot: '/tmp/x',
+    });
+    const memorySeed = {
+      objective: 'Ship cache hardening',
+      constraints: ['No any types'],
+      progress: { completed: ['Warmer cap'], inProgress: ['Memory seed'], blockers: [] },
+      keyDecisions: ['Split into two batches'],
+      nextSteps: ['Verify host protocol snapshots'],
+      keyContext: ['KBot uses toolMode: script'],
+      importantTargets: ['packages/llm/src/cache-warming.ts'],
+      tombstones: [],
+    };
+    compactMock.mockResolvedValue({
+      compacted: true,
+      messages: [{ role: 'user', _source: 'compaction-checkpoint', _synthetic: true,
+        content: `${COMPACTION_SUMMARY_PREFIX}Summary` }],
+      summary: 'Summary',
+      tokensBefore: 12_000,
+      tokensAfter: 1_200,
+      entriesRemoved: 2,
+      memorySeed,
+    } satisfies CompactionResult);
+
+    const result = await compactSession('seed-session', {
+      storage,
+      provider: 'anthropic',
+      contextWindow: 200_000,
+    });
+
+    expect(result.compacted).toBe(true);
+    expect(result.memorySeed).toEqual(memorySeed);
+    const persisted = await storage.load('seed-session');
+    const compactionEntry = persisted?.lineage?.entries.find((entry) => entry.type === 'compaction');
+    expect(compactionEntry?.type === 'compaction' ? compactionEntry.memorySeed : undefined).toEqual(memorySeed);
+  });
   it('returns compacted:false with a reason for a missing session (never throws)', async () => {
     const r = await compactSession('does-not-exist', { sessionsDir: tmpDir('missing') });
     expect(r.compacted).toBe(false);

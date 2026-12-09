@@ -38,6 +38,8 @@ const observers = new AsyncLocalStorage<Observer>();
 const requests = new AsyncLocalStorage<RequestContext>();
 /** Observational ownership only; this is never evidence of credential authority. */
 export function hasProviderOperationOwner(provider: string): boolean { return requests.getStore()?.provider === provider; }
+/** Active provider operation purpose, if running inside an observed operation. */
+export function currentProviderRequestPurpose(): ProviderCredentialPurpose | undefined { return requests.getStore()?.purpose; }
 const wires = new AsyncLocalStorage<WireContext>();
 const abortSignals = new AsyncLocalStorage<AbortSignal>();
 const attributions = new AsyncLocalStorage<ProviderCredentialAttribution>();
