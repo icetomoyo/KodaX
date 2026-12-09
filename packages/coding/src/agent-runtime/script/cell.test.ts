@@ -419,3 +419,131 @@ it('omits undefined object properties in store() like JSON.stringify while rejec
   expect(result.status, result.error).toBe('completed');
   expect(result.value).toEqual({ rows: [{ id: 't1', nested: { ok: true } }], arrayUndef: true, nanErr: true });
 });
+
+it('pauses the guest deadline during admitted host calls and completes non-trivial JS post-processing after wall-clock timeout', async () => {
+  const invoke = vi.fn(async () => {
+    await new Promise(resolve => setTimeout(resolve, 850));
+    return { content: '21' };
+  });
+  const result = await runScriptCell({
+    limits: { ...limits, timeoutMs: 400 },
+    toolNames: ['slow'],
+    invoke,
+    code: `
+      const res = await tools.slow({});
+      let sum = 0;
+      for (let i = 0; i < 100_000; i++) sum += i % 7;
+      return { value: Number(res.content) * 2, sum };
+    `,
+  });
+  expect(result.status, result.error).toBe('completed');
+  expect(result.value).toEqual({ value: 42, sum: 299_995 });
+});
+
+it('overlaps concurrent admitted pauses cleanly without leaking refcount on pre-admission rejections', async () => {
+  let active = 0;
+  let maxActive = 0;
+  const invoke = vi.fn(async (name: string, _input, _signal, _id, admit) => {
+    if (name === 'denied') throw new Error('blocked before admit');
+    await admit(true);
+    active++;
+    maxActive = Math.max(maxActive, active);
+    try {
+      await new Promise(resolve => setTimeout(resolve, name === 'slow_a' ? 600 : 850));
+      return { content: name };
+    } finally {
+      active--;
+    }
+  });
+  const ok = await runScriptCell({
+    limits: { ...limits, timeoutMs: 400 },
+    toolNames: ['denied', 'slow_a', 'slow_b'],
+    concurrentPreparation: true,
+    invoke,
+    code: `
+      const denied = await tools.denied({});
+      const [a, b] = await Promise.all([tools.slow_a({}), tools.slow_b({})]);
+      let checksum = 0;
+      for (let i = 0; i < 50_000; i++) checksum += i % 5;
+      return { deniedError: denied.isError, values: [a.content, b.content], checksum };
+    `,
+  });
+  expect(ok.status, ok.error).toBe('completed');
+  expect(maxActive).toBe(2);
+  expect(ok.value).toEqual({ deniedError: true, values: ['slow_a', 'slow_b'], checksum: 100_000 });
+
+  // After a rejected pre-admission call and an admitted call both settle, the guest deadline must still fire.
+  const hung = await runScriptCell({
+    limits: { ...limits, timeoutMs: 400 },
+    toolNames: ['denied', 'slow_a'],
+    concurrentPreparation: true,
+    invoke: async (name, _input, _signal, _id, admit) => {
+      if (name === 'denied') throw new Error('blocked before admit');
+      await admit(true);
+      await new Promise(resolve => setTimeout(resolve, 500));
+      return { content: 'ok' };
+    },
+    code: `await tools.denied({}); await tools.slow_a({}); while (true) {}`,
+  });
+  expect(['timed_out', 'failed']).toContain(hung.status);
+});
+
+it('interrupts a guest infinite loop even while an admitted slow host call is in flight and aborts that call', async () => {
+  let aborted = false;
+  let cleanedUp = false;
+  const invoke = vi.fn(async (_name, _input, signal: AbortSignal) => {
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, 5_000);
+      signal.addEventListener('abort', () => {
+        aborted = true;
+        clearTimeout(timer);
+        setTimeout(() => { cleanedUp = true; resolve(); }, 20);
+      }, { once: true });
+    });
+    return { content: '[Tool Error] cancelled', isError: true };
+  });
+  const startedAt = performance.now();
+  const result = await runScriptCell({
+    limits: { ...limits, timeoutMs: 400 },
+    toolNames: ['slow'],
+    invoke,
+    code: 'tools.slow({}); while (true) {}',
+  });
+  const elapsedMs = performance.now() - startedAt;
+  expect(['failed', 'timed_out']).toContain(result.status);
+  expect(elapsedMs).toBeLessThan(2_500);
+  expect(aborted).toBe(true);
+  expect(cleanedUp).toBe(true);
+});
+
+it('aborts an admitted slow host call immediately on external AbortSignal even after guest timeoutMs has elapsed', async () => {
+  const abort = new AbortController();
+  let aborted = false;
+  let cleanedUp = false;
+  const invoke = vi.fn(async (_name, _input, signal: AbortSignal) => {
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, 5_000);
+      signal.addEventListener('abort', () => {
+        aborted = true;
+        clearTimeout(timer);
+        setTimeout(() => { cleanedUp = true; resolve(); }, 20);
+      }, { once: true });
+    });
+    return { content: '[Tool Error] cancelled', isError: true };
+  });
+  const cancelTimer = setTimeout(() => abort.abort('run.stop'), 600);
+  try {
+    const result = await runScriptCell({
+      limits: { ...limits, timeoutMs: 400 },
+      toolNames: ['slow'],
+      signal: abort.signal,
+      invoke,
+      code: 'return (await tools.slow({})).content;',
+    });
+    expect(result.status).toBe('cancelled');
+    expect(aborted).toBe(true);
+    expect(cleanedUp).toBe(true);
+  } finally {
+    clearTimeout(cancelTimer);
+  }
+});

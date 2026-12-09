@@ -196,36 +196,102 @@ describe('the cell deadline and a person deciding on a leaf', () => {
       sideEffect: 'readonly', toClassifierInput: () => '', handler: async () => 'decided' });
   }
 
-  it('pauses while the permission callback waits for a person', async () => {
+  it('pauses while the permission callback waits for a person and still completes post-approval JS loops', async () => {
     const dispose = registerProbe();
     try {
       const result = await pilotWith({ beforeToolExecute: decide(true) })
-        .run('return (await tools.host_decided_probe({})).content;', limits);
+        .run(`
+          const content = (await tools.host_decided_probe({})).content;
+          let sum = 0;
+          for (let i = 0; i < 100_000; i++) sum += i % 7;
+          return { content, sum };
+        `, limits);
       expect(result.status, result.error).toBe('completed');
-      expect(result.value).toBe('decided');
+      expect(result.value).toEqual({ content: 'decided', sum: 299_995 });
     } finally { dispose(); }
   });
 
-  it('pauses while an extension ask waits for a person', async () => {
+  it('pauses while an extension ask waits for a person and still completes post-approval JS loops', async () => {
     const dispose = registerProbe();
     const runtime = createExtensionRuntime();
     runtime.registerHook('tool:before', () => ({ decision: 'ask', reason: 'Confirm the probe.' }),
       { source: { kind: 'runtime', id: 'probe', label: 'probe' } });
     try {
       const result = await withExtensionRuntimeContext(() => pilotWith({ beforeToolExecute: async () => true,
-        requestToolApproval: decide(true) }).run('return (await tools.host_decided_probe({})).content;', limits), runtime);
+        requestToolApproval: decide(true) }).run(`
+          const content = (await tools.host_decided_probe({})).content;
+          let sum = 0;
+          for (let i = 0; i < 100_000; i++) sum += i % 7;
+          return { content, sum };
+        `, limits), runtime);
       expect(result.status, result.error).toBe('completed');
-      expect(result.value).toBe('decided');
+      expect(result.value).toEqual({ content: 'decided', sum: 299_995 });
     } finally { dispose(); await runtime.dispose(); }
   });
 
-  it('still counts the time a tool spends running', async () => {
+  it('pauses while an admitted host tool runs past the guest deadline and completes JS post-processing', async () => {
     const dispose = registerTool({ name: 'host_decided_probe', description: 'Probe.', input_schema: { type: 'object', properties: {} },
       sideEffect: 'readonly', toClassifierInput: () => '', handler: decide('late') });
     try {
       const result = await pilotWith({ beforeToolExecute: async () => true })
-        .run('return (await tools.host_decided_probe({})).content;', limits);
-      expect(result.status).toBe('timed_out');
+        .run(`
+          const content = (await tools.host_decided_probe({})).content;
+          let sum = 0;
+          for (let i = 0; i < 100_000; i++) sum += i % 7;
+          return { content, sum };
+        `, limits);
+      expect(result.status, result.error).toBe('completed');
+      expect(result.value).toEqual({ content: 'late', sum: 299_995 });
+    } finally { dispose(); }
+  });
+
+  it('lets a folded foreground bash command exceed the guest deadline under its own timeout', async () => {
+    const pilot = createScriptPilot({
+      ctx: { backups: new Map(), allowBackgroundShell: false },
+      activeToolNames: ['bash'],
+      events: { beforeToolExecute: async () => true },
+      runtimeSessionState: buildRuntimeSessionState({ activeTools: ['bash'], modelSelection: {} }),
+    }, { totalBudget: 4, spentBudget: 0, currentHarness: 'H0_DIRECT' as const });
+    const command = `"${process.execPath}" -e "setTimeout(() => console.log('bash-ok'), 750)"`;
+    const result = await pilot.run(`
+      const out = await tools.bash({ command: ${JSON.stringify(command)}, timeout: 10 });
+      let sum = 0;
+      for (let i = 0; i < 50_000; i++) sum += i % 5;
+      return { isError: out.isError, text: out.text().trim(), sum };
+    `, limits);
+    expect(result.status, result.error).toBe('completed');
+    expect(result.value).toEqual({ isError: false, text: expect.stringContaining('bash-ok'), sum: 100_000 });
+  });
+
+  it('still interrupts a guest infinite loop while a slow admitted tool is in flight and aborts the tool', async () => {
+    let aborted = false;
+    let cleanedUp = false;
+    const dispose = registerTool({
+      name: 'host_decided_probe',
+      description: 'Probe.',
+      input_schema: { type: 'object', properties: {} },
+      sideEffect: 'readonly',
+      toClassifierInput: () => '',
+      handler: async (_input, ctx) => {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, 5_000);
+          ctx.abortSignal?.addEventListener('abort', () => {
+            aborted = true;
+            clearTimeout(timer);
+            setTimeout(() => { cleanedUp = true; resolve(); }, 20);
+          }, { once: true });
+        });
+        return 'cancelled';
+      },
+    });
+    try {
+      const startedAt = performance.now();
+      const result = await pilotWith({ beforeToolExecute: async () => true })
+        .run('tools.host_decided_probe({}); while (true) {}', limits);
+      expect(['failed', 'timed_out']).toContain(result.status);
+      expect(performance.now() - startedAt).toBeLessThan(2_500);
+      expect(aborted).toBe(true);
+      expect(cleanedUp).toBe(true);
     } finally { dispose(); }
   });
 });

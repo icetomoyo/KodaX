@@ -197,6 +197,18 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
       let releaseCall!: () => void;
       const completed = new Promise<void>(resolve => { releaseCall = resolve; });
       let admitted = false;
+      let paused = false;
+      let invokeSettled = false;
+      const enterPause = (): void => {
+        if (paused || invokeSettled) return;
+        paused = true;
+        deadline.enterPause();
+      };
+      const releasePause = (): void => {
+        if (!paused) return;
+        paused = false;
+        deadline.leavePause();
+      };
       const prepare = async (canonical: Omit<ScriptReceipt, 'result'>): Promise<void> => {
         const previous = started.find(call => call.id === message.id);
         if (previous && (canonical.name !== previous.name || !isDeepStrictEqual(canonical.input, previous.input))) {
@@ -217,6 +229,7 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
         controller.signal.throwIfAborted();
         // Without concurrent preparation, admission precedes the request check below.
         if (runControlled && input.concurrentPreparation) throw new Error(refusedAfterRunControl(canonical?.name ?? message.name));
+        if (input.concurrentPreparation) enterPause();
       };
       const pending = (async () => {
         if (!input.concurrentPreparation) await admit(false);
@@ -236,8 +249,11 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
           started.push(requested);
           await persist(() => input.onCall?.(requested));
           if (controller.signal.aborted) return;
-          try { result = await input.invoke(message.name, parameters, controller.signal, message.id, admit, prepare, deadline.awaitPerson); }
-          catch (error) { result = { content: `[Tool Error] ${String(error)}`, isError: true }; }
+          try {
+            if (!input.concurrentPreparation) enterPause();
+            result = await input.invoke(message.name, parameters, controller.signal, message.id, admit, prepare, deadline.awaitPerson);
+          } catch (error) { result = { content: `[Tool Error] ${String(error)}`, isError: true }; }
+          finally { invokeSettled = true; releasePause(); }
         }
         const control = takeRunControl(result);
         result = control.result;
@@ -283,31 +299,37 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
 }
 
 /**
- * The cell deadline bounds guest work, not a person reading a permission prompt:
- * a native call waits for that decision with no limit, so the clock pauses meanwhile.
+ * The cell deadline bounds guest work, not admitted host tool execution or a
+ * person reading a permission prompt: both pause the clock via ref-counted holds.
  */
 function createCellDeadline(timeoutMs: number, expire: () => void) {
   let remaining = timeoutMs;
   let startedAt = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(expire, remaining);
-  let waiting = 0;
+  let paused = 0;
   let cleared = false;
+  function enterPause(): void {
+    if (paused++ === 0 && timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+      remaining = Math.max(0, remaining - (performance.now() - startedAt));
+    }
+  }
+  function leavePause(): void {
+    if (--paused === 0 && !cleared) {
+      startedAt = performance.now();
+      timer = setTimeout(expire, remaining);
+    }
+  }
   return {
+    enterPause,
+    leavePause,
     async awaitPerson<T>(wait: () => Promise<T>): Promise<T> {
-      if (waiting++ === 0 && timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-        remaining -= performance.now() - startedAt;
-      }
+      enterPause();
       try { return await wait(); }
-      finally {
-        if (--waiting === 0 && !cleared) {
-          startedAt = performance.now();
-          timer = setTimeout(expire, Math.max(0, remaining));
-        }
-      }
+      finally { leavePause(); }
     },
-    clear(): void { cleared = true; clearTimeout(timer); },
+    clear(): void { cleared = true; clearTimeout(timer); timer = undefined; },
   };
 }
 

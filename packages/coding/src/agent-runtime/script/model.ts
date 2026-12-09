@@ -91,7 +91,7 @@ export async function closeScriptModelSession(agent: Agent): Promise<void> {
  */
 export function buildScriptModelDescription(leaves: readonly KodaXToolDefinition[]): string {
   const head = `${staticText('script.description')}\n`
-    + `Limits: ${SCRIPT_MODEL_LIMITS.timeoutMs / 1000}s cell deadline (admitted host calls drain before return), ${SCRIPT_MODEL_LIMITS.maxCalls} attempted calls, ${SCRIPT_MODEL_LIMITS.memoryBytes / 1024 / 1024}MiB VM memory, ${SCRIPT_MODEL_LIMITS.maxTransferBytes / 1024 / 1024}MiB per transfer.\n`;
+    + `Limits: ${SCRIPT_MODEL_LIMITS.timeoutMs / 1000}s guest deadline (admitted host calls run under their own timeout), ${SCRIPT_MODEL_LIMITS.maxCalls} attempted calls, ${SCRIPT_MODEL_LIMITS.memoryBytes / 1024 / 1024}MiB VM memory, ${SCRIPT_MODEL_LIMITS.maxTransferBytes / 1024 / 1024}MiB per transfer.\n`;
   const contracts = leaves.map(tool => {
     const effect = (tool as { sideEffect?: string }).sideEffect;
     const note = [tool.description, effect && effect !== 'readonly' ? `Side effect: ${effect}.` : ''].filter(Boolean).join(' ');
@@ -201,7 +201,7 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
     },
   };
   const wait: RunnableTool = {
-    name: 'script_wait', description: 'Observe the active or last completed cell. Reuse a cursor to reread output; use the returned cursor for new output. cancel requests cancellation; cleanupComplete alone confirms drain. Observation timeouts do not extend the cell deadline.',
+    name: 'script_wait', description: 'Observe the active or last completed cell. Reuse a cursor to reread output; use the returned cursor for new output. cancel requests cancellation; cleanupComplete alone confirms drain. Observation timeouts do not extend the guest deadline.',
     input_schema: { type: 'object', properties: { cell_id: { type: 'string' }, cursor: { type: 'integer' },
       yield_time_ms: { type: 'integer', minimum: 0, maximum: 60000 }, cancel: { type: 'boolean' } }, required: ['cell_id'] },
     requiresSerialExecution: () => true,

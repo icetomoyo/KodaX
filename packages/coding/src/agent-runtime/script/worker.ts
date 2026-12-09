@@ -17,8 +17,21 @@ export async function scriptWorkerMain(): Promise<void> {
   const runtime = module.newRuntime();
   runtime.setMemoryLimit(data.memoryBytes);
   runtime.setMaxStackSize(Math.min(data.memoryBytes / 4, 512 * 1024));
-  const deadline = Date.now() + data.timeoutMs;
-  runtime.setInterruptHandler(() => Date.now() >= deadline);
+  let guestElapsedMs = 0;
+  let guestSliceStart: number | undefined;
+  function runGuest<T>(fn: () => T): T {
+    const nested = guestSliceStart !== undefined;
+    if (!nested) guestSliceStart = performance.now();
+    try { return fn(); }
+    finally {
+      if (!nested && guestSliceStart !== undefined) {
+        guestElapsedMs += performance.now() - guestSliceStart;
+        guestSliceStart = undefined;
+      }
+    }
+  }
+  runtime.setInterruptHandler(() => guestSliceStart !== undefined
+    && guestElapsedMs + (performance.now() - guestSliceStart) >= data.timeoutMs);
   const vm = runtime.newContext();
   const stored = new Map(data.storedValues ?? []);
   const chargeControl = createScriptControlBudget(data);
@@ -169,11 +182,15 @@ export async function scriptWorkerMain(): Promise<void> {
       if (closed || !promise) return;
       pending.delete(message.id);
       try {
-        const value = vm.unwrapResult(vm.evalCode(`JSON.parse(${JSON.stringify(message.result)})`));
-        promise.resolve(value); value.dispose(); promise.dispose(); drain();
+        runGuest(() => {
+          const value = vm.unwrapResult(vm.evalCode(`JSON.parse(${JSON.stringify(message.result)})`));
+          promise.resolve(value); value.dispose(); promise.dispose(); drain();
+        });
       } catch (error) { promise.dispose(); finish({ kind: 'failed', error: String(error) }); }
     });
-    evaluation = vm.unwrapResult(vm.evalCode(`(async () => JSON.stringify({value: await (async () => {\n${data.code}\n})()}))()`));
-    drain();
+    runGuest(() => {
+      evaluation = vm.unwrapResult(vm.evalCode(`(async () => JSON.stringify({value: await (async () => {\n${data.code}\n})()}))()`));
+      drain();
+    });
   } catch (error) { finish({ kind: 'failed', error: String(error) }); }
 }

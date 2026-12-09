@@ -3,7 +3,7 @@ import type { RunnableTool } from '@kodax-ai/agent';
 import { withScriptModelTool, canReadWithModelTools, projectScriptModelTools, getScriptModelContracts, buildScriptModelDescription, closeScriptModelSession, withScriptModeGuidance } from './model.js';
 import { fitToolSchemasToContext } from '../tool-exposure-planner.js';
 import { getToolDefinition } from '../../tools/index.js';
-import type { ScriptCellResult } from './cell.js';
+import { runScriptCell, type ScriptCellResult } from './cell.js';
 
 const noReader = () => { throw new Error('No receipt in this test.'); };
 it('discloses outer async helper lifetime in the callable code contract', async () => {
@@ -276,5 +276,83 @@ it('refuses direct native calls to hidden cell leaves in script mode while keepi
     expect(readExec).not.toHaveBeenCalled();
     expect((await wrappedBash.execute({ command: 'echo ok' }, { agent })).content).toBe('native bash');
     expect(bashExec).toHaveBeenCalledOnce();
+  } finally { await closeScriptModelSession(agent); }
+});
+
+it('describes the guest-only cell deadline accurately in script_exec and script_wait contracts', async () => {
+  const leaves = [getToolDefinition('read')!];
+  const description = buildScriptModelDescription(leaves);
+  expect(description).toContain('60s guest deadline (admitted host calls run under their own timeout)');
+  expect(description).not.toContain('cell deadline');
+  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, leaves,
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader);
+  try {
+    const wait = agent.tools!.find(tool => tool.name === 'script_wait')!;
+    expect(wait.description).toContain('Observation timeouts do not extend the guest deadline.');
+    expect(wait.description).not.toContain('cell deadline');
+  } finally { await closeScriptModelSession(agent); }
+});
+
+it('keeps script_wait running across guest timeoutMs for an admitted host tool and drains immediately on cancel', async () => {
+  const shortLimits = { timeoutMs: 350, memoryBytes: 16 * 1024 * 1024, maxCalls: 4, maxTransferBytes: 64 * 1024 };
+  let aborted = false;
+  let cleanedUp = false;
+  const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [],
+    (code, caller, scope) => runScriptCell({
+      code,
+      toolNames: ['slow'],
+      limits: shortLimits,
+      signal: caller.abortSignal,
+      onCall: async call => { scope.onCall?.(call); },
+      onReceipt: async receipt => { scope.onReceipt?.(receipt); },
+      onOutput: async text => { scope.onOutput?.(text); },
+      onYield: () => { scope.onYield?.(); },
+      invoke: async (_name, input, signal) => {
+        const ms = Number(input.ms ?? 800);
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, ms);
+          signal.addEventListener('abort', () => {
+            aborted = true;
+            clearTimeout(timer);
+            setTimeout(() => { cleanedUp = true; resolve(); }, 20);
+          }, { once: true });
+        });
+        return signal.aborted ? { content: '[Tool Error] cancelled', isError: true } : { content: 'slow-done' };
+      },
+    }), noReader);
+  try {
+    const exec = agent.tools!.find(tool => tool.name === 'script_exec') as RunnableTool;
+    const wait = agent.tools!.find(tool => tool.name === 'script_wait') as RunnableTool;
+
+    const started = JSON.parse(String((await exec.execute({
+      code: 'const r = await tools.slow({ ms: 850 }); return r.content;',
+      yield_time_ms: 0,
+    }, { agent })).content));
+    expect(started).toMatchObject({ status: 'running', cleanupComplete: false });
+
+    // Observe past guest timeoutMs (350ms): the admitted tool must remain running cleanly.
+    const mid = JSON.parse(String((await wait.execute({
+      cell_id: started.cellId, cursor: started.cursor, yield_time_ms: 450,
+    }, { agent })).content));
+    expect(mid).toMatchObject({ status: 'running', cleanupComplete: false });
+    expect(JSON.stringify(mid)).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const finished = JSON.parse(String((await wait.execute({
+      cell_id: started.cellId, cursor: mid.cursor, yield_time_ms: 2_000,
+    }, { agent })).content));
+    expect(finished).toMatchObject({ status: 'completed', cleanupComplete: true, value: 'slow-done' });
+
+    // Start another long admitted tool and cancel via script_wait after guest timeoutMs has elapsed.
+    const second = JSON.parse(String((await exec.execute({
+      code: 'return (await tools.slow({ ms: 5000 })).content;',
+      yield_time_ms: 0,
+    }, { agent })).content));
+    await new Promise(resolve => setTimeout(resolve, 450));
+    const cancelled = JSON.parse(String((await wait.execute({
+      cell_id: second.cellId, cursor: second.cursor, cancel: true, yield_time_ms: 2_000,
+    }, { agent })).content));
+    expect(cancelled).toMatchObject({ status: 'cancelled', cleanupComplete: true });
+    expect(aborted).toBe(true);
+    expect(cleanedUp).toBe(true);
   } finally { await closeScriptModelSession(agent); }
 });
