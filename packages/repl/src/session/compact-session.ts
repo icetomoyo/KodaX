@@ -163,7 +163,13 @@ async function compactStoredSession(
     options?.abortSignal?.throwIfAborted();
     const targetModel = model ?? provider.getModel();
     const recordedRaw = peekLastSessionModelRequest(sessionId);
+    // The summary instruction rides `ephemeralSuffix`. A Provider that does not
+    // lower it onto the wire would be asked for a summary without any
+    // instruction, so only one that does reuses the recorded prefix.
+    const lowersEphemeralSuffix = typeof provider.supportsEphemeralSuffix === 'function'
+      && provider.supportsEphemeralSuffix();
     const recorded = recordedRaw
+      && lowersEphemeralSuffix
       && recordedRaw.provider.name === provider.name
       && (recordedRaw.options.modelOverride ?? recordedRaw.provider.getModel()) === targetModel
       ? recordedRaw
