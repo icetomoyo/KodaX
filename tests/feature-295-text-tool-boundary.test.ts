@@ -124,7 +124,7 @@ describe('FEATURE_295 trusted text-tool production boundary', () => {
   });
 
   it('wires the concrete trusted provider into Runtime-owned tool context', () => {
-    const sdk = readSource('src/sdk-runtime.ts');
+    const sdk = readSource('src/runtime/run-options.ts');
 
     expect(sdk).toContain('createTrustedTextMutationHost(');
     expect(sdk).toContain('{ trustedTextMutationHost }');
@@ -163,7 +163,7 @@ describe('FEATURE_295 trusted text-tool production boundary', () => {
       'packages/coding/src/index.ts',
       'packages/coding/src/agent-runtime/tool-execution-context.ts',
       'packages/coding/src/child-executor.ts',
-      'src/sdk-runtime.ts',
+      'src/runtime/run-options.ts',
     ].map(readSource).join('\n');
 
     expect(productionSources).not.toContain('KodaXTextFileMutationSandbox');

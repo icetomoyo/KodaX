@@ -17,7 +17,7 @@ import { HostProtocolError, hostRpcNotification } from '../host-protocol/codec.j
 import { newHostIncident, type HostIncident } from '../host-protocol/codec.js';
 import type { LocalSessionView, SessionView } from '../host-protocol/view.js';
 import { diffSessionView, type SyncItem, type SyncView } from '../host-protocol/view-sync.js';
-import type { RuntimeWorkflowSummary } from '../sdk-runtime.js';
+import type { RuntimeWorkflowSummary } from '../runtime/types.js';
 import { STREAMING_RUN_PHASES, type ItemBoundedSessionView } from '../session-view.js';
 import { noticeKind } from '../session-view-notices.js';
 import { within, type HostWorkspace } from './workspace.js';

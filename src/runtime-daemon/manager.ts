@@ -8,7 +8,7 @@ import { readWindowsSandboxBootIdentity } from '../sandbox-runtime.js';
 import type {
   KodaXRuntime,
   RuntimeIntegrationDomainStatus,
-} from '../sdk-runtime.js';
+} from '../runtime/types.js';
 import {
   privateHostHoldsHomeMessage,
   readLivePrivateHostOwner,

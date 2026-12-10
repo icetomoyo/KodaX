@@ -5,7 +5,7 @@
  * lifetime.
  */
 import { sideRequester } from '../side-chat.js';
-import type { RuntimeDaemonClientSnapshot } from '../sdk-runtime.js';
+import type { RuntimeDaemonClientSnapshot } from '../runtime/types.js';
 import type { RuntimeClientLifecycleController } from './client-lifecycle.js';
 import type { RuntimeDaemonManagementController } from './management.js';
 

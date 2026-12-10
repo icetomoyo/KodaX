@@ -5,7 +5,7 @@ import type {
   RuntimeDaemonPreflight,
   RuntimeIntegrationDomainStatus,
   RuntimeIntegrationHealth,
-} from '../sdk-runtime.js';
+} from '../runtime/types.js';
 import {
   appendRuntimeDaemonLog,
   readRuntimeDaemonLockOwner,

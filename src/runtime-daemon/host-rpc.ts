@@ -29,7 +29,7 @@ import type {
   KodaXRuntime, RuntimeRunPhase, RuntimeAppendNoticeInput, RuntimeConversationHistoryPageInput, RuntimeForkSessionInput,
   RuntimeCreateSessionInput, RuntimeRecoverSessionInput, RuntimeRewindSessionInput, RuntimeSessionFilter, RuntimeSessionSettingsPatch, RuntimeSetActiveEntryInput,
   RuntimeTranscriptSearchInput, RuntimeRunResult,
-} from '../sdk-runtime.js';
+} from '../runtime/types.js';
 import type {
   RuntimeCredentialLease, RuntimeHostToolInvocationStatus, RuntimeHostToolLease,
 } from '../client-host-authorization.js';

@@ -39,7 +39,7 @@ import type {
   RuntimeScopedCredentialTarget,
   RuntimeStartRunInput,
   RuntimeWorkflowStartInput,
-} from '../sdk-runtime.js';
+} from '../runtime/types.js';
 import type { RuntimeExecutionProfile } from '../client-host-authorization.js';
 import { parseExecutionBindingSnapshot } from '../execution-binding-snapshot.js';
 import { createExecutionToolPolicy, executionProfileAllowsTool, hostToolMetadata, intersectExecutionToolCeilings } from '../execution-profile.js';

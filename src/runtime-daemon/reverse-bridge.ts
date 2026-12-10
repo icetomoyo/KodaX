@@ -19,7 +19,7 @@ import type {
   RuntimeScopedCredentialPurpose,
   RuntimeScopedCredentialTarget,
   RuntimeSubscription,
-} from '../sdk-runtime.js';
+} from '../runtime/types.js';
 import {
   MAX_HOST_TOOL_REVIEW_FACTS_LENGTH,
   MAX_HOST_TOOL_TIMEOUT_MS,

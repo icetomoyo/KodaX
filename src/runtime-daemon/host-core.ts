@@ -4,7 +4,7 @@ import {
   emitKodaXDiagnostic,
   type KodaXDiagnostic,
 } from '@kodax-ai/agent';
-import type { KodaXRuntime, RuntimeIntegrationDomainStatus } from '../sdk-runtime.js';
+import type { KodaXRuntime, RuntimeIntegrationDomainStatus } from '../runtime/types.js';
 import type { HostBlobStore } from './host-blobs.js';
 import type { HostProviderKeys } from './host-provider-keys.js';
 import {

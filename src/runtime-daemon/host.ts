@@ -1,7 +1,7 @@
 import type {
   KodaXRuntime,
   RuntimeIntegrationDomainStatus,
-} from '../sdk-runtime.js';
+} from '../runtime/types.js';
 import type { HostHealth } from '../host-server/listener.js';
 import type { HostA2AMount, HostNetworkServer } from '../host-server/serve.js';
 import type { HostProviderKeys } from './host-provider-keys.js';

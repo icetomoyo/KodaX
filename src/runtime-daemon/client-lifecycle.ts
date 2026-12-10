@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ClientExitReceipt, ClientExitRecovery } from '@kodax-ai/coding/client-contract';
-import type { KodaXRuntime } from '../sdk-runtime.js';
+import type { KodaXRuntime } from '../runtime/types.js';
 import { cleanupClientWork, settleClientWork } from '../runtime-client-work.js';
 import type { RuntimeDaemonManagementController } from './management.js';
 import { readRuntimeDaemonLockOwner, runtimeOwnerProcessState, type RuntimeDaemonLockOwner, type RuntimeDaemonPaths } from './state.js';

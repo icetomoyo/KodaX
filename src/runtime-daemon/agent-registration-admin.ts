@@ -1,4 +1,4 @@
-import type { KodaXRuntime } from '../sdk-runtime.js';
+import type { KodaXRuntime } from '../runtime/types.js';
 
 /**
  * The external Agent registrations a client may administer. The Host process
