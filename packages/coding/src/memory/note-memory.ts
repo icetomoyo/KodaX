@@ -89,8 +89,8 @@ export function resolveNotePlace(options: KodaXOptions, cwd: string = resolveExe
   // A locally derived identity names no tenant.
   const hosted = given !== undefined && !isLocalMemoryIdentity(given) ? given : undefined;
   const derived = given ?? deriveCodingMemoryIdentity(options, cwd, 'notes');
-  const identity = { ...derived, configHome: derived.configHome ?? getAgentConfigPath() };
-  const home = options.context?.configHome ?? getAgentConfigPath();
+  const home = derived.configHome ?? options.context?.configHome ?? getAgentConfigPath();
+  const identity = { ...derived, configHome: home };
   const roots = hosted === undefined
     ? { project: resolveNoteRoot(cwd, 'project', home), user: resolveNoteRoot(cwd, 'user', home) }
     : { project: scopedNoteRoot(identity, ['project', 'workspace'], 'project'), user: scopedNoteRoot(identity, ['user'], 'user') };
@@ -101,7 +101,7 @@ export function resolveNotePlace(options: KodaXOptions, cwd: string = resolveExe
     cwd,
     roots,
     identity,
-    legacy: hosted === undefined ? [{ root: resolveMemoryRoot(cwd), scope: 'project', marker: LEGACY_CONVERTED_MARKER }, ...scoped] : scoped,
+    legacy: hosted === undefined ? [{ root: resolveMemoryRoot(cwd, home), scope: 'project', marker: LEGACY_CONVERTED_MARKER }, ...scoped] : scoped,
   };
 }
 

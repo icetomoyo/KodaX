@@ -5129,9 +5129,7 @@ async function createKodaXRuntimeInternal(
     if (closed) return Promise.resolve();
     const controller = new AbortController();
     const signal = AbortSignal.any([noteWorkAbort.signal, controller.signal]);
-    const pending = Promise.resolve().then(() => {
-      if (!signal.aborted) return work(signal);
-    });
+    const pending = Promise.resolve().then(() => work(signal));
     const entry = { controller, settled: pending };
     const own = principalId === undefined ? undefined : clientMemoryWork.get(principalId) ?? new Set<typeof entry>();
     if (own && principalId !== undefined) { own.add(entry); clientMemoryWork.set(principalId, own); }
@@ -5679,7 +5677,10 @@ async function createKodaXRuntimeInternal(
       beginCloseTranscriptSnapshots = undefined;
       closeTranscriptSnapshots = undefined;
       await Promise.all([...pendingManagedTaskMaintenance]);
-      await Promise.all([...pendingMemoryWork]);
+      if (!await settleClientWork([...pendingMemoryWork])) {
+        emitKodaXDiagnostic({ source: "runtime.note-memory", level: "warn",
+          message: "Owned note work did not settle before the shutdown deadline." });
+      }
       // A fenced Actor keeps its owner for restart recovery and fails every
       // close() the same way. The rest of the Runtime still closes, so a Host
       // can exit and let restart recovery reclaim the tree.

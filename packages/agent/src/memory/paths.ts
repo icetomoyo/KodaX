@@ -224,10 +224,10 @@ export function resolveProjectKey(cwd: string): string {
  *   - sanitized git remote URL when available
  *   - `local-<sha256(cwd)[:16]>` fallback otherwise
  */
-export function resolveMemoryRoot(cwd: string): string {
+export function resolveMemoryRoot(cwd: string, configHome: string = getAgentConfigPath()): string {
   const remote = tryGitRemote(cwd);
   const key = remote ? sanitizeProjectKey(remote) : `local-${hashCwd(cwd)}`;
-  return getAgentConfigPath('projects', key, 'memory');
+  return path.join(configHome, 'projects', key, 'memory');
 }
 
 export type DurableMemoryScope = 'project' | 'workspace' | 'agent' | 'user';

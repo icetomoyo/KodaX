@@ -80,6 +80,15 @@ export async function reflectSession(input: ReflectSessionInput): Promise<Reflec
   return reflectPending(input, record);
 }
 
+/** A closing Host cannot wait for a shared store. Append independently of its live cursor. */
+export async function deferSessionReflection(input: Pick<ReflectSessionInput, 'cursorRoot' | 'sessionId' | 'project' | 'messages'>): Promise<void> {
+  if (!shouldReflect(input.messages)) return;
+  await savePending(input.cursorRoot, {
+    sessionId: input.sessionId, ...projectOf(input), at: Date.now(), frozen: true,
+    userTurns: signalsOf(collectSegments(input.messages)).userTurns, evidence: buildEvidence(input.messages),
+  });
+}
+
 /**
  * Reflects what other sessions of this project left pending: turns that compaction
  * dropped, and sessions that went quiet before their next pass was due, ended or

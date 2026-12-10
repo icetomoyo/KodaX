@@ -11,7 +11,7 @@
  * Two processes may drain the same record; corroborate refuses a note's own
  * session, so a second pass cannot promote anything on its own.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
@@ -30,16 +30,17 @@ export interface PendingReflection {
   /** When the evidence was saved. */
   readonly at: number;
   readonly userTurns: number;
-  /** Set when compaction cut the session: this copy no longer grows and moves no cursor. */
+  /** An immutable snapshot, from compaction or shutdown, that moves no cursor. */
   readonly frozen?: boolean;
+  /** Only set when enumerating the on-disk record, including older frozen filenames. */
+  readonly filename?: string;
   readonly evidence: SessionEvidence;
 }
 
 const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 24);
 
-function fileOf(root: string, record: Pick<PendingReflection, 'sessionId' | 'at' | 'frozen'>): string {
-  const name = record.frozen === true ? `frozen-${hashOf(record.sessionId)}-${record.at}.json` : `live-${hashOf(record.sessionId)}.json`;
-  return path.join(root, PENDING_DIR, name);
+function liveFile(root: string, sessionId: string): string {
+  return path.join(root, PENDING_DIR, `live-${hashOf(sessionId)}.json`);
 }
 
 function isEvidence(value: unknown): value is SessionEvidence {
@@ -66,17 +67,20 @@ async function readRecord(file: string): Promise<PendingReflection | undefined> 
 
 export async function savePending(root: string, record: PendingReflection): Promise<void> {
   await fs.mkdir(path.join(root, PENDING_DIR), { recursive: true });
-  await atomicWrite(fileOf(root, record), JSON.stringify(record));
+  const file = record.frozen
+    ? path.join(root, PENDING_DIR, `frozen-${hashOf(record.sessionId)}-${randomUUID()}.json`)
+    : liveFile(root, record.sessionId);
+  await atomicWrite(file, JSON.stringify(record));
 }
 
 /** The session's live record, if it has one. */
 export async function livePending(root: string, sessionId: string): Promise<PendingReflection | undefined> {
-  return readRecord(fileOf(root, { sessionId, at: 0 }));
+  return readRecord(liveFile(root, sessionId));
 }
 
 /** Compaction cut the session: keep its last evidence as a frozen record of its own. */
 export async function freezePending(root: string, sessionId: string): Promise<void> {
-  const live = fileOf(root, { sessionId, at: 0 });
+  const live = liveFile(root, sessionId);
   const record = await readRecord(live);
   if (record === undefined) return;
   await savePending(root, { ...record, frozen: true });
@@ -98,13 +102,13 @@ export async function listPending(root: string, now: number = Date.now()): Promi
     const file = path.join(dir, name);
     const record = await readRecord(file);
     if (record === undefined || now - record.at > PENDING_RETENTION_MS) await fs.rm(file, { force: true });
-    else records.push(record);
+    else records.push({ ...record, filename: name });
   }
   return records.sort((a, b) => a.at - b.at);
 }
 
 /** Removes the record unless the session saved newer evidence in the meantime. */
 export async function removePending(root: string, record: PendingReflection): Promise<void> {
-  const file = fileOf(root, record);
+  const file = record.filename === undefined ? liveFile(root, record.sessionId) : path.join(root, PENDING_DIR, record.filename);
   if ((await readRecord(file))?.at === record.at) await fs.rm(file, { force: true });
 }

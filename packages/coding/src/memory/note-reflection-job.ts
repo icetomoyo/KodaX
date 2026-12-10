@@ -13,6 +13,7 @@
  */
 import {
   addMemoryStats,
+  deferSessionReflection,
   drainPendingReflections,
   emitKodaXDiagnostic,
   NOTE_SCOPES,
@@ -29,6 +30,7 @@ import { noteStoresFor, projectKeyOf, type NotePlace } from './note-memory.js';
 import { buildReflectionRequest, parseReflectionCall, REFLECT_TOOL_NAME } from './note-reflection.js';
 import type { KodaXEvents } from '../types.js';
 import { enqueueNoteWork } from './note-work-queue.js';
+import { waitForSignal } from '../wait-for-signal.js';
 
 const REFLECTION_TIMEOUT_MS = 120_000;
 /** The size the reflection prompt was evaluated at (FEATURE_308 Phase 2b to 3). */
@@ -54,7 +56,7 @@ export function createProviderJudge(provider: KodaXBaseProvider, model: string |
     const timeout = AbortSignal.timeout(REFLECTION_TIMEOUT_MS);
     const signal = ownerSignal ? AbortSignal.any([ownerSignal, timeout]) : timeout;
     signal.throwIfAborted();
-    const result = await withProviderRequestCredential(provider, 'sidecar', signal, (credentialSignal) => provider.stream(
+    const response = withProviderRequestCredential(provider, 'sidecar', signal, (credentialSignal) => provider.stream(
       [{ role: 'user', content: request.userMessage }],
       [...request.tools],
       request.systemPrompt,
@@ -66,6 +68,9 @@ export function createProviderJudge(provider: KodaXBaseProvider, model: string |
       },
       credentialSignal,
     ));
+    // A custom provider may ignore its signal. Stop waiting here, before its
+    // response can advance the cursor or write notes after the Host closes.
+    const result = await waitForSignal(response, signal);
     signal.throwIfAborted();
     return result.toolBlocks.flatMap((block) => (block.name === REFLECT_TOOL_NAME ? parseReflectionCall(block.input) ?? [] : []));
   };
@@ -126,16 +131,33 @@ export function scheduleNoteRunFinish(run: NoteRunFinish, judge?: ReflectionJudg
   // reflection comes after it. The session stays pending for a Run whose
   // credential outlives it, instead of failing a request in the ended Run's name.
   const finish = hasProviderCredentialContext() ? { ...run, reflect: false } : run;
-  const queue = (signal?: AbortSignal) => enqueueNoteWork(async () => {
-    try {
+  const queue = async (signal?: AbortSignal) => {
+    let started = false;
+    const queued = enqueueNoteWork(Object.values(run.place.roots), async () => {
+      if (signal?.aborted) return;
+      started = true;
       await finishNoteRun(finish, judge ?? createProviderJudge(run.provider, run.model, signal));
+    });
+    try {
+      await (signal ? waitForSignal(queued, signal) : queued);
     } catch (error: unknown) {
-      emitKodaXDiagnostic({
-        source: 'coding:note-reflection',
-        level: 'warn',
-        message: `Note memory follow-up failed: ${error instanceof Error ? error.message : String(error)}`,
+      if (!signal?.aborted) throw error;
+      if (started) await queued;
+    }
+    if (signal?.aborted && !started && finish.reflect && canReflectWith(run.provider, run.model)) {
+      // The store may still be locked by another Host. This independent pending
+      // record survives process exit without racing that Host's cursor or notes.
+      await deferSessionReflection({
+        cursorRoot: run.place.roots.user, sessionId: run.sessionId,
+        project: projectKeyOf(run.place), messages: run.messages,
       });
     }
+  };
+  const work = (signal?: AbortSignal) => queue(signal).catch((error: unknown) => {
+    emitKodaXDiagnostic({
+      source: 'coding:note-reflection', level: 'warn',
+      message: `Note memory follow-up failed: ${error instanceof Error ? error.message : String(error)}`,
+    });
   });
-  return run.ownWork ? run.ownWork(queue) : queue();
+  return run.ownWork ? run.ownWork(work) : work();
 }

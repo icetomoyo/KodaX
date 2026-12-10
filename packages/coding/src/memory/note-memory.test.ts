@@ -77,7 +77,7 @@ describe('resolveNotePlace', () => {
     const expected = { project: resolveNoteRoot(cwd, 'project', runtimeHome), user: resolveNoteRoot(cwd, 'user', runtimeHome) };
     expect(resolveNotePlace(root).roots).toEqual(expected);
     expect(resolveNotePlace(child).roots).toEqual(expected);
-    expect(resolveNotePlace(root).legacy.map((source) => source.root)).toContain(resolveMemoryRoot(cwd));
+    expect(resolveNotePlace(root).legacy.every(source => source.root.startsWith(runtimeHome + path.sep))).toBe(true);
   });
 
   it('keeps project and user notes apart for a hosted identity with only an agent', () => {
@@ -87,6 +87,28 @@ describe('resolveNotePlace', () => {
 });
 
 describe('convertLegacyMemory', () => {
+  it('imports only this home’s legacy notes even when the process uses another home', async () => {
+    const runtimeHome = path.join(cwd, 'runtime-home');
+    for (const [storeHome, description] of [[runtimeHome, 'Runtime note'], [home, 'Other home note']] as const) {
+      setAgentConfigHome(storeHome);
+      const legacy = resolveMemoryRoot(cwd);
+      fs.mkdirSync(legacy, { recursive: true });
+      fs.writeFileSync(path.join(legacy, 'build.md'), `---\ndescription: ${description}\n---\n`);
+    }
+    const current = resolveNotePlace(optionsWith({ configHome: runtimeHome }));
+    await convertLegacyMemory(current);
+    expect(renderNoteMemorySection(current)).toContain('Runtime note');
+    expect(renderNoteMemorySection(current)).not.toContain('Other home note');
+    const hosted = resolveNotePlace(optionsWith({
+      configHome: runtimeHome, memoryIdentity: { tenantId: 'tenant', agentId: 'agent', sessionId: 's' },
+    }));
+    expect([...Object.values(hosted.roots), ...hosted.legacy.map(source => source.root)]
+      .every(root => root.startsWith(runtimeHome + path.sep))).toBe(true);
+    const explicit = resolveNotePlace(optionsWith({ configHome: home, memoryIdentity: { ...hosted.identity, configHome: runtimeHome } }));
+    expect(explicit.roots).toEqual(hosted.roots);
+    expect(explicit.legacy).toEqual(hosted.legacy);
+  });
+
   it('brings in memories the legacy control plane kept in its project and user scopes', async () => {
     const current = place();
     fs.mkdirSync(resolveScopedMemoryRoot(current.identity, 'project'), { recursive: true });

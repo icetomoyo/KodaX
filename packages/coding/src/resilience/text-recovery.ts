@@ -24,6 +24,7 @@ import {
 } from '@kodax-ai/llm';
 import { cleanupIncompleteToolCalls, validateAndFixToolHistory } from '@kodax-ai/agent';
 import { redactClassifierProjection } from '../tools/classifier-projection.js';
+import { waitForSignal } from '../wait-for-signal.js';
 import { ACCOUNT_FAILURE } from './history-rejection.js';
 
 type Image = Extract<KodaXContentBlock, { type: 'image' }> | KodaXToolResultImageItem;
@@ -310,18 +311,6 @@ export interface TextRecoveryInput {
   attempt: number; maxAttempts: number; timeoutMs: number; signal?: AbortSignal;
   hasPendingInputs?: () => boolean; onUsage: (usage: KodaXTokenUsage) => void; onStart: () => void;
 }
-
-/** The deadline also bounds decoders/providers that do not observe the signal themselves. */
-function waitForSignal<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const abort = (): void => reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
-    pending.then(value => { signal.removeEventListener('abort', abort); resolve(value); },
-      error => { signal.removeEventListener('abort', abort); reject(error); });
-    if (signal.aborted) { signal.removeEventListener('abort', abort); abort(); }
-  });
-}
-
 
 /** The provider refused this request's content. */
 function isContentRejection(input: TextRecoveryInput, statuses: readonly number[]): boolean {

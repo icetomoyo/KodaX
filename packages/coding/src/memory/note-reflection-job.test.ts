@@ -169,6 +169,75 @@ describe('finishNoteRun', () => {
 });
 
 describe('scheduleNoteRunFinish', () => {
+  it('persists a cancelled run queued behind another Host sharing its user store', async () => {
+    const shared = finish().place;
+    const placeB = { ...shared, roots: { ...shared.roots, project: path.join(home, 'project-b') } };
+    const blocked = provider([]);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(blocked.stream).mockImplementationOnce(async () => {
+      await gate;
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
+    });
+    const a = scheduleNoteRunFinish(finish({ provider: blocked }));
+    const ownerB = new AbortController();
+    const bProvider = provider([]);
+    let b: Promise<void> | undefined;
+    try {
+      await vi.waitFor(() => expect(blocked.stream).toHaveBeenCalled());
+      let closed = false;
+      b = scheduleNoteRunFinish(finish({ sessionId: 'queued-session', place: placeB, provider: bProvider,
+        ownWork: work => work(ownerB.signal) })).then(() => { closed = true; });
+      ownerB.abort();
+      await vi.waitFor(() => expect(closed).toBe(true), { timeout: 2_000 });
+      expect(bProvider.stream).not.toHaveBeenCalled();
+      const dir = path.join(shared.roots.user, '.pending-reflection');
+      expect(fs.readdirSync(dir).map(file => fs.readFileSync(path.join(dir, file), 'utf8')).join('\n')).toContain('queued-session');
+    } finally {
+      release();
+      await Promise.all([a, b]);
+    }
+    const recovery = provider([]);
+    await scheduleNoteRunFinish(finish({ sessionId: 'later', place: placeB, provider: recovery, messages: [] }));
+    expect(recovery.stream).toHaveBeenCalledOnce();
+    expect(fs.readdirSync(path.join(shared.roots.user, '.pending-reflection'))).toEqual([]);
+  });
+
+  it('lets another Host finish while a provider stalls, and keeps the cancelled Host’s evidence for retry', async () => {
+    const ownerA = new AbortController();
+    const ownerB = new AbortController();
+    const stalled = provider([]);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(stalled.stream).mockImplementationOnce(async () => {
+      await gate;
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
+    });
+    const a = scheduleNoteRunFinish(finish({ provider: stalled, ownWork: work => work(ownerA.signal) }));
+    const placeB = resolveNotePlace({ provider: 'anthropic', context: { configHome: path.join(home, 'host-b') } }, cwd);
+    let b: Promise<void> | undefined;
+    try {
+      await vi.waitFor(() => expect(stalled.stream).toHaveBeenCalled());
+      const other = provider([]);
+      b = scheduleNoteRunFinish(finish({ place: placeB, provider: other, ownWork: work => work(ownerB.signal) }));
+      await vi.waitFor(() => expect(other.stream).toHaveBeenCalled());
+      await b;
+      let closed = false;
+      void a.then(() => { closed = true; });
+      ownerA.abort();
+      await vi.waitFor(() => expect(closed).toBe(true));
+      const pending = path.join(finish().place.roots.user, '.pending-reflection');
+      expect(fs.readdirSync(pending)).toHaveLength(1);
+      const retry = provider([]);
+      await scheduleNoteRunFinish(finish({ provider: retry }));
+      expect(retry.stream).toHaveBeenCalledOnce();
+      expect(fs.readdirSync(pending)).toEqual([]);
+    } finally {
+      release();
+      await Promise.all([a, b]);
+    }
+  });
+
   it('keeps a pending note pass under its Host until the pass settles', async () => {
     const owner = new AbortController();
     const ownWork = vi.fn((work: (signal: AbortSignal) => Promise<void>) => work(owner.signal));

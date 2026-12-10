@@ -94,6 +94,30 @@ it('refuses new work with an actionable conflict while it is quiesced', async ()
   expect(codingMock.runManagedTask).not.toHaveBeenCalled();
 }, 20_000);
 
+it('closes after cancelling owned note work even when the executor ignores cancellation', async () => {
+  const runtime = await openRuntime();
+  const session = await runtime.sessions.create({ title: 'Pending note work' });
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  let observed: AbortSignal | undefined;
+  codingMock.runManagedTask.mockImplementationOnce(async (options: KodaXOptions) => {
+    void options.events!.runMemoryWork!(async signal => { observed = signal; await blocked; });
+    return { success: true, lastText: 'done', messages: [], sessionId: session.id };
+  });
+  const run = await runtime.runs.start({ sessionId: session.id, prompt: 'Finish this run.' });
+  await run.result;
+  expect(observed?.aborted).toBe(false);
+  let closed = false;
+  const closing = runtime.close().then(() => { closed = true; });
+  try {
+    await vi.waitFor(() => expect(closed).toBe(true), { timeout: 5_000 });
+    expect(observed?.aborted).toBe(true);
+  } finally {
+    release();
+    await closing;
+  }
+}, 20_000);
+
 it('returns at its deadline with the Runs that never settled, and repeats nothing', async () => {
   const runtime = await openRuntime();
   const { runId } = await startWorkingRun(runtime, true);

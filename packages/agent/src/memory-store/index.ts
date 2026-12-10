@@ -21,7 +21,7 @@ export { noteReadsFrom, recordNoteReads, toolUseIds } from './usage.js';
 export type { NoteReads, RecordReadsInput } from './usage.js';
 export { organizeStore, STALE_AFTER_DAYS } from './organizer.js';
 export type { OrganizeReport } from './organizer.js';
-export { drainPendingReflections, reflectSession, REFLECT_AGAIN_AFTER_TURNS } from './reflect-session.js';
+export { deferSessionReflection, drainPendingReflections, reflectSession, REFLECT_AGAIN_AFTER_TURNS } from './reflect-session.js';
 export type { ReflectionJudge, ReflectSessionInput, ReflectSessionResult } from './reflect-session.js';
 export { addMemoryStats, readMemoryStats, STATS_FILE } from './stats.js';
 export type { MemoryStatName, MemoryStats } from './stats.js';

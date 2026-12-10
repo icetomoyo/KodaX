@@ -67,9 +67,10 @@ export function canonicalMemoryProjectId(remoteUrl: string): string {
     } catch {
       // Invalid remotes remain scope-stable without persisting their raw bytes.
     }
+  } else {
+    const scp = value.match(/^(?:[^@/:]+@)?([^:/]+):(.+)$/);
+    if (scp !== null) return canonicalRemoteIdentity(scp[1]!, scp[2]!);
   }
-  const scp = value.match(/^(?:[^@/:]+@)?([^:/]+):(.+)$/);
-  if (scp !== null) return canonicalRemoteIdentity(scp[1]!, scp[2]!);
   return `remote-hash:${createHash('sha256').update(value, 'utf8').digest('hex')}`;
 }
 
