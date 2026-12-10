@@ -383,10 +383,12 @@ function buildResourceDescriptor(
   serverId: string,
   raw: Record<string, unknown>,
   cachedAt: string,
+  method: 'resources/list' | 'resources/templates/list',
 ): McpCapabilityDescriptor {
-  const uri = readString(raw.uri);
+  const uriField = method === 'resources/list' ? 'uri' : 'uriTemplate';
+  const uri = readString(raw[uriField]);
   if (!uri) {
-    throw new Error('Invalid resources/list entry: uri must be a non-empty string.');
+    throw new Error(`Invalid ${method} entry: ${uriField} must be a non-empty string.`);
   }
   const annotations = asRecord(raw.annotations);
   const summary = summarizeMcpCatalogEntry(raw, `MCP resource ${uri}`);
@@ -401,7 +403,7 @@ function buildResourceDescriptor(
     risk: deriveMcpCapabilityRisk('resource', uri, annotations),
     annotations,
     icons: sanitizeMcpIcons(raw.icons),
-    uri,
+    [uriField]: uri,
     mimeType: readString(raw.mimeType) ?? readString(raw.mime_type),
     cachedAt,
   };
@@ -440,6 +442,7 @@ function toCatalogItem(
     outputSchema: _outputSchema,
     promptArgsSchema,
     uri: _uri,
+    uriTemplate: _uriTemplate,
     mimeType: _mimeType,
     icons: _icons,
     taskSupport: _taskSupport,
@@ -449,23 +452,32 @@ function toCatalogItem(
   return argsSignature ? { ...item, argsSignature } : item;
 }
 
+const catalogListKeys = {
+  'tools/list': 'tools',
+  'resources/list': 'resources',
+  'resources/templates/list': 'resourceTemplates',
+  'prompts/list': 'prompts',
+} as const;
+type CatalogListMethod = keyof typeof catalogListKeys;
+
 function extractListEntries(
   result: unknown,
-  key: 'tools' | 'resources' | 'prompts',
+  method: CatalogListMethod,
 ): { entries: Record<string, unknown>[]; nextCursor?: string } {
+  const key = catalogListKeys[method];
   const record = asRecord(result);
   if (!record || !Array.isArray(record[key])) {
-    throw new Error(`Invalid ${key}/list response: expected an object with a ${key} array.`);
+    throw new Error(`Invalid ${method} response: expected an object with a ${key} array.`);
   }
   const entries = record[key].map((entry) => asRecord(entry));
   if (entries.some((entry) => entry === undefined)) {
-    throw new Error(`Invalid ${key}/list response: every ${key} entry must be an object.`);
+    throw new Error(`Invalid ${method} response: every ${key} entry must be an object.`);
   }
   const rawNextCursor = Object.prototype.hasOwnProperty.call(record, 'nextCursor')
     ? record.nextCursor
     : record.next_cursor;
   if (rawNextCursor !== undefined && readString(rawNextCursor) === undefined) {
-    throw new Error(`Invalid ${key}/list response: nextCursor must be a non-empty string.`);
+    throw new Error(`Invalid ${method} response: nextCursor must be a non-empty string.`);
   }
 
   return {
@@ -568,25 +580,27 @@ const DEFAULT_URL_ELICITATION_TIMEOUT_MS = 300_000;
 /** Max url-elicitation round trips for a single tools/call (avoids loops). */
 const MAX_URL_ELICITATIONS = 3;
 
-function mentionsMethod(message: string, method: 'tools/list' | 'resources/list' | 'prompts/list'): boolean {
+function mentionsMethod(message: string, method: CatalogListMethod): boolean {
   return message.includes(method)
-    || message.includes(method.replace('/', '.'))
-    || message.includes(method.replace('/', '_'));
+    || message.includes(method.replaceAll('/', '.'))
+    || message.includes(method.replaceAll('/', '_'));
 }
 
 function isMethodNotFoundLikeError(
   error: unknown,
-  method: 'tools/list' | 'resources/list' | 'prompts/list',
+  method: CatalogListMethod,
 ): boolean {
   if (!(error instanceof McpJsonRpcError)) return false;
   if (error.code === JsonRpcErrorCode.MethodNotFound) return true;
   const message = error.message.toLowerCase();
   return message.includes('method not found')
     || message.includes('unknown method')
+    || /^(?:method )?not implemented[.!]?$/.test(message.trim())
     || (
       mentionsMethod(message, method)
       && (
         message.includes('not supported')
+        || message.includes('not implemented')
         || message.includes('unsupported')
         || message.includes('not found')
         || message.includes('unknown')
@@ -1001,13 +1015,17 @@ export class McpServerRuntime {
       const invalidationVersion = this.catalogInvalidationVersion;
       const cachedAt = new Date().toISOString();
       const tools = hasServerCapability(this.serverCapabilities, 'tools')
-        ? await this.listDescriptors('tools/list', 'tools', cachedAt)
+        ? await this.listDescriptors('tools/list', cachedAt)
         : [];
-      const resources = hasServerCapability(this.serverCapabilities, 'resources')
-        ? await this.listDescriptors('resources/list', 'resources', cachedAt)
-        : [];
+      let resources: McpCapabilityDescriptor[] = [];
+      if (hasServerCapability(this.serverCapabilities, 'resources')) {
+        const staticResources = await this.listDescriptors('resources/list', cachedAt);
+        const templates = await this.listDescriptors('resources/templates/list', cachedAt);
+        const staticIds = new Set(staticResources.map(resource => resource.id));
+        resources = [...staticResources, ...templates.filter(template => !staticIds.has(template.id))];
+      }
       const prompts = hasServerCapability(this.serverCapabilities, 'prompts')
-        ? await this.listDescriptors('prompts/list', 'prompts', cachedAt)
+        ? await this.listDescriptors('prompts/list', cachedAt)
         : [];
       if (
         this.catalogInvalidationVersion !== invalidationVersion
@@ -1288,8 +1306,7 @@ export class McpServerRuntime {
   }
 
   private async listDescriptors(
-    method: 'tools/list' | 'resources/list' | 'prompts/list',
-    kind: 'tools' | 'resources' | 'prompts',
+    method: CatalogListMethod,
     cachedAt: string,
   ): Promise<McpCapabilityDescriptor[]> {
     const descriptors: McpCapabilityDescriptor[] = [];
@@ -1302,22 +1319,22 @@ export class McpServerRuntime {
       try {
         result = await this.requestDiscovery(method, cursor ? { cursor } : {});
       } catch (error) {
-        const isOptionalList = method === 'resources/list' || method === 'prompts/list';
+        const isOptionalList = method !== 'tools/list';
         if (cursor === undefined && isOptionalList && isMethodNotFoundLikeError(error, method)) {
           return [];
         }
         throw error;
       }
 
-      const { entries, nextCursor } = extractListEntries(result, kind);
+      const { entries, nextCursor } = extractListEntries(result, method);
       for (const entry of entries) {
         let descriptor: McpCapabilityDescriptor;
-        if (kind === 'tools') {
+        if (method === 'tools/list') {
           descriptor = buildToolDescriptor(this.serverId, entry, cachedAt);
-        } else if (kind === 'resources') {
-          descriptor = buildResourceDescriptor(this.serverId, entry, cachedAt);
-        } else {
+        } else if (method === 'prompts/list') {
           descriptor = buildPromptDescriptor(this.serverId, entry, cachedAt);
+        } else {
+          descriptor = buildResourceDescriptor(this.serverId, entry, cachedAt, method);
         }
         const previous = descriptorById.get(descriptor.id);
         if (previous) {

@@ -47,6 +47,17 @@ function fixture(result: CapabilityResult, route: 'host' | 'mcp' = 'host') {
   return { result, executeCapability, definition, dispatch, budget, call, pilot: createScriptPilot(dispatch, budget) };
 }
 
+it.each(['host', 'mcp'] as const)('%s displays equivalent JSON once and retains both Script projections', async route => {
+  const source = '  {\n  "axes": ["a", "b"],\n  "count": 2\n}\n';
+  const structured = { count: 2, axes: ['a', 'b'] };
+  const { pilot, call } = fixture({ kind: 'tool', content: source, structuredContent: structured }, route);
+  const cell = await pilot.run(`const r=await ${call};return {source:r.text(),data:r.json()};`, limits);
+  expect(cell.status, cell.error).toBe('completed');
+  expect(cell.value).toEqual({ source, data: structured });
+  expect(cell.receipts[0]?.result.content).toContain(source);
+  expect(cell.receipts[0]?.result.content).not.toContain('Structured content:');
+});
+
 it('keeps exact producer content independently usable beside display and typed JSON', async () => {
   const source = '\r\nSource prefix: preserve me verbatim.\r\n\t雪 🌱  ';
   const { pilot, call, definition, dispatch, executeCapability, budget } = fixture({

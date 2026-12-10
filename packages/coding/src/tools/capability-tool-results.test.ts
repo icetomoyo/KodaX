@@ -41,3 +41,18 @@ it('propagates projection listener failures instead of treating them as optional
       recordToolResultProjection: () => { throw new RangeError('Listener persistence failed'); } }))
     .toThrow('Listener persistence failed');
 });
+
+it.each([
+  { content: ' [1, 2] ', structuredContent: [2, 1], expected: '[2,1]' },
+  { content: '{not valid JSON}', structuredContent: { count: 2 }, expected: '{"count":2}' },
+  { content: 'No matching record', structuredContent: null, expected: 'null' },
+  { content: '1', structuredContent: '1', expected: '1' },
+  { content: 'Empty response', structuredContent: '', expected: '""' },
+])('retains independent structured evidence beside $content', async ({ content, structuredContent, expected }) => {
+  const ctx = { backups: new Map(), extensionRuntime: {
+    executeCapability: async () => ({ kind: 'tool', content, structuredContent }),
+  } } as unknown as KodaXToolExecutionContext;
+  const actual = await toolMcpCall({ id: 'mcp:test:tool:read' }, ctx);
+  expect(actual).toContain(content);
+  expect(actual).toContain(`Structured content:\n${expected}`);
+});

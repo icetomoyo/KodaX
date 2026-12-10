@@ -37,6 +37,7 @@ export interface McpCapabilityDescriptor extends McpCatalogItem {
   outputSchema?: unknown;
   promptArgsSchema?: unknown;
   uri?: string;
+  uriTemplate?: string;
   mimeType?: string;
   /** Sanitized icon metadata (unsafe-scheme icons dropped). */
   icons?: McpIcon[];

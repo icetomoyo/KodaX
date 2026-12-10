@@ -75,6 +75,10 @@ async function describeOne(id: string, ctx: KodaXToolExecutionContext): Promise<
       formatValue('Summary', descriptor.summary ?? descriptor.description),
       formatValue('Risk', descriptor.risk),
       formatValue('URI', descriptor.uri),
+      formatValue('URI Template', descriptor.uriTemplate),
+      descriptor.uriTemplate
+        ? 'Expand the URI template, then call mcp_read_resource with the resource ID prefix followed by encodeURIComponent(expandedUri).'
+        : undefined,
       formatValue('MIME', descriptor.mimeType),
       formatValue('Input Schema', descriptor.inputSchema),
       formatValue('Output Schema', descriptor.outputSchema),

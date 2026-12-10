@@ -46,6 +46,11 @@ function readRequestBody(req: http.IncomingMessage): Promise<string> {
   });
 }
 
+function emptyListResponse(method: string): JsonObject {
+  if (method === 'resources/templates/list') return { resourceTemplates: [] };
+  return { [method.split('/')[0]!]: [] };
+}
+
 function writeJsonRpcResponse(
   res: http.ServerResponse,
   id: unknown,
@@ -108,6 +113,10 @@ function handle(message) {
   }
   if (method === 'resources/list') {
     writeList(message.id, 'resources');
+    return;
+  }
+  if (method === 'resources/templates/list') {
+    writeList(message.id, 'resourceTemplates');
     return;
   }
   if (method === 'prompts/list') {
@@ -181,6 +190,10 @@ function handle(message) {
   }
   if (method === 'resources/list') {
     writeList(message.id, 'resources');
+    return;
+  }
+  if (method === 'resources/templates/list') {
+    writeList(message.id, 'resourceTemplates');
     return;
   }
   if (method === 'prompts/list') {
@@ -275,6 +288,10 @@ function handle(message) {
     ] } });
     return;
   }
+  if (method === 'resources/templates/list') {
+    writeMessage({ jsonrpc: '2.0', id: message.id, result: { resourceTemplates: [] } });
+    return;
+  }
   if (method === 'resources/list') {
     writeMessage({ jsonrpc: '2.0', id: message.id, result: { resources: [] } });
     return;
@@ -348,6 +365,10 @@ function handle(message) {
   }
   if (message.method === 'tools/list') {
     writeMessage({ jsonrpc: '2.0', id: message.id, result: { tools: [] } });
+    return;
+  }
+  if (message.method === 'resources/templates/list') {
+    writeMessage({ jsonrpc: '2.0', id: message.id, result: { resourceTemplates: [] } });
     return;
   }
   if (message.method === 'resources/list') {
@@ -586,7 +607,7 @@ process.on('SIGINT', () => process.exit(0));
 `;
 }
 
-function createOptionalListsUnsupportedServerSource(): string {
+function createOptionalListsUnsupportedServerSource(templateError: { code: number; message: string }): string {
   return `
 let buffer = '';
 function writeMessage(p){ process.stdout.write(JSON.stringify(p) + '\\n'); }
@@ -598,6 +619,10 @@ function handle(m){
   if (m.method === 'tools/list'){ writeMessage({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] } }); return; }
   if (m.method === 'resources/list'){
     writeMessage({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'resources/list not supported' } });
+    return;
+  }
+  if (m.method === 'resources/templates/list'){
+    writeMessage({ jsonrpc: '2.0', id: m.id, error: ${JSON.stringify(templateError)} });
     return;
   }
   if (m.method === 'prompts/list'){
@@ -640,6 +665,13 @@ function handle(m){
   }
   if (m.method === 'resources/list'){
     writeMessage({ jsonrpc: '2.0', id: m.id, result: { resources: [{ uri: 'data://one', name: 'one', mimeType: 'text/plain' }] } });
+    return;
+  }
+  if (m.method === 'resources/templates/list'){
+    const result = m.params.cursor === 'second'
+      ? { resourceTemplates: [{ uriTemplate: 'data://notes/{id}', description: 'Read a note' }] }
+      : { resourceTemplates: [{ uriTemplate: 'data://one' }, { uriTemplate: 'data://users/{id}' }], nextCursor: 'second' };
+    writeMessage({ jsonrpc: '2.0', id: m.id, result });
     return;
   }
   if (m.method === 'prompts/list'){
@@ -806,6 +838,10 @@ function handle(m){
       { name: 'whitespace_tool', inputSchema: { type: 'object' } },
       { name: 'multi_tool', inputSchema: { type: 'object' } },
     ] } });
+    return;
+  }
+  if (m.method === 'resources/templates/list') {
+    writeMessage({ jsonrpc: '2.0', id: m.id, result: { resourceTemplates: [] } });
     return;
   }
   if (m.method === 'resources/list') {
@@ -1057,12 +1093,7 @@ describe('McpServerRuntime protocol compatibility', () => {
         return;
       }
 
-      const key = method === 'tools/list'
-        ? 'tools'
-        : method === 'resources/list'
-          ? 'resources'
-          : 'prompts';
-      writeJsonRpcResponse(res, payload.id, { [key]: [] });
+      writeJsonRpcResponse(res, payload.id, emptyListResponse(method));
     });
 
     const runtime = new McpServerRuntime(
@@ -1123,12 +1154,7 @@ describe('McpServerRuntime protocol compatibility', () => {
         res.end();
         return;
       }
-      const key = method === 'tools/list'
-        ? 'tools'
-        : method === 'resources/list'
-          ? 'resources'
-          : 'prompts';
-      writeJsonRpcResponse(res, payload.id, { [key]: [] });
+      writeJsonRpcResponse(res, payload.id, emptyListResponse(method));
     });
 
     const runtime = new McpServerRuntime(
@@ -1183,13 +1209,7 @@ describe('McpServerRuntime protocol compatibility', () => {
               capabilities: { tools: {}, resources: {}, prompts: {} },
               serverInfo: { name: 'http-auto-sse-test', version: '1.0.0' },
             }
-            : {
-              [method === 'tools/list'
-                ? 'tools'
-                : method === 'resources/list'
-                  ? 'resources'
-                  : 'prompts']: [],
-            };
+            : emptyListResponse(method);
           sseResponse?.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: payload.id, result })}\n\n`);
         }
         res.writeHead(202);
@@ -1365,12 +1385,7 @@ describe('McpServerRuntime protocol compatibility', () => {
         return;
       }
 
-      const key = method === 'tools/list'
-        ? 'tools'
-        : method === 'resources/list'
-          ? 'resources'
-          : 'prompts';
-      writeJsonRpcResponse(res, payload.id, { [key]: [] });
+      writeJsonRpcResponse(res, payload.id, emptyListResponse(method));
     });
 
     const runtime = new McpServerRuntime(
@@ -1456,12 +1471,7 @@ describe('McpServerRuntime protocol compatibility', () => {
         return;
       }
 
-      const key = method === 'tools/list'
-        ? 'tools'
-        : method === 'resources/list'
-          ? 'resources'
-          : 'prompts';
-      writeJsonRpcResponse(res, payload.id, { [key]: [] });
+      writeJsonRpcResponse(res, payload.id, emptyListResponse(method));
     });
 
     const runtime = new McpServerRuntime(
@@ -1545,9 +1555,12 @@ describe('McpServerRuntime protocol compatibility', () => {
     }
   });
 
-  it('treats unsupported optional resources/prompts lists as empty and still calls tools', async () => {
+  it.each([
+    { code: -32601, message: 'Missing handler' },
+    { code: -32000, message: 'Not implemented' },
+  ])('treats unsupported optional lists as empty and still calls tools ($message)', async (templateError) => {
     const dir = await createTempDir();
-    const scriptPath = await writeScript(dir, createOptionalListsUnsupportedServerSource());
+    const scriptPath = await writeScript(dir, createOptionalListsUnsupportedServerSource(templateError));
     const runtime = await createRuntime(dir, scriptPath, 1_000, 1_000);
 
     try {
@@ -1575,9 +1588,14 @@ describe('McpServerRuntime protocol compatibility', () => {
     try {
       await runtime.refreshCatalog(true);
       expect(runtime.getDiagnostics().tools).toBe(0);
-      expect(runtime.getDiagnostics().resources).toBe(1);
+      expect(runtime.getDiagnostics().resources).toBe(3);
       expect(runtime.getDiagnostics().prompts).toBe(0);
 
+      const catalog = await runtime.getCatalog();
+      expect(catalog.descriptors.map(({ name }) => name)).toEqual(['data://one', 'data://users/{id}', 'data://notes/{id}']);
+      expect(catalog.descriptors[0]).toMatchObject({ uri: 'data://one', mimeType: 'text/plain' });
+      expect(catalog.descriptors[0]).not.toHaveProperty('uriTemplate');
+      expect(catalog.descriptors[2]).toMatchObject({ kind: 'resource', uriTemplate: 'data://notes/{id}', summary: 'Read a note' });
       const result = await runtime.readResource('data://one', {});
       expect(result.content).toBe('resource text');
       expect(result.structuredContent).toBeUndefined();

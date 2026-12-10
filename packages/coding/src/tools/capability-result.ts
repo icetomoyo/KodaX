@@ -1,5 +1,5 @@
 import type { CapabilityResult } from '@kodax-ai/llm';
-import { types } from 'node:util';
+import { isDeepStrictEqual, types } from 'node:util';
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 import type { ToolResult } from './types.js';
 import type { KodaXJsonValue, KodaXToolExecutionContext, ToolResultProjection } from '../types.js';
@@ -25,9 +25,8 @@ function isJsonDto(value: unknown, ancestors = new Set<object>()): value is Koda
   return valid;
 }
 
-function stringifyValue(value: unknown): string | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value === 'string') return value.trim().length > 0 ? value : undefined;
+function stringifyStructured(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trim()) return value;
   try {
     return JSON.stringify(value);
   } catch (error) {
@@ -40,14 +39,26 @@ function stringifyValue(value: unknown): string | undefined {
   }
 }
 
-/** Keep provider content and structuredContent distinct at model-facing adapters. */
+function matchesStructuredContent(content: string, structured: unknown): boolean {
+  const text = content.trim();
+  if (!/^(?:[{"\[\d-]|true|false|null)/.test(text)) return content === structured;
+  try {
+    return isDeepStrictEqual(JSON.parse(text), structured);
+  } catch (error) {
+    // Invalid JSON and values too deep to compare still carry independent evidence.
+    if (error instanceof SyntaxError) return content === structured;
+    if (error instanceof RangeError) return false;
+    throw error;
+  }
+}
+
 export function renderCapabilityToolResult(
   result: CapabilityResult,
   render: (content: string | undefined) => string,
   ctx?: KodaXToolExecutionContext,
 ): ToolResult {
   const errorPrefix = (result.isError ?? result.metadata?.isError) === true ? '[Tool Error] ' : '';
-  const structured = stringifyValue(result.structuredContent);
+  const structured = stringifyStructured(result.structuredContent);
   let output: ToolResult;
   if (result.content !== undefined && typeof result.content !== 'string') {
     output = [
@@ -56,8 +67,8 @@ export function renderCapabilityToolResult(
       ...(structured ? [{ type: 'text' as const, text: `Structured content:\n${structured}` }] : []),
     ];
   } else {
-    const content = stringifyValue(result.content);
-    const combined = content && structured && content !== structured
+    const content = result.content?.trim() ? result.content : undefined;
+    const combined = content && structured && !matchesStructuredContent(content, result.structuredContent)
       ? `${content}\n\nStructured content:\n${structured}` : content ?? structured;
     output = `${errorPrefix}${render(combined)}`;
   }

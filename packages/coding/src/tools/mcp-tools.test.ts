@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createExtensionRuntime } from '../extensions/runtime.js';
 import type { KodaXToolExecutionContext } from '../types.js';
@@ -116,6 +116,46 @@ describe('MCP retrieval tools', () => {
     expect(promptWithoutSchemeOutput).not.toContain(`Retrieved MCP prompt ${promptIdWithoutScheme}.`);
 
     await runtime.dispose();
+  });
+
+  it('searches a template-only server, describes its URI template, and reads a concrete resource ID', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kodax-mcp-template-'));
+    tempDirs.push(dir);
+    const scriptPath = path.join(dir, 'templates.cjs');
+    await writeFile(scriptPath, String.raw`
+      require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const { id, method, params } = JSON.parse(line);
+        if (id === undefined) return;
+        const response = { jsonrpc: '2.0', id };
+        if (method === 'initialize') response.result = {
+          protocolVersion: '2025-11-25', capabilities: { resources: {} }, serverInfo: { name: 'docs', version: '1' },
+        };
+        else if (method === 'resources/templates/list') response.result = {
+          resourceTemplates: [{ name: 'Manual', uriTemplate: 'docs://manual/{chapter}', description: 'Read a chapter' }],
+        };
+        else if (method === 'resources/read') response.result = {
+          contents: [{ uri: params.uri, text: 'Chapter from ' + params.uri }],
+        };
+        else response.error = { code: -32601, message: 'Method not found' };
+        process.stdout.write(JSON.stringify(response) + '\n');
+      });
+    `);
+    const runtime = createExtensionRuntime().activate();
+    const ctx = { backups: new Map(), extensionRuntime: runtime };
+    try {
+      await registerConfiguredMcpCapabilityProvider(runtime, {
+        docs: { type: 'stdio', command: process.execPath, args: [scriptPath] },
+      }, { cacheDir: dir });
+      const id = 'mcp:docs:resource:docs%3A%2F%2Fmanual%2F%7Bchapter%7D';
+      expect(await toolMcpSearch({ kind: 'resource', query: 'chapter' }, ctx)).toContain(id);
+      const description = await toolMcpDescribe({ id }, ctx);
+      expect(description).toContain('URI Template: docs://manual/{chapter}');
+      expect(description).toContain('mcp_read_resource');
+      const concreteId = 'mcp:docs:resource:docs%3A%2F%2Fmanual%2Fintro';
+      expect(await toolMcpReadResource({ id: concreteId }, ctx)).toContain('Chapter from docs://manual/intro');
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it('preserves provider text whitespace through MCP call, resource, and prompt rendering', async () => {
