@@ -266,7 +266,8 @@ it('records one completed execution fact per script_exec leaf in stats.tools and
   const readFacts = toolFacts.filter(fact => fact.name === 'read');
   const globFacts = toolFacts.filter(fact => fact.name === 'glob');
   expect(scriptFacts).toHaveLength(1);
-  expect(scriptFacts[0]).toMatchObject({ state: 'completed', result: 'failed' });
+  // Cell itself completed cleanly; leaf failures are attributed to their own stats.tools rows without double-counting script_exec.
+  expect(scriptFacts[0]).toMatchObject({ state: 'completed', result: 'succeeded' });
   expect(readFacts).toHaveLength(2);
   expect(globFacts).toHaveLength(1);
   expect(readFacts.map(fact => ({ state: fact.state, result: fact.result }))).toEqual([

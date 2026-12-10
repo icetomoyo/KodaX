@@ -547,3 +547,48 @@ it('aborts an admitted slow host call immediately on external AbortSignal even a
     clearTimeout(cancelTimer);
   }
 });
+
+it('explains unavailable or non-scriptCallable tools on tools[name]() while preserving Object.keys, in, prototype, and thenable safety', async () => {
+  const invoke = vi.fn(async (name: string) => ({ content: name }));
+  const failed = await runScriptCell({
+    limits,
+    toolNames: ['read'],
+    invoke,
+    code: 'return await tools["manage_duty"]({ id: 1 });',
+  });
+  expect(failed.status).toBe('failed');
+  expect(invoke).not.toHaveBeenCalled();
+  const parsedError = JSON.parse(failed.error!.slice('Error: '.length));
+  expect(parsedError).toMatchObject({ name: 'TypeError' });
+  expect(parsedError.message).toContain('manage_duty');
+  expect(parsedError.message).toContain('not callable inside script_exec');
+
+  // Reflection, `in`, prototype, frozen, thenable safety, and real tools named `then`/`toJSON` remain intact.
+  const introspection = await runScriptCell({
+    limits,
+    toolNames: ['read'],
+    invoke,
+    code: `
+      const resolved = await Promise.resolve(tools);
+      return {
+        keys: Object.keys(tools),
+        hasMissing: 'manage_duty' in tools,
+        hasRead: 'read' in tools,
+        thenType: typeof tools.then,
+        toJsonType: typeof tools.toJSON,
+        toStringType: typeof tools.toString,
+        sameRef: resolved === tools,
+      };
+    `,
+  });
+  expect(introspection.status, introspection.error).toBe('completed');
+  expect(introspection.value).toEqual({
+    keys: ['read'],
+    hasMissing: false,
+    hasRead: true,
+    thenType: 'undefined',
+    toJsonType: 'undefined',
+    toStringType: 'undefined',
+    sameRef: true,
+  });
+});

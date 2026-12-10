@@ -23555,8 +23555,14 @@ function wrapKodaXEvents(input: {
       externalCallbacks()?.onToolInputDelta?.(toolName, partialJson, meta);
     },
     onToolResult(result, meta) {
+      const cellStatus = result.toolResult?.metadata?.scriptCellStatus;
+      const toolOutcome = result.toolResult?.metadata?.cancelled
+        ? 'cancelled'
+        : typeof cellStatus === 'string'
+          ? (cellStatus === 'completed' || cellStatus === 'running' || cellStatus === 'cancelling' ? 'succeeded' : 'failed')
+          : result.toolResult?.is_error ? 'failed' : 'succeeded';
       input.executionFacts?.tool(record.sessionId, targetFromMeta(meta), toolIdentity(result.id, meta), result.id, result.name, { state: 'completed',
-        result: result.toolResult?.metadata?.cancelled ? 'cancelled' : result.toolResult?.is_error ? 'failed' : 'succeeded' });
+        result: toolOutcome });
       if (actorDurabilityFenced()) return;
       input.display.onToolResult?.(result, meta);
       if (result.name === "wait_agent") onPhase("running");

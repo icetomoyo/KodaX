@@ -51,6 +51,7 @@ import {
 import { CANCELLED_TOOL_RESULT_MESSAGE } from '../../constants.js';
 import { countTokens } from '../../tokenizer.js';
 import { TOOL_OUTPUT_DIR_ENV } from '../../tools/truncate.js';
+import { registerTool } from '../../tools/index.js';
 import { buildToolResultBudgetFromUsage, type ToolResultBudget } from '../../tools/tool-result-budget.js';
 import { createAgent } from '@kodax-ai/agent';
 import type { GuardrailContext, ToolGuardrail } from '@kodax-ai/agent';
@@ -397,6 +398,107 @@ describe('CAP-077: concrete ToolGuardrail dispatch', () => {
     expect(maximumActive).toBe(1);
     expect(resultMap.get('rewrite-a')).toBe('result:rewrite-a');
     expect(resultMap.get('rewrite-b')).toBe('result:rewrite-b');
+  });
+
+  it('does not prepend [Blocked] to ordinary tool isError outputs when guardrails allow or rewrite, while keeping [Blocked] on actual guardrail blocks', async () => {
+    const toolName = 'cap077_structured_fail_fixture';
+    const bashLikeError = 'Command: python app.py\nExit: 1\n[stderr]\nTraceback: ValueError';
+    const unregister = registerTool({
+      name: toolName,
+      description: 'Fixture returning structured isError without error prefix.',
+      sideEffect: 'readonly',
+      toClassifierInput: () => '',
+      input_schema: { type: 'object', properties: { mode: { type: 'string' } } },
+      handler: async (input) => (
+        input.mode === 'ok'
+          ? { content: 'Command: echo ok\nExit: 0\nok', isError: false }
+          : { content: bashLikeError, isError: true }
+      ),
+    });
+    try {
+      const allowGuardrail: ToolGuardrail = {
+        kind: 'tool',
+        name: 'allow-only',
+        beforeTool: async () => ({ action: 'allow' }),
+        afterTool: async () => ({ action: 'allow' }),
+      };
+      const allowBlock = { type: 'tool_use' as const, id: 'fail-allow', name: toolName, input: { mode: 'fail' } };
+      const allowState = freshState();
+      const allowMap = await runToolDispatch({
+        toolBlocks: [allowBlock],
+        events: {},
+        ctx: makeCtx(),
+        runtimeSessionState: allowState,
+        activeToolNames: [toolName],
+        abortSignal: undefined,
+        toolGuardrails: [allowGuardrail],
+        guardrailContext,
+      });
+      expect(allowMap.get('fail-allow')).toBe(bashLikeError);
+      const allowProcessed = await applyPostToolProcessing({
+        toolBlocks: [allowBlock],
+        resultMap: allowMap,
+        events: {},
+        emitActiveExtensionEvent: async () => undefined,
+        ctx: makeCtx(),
+        runtimeSessionState: allowState,
+      });
+      expect(allowProcessed.toolResults[0]?.is_error).toBe(true);
+      expect(allowProcessed.toolResults[0]?.content).toBe(bashLikeError);
+
+      // Rewriting an already-failing result preserves isError without stamping [Blocked].
+      const rewriteGuardrail: ToolGuardrail = {
+        kind: 'tool',
+        name: 'redact-only',
+        afterTool: async (_call, res) => ({
+          action: 'rewrite',
+          payload: { content: `${String(res.content)}\n[redacted]`, isError: res.isError },
+        }),
+      };
+      const rewriteBlock = { type: 'tool_use' as const, id: 'fail-rewrite', name: toolName, input: { mode: 'fail' } };
+      const rewriteMap = await runToolDispatch({
+        toolBlocks: [rewriteBlock],
+        events: {},
+        ctx: makeCtx(),
+        runtimeSessionState: freshState(),
+        activeToolNames: [toolName],
+        abortSignal: undefined,
+        toolGuardrails: [rewriteGuardrail],
+        guardrailContext,
+      });
+      expect(rewriteMap.get('fail-rewrite')).toBe(`${bashLikeError}\n[redacted]`);
+
+      // An actual afterTool block still stamps [Blocked] and sets is_error: true.
+      const afterBlockGuardrail: ToolGuardrail = {
+        kind: 'tool',
+        name: 'dlp-block',
+        afterTool: async () => ({ action: 'block', reason: 'secret leaked' }),
+      };
+      const blockedBlock = { type: 'tool_use' as const, id: 'ok-blocked', name: toolName, input: { mode: 'ok' } };
+      const blockedState = freshState();
+      const blockedMap = await runToolDispatch({
+        toolBlocks: [blockedBlock],
+        events: {},
+        ctx: makeCtx(),
+        runtimeSessionState: blockedState,
+        activeToolNames: [toolName],
+        abortSignal: undefined,
+        toolGuardrails: [afterBlockGuardrail],
+        guardrailContext,
+      });
+      expect(blockedMap.get('ok-blocked')).toBe('[Blocked] [Guardrail dlp-block] secret leaked');
+      const blockedProcessed = await applyPostToolProcessing({
+        toolBlocks: [blockedBlock],
+        resultMap: blockedMap,
+        events: {},
+        emitActiveExtensionEvent: async () => undefined,
+        ctx: makeCtx(),
+        runtimeSessionState: blockedState,
+      });
+      expect(blockedProcessed.toolResults[0]?.is_error).toBe(true);
+    } finally {
+      unregister();
+    }
   });
 });
 

@@ -970,17 +970,26 @@ async function executePreparedToolCall(
     input.allowMcpFallback,
   );
   if (input.toolGuardrails?.length && input.guardrailContext) {
+    const initialResult: RunnerToolResult = {
+      content,
+      isError: toolExecution(call).isErrorOverride ?? isToolResultErrorContent(content),
+    };
     const result = await runToolAfterGuardrails(
       call,
-      { content, isError: toolExecution(call).isErrorOverride ?? isToolResultErrorContent(content) },
+      initialResult,
       input.toolGuardrails,
       input.getAfterGuardrailContext?.() ?? input.guardrailContext,
       null,
     );
-    if (result.isError !== undefined) {
-      toolExecution(call).isErrorOverride = result.isError;
+    if (result !== initialResult) {
+      if (result.isError !== undefined) {
+        toolExecution(call).isErrorOverride = result.isError;
+      }
+      const blockedByGuardrail = result.isError === true
+        && (!initialResult.isError
+          || (typeof result.content === 'string' && result.content.startsWith('[Guardrail ')));
+      content = normalizeGuardrailResult(result.content, blockedByGuardrail);
     }
-    content = normalizeGuardrailResult(result.content, result.isError === true);
   }
   return content;
 }

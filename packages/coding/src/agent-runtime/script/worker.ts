@@ -169,7 +169,16 @@ export async function scriptWorkerMain(): Promise<void> {
       const decorateLeaf = value => value && typeof value === 'object'
         ? Object.defineProperties(value, { text: { value: leafText, configurable: true }, json: { value: leafJson, configurable: true } })
         : value;
-      globalThis.tools = Object.freeze(Object.setPrototypeOf(Object.fromEntries(${JSON.stringify(data.toolNames)}.map(name => [name, input => __hostCall(name, JSON.stringify(input ?? {})).then(decorateLeaf)])), null));
+      const rawTools = Object.freeze(Object.setPrototypeOf(Object.fromEntries(${JSON.stringify(data.toolNames)}.map(name => [name, input => __hostCall(name, JSON.stringify(input ?? {})).then(decorateLeaf)])), null));
+      globalThis.tools = new Proxy(rawTools, {
+        get(target, prop) {
+          if (Object.prototype.hasOwnProperty.call(target, prop)) return target[prop];
+          if (typeof prop !== 'string' || prop === 'then' || prop === 'toJSON' || (prop in Object.prototype)) return undefined;
+          return () => {
+            throw new TypeError('Tool ' + JSON.stringify(prop) + ' is not callable inside script_exec. Invoke it directly or via tool_call outside the script, or inspect Object.keys(tools) for callable cell tools.');
+          };
+        },
+      });
       for (const name of Object.keys(tools)) {
         if (name in globalThis || !/^[$_\\p{ID_Start}][$\\u200c\\u200d\\p{ID_Continue}]*$/u.test(name)) continue;
         try { new Function('"use strict"; return async function (' + name + ') {};'); }

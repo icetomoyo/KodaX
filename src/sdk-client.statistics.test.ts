@@ -31,6 +31,14 @@ beforeEach(async () => {
         return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{ type: 'tool_use', id: 'spawn', name: 'spawn_agent',
           input: { task_name: 'audit-child', objective: 'CHILD-FACT-PROBE' } }] };
       }
+      if (probe.includes('SCRIPT-LEAF-ERROR-PROBE') && !results.some(r => r.tool_use_id === 'script-handled')) {
+        return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{ type: 'tool_use', id: 'script-handled', name: 'script_exec',
+          input: { code: 'const r = await tools["statistics_fixture"]({ label: "leaf-fail" }); return { handled: r.isError };' } }] };
+      }
+      if (probe.includes('SCRIPT-CELL-CRASH-PROBE') && !results.some(r => r.tool_use_id === 'script-crash')) {
+        return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{ type: 'tool_use', id: 'script-crash', name: 'script_exec',
+          input: { code: 'throw new Error("cell crash");' } }] };
+      }
       const toolCall = !messages.some(message => Array.isArray(message.content) && message.content.some(block => block.type === 'tool_result'))
         && (probe.includes('CHILD-FACT-PROBE') || probe.includes('DUPLICATE-FACT-PROBE') || probe.includes('BRIDGE-FACT-PROBE'));
       return { textBlocks: toolCall ? [] : [{ type: 'text', text: 'Evidence complete.' }], thinkingBlocks: [],
@@ -45,6 +53,9 @@ beforeEach(async () => {
     toClassifierInput: input => JSON.stringify(input),
     input_schema: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] },
     handler: async (input, ctx) => { executions.push(String(input.label));
+      if (input.label === 'leaf-fail') {
+        return '[Tool Error] statistics_fixture: expected leaf failure';
+      }
       if (input.artifact === true) {
         const outputPath = path.join(homeDir, `${String(input.label)}-output.txt`);
         await writeFile(outputPath, String(input.label));
@@ -160,4 +171,34 @@ it('retains separate recovery artifacts despite duplicate Provider toolIds', asy
   const tools = result.result!.messages.flatMap(message => Array.isArray(message.content)
     ? message.content.filter(block => block.type === 'tool_result') : []);
   expect(tools.map(block => block.metadata?.outputPath)).toEqual([path.join(homeDir, 'one-output.txt'), path.join(homeDir, 'two-output.txt')]);
+});
+
+it('does not double-count a completed script_exec cell as failed in stats.tools when only an inner leaf failed', async () => {
+  const session = await runtime.sessions.create({ projectPath: homeDir });
+  await runtime.sessions.updateSettings(session.id, { provider: 'statistics-http', agentMode: 'ama', permissionMode: 'full-access', toolMode: 'script' });
+
+  const handledRun = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'script-handled', text: 'SCRIPT-LEAF-ERROR-PROBE' });
+  const handledOutcome = await runtime.runs.await(handledRun.runId!);
+  expect(handledOutcome.phase).toBe('completed');
+
+  const crashRun = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'script-crash', text: 'SCRIPT-CELL-CRASH-PROBE' });
+  const crashOutcome = await runtime.runs.await(crashRun.runId!);
+  expect(crashOutcome.phase).toBe('completed');
+
+  const toolFacts = (await statistics().readTools(session.id)).items;
+  const leafFact = toolFacts.find(row => row.name === 'statistics_fixture');
+  const handledCellFact = toolFacts.find(row => row.toolId === 'script-handled');
+  const crashedCellFact = toolFacts.find(row => row.toolId === 'script-crash');
+
+  expect(leafFact).toMatchObject({ state: 'completed', result: 'failed' });
+  // Completed cell with hadToolErrors: true is NOT double-counted as failed in stats.tools.
+  expect(handledCellFact).toMatchObject({ name: 'script_exec', state: 'completed', result: 'succeeded' });
+  // A cell that actually failed still records result: 'failed'.
+  expect(crashedCellFact).toMatchObject({ name: 'script_exec', state: 'completed', result: 'failed' });
+
+  // Model-facing tool_result still keeps is_error: true for hadToolErrors attention.
+  const handledBlock = handledOutcome.result!.messages
+    .flatMap(message => Array.isArray(message.content) ? message.content : [])
+    .find(block => block.type === 'tool_result' && block.tool_use_id === 'script-handled');
+  expect(handledBlock?.type === 'tool_result' && handledBlock.is_error).toBe(true);
 });
