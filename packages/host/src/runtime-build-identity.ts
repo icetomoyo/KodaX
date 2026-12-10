@@ -18,6 +18,9 @@ export function resolveDaemonCliEntry(
   const checkout = hostWorkspaceRoot(moduleUrl);
   if (checkout) return path.join(checkout, 'src', 'kodax_cli.ts');
   const current = fileURLToPath(moduleUrl);
+  if (isStandaloneHostModule(current)) {
+    throw new Error('The standalone Host workspace does not include the KodaX daemon CLI.');
+  }
   const directory = path.dirname(current);
   if (current.endsWith('.ts')) return path.join(directory, 'kodax_cli.ts');
   return path.join(path.basename(directory) === 'chunks' ? path.dirname(directory) : directory, 'kodax_cli.js');
@@ -58,12 +61,15 @@ function hashRuntimeFile(hash: Hash, file: string, relative: string, buffer: Buf
   } finally { closeSync(descriptor); }
 }
 
+function isStandaloneHostModule(file: string): boolean {
+  return /^runtime-build-identity\.[jt]s$/.test(path.basename(file));
+}
+
 function runtimeIdentityEntry(): string {
-  const entry = resolveDaemonCliEntry();
-  if (entry === undefined) return process.execPath;
+  if (process.env.KODAX_BUNDLED === 'true') return process.execPath;
   const moduleFile = fileURLToPath(import.meta.url);
-  if (path.basename(moduleFile) === 'runtime-build-identity.js' && !hostWorkspaceRoot(import.meta.url)) return moduleFile;
-  return entry;
+  if (isStandaloneHostModule(moduleFile) && !hostWorkspaceRoot(import.meta.url)) return moduleFile;
+  return resolveDaemonCliEntry() ?? process.execPath;
 }
 
 /** Read only installed runtime code/assets, never the selected user's configuration. */
@@ -82,7 +88,7 @@ export function readRuntimeBuildIdentity(
     for (const relative of ['package-lock.json', 'config-templates', 'scripts/production-env.cjs', 'scripts/kodax-bin.cjs']) {
       addOptionalFileOrDirectory(path.join(installation, relative), files);
     }
-    if (source) {
+    if (source && path.basename(resolvedEntry) === 'kodax_cli.ts') {
       // Source CLI still loads compiled native artifacts from these candidates.
       const nativeDirectory = `${process.platform}-${process.arch}`;
       for (const relative of ['native', 'dist/native']) {

@@ -149,3 +149,26 @@ it('freezes the loaded identity while a later disk read detects changed installe
     { encoding: 'utf8', env: { ...process.env, KODAX_BUNDLED: 'false' } });
   expect(JSON.parse(result)).toEqual({ frozen: true, same: true, changed: true });
 });
+
+it.each(['no CLI', 'another application'])('uses the embedded Host identity in a workspace with %s', (layout) => {
+  const { root, entry } = installation();
+  if (layout === 'no CLI') rmSync(entry);
+  else writeFileSync(path.join(root, 'package.json'), '{"name":"consumer","type":"module"}');
+  const directory = path.join(root, 'packages/host/src');
+  mkdirSync(directory, { recursive: true });
+  for (const name of ['runtime-build-identity.ts', 'installation-layout.ts']) {
+    copyFileSync(fileURLToPath(new URL(name, import.meta.url)), path.join(directory, name));
+  }
+  const moduleFile = path.join(directory, 'runtime-build-identity.ts');
+  const script = [
+    "import assert from 'node:assert/strict';",
+    "import { fileURLToPath } from 'node:url';",
+    'const url = ' + JSON.stringify(pathToFileURL(moduleFile).href) + ';',
+    'const { LOCAL_RUNTIME_BUILD, resolveDaemonCliEntry } = await import(url);',
+    'const moduleFile = fileURLToPath(url);',
+    "assert.equal(LOCAL_RUNTIME_BUILD.origin, process.platform === 'win32' ? moduleFile.toLowerCase() : moduleFile);",
+    'assert.throws(() => resolveDaemonCliEntry(), /daemon CLI/);',
+  ].join('\n');
+  execFileSync(process.execPath, ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href,
+    '--input-type=module', '-e', script], { env: { ...process.env, KODAX_BUNDLED: 'false' } });
+});

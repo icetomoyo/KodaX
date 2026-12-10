@@ -401,6 +401,9 @@ jobs:
       - name: Installed npm trusted text native gate
         run: npm run test:packed-native
 
+      - name: Installed Host workspace gate
+        run: node --test tests/packed-host.test.mjs
+
       - name: Installed Artifact SDK gate
         run: node --test tests/packed-artifacts.test.mjs
 

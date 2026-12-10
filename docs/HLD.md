@@ -507,6 +507,9 @@ llm -> agent -> coding -> host
   directly and Host protocol v1 (including the v1 stop fallback) has been
   removed. FEATURE_322 split the engine into domain services in
   `packages/host/src/runtime/`. The root SDK facades preserve the public subpaths.
+  The internal Host workspace tarball includes the compiled engine, protocol and
+  native authorities available in the build. An embedder can serve a home with
+  `createKodaXHost`. Starting a separate CLI Host process requires the full KodaX installation.
 
 Design blocks and tickets: [v0.8.0](features/v0.8.0.md).
 

@@ -26,7 +26,9 @@
     }
   },
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b",
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "prepack": "npm run build && node ../../scripts/stage-host-native.mjs"
   },
   "dependencies": {
     "@kodax-ai/agent": "*",
@@ -48,5 +50,8 @@
     "typescript": "^5.9.3",
     "ws": "^8.18.0",
     "zod": "^3.25.0"
-  }
+  },
+  "files": [
+    "dist"
+  ]
 }
