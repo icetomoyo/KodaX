@@ -38,6 +38,7 @@ native binaries retain their original release version and checksums.
 
 `bundleDependencies` includes this patched ASRT and its existing transitive
 dependencies in the SDK tarball. SDK imports and public exports stay unchanged.
+The internal Host workspace packs this same audited file inventory under its compiled engine so a standalone embedder uses the patched implementation as well.
 Consumers require no patch command or install hook: installation with
 `--ignore-scripts` still receives the fixed dependency. Git is needed to apply
 the patch at build/pack time, not to install or run the SDK. No runtime module

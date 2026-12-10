@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 // Resolve through the SDK in cwd, so the same test also exercises a freshly
 // installed tarball without reaching back into this repository's dependencies.
 const consumerRequire = createRequire(path.resolve('package.json'));
-const sdkRequire = createRequire(consumerRequire.resolve('@kodax-ai/kodax/package.json'));
+const sdkRequire = createRequire(process.env.KODAX_TEST_ASRT_PARENT ?? consumerRequire.resolve('@kodax-ai/kodax/package.json'));
 const { SandboxManager, verifyWindowsWfpEgress } = await import(pathToFileURL(
   sdkRequire.resolve('@anthropic-ai/sandbox-runtime'),
 ).href);

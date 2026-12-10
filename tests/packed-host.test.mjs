@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -31,7 +32,7 @@ test('the installed Host loads native bindings, serves a client and reads image 
     const paths = new Set(files.map(file => './' + file.path));
     for (const target of Object.values(manifest.exports)) {
       if (target.import.includes('*')) {
-        const matches = [...paths].filter(file => file.startsWith(target.import.split('*')[0]) && file.endsWith('.js'));
+        const matches = [...paths].filter(file => file.startsWith(target.import.split('*')[0]) && file.endsWith('.js') && !file.includes('/node_modules/'));
         assert.ok(matches.length > 0);
         for (const match of matches) assert.ok(paths.has(match.slice(0, -3) + '.d.ts'), match);
       } else {
@@ -39,6 +40,8 @@ test('the installed Host loads native bindings, serves a client and reads image 
         assert.ok(paths.has(target.types), target.types);
       }
     }
+    assert.ok(paths.has('./dist/node_modules/@anthropic-ai/sandbox-runtime/LICENSE'));
+    await assert.rejects(fs.access(path.join(repo, 'packages/host/dist/node_modules/@anthropic-ai/sandbox-runtime')));
     // Match a non-hoisted installation. Only direct dependencies and peers are visible to Host.
     const modules = path.join(root, 'node_modules');
     for (const name of [...Object.keys(manifest.dependencies), ...Object.keys(manifest.peerDependencies), manifest.name]) {
@@ -47,6 +50,12 @@ test('the installed Host loads native bindings, serves a client and reads image 
       const source = name === manifest.name ? packageRoot : await fs.realpath(path.join(repo, 'node_modules', name));
       await fs.symlink(source, link, process.platform === 'win32' ? 'junction' : 'dir');
     }
+    const hostEntry = path.join(packageRoot, 'dist/kodax-host.js');
+    assert.equal(createRequire(hostEntry).resolve('@anthropic-ai/sandbox-runtime/package.json'),
+      path.join(packageRoot, 'dist/node_modules/@anthropic-ai/sandbox-runtime/package.json'));
+    await run(process.execPath, ['--test', path.join(repo, 'tests/asrt-wfp-probe.test.mjs')], {
+      cwd: root, env: { ...process.env, KODAX_TEST_ASRT_PARENT: hostEntry },
+    });
     await fs.copyFile(path.join(repo, 'tests/fixtures/images/valid-png.png'), path.join(root, 'image.png'));
     await fs.writeFile(path.join(root, 'consume.mjs'), `
       import assert from 'node:assert/strict';

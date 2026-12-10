@@ -31,9 +31,8 @@ function patchedSource(source) {
 }
 
 // Build/pack only. Never modify dependencies while SDK commands are running.
-export function prepareAsrtWfp() {
-  const require = createRequire(path.join(root, 'package.json'));
-  const manifest = require.resolve('@anthropic-ai/sandbox-runtime/package.json');
+export function prepareAsrtWfp(manifest = createRequire(path.join(root, 'package.json'))
+  .resolve('@anthropic-ai/sandbox-runtime/package.json')) {
   if (JSON.parse(readFileSync(manifest, 'utf8')).version !== '0.0.65') {
     throw new Error('The ASRT WFP patch requires the audited 0.0.65 release.');
   }
