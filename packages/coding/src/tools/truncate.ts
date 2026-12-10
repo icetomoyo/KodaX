@@ -13,6 +13,7 @@ export const READ_DEFAULT_LIMIT = 2000;
 export const READ_PREFLIGHT_SIZE_BYTES = 256 * 1024;
 export const READ_MAX_LINE_CHARS = 2000;
 export const TOOL_OUTPUT_DIR_ENV = 'KODAX_TOOL_OUTPUT_DIR';
+export const BASH_CAPTURE_SUBDIR = 'bash-capture';
 
 export interface TruncationOptions {
   maxLines?: number;
@@ -265,29 +266,41 @@ export function truncateLine(
   };
 }
 
-export function resolveToolOutputDir(configHome?: string): string {
-  const envDir = process.env[TOOL_OUTPUT_DIR_ENV]?.trim();
-  if (envDir) {
-    return envDir;
-  }
-  const explicitHome = configHome?.trim();
-  if (explicitHome) {
-    return path.join(explicitHome, 'tool-results');
-  }
-  return getAgentConfigPath('tool-results');
-}
-
 function sanitizePathSegment(value: string): string {
   return value.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'tool';
+}
+
+function sanitizeSessionSegment(value: string): string {
+  const cleaned = value
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '');
+  return cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned : 'session';
+}
+
+export function resolveToolOutputDir(configHome?: string, sessionId?: string): string {
+  const envDir = process.env[TOOL_OUTPUT_DIR_ENV]?.trim();
+  const explicitHome = configHome?.trim();
+  const baseDir = envDir
+    ? envDir
+    : explicitHome
+      ? path.join(explicitHome, 'tool-results')
+      : getAgentConfigPath('tool-results');
+  const trimmedSession = sessionId?.trim();
+  return trimmedSession ? path.join(baseDir, sanitizeSessionSegment(trimmedSession)) : baseDir;
+}
+
+export function resolveBashCaptureDir(configHome?: string, sessionId?: string): string {
+  return path.join(resolveToolOutputDir(configHome, sessionId), BASH_CAPTURE_SUBDIR);
 }
 
 export async function persistToolOutput(
   toolName: string,
   content: string,
-  ctx?: Pick<KodaXToolExecutionContext, 'gitRoot' | 'executionCwd' | 'configHome'>,
+  ctx?: Pick<KodaXToolExecutionContext, 'gitRoot' | 'executionCwd' | 'configHome' | 'sessionId' | 'contextIdentitySessionId'>,
   outputDirectory?: string,
 ): Promise<string> {
-  const outputDir = outputDirectory ?? resolveToolOutputDir(ctx?.configHome);
+  const sessionId = ctx?.contextIdentitySessionId ?? ctx?.sessionId;
+  const outputDir = outputDirectory ?? resolveToolOutputDir(ctx?.configHome, sessionId);
   const scope = sanitizePathSegment(
     path.basename(ctx?.gitRoot ?? ctx?.executionCwd ?? 'session'),
   );

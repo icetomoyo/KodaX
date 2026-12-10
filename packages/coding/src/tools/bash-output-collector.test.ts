@@ -77,9 +77,31 @@ describe('Bash output collector', () => {
     expect(finishBashOutputRecovery(collector)).toBe(true);
     disposeBashOutputCollector(collector);
 
-    expect(path.dirname(recoveryPath)).toBe(join(explicitHome, 'tool-results'));
+    expect(path.dirname(recoveryPath)).toBe(join(explicitHome, 'tool-results', 'bash-capture'));
     await expect(readBashCaptureArtifact(recoveryPath)).resolves.toEqual({
       content: '0123456789abcdef0123456789',
+      complete: true,
+    });
+  });
+
+  it('spools recovery files into session-scoped bash-capture subdir when sessionId is provided', async () => {
+    const root = await fs.mkdtemp(join(os.tmpdir(), 'kodax-bash-collector-session-'));
+    tempPaths.push(root);
+    const explicitHome = join(root, 'home');
+
+    const collector = createBashOutputCollector({
+      spoolThresholdBytes: 8,
+      configHome: explicitHome,
+      sessionId: 'sess-42',
+    });
+    appendBashOutputChunk(collector, Buffer.from('session-scoped-bash-payload'));
+    const recoveryPath = startBashOutputRecovery(collector);
+    expect(finishBashOutputRecovery(collector)).toBe(true);
+    disposeBashOutputCollector(collector);
+
+    expect(path.dirname(recoveryPath)).toBe(join(explicitHome, 'tool-results', 'sess-42', 'bash-capture'));
+    await expect(readBashCaptureArtifact(recoveryPath)).resolves.toEqual({
+      content: 'session-scoped-bash-payload',
       complete: true,
     });
   });
@@ -278,5 +300,19 @@ describe('Bash output collector', () => {
     const result = await readBashCaptureArtifact(manifestPath);
     expect(result.complete).toBe(false);
     expect(result.content).not.toContain('TOP_SECRET_OUTSIDE');
+
+    // Sibling session's bash-capture directory must also be rejected.
+    const otherSessionCaptureDir = join(root, 'tool-results', 'sess-other', 'bash-capture');
+    await fs.mkdir(otherSessionCaptureDir, { recursive: true });
+    const otherCapture = join(otherSessionCaptureDir, 'kodax-bash-sibling.txt');
+    await fs.writeFile(otherCapture, `SIBLING_SECRET\n[${BASH_CAPTURE_COMPLETE_MARKER}]\n`, 'utf-8');
+    const sessAManifestDir = join(root, 'tool-results', 'sess-a');
+    await fs.mkdir(sessAManifestDir, { recursive: true });
+    const sessAManifest = join(sessAManifestDir, 'bash-recovery-manifest-cross.txt');
+    await fs.writeFile(sessAManifest, `stdout recovery: ${otherCapture}\n`, 'utf-8');
+
+    const crossResult = await readBashCaptureArtifact(sessAManifest);
+    expect(crossResult.complete).toBe(false);
+    expect(crossResult.content).not.toContain('SIBLING_SECRET');
   });
 });

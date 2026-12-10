@@ -4,9 +4,11 @@ import path from 'path';
 import { setAgentConfigHome } from '@kodax-ai/agent';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  BASH_CAPTURE_SUBDIR,
   formatSize,
   formatDiffPreview,
   persistToolOutput,
+  resolveBashCaptureDir,
   resolveToolOutputDir,
   TOOL_OUTPUT_DIR_ENV,
   trimBufferStartToUtf8Boundary,
@@ -182,5 +184,44 @@ describe('truncate helpers', () => {
 
     expect(path.dirname(filePath)).toBe(path.join(explicitHome, 'tool-results'));
     await expect(fs.readFile(filePath, 'utf-8')).resolves.toBe('isolated-output');
+  });
+
+  it('buckets tool outputs by contextIdentitySessionId ?? sessionId and separates bash-capture paths', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-persist-session-bucket-'));
+    tempPaths.push(root);
+    const explicitHome = path.join(root, 'home');
+
+    expect(resolveToolOutputDir(explicitHome, 'sess-alpha')).toBe(
+      path.join(explicitHome, 'tool-results', 'sess-alpha'),
+    );
+    expect(resolveBashCaptureDir(explicitHome, 'sess-alpha')).toBe(
+      path.join(explicitHome, 'tool-results', 'sess-alpha', BASH_CAPTURE_SUBDIR),
+    );
+    expect(resolveBashCaptureDir(explicitHome)).toBe(
+      path.join(explicitHome, 'tool-results', BASH_CAPTURE_SUBDIR),
+    );
+    // Traversal/dot session ids cannot escape tool-results.
+    expect(resolveToolOutputDir(explicitHome, '..')).toBe(
+      path.join(explicitHome, 'tool-results', 'session'),
+    );
+    expect(resolveToolOutputDir(explicitHome, '../escape/dir')).toBe(
+      path.join(explicitHome, 'tool-results', 'escape-dir'),
+    );
+
+    const rootFile = await persistToolOutput('grep', 'root-output', {
+      executionCwd: path.join(root, 'workspace'),
+      configHome: explicitHome,
+      sessionId: 'sess-alpha',
+    });
+    expect(path.dirname(rootFile)).toBe(path.join(explicitHome, 'tool-results', 'sess-alpha'));
+
+    // Child agent shares the parent session bucket via contextIdentitySessionId.
+    const childFile = await persistToolOutput('grep', 'child-output', {
+      executionCwd: path.join(root, 'workspace'),
+      configHome: explicitHome,
+      sessionId: 'child-actor-1',
+      contextIdentitySessionId: 'sess-alpha',
+    });
+    expect(path.dirname(childFile)).toBe(path.join(explicitHome, 'tool-results', 'sess-alpha'));
   });
 });

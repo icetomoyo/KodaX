@@ -828,11 +828,20 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     }
     // The engine also answers at once for a Run this Host cannot follow. Reading the Run
     // decides, so a Run that ended while the wait was being given up is still answered.
-    const run = toRun(await readRun(caller.engine, runId));
+    let run = toRun(await readRun(caller.engine, runId));
     if (run.outcome !== undefined) return { run };
     // Keep the promise that a wait lasts until its limit, or a client asking again would spin.
-    if (!stopWaiting.aborted) await new Promise(resolve => stopWaiting.addEventListener('abort', resolve, { once: true }));
+    if (!stopWaiting.aborted) {
+      await new Promise(resolve => stopWaiting.addEventListener('abort', resolve, { once: true }));
+      if (!caller.signal.aborted) {
+        run = toRun(await readRun(caller.engine, runId));
+        if (run.outcome !== undefined) return { run };
+      }
+    }
     if (caller.signal.aborted) throw new HostProtocolError('cancelled', 'The request was cancelled.');
+    if (run.waiting !== undefined) {
+      throw new HostProtocolError('timeout', 'The Run is waiting and has not ended yet.', { reason: 'run_waiting' });
+    }
     throw new HostProtocolError('timeout', 'The Run has not ended yet.', { reason: 'run_in_progress' });
   },
   'run.stop': async ({ runId }, { engine }) => {

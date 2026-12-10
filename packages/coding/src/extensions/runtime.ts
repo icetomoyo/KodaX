@@ -166,22 +166,51 @@ export interface ToolAfterHookOutcome {
   readonly result: StructuredToolResult;
   readonly failedClosed: boolean;
   readonly modified: boolean;
+  /**
+   * Explicit or content-invalidation update to the recorded tool-result
+   * artifact path: `null` clears any prior path, a non-empty string replaces
+   * it, and `undefined` leaves the prior recording untouched.
+   */
+  readonly outputPathUpdate?: string | null;
 }
 type ToolPolicyVerdict = string | false | ExtensionToolBeforeAsk | ExtensionToolBeforeHandoff | undefined;
+
+function applyMetadataOutputPath(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+  outputPathUpdate: string | null | undefined,
+): Readonly<Record<string, unknown>> | undefined {
+  if (outputPathUpdate === undefined) {
+    return metadata;
+  }
+  if (outputPathUpdate === null) {
+    if (!metadata || !('outputPath' in metadata)) {
+      return metadata;
+    }
+    const { outputPath: _removed, ...rest } = metadata;
+    return rest;
+  }
+  return { ...(metadata ?? {}), outputPath: outputPathUpdate };
+}
 
 function applyToolAfterRewrite(
   current: StructuredToolResult,
   raw: unknown,
-): { readonly next: StructuredToolResult; readonly changed: boolean } {
+): {
+  readonly next: StructuredToolResult;
+  readonly changed: boolean;
+  readonly outputPathUpdate?: string | null;
+} {
   if (raw === undefined || raw === null) {
     return { next: current, changed: false };
   }
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new TypeError('tool:after handler must return void or an object with optional content/isError.');
+    throw new TypeError('tool:after handler must return void or an object with optional content/isError/outputPath.');
   }
   const candidate = raw as Record<string, unknown>;
   let nextContent: ToolResult = current.content;
   let nextIsError: boolean | undefined = current.isError;
+  let outputPathUpdate: string | null | undefined;
+  let contentRewritten = false;
   let changed = false;
 
   if ('content' in candidate && candidate.content !== undefined) {
@@ -189,6 +218,7 @@ function applyToolAfterRewrite(
       throw new TypeError('tool:after handler returned invalid content.');
     }
     nextContent = candidate.content as ToolResult;
+    contentRewritten = true;
     changed = true;
   }
   if ('isError' in candidate && candidate.isError !== undefined) {
@@ -198,18 +228,34 @@ function applyToolAfterRewrite(
     nextIsError = candidate.isError;
     changed = true;
   }
+  if ('outputPath' in candidate && candidate.outputPath !== undefined) {
+    if (candidate.outputPath === null) {
+      outputPathUpdate = null;
+    } else if (typeof candidate.outputPath === 'string' && candidate.outputPath.trim().length > 0) {
+      outputPathUpdate = candidate.outputPath;
+    } else {
+      throw new TypeError('tool:after handler returned invalid outputPath.');
+    }
+    changed = true;
+  } else if (contentRewritten && current.metadata !== undefined && 'outputPath' in current.metadata) {
+    // Rewriting content without specifying a replacement artifact invalidates
+    // the pre-hook raw artifact pointer so unsanitized files cannot leak.
+    outputPathUpdate = null;
+  }
   if (!changed) {
     return { next: current, changed: false };
   }
+  const nextMetadata = applyMetadataOutputPath(current.metadata, outputPathUpdate);
   return {
     next: {
       content: nextContent,
       ...(nextIsError !== undefined ? { isError: nextIsError } : {}),
-      ...(current.metadata !== undefined ? { metadata: current.metadata } : {}),
+      ...(nextMetadata !== undefined ? { metadata: nextMetadata } : {}),
       ...(current.handoff !== undefined ? { handoff: current.handoff } : {}),
       ...(current.endRun !== undefined ? { endRun: current.endRun } : {}),
     },
     changed: true,
+    ...(outputPathUpdate !== undefined ? { outputPathUpdate } : {}),
   };
 }
 
@@ -229,6 +275,7 @@ function toolAfterCancelledOutcome(): ToolAfterHookOutcome {
     result: { content: CANCELLED_TOOL_RESULT_MESSAGE, isError: true },
     failedClosed: true,
     modified: true,
+    outputPathUpdate: null,
   };
 }
 
@@ -1210,6 +1257,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
       return {
         content: outcome.result.content,
         ...(outcome.result.isError !== undefined ? { isError: outcome.result.isError } : {}),
+        ...(outcome.outputPathUpdate !== undefined ? { outputPath: outcome.outputPathUpdate } : {}),
       } as Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined;
     }
     if (hook === 'path:read') {
@@ -1260,6 +1308,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
   ): Promise<ToolAfterHookOutcome> {
     let currentResult: StructuredToolResult = payload.result;
     let modified = false;
+    let outputPathUpdate: string | null | undefined;
     for (const handler of handlers) {
       const step = await this.runToolAfterHandler(handler, { ...payload, result: currentResult }, abortSignal);
       if (step.failedClosed) {
@@ -1269,8 +1318,16 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
         currentResult = step.result;
         modified = true;
       }
+      if (step.outputPathUpdate !== undefined) {
+        outputPathUpdate = step.outputPathUpdate;
+      }
     }
-    return { result: currentResult, failedClosed: false, modified };
+    return {
+      result: currentResult,
+      failedClosed: false,
+      modified,
+      ...(outputPathUpdate !== undefined ? { outputPathUpdate } : {}),
+    };
   }
 
   private async runToolAfterHandler(
@@ -1285,6 +1342,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
         result: applied.next,
         failedClosed: false,
         modified: applied.changed,
+        ...(applied.outputPathUpdate !== undefined ? { outputPathUpdate: applied.outputPathUpdate } : {}),
       };
     } catch (error) {
       if (error instanceof ToolAfterAbortedError) return toolAfterCancelledOutcome();
@@ -1298,6 +1356,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
         result: buildToolAfterWithheldResult(payload.name, handler.source.label),
         failedClosed: true,
         modified: true,
+        outputPathUpdate: null,
       };
     }
   }
@@ -2060,10 +2119,14 @@ export class CombinedExtensionRuntime implements ExtensionRuntimeContract {
     if (primaryOutcome.failedClosed) {
       return primaryOutcome;
     }
+    const outputPathUpdate = primaryOutcome.outputPathUpdate !== undefined
+      ? primaryOutcome.outputPathUpdate
+      : secondaryOutcome.outputPathUpdate;
     return {
       result: primaryOutcome.result,
       failedClosed: false,
       modified: secondaryOutcome.modified || primaryOutcome.modified,
+      ...(outputPathUpdate !== undefined ? { outputPathUpdate } : {}),
     };
   }
 
@@ -2078,6 +2141,7 @@ export class CombinedExtensionRuntime implements ExtensionRuntimeContract {
       return {
         content: outcome.result.content,
         ...(outcome.result.isError !== undefined ? { isError: outcome.result.isError } : {}),
+        ...(outcome.outputPathUpdate !== undefined ? { outputPath: outcome.outputPathUpdate } : {}),
       } as Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined;
     }
     const secondaryResult = await this.secondary.runHook(hook, payload);
@@ -2396,6 +2460,7 @@ export async function runActiveToolAfterHook(
       result: applied.next,
       failedClosed: false,
       modified: applied.changed,
+      ...(applied.outputPathUpdate !== undefined ? { outputPathUpdate: applied.outputPathUpdate } : {}),
     };
   } catch (error) {
     if (error instanceof ToolAfterAbortedError) return toolAfterCancelledOutcome();
@@ -2407,6 +2472,7 @@ export async function runActiveToolAfterHook(
       result: buildToolAfterWithheldResult(payload.name, 'runtime'),
       failedClosed: true,
       modified: true,
+      outputPathUpdate: null,
     };
   }
 }

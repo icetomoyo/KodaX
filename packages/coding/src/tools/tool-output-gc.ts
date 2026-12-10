@@ -51,32 +51,64 @@ export interface ToolOutputStorageUsage {
   readonly failed: number;
 }
 
+/** Maximum recursion depth: `tool-results/` -> `<sessionId>/` -> `bash-capture/`. */
+const MAX_TOOL_OUTPUT_GC_DEPTH = 2;
+
 function isMissing(error: unknown): boolean {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT';
 }
 
 /** Explicit read-only capacity inspection, never a liveness proof or an automatic sweep. */
 export async function inspectToolOutputStorage(dir: string): Promise<ToolOutputStorageUsage> {
-  let names: string[];
-  try { names = await fs.readdir(dir); }
-  catch (error: unknown) { return { status: isMissing(error) ? 'missing' : 'partial', files: 0, bytes: 0, directories: 0, failed: isMissing(error) ? 0 : 1 }; }
-  let files = 0, bytes = 0, directories = 0, failed = 0;
-  for (const name of names) {
+  const counts = { files: 0, bytes: 0, directories: 0, failed: 0 };
+  const walk = async (currentDir: string, depth: number): Promise<'ok' | 'missing' | 'error'> => {
+    let names: string[];
     try {
-      const stat = await fs.lstat(path.join(dir, name));
-      if (stat.isFile()) { files++; bytes += stat.size; }
-      else if (stat.isDirectory()) directories++;
-      else failed++; // Do not follow aliases into another storage namespace.
-    } catch { failed++; }
+      names = await fs.readdir(currentDir);
+    } catch (error: unknown) {
+      if (isMissing(error)) return 'missing';
+      counts.failed += 1;
+      return 'error';
+    }
+    for (const name of names) {
+      const entryPath = path.join(currentDir, name);
+      try {
+        const stat = await fs.lstat(entryPath);
+        if (stat.isFile()) {
+          counts.files += 1;
+          counts.bytes += stat.size;
+        } else if (stat.isDirectory()) {
+          counts.directories += 1;
+          if (depth < MAX_TOOL_OUTPUT_GC_DEPTH) {
+            await walk(entryPath, depth + 1);
+          }
+        } else {
+          counts.failed += 1; // Do not follow aliases into another storage namespace.
+        }
+      } catch {
+        counts.failed += 1;
+      }
+    }
+    return 'ok';
+  };
+
+  const rootStatus = await walk(dir, 0);
+  if (rootStatus === 'missing') {
+    return { status: 'missing', files: 0, bytes: 0, directories: 0, failed: 0 };
   }
-  return { status: failed ? 'partial' : 'complete', files, bytes, directories, failed };
+  return {
+    status: counts.failed > 0 ? 'partial' : 'complete',
+    files: counts.files,
+    bytes: counts.bytes,
+    directories: counts.directories,
+    failed: counts.failed,
+  };
 }
 
 /**
- * Walk `dir` once and unlink any regular file whose mtime is older than
- * `now - ttlMs`. Subdirectories are ignored (defensive: a future feature
- * may want to namespace by session — leaving directories untouched lets
- * that work coexist with TTL cleanup of legacy flat files).
+ * Walk `dir` (including session-scoped and `bash-capture` subdirectories up to
+ * depth 2, never following symlinks) and unlink any regular file whose mtime is
+ * older than `now - ttlMs`.
  *
  * Returns a count summary. Never throws — directory-missing / per-file
  * IO errors are swallowed and reported via `failed`.
@@ -86,54 +118,8 @@ export async function cleanupExpiredToolOutputs(
   ttlMs: number = DEFAULT_TOOL_OUTPUT_TTL_MS,
   now: number = Date.now(),
 ): Promise<ToolOutputGcResult> {
-  return withFileMutation(dir, () => cleanupExpiredToolOutputsInPlace(dir, ttlMs, now))
+  return withFileMutation(dir, () => cleanupToolOutputsInPlace(dir, undefined, ttlMs, now))
     .catch(() => ({ scanned: 0, removed: 0, failed: 1, bytesRemoved: 0 }));
-}
-
-async function cleanupExpiredToolOutputsInPlace(
-  dir: string,
-  ttlMs: number,
-  now: number,
-): Promise<ToolOutputGcResult> {
-  let entries: string[];
-  try {
-    entries = await fs.readdir(dir);
-  } catch (error: unknown) {
-    return { scanned: 0, removed: 0, failed: isMissing(error) ? 0 : 1, bytesRemoved: 0 };
-  }
-
-  let scanned = 0;
-  let removed = 0;
-  let failed = 0;
-  let bytesRemoved = 0;
-
-  for (const name of entries) {
-    const filePath = path.join(dir, name);
-    let stat;
-    try {
-      stat = await fs.stat(filePath);
-    } catch {
-      failed += 1;
-      continue;
-    }
-    if (!stat.isFile()) {
-      continue;
-    }
-    scanned += 1;
-    const ageMs = now - stat.mtimeMs;
-    if (ageMs <= ttlMs) {
-      continue;
-    }
-    try {
-      await fs.unlink(filePath);
-      removed += 1;
-      bytesRemoved += stat.size;
-    } catch {
-      failed += 1;
-    }
-  }
-
-  return { scanned, removed, failed, bytesRemoved };
 }
 
 function normalizeArtifactPath(filePath: string): string {
@@ -155,42 +141,76 @@ export async function cleanupUnreferencedToolOutputs(
 ): Promise<ToolOutputGcResult> {
   return withFileMutation(
     dir,
-    () => cleanupUnreferencedToolOutputsInPlace(dir, referencedPaths, graceMs, now),
+    () => cleanupToolOutputsInPlace(dir, referencedPaths, graceMs, now),
   ).catch(() => ({ scanned: 0, removed: 0, failed: 1, bytesRemoved: 0 }));
 }
 
-async function cleanupUnreferencedToolOutputsInPlace(
+async function cleanupToolOutputsInPlace(
   dir: string,
-  referencedPaths: ReadonlySet<string>,
-  graceMs: number,
+  referencedPaths: ReadonlySet<string> | undefined,
+  ttlMs: number,
   now: number,
 ): Promise<ToolOutputGcResult> {
-  let entries: string[];
-  try {
-    entries = await fs.readdir(dir);
-  } catch (error: unknown) {
-    return { scanned: 0, removed: 0, failed: isMissing(error) ? 0 : 1, bytesRemoved: 0 };
-  }
-
-  const referenced = new Set([...referencedPaths].map(normalizeArtifactPath));
+  const referenced = referencedPaths
+    ? new Set([...referencedPaths].map(normalizeArtifactPath))
+    : undefined;
   let scanned = 0;
   let removed = 0;
   let failed = 0;
   let bytesRemoved = 0;
-  for (const name of entries) {
-    const filePath = path.join(dir, name);
+
+  const walk = async (currentDir: string, depth: number): Promise<void> => {
+    let entries: string[];
     try {
-      const stat = await fs.stat(filePath);
-      if (!stat.isFile()) continue;
-      scanned += 1;
-      if (referenced.has(normalizeArtifactPath(filePath)) || now - stat.mtimeMs <= graceMs) continue;
-      await fs.unlink(filePath);
-      removed += 1;
-      bytesRemoved += stat.size;
-    } catch {
-      failed += 1;
+      entries = await fs.readdir(currentDir);
+    } catch (error: unknown) {
+      if (!isMissing(error)) failed += 1;
+      return;
     }
-  }
+
+    for (const name of entries) {
+      const entryPath = path.join(currentDir, name);
+      let stat;
+      try {
+        stat = await fs.lstat(entryPath);
+      } catch {
+        failed += 1;
+        continue;
+      }
+      if (stat.isSymbolicLink()) {
+        continue;
+      }
+      if (stat.isDirectory()) {
+        if (depth < MAX_TOOL_OUTPUT_GC_DEPTH) {
+          await walk(entryPath, depth + 1);
+          if (now - stat.mtimeMs > ttlMs) {
+            try {
+              await fs.rmdir(entryPath);
+            } catch {
+              // Non-empty or concurrently modified directory — keep intact.
+            }
+          }
+        }
+        continue;
+      }
+      if (!stat.isFile()) {
+        continue;
+      }
+      scanned += 1;
+      if (referenced?.has(normalizeArtifactPath(entryPath)) || now - stat.mtimeMs <= ttlMs) {
+        continue;
+      }
+      try {
+        await fs.unlink(entryPath);
+        removed += 1;
+        bytesRemoved += stat.size;
+      } catch {
+        failed += 1;
+      }
+    }
+  };
+
+  await walk(dir, 0);
   return { scanned, removed, failed, bytesRemoved };
 }
 

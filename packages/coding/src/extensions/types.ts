@@ -227,12 +227,16 @@ export interface ExtensionToolAfterHookContext extends ExtensionActorIdentity {
 
 /**
  * Optional rewrite returned by a `tool:after` handler (`FEATURE_329`).
- * Only `content` and `isError` may be rewritten; `metadata`, `handoff` and
- * `endRun` from the original tool result are always preserved intact.
+ * Only `content`, `isError`, and `outputPath` may be rewritten; other
+ * `metadata` fields, `handoff`, and `endRun` from the original tool result
+ * remain intact. Passing `outputPath: null` clears a prior artifact pointer,
+ * and rewriting `content` without specifying `outputPath` automatically
+ * invalidates any prior `outputPath` so raw artifacts cannot leak.
  */
 export interface ExtensionToolAfterResult {
   readonly content?: ToolResult;
   readonly isError?: boolean;
+  readonly outputPath?: string | null;
 }
 
 /**

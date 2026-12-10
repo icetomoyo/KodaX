@@ -217,10 +217,10 @@ describe('FEATURE_326: run.pause / run.resume, handoff interaction, tool:before 
     });
     expect(pausedAgain.waiting?.kind).toBe('paused');
 
-    // run.wait does NOT settle early while paused
+    // run.wait does NOT settle early while paused, and distinguishes waiting from active execution
     await expect(
       client.call('run.wait', { runId, timeoutMs: 120 }),
-    ).rejects.toThrow(/timeout|not ended/i);
+    ).rejects.toMatchObject({ kodaxCode: 'timeout', reason: 'run_waiting' });
 
     // steer is rejected with conflict while paused
     await expect(
@@ -501,6 +501,11 @@ describe('FEATURE_326: run.pause / run.resume, handoff interaction, tool:before 
     });
     expect(waitingRun.waiting?.reason).toBe('CAPTCHA verification required');
     expect(waitingRun.waiting?.interactionId).toMatch(/^handoff_/);
+
+    // run.wait distinguishes handoff waiting from active execution on timeout
+    await expect(
+      client.call('run.wait', { runId: run1, timeoutMs: 120 }),
+    ).rejects.toMatchObject({ kodaxCode: 'timeout', reason: 'run_waiting' });
 
     const { items } = await client.call('interaction.list', { sessionId: session.id });
     expect(items).toHaveLength(1);

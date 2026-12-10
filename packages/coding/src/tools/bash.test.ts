@@ -1301,13 +1301,35 @@ describe('toolBash', () => {
     const stderrPath = parseRecoveryOutputPath(result, 'stderr');
     const manifestPath = /Full output saved to: (.+?)\.\]/.exec(result)?.[1];
     expect(manifestPath).toBeDefined();
-    expect(path.dirname(stdoutPath)).toBe(expectedDir);
-    expect(path.dirname(stderrPath)).toBe(expectedDir);
+    expect(path.dirname(stdoutPath)).toBe(path.join(expectedDir, 'bash-capture'));
+    expect(path.dirname(stderrPath)).toBe(path.join(expectedDir, 'bash-capture'));
     expect(path.dirname(manifestPath!)).toBe(expectedDir);
     await expect(fs.access(globalToolResults)).rejects.toThrow();
 
     const parsed = await readBashCaptureArtifact(stdoutPath);
     expect(parsed.complete).toBe(true);
+    const parsedManifest = await readBashCaptureArtifact(manifestPath!);
+    expect(parsedManifest.complete).toBe(true);
+    expect(parsedManifest.content).toContain('isolated-head');
+    expect(parsedManifest.content).toContain('isolated-tail');
+
+    // Session-scoped spillover buckets manifest under tool-results/<sessionId>/
+    // and raw captures under tool-results/<sessionId>/bash-capture/.
+    const scopedResult = await toolBash({ command }, {
+      backups: new Map(),
+      executionCwd: tempDir,
+      configHome: isolatedHome,
+      sessionId: 'sess-bash-bucket',
+      shellSandbox: passthroughShellSandbox(),
+    });
+    const scopedStdout = parseRecoveryOutputPath(scopedResult, 'stdout');
+    const scopedManifest = /Full output saved to: (.+?)\.\]/.exec(scopedResult)?.[1];
+    expect(scopedManifest).toBeDefined();
+    expect(path.dirname(scopedManifest!)).toBe(path.join(expectedDir, 'sess-bash-bucket'));
+    expect(path.dirname(scopedStdout)).toBe(path.join(expectedDir, 'sess-bash-bucket', 'bash-capture'));
+    const scopedParsed = await readBashCaptureArtifact(scopedManifest!);
+    expect(scopedParsed.complete).toBe(true);
+    expect(scopedParsed.content).toContain('isolated-head');
     expect(parsed.content).toContain('isolated-head');
     expect(parsed.content).toContain('isolated-tail');
     expect(parsed.content).not.toContain('KODAX_CAPTURE_COMPLETE');

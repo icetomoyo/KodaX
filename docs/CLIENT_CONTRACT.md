@@ -286,7 +286,7 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
 
 ### 单次 Run 暂停/恢复与人工接管（FEATURE_326，ADR-098，协议 revision 3）
 
-- **挂起投影（`Run.waiting`）**：除既有 `kind: 'context'` 外，新增 `kind: 'paused'`（主动暂停，附可选 `reason`）与 `kind: 'handoff'`（被动人工接管，附 `reason` 与 `interactionId`）。挂起期间 `run.wait` 不提前结算，`maxDurationMs` 计时暂停，`input.submit({ delivery: 'steer' })` 返回 `conflict`，`run.recover` 与客户端自动重连恢复不自动解挂 `paused` / `handoff`。
+- **挂起投影（`Run.waiting`）**：除既有 `kind: 'context'` 外，新增 `kind: 'paused'`（主动暂停，附可选 `reason`）与 `kind: 'handoff'`（被动人工接管，附 `reason` 与 `interactionId`）。挂起期间 `run.wait` 不提前结算，超时时返回 `kodaxCode: 'timeout'` 且 `reason: 'run_waiting'`（区别于正常执行中的 `reason: 'run_in_progress'`）；`maxDurationMs` 计时暂停，`input.submit({ delivery: 'steer' })` 返回 `conflict`，`run.recover` 与客户端自动重连恢复不自动解挂 `paused` / `handoff`。
 - **主动接管**：`run.pause({ requestId, runId, reason? })` 在原子工具边界软暂停（不触发 `abortSignal`，当前工具批次落盘后再进入 `waiting.kind = 'paused'`）；`run.resume({ requestId, runId, note?, attachments?, localAttachments?, leases? })` 注入可选人类备注与视觉帧（自动入库为 `VisualObservation`）并在同一 Run 上续跑。
 - **被动接管（`kind: 'handoff'`）**：工具返回 `StructuredToolResult.handoff`（先落盘 `tool_result` 再挂起）或 `tool:before` 返回 `{ decision: 'handoff', reason, instructions?, category?, target? }`（优先级 `block > handoff > ask > allow`，被拦截工具不执行也不在接管后重放）时，Host 生成标准 `kind: 'handoff'` interaction。用户通过 `interaction.respond({ kind: 'handoff', status: 'completed' | 'cancelled' | 'failed', note?, attachments?, localAttachments? })` 续跑；`dismiss` 等价于 `status: 'cancelled'`。
 - **冷重启与角色矩阵**：Host 重启时保留 `paused` / `handoff` 的 generation checkpoint，不标记为 `interrupted`，并自动重新水合待答 `handoff` interaction。`localAttachments` 仅限 `local`（`owner`）连接；远程 `user` 经 `blob.*` 传 `attachments`（`BlobAttachment`）；`service` 角色可调用 `run.pause`/`run.resume`，但仍被拒绝调用 `interaction.respond`。
@@ -310,9 +310,9 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
 
 - **进程内扩展钩子（`KodaXExtensionAPI`）**：
   - **`path:read`**：`{ sessionId?, path, kind: 'file' | 'directory' }`，在 `glob`/`grep` 目录展开与候选接纳前以及 `read`/`ctx.assertReadablePath` 路径上 fail-closed 生效；同步返回走零 timer 快路径，异步 Promise 享 `10_000ms` 超时保护。
-  - **`tool:after`**：`{ sessionId?, runId?, toolCallId?, name, input, result: StructuredToolResult }`，按注册顺序串行执行，仅允许改写 `content` 与 `isError`（不伪造/抹除 `handoff`），覆盖内置工具与 `host_tool` 租约且与 `tool:before` 共享同一 `toolCallId`；严格 fail-closed（默认 `30_000ms` 超时 + `abortSignal` 即时取消，抛错/超时/取消时扣留原始输出并标记 `isError: true`，绝不进入 canonical history 或发往模型）。
+  - **`tool:after`**：`{ sessionId?, runId?, toolCallId?, name, input, result: StructuredToolResult }`，按注册顺序串行执行，仅允许改写 `content`、`isError` 与 `outputPath`（`string | null`，不伪造/抹除 `handoff` 或其他 `metadata` 字段），覆盖内置工具与 `host_tool` 租约且与 `tool:before` 共享同一 `toolCallId`；严格 fail-closed（默认 `30_000ms` 超时 + `abortSignal` 即时取消，抛错/超时/取消时扣留原始输出、清空既有 `outputPath` 并标记 `isError: true`，绝不进入 canonical history 或发往模型）。改写 `content` 时若未显式返回 `outputPath`，原有 `outputPath` 自动失效，避免未脱敏原始溢写文件经由恢复路径或 `item.read({ part: 'output' })` 泄漏。
   - **`tool:before` 的 `undo.targetPath`**：调用 `undo` 时由备份栈顶自动解析 `targetPath`（无备份时为 `undefined`）。
-  - **结构化工具元数据与 Bash 溢出读取**：`bash`（`exitCode`/`interrupted`/`hasStderr`/`outputPath?`）与 `web_fetch`（`url`/`statusCode?`）通过 `StructuredToolResult.metadata` 透传至 `tool:after`；SDK 导出 `readBashCaptureArtifact(artifactPath)` 读取干净 UTF-8 正文与完整性标志（兼容流式文件与 manifest 溢出产物）。
+  - **结构化工具元数据、会话溢写分桶与 Bash 溢出读取**：`bash`（`exitCode`/`interrupted`/`hasStderr`/`outputPath?`）与 `web_fetch`（`url`/`statusCode?`）通过 `StructuredToolResult.metadata` 透传至 `tool:after`；工具溢写按 `tool-results/<sessionId>/`（使用 `contextIdentitySessionId ?? sessionId`，无会话时回退扁平目录）分桶，原始 `kodax-bash-*` 捕获文件落入其下 `bash-capture/` 子目录（普通模式下仍可读，脱敏宿主可通过 `path:read` 精确拦截）；SDK 导出 `readBashCaptureArtifact(artifactPath)` 读取干净 UTF-8 正文与完整性标志（兼容同目录及 `bash-capture/` 下的流式与 manifest 产物，拒绝跨目录路径）。
 - **元工具 Session 策略（`session.policy`，协议 revision 4）**：
   - 新增可选 `mcpServers`（≤128）、`skills`（≤256）、`skillExecution: { dynamicContext?, hooks? }`，遵守“只缩窄不放宽”规则（白名单取交集，`[]` 表示全禁用，`false` 不可放宽回 `true`）；统一贯穿 MCP/Skill 目录投影、`mcp_search` cursor 校验、`mcp_describe`/`mcp_call`/`mcp_read_resource`/`mcp_get_prompt`、`skill`、`run_skill_script` 与显式 `/skill:<name>`。
 - **Provider 探活、分平面目录与通知事件码（协议 revision 4）**：

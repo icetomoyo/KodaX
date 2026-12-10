@@ -150,6 +150,7 @@ export {
   convertCapabilityReadResult,
 } from './retrieval.js';
 export {
+  BASH_CAPTURE_SUBDIR,
   DEFAULT_TOOL_OUTPUT_MAX_BYTES,
   DEFAULT_TOOL_OUTPUT_MAX_LINES,
   READ_DEFAULT_LIMIT,
@@ -160,6 +161,7 @@ export {
   truncateTail,
   truncateLine,
   persistToolOutput,
+  resolveBashCaptureDir,
   resolveToolOutputDir,
 } from './truncate.js';
 export {

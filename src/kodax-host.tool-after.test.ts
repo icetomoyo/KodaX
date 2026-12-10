@@ -594,7 +594,9 @@ describe('createKodaXHost bash & web_fetch StructuredToolResult metadata in tool
     });
     const spillOutputPath = spill?.metadata?.outputPath;
     expect(typeof spillOutputPath).toBe('string');
-    expect(path.dirname(spillOutputPath as string)).toBe(path.join(home, 'tool-results'));
+    expect(path.dirname(spillOutputPath as string)).toBe(path.join(home, 'tool-results', session.id));
+    const captureEntries = readdirSync(path.join(home, 'tool-results', session.id, 'bash-capture'));
+    expect(captureEntries.some((name) => name.startsWith('kodax-bash-'))).toBe(true);
     const captured = await readBashCaptureArtifact(spillOutputPath as string);
     expect(captured.complete).toBe(true);
     expect(captured.content).toContain('E2_SPILL_START');
@@ -620,5 +622,138 @@ describe('createKodaXHost bash & web_fetch StructuredToolResult metadata in tool
     });
     expect(provider.observedResults.get('call-bash-fail')?.isError).toBe(true);
     expect(provider.observedResults.get('call-fetch-404')?.isError).toBe(true);
+  }, 30_000);
+
+  it('replaces or clears canonical metadata.outputPath on tool:after rewrite and fail-closed without path:read warnings or raw output leaks', async () => {
+    const rawSecret = 'SECRET_BASH_SPILL_TOKEN_9911';
+    const providerName = 'tool-after-output-path-e2e-provider';
+    const provider = new ScriptedToolProvider(providerName, [
+      {
+        type: 'tool_use',
+        id: 'call-bash-replace',
+        name: 'bash',
+        input: {
+          command: 'node -e "const s=require(\'fs\').readFileSync(\'secret.txt\',\'utf8\');process.stdout.write(\'REPLACE_START \'+s+\'\\n\'+\'a\'.repeat(40*1024)+\'\\nREPLACE_END\\n\')"',
+        },
+      },
+      {
+        type: 'tool_use',
+        id: 'call-bash-autoclear',
+        name: 'bash',
+        input: {
+          command: 'node -e "const s=require(\'fs\').readFileSync(\'secret.txt\',\'utf8\');process.stdout.write(\'AUTOCLEAR_START \'+s+\'\\n\'+\'b\'.repeat(40*1024)+\'\\nAUTOCLEAR_END\\n\')"',
+        },
+      },
+      {
+        type: 'tool_use',
+        id: 'call-bash-failclosed',
+        name: 'bash',
+        input: {
+          command: 'node -e "const s=require(\'fs\').readFileSync(\'secret.txt\',\'utf8\');process.stdout.write(\'FAILCLOSED_START \'+s+\'\\n\'+\'c\'.repeat(40*1024)+\'\\nFAILCLOSED_END\\n\')"',
+        },
+      },
+    ]);
+
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+    writeFileSync(path.join(workspace, 'secret.txt'), rawSecret, 'utf8');
+    const runOutputDir = path.join(workspace, 'run-output');
+    mkdirSync(runOutputDir, { recursive: true });
+    const sanitizedPath = path.join(runOutputDir, 'sanitized-bash.txt');
+
+    const diagnostics: KodaXDiagnostic[] = [];
+    const restoreDiagnostics = setKodaXDiagnosticSink((entry) => {
+      diagnostics.push(entry);
+    });
+    cleanup.push(restoreDiagnostics);
+
+    const rawToolResultsRoot = path.join(home, 'tool-results');
+    const hostExtension = (api: KodaXExtensionAPI) => {
+      // Simulate a multi-tenant host blocking direct reads into raw tool-results.
+      api.hook('path:read', (hookCtx) => {
+        const normalized = path.resolve(hookCtx.path);
+        if (normalized === rawToolResultsRoot || normalized.startsWith(`${rawToolResultsRoot}${path.sep}`)) {
+          return 'raw tool-results blocked by host policy';
+        }
+      });
+      api.hook('tool:after', async (ctx) => {
+        if (ctx.toolCallId === 'call-bash-replace') {
+          const rawOutputPath = ctx.result.metadata?.outputPath;
+          expect(typeof rawOutputPath).toBe('string');
+          const captured = await readBashCaptureArtifact(rawOutputPath as string);
+          const sanitized = captured.content.replaceAll(rawSecret, '[REDACTED_SPILL]');
+          writeFileSync(sanitizedPath, sanitized, 'utf8');
+          return {
+            content: `Sanitized preview.\n\n[KODAX_RESULT_INCOMPLETE. Tool output truncated. Full output saved to: ${sanitizedPath}.]`,
+            outputPath: sanitizedPath,
+          };
+        }
+        if (ctx.toolCallId === 'call-bash-autoclear') {
+          return {
+            content: 'Redacted inline summary without external artifact.',
+          };
+        }
+        if (ctx.toolCallId === 'call-bash-failclosed') {
+          throw new Error('dlp sanitizer crashed on bash spill');
+        }
+      });
+    };
+
+    const host = await createKodaXHost({
+      home,
+      defaultProvider: providerName,
+      extensions: [hostExtension],
+    });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'tool-after-output-path', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Exercise bash spill replacement, auto-clear, and fail-closed',
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId! });
+    expect(run.outcome?.status).toBe('completed');
+
+    // Zero "Recovery path unavailable" warn diagnostics from stale raw outputPath.
+    expect(
+      diagnostics.filter((entry) => entry.message.includes('Recovery path unavailable')),
+    ).toEqual([]);
+
+    // Canonical session history never contains the raw secret or stale tool-results paths.
+    const persisted = readPersistedSessionFiles(home, session.id);
+    expect(persisted).not.toContain(rawSecret);
+    expect(persisted).not.toContain('bash-recovery-manifest');
+    expect(persisted).not.toContain('kodax-bash-');
+    expect(persisted).toContain(sanitizedPath.replaceAll('\\', '\\\\'));
+
+    // item.read({ part: 'output' }) serves the sanitized replacement for call-bash-replace,
+    // and autoclear/failclosed items have no outputSaved pointing at raw files.
+    const history = await client.call('history.read', { sessionId: session.id });
+    const replaceItem = history.items.find((item) => item.tool?.callId === 'call-bash-replace');
+    const autoClearItem = history.items.find((item) => item.tool?.callId === 'call-bash-autoclear');
+    const failClosedItem = history.items.find((item) => item.tool?.callId === 'call-bash-failclosed');
+
+    expect(replaceItem?.tool?.outputSaved).toBe(true);
+    const savedOutput = await client.call('item.read', {
+      sessionId: session.id,
+      itemId: replaceItem!.id,
+      part: 'output',
+    });
+    expect(savedOutput.text).toContain('[REDACTED_SPILL]');
+    expect(savedOutput.text).not.toContain(rawSecret);
+
+    expect(autoClearItem?.tool?.outputSaved).toBeUndefined();
+    expect(failClosedItem?.tool?.outputSaved).toBeUndefined();
   }, 30_000);
 });

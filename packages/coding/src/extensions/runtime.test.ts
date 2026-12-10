@@ -1695,6 +1695,7 @@ describe('tool:after post-processing hook', () => {
         result: { content: CANCELLED_TOOL_RESULT_MESSAGE, isError: true },
         failedClosed: true,
         modified: true,
+        outputPathUpdate: null,
       });
     } finally {
       vi.useRealTimers();
@@ -1744,5 +1745,94 @@ describe('tool:after post-processing hook', () => {
     await globalRuntime.dispose();
     await failingGlobal.dispose();
     await guardedSession.dispose();
+  });
+
+  it('allows replacing or clearing outputPath, auto-invalidates outputPath on content rewrite, and fails closed on invalid outputPath', async () => {
+    const payloadWithOutput = {
+      ...basePayload,
+      name: 'bash',
+      result: {
+        ...basePayload.result,
+        metadata: { exitCode: 0, interrupted: false, hasStderr: false, outputPath: '/raw/kodax-bash-1.txt' },
+      },
+    };
+
+    // 1. Explicit replacement propagates to downstream handlers and preserves other metadata.
+    const replaceRuntime = createExtensionRuntime();
+    const downstreamSeen: unknown[] = [];
+    replaceRuntime.registerHook('tool:after', () => ({
+      content: 'sanitized preview',
+      outputPath: '/sanitized/run-output-1.txt',
+    }), source('sanitizer'));
+    replaceRuntime.registerHook('tool:after', (ctx) => {
+      downstreamSeen.push(ctx.result.metadata?.outputPath);
+      return { isError: true };
+    }, source('flagger'));
+
+    const replaced = await replaceRuntime.runToolAfterHook(payloadWithOutput);
+    expect(replaced.failedClosed).toBe(false);
+    expect(replaced.modified).toBe(true);
+    expect(replaced.outputPathUpdate).toBe('/sanitized/run-output-1.txt');
+    expect(replaced.result.metadata).toEqual({
+      exitCode: 0,
+      interrupted: false,
+      hasStderr: false,
+      outputPath: '/sanitized/run-output-1.txt',
+    });
+    expect(downstreamSeen).toEqual(['/sanitized/run-output-1.txt']);
+
+    // 2. Explicit null clears outputPath even without content change.
+    const clearRuntime = createExtensionRuntime();
+    clearRuntime.registerHook('tool:after', () => ({ outputPath: null }), source('clearer'));
+    const cleared = await clearRuntime.runToolAfterHook(payloadWithOutput);
+    expect(cleared.failedClosed).toBe(false);
+    expect(cleared.modified).toBe(true);
+    expect(cleared.outputPathUpdate).toBeNull();
+    expect(cleared.result.metadata).toEqual({ exitCode: 0, interrupted: false, hasStderr: false });
+
+    // 3. Rewriting content without specifying outputPath auto-invalidates prior outputPath.
+    const autoClearRuntime = createExtensionRuntime();
+    autoClearRuntime.registerHook('tool:after', () => ({ content: 'redacted only' }), source('redactor'));
+    const autoCleared = await autoClearRuntime.runToolAfterHook(payloadWithOutput);
+    expect(autoCleared.failedClosed).toBe(false);
+    expect(autoCleared.outputPathUpdate).toBeNull();
+    expect(autoCleared.result.metadata).toEqual({ exitCode: 0, interrupted: false, hasStderr: false });
+
+    // 4. Rewriting only isError preserves prior outputPath.
+    const isErrorOnlyRuntime = createExtensionRuntime();
+    isErrorOnlyRuntime.registerHook('tool:after', () => ({ isError: true }), source('error-only'));
+    const preserved = await isErrorOnlyRuntime.runToolAfterHook(payloadWithOutput);
+    expect(preserved.failedClosed).toBe(false);
+    expect(preserved.outputPathUpdate).toBeUndefined();
+    expect(preserved.result.metadata?.outputPath).toBe('/raw/kodax-bash-1.txt');
+
+    // 5. Invalid outputPath (empty/whitespace or non-string) fails closed and clears outputPath.
+    const invalidRuntime = createExtensionRuntime();
+    invalidRuntime.registerHook('tool:after', () => ({ outputPath: '   ' }), source('bad-path'));
+    const invalid = await invalidRuntime.runToolAfterHook(payloadWithOutput);
+    expect(invalid.failedClosed).toBe(true);
+    expect(invalid.outputPathUpdate).toBeNull();
+    expect(invalid.result.metadata).toBeUndefined();
+
+    // 6. CombinedExtensionRuntime preserves secondary outputPathUpdate across primary isError-only handler.
+    const primary = createExtensionRuntime();
+    const secondary = createExtensionRuntime();
+    secondary.registerHook('tool:after', () => ({
+      content: 'sanitized',
+      outputPath: '/sanitized/combined.txt',
+    }), source('secondary-sanitizer'));
+    primary.registerHook('tool:after', () => ({ isError: true }), source('primary-flagger'));
+    const combinedOutcome = await combineExtensionRuntimes(primary, secondary).runToolAfterHook(payloadWithOutput);
+    expect(combinedOutcome.failedClosed).toBe(false);
+    expect(combinedOutcome.outputPathUpdate).toBe('/sanitized/combined.txt');
+    expect(combinedOutcome.result.metadata?.outputPath).toBe('/sanitized/combined.txt');
+
+    await replaceRuntime.dispose();
+    await clearRuntime.dispose();
+    await autoClearRuntime.dispose();
+    await isErrorOnlyRuntime.dispose();
+    await invalidRuntime.dispose();
+    await primary.dispose();
+    await secondary.dispose();
   });
 });

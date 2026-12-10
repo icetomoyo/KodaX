@@ -1399,6 +1399,7 @@ async function executePreparedShellCommand(
     spoolThresholdBytes: bashOutputPolicy.maxBytes,
     spoolThresholdLines: bashOutputPolicy.maxLines,
     configHome: ctx.configHome,
+    sessionId: ctx.contextIdentitySessionId ?? ctx.sessionId,
   };
   const stdout = createBashOutputCollector(collectorOptions);
   const stderr = createBashOutputCollector(collectorOptions);

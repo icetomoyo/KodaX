@@ -297,6 +297,31 @@ export function wrapCodingToolAsRunnable(
       if (!afterOutcome.failedClosed && afterOutcome.result.handoff) {
         (events?.onHandoffRequested ?? ctxForCall.onHandoffRequested)?.(afterOutcome.result.handoff);
       }
+      const contentRewritten = afterOutcome.result.content !== content;
+      const effectiveOutputPathUpdate = afterOutcome.failedClosed
+        ? null
+        : afterOutcome.outputPathUpdate !== undefined
+          ? afterOutcome.outputPathUpdate
+          : contentRewritten
+            ? null
+            : undefined;
+      let finalMetadata = afterOutcome.result.metadata;
+      if (!afterOutcome.failedClosed && effectiveOutputPathUpdate === null && finalMetadata !== undefined) {
+        const {
+          outputPath: _removedPath,
+          truncated: _removedTruncated,
+          capacityFallback: _removedFallback,
+          ...rest
+        } = finalMetadata;
+        finalMetadata = Object.keys(rest).length > 0 ? rest : undefined;
+      } else if (!afterOutcome.failedClosed && typeof effectiveOutputPathUpdate === 'string') {
+        finalMetadata = {
+          ...(finalMetadata ?? {}),
+          truncated: true,
+          capacityFallback: true,
+          outputPath: effectiveOutputPathUpdate,
+        };
+      }
       const isError = afterOutcome.result.isError ?? isToolResultErrorContent(afterOutcome.result.content);
       if (!handlerThrew) {
         const execCwd = resolveExecutionCwd(ctxForCall);
@@ -311,7 +336,7 @@ export function wrapCodingToolAsRunnable(
           input,
           content: afterOutcome.result.content,
           isError,
-          metadata: afterOutcome.result.metadata,
+          metadata: finalMetadata,
           cwd: execCwd,
           viaScript: false,
         });
@@ -319,7 +344,7 @@ export function wrapCodingToolAsRunnable(
       return {
         content: afterOutcome.result.content,
         ...(isError ? { isError: true } : {}),
-        ...(afterOutcome.result.metadata ? { metadata: afterOutcome.result.metadata } : {}),
+        ...(finalMetadata ? { metadata: finalMetadata } : {}),
         ...(!afterOutcome.failedClosed && afterOutcome.result.endRun ? { endRun: afterOutcome.result.endRun } : {}),
       };
     },

@@ -10194,6 +10194,30 @@ runtime gaps:
 - v1 daemon `provider.list` keeps `baseUrl`/`apiKeyEnv` for roles with the
   `local` plane, matching v2.
 
+**Amendment (2026-12-10, multi-session host hygiene)**:
+
+- `persistToolOutput` and `resolveToolOutputDir(configHome?, sessionId?)` bucket
+  tool spillover artifacts under `tool-results/<sessionId>/` (using
+  `contextIdentitySessionId ?? sessionId`, falling back to flat `tool-results/`
+  when sessionless), and raw `kodax-bash-*` stream captures write into a
+  dedicated readable `bash-capture/` subdirectory (`resolveBashCaptureDir`).
+  `readBashCaptureArtifact` accepts captures in either the manifest's directory
+  (legacy) or its immediate `bash-capture/` child while still rejecting
+  cross-session/outside paths; `tool-output-gc` sweeps up to depth 2 using
+  `lstat` without following symlinks.
+- `tool:after` accepts optional `outputPath?: string | null` to replace or clear
+  the canonical tool-result `outputPath` (propagated across `tool-dispatch`,
+  `tool_call` bridge, and managed-task `tool-wrappers`). Rewriting `content`
+  without supplying `outputPath` or failing closed automatically invalidates any
+  pre-hook `outputPath` so unsanitized raw artifacts cannot leak via
+  `item.read({ part: 'output' })`, capacity recovery, or compaction file-tracking.
+- `run.wait` still never settles early while a Run is suspended (`waiting`),
+  but distinguishes timeout on a waiting Run with `reason: 'run_waiting'`
+  instead of `reason: 'run_in_progress'` (zero schema or protocol revision
+  change; rejected adding `returnOnWaiting` because `view.subscribe` already
+  streams `run.waiting` transitions).
+- No LLM prompt/instruction text changed (Layer 1 of `benchmark/EVAL_GUIDELINES.md`).
+
 ## ADR-101: The Work Surface and the Tool Orchestration Shape Are Separate Selections
 
 **Status**: Accepted (2026-12-05), `FEATURE_330` (protocol v2 revision `4 -> 5`,

@@ -98,19 +98,54 @@ describe('cleanupExpiredToolOutputs', () => {
     expect(await fs.readdir(dir)).toEqual(['fresh.txt']);
   });
 
-  it('does NOT recurse into subdirectories (reserved for future per-session namespacing)', async () => {
-    const sub = path.join(dir, 'session-abc');
-    await fs.mkdir(sub);
-    await writeFileWithMtime(path.join(sub, 'in-subdir.txt'), 'sub', 30 * DAY_MS, NOW);
-    await writeFileWithMtime(path.join(dir, 'top-level-stale.txt'), 'top', 30 * DAY_MS, NOW);
+  it('sweeps session-bucketed and bash-capture subdirectories while preserving referenced files and refusing symlinks', async () => {
+    const sessA = path.join(dir, 'sess-a');
+    const sessACapture = path.join(sessA, 'bash-capture');
+    const sessB = path.join(dir, 'sess-b');
+    const outsideDir = await makeTempDir();
+    try {
+      await fs.mkdir(sessACapture, { recursive: true });
+      await fs.mkdir(sessB, { recursive: true });
+      const outsideSecret = path.join(outsideDir, 'outside.txt');
+      await writeFileWithMtime(outsideSecret, 'keep-outside', 30 * DAY_MS, NOW);
+      await fs.symlink(
+        outsideDir,
+        path.join(dir, 'linked-outside'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
 
-    const r = await cleanupExpiredToolOutputs(dir, DAY_MS, NOW);
+      const staleTop = path.join(dir, 'top-level-stale.txt');
+      const staleSessionFile = path.join(sessA, 'stale-manifest.txt');
+      const refCaptureFile = path.join(sessACapture, 'kodax-bash-kept.txt');
+      const staleCaptureFile = path.join(sessACapture, 'kodax-bash-stale.txt');
+      const staleBFile = path.join(sessB, 'stale-b.txt');
 
-    // The subdir itself is not counted as a "scanned file" and is not removed.
-    expect(r.scanned).toBe(1);
-    expect(r.removed).toBe(1);
-    // Subdir + its contents are untouched.
-    expect(await fs.readdir(sub)).toEqual(['in-subdir.txt']);
+      await writeFileWithMtime(staleTop, 'top', 30 * DAY_MS, NOW);
+      await writeFileWithMtime(staleSessionFile, 'manifest', 30 * DAY_MS, NOW);
+      await writeFileWithMtime(refCaptureFile, 'kept-capture', 30 * DAY_MS, NOW);
+      await writeFileWithMtime(staleCaptureFile, 'dead-capture', 30 * DAY_MS, NOW);
+      await writeFileWithMtime(staleBFile, 'dead-b', 30 * DAY_MS, NOW);
+
+      const usage = await inspectToolOutputStorage(dir);
+      expect(usage.files).toBe(5);
+      expect(usage.directories).toBe(3); // sess-a, sess-a/bash-capture, sess-b
+      expect(usage.failed).toBe(1); // linked-outside symlink not followed
+
+      const r = await cleanupUnreferencedToolOutputs(dir, new Set([refCaptureFile]), DAY_MS, NOW);
+      expect(r.scanned).toBe(5);
+      expect(r.removed).toBe(4);
+      expect(r.failed).toBe(0);
+
+      // Referenced capture file and symlink target remain untouched.
+      await expect(fs.readFile(refCaptureFile, 'utf-8')).resolves.toBe('kept-capture');
+      await expect(fs.readFile(outsideSecret, 'utf-8')).resolves.toBe('keep-outside');
+      await expect(fs.stat(staleTop)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.stat(staleSessionFile)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.stat(staleCaptureFile)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.stat(staleBFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
   });
 
   it('uses default 14-day TTL when ttlMs is omitted', async () => {

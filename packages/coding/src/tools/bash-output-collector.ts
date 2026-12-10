@@ -12,7 +12,7 @@ import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import iconv from 'iconv-lite';
-import { resolveToolOutputDir } from './truncate.js';
+import { BASH_CAPTURE_SUBDIR, resolveBashCaptureDir } from './truncate.js';
 
 export const BASH_CAPTURE_SPOOL_THRESHOLD_BYTES = 512 * 1024;
 export const BASH_CAPTURE_INCOMPLETE_MARKER = 'KODAX_CAPTURE_INCOMPLETE';
@@ -62,14 +62,21 @@ function isSameDirectory(leftDir: string, rightDir: string): boolean {
     : left === right;
 }
 
-function resolveSameDirectoryCapturePath(manifestPath: string, candidate: string): string | undefined {
+function resolveManifestCapturePath(manifestPath: string, candidate: string): string | undefined {
   const trimmed = candidate.trim();
   if (!trimmed) return undefined;
   const manifestDir = dirname(manifestPath);
+  const candidateDir = dirname(trimmed);
   const candidateName = basename(trimmed);
   if (!BASH_CAPTURE_FILENAME_PATTERN.test(candidateName)) return undefined;
-  if (!isSameDirectory(dirname(trimmed), manifestDir)) return undefined;
-  return join(manifestDir, candidateName);
+  const captureSubdir = join(manifestDir, BASH_CAPTURE_SUBDIR);
+  if (isSameDirectory(candidateDir, captureSubdir)) {
+    return join(captureSubdir, candidateName);
+  }
+  if (isSameDirectory(candidateDir, manifestDir)) {
+    return join(manifestDir, candidateName);
+  }
+  return undefined;
 }
 
 async function readSingleBashCaptureArtifact(
@@ -96,10 +103,10 @@ export async function readBashCaptureArtifact(
   const stdoutMatch = /^stdout recovery:\s+(.+)$/m.exec(single.content);
   const stderrMatch = /^stderr recovery:\s+(.+)$/m.exec(single.content);
   const stdoutPath = stdoutMatch?.[1]
-    ? resolveSameDirectoryCapturePath(artifactPath, stdoutMatch[1])
+    ? resolveManifestCapturePath(artifactPath, stdoutMatch[1])
     : undefined;
   const stderrPath = stderrMatch?.[1]
-    ? resolveSameDirectoryCapturePath(artifactPath, stderrMatch[1])
+    ? resolveManifestCapturePath(artifactPath, stderrMatch[1])
     : undefined;
   if (!stdoutPath && !stderrPath) {
     return single;
@@ -123,6 +130,7 @@ export interface BashOutputCollector {
   spoolThresholdBytes: number;
   spoolThresholdLines: number;
   configHome?: string;
+  sessionId?: string;
   spoolPath?: string;
   spoolFd?: number;
   spoolDisabled: boolean;
@@ -138,6 +146,7 @@ export interface BashOutputCollectorOptions {
   readonly spoolThresholdBytes?: number;
   readonly spoolThresholdLines?: number;
   readonly configHome?: string;
+  readonly sessionId?: string;
 }
 
 export function createBashOutputCollector(
@@ -152,6 +161,7 @@ export function createBashOutputCollector(
       options.spoolThresholdBytes ?? BASH_CAPTURE_SPOOL_THRESHOLD_BYTES,
     spoolThresholdLines: options.spoolThresholdLines ?? Number.MAX_SAFE_INTEGER,
     configHome: options.configHome,
+    sessionId: options.sessionId,
     spoolDisabled: false,
     preserveSpoolOnDispose: false,
     closed: false,
@@ -160,9 +170,9 @@ export function createBashOutputCollector(
   };
 }
 
-function createSpoolPath(configHome?: string): string {
+function createSpoolPath(configHome?: string, sessionId?: string): string {
   const suffix = Math.random().toString(36).slice(2, 10);
-  const outputDir = resolveToolOutputDir(configHome);
+  const outputDir = resolveBashCaptureDir(configHome, sessionId);
   mkdirSync(outputDir, { recursive: true });
   return join(outputDir, `kodax-bash-${process.pid}-${Date.now()}-${suffix}.txt`);
 }
@@ -312,7 +322,7 @@ function tryStartSpool(collector: BashOutputCollector): void {
   let spoolPath: string | undefined;
   let fd: number | undefined;
   try {
-    spoolPath = createSpoolPath(collector.configHome);
+    spoolPath = createSpoolPath(collector.configHome, collector.sessionId);
     fd = openSync(spoolPath, 'wx', 0o600);
     for (const chunk of collector.chunks) {
       if (writeBuffer(fd, chunk) !== chunk.length) {
@@ -387,7 +397,7 @@ export function startBashOutputRecovery(collector: BashOutputCollector): string 
   }
 
   const existingPath = collector.spoolPath;
-  const spoolPath = existingPath ?? createSpoolPath(collector.configHome);
+  const spoolPath = existingPath ?? createSpoolPath(collector.configHome, collector.sessionId);
   const fd = openSync(spoolPath, existingPath ? 'a' : 'wx', 0o600);
   try {
     for (const chunk of collector.chunks) {

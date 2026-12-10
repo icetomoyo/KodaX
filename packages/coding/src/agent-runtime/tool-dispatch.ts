@@ -238,6 +238,14 @@ async function executeWithToolAfter(params: ExecuteWithToolAfterParams): Promise
   if (afterOutcome.result.isError !== undefined) {
     toolExecution(params.executionRecordTarget).isErrorOverride = afterOutcome.result.isError;
   }
+  const contentRewritten = afterOutcome.result.content !== withHint;
+  if (afterOutcome.failedClosed) {
+    toolExecution(params.executionRecordTarget).outputPathOverride = null;
+  } else if (afterOutcome.outputPathUpdate !== undefined) {
+    toolExecution(params.executionRecordTarget).outputPathOverride = afterOutcome.outputPathUpdate;
+  } else if (contentRewritten) {
+    toolExecution(params.executionRecordTarget).outputPathOverride = null;
+  }
   return afterOutcome.result.content;
 }
 
@@ -757,6 +765,8 @@ interface ToolExecution {
   readonly nested?: true;
   /** Explicit isError set by `tool:after` when overriding content-inferred error state. */
   isErrorOverride?: boolean;
+  /** Explicit replacement or invalidation (`null`) of the recorded artifact `outputPath` from `tool:after`. */
+  outputPathOverride?: string | null;
   /** The tool asked to end the Run once its batch settles. */
   endRun?: { readonly reason?: string };
   /** This call asked for a person; the request itself went to `onHandoffRequested`. */
@@ -1111,15 +1121,18 @@ export async function applyPostToolProcessing(
       }
     }
     if (isVisibleToolName(tc.name)) {
-      const outputPath = input.toolResultArtifactPaths?.get(toolExecution(tc).resultKey);
-      const fileChange = input.toolFileChanges?.get(toolExecution(tc).resultKey);
+      const execution = toolExecution(tc);
+      const outputPath = execution.outputPathOverride !== undefined
+        ? (execution.outputPathOverride ?? undefined)
+        : input.toolResultArtifactPaths?.get(execution.resultKey);
+      const fileChange = input.toolFileChanges?.get(execution.resultKey);
       toolResults.push(createToolResultBlock(
         tc.id,
         content,
         outputPath || fileChange
           ? { ...(outputPath ? { truncated: true, capacityFallback: true, outputPath } : {}), ...(fileChange ? { fileChange } : {}) }
           : undefined,
-        toolExecution(tc).isErrorOverride,
+        execution.isErrorOverride,
       ));
     }
   }
