@@ -13,18 +13,6 @@ import { mcpToClassifierInput } from './classifier-projection.js';
 import { toolRead } from './read.js';
 import { VISUAL_CODING_TOOLS } from './visual.js';
 import {
-  MEMORY_RECALL_TOOL_DESCRIPTION,
-  MEMORY_RECALL_TOOL_NAME,
-  MEMORY_RECALL_TOOL_SCHEMA,
-  toolMemoryRecall,
-} from './memory-recall.js';
-import {
-  MEMORY_INTENT_TOOL_DESCRIPTION,
-  MEMORY_INTENT_TOOL_NAME,
-  MEMORY_INTENT_TOOL_SCHEMA,
-  toolMemoryIntent,
-} from './memory-intent.js';
-import {
   MEMORY_TOOL_DESCRIPTION,
   MEMORY_TOOL_NAME,
   MEMORY_TOOL_SCHEMA,
@@ -239,26 +227,6 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     handler: toolRead,
     sideEffect: 'readonly',
     scriptCallable: true,
-    toClassifierInput: () => '',
-  },
-  {
-    name: MEMORY_RECALL_TOOL_NAME,
-    description: MEMORY_RECALL_TOOL_DESCRIPTION,
-    input_schema: MEMORY_RECALL_TOOL_SCHEMA,
-    handler: toolMemoryRecall,
-    sideEffect: 'readonly',
-    scriptCallable: true,
-    toClassifierInput: () => '',
-  },
-  {
-    name: MEMORY_INTENT_TOOL_NAME,
-    description: MEMORY_INTENT_TOOL_DESCRIPTION,
-    input_schema: MEMORY_INTENT_TOOL_SCHEMA,
-    handler: toolMemoryIntent,
-    sideEffect: 'mutates-state',
-    planModeAllowed: false,
-    classifierExemptReason:
-      staticText("tool.memory_intent.classifier-exempt-reason"),
     toClassifierInput: () => '',
   },
   {

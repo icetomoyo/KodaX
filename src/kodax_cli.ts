@@ -89,7 +89,6 @@ export { configureKodaXRootCommand } from './cli/root.js';
 export { prepareInteractiveSandboxStartup } from './cli/interactive-sandbox.js';
 export { configureKodaXHostCommand } from './cli/host.js';
 export { configureKodaXSetupCommand, showKodaXSetupHelpIfRequested } from './cli/setup.js';
-export { configureKodaXMemoryCommand } from './cli/memory.js';
 
 async function main(entryOptions: { readonly startupProgress?: CliStartupProgress } = {}) {
   const startupProgress = entryOptions.startupProgress

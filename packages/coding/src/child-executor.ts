@@ -35,7 +35,7 @@ import type {
 } from './types.js';
 import { resolveExecutionCwd, resolveExecutionPath } from './runtime-paths.js';
 import { formatShellDefaultHint } from './shell-execution/resolver.js';
-import { isLocalMemoryIdentity } from './memory-runtime.js';
+import { isLocalMemoryIdentity } from './memory/note-identity.js';
 import { actorQueueId } from './agent-runtime/actor-queue.js';
 import { countTokens } from './tokenizer.js';
 import { CHILD_AGENT_SYSTEM_PROMPT } from './prompts/child-system-contract.js';

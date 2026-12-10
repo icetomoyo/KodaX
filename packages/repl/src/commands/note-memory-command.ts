@@ -22,7 +22,7 @@ const HELP: readonly (readonly [string, string])[] = [
 
 const pending = (note: MemoryNote): boolean => note.status === 'candidate' || note.status === 'disputed';
 
-function printHelp(): void {
+export function printNoteMemoryHelp(): void {
   console.log(chalk.cyan('\n[memory] commands'));
   for (const [usage, text] of HELP) console.log(`  ${usage.padEnd(24)} ${chalk.dim(text)}`);
   console.log(chalk.dim('  Ask in conversation to remember or forget something; prefix an id with project: or user: when both scopes have it.\n'));
@@ -119,5 +119,5 @@ export async function runNoteMemoryCommand(place: NotePlace, args: readonly stri
     return;
   }
   if (sub !== 'help' && sub !== '--help' && sub !== '-h') console.log(chalk.yellow(`\n[memory] unknown subcommand: ${sub}`));
-  printHelp();
+  printNoteMemoryHelp();
 }

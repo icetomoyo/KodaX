@@ -17,9 +17,8 @@ import path from 'node:path';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
 
-import { assertNoGitInstallPrompt, createMemoryControlPlane, type MemoryPack } from '@kodax-ai/agent';
+import { assertNoGitInstallPrompt } from '@kodax-ai/agent';
 
-import { emitResilienceDebug } from '../agent-runtime/resilience-debug.js';
 import { loadInstructionFiles, formatAgentsForPrompt } from '../context/agents-loader.js';
 import { listConstructedAgents, type KodaXAgentScope } from '../construction/agent-resolver.js';
 import { resolveExecutionCwd } from '../runtime-paths.js';
@@ -29,8 +28,7 @@ import { lookupRunScopedTool } from '../agent-runtime/run-scoped-tools.js';
 import { getModelSkillCatalog } from '../agent-runtime/tool-resolution.js';
 import { resolveWorkMode } from '../work-mode.js';
 
-import { buildMemoryRulesSection, buildWorkerMemoryRules } from './memory-rules.js';
-import { convertLegacyMemory, isNoteMemoryEnabled, renderNoteMemorySection, resolveNotePlace } from '../memory/note-memory.js';
+import { convertLegacyMemory, renderNoteMemorySection, resolveNotePlace } from '../memory/note-memory.js';
 import { hostMemoryVisible } from '../host-memory.js';
 import { createPromptSection, type KodaXPromptSection } from './sections.js';
 import { buildSelfKnowledgeRoutingRule, buildWorkerSelfKnowledgeRoutingRule } from '../self-knowledge/routing-rule.js';
@@ -195,119 +193,13 @@ export async function buildCapabilityContextSections(
 }
 
 async function buildHostMemorySections(options: KodaXOptions, executionCwd: string): Promise<KodaXPromptSection[]> {
-  const sections: KodaXPromptSection[] = [];
-  // FEATURE_124 (v0.7.43) Phase C — `memory-rules` LLM teaching text.
-  // Sits between AGENTS.md (project-agents, order 100) and the MEMORY.md
-  // index (project-memory, order 200) in the project-rules slot so the
-  // LLM reads "what to save / how to save / when to access" BEFORE it
-  // sees the current index content. Always emitted — the teaching text
-  // is path-stable so prompt cache remains valid across sessions.
-  //
-  // NOTE: a condensed-stub gate (emit full text only after MEMORY.md exists)
-  // was trialed to save ~3.1K tokens/turn but eval-driven DEFERRED — kimi went
-  // 3/3 write → 0/3 write (read instead) and ds/v4flash regressed on first-save
-  // correctness. The claudecode-derived wording is load-bearing; keep full text.
-  if (isNoteMemoryEnabled()) {
-    // FEATURE_308: note-store rules + MEMORY.md indexes replace the legacy memory sections.
-    const notePlace = resolveNotePlace(options, executionCwd);
-    await convertLegacyMemory(notePlace);
-    sections.push(
-      createPromptSection(
-        'memory-notes',
-        renderNoteMemorySection(notePlace),
-        'Teach note-memory use and expose the saved-note indexes so later sessions read relevant notes on demand.',
-      ),
-    );
-  } else {
-    sections.push(
-      createPromptSection(
-        'memory-rules',
-        buildMemoryRulesSection(executionCwd),
-        'Teach the agent the 4-type memory taxonomy, save procedure, and recall etiquette so writes are consistent across sessions and providers.',
-      ),
-    );
-
-    // FEATURE_124 (v0.7.43) Phase B — `project-memory` section.
-    // MEMORY.md index injected after the teaching text so the agent has
-    // the rules in hand when it reads the current entries. Section is
-    // ALWAYS emitted — fallback "currently empty" text tells the LLM the
-    // subsystem is active even when no entries exist yet.
-    const memoryPack = options.context?.memoryPack ?? await buildTaskMemoryPack(
-      executionCwd,
-      options.context?.rawUserInput,
-      options.context?.memoryIdentity,
-    );
-    sections.push(
-      createPromptSection(
-        'project-memory',
-        renderTaskMemoryPack(memoryPack),
-        'Inject applicability-filtered memory hints without exposing raw memory indexes.',
-      ),
-    );
-  }
-  return sections;
-}
-
-async function buildTaskMemoryPack(
-  cwd: string,
-  rawUserInput: string | undefined,
-  identity: NonNullable<KodaXOptions['context']>['memoryIdentity'],
-): Promise<MemoryPack | undefined> {
-  const task = rawUserInput?.trim();
-  if (task === undefined || task.length === 0) return undefined;
-  try {
-    return await createMemoryControlPlane({
-      cwd,
-      ...(identity !== undefined ? { identity } : {}),
-      projectDocs: [],
-      discoverSkills: false,
-    }).buildMemoryPack({
-      task,
-      ...(identity !== undefined ? { identity } : {}),
-      maxCandidates: 12,
-      maxHints: 5,
-      includeSnippets: false,
-    });
-  } catch (error) {
-    emitResilienceDebug('[memory:pack:error]', {
-      cwd,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return undefined;
-  }
-}
-
-/**
- * Task-relevant MemoryPack renderer.
- * Appends task-relevant MemoryPack hints to the bounded project-memory section.
- *
- * Emits ref ids and short hooks only; topic bodies stay on disk and are
- * read on demand when the task actually needs details.
- *
- * This is a read-only recall path; memory maintenance and semantic review run elsewhere.
- */
-function renderTaskMemoryPack(pack: MemoryPack | undefined): string {
-  const empty = 'Task-relevant memory hints: currently empty.';
-  if (pack === undefined) return empty;
-  if (pack.traceMetadata.suppressed) {
-    return 'Task-relevant memory hints: suppressed by user request.';
-  }
-  if (pack.promptHints.length === 0) return empty;
-
-  return [
-    'Task-relevant memory hints (bounded):',
-    ...pack.promptHints.map(formatTaskMemoryHint),
-    '',
-    'Use these as pointers, not authority. If a hint matters, read the referenced memory file before relying on details. Current repository files override memory.',
-  ].join('\n');
-}
-
-function formatTaskMemoryHint(hint: MemoryPack['promptHints'][number]): string {
-  return `- ${compactPromptLine(hint.hook)} [${hint.ref.id}]: ${compactPromptLine(hint.reason)}`;
-}
-
-function compactPromptLine(value: string): string {
-  return value.replace(/\s+/g, ' ').trim().slice(0, 180);
+  const notePlace = resolveNotePlace(options, executionCwd);
+  await convertLegacyMemory(notePlace);
+  return [createPromptSection(
+    'memory-notes',
+    renderNoteMemorySection(notePlace),
+    'Teach note-memory use and expose the saved-note indexes so later sessions read relevant notes on demand.',
+  )];
 }
 
 /**
@@ -485,9 +377,6 @@ export function workerStableCapabilityContent(
   toolNames: readonly string[],
   productName?: string,
 ): string {
-  if (section.id === 'memory-rules' && toolNames.includes('memory_intent') && toolNames.includes('memory_recall')) {
-    return buildWorkerMemoryRules();
-  }
   if (section.id === 'self-knowledge-routing') {
     return toolNames.includes('kodax_manual')
       ? buildWorkerSelfKnowledgeRoutingRule(productName)

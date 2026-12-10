@@ -36,7 +36,7 @@ afterEach(async () => {
 async function firstRequest(policy: { tools: string[] } | undefined) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'kodax-host-memory-policy-')));
   cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-  vi.stubEnv('KODAX_MEMORY_NOTES', '1');
+  vi.stubEnv('KODAX_MEMORY_NOTES', '0');
   vi.stubEnv('KODAX_HOST_MEMORY_POLICY_KEY', 'offline-test');
   cleanup.push(() => { vi.unstubAllEnvs(); });
   cleanup.push(registerModelProvider(MODEL, () => new RecordingProvider()));
@@ -59,6 +59,8 @@ it('gives an ordinary Session the Host memory index and tool', async () => {
   const request = await firstRequest(undefined);
   expect(request.prompt).toContain(NOTE_INDEX_MARKER);
   expect(request.tools).toContain('memory');
+  expect(request.tools).not.toContain('memory_intent');
+  expect(request.tools).not.toContain('memory_recall');
 });
 
 it('leaves Host memory out of a Session whose policy omits the memory tools', async () => {

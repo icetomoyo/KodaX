@@ -29,7 +29,7 @@ import {
   KODAX_DEFAULT_PROVIDER,
   KodaXTerminalError,
   shutdownDefaultLspService,
-  awaitLatestCodingMemoryReviewDrain,
+  awaitNoteWork,
 } from '@kodax-ai/coding';
 import { connectReplHost, createReplHostBindings } from '../repl-host/connect.js';
 import { runKodaX } from '../trusted-coding-entry.js';
@@ -552,7 +552,7 @@ export async function runKodaXRootCommand(
       });
     } else {
       // Non-interactive callers own their process and receive cleanup errors.
-      await awaitLatestCodingMemoryReviewDrain(15_000);
+      await awaitNoteWork(15_000);
       await closeCredentials();
       cliHost?.client.close();
       cliHost = undefined;

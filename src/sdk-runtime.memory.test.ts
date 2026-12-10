@@ -4,10 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { resolveScopedMemoryRoot } from '@kodax-ai/agent';
-import { deriveCodingMemoryIdentityFromRoot } from '@kodax-ai/coding';
-
-describe('runtime.memory Host service (FEATURE_298 T36)', () => {
+describe('runtime.memory note stores', () => {
   let homeDir: string;
   let projectRoot: string;
 
@@ -21,115 +18,18 @@ describe('runtime.memory Host service (FEATURE_298 T36)', () => {
     fs.rmSync(projectRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
-  it('does not let a cached Memory plane write after the Host closes', async () => {
+  it('exposes the note stores and retires the governed project controller', async () => {
     const { createKodaXRuntime } = await import('../tests/runtime-fixture.js');
     const runtime = await createKodaXRuntime({ homeDir });
-    const plane = await runtime.memory.forProject(projectRoot);
-    await runtime.close();
-    await expect(plane.controller.remember({ statement: 'This must not be stored.' })).rejects.toThrow(/closed/i);
-    await expect(plane.rebuild()).rejects.toThrow(/closed/i);
-  }, 60_000);
-
-  it('serves remember, view, exact forget, honest rebuild, and trusted open targets on the engine', async () => {
-    const { createKodaXRuntime } = await import('../tests/runtime-fixture.js');
-    const runtime = await createKodaXRuntime({ homeDir, defaultProvider: 'anthropic', sharedDaemonHost: true });
     try {
-      const plane = await runtime.memory.forProject(projectRoot);
-
-      const identity = deriveCodingMemoryIdentityFromRoot(
-        path.join(homeDir, '.kodax'),
-        projectRoot,
-      );
-      expect(plane.memoryRoot).toBe(resolveScopedMemoryRoot(identity, 'project'));
-
-      const remembered = await plane.controller.remember({
-        statement: 'The release gate requires a green eval suite.',
-        claimKind: 'policy',
-        claimKey: 'release.gate',
-        evidenceRef: 'user-command:s1',
-      });
-      expect(remembered.status).not.toBe('error');
-      const refs = await plane.controller.listRefs({
-        kinds: ['memdir'],
-        lifecycles: ['active', 'trusted'],
-      });
-      expect(refs.length).toBe(1);
-      const snapshot = await plane.controller.readRef(refs[0]!);
-      expect(snapshot.body).toContain('green eval suite');
-      const forgotten = await plane.controller.forgetRef(
-        refs[0]!.id,
-        (await plane.controller.readRef(refs[0]!)).bodyFingerprint,
-      );
-      expect('status' in forgotten ? forgotten.status : forgotten).not.toBe('error');
-      expect((await plane.controller.listRefs({
-        kinds: ['memdir'],
-        lifecycles: ['active', 'trusted'],
-      })).length).toBe(0);
-
-      const topicA = path.join(plane.memoryRoot, 'gate_a.md');
-      const topicB = path.join(plane.memoryRoot, 'gate_b.md');
-      const malformed = path.join(plane.memoryRoot, 'no_frontmatter.md');
-      fs.mkdirSync(plane.memoryRoot, { recursive: true });
-      const contentA = '---\nname: gate_a\ndescription: Gate A\ntype: policy\n---\nBody A.';
-      const contentB = '---\nname: gate_b\ndescription: Gate B\ntype: policy\n---\nBody B.';
-      fs.writeFileSync(topicA, contentA, 'utf-8');
-      fs.writeFileSync(topicB, contentB, 'utf-8');
-      const baseTime = new Date('2026-05-01T00:00:00Z');
-      fs.utimesSync(topicA, baseTime, new Date('2026-05-01T00:00:00Z'));
-      fs.utimesSync(topicB, baseTime, new Date('2026-05-02T00:00:00Z'));
-      fs.writeFileSync(malformed, 'just body', 'utf-8');
-      const rebuild = await plane.rebuild();
-      expect(rebuild.status).toBe('rebuilt');
-      expect(rebuild.entryCount).toBe(3);
-      expect(rebuild.malformedFiles).toEqual(['no_frontmatter.md']);
-      expect(fs.readFileSync(topicA, 'utf-8')).toBe(contentA);
-      expect(fs.readFileSync(topicB, 'utf-8')).toBe(contentB);
-      const index = fs.readFileSync(plane.entrypointPath, 'utf-8');
-      expect(index.indexOf('gate_b')).toBeLessThan(index.indexOf('gate_a'));
-
-      const opened = await plane.ensureOpenTarget(plane.memoryRoot);
-      expect(path.resolve(opened)).toBe(path.resolve(plane.memoryRoot));
-      await expect(plane.ensureOpenTarget(plane.entrypointPath)).resolves.toBe(plane.entrypointPath);
-      const escape = path.join(path.dirname(plane.memoryRoot), 'outside.md');
-      fs.writeFileSync(escape, 'x', 'utf-8');
-      await expect(plane.ensureOpenTarget(escape)).rejects.toThrow(/escapes the project memory root/);
+      expect(runtime.memory).not.toHaveProperty('forProject');
+      const { project, user } = await runtime.memory.notes(projectRoot);
+      await project.write({ id: 'build', type: 'project', description: 'Use make build', body: 'Run make build.' });
+      expect((await project.list()).map(note => note.id)).toEqual(['build']);
+      expect(await user.list()).toEqual([]);
     } finally {
       await runtime.close();
     }
-  }, 60_000);
-
-  it('rejects stale approvals after the inspected content changed', async () => {
-    const { createKodaXRuntime } = await import('../tests/runtime-fixture.js');
-    const runtime = await createKodaXRuntime({ homeDir, defaultProvider: 'anthropic', sharedDaemonHost: true });
-    try {
-      const plane = await runtime.memory.forProject(projectRoot);
-      await plane.controller.remember({
-        statement: 'Deploy on Fridays.',
-        claimKind: 'policy',
-        claimKey: 'deploy.window',
-        evidenceRef: 'user-command:s2a',
-      });
-      await plane.controller.remember({
-        statement: 'Never deploy on Fridays.',
-        claimKind: 'policy',
-        claimKey: 'deploy.window',
-        evidenceRef: 'user-command:s2b',
-      });
-      const inbox = await plane.controller.listInbox();
-      expect(inbox.length).toBeGreaterThan(0);
-      const proposal = inbox[0]!;
-      const shown = await plane.controller.showProposal(proposal.id);
-      if (shown === undefined) throw new Error('test setup expected a shown proposal');
-      const storageUri = shown.targetRefs.find((ref) => ref.storageUri !== undefined)?.storageUri;
-      expect(storageUri).toBeDefined();
-      fs.appendFileSync(storageUri!, String.fromCharCode(10) + 'edited after preview', 'utf-8');
-      const approved = await plane.controller.approveProposal(
-        proposal.id,
-        shown.expectedFingerprints,
-      );
-      expect(approved.applied).not.toBe(true);
-    } finally {
-      await runtime.close();
-    }
+    await expect(runtime.memory.notes(projectRoot)).rejects.toThrow(/closed/i);
   }, 60_000);
 });

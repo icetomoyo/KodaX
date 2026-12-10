@@ -1234,17 +1234,17 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
   'memory.get': async ({ project, projectRoot, scope, id }, caller) => (
     getNote(await notesOf(caller, project, projectRoot), scope, id)
   ),
-  'memory.create': async ({ project, projectRoot, scope, id, type, description, body, why, check }, caller) => (
+  'memory.create': async ({ project, projectRoot, scope, id, type, description, body, why, check }, caller) => caller.engine('memory.create', async () =>
     createNote(await notesOf(caller, project, projectRoot), scope, id, { type, description, body, why, check })
   ),
   // Whoever edits a note through a client is the person, so the note becomes theirs.
-  'memory.update': async ({ project, projectRoot, scope, id, ifRevision, type, description, body, why, check }, caller) => (
+  'memory.update': async ({ project, projectRoot, scope, id, ifRevision, type, description, body, why, check }, caller) => caller.engine('memory.update', async () =>
     updateNote(await notesOf(caller, project, projectRoot), scope, id, { type, description, body, why, check, source: 'user' }, ifRevision)
   ),
-  'memory.approve': async ({ project, projectRoot, scope, id, ifRevision }, caller) => (
+  'memory.approve': async ({ project, projectRoot, scope, id, ifRevision }, caller) => caller.engine('memory.approve', async () =>
     updateNote(await notesOf(caller, project, projectRoot), scope, id, { status: 'active', source: 'user' }, ifRevision)
   ),
-  'memory.forget': async ({ project, projectRoot, scope, id, ifRevision }, caller) => (
+  'memory.forget': async ({ project, projectRoot, scope, id, ifRevision }, caller) => caller.engine('memory.forget', async () =>
     forgetNote(await notesOf(caller, project, projectRoot), scope, id, ifRevision)
   ),
 };
@@ -2387,7 +2387,7 @@ export function createRuntimeDaemonHostRpcPeer(
         throw hostErrorFromEngine(error);
       }
       const { identity, memory } = options.dispatcher.runtime;
-      const notes = memory?.notes?.bind(memory);
+      const notes = memory?.notes.bind(memory);
       const caller: Omit<HostCaller, 'afterAnswer' | 'signal' | 'engine'> = {
         subject,
         local: runtimeRoleHasPlane(role, 'local'),

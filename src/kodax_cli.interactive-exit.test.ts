@@ -19,7 +19,7 @@ interface InteractiveMainHarness {
   readonly runInkInteractiveMode: ReturnType<typeof vi.fn>;
   readonly runInteractiveMode: ReturnType<typeof vi.fn>;
   readonly shutdownDefaultLspService: ReturnType<typeof vi.fn>;
-  readonly awaitLatestCodingMemoryReviewDrain: ReturnType<typeof vi.fn>;
+  readonly awaitNoteWork: ReturnType<typeof vi.fn>;
   readonly cleanupRegisteredManagedChildren: ReturnType<typeof vi.fn>;
   readonly shutdownTracing: ReturnType<typeof vi.fn>;
   readonly runtimeDispose: ReturnType<typeof vi.fn>;
@@ -164,7 +164,7 @@ async function importMainWithMocks(options: {
     calls.push('shutdown-lsp');
     await options.lspShutdown?.();
   });
-  const awaitLatestCodingMemoryReviewDrain = vi.fn(async (timeoutMs: number) => {
+  const awaitNoteWork = vi.fn(async (timeoutMs: number) => {
     await options.memoryReviewDrain?.(timeoutMs);
   });
   const cleanupRegisteredManagedChildren = vi.fn(async (cleanupOptions?: { includeCurrentOwner?: boolean }) => {
@@ -340,7 +340,7 @@ async function importMainWithMocks(options: {
   vi.doMock('@kodax-ai/coding', () => ({
     runKodaX: vi.fn(),
     runManagedTask,
-    awaitLatestCodingMemoryReviewDrain,
+    awaitNoteWork,
     KodaXClient: class KodaXClient {},
     KodaXEvents: class KodaXEvents {},
     KodaXAgentMode: {},
@@ -566,7 +566,7 @@ async function importMainWithMocks(options: {
       runInkInteractiveMode,
       runInteractiveMode,
       shutdownDefaultLspService,
-      awaitLatestCodingMemoryReviewDrain,
+      awaitNoteWork,
       cleanupRegisteredManagedChildren,
       shutdownTracing,
       runtimeDispose,
@@ -623,7 +623,7 @@ describe('CLI interactive exit lifecycle', () => {
     ]);
   });
 
-  it('preserves the memory review drain budget beyond the generic daemon phase cap', async () => {
+  it('preserves the note memory work budget beyond the generic daemon phase cap', async () => {
     const daemonHome = await mkdtemp(join(tmpdir(), 'kodax-daemon-cleanup-'));
     daemonTempHomes.push(daemonHome);
     process.env.VITEST = 'true';
@@ -642,7 +642,7 @@ describe('CLI interactive exit lifecycle', () => {
     });
 
     await expect(main()).resolves.toBeUndefined();
-    expect(harness.awaitLatestCodingMemoryReviewDrain).toHaveBeenCalledWith(15_000);
+    expect(harness.awaitNoteWork).toHaveBeenCalledWith(15_000);
     expect(harness.calls).toEqual(expect.arrayContaining([
       'cleanup-children-final',
       'shutdown-tracing',
@@ -1093,7 +1093,7 @@ describe('CLI interactive exit lifecycle', () => {
     });
 
     const mainPromise = main();
-    await vi.waitFor(() => expect(harness.awaitLatestCodingMemoryReviewDrain).toHaveBeenCalledWith(15_000));
+    await vi.waitFor(() => expect(harness.awaitNoteWork).toHaveBeenCalledWith(15_000));
 
     expect(harness.calls).not.toContain('host-close');
     expect(exitSpy).not.toHaveBeenCalled();

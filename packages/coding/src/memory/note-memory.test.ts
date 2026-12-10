@@ -14,7 +14,7 @@ import {
   type MemoryContextIdentity,
 } from '@kodax-ai/agent';
 
-import { deriveCodingMemoryIdentity } from '../memory-runtime.js';
+import { deriveCodingMemoryIdentity } from './note-identity.js';
 import { buildCapabilityContextSections } from '../prompts/capability-sections.js';
 import type { KodaXOptions } from '../types.js';
 import { getBuiltinRegisteredToolDefinition } from '../tools/registry.js';
@@ -23,7 +23,6 @@ import type { KodaXToolExecutionContext } from '../types.js';
 import {
   convertLegacyMemory,
   createNoteMemoryBinding,
-  isNoteMemoryEnabled,
   noteFailureReminder,
   renderNoteMemorySection,
   resolveNotePlace,
@@ -96,14 +95,6 @@ describe('convertLegacyMemory', () => {
     fs.writeFileSync(path.join(resolveScopedMemoryRoot(current.identity, 'user'), 'tone.md'), '---\ndescription: Answer in Chinese\ntype: user\n---\n');
     await convertLegacyMemory(current);
     expect(renderNoteMemorySection(current)).toMatch(/## Project notes[\s\S]*Build with make dist[\s\S]*## User notes[\s\S]*Answer in Chinese/);
-  });
-});
-
-describe('note memory switch', () => {
-  it('is on unless KODAX_MEMORY_NOTES is exactly 0', () => {
-    expect(isNoteMemoryEnabled({})).toBe(true);
-    expect(isNoteMemoryEnabled({ KODAX_MEMORY_NOTES: '1' })).toBe(true);
-    expect(isNoteMemoryEnabled({ KODAX_MEMORY_NOTES: '0' })).toBe(false);
   });
 });
 
@@ -189,19 +180,13 @@ describe('capability sections gate', () => {
     context: { executionCwd: cwd, gitRoot: cwd, rawUserInput: 'hello' },
   } as KodaXOptions);
 
-  it('emits the note section instead of the legacy memory sections when the switch is on', async () => {
-    vi.stubEnv('KODAX_MEMORY_NOTES', '1');
+  it('emits the note section instead of the legacy memory sections regardless of the former rollback setting', async () => {
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const sections = await buildCapabilityContextSections(options(), false, cwd);
     expect(sections.some((s) => s.id === 'memory-rules')).toBe(false);
     const memory = sections.find((s) => s.id === 'memory-notes');
     expect(memory?.content).toContain('# Memory');
     expect(memory?.content).toContain('memory tool');
-  });
-
-  it('keeps the legacy memory sections when the switch is off', async () => {
-    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
-    const sections = await buildCapabilityContextSections(options(), false, cwd);
-    expect(sections.some((s) => s.id === 'memory-rules')).toBe(true);
   });
 
   const legacyDir = (): string => {
@@ -210,26 +195,18 @@ describe('capability sections gate', () => {
     return dir;
   };
 
-  it('brings the project\'s legacy memories into the note store the first time the switch is on', async () => {
+  it('brings the project\'s legacy memories into the note store on first use', async () => {
     fs.writeFileSync(path.join(legacyDir(), 'feedback_tests.md'), '---\ndescription: Run make check-fast\ntype: feedback\n---\nbody\n');
-    vi.stubEnv('KODAX_MEMORY_NOTES', '1');
+    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     const sections = await buildCapabilityContextSections(options(), false, cwd);
     expect(sections.find((s) => s.id === 'memory-notes')?.content).toContain('Run make check-fast');
     expect(fs.existsSync(path.join(legacyDir(), 'feedback_tests.md'))).toBe(true);
-  });
-
-  it('does not touch the legacy directory while the switch is off', async () => {
-    fs.writeFileSync(path.join(legacyDir(), 'a.md'), '---\ndescription: legacy\n---\n');
-    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
-    await buildCapabilityContextSections(options(), false, cwd);
-    expect(fs.existsSync(resolveNoteRoot(cwd, 'project'))).toBe(false);
   });
 
   it('still builds the prompt and reports a diagnostic when the conversion fails', async () => {
     fs.writeFileSync(path.join(legacyDir(), 'a.md'), '---\ndescription: legacy\n---\n');
     fs.mkdirSync(path.join(legacyDir(), '.governance'));
     fs.writeFileSync(path.join(legacyDir(), '.governance', 'lifecycle.json'), '{}');
-    vi.stubEnv('KODAX_MEMORY_NOTES', '1');
     const seen: string[] = [];
     const stop = setKodaXDiagnosticSink((diagnostic) => seen.push(diagnostic.message));
     const sections = await buildCapabilityContextSections(options(), false, cwd);

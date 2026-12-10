@@ -83,21 +83,9 @@ import {
   installCanonicalManagedRunContext,
 } from '../task-engine/_internal/managed-task/managed-run-context.js';
 import {
-  createMemoryControlPlane,
-  captureEpisodeReviewBranchEpoch,
-  persistPendingEpisodeReview,
   registerActiveRootQueueRoute,
   type CompactionConfig,
-  type KodaXHandledMemoryOperation,
-  type MemoryManagementController,
-  type MemoryPack,
 } from '@kodax-ai/agent';
-import {
-  createMemoryAgent,
-  type MemoryInterventionTrigger,
-  type MemoryReminder,
-  type MemorySession,
-} from '@kodax-ai/agent/experimental-memory';
 import { loadCompactionConfig } from '../compaction-config.js';
 // CAP-014/060/061/062 token estimation now happens inside the
 // substrate compaction modules; agent.ts no longer imports
@@ -193,46 +181,9 @@ import {
 } from './event-emitter.js';
 import { actorQueueId } from './actor-queue.js';
 import { resolvePerTurnProvider } from './per-turn-provider-resolution.js';
-import {
-  deriveCodingMemoryIdentity,
-  drainCodingMemoryReviewInbox,
-  persistMemoryOutcomeToSession,
-  runOwnedMemoryWork,
-} from '../memory-runtime.js';
-import { usesHostMemory } from '../host-memory.js';
 import { bindModelSkillSelection } from '../skill-invocation-policy.js';
-import {
-  hostOwnsLearning,
-  installProductionLearningReviewer,
-} from '../learning-reviewer.js';
-export { shouldInstallProductionLearningReviewer } from '../learning-reviewer.js';
-import {
-  buildCodingMemoryContext,
-  type CodingMemoryContext,
-} from '../memory/coding-context.js';
-import { collectVerifiedCheckFacts } from '../memory/verified-checks.js';
-import { recordMemoryDecisionReceipt } from '../memory/decision-trace.js';
-import {
-  MEMORY_EVIDENCE_TOKEN_RESERVE,
-  renderMemoryEvidenceEnvelope,
-} from '../memory/rendering.js';
-import {
-  buildToolMemoryObservations,
-  codingMemorySourcePolicy,
-} from '../memory/coding-observations.js';
-import {
-  activateMemoryRecallTool,
-  createMemoryRecallBinding,
-  MEMORY_RECALL_TOOL_NAME,
-} from '../tools/memory-recall.js';
-import {
-  activateMemoryIntentTool,
-  createMemoryIntentBinding,
-  extractPresentedMemoryTargetRefs,
-  MEMORY_INTENT_TOOL_NAME,
-} from '../tools/memory-intent.js';
 import { activateMemoryTool, MEMORY_TOOL_NAME } from '../tools/memory.js';
-import { createNoteMemoryBinding, isNoteMemoryEnabled, noteFailureReminder, noteMemoryAppliesTo, resolveNotePlace, toolBatchFailed } from '../memory/note-memory.js';
+import { createNoteMemoryBinding, shouldReflectNotes, noteFailureReminder, noteMemoryAppliesTo, resolveNotePlace, toolBatchFailed } from '../memory/note-memory.js';
 import { scheduleNoteRunFinish } from '../memory/note-reflection-job.js';
 import {
   activateSessionHistoryTools,
@@ -510,11 +461,6 @@ function legacyReasoningModeToRuntimeEffort(
   return mapped ?? mode;
 }
 
-function renderMemoryReminderSuffix(reminder: MemoryReminder): KodaXEphemeralSuffix | undefined {
-  const content = renderMemoryEvidenceEnvelope(reminder.content, reminder.evidenceRefs);
-  return content === undefined ? undefined : { content };
-}
-
 function throwCallerAbort(signal: AbortSignal | undefined): void {
   if (!signal?.aborted) return;
   const error = new Error(
@@ -595,33 +541,6 @@ function attributeProviderRequest(events: KodaXEvents, providerRequestId: string
     onReasoningResolved: event =>
       events.onReasoningResolved?.({ ...event, providerRequestId }),
   };
-}
-
-async function completeClassicMemorySession(
-  session: MemorySession,
-  result: KodaXResult,
-  sessionId: string,
-  handledMemoryOperations: readonly KodaXHandledMemoryOperation[],
-): Promise<void> {
-  const checks = collectVerifiedCheckFacts(result.artifactLedger ?? []);
-  try {
-    const completedAt = new Date().toISOString();
-    await session.complete({
-      status: result.interrupted ? 'cancelled' : result.success ? 'succeeded' : 'failed',
-      summary: result.lastText,
-      evidence: result.interrupted ? [] : checks.length > 0
-        ? checks.map((check) => ({ ref: check.ref, requestedGrade: 'verified' as const,
-            source: check.source, verdict: check.verdict, observedAt: check.observedAt }))
-        : [{ ref: `host:run-terminal:${sessionId}`, requestedGrade: 'observed' as const,
-            source: 'host' as const, observedAt: completedAt }],
-      ...(handledMemoryOperations.length === 0 ? {} : { handledMemoryOperations: [...handledMemoryOperations] }),
-    });
-    await session.close();
-  } catch (error) {
-    emitResilienceDebug('[memory:episode-finalize:error]', {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
 }
 
 export async function runSubstrate(
@@ -730,11 +649,6 @@ async function runSubstrateInContext(
   setImagePreparation(initialProvider.getCapabilityProfile().transport === 'native-api');
   setImagePixelCap(initialProvider.getModelDescriptor(turnState.currentModelOverride)?.imagePixelCap);
   assertProviderConfigured(initialProvider, turnState.currentProviderName);
-  options = installProductionLearningReviewer(
-    options,
-    initialProvider,
-    turnState.currentModelOverride,
-  );
   const initialContextWindow =
     initialProvider.getEffectiveContextWindow?.(turnState.currentModelOverride)
     ?? initialProvider.getContextWindow();
@@ -766,12 +680,7 @@ async function runSubstrateInContext(
     ownsContextRevision: options.context?.ownsContextRevision,
   });
   const liveTurnScopeRef = { current: liveTurnScope };
-  const memoryIntentUserTurnRef = {
-    current: {
-      text: options.context?.rawUserInput?.trim() || prompt,
-      turnId: liveTurnScope.turnId,
-    },
-  };
+  let currentUserText = options.context?.rawUserInput?.trim() || prompt;
   events = withDurableCompactionPersistence({
     events,
     signal: options.abortSignal,
@@ -789,57 +698,10 @@ async function runSubstrateInContext(
   });
   events = withLiveTurnAttribution(events, liveTurnScopeRef);
   events = withCompletionEventOnce(events);
-  const memoryIdentity = options.context?.memoryIdentity
-    ?? deriveCodingMemoryIdentity(options, resolveExecutionCwd(options.context), sessionId);
-  let memoryController: MemoryManagementController | undefined;
-  let memoryPack: MemoryPack | undefined;
-  let memoryBranchEpoch: number | undefined;
-  let memoryReviewDrain: Promise<void> = Promise.resolve();
-  let preferredMemoryReviewJobId: string | undefined;
-  await runOwnedMemoryWork(options, async () => {
-    try {
-      if (usesHostMemory(options) && !isNoteMemoryEnabled()) {
-        memoryController = createMemoryControlPlane({
-          cwd: resolveExecutionCwd(options.context),
-          identity: memoryIdentity,
-          projectDocs: [],
-          discoverSkills: false,
-          ...(options.memoryReviewer !== undefined ? { memoryReviewer: options.memoryReviewer } : {}),
-        });
-        memoryPack = await memoryController.buildMemoryPack({
-          task: prompt,
-          identity: memoryIdentity,
-          maxCandidates: 12,
-          maxHints: 5,
-          includeSnippets: false,
-        });
-        await memoryController.maybeRunAutoCurator();
-        memoryReviewDrain = drainCodingMemoryReviewInbox(
-          options,
-          memoryIdentity,
-          memoryController,
-          sessionId,
-        ).then(() => undefined).catch((error: unknown) => {
-          emitResilienceDebug('[memory:review-inbox:startup-drain-error]', {
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-        if (options.session?.storage !== undefined) {
-          memoryBranchEpoch = await captureEpisodeReviewBranchEpoch(memoryIdentity);
-        }
-      }
-    } catch (error) {
-      emitResilienceDebug('[memory:session-start:error]', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  });
   if (options.abortSignal?.aborted) {
     // CAP-005-001b / CAP-086-003: a caller signal already aborted at entry
     // settles as an interrupt terminal here — before any transcript, Git, or
-    // provider work — instead of escaping runKodaX as a raw rejection. The
-    // classic memory session and its review drain only exist after this
-    // point, so no owned background work is skipped.
+    // provider work — instead of escaping runKodaX as a raw rejection.
     await applyAbortErrorTerminal({ events, emitActiveExtensionEvent });
     emitComplete(events);
     emitTurnCompleted(events, liveTurnScopeRef.current, 'interrupted');
@@ -854,11 +716,6 @@ async function runSubstrateInContext(
   options = {
     ...options,
     events,
-    context: {
-      ...options.context,
-      memoryIdentity,
-      ...(memoryPack !== undefined ? { memoryPack } : {}),
-    },
   };
 
   // CAP-008: resolve transcript from initialMessages → storage.load → empty;
@@ -877,7 +734,7 @@ async function runSubstrateInContext(
   const initialImagePreparation = prepareHistoryImages(foldRollingSlotImages(messages).messages);
   if (initialImagePreparation) await initialImagePreparation;
   // FEATURE_308: notes opened by earlier runs of this session were counted when those runs ended.
-  const noteEarlierCalls = isNoteMemoryEnabled() ? toolUseIds(messages) : undefined;
+  const noteEarlierCalls = noteMemoryAppliesTo(options) ? toolUseIds(messages) : undefined;
   // Journal evidence of earlier interrupted Runs is rendered once against the
   // resumed history and installed into each request's wire view only, so it
   // never reaches the persisted transcript.
@@ -965,7 +822,7 @@ async function runSubstrateInContext(
       return { queued, inputArtifacts };
     });
     const queuedTurnId = startQueuedLiveTurn(prompts[0]?.id);
-    memoryIntentUserTurnRef.current = { text: prompts.map(queued => queued.content).join('\n'), turnId: queuedTurnId };
+    currentUserText = prompts.map(queued => queued.content).join('\n');
     if (ctx.actorControl !== undefined) ctx.actorTurnRef = { actorPath: ctx.actorControl.callerPath, turnId: queuedTurnId };
     const timestamp = new Date().toISOString();
     const appended: KodaXMessage[] = prepared.map(({ queued, inputArtifacts }) => ({
@@ -1056,8 +913,6 @@ async function runSubstrateInContext(
     options.context?.toolVisibilityPolicy,
     runScopedToolDefsByName,
   );
-  const memoryRecallToolAllowed = configuredActiveTools.includes(MEMORY_RECALL_TOOL_NAME);
-  const memoryIntentToolAllowed = configuredActiveTools.includes(MEMORY_INTENT_TOOL_NAME);
   const memoryNotesToolAllowed = noteMemoryAppliesTo(options) && configuredActiveTools.includes(MEMORY_TOOL_NAME);
   const sessionHistoryStorage = options.session?.storage;
   const sessionHistoryToolsAllowed = canActivateSessionHistoryTools({
@@ -1073,13 +928,7 @@ async function runSubstrateInContext(
     // FEATURE_247 (R2): apply the profile tool-visibility policy after the
     // static excludeTools filter, before the model-visible list is built.
     activeTools: activateSessionHistoryTools(
-      activateMemoryTool(
-        activateMemoryIntentTool(
-          activateMemoryRecallTool(configuredActiveTools, false),
-          false,
-        ),
-        memoryNotesToolAllowed,
-      ),
+      activateMemoryTool(configuredActiveTools, memoryNotesToolAllowed),
       sessionHistoryToolsAllowed,
     ),
     modelSelection: {
@@ -1126,9 +975,6 @@ async function runSubstrateInContext(
     emitTurnStarted(events, liveTurnScopeRef.current);
     return liveTurnScopeRef.current.turnId;
   };
-  let memorySession: MemorySession | undefined;
-  let memoryDecisionBinding: CodingMemoryContext | undefined;
-  const handledMemoryOperations: KodaXHandledMemoryOperation[] = [];
   const finalizeManagedProtocolResult = async (result: KodaXResult): Promise<KodaXResult> => {
     const payload = mergeManagedProtocolPayload(
       result.managedProtocolPayload,
@@ -1146,17 +992,13 @@ async function runSubstrateInContext(
       ...(payload ? { managedProtocolPayload: payload } : {}),
       ...(runtimeSessionSnapshot ? { runtimeSessionSnapshot } : {}),
     };
-    await runOwnedMemoryWork(options, async () => {
-      if (memorySession !== undefined) {
-        await completeClassicMemorySession(memorySession, finalized, sessionId, handledMemoryOperations);
-      }
-    });
-    if (noteEarlierCalls !== undefined && noteMemoryAppliesTo(options)) {
+    if (noteEarlierCalls !== undefined) {
       try {
         // Not awaited: the run is over, and usage counting and reflection are background work.
         void scheduleNoteRunFinish({
           place: resolveNotePlace(options),
-          reflect: !hostOwnsLearning(options),
+          reflect: shouldReflectNotes(options),
+          ownWork: options.events?.runMemoryWork,
           sessionId,
           messages: finalized.messages,
           earlierCalls: noteEarlierCalls,
@@ -1168,29 +1010,6 @@ async function runSubstrateInContext(
           error: error instanceof Error ? error.message : String(error),
         });
       }
-    }
-    if (memoryController !== undefined) {
-      const controller = memoryController;
-      // Deliberately not awaited: the foreground durability boundary is the
-      // persisted review job. This chain serializes same-process drains, while
-      // a later run recovers any job left behind by process exit.
-      memoryReviewDrain = memoryReviewDrain.then(
-        () => drainCodingMemoryReviewInbox(
-          options,
-          memoryIdentity,
-          controller,
-          '',
-          // FEATURE_289 §3.1: bound the decide phase so a shutdown-window
-          // drain releases its claim via defer instead of fossilizing
-          // mid-judge in `processing`.
-          Date.now() + 15_000,
-          preferredMemoryReviewJobId,
-        ).then(() => undefined),
-      ).catch((error: unknown) => {
-        emitResilienceDebug('[memory:review-inbox:drain-error]', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
     }
     return finalized;
   };
@@ -1307,126 +1126,14 @@ async function runSubstrateInContext(
       : reasoningPlan,
     messages.length === 1,
   );
-  let memoryObservationSequence = 0;
-  const memoryObservedCallIds = new Set<string>();
-  let pendingMemoryInterventionTriggers: MemoryInterventionTrigger[] = [];
   // FEATURE_308: the note memory's form of the F275 failure reminder, for the request after a failed batch.
   let noteFailurePending = false;
-  if (memoryController !== undefined && memoryPack !== undefined) {
-    const controlPlane = memoryController;
-    const initialMemoryPack = memoryPack;
-    memorySession = await runOwnedMemoryWork(options, () => createMemoryAgent({
-      controlPlane,
-      initialMemoryPack,
-      sourcePolicy: codingMemorySourcePolicy,
-      ...(options.memoryRecallRunner !== undefined
-        ? { recallRunner: options.memoryRecallRunner }
-        : {}),
-      persistOutcomeDigest: async (digest) => {
-        if (digest.visibility === 'prompt_safe'
-          && options.session?.storage !== undefined
-          && memoryBranchEpoch !== undefined) {
-          const persisted = await persistPendingEpisodeReview(memoryIdentity, digest, {
-            expectedBranchEpoch: memoryBranchEpoch,
-            persistOwner: async (entry) => persistMemoryOutcomeToSession(
-              options,
-              sessionId,
-              digest,
-              { jobId: entry.jobId },
-            ),
-          });
-          preferredMemoryReviewJobId = persisted.entry.jobId;
-          return;
-        }
-        await persistMemoryOutcomeToSession(options, sessionId, digest);
-      },
-      ...(options.session?.storage === undefined && options.memoryReviewer !== undefined
-        ? {
-            reviewEpisode: async (digest, signal) => {
-              if (memoryController === undefined) return;
-              const review = await memoryController.reviewEpisode(digest, signal);
-              if (signal.aborted) return;
-              events.onMemoryReviewReceipt?.({
-                sessionId,
-                reviewKey: digest.reviewKey,
-                proposalIds: review.proposalIds,
-                completedAt: new Date().toISOString(),
-              });
-              if (review.appliedProposalIds.length > 0) {
-                events.onMemoryNotice?.({
-                  sessionId,
-                  episodeId: digest.id,
-                  summaries: review.decisions
-                    .filter((decision) => (
-                      decision.proposalId !== undefined
-                      && review.appliedProposalIds.includes(decision.proposalId)
-                    ))
-                    .map((decision) => review.plan.actions[decision.actionIndex]?.summary)
-                    .filter((summary): summary is string => summary !== undefined)
-                    .slice(0, 3),
-                  proposalIds: review.appliedProposalIds,
-                });
-              }
-            },
-          }
-        : {}),
-      onTrace: (event) => {
-        if (event.type === 'memory.decision') {
-          recordMemoryDecisionReceipt(event.receipt);
-          emitResilienceDebug('[memory:decision]', {
-            receiptId: event.receipt.id,
-            policyVersion: event.receipt.policyVersion,
-            candidateRefs: event.receipt.candidateRefs,
-            selectedRefs: event.receipt.selectedRefs,
-            injectedRefs: event.receipt.injectedRefs,
-          });
-          return;
-        }
-        emitResilienceDebug(`[memory:${event.type}]`, {
-          key: event.key,
-          detail: event.detail ?? null,
-        });
-      },
-    }).startSession({
-      identity: memoryIdentity,
-      objective: prompt,
-      episodeId: liveTurnScopeRef.current.turnId,
-    }));
-    if (memoryRecallToolAllowed && memorySession !== undefined) {
-      runtimeSessionState.activeTools = activateMemoryRecallTool(
-        runtimeSessionState.activeTools,
-        true,
-      );
-      ctx.memoryRecall = createMemoryRecallBinding(memorySession, () =>
-        memoryDecisionBinding === undefined
-          ? undefined
-          : {
-              decisionRevision: memoryDecisionBinding.revision,
-              ...(memoryDecisionBinding.actionSignature !== undefined
-                ? { actionSignature: memoryDecisionBinding.actionSignature }
-                : {}),
-              throughSequence: memoryDecisionBinding.throughSequence,
-            });
-    }
-    if (memoryIntentToolAllowed && memorySession !== undefined) {
-      runtimeSessionState.activeTools = activateMemoryIntentTool(
-        runtimeSessionState.activeTools,
-        true,
-      );
-      ctx.memoryManagementIntent = createMemoryIntentBinding({
-        getCurrentUserTurn: () => memoryIntentUserTurnRef.current,
-        controlPlane: memoryController,
-        getPresentedTargets: () => extractPresentedMemoryTargetRefs(messages),
-        onHandledOperation: (operation) => handledMemoryOperations.push(operation),
-      });
-    }
-  }
   const notePlace = memoryNotesToolAllowed ? resolveNotePlace(options) : undefined;
   if (notePlace !== undefined) {
     // FEATURE_308: the host supplies the current user message, so a quote can only come from the user.
     ctx.memoryNotes = createNoteMemoryBinding(
       notePlace,
-      () => memoryIntentUserTurnRef.current.text,
+      () => currentUserText,
       // The same id the follow-up reflects under, so corroboration can tell sessions apart.
       sessionId,
     );
@@ -1834,8 +1541,6 @@ async function runSubstrateInContext(
       );
       emitEffectiveTaskConfig(options, { agentMode: 'ama',
         toolScope: fullActiveToolDefinitions.map(tool => tool.name), modelToolScope: activeToolDefinitions.map(tool => tool.name) });
-      const physicalReserveTokens = reservedResponseTokens
-        + (memorySession === undefined ? 0 : MEMORY_EVIDENCE_TOKEN_RESERVE);
       const requestBudgetSnapshot = createRuntimeContextBudgetSnapshot({
         sessionId,
         turnId: liveTurnScopeRef.current.turnId,
@@ -1858,12 +1563,12 @@ async function runSubstrateInContext(
         compactionConfig,
         contextWindow,
         currentTokens,
-        reservedResponseTokens: physicalReserveTokens,
+        reservedResponseTokens,
         onPolicy: (policy) => {
           compactionBudget = { triggerPercent: policy.config.triggerPercent,
             absoluteTriggerTokens: policy.absoluteTriggerTokens, triggerTokens: policy.triggerTokens,
             physicalCapacityTokens: policy.physicalCapacityTokens, reservedResponseTokens,
-            reservedMemoryTokens: physicalReserveTokens - reservedResponseTokens };
+            reservedMemoryTokens: 0 };
         },
       });
       const compactionInput = {
@@ -1880,7 +1585,7 @@ async function runSubstrateInContext(
         toolDefinitions: activeToolDefinitions,
         reasoning: effectiveProviderReasoning,
         currentTokens,
-        reservedResponseTokens: physicalReserveTokens,
+        reservedResponseTokens,
         events,
         compactionAntiThrash: turnState.compactAntiThrash,
         emitCompactionDiagnostics: options.context?.contextDiagnostics === true,
@@ -1898,52 +1603,6 @@ async function runSubstrateInContext(
       turnState.compactAntiThrash = compactionLifecycle.nextCompactionAntiThrash;
       if (compactionLifecycle.contextTokenSnapshot !== undefined) {
         contextTokenSnapshot = compactionLifecycle.contextTokenSnapshot;
-      }
-      if (memorySession !== undefined) {
-        const memoryContext = buildCodingMemoryContext({
-          objective: prompt,
-          decisionIntent: reasoningPlan.decision.primaryTask,
-          actionSignature: `task:${reasoningPlan.decision.primaryTask}`,
-          todoStore: ctx.todoStore,
-          observationSequence: memoryObservationSequence,
-        });
-        memoryDecisionBinding = memoryContext;
-        const triggers = [
-          ...pendingMemoryInterventionTriggers,
-          ...(compactionLifecycle.didCompactMessages
-            ? ['context_compacted' as const]
-            : []),
-        ].filter((trigger, index, values) => values.indexOf(trigger) === index);
-        pendingMemoryInterventionTriggers = [];
-        try {
-          const reminder = triggers.length > 0
-            ? await memorySession.intervene({
-                decisionRevision: memoryContext.revision,
-                objective: prompt,
-                decisionContext: memoryContext.text,
-                decisionIntent: memoryContext.decisionIntent,
-                actionSignature: memoryContext.actionSignature,
-                throughSequence: memoryContext.throughSequence,
-                triggers,
-                currentCandidates: memoryContext.currentCandidates,
-                ...(options.abortSignal === undefined ? {} : { signal: options.abortSignal }),
-              })
-            : iter > 0
-              ? memorySession.recall({
-                  decisionRevision: memoryContext.revision,
-                  objective: prompt,
-                  decisionContext: memoryContext.text,
-                  decisionIntent: memoryContext.decisionIntent,
-                  actionSignature: memoryContext.actionSignature,
-                  throughSequence: memoryContext.throughSequence,
-                })
-              : undefined;
-          if (reminder !== undefined) memorySuffix = renderMemoryReminderSuffix(reminder);
-        } catch (error) {
-          emitResilienceDebug('[memory:intervention:error]', {
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
       }
       if (noteFailurePending && notePlace !== undefined) {
         noteFailurePending = false;
@@ -3044,31 +2703,6 @@ async function runSubstrateInContext(
         toolResults = postProcessed.toolResults;
         editRecoveryMessages = postProcessed.editRecoveryMessages;
         if (notePlace !== undefined && toolBatchFailed(toolResults)) noteFailurePending = true;
-        if (memorySession !== undefined) {
-          const observations = buildToolMemoryObservations({
-            toolBlocks: result.toolBlocks,
-            toolResults,
-            startSequence: memoryObservationSequence,
-            observedAt: new Date().toISOString(),
-            priorCallIds: memoryObservedCallIds,
-            ...(memoryDecisionBinding?.actionSignature !== undefined
-              ? { decisionActionSignature: memoryDecisionBinding.actionSignature }
-              : {}),
-          });
-          for (const block of result.toolBlocks) memoryObservedCallIds.add(block.id);
-          for (const observation of observations) memorySession.observe(observation);
-          memoryObservationSequence = observations.at(-1)?.sequence ?? memoryObservationSequence;
-          for (const observation of observations) {
-            if (observation.metadata?.failed !== true) continue;
-            const trigger: MemoryInterventionTrigger =
-              observation.metadata.verification === true
-                ? 'verification_failure'
-                : 'tool_failure';
-            if (!pendingMemoryInterventionTriggers.includes(trigger)) {
-              pendingMemoryInterventionTriggers.push(trigger);
-            }
-          }
-        }
       }
 
       // CAP-080: any cancelled tool result triggers the cancellation

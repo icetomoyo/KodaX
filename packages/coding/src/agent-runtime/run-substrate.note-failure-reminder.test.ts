@@ -104,7 +104,6 @@ describe('runSubstrate note failure reminder', { timeout: 30_000 }, () => {
   };
 
   it('reminds the request after a failed tool call when the index lists a note', async () => {
-    vi.stubEnv('KODAX_MEMORY_NOTES', '1');
     await saveNote();
     await runSubstrate(options(), 'run the tests');
     expect(ReadThenAnswerProvider.suffixes).toHaveLength(2);
@@ -113,7 +112,6 @@ describe('runSubstrate note failure reminder', { timeout: 30_000 }, () => {
   });
 
   it('stays silent after a tool call that succeeded', async () => {
-    vi.stubEnv('KODAX_MEMORY_NOTES', '1');
     await saveNote();
     fs.writeFileSync(ReadThenAnswerProvider.readPath, 'hello\n');
     await runSubstrate(options(), 'run the tests');
@@ -121,21 +119,14 @@ describe('runSubstrate note failure reminder', { timeout: 30_000 }, () => {
   });
 
   it('stays silent while the index lists no note', async () => {
-    vi.stubEnv('KODAX_MEMORY_NOTES', '1');
     await runSubstrate(options(), 'run the tests');
     expect(ReadThenAnswerProvider.suffixes.map((suffix) => suffix?.content)).toEqual([undefined, undefined]);
   });
 
   it('stays silent in a child agent, which holds no notes of its own', async () => {
-    vi.stubEnv('KODAX_MEMORY_NOTES', '1');
     await saveNote();
     await runSubstrate(options({ parentAgentId: 'parent-1', currentAgentId: 'child-1' }), 'run the tests');
     expect(ReadThenAnswerProvider.suffixes.some((suffix) => suffix?.content === REMINDER)).toBe(false);
   });
 
-  it('leaves the legacy memory path alone when the note memory is off', async () => {
-    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
-    await runSubstrate(options(), 'run the tests');
-    expect(ReadThenAnswerProvider.suffixes.some((suffix) => suffix?.content === REMINDER)).toBe(false);
-  });
 });

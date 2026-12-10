@@ -134,8 +134,6 @@ export function resolveBuiltinToolCapability(toolName: string): ToolCapability |
     case 'worktree_remove':
     // Preserve the established tier for the remaining built-in surfaces explicitly.
     case 'memory':
-    case 'memory_recall':
-    case 'memory_intent':
     case 'session_history_search':
     case 'session_history_read':
     case 'kodax_manual':

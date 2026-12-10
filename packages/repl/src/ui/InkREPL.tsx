@@ -887,7 +887,6 @@ export interface InkREPLOptions extends KodaXOptions {
   goal?: CommandCallbacks['goal'];
   sessionCommands?: SessionCommandBinding;
   compactSession?: CommandCallbacks['compactSession'];
-  memory?: CommandCallbacks['memory'];
   /** FEATURE_298 T17 — when bound, execution/observation travel the Client plane. */
   clientPlane?: InkClientPlane;
   subscribeTransientNotices?: (
@@ -10807,7 +10806,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           goal: options.goal,
           compactSession: options.compactSession,
           // FEATURE_298 T36/T34 — the Host owns the Memory plane.
-          memory: options.memory,
           refreshSessionLineage: options.sessionCommands?.read ? undefined : async () =>
             (await storage.getLineage?.(context.sessionId)) ?? undefined,
           exit: requestGracefulExit,

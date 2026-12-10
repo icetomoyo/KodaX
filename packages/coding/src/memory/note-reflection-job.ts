@@ -27,6 +27,7 @@ import { hasProviderCredentialContext, withProviderRequestCredential, type KodaX
 
 import { noteStoresFor, projectKeyOf, type NotePlace } from './note-memory.js';
 import { buildReflectionRequest, parseReflectionCall, REFLECT_TOOL_NAME } from './note-reflection.js';
+import type { KodaXEvents } from '../types.js';
 import { enqueueNoteWork } from './note-work-queue.js';
 
 const REFLECTION_TIMEOUT_MS = 120_000;
@@ -35,6 +36,7 @@ const REFLECTION_MAX_OUTPUT_TOKENS = 8192;
 
 export interface NoteRunFinish {
   readonly place: NotePlace;
+  readonly ownWork?: KodaXEvents['runMemoryWork'];
   /** False when the host supplied its own learning reviewer: it owns what is learned, so only reads are counted. */
   readonly reflect: boolean;
   readonly sessionId: string;
@@ -46,10 +48,12 @@ export interface NoteRunFinish {
   readonly model?: string;
 }
 
-export function createProviderJudge(provider: KodaXBaseProvider, model: string | undefined): ReflectionJudge {
+export function createProviderJudge(provider: KodaXBaseProvider, model: string | undefined, ownerSignal?: AbortSignal): ReflectionJudge {
   return async ({ evidence, notes }) => {
     const request = buildReflectionRequest(evidence, notes);
-    const signal = AbortSignal.timeout(REFLECTION_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(REFLECTION_TIMEOUT_MS);
+    const signal = ownerSignal ? AbortSignal.any([ownerSignal, timeout]) : timeout;
+    signal.throwIfAborted();
     const result = await withProviderRequestCredential(provider, 'sidecar', signal, (credentialSignal) => provider.stream(
       [{ role: 'user', content: request.userMessage }],
       [...request.tools],
@@ -62,6 +66,7 @@ export function createProviderJudge(provider: KodaXBaseProvider, model: string |
       },
       credentialSignal,
     ));
+    signal.throwIfAborted();
     return result.toolBlocks.flatMap((block) => (block.name === REFLECT_TOOL_NAME ? parseReflectionCall(block.input) ?? [] : []));
   };
 }
@@ -121,11 +126,16 @@ export function scheduleNoteRunFinish(run: NoteRunFinish, judge?: ReflectionJudg
   // reflection comes after it. The session stays pending for a Run whose
   // credential outlives it, instead of failing a request in the ended Run's name.
   const finish = hasProviderCredentialContext() ? { ...run, reflect: false } : run;
-  return enqueueNoteWork(() => finishNoteRun(finish, judge).catch((error: unknown) => {
-    emitKodaXDiagnostic({
-      source: 'coding:note-reflection',
-      level: 'warn',
-      message: `Note memory follow-up failed: ${error instanceof Error ? error.message : String(error)}`,
-    });
-  }));
+  const queue = (signal?: AbortSignal) => enqueueNoteWork(async () => {
+    try {
+      await finishNoteRun(finish, judge ?? createProviderJudge(run.provider, run.model, signal));
+    } catch (error: unknown) {
+      emitKodaXDiagnostic({
+        source: 'coding:note-reflection',
+        level: 'warn',
+        message: `Note memory follow-up failed: ${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+  });
+  return run.ownWork ? run.ownWork(queue) : queue();
 }

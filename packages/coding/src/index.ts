@@ -95,14 +95,12 @@ export {
 
 export {
   awaitLatestCodingMemoryReviewDrain,
-  canonicalMemoryProjectId,
-  deriveCodingMemoryIdentity,
-  deriveCodingMemoryIdentityFromRoot,
   deriveCodingMemoryReviewIdentities,
   drainCodingMemoryReviewInbox,
 } from './memory-runtime.js';
+export { awaitNoteWork } from './memory/note-work-queue.js';
+export { canonicalMemoryProjectId, deriveCodingMemoryIdentity, deriveCodingMemoryIdentityFromRoot } from './memory/note-identity.js';
 export {
-  isNoteMemoryEnabled,
   noteStoresFor,
   resolveNotePlace,
   type NotePlace,

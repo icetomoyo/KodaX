@@ -9,7 +9,6 @@ import { serveDaemonCommand } from './host-serve.js';
 import { resolveCliRuntimeDaemonLocation, configureKodaXHostCommand } from './host.js';
 import { configureKodaXSessionsCommand } from './sessions.js';
 import { configureKodaXSetupCommand } from './setup.js';
-import { configureKodaXMemoryCommand } from './memory.js';
 import { configureKodaXCompletionCommand } from './completion.js';
 import { configureKodaXDoctorCommand } from './doctor.js';
 import { configureKodaXSkillCommand } from './skill.js';
@@ -52,7 +51,6 @@ export function createKodaXProgram(deps: KodaXProgramDeps): Command {
       model: input.model,
     }),
   }, loadIntegrationCli);
-  configureKodaXMemoryCommand(program);
   configureKodaXSkillCommand(program);
   configureKodaXAcpCommand(program, version);
   configureKodaXToolsCommands(program);

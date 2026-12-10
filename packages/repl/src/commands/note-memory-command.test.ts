@@ -17,7 +17,6 @@ beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'note-cmd-home-'));
   cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'note-cmd-cwd-'));
   setAgentConfigHome(home);
-  vi.stubEnv('KODAX_MEMORY_NOTES', '1');
   lines = [];
   vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
 });
@@ -45,6 +44,7 @@ async function seed(): Promise<void> {
 }
 
 it('lists the active notes of both scopes and points at the unconfirmed ones', async () => {
+  vi.stubEnv('KODAX_MEMORY_NOTES', '0');
   await seed();
   const out = await run();
   expect(out).toMatch(/project notes[\s\S]*Build with make dist[\s\S]*1 unconfirmed[\s\S]*user notes[\s\S]*Answer in Chinese/);

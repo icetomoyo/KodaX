@@ -526,7 +526,7 @@ import {
 import { createRuntimeReviewPreparationService } from "./runtime-review-preparation.js";
 export type { RuntimeInvocationService } from "./runtime-invocations.js";
 export type {
-  RuntimeMemoryService, RuntimeMemoryPlane, RuntimeMemoryRebuildResult,
+  RuntimeMemoryService,
 } from "./runtime-memory.js";
 import {
   deriveInterruptedRunEvidence,
@@ -5122,13 +5122,13 @@ async function createKodaXRuntimeInternal(
   let hostResourcesClosed = false;
   let busClosed = false;
   const pendingManagedTaskMaintenance = new Set<Promise<void>>();
-  const memoryReviewAbort = new AbortController();
+  const noteWorkAbort = new AbortController();
   const pendingMemoryWork = new Set<Promise<void>>();
   const clientMemoryWork = new Map<string, Set<{ readonly controller: AbortController; readonly settled: Promise<void> }>>();
   const runMemoryWork = (work: Parameters<NonNullable<KodaXEvents['runMemoryWork']>>[0], principalId?: string): Promise<void> => {
     if (closed) return Promise.resolve();
     const controller = new AbortController();
-    const signal = AbortSignal.any([memoryReviewAbort.signal, controller.signal]);
+    const signal = AbortSignal.any([noteWorkAbort.signal, controller.signal]);
     const pending = Promise.resolve().then(() => {
       if (!signal.aborted) return work(signal);
     });
@@ -5141,7 +5141,7 @@ async function createKodaXRuntimeInternal(
       (error: unknown) => {
         pendingMemoryWork.delete(pending);
         own?.delete(entry);
-        emitKodaXDiagnostic({ source: "runtime.memory-review", level: "error",
+        emitKodaXDiagnostic({ source: "runtime.note-memory", level: "error",
           message: "Owned memory work failed.", detail: normalizeError(error) });
       },
     );
@@ -5576,10 +5576,7 @@ async function createKodaXRuntimeInternal(
   // (configHome, projectRoot), never from caller-supplied identity.
   const memory = createRuntimeMemoryService({
     configHome,
-    authorize: async () => { ensureOpen(); },
-    ...(options.defaultProvider !== undefined
-      ? { defaultProvider: options.defaultProvider }
-      : {}),
+    ensureOpen,
   });
 
   const productCommands = createRuntimeProductCommandService({
@@ -5670,7 +5667,7 @@ async function createKodaXRuntimeInternal(
     closed = true;
     // The Host has hung up by now, so a late caller is told the Runtime is closed.
     hostClosing = false;
-    memoryReviewAbort.abort(new Error("runtime closed"));
+    noteWorkAbort.abort(new Error("runtime closed"));
     const attempt = (async (): Promise<void> => {
       await beginShutdown();
       await runService.retryShellCleanups();

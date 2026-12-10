@@ -1,9 +1,3 @@
-/**
- * FEATURE_308 — the per-process queue for the note memory's background work.
- * It lives apart from the job so shutdown code can wait for it without
- * importing the job (which would make an import cycle with memory-runtime).
- */
-
 let tail: Promise<void> = Promise.resolve();
 
 /** Runs `task` after the earlier ones, so two finishing runs never write the same store together. */
@@ -16,4 +10,20 @@ export function enqueueNoteWork(task: () => Promise<void>): Promise<void> {
 /** Settles once everything queued so far has finished; never rejects. */
 export function noteWorkSettled(): Promise<void> {
   return tail;
+}
+
+/** Gives queued note reads and reflection a bounded window to finish during shutdown. */
+export async function awaitNoteWork(timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      tail,
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }

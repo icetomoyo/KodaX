@@ -169,6 +169,21 @@ describe('finishNoteRun', () => {
 });
 
 describe('scheduleNoteRunFinish', () => {
+  it('keeps a pending note pass under its Host until the pass settles', async () => {
+    const owner = new AbortController();
+    const ownWork = vi.fn((work: (signal: AbortSignal) => Promise<void>) => work(owner.signal));
+    const fake = provider([]);
+    let observed: AbortSignal | undefined;
+    vi.mocked(fake.stream).mockImplementationOnce(async (...args) => {
+      observed = args[5];
+      owner.abort();
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
+    });
+    await scheduleNoteRunFinish(finish({ provider: fake, ownWork }));
+    expect(ownWork).toHaveBeenCalledTimes(1);
+    expect(observed?.aborted).toBe(true);
+  });
+
   it('never rejects: a failing model call is reported and the session stays open for a retry', async () => {
     const failing = { name: 'fake', isConfigured: () => true, stream: vi.fn().mockRejectedValue(new Error('provider down')) } as unknown as KodaXBaseProvider;
     await expect(scheduleNoteRunFinish(finish({ provider: failing }))).resolves.toBeUndefined();

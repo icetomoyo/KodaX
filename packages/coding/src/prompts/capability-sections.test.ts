@@ -144,23 +144,16 @@ describe('buildCapabilityContextSections', () => {
 
   // Removing the memory tools is how a Session leaves Host memory out; the prompt
   // must not still teach or index the owner's memory.
-  it.each([
-    ['notes', '1', 'hostMemory'],
-    ['notes', '1', 'policy'],
-    ['legacy', '0', 'hostMemory'],
-    ['legacy', '0', 'policy'],
-  ] as const)('omits Host memory sections (%s) when the Run is cut off from it: %s %s', async (_mode, notes, reason) => {
-    vi.stubEnv('KODAX_MEMORY_NOTES', notes);
+  it.each(['hostMemory', 'policy'] as const)('omits note memory when disabled by %s', async reason => {
     const cwd = await createTempDir('kodax-host-memory-off-');
     cleanupDirs.push(cwd);
     setAgentConfigHome(path.join(cwd, 'home'));
-    const memoryIds = ['memory-notes', 'memory-rules', 'project-memory'];
     const options = makeOptions({ executionCwd: cwd, gitRoot: cwd, rawUserInput: 'Reply briefly.' });
-    expect(ids(await buildCapabilityContextSections(options, false, cwd)).some(id => memoryIds.includes(id))).toBe(true);
+    expect(ids(await buildCapabilityContextSections(options, false, cwd))).toContain('memory-notes');
     if (reason === 'hostMemory') options.context!.hostMemory = 'off';
-    else options.context!.toolVisibilityPolicy = ({ name }) => !['memory', 'memory_recall', 'memory_intent'].includes(name);
+    else options.context!.toolVisibilityPolicy = ({ name }) => name !== 'memory';
     const sectionIds = ids(await buildCapabilityContextSections(options, false, cwd));
-    for (const id of memoryIds) expect(sectionIds).not.toContain(id);
+    expect(sectionIds).not.toContain('memory-notes');
   });
 
   it('mcp-capability-context, prompt-overlay and skills-addendum are conditional and ordered', async () => {
@@ -305,55 +298,6 @@ describe('buildCapabilityContextSections', () => {
     expect(section?.content).toContain('[Tool Construction Mode]');
     expect(section?.content).toContain('scaffold_tool');
     expect(section?.content).toContain('activate_tool');
-  });
-
-  it('appends bounded task-relevant memory hints without injecting topic bodies', async () => {
-    // Covers the legacy memory path, kept until FEATURE_309 deletes it.
-    vi.stubEnv('KODAX_MEMORY_NOTES', '0');
-    const cwd = await createTempDir('kodax-capsec-memory-pack-');
-    const home = await createTempDir('kodax-capsec-memory-home-');
-    cleanupDirs.push(cwd, home);
-    setAgentConfigHome(home);
-    const memoryDir = resolveMemoryRoot(cwd);
-    await fs.mkdir(memoryDir, { recursive: true });
-    await fs.writeFile(
-      path.join(memoryDir, 'MEMORY.md'),
-      '- [Project stack](project_stack.md) - Repo uses npm workspaces\n',
-      'utf8',
-    );
-    await fs.writeFile(
-      path.join(memoryDir, 'project_stack.md'),
-      [
-        '---',
-        'name: Project stack',
-        'description: Repo uses npm workspaces',
-        'type: project',
-        '---',
-        '',
-        'Full topic body detail should stay out of the prompt until read on demand.',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
-
-    const sections = await buildCapabilityContextSections(
-      makeOptions({
-        executionCwd: cwd,
-        gitRoot: cwd,
-        rawUserInput: 'Inspect the project stack and npm workspace setup',
-      }),
-      false,
-      cwd,
-    );
-
-    const projectMemory = sections.find((section) => section.id === 'project-memory');
-    expect(projectMemory?.content).toContain('Task-relevant memory hints (bounded):');
-    expect(projectMemory?.content).toContain('memdir:project_stack.md');
-    expect(projectMemory?.content).toContain('read the referenced memory file');
-    expect(projectMemory?.content).not.toContain('Trace:');
-    expect(projectMemory?.content).not.toContain('taskFingerprint');
-    expect(projectMemory?.content).not.toContain('selected memory refs');
-    expect(projectMemory?.content).not.toContain('Full topic body detail should stay out');
   });
 
   it('does not run memory curator as a prompt-build side effect', async () => {

@@ -32,7 +32,6 @@ async function runAma(context: Record<string, unknown> = {}, extra: Partial<Koda
 }
 
 it('hands the finished AMA session to the note follow-up', async () => {
-  vi.stubEnv('KODAX_MEMORY_NOTES', '1');
   const { root, result } = await runAma();
   expect(scheduled).toHaveBeenCalledTimes(1);
   const call = scheduled.mock.calls[0]![0] as { sessionId: string; place: NotePlace; reflect: boolean; messages: KodaXMessage[]; earlierCalls: ReadonlySet<string> };
@@ -44,34 +43,30 @@ it('hands the finished AMA session to the note follow-up', async () => {
 });
 
 it('only counts reads when the host supplied its own learning reviewer', async () => {
-  vi.stubEnv('KODAX_MEMORY_NOTES', '1');
   await runAma({}, { learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }) });
   expect((scheduled.mock.calls[0]![0] as { reflect: boolean }).reflect).toBe(false);
 });
 
-it('does nothing when the note memory is off', async () => {
+it('reflects notes even when the former rollback was requested', async () => {
   vi.stubEnv('KODAX_MEMORY_NOTES', '0');
   await runAma();
-  expect(scheduled).not.toHaveBeenCalled();
+  expect(scheduled).toHaveBeenCalledTimes(1);
 });
 
 it.each([
   ['an A2A Run', { hostMemory: 'off' }],
   ['a Session whose tool policy leaves the memory tool out', { toolVisibilityPolicy: ({ name }: { name: string }) => name !== 'memory' }],
 ])('does nothing for %s, which runs without Host memory', async (_label, context) => {
-  vi.stubEnv('KODAX_MEMORY_NOTES', '1');
   await runAma(context);
   expect(scheduled).not.toHaveBeenCalled();
 });
 
 it('does nothing for a child agent, whose notes belong to its parent run', async () => {
-  vi.stubEnv('KODAX_MEMORY_NOTES', '1');
   await runAma({ parentAgentId: '/root' });
   expect(scheduled).not.toHaveBeenCalled();
 });
 
 it('sends the memory index once per session, not again with every follow-up run', async () => {
-  vi.stubEnv('KODAX_MEMORY_NOTES', '1');
   const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-ama-notes-'));
   try {
     const requests: string[] = [];
@@ -101,7 +96,6 @@ it('sends the memory index once per session, not again with every follow-up run'
 });
 
 it('shows a root run and its child agents the same note store', async () => {
-  vi.stubEnv('KODAX_MEMORY_NOTES', '1');
   const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-ama-notes-'));
   try {
     const directories = async (agent: Record<string, unknown>): Promise<string[]> => {
@@ -123,7 +117,6 @@ it('shows a root run and its child agents the same note store', async () => {
 });
 
 it('keeps the system prompt and tools byte-identical when a note is written between sessions', async () => {
-  vi.stubEnv('KODAX_MEMORY_NOTES', '1');
   const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-ama-notes-'));
   try {
     const firstRequest = async (session: string) => {

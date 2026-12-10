@@ -70,7 +70,6 @@ describe('runSubstrate note memory follow-up', { timeout: 30_000 }, () => {
   type Call = { sessionId: string; place: NotePlace; reflect: boolean; messages: KodaXMessage[]; earlierCalls: ReadonlySet<string>; model?: string };
 
   it('hands the finished session to the note follow-up when the note memory is on', async () => {
-    vi.stubEnv('KODAX_MEMORY_NOTES', '1');
     const result = await run();
     expect(scheduled).toHaveBeenCalledTimes(1);
     const call = scheduled.mock.calls[0]![0] as Call;
@@ -83,19 +82,17 @@ describe('runSubstrate note memory follow-up', { timeout: 30_000 }, () => {
   });
 
   it('only counts reads when the host supplied its own learning reviewer', async () => {
-    vi.stubEnv('KODAX_MEMORY_NOTES', '1');
     await run({}, { learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }) });
     expect((scheduled.mock.calls[0]![0] as Call).reflect).toBe(false);
   });
 
-  it('does nothing when the note memory is off', async () => {
+  it('reflects notes even when the former rollback was requested', async () => {
     vi.stubEnv('KODAX_MEMORY_NOTES', '0');
     await run();
-    expect(scheduled).not.toHaveBeenCalled();
+    expect(scheduled).toHaveBeenCalledTimes(1);
   });
 
   it('does nothing for a child agent, whose notes belong to its parent run', async () => {
-    vi.stubEnv('KODAX_MEMORY_NOTES', '1');
     await run({ parentAgentId: 'parent-1', currentAgentId: 'child-1' });
     expect(scheduled).not.toHaveBeenCalled();
   });

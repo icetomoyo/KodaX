@@ -164,8 +164,6 @@ export type {
   RuntimeMcpService,
   RuntimeMcpToolListFilter,
   RuntimeMcpValidateResult,
-  RuntimeMemoryPlane,
-  RuntimeMemoryRebuildResult,
   RuntimeMemoryService,
   RuntimeModelListFilter,
   RuntimeObservationInvalidation,

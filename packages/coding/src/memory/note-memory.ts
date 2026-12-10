@@ -1,9 +1,3 @@
-/**
- * FEATURE_308 — wiring for the note store: the env switch, where a run's notes
- * live, the system-prompt section (rules + the two MEMORY.md indexes) and the
- * host binding behind the `memory` tool. The old Memory Control Plane is
- * untouched while the switch is off.
- */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -28,14 +22,17 @@ import {
 } from '@kodax-ai/agent';
 import type { KodaXEphemeralSuffix, KodaXToolResultBlock } from '@kodax-ai/llm';
 
-import { isNoteMemoryEnabled, usesHostMemory } from '../host-memory.js';
+import { usesHostMemory } from '../host-memory.js';
 import { resolveExecutionCwd } from '../runtime-paths.js';
-import { deriveCodingMemoryIdentity, isLocalMemoryIdentity } from '../memory-runtime.js';
+import { deriveCodingMemoryIdentity, isLocalMemoryIdentity } from './note-identity.js';
 import { staticText } from '../prompts/static-text.js';
 import { toolResultText } from '../tools/tool-result-content.js';
 import type { KodaXOptions } from '../types.js';
 
-export { NOTE_MEMORY_ENV, isNoteMemoryEnabled } from '../host-memory.js';
+/** Hosts that provide their own reviewer own reflection; note usage is still recorded. */
+export function shouldReflectNotes(options: KodaXOptions): boolean {
+  return options.learningReviewer === undefined && options.memoryReviewer === undefined;
+}
 
 /**
  * The note memory belongs to the top-level run: it reads the index, holds the
@@ -45,7 +42,7 @@ export { NOTE_MEMORY_ENV, isNoteMemoryEnabled } from '../host-memory.js';
  * `memory` tool) neither reads nor writes the owner's notes.
  */
 export function noteMemoryAppliesTo(options: KodaXOptions): boolean {
-  return isNoteMemoryEnabled() && usesHostMemory(options);
+  return usesHostMemory(options);
 }
 
 interface LegacySource {
@@ -58,7 +55,7 @@ interface LegacySource {
 export interface NotePlace {
   readonly cwd: string;
   readonly roots: Readonly<Record<NoteScope, string>>;
-  /** The identity the legacy memory used; learned skills are saved under it too. */
+  /** The identity used to locate legacy memory for conversion. */
   readonly identity: MemoryContextIdentity & { readonly configHome: string };
   readonly legacy: readonly LegacySource[];
 }
@@ -86,7 +83,7 @@ function scopedNoteRoot(identity: MemoryContextIdentity, order: readonly Durable
  */
 export function resolveNotePlace(options: KodaXOptions, cwd: string = resolveExecutionCwd(options.context)): NotePlace {
   const given = options.context?.memoryIdentity;
-  // The runner derives an identity for every root run; that one names no tenant.
+  // A locally derived identity names no tenant.
   const hosted = given !== undefined && !isLocalMemoryIdentity(given) ? given : undefined;
   const derived = given ?? deriveCodingMemoryIdentity(options, cwd, 'notes');
   const identity = { ...derived, configHome: derived.configHome ?? getAgentConfigPath() };

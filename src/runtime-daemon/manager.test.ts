@@ -664,7 +664,7 @@ function makeRuntime(
       },
     },
     memory: {
-      forProject() { throw new Error('Memory is not used by this fixture.'); },
+      async notes() { throw new Error('Memory is not used by this fixture.'); },
     },
     invocations: {
       async readCommandPrompt() { return null; },

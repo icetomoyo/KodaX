@@ -543,7 +543,6 @@ export interface RepLOptions extends KodaXOptions {
   goal?: CommandCallbacks['goal'];
   sessionCommands?: SessionCommandBinding;
   compactSession?: CommandCallbacks['compactSession'];
-  memory?: CommandCallbacks['memory'];
 }
 
 function resolveInitialReasoningMode(
@@ -1376,7 +1375,6 @@ Keyboard Shortcuts:
     compactSession: options.compactSession,
     // FEATURE_298 T36/T34 — the Host owns the Memory plane; without this
     // forward the product wiring is silently dropped and /memory breaks.
-    memory: options.memory,
     refreshSessionLineage: options.sessionCommands?.read ? undefined : async () =>
       (await storage.getLineage?.(context.sessionId)) ?? undefined,
     exit: () => {

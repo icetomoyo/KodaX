@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import { cleanupRegisteredManagedChildren, isCurrentProcessWindowsJobContained, setAgentConfigHome } from '@kodax-ai/agent';
-import { awaitLatestCodingMemoryReviewDrain, shutdownDefaultLspService } from '@kodax-ai/coding';
+import { awaitNoteWork, shutdownDefaultLspService } from '@kodax-ai/coding';
 
 import { connectHostRpc } from './host-protocol/client.js';
 import { createKodaXHostClient, type KodaXHostClient, type KodaXHostClientOptions } from './host-protocol/host-client.js';
@@ -155,16 +155,16 @@ export async function openKodaXHost(options: CreateKodaXHostOptions, internals: 
   }
 }
 
-/** How long close waits for the memory review a finished Run started. */
-const MEMORY_REVIEW_DRAIN_MS = 15_000;
+/** How long close waits for the note work a finished Run started. */
+const NOTE_WORK_MS = 15_000;
 
 /**
- * Ends what the Host's Runs left running in this process: the memory review
+ * Ends what the Host's Runs left running in this process: notes
  * still writing, language servers, and the child processes registered under
  * this home. Children the embedder registered under another home are left alone.
  */
 async function endHostWork(home: string): Promise<void> {
-  await awaitLatestCodingMemoryReviewDrain(MEMORY_REVIEW_DRAIN_MS);
+  await awaitNoteWork(NOTE_WORK_MS);
   await shutdownDefaultLspService();
   // A child that cannot be confirmed gone fails the close, so the embedder hears of it.
   await cleanupRegisteredManagedChildren({
