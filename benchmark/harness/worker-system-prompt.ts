@@ -12,7 +12,7 @@ import { createRolePrompt } from '../../packages/coding/src/task-engine/_interna
 import { buildFallbackRoutingDecision } from '../../packages/coding/src/reasoning.js';
 
 // Same split as runner-driven.ts: these sections ride in the stable System prompt.
-const STABLE_SECTION_IDS = new Set(['project-agents', 'self-knowledge-routing', 'memory-rules', 'tool-construction']);
+const STABLE_SECTION_IDS = new Set(['project-agents', 'self-knowledge-routing', 'tool-construction']);
 
 export async function buildWorkerSystemPrompt(options: KodaXOptions, task: string, isNewSession = true): Promise<string> {
   const executionCwd = options.context?.executionCwd ?? process.cwd();

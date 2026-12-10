@@ -36,7 +36,7 @@ describe('complex fixture execution boundary', () => {
     expect(checkComplexTool(workspace, tool, input, false)).toBe('Path leaves the fixture workspace.');
     expect(checkComplexTool(workspace, tool, { target_path: '.', paths: ['packages/cache/store.js'] }, true)).toBeNull();
   });
-  it.each(['web_search', 'web_fetch', 'session_history_search', 'session_history_read', 'memory_recall', 'kodax_manual'])(
+  it.each(['web_search', 'web_fetch', 'session_history_search', 'session_history_read', 'memory', 'kodax_manual'])(
     'keeps %s outside this isolated repository fixture without removing the product capability', name => {
       expect(checkComplexTool(workspace, name, {}, false)).toBe('External retrieval and session data are outside this bounded fixture.');
     },

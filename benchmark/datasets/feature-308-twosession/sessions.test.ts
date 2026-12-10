@@ -1,7 +1,7 @@
 import { shouldReflect } from '@kodax-ai/agent';
 import { describe, expect, it } from 'vitest';
 
-import { FEATURE_308_READ_CASES } from '../feature-308-baseline/cases.js';
+import { FEATURE_308_READ_CASES } from '../feature-308-notes/read-cases.js';
 import { buildSessionTwo, plannedChains, TWO_BUDGET } from './runner.js';
 import { SESSION_ONE, TWO_SESSION_CASE_IDS } from './sessions.js';
 

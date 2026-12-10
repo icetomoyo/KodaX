@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 const dist = path.resolve(process.argv[2] ?? 'dist');
 const { KodaXBaseProvider, registerModelProvider } = await import(pathToFileURL(path.join(dist, 'sdk-llm.js')));
 const { SkillRegistry } = await import(pathToFileURL(path.join(dist, 'sdk-agent.js')));
-const { runManagedTask, awaitLatestCodingMemoryReviewDrain } = await import(pathToFileURL(path.join(dist, 'sdk-coding.js')));
+const { runManagedTask, awaitNoteWork } = await import(pathToFileURL(path.join(dist, 'sdk-coding.js')));
 const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-managed-entry-perf-'));
 const project = path.join(root, 'project');
 await mkdir(project);
@@ -41,7 +41,7 @@ try {
     }, 'Reply briefly.');
     assert.equal(result.success, true);
     if (iteration >= 2) { samplesMs.push(performance.now() - start); ownedWorkMs.push(owned); }
-    await awaitLatestCodingMemoryReviewDrain(15_000);
+    await awaitNoteWork(15_000);
   }
   assert.equal(calls, 14, 'Entry setup must not add provider requests');
   const sorted = [...samplesMs].sort((a, b) => a - b);

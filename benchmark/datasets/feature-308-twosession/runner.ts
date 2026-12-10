@@ -3,7 +3,7 @@
  *
  *   arm A  session 2 with no memory (same input bytes as the Phase 0 arm A)
  *   arm C  session 1 -> the real reflection job -> the notes it wrote -> session 2
- *          with the note index injected (production path, KODAX_MEMORY_NOTES=1)
+ *          with the note index injected (production note path)
  *
  * Arm B (old memory, seeded by hand) is not rerun: Phase 0/1b already measured it and
  * it is the more favourable seeding for the old system. Arm D (failure-time
@@ -26,10 +26,10 @@ import type { KodaXMessage, KodaXTokenUsage, KodaXToolDefinition } from '@kodax-
 import { buildReflectionRequest, parseReflectionCall, REFLECT_TOOL_NAME } from '../../../packages/coding/src/memory/note-reflection.js';
 import { MODEL_ALIASES, type ModelAlias } from '../../harness/aliases.js';
 import { runOneShot } from '../../harness/harness.js';
-import { FEATURE_308_READ_CASES, scaleDistractorSeeds, type ReadCase } from '../feature-308-baseline/cases.js';
-import { buildReadCellInput } from '../feature-308-baseline/inputs.js';
-import { firstActionSignature, scoreReadCell, type ModelOutput, type Scored } from '../feature-308-baseline/oracles.js';
-import { estimateCost, ledgerState, readLedger, sha256, type LedgerEntry, type LedgerState } from '../feature-308-baseline/runner.js';
+import { FEATURE_308_READ_CASES, scaleDistractorSeeds, type ReadCase } from '../feature-308-notes/read-cases.js';
+import { buildNoMemoryCellInput } from '../feature-308-notes/read-inputs.js';
+import { firstActionSignature, scoreReadCell, type ModelOutput, type Scored } from '../feature-308-notes/read-oracles.js';
+import { estimateCost, ledgerState, readLedger, sha256, type LedgerEntry, type LedgerState } from '../feature-308-notes/ledger.js';
 import { buildNotesCellInputFrom, seedNotes } from '../feature-308-notes/inputs.js';
 import { scoreNotesReadCell } from '../feature-308-notes/oracles.js';
 import { SESSION_ONE, TWO_SESSION_CASE_IDS, type TwoSessionCaseId } from './sessions.js';
@@ -171,7 +171,7 @@ export async function prepare(root: string = TWO_ROOT): Promise<object> {
   }));
   const bad = cases.filter((item) => !item.gate);
   if (bad.length > 0) throw new Error(`session one of ${bad.map((item) => item.caseId).join(', ')} does not pass the reflection gate`);
-  const sessionTwoTokens = sizeOf(await buildReadCellInput(readCaseOf('c6'), 'A')) + 4_000;
+  const sessionTwoTokens = sizeOf(await buildNoMemoryCellInput(readCaseOf('c6'))) + 4_000;
   const caseHash = sha256(JSON.stringify(TWO_SESSION_CASE_IDS.map((id) => [id, SESSION_ONE[id], readCaseOf(id).userMessage])));
   await writeJsonAtomic(path.join(root, 'prepare.json'), { revision: TWO_REVISION, caseHash, cases });
   return { chains: plannedChains().length, plannedCalls: TWO_BUDGET.plannedCalls, caseHash, cases, sessionTwoTokensEstimate: sessionTwoTokens };
@@ -225,7 +225,7 @@ async function runChain(root: string, chain: Chain): Promise<void> {
   const readCase = readCaseOf(chain.caseId);
   const keyA = chainKey(chain, 'A');
   const keyC = chainKey(chain, 'C');
-  await cached(filePath(root, 'cells', chain.alias, keyA), root, chain.alias, `${keyA}:s2`, () => buildReadCellInput(readCase, 'A'));
+  await cached(filePath(root, 'cells', chain.alias, keyA), root, chain.alias, `${keyA}:s2`, () => buildNoMemoryCellInput(readCase));
   const reflect = await cached(filePath(root, 'reflect', chain.alias, keyC), root, chain.alias, `${keyC}:reflect`, async () => reflectInput(chain.caseId));
   const sessionTwo = await buildSessionTwo(chain.caseId, reflect);
   await cached(filePath(root, 'cells', chain.alias, keyC), root, chain.alias, `${keyC}:s2`, async () => sessionTwo.input);

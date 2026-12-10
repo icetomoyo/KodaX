@@ -43,7 +43,7 @@ export async function captureEditInputs(fixture: string, stage: 'baseline' | 'ca
   setAgentConfigHome(home);
   try {
     const shared = await buildCapabilityContextSections({ provider: 'zhipu-coding', context: { executionCwd: workspace, gitRoot: workspace } }, true);
-    const stableIds = new Set(['project-agents', 'self-knowledge-routing', 'memory-rules', 'tool-construction']);
+    const stableIds = new Set(['project-agents', 'self-knowledge-routing', 'tool-construction']);
     const chain = buildRunnerAgentChain({ backups: new Map(), executionCwd: workspace, gitRoot: workspace });
     const cases = [];
     for (const testCase of EDIT_CASES) {

@@ -31,8 +31,8 @@ import { toolBatchFailed } from '../../../packages/coding/src/memory/note-memory
 import { staticText } from '../../../packages/coding/src/prompts/static-text.js';
 import { MODEL_ALIASES, type ModelAlias } from '../../harness/aliases.js';
 import { runOneShot } from '../../harness/harness.js';
-import type { ModelOutput, Scored } from '../feature-308-baseline/oracles.js';
-import { estimateCost, ledgerState, readLedger, sha256, type LedgerEntry, type LedgerState } from '../feature-308-baseline/runner.js';
+import type { ModelOutput, Scored } from '../feature-308-notes/read-oracles.js';
+import { estimateCost, ledgerState, readLedger, sha256, type LedgerEntry, type LedgerState } from '../feature-308-notes/ledger.js';
 import { scoreCommand } from '../feature-308-inferred/oracles.js';
 import { answerToolCall, noteFileMap, turnSettles } from '../feature-308-inferred/world.js';
 import { buildNotesCellInputFrom, seedNotes } from '../feature-308-notes/inputs.js';

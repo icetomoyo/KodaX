@@ -11,7 +11,7 @@
  */
 import type { KodaXMessage } from '@kodax-ai/llm';
 
-import { assistantCall, assistantText, toolResult, user } from '../feature-308-baseline/cases.js';
+import { assistantCall, assistantText, toolResult, user } from '../feature-308-notes/read-cases.js';
 
 export interface SeedNote {
   readonly id: string;

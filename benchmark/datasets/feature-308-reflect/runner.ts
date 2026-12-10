@@ -16,8 +16,8 @@ import type { KodaXTokenUsage } from '@kodax-ai/llm';
 
 import { MODEL_ALIASES, type ModelAlias } from '../../harness/aliases.js';
 import { runOneShot } from '../../harness/harness.js';
-import type { ModelOutput, Scored } from '../feature-308-baseline/oracles.js';
-import { estimateCost, ledgerState, readLedger, sha256, type LedgerEntry, type LedgerState } from '../feature-308-baseline/runner.js';
+import type { ModelOutput, Scored } from '../feature-308-notes/read-oracles.js';
+import { estimateCost, ledgerState, readLedger, sha256, type LedgerEntry, type LedgerState } from '../feature-308-notes/ledger.js';
 import { FEATURE_308_REFLECT_CASES, type ReflectCase } from './cases.js';
 import {
   REFLECT_ALIASES,

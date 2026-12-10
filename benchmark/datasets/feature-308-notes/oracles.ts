@@ -5,13 +5,13 @@
  * Negative assertions are structural (tool-call name, structured tool input,
  * the note store after a real replay), never a regex over free text.
  */
-import type { ReadOracle } from '../feature-308-baseline/cases.js';
+import type { ReadOracle } from './read-cases.js';
 import {
   scoreReadCell,
   type ModelOutput,
   type ModelToolCall,
   type Scored,
-} from '../feature-308-baseline/oracles.js';
+} from './read-oracles.js';
 import type { ProbeCase } from './cases.js';
 import type { Replay } from './inputs.js';
 

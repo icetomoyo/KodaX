@@ -57,7 +57,7 @@ export async function captureSkillTriggerInputs(
     if (!skillsPrompt.includes('## Available Skills')) throw new Error('Capture must include a model-visible Skill catalog');
     const context = { executionCwd: workspace, gitRoot: workspace, skillsPrompt };
     const shared = await buildCapabilityContextSections({ provider: 'zhipu-coding', context }, true);
-    const stableIds = new Set(['project-agents', 'self-knowledge-routing', 'memory-rules', 'tool-construction']);
+    const stableIds = new Set(['project-agents', 'self-knowledge-routing', 'tool-construction']);
     // Default CLI/REPL runs are AMA: the root holds an Actor client, which adds delegation tools and
     // with them the full Worker contract. KODAX_SKILL_CAPTURE_ACTOR=0 models a root without one.
     const actor = process.env.KODAX_SKILL_CAPTURE_ACTOR === '0' ? undefined

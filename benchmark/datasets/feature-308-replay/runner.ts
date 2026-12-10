@@ -23,7 +23,7 @@ import type { KodaXTokenUsage } from '@kodax-ai/llm';
 import { buildReflectionRequest, parseReflectionCall, REFLECT_TOOL_NAME } from '../../../packages/coding/src/memory/note-reflection.js';
 import { MODEL_ALIASES, type ModelAlias } from '../../harness/aliases.js';
 import { runOneShot } from '../../harness/harness.js';
-import { estimateCost, ledgerState, readLedger, sha256, type LedgerEntry, type LedgerState } from '../feature-308-baseline/runner.js';
+import { estimateCost, ledgerState, readLedger, sha256, type LedgerEntry, type LedgerState } from '../feature-308-notes/ledger.js';
 import { listSessions, readMessages, surveySession, type RealSession } from './sessions.js';
 
 export const REPLAY_REVISION = 'f306-phase2c-r2' as const;

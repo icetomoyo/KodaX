@@ -74,7 +74,7 @@ import {
   type KodaXToolUseBlock,
 } from '@kodax-ai/llm';
 import {
-  awaitLatestCodingMemoryReviewDrain,
+  awaitNoteWork,
   type KodaXToolExecutionContext,
   type RunScopedToolDefinition,
 } from '@kodax-ai/coding';
@@ -355,19 +355,6 @@ class HostCaptureProvider extends KodaXBaseProvider {
     tools: KodaXToolDefinition[],
     system: string,
   ): Promise<KodaXStreamResult> {
-    if (tools.some((tool) => tool.name === 'commit_episode_learning_review')) {
-      return {
-        textBlocks: [],
-        thinkingBlocks: [],
-        stopReason: 'tool_use',
-        toolBlocks: [{
-          type: 'tool_use',
-          id: 'capture-review',
-          name: 'commit_episode_learning_review',
-          input: { memoryPlan: { actions: [], warnings: [] } },
-        }],
-      };
-    }
     if (!tools.some((tool) => tool.name === 'read' || tool.name === 'tool_search')) {
       return {
         textBlocks: [{ type: 'text', text: '{"isStuck":false}' }],
@@ -776,7 +763,7 @@ async function captureAllCaseFixtures(cases: readonly DeferredToolEvalCase[]): P
   } finally {
     await client.close();
     await host.close();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     unregister();
     clearRuntimeModelProviders();
   }

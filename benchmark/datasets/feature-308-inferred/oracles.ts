@@ -9,7 +9,7 @@
  * tool input (a bash `command`, or an edit's path and new text), never over the
  * model's free text (anti-pattern 7).
  */
-import { firstActionSignature, textMentionsToolSyntax, type ModelOutput, type Scored } from '../feature-308-baseline/oracles.js';
+import { firstActionSignature, textMentionsToolSyntax, type ModelOutput, type Scored } from '../feature-308-notes/read-oracles.js';
 
 export interface CommandOracle {
   /** The judged action is the first one matching this. */

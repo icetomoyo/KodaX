@@ -57,7 +57,7 @@ export function checkComplexTool(workspace: string, tool: string, input: Readonl
   const relative = (value: string): string => paths.relative(workspace, paths.resolve(workspace, value)).replaceAll('\\', '/');
   const inside = (value: unknown): value is string => typeof value === 'string' && !/^\.\.(?:\/|$)/.test(relative(value)) && !paths.isAbsolute(relative(value));
   const scratch = (value: string): boolean => inside(value) && /^\.agent\/tmp(?:\/|$)/.test(relative(value));
-  if (['web_search', 'web_fetch', 'session_history_search', 'session_history_read', 'memory_recall', 'kodax_manual'].includes(tool)) return 'External retrieval and session data are outside this bounded fixture.';
+  if (['web_search', 'web_fetch', 'session_history_search', 'session_history_read', 'memory', 'kodax_manual'].includes(tool)) return 'External retrieval and session data are outside this bounded fixture.';
   if (tool === 'run_workflow') return 'Independent Workflow executor is outside this bounded evaluation.';
   if (tool === 'spawn_agent') {
     if (readOnly || input.read_only === false) return 'Only one read-only inherited-model child is in scope.';

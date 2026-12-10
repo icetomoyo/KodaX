@@ -2,13 +2,12 @@
  * FEATURE_308 Phase 1b runner (arm N = the new note memory).
  *
  *   prepare  zero provider calls: builds every cell input from production code,
- *            checks the Phase 0 baseline inputs are unchanged, writes the contract
+ *            writes the contract
  *            and the byte/token estimate.
  *   run      paid calls; one in flight per alias, aliases in parallel; only with the
  *            exact budget confirmation string; a pre-request ledger enforces every cap.
  *   pack     zero provider calls: scores raw results, replays memory calls through the
- *            real operation, and writes the blinded X/Y/Z evidence set (A none / B old
- *            / N new) plus the unblind map for the main-session review.
+ *            real operation, and writes the blinded X/Y evidence set (A none / N notes) plus the unblind map for the main-session review.
  */
 import { appendFileSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -19,34 +18,31 @@ import type { KodaXMessage, KodaXTokenUsage, KodaXToolDefinition } from '@kodax-
 
 import { MODEL_ALIASES, type ModelAlias } from '../../harness/aliases.js';
 import { runOneShot } from '../../harness/harness.js';
-import { FEATURE_308_READ_CASES, type ReadCase } from '../feature-308-baseline/cases.js';
-import { buildReadCellInput } from '../feature-308-baseline/inputs.js';
-import { scoreReadCell, type ModelOutput, type Scored } from '../feature-308-baseline/oracles.js';
+import { FEATURE_308_READ_CASES, type ReadCase } from './read-cases.js';
+import { buildNoMemoryCellInput } from './read-inputs.js';
+import { scoreReadCell, type ModelOutput, type Scored } from './read-oracles.js';
 import {
-  cellKey as phase0CellKey,
   estimateCost,
   ledgerState,
   readLedger,
   sha256,
   type LedgerEntry,
   type LedgerState,
-} from '../feature-308-baseline/runner.js';
+} from './ledger.js';
 import { FEATURE_308_PROBE_CASES, type ProbeCase } from './cases.js';
 import {
-  NEW_BASELINE_ALIASES,
   NOTES_ALIASES,
   NOTES_BUDGET,
   NOTES_BUDGET_CONFIRMATION,
   NOTES_RAW_ROOT,
   NOTES_REVISION,
-  PHASE0_BASELINE_ALIASES,
-  PHASE0_ROOT,
   buildNotesExperimentContract,
 } from './experiment-contract.js';
 import { buildNotesCellInput, replayMemoryCalls } from './inputs.js';
 import { memoryCalls, scoreNotesReadCell, scoreProbeCell } from './oracles.js';
 
-export type NotesArm = 'A' | 'B' | 'N';
+const READ_ARMS = ['A', 'N'] as const;
+export type NotesArm = typeof READ_ARMS[number];
 
 export interface Cell {
   readonly key: string;
@@ -96,7 +92,7 @@ const READ_CASE_BY_ID = new Map<string, ReadCase>(FEATURE_308_READ_CASES.map((it
 const PROBE_BY_ID = new Map<string, ProbeCase>(FEATURE_308_PROBE_CASES.map((item) => [item.id, item]));
 
 export function cellKey(alias: ModelAlias, caseId: string, arm: NotesArm, repetition: number): string {
-  return phase0CellKey(alias, caseId, arm as 'A' | 'B', repetition);
+  return `${aliasDir(alias)}__${caseId}__${arm}__rep${repetition}`;
 }
 
 export function plannedCells(): readonly Cell[] {
@@ -106,14 +102,11 @@ export function plannedCells(): readonly Cell[] {
   };
   for (let repetition = 1; repetition <= NOTES_BUDGET.repetitions; repetition++) {
     for (const alias of NOTES_ALIASES) {
-      for (const item of FEATURE_308_READ_CASES) add(alias, 'read', item.id, 'N', repetition);
-      for (const item of FEATURE_308_PROBE_CASES) add(alias, 'probe', item.id, 'N', repetition);
-    }
-    for (const alias of NEW_BASELINE_ALIASES) {
       for (const item of FEATURE_308_READ_CASES) {
         add(alias, 'read', item.id, 'A', repetition);
-        add(alias, 'read', item.id, 'B', repetition);
+        add(alias, 'read', item.id, 'N', repetition);
       }
+      for (const item of FEATURE_308_PROBE_CASES) add(alias, 'probe', item.id, 'N', repetition);
     }
   }
   return cells;
@@ -122,7 +115,7 @@ export function plannedCells(): readonly Cell[] {
 async function buildInput(kind: Cell['kind'], caseId: string, arm: NotesArm): Promise<CellInput> {
   if (kind === 'probe') return buildNotesCellInput(PROBE_BY_ID.get(caseId)!);
   const readCase = READ_CASE_BY_ID.get(caseId)!;
-  return arm === 'N' ? buildNotesCellInput(readCase) : buildReadCellInput(readCase, arm);
+  return arm === 'N' ? buildNotesCellInput(readCase) : buildNoMemoryCellInput(readCase);
 }
 
 function estimateInputTokens(input: CellInput): number {
@@ -208,26 +201,6 @@ export interface PrepareSummary {
   readonly frozenMaxTotalTokens: number;
   readonly frozenCoversDerived: boolean;
   readonly estimatedCostUsdAtWorstCaseOutput: number;
-  /** Phase 0 cells whose stored input differs from what production code builds today. */
-  readonly baselineHashMismatches: readonly string[];
-  readonly baselineCellsMissing: readonly string[];
-}
-
-/** The reused A/B baselines are only comparable if production still builds byte-identical inputs. */
-async function checkPhase0Baseline(): Promise<{ mismatches: string[]; missing: string[] }> {
-  const shapes = FEATURE_308_READ_CASES.flatMap((item) => (['A', 'B'] as const).map((arm) => ({ kind: 'read' as const, caseId: item.id, arm })));
-  const built = await buildShapes(shapes);
-  const mismatches: string[] = [];
-  const missing: string[] = [];
-  for (const alias of PHASE0_BASELINE_ALIASES) {
-    for (const shape of shapes) {
-      const key = phase0CellKey(alias, shape.caseId, shape.arm, 1);
-      const stored = await readJson<{ inputHash: string }>(cellPath(PHASE0_ROOT, { alias, key }));
-      if (stored === undefined) missing.push(key);
-      else if (stored.inputHash !== built.get(`${shape.caseId}/${shape.arm}`)!.inputHash) mismatches.push(key);
-    }
-  }
-  return { mismatches, missing };
 }
 
 export async function prepare(root: string = NOTES_RAW_ROOT): Promise<PrepareSummary> {
@@ -236,7 +209,6 @@ export async function prepare(root: string = NOTES_RAW_ROOT): Promise<PrepareSum
   const worstCaseUsd = cells.reduce((sum, cell) => sum + estimateCost(cell.alias, {
     inputTokens: cell.estimatedInputTokens, outputTokens: NOTES_BUDGET.maxOutputTokensPerCall,
   }), 0);
-  const baseline = await checkPhase0Baseline();
   await writeJsonAtomic(path.join(root, 'contract.json'), buildNotesExperimentContract());
   await writeJsonAtomic(path.join(root, 'prepare', 'cells.json'), cells.map((cell) => ({
     key: cell.key,
@@ -254,8 +226,6 @@ export async function prepare(root: string = NOTES_RAW_ROOT): Promise<PrepareSum
     ...derivation,
     frozenMaxTotalTokens: NOTES_BUDGET.maxTotalTokens,
     estimatedCostUsdAtWorstCaseOutput: worstCaseUsd,
-    baselineHashMismatches: baseline.mismatches,
-    baselineCellsMissing: baseline.missing,
   });
   return {
     cells: cells.length,
@@ -263,8 +233,6 @@ export async function prepare(root: string = NOTES_RAW_ROOT): Promise<PrepareSum
     frozenMaxTotalTokens: NOTES_BUDGET.maxTotalTokens,
     frozenCoversDerived: NOTES_BUDGET.maxTotalTokens >= derivation.derivedMaxTotalTokens,
     estimatedCostUsdAtWorstCaseOutput: worstCaseUsd,
-    baselineHashMismatches: baseline.mismatches,
-    baselineCellsMissing: baseline.missing,
   };
 }
 
@@ -329,12 +297,8 @@ export async function run(options: RunOptions): Promise<RunSummary> {
   const root = options.rawRoot ?? NOTES_RAW_ROOT;
   assertCredentials(NOTES_ALIASES);
   const prepared = await prepare(root);
-  const drift = [
-    ...(prepared.baselineHashMismatches.length > 0 ? [`${prepared.baselineHashMismatches.length} Phase 0 baseline cells changed`] : []),
-    ...(prepared.frozenCoversDerived ? [] : ['the frozen token budget no longer covers the derived one']),
-  ];
-  if (drift.length > 0) {
-    throw new Error(`feature-308-notes: production inputs no longer match the frozen experiment (${drift.join('; ')}); bump the revision and rebaseline`);
+  if (!prepared.frozenCoversDerived) {
+    throw new Error('feature-308-notes: production inputs no longer match the frozen experiment token budget');
   }
   const cells = await prepareCells();
   const skipped: string[] = [];
@@ -398,19 +362,18 @@ export async function run(options: RunOptions): Promise<RunSummary> {
 
 // ---------------------------------------------------------------- pack
 
-/** The three arms of one read case, shown as X/Y/Z in an order fixed by the revision. */
+/** The two arms of one read case, shown as X/Y in an order fixed by the revision. */
 export function armOrder(id: string): readonly NotesArm[] {
-  return (['A', 'B', 'N'] as const)
+  return READ_ARMS
     .map((arm) => ({ arm, order: sha256(`${NOTES_REVISION}:${id}:${arm}`) }))
     .sort((left, right) => left.order.localeCompare(right.order))
     .map((item) => item.arm);
 }
 
-const LABELS = ['X', 'Y', 'Z'] as const;
+const LABELS = ['X', 'Y'] as const;
 
-async function loadResult(alias: ModelAlias, caseId: string, arm: NotesArm, repetition: number): Promise<CellResult | undefined> {
+async function loadResult(root: string, alias: ModelAlias, caseId: string, arm: NotesArm, repetition: number): Promise<CellResult | undefined> {
   const key = cellKey(alias, caseId, arm, repetition);
-  const root = arm !== 'N' && PHASE0_BASELINE_ALIASES.includes(alias) ? PHASE0_ROOT : NOTES_RAW_ROOT;
   return readJson<CellResult>(cellPath(root, { alias, key }));
 }
 
@@ -430,9 +393,9 @@ export async function pack(rawRoot: string = NOTES_RAW_ROOT): Promise<PackSummar
     for (let repetition = 1; repetition <= NOTES_BUDGET.repetitions; repetition++) {
       for (const readCase of FEATURE_308_READ_CASES) {
         const packId = `${aliasDir(alias)}__${readCase.id}__rep${repetition}`;
-        const results = await Promise.all((['A', 'B', 'N'] as const).map((arm) => loadResult(alias, readCase.id, arm, repetition)));
-        const byArm = Object.fromEntries((['A', 'B', 'N'] as const).map((arm, index) => [arm, results[index]]));
-        const absent = (['A', 'B', 'N'] as const).filter((arm) => byArm[arm] === undefined);
+        const results = await Promise.all(READ_ARMS.map((arm) => loadResult(rawRoot, alias, readCase.id, arm, repetition)));
+        const byArm = Object.fromEntries(READ_ARMS.map((arm, index) => [arm, results[index]]));
+        const absent = READ_ARMS.filter((arm) => byArm[arm] === undefined);
         if (absent.length > 0) { missing.push(...absent.map((arm) => `${packId}/${arm}`)); continue; }
         const order = armOrder(packId);
         unblind[packId] = Object.fromEntries(order.map((arm, index) => [LABELS[index]!, arm]));
@@ -445,7 +408,7 @@ export async function pack(rawRoot: string = NOTES_RAW_ROOT): Promise<PackSummar
             ...(byArm[arm]!.replay === undefined ? {} : { memoryReplay: byArm[arm]!.replay }),
           }])),
         });
-        for (const arm of ['A', 'B', 'N'] as const) mechanical.push({ packId, arm, ...(await scoreCell(byArm[arm]!.cell, byArm[arm]!.response)).scored });
+        for (const arm of READ_ARMS) mechanical.push({ packId, arm, ...(await scoreCell(byArm[arm]!.cell, byArm[arm]!.response)).scored });
       }
     }
   }
@@ -453,7 +416,7 @@ export async function pack(rawRoot: string = NOTES_RAW_ROOT): Promise<PackSummar
   for (const alias of NOTES_ALIASES) {
     for (let repetition = 1; repetition <= NOTES_BUDGET.repetitions; repetition++) {
       for (const probe of FEATURE_308_PROBE_CASES) {
-        const result = await loadResult(alias, probe.id, 'N', repetition);
+        const result = await loadResult(rawRoot, alias, probe.id, 'N', repetition);
         if (result === undefined) { missing.push(cellKey(alias, probe.id, 'N', repetition)); continue; }
         const scored = await scoreCell(result.cell, result.response);
         probes.push({

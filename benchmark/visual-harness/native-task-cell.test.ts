@@ -85,8 +85,6 @@ it('continues an interrupted persisted session without replaying its real histor
 }, 60_000);
 
 it('records an accounted truncated optional review after history and still completes the remaining real history and main task', async () => {
-  // Covers the legacy learning-review path until FEATURE_309.
-  vi.stubEnv('KODAX_MEMORY_NOTES', '0');
   vi.stubEnv('KIMI_CODE_API_KEY', 'offline-test-key');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'kodax-native-history-review-integration-'));
   const workspace = path.join(directory, 'workspace');
@@ -112,14 +110,13 @@ it('records an accounted truncated optional review after history and still compl
         const wire = JSON.parse(raw) as Record<string, unknown>;
         physicalCalls++;
         const definitions = wire.tools as { name: string }[] | undefined;
-        if (definitions?.length === 1 && definitions[0]?.name === 'commit_episode_learning_review') {
+        if (definitions?.length === 1 && definitions[0]?.name === 'memory_reflect') {
           reviewCalls++;
-          expect(wire.max_tokens).toBe(1200);
-          if (reviewCalls > 1) return nativeResponse([{ type: 'tool_use', id: `review-${reviewCalls}`, name: 'commit_episode_learning_review',
-            input: { memoryPlan: { actions: [], warnings: [] } } }], wire.stream === true);
+          expect(wire.max_tokens).toBe(4096);
+          if (reviewCalls > 1) return nativeResponse([{ type: 'text', text: 'No note change needed.' }], wire.stream === true);
           expect(primaryCalls).toBe(2);
           const response = nativeResponse([{ type: 'text', text: 'Optional review was truncated.' }], wire.stream === true);
-          const body = (await response.text()).replaceAll('"output_tokens":20', '"output_tokens":1200')
+          const body = (await response.text()).replaceAll('"output_tokens":20', '"output_tokens":4096')
             .replaceAll('"stop_reason":"end_turn"', '"stop_reason":"max_tokens"');
           return new Response(body, { headers: response.headers });
         }
@@ -147,14 +144,14 @@ it('records an accounted truncated optional review after history and still compl
     expect(result.compaction?.compacted).toBe(true);
     expect(result.backgroundSettled).toBe(true);
     expect(result.backgroundError).toMatchObject({ phase: 'history-0', message: expect.stringContaining('Truncated') });
-    expect(result.auxiliaryFailures).toEqual([expect.objectContaining({ phase: 'history-0', toolName: 'commit_episode_learning_review', message: expect.stringContaining('Truncated') })]);
+    expect(result.auxiliaryFailures).toEqual([expect.objectContaining({ phase: 'history-0', toolName: 'memory_reflect', message: expect.stringContaining('Truncated') })]);
     expect(result.visibleCompletionMs).toEqual(expect.any(Number));
     expect(stops).toBe(0);
     expect(ledger.stopped).toBe(false);
     expect(ledger.cells['history-review-integration']?.stopped).not.toBe(true);
     expect(ledger.calls).toBe(physicalCalls);
     expect(ledger.accountedCalls).toBe(physicalCalls);
-    expect(ledger.tokens).toBe((physicalCalls - 1) * 120 + 1300);
+    expect(ledger.tokens).toBe((physicalCalls - 1) * 120 + 4196);
     expect(ledger.reservedTokens ?? 0).toBe(0);
     expect(ledger.cells['history-review-integration']?.auxiliaryFailures).toHaveLength(1);
   } finally { await transport?.settle(); await rm(directory, { recursive: true, force: true }); }
@@ -266,15 +263,14 @@ it('continues the real Runtime after its production stall sidequery times out wi
 }, 60_000);
 
 it('preserves successful foreground output and timing when default background work fails', async () => {
-  // Covers the legacy learning-review path until FEATURE_309.
-  vi.stubEnv('KODAX_MEMORY_NOTES', '0');
   vi.stubEnv('KIMI_CODE_API_KEY', 'offline-test-key');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'kodax-native-background-failure-'));
   let primaryCalls = 0;
   let backgroundCalls = 0;
   try {
+    await writeFile(path.join(directory, 'available.txt'), 'available');
     const result = await runNativeTaskCell({ workspace: directory, home: path.join(directory, 'home'), provider: 'kimi-code', model: 'kimi-for-coding',
-      prompt: 'Check whether optional.txt exists and report the result.', transportFetch: async (source, init) => {
+      prompt: 'Check optional.txt, then read available.txt and report the result.', transportFetch: async (source, init) => {
         const request = new Request(source, init);
         if (new URL(request.url).pathname.endsWith('/count_tokens')) return Response.json({ input_tokens: 100 });
         const wire = JSON.parse(await request.text()) as Record<string, unknown>;
@@ -284,7 +280,8 @@ it('preserves successful foreground output and timing when default background wo
         }
         primaryCalls++;
         return nativeResponse(primaryCalls === 1
-          ? [{ type: 'tool_use', id: 'check-optional', name: 'read', input: { path: 'optional.txt' } }]
+          ? [{ type: 'tool_use', id: 'check-optional', name: 'read', input: { path: 'optional.txt' } },
+            { type: 'tool_use', id: 'check-available', name: 'read', input: { path: 'available.txt' } }]
           : [{ type: 'text', text: 'The optional file is absent; the requested check is complete.' }], wire.stream === true);
       } });
     expect(backgroundCalls).toBe(1);

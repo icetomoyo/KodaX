@@ -23,7 +23,7 @@
 import type { NewNote, NoteScope } from '@kodax-ai/agent';
 import type { KodaXMessage } from '@kodax-ai/llm';
 
-import { assistantCall, assistantText, toolResult, user } from '../feature-308-baseline/cases.js';
+import { assistantCall, assistantText, toolResult, user } from '../feature-308-notes/read-cases.js';
 import { INFERRED_CASES, type InferredCase } from '../feature-308-inferred/cases.js';
 
 /** What the reflection job should do with the candidate after the second session. */

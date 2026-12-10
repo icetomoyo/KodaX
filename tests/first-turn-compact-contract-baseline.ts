@@ -15,8 +15,6 @@ export const baselineFingerprints: Readonly<Record<string, string>> = {
   "kodax_manual": "82e0e1eb355d19a7d5e9799fd5f1c272acd845f6992b5f63709c1881cd6a9c4f",
   "list_agents": "7e25254a5e13160ce803a63ebd5b2b49e2fee5e7f37be2e459884fb40128cb78",
   "list_dispatchable_agents": "b8740aceb972585a98aebed3fbfd6ffadc0144de6276dd83d5d4c0cc54c76d11",
-  "memory_intent": "04ee08a1fba90fb2591cb9456ecd453ba6e1335bc12b26bdf9733e32d840b820",
-  "memory_recall": "b3d31e973c07cd8c4afd6a821d2d3e2291c7d35826c85d76036428ad8b733280",
   "read": "0c331cef8e1fa1c6f3f127c0ebfab949913c6be23fae8a8e6812aa8bbde180fc",
   "send_message": "742ab8ec72d9c441dfcf908ee6eaa9ed33a5832118359c39d481207612d3df9d",
   "session_history_read": "d3e935412b816c4e1a9ba4744a6142a25b0adb25cc2b03c84adc532934555dd5",

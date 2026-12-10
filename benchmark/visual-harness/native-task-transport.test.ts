@@ -17,9 +17,9 @@ it('accounts a truncated optional episode review and allows the next independent
     calls++; return new Response(calls === 1 ? sse().replace('end_turn', 'max_tokens') : sse());
   } });
   const transport = await createNativeTaskTransport(options);
-  const review = () => request({ max_tokens: 1200, tools: [{ name: 'commit_episode_learning_review' }] });
+  const review = () => request({ max_tokens: 1200, tools: [{ name: 'memory_reflect' }] });
   try {
-    await expect(transport.fetch(review())).rejects.toMatchObject({ name: 'NativeRecoverableAuxiliaryError', toolName: 'commit_episode_learning_review' });
+    await expect(transport.fetch(review())).rejects.toMatchObject({ name: 'NativeRecoverableAuxiliaryError', toolName: 'memory_reflect' });
     expect(notified).toBe(0);
     expect(transport.getLedger()).toMatchObject({ calls: 1, accountedCalls: 1, tokens: 180, stopped: false });
     expect(transport.getLedger().reservedTokens).toBeUndefined();
@@ -31,7 +31,7 @@ it('accounts a truncated optional episode review and allows the next independent
   } finally { await transport.settle(); }
 });
 
-it.each(['report_stall_judgment', 'commit_episode_learning_review'].flatMap(toolName =>
+it.each(['report_stall_judgment', 'memory_reflect'].flatMap(toolName =>
   ['truncated', 'empty', 'malformed'].map(kind => ({ toolName, kind }))))(
   'retains actual usage for recoverable $toolName $kind responses', async ({ toolName, kind }) => {
     let calls = 0; let notified = 0;
@@ -61,7 +61,7 @@ it.each(['total-budget', 'cell-budget', 'wallet'] as const)('does not soften %s 
     } }, fetcher: async () => new Response(sse().replace('end_turn', 'max_tokens')) });
   const transport = await createNativeTaskTransport(options);
   try {
-    await expect(transport.fetch(request({ tools: [{ name: 'commit_episode_learning_review' }] }))).rejects.not.toMatchObject({ name: 'NativeRecoverableAuxiliaryError' });
+    await expect(transport.fetch(request({ tools: [{ name: 'memory_reflect' }] }))).rejects.not.toMatchObject({ name: 'NativeRecoverableAuxiliaryError' });
     expect(notified).toBe(1);
     expect(transport.getLedger()).toMatchObject({ calls: 1, accountedCalls: 1, tokens: 180, stopped: boundary !== 'cell-budget' });
     expect(transport.getLedger().cells['L-B0']?.auxiliaryFailures).toBeUndefined();
@@ -73,7 +73,7 @@ it('hard-stops an optional review that reports more output than its actual sent 
   const options = await input({ failurePolicy: 'r5-cell-isolated', onStop: () => { notified++; }, fetcher: async () => new Response(sse(1201)) });
   const transport = await createNativeTaskTransport(options);
   try {
-    await expect(transport.fetch(request({ max_tokens: 1200, tools: [{ name: 'commit_episode_learning_review' }] }))).rejects.toThrow('output token cap');
+    await expect(transport.fetch(request({ max_tokens: 1200, tools: [{ name: 'memory_reflect' }] }))).rejects.toThrow('output token cap');
     expect(notified).toBe(1);
     expect(transport.getLedger()).toMatchObject({ accountedCalls: 1, tokens: 1351, cells: { 'L-B0': { stopped: true } } });
     expect(transport.getLedger().cells['L-B0']?.auxiliaryFailures).toBeUndefined();
@@ -237,7 +237,7 @@ it.each(['unknown-tool', 'mixed-tools', 'background-learning', 'missing-input', 
     let notified = 0;
     const controller = new AbortController();
     const names = scenario === 'unknown-tool' ? ['other_judge'] : scenario === 'mixed-tools' ? ['report_stall_judgment', 'todo_update']
-      : scenario === 'background-learning' ? ['commit_episode_learning_review'] : ['report_stall_judgment'];
+      : scenario === 'background-learning' ? ['memory_reflect'] : ['report_stall_judgment'];
     const options = await input({ failurePolicy: 'r5-cell-isolated', maxTotalTokens: scenario === 'total-budget' ? 1174 : 1500000,
       onStop: () => { notified++; }, fetcher: async () => new Response(new ReadableStream<Uint8Array>({ start(stream) {
         stream.enqueue(new TextEncoder().encode(scenario === 'missing-input' ? ':keepalive\n\n' : sse().split('\n\n')[0] + '\n\n'));

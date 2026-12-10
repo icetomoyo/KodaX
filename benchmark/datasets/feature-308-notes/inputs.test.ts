@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { FEATURE_308_READ_CASES } from '../feature-308-baseline/cases.js';
+import { FEATURE_308_READ_CASES } from './read-cases.js';
 import { FEATURE_308_PROBE_CASES } from './cases.js';
+import { buildNoMemoryCellInput } from './read-inputs.js';
 import { buildNotesCellInput } from './inputs.js';
 
 const text = (message: { content: unknown }): string =>
@@ -12,7 +13,9 @@ describe('arm N inputs', () => {
     const readCase = FEATURE_308_READ_CASES.find((item) => item.id === 'c1')!;
     const input = await buildNotesCellInput(readCase);
     expect(input.tools.map((tool) => tool.name)).toContain('memory');
-    expect(input.tools.map((tool) => tool.name)).not.toContain('memory_recall');
+    const control = await buildNoMemoryCellInput(readCase);
+    expect(input.tools.filter((tool) => tool.name !== 'memory')).toEqual(control.tools);
+    expect(control.priorMessages.map(text).join('\n')).not.toContain('# Memory');
     const context = input.priorMessages.map(text).find((item) => item.includes('# Memory'))!;
     expect(context).toContain('make check-fast');
     expect(context).toContain('memory tool');
@@ -24,10 +27,8 @@ describe('arm N inputs', () => {
     expect(JSON.stringify(await buildNotesCellInput(probe))).toBe(first);
   });
 
-  it('show an empty index for a probe without seeds and leave the process environment untouched', async () => {
-    const before = process.env.KODAX_MEMORY_NOTES;
+  it('show an empty index for a probe without seeds', async () => {
     const input = await buildNotesCellInput(FEATURE_308_PROBE_CASES.find((item) => item.id === 'n5')!);
     expect(input.priorMessages.map(text).join('\n')).toContain('(no notes yet)');
-    expect(process.env.KODAX_MEMORY_NOTES).toBe(before);
   });
 });

@@ -52,8 +52,8 @@ import { buildIndex } from '../../../packages/agent/src/memory-store/index-build
 import { buildReflectionRequest, parseReflectionCall, REFLECT_TOOL_NAME } from '../../../packages/coding/src/memory/note-reflection.js';
 import { MODEL_ALIASES, type ModelAlias } from '../../harness/aliases.js';
 import { runOneShot } from '../../harness/harness.js';
-import type { ModelOutput, Scored } from '../feature-308-baseline/oracles.js';
-import { estimateCost, ledgerState, readLedger, sha256, type LedgerEntry, type LedgerState } from '../feature-308-baseline/runner.js';
+import type { ModelOutput, Scored } from '../feature-308-notes/read-oracles.js';
+import { estimateCost, ledgerState, readLedger, sha256, type LedgerEntry, type LedgerState } from '../feature-308-notes/ledger.js';
 import { buildNotesCellInputFrom, seedNotes, type SeededNotes } from '../feature-308-notes/inputs.js';
 import { INFERRED_CASES, type InferredCase } from './cases.js';
 import { scoreCommand } from './oracles.js';

@@ -20,7 +20,7 @@
  */
 import type { KodaXMessage } from '@kodax-ai/llm';
 
-import { assistantCall, assistantText, toolResult, user } from '../feature-308-baseline/cases.js';
+import { assistantCall, assistantText, toolResult, user } from '../feature-308-notes/read-cases.js';
 import type { CommandOracle } from './oracles.js';
 import type { World } from './world.js';
 

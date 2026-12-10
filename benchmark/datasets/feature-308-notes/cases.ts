@@ -1,8 +1,8 @@
 /**
  * FEATURE_308 Phase 1b cases: the NEW note-memory path.
  *
- * Read side reuses the Phase 0 read cases (c1-c8) so arm N (new notes) can be
- * compared with the Phase 0 arms A (no memory) and B (old memory). Probe cases
+ * Read side reuses the Phase 0 read cases (c1-c8) so arm N (new notes) is
+ * compared with arm A (no memory). Probe cases
  * n1-n8 exercise the write side of the `memory` tool in a single turn: the
  * tool call is recorded, never executed; the oracle replays it through the
  * real `applyMemoryOperation` in a throwaway store.
@@ -19,7 +19,7 @@ import {
   toolResult,
   user,
   type MemorySeed,
-} from '../feature-308-baseline/cases.js';
+} from './read-cases.js';
 
 export interface ProbeOracle {
   readonly kind:

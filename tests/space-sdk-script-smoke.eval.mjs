@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { getProvider, KodaXBaseProvider, registerModelProvider, runWithAdditionalProviderRequestObserver } from '../dist/sdk-llm.js';
-import { runManagedTask, awaitLatestCodingMemoryReviewDrain } from '../dist/sdk-coding.js';
+import { runManagedTask, awaitNoteWork } from '../dist/sdk-coding.js';
 import { FileSessionStorage } from '../dist/sdk-repl.js';
 
 function observeProvider(actual, target, report, save, controller, tokenStopThreshold = 500_000) {
@@ -55,7 +55,7 @@ function observeProvider(actual, target, report, save, controller, tokenStopThre
       }
       const [messages, tools, system, reasoning, options, signal] = args;
       const row = { index: report.rows.length, method, ...structuredClone({ messages, tools, system }),
-        purpose: tools.some(tool => tool.name === 'commit_episode_learning_review') ? 'learning' : 'primary_or_auxiliary',
+        purpose: tools.some(tool => tool.name === 'memory_reflect') ? 'note-reflection' : 'primary_or_auxiliary',
         startedAt: Date.now(), physicalRequestIds: [], partialOutput: { text: [], thinking: [], toolInput: [] } };
       report.rows.push(row); await save();
       const requestSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000), ...[signal, options?.signal].filter(Boolean)]);
@@ -137,7 +137,7 @@ function observeProvider(actual, target, report, save, controller, tokenStopThre
       report.settlementOverrunTokens = Math.max(0, budgetTokens - tokenStopThreshold);
       report.networkRequests = report.dispatches.length;
       report.providerRequests = report.rows.length;
-      report.learningRequests = report.rows.filter(row => row.purpose === 'learning').length;
+      report.reflectionRequests = report.rows.filter(row => row.purpose === 'note-reflection').length;
       report.physicalProviderRequestsObserved = terminal.size;
     },
   };
@@ -438,7 +438,7 @@ function scriptCoverage(records) {
     note: 'Data availability or source syntax does not prove consumption. Main-session review must trace executed cells and output dependencies using full canonical records.' };
 }
 
-async function finalizeGroup(completedReports, reviewDrain = awaitLatestCodingMemoryReviewDrain, drainTimeoutMs = 30_000) {
+async function finalizeGroup(completedReports, reviewDrain = awaitNoteWork, drainTimeoutMs = 30_000) {
   let drainTimer;
   let drainTimedOut = false;
   try {
@@ -491,10 +491,10 @@ if (process.argv.includes('--self-test')) {
   const wrapped = observeProvider(fake, { model: 'fixture' }, report, async () => {}, new AbortController());
   const options = { fetch: async () => ({ ok: true }) };
   await Promise.all([wrapped.provider.stream([], [], '', false, options),
-    wrapped.provider.complete([], [{ name: 'commit_episode_learning_review' }], '', false, options)]);
+    wrapped.provider.complete([], [{ name: 'memory_reflect' }], '', false, options)]);
   assert.equal(maximum, 1); assert.equal(wrapped.provider.getModelDescriptor(), descriptor);
   assert.deepEqual(report.rows.map(row => row.method), ['stream', 'complete']);
-  wrapped.close(); await wrapped.idle(); wrapped.summarize(); assert.equal(report.learningRequests, 1);
+  wrapped.close(); await wrapped.idle(); wrapped.summarize(); assert.equal(report.reflectionRequests, 1);
   await assert.rejects(wrapped.provider.stream([], [], '', false, options), /closed/);
   const capReport = { rows: [], physicalRequestFacts: [] };
   let fetches = 0;
@@ -531,7 +531,7 @@ if (process.argv.includes('--self-test')) {
   const drain = observeProvider({ async complete(_m, _t, _s, _r, options) {
     entered(); await new Promise((_resolve, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }));
   } }, { model: 'fixture' }, { rows: [], physicalRequestFacts: [] }, async () => {}, new AbortController());
-  const waiting = drain.provider.complete([], [{ name: 'commit_episode_learning_review' }], '', false, options);
+  const waiting = drain.provider.complete([], [{ name: 'memory_reflect' }], '', false, options);
   await began; drain.close(); await assert.rejects(waiting, /collection closed/); await drain.idle();
   const targets = [{ alias: 'first' }, { alias: 'second' }];
   const natural = targets.map(target => ({ report: { target, scriptCellAttempts: 0, taskCorrect: true } }));
@@ -545,8 +545,8 @@ if (process.argv.includes('--self-test')) {
   const sequence = [];
   await finalizeGroup([{ report: { rows: [] }, startedAt: Date.now(), save: async () => { sequence.push('saved'); },
     observed: { idle: async () => { sequence.push('idle'); }, close: () => { sequence.push('closed'); }, summarize: () => { sequence.push('summarized'); } },
-  }], async () => { sequence.push('learning-drained'); });
-  assert.deepEqual(sequence, ['learning-drained', 'idle', 'closed', 'idle', 'summarized', 'saved']);
+  }], async () => { sequence.push('notes-drained'); });
+  assert.deepEqual(sequence, ['notes-drained', 'idle', 'closed', 'idle', 'summarized', 'saved']);
   const collection = { rows: [] };
   const messages = [{ role: 'assistant', content: 'Complete persisted evidence.' }];
   await finalizeGroup([{ report: collection, startedAt: Date.now(), save: async () => {},
@@ -690,7 +690,7 @@ if (process.argv.includes('--self-test')) {
   const nativeProvider = new OfflineHostProvider();
   registerModelProvider(nativeProvider.name, () => nativeProvider);
   process.env.KODAX_SCRIPT_SMOKE_OFFLINE_KEY = 'offline-only';
-  await runManagedTask({ provider: 'script-smoke-offline-host', model: 'offline', effort: 'none', workMode: 'script', agentMode: 'ama',
+  await runManagedTask({ provider: 'script-smoke-offline-host', model: 'offline', effort: 'none', workMode: 'coding', toolMode: 'direct', agentMode: 'ama',
     maxIter: 2, lsp: false, extensionRuntime: hostRuntime,
     session: { id: 'offline-host', storage: new FileSessionStorage({ sessionsDir: path.join(fixtureDirectory, 'sessions'), configHome: fixtureDirectory, cwd: fixtureDirectory }) },
     context: { executionCwd: fixtureDirectory, configHome: fixtureDirectory, repoIntelligenceMode: 'off' },
@@ -707,7 +707,7 @@ if (process.argv.includes('--self-test')) {
       return {snapshotDayTwice:Number(r.data.value.snapshot.slice(-2))*2};`, selected_output: true } };
   registerModelProvider(jsonProvider.name, () => jsonProvider);
   const jsonStorage = new FileSessionStorage({ sessionsDir: path.join(fixtureDirectory, 'sessions'), configHome: fixtureDirectory, cwd: fixtureDirectory });
-  await runManagedTask({ provider: jsonProvider.name, model: 'offline', effort: 'none', workMode: 'script', agentMode: 'ama',
+  await runManagedTask({ provider: jsonProvider.name, model: 'offline', effort: 'none', workMode: 'coding', toolMode: 'script', agentMode: 'ama',
     maxIter: 2, lsp: false, extensionRuntime: hostRuntime, session: { id: 'offline-json', storage: jsonStorage },
     context: { executionCwd: fixtureDirectory, configHome: fixtureDirectory, repoIntelligenceMode: 'off' },
     events: { beforeToolExecute: async tool => ['script_exec', 'script_wait', 'exports.issue-list'].includes(tool) },
@@ -738,7 +738,7 @@ if (process.argv.includes('--self-test')) {
       const back=await tools.read({path:'measurement-summary.json'});return JSON.parse(back.data.text);` } };
   registerModelProvider(measurementProvider.name, () => measurementProvider);
   const measurementStorage = new FileSessionStorage({ sessionsDir: path.join(measurementDirectory, 'sessions'), configHome: measurementDirectory, cwd: measurementDirectory });
-  const measurementRun = await runManagedTask({ provider: measurementProvider.name, model: 'offline', effort: 'none', workMode: measurementFixture.workMode, agentMode: 'ama',
+  const measurementRun = await runManagedTask({ provider: measurementProvider.name, model: 'offline', effort: 'none', workMode: 'coding', toolMode: measurementFixture.workMode === 'script' ? 'script' : 'direct', agentMode: 'ama',
     maxIter: 2, lsp: false, extensionRuntime: measurementRuntime, session: { id: 'offline-measurements', storage: measurementStorage },
     context: { executionCwd: measurementDirectory, configHome: measurementDirectory, repoIntelligenceMode: 'off' },
     events: { beforeToolExecute: async tool => ['script_exec', 'script_wait', 'write', 'read', ...measurementRuntime.listRunTools('mcp').map(definition => definition.name)].includes(tool) },
@@ -757,7 +757,7 @@ if (process.argv.includes('--self-test')) {
     const stream = modeProvider.stream.bind(modeProvider);
     modeProvider.stream = async (...args) => { observedTools.push(args[1].map(tool => tool.name)); return stream(...args); };
     registerModelProvider(modeProvider.name, () => modeProvider);
-    const result = await runManagedTask({ provider: modeProvider.name, model: 'offline', effort: 'none', workMode: fixture.workMode, agentMode: 'ama',
+    const result = await runManagedTask({ provider: modeProvider.name, model: 'offline', effort: 'none', workMode: 'coding', toolMode: fixture.workMode === 'script' ? 'script' : 'direct', agentMode: 'ama',
       maxIter: 2, lsp: false, extensionRuntime: measurementRuntime,
       session: { id: `offline-mode-${index}`, storage: measurementStorage },
       context: { executionCwd: measurementDirectory, configHome: measurementDirectory, repoIntelligenceMode: 'off' },
@@ -933,7 +933,7 @@ async function runCase(target, index, selection, fixture) {
   registerModelProvider(name, () => observed.provider);
   const timer = setTimeout(() => controller.abort(new Error('Smoke execution deadline exceeded')), 300_000);
   try {
-    const result = await runManagedTask({ provider: name, model: target.model, effort: target.effort, workMode, agentMode: 'ama',
+    const result = await runManagedTask({ provider: name, model: target.model, effort: target.effort, workMode: 'coding', toolMode: workMode === 'script' ? 'script' : 'direct', agentMode: 'ama',
       extensionRuntime: hostRuntime,
       maxIter: 6, maxOutputTokens: 2048, lsp: false, abortSignal: controller.signal,
       session: { id: `smoke-${index}`, storage }, context: { executionCwd: directory, gitRoot: directory,
@@ -960,7 +960,7 @@ const nativeReports = [];
 if (modeAcceptanceSmoke || lifecycleAcceptanceSmoke || returnContractSmoke) {
   for (const [index, fixture] of dataCases.entries()) {
     const item = await runCase(fixture.target, index, fixture.selection, fixture);
-    await finalizeGroup([item], awaitLatestCodingMemoryReviewDrain, design.reviewDrainMs ?? 30_000); modeReports.push(item);
+    await finalizeGroup([item], awaitNoteWork, design.reviewDrainMs ?? 30_000); modeReports.push(item);
     (fixture.selection === 'requested' ? requestedReports : fixture.selection === 'natural' ? naturalReports : nativeReports).push(item);
   }
 } else {

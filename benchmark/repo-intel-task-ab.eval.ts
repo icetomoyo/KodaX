@@ -293,7 +293,7 @@ async function runUnderRuntime(): Promise<void> {
     const handle = await runtime.runs.start({ sessionId: session.id, mode: 'managed_task', prompt, options: {
       // kimi-for-coding always thinks and rejects the reasoning 'none' an unset Run sends; deepseek keeps the pilot's default.
       provider, model, maxIter, ...(provider === 'task-ab-capture' ? { reasoningMode: 'off' as const } : provider === 'kimi-code' ? { reasoningMode: 'auto' as const } : {}),
-      learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] }, capabilityDecision: { disposition: 'discard' as const, reasonCodes: ['eval-isolated'] } }),
+      noteReflection: 'off',
       agentMode: 'ama', workMode: 'coding',
       context: { executionCwd: lane, gitRoot: lane, resolveShellPermissionMode: () => 'full-access' },
     } });

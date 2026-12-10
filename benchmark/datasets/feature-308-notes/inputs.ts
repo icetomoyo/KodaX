@@ -1,8 +1,8 @@
 /**
  * Cell input assembly for FEATURE_308 Phase 1b (arm N: the new note memory).
  *
- * Same production Worker assembly as Phase 0 (`assembleReadCell`); the only
- * difference is the memory pieces. With `KODAX_MEMORY_NOTES=1` the production
+ * Same production Worker assembly as the no-memory control; the only
+ * difference is the memory pieces. The production
  * `buildCapabilityContextSections` emits the note rules plus the two MEMORY.md
  * indexes, and the tool list gains the `memory` tool. Notes are seeded through
  * the real note store into a fixed, throwaway agent home so input bytes (and
@@ -26,22 +26,12 @@ import {
 } from '@kodax-ai/agent';
 import type { KodaXMessage } from '@kodax-ai/llm';
 
-import { buildCapabilityContextSections } from '../../../packages/coding/src/prompts/capability-sections.js';
-import { MEMORY_TOOL_NAME } from '../../../packages/coding/src/tools/memory.js';
-import type { MemorySeed } from '../feature-308-baseline/cases.js';
-import {
-  ROOT_TOOLS,
-  assembleReadCell,
-  type CapabilityBlocks,
-  type ReadCellInput,
-} from '../feature-308-baseline/inputs.js';
+import type { MemorySeed } from './read-cases.js';
+import { buildWorkerCellInput, type ReadCellInput } from './read-inputs.js';
 
-export const NOTES_FIXTURE_ROOT = path.join(os.tmpdir(), 'kodax-eval-fixtures', 'feature-308-notes');
-const NOTE_ENV = 'KODAX_MEMORY_NOTES';
-const SECTION_IDS = ['self-knowledge-routing', 'memory-notes'];
-/** runner-driven.ts splits these ids into the stable system block; the rest ride the run context. */
-const STABLE_IDS = ['project-agents', 'self-knowledge-routing', 'memory-rules', 'tool-construction'];
-
+// Test workers build the same cells concurrently. Paid prepares keep the fixed path in the prompt.
+export const NOTES_FIXTURE_ROOT = path.join(os.tmpdir(), 'kodax-eval-fixtures', 'feature-308-notes',
+  ...(process.env.VITEST_WORKER_ID ? [`test-${process.pid}-${process.env.VITEST_WORKER_ID}`] : []));
 const NOTE_TYPE: Readonly<Record<MemorySeed['claimKind'], NoteType>> = {
   preference: 'feedback',
   fact: 'project',
@@ -92,37 +82,14 @@ export async function seedNotes(name: string, seeds: readonly MemorySeed[]): Pro
   }
 }
 
-/** Runs `build` with the note switch on and the seeded home active, restoring both afterwards. */
-async function withNotesEnvironment<T>(seeded: SeededNotes, build: () => Promise<T>): Promise<T> {
-  const previous = process.env[NOTE_ENV];
-  process.env[NOTE_ENV] = '1';
-  setAgentConfigHome(seeded.home);
-  try {
-    return await build();
-  } finally {
-    if (previous === undefined) delete process.env[NOTE_ENV];
-    else process.env[NOTE_ENV] = previous;
-    setAgentConfigHome(undefined);
-  }
-}
-
-async function noteBlocks(cwd: string): Promise<CapabilityBlocks> {
-  const sections = (await buildCapabilityContextSections({
-    provider: 'f306-eval',
-    context: { executionCwd: cwd },
-  }, false, cwd)).filter((section) => SECTION_IDS.includes(section.id));
-  const join = (items: typeof sections): string | undefined =>
-    items.length === 0 ? undefined : items.map((section) => section.content).join('\n\n');
-  return {
-    stable: join(sections.filter((section) => STABLE_IDS.includes(section.id))),
-    dynamic: join(sections.filter((section) => !STABLE_IDS.includes(section.id))),
-  };
-}
-
 /** Session-2 input over a store that already holds whatever notes the caller put there. */
 export async function buildNotesCellInputFrom(item: NotesCaseLike, seeded: SeededNotes): Promise<ReadCellInput> {
-  return withNotesEnvironment(seeded, async () =>
-    assembleReadCell(item, [...ROOT_TOOLS, MEMORY_TOOL_NAME], await noteBlocks(seeded.cwd)));
+  setAgentConfigHome(seeded.home);
+  try {
+    return await buildWorkerCellInput(item, seeded.cwd, true);
+  } finally {
+    setAgentConfigHome(undefined);
+  }
 }
 
 export async function buildNotesCellInput(item: NotesCaseLike): Promise<ReadCellInput> {

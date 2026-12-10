@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ModelOutput } from '../feature-308-baseline/oracles.js';
+import type { ModelOutput } from './read-oracles.js';
 import { FEATURE_308_PROBE_CASES, type ProbeCase } from './cases.js';
 import { replayMemoryCalls } from './inputs.js';
 import { scoreNotesReadCell, scoreProbeCell } from './oracles.js';

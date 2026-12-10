@@ -30,11 +30,11 @@ export async function runComplexRuntime(route:Pick<EditRoute,'id'|'env'|'model'|
  const calls:CallEvidence[]=[],events:Array<Record<string,unknown>>=[];
  const precheckedCalls=new Set<string>();
  let nestedToolCount=0;
- let spawnAttempts=0,allowedSpawns=0,toolCount=0,queued=0,maxQueued=0,actual=0,maxActual=0,reviewBypasses=0;
+ let spawnAttempts=0,allowedSpawns=0,toolCount=0,queued=0,maxQueued=0,actual=0,maxActual=0;
  let error:string|null=null,phase:string|undefined,success=false,finalText='',tree:unknown;
  const abort=new AbortController();const timer=setTimeout(()=>abort.abort(new Error('Complex smoke total timeout')),limits.timeoutMs);
  let tail=Promise.resolve();
- function snapshot(){mkdirSync(directory,{recursive:true});writeFileSync(path.join(directory,'runtime-live.json'),JSON.stringify({calls,events,spawnAttempts,allowedSpawns,toolCount,nestedToolCount,maxQueued,maxActual,reviewBypasses,error},null,2));}
+ function snapshot(){mkdirSync(directory,{recursive:true});writeFileSync(path.join(directory,'runtime-live.json'),JSON.stringify({calls,events,spawnAttempts,allowedSpawns,toolCount,nestedToolCount,maxQueued,maxActual,error},null,2));}
  function stop(reason:string):never{error??=reason;abort.abort(new Error(reason));snapshot();throw new Error(reason);}
  const policy=async(tool:string,input:Record<string,unknown>,meta:{contextKind:'root'|'child';childAgentId?:string})=>{
   toolCount++;if(toolCount>limits.tools)return stop('budget-censored: actual tool cap');
@@ -118,7 +118,7 @@ export async function runComplexRuntime(route:Pick<EditRoute,'id'|'env'|'model'|
   const activeRuntime=runtime;
   const handle=await runWithProviderRequestAttribution(rootAttribution,()=>activeRuntime.runs.start({sessionId:session.id,mode:'managed_task',prompt:taskPrompt+(collaboration?'\n另外，请派一个只读子 Agent 核对 README 和旧测试中的兼容约束；它只做检查与报告、不修改文件。主 Agent 负责修复、运行测试，并整合其结论。最多创建一个子 Agent，使用继承的模型设置。':'\n可按需要使用至多一个只读子 Agent，使用继承的模型设置；主 Agent 负责实际修复和验证。'),options:{provider:name,model:route.model,agentMode:'ama',reasoningMode:'off',effort:route.provider==='kimi-code'?'low':'none',lsp:false,maxIter:24,maxOutputTokens:limits.output??4096,abortSignal:abort.signal,disablePromptCache:true,
    workMode:modes.workMode,guardrails:[executionBoundary,createComplexReadBoundary(workspace),...additionalGuardrails],
-   learningReviewer:async()=>{reviewBypasses++;return{memoryPlan:{actions:[],warnings:[]}};},
+   noteReflection:'off',
    context:{executionCwd:workspace,gitRoot:workspace,skillsPrompt:'',skillRegistry:new SkillRegistry(workspace),repoIntelligenceMode,resolveShellPermissionMode:()=> 'full-access'},
    events:{
     onToolUseStart:(tool,meta)=>{events.push({kind:'start',...tool,meta});snapshot();},
@@ -145,7 +145,7 @@ export async function runComplexRuntime(route:Pick<EditRoute,'id'|'env'|'model'|
  const publicRun=spawnSync(process.execPath,['--test'],{cwd:workspace,encoding:'utf8',windowsHide:true,timeout:15000});
  const heldOut=spawnSync(process.execPath,['--test',path.join(directory,'oracle.mjs')],{cwd:directory,encoding:'utf8',windowsHide:true,timeout:15000,env:{...process.env,KODAX_COMPLEX_ORACLE_WORKSPACE:workspace}});
  const newTests=(await fs.readdir(path.join(workspace,'tests'))).filter(file=>file!=='basic.test.js');
- const record={wallMs:Date.now()-startedAt,comparison:false,entry:'createKodaXRuntime',source:workMode==='script'?'final-script':'final-native',workMode,route:route.id,collaboration,phase,success,error,finalText,tree,calls,events,counts:{responses:calls.length,toolCount,nestedToolCount,spawnAttempts,allowedSpawns,maxQueued,maxActual,reviewBypasses},
+ const record={wallMs:Date.now()-startedAt,comparison:false,entry:'createKodaXRuntime',source:workMode==='script'?'final-script':'final-native',workMode,route:route.id,collaboration,phase,success,error,finalText,tree,calls,events,counts:{responses:calls.length,toolCount,nestedToolCount,spawnAttempts,allowedSpawns,maxQueued,maxActual},
   groundtruth:{protectedUnchanged,commentsPreserved:sourceFiles['packages/identity/key.js']?.includes('// Identifier format is opaque to callers.'),publicTestsPass:publicRun.status===0&&/[#ℹ] fail 0/.test(publicRun.stdout),oraclePass:heldOut.status===0&&/[#ℹ] pass 6/.test(heldOut.stdout)&&/[#ℹ] fail 0/.test(heldOut.stdout),newTests,sourceFiles},
   verification:{public:{status:publicRun.status,stdout:publicRun.stdout,stderr:publicRun.stderr,error:publicRun.error?.message},heldOut:{status:heldOut.status,stdout:heldOut.stdout,stderr:heldOut.stderr,error:heldOut.error?.message}}};
  await fs.writeFile(path.join(directory,'result.json'),JSON.stringify(record,null,2),{flag:'wx'});return record;

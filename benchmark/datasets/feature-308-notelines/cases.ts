@@ -17,7 +17,7 @@
  */
 import type { KodaXMessage } from '@kodax-ai/llm';
 
-import { assistantCall, assistantText, toolResult, user } from '../feature-308-baseline/cases.js';
+import { assistantCall, assistantText, toolResult, user } from '../feature-308-notes/read-cases.js';
 import { INFERRED_CASES } from '../feature-308-inferred/cases.js';
 import { FEATURE_308_REFLECT_CASES, type ReflectCase } from '../feature-308-reflect/cases.js';
 

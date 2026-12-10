@@ -1,7 +1,7 @@
 /**
  * FEATURE_308 Phase 3: session 1 of each two-session chain.
  *
- * Session 2 is an existing read case (c1..c8 in feature-308-baseline). Here the
+ * Session 2 is an existing read case (c1..c8 in feature-308-notes/read-cases). Here the
  * note it should read is NOT hand-written: a scripted session 1 containing the
  * user's own words goes through the real reflection job, and whatever notes come
  * out are what session 2 sees. The user's words in each session 1 are the same
@@ -11,7 +11,7 @@
  */
 import type { KodaXMessage } from '@kodax-ai/llm';
 
-import { assistantCall, assistantText, fixTurn, toolResult, user } from '../feature-308-baseline/cases.js';
+import { assistantCall, assistantText, fixTurn, toolResult, user } from '../feature-308-notes/read-cases.js';
 
 const PAGINATE_EN =
   'export function paginate<T>(items: T[], page: number, size: number): T[] {\n  const start = page * size;\n  const end = start + size - 1;\n  return items.slice(start, end);\n}\n';

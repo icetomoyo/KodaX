@@ -4,7 +4,6 @@ import { compactContractInput } from './first-turn-compact-contract.js';
 import type { FrozenInput } from './first-turn-eval-support.js';
 import { getToolDefinition } from '../packages/coding/src/tools/index.js';
 import { projectModelToolDefinition } from '../packages/coding/src/tools/model-tool-definition.js';
-import { buildMemoryRulesSection } from '../packages/coding/src/prompts/memory-rules.js';
 import { compactToolText } from './first-turn-compact-contract-tools.js';
 
 const names = ['read', 'edit', 'write', 'bash', 'grep', 'glob', 'todo_create', 'todo_update', 'todo_list',
@@ -58,17 +57,6 @@ it('leaves the unified builtin unchanged without changing SDK input', () => {
   const override = { ...native, description: native.description + ' Host-specific obligation.' };
   const custom = { ...input, tools: input.tools.map(tool => tool.name === native.name ? override : tool) };
   expect(compactContractInput(custom, true).tools.find(tool => tool.name === native.name)).toBe(override);
-});
-
-it('keeps Memory teaching unless the complete audited operation contract is present', () => {
-  const tools = [...fixture().tools, getToolDefinition('memory_intent')!, getToolDefinition('memory_recall')!];
-  const memory = buildMemoryRulesSection('.');
-  const input = { ...fixture(), tools, system: memory + '\n\n' + buildWorkerStableInstructions(tools.map(tool => tool.name)) };
-  const after = compactContractInput(input, true);
-  expect(after.system).toContain(memory);
-  expect(after.tools.find(tool => tool.name === 'memory_intent')?.description).toContain('exact claim span');
-  const overridden = { ...input, tools: tools.map(tool => tool.name === 'memory_intent' ? { ...tool, description: 'Host Memory rules' } : tool) };
-  expect(compactContractInput(overridden, true).system).toContain(memory);
 });
 
 it('preserves the selected legacy Todo reader when the host exposes todo_get', () => {

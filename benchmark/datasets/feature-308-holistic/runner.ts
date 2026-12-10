@@ -35,9 +35,9 @@ import type { KodaXAssistantBlock, KodaXContentBlock, KodaXMessage, KodaXTokenUs
 import { buildReflectionRequest, parseReflectionCall, REFLECT_TOOL_NAME } from '../../../packages/coding/src/memory/note-reflection.js';
 import { MODEL_ALIASES, type ModelAlias } from '../../harness/aliases.js';
 import { runOneShot } from '../../harness/harness.js';
-import { scaleDistractorSeeds } from '../feature-308-baseline/cases.js';
-import type { Scored } from '../feature-308-baseline/oracles.js';
-import { estimateCost, ledgerState, readLedger, sha256, type LedgerEntry } from '../feature-308-baseline/runner.js';
+import { scaleDistractorSeeds } from '../feature-308-notes/read-cases.js';
+import type { Scored } from '../feature-308-notes/read-oracles.js';
+import { estimateCost, ledgerState, readLedger, sha256, type LedgerEntry } from '../feature-308-notes/ledger.js';
 import { scoreCommand } from '../feature-308-inferred/oracles.js';
 import { answerToolCall, noteFileMap, turnSettles } from '../feature-308-inferred/world.js';
 import { buildNotesCellInputFrom, seedNotes, type SeededNotes } from '../feature-308-notes/inputs.js';

@@ -34,7 +34,7 @@ interface NativeReservation {
 /** Only the two production optional judges' documented failures may bypass cell.stop. */
 export class NativeRecoverableAuxiliaryError extends Error {
   override name = 'NativeRecoverableAuxiliaryError';
-  toolName?: 'report_stall_judgment' | 'commit_episode_learning_review';
+  toolName?: 'report_stall_judgment' | 'memory_reflect';
   requestSha256?: string;
 }
 export interface NativeTaskLedger {
@@ -317,7 +317,7 @@ export async function createNativeTaskTransport(input: NativeTaskTransportInput)
           }
           body = JSON.stringify({ ...parsed, max_tokens: sentMaxOutputTokens });
           if (input.failurePolicy === 'r5-cell-isolated' && Array.isArray(parsed.tools) && parsed.tools.length === 1
-            && record(parsed.tools[0]) && (parsed.tools[0].name === 'report_stall_judgment' || parsed.tools[0].name === 'commit_episode_learning_review')) {
+            && record(parsed.tools[0]) && (parsed.tools[0].name === 'report_stall_judgment' || parsed.tools[0].name === 'memory_reflect')) {
             optionalToolName = parsed.tools[0].name;
             recoverableAuxiliaryRequestHash = digest(body);
             if (cell.auxiliaryFailures?.some(failure => failure.requestSha256 === recoverableAuxiliaryRequestHash)) {

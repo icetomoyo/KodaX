@@ -42,9 +42,7 @@ function restoreUngatedRepoFallback(current: string): string {
   const fallback = staticText('worker.repo-tools.pull-fallback');
   const repo = current.match(/REPO INTELLIGENCE TOOLS:[\s\S]*?(?=\n\n|$)/)?.[0];
   if (!repo || repo.includes(fallback)) return current;
-  const diffRule = `\n${staticText('worker.repo-tools.structured-diff')}`;
-  const restored = repo.includes(diffRule) ? repo.replace(diffRule, () => `\n${fallback}${diffRule}`) : `${repo}\n${fallback}`;
-  return current.replace(repo, () => restored);
+  return current.replace(repo, () => `${repo}\n${fallback}`);
 }
 
 /** Rebuild the audited Worker checkpoint from current canonical teaching: before plan batching, answer-directly,

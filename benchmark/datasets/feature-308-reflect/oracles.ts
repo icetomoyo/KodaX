@@ -7,7 +7,7 @@
  */
 import type { MemoryNote } from '@kodax-ai/agent';
 
-import type { ModelOutput, Scored } from '../feature-308-baseline/oracles.js';
+import type { ModelOutput, Scored } from '../feature-308-notes/read-oracles.js';
 import type { ReflectCase } from './cases.js';
 import type { ReflectReplay } from './inputs.js';
 

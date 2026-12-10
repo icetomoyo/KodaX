@@ -19,7 +19,7 @@
  */
 import type { KodaXMessage } from '@kodax-ai/llm';
 
-import { assistantText, user } from '../feature-308-baseline/cases.js';
+import { assistantText, user } from '../feature-308-notes/read-cases.js';
 import { bash, edit, INFERRED_CASES, read } from '../feature-308-inferred/cases.js';
 import type { CommandOracle } from '../feature-308-inferred/oracles.js';
 import type { World } from '../feature-308-inferred/world.js';

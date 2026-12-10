@@ -154,7 +154,7 @@ export async function runNativeTaskCell(input: NativeTaskCellInput) {
       const wire = raw ? JSON.parse(raw) as Record<string, unknown> : {};
       const primary = request.method === 'POST' && new URL(request.url).pathname.endsWith('/messages')
         && (JSON.stringify(wire.tools) ?? '').includes('todo_update');
-      backgroundRequest = !primary && phase !== 'compaction' && (JSON.stringify(wire.tools) ?? '').includes('commit_episode_learning_review');
+      backgroundRequest = !primary && phase !== 'compaction' && (JSON.stringify(wire.tools) ?? '').includes('memory_reflect');
       if (primary) {
         primarySequence++;
         if (phase === 'main') {
@@ -190,7 +190,7 @@ export async function runNativeTaskCell(input: NativeTaskCellInput) {
       ? await runtime.sessions.load(input.resumeSessionId)
       : await runtime.sessions.create({ title: 'Visual task value', surface: 'repl', projectPath: input.workspace });
     await runtime.sessions.updateSettings(session.id, { provider: input.provider, model: input.model, agentMode: 'ama',
-      workMode: 'coding', executionCwd: input.workspace, permissionMode: 'full-access', reasoningMode: 'deep', effort: 'high', maxIter: maxMainResponses });
+      workMode: 'coding', toolMode: 'direct', executionCwd: input.workspace, permissionMode: 'full-access', reasoningMode: 'deep', effort: 'high', maxIter: maxMainResponses });
     subscription = runtime.events.subscribe({ sessionId: session.id }, raw => {
       events.push(raw);
       const parsed = parseRuntimeEvent(raw);
