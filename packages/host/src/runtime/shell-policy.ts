@@ -1,9 +1,13 @@
+import path from 'node:path';
+import type { RuntimeExecPolicyOptions } from './types.js';
 import type { RuntimeOwnedAutoModeGuardrail, RuntimePermissionToolDecision, RuntimeRunRecord } from './internal-types.js';
 import { resolveRuntimePermissionPolicy } from './permission-policy.js';
 import { isRecord } from './validation.js';
 import type { RunnerToolCall } from '@kodax-ai/agent';
 import {
   evaluateShellExecPolicy,
+  isSameFilesystemPath,
+  loadExecPolicy,
   formatExecPolicyConfigurationError,
   formatExecPolicyRejection,
   type KodaXShellHostExecutionRequest,
@@ -118,4 +122,27 @@ function resolveRuntimeShellExecPolicy(
     return formatExecPolicyRejection(evaluation, facts?.permissionMode);
   }
   return undefined;
+}
+
+export async function loadRunExecPolicy(projectRoot: string, configHome: string, policy?: RuntimeExecPolicyOptions) {
+  const execPolicyProjectRoot = path.resolve(projectRoot);
+  const trustProjectExecPolicy = policy?.trustedProjectRoots?.some((root) =>
+    isSameFilesystemPath(root, execPolicyProjectRoot)
+  ) === true;
+  const projectExecPolicyPath = path.join(
+    execPolicyProjectRoot,
+    ".kodax",
+    "exec-policy.jsonc",
+  );
+  const trustedProjectExecPolicySnapshotPath = trustProjectExecPolicy
+    && fs.existsSync(projectExecPolicyPath)
+    ? projectExecPolicyPath
+    : undefined;
+  const execPolicy = await loadExecPolicy({
+    userConfigDir: configHome,
+    projectRoot: execPolicyProjectRoot,
+    trustProjectPolicy: trustProjectExecPolicy,
+    adminRules: policy?.adminRules,
+  });
+  return { execPolicy, trustedProjectExecPolicySnapshotPath };
 }

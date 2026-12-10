@@ -1,0 +1,327 @@
+import { assertExecutionWorkMode } from '../execution-profile.js';
+import { currentProductExecution, resolveProductExecution, withProductExecution } from '../product-execution-authorization.js';
+import { expandRuntimeSkill, loadRuntimeSkill } from '../runtime-invocations.js';
+import { materializeRuntimeVisualArtifacts, prepareRuntimeVisualInput, runtimeVisualWithdrawalRecords } from '../runtime-visual-input.js';
+import { inputIntentDigest } from '../session-input-queue.js';
+import { parseSessionPolicy } from '../session-policy.js';
+import { isSideId } from '../side-chat.js';
+import { persistGenerationRecovery } from './actor-generation.js';
+import { readRuntimeConfig } from './config-values.js';
+import { createRuntimeConflictError, normalizeError } from './errors.js';
+import type { RuntimeTrustedStartRunInput } from './internal-types.js';
+import { resolveEffectiveRuntimeSessionSettings } from './session-settings.js';
+import type { RuntimeDaemonContextOptions, RuntimeKodaXOptions } from './types.js';
+import { resolveSessionPreparationRoot } from './workspace-sandbox-roots.js';
+import { actorQueueId, emitKodaXDiagnostic, getMessageQueue } from '@kodax-ai/agent';
+import {
+  buildPromptMessageContent,
+  type KodaXSessionData,
+  parseBareInlineSlashReferences,
+  parseInlineSkillReferences,
+  resolveSkillModelOverride,
+} from '@kodax-ai/coding';
+import type { ClientSubmitInput } from '@kodax-ai/coding/client-contract';
+import path from 'node:path';
+import type { RuntimeRunServiceDeps } from './run-service-deps.js';
+import type { createRunInputState } from './run-input-state.js';
+import type { createRunQueue } from './run-queue.js';
+import type { createRunAdmission } from './run-admission.js';
+import { messageConsumesInput } from './consumed-input.js';
+
+interface ProductInputsDependencies {
+  readonly inputState: Awaited<ReturnType<typeof createRunInputState>>;
+  readonly queue: ReturnType<typeof createRunQueue>;
+  readonly admission: ReturnType<typeof createRunAdmission>;
+}
+
+export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
+  'defaultConfigHome' | 'defaultProvider' | 'isClosed' | 'persistence' | 'runs' | 'sessionAdmission'
+  | 'sessionManager' | 'sessionOperations' | 'settingsOwner'
+>, owners: ProductInputsDependencies) {
+  const { activeRunBySession, productQueue } = owners.inputState;
+  const { publishRunUpdate } = owners.queue;
+  const { startRun } = owners.admission;
+
+  // FEATURE_298 T37 — a queued Skill input is prepared Host-side at actual
+  // consumption: the trusted registry expands it and mints the runtime
+  // policy; unknown references fall back to the raw user text.
+  const resolveSkillInput = async (sessionId: string, text: string,
+    defaultSkill?: import('../client-host-authorization.js').RuntimeDefaultSkill, expectedSkill?: string, legacyExplicit = false) => {
+    if (isSideId(sessionId)) {
+      if (defaultSkill || expectedSkill || legacyExplicit) throw new Error('Side chat does not execute skills.');
+      return undefined;
+    }
+    const references = [
+      ...parseInlineSkillReferences(text).map((reference) => ({ ...reference, explicitSkillSyntax: true as const })),
+      ...parseBareInlineSlashReferences(text).map((reference) => ({ ...reference, explicitSkillSyntax: false as const })),
+    ].sort((left, right) => left.start - right.start);
+    if (legacyExplicit) {
+      const names = [...new Set(references.map(reference => reference.name))];
+      if (names.length !== 1) throw Object.assign(new Error('Legacy queued Skill identity requires explicit confirmation.'), { code: 'default_skill_unavailable' });
+      expectedSkill = names[0];
+    }
+    if (references.length === 0 && defaultSkill === undefined && expectedSkill === undefined) return undefined;
+    const session = await deps.sessionAdmission.loadRequired(sessionId);
+    const sessionPolicy = parseSessionPolicy(session.runtimeInfo?.policy);
+    const allowedSkills = sessionPolicy?.skills;
+    const settings = (await deps.settingsOwner.read(sessionId)).value;
+    const projectRoot = resolveSessionPreparationRoot(session, settings);
+    // Registry reads only: unknown slash tokens never manufacture a Skill
+    // boundary, and queued input cannot execute hooks or dynamic commands.
+    const known = [];
+    for (const reference of references) {
+      if (reference.explicitSkillSyntax && allowedSkills !== undefined && !allowedSkills.includes(reference.name)) {
+        throw Object.assign(
+          new Error(`Skill "${reference.name}" is not allowed by the current Session policy.`),
+          { code: 'permission_denied' as const },
+        );
+      }
+      const skill = await loadRuntimeSkill(projectRoot, reference.name, deps.defaultConfigHome);
+      if (skill) {
+        if (allowedSkills !== undefined && !allowedSkills.includes(skill.name)) {
+          throw Object.assign(
+            new Error(`Skill "${skill.name}" is not allowed by the current Session policy.`),
+            { code: 'permission_denied' as const },
+          );
+        }
+        known.push({ skill, argumentsText: text.slice(reference.end).trim() });
+      }
+    }
+    if (expectedSkill !== undefined && !known.some(item => item.skill.name === expectedSkill)) {
+      throw Object.assign(new Error(`Queued Skill is no longer available: ${expectedSkill}`), { code: 'default_skill_unavailable' });
+    }
+    if (known.length === 0 && defaultSkill !== undefined) {
+      const name = defaultSkill.name;
+      if (typeof name !== 'string' || !name.trim() || name.length > 128 || /[\x00-\x1f]/.test(name)) {
+        throw Object.assign(new Error('Invalid default Skill reference.'), { code: 'invalid_params' });
+      }
+      if (allowedSkills !== undefined && !allowedSkills.includes(name)) {
+        throw Object.assign(
+          new Error(`Default Skill "${name}" is not allowed by the current Session policy.`),
+          { code: 'permission_denied' as const },
+        );
+      }
+      const skill = await loadRuntimeSkill(projectRoot, name, deps.defaultConfigHome);
+      if (!skill) throw Object.assign(new Error(`Default Skill is unavailable: ${name}`), { code: 'default_skill_unavailable' });
+      known.push({ skill, argumentsText: text });
+    }
+    if (known.length > 1) throw createRuntimeConflictError('Only one Skill may be invoked by one input.', 0);
+    return known[0] === undefined ? undefined : { ...known[0], projectRoot, settings };
+  };
+
+  const prepareSkillInput = async (sessionId: string, text: string, expectedSkill?: string, legacyExplicit = false): Promise<{
+    readonly prompt: string;
+    readonly model?: string;
+    readonly prepare: NonNullable<RuntimeTrustedStartRunInput['prepare']>;
+    readonly skillInvocation: NonNullable<RuntimeDaemonContextOptions['skillInvocation']>;
+  } | undefined> => {
+    const resolved = await resolveSkillInput(sessionId, text, currentProductExecution()?.defaultSkill, expectedSkill, legacyExplicit);
+    if (!resolved) return undefined;
+    const { skill, argumentsText, projectRoot, settings } = resolved;
+    const preparationInput = {
+      projectRoot,
+      name: skill.name,
+      ...(argumentsText.length > 0 ? { argumentsText } : {}),
+      sessionId,
+    };
+    const prepared = await expandRuntimeSkill(skill, preparationInput, {
+      workingDirectory: projectRoot, projectRoot, sessionId, disableDynamicContext: true,
+    });
+    const model = resolveSkillModelOverride(settings.provider ?? deps.defaultProvider ?? '', prepared.invocation.model);
+    return {
+      prompt: text,
+      ...(model !== undefined ? { model } : {}),
+      skillInvocation: prepared.invocation.skillInvocation,
+      async prepare(options, signal) {
+        signal.throwIfAborted();
+        const dynamicContextDisabled = options.skillDynamicContext?.disable === true
+          || options.context?.skillExecution?.dynamicContext === false
+          || options.skillDynamicContext?.execute === undefined;
+        const expanded = await expandRuntimeSkill(skill, preparationInput, {
+          workingDirectory: options.context?.executionCwd ?? projectRoot,
+          projectRoot, sessionId,
+          disableDynamicContext: dynamicContextDisabled,
+          executeDynamicContext: dynamicContextDisabled ? undefined : options.skillDynamicContext?.execute,
+        });
+        signal.throwIfAborted();
+        Object.assign(options.context!.skillInvocation!, expanded.invocation.skillInvocation);
+      },
+    };
+  };
+
+  const stagePendingVisualInput = async (input: ClientSubmitInput, runId?: string): Promise<void> => {
+    if (!input.inputArtifacts?.some(artifact => artifact.kind === 'image')) return;
+    const session = await deps.sessionAdmission.loadExecutable(input.sessionId);
+    const prepared = await prepareRuntimeVisualInput({ sessionId: input.sessionId, inputId: input.inputId,
+      sessionsDir: deps.sessionManager.storage.getSessionsDir(), content: buildPromptMessageContent(input.text, input.inputArtifacts),
+      session, pending: true, runId, productIntentDigest: inputIntentDigest(input, currentProductExecution()?.key) });
+    if (prepared.records.length && !await deps.sessionManager.storage.appendSessionRecords?.(input.sessionId, prepared.records)) {
+      throw new Error('Visual pending input canonical receipt could not be committed.');
+    }
+  };
+
+  const materializeQueuedVisualInputs = async (sessionId: string, inputs: readonly import('@kodax-ai/agent').QueuedMessage[]) => {
+    if (!inputs.some(input => input.inputArtifacts?.some(artifact => artifact.kind === 'image'))) return inputs;
+    const session = await deps.sessionAdmission.loadExecutable(sessionId);
+    const materialized: import('@kodax-ai/agent').QueuedMessage[] = [];
+    for (const input of inputs) {
+      if (!input.inputArtifacts?.some(artifact => artifact.kind === 'image')) { materialized.push(input); continue; }
+      if (!input.inputId) throw new Error('Visual pending input identity is unavailable.');
+      let stable: Awaited<ReturnType<typeof materializeRuntimeVisualArtifacts>>;
+      try {
+        stable = await materializeRuntimeVisualArtifacts({ session, sessionId, inputId: input.inputId,
+          sessionsDir: deps.sessionManager.storage.getSessionsDir(), artifacts: input.inputArtifacts });
+      } catch (error) {
+        emitKodaXDiagnostic({ source: 'runtime.input-queue', level: 'error',
+          message: `Visual input ${input.inputId} could not be materialized: ${error instanceof Error ? error.message : String(error)}`, detail: normalizeError(error) });
+        throw error;
+      }
+      materialized.push({ ...input, content: `${input.content}\n${stable.labels.join('\n')}`, inputArtifacts: stable.artifacts });
+    }
+    return materialized;
+  };
+
+  const commitVisualWithdrawal = async (sessionId: string, inputId: string, saved?: KodaXSessionData): Promise<void> => {
+    saved ??= await deps.sessionAdmission.loadExecutable(sessionId);
+    const records = runtimeVisualWithdrawalRecords(saved, sessionId, inputId);
+    if (records.length && !await deps.sessionManager.storage.appendSessionRecords?.(sessionId, records)) {
+      throw new Error('Visual input withdrawal could not be committed.');
+    }
+  };
+
+  const withdrawPendingVisualInput = async (sessionId: string, inputId: string): Promise<void> => {
+    const pending = productQueue.snapshot(sessionId).find(value => value.input.inputId === inputId);
+    if (!pending?.input.inputArtifacts?.some(artifact => artifact.kind === 'image')) return;
+    const saved = await deps.sessionAdmission.loadExecutable(sessionId);
+    if (saved.messages.some(message => messageConsumesInput(message, inputId))) {
+      throw createRuntimeConflictError('Visual input already entered canonical history; retry its acknowledgement.', 0);
+    }
+    await commitVisualWithdrawal(sessionId, inputId, saved);
+  };
+
+  /** Synchronously takes an undelivered steer input back out of its Run; false once delivery has claimed it. */
+  const releaseSteerInput = (sessionId: string, runId: string, inputId: string): boolean => {
+    const run = deps.runs.get(runId);
+    const pending = run?.sessionId === sessionId
+      ? run.interruptInputs.find(input => input.inputId === inputId) : undefined;
+    if (!run || pending?.state !== 'queued' || pending.queueMessageId === undefined) return false;
+    const queueMessageId = pending.queueMessageId;
+    const filter = { agentId: actorQueueId(sessionId, '/root'), maxPriority: 'user', mode: 'prompt', id: queueMessageId } as const;
+    if (getMessageQueue().peek(filter).length === 0) return false;
+    // Record the release before taking the message, so a failed checkpoint write leaves the
+    // input deliverable. Nothing here awaits, so no safety point can claim it in between.
+    delete pending.queueMessageId;
+    pending.state = 'terminal';
+    try {
+      if (run.contextRecovery?.checkpoint) persistGenerationRecovery(run, deps.persistence, productQueue.snapshot(sessionId));
+    } catch (error: unknown) {
+      pending.queueMessageId = queueMessageId;
+      pending.state = 'queued';
+      throw error;
+    }
+    getMessageQueue().dequeue(filter);
+    publishRunUpdate(run);
+    return true;
+  };
+
+  const assertProductExecutionMode = async (sessionId: string, execution: ReturnType<typeof currentProductExecution>): Promise<void> => {
+    const required = execution?.profile?.requiredWorkMode;
+    if (required === undefined) return;
+    const settings = resolveEffectiveRuntimeSessionSettings(readRuntimeConfig(path.join(deps.defaultConfigHome, 'config.json')),
+      (await deps.settingsOwner.read(sessionId)).value, true);
+    assertExecutionWorkMode(required, settings.workMode ?? 'coding');
+  };
+
+  const blockQueuedInput = (sessionId: string, inputId: string, error: unknown): boolean => {
+    const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    if (code !== 'execution_binding_unavailable' && code !== 'execution_binding_rejected'
+      && code !== 'execution_binding_changed' && code !== 'default_skill_unavailable' && code !== 'execution_mode_mismatch') return false;
+    productQueue.block(sessionId, inputId, { code, message: error instanceof Error ? error.message : 'Execution binding is unavailable.' });
+    return true;
+  };
+
+  const drainProductInputs = (sessionId: string): Promise<void> => deps.sessionOperations.run(sessionId, async () => {
+    if (deps.isClosed() || activeRunBySession.has(sessionId)) return;
+    let batch = productQueue.batch(sessionId);
+    const first = batch[0];
+    if (!first) return;
+    const saved = await deps.sessionAdmission.loadExecutable(sessionId);
+    const committed = saved.messages.find(message => messageConsumesInput(message, first.input.inputId));
+    if (committed) {
+      const committedIds = new Set([committed.inputId, ...(committed.inputIds ?? [])]);
+      const next = batch.findIndex(value => !committedIds.has(value.input.inputId));
+      if (next >= 0) batch = batch.slice(0, next);
+    }
+    let execution: Awaited<ReturnType<typeof resolveProductExecution>>;
+    let preparedSkill: Awaited<ReturnType<typeof prepareSkillInput>>;
+    try {
+      execution = await resolveProductExecution(first.input, first.execution);
+      if (execution?.refresh !== undefined) execution = await execution.refresh();
+      await assertProductExecutionMode(sessionId, execution);
+      // Earlier binding builds marked recognized redirects with null instead of
+      // their method name. Newly deferred plain inputs carry their own marker;
+      // old null redirects without a reference cannot identify an explicit Skill.
+      const legacyExplicit = first.skill && (first.explicitSkill === undefined
+        || (first.input.delivery === 'redirect' && first.explicitSkill === null && !first.plainRunBoundary
+          && (parseInlineSkillReferences(first.input.text).length > 0 || parseBareInlineSlashReferences(first.input.text).length > 0)));
+      preparedSkill = await withProductExecution(execution, () => prepareSkillInput(sessionId, first.input.text,
+        first.explicitSkill ?? undefined, legacyExplicit));
+      if (execution?.defaultSkill !== undefined) batch = batch.slice(0, 1);
+      else if (first.execution?.resolve !== undefined) {
+        let count = 1;
+        for (const item of batch.slice(1)) {
+          try {
+            const next = await resolveProductExecution(item.input, item.execution);
+            await assertProductExecutionMode(sessionId, next);
+            if (next?.defaultSkill !== undefined || next?.key !== execution?.key) break;
+          } catch (error: unknown) {
+            if (blockQueuedInput(sessionId, item.input.inputId, error)) break;
+            throw error;
+          }
+          count += 1;
+        }
+        batch = batch.slice(0, count);
+      }
+    } catch (error: unknown) {
+      if (blockQueuedInput(sessionId, first.input.inputId, error)) return;
+      throw error;
+    }
+    const batchArtifacts = batch.flatMap(({ input }) => input.inputArtifacts ?? []);
+    await withProductExecution(execution, () => startRun({
+      sessionId,
+      prompt: preparedSkill !== undefined
+        ? preparedSkill.prompt
+        : batch.map(({ input }) => input.text).join("\n\n---\n\n"),
+      ...(preparedSkill !== undefined || batchArtifacts.length > 0
+        ? {
+          options: {
+            ...(preparedSkill?.model !== undefined ? { model: preparedSkill.model } : {}),
+            context: {
+              ...(preparedSkill !== undefined ? { rawUserInput: first.input.text } : {}),
+              ...(preparedSkill !== undefined
+                ? { skillInvocation: preparedSkill.skillInvocation }
+                : {}),
+              ...(batchArtifacts.length > 0
+                ? { inputArtifacts: batchArtifacts }
+                : {}),
+            },
+          } as RuntimeKodaXOptions,
+        }
+        : {}),
+      productInput: first.input, productBatch: batch.map(({ input }) => input.inputId), permissionBroker: "runtime",
+      ...(preparedSkill ? { prepare: preparedSkill.prepare } : {}),
+    } as RuntimeTrustedStartRunInput, "runtime.runs.start"));
+  });
+  return {
+    drainProductInputs,
+    materializeQueuedVisualInputs,
+    blockQueuedInput,
+    stagePendingVisualInput,
+    resolveSkillInput,
+    assertProductExecutionMode,
+    prepareSkillInput,
+    withdrawPendingVisualInput,
+    releaseSteerInput,
+    commitVisualWithdrawal,
+  };
+}

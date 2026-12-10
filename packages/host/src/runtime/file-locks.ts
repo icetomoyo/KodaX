@@ -12,65 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import path from 'node:path';
-
-export function writeRuntimeJsonAtomic(file: string, value: unknown): void {
-  writeRuntimeTextAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
-}
-
-function isTransientWindowsRuntimeWriteError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  const code = (error as NodeJS.ErrnoException).code;
-  return code === "EPERM" || code === "EACCES" || code === "EBUSY";
-}
-
-export function writeRuntimeTextAtomic(file: string, content: string): void {
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  let descriptor: number | undefined;
-  let operationCompleted = false;
-  let operationError: unknown;
-  try {
-    descriptor = fs.openSync(temporary, "wx", 0o600);
-    fs.writeFileSync(descriptor, content, "utf-8");
-    fs.fsyncSync(descriptor);
-    fs.closeSync(descriptor);
-    descriptor = undefined;
-    fs.renameSync(temporary, file);
-    operationCompleted = true;
-  } catch (error: unknown) {
-    operationError = error;
-  }
-  // A successful rename consumes the temporary path; there is nothing left to clean.
-  if (operationCompleted) return;
-  const cleanupErrors: unknown[] = [];
-  if (descriptor !== undefined) {
-    try {
-      fs.closeSync(descriptor);
-    } catch (error: unknown) {
-      cleanupErrors.push(error);
-    }
-  }
-  try {
-    fs.rmSync(temporary, { force: true });
-  } catch (error: unknown) {
-    cleanupErrors.push(error);
-  }
-  if (!operationCompleted) {
-    if (cleanupErrors.length > 0) {
-      throw new AggregateError(
-        [operationError, ...cleanupErrors],
-        `Runtime atomic write and cleanup both failed: ${file}`,
-      );
-    }
-    throw operationError;
-  }
-  if (cleanupErrors.length === 1) throw cleanupErrors[0];
-  if (cleanupErrors.length > 1) {
-    throw new AggregateError(
-      cleanupErrors,
-      `Runtime atomic-write cleanup failed: ${file}`,
-    );
-  }
-}
+import { writeRuntimeTextAtomic } from './atomic-writes.js';
 
 export function withRuntimeStatusFileLock<T>(
   statusFile: string,
@@ -804,3 +746,4 @@ function readRuntimeProcessStartIdentity(
   const value = result.status === 0 ? result.stdout.trim() : "";
   return value === "" ? undefined : `${process.platform}:${value}`;
 }
+export * from './atomic-writes.js';

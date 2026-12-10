@@ -105,15 +105,7 @@ import type {
   ToolCallSignal,
 } from '@kodax-ai/coding';
 import type { ClientCommandInput, ClientInteractionResult, ClientSessionView, ClientSubmitInput } from '@kodax-ai/coding/client-contract';
-import type {
-  saveConfig,
-  SessionConversationHistoryEntry,
-  SessionConversationHistoryIssue,
-  SessionConversationHistoryStatus,
-  SessionReadCapture,
-  SessionSummary,
-  SessionTranscriptEntry,
-} from '../headless.js';
+import type { saveConfig, SessionReadCapture, SessionSummary } from '../headless.js';
 import type { ProviderCredentialLeaseAccess, ProviderCredentialLeaseScope } from '@kodax-ai/llm';
 
 export type ReplRuntimeConfigPatch = Parameters<typeof saveConfig>[0];
@@ -722,28 +714,6 @@ export interface RuntimeSessionLiveProjectionState {
   todo: unknown;
 }
 
-export type RuntimeStatusLockOwnerState = "alive" | "gone" | "unknown";
-
-export interface RuntimeStatusLockRecord {
-  readonly pid: number;
-  readonly createdAt: number;
-  readonly token: string;
-  readonly processStartIdentity?: string;
-  readonly ticket?: number;
-}
-
-export interface AbandonedRuntimeLockFile {
-  readonly family: string;
-  readonly token: string;
-  readonly kind: "blocking" | "candidate" | "unpublished";
-  readonly fileIdentity?: RuntimeStatusLockFileIdentity;
-}
-
-export interface RuntimeStatusLockFileIdentity {
-  readonly device: bigint;
-  readonly inode: bigint;
-}
-
 export type RuntimeShellCleanupReference = ManagedRunChildProcessReference & { readonly deferred?: true };
 
 export interface RuntimeDiagnosticIdentityPayload {
@@ -760,89 +730,6 @@ export interface NormalizedRuntimeRunInput {
 
 export type RuntimeRunInputOperation =
   "runtime.runs.start" | "runtime.runs.submitInput";
-
-export type RuntimeHistorySnapshotViewKind = "transcript" | "conversation";
-
-export type RuntimeHistorySnapshotEntry =
-  | SessionTranscriptEntry
-  | SessionConversationHistoryEntry;
-
-export interface RuntimeConversationSnapshotMetadata {
-  readonly sourceRevision: string;
-  readonly status: SessionConversationHistoryStatus;
-  readonly issues: readonly SessionConversationHistoryIssue[];
-  readonly boundaryRevision: string;
-}
-
-export interface RuntimeTranscriptPageCursor {
-  readonly kind: "page";
-  readonly view: RuntimeHistorySnapshotViewKind;
-  readonly revision: string;
-  readonly end: number;
-}
-
-export interface RuntimeConversationCachePageCursor {
-  readonly kind: "conversation_cache_page";
-  readonly view: "conversation";
-  readonly revision: string;
-  readonly end: number;
-}
-
-export interface RuntimeTranscriptChunkCursor {
-  readonly kind: "entry";
-  readonly view: RuntimeHistorySnapshotViewKind;
-  readonly revision: string;
-  readonly entryIndex: number;
-  readonly offset: number;
-}
-
-export interface RuntimeTranscriptSnapshotEntryDescriptor {
-  readonly offset: number;
-  readonly byteLength: number;
-  readonly chunkDigests: readonly string[];
-  readonly entryId?: string;
-  readonly boundaryId?: string;
-}
-
-export interface RuntimeTranscriptSnapshotView {
-  readonly view: RuntimeHistorySnapshotViewKind;
-  readonly revision: string;
-  readonly sourceRevision: string;
-  readonly filePath: string;
-  readonly entries: readonly RuntimeTranscriptSnapshotEntryDescriptor[];
-  readonly conversation?: RuntimeConversationSnapshotMetadata;
-}
-
-export interface RuntimeHistorySliceItem {
-  readonly index: number;
-  readonly entryId?: string;
-  readonly boundaryId?: string;
-  readonly byteLength: number;
-  readonly oversized: boolean;
-  readonly entry?: RuntimeHistorySnapshotEntry;
-}
-
-export interface RuntimeHistorySlice {
-  readonly entries: readonly RuntimeHistorySliceItem[];
-  readonly hasMore: boolean;
-  readonly nextCursor?: string;
-}
-
-export interface RuntimeHistoryEntryChunkInput {
-  readonly revision: string;
-  readonly entryIndex: number;
-  readonly cursor?: string;
-}
-
-export interface RuntimeHistoryEntryChunk {
-  readonly revision: string;
-  readonly entryIndex: number;
-  readonly entryId?: string;
-  readonly boundaryId?: string;
-  readonly data: string;
-  readonly hasMore: boolean;
-  readonly nextCursor?: string;
-}
 
 export type RuntimeStringSettingKey =
   | "provider"
@@ -895,3 +782,6 @@ export interface RuntimePermissionPolicyFacts {
   /** The mcp_call target declares readOnlyHint without a destructive hint. */
   readonly mcpReadOnly?: boolean;
 }
+export type * from './status-lock-types.js';
+
+export type * from './history-snapshot-types.js';
