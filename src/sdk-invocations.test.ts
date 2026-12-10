@@ -193,8 +193,8 @@ it('rejects Skill preparation and product input for a legacy Session with no wor
 
 it('expands dynamic context through the trusted Host preparation executor', async () => {
   const projectRoot = await seedSkillProject();
-  const { createRuntimeInvocationService } = await import('./runtime-invocations.js');
-  const { createRuntimeReviewPreparationService } = await import('./runtime-review-preparation.js');
+  const { createRuntimeInvocationService } = await import('@kodax-ai/host/internal/runtime-invocations');
+  const { createRuntimeReviewPreparationService } = await import('@kodax-ai/host/internal/runtime-review-preparation');
   const execute = vi.fn(async () => 'HOST-CONTROLLED-OUTPUT');
   const resolveSkillContext = vi.fn(async () => ({
     workingDirectory: projectRoot, projectRoot, executeDynamicContext: execute,
@@ -216,8 +216,8 @@ it('expands dynamic context through the trusted Host preparation executor', asyn
 
 it.each(['disabled', 'missing-executor'] as const)('keeps dynamic context closed when the Host context is %s', async (policy) => {
   const projectRoot = await seedSkillProject();
-  const { createRuntimeInvocationService } = await import('./runtime-invocations.js');
-  const { createRuntimeReviewPreparationService } = await import('./runtime-review-preparation.js');
+  const { createRuntimeInvocationService } = await import('@kodax-ai/host/internal/runtime-invocations');
+  const { createRuntimeReviewPreparationService } = await import('@kodax-ai/host/internal/runtime-review-preparation');
   const execute = vi.fn(async () => 'must not run');
   const service = createRuntimeInvocationService({
     reviewPreparation: createRuntimeReviewPreparationService(),

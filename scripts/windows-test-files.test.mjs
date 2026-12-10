@@ -34,14 +34,14 @@ test('the real selection includes recovery, path-alias and credential regression
   for (const file of [
     'packages/agent/src/runtime/managed-child-processes.cache.test.ts',
     'packages/coding/src/guardrails/auto-mode/permission-analyzer.test.ts',
-    'src/sandbox-runtime.test.ts',
-    'src/oauth-session-store.test.ts',
-    'src/provider-oauth-store.test.ts',
+    'packages/host/src/sandbox-runtime.test.ts',
+    'packages/host/src/oauth-session-store.test.ts',
+    'packages/host/src/provider-oauth-store.test.ts',
     'packages/llm/src/auth-file.test.ts',
     'packages/repl/src/common/core-config-lock.test.ts',
     'packages/repl/src/interactive/session-migration.test.ts',
     'packages/repl/src/ui/utils/transcript-input-policy.test.ts',
-    'src/execution-facts.test.ts',
+    'packages/host/src/execution-facts.test.ts',
     'src/cli-provider-credentials.test.ts',
   ]) assert.ok(files.includes(file), `Windows gate omitted ${file}`);
 });

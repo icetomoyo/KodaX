@@ -18,10 +18,10 @@ import { createInteractiveContext, executeCommand, type CommandCallbacks } from 
 import { applyClientSessionMetadata } from '../packages/repl/src/session/client-session.js';
 import { connectTestHost } from '../tests/repl-v2-host.js';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
-import { createRequestId, type HostCallParams, type KodaXHostClient } from './host-protocol/host-client.js';
+import { createRequestId, type HostCallParams, type KodaXHostClient } from '@kodax-ai/host/host-client';
 import { createReplSessionBindings } from './repl-host/sessions.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 const PROVIDER = 'product-domains-test';
 let requests: KodaXMessage[][] = [];

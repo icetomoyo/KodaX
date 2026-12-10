@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { FileSessionStorage } from '../packages/repl/src/interactive/storage.js';
-import { createKodaXHost } from './kodax-host.js';
+import { createKodaXHost } from '@kodax-ai/host';
 
 it('exposes the same recent-message facts and pagination through the shared Host Client', async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kodax-client-recency-')));

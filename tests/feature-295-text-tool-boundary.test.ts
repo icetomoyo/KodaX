@@ -91,8 +91,8 @@ describe('FEATURE_295 trusted text-tool production boundary', () => {
     for (const forbidden of [
       'packages/coding/src/tools/_internal/file-mutation-queue.ts',
       'packages/coding/src/tools/bash.ts',
-      'src/sandbox-runtime.ts',
-      'src/windows-sandbox-v2.ts',
+      'packages/host/src/sandbox-runtime.ts',
+      'packages/host/src/windows-sandbox-v2.ts',
     ]) {
       expect(relativeGraph, forbidden).not.toContain(forbidden);
     }
@@ -105,27 +105,27 @@ describe('FEATURE_295 trusted text-tool production boundary', () => {
   });
 
   it('keeps the concrete Windows text provider outside the shell provider graph', () => {
-    const graph = localDependencyClosure(['src/windows-text-transaction.ts']);
+    const graph = localDependencyClosure(['packages/host/src/windows-text-transaction.ts']);
     const relativeGraph = [...graph.files].map((file) => (
       file.slice(resolve('.').length + 1).replaceAll('\\', '/')
     ));
 
     expect(relativeGraph).toEqual(expect.arrayContaining([
-      'src/windows-text-transaction.ts',
-      'src/windows-native-artifacts.ts',
+      'packages/host/src/windows-text-transaction.ts',
+      'packages/host/src/windows-native-artifacts.ts',
     ]));
-    expect(relativeGraph).not.toContain('src/windows-sandbox-v2.ts');
-    expect(relativeGraph).not.toContain('src/sandbox-runtime.ts');
+    expect(relativeGraph).not.toContain('packages/host/src/windows-sandbox-v2.ts');
+    expect(relativeGraph).not.toContain('packages/host/src/sandbox-runtime.ts');
     expect([...graph.externalSpecifiers]).not.toContain('@anthropic-ai/sandbox-runtime');
 
-    const provider = readSource('src/windows-text-transaction.ts');
+    const provider = readSource('packages/host/src/windows-text-transaction.ts');
     expect(provider).toContain("require(bindingPath)");
     expect(provider).not.toContain('resolveWindowsSandboxV2Executable');
     expect(provider).not.toContain('createAsrtShellSandbox');
   });
 
   it('wires the concrete trusted provider into Runtime-owned tool context', () => {
-    const sdk = readSource('src/runtime/run-options.ts');
+    const sdk = readSource('packages/host/src/runtime/run-options.ts');
 
     expect(sdk).toContain('createTrustedTextMutationHost(');
     expect(sdk).toContain('{ trustedTextMutationHost }');
@@ -133,7 +133,7 @@ describe('FEATURE_295 trusted text-tool production boundary', () => {
   });
 
   it('wires every KodaX-owned direct coding entry to the same native authority', () => {
-    const entry = readSource('src/trusted-coding-entry.ts');
+    const entry = readSource('packages/host/src/trusted-coding-entry.ts');
     const root = readSource('src/index.ts');
     const coding = readSource('src/sdk-coding.ts');
     const cli = readSource('src/kodax_cli.ts');
@@ -152,9 +152,9 @@ describe('FEATURE_295 trusted text-tool production boundary', () => {
         'runManagedTask',
         'startKodaX',
       ]) expect(source).toContain(name);
-      expect(source).toContain("from './trusted-coding-entry.js'");
+      expect(source).toContain("from '@kodax-ai/host/internal/trusted-coding-entry'");
     }
-    expect(cli).toContain("from './trusted-coding-entry.js'");
+    expect(cli).toContain("from '@kodax-ai/host/internal/trusted-coding-entry'");
     expect(cli).toContain('runManagedTask');
   });
 
@@ -181,7 +181,7 @@ describe('FEATURE_295 trusted text-tool production boundary', () => {
   });
 
   it('has no ASRT text-mutation helper or production factory', () => {
-    const source = readSource('src/sandbox-runtime.ts');
+    const source = readSource('packages/host/src/sandbox-runtime.ts');
 
     expect(source).not.toContain('TEXT_FILE_MUTATION_HELPER');
     expect(source).not.toContain('createAsrtTextFileMutationSandbox');

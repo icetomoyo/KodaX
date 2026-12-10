@@ -5,8 +5,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 import { FileSessionStorage } from '@kodax-ai/repl';
-import { createRequestId } from '../src/host-protocol/host-client.js';
-import { ensureKodaXHostClient } from '../src/local-host-client.js';
+import { createRequestId } from '@kodax-ai/host/host-client';
+import { ensureKodaXHostClient } from '@kodax-ai/host/internal/local-host-client';
 import { getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '../src/sdk-runtime.js';
 
 it('reads fresh history after cold topology recovery, observation and a second Host generation', async () => {

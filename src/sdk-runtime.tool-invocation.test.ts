@@ -10,11 +10,11 @@ import { KodaXBaseProvider, registerModelProvider, type KodaXProviderConfig, typ
 import { NATIVE_PROVIDER_CAPABILITY_PROFILE } from '../packages/llm/src/providers/capability-profile.js';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { connectTestHost } from '../tests/repl-v2-host.js';
-import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
+import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
 import { createReplClientPlane } from './repl-host/plane.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
-import type { RuntimeDaemonEndpoint } from './runtime-daemon/transport.js';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
+import type { RuntimeDaemonEndpoint } from '@kodax-ai/host/internal/runtime-daemon/transport';
 
 /** The engine of a home served as a real Host over IPC, with a v2 owner client attached. */
 async function serveHost(root: string, sessionsDir: string, defaultProvider?: string) {

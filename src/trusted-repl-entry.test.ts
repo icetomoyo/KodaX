@@ -11,7 +11,7 @@ vi.mock('@kodax-ai/repl', () => ({
   runInkInteractiveMode: mocks.ink,
 }));
 
-vi.mock('./trusted-coding-entry.js', () => ({
+vi.mock('@kodax-ai/host/internal/trusted-coding-entry', () => ({
   withTrustedTextMutationHost: mocks.bind,
 }));
 

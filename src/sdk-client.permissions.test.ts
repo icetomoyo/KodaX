@@ -9,8 +9,8 @@ import {
 import { createMcpTestServerFixture } from '@kodax-ai/agent';
 import { awaitNoteWork } from '@kodax-ai/coding';
 import { parseMcpIntegrationDocument, writeIntegrationDocument } from '@kodax-ai/repl';
-import { createRequestId, type HostSessionView, type KodaXHostClient } from './host-protocol/host-client.js';
-import { createKodaXHost, type KodaXHost } from './kodax-host.js';
+import { createRequestId, type HostSessionView, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { createKodaXHost, type KodaXHost } from '@kodax-ai/host';
 
 /** First scripted Provider turn raises one tool call; later turns answer in plain text. */
 class PermissionsProvider extends KodaXBaseProvider {
@@ -218,7 +218,7 @@ it('stopping the run during a pending permission invalidates it without restarti
 }, 90_000);
 
 // 'keeps allowed work out of the reviewer and revokes grants by their own identity' moved to v2 as
-// src/runtime-daemon/host-rpc.test.ts 'keeps a wider answer as a grant until it is revoked'.
+// packages/host/src/runtime-daemon/host-rpc.test.ts 'keeps a wider answer as a grant until it is revoked'.
 
 it('turns an in-process extension ask into a permission request on the Session it names', async () => {
   const seen: Array<string | undefined> = [];

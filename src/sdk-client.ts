@@ -1,46 +1,24 @@
 /** Product SDK entry — @kodax-ai/kodax/client. */
-import type { ClientExitReceipt } from '@kodax-ai/coding/client-contract';
-import path from 'node:path';
-import { KODAX_DIR } from '@kodax-ai/host/headless';
-import { listRuntimeDaemonSlots, resolveRuntimeDaemonPathsFromConfigHome } from './runtime-daemon/state.js';
-import { runtimeClientPrincipal, readExitReceipts, verifyExitReceipt } from './runtime-daemon/client-lifecycle.js';
-import type { RuntimeClientInfo } from './runtime-client-info.js';
-
 export type {
   ClientExitReceipt, ClientHostStartupPhase, ClientStartupProgress,
   ClientCommandResult, ClientImageAttachmentContent, ClientSessionView, ClientSubmitInput,
   ClientViewItem, ClientWorkflowStartInput,
 } from '@kodax-ai/coding/client-contract';
 // Used by trusted Main applications to authorize execution and credential requests.
-export type { KodaXClientHostAuthorization, RuntimeExecutionAuthorization } from './client-host-authorization.js';
-export type { RuntimeClientInfo } from './runtime-client-info.js';
+export type { KodaXClientHostAuthorization, RuntimeExecutionAuthorization } from '@kodax-ai/host/internal/client-host-authorization';
+export type { RuntimeClientInfo } from '@kodax-ai/host/internal/runtime-client-info';
 
-export { ensureKodaXHostClient, type EnsureKodaXHostClientOptions } from './local-host-client.js';
-export { spawnKodaXHostClient, type SpawnKodaXHostClientOptions } from './stdio-host-client.js';
-export { createKodaXHostClient, createRequestId } from './host-protocol/host-client.js';
-export { connectKodaXHost, type ConnectKodaXHostOptions } from './host-protocol/remote-host.js';
+export { ensureKodaXHostClient, type EnsureKodaXHostClientOptions } from '@kodax-ai/host/internal/local-host-client';
+export { spawnKodaXHostClient, type SpawnKodaXHostClientOptions } from '@kodax-ai/host/internal/stdio-host-client';
+export { createKodaXHostClient, createRequestId } from '@kodax-ai/host/host-client';
+export { connectKodaXHost, type ConnectKodaXHostOptions } from '@kodax-ai/host/internal/host-protocol/remote-host';
 export type {
   KodaXHostClient, KodaXHostClientOptions, HostAnswerScope, HostCallableMethod, HostCallParams, HostCallResult,
   HostCallOptions, HostConnectionState, HostSessionObserver, HostSessionObservation, HostSessionView, HostViewChange,
   HostDocumentObserver, HostDocumentView, HostLeaseHandler, HostCredentialRequest, HostToolHandler, HostToolCall,
   HostToolCallContext, HostToolResult, HostLeaseCancel, HostLeaseCancelReason,
   HostToolReviewHandler, HostToolReviewRequest,
-} from './host-protocol/host-client.js';
-export { HostProtocolError, type HostErrorCode } from './host-protocol/codec.js';
+} from '@kodax-ai/host/host-client';
+export { HostProtocolError, type HostErrorCode } from '@kodax-ai/host/host-protocol';
 
-/** Offline recovery query. Does not connect, start a Host, replay work, or clean Space resources. */
-export async function readKodaXClientExits(options: {
-  readonly homeDir?: string; readonly clientInfo: RuntimeClientInfo;
-}): Promise<readonly ClientExitReceipt[]> {
-  const { instanceId, instanceSecret } = options.clientInfo;
-  if (!instanceId || !/^[A-Za-z0-9_.:-]{4,160}$/.test(instanceId) || !instanceSecret
-    || instanceSecret.length < 32 || instanceSecret.length > 512) throw new Error('Exit recovery requires the original stable client identity and secret.');
-  const configHome = options.homeDir === undefined ? KODAX_DIR : path.resolve(options.homeDir, '.kodax');
-  const principal = runtimeClientPrincipal(instanceId, instanceSecret);
-  const verified: ClientExitReceipt[] = [];
-  for (const slot of listRuntimeDaemonSlots(configHome)) {
-    const paths = resolveRuntimeDaemonPathsFromConfigHome(configHome, slot);
-    for (const receipt of readExitReceipts(paths, principal)) verified.push(await verifyExitReceipt(paths, receipt));
-  }
-  return verified;
-}
+export { readKodaXClientExits } from '@kodax-ai/host/internal/client-exits';

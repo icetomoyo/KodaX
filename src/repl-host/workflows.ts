@@ -8,8 +8,8 @@ import type { WorkflowProcessEvent, WorkflowProcessSnapshot } from '@kodax-ai/ag
 import type { ManagedWorkflowSnapshot } from '@kodax-ai/coding';
 import type { CommandCallbacks } from '@kodax-ai/repl';
 
-import { HostProtocolError } from '../host-protocol/codec.js';
-import { createRequestId, type HostCallResult, type KodaXHostClient } from '../host-protocol/host-client.js';
+import { HostProtocolError } from '@kodax-ai/host/host-protocol';
+import { createRequestId, type HostCallResult, type KodaXHostClient } from '@kodax-ai/host/host-client';
 import type { ReplLeases } from './leases.js';
 
 type HostWorkflow = HostCallResult<'workflow.get', 'local'>['workflow'];

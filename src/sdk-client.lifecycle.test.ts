@@ -13,13 +13,13 @@ import { readProcessStartIdentity, type AgentExecutorFactory, type ExternalAgent
 
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { connectTestHost } from '../tests/repl-v2-host.js';
-import { createRequestId, type HostSessionView } from './host-protocol/host-client.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
+import { createRequestId, type HostSessionView } from '@kodax-ai/host/host-client';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
 import {
   readRuntimeOwnerPolicy,
   resolveRuntimeDaemonPaths,
   tryAcquireRuntimeDaemonLock,
-} from './runtime-daemon/state.js';
+} from '@kodax-ai/host/internal/runtime-daemon/state';
 
 it('accepts an idle Host shutdown without changing its owner mode', async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-client-lifecycle-'));

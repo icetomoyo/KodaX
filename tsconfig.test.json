@@ -4,6 +4,11 @@
     "noEmit": true,
     "rootDir": ".",
     "paths": {
+      "@kodax-ai/host": ["./packages/host/src/kodax-host.ts"],
+      "@kodax-ai/host/host-protocol": ["./packages/host/src/host-protocol/codec.ts"],
+      "@kodax-ai/host/host-client": ["./packages/host/src/host-protocol/host-client.ts"],
+      "@kodax-ai/host/headless": ["./packages/host/src/headless.ts"],
+      "@kodax-ai/host/internal/*": ["./packages/host/src/*.ts"],
       "@kodax-ai/kodax/client": [
         "./src/sdk-client.ts"
       ],

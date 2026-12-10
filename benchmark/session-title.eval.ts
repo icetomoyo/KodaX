@@ -21,7 +21,7 @@ import {
   SESSION_TITLE_FIRST_TURN_LEAD,
   SESSION_TITLE_SYSTEM_PROMPT,
 } from '../packages/coding/src/prompts/session-assist.js';
-import { buildConversationTitlePrompt, buildFirstTurnTitlePrompt, sanitizeSessionTitle } from '../src/session-title.js';
+import { buildConversationTitlePrompt, buildFirstTurnTitlePrompt, sanitizeSessionTitle } from '@kodax-ai/host/internal/session-title';
 import { runOneShot, runWithProviderConcurrency } from './harness/harness.js';
 import type { ModelAlias } from './harness/aliases.js';
 

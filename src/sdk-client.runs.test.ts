@@ -7,8 +7,8 @@ import {
   KodaXBaseProvider, clearRuntimeModelProviders, registerModelProvider,
   type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
-import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
-import { createKodaXHost, type KodaXHost } from './kodax-host.js';
+import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { createKodaXHost, type KodaXHost } from '@kodax-ai/host';
 
 class RunsProvider extends KodaXBaseProvider {
   readonly name = 'product-runs-test';

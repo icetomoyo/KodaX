@@ -11,9 +11,9 @@ import { parseMcpIntegrationDocument, writeIntegrationDocument } from '@kodax-ai
 import { awaitNoteWork, getActiveExtensionRuntime } from '@kodax-ai/coding';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { connectTestHost } from '../tests/repl-v2-host.js';
-import { createRequestId, type HostSessionView } from './host-protocol/host-client.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { createRequestId, type HostSessionView } from '@kodax-ai/host/host-client';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 const SERVER_ID = 'shared-elicit';
 const TOOL_ID = `mcp:${SERVER_ID}:tool:elicit_tool`;

@@ -1,13 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createCloudProviderConfig, serializeCloudCredential, createOAuthProviderConfig } from '@kodax-ai/llm';
-import type { KodaXClientHostAuthorization, RuntimeCredentialService, RuntimeScopedCredentialBroker } from './client-host-authorization.js';
+import type { KodaXClientHostAuthorization, RuntimeCredentialService, RuntimeScopedCredentialBroker } from '@kodax-ai/host/internal/client-host-authorization';
 import { createCliProviderCredentials, createCliProviderCredentialAccess } from './cli-provider-credentials.js';
 import { createCustomProvider, createFileProviderCredentialStore } from '@kodax-ai/llm';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openOAuthSession } from '@kodax-ai/llm';
-import { providerOAuthStore } from './provider-oauth-store.js';
+import { providerOAuthStore } from '@kodax-ai/host/internal/provider-oauth-store';
 
 afterEach(() => vi.unstubAllEnvs());
 it('keeps deferred OAuth account binding, parallel acquisition, Host replacement and revocation intact', async () => {

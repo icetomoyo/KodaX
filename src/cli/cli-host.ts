@@ -2,7 +2,7 @@ import {
   exitCodeForOneShotResult,
 } from '../one-shot-exit-code.js';
 import { type KodaXResult, type KodaXOptions } from '@kodax-ai/coding';
-import type { KodaXHostClient } from '../host-protocol/host-client.js';
+import type { KodaXHostClient } from '@kodax-ai/host/host-client';
 import type { ReplLeases } from '../repl-host/leases.js';
 import { loadOneShotTask } from '../cli-lazy-components.js';
 

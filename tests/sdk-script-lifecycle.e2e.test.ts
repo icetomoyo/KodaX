@@ -6,11 +6,11 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
-import { connectHostRpc } from '../src/host-protocol/client.js';
-import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '../src/host-protocol/host-client.js';
-import { runtimeDaemonEndpointFromState } from '../src/runtime-daemon/lifecycle.js';
-import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '../src/runtime-daemon/state.js';
-import { dialRuntimeDaemonHostRpc } from '../src/runtime-daemon/transport.js';
+import { connectHostRpc } from '@kodax-ai/host/internal/host-protocol/client';
+import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { runtimeDaemonEndpointFromState } from '@kodax-ai/host/internal/runtime-daemon/lifecycle';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '@kodax-ai/host/internal/runtime-daemon/state';
+import { dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
 
 /** A v2 client of the independent fixture Host, as the owner on this machine. */
 function connectFixtureHost(homeDir: string, endpoint: string, name: string): Promise<KodaXHostClient<'local'>> {

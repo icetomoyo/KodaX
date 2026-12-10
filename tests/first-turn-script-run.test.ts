@@ -12,7 +12,7 @@ import { runScriptInvocation } from '../packages/coding/src/agent-runtime/script
 import { runToolInvocation } from '../packages/coding/src/agent-runtime/tool-invocation.js';
 import type { KodaXOptions } from '../packages/coding/src/types.js';
 import { assertTrustedTextMutationPolicy } from '../packages/coding/src/trusted-text-mutation.js';
-import { createTrustedTextMutationHost } from '../src/windows-text-transaction.js';
+import { createTrustedTextMutationHost } from '@kodax-ai/host/internal/windows-text-transaction';
 import { allowAll } from '../packages/coding/src/agent-runtime/permission-gate.js';
 
 const limits = { timeoutMs: 5000, memoryBytes: 16 * 1024 * 1024, maxCalls: 8, maxTransferBytes: 128 * 1024 };

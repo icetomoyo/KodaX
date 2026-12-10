@@ -7,9 +7,9 @@ import { KodaXBaseProvider, registerModelProvider } from '@kodax-ai/llm';
 import type { KodaXProviderConfig, KodaXStreamResult } from '@kodax-ai/llm';
 import { connectTestHost } from '../tests/repl-v2-host.js';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { createRequestId } from './host-protocol/host-client.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { createRequestId } from '@kodax-ai/host/host-client';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 const MANIFEST = {
   name: 'audit-default', description: 'Write one temporary fixture file.', readOnly: false,

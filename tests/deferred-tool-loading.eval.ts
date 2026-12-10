@@ -79,8 +79,8 @@ import {
   type RunScopedToolDefinition,
 } from '@kodax-ai/coding';
 
-import { createRequestId } from '../src/host-protocol/host-client.js';
-import { createKodaXHost } from '../src/kodax-host.js';
+import { createRequestId } from '@kodax-ai/host/host-client';
+import { createKodaXHost } from '@kodax-ai/host';
 import { resolveToolBridgeTarget, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME } from '../packages/coding/src/tools/tool-bridge.js';
 import { toolSearchHandler } from '../packages/coding/src/tools/tool-search.js';
 import { CACHE_GOLDEN, writeCacheFixture } from '../benchmark/datasets/search-entry-complex/fixture.js';

@@ -1,5 +1,5 @@
 import { cliStartupProgressMessage, type CliStartupProgress } from '../cli-startup-progress.js';
-import type { KodaXClientHostAuthorization } from '../client-host-authorization.js';
+import type { KodaXClientHostAuthorization } from '@kodax-ai/host/internal/client-host-authorization';
 import { Command } from 'commander';
 import chalk from 'chalk';
 import {
@@ -32,7 +32,7 @@ import {
   awaitNoteWork,
 } from '@kodax-ai/coding';
 import { connectReplHost, createReplHostBindings } from '../repl-host/connect.js';
-import { runKodaX } from '../trusted-coding-entry.js';
+import { runKodaX } from '@kodax-ai/host/internal/trusted-coding-entry';
 import {
   cleanupRegisteredManagedChildren,
   emitKodaXDiagnostic,
@@ -45,8 +45,8 @@ import {
 import {
   resolveInteractiveSurfacePreference, runInteractiveMode, runInkInteractiveMode, runSessionPicker,
 } from '@kodax-ai/repl';
-import { createIntegrationEventBridge } from '../integration-hot-reload.js';
-import { parseA2AIntegrationDocument } from '../a2a/config.js';
+import { createIntegrationEventBridge } from '@kodax-ai/host/internal/integration-hot-reload';
+import { parseA2AIntegrationDocument } from '@kodax-ai/host/internal/a2a/config';
 import {
   renderMissingProviderCredentialGuide,
   shouldAutoLaunchProviderSetup,

@@ -10,7 +10,7 @@ function loadCliComponent<T>(file: string, source: () => Promise<T>): Promise<T>
 }
 export const loadProviderAuth = () => loadCliComponent('./provider-auth-cli.js', () => import('./provider-auth-cli.js'));
 export const loadOneShotTask = () => loadCliComponent('./one-shot-task.js', () => import('./one-shot-task.js'));
-export const loadA2AServer = () => loadCliComponent('./sdk-a2a.js', () => import('./a2a/server.js'));
+export const loadA2AServer = () => loadCliComponent('./sdk-a2a.js', () => import('@kodax-ai/host/internal/a2a/server'));
 export const loadIntegrationCli = () => loadCliComponent('./integration-cli.js', () => import('./integration-cli.js'));
 export const loadStorageRepair = () => loadCliComponent('./storage-repair-cli.js', () => import('./storage-repair-cli.js'));
 export const loadDoctor = () => loadCliComponent('./kodax_doctor.js', () => import('./kodax_doctor.js'));

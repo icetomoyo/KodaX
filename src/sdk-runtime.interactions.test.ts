@@ -12,7 +12,7 @@ import {
   type RuntimeEventListener,
   type RuntimePermissionRequest,
 } from "../tests/runtime-fixture.js";
-import { createKodaXHost } from "./kodax-host.js";
+import { createKodaXHost } from "@kodax-ai/host";
 
 function permissionRequest(
   overrides: Partial<RuntimePermissionRequest> = {},

@@ -13,9 +13,9 @@ import { awaitNoteWork } from '@kodax-ai/coding';
 import type { ClientInteraction, ClientSessionView } from '@kodax-ai/coding/client-contract';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { connectTestHost } from '../tests/repl-v2-host.js';
-import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 class McpTestProvider extends KodaXBaseProvider {
   readonly name = 'product-mcp-test';

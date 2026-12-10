@@ -10,8 +10,8 @@ import {
   type KodaXStreamResult,
 } from '@kodax-ai/llm';
 import { FileSessionStorage } from '../packages/repl/src/interactive/storage.js';
-import { createRequestId, type HostDocumentView, type HostSessionView } from './host-protocol/host-client.js';
-import { createKodaXHost } from './kodax-host.js';
+import { createRequestId, type HostDocumentView, type HostSessionView } from '@kodax-ai/host/host-client';
+import { createKodaXHost } from '@kodax-ai/host';
 
 const PROVIDER_NAME = 'temporary-visibility-test';
 const API_KEY_ENV = 'KODAX_TEMP_VISIBILITY_TEST_KEY';

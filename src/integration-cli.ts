@@ -42,7 +42,7 @@ import {
   setA2AOutboundAgentEnabled,
   setA2AServerConfig,
   upsertA2AOutboundAgent,
-} from "./a2a/config.js";
+} from "@kodax-ai/host/internal/a2a/config";
 import {
   CONFIGURED_A2A_TASK_RESPONSE_BYTES,
   configuredA2AArtifactPolicy,
@@ -58,29 +58,29 @@ import {
   type A2AOutboundEffect,
   type A2AOutboundAgentConfig,
   type A2AServerConfig,
-} from "./a2a/index.js";
+} from "@kodax-ai/host/internal/a2a/index";
 import { mergeCommandOptionsWithGlobals, removedHostProfileOption } from "./cli_option_helpers.js";
-import { connectHostRpc } from "./host-protocol/client.js";
-import { createKodaXHostClient } from "./host-protocol/host-client.js";
+import { connectHostRpc } from "@kodax-ai/host/internal/host-protocol/client";
+import { createKodaXHostClient } from "@kodax-ai/host/host-client";
 import {
   isRuntimeDaemonOwnerPidAlive,
   observeRuntimeDaemonHealth,
   runtimeDaemonEndpointFromState,
-} from "./runtime-daemon/lifecycle.js";
-import { dialRuntimeDaemonHostRpc, type RuntimeDaemonEndpoint } from "./runtime-daemon/transport.js";
+} from "@kodax-ai/host/internal/runtime-daemon/lifecycle";
+import { dialRuntimeDaemonHostRpc, type RuntimeDaemonEndpoint } from "@kodax-ai/host/internal/runtime-daemon/transport";
 import {
   classifyRuntimeDaemonHealth,
   isSameRuntimeDaemonPath,
   readRuntimeDaemonLockOwner,
   readRuntimeDaemonToken,
   resolveRuntimeDaemonPathsFromConfigHome,
-} from "./runtime-daemon/state.js";
+} from "@kodax-ai/host/internal/runtime-daemon/state";
 import {
   doctorSandboxExecution,
   prepareSandboxRuntimeForSetup,
   sandboxRuntimeCapability,
   sandboxSetupGuidance,
-} from "./sandbox-runtime.js";
+} from "@kodax-ai/host/internal/sandbox-runtime";
 
 function stdout(value: string): void {
   process.stdout.write(`${value}\n`);

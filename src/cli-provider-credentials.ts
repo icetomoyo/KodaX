@@ -2,9 +2,9 @@ import { KODAX_PROVIDER_SNAPSHOTS, createOAuthRefreshDriver, openOAuthSession, c
 import path from 'node:path';
 import { getProviderSetupCatalog } from '@kodax-ai/host/headless';
 import { getAgentConfigPath, protectMcpCredentialDirectories } from '@kodax-ai/agent';
-import { createNativeCloudCredentialResolver } from './native-cloud-credentials.js';
-import { providerOAuthStore, migrateProviderOAuthRegistration, assertProviderOAuthSessionScope } from './provider-oauth-store.js';
-import { createProviderCredentialAuthorizer, type ProviderCredentialAuthorizer, type ProviderCredentialSource } from './provider-credential-authorizer.js';
+import { createNativeCloudCredentialResolver } from '@kodax-ai/host/internal/native-cloud-credentials';
+import { providerOAuthStore, migrateProviderOAuthRegistration, assertProviderOAuthSessionScope } from '@kodax-ai/host/internal/provider-oauth-store';
+import { createProviderCredentialAuthorizer, type ProviderCredentialAuthorizer, type ProviderCredentialSource } from '@kodax-ai/host/internal/provider-credential-authorizer';
 
 /** Share in-flight initialization; a rejected bootstrap never poisons later attempts. */
 export function createCliProviderCredentialAccess(config: Parameters<typeof createCliProviderCredentials>[0],

@@ -9,8 +9,8 @@ import { createSessionVisualObservationOwner } from '@kodax-ai/coding';
 import { createFileVisualObservationOwner, readVisualObservationRecord, sessionVisualMediaDirectory, visualObservationRecord } from '@kodax-ai/agent/media';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import { setKodaXDiagnosticSink } from '@kodax-ai/agent';
-import { prepareRuntimeVisualInput } from './runtime-visual-input.js';
-import { withProductExecution } from './product-execution-authorization.js';
+import { prepareRuntimeVisualInput } from '@kodax-ai/host/internal/runtime-visual-input';
+import { withProductExecution } from '@kodax-ai/host/internal/product-execution-authorization';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
 
 afterEach(() => { clearRuntimeModelProviders(); registerCustomProviders([]); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });

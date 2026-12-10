@@ -9,8 +9,8 @@ import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders,
 import { FileSessionStorage } from '@kodax-ai/repl';
 import type { ClientItemContent, ClientSessionView, ClientViewItem } from '@kodax-ai/coding/client-contract';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import type { KodaXHostClient } from './host-protocol/host-client.js';
-import { createKodaXHost } from './kodax-host.js';
+import type { KodaXHostClient } from '@kodax-ai/host/host-client';
+import { createKodaXHost } from '@kodax-ai/host';
 
 /** The engine as the Host runs it; reopening it is a Host restart. */
 async function openRuntime(homeDir: string) {

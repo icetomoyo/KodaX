@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { createRequestId } from './host-protocol/host-client.js';
-import { createKodaXHost } from './kodax-host.js';
+import { createRequestId } from '@kodax-ai/host/host-client';
+import { createKodaXHost } from '@kodax-ai/host';
 import { isNoteReflectionRequest } from '../tests/note-reflection-request.js';
 
 // The default Skill itself is covered by host-rpc "runs each input of a Session through its default Skill".

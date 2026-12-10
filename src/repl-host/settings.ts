@@ -5,8 +5,8 @@
 import type { ClientCapabilityProbeResult, ClientProviderInfo } from '@kodax-ai/coding/client-contract';
 import type { CommandCallbacks } from '@kodax-ai/repl';
 
-import { toClientConfig, toClientEffectiveConfig } from '../client-settings.js';
-import { createRequestId, type HostCallParams, type KodaXHostClient } from '../host-protocol/host-client.js';
+import { toClientConfig, toClientEffectiveConfig } from '@kodax-ai/host/internal/client-settings';
+import { createRequestId, type HostCallParams, type KodaXHostClient } from '@kodax-ai/host/host-client';
 import type { ReplLeases } from './leases.js';
 
 type ReplConfig = NonNullable<CommandCallbacks['config']>;

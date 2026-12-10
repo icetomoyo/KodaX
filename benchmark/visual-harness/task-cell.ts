@@ -104,13 +104,13 @@ export async function runTaskCell(input: TaskCellInput) {
       const sessionsDir = path.join(input.home, '.kodax', 'sessions');
       const storage = new FileSessionStorage({ sessionsDir, configHome: path.join(input.home, '.kodax') });
       let saved = (await storage.load(session.id))!;
-      const helper = fileURLToPath(new URL('../../src/runtime-visual-input.ts', import.meta.url));
+      const helper = fileURLToPath(new URL('../../packages/host/src/runtime-visual-input.ts', import.meta.url));
       for (const [index, frame] of input.history.entries()) {
         const content: KodaXMessage['content'] = [{ type: 'text', text: frame.text },
           { type: 'image', path: path.join(input.workspace, frame.image), mediaType: 'image/png' }];
         let admitted: KodaXMessage['content'] = content;
         if (existsSync(helper)) {
-          const module = await import(/* @vite-ignore */ pathToFileURL(helper).href) as typeof import('../../src/runtime-visual-input.js');
+          const module = await import(/* @vite-ignore */ pathToFileURL(helper).href) as typeof import('@kodax-ai/host/internal/runtime-visual-input');
           const prepared = await module.prepareRuntimeVisualInput({ sessionId: session.id, inputId: `history-${index}`,
             sessionsDir, content, session: saved });
           admitted = prepared.content;

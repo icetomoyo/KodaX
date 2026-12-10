@@ -11,7 +11,7 @@ import { wrapCodingToolAsRunnable } from '../packages/coding/src/task-engine/_in
 import { createExtensionRuntime, withExtensionRuntimeContext } from '../packages/coding/src/extensions/runtime.js';
 import { createContentHashCache } from '../packages/coding/src/multi-instance/content-hash-cache.js';
 import { assertTrustedTextMutationPolicy } from '../packages/coding/src/trusted-text-mutation.js';
-import { createTrustedTextMutationHost } from '../src/windows-text-transaction.js';
+import { createTrustedTextMutationHost } from '@kodax-ai/host/internal/windows-text-transaction';
 import { allowAll } from '../packages/coding/src/agent-runtime/permission-gate.js';
 
 const limits = { timeoutMs: 10_000, memoryBytes: 16 * 1024 * 1024, maxCalls: 12, maxTransferBytes: 128 * 1024 };

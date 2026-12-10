@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { KodaXEvents } from '@kodax-ai/coding';
 
-import { HostProtocolError } from './host-protocol/codec.js';
-import type { HostCallResult } from './host-protocol/host-client.js';
+import { HostProtocolError } from '@kodax-ai/host/host-protocol';
+import type { HostCallResult } from '@kodax-ai/host/host-client';
 import { exitCodeForOneShotResult, projectOneShotOutcome, resolveOneShotSession, runOneShotClientTask } from './one-shot-task.js';
-import { createRequestId } from './host-protocol/host-client.js';
+import { createRequestId } from '@kodax-ai/host/host-client';
 import { disposeReplHosts, LONG_REPLY, MODEL, replHost } from '../tests/repl-v2-host.js';
 
 afterEach(async () => {

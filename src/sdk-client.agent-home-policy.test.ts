@@ -7,8 +7,8 @@ import {
   type KodaXProviderConfig, type KodaXStreamResult, type KodaXToolUseBlock,
 } from '@kodax-ai/llm';
 import { awaitNoteWork } from '@kodax-ai/coding';
-import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
-import { createKodaXHost, type KodaXHost } from './kodax-host.js';
+import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { createKodaXHost, type KodaXHost } from '@kodax-ai/host';
 
 class ScriptedWriteProvider extends KodaXBaseProvider {
   readonly name = 'agent-home-policy-e2e-test';

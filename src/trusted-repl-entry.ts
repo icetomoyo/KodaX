@@ -4,7 +4,7 @@ import {
   type InkREPLOptions,
   type RepLOptions,
 } from '@kodax-ai/repl';
-import { withTrustedTextMutationHost } from './trusted-coding-entry.js';
+import { withTrustedTextMutationHost } from '@kodax-ai/host/internal/trusted-coding-entry';
 
 /** KodaX-owned classic REPL entry with the native trusted-text authority bound. */
 export function runInteractiveMode(options: RepLOptions): Promise<void> {

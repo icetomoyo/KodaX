@@ -1,7 +1,7 @@
 import '@kodax-ai/coding';
 import { expect, it } from 'vitest';
-import { createRuntimeDaemonReverseBridge } from './runtime-daemon/reverse-bridge.js';
-import { createExecutionProfile, executionProfileAllowsTool, hostToolMetadata } from './execution-profile.js';
+import { createRuntimeDaemonReverseBridge } from '@kodax-ai/host/internal/runtime-daemon/reverse-bridge';
+import { createExecutionProfile, executionProfileAllowsTool, hostToolMetadata } from '@kodax-ai/host/internal/execution-profile';
 import { isToolDiscoverable } from '../packages/coding/src/tools/tool-search.js';
 import { toolMcpCall } from '../packages/coding/src/tools/mcp-call.js';
 import { registerTool, getRegisteredToolDefinition, getAllRegisteredTools } from '@kodax-ai/coding';

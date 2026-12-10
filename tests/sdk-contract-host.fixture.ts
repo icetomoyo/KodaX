@@ -1,9 +1,9 @@
 /** Independent source Host for cross-process SDK contract regressions. */
 import { randomUUID } from 'node:crypto';
 import { createKodaXHostRuntime } from '../src/sdk-runtime.js';
-import { startRuntimeDaemonHost } from '../src/runtime-daemon/host.js';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
 import { readRuntimeDaemonLockOwner, readRuntimeDaemonState, removeRuntimeDaemonOwnershipIfUnchanged,
-  readRuntimeOwnerProcessStartIdentity, resolveRuntimeDaemonPaths, runtimeOwnerProcessState, tryAcquireRuntimeDaemonLock } from '../src/runtime-daemon/state.js';
+  readRuntimeOwnerProcessStartIdentity, resolveRuntimeDaemonPaths, runtimeOwnerProcessState, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 const homeDir = process.argv[2]!;
 const paths = resolveRuntimeDaemonPaths(homeDir);

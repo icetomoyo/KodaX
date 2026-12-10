@@ -10,12 +10,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { inspectDoctorCoreConfig, inspectDoctorLocks } from './doctor-storage.js';
-import { observeRuntimeDaemonHealth } from './runtime-daemon/lifecycle.js';
+import { inspectDoctorCoreConfig, inspectDoctorLocks } from '@kodax-ai/host/internal/doctor-storage';
+import { observeRuntimeDaemonHealth } from '@kodax-ai/host/internal/runtime-daemon/lifecycle';
 import {
   classifyRuntimeDaemonHealth, HOST_STATUS_EXIT_CODES, hostHealthState, resolveRuntimeDaemonPathsFromConfigHome,
   resolveRuntimeHostSlot, type HostHealthState,
-} from './runtime-daemon/state.js';
+} from '@kodax-ai/host/internal/runtime-daemon/state';
 
 import { getAgentConfigHome } from '@kodax-ai/agent';
 import { KODAX_PROVIDER_SNAPSHOTS } from '@kodax-ai/coding';
@@ -23,10 +23,10 @@ import { resolveProvider, sideQuery } from '@kodax-ai/llm';
 import {
   probeTrustedTextNativeBinding,
   type TrustedTextNativeBindingProbe,
-} from './windows-text-transaction.js';
+} from '@kodax-ai/host/internal/windows-text-transaction';
 import {
   inspectRepoIntelEngine, REPO_INTEL_ENGINE_PATH, REPO_INTEL_ENGINE_SWITCH, type RepoIntelEngineInspection,
-} from './repo-intel-engine-host.js';
+} from '@kodax-ai/host/internal/repo-intel-engine-host';
 
 interface DirSummary {
   readonly count: number;

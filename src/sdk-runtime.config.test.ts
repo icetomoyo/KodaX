@@ -128,7 +128,7 @@ describe('runtime config patch validation', () => {
     await fs.mkdir(path.dirname(extensionsFile), { recursive: true });
     await fs.writeFile(configFile, JSON.stringify({ model: 'before', extensions: ['legacy.mjs'] }));
     const { createKodaXRuntime } = await import('../tests/runtime-fixture.js');
-    const { runtimeConfigRevision } = await import('./runtime-config-revision.js');
+    const { runtimeConfigRevision } = await import('@kodax-ai/host/internal/runtime-config-revision');
     const runtime = await createKodaXRuntime({ homeDir: tempRoot });
     const readFile = async (file: string): Promise<unknown> => JSON.parse(await fs.readFile(file, 'utf8'));
 
@@ -226,8 +226,8 @@ describe('runtime config patch validation', () => {
     const envHome = path.join(tempRoot, 'host-env-home');
     process.env.KODAX_HOME = envHome;
     vi.resetModules();
-    const { createKodaXHost } = await import('./kodax-host.js');
-    const { createRequestId } = await import('./host-protocol/host-client.js');
+    const { createKodaXHost } = await import('@kodax-ai/host');
+    const { createRequestId } = await import('@kodax-ai/host/host-client');
     const host = await createKodaXHost({ home });
     try {
       const client = await host.connect({ client: { name: 'config-home-test', version: '1.0.0' } });
@@ -283,8 +283,8 @@ describe('runtime config patch validation', () => {
     delete process.env.KODAX_FAST_PROVIDER;
     delete process.env.KODAX_FAST_MODEL;
     vi.resetModules();
-    const { createKodaXHost } = await import('./kodax-host.js');
-    const { createRequestId } = await import('./host-protocol/host-client.js');
+    const { createKodaXHost } = await import('@kodax-ai/host');
+    const { createRequestId } = await import('@kodax-ai/host/host-client');
     const host = await createKodaXHost({ home });
     try {
       const client = await host.connect({ client: { name: 'title-budget-test', version: '1.0.0' } });

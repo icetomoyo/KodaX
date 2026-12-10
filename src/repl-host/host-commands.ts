@@ -9,7 +9,7 @@
 import type { ClientCommandResult, ClientMcpServerStatus, ClientMcpTool } from '@kodax-ai/coding/client-contract';
 import type { CommandCallbacks } from '@kodax-ai/repl';
 
-import { createRequestId, type HostCallResult, type KodaXHostClient } from '../host-protocol/host-client.js';
+import { createRequestId, type HostCallResult, type KodaXHostClient } from '@kodax-ai/host/host-client';
 import type { ReplLeases } from './leases.js';
 
 type CommandAnswer = HostCallResult<'command.execute', 'local'>;

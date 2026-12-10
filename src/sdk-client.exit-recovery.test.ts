@@ -7,9 +7,9 @@ import { readProcessStartIdentity } from '@kodax-ai/agent';
 import * as agent from '@kodax-ai/agent';
 import type { ClientExitReceipt } from '@kodax-ai/coding/client-contract';
 import { readKodaXClientExits } from './sdk-client.js';
-import { runtimeClientPrincipal } from './runtime-daemon/client-lifecycle.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock, writeRuntimeDaemonShutdownOutcome } from './runtime-daemon/state.js';
-import * as sandboxRuntime from './sandbox-runtime.js';
+import { runtimeClientPrincipal } from '@kodax-ai/host/internal/runtime-daemon/client-lifecycle';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock, writeRuntimeDaemonShutdownOutcome } from '@kodax-ai/host/internal/runtime-daemon/state';
+import * as sandboxRuntime from '@kodax-ai/host/internal/sandbox-runtime';
 
 const directories: string[] = [];
 const clientInfo = { name: 'Space', instanceId: 'space-recovery', instanceSecret: 'fixture-secret-for-exit-recovery-32' };

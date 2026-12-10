@@ -6,9 +6,9 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createKodaXRuntime, type RuntimeEvent } from "./runtime-fixture.js";
 import { connectTestHost } from './repl-v2-host.js';
-import type { KodaXHostClient } from '../src/host-protocol/host-client.js';
-import { startRuntimeDaemonHost } from '../src/runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '../src/runtime-daemon/state.js';
+import type { KodaXHostClient } from '@kodax-ai/host/host-client';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 // A v2 client cannot send a Skill invocation, so the engine starts these Runs;
 // the v2 Host projects the failure each one ended with.

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ClientSessionView, ClientViewItem } from '@kodax-ai/coding/client-contract';
 
-import { LocalSessionView } from '../host-protocol/view.js';
-import { toSessionView } from '../runtime-daemon/host-view.js';
+import { LocalSessionView } from '@kodax-ai/host/internal/host-protocol/view';
+import { toSessionView } from '@kodax-ai/host/internal/runtime-daemon/host-view';
 import { createClientViewMapper, toClientSession } from './view.js';
 
 const STARTED = '2026-11-22T08:00:00.000Z';

@@ -5,8 +5,8 @@ import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
 import { createSessionLineage } from '@kodax-ai/agent';
 import { FileSessionStorage } from '@kodax-ai/repl';
-import { createKodaXHost } from '../src/kodax-host.js';
-import { runtimeClientPrincipal } from '../src/runtime-daemon/client-lifecycle.js';
+import { createKodaXHost } from '@kodax-ai/host';
+import { runtimeClientPrincipal } from '@kodax-ai/host/internal/runtime-daemon/client-lifecycle';
 
 // Legacy v1 records carrying `requiredWorkMode` remain readable after v1 removal;
 // the retired constraint field is ignored and recovery runs under the Session's work mode.

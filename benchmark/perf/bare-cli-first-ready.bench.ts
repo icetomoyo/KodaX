@@ -18,13 +18,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { connectKodaXRuntime } from '../../src/sdk-runtime.js';
-import { waitForRuntimeDaemonOwnerExit } from '../../src/runtime-daemon/process.js';
+import { waitForRuntimeDaemonOwnerExit } from '@kodax-ai/host/internal/runtime-daemon/process';
 import {
   readRuntimeDaemonLockOwner,
   readRuntimeDaemonState,
   readRuntimeDaemonToken,
   resolveRuntimeDaemonPathsFromConfigHome,
-} from '../../src/runtime-daemon/state.js';
+} from '@kodax-ai/host/internal/runtime-daemon/state';
 
 const DEFAULT_SAMPLES = 5;
 const WARMUPS = 1;

@@ -7,7 +7,7 @@ import test from 'node:test';
 import { tsImport } from 'tsx/esm/api';
 import { HISTORICAL_OWNERS, loadHistoricalOwner } from './fixtures/historical-runtime-owner.mjs';
 
-const current = await tsImport('../src/runtime-daemon/state.ts', import.meta.url);
+const current = await tsImport('../packages/host/src/runtime-daemon/state.ts', import.meta.url);
 
 for (const snapshot of HISTORICAL_OWNERS) {
   test(`${snapshot.version} owner cannot restore inline ownership after unified cutover`, { timeout: 30_000 }, async context => {

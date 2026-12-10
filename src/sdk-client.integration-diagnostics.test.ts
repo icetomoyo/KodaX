@@ -8,9 +8,9 @@ import { withExtensionRuntimeContext } from '../packages/coding/src/extensions/r
 import { createInteractiveContext, executeCommand } from '@kodax-ai/repl';
 import { createMcpTestServerFixture } from '@kodax-ai/agent';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
-import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
+import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
 import { createReplHostCommands, type ReplHostCommands } from './repl-host/host-commands.js';
 import { connectTestHost } from '../tests/repl-v2-host.js';
 

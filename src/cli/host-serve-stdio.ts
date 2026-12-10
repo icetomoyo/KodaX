@@ -4,8 +4,8 @@ import chalk from 'chalk';
 import { getAgentConfigHome } from '@kodax-ai/agent';
 import { KODAX_DIR, prepareRuntimeConfig } from '@kodax-ai/host/headless';
 
-import { openKodaXHost, type CreateKodaXHostOptions } from '../kodax-host.js';
-import { attachHostStdio, type HostStdioConnection } from '../runtime-daemon/host-stdio.js';
+import { openKodaXHost, type CreateKodaXHostOptions } from '@kodax-ai/host';
+import { attachHostStdio, type HostStdioConnection } from '@kodax-ai/host/internal/runtime-daemon/host-stdio';
 import { assertHostDataRoot } from './host-data-root.js';
 import { createDaemonHostCloseDeadline, waitForShutdownSignal } from './host-serve.js';
 import { cleanupDaemonServeProcessResources } from './process-cleanup.js';

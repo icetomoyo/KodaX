@@ -14,9 +14,9 @@ import {
 import {
   runKodaXSandboxed,
   type KodaXSandboxRunResult,
-} from '../src/sandbox-runtime.js';
-import { createTrustedTextMutationHost } from '../src/windows-text-transaction.js';
-import { trustedTextNativeArtifactStateRoots } from '../src/windows-native-artifacts.js';
+} from '@kodax-ai/host/internal/sandbox-runtime';
+import { createTrustedTextMutationHost } from '@kodax-ai/host/internal/windows-text-transaction';
+import { trustedTextNativeArtifactStateRoots } from '@kodax-ai/host/internal/windows-native-artifacts';
 
 const realPosixGate = (process.platform === 'linux' || process.platform === 'darwin')
   && process.env.KODAX_REAL_POSIX_SANDBOX === '1';

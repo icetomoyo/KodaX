@@ -8,7 +8,7 @@ import { KodaXBaseProvider, registerModelProvider, type KodaXMessage,
 import { runManagedTask } from '../packages/coding/src/task-engine.js';
 import { createDefaultCodingAgent } from '../packages/coding/src/default-coding-agent.js';
 import type { KodaXOptions } from '../packages/coding/src/types.js';
-import { createRuntimeAgentBindingService } from '../src/runtime-agent-binding.js';
+import { createRuntimeAgentBindingService } from '@kodax-ai/host/internal/runtime-agent-binding';
 import { allowAll } from '../packages/coding/src/agent-runtime/permission-gate.js';
 
 const roots: string[] = [];

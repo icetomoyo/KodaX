@@ -14,9 +14,9 @@ import {
 } from '@kodax-ai/llm';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
-import { createRequestId } from './host-protocol/host-client.js';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
+import { createRequestId } from '@kodax-ai/host/host-client';
 import { connectTestHost } from '../tests/repl-v2-host.js';
 
 class InputTestProvider extends KodaXBaseProvider {

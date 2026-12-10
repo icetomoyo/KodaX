@@ -435,9 +435,9 @@ describe("integration CLI", () => {
     const [runtimeModule, hostModule, stateModule, transportModule] =
       await Promise.all([
         import("../tests/runtime-fixture.js"),
-        import("./runtime-daemon/host.js"),
-        import("./runtime-daemon/state.js"),
-        import("./runtime-daemon/transport.js"),
+        import("@kodax-ai/host/internal/runtime-daemon/host"),
+        import("@kodax-ai/host/internal/runtime-daemon/state"),
+        import("@kodax-ai/host/internal/runtime-daemon/transport"),
       ]);
     const profile = `a2a-owner-guard-${process.pid}-${Date.now()}`;
     const paths = stateModule.resolveRuntimeDaemonPathsFromConfigHome(

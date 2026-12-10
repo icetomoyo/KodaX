@@ -6,7 +6,7 @@ import {
   initializeSetupConfiguration,
   renderSetupGuide,
 } from '@kodax-ai/repl';
-import { parseA2AIntegrationDocument } from '../a2a/config.js';
+import { parseA2AIntegrationDocument } from '@kodax-ai/host/internal/a2a/config';
 import { prepareSetupSandboxReport } from './interactive-sandbox.js';
 
 function printProviderSetupCompletion(selection: {

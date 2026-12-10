@@ -1,7 +1,7 @@
 # KodaX Host protocol v2: method reference
 
-<!-- Generated from src/host-protocol/. Do not edit by hand: run
-     node node_modules/vitest/vitest.mjs run src/host-protocol/reference-doc.test.ts -u -->
+<!-- Generated from packages/host/src/host-protocol/. Do not edit by hand: run
+     node node_modules/vitest/vitest.mjs run packages/host/src/host-protocol/reference-doc.test.ts -u -->
 
 Every method a v2 client may send to a Host, generated from the method table
 the Host checks requests against. How to connect and call them is in

@@ -30,7 +30,7 @@ import {
   withKodaXFileLock,
 } from "@kodax-ai/agent";
 import { KODAX_VERSION } from "@kodax-ai/repl";
-import { SESSION_RECOVERY_STALL_MS } from "./session-recovery.js";
+import { SESSION_RECOVERY_STALL_MS } from "@kodax-ai/host/internal/session-recovery";
 import type {
   AgentActorSaveAttempt,
   AgentActorSavePhase,
@@ -79,11 +79,11 @@ import type {
   RuntimeSessionSettingsPatch,
   RuntimeStartRunInput,
 } from "./sdk-runtime.js";
-import type { HostToolReviewRequest, KodaXHostClient } from "./host-protocol/host-client.js";
+import type { HostToolReviewRequest, KodaXHostClient } from "@kodax-ai/host/host-client";
 import {
   createRuntimePermissionMatcher,
   runtimePermissionHostPlatform,
-} from "./runtime-permission-scope.js";
+} from "@kodax-ai/host/internal/runtime-permission-scope";
 import { derivePromptCacheAffinityKey } from "../packages/coding/src/agent-runtime/prompt-cache-affinity.js";
 import { toolSkill } from "../packages/coding/src/tools/skill.js";
 
@@ -423,7 +423,7 @@ describe("createKodaXRuntime", () => {
 
   it("shares Space-style control-plane access across two clients of one Host", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const { createRequestId } = await import('./host-protocol/host-client.js');
+    const { createRequestId } = await import('@kodax-ai/host/host-client');
     const runtime = await createKodaXRuntime({ homeDir: tempRoot, defaultProvider: "mock-provider" });
     const space = await connectV2Client(runtime, 'kodax-space');
     const ide = await connectV2Client(runtime, 'kodax-ide');
@@ -12387,7 +12387,7 @@ describe("createKodaXRuntime", () => {
         frontier: 1, runIds: repair ? ['generation-run'] : action === 'session-stop' ? ['queued-stop-target', 'generation-run'] : ['queued-stop-target'], identity: {} }));
     }
     const runtime = await createKodaXRuntime({ homeDir: tempRoot, sessionsDir, defaultProvider: 'mock-provider' });
-    const { withProductExecution } = await import('./product-execution-authorization.js');
+    const { withProductExecution } = await import('@kodax-ai/host/internal/product-execution-authorization');
     const recover = (key = 'fresh') => action === 'claim-save-failure'
       ? withProductExecution({ principalId: 'recovery-client', key, bindRun: async value => ({ ...value, origin: { principalId: 'recovery-client' } }) }, () => runtime.runs.recover({ runId: 'generation-run', options: { model: 'larger' } }))
       : runtime.runs.recover({ runId: 'generation-run', options: { model: 'larger' } });
@@ -12431,7 +12431,7 @@ describe("createKodaXRuntime", () => {
       }
       if (action === 'leases') {
         // The checkpoint needs a key and Host Tools; a v2 client of the original principal lends fresh ones at run.recover.
-        const { createRequestId } = await import('./host-protocol/host-client.js');
+        const { createRequestId } = await import('@kodax-ai/host/host-client');
         const client = await connectV2Client(runtime, 'recovery-client');
         try {
           await expect(client.call('run.recover', { requestId: createRequestId(), runId: 'generation-run' })).rejects.toThrow(/credential/i);
@@ -12513,7 +12513,7 @@ describe("createKodaXRuntime", () => {
 
   it('retains pending foreign inputs across repeated Host restarts until the original principal rebinds', async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const { withProductExecution } = await import('./product-execution-authorization.js');
+    const { withProductExecution } = await import('@kodax-ai/host/internal/product-execution-authorization');
     const homeDir = path.join(tempRoot, 'pending-restarts');
     const first = await createKodaXRuntime({ homeDir, defaultProvider: 'mock-provider' });
     const session = await first.sessions.create({ title: 'Retain foreign input' });
@@ -15746,7 +15746,7 @@ describe("createKodaXRuntime", () => {
       request.reportObservation?.({ version: 1, state: "not_selected" });
       return undefined;
     });
-    const sandboxModule = await import("./sandbox-runtime.js");
+    const sandboxModule = await import("@kodax-ai/host/internal/sandbox-runtime");
     const factory = vi.spyOn(sandboxModule, "createAsrtShellSandbox").mockReturnValue({
       prepare: backendPrepare,
       processTreeContainment: process.platform === "linux" ? "root-exit-drains" : undefined,
@@ -15834,7 +15834,7 @@ describe("createKodaXRuntime", () => {
       permissionMode: "accept-edits", executionCwd: projectRoot, writableRoots: [extra],
     });
     codingMock.runManagedTask.mockImplementation(() => new Promise<KodaXResult>(() => undefined));
-    const sandboxModule = await import("./sandbox-runtime.js");
+    const sandboxModule = await import("@kodax-ai/host/internal/sandbox-runtime");
     const factory = vi.spyOn(sandboxModule, "createAsrtShellSandbox").mockReturnValue({ prepare: async () => undefined });
     let runId: string | undefined;
     try {
@@ -15875,7 +15875,7 @@ describe("createKodaXRuntime", () => {
       readOnlyRoots: [workspaceWiki, externalRaw, externalRef],
     });
     codingMock.runManagedTask.mockImplementation(() => new Promise<KodaXResult>(() => undefined));
-    const sandboxModule = await import("./sandbox-runtime.js");
+    const sandboxModule = await import("@kodax-ai/host/internal/sandbox-runtime");
     const factory = vi.spyOn(sandboxModule, "createAsrtShellSandbox").mockReturnValue({ prepare: async () => undefined });
     let runId: string | undefined;
     try {
@@ -15969,7 +15969,7 @@ describe("createKodaXRuntime", () => {
       readOnlyRoots: [wikiRaw, externalRef],
     });
     codingMock.runManagedTask.mockImplementation(() => new Promise<KodaXResult>(() => undefined));
-    const sandboxModule = await import("./sandbox-runtime.js");
+    const sandboxModule = await import("@kodax-ai/host/internal/sandbox-runtime");
     const factory = vi.spyOn(sandboxModule, "createAsrtShellSandbox").mockReturnValue({ prepare: async () => undefined });
     let runId: string | undefined;
     try {
@@ -16264,7 +16264,7 @@ describe("createKodaXRuntime", () => {
 
   it("lets the Auto reviewer see a lent tool's side effect and the facts its client gives for one call", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const { createRequestId } = await import('./host-protocol/host-client.js');
+    const { createRequestId } = await import('@kodax-ai/host/host-client');
     const projectRoot = path.join(tempRoot, "lent-tool-review");
     await fs.mkdir(projectRoot, { recursive: true });
     const reviewed: Array<{ readonly sideEffect?: string; readonly facts?: string }> = [];
@@ -16368,15 +16368,15 @@ describe("createKodaXRuntime", () => {
       defaultModel: "mock-model",
       sharedDaemonHost: false,
     });
-    const { startRuntimeDaemonHost } = await import('./runtime-daemon/host.js');
-    const { createRequestId } = await import('./host-protocol/host-client.js');
+    const { startRuntimeDaemonHost } = await import('@kodax-ai/host/internal/runtime-daemon/host');
+    const { createRequestId } = await import('@kodax-ai/host/host-client');
     let client: KodaXHostClient<'local'> | undefined;
     let host: Awaited<ReturnType<typeof startRuntimeDaemonHost>> | undefined;
     let runId: string | undefined;
     try {
       if (surface === 'product-ipc') {
         const { connectTestHost } = await import('../tests/repl-v2-host.js');
-        const { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } = await import('./runtime-daemon/state.js');
+        const { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } = await import('@kodax-ai/host/internal/runtime-daemon/state');
         const paths = resolveRuntimeDaemonPaths(tempRoot);
         const lock = tryAcquireRuntimeDaemonLock(paths, {
           runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
@@ -19568,10 +19568,10 @@ async function waitForCondition(
 
 /** A v2 client wired in memory to the peer a Host serves over `runtime`, as the owner on the Host's machine. */
 async function connectV2Client(runtime: KodaXRuntime, instanceId: string): Promise<KodaXHostClient<'local'>> {
-  const { connectHostRpc } = await import('./host-protocol/client.js');
-  const { createKodaXHostClient } = await import('./host-protocol/host-client.js');
-  const { createRuntimeDaemonHostRpcPeer } = await import('./runtime-daemon/host-rpc.js');
-  const protocol = await import('./runtime-daemon/host-rpc-protocol.js');
+  const { connectHostRpc } = await import('@kodax-ai/host/internal/host-protocol/client');
+  const { createKodaXHostClient } = await import('@kodax-ai/host/host-client');
+  const { createRuntimeDaemonHostRpcPeer } = await import('@kodax-ai/host/internal/runtime-daemon/host-rpc');
+  const protocol = await import('@kodax-ai/host/internal/runtime-daemon/host-rpc-protocol');
   return createKodaXHostClient<'local'>({
     open: () => connectHostRpc(async (events) => {
       let open = true;

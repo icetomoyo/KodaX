@@ -10,8 +10,8 @@ import {
 import { parseMcpIntegrationDocument, writeIntegrationDocument } from '@kodax-ai/repl';
 import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { createRequestId, type HostSessionView } from './host-protocol/host-client.js';
-import { createKodaXHost } from './kodax-host.js';
+import { createRequestId, type HostSessionView } from '@kodax-ai/host/host-client';
+import { createKodaXHost } from '@kodax-ai/host';
 
 type View = HostSessionView<'local'>;
 

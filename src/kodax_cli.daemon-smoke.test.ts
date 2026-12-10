@@ -13,19 +13,19 @@ import {
   rememberChildProcessTree,
 } from '@kodax-ai/agent';
 import { createMcpTestServerFixture } from '../packages/agent/src/capabilities/mcp/test-helpers.js';
-import { readA2AIntegration, setA2AServerConfig } from './a2a/config.js';
+import { readA2AIntegration, setA2AServerConfig } from '@kodax-ai/host/internal/a2a/config';
 
 import { getKodaXRuntimeOwnerState } from "../tests/runtime-fixture.js";
 
-import { launchLocalHost } from './host-launcher.js';
-import { connectHostRpc, type HostRpcClient } from './host-protocol/client.js';
-import { createRequestId } from './host-protocol/host-client.js';
-import { ensureKodaXHostClient } from './local-host-client.js';
+import { launchLocalHost } from '@kodax-ai/host/internal/host-launcher';
+import { connectHostRpc, type HostRpcClient } from '@kodax-ai/host/internal/host-protocol/client';
+import { createRequestId } from '@kodax-ai/host/host-client';
+import { ensureKodaXHostClient } from '@kodax-ai/host/internal/local-host-client';
 import {
   ensureRuntimeDaemonProcess,
   RUNTIME_DAEMON_BOOTSTRAP_LOG_MAX_BYTES,
   runtimeDaemonBootstrapLogPath,
-} from './runtime-daemon/process.js';
+} from '@kodax-ai/host/internal/runtime-daemon/process';
 import {
   readRuntimeDaemonLockOwner,
   readRuntimeDaemonShutdownOutcome,
@@ -37,13 +37,13 @@ import {
   RUNTIME_HOST_SLOT,
   tryAcquireRuntimeDaemonLock,
   writeRuntimeDaemonState,
-} from './runtime-daemon/state.js';
+} from '@kodax-ai/host/internal/runtime-daemon/state';
 import {
   isRuntimeDaemonPidAlive,
   observeRuntimeDaemonHealth,
   runtimeDaemonEndpointFromState,
-} from './runtime-daemon/lifecycle.js';
-import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
+} from '@kodax-ai/host/internal/runtime-daemon/lifecycle';
+import { dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
 
 const tempRoots: string[] = [];
 const DEFAULT_NODE_PROCESS_TIMEOUT_MS = 90_000;
@@ -703,7 +703,7 @@ describe('daemon CLI smoke', () => {
       'utf8',
     );
     const probeScript = `
-      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      const { ensureKodaXHostClient } = await import('@kodax-ai/host/internal/local-host-client');
       const client = await ensureKodaXHostClient({
         client: { name: 'sdk-auto-start-probe', version: '1.0.0' },
         homeDir: process.argv[1],
@@ -851,7 +851,7 @@ describe('daemon CLI smoke', () => {
     tempRoots.push(homeDir);
     const profile = RUNTIME_HOST_SLOT;
     const probeScript = `
-      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      const { ensureKodaXHostClient } = await import('@kodax-ai/host/internal/local-host-client');
       const client = await ensureKodaXHostClient({
         client: { name: 'race-probe', version: '1.0.0', instanceId: 'probe-' + process.pid },
         homeDir: process.argv[1],
@@ -896,7 +896,7 @@ describe('daemon CLI smoke', () => {
     const releaseFile = path.join(homeDir, 'child-release');
     const childScript = `
       const fs = await import('node:fs');
-      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      const { ensureKodaXHostClient } = await import('@kodax-ai/host/internal/local-host-client');
       const client = await ensureKodaXHostClient({
         client: { name: 'management-child', version: '1.0.0', instanceId: 'management-child' },
         homeDir: process.argv[1],
@@ -998,7 +998,7 @@ describe('daemon CLI smoke', () => {
     };
     const killedClientScript = `
       const fs = await import('node:fs');
-      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      const { ensureKodaXHostClient } = await import('@kodax-ai/host/internal/local-host-client');
       await ensureKodaXHostClient({
         client: {
           name: 'inventory-killed-client', version: '1.0.0',
@@ -1108,8 +1108,8 @@ describe('daemon CLI smoke', () => {
     );
 
     const spaceScript = `
-      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
-      const { createRequestId } = await import('./src/host-protocol/host-client.ts');
+      const { ensureKodaXHostClient } = await import('@kodax-ai/host/internal/local-host-client');
+      const { createRequestId } = await import('./packages/host/src/host-protocol/host-client.ts');
       const client = await ensureKodaXHostClient({
         client: { name: 'space-smoke', version: '1.0.0', instanceId: 'space-smoke-1' },
         homeDir: process.argv[1],
@@ -1166,7 +1166,7 @@ describe('daemon CLI smoke', () => {
     expect(providerAuthorizations).toContain('Bearer SPACE_SMOKE_SECRET_DO_NOT_PERSIST');
 
     const observerScript = `
-      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      const { ensureKodaXHostClient } = await import('@kodax-ai/host/internal/local-host-client');
       const client = await ensureKodaXHostClient({
         client: { name: 'observer-smoke', version: '1.0.0', instanceId: 'observer-smoke-1' },
         homeDir: process.argv[1],
@@ -1229,8 +1229,8 @@ describe('daemon CLI smoke', () => {
     ]);
 
     const registerScript = `
-      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
-      const { createRequestId } = await import('./src/host-protocol/host-client.ts');
+      const { ensureKodaXHostClient } = await import('@kodax-ai/host/internal/local-host-client');
+      const { createRequestId } = await import('./packages/host/src/host-protocol/host-client.ts');
       const client = await ensureKodaXHostClient({
         client: {
           name: 'space-resume-smoke', version: '1.0.0',
@@ -1260,7 +1260,7 @@ describe('daemon CLI smoke', () => {
     ) as { readonly credentialId: string; readonly hostToolId: string };
 
     const resumeScript = `
-      const { ensureKodaXHostClient } = await import('./src/local-host-client.ts');
+      const { ensureKodaXHostClient } = await import('@kodax-ai/host/internal/local-host-client');
       const client = await ensureKodaXHostClient({
         client: {
           name: 'space-resume-smoke', version: '1.0.0',
@@ -1494,8 +1494,8 @@ describe('daemon CLI smoke', () => {
     tempRoots.push(homeDir);
     const profile = RUNTIME_HOST_SLOT;
     const parentScript = `
-      const { launchLocalHost } = await import('./src/host-launcher.ts');
-      const { readRuntimeDaemonState, resolveRuntimeDaemonPaths } = await import('./src/runtime-daemon/state.ts');
+      const { launchLocalHost } = await import('@kodax-ai/host/internal/host-launcher');
+      const { readRuntimeDaemonState, resolveRuntimeDaemonPaths } = await import('./packages/host/src/runtime-daemon/state.ts');
       process.env.KODAX_INTERNAL_DAEMON_TEST_PARENT_PID = String(process.pid);
       await launchLocalHost({
         client: { name: 'watched-parent', version: '1.0.0', instanceId: 'watched-parent-' + process.pid },
@@ -1905,7 +1905,7 @@ async function startLegacySlotHost(homeDir: string, slot: string): Promise<{ rea
   const env = { ...process.env, KODAX_TRACING: '0' };
   let stop: () => Promise<unknown>;
   if (process.platform === 'win32') {
-    const { spawnWindowsJobContainedProcess } = await import('./runtime-daemon/windows-job-supervisor.js');
+    const { spawnWindowsJobContainedProcess } = await import('@kodax-ai/host/internal/runtime-daemon/windows-job-supervisor');
     const contained = await spawnWindowsJobContainedProcess({ executable: process.execPath, args, cwd: process.cwd(), env,
       logFile: path.join(homeDir, 'legacy-slot-host.log') });
     stop = contained.terminate;

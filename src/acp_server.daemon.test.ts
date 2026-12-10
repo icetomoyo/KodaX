@@ -59,10 +59,10 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
   }
   llm.registerModelProvider('acp-local', () => new Provider());
   const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-  const { startRuntimeDaemonHost } = await import('./runtime-daemon/host.js');
+  const { startRuntimeDaemonHost } = await import('@kodax-ai/host/internal/runtime-daemon/host');
   const { prepareRuntimeDaemonOwner, readRuntimeOwnerProcessStartIdentity,
-    resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } = await import('./runtime-daemon/state.js');
-  const { defaultRuntimeDaemonEndpoint } = await import('./runtime-daemon/transport.js');
+    resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } = await import('@kodax-ai/host/internal/runtime-daemon/state');
+  const { defaultRuntimeDaemonEndpoint } = await import('@kodax-ai/host/internal/runtime-daemon/transport');
   const { KodaXAcpServer } = await import('./acp_server.js');
   const probePath = path.join(homeDir, 'probe.txt');
   await (await import('node:fs/promises')).writeFile(probePath, 'ACP tool output');

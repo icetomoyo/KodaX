@@ -8,11 +8,11 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { createKodaXRuntime } from './runtime-fixture.js';
-import { connectHostRpc } from '../src/host-protocol/client.js';
-import { HostProtocolError } from '../src/host-protocol/codec.js';
-import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '../src/host-protocol/host-client.js';
-import { dialRuntimeDaemonHostRpc } from '../src/runtime-daemon/transport.js';
-import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '../src/runtime-daemon/state.js';
+import { connectHostRpc } from '@kodax-ai/host/internal/host-protocol/client';
+import { HostProtocolError } from '@kodax-ai/host/host-protocol';
+import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 /**
  * Workflows run in an independent Host process (tests/sdk-contract-host.fixture.ts)

@@ -47,21 +47,21 @@ export const CONTRACT_TEST_FILES = [
   'packages/coding/src/task-engine/runner-driven.test.ts',
   'packages/coding/src/workflows/author-via-worker.test.ts',
   // Host protocol v2 scenario contracts across memory, stdio and IPC transports.
-  'src/host-protocol/scenario.contract.test.ts',
+  'packages/host/src/host-protocol/scenario.contract.test.ts',
 ];
 
 // High-value tests whose subprocess, daemon, repository-indexing, or storage
 // behavior makes them unsuitable for the edit/verify loop.
 export const SYSTEM_TEST_FILES = [
-  'src/runtime-daemon/state.windows-publication.test.ts',
-  'src/sandbox-runtime.test.ts',
+  'packages/host/src/runtime-daemon/state.windows-publication.test.ts',
+  'packages/host/src/sandbox-runtime.test.ts',
   'src/kodax_cli.daemon-smoke.test.ts',
   'src/kodax_cli.setup-boundary.test.ts',
   'src/kodax_cli.interactive-exit.test.ts',
   'src/sdk-runtime*.test.ts',
   'src/integration-*.test.ts',
   'src/acp_server.test.ts',
-  'src/a2a/a2a.test.ts',
+  'packages/host/src/a2a/a2a.test.ts',
   'benchmark/harness/h2-boundary-runner.test.ts',
   'benchmark/harness/worktree-runner.test.ts',
   'benchmark/datasets/*/runner.test.ts',

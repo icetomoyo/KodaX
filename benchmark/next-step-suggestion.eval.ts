@@ -22,7 +22,7 @@ import type { KodaXMessage, KodaXToolDefinition } from '@kodax-ai/llm';
 import { getToolDefinition } from '../packages/coding/src/tools/registry.js';
 import { buildWorkerStableInstructions } from '../packages/coding/src/agents/worker-role-prompt.js';
 import { NEXT_STEP_SUGGESTION_PROMPT } from '../packages/coding/src/prompts/session-assist.js';
-import { sanitizeNextStepSuggestion } from '../src/next-step-suggestion.js';
+import { sanitizeNextStepSuggestion } from '@kodax-ai/host/internal/next-step-suggestion';
 import { runOneShot, runWithProviderConcurrency } from './harness/harness.js';
 import type { ModelAlias } from './harness/aliases.js';
 

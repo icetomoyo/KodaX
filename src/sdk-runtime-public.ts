@@ -1,29 +1,29 @@
-export { providerOAuthStore, migrateProviderOAuthRegistration } from './provider-oauth-store.js';
-export { inspectStorageRepair, inspectStorageRepairCandidate, applyStorageRepair, confirmStorageRepair } from './storage-repair.js';
-export type { StorageRepairTarget, StorageRepairPlan, StorageRepairReceipt } from './storage-repair.js';
-export { loginProviderOAuth } from './provider-oauth-login.js';
-export type { ProviderOAuthLoginInput } from './provider-oauth-login.js';
-export { createEncryptedOAuthSessionStore, createWindowsOAuthSessionStore } from './oauth-session-store.js';
-export type { OAuthSessionSealer } from './oauth-session-store.js';
-export { createNativeCloudCredentialResolver } from './native-cloud-credentials.js';
-export { createProviderCredentialAuthorizer } from './provider-credential-authorizer.js';
-export type { ProviderCredentialSource, ProviderCredentialAuthorizer } from './provider-credential-authorizer.js';
-export { createProviderCredentialManager } from './provider-credential-manager.js';
-export type { ProviderCredentialManager, ProviderCredentialStatus } from './provider-credential-manager.js';
-export { copyKodaXDataRoot, KODAX_DATA_ROOT_COPY_MARKER, KodaXDataRootCopyError } from './data-root-copy.js';
+export { providerOAuthStore, migrateProviderOAuthRegistration } from '@kodax-ai/host/internal/provider-oauth-store';
+export { inspectStorageRepair, inspectStorageRepairCandidate, applyStorageRepair, confirmStorageRepair } from '@kodax-ai/host/internal/storage-repair';
+export type { StorageRepairTarget, StorageRepairPlan, StorageRepairReceipt } from '@kodax-ai/host/internal/storage-repair';
+export { loginProviderOAuth } from '@kodax-ai/host/internal/provider-oauth-login';
+export type { ProviderOAuthLoginInput } from '@kodax-ai/host/internal/provider-oauth-login';
+export { createEncryptedOAuthSessionStore, createWindowsOAuthSessionStore } from '@kodax-ai/host/internal/oauth-session-store';
+export type { OAuthSessionSealer } from '@kodax-ai/host/internal/oauth-session-store';
+export { createNativeCloudCredentialResolver } from '@kodax-ai/host/internal/native-cloud-credentials';
+export { createProviderCredentialAuthorizer } from '@kodax-ai/host/internal/provider-credential-authorizer';
+export type { ProviderCredentialSource, ProviderCredentialAuthorizer } from '@kodax-ai/host/internal/provider-credential-authorizer';
+export { createProviderCredentialManager } from '@kodax-ai/host/internal/provider-credential-manager';
+export type { ProviderCredentialManager, ProviderCredentialStatus } from '@kodax-ai/host/internal/provider-credential-manager';
+export { copyKodaXDataRoot, KODAX_DATA_ROOT_COPY_MARKER, KodaXDataRootCopyError } from '@kodax-ai/host/internal/data-root-copy';
 export type {
   CopyKodaXDataRootOptions, CopyKodaXDataRootProgress, CopyKodaXDataRootResult, CopyKodaXDataRootSkipped,
   KodaXDataRootCopyErrorCode,
-} from './data-root-copy.js';
+} from '@kodax-ai/host/internal/data-root-copy';
 /** A Host in this process, serving its own home to in-memory clients. */
-export { createKodaXHost } from './kodax-host.js';
-export type { CreateKodaXHostOptions, KodaXHost, KodaXHostConnectOptions } from './kodax-host.js';
-export type { KodaXHostExtension } from './host-assembly.js';
+export { createKodaXHost } from '@kodax-ai/host';
+export type { CreateKodaXHostOptions, KodaXHost, KodaXHostConnectOptions } from '@kodax-ai/host';
+export type { KodaXHostExtension } from '@kodax-ai/host/internal/host-assembly';
 /** Public connections to the single product Host. Owner assembly stays internal. */
-export { bindOAuthCredentials } from './oauth-credential-binding.js';
-export type { RuntimeOAuthCredentialBinding } from './oauth-credential-binding.js';
-export { bindCloudCredentials } from './cloud-credential-binding.js';
-export type { RuntimeCloudCredentialBinding } from './cloud-credential-binding.js';
+export { bindOAuthCredentials } from '@kodax-ai/host/internal/oauth-credential-binding';
+export type { RuntimeOAuthCredentialBinding } from '@kodax-ai/host/internal/oauth-credential-binding';
+export { bindCloudCredentials } from '@kodax-ai/host/internal/cloud-credential-binding';
+export type { RuntimeCloudCredentialBinding } from '@kodax-ai/host/internal/cloud-credential-binding';
 export {
   RUNTIME_REDIRECT_STOP_REASON,
   RuntimeAutoModeConfigurationError,

@@ -5,14 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import type { ClientStartupProgress } from '@kodax-ai/coding/client-contract';
-import { connectHostRpc } from './host-protocol/client.js';
-import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
-import { ensureKodaXHostClient } from './local-host-client.js';
+import { connectHostRpc } from '@kodax-ai/host/internal/host-protocol/client';
+import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { ensureKodaXHostClient } from '@kodax-ai/host/internal/local-host-client';
 import {
   readRuntimeDaemonLockOwner, readRuntimeDaemonToken, resolveRuntimeDaemonEndpointScope, resolveRuntimeDaemonPaths,
-} from './runtime-daemon/state.js';
-import { waitForRuntimeDaemonOwnerExit } from './runtime-daemon/process.js';
-import { defaultRuntimeDaemonEndpoint, dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
+} from '@kodax-ai/host/internal/runtime-daemon/state';
+import { waitForRuntimeDaemonOwnerExit } from '@kodax-ai/host/internal/runtime-daemon/process';
+import { defaultRuntimeDaemonEndpoint, dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
 
 const CLIENT = { name: 'product-startup-test', version: '1.0.0' };
 

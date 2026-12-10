@@ -7,8 +7,8 @@ import {
   type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
 import { awaitNoteWork } from '@kodax-ai/coding';
-import { createRequestId, type HostCallParams, type KodaXHostClient } from './host-protocol/host-client.js';
-import { createKodaXHost } from './kodax-host.js';
+import { createRequestId, type HostCallParams, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { createKodaXHost } from '@kodax-ai/host';
 
 class SettingsTestProvider extends KodaXBaseProvider {
   readonly name = 'product-settings-test';

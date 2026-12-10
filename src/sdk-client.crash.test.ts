@@ -8,12 +8,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readKodaXClientExits } from '@kodax-ai/kodax/client';
 import type { ClientExitReceipt } from '@kodax-ai/coding/client-contract';
 import { createHash } from 'node:crypto';
-import { HostProtocolError } from './host-protocol/codec.js';
-import { createRequestId, type HostSessionView, type KodaXHostClient } from './host-protocol/host-client.js';
-import { ensureKodaXHostClient } from './local-host-client.js';
-import { runtimeClientPrincipal } from './runtime-daemon/client-lifecycle.js';
-import { readRuntimeDaemonLockOwner, resolveRuntimeDaemonPaths, type RuntimeDaemonPaths } from './runtime-daemon/state.js';
-import { waitForRuntimeDaemonOwnerExit } from './runtime-daemon/process.js';
+import { HostProtocolError } from '@kodax-ai/host/host-protocol';
+import { createRequestId, type HostSessionView, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { ensureKodaXHostClient } from '@kodax-ai/host/internal/local-host-client';
+import { runtimeClientPrincipal } from '@kodax-ai/host/internal/runtime-daemon/client-lifecycle';
+import { readRuntimeDaemonLockOwner, resolveRuntimeDaemonPaths, type RuntimeDaemonPaths } from '@kodax-ai/host/internal/runtime-daemon/state';
+import { waitForRuntimeDaemonOwnerExit } from '@kodax-ai/host/internal/runtime-daemon/process';
 
 let homeDir: string;
 let configHome: string;

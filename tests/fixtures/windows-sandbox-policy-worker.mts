@@ -6,7 +6,7 @@ import { toolBash } from '../../packages/coding/src/tools/bash.ts';
 import {
   createAsrtShellSandbox,
   doctorSandboxRuntime,
-} from '../../src/sandbox-runtime.ts';
+} from '../../packages/host/src/sandbox-runtime.ts';
 
 function requiredEnvironment(name: string): string {
   const value = process.env[name];

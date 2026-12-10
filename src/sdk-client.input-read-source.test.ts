@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { KodaXBaseProvider, registerModelProvider, type KodaXProviderConfig, type KodaXStreamResult } from '@kodax-ai/llm';
-import { restoreSessionViewItems } from './session-view.js';
+import { restoreSessionViewItems } from '@kodax-ai/host/internal/session-view';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import type { KodaXMessage } from '@kodax-ai/agent';
 import { createKodaXRuntime, type KodaXRuntime } from "../tests/runtime-fixture.js";

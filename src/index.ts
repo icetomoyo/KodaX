@@ -14,7 +14,7 @@ export {
   runKodaX,
   runManagedTask,
   startKodaX,
-} from './trusted-coding-entry.js';
+} from '@kodax-ai/host/internal/trusted-coding-entry';
 export {
   ACP_LOG_LEVELS,
   AcpLogger,
@@ -39,7 +39,7 @@ export type {
   RuntimeExactPathPermissionMatcher,
   RuntimePermissionHostPlatform,
   RuntimePermissionMatcher,
-} from './runtime-permission-scope.js';
+} from '@kodax-ai/host/internal/runtime-permission-scope';
 export type {
   KodaXRuntime,
   KodaXRuntimeMode,

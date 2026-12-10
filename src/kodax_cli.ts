@@ -62,9 +62,9 @@ import {
   isSkillCreatorDispatchAction,
 } from '@kodax-ai/agent/capabilities/skills';
 import { bootstrapTracing, estimateTokens } from '@kodax-ai/coding';
-import { KodaXClient, runKodaX, runManagedTask } from './trusted-coding-entry.js';
+import { KodaXClient, runKodaX, runManagedTask } from '@kodax-ai/host/internal/trusted-coding-entry';
 import { shutdownTracing, applyProcessHardening, installWindowsProcessHelper } from '@kodax-ai/agent';
-import { resolveWindowsSandboxV2Executable } from './windows-sandbox-v2.js';
+import { resolveWindowsSandboxV2Executable } from '@kodax-ai/host/internal/windows-sandbox-v2';
 import { version } from './cli-version.js';
 import { findKodaXCommand } from './cli/root.js';
 import { loadSandboxRuntimeModule, INTERNAL_SANDBOX_STARTUP_RECOVERY_ARG, INTERNAL_SANDBOX_STARTUP_RECOVERY_ENV, INTERNAL_SANDBOX_STARTUP_REPORT_PREFIX, prepareSetupSandboxReport } from './cli/interactive-sandbox.js';

@@ -7,9 +7,9 @@ import { expect, it, vi } from 'vitest';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
 import { connectTestHost } from '../tests/repl-v2-host.js';
 import { isNoteReflectionRequest } from '../tests/note-reflection-request.js';
-import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 function gate() {
   let release = () => {};

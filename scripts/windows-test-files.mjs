@@ -12,10 +12,10 @@ const RECOVERY_CONTRACTS = new Set([
   'packages/agent/src/external-agents/executor-plane.test.ts',
   'packages/llm/src/providers/anthropic-credentials.test.ts',
   'packages/llm/src/providers/oauth-routes.test.ts',
-  'src/execution-facts.test.ts',
+  'packages/host/src/execution-facts.test.ts',
   'src/cli-provider-credentials.test.ts',
-  'src/provider-credential-authorizer.test.ts',
-  'src/runtime-agent-store.test.ts',
+  'packages/host/src/provider-credential-authorizer.test.ts',
+  'packages/host/src/runtime-agent-store.test.ts',
 ]);
 
 /** Include the whole file so parameterized and nested platform cases retain their fixtures. */

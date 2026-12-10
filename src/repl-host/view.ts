@@ -15,9 +15,9 @@ import type {
   ClientViewItem,
 } from '@kodax-ai/coding/client-contract';
 
-import type { HostCallResult } from '../host-protocol/host-client.js';
-import type { LocalSessionView, LocalViewItem } from '../host-protocol/view.js';
-import { NOTICE_ICONS, type NoticeKind } from '../session-view-notices.js';
+import type { HostCallResult } from '@kodax-ai/host/host-client';
+import type { LocalSessionView, LocalViewItem } from '@kodax-ai/host/internal/host-protocol/view';
+import { NOTICE_ICONS, type NoticeKind } from '@kodax-ai/host/internal/session-view-notices';
 
 type LocalSession = LocalSessionView['session'];
 type LocalInteraction = LocalSessionView['interactions'][number];

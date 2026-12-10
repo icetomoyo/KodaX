@@ -7,7 +7,7 @@ import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders,
   type KodaXMessage, type KodaXToolDefinition, type KodaXStreamResult } from '@kodax-ai/llm';
 import { awaitNoteWork } from '@kodax-ai/coding';
 import { FileSessionStorage } from '@kodax-ai/repl';
-import { RUNTIME_HOST_SLOT, resolveRuntimeDaemonPaths } from '../src/runtime-daemon/state.js';
+import { RUNTIME_HOST_SLOT, resolveRuntimeDaemonPaths } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 it('persists the selected work mode across restart and model changes without changing other sessions or defaults', async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-mode-settings-'));

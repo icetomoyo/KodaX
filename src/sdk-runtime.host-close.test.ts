@@ -10,12 +10,12 @@ import { createSessionLineage } from '@kodax-ai/agent';
 import type { KodaXOptions, KodaXResult } from '@kodax-ai/coding';
 import type { KodaXMessage } from '@kodax-ai/llm';
 import { createKodaXRuntime, type RuntimeEvent } from '../tests/runtime-fixture.js';
-import { quiesceRuntimeForHostClose } from './runtime-host-close.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
-import { connectHostRpc } from './host-protocol/client.js';
-import { createRequestId } from './host-protocol/host-client.js';
-import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
+import { quiesceRuntimeForHostClose } from '@kodax-ai/host/internal/runtime-host-close';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
+import { connectHostRpc } from '@kodax-ai/host/internal/host-protocol/client';
+import { createRequestId } from '@kodax-ai/host/host-client';
+import { dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
 
 const codingMock = vi.hoisted(() => ({ runManagedTask: vi.fn() }));
 

@@ -11,9 +11,9 @@ import type {
   SessionGoalBinding,
 } from '@kodax-ai/repl';
 
-import type { KodaXClientHostAuthorization } from '../client-host-authorization.js';
-import type { KodaXHostClient } from '../host-protocol/host-client.js';
-import { ensureKodaXHostClient } from '../local-host-client.js';
+import type { KodaXClientHostAuthorization } from '@kodax-ai/host/internal/client-host-authorization';
+import type { KodaXHostClient } from '@kodax-ai/host/host-client';
+import { ensureKodaXHostClient } from '@kodax-ai/host/internal/local-host-client';
 import { createReplHostCommands, type ReplHostCommands } from './host-commands.js';
 import { createReplLeases, type ReplLeases } from './leases.js';
 import { createReplClientPlane } from './plane.js';

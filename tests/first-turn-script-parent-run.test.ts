@@ -8,7 +8,7 @@ import type { ScriptCellResult } from '../packages/coding/src/agent-runtime/scri
 import { FileSessionStorage } from '../packages/repl/src/interactive/storage.js';
 import type { KodaXOptions } from '../packages/coding/src/types.js';
 import { assertTrustedTextMutationPolicy } from '../packages/coding/src/trusted-text-mutation.js';
-import { createTrustedTextMutationHost } from '../src/windows-text-transaction.js';
+import { createTrustedTextMutationHost } from '@kodax-ai/host/internal/windows-text-transaction';
 import { executeTool, getToolDefinition } from '../packages/coding/src/tools/index.js';
 import { wrapCodingToolAsRunnable } from '../packages/coding/src/task-engine/_internal/managed-task/tool-wrappers.js';
 import { createExtensionRuntimeSessionController } from '../packages/coding/src/agent-runtime/middleware/extension-queue.js';

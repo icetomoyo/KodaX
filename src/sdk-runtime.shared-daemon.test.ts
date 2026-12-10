@@ -10,14 +10,14 @@ import {
   createKodaXRuntime,
   getKodaXRuntimeOwnerState,
 } from "../tests/runtime-fixture.js";
-import { ensureRuntimeDaemonProcess } from './runtime-daemon/process.js';
+import { ensureRuntimeDaemonProcess } from '@kodax-ai/host/internal/runtime-daemon/process';
 import {
   readRuntimeOwnerProcessStartIdentity,
   releaseRuntimeDaemonLock,
   resolveRuntimeDaemonPaths,
   tryAcquireRuntimeDaemonLock,
   updateRuntimeOwnerPolicy,
-} from './runtime-daemon/state.js';
+} from '@kodax-ai/host/internal/runtime-daemon/state';
 
 const homes: string[] = [];
 

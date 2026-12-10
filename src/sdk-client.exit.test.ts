@@ -8,13 +8,13 @@ import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders,
   type KodaXToolDefinition, type KodaXReasoningRequest } from '@kodax-ai/llm';
 import { readKodaXClientExits } from '@kodax-ai/kodax/client';
 import { createKodaXRuntime, type RuntimeSubmitInput } from "../tests/runtime-fixture.js";
-import { connectHostRpc } from './host-protocol/client.js';
-import { createKodaXHostClient, createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
-import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
-import { writeRuntimeDaemonShutdownOutcome } from './runtime-daemon/state.js';
-import { runtimeClientPrincipal } from './runtime-daemon/client-lifecycle.js';
+import { connectHostRpc } from '@kodax-ai/host/internal/host-protocol/client';
+import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
+import { writeRuntimeDaemonShutdownOutcome } from '@kodax-ai/host/internal/runtime-daemon/state';
+import { runtimeClientPrincipal } from '@kodax-ai/host/internal/runtime-daemon/client-lifecycle';
 import { readProcessStartIdentity } from '@kodax-ai/agent';
 import type { ClientExitReceipt } from '@kodax-ai/coding/client-contract';
 

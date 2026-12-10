@@ -3,14 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-vi.mock('./windows-text-transaction.js', () => ({
+vi.mock('@kodax-ai/host/internal/windows-text-transaction', () => ({
   probeTrustedTextNativeBinding: () => ({ ready: true, protocol: 4 }),
 }));
 
 import { runDoctor } from './kodax_doctor.js';
 import {
   RUNTIME_HOST_SLOT, resolveRuntimeDaemonPathsFromConfigHome, writeRuntimeDaemonState,
-} from './runtime-daemon/state.js';
+} from '@kodax-ai/host/internal/runtime-daemon/state';
 
 describe('kodax doctor trusted text diagnostic', () => {
   afterEach(() => {

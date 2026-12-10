@@ -11,9 +11,9 @@ import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { connectTestHost } from '../tests/repl-v2-host.js';
 import {
   createRequestId, type HostCallParams, type HostSessionView, type KodaXHostClient,
-} from './host-protocol/host-client.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+} from '@kodax-ai/host/host-client';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 import { FileSessionStorage } from '../packages/repl/src/interactive/storage.js';
 
 /** First scripted Provider turn raises one tool call; later turns answer in plain text. */

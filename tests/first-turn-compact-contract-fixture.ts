@@ -12,7 +12,7 @@ import { cacheSource, equalityTest, contractCases, priorCall, priorResult } from
 import type { KodaXToolExecutionContext } from '../packages/coding/src/types.js';
 import { createAgentActorController } from '../packages/agent/src/actors/index.js';
 import { toolSpawnAgent } from '../packages/coding/src/tools/agent-collaboration.js';
-import { createTrustedTextMutationHost } from '../src/windows-text-transaction.js';
+import { createTrustedTextMutationHost } from '@kodax-ai/host/internal/windows-text-transaction';
 import { assertTrustedTextMutationPolicy } from '../packages/coding/src/trusted-text-mutation.js';
 import { applyRuntimeSkillInvocationPolicy, awaitRuntimeSkillInvocationPolicy } from '../packages/coding/src/skill-invocation-policy.js';
 

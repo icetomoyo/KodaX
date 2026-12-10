@@ -2,8 +2,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { createRequestId } from './host-protocol/host-client.js';
-import { createKodaXHost } from './kodax-host.js';
+import { createRequestId } from '@kodax-ai/host/host-client';
+import { createKodaXHost } from '@kodax-ai/host';
 
 it('loads a policy-bearing Skill through run.startTool and preserves Host authorization', async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kodax-host-skill-')));

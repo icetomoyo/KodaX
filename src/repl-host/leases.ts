@@ -7,9 +7,9 @@ import type {
   KodaXClientExecutionRequest,
   KodaXClientHostAuthorization,
   KodaXClientHostServices,
-} from '../client-host-authorization.js';
-import { createHostCredentialService } from '../host-credentials.js';
-import type { HostCallParams, KodaXHostClient } from '../host-protocol/host-client.js';
+} from '@kodax-ai/host/internal/client-host-authorization';
+import { createHostCredentialService } from '@kodax-ai/host/internal/host-credentials';
+import type { HostCallParams, KodaXHostClient } from '@kodax-ai/host/host-client';
 
 export type ReplRunLeases = NonNullable<HostCallParams<'input.submit'>['leases']>;
 

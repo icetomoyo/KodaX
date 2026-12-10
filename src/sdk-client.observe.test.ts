@@ -7,9 +7,9 @@ import type { KodaXEvents, KodaXOptions, KodaXResult, KodaXSessionMutators } fro
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 import { connectTestHost } from '../tests/repl-v2-host.js';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { createRequestId, type HostSessionView, type KodaXHostClient } from './host-protocol/host-client.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { createRequestId, type HostSessionView, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 const executor = vi.hoisted(() => ({ start: vi.fn() }));
 vi.mock('@kodax-ai/coding', async (original) => ({

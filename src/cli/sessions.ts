@@ -5,7 +5,7 @@ import {
   findAcpPollutionCandidates,
 } from '../acp_session_cleanup.js';
 import { toClientSession } from '../repl-host/view.js';
-import { HostProtocolError } from '../host-protocol/codec.js';
+import { HostProtocolError } from '@kodax-ai/host/host-protocol';
 import {
   FileSessionStorage,
   dedupeSessions,
@@ -14,7 +14,7 @@ import {
   formatSessionTimestamp,
 } from '@kodax-ai/host/headless';
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
-import { ensureKodaXHostClient } from '../local-host-client.js';
+import { ensureKodaXHostClient } from '@kodax-ai/host/internal/local-host-client';
 import type { CliHost } from './cli-host.js';
 import { reported, withJsonOption } from './output.js';
 

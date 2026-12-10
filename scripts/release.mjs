@@ -239,14 +239,14 @@ function assertNativeArtifacts(dir, platformFilter = null) {
     // The expected protocol is read from the source constant so the audit
     // stays exact across protocol bumps instead of pinning a stale number.
     const trustedTextSource = readFileSync(
-      path.join(repoRoot, 'src', 'windows-text-transaction.ts'),
+      path.join(repoRoot, 'packages/host/src', 'windows-text-transaction.ts'),
       'utf8',
     );
     const textTransactionProtocol = Number(
       /TRUSTED_TEXT_TRANSACTION_PROTOCOL = (\d+)/.exec(trustedTextSource)?.[1],
     );
     if (!Number.isInteger(textTransactionProtocol)) {
-      throw new Error('Cannot resolve TRUSTED_TEXT_TRANSACTION_PROTOCOL from src/windows-text-transaction.ts');
+      throw new Error('Cannot resolve TRUSTED_TEXT_TRANSACTION_PROTOCOL from packages/host/src/windows-text-transaction.ts');
     }
     const expected = [
       ['textTransaction', textTransactionProtocol, textFilename],

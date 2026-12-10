@@ -8,7 +8,7 @@ import {
   type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
-import { listClientInteractions, toRuntimePermissionRequest } from './client-interactions.js';
+import { listClientInteractions, toRuntimePermissionRequest } from '@kodax-ai/host/internal/client-interactions';
 
 // FEATURE_304 / ADR-071: an extension `tool:before` ask reaches a person through the Host.
 const REASON = 'Extension "guard": Deletes build output.';

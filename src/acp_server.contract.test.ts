@@ -9,12 +9,12 @@ import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders, t
   type KodaXToolDefinition, type KodaXReasoningRequest } from '@kodax-ai/llm';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { connectTestHost } from '../tests/repl-v2-host.js';
-import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 const launcher = vi.hoisted(() => ({ ensure: vi.fn<() => Promise<KodaXHostClient<'local'>>>() }));
-vi.mock('./local-host-client.js', () => ({ ensureKodaXHostClient: launcher.ensure }));
+vi.mock('@kodax-ai/host/internal/local-host-client', () => ({ ensureKodaXHostClient: launcher.ensure }));
 import { KodaXAcpServer } from './acp_server.js';
 
 it('delivers complete plan approval and preserves Host mode and effort across ACP prompts', async () => {

@@ -13,10 +13,10 @@ import type {
 import type { KodaXInputArtifact } from '@kodax-ai/coding';
 import type { ClientRoundOutcome, InkClientPlane } from '@kodax-ai/repl';
 
-import { HostProtocolError } from '../host-protocol/codec.js';
-import { createRequestId, type HostCallParams, type HostCallResult, type KodaXHostClient } from '../host-protocol/host-client.js';
+import { HostProtocolError } from '@kodax-ai/host/host-protocol';
+import { createRequestId, type HostCallParams, type HostCallResult, type KodaXHostClient } from '@kodax-ai/host/host-client';
 import { createItemReader } from './item-reader.js';
-import type { LocalSessionView } from '../host-protocol/view.js';
+import type { LocalSessionView } from '@kodax-ai/host/internal/host-protocol/view';
 import type { ReplLeases } from './leases.js';
 import { createClientViewMapper, toClientInteraction, toClientItem, toClientSession, type ClientViewMapper } from './view.js';
 import { readWorkflowProcess, summaryKey } from './workflows.js';

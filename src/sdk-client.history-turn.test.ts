@@ -7,10 +7,10 @@ import { KodaXBaseProvider, registerModelProvider, type KodaXProviderConfig, typ
 import { FileSessionStorage } from '@kodax-ai/repl';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
 import { connectTestHost } from '../tests/repl-v2-host.js';
-import { createRequestId, type HostCallParams } from './host-protocol/host-client.js';
-import type { LocalSessionView } from './host-protocol/view.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { createRequestId, type HostCallParams } from '@kodax-ai/host/host-client';
+import type { LocalSessionView } from '@kodax-ai/host/internal/host-protocol/view';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 it('names turns of a legacy conversation over v2 and keeps hidden tool results in a fork', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-history-turn-'));

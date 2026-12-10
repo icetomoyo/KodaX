@@ -11,11 +11,11 @@ import {
 } from '@kodax-ai/llm';
 import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime, RUNTIME_REDIRECT_STOP_REASON } from "../tests/runtime-fixture.js";
-import { connectHostRpc } from './host-protocol/client.js';
-import { createKodaXHostClient, createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
-import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { connectHostRpc } from '@kodax-ai/host/internal/host-protocol/client';
+import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 
 class SteerProvider extends KodaXBaseProvider {

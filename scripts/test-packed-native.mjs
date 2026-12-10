@@ -93,7 +93,7 @@ try {
   // The expected protocol is read from the source constant so the gate
   // stays exact across protocol bumps instead of pinning a stale number.
   const trustedTextSource = readFileSync(
-    path.join(root, 'src', 'windows-text-transaction.ts'),
+    path.join(root, 'packages/host/src', 'windows-text-transaction.ts'),
     'utf8',
   );
   const expectedProtocol = Number(

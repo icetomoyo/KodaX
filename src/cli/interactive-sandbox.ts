@@ -1,14 +1,14 @@
 import { createCliStartupProgress, type CliStartupProgress } from '../cli-startup-progress.js';
 import chalk from 'chalk';
 import { execFile } from 'node:child_process';
-import { daemonServeExecArgv } from '../runtime-daemon/process.js';
+import { daemonServeExecArgv } from '@kodax-ai/host/internal/runtime-daemon/process';
 import { prepareInternalNodeLaunch } from '@kodax-ai/agent';
 
-type SandboxRuntimeModule = typeof import('../sandbox-runtime.js');
+type SandboxRuntimeModule = typeof import('@kodax-ai/host/internal/sandbox-runtime');
 let sandboxRuntimeModulePromise: Promise<SandboxRuntimeModule> | undefined;
 
 export function loadSandboxRuntimeModule(): Promise<SandboxRuntimeModule> {
-  sandboxRuntimeModulePromise ??= import('../sandbox-runtime.js');
+  sandboxRuntimeModulePromise ??= import('@kodax-ai/host/internal/sandbox-runtime');
   return sandboxRuntimeModulePromise;
 }
 

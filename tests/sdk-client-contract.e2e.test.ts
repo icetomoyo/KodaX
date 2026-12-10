@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { executeArtifactRequest } from '@kodax-ai/artifacts/runtime';
-import { connectHostRpc } from '../src/host-protocol/client.js';
-import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '../src/host-protocol/host-client.js';
-import { dialRuntimeDaemonHostRpc } from '../src/runtime-daemon/transport.js';
-import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '../src/runtime-daemon/state.js';
+import { connectHostRpc } from '@kodax-ai/host/internal/host-protocol/client';
+import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '@kodax-ai/host/internal/runtime-daemon/state';
 import { createKodaXRuntime } from './runtime-fixture.js';
 
 async function bounded<T>(promise: Promise<T>, milliseconds: number, message: string): Promise<T> {

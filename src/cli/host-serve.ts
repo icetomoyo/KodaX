@@ -1,22 +1,22 @@
-import { assembleHost, type HostAssembly } from '../host-assembly.js';
-import { reportDaemonStartupPhase } from '../runtime-daemon/startup-progress.js';
+import { assembleHost, type HostAssembly } from '@kodax-ai/host/internal/host-assembly';
+import { reportDaemonStartupPhase } from '@kodax-ai/host/internal/runtime-daemon/startup-progress';
 import chalk from 'chalk';
 import path from 'path';
 import type { KodaXRuntime, RuntimeIntegrationDomainStatus } from '../sdk-runtime.js';
-import { isRuntimeDaemonPidAlive, observeRuntimeDaemonHealth } from '../runtime-daemon/lifecycle.js';
+import { isRuntimeDaemonPidAlive, observeRuntimeDaemonHealth } from '@kodax-ai/host/internal/runtime-daemon/lifecycle';
 import {
   appendRuntimeDaemonLog,
   isSameRuntimeDaemonPath,
   mirrorRuntimeDaemonLog,
   resolveRuntimeDaemonPathsFromConfigHome,
   writeRuntimeDaemonShutdownOutcome,
-} from '../runtime-daemon/state.js';
-import { acquireRuntimeDaemonLease } from '../runtime-daemon/manager.js';
-import { captureRuntimeDaemonStartupHandoff } from '../runtime-daemon/startup-handoff.js';
+} from '@kodax-ai/host/internal/runtime-daemon/state';
+import { acquireRuntimeDaemonLease } from '@kodax-ai/host/internal/runtime-daemon/manager';
+import { captureRuntimeDaemonStartupHandoff } from '@kodax-ai/host/internal/runtime-daemon/startup-handoff';
 import {
   detachRuntimeDaemonBootstrapOutput,
   RUNTIME_DAEMON_BOOTSTRAP_LOG_MAX_BYTES,
-} from '../runtime-daemon/process.js';
+} from '@kodax-ai/host/internal/runtime-daemon/process';
 import { emitKodaXDiagnostic, getAgentConfigHome, tryAcquireStorageFileLock } from '@kodax-ai/agent';
 import { KODAX_DIR, prepareRuntimeConfig, IntegrationConfigController } from '@kodax-ai/host/headless';
 import {
@@ -24,20 +24,20 @@ import {
   type A2AIntegrationDocument,
   parseA2AIntegrationDocument,
   readA2AIntegration,
-} from '../a2a/config.js';
+} from '@kodax-ai/host/internal/a2a/config';
 import {
   createA2AServerHotOptions,
   createA2AServerOptionsFromConfig,
-} from '../a2a/product.js';
-import { createHostA2AMount, type HostA2AMount, type HostA2AMountFactory } from '../a2a/host-mount.js';
-import type { prepareKodaXA2AServer } from '../a2a/server.js';
+} from '@kodax-ai/host/internal/a2a/product';
+import { createHostA2AMount, type HostA2AMount, type HostA2AMountFactory } from '@kodax-ai/host/internal/a2a/host-mount';
+import type { prepareKodaXA2AServer } from '@kodax-ai/host/internal/a2a/server';
 import {
   describeA2AServingFailure,
   settleWithin,
   superviseA2AServing,
   type A2AServingAttemptResult,
   type A2AServingSupervisor,
-} from '../a2a/serving-supervisor.js';
+} from '@kodax-ai/host/internal/a2a/serving-supervisor';
 import { loadA2AServer } from '../cli-lazy-components.js';
 import { delay, normalizeCliError } from './util.js';
 import { assertHostDataRoot } from './host-data-root.js';

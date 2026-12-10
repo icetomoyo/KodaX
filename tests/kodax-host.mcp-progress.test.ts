@@ -8,8 +8,8 @@ import { awaitNoteWork } from '@kodax-ai/coding';
 import { KodaXBaseProvider, registerModelProvider, type KodaXStreamResult, type KodaXToolUseBlock } from '@kodax-ai/llm';
 
 import { createFetchHttpFixture } from './fetch-http-fixture.js';
-import { createRequestId, type HostSessionView } from '../src/host-protocol/host-client.js';
-import { createKodaXHost } from '../src/kodax-host.js';
+import { createRequestId, type HostSessionView } from '@kodax-ai/host/host-client';
+import { createKodaXHost } from '@kodax-ai/host';
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {

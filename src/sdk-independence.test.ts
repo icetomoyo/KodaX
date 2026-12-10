@@ -40,6 +40,15 @@ describe('low-level package independence and export boundary', () => {
     })).not.toThrow();
   });
 
+  it('exposes an embedded Host and browser-safe protocol leaves from the Host workspace', async () => {
+    const host = await import('@kodax-ai/host');
+    const protocol = await import('@kodax-ai/host/host-protocol');
+    const client = await import('@kodax-ai/host/host-client');
+    expect(host.createKodaXHost).toBeTypeOf('function');
+    expect(protocol.HOST_PROTOCOL).toBe('kodax/2');
+    expect(client.createRequestId()).toEqual(expect.any(String));
+  });
+
   it('runs @kodax-ai/repl standalone', async () => {
     const repl = await import('@kodax-ai/repl');
     expect(

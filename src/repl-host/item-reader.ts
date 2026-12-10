@@ -6,7 +6,7 @@
  */
 import type { ClientItemContent, ClientItemReadOptions, ClientViewItem } from '@kodax-ai/coding/client-contract';
 
-import type { HostCallResult, KodaXHostClient } from '../host-protocol/host-client.js';
+import type { HostCallResult, KodaXHostClient } from '@kodax-ai/host/host-client';
 
 type ItemPart = 'text' | 'input' | 'output';
 type ItemPage = HostCallResult<'item.read', 'local'>;

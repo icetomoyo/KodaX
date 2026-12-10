@@ -13,11 +13,11 @@ import { KodaXBaseProvider, KodaXProviderError, registerModelProvider, type Koda
 import type { InkClientPlane } from '@kodax-ai/repl';
 
 import { createKodaXRuntime } from './runtime-fixture.js';
-import { connectHostRpc } from '../src/host-protocol/client.js';
-import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '../src/host-protocol/host-client.js';
-import { startRuntimeDaemonHost } from '../src/runtime-daemon/host.js';
-import { dialRuntimeDaemonHostRpc, type RuntimeDaemonEndpoint } from '../src/runtime-daemon/transport.js';
-import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '../src/runtime-daemon/state.js';
+import { connectHostRpc } from '@kodax-ai/host/internal/host-protocol/client';
+import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { dialRuntimeDaemonHostRpc, type RuntimeDaemonEndpoint } from '@kodax-ai/host/internal/runtime-daemon/transport';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 import { createReplClientPlane } from '../src/repl-host/plane.js';
 
 export const MODEL = 'repl-v2-model';

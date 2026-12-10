@@ -7,10 +7,10 @@ import {
   type KodaXProviderConfig, type KodaXStreamResult, type KodaXToolUseBlock,
 } from '@kodax-ai/llm';
 import { awaitNoteWork } from '@kodax-ai/coding';
-import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
-import { createKodaXHost, type KodaXHost } from './kodax-host.js';
-import * as sandboxRuntime from './sandbox-runtime.js';
-import { MAX_READ_ONLY_ROOTS } from './session-writable-roots.js';
+import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { createKodaXHost, type KodaXHost } from '@kodax-ai/host';
+import * as sandboxRuntime from '@kodax-ai/host/internal/sandbox-runtime';
+import { MAX_READ_ONLY_ROOTS } from '@kodax-ai/host/internal/session-writable-roots';
 
 class ScriptedToolProvider extends KodaXBaseProvider {
   readonly name = 'read-only-roots-e2e-test';

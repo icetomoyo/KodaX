@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { readRuntimeDaemonLockOwner, readRuntimeOwnerProcessStartIdentity, resolveRuntimeDaemonPaths,
-  tryAcquireRuntimeDaemonLock, tryAcquireRuntimeLockMaintenance } from '../src/runtime-daemon/state.js';
+  tryAcquireRuntimeDaemonLock, tryAcquireRuntimeLockMaintenance } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 const children: ChildProcess[] = [];
 const homes: string[] = [];

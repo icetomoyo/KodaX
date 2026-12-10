@@ -11,10 +11,10 @@ import { createClassicPlaneDisplayDiffer } from '../packages/repl/src/interactiv
 import { clientViewToHistoryItems } from '../packages/repl/src/ui/client-plane.js';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { connectTestHost } from '../tests/repl-v2-host.js';
-import { createRequestId } from './host-protocol/host-client.js';
+import { createRequestId } from '@kodax-ai/host/host-client';
 import { createReplClientPlane } from './repl-host/plane.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 it.each([
   { continuation: false }, { continuation: true },

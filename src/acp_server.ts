@@ -84,9 +84,9 @@ import {
 } from './sdk-runtime.js';
 import { mapLegacyReasoningModeToEffortIntent } from '@kodax-ai/llm';
 import { observeAcpClientPrompt } from './acp-client-view.js';
-import { toolResultFileChange } from './client-canonical-tools.js';
-import { createRequestId, type HostCallParams, type KodaXHostClient } from './host-protocol/host-client.js';
-import { ensureKodaXHostClient } from './local-host-client.js';
+import { toolResultFileChange } from '@kodax-ai/host/internal/client-canonical-tools';
+import { createRequestId, type HostCallParams, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { ensureKodaXHostClient } from '@kodax-ai/host/internal/local-host-client';
 import { awaitHostRun, projectOneShotOutcome } from './one-shot-task.js';
 import { createReplClientPlane } from './repl-host/plane.js';
 import type { InkClientPlane } from '@kodax-ai/repl';

@@ -8,9 +8,9 @@ import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders } 
 import type { KodaXProviderConfig, KodaXProviderStreamOptions, KodaXReasoningRequest, KodaXStreamResult, KodaXMessage, KodaXToolDefinition } from '@kodax-ai/llm';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { connectTestHost } from '../tests/repl-v2-host.js';
-import { createRequestId, type HostCredentialRequest, type KodaXHostClient } from './host-protocol/host-client.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { createRequestId, type HostCredentialRequest, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 it('inherits Session model, MCP, credential scope and Plan policy in real Workflow children', async () => {
   const requests: Array<{ provider: string; model?: string; effort?: string; credential: string; credentialChild: boolean }> = [];

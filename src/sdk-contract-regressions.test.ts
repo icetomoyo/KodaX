@@ -12,7 +12,7 @@ import { dispatchManagedTask } from '../packages/coding/src/task-engine.js';
 import { applyConfigEnvironment } from '../packages/repl/src/common/utils.js';
 
 // A numeric token setting keeping its type is covered by
-// src/runtime-daemon/host-rpc.test.ts "reads and changes the saved configuration…".
+// packages/host/src/runtime-daemon/host-rpc.test.ts "reads and changes the saved configuration…".
 
 const directories: string[] = [];
 

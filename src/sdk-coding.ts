@@ -27,4 +27,4 @@ export {
   runKodaX,
   runManagedTask,
   startKodaX,
-} from './trusted-coding-entry.js';
+} from '@kodax-ai/host/internal/trusted-coding-entry';

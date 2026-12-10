@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { listBackgroundWork } from '../../packages/repl/src/ui/client-plane.js';
 import { disposeReplHosts, replHost, viewWhere } from '../../tests/repl-v2-host.js';
-import { createRequestId } from '../host-protocol/host-client.js';
+import { createRequestId } from '@kodax-ai/host/host-client';
 import { createReplSessionBindings } from './sessions.js';
 
 afterEach(disposeReplHosts, 60_000);

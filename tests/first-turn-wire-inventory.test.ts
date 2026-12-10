@@ -17,9 +17,9 @@ import { createExtensionRuntime } from '../packages/coding/src/extensions/runtim
 import { createKodaXRuntime } from "./runtime-fixture.js";
 import { connectTestHost } from './repl-v2-host.js';
 import { createReplClientPlane } from '../src/repl-host/plane.js';
-import { startRuntimeDaemonHost } from '../src/runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '../src/runtime-daemon/state.js';
-import type { RuntimeDaemonEndpoint } from '../src/runtime-daemon/transport.js';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
+import type { RuntimeDaemonEndpoint } from '@kodax-ai/host/internal/runtime-daemon/transport';
 import { compactContractInput } from './first-turn-compact-contract.js';
 import { restructuredContractInput } from './restructured-contract.js';
 import * as scriptModel from '../packages/coding/src/agent-runtime/script/model.js';

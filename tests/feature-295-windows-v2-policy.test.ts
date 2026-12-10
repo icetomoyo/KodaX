@@ -30,19 +30,19 @@ import {
   runKodaXSandboxed,
   setupSandboxRuntime,
   type KodaXSandboxRunResult,
-} from '../src/sandbox-runtime.js';
+} from '@kodax-ai/host/internal/sandbox-runtime';
 import {
   ensureWindowsSandboxControlDirectory,
   repairWindowsSandboxControlDirectory,
   verifyWindowsSandboxControlDirectory,
   windowsNativeArtifactCacheRoot,
   windowsSandboxControlDirectory,
-} from '../src/windows-native-artifacts.js';
+} from '@kodax-ai/host/internal/windows-native-artifacts';
 import {
   createWindowsSandboxV2RunRequest,
   resolveWindowsSandboxV2Executable,
-} from '../src/windows-sandbox-v2.js';
-import { createWindowsTrustedTextMutationHost } from '../src/windows-text-transaction.js';
+} from '@kodax-ai/host/internal/windows-sandbox-v2';
+import { createWindowsTrustedTextMutationHost } from '@kodax-ai/host/internal/windows-text-transaction';
 
 const execFile = promisify(execFileCallback);
 const STATUS_DLL_INIT_FAILED = 0xc0000142;
@@ -276,7 +276,7 @@ describe('FEATURE_295 Windows policy smoke verdict', () => {
 
   it('does not invoke the synchronous PID identity probe on native Job control', async () => {
     const source = await readFile(
-      new URL('../src/sandbox-runtime.ts', import.meta.url),
+      new URL('../packages/host/src/sandbox-runtime.ts', import.meta.url),
       'utf8',
     );
     expect(source).toContain(
@@ -575,7 +575,7 @@ function launchSandboxRuntime(
   recovery?: RuntimeRecoveryProbe,
   denyRead: readonly string[] = [],
 ): RuntimeLaunch {
-  const sandboxRuntimeUrl = new URL('../src/sandbox-runtime.ts', import.meta.url).href;
+  const sandboxRuntimeUrl = new URL('../packages/host/src/sandbox-runtime.ts', import.meta.url).href;
   const targetScript = [
     'const fs=require("node:fs")',
     'const {spawn}=require("node:child_process")',
@@ -1430,7 +1430,7 @@ $rule = [Security.AccessControl.FileSystemAccessRule]::new($users, [Security.Acc
     const verifyA = path.join(rootA, 'verify');
     const verifiedA = path.join(rootA, 'verified');
     const releaseA = path.join(rootA, 'release');
-    const sandboxRuntimeUrl = new URL('../src/sandbox-runtime.ts', import.meta.url).href;
+    const sandboxRuntimeUrl = new URL('../packages/host/src/sandbox-runtime.ts', import.meta.url).href;
     const targetScript = [
       'const fs=require("node:fs")',
       'fs.writeFileSync(process.argv[1],"ready")',
@@ -1634,7 +1634,7 @@ $rule = [Security.AccessControl.FileSystemAccessRule]::new($users, [Security.Acc
     const runtimeReadyB = path.join(parent, 'runtime-b-ready');
     const outputA = path.join(rootA, 'output-a.txt');
     const outputB = path.join(rootB, 'output-b.txt');
-    const sandboxRuntimeUrl = new URL('../src/sandbox-runtime.ts', import.meta.url).href;
+    const sandboxRuntimeUrl = new URL('../packages/host/src/sandbox-runtime.ts', import.meta.url).href;
     const runtimeScript = [
       'import fs from "node:fs"',
       `import { runKodaXSandboxed } from ${JSON.stringify(sandboxRuntimeUrl)}`,
@@ -1835,7 +1835,7 @@ $rule = [Security.AccessControl.FileSystemAccessRule]::new($users, [Security.Acc
     await expect(stat(holderReady)).resolves.toBeDefined();
 
     const bashUrl = new URL('../packages/coding/src/tools/bash.ts', import.meta.url).href;
-    const sandboxUrl = new URL('../src/sandbox-runtime.ts', import.meta.url).href;
+    const sandboxUrl = new URL('../packages/host/src/sandbox-runtime.ts', import.meta.url).href;
     const workerScript = [
       `import { toolBash } from ${JSON.stringify(bashUrl)}`,
       `import { createAsrtShellSandbox } from ${JSON.stringify(sandboxUrl)}`,

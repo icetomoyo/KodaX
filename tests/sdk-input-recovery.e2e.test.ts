@@ -10,11 +10,11 @@ import { join, resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { PASTE_TMP_TTL_MS, persistImageAsBlock } from '@kodax-ai/agent';
 import { registerCustomProviders } from '@kodax-ai/llm';
-import { connectHostRpc, type HostRpcClient } from '../src/host-protocol/client.js';
-import { createKodaXHostClient, createRequestId, type HostCallParams, type KodaXHostClient } from '../src/host-protocol/host-client.js';
-import { runtimeDaemonEndpointFromState } from '../src/runtime-daemon/lifecycle.js';
-import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '../src/runtime-daemon/state.js';
-import { dialRuntimeDaemonHostRpc } from '../src/runtime-daemon/transport.js';
+import { connectHostRpc, type HostRpcClient } from '@kodax-ai/host/internal/host-protocol/client';
+import { createKodaXHostClient, createRequestId, type HostCallParams, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { runtimeDaemonEndpointFromState } from '@kodax-ai/host/internal/runtime-daemon/lifecycle';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '@kodax-ai/host/internal/runtime-daemon/state';
+import { dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
 import { createKodaXRuntime } from './runtime-fixture.js';
 
 // Visual inputs are pinned when queued, so queued image paths must exist on disk.

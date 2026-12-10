@@ -20,8 +20,8 @@ import type { KodaXMessage, KodaXToolDefinition } from '@kodax-ai/llm';
 import { getToolDefinition } from '../packages/coding/src/tools/registry.js';
 import { buildWorkerStableInstructions } from '../packages/coding/src/agents/worker-role-prompt.js';
 import { backgroundShellEndNotice, monitorLinesNotice } from '../packages/coding/src/tools/background-shells.js';
-import { scheduleFiredText } from '../src/session-schedules.js';
-import { sessionMessageText } from '../src/session-wake.js';
+import { scheduleFiredText } from '@kodax-ai/host/internal/session-schedules';
+import { sessionMessageText } from '@kodax-ai/host/internal/session-wake';
 import { runOneShot, runWithProviderConcurrency } from './harness/harness.js';
 import type { ModelAlias } from './harness/aliases.js';
 

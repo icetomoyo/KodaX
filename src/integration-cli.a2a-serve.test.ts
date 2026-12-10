@@ -16,7 +16,7 @@ let configHome = '';
 let previousKodaXHome: string | undefined;
 let configureKodaXRootCommand: typeof import('./kodax_cli.js').configureKodaXRootCommand;
 let configureIntegrationCommands: typeof import('./integration-cli.js').configureIntegrationCommands;
-let readA2AIntegration: typeof import('./a2a/config.js').readA2AIntegration;
+let readA2AIntegration: typeof import('@kodax-ai/host/internal/a2a/config').readA2AIntegration;
 
 async function runServe(
   args: readonly string[],
@@ -53,7 +53,7 @@ beforeAll(async () => {
   vi.resetModules();
   ({ configureKodaXRootCommand } = await import('./kodax_cli.js'));
   ({ configureIntegrationCommands } = await import('./integration-cli.js'));
-  ({ readA2AIntegration } = await import('./a2a/config.js'));
+  ({ readA2AIntegration } = await import('@kodax-ai/host/internal/a2a/config'));
 });
 
 afterAll(() => {

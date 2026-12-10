@@ -35,7 +35,10 @@ export function createVitestConfig(options: TestSuiteOptions = {}) {
       // aliases (Vite prefix-match order).
       alias: {
         '@kodax-ai/host/internal': resolveFromRoot('packages', 'host', 'src'),
+        '@kodax-ai/host/host-protocol': resolveFromRoot('packages', 'host', 'src', 'host-protocol', 'codec.ts'),
+        '@kodax-ai/host/host-client': resolveFromRoot('packages', 'host', 'src', 'host-protocol', 'host-client.ts'),
         '@kodax-ai/host/headless': resolveFromRoot('packages', 'host', 'src', 'headless.ts'),
+        '@kodax-ai/host': resolveFromRoot('packages', 'host', 'src', 'kodax-host.ts'),
         '@kodax-ai/kodax/media': resolveFromRoot('src', 'sdk-media.ts'),
         '@kodax-ai/kodax/session': resolveFromRoot('src', 'sdk-session.ts'),
         '@kodax-ai/kodax/runtime': resolveFromRoot('src', 'sdk-runtime-public.ts'),

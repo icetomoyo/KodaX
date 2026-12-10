@@ -587,11 +587,11 @@
       },
       {
         "label": "Runtime permission service",
-        "path": "src/runtime/permission-registry.ts"
+        "path": "packages/host/src/runtime/permission-registry.ts"
       },
       {
         "label": "Runtime matcher",
-        "path": "src/runtime-permission-scope.ts"
+        "path": "packages/host/src/runtime-permission-scope.ts"
       },
       {
         "label": "Exec Policy",
@@ -755,7 +755,7 @@
       },
       {
         "label": "ASRT adapter",
-        "path": "src/sandbox-runtime.ts"
+        "path": "packages/host/src/sandbox-runtime.ts"
       },
       {
         "label": "setup guide",
@@ -1459,11 +1459,11 @@
       },
       {
         "label": "A2A client",
-        "path": "src/a2a/client-executor.ts"
+        "path": "packages/host/src/a2a/client-executor.ts"
       },
       {
         "label": "A2A server",
-        "path": "src/a2a/server.ts"
+        "path": "packages/host/src/a2a/server.ts"
       },
       {
         "label": "A2A CLI",

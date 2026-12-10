@@ -6,11 +6,11 @@ import { spawn } from 'node:child_process';
 import { createOAuthRefreshDriver, openOAuthSession, validateCustomProviderConfig, type KodaXCustomProviderConfig } from '@kodax-ai/llm';
 import { getAgentConfigPath } from '@kodax-ai/agent';
 import { linkProviderOAuthRegistration, createTerminalProviderSetupInteraction } from '@kodax-ai/repl';
-import { createProviderCredentialManager } from './provider-credential-manager.js';
-export { createProviderCredentialManager } from './provider-credential-manager.js';
-import { assertProviderOAuthSessionScope, migrateProviderOAuthRegistration, providerOAuthStore } from './provider-oauth-store.js';
-export { providerOAuthStore } from './provider-oauth-store.js';
-import { loginProviderOAuth } from './provider-oauth-login.js';
+import { createProviderCredentialManager } from '@kodax-ai/host/internal/provider-credential-manager';
+export { createProviderCredentialManager } from '@kodax-ai/host/internal/provider-credential-manager';
+import { assertProviderOAuthSessionScope, migrateProviderOAuthRegistration, providerOAuthStore } from '@kodax-ai/host/internal/provider-oauth-store';
+export { providerOAuthStore } from '@kodax-ai/host/internal/provider-oauth-store';
+import { loginProviderOAuth } from '@kodax-ai/host/internal/provider-oauth-login';
 
 export async function readOAuthConnection(configPath: string, name: string): Promise<KodaXCustomProviderConfig> {
   const config: unknown = JSON.parse(await readFile(configPath, 'utf8'));

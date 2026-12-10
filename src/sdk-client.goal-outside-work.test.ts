@@ -7,8 +7,8 @@ import {
   type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
 import { awaitNoteWork } from '@kodax-ai/coding';
-import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
-import { createKodaXHost, type KodaXHost } from './kodax-host.js';
+import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { createKodaXHost, type KodaXHost } from '@kodax-ai/host';
 
 /** Asks to complete the goal once per input (`completeCallId`), then stops with text. */
 class OrchestratorProvider extends KodaXBaseProvider {

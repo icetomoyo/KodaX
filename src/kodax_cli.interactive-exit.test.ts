@@ -67,14 +67,14 @@ afterEach(async () => {
   vi.doUnmock('@kodax-ai/coding');
   vi.doUnmock('@kodax-ai/repl');
   vi.doUnmock('@kodax-ai/host/headless');
-  vi.doUnmock('./sdk-runtime.js');
+  vi.doUnmock('@kodax-ai/host/internal/embedded-runtime');
   vi.doUnmock('./repl-host/connect.js');
-  vi.doUnmock('./sandbox-runtime.js');
-  vi.doUnmock('./a2a/runtime-config.js');
-  vi.doUnmock('./runtime-daemon/manager.js');
-  vi.doUnmock('./runtime-daemon/lifecycle.js');
-  vi.doUnmock('./runtime-daemon/process.js');
-  vi.doUnmock('./provider-credential-manager.js');
+  vi.doUnmock('@kodax-ai/host/internal/sandbox-runtime');
+  vi.doUnmock('@kodax-ai/host/internal/a2a/runtime-config');
+  vi.doUnmock('@kodax-ai/host/internal/runtime-daemon/manager');
+  vi.doUnmock('@kodax-ai/host/internal/runtime-daemon/lifecycle');
+  vi.doUnmock('@kodax-ai/host/internal/runtime-daemon/process');
+  vi.doUnmock('@kodax-ai/host/internal/provider-credential-manager');
   vi.doUnmock('./cli-provider-credentials.js');
   process.argv = originalArgv;
   if (originalVitest === undefined) {
@@ -142,7 +142,7 @@ async function importMainWithMocks(options: {
   readonly harness: InteractiveMainHarness;
 }> {
   const calls: string[] = [];
-  vi.doMock('./provider-credential-manager.js', () => ({ createProviderCredentialManager: () => ({ describe: async () => ({ stored: false }) }) }));
+  vi.doMock('@kodax-ai/host/internal/provider-credential-manager', () => ({ createProviderCredentialManager: () => ({ describe: async () => ({ stored: false }) }) }));
   vi.doMock('./cli-provider-credentials.js', () => ({ createCliProviderCredentialAccess: () => ({ authorizeExecution: async () => undefined, close: async () => undefined }) }));
   const runtimeOptions: unknown[] = [];
   const runtimeStarts: unknown[] = [];
@@ -477,12 +477,12 @@ async function importMainWithMocks(options: {
     }),
   }));
   if (options.mockSdkRuntime !== false) {
-    vi.doMock('./sdk-runtime.js', () => ({
+    vi.doMock('@kodax-ai/host/internal/embedded-runtime', () => ({
       createKodaXHostRuntime,
       readHostRuntimeConfig: () => ({}),
     }));
   }
-  vi.doMock('./sandbox-runtime.js', () => ({
+  vi.doMock('@kodax-ai/host/internal/sandbox-runtime', () => ({
     isWindowsSandboxV2SetupCurrent: vi.fn(() => true),
     prepareSandboxRuntimeForSetup: vi.fn(async () => ({
       status: 'ready' as const,
@@ -495,7 +495,7 @@ async function importMainWithMocks(options: {
   }));
   // The agent and repl mocks fix the data root; host-data-root.test.ts covers the check.
   vi.doMock('./cli/host-data-root.js', () => ({ assertHostDataRoot: vi.fn() }));
-  vi.doMock('./a2a/runtime-config.js', () => ({
+  vi.doMock('@kodax-ai/host/internal/a2a/runtime-config', () => ({
     createConfiguredA2ARuntimeIntegration: vi.fn(() => ({
       runtimeOptions: { factories: [], policy: vi.fn(() => ({ allowed: true })) },
       start: vi.fn(async () => ({
@@ -506,7 +506,7 @@ async function importMainWithMocks(options: {
     })),
   }));
   if (options.mockDaemonLease === true) {
-    vi.doMock('./runtime-daemon/manager.js', () => ({
+    vi.doMock('@kodax-ai/host/internal/runtime-daemon/manager', () => ({
       acquireRuntimeDaemonLease: vi.fn(async (leaseOptions: {
         readonly createRuntime: (runtimeId: string) => Promise<{
           readonly close: () => Promise<void>;
@@ -534,7 +534,7 @@ async function importMainWithMocks(options: {
   }
   if (options.attachedDaemonLeaseOwnerPid !== undefined) {
     const ownerPid = options.attachedDaemonLeaseOwnerPid;
-    vi.doMock('./runtime-daemon/manager.js', () => ({
+    vi.doMock('@kodax-ai/host/internal/runtime-daemon/manager', () => ({
       acquireRuntimeDaemonLease: vi.fn(async () => ({
         transport: {},
         endpoint: { path: 'mock-daemon-endpoint' },
@@ -544,8 +544,8 @@ async function importMainWithMocks(options: {
         shutdown: daemonShutdown,
       })),
     }));
-    vi.doMock('./runtime-daemon/lifecycle.js', async (importOriginal) => ({
-      ...(await importOriginal<typeof import('./runtime-daemon/lifecycle.js')>()),
+    vi.doMock('@kodax-ai/host/internal/runtime-daemon/lifecycle', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('@kodax-ai/host/internal/runtime-daemon/lifecycle')>()),
       observeRuntimeDaemonHealth: vi.fn(async () => ({
         state: { pid: ownerPid },
         pidAlive: true,
@@ -554,8 +554,8 @@ async function importMainWithMocks(options: {
       })),
     }));
     // The real one redirects this worker's stdout and stderr into the bootstrap log.
-    vi.doMock('./runtime-daemon/process.js', async (importOriginal) => ({
-      ...(await importOriginal<typeof import('./runtime-daemon/process.js')>()),
+    vi.doMock('@kodax-ai/host/internal/runtime-daemon/process', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('@kodax-ai/host/internal/runtime-daemon/process')>()),
       detachRuntimeDaemonBootstrapOutput: vi.fn(),
     }));
   }

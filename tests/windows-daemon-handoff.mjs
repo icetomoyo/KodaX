@@ -43,7 +43,7 @@ async function until(label, predicate, timeout = 30_000) {
 }
 
 async function launcher() {
-  const source = name => pathToFileURL(path.join(repo, 'src/runtime-daemon', name)).href;
+  const source = name => pathToFileURL(path.join(repo, 'packages/host/src/runtime-daemon', name)).href;
   const { spawnWindowsJobContainedProcess } = await import(source('windows-job-supervisor.ts'));
   const { createRuntimeDaemonStartupProcess, waitForHealthyDaemonStartup } = await import(source('process.ts'));
   const { observeRuntimeDaemonHealth } = await import(source('lifecycle.ts'));
@@ -291,7 +291,7 @@ if (role) {
   throw new Error('This acceptance script requires Windows Job containment');
 } else {
   await access(cli);
-  await access(path.join(repo, 'src/runtime-daemon/windows-job-supervisor.ts'));
+  await access(path.join(repo, 'packages/host/src/runtime-daemon/windows-job-supervisor.ts'));
   for (const kind of ['ensure', 'kill', 'abort-a2a']) await scenario(kind);
   await rejectedA2A();
 }

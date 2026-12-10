@@ -11,8 +11,8 @@
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 import type { KodaXEvents } from '@kodax-ai/coding';
 
-import type { KodaXHostClient } from './host-protocol/host-client.js';
-import type { LocalSessionView, LocalViewItem } from './host-protocol/view.js';
+import type { KodaXHostClient } from '@kodax-ai/host/host-client';
+import type { LocalSessionView, LocalViewItem } from '@kodax-ai/host/internal/host-protocol/view';
 import { createItemReader } from './repl-host/item-reader.js';
 
 /** What was reported of one item. */

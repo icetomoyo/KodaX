@@ -2,8 +2,8 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { createRequestId } from '../src/host-protocol/host-client.js';
-import { ensureKodaXHostClient } from '../src/local-host-client.js';
+import { createRequestId } from '@kodax-ai/host/host-client';
+import { ensureKodaXHostClient } from '@kodax-ai/host/internal/local-host-client';
 import { getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '../src/sdk-runtime.js';
 
 it('inspects and prewarms the executing Host project shared by two clients without Provider requests', async () => {

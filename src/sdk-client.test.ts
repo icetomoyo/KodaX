@@ -3,8 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 
-import { createRequestId, type HostCallParams, type HostSessionView } from './host-protocol/host-client.js';
-import { createKodaXHost } from './kodax-host.js';
+import { createRequestId, type HostCallParams, type HostSessionView } from '@kodax-ai/host/host-client';
+import { createKodaXHost } from '@kodax-ai/host';
 
 it('reads actual Host sessions through the product SDK without owning their lifetime', async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kodax-client-')));

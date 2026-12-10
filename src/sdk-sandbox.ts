@@ -17,7 +17,7 @@ export {
   sandboxRuntimeCapability as getKodaXSandboxCapability,
   sandboxSetupGuidance as getKodaXSandboxSetupGuidance,
   setupSandboxRuntime as setupKodaXSandbox,
-} from './sandbox-runtime.js';
+} from '@kodax-ai/host/internal/sandbox-runtime';
 
 export type {
   KodaXSandboxFilesystemPolicy,
@@ -27,9 +27,9 @@ export type {
   KodaXSandboxRunResult,
   SandboxRuntimeDoctorResult as KodaXSandboxDoctorResult,
   SandboxSetupOutcome as KodaXSandboxSetupOutcome,
-} from './sandbox-runtime.js';
+} from '@kodax-ai/host/internal/sandbox-runtime';
 
 export type {
   SandboxSetupErrorCode as KodaXSandboxSetupErrorCode,
   SandboxSetupPhase as KodaXSandboxSetupPhase,
-} from './windows-elevated-setup.js';
+} from '@kodax-ai/host/internal/windows-elevated-setup';

@@ -1,9 +1,9 @@
 /** A separate trusted Main whose process is killed by the public SDK recovery test. */
-import { connectHostRpc } from '../src/host-protocol/client.js';
-import { createKodaXHostClient, createRequestId, type HostCallParams } from '../src/host-protocol/host-client.js';
-import { runtimeDaemonEndpointFromState } from '../src/runtime-daemon/lifecycle.js';
-import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '../src/runtime-daemon/state.js';
-import { dialRuntimeDaemonHostRpc } from '../src/runtime-daemon/transport.js';
+import { connectHostRpc } from '@kodax-ai/host/internal/host-protocol/client';
+import { createKodaXHostClient, createRequestId, type HostCallParams } from '@kodax-ai/host/host-client';
+import { runtimeDaemonEndpointFromState } from '@kodax-ai/host/internal/runtime-daemon/lifecycle';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths } from '@kodax-ai/host/internal/runtime-daemon/state';
+import { dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
 
 const homeDir = process.argv[2]!;
 const endpoint = process.argv[3]!;

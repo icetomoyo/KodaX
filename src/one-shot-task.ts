@@ -9,15 +9,15 @@ import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 import { mapLegacyReasoningModeToEffortIntent } from '@kodax-ai/llm';
 import { getGitRoot } from '@kodax-ai/host/headless';
 
-import { HostProtocolError } from './host-protocol/codec.js';
+import { HostProtocolError } from '@kodax-ai/host/host-protocol';
 import {
   createRequestId,
   type HostCallParams,
   type HostCallResult,
   type HostSessionObservation,
   type KodaXHostClient,
-} from './host-protocol/host-client.js';
-import type { LocalSessionView } from './host-protocol/view.js';
+} from '@kodax-ai/host/host-client';
+import type { LocalSessionView } from '@kodax-ai/host/internal/host-protocol/view';
 import { createOneShotProgress } from './one-shot-progress.js';
 import type { ReplLeases } from './repl-host/leases.js';
 

@@ -10,7 +10,7 @@ import {
 import type { ClientLineageSummary, ClientSessionView } from '@kodax-ai/coding/client-contract';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import { createSessionLineage, applySessionCompaction, COMPACTION_SUMMARY_PREFIX, COMPACTED_HISTORY_RECOVERY_GUIDANCE, getSessionMessagesFromLineage } from '@kodax-ai/agent';
-import { MAX_SIDE_LETTER_CHARS, SideChats, sideRequester } from './side-chat.js';
+import { MAX_SIDE_LETTER_CHARS, SideChats, sideRequester } from '@kodax-ai/host/internal/side-chat';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 
 class LineageProvider extends KodaXBaseProvider {

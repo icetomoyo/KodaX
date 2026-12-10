@@ -7,13 +7,13 @@ import { randomUUID } from 'node:crypto';
 
 import type { Command } from 'commander';
 
-import { connectHostRpc, type HostRpcClient } from './host-protocol/client.js';
-import type { HostResult } from './host-protocol/methods.js';
-import { observeRuntimeDaemonHealth, runtimeDaemonEndpointFromState } from './runtime-daemon/lifecycle.js';
+import { connectHostRpc, type HostRpcClient } from '@kodax-ai/host/internal/host-protocol/client';
+import type { HostResult } from '@kodax-ai/host/internal/host-protocol/methods';
+import { observeRuntimeDaemonHealth, runtimeDaemonEndpointFromState } from '@kodax-ai/host/internal/runtime-daemon/lifecycle';
 import {
   classifyRuntimeDaemonHealth, readRuntimeDaemonToken, resolveRuntimeDaemonPathsFromConfigHome, type RuntimeDaemonState,
-} from './runtime-daemon/state.js';
-import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
+} from '@kodax-ai/host/internal/runtime-daemon/state';
+import { dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
 
 type Device = HostResult<'device.list'>['items'][number];
 type Connection = Pick<HostRpcClient, 'request' | 'close'>;

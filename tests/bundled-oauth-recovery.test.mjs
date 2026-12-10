@@ -46,7 +46,7 @@ if (process.argv[2] === '--interrupt-migration') {
   process.disconnect();
 } else {
   // The credential service the CLI binds its authorizers to over a v2 client
-  // (src/host-credentials.ts, which the SDK does not export): each lease request
+  // (packages/host/src/host-credentials.ts, which the SDK does not export): each lease request
   // goes to the broker of the lease it names.
   const hostCredentials = client => {
     const brokers = new Map();

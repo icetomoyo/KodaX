@@ -12,9 +12,9 @@ import { preparePromptInputArtifacts } from '../../packages/repl/src/common/inpu
 import { createClientInputQueue } from '../../packages/repl/src/ui/client-input-queue.js';
 import { listBackgroundWork, readClientPlaneHistory } from '../../packages/repl/src/ui/client-plane.js';
 import { disposeReplHosts, LONG_REPLY, MODEL, replHost, viewWhere } from '../../tests/repl-v2-host.js';
-import { createRequestId } from '../host-protocol/host-client.js';
-import { SUGGESTION_TIMEOUT_MS } from '../next-step-suggestion.js';
-import { TITLE_TIMEOUT_MS } from '../session-title.js';
+import { createRequestId } from '@kodax-ai/host/host-client';
+import { SUGGESTION_TIMEOUT_MS } from '@kodax-ai/host/internal/next-step-suggestion';
+import { TITLE_TIMEOUT_MS } from '@kodax-ai/host/internal/session-title';
 import { createReplLeases } from './leases.js';
 
 // The Vitest setup turns the automatic title off; these tests cover it.

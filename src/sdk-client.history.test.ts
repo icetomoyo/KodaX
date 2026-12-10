@@ -10,11 +10,11 @@ import {
 } from '@kodax-ai/llm';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { connectTestHost } from '../tests/repl-v2-host.js';
-import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
-import type { LocalSessionView } from './host-protocol/view.js';
+import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import type { LocalSessionView } from '@kodax-ai/host/internal/host-protocol/view';
 import { createReplClientPlane } from './repl-host/plane.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import { createClassicPlaneDisplayDiffer } from '../packages/repl/src/interactive/classic-plane-display.js';

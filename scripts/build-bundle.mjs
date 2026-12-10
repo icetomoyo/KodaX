@@ -429,10 +429,10 @@ const cliResult = await build({
   plugins: [...commonOptions.plugins, {
     name: 'lazy-cli-history-reader',
     setup(builder) {
-      builder.onResolve({ filter: /^\.\/a2a\/server\.js$/ }, () => ({ path: './sdk-a2a.js', external: true }));
+      builder.onResolve({ filter: /^@kodax-ai\/host\/internal\/a2a\/server$/ }, () => ({ path: './sdk-a2a.js', external: true }));
       // History readers are bundled separately, so parent-relative imports
       // must resolve to the private siblings of the bundled CLI.
-      builder.onResolve({ filter: /^\.\.\/(client-history|history-turn)\.js$/ }, ({ path: specifier }) => ({ path: specifier.slice(1), external: true }));
+      builder.onResolve({ filter: /^(?:\.\.\/(?:client-history|history-turn)\.js|@kodax-ai\/host\/internal\/(?:client-history|history-turn))$/ }, ({ path: specifier }) => ({ path: './' + path.basename(specifier, '.js') + '.js', external: true }));
     },
   }],
   outfile: path.join(distDir, 'kodax_cli.js'),
@@ -516,10 +516,10 @@ sdkEntryPoints['provider-auth-cli'] = path.join(repoRoot, 'src/provider-auth-cli
 sdkEntryPoints['storage-repair-cli'] = path.join(repoRoot, 'src/storage-repair-cli.ts');
 sdkEntryPoints.kodax_doctor = path.join(repoRoot, 'src/kodax_doctor.ts');
 sdkEntryPoints['one-shot-task'] = path.join(repoRoot, 'src/one-shot-task.ts');
-sdkEntryPoints['history-turn'] = path.join(repoRoot, 'src/history-turn.ts');
-sdkEntryPoints['client-history'] = path.join(repoRoot, 'src/client-history.ts');
-sdkEntryPoints['maintenance-scheduler'] = path.join(repoRoot, 'src/runtime-daemon/maintenance-scheduler.ts');
-sdkEntryPoints['host-rpc-protocol'] = path.join(repoRoot, 'src/runtime-daemon/host-rpc-protocol.ts');
+sdkEntryPoints['history-turn'] = path.join(repoRoot, 'packages/host/dist/history-turn.js');
+sdkEntryPoints['client-history'] = path.join(repoRoot, 'packages/host/dist/client-history.js');
+sdkEntryPoints['maintenance-scheduler'] = path.join(repoRoot, 'packages/host/dist/runtime-daemon/maintenance-scheduler.js');
+sdkEntryPoints['host-rpc-protocol'] = path.join(repoRoot, 'packages/host/dist/runtime-daemon/host-rpc-protocol.js');
 sdkEntryPoints.acp_server = path.join(repoRoot, 'src/acp_server.ts');
 sdkEntryPoints['integration-cli'] = path.join(repoRoot, 'src/integration-cli.ts');
 
@@ -566,7 +566,7 @@ const browserResult = await build({
   banner: commonOptions.banner,
 });
 const strayBrowserInputs = Object.keys(browserResult.metafile.inputs)
-  .filter((input) => input !== 'src/sdk-browser.ts' && !input.startsWith('src/host-protocol/'));
+  .filter((input) => input !== 'src/sdk-browser.ts' && !input.startsWith('packages/host/dist/host-protocol/'));
 if (strayBrowserInputs.length > 0) {
   throw new Error(`The browser SDK pulled in more than the protocol client: ${strayBrowserInputs.join(', ')}`);
 }
@@ -592,7 +592,7 @@ log(`  OK dist/semantic-worker.js (${(workerBytes / 1024).toFixed(0)} kB)`);
 log('Building dist/sandbox-network-broker.js (Windows ASRT network sidecar)...');
 await build({
   ...commonOptions,
-  entryPoints: [path.join(repoRoot, 'src/sandbox-network-broker-entry.ts')],
+  entryPoints: [path.join(repoRoot, 'packages/host/dist/sandbox-network-broker-entry.js')],
   outfile: path.join(distDir, 'sandbox-network-broker.js'),
 });
 const sandboxNetworkBrokerBytes = statSync(
@@ -671,7 +671,7 @@ log(`Copying provider-capabilities.json → ${path.relative(repoRoot, capJsonDst
 cpSync(capJsonSrc, capJsonDst);
 cpSync(path.join(repoRoot, 'packages/coding/src/self-knowledge/manual-topics.json'), path.join(distDir, 'manual-topics.json'));
 cpSync(path.join(repoRoot, 'packages/coding/src/prompts/static-text.json'), path.join(distDir, 'static-text.json'));
-cpSync(path.join(repoRoot, 'src/windows-native-scripts.json'), path.join(distDir, 'windows-native-scripts.json'));
+cpSync(path.join(repoRoot, 'packages/host/src/windows-native-scripts.json'), path.join(distDir, 'windows-native-scripts.json'));
 cpSync(path.join(repoRoot, 'packages/agent/src/runtime/windows-effect-job-programs.json'), path.join(distDir, 'windows-effect-job-programs.json'));
 cpSync(path.join(repoRoot, 'packages/host/src/common/generated-config-templates.json'), path.join(distDir, 'generated-config-templates.json'));
 log(`  ✓ dist/provider-capabilities.json copied`);

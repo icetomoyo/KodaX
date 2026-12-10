@@ -17,8 +17,8 @@ vi.mock('node:child_process', async (importOriginal) => {
   }) };
 });
 
-import { createRequestId } from './host-protocol/host-client.js';
-import { createKodaXHost } from './kodax-host.js';
+import { createRequestId } from '@kodax-ai/host/host-client';
+import { createKodaXHost } from '@kodax-ai/host';
 
 it.each([
   { scope: 'ordinary', args: [] },

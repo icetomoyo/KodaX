@@ -15,16 +15,16 @@ import type { KodaXOptions, KodaXResult } from '@kodax-ai/coding';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import { executeChildAgents } from '../packages/coding/src/child-executor.js';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
 import {
   readRuntimeDaemonLockOwner,
   readRuntimeDaemonToken,
   resolveRuntimeDaemonPaths,
   tryAcquireRuntimeDaemonLock,
-} from './runtime-daemon/state.js';
-import { connectHostRpc } from './host-protocol/client.js';
-import { createRequestId } from './host-protocol/host-client.js';
-import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
+} from '@kodax-ai/host/internal/runtime-daemon/state';
+import { connectHostRpc } from '@kodax-ai/host/internal/host-protocol/client';
+import { createRequestId } from '@kodax-ai/host/host-client';
+import { dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
 
 const codingMock = vi.hoisted(() => ({ runManagedTask: vi.fn() }));
 

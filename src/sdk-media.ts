@@ -6,4 +6,4 @@
  */
 
 export * from '@kodax-ai/agent/media';
-export { publishGeneratedImages } from './generated-image-publication.js';
+export { publishGeneratedImages } from '@kodax-ai/host/internal/generated-image-publication';

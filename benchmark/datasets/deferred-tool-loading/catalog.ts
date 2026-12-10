@@ -2,7 +2,7 @@
  * FEATURE_334 (D06) — Realistic KBot-style lent host_tool catalog for
  * deferred tool loading evaluation (revision r2).
  *
- * 27 host_tool definitions matching `src/host-protocol/lease.ts#HostTool`:
+ * 27 host_tool definitions matching `packages/host/src/host-protocol/lease.ts#HostTool`:
  * - 24 deferred business tools (`deferLoading: true`), including:
  *   - 7 KBot team/duty tools with English `snake_case` names, natural Chinese
  *     multi-sentence descriptions, routing boundaries, and multi-action enums

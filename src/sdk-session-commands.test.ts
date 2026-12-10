@@ -5,8 +5,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createInteractiveContext, executeCommand, type CommandCallbacks } from '@kodax-ai/repl';
 import { disposeReplHosts, replHost } from '../tests/repl-v2-host.js';
-import { HostProtocolError } from './host-protocol/codec.js';
-import { createRequestId } from './host-protocol/host-client.js';
+import { HostProtocolError } from '@kodax-ai/host/host-protocol';
+import { createRequestId } from '@kodax-ai/host/host-client';
 import { createReplSessionBindings } from './repl-host/sessions.js';
 
 afterEach(disposeReplHosts, 60_000);

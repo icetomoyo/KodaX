@@ -8,7 +8,7 @@ const acp = vi.hoisted(() => ({
   archive: vi.fn(async (_storage: unknown, candidates: readonly unknown[]) => candidates),
 }));
 
-vi.mock('../local-host-client.js', () => ({ ensureKodaXHostClient: vi.fn(async () => host) }));
+vi.mock('@kodax-ai/host/internal/local-host-client', () => ({ ensureKodaXHostClient: vi.fn(async () => host) }));
 vi.mock('../acp_session_cleanup.js', () => ({
   findAcpPollutionCandidates: acp.find,
   archiveAcpPollutionCandidates: acp.archive,

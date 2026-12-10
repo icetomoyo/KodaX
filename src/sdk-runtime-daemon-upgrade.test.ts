@@ -3,8 +3,8 @@
  * (FEATURE_314 T14): waiting for another launcher or a publishing owner,
  * deadlines and cancellation across owner changes, legacy slots, and how an
  * older Host is stopped. The process layer is faked; the files of the home
- * are real. Rules that src/host-launcher.test.ts or
- * src/host-launcher.decisions.test.ts already hold are not repeated here.
+ * are real. Rules that packages/host/src/host-launcher.test.ts or
+ * packages/host/src/host-launcher.decisions.test.ts already hold are not repeated here.
  */
 import * as fs from 'node:fs';
 import os from 'node:os';
@@ -14,9 +14,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setKodaXDiagnosticSink, type KodaXDiagnostic } from '@kodax-ai/agent';
 import type { ClientStartupProgress } from '@kodax-ai/coding/client-contract';
 
-import type { HostRpcDial } from './host-protocol/client.js';
-import { HOST_PROTOCOL, HostProtocolError, hostRpcFailure } from './host-protocol/codec.js';
-import type { RuntimeDaemonEnsuredProcess } from './runtime-daemon/process.js';
+import type { HostRpcDial } from '@kodax-ai/host/internal/host-protocol/client';
+import { HOST_PROTOCOL, HostProtocolError, hostRpcFailure } from '@kodax-ai/host/host-protocol';
+import type { RuntimeDaemonEnsuredProcess } from '@kodax-ai/host/internal/runtime-daemon/process';
 import {
   ensureRuntimeDaemonDirectories,
   resolveRuntimeDaemonPathsFromConfigHome,
@@ -24,7 +24,7 @@ import {
   type RuntimeDaemonLockOwner,
   type RuntimeDaemonPaths,
   type RuntimeDaemonProbedHost,
-} from './runtime-daemon/state.js';
+} from '@kodax-ai/host/internal/runtime-daemon/state';
 
 const mocks = vi.hoisted(() => ({
   ensure: vi.fn(),
@@ -37,28 +37,28 @@ const mocks = vi.hoisted(() => ({
   build: { origin: '/install/a', fingerprint: 'a-new' },
 }));
 
-vi.mock('./runtime-build-identity.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./runtime-build-identity.js')>(),
+vi.mock('@kodax-ai/host/internal/runtime-build-identity', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@kodax-ai/host/internal/runtime-build-identity')>(),
   LOCAL_RUNTIME_BUILD: mocks.build,
   readRuntimeBuildIdentity: () => mocks.build,
 }));
-vi.mock('./runtime-daemon/process.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./runtime-daemon/process.js')>();
+vi.mock('@kodax-ai/host/internal/runtime-daemon/process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@kodax-ai/host/internal/runtime-daemon/process')>();
   mocks.realEnsure = actual.ensureRuntimeDaemonProcess as (options: unknown) => Promise<unknown>;
   return { ...actual, ensureRuntimeDaemonProcess: mocks.ensure, waitForRuntimeDaemonOwnerExit: mocks.waitForExit };
 });
-vi.mock('./runtime-daemon/state.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./runtime-daemon/state.js')>(),
+vi.mock('@kodax-ai/host/internal/runtime-daemon/state', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@kodax-ai/host/internal/runtime-daemon/state')>(),
   findRuntimeSessionStorageHost: mocks.find,
   tryAcquireRuntimeSessionStorageStartup: mocks.gate,
   prepareRuntimeDaemonOwner: mocks.prepare,
 }));
-vi.mock('./runtime-daemon/transport.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./runtime-daemon/transport.js')>(),
+vi.mock('@kodax-ai/host/internal/runtime-daemon/transport', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@kodax-ai/host/internal/runtime-daemon/transport')>(),
   dialRuntimeDaemonHostRpc: mocks.dial,
 }));
 
-const { launchLocalHost } = await import('./host-launcher.js');
+const { launchLocalHost } = await import('@kodax-ai/host/internal/host-launcher');
 
 const CLIENT = { name: 'my-app', version: '1.0.0', instanceId: 'app-instance-1' };
 const OLDER_BUILD = { origin: '/install/a', fingerprint: 'a-old' };

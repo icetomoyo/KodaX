@@ -386,7 +386,7 @@ function buildOne(target, version) {
   cpSync(capJsonSrc, join(outDir, 'provider-capabilities.json'));
   cpSync(join(ROOT, 'packages/coding/src/self-knowledge/manual-topics.json'), join(outDir, 'manual-topics.json'));
   cpSync(join(ROOT, 'packages/coding/src/prompts/static-text.json'), join(outDir, 'static-text.json'));
-  cpSync(join(ROOT, 'src/windows-native-scripts.json'), join(outDir, 'windows-native-scripts.json'));
+  cpSync(join(ROOT, 'packages/host/src/windows-native-scripts.json'), join(outDir, 'windows-native-scripts.json'));
   cpSync(join(ROOT, 'packages/agent/src/runtime/windows-effect-job-programs.json'), join(outDir, 'windows-effect-job-programs.json'));
   cpSync(join(ROOT, 'packages/host/src/common/generated-config-templates.json'), join(outDir, 'generated-config-templates.json'));
 
@@ -421,7 +421,7 @@ function buildOne(target, version) {
   // Bun --compile binary that resolves onto the virtual B:\ drive and never
   // exists, so every sandboxed operation (and `sandbox doctor`/`setup`)
   // reports the backend unavailable. resolveSrtWinSourcePath() in
-  // src/sandbox-runtime.ts reads this sidecar next to the executable instead.
+  // packages/host/src/sandbox-runtime.ts reads this sidecar next to the executable instead.
   if (target.startsWith('win-')) {
     const srtWinArch = target.endsWith('x64') ? 'x64' : 'arm64';
     const nativeArch = srtWinArch;
@@ -616,7 +616,7 @@ async function verifyHostBinary(binaryPath) {
     // The expected protocol is read from the source constant so the smoke
     // stays exact across protocol bumps instead of pinning a stale number.
     const trustedTextSource = readFileSync(
-      resolve(ROOT, 'src', 'windows-text-transaction.ts'),
+      resolve(ROOT, 'packages/host/src', 'windows-text-transaction.ts'),
       'utf8',
     );
     const expectedProtocol = Number(

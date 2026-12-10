@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { inspectStorageRepair, inspectStorageRepairCandidate, applyStorageRepair, confirmStorageRepair,
-  type StorageRepairTarget, type StorageRepairPlan, type StorageRepairReceipt } from './storage-repair.js';
+  type StorageRepairTarget, type StorageRepairPlan, type StorageRepairReceipt } from '@kodax-ai/host/internal/storage-repair';
 
 function request<T>(file: string): T {
   let raw: string;

@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import { protectMcpCredentialDirectories, setAgentConfigHome } from '@kodax-ai/agent';
 import { createFileProviderCredentialStore } from '@kodax-ai/llm';
 import { toolBash } from '@kodax-ai/coding';
-import { createAsrtShellSandbox, doctorSandboxRuntime } from '../src/sandbox-runtime.js';
+import { createAsrtShellSandbox, doctorSandboxRuntime } from '@kodax-ai/host/internal/sandbox-runtime';
 
 // Reuse an already provisioned backend. Never repair shared users, ACLs or
 // setup markers from this regression; CI provisions its own runner separately.

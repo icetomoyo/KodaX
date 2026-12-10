@@ -18,8 +18,8 @@ const identity = vi.hoisted(() => ({ local: { origin: '', fingerprint: '' }, ins
 // The launcher only replaces a Host whose build differs from its own. A Host
 // started from this checkout has the same build, so the test makes this
 // process look newer while it decides, and the real build again afterwards.
-vi.mock('./runtime-build-identity.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./runtime-build-identity.js')>();
+vi.mock('@kodax-ai/host/internal/runtime-build-identity', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@kodax-ai/host/internal/runtime-build-identity')>();
   Object.assign(identity.local, actual.LOCAL_RUNTIME_BUILD);
   identity.installed = actual.LOCAL_RUNTIME_BUILD.fingerprint;
   return {
@@ -31,17 +31,17 @@ vi.mock('./runtime-build-identity.js', async (importOriginal) => {
   };
 });
 
-import { launchLocalHost, type LaunchedLocalHost } from './host-launcher.js';
-import { connectHostRpc, type HostRpcClient } from './host-protocol/client.js';
-import { createRequestId } from './host-protocol/host-client.js';
-import { observeRuntimeDaemonHealth } from './runtime-daemon/lifecycle.js';
-import { waitForRuntimeDaemonOwnerExit } from './runtime-daemon/process.js';
+import { launchLocalHost, type LaunchedLocalHost } from '@kodax-ai/host/internal/host-launcher';
+import { connectHostRpc, type HostRpcClient } from '@kodax-ai/host/internal/host-protocol/client';
+import { createRequestId } from '@kodax-ai/host/host-client';
+import { observeRuntimeDaemonHealth } from '@kodax-ai/host/internal/runtime-daemon/lifecycle';
+import { waitForRuntimeDaemonOwnerExit } from '@kodax-ai/host/internal/runtime-daemon/process';
 import {
   readRuntimeDaemonLockOwner, readRuntimeDaemonState, readRuntimeDaemonToken,
   resolveRuntimeDaemonPaths, readRuntimeOwnerPolicy, updateRuntimeOwnerPolicy,
   tryAcquireRuntimeDaemonLock, releaseRuntimeDaemonLock, type RuntimeDaemonPaths,
-} from './runtime-daemon/state.js';
-import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
+} from '@kodax-ai/host/internal/runtime-daemon/state';
+import { dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
 
 const CLIENT = { name: 'launcher-test', version: '1.0.0' };
 

@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { attachClassicPlaneDisplay, runClientPlaneRound } from '@kodax-ai/repl';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 import { disposeReplHosts, LONG_REPLY, replHost, viewWhere } from '../tests/repl-v2-host.js';
-import { createRequestId } from './host-protocol/host-client.js';
+import { createRequestId } from '@kodax-ai/host/host-client';
 
 afterEach(disposeReplHosts, 60_000);
 

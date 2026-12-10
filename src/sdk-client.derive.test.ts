@@ -9,17 +9,17 @@ import {
 } from '@kodax-ai/llm';
 import { createSessionLineage, withKodaXFileLock } from '@kodax-ai/agent';
 import { FileSessionStorage } from '../packages/repl/src/interactive/storage.js';
-import { SessionViewOwner } from './session-view.js';
+import { SessionViewOwner } from '@kodax-ai/host/internal/session-view';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
 import { connectTestHost } from '../tests/repl-v2-host.js';
-import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
-import type { ViewItem } from './host-protocol/view.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import type { ViewItem } from '@kodax-ai/host/internal/host-protocol/view';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 // Fork and rewind at turn boundaries, a fork that names a missing entry or a
 // stale turn, and forking or recovering a running Session are covered by
-// src/runtime-daemon/host-rpc.test.ts "forks a Session once per request…",
+// packages/host/src/runtime-daemon/host-rpc.test.ts "forks a Session once per request…",
 // "goes back in the conversation…" and "starts a Session from what another learned…".
 
 const REUSED_TOOL_CALL_ID = 'reused:tool:suffix';

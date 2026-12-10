@@ -4,13 +4,13 @@ import { randomUUID } from 'node:crypto';
 import fsSync from 'fs';
 import os from 'node:os';
 import path from 'path';
-import { launchLocalHost } from '../host-launcher.js';
+import { launchLocalHost } from '@kodax-ai/host/internal/host-launcher';
 import {
   isRuntimeDaemonOwnerPidAlive,
   isRuntimeDaemonPidAlive,
   observeRuntimeDaemonHealth,
   readLivePrivateHostOwner,
-} from '../runtime-daemon/lifecycle.js';
+} from '@kodax-ai/host/internal/runtime-daemon/lifecycle';
 import {
   classifyRuntimeDaemonHealth,
   HOST_STATUS_EXIT_CODES,
@@ -30,17 +30,17 @@ import {
   type RuntimeDaemonHealth,
   type RuntimeDaemonPaths,
   type RuntimeDaemonState,
-} from '../runtime-daemon/state.js';
+} from '@kodax-ai/host/internal/runtime-daemon/state';
 import {
   parseOptionalNonNegativeInt,
   mergeCommandOptionsWithGlobals,
   removedHostProfileOption,
 } from '../cli_option_helpers.js';
-import type { KodaXHostClient } from '../host-protocol/host-client.js';
+import type { KodaXHostClient } from '@kodax-ai/host/host-client';
 import { emitKodaXDiagnostic, killPidTree, readProcessStartIdentity } from '@kodax-ai/agent';
 import { KODAX_DIR } from '@kodax-ai/host/headless';
 import { configureKodaXDeviceCommands, connectHostOwner } from '../device-cli.js';
-import type { HostResult } from '../host-protocol/methods.js';
+import type { HostResult } from '@kodax-ai/host/internal/host-protocol/methods';
 import { version } from '../cli-version.js';
 import { delay, normalizeCliError } from './util.js';
 import { HELP_DAEMON_HOME } from './root.js';

@@ -12,8 +12,8 @@ import type {
 } from '@kodax-ai/coding/client-contract';
 import type { SessionCommandBinding, SessionCompactBinding, SessionGoalBinding } from '@kodax-ai/repl';
 
-import { HostProtocolError } from '../host-protocol/codec.js';
-import { createRequestId, type HostCallResult, type KodaXHostClient } from '../host-protocol/host-client.js';
+import { HostProtocolError } from '@kodax-ai/host/host-protocol';
+import { createRequestId, type HostCallResult, type KodaXHostClient } from '@kodax-ai/host/host-client';
 import type { ReplLeases } from './leases.js';
 import { toClientSession } from './view.js';
 

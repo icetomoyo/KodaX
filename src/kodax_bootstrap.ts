@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createCliStartupProgress, isInteractiveCliStartup, type CliStartupProgress } from './cli-startup-progress.js';
-import { reportDaemonStartupPhase } from './runtime-daemon/startup-progress.js';
+import { reportDaemonStartupPhase } from '@kodax-ai/host/internal/runtime-daemon/startup-progress';
 import { useServedHostDataRoot } from './cli/host-data-root.js';
 
 export type BootstrapResumeRoute =

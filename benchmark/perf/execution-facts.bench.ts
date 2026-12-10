@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
-import { createExecutionFactsStore } from '../../src/execution-facts.js';
+import { createExecutionFactsStore } from '@kodax-ai/host/internal/execution-facts';
 
 const imported = process.argv[2] ? await import(pathToFileURL(path.resolve(process.argv[2])).href) as
   { createExecutionFactsStore: typeof createExecutionFactsStore } : { createExecutionFactsStore };

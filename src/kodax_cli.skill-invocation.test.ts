@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import * as coding from '@kodax-ai/coding';
 import { resetSkillRegistry } from '@kodax-ai/agent';
 
-import { createRequestId } from './host-protocol/host-client.js';
+import { createRequestId } from '@kodax-ai/host/host-client';
 import { runOneShotClientTask } from './one-shot-task.js';
 import { disposeReplHosts, MODEL, replHost } from '../tests/repl-v2-host.js';
 

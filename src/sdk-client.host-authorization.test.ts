@@ -8,12 +8,12 @@ import { expect, it } from 'vitest';
 import { registerCustomProviders, clearRuntimeModelProviders } from '@kodax-ai/llm';
 import { createMcpTestServerFixture } from '@kodax-ai/agent';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
-import { connectHostRpc } from './host-protocol/client.js';
-import { createKodaXHostClient, createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
-import type { HostCredentialRequest, HostToolCall } from './host-protocol/lease.js';
-import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
-import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
-import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
+import { connectHostRpc } from '@kodax-ai/host/internal/host-protocol/client';
+import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import type { HostCredentialRequest, HostToolCall } from '@kodax-ai/host/internal/host-protocol/lease';
+import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
+import { dialRuntimeDaemonHostRpc } from '@kodax-ai/host/internal/runtime-daemon/transport';
+import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 const PROVIDER = 'product-authorized';
 const KEYS: Readonly<Record<string, string>> = { 'lease-main': 'fixture-key-from-main', 'lease-other': 'fixture-other-key' };
