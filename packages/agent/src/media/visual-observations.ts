@@ -199,7 +199,12 @@ export function visualObservationLabel(observation: VisualObservation): string {
 
 export function visualObservationImage(owner: VisualObservationOwner, observation: VisualObservation,
   bytes: Buffer, validation: ImageValidation): readonly KodaXToolResultContentItem[] {
-  const image = { type: 'image' as const, path: owner.imagePath(observation), mediaType: observation.mediaType };
+  const image = {
+    type: 'image' as const,
+    path: owner.imagePath(observation),
+    mediaType: observation.mediaType,
+    observationId: observation.observationId,
+  };
   prepareValidatedImageBlock(image, bytes, validation);
   return [{ type: 'text', text: visualObservationLabel(observation) }, image];
 }

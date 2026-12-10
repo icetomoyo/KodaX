@@ -73,8 +73,10 @@ import { resolveProvider } from '../../../providers/index.js';
 import {
   acceptRequestImages,
   acceptRequestVideos,
+  commitSessionOmissions,
   createTextRecoveryState,
   projectTextRecovery,
+  restoreSessionOmissions,
   tryTextRecovery,
 } from '../../../resilience/text-recovery.js';
 import {
@@ -817,9 +819,13 @@ export function buildRunnerLlmAdapter(
         : undefined;
       const lowerProviderMessages = (
         providerMessages: readonly KodaXMessage[],
-      ): KodaXMessage[] => projectSearchResults(projectTextRecovery(supportsNativeEphemeralSuffix
-        ? [...providerMessages]
-        : appendEphemeralSuffixToMessages(providerMessages, ephemeralSuffix), textRecovery));
+      ): KodaXMessage[] => {
+        textRecovery.sessionId = diagnosticContextId;
+        restoreSessionOmissions(providerMessages, textRecovery, provider, activeModel);
+        return projectSearchResults(projectTextRecovery(supportsNativeEphemeralSuffix
+          ? [...providerMessages]
+          : appendEphemeralSuffixToMessages(providerMessages, ephemeralSuffix), textRecovery));
+      };
       const promptCacheKey = resolvePromptCacheDisabled(options.disablePromptCache)
         ? undefined
         : derivePromptCacheAffinityKey({
@@ -1199,6 +1205,7 @@ export function buildRunnerLlmAdapter(
           completePromptCacheDiagnostic(cacheDiagnostic, raw.usage);
           acceptRequestImages(wireProviderMessages, provider, activeModel);
           acceptRequestVideos(wireProviderMessages, provider, activeModel);
+          commitSessionOmissions(providerMessages, textRecovery, provider, activeModel);
           // max_tokens escalation: if the capped budget hit the cap and
           // we haven't yet escalated this adapter call, stage
           // KODAX_ESCALATED_MAX_OUTPUT_TOKENS for the next iteration and
@@ -1429,6 +1436,7 @@ export function buildRunnerLlmAdapter(
               completePromptCacheDiagnostic(fallbackCacheDiagnostic, raw.usage);
               acceptRequestImages(wireFallbackMessages, provider, activeModel);
               acceptRequestVideos(wireFallbackMessages, provider, activeModel);
+              commitSessionOmissions(providerMessages, textRecovery, provider, activeModel);
               break;
             } catch (fallbackError) {
               error = fallbackError instanceof Error ? fallbackError : new Error(String(fallbackError));

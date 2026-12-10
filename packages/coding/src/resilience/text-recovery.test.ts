@@ -5,7 +5,16 @@ import { createCustomProvider, createProviderCredentialLeaseScope, runWithProvid
 import * as images from '../../../llm/src/providers/image-serialization.js';
 import * as videos from '../../../llm/src/providers/video-serialization.js';
 import { recordRejectedImage } from '../../../llm/src/providers/rejected-image.js';
-import { acceptRequestVideos, createTextRecoveryState, projectTextRecovery, tryTextRecovery, type TextRecoveryInput } from './text-recovery.js';
+import {
+  acceptRequestImages,
+  acceptRequestVideos,
+  commitSessionOmissions,
+  createTextRecoveryState,
+  projectTextRecovery,
+  restoreSessionOmissions,
+  tryTextRecovery,
+  type TextRecoveryInput,
+} from './text-recovery.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -314,9 +323,14 @@ it('omits images the provider never accepted when smaller copies are still rejec
   const projected = JSON.stringify(projectTextRecovery(input.messages, input.state));
   expect(projected).not.toContain('new-shot.png');
   expect(projected).toContain('Request content is not supported');
-  // Nothing new to omit: the diagnostic gets its turn.
+  // Nothing new to omit and no actionable diagnostic candidate: skip diagnosis instead of wasting a model call.
   input.messages = projectTextRecovery(input.messages, input.state);
   unaccepted.mockReturnValue([]);
+  expect(await tryTextRecovery(input)).toBe(false);
+  expect(complete).not.toHaveBeenCalled();
+  expect(input.onStart).not.toHaveBeenCalled();
+  // Once an actionable error arrives, the diagnostic is still available because tryOmitNewImages left state.used false.
+  input.error = new KodaXProviderError('Invalid tool_call_id in history', input.provider.name, { httpStatus: 400 });
   expect(await tryTextRecovery(input)).toBe(false);
   expect(complete).toHaveBeenCalledOnce();
 });
@@ -413,4 +427,300 @@ it('acceptRequestVideos marks prepared videos accepted for the provider/model ta
   const markSpy = vi.spyOn(videos, 'markPreparedVideosAccepted').mockImplementation(() => undefined);
   acceptRequestVideos(input.messages, input.provider, 'custom-video-model');
   expect(markSpy).toHaveBeenCalledWith(input.messages, 'recovery-test\0custom-video-model');
+});
+
+it('deduplicates older identical accepted images on image rejection before any diagnosis (KBot 34->30 deadlock)', async () => {
+  const { input, complete } = setup({ action: 'stop', reason: 'no evidence' });
+  const olderDup = { type: 'image' as const, path: '/media/dup.png', mediaType: 'image/png', observationId: 'obs_old_dup' };
+  const unique = { type: 'image' as const, path: '/media/unique.png', mediaType: 'image/png', observationId: 'obs_unique' };
+  const newerDup = { type: 'image' as const, path: '/media/dup.png', mediaType: 'image/png', observationId: 'obs_new_dup' };
+  input.messages = [
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-1', content: [olderDup] }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-2', content: [unique] }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-3', content: [newerDup] }] },
+  ];
+  input.error = new KodaXProviderError('400 {"error":{"message":"Request image limit exceeded"}}', input.provider.name, { httpStatus: 400 });
+  vi.spyOn(images, 'reducePreparedImages').mockResolvedValue(false);
+  vi.spyOn(images, 'unacceptedPreparedImages').mockReturnValue([]);
+  vi.spyOn(images, 'getPreparedImageDiagnostic').mockImplementation(block => ({
+    dataHash: block.path === '/media/dup.png' ? 'hash-dup' : 'hash-unique',
+    mediaType: 'image/png',
+  }));
+
+  expect(await tryTextRecovery(input)).toBe(true);
+  expect(complete).not.toHaveBeenCalled();
+  expect(input.state.used).toBe(false);
+
+  const projected = projectTextRecovery(input.messages, input.state);
+  const firstResult = (projected[0]!.content as Array<{ type: string; content: Array<{ type: string; text?: string; path?: string }> }>)[0]!.content[0]!;
+  const secondResult = (projected[1]!.content as Array<{ type: string; content: Array<{ type: string; path?: string }> }>)[0]!.content[0]!;
+  const thirdResult = (projected[2]!.content as Array<{ type: string; content: Array<{ type: string; path?: string }> }>)[0]!.content[0]!;
+  expect(firstResult.type).toBe('text');
+  expect(firstResult.text).toContain('Duplicate historical image omitted');
+  expect(firstResult.text).toContain('obs_old_dup');
+  expect(secondResult).toEqual(unique);
+  expect(thirdResult).toEqual(newerDup);
+});
+
+it('progressively halves oldest accepted historical images on image-limit 400/413 while preserving newest and observationId recall hints', async () => {
+  const { input, complete } = setup({ action: 'stop', reason: 'no evidence' });
+  const blocks = Array.from({ length: 6 }, (_, i) => ({
+    type: 'image' as const,
+    path: `/media/img-${i}.png`,
+    mediaType: 'image/png',
+    observationId: `obs_${i}`,
+  }));
+  input.messages = blocks.map((block, i) => ({
+    role: 'user' as const,
+    content: [{ type: 'tool_result' as const, tool_use_id: `call-${i}`, content: [block] }],
+  }));
+  input.error = new KodaXProviderError('400 {"error":{"message":"Provider rejected image payload"}}', input.provider.name, { httpStatus: 400 });
+  vi.spyOn(images, 'reducePreparedImages').mockResolvedValue(false);
+  vi.spyOn(images, 'unacceptedPreparedImages').mockReturnValue([]);
+  vi.spyOn(images, 'getPreparedImageDiagnostic').mockImplementation(block => ({
+    dataHash: `hash-${block.path}`,
+    mediaType: 'image/png',
+  }));
+
+  expect(await tryTextRecovery(input)).toBe(true);
+  expect(complete).not.toHaveBeenCalled();
+  const projected = projectTextRecovery(input.messages, input.state);
+  const remaining = projected.flatMap(m => (typeof m.content === 'string' ? [] : m.content))
+    .flatMap(b => (b.type === 'tool_result' && Array.isArray(b.content) ? b.content : []))
+    .filter(item => item.type === 'image');
+  expect(remaining).toEqual(blocks.slice(3));
+  const serialized = JSON.stringify(projected);
+  expect(serialized).toContain('obs_0');
+  expect(serialized).toContain('visual_inspect');
+});
+
+it('on explicit image-count limit error, trims older accepted images first so a newly attached image stays visible', async () => {
+  const { input, complete } = setup({ action: 'stop', reason: 'no evidence' });
+  const oldBlocks = Array.from({ length: 4 }, (_, i) => ({
+    type: 'image' as const,
+    path: `/media/old-${i}.png`,
+    mediaType: 'image/png',
+    observationId: `obs_old_${i}`,
+  }));
+  const fresh = { type: 'image' as const, path: '/media/fresh.png', mediaType: 'image/png', observationId: 'obs_fresh' };
+  input.messages = [
+    ...oldBlocks.map((block, i) => ({
+      role: 'user' as const,
+      content: [{ type: 'tool_result' as const, tool_use_id: `old-${i}`, content: [block] }],
+    })),
+    { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 'fresh-call', content: [fresh] }] },
+  ];
+  input.error = new KodaXProviderError('At most 30 image(s) may be provided in one request.', input.provider.name, { httpStatus: 400 });
+  vi.spyOn(images, 'reducePreparedImages').mockResolvedValue(false);
+  vi.spyOn(images, 'unacceptedPreparedImages').mockReturnValue([fresh]);
+  vi.spyOn(images, 'getPreparedImageDiagnostic').mockImplementation(block => ({
+    dataHash: `hash-${block.path}`,
+    mediaType: 'image/png',
+  }));
+
+  expect(await tryTextRecovery(input)).toBe(true);
+  expect(complete).not.toHaveBeenCalled();
+  const projected = projectTextRecovery(input.messages, input.state);
+  const remaining = projected.flatMap(m => (typeof m.content === 'string' ? [] : m.content))
+    .flatMap(b => (b.type === 'tool_result' && Array.isArray(b.content) ? b.content : []))
+    .filter(item => item.type === 'image');
+  expect(remaining).toContainEqual(fresh);
+  expect(remaining.length).toBeLessThan(5);
+});
+
+it('never trims accepted historical images for tool_call_id or thinking errors', async () => {
+  const { input } = setup({ action: 'stop', reason: 'no change' });
+  const imgs = [
+    { type: 'image' as const, path: '/media/a.png', mediaType: 'image/png' },
+    { type: 'image' as const, path: '/media/b.png', mediaType: 'image/png' },
+  ];
+  input.messages = [
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c1', content: [imgs[0]!] }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c2', content: [imgs[1]!] }] },
+  ];
+  input.error = new KodaXProviderError('Invalid tool_call_id for image tool result', input.provider.name, { httpStatus: 400 });
+  vi.spyOn(images, 'reducePreparedImages').mockResolvedValue(false);
+  vi.spyOn(images, 'unacceptedPreparedImages').mockReturnValue([]);
+  vi.spyOn(images, 'getPreparedImageDiagnostic').mockReturnValue({ dataHash: 'same-hash', mediaType: 'image/png' });
+
+  expect(await tryTextRecovery(input)).toBe(false);
+  expect(input.state.omitted.size).toBe(0);
+});
+
+it('restores committed omissions across reloaded Run messages per (sessionId, provider, model) and isolates model switches', () => {
+  const { input } = setup();
+  const sessionId = `sess-omission-${Date.now()}`;
+  const makeMessages = (): KodaXMessage[] => [
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-old', content: [{ type: 'image', path: '/media/dup.png', mediaType: 'image/png' }] }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-new', content: [{ type: 'image', path: '/media/dup.png', mediaType: 'image/png' }] }] },
+    { role: 'user', content: [{ type: 'text', text: 'check screenshot' }, { type: 'image', path: '/media/user.png', mediaType: 'image/png' }] },
+  ];
+
+  // Run 1 omits only call-old and user.png, then succeeds and commits.
+  const run1Messages = makeMessages();
+  const run1State = createTextRecoveryState(sessionId);
+  const oldImg = ((run1Messages[0]!.content as Array<{ content: unknown[] }>)[0]!.content[0]) as Extract<KodaXMessage['content'][number], { type: 'image' }>;
+  const userImg = (run1Messages[2]!.content as Array<unknown>)[1] as Extract<KodaXMessage['content'][number], { type: 'image' }>;
+  run1State.omitted.set(oldImg, '[Omitted old dup]');
+  run1State.omitted.set(userImg, '[Omitted user img]');
+  acceptRequestImages(projectTextRecovery(run1Messages, run1State), input.provider, 'qwen-vl');
+  commitSessionOmissions(run1Messages, run1State, input.provider, 'qwen-vl');
+
+  // Run 2 reloads brand-new message objects on the same (session, provider, model).
+  const run2Messages = makeMessages();
+  const run2State = createTextRecoveryState(sessionId);
+  restoreSessionOmissions(run2Messages, run2State, input.provider, 'qwen-vl');
+  const projectedRun2 = projectTextRecovery(run2Messages, run2State);
+  expect(JSON.stringify(projectedRun2[0])).toContain('[Omitted old dup]');
+  expect(JSON.stringify(projectedRun2[1])).toContain('/media/dup.png');
+  expect(JSON.stringify(projectedRun2[2])).toContain('[Omitted user img]');
+
+  // Switching to a different model starts clean with all canonical images intact.
+  restoreSessionOmissions(run2Messages, run2State, input.provider, 'claude-sonnet');
+  const projectedOtherModel = projectTextRecovery(run2Messages, run2State);
+  expect(projectedOtherModel).toBe(run2Messages);
+});
+
+it('downgrades reasoning effort and bounds maxOutputTokens during text_diagnosis', async () => {
+  const { input, complete } = setup({ action: 'repair_tool_history' });
+  input.messages = [{ role: 'assistant', content: [] }];
+  input.reasoning = { enabled: true, effort: 'high' };
+  input.maxOutputTokens = 32_000;
+
+  expect(await tryTextRecovery(input)).toBe(true);
+  expect(complete).toHaveBeenCalledOnce();
+  const [, , , passedReasoning, passedOptions] = complete.mock.calls[0]!;
+  expect(passedReasoning).toEqual({ enabled: false });
+  expect(passedOptions?.maxOutputTokensOverride).toBe(512);
+});
+
+it('explicitly disables thinking via effort=none when the reasoning profile supports it', async () => {
+  const { input, complete } = setup({ action: 'repair_tool_history' });
+  input.messages = [{ role: 'assistant', content: [] }];
+  vi.spyOn(input.provider, 'getReasoningProfile').mockReturnValue({
+    supportsDisabledThinking: true,
+    supportedEfforts: [
+      { value: 'none', label: 'Off' },
+      { value: 'high', label: 'High' },
+    ],
+  });
+  input.reasoning = { enabled: true, effort: 'high' };
+  input.maxOutputTokens = 32_000;
+
+  expect(await tryTextRecovery(input)).toBe(true);
+  expect(complete).toHaveBeenCalledOnce();
+  const [, , , passedReasoning, passedOptions] = complete.mock.calls[0]!;
+  expect(passedReasoning).toEqual({ effort: 'none' });
+  expect(passedOptions?.maxOutputTokensOverride).toBe(512);
+});
+
+it('bounds text_diagnosis maxOutputTokens with thinking headroom for always-thinking models', async () => {
+  const { input, complete } = setup({ action: 'repair_tool_history' });
+  input.messages = [{ role: 'assistant', content: [] }];
+  vi.spyOn(input.provider, 'getReasoningProfile').mockReturnValue({
+    supportsDisabledThinking: false,
+    localRejectEfforts: ['none'],
+    supportedEfforts: [
+      { value: 'low', label: 'Low' },
+      { value: 'high', label: 'High' },
+    ],
+  });
+  input.reasoning = { enabled: true, effort: 'high' };
+  input.maxOutputTokens = 32_000;
+
+  expect(await tryTextRecovery(input)).toBe(true);
+  expect(complete).toHaveBeenCalledOnce();
+  const [, , , passedReasoning, passedOptions] = complete.mock.calls[0]!;
+  expect(passedReasoning).toEqual({ effort: 'low' });
+  expect(passedOptions?.maxOutputTokensOverride).toBe(1536);
+});
+
+it('skips text_diagnosis LLM call and onStart when no applyPlan action is locally eligible', async () => {
+  const { input, complete } = imageSetup('m0/b0');
+  vi.spyOn(images, 'reducePreparedImages').mockResolvedValue(false);
+  vi.spyOn(images, 'unacceptedPreparedImages').mockReturnValue([]);
+  vi.spyOn(images, 'inspectPreparedImage').mockResolvedValue({
+    validation: { status: 'valid', mediaType: 'image/png' },
+    dataHash: 'valid-image',
+  });
+
+  expect(await tryTextRecovery(input)).toBe(false);
+  expect(complete).not.toHaveBeenCalled();
+  expect(input.onStart).not.toHaveBeenCalled();
+  expect(input.state.used).toBe(false);
+});
+
+it('breaks the KBot 39-image (34 accepted incl. 4 duplicates + 5 unaccepted, cap 30) cross-run deadlock without diagnosis', async () => {
+  const { input, complete } = setup({ action: 'stop', reason: 'cannot fix count' });
+  const build39Messages = (): KodaXMessage[] => {
+    const msgs: KodaXMessage[] = [];
+    // 30 unique accepted images
+    for (let i = 0; i < 30; i++) {
+      msgs.push({
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: `call-acc-${i}`, content: [{ type: 'image', path: `/media/acc-${i}.png`, mediaType: 'image/png', observationId: `obs_acc_${i}` }] }],
+      });
+    }
+    // 4 duplicate images whose SHA-256 already matched acc-0..3
+    for (let i = 0; i < 4; i++) {
+      msgs.push({
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: `call-dup-${i}`, content: [{ type: 'image', path: `/media/acc-${i}.png`, mediaType: 'image/png', observationId: `obs_dup_${i}` }] }],
+      });
+    }
+    // 5 never-accepted new images
+    for (let i = 0; i < 5; i++) {
+      msgs.push({
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: `call-new-${i}`, content: [{ type: 'image', path: `/media/new-${i}.png`, mediaType: 'image/png', observationId: `obs_new_${i}` }] }],
+      });
+    }
+    return msgs;
+  };
+  const countImages = (messages: readonly KodaXMessage[]): number =>
+    messages.flatMap(m => (typeof m.content === 'string' ? [] : m.content))
+      .flatMap(b => (b.type === 'tool_result' && Array.isArray(b.content) ? b.content : []))
+      .filter(item => item.type === 'image').length;
+
+  vi.spyOn(images, 'reducePreparedImages').mockResolvedValue(false);
+  vi.spyOn(images, 'getPreparedImageDiagnostic').mockImplementation(block => ({
+    dataHash: `sha-${block.path}`,
+    mediaType: 'image/png',
+  }));
+  vi.spyOn(images, 'unacceptedPreparedImages').mockImplementation(messages =>
+    messages.flatMap(m => (typeof m.content === 'string' ? [] : m.content))
+      .flatMap(b => (b.type === 'tool_result' && Array.isArray(b.content) ? b.content : []))
+      .filter((item): item is Extract<KodaXMessage['content'][number], { type: 'image' }> =>
+        item.type === 'image' && item.path.startsWith('/media/new-')));
+
+  // Simulate post-restart / cold Run 2 with 39 images, cap 30, generic image error (doesn't match count regex).
+  const sessionId = `sess-kbot-39-${Date.now()}`;
+  const run2Raw = build39Messages();
+  const run2State = createTextRecoveryState(sessionId);
+  let wire = projectTextRecovery(run2Raw, run2State);
+  let rejections = 0;
+  while (countImages(wire) > 30) {
+    rejections += 1;
+    const recovered = await tryTextRecovery({
+      ...input,
+      state: run2State,
+      messages: wire,
+      error: new KodaXProviderError('400 {"error":{"message":"Provider rejected image request"}}', input.provider.name, { httpStatus: 400 }),
+    });
+    expect(recovered).toBe(true);
+    wire = projectTextRecovery(run2Raw, run2State);
+  }
+  expect(countImages(wire)).toBe(30);
+  expect(rejections).toBe(2); // step 1: omit 5 unaccepted (34); step 2: dedup 4 older duplicates (30)
+  expect(complete).not.toHaveBeenCalled();
+  expect(input.onStart).not.toHaveBeenCalled();
+  commitSessionOmissions(run2Raw, run2State, input.provider, 'qwen-vl');
+
+  // Run 3 reloads fresh message objects from JSONL: Attempt 1 is immediately <= 30 with 0 rejections!
+  const run3Raw = build39Messages();
+  const run3State = createTextRecoveryState(sessionId);
+  restoreSessionOmissions(run3Raw, run3State, input.provider, 'qwen-vl');
+  const run3Wire = projectTextRecovery(run3Raw, run3State);
+  expect(countImages(run3Wire)).toBe(30);
+  expect(complete).not.toHaveBeenCalled();
 });

@@ -49,8 +49,10 @@ import path from 'path';
 import {
   acceptRequestImages,
   acceptRequestVideos,
+  commitSessionOmissions,
   createTextRecoveryState,
   projectTextRecovery,
+  restoreSessionOmissions,
   tryTextRecovery,
 } from '../resilience/text-recovery.js';
 import { waitForContextRecovery } from '../context-recovery-wait.js';
@@ -649,7 +651,7 @@ async function runSubstrateInContext(
   setImagePreparation: (enabled: boolean) => void,
   sessionId: string,
 ): Promise<KodaXResult> {
-  const textRecovery = createTextRecoveryState();
+  const textRecovery = createTextRecoveryState(options.context?.contextIdentitySessionId ?? sessionId);
   const rollingVideoRetentionState = createRollingVideoRetentionState();
   const previousActiveRuntime = getActiveExtensionRuntime();
   const runtime = options.extensionRuntime ?? previousActiveRuntime;
@@ -2078,6 +2080,7 @@ async function runSubstrateInContext(
       let textRecoveryRetry = false;
       let reportDescendantCallUsage: ReturnType<typeof captureDescendantUsage>;
       while (true) {
+        restoreSessionOmissions(wireMessages, textRecovery, streamProvider, turnState.currentModelOverride);
         wireMessages = projectTextRecovery(wireMessages, textRecovery);
         if (interruptedRunRecovery !== undefined || verificationRunContext) {
           wireMessages = installCanonicalManagedRunContext(
@@ -2213,6 +2216,7 @@ async function runSubstrateInContext(
           emitPromptCacheDiagnosticResponse(events, cacheDiagnostic, result.usage);
           acceptRequestImages(wireMessages, streamProvider, turnState.currentModelOverride);
           acceptRequestVideos(wireMessages, streamProvider, turnState.currentModelOverride);
+          commitSessionOmissions(providerMessages, textRecovery, streamProvider, turnState.currentModelOverride);
 
           messages = providerMessages;
           break;
@@ -2334,6 +2338,7 @@ async function runSubstrateInContext(
               );
               acceptRequestImages(wireMessages, streamProvider, turnState.currentModelOverride);
               acceptRequestVideos(wireMessages, streamProvider, turnState.currentModelOverride);
+              commitSessionOmissions(providerMessages, textRecovery, streamProvider, turnState.currentModelOverride);
               messages = providerMessages;
               break;
             }
