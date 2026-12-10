@@ -8,7 +8,6 @@
 | [Artifact SDK](#artifact-sdk) | `/artifacts`、`/artifacts/client`、`/artifacts/runtime`、`/artifacts/kodax` | 渲染文档和图片，并把像素作为证据读出来 |
 | [沙箱](#独立沙箱) | `/sandbox` | 在操作系统沙箱里运行你自己的命令 |
 | [媒体输入](#媒体输入) | `/media` | 在你的进程里给提示词附上图片、文件或视频 |
-| [旧版记忆](#旧版受治理记忆) | `/experimental-memory` | 在旧记忆 API 删除之前，让应用继续使用它 |
 
 ## Artifact SDK
 
@@ -283,39 +282,3 @@ if (pasted) {
 它先校验，再把输入排入那次运行的队列。同时可能有多个会话在运行时，传入
 `sessionId`；不传时，如果有两个运行处于活动状态，调用会失败，而不是去猜。这个
 队列只存在于你的进程里。Host 客户端通过 Host 发送追加输入。
-
-## 旧版受治理记忆
-
-`/experimental-memory` 是早先受治理记忆的 API。KodaX 现在默认使用笔记记忆
-（见 [记忆](../configuration/memory.zh-CN.md)），`KODAX_MEMORY_NOTES=0` 会切回
-受治理记忆。这个入口只为这种回退而保留，会和它一起删除。不要在它上面开始新
-工作。Host 客户端用 Host 的记忆方法管理用户的记忆；见
-[记忆](host-platform.zh-CN.md#记忆)。
-
-```ts
-import { createMemoryAgent, createMemoryControlPlane } from '@kodax-ai/kodax/experimental-memory';
-
-const identity = { tenantId: 't:acme', workspaceId: 'w:desktop', userId: 'u:42', agentId: 'a:reviewer', projectId: 'p:app', sessionId: 's:1' };
-const memory = createMemoryAgent({ controlPlane: createMemoryControlPlane({ cwd: process.cwd(), identity, projectDocs: [], discoverSkills: false }) });
-
-await memory.remember({ statement: 'Run npm run build before release.', evidenceRef: 'host:user-request:42' });
-const session = await memory.startSession({ identity, objective: 'Review the shutdown change' });
-const hint = session.recall({
-  decisionRevision: 'd1',
-  objective: 'Review the shutdown change',
-  decisionContext: 'Choosing which checks to run',
-  decisionIntent: 'verify',
-  throughSequence: 0,
-});
-await session.complete({ status: 'succeeded', summary: 'Verified', evidence: [] });
-await session.close();
-```
-
-- `list()`、`remember()` 和 `forget()` 管理已接受的记忆。`remember()` 用
-  `status` 作答：`remembered`、`updated`、`already_known`、
-  `needs_clarification`、`needs_review` 或 `rejected`。
-- 提供你自己的持久 `evidenceRef`。不要把模型文本冒充为用户的请求。
-- `recall()` 是同步的。`query()` 是有意为之的只读查询。没有可补充的内容时，
-  两者都返回 `undefined`。
-- 召回的记忆是弱证据。当前事实仍然来自工具和代码仓库。
-- 身份必须完全一致。不要在身份里放凭据。

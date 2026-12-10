@@ -93,9 +93,9 @@ When your app has its own version of one of these, take KodaX's away:
 | Agents and delegation | `spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `list_agents`, `interrupt_agent`, `agent_output`, `list_dispatchable_agents`, `run_workflow` |
 | Scheduled work | `schedule`, `schedules` |
 | Messages between Sessions | `list_sessions`, `send_session_message` |
-| Memory | `memory`, `memory_recall`, `memory_intent` |
+| Memory | `memory` |
 
-Taking the memory tools away runs the Session without the Host owner's memory. The
+Omitting `memory` from the tool policy runs the Session without the Host owner's memory. The
 model is not shown the memory index, and nothing after a Run writes to the memory.
 
 - `maxDurationMs` counts from when the Run starts working, time spent waiting for a

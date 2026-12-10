@@ -43,12 +43,7 @@ without `shellExecution` keep the legacy platform-shell interpreter path.
 Model-issued commands therefore support ordinary authenticated development
 without a second passthrough configuration.
 
-The same release replaces asynchronous semantic memory prefetch with sparse
-foreground intervention after tool/verification failure or committed
-compaction. The default path performs deterministic exact selection with zero
-selector calls. Inline hosts may opt into `memoryRecallRunner` or construct the
-coding-owned forced-tool selector with
-`createCodingMemoryInterventionRunner()`.
+With FEATURE_309, an eligible root Run reads the project and user note indexes. After a failed tool batch it can consult the relevant note. The [memory guide](../../public_docs/configuration/memory.md) covers capture, confirmation and deletion.
 
 Auto[LLM] is sandbox-first: a sandbox-completing call is silent, and only a
 proven pre-start denial or unavailable sandbox reaches the Runtime-owned LLM
@@ -326,8 +321,7 @@ console.log(result.success);
 - Shell execution: `KodaXShellExecutionContract`,
   `normalizeShellExecutionContract`, `shellExecutionContractFingerprint`, and
   `clearShellExecutionEnvironmentCache`
-- Governed memory: `createCodingMemoryInterventionRunner` for host-opt-in
-  semantic selection; deterministic intervention remains the default
+- Note memory: scoped note indexes and `memory` tool for eligible root Runs. Set `noteReflection: 'off'` to disable background reflection while recording reads.
 - Workflows: `createCodingWorkflowBackend`, `runWorkflowFromOptions`, `generateWorkflowFromOptions`, `createWorkflowRunManager`, `createWorkflowLifecycleController`, built-in/saved workflow discovery
 - Events: `KodaXEvents.onSidecarMessage` surfaces Sidecar Verifier `revise` / `blocked` messages for SDK and headless hosts
 - Types: `KodaXOptions`, `KodaXResult`, `KodaXEvents`, `KodaXSidecarMessageEvent`, `KodaXToolExecutionContext`, session and task types

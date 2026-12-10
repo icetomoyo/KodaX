@@ -3659,27 +3659,11 @@ makes Stop probe that owner again.
 ## Issue 411: Space's memory UI cannot see notes while note memory is on by default
 
 - Priority: Medium
-- Status: Open
+- Status: Resolved on the paired development builds (2026-12-10), unreleased
 - Introduced: FEATURE_308 default flip on `KodaX-next-dev` (`2b4ca7c72`, 2026-11-13); not yet released
 - Created: 2026-11-15
-- Blocks: FEATURE_309 (legacy memory code deletion)
-
-Space's Memory popout, its `/memory` command and its `memory.*` IPC channels
-drive a legacy memory-control controller: `runtime.memory.forProject(root).controller`
-on the daemon path, or `createMemoryControlPlane` with `resolveMemoryRoot` and
-`memoryProposalRevision` from `@kodax-ai/kodax/agent`. With note memory on, nothing
-writes that store any more, so Space shows old memories and cannot list, show,
-approve or forget notes. Space's `/learn` also reads the legacy proposal store
-and skill ledgers directly, and its startup probe requires
-`experimental-memory` to export `createMemoryAgent`, `createMemoryControlPlane`
-and `MEMORY_POLICY_VERSION`. `runtime.learning` is unaffected: skills proposed
-by note reflection appear there as `ready`.
-
-Closing this needs a note client surface in KodaX (list, show, approve, forget)
-that Space moves its memory UI onto, with the Space pin bump. Until then
-FEATURE_309 must keep these entries. Workaround: the CLI's `/memory`, or the
-note files under `~/.kodax/projects/<project>/notes/` and `~/.kodax/notes/`.
-See [ADR-076](ADR.md#adr-076-note-memory-replaces-the-governed-memory-plane).
+- Originally blocked FEATURE_309. Space used the governed controller for its Memory popout, `/memory` and IPC, and required the experimental module at startup. This hid the notes that KodaX was actually writing.
+- Resolution: Space removed the startup and packaging dependency (`1c24a3f5`) and pinned the freshly packed `0.8.0-alpha.1` SDK. The startup probe and a real v2 Host exercised `memory.list`, `memory.get`, `memory.approve` and `memory.forget` with the retired module absent (`65f0cdc5`, `2dfc088f`, `4e329bb0`). This verifies the paired local consumer. See the [v0.8.0 verification record](test-guides/v0.8.0_TEST_GUIDE.md#feature_309-legacy-memory-removal).
 
 ## Issue 410: A client exit stop with a connected peer drains the Host and answers late
 
@@ -6763,7 +6747,7 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 | 414 | Low | Open | Remaining Stop-chain limits after the v3 settlement fence | `v0.7.84` | - | 2026-11-17 | - |
 | 413 | Medium | Resolved | Stop-chain paths that still wait for a restart or retry without end | `v0.7.84`-`v0.7.85` | `v0.7.97` (landed after `v0.7.97-beta.11`) | 2026-11-17 | 2026-11-17 |
 | 412 | High | Resolved | Stop never finishes after a sibling interruption save commits late | `v0.7.84` | `v0.7.97` (landed after `v0.7.97-beta.11`) | 2026-11-17 | 2026-11-17 |
-| 411 | Medium | Open | Space's memory UI cannot see notes while note memory is on by default | FEATURE_308 default flip (unreleased, `KodaX-next-dev`) | — | 2026-11-15 | — |
+| 411 | Medium | Resolved | Space's memory UI cannot see notes while note memory is on by default | FEATURE_308 default flip (unreleased, `KodaX-next-dev`) | Paired FEATURE_309 development builds (unreleased) | 2026-11-15 | 2026-12-10 |
 | 410 | Medium | Resolved | A client exit stop with a connected peer drains the Host and answers late | `v0.7.97-alpha.2` (client exit receipts) | `v0.7.97-beta.9` | 2026-11-13 | 2026-11-13 |
 | 409 | High | Resolved | Windows daemon Job proof and failed-start cleanup prevent recovery | observed in v0.7.97-beta.4 (customer report); PowerShell Job probe since v0.7.97-alpha.7 | `v0.7.97-beta.8` | 2026-11-12 | 2026-11-12 |
 | 408 | Medium | Resolved | Space SDK leaks user image labels, rejects non-PNG attachments and loses extension approval attribution | observed in v0.7.97-beta.6; visual input/tools since beta.5 | `v0.7.97-beta.7` | 2026-11-12 | 2026-11-12 |
@@ -6773,7 +6757,7 @@ by the focused sandbox, lineage, REPL, and coding-runtime tests.
 | 404 | High | Resolved | Linux kernels before 5.8 reject every trusted text write | v0.7.96 (FEATURE_295) | `v0.7.97-beta.6` | 2026-11-10 | 2026-11-10 |
 | 403 | High | Resolved | Linux native text authority cannot load on glibc 2.17 hosts | v0.7.96 (FEATURE_295); 2.28 floor since Issue 328 | `v0.7.97-beta.6` | 2026-11-10 | 2026-11-10 |
 | 402 | High | Resolved | A failed native text addon load crashes the next tracked write | v0.7.96 (FEATURE_295) | `v0.7.97-beta.6` | 2026-11-10 | 2026-11-10 |
-| 401 | Low | Open | Memory review inbox keeps every finished job's files and test-made jobs | unknown; observed at v0.7.97-beta.4 | — | 2026-11-10 | — |
+| 401 | Low | Resolved | Memory review inbox keeps every finished job's files and test-made jobs | unknown; observed at v0.7.97-beta.4 | FEATURE_309 development build (unreleased) | 2026-11-10 | 2026-12-10 |
 | 400 | Medium | Resolved | Agent home keeps retired runtime state forever and `daemon.log` grows without bound | retired writers in v0.7.96 and v0.7.97-alpha.1/alpha.12; observed at v0.7.97-beta.4 | `v0.7.97-beta.5` | 2026-11-10 | 2026-11-10 |
 | 399 | High | Resolved | A replaced profile file silently moves every Windows sandbox command to the host | setup-owned profile roots since v0.7.96 (`ea4d796ee`); observed at v0.7.97-beta.4 | `v0.7.97-beta.5` | 2026-11-10 | 2026-11-10 |
 | 398 | Medium | Resolved | Cold shared Host start rereads every unresolvable Run child record | Run-record retention since v0.7.97-alpha.12; slow cold starts observed from 2026-10-31 | `v0.7.97-beta.5` | 2026-11-10 | 2026-11-10 |
@@ -7524,7 +7508,7 @@ Restarting KodaX after the host is fixed loads the binding again.
 ### Issue 401: Memory review inbox keeps every finished job's files and test-made jobs
 
 - Priority: Low
-- Status: Open
+- Status: Resolved on the FEATURE_309 development branch (2026-12-10), unreleased
 - Introduced: unknown; observed at v0.7.97-beta.4
 - Created: 2026-11-10
 - Found while resolving Issue 400; deliberately left out of its retention rules
@@ -7540,10 +7524,7 @@ deduplication tombstone. Job IDs are deterministic and `persist` returns early
 for a completed job, so deleting `state.json` would let the same review be
 queued again. Deleting `.session-authority` lock queues races their owners.
 
-**Expected.** At completion, a job keeps only its `state.json` tombstone; its
-`review-input`, `decision`, `actions` and receipt files are removed. Tests must
-not write into the real agent home. A bounded expiry for very old tombstones
-needs its own decision about re-review.
+**Resolution.** FEATURE_309 retired the episode reviewer and removed the inbox writer (`5a34ec976`). No new job files or tombstones are created. Existing inbox files remain on disk, with no automatic cleanup. The note converter and the approved Skill import read their own historical sources. See the [v0.8.0 verification record](test-guides/v0.8.0_TEST_GUIDE.md#feature_309-legacy-memory-removal).
 
 ### Issue 400: Agent home keeps retired runtime state forever and `daemon.log` grows without bound
 

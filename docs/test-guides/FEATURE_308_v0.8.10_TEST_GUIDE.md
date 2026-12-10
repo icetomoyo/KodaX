@@ -15,8 +15,8 @@
 
 Verify that notes carry what a user stated across sessions, that inferred
 notes wait as candidates, that reflection after a run writes and corrects
-notes within its limits, that legacy memories convert once, and that
-`KODAX_MEMORY_NOTES=0` restores the legacy memory.
+notes within its limits, and that legacy memories convert once with or without
+the retired `KODAX_MEMORY_NOTES` variable.
 
 Use a throwaway agent home so real notes are untouched:
 
@@ -30,7 +30,7 @@ Run from the repository root (package directories give false failures):
 
 ```bash
 npm run build:packages && npm run build:native
-npx vitest run packages/agent/src/memory-store packages/coding/src/memory/note-memory.test.ts packages/coding/src/memory/note-reflection.test.ts packages/coding/src/memory/note-reflection-job.test.ts packages/coding/src/agent-runtime/run-substrate.note-follow-up.test.ts packages/coding/src/agent-runtime/run-substrate.note-failure-reminder.test.ts packages/coding/src/task-engine/runner-driven.note-follow-up.test.ts packages/coding/src/tools/memory-notes-guard.test.ts packages/repl/src/commands/note-memory-command.test.ts packages/repl/src/commands/memory-command.test.ts benchmark/datasets/feature-308-*
+npx vitest run packages/agent/src/memory-store packages/coding/src/memory/note-memory.test.ts packages/coding/src/memory/note-reflection.test.ts packages/coding/src/memory/note-reflection-job.test.ts packages/coding/src/agent-runtime/run-substrate.note-follow-up.test.ts packages/coding/src/agent-runtime/run-substrate.note-failure-reminder.test.ts packages/coding/src/task-engine/runner-driven.note-follow-up.test.ts packages/coding/src/tools/memory-notes-guard.test.ts packages/repl/src/commands/note-memory-command.test.ts
 ```
 
 Expected: all pass. `hygiene.test.ts` simulates 100 sessions and must keep
@@ -101,16 +101,13 @@ With a note such as "Node comes from fnm; put its bin directory on PATH before
 Expected: the next request ends with the reminder to check the memory index,
 and the agent reads the fitting note. The saved transcript has no reminder.
 
-### Case G: Legacy conversion and rollback
+### Case G: Legacy conversion and restart
 
-1. In a fresh `KODAX_HOME`, save a memory with `KODAX_MEMORY_NOTES=0`.
-2. Start a session without the variable.
-3. Delete the converted note with `/memory forget`, then start another session.
-4. Start a session with `KODAX_MEMORY_NOTES=0`.
+1. Use a throwaway `KODAX_HOME` and a repository with a Git remote. Copy a legacy project memory directory from that repository into `projects/<project>/memory/` under the throwaway home. The converter test fixture `feedback_tests.md` also works.
+2. Start an eligible root Run with `KODAX_MEMORY_NOTES=0` still set. Check `/memory show project:feedback_tests` (substitute the fixture ID) and compare the old file with the original. Check for `.legacy-converted.json` in the project note store.
+3. Forget the imported note with `/memory forget project:feedback_tests`. Restart the Run in the same project with the variable unset and list `/memory`.
 
-Expected: step 2 copies the memory into notes and writes
-`.legacy-converted.json`; the legacy files remain. Step 3 does not bring the
-note back. Step 4 uses the legacy memory and its `/memory` again.
+Expected: step 2 reads the converted note from the project note store. The source file survives both runs. Step 3 leaves the forgotten note absent. Scoped conversion and tenant isolation are covered by `packages/coding/src/memory/note-memory.test.ts`.
 
 ## 4. Evals
 
@@ -120,7 +117,7 @@ string, which the error message prints. Read
 
 | Dataset | Measures | Result recorded in ADR-076 |
 |---|---|---|
-| `feature-308-baseline`, `feature-308-notes` | Read and write side against the legacy memory | Retrieval 0/12 to 12/12 among 40 notes |
+| `feature-308-baseline` (historical, removed in FEATURE_309), `feature-308-notes` | Read and write side against the legacy memory | Retrieval 0/12 to 12/12 among 40 notes |
 | `feature-308-reflect` | Reflection prompt and host checks | 77/78 (r4 scores notes only after FEATURE_309) |
 | `feature-308-replay` | Reflection on real local sessions (private, kept in the temp dir) | About half the notes useful |
 | `feature-308-twosession` | Write, reflect, then use in a second session | 19 mistakes to 0 |

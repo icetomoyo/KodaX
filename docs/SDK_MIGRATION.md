@@ -24,6 +24,23 @@ Markdown Agent / SDK profile 的行为指令通过 `agentProfile.instructions` �
 读写学到的 Skill（`runtime.learning`、`client.learning`、Host `learning.*`）的客户端见[自动 Skill 学习删除](#自动-skill-学习删除未发布)。
 接入 `toolMode` / Script 模式的上层应用（如 **KBot**、**KodaX Space**）升级适配见[正交工具编排模式简化：`toolMode: 'direct' | 'script'` 与默认 `'script'`](#正交工具编排模式简化toolmode-direct--script-与默认-scriptv080未发布)。
 
+## 笔记记忆（v0.8.0，未发布）
+
+`@kodax-ai/kodax/experimental-memory` 已移除，`createMemoryAgent` 不再提供。`@kodax-ai/agent` 和 `@kodax-ai/kodax/agent` 也已移除 `createMemoryControlPlane`、提案存储和旧治理类型。使用 `runtime.memory.forProject(root).controller` 的客户端需改用下表的 Host v2 方法，并从启动探测、打包清单和 import 中移除旧入口。`memory_intent`、`memory_recall` 及 `kodax memory review-drain` 维护命令已删除。REPL 的 `/memory` 管理笔记。
+
+| 客户端操作 | Host v2 方法 | 参数或结果 |
+|---|---|---|
+| 列表、查看候选 | `memory.list` | 选择项目，按返回的 `scope` 和 `status` 显示各条笔记 |
+| 查看正文 | `memory.get` | 使用所选条目的 `scope`、`id` 和原项目 |
+| 确认候选 | `memory.approve` | 带上 `requestId` 和已读笔记的 `ifRevision` |
+| 删除笔记或拒绝候选 | `memory.forget` | 同样传入目标和修订，冲突时重新读取 |
+
+新增或编辑笔记使用 `memory.create`、`memory.update`。旧 episode reviewer、`recall()`、提案队列和 `rebuild()` 没有笔记 API 对应项。协议参数和示例见 [Host 平台指南](../public_docs/sdk/host-platform.zh-CN.md#记忆)。
+
+编码 SDK 可设置 `noteReflection: 'off'` 关闭内置复盘，保留读取计数。旧 JavaScript 嵌入方传入 `memoryReviewer` 或 `learningReviewer` 仍会抑制内置复盘，旧回调不会执行。`context.hostMemory: 'off'` 或从工具策略中排除 `memory` 可禁用本次 Run 的宿主笔记。显式 `memoryIdentity` 保持租户隔离。
+
+`KODAX_MEMORY_NOTES=0` 已失效。首次转换只读取当前作用域内旧目录，记录完成标记。Host 启动时仍会一次性复制已批准的 learned Skills。旧记忆、`learned/` 与历史 `memory-review-inbox/` 均保留在磁盘上。
+
 ## 正交工具编排模式简化：`toolMode: 'direct' | 'script'` 与默认 `'script'`（v0.8.0，未发布）
 
 适用方：在 KodaX SDK / Host v2 协议之上构建产品的宿主与应用（特别是 **KBot**、**KodaX Space** 以及所有读写 `session.settings.toolMode`、渲染工具事件流或声明 `host_tool` 租约的客户端）。对应决策见 [ADR-101](ADR.md#adr-101-the-work-surface-and-the-tool-orchestration-shape-are-separate-selections)，协议修订号维持尚未发布的 `HOST_PROTOCOL_REVISION = 6`。

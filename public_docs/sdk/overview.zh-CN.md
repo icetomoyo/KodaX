@@ -10,7 +10,7 @@
 | [编写 Host 客户端](host-client.zh-CN.md) | 要写一个和 KodaX Host 通信的界面或工具：Node 应用、桌面应用或网页。 |
 | [平台后端](host-platform.zh-CN.md) | 要在 Host 旁边运行后端，出借密钥和工具、启动 Agent、管理记忆，或者对接 A2A、ACP。 |
 | [在你的进程里运行 KodaX](in-process.zh-CN.md) | 要在自己的进程里把 Agent、会话、提示词、模型、MCP、Skill 或工作流当作库来调用。 |
-| [可选模块](optional-modules.zh-CN.md) | 需要文件渲染、独立沙箱、媒体输入或旧版记忆 API。 |
+| [可选模块](optional-modules.zh-CN.md) | 需要文件渲染、独立沙箱或媒体输入。 |
 | [Host 协议参考](host-protocol-reference.md) | 需要每个 v2 方法的参数和结果。 |
 
 要为别人运行 Host，见 [运行 KodaX Host](../deployment/host.zh-CN.md)。
@@ -191,7 +191,6 @@ async function startKodaX(): Promise<void> {
 | `@kodax-ai/kodax/media` | 图片、文件和视频输入构件，剪贴板图片，模型输入能力。 | [可选模块](optional-modules.zh-CN.md) |
 | `@kodax-ai/kodax/sandbox` | 在操作系统沙箱里运行你自己的命令。 | [可选模块](optional-modules.zh-CN.md) |
 | `@kodax-ai/kodax/artifacts`、`/artifacts/client`、`/artifacts/runtime`、`/artifacts/kodax` | 渲染和检查文档与图片（PPTX、PDF、DOCX、图片、SVG、HTML），并把像素作为证据读出来。 | [可选模块](optional-modules.zh-CN.md) |
-| `@kodax-ai/kodax/experimental-memory` | 旧版受治理记忆 API。只为回退保留，之后会删除。 | [可选模块](optional-modules.zh-CN.md) |
 | `@kodax-ai/kodax/runtime` | `createKodaXHost`，在你的进程里运行 Host，以及 `copyKodaXDataRoot` 和提供商凭据辅助函数。导入它不会加载 Ink 或 React。 | [自己的 Host](host-client.zh-CN.md#自己的-host)、本页 |
 | `@kodax-ai/kodax`（根入口） | `/coding` 的全部内容，加上终端入口、ACP 服务端和沙箱函数。 | 优先用子路径 |
 

@@ -30,7 +30,7 @@ Secrets and credentials are never stored.
 
 After a session ends, KodaX reviews it in the background. It can save a correction you gave, a procedure that verifiably worked, or confirm or dispute an existing note. It saves these as notes; KodaX does not create skills on its own. To turn a procedure into a skill, ask the agent to use `skill-creator`.
 
-The review makes at most ten model calls a day. It does not run for CLI bridge providers (such as Gemini CLI or Codex CLI). An embedding application that supplies its own learning reviewer turns it off.
+The review makes at most ten model calls a day. It does not run for CLI bridge providers (such as Gemini CLI or Codex CLI). An embedding application can set `noteReflection: 'off'` to disable background reflection while still counting note reads.
 
 Housekeeping needs no model call: inferred notes that nobody confirmed or used for 90 days are archived (the file stays), and notes with the same description are merged.
 
@@ -50,6 +50,4 @@ Notes are plain files, so you can also edit them in any editor. The agent itself
 
 ## Upgrading from the earlier memory
 
-The first session converts memories saved by earlier versions into notes, once. The old files are left in place.
-
-To go back to the earlier memory system, set `KODAX_MEMORY_NOTES=0`. That system is kept only until it is removed.
+The first root session with access to memory copies eligible memories from the old store into notes. A marker records the conversion, so forgetting an imported note is permanent. KodaX leaves old memory files and the historical `memory-review-inbox/` in place. The former `KODAX_MEMORY_NOTES=0` setting has no effect.

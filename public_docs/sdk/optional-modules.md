@@ -9,7 +9,6 @@ Use one when your app needs what it does. Install and ESM notes are in the
 | [Artifact SDK](#artifact-sdk) | `/artifacts`, `/artifacts/client`, `/artifacts/runtime`, `/artifacts/kodax` | Render documents and images and read the pixels as evidence |
 | [Sandbox](#standalone-sandbox) | `/sandbox` | Run your own commands inside the OS sandbox |
 | [Media input](#media-input) | `/media` | Attach images, files or videos to a prompt in your process |
-| [Legacy memory](#legacy-governed-memory) | `/experimental-memory` | Keep an app on the old memory API until it is removed |
 
 ## Artifact SDK
 
@@ -321,42 +320,3 @@ It validates first, then queues the input for that run. Pass
 `sessionId` when more than one Session can run at once; without it, the call
 fails when two runs are active rather than guess. This queue lives in your
 process only. A Host client sends follow-up input through the Host.
-
-## Legacy governed memory
-
-`/experimental-memory` is the API of the earlier governed memory. KodaX now
-uses note memory by default (see [Memory](../configuration/memory.md)), and
-`KODAX_MEMORY_NOTES=0` brings the governed memory back. This entry stays only
-for that fallback and will be removed with it. Do not start new work on it.
-A Host client manages the person's memory with the Host's memory methods;
-see [Memory](host-platform.md#memory).
-
-```ts
-import { createMemoryAgent, createMemoryControlPlane } from '@kodax-ai/kodax/experimental-memory';
-
-const identity = { tenantId: 't:acme', workspaceId: 'w:desktop', userId: 'u:42', agentId: 'a:reviewer', projectId: 'p:app', sessionId: 's:1' };
-const memory = createMemoryAgent({ controlPlane: createMemoryControlPlane({ cwd: process.cwd(), identity, projectDocs: [], discoverSkills: false }) });
-
-await memory.remember({ statement: 'Run npm run build before release.', evidenceRef: 'host:user-request:42' });
-const session = await memory.startSession({ identity, objective: 'Review the shutdown change' });
-const hint = session.recall({
-  decisionRevision: 'd1',
-  objective: 'Review the shutdown change',
-  decisionContext: 'Choosing which checks to run',
-  decisionIntent: 'verify',
-  throughSequence: 0,
-});
-await session.complete({ status: 'succeeded', summary: 'Verified', evidence: [] });
-await session.close();
-```
-
-- `list()`, `remember()` and `forget()` manage accepted memory. `remember()`
-  answers with a `status`: `remembered`, `updated`, `already_known`,
-  `needs_clarification`, `needs_review` or `rejected`.
-- Supply your own durable `evidenceRef`. Do not pass model text off as the
-  person's request.
-- `recall()` is synchronous. `query()` is a deliberate, read-only lookup.
-  Both return `undefined` when there is nothing to add.
-- Recalled memory is weak evidence. Current facts still come from tools and
-  the repository.
-- Identities must match exactly. Never put credentials in them.

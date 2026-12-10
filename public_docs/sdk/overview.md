@@ -11,7 +11,7 @@ Electron app must do. The other guides take it from there:
 | [Build a client of a Host](host-client.md) | Write a UI or tool that talks to a KodaX Host: a Node app, a desktop app or a web page. |
 | [Platform backends](host-platform.md) | Run a backend next to a Host that lends keys and tools, starts agents, manages memory, or speaks A2A or ACP. |
 | [Run KodaX in your process](in-process.md) | Call the agent, sessions, prompts, models, MCP, Skills or workflows as libraries inside your own process. |
-| [Optional modules](optional-modules.md) | Need artifact rendering, the standalone sandbox, media input, or the legacy memory API. |
+| [Optional modules](optional-modules.md) | Need artifact rendering, the standalone sandbox, or media input. |
 | [Host protocol reference](host-protocol-reference.md) | Need every v2 method with its params and result. |
 
 To run a Host for other people, see [Run a KodaX Host](../deployment/host.md).
@@ -203,7 +203,6 @@ import. Fix the bundler settings first.
 | `@kodax-ai/kodax/media` | Image, file and video input artifacts, clipboard images, model input capabilities. | [Optional modules](optional-modules.md) |
 | `@kodax-ai/kodax/sandbox` | Run your own commands inside the OS sandbox. | [Optional modules](optional-modules.md) |
 | `@kodax-ai/kodax/artifacts`, `/artifacts/client`, `/artifacts/runtime`, `/artifacts/kodax` | Render and inspect documents and images (PPTX, PDF, DOCX, images, SVG, HTML) and read the pixels as evidence. | [Optional modules](optional-modules.md) |
-| `@kodax-ai/kodax/experimental-memory` | The legacy governed memory API. Kept for rollback; it will be removed. | [Optional modules](optional-modules.md) |
 | `@kodax-ai/kodax/runtime` | `createKodaXHost`, a Host in your process, plus `copyKodaXDataRoot` and provider credential helpers. Importing it does not load Ink or React. | [Host client](host-client.md#a-host-of-your-own), this page |
 | `@kodax-ai/kodax` (root) | Everything in `/coding`, plus the terminal entry, the ACP server and the sandbox functions. | Prefer a subpath |
 

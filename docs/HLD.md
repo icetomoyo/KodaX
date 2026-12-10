@@ -103,8 +103,8 @@ benchmark/  eval harness, datasets, and prompt-change rules
 
 The package is `@kodax-ai/kodax`. This tree exposes the root API plus seventeen
 SDK subpaths: `/agent`, `/llm`, `/coding`, `/media`, `/repl`, `/skills`,
-`/mcp`, `/session`, `/client`, `/runtime`, `/sandbox`, `/a2a`, and
-`/experimental-memory`, `/artifacts`, `/artifacts/client`, `/artifacts/runtime`
+`/mcp`, `/session`, `/client`, `/browser`, `/runtime`, `/sandbox`, `/a2a`,
+`/artifacts`, `/artifacts/client`, `/artifacts/runtime`
 and `/artifacts/kodax`. Artifact resources are staged intact under `dist/artifacts/`;
 core startup does not load renderers. This distribution change is local and
 requires a future npm release.
@@ -1241,11 +1241,7 @@ not write them. A housekeeping pass after each reflection archives stale
 inferred notes, merges duplicates and prunes old revisions without a model
 call.
 
-The first session converts legacy memories into notes once. With
-`KODAX_MEMORY_NOTES=0` the runtime builds the legacy governed plane instead
-(`memory-control`, `experimental-memory`, `memory_intent`, `memory_recall` and
-the FEATURE_275 interventions). That plane stays only as a rollback until
-FEATURE_309 removes it, and Space's memory UI still reads it (Issue 411).
+The first eligible root Run converts legacy memories within its own scope and records a marker. The old files remain on disk. Both the CLI and Space use the note store. Space's Memory popout, `/memory` and IPC call the v2 Host using `memory.list`, `memory.get`, `memory.approve` and `memory.forget`. The coding SDK can disable reflection with `noteReflection: 'off'` while preserving read counts. Runs with `context.hostMemory: 'off'` or a tool policy that hides `memory` do not access the owner's notes.
 
 ## 11. Workflow Runtime
 

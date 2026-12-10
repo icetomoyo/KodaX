@@ -2,8 +2,7 @@
 
 > Feature: Legacy memory code deletion, part 1: automatic Skill learning removed
 >
-> Status: Part 1 implemented on `KodaX-next-dev`; not yet released. Part 2
-> (the legacy memory plane) is still blocked by Issue 411.
+> Status: Part 1 was implemented on `KodaX-next-dev`. Part 2 targets v0.8.0 and is verified against the paired Space development build. For release prerequisites, coverage and remaining failures, see the [v0.8.0 guide](v0.8.0_TEST_GUIDE.md#feature_309-legacy-memory-removal).
 >
 > Date: 2026-11-27
 >
@@ -29,7 +28,7 @@ Run from the repository root (package directories give false failures):
 
 ```bash
 npm run build
-npx vitest run packages/agent/src/learning packages/agent/src/memory-control/unified-review.test.ts packages/coding/src/memory-runtime.test.ts packages/coding/src/memory/note-reflection.test.ts packages/coding/src/memory/note-reflection-job.test.ts src/runtime-daemon/host-rpc.test.ts src/runtime-daemon/host-document.test.ts src/runtime-agent-binding.test.ts benchmark/datasets/feature-309-reviewer
+npx vitest run packages/agent/src/learning packages/coding/src/memory/note-reflection.test.ts packages/coding/src/memory/note-reflection-job.test.ts src/runtime-daemon/host-rpc.test.ts src/runtime-daemon/host-document.test.ts src/runtime-agent-binding.test.ts
 ```
 
 Expected: all pass. Run a full `npm run build` after switching to this
@@ -84,16 +83,14 @@ do not change.
 ### Case E: Old sessions still load
 
 Resume a session recorded before this change that ran the episode reviewer
-(legacy memory, `KODAX_MEMORY_NOTES=0`).
+(recorded by an older version with legacy memory enabled).
 
 Expected: the session loads and continues. A stored Skill decision has no
 effect.
 
 ## 4. Evals
 
-Each paid runner refuses to start without its frozen `--confirm-budget`
-string, which the error message prints. Read
-[EVAL_GUIDELINES](../../benchmark/EVAL_GUIDELINES.md) before a run.
+These are historical results from part 1. The retired reviewer and its dataset are available in Git at `ef1cdc349`.
 
 | Dataset | Measures | Result recorded in ADR-085 |
 |---|---|---|
@@ -101,7 +98,4 @@ string, which the error message prints. Read
 | `skill-learning-capture` (deleted; in git at `cb62b61f0`) | Reflection with notes only against production with `skill_propose`, on long sessions | Facts in notes 81/90 against 80/90; notes-only prompt ships |
 | `feature-309-reviewer` | The Memory-only episode reviewer against the old Memory-plus-Skill prompt | Recommend-ship; method kept 8/8 against 5/8 |
 
-`npx tsx benchmark/datasets/feature-309-reviewer/runner.ts tally --stage full`
-replays the recorded responses through the governed apply without new calls.
-Every review applies, and each method case lands a Memory write (Issues 446
-and 447).
+At the time of the reviewer evaluation, replaying the recorded responses applied every review and produced a Memory write for each method case (Issues 446 and 447).

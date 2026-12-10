@@ -853,7 +853,7 @@
       "`kodax sessions list|delete|delete-all` manages saved sessions. `kodax sessions dedupe` is a dry run until `--apply`.",
       "Integration commands: `kodax auth`, `kodax mcp`, `kodax extensions`, `kodax integrations`, `kodax a2a`,",
       "`kodax sandbox` and `kodax acp serve`. `kodax completion bash|zsh|fish` prints a shell completion script.",
-      "Maintenance commands: `kodax config`, `kodax memory`, `kodax skill`, `kodax tools`, `kodax constructed` and",
+      "Maintenance commands: `kodax config`, `kodax skill`, `kodax tools`, `kodax constructed` and",
       "`kodax execpolicy`. Run `kodax -h <command>` for what each one does.",
       "`kodax execpolicy check --permission-mode <mode> <command>` reports what the Exec Policy",
       "would decide for one command without running it; the option is `--permission-mode`,",

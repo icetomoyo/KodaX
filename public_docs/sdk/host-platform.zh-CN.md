@@ -70,9 +70,9 @@ const { session } = await host.call('session.create', {
 | Agent 和任务委派 | `spawn_agent`、`send_message`、`followup_task`、`wait_agent`、`list_agents`、`interrupt_agent`、`agent_output`、`list_dispatchable_agents`、`run_workflow` |
 | 定时任务 | `schedule`、`schedules` |
 | Session 之间的消息 | `list_sessions`、`send_session_message` |
-| 记忆 | `memory`、`memory_recall`、`memory_intent` |
+| 记忆 | `memory` |
 
-去掉记忆工具后，Session 不再使用 Host 所有者的记忆：模型看不到记忆索引，Run 结束后也不会写入记忆。
+在工具策略中排除 `memory`，即可关闭本 Session 的宿主记忆。模型不会看到索引，Run 结束后也不会写入笔记。
 
 - `maxDurationMs` 从 Run 开始工作时算起，等人回答的时间也算在内。到时的 Run 以 `interrupted` 结束，code 为 `time_limit`。
 - `maxTokens`（revision 7）限制本 Run 及其派生子 Agent 累计消耗的 `inputTokens + outputTokens`。Session 策略和 `input.submit.budget` 同时设置时取较小值。模型轮次结算后达到上限即不再派发后续工具或轮次，Run 以 `interrupted` 结束，`code` 为 `token_limit`。

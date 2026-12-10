@@ -12,8 +12,7 @@
 - Session lineage: branchable session tree、compaction、persistence helpers
 - Capabilities: MCP integration、Skills loader、builtin skills
 - Observability: tracing spans / trace store
-- Experimental governed memory: `MemoryAgent`, `MemorySession`, sparse
-  `intervene()`, prompt-safe evidence envelopes, and trace-only receipts
+- Note memory: project and user note stores, index generation, evidence checks and one-time conversion of earlier memory files
 - Workflow runtime: domain-neutral workflow execution primitives plus `WorkflowProcessEvent` / `WorkflowProcessSnapshot` process types
 
 ## 安装 / 导入
@@ -105,9 +104,9 @@ legacy historical mail.
 Actor Turn metadata remains domain-neutral and opaque at this layer. The coding
 package may store validated quality-strategy metadata and derive `PatternTrace`
 facts, but the agent controller does not decide which pattern is good or
-whether a task is complete. `MemorySession.intervene()` likewise exposes a
-domain-neutral, bounded primitive while F228's memory-control plane remains the
-only durable write authority.
+whether a task is complete. The agent package provides the project and user
+note stores and the one-time reader for older memory files. Host clients use
+the [v2 note methods](../../public_docs/sdk/host-platform.md#memory).
 
 The v0.7.77 release hardens the memory evidence envelope as one frozen policy
 artifact: prompt-safety identity, claim/reference limits, reference count, and

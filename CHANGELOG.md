@@ -8,6 +8,14 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking
 
+- FEATURE_309 removes `@kodax-ai/kodax/experimental-memory`, the governed
+  memory controller and reviewer APIs, and the `kodax memory` maintenance
+  commands. `KODAX_MEMORY_NOTES=0` no longer selects a second store. Use
+  `/memory` in the REPL or Host v2 `memory.list`, `memory.get`, `memory.approve`
+  and `memory.forget`. The one-time readers preserve old memory and approved
+  Skills. KodaX no longer writes to `memory-review-inbox/` and leaves its
+  existing files on disk. [SDK migration](docs/SDK_MIGRATION.md#笔记记忆v080未发布)
+
 - **Host protocol v1 removed (`0.8.0-alpha.1`, FEATURE_314 T15)**:
   - Removed the Host protocol v1 wire transport, dispatcher, schema sidecar
     (`dist/runtime-daemon-schema.json`), `kodaxRuntimeContracts` package

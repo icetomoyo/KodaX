@@ -511,7 +511,6 @@ fail closed.
 | `./runtime` | `dist/sdk-runtime.js` | Stable host Runtime facade and daemon protocol/schema exports. |
 | `./sandbox` | `dist/sdk-sandbox.js` | Explicit ASRT capability, setup/doctor, and host-owned contained execution. |
 | `./a2a` | `dist/sdk-a2a.js` | Bidirectional A2A 1.0 client/server integration edge. |
-| `./experimental-memory` | `dist/sdk-experimental-memory.js` | Legacy governed Memory Agent and scoped session contracts; rollback only, removed by FEATURE_309 (ADR-076). |
 
 The build path is:
 
@@ -768,7 +767,7 @@ Rules the library Host keeps:
 - One Host per process (`runningHome`). `setAgentConfigHome(home)` while it
   runs; close restores the previous value.
 - Close order (`undo`, reversed): core close (bounded Run quiesce), assembly
-  close, release the lock, `endHostWork` (memory-review drain up to 15 s, LSP
+  close, release the lock, `endHostWork` (bounded wait for queued note work, LSP
   shutdown, managed children under this home with `requireCurrentOwnerCleanup`),
   restore the data root, clear `runningHome`. A step that fails still lets the
   rest run and fails `closed`.
@@ -1230,8 +1229,7 @@ option. Coding's `deriveRunScopedConfig` sets it from
 uses its root's id and a nested run without a session keeps the enclosing one.
 `runInSessionScope(id, fn)` covers paths outside `runKodaX`: Host workflows,
 REPL `/compact`, the runner-driven managed task (its id is generated before the
-first request), memory review of a queued episode (the episode's own session)
-and the provider capability probe. `requestHeaders()` in the LLM
+first request) and the provider capability probe. `requestHeaders()` in the LLM
 package adds `X-Session-Id` when the id passes `isWireSessionId` (visible
 ASCII, 1-128 characters) and no `x-session-id` header is already set. Every
 HTTP provider sends requests through `requestExtensionFetch` or calls
@@ -1667,7 +1665,7 @@ It keeps:
 - tool results: a file name cannot prove which Sessions reference it, and the
   REPL already removes unreferenced artifacts after a reference scan;
 - `media/mcp` and `.traces`: not keyed by Session;
-- the memory review inbox (Issue 401);
+- the historical memory review inbox (writer retired under FEATURE_309, Issue 401);
 - every other profile and storage root.
 
 Each step that fails emits a `warn` diagnostic and the delete still succeeds.
@@ -1922,8 +1920,8 @@ Core modules:
   each approved (`active_learned`) learned Skill into
   `<configHome>/skills/<slug>/SKILL.md` once. It never overwrites a Skill,
   only reads `learned/`, and writes `.learned-skills-imported.json` in the
-  Skills root so later starts do nothing. The rest of `learning/` serves only
-  the legacy memory plane until FEATURE_309 removes it.
+  Skills root so later starts do nothing. Its record reader and the shared
+  filesystem locks in `runtime/file-lock.ts` remain in use.
 
 KodaX does not create Skills on its own (ADR-085). Learned Skills do not load:
 discovery reads user, project, plugin and built-in Skills only.
@@ -2221,9 +2219,9 @@ explicitly administered rather than client- or idle-owned.
 
 ## 14. Note Memory
 
-ADR-076 records the decision; HLD §10 the shape. The switch is
-`isNoteMemoryEnabled()` (`KODAX_MEMORY_NOTES`, on unless `0`).
-`noteMemoryAppliesTo` is the single check that a run is a root run.
+ADR-076 records the decision. HLD §10 describes the store and its clients.
+`noteMemoryAppliesTo` delegates to `usesHostMemory`: only root Runs with access
+through `context.hostMemory` and the `memory` tool policy use the stores.
 
 **Store layout.** For the local CLI, under the run's `configHome`:
 
@@ -2253,7 +2251,7 @@ atomically.
 | `index-builder` | `MEMORY.md` and `MEMORY.more.md`; candidates and archived notes are left out |
 | `memory-op` | The `memory` tool's write/edit/delete; an inferred write needs a `why` |
 | `quote`, `secrets` | Exact-quote checks (pieces split at line breaks, ellipses and result heads; ten characters of weight for reflection, six for the tool) and the secret scan |
-| `reflection-op` | Host checks for reflection: write, confirm, dispute, rewrite and `skill`; the job sees a note body up to 1500 characters (`NOTE_VIEW_CHARS`, head and end), and a rewrite cannot replace a longer body; a disputed note rewritten from local output becomes a candidate, from the user's words active |
+| `reflection-op` | Host checks for reflection: write, confirm, dispute and rewrite; the job sees a note body up to 1500 characters (`NOTE_VIEW_CHARS`, head and end), and a rewrite cannot replace a longer body; a disputed note rewritten from local output becomes a candidate, from the user's words active |
 | `reflection-gate`, `reflection-cursor`, `reflection-budget`, `reflect-session` | Skip sessions with one user turn and no recovered failure; read a session again after 3 more user turns (`REFLECT_AGAIN_AFTER_TURNS`); 10 calls per UTC day (`DAILY_REFLECTION_CALLS`), taken before the call |
 | `reflection-pending` | Every run end that passes the gate saves the session's evidence before any call, and a successful pass removes it. When compaction drops turns, the saved copy is frozen and the session's count starts over. After its own pass, a run end reflects the project's frozen copies and other sessions quiet for 30 minutes (`PENDING_IDLE_MS`), so the turns before an exit, a crash or a failed call are not lost |
 | `evidence` | The session as evidence, capped at 60k characters (`EVIDENCE_BUDGET_CHARS`); network shell output counts as external |
@@ -2263,7 +2261,7 @@ atomically.
 
 **`packages/coding`**:
 
-- `memory/note-memory.ts`: the switch, `resolveNotePlace`, `noteStoresFor`,
+- `memory/note-memory.ts`: `resolveNotePlace`, `noteStoresFor`,
   `projectKeyOf`, `convertLegacyMemory` (once per store, retried after a day
   on failure), `renderNoteMemorySection` (the `memory-notes` prompt section),
   `createNoteMemoryBinding` (passes the current user message for quote checks),
@@ -2284,17 +2282,19 @@ atomically.
   its last user message only; the transcript keeps no copy.
 
 Reflection is skipped for CLI-bridge providers, which drop the request's tools.
-A host with its own learning or memory reviewer owns learning, and the
-follow-up then only counts reads. Failures go to a diagnostic, never to the run.
+`noteReflection: 'off'` also limits the follow-up to counting reads. Older
+JavaScript embedders that supply `memoryReviewer` or `learningReviewer`
+still suppress reflection. The retired callbacks are never invoked. Failures go to a diagnostic, never to the run.
 
 **`packages/repl`**: `/memory` lists notes, `candidates`, `show`, `approve` and
 `forget` (`project:` or `user:` prefixes an ambiguous id).
 
-**Legacy plane (until FEATURE_309).** With `KODAX_MEMORY_NOTES=0` the runtime
-builds `memory-control`, the `experimental-memory` Memory Agent,
-`memory-runtime.ts`, `memory_intent`, `memory_recall`, the FEATURE_275
-interventions and the learning reviewer as before. Space's memory popout,
-`/memory` and `memory.*` IPC still use it (Issue 411).
+**Host v2.** The Runtime resolves note stores under its `configHome`. `memory.list`
+reads summaries across both scopes. `memory.get`, `memory.approve` and
+`memory.forget` act on the selected scope and ID. Clients can fence mutations
+with the last observed `ifRevision`. The one-time legacy converter and approved
+Skill import only read historical sources. There is no inbox writer or automatic
+cleanup of the old files.
 
 ## 15. Workflow Runtime
 

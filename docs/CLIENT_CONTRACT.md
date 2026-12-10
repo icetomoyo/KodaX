@@ -2,6 +2,8 @@
 
 本文面向 CLI、SDK 和未来 Web 客户端。产品客户端通过 `KodaXProductClient` 读取 Host 事实、提交意图；Host 执行并保存工作。显示层不读取或写入 Session 文件，不另建运行状态权威。
 
+FEATURE_309 的 v0.8.0 开发版已移除下面历史 v1 清单中的 `memory.forProject` controller。客户端使用 Host v2 管理项目和用户笔记，见[笔记记忆迁移](SDK_MIGRATION.md#笔记记忆v080未发布)。
+
 当前契约核对至 2026-10-29 源码 `b70d2d30`；tag 后新增能力与层级差异见
 [SDK 一致性清单](SDK_MIGRATION.md#2026-10-29-改动对齐随-v0797-alpha11-发布)。这不是 npm 发布声明。
 
@@ -136,7 +138,7 @@ Host owner 实际销毁视图服务时，先停止新的读取、刷新和监听
 | `review` | `start` | Host 捕获 git diff、构造普通 review 或既有 scoped-review workflow，并返回对应 Run |
 | `agents` 审查 | `reviewLean` | Host 读取该 Session 项目的 AGENTS.md 并启动精简审查；缺文件明确返回失败消息 |
 | `sessions` 压缩 | `compact` | 手动压缩接受自定义指令；Host 检查 idle、执行并提交，返回 tokens/messages/report、可选有界 `memorySeed` 或明确失败原因 |
-| `memory` | `forProject` | Host 派生项目身份；返回 refs/inbox/proposal/reviews 查询、remember/forget/approve/reject、rebuild 和可信 open target |
+| v1 `memory`（历史） | `forProject`（v0.8.0 开发版已删除） | Host 派生项目身份；返回 refs/inbox/proposal/reviews 查询、remember/forget/approve/reject、rebuild 和可信 open target |
 | `learning` | `list`, `get`, `getSnapshot`, `events`, `subscribe`, `acknowledge`, `snooze`, `reject`, `disable`, `rollback`, `promote`, `review`, `trust` | 客户端通知状态保持原作用域；治理动作修改 Host 共享事实，沿用已有订阅流 |
 | `sessions` 基本管理 | `create`, `list`, `read`, `delete`, `archive`, `unarchive` | 创建、查询、删除和归档 Host 所有的 Session；`list` 接受项目、scope、归档、分页、tag、surface 过滤 |
 | `sessions` 设置 | `getSettings`, `updateSettings` | 返回原始 Session 覆盖；下一次物理请求采用新选择，patch 的 `null` 清除覆盖并恢复 Host profile 配置，缺失不制造新的执行默认值 |
@@ -262,7 +264,7 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
 
 命令或 review 的回复丢失时不能透明重放：extension 副作用可能已发生，即使没有 Run 或用户输入可查询。若收到 started 身份，直接跟随原 Run；没有收到身份时只能检查已知领域事实、显示结果不确定并由用户决定后续操作，不能自动重跑 handler。
 
-`memory.forProject` 返回的 controller 仅含已有用户操作。proposal 预览附带 `revision` 和 `expectedFingerprints`，批准/拒绝应回传所见版本，forget 应传已读正文指纹；Host 重新校验精确引用，过期预览不能批准新内容。`reviewerProviderConfigured()` 是取得 plane 时的状态；需要刷新时重新调用 `forProject`。doctor 使用这些查询事实，`ensureOpenTarget` 只验证路径和必要目录，本地编辑器由 UI 打开。Learning 的 acknowledge/snooze 只改变调用客户端的通知状态，disable/promote 等治理动作则对其他客户端可见。Learning 拒绝时的错误码：找不到是 `not_found`（`data.reason: capability_not_found`），名字或 slug 对应多个是 `invalid_params`（`ambiguous_name`），生命周期不允许或该 capability 不支持此动作是 `conflict`（`data.conflict: invalid_transition` / `unsupported_action`），执行期间 capability 已变是 `conflict`（`revision_conflict`），存储损坏是 `data_corrupt`；以前这些都报 `internal_error`。
+在 v1 中，`memory.forProject` 返回的 controller 仅含已有用户操作。proposal 预览附带 `revision` 和 `expectedFingerprints`，批准/拒绝应回传所见版本，forget 应传已读正文指纹；Host 重新校验精确引用，过期预览不能批准新内容。`reviewerProviderConfigured()` 是取得 plane 时的状态；需要刷新时重新调用 `forProject`。doctor 使用这些查询事实，`ensureOpenTarget` 只验证路径和必要目录，本地编辑器由 UI 打开。Learning 的 acknowledge/snooze 只改变调用客户端的通知状态，disable/promote 等治理动作则对其他客户端可见。Learning 拒绝时的错误码：找不到是 `not_found`（`data.reason: capability_not_found`），名字或 slug 对应多个是 `invalid_params`（`ambiguous_name`），生命周期不允许或该 capability 不支持此动作是 `conflict`（`data.conflict: invalid_transition` / `unsupported_action`），执行期间 capability 已变是 `conflict`（`revision_conflict`），存储损坏是 `data_corrupt`；以前这些都报 `internal_error`。
 
 手动 compact 和领域修改丢失回复后不能自动重放。调用方应读当前历史、预览或领域状态；`compacted: false` 的 `reason` 需原样处理，不能把 Provider 失败显示为“无需压缩”。
 

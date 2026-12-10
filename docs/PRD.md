@@ -345,7 +345,7 @@ ACL transaction.
 | SDK root | `@kodax-ai/kodax` | `runKodaX`, `KodaXClient`, events, session storage helpers. |
 | Runtime SDK | `@kodax-ai/kodax/runtime` | Stable sessions/runs/events/permissions/workflows/config/catalog/MCP/artifact/diagnostic facade in inline, Worker, or daemon form. |
 | Host operations | `kodax host start/status/logs/stop/restart` | One local owner per `homeDir + profile`, shared by REPL, Space, IDE, and SDK clients; stop success requires Runtime, process resources, managed children, and the serve-host PID to be gone, plus a matching Runtime/PID shutdown-success fence. After an accepted stop, an independent client watchdog reports blocked cleanup and any replacement owner rather than treating the profile as idle. Windows can reclaim the exact creation-time-bound process tree; POSIX must fail closed until a retained kernel process handle or supervisor closes Issue 269. |
-| SDK subpaths | `/agent`, `/llm`, `/coding`, `/media`, `/repl`, `/skills`, `/mcp`, `/session`, `/runtime`, `/sandbox`, `/a2a`, `/experimental-memory` | Twelve focused import surfaces for embedders; governed memory remains explicitly experimental. |
+| SDK subpaths | `/agent`, `/llm`, `/coding`, `/media`, `/repl`, `/skills`, `/mcp`, `/session`, `/runtime`, `/sandbox`, `/a2a` and the Host client and artifact entries | Applications manage notes through the Host v2 memory methods. |
 | Binary release | `bun --compile` output | Runs without Node.js on the target machine. |
 
 ## 5. Current Execution Model
@@ -745,51 +745,11 @@ workspace, session, or Runtime preparation. External-Agent owner-plane close
 must use one bounded deadline (30 seconds by default), and daemon auto-start
 must terminate abandoned startup children instead of leaving them detached.
 
-### Governed Memory
+### Note Memory
 
-FEATURE_260 (`v0.7.68`) adds a thin experimental Memory Agent over the existing
-F228 Memory Control Plane. `@kodax-ai/kodax/experimental-memory` exposes scoped
-`MemorySession` lifecycle, zero-wait passive recall, deliberate read-only
-`query()`, bounded observations, and episode outcomes. The coding runtime may
-offer the same deliberate path through `memory_recall`, but the Action LLM
-retains final decision authority and recalled text remains low-authority.
+An authorized root Run reads the project and user note indexes. The agent can save, correct or forget a note when the current user asks. An inferred note starts as a candidate. User approval or later corroboration can activate it. The Host checks the source and scope, validates quotes, rejects secrets, and guards file and shell access to the note stores.
 
-FEATURE_275 (`v0.7.77`) replaces timing-ineffective semantic prefetch with a
-sparse foreground `MemorySession.intervene()` path after tool failure,
-verification failure, or durably committed compaction. Each trigger rebuilds a
-closed prompt-safe candidate set from current objective/todos, recent governed
-observations, and a fresh F228 pack. Deterministic exact selection adds no
-model call; an in-process host may opt into a bounded `memoryRecallRunner` that
-can return only offered IDs. At most three candidates enter the next
-Action-LLM request, while stale, malformed, unknown, timed-out, cancelled, or
-failed selector results remain silent.
-
-An exact current-user `memory_intent` is authoritative evidence for an immediate
-governed operation. Safe, explicit remember, correction, and forget requests
-must apply directly through the existing preview, fingerprint, applicability,
-and apply boundaries. Every new claim has a stable semantic key. Completed
-explicit operations are copied into the outcome only as host-owned de-duplication
-metadata, so ordinary autonomous episode and Skill review still runs without
-capturing the same claim twice. Ambiguous or broad requests require clarification;
-conflicts become durable, readable decisions with revision-bound cross-turn handles;
-secrets are rejected rather than persisted; inferred changes remain
-governed. Autonomous episode review continues in the background and auto-applies
-only deterministic low-risk verified changes.
-
-Durable changes must continue through proposal, preview, fingerprint, and apply,
-whether the host authorizes an explicit request immediately or exposes an
-exceptional decision.
-Identity and applicability checks, secret filtering, poisoning defenses, and
-managed-path mutation guards are deterministic code boundaries. KodaX must not
-add a second memory database, filesystem memory action space, resident Memory
-Specialist, hidden-reasoning storage, or runtime self-modification through this
-surface.
-
-Memory is conversation-first: asking what KodaX remembers, asking it to remember
-or correct something, and asking it to forget something must work without slash
-commands. `/memory` is an advanced inspection and recovery surface. `MEMORY.md`
-is a derived readable projection rather than the source of truth; `open` uses an
-external editor or file manager, and hidden `rebuild` only repairs that projection.
+The REPL exposes `/memory` to inspect notes and approve or forget them. Host v2 clients can list, read, create, update, approve and forget notes in the selected project or user scope. A coding host may opt out of note access or background reflection. The one-time converter reads earlier memory files when upgrading. See [note memory architecture](HLD.md#10-note-memory).
 
 ### Dynamic Workflow Harness
 
@@ -868,8 +828,7 @@ explicit user confirmation for trusted-local workflow scripts.
 - A resumed Session can recover exact old user/assistant/tool details after
   compaction; root and persistent child Agents can search/read only their own
   lineage without loading the whole transcript into active context.
-- An experimental-memory consumer can predict scope, read/write authority,
-  recall behavior, and promotion boundaries without reading implementation code.
+- A Host client can list and read scoped notes, approve a candidate, and forget a note using the revision it inspected.
 - Product changes preserve workspace package independence:
   `llm -> agent -> coding -> repl`, with no reverse dependency from agent to
   coding.

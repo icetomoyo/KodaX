@@ -8196,6 +8196,8 @@ DD §14 lists the modules, files and constants.
 - **Deleting the legacy plane with the default flip.** It is the only rollback,
   and Space still depends on it.
 
+**FEATURE_309 implementation update (2026-12-10).** The paired KodaX and Space development builds use notes and Host v2 exclusively. The npm `0.7.97` tarball and Git tag used governed memory. The local Space SDK tarball carrying that same version had the note default. The public-release prerequisite remains open. See the [v0.8.0 verification record](test-guides/v0.8.0_TEST_GUIDE.md#feature_309-legacy-memory-removal).
+
 ## ADR-077: Provider Requests Name Their Conversation with `X-Session-Id`
 
 **Status**: Accepted (2026-11-17). Tracks Issues 416, 417 and 418. Shipped in v0.7.97-beta.12.
