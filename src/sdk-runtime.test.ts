@@ -238,8 +238,8 @@ vi.mock("@kodax-ai/coding", async (importOriginal) => {
   };
 });
 
-vi.mock("@kodax-ai/repl/headless", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@kodax-ai/repl/headless")>();
+vi.mock("@kodax-ai/host/headless", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@kodax-ai/host/headless")>();
   return {
     ...actual,
     bootstrapAutoMode: replMock.bootstrapAutoMode,
@@ -2538,7 +2538,7 @@ describe("createKodaXRuntime", () => {
     const {
       createSessionLineage,
     } = await import("@kodax-ai/agent");
-    const { createSessionManager } = await import("@kodax-ai/repl/headless");
+    const { createSessionManager } = await import("@kodax-ai/host/headless");
     const sessionId = "runtime-history-session";
     const manager = createSessionManager({ sessionsDir: tempRoot });
     const messages: KodaXMessage[] = [
@@ -5841,7 +5841,7 @@ describe("createKodaXRuntime", () => {
 
   it("keeps direct and paged transcripts in the same append order across island recovery", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const { createSessionManager } = await import("@kodax-ai/repl/headless");
+    const { createSessionManager } = await import("@kodax-ai/host/headless");
     const sessionsDir = path.join(tempRoot, "ordered-transcript-sessions");
     const runtime = await createKodaXRuntime({
       homeDir: tempRoot,
@@ -5926,7 +5926,7 @@ describe("createKodaXRuntime", () => {
 
   it("keeps a reconciled v0.7.78 replay branch identical in direct and paged transcripts", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const { createSessionManager } = await import("@kodax-ai/repl/headless");
+    const { createSessionManager } = await import("@kodax-ai/host/headless");
     const sessionsDir = path.join(tempRoot, "legacy-replay-transcript-sessions");
     const runtime = await createKodaXRuntime({ homeDir: tempRoot, sessionsDir });
     try {
@@ -6039,7 +6039,7 @@ describe("createKodaXRuntime", () => {
 
   it("searches exact compacted history through the Runtime session service", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
-    const { createSessionManager } = await import("@kodax-ai/repl/headless");
+    const { createSessionManager } = await import("@kodax-ai/host/headless");
     const sessionsDir = path.join(tempRoot, "search-sessions");
     const runtime = await createKodaXRuntime({
       homeDir: tempRoot,

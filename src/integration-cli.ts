@@ -31,7 +31,7 @@ import {
   upsertMcpServer,
   writeIntegrationDocument,
   KODAX_VERSION,
-} from "@kodax-ai/repl";
+} from "@kodax-ai/host/headless";
 import type { Command } from "commander";
 import { INTEGRATION_COMMAND_DESCRIPTIONS } from './integration-cli-lazy.js';
 import { reported, withJsonOption } from './cli/output.js';

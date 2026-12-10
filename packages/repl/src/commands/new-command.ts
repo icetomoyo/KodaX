@@ -1,3 +1,4 @@
+import { BUILTIN_COMMAND_METADATA } from '@kodax-ai/host/internal/commands/builtins';
 /**
  * /new Command - Start a new session
  * /new 命令 - 开始新会话
@@ -43,10 +44,7 @@ export async function moveToNewSession(
  * /new 命令定义
  */
 export const newCommand: Command = {
-  name: 'new',
-  category: 'Session',
-  description: 'Start a new conversation session',
-  usage: '/new',
+  ...BUILTIN_COMMAND_METADATA['new'],
   handler: async (_args, context, callbacks) => {
     if (await currentMessageCount(context, callbacks) === 0) {
       console.log(chalk.yellow('\nCurrent session is already empty.'));

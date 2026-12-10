@@ -57,7 +57,7 @@ import {
   resolveRuntimeModelSelection,
   resolveRuntimeProviderSelection,
   KODAX_CONFIG_FILE,
-} from '@kodax-ai/repl';
+} from '@kodax-ai/host/headless';
 import {
   AcpLogger,
   resolveAcpLogLevel,

@@ -39,17 +39,11 @@ import {
   shutdownTracing,
 } from '@kodax-ai/agent';
 import {
-  prepareRuntimeConfig,
-  FileSessionStorage,
-  KODAX_CONFIG_FILE,
-  KODAX_DIR,
-  ensureExampleConfigFiles,
-  resolveInteractiveSurfacePreference,
-  runInteractiveMode,
-  runInkInteractiveMode,
-  runSessionPicker,
-  getProviderSetupCatalog,
-  inspectProviderSetupReadiness,
+  prepareRuntimeConfig, FileSessionStorage, KODAX_CONFIG_FILE, KODAX_DIR,
+  ensureExampleConfigFiles, getProviderSetupCatalog, inspectProviderSetupReadiness,
+} from '@kodax-ai/host/headless';
+import {
+  resolveInteractiveSurfacePreference, runInteractiveMode, runInkInteractiveMode, runSessionPicker,
 } from '@kodax-ai/repl';
 import { createIntegrationEventBridge } from '../integration-hot-reload.js';
 import { parseA2AIntegrationDocument } from '../a2a/config.js';

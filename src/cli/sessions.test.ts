@@ -13,8 +13,8 @@ vi.mock('../acp_session_cleanup.js', () => ({
   findAcpPollutionCandidates: acp.find,
   archiveAcpPollutionCandidates: acp.archive,
 }));
-vi.mock('@kodax-ai/repl', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@kodax-ai/repl')>(),
+vi.mock('@kodax-ai/host/headless', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@kodax-ai/host/headless')>(),
   FileSessionStorage: class {
     delete = storage.delete;
     deleteAll = storage.deleteAll;

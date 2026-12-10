@@ -18,7 +18,7 @@ import {
   RUNTIME_DAEMON_BOOTSTRAP_LOG_MAX_BYTES,
 } from '../runtime-daemon/process.js';
 import { emitKodaXDiagnostic, getAgentConfigHome, tryAcquireStorageFileLock } from '@kodax-ai/agent';
-import { KODAX_DIR, prepareRuntimeConfig, IntegrationConfigController } from '@kodax-ai/repl';
+import { KODAX_DIR, prepareRuntimeConfig, IntegrationConfigController } from '@kodax-ai/host/headless';
 import {
   classifyA2AServerChange,
   type A2AIntegrationDocument,

@@ -11,7 +11,7 @@ import path from 'node:path';
 
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 import type { ClientStartupProgress } from '@kodax-ai/coding/client-contract';
-import { KODAX_DIR, KODAX_VERSION } from '@kodax-ai/repl/headless';
+import { KODAX_DIR, KODAX_VERSION } from '@kodax-ai/host/headless';
 
 import { createClientStartupProgressReporter } from './client-startup-progress.js';
 import { connectHostRpc, type HostRpcClient, type HostRpcClientOptions } from './host-protocol/client.js';

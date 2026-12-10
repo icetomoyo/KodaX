@@ -15,11 +15,6 @@
  * (`appendPromptIfNotDuplicate` in `middleware/auto-resume.ts`); the runner-driven (AMA) path hits the same function via
  * the package re-export.
  *
- * Migration history: extracted from `input-artifacts.ts` to `agent-runtime/`
- * during FEATURE_100 P2. The companion `extractPromptComparableText` /
- * `extractComparableUserMessageText` helpers stay in `input-artifacts.ts`
- * for now; they migrate to `agent-runtime/middleware/auto-resume.ts` when
- * CAP-046 (duplicate-message detection) lands.
  */
 
 import type { KodaXMessage } from '@kodax-ai/llm';

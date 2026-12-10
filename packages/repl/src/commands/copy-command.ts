@@ -1,3 +1,4 @@
+import { BUILTIN_COMMAND_METADATA } from '@kodax-ai/host/internal/commands/builtins';
 /**
  * /copy Command - Copy last message to clipboard
  *
@@ -15,10 +16,7 @@ import { extractLastAssistantText } from '../ui/utils/message-utils.js';
  * /copy command definition
  */
 export const copyCommand: Command = {
-  name: 'copy',
-  category: 'General',
-  description: 'Copy last assistant message to clipboard',
-  usage: '/copy',
+  ...BUILTIN_COMMAND_METADATA['copy'],
   handler: async (_args, context, callbacks) => {
     let lastMessage: string | undefined;
     try {

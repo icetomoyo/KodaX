@@ -112,7 +112,7 @@ describe('FileSessionStorage', () => {
     process.env.HOME = tempHome;
     process.env.USERPROFILE = tempHome;
     process.env.KODAX_HOME = path.join(tempHome, '.kodax');
-    vi.doUnmock('./workspace-runtime.js');
+    vi.doUnmock('@kodax-ai/host/internal/session/workspace-runtime');
     vi.resetModules();
   });
 
@@ -136,7 +136,7 @@ describe('FileSessionStorage', () => {
       process.env.KODAX_HOME = previousKodaXHome;
     }
 
-    vi.doUnmock('./workspace-runtime.js');
+    vi.doUnmock('@kodax-ai/host/internal/session/workspace-runtime');
 
     vi.resetModules();
     await rm(tempHome, { recursive: true, force: true });
@@ -774,8 +774,8 @@ describe('FileSessionStorage', () => {
 
   it('round-trips extension state and extension records through JSONL session storage', async () => {
     const gitRoot = path.resolve(KODAX_REPO_ROOT).replace(/\\/g, '/');
-    vi.doMock('./workspace-runtime.js', async () => {
-      const actual = await vi.importActual<typeof import('./workspace-runtime.js')>('./workspace-runtime.js');
+    vi.doMock('@kodax-ai/host/internal/session/workspace-runtime', async () => {
+      const actual = await vi.importActual<typeof import('@kodax-ai/host/internal/session/workspace-runtime')>('@kodax-ai/host/internal/session/workspace-runtime');
       return {
         ...actual,
         inspectWorkspaceRuntime: vi.fn(async () => ({
@@ -1175,8 +1175,8 @@ describe('FileSessionStorage', () => {
   });
 
   it('lists sibling workspace sessions when canonical repo identity matches', async () => {
-    vi.doMock('./workspace-runtime.js', async () => {
-      const actual = await vi.importActual<typeof import('./workspace-runtime.js')>('./workspace-runtime.js');
+    vi.doMock('@kodax-ai/host/internal/session/workspace-runtime', async () => {
+      const actual = await vi.importActual<typeof import('@kodax-ai/host/internal/session/workspace-runtime')>('@kodax-ai/host/internal/session/workspace-runtime');
       return {
         ...actual,
         inspectWorkspaceRuntime: vi.fn(async () => ({
@@ -1309,8 +1309,8 @@ describe('FileSessionStorage', () => {
     // on some Windows configurations).
     const lookupGitRoot = 'c:/Works/GitWorks/KodaX-author/KodaX';
 
-    vi.doMock('./workspace-runtime.js', async () => {
-      const actual = await vi.importActual<typeof import('./workspace-runtime.js')>('./workspace-runtime.js');
+    vi.doMock('@kodax-ai/host/internal/session/workspace-runtime', async () => {
+      const actual = await vi.importActual<typeof import('@kodax-ai/host/internal/session/workspace-runtime')>('@kodax-ai/host/internal/session/workspace-runtime');
       return {
         ...actual,
         // Mock returns the lowercase variant — what the resume-time
@@ -3662,9 +3662,9 @@ describe('FileSessionStorage', () => {
       executionCwd: process.cwd(),
       workspaceKind: 'rootless' as const,
     }));
-    vi.doMock('./workspace-runtime.js', async () => {
-      const actual = await vi.importActual<typeof import('./workspace-runtime.js')>(
-        './workspace-runtime.js',
+    vi.doMock('@kodax-ai/host/internal/session/workspace-runtime', async () => {
+      const actual = await vi.importActual<typeof import('@kodax-ai/host/internal/session/workspace-runtime')>(
+        '@kodax-ai/host/internal/session/workspace-runtime',
       );
       return { ...actual, inspectWorkspaceRuntime };
     });

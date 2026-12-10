@@ -9,7 +9,7 @@ import {
   type ExecPolicyRule,
   type KodaXShellPermissionMode,
 } from '@kodax-ai/coding';
-import { getGitRoot, KODAX_DIR } from '@kodax-ai/repl';
+import { getGitRoot, KODAX_DIR } from '@kodax-ai/host/headless';
 import { JSON_OPTION_HELP } from './cli/output.js';
 
 export interface ExecPolicyCheckReport {

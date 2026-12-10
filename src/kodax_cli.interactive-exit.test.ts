@@ -66,6 +66,7 @@ afterEach(async () => {
   vi.doUnmock('@kodax-ai/agent');
   vi.doUnmock('@kodax-ai/coding');
   vi.doUnmock('@kodax-ai/repl');
+  vi.doUnmock('@kodax-ai/host/headless');
   vi.doUnmock('./sdk-runtime.js');
   vi.doUnmock('./repl-host/connect.js');
   vi.doUnmock('./sandbox-runtime.js');
@@ -383,6 +384,7 @@ async function importMainWithMocks(options: {
     parseSandboxEnvironmentPass: (value?: string): readonly string[] =>
       value ? value.split(',').filter(Boolean) : [],
   }));
+  vi.doMock('@kodax-ai/host/headless', () => import('@kodax-ai/repl'));
   vi.doMock('@kodax-ai/repl', () => {
     class MockIntegrationConfigController {
       private readonly domain: 'mcp' | 'extensions';

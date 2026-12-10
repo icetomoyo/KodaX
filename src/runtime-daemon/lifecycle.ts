@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { KODAX_VERSION } from '@kodax-ai/repl/headless';
+import { KODAX_VERSION } from '@kodax-ai/host/headless';
 
 import { connectHostRpc, type HostRpcClient, type HostRpcDial } from '../host-protocol/client.js';
 import { HostProtocolError } from '../host-protocol/codec.js';

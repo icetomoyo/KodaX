@@ -31,8 +31,22 @@ for (const workspace of readdirSync('packages')) {
 }
 if (existsSync('src')) collect('src');
 
+const patterns = [...entries].filter(([key]) => key.includes('*'))
+  .sort(([left], [right]) => right.indexOf('*') - left.indexOf('*'));
+
+function workspaceEntry(specifier) {
+  if (entries.has(specifier)) return entries.get(specifier);
+  for (const [key, target] of patterns) {
+    const [prefix, suffix] = key.split('*');
+    if (specifier.startsWith(prefix) && specifier.endsWith(suffix)) {
+      const match = specifier.slice(prefix.length, specifier.length - suffix.length);
+      return target.replaceAll('*', match);
+    }
+  }
+}
+
 function resolveSource(file, specifier) {
-  const target = specifier.startsWith('.') ? path.join(path.dirname(file), specifier) : entries.get(specifier);
+  const target = specifier.startsWith('.') ? path.join(path.dirname(file), specifier) : workspaceEntry(specifier);
   if (!target) return;
   const base = target.replace(/\.[cm]?[jt]sx?$/, '');
   return [target, ...extensions.map(ext => base + ext), ...extensions.map(ext => base + '/index' + ext)]

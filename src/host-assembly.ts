@@ -2,7 +2,7 @@ import path from 'node:path';
 
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 import type { KodaXExtensionAPI, KodaXExtensionActivationResult } from '@kodax-ai/coding';
-import { applyConfigEnvironment } from '@kodax-ai/repl/headless';
+import { applyConfigEnvironment } from '@kodax-ai/host/headless';
 
 import { createConfiguredA2ARuntimeIntegration, type ConfiguredA2ARuntimeHandle } from './a2a/runtime-config.js';
 import { createHostOwnedExtensionRuntime } from './host-integrations.js';

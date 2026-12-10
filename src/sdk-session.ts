@@ -1,7 +1,7 @@
 /**
  * SDK subpath entry — `@kodax-ai/kodax/session` (v0.7.42).
  *
- * Re-exports the Session Management Public SDK from `@kodax-ai/repl/session`.
+ * Re-exports the Session Management Public SDK from the Host session storage layer.
  * Provides thin facades over FileSessionStorage + discoverInstances so SDK
  * consumers can list, load, fork, rewind, delete, watch, and manage sessions
  * without importing internal REPL machinery directly.
@@ -36,11 +36,6 @@
  * See docs/ADR.md ADR-024 for the SDK subpath formalization decision.
  */
 
-// Note: direct import from the session barrel (not @kodax-ai/repl/session subpath)
-// so that rollup-plugin-dts can inline types into the bundled sdk-session.d.ts.
-// The @kodax-ai/repl/session subpath is used at runtime (esbuild handles it fine);
-// rollup-plugin-dts does not resolve package.json subpath exports for monorepo
-// workspace packages in this build configuration.
 export type {
   SessionSummary,
   FullTranscriptSessionData,
@@ -75,7 +70,7 @@ export type {
   HistorySeedSourceMessage,
   RestoredHistorySeed,
   RestoreHistoryItemsFromSessionInput,
-} from '@kodax-ai/repl';
+} from '@kodax-ai/host/headless';
 export type {
   KodaXSessionUiHistoryItem,
   KodaXSessionUiHistoryItemType,
@@ -109,4 +104,4 @@ export {
   extractHistorySeedsFromMessage,
   extractHistorySeedsFromMessages,
   restoreHistoryItemsFromSession,
-} from '@kodax-ai/repl';
+} from '@kodax-ai/host/headless';

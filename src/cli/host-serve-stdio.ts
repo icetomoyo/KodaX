@@ -2,7 +2,7 @@ import path from 'node:path';
 
 import chalk from 'chalk';
 import { getAgentConfigHome } from '@kodax-ai/agent';
-import { KODAX_DIR, prepareRuntimeConfig } from '@kodax-ai/repl';
+import { KODAX_DIR, prepareRuntimeConfig } from '@kodax-ai/host/headless';
 
 import { openKodaXHost, type CreateKodaXHostOptions } from '../kodax-host.js';
 import { attachHostStdio, type HostStdioConnection } from '../runtime-daemon/host-stdio.js';

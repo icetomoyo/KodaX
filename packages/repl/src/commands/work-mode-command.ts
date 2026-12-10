@@ -1,3 +1,4 @@
+import { BUILTIN_COMMAND_METADATA } from '@kodax-ai/host/internal/commands/builtins';
 import { migrateLegacyWorkMode } from '@kodax-ai/coding';
 import type { Command, CurrentConfig } from './types.js';
 
@@ -11,8 +12,7 @@ function describeModes(current: CurrentConfig): string {
 
 /** One Session selector; /mode remains permission control and /script toggles direct vs script tool mode. */
 export const workModeCommand: Command = {
-  name: 'work-mode', category: 'Settings', description: 'Select Agent or Coding before the first Run',
-  usage: '/work-mode [agent|coding]',
+  ...BUILTIN_COMMAND_METADATA['work-mode'],
   handler: async (args, _context, callbacks, current) => {
     if (!args.length) return { success: true,
       message: `Work mode: ${describeModes(current)}\nNew Session choices: agent, coding (default). `

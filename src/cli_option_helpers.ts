@@ -13,8 +13,8 @@ import {
 import {
   createCliEvents,
   createJsonEvents,
-  FileSessionStorage,
 } from '@kodax-ai/repl';
+import { FileSessionStorage } from '@kodax-ai/host/headless';
 import { resolveKodaXHome } from '@kodax-ai/agent';
 import type { AcpPermissionMode } from './acp_server.js';
 

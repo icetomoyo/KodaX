@@ -134,7 +134,9 @@ import {
   type HostExtensionsReport,
   type RuntimeSurfaceStatus,
 } from '../commands/types.js';
-import { registerAllCommands } from '../commands/index.js';
+import { BUILTIN_COMMAND_METADATA } from '@kodax-ai/host/internal/commands/builtins';
+import { registerProjectCommands } from '@kodax-ai/host/internal/commands/inventory';
+import { registerBuiltinList } from '../commands/register-builtin-list.js';
 import { formatWorkspaceTruth } from './workspace-runtime.js';
 
 // Re-export types needed by downstream modules.
@@ -337,11 +339,7 @@ export const BUILTIN_COMMANDS: Command[] = [
   workModeCommand,
   scriptCommand,
   {
-    name: 'help',
-    category: 'General',
-    aliases: ['h', '?'],
-    description: 'Show all available commands',
-    usage: '/help [command]',
+    ...BUILTIN_COMMAND_METADATA['help'],
     handler: async (args, context, callbacks) => {
       if (args.length > 0) {
         const name = args[0]!;
@@ -384,10 +382,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'setup',
-    category: 'General',
-    description: 'Initialize configuration and configure a provider',
-    usage: '/setup [--custom|--help]',
+    ...BUILTIN_COMMAND_METADATA['setup'],
     handler: async (args, _context, callbacks) => {
       const customOnly = args.length === 1 && args[0] === '--custom';
       if (args.length > 0 && !customOnly) {
@@ -462,10 +457,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'exit',
-    category: 'General',
-    aliases: ['quit', 'q', 'bye'],
-    description: 'Exit interactive mode',
+    ...BUILTIN_COMMAND_METADATA['exit'],
     handler: async (_args, context, callbacks) => {
       await callbacks.saveSession();
       if (await callbacks.confirmExit?.() === false) return;
@@ -487,20 +479,13 @@ export const BUILTIN_COMMANDS: Command[] = [
   },
   {
     // The fullscreen UI intercepts /side before parsing; only the classic renderer reaches this handler.
-    name: 'side',
-    category: 'General',
-    aliases: ['btw'],
-    description: 'Open a private side chat (fullscreen UI only)',
-    usage: '/side [question] | /side end',
+    ...BUILTIN_COMMAND_METADATA['side'],
     handler: async () => {
       console.log(chalk.yellow('\n[Side chat needs the fullscreen UI. Unset KODAX_FORCE_CLASSIC_REPL to use it.]'));
     },
   },
   {
-    name: 'rename',
-    category: 'Session',
-    description: 'Rename the current session (omit title to regenerate)',
-    usage: '/rename [new title]',
+    ...BUILTIN_COMMAND_METADATA['rename'],
     handler: async (args, context, callbacks) => {
       const requested = args.join(' ').trim();
       if (callbacks.renameSession) {
@@ -518,11 +503,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'worktree',
-    category: 'Session',
-    aliases: ['wt'],
-    description: 'List sibling git worktrees, or create one and continue in it',
-    usage: '/worktree [name] [base]',
+    ...BUILTIN_COMMAND_METADATA['worktree'],
     handler: async (args, context, callbacks) => {
       const cwd = context.gitRoot ?? process.cwd();
       const [sub, baseRef] = args;
@@ -552,21 +533,14 @@ export const BUILTIN_COMMANDS: Command[] = [
   },
   {
     // InkREPL intercepts /tasks to open the Task Panel overlay; classic REPL prints a hint.
-    name: 'tasks',
-    category: 'Session',
-    description: 'View current session tasks, subagents, and background commands',
-    usage: '/tasks',
+    ...BUILTIN_COMMAND_METADATA['tasks'],
     handler: async () => {
       console.log(chalk.dim('\nUse /bg to manage background commands, or run in fullscreen TUI (>=120 cols) for the live task panel.'));
     },
   },
   {
     // InkREPL intercepts /changelog to open the scrollable overlay; classic REPL prints it.
-    name: 'changelog',
-    category: 'General',
-    aliases: ['whatsnew', 'release-notes'],
-    description: 'View changelog for the current KodaX version',
-    usage: '/changelog',
+    ...BUILTIN_COMMAND_METADATA['changelog'],
     handler: async () => {
       const section = loadCurrentVersionChangelog(KODAX_VERSION);
       console.log(chalk.cyan(`\nKodaX v${KODAX_VERSION} — ${section.heading}\n`));
@@ -578,9 +552,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'clear',
-    category: 'General',
-    description: 'Clear the conversation and continue in a new session',
+    ...BUILTIN_COMMAND_METADATA['clear'],
     handler: async (_args, context, callbacks) => {
       // A Host replays history by session id, so clearing must move to a new id;
       // the cleared conversation stays resumable instead of being overwritten.
@@ -608,10 +580,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'cost',
-    category: 'General',
-    description: 'Show session cost report',
-    usage: '/cost',
+    ...BUILTIN_COMMAND_METADATA['cost'],
     handler: async (_args, _context, callbacks) => {
       const report = callbacks.getCostReport?.();
       if (!report) {
@@ -630,11 +599,7 @@ export const BUILTIN_COMMANDS: Command[] = [
   },
   {
     // Issue 121: inspect a `[Pasted text #N]` placeholder's original content.
-    name: 'paste',
-    category: 'General',
-    description: 'Inspect pasted text stored in the input buffer',
-    usage: '/paste show <id> | /paste list',
-    argumentHint: 'show <id> | list',
+    ...BUILTIN_COMMAND_METADATA['paste'],
     handler: async (args) => {
       const sub = args[0]?.toLowerCase();
 
@@ -714,10 +679,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'compact',
-    category: 'General',
-    description: 'Manually trigger context compaction',
-    usage: '/compact [instructions]',
+    ...BUILTIN_COMMAND_METADATA['compact'],
     handler: async (args, context, callbacks, currentConfig) => {
       try {
         // Get custom instructions if provided
@@ -912,9 +874,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'reload',
-    category: 'General',
-    description: 'Reload project rules, skills, and active extensions',
+    ...BUILTIN_COMMAND_METADATA['reload'],
     handler: async (_args, context, callbacks, _currentConfig) => {
       console.log(chalk.cyan('\nReloading project rule files, skills, and runtime extensions...\n'));
 
@@ -994,11 +954,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'extensions',
-    category: 'Integrations',
-    aliases: ['ext'],
-    description: 'Show active extension runtime diagnostics',
-    usage: '/extensions',
+    ...BUILTIN_COMMAND_METADATA['extensions'],
     handler: async (_args, _context, callbacks) => {
       if (callbacks.inspectExtensions) {
         printHostExtensions(await callbacks.inspectExtensions());
@@ -1086,10 +1042,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'sandbox',
-    category: 'Integrations',
-    description: 'Inspect the optional ASRT sandbox backend',
-    usage: '/sandbox',
+    ...BUILTIN_COMMAND_METADATA['sandbox'],
     handler: async (args, _context, callbacks) => {
       if (args.length > 0) {
         console.log(chalk.red('\n[Usage: /sandbox]'));
@@ -1134,10 +1087,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'status',
-    category: 'General',
-    aliases: ['info', 'ctx'],
-    description: 'Show current session status',
+    ...BUILTIN_COMMAND_METADATA['status'],
     handler: async (args, context, callbacks, currentConfig) => {
       await printStatus(context, currentConfig, args, callbacks);
     },
@@ -1161,10 +1111,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'mcp',
-    category: 'Integrations',
-    description: 'Show MCP server status or refresh catalogs',
-    usage: '/mcp [status|refresh]',
+    ...BUILTIN_COMMAND_METADATA['mcp'],
     handler: async (args, _context, callbacks) => {
       const mcp = callbacks.mcp;
       const extensionRuntime = mcp ? undefined : getActiveExtensionRuntime();
@@ -1234,10 +1181,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'repo-intel',
-    category: 'Settings',
-    description: 'Inspect built-in repo intelligence',
-    usage: '/repo-intel [status|mode|trace]',
+    ...BUILTIN_COMMAND_METADATA['repo-intel'],
     handler: async (args, context, callbacks, currentConfig) => {
       const subcommand = args[0]?.toLowerCase() ?? 'status';
 
@@ -1336,10 +1280,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'fallback',
-    category: 'Settings',
-    description: 'Configure the cross-provider fallback chain for child tasks',
-    usage: '/fallback [status | <p1,p2,...> | off]',
+    ...BUILTIN_COMMAND_METADATA['fallback'],
     handler: async (args, _context, _callbacks, _currentConfig) => {
       if (_callbacks.config) return hostExecutionConfigCommand('fallbackProviders', args, _callbacks.config);
       // Read the live env (set at startup from config, or updated by this
@@ -1389,10 +1330,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'mode',
-    category: 'Permission',
-    description: 'Show or switch permission mode (plan/accept-edits/auto/full-access)',
-    usage: '/mode [plan|accept-edits|auto|full-access]',
+    ...BUILTIN_COMMAND_METADATA['mode'],
     handler: async (args, _context, callbacks, currentConfig) => {
       if (args.length === 0) {
         const m = currentConfig.hostSettings ? currentConfig.hostSettings.permissionMode ?? 'Host default'
@@ -1436,9 +1374,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'save',
-    category: 'Session',
-    description: 'Save current session',
+    ...BUILTIN_COMMAND_METADATA['save'],
     handler: async (_args, context, callbacks) => {
       await callbacks.saveSession();
       console.log(chalk.green('\n[Session saved]'));
@@ -1460,11 +1396,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'load',
-    category: 'Session',
-    aliases: ['resume'],
-    description: 'Load a session',
-    usage: '/load <session-id>',
+    ...BUILTIN_COMMAND_METADATA['load'],
     handler: async (args, _context, callbacks) => {
       if (args.length === 0) {
         console.log(chalk.red('\n[Usage: /load <session-id>]'));
@@ -1495,10 +1427,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'tree',
-    category: 'Session',
-    description: 'Inspect or switch the current session tree',
-    usage: '/tree [entry-id|label] | /tree label <entry-id|label> <name> | /tree unlabel <entry-id|label>',
+    ...BUILTIN_COMMAND_METADATA['tree'],
     handler: async (args, _context, callbacks) => {
       if (args.length === 0) {
         await callbacks.printSessionTree?.();
@@ -1551,10 +1480,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'fork',
-    category: 'Session',
-    description: 'Fork the current branch into a new session',
-    usage: '/fork [entry-id|label]',
+    ...BUILTIN_COMMAND_METADATA['fork'],
     handler: async (args, _context, callbacks) => {
       const status = await callbacks.forkSession?.(args[0]);
       if (status === 'failed') {
@@ -1574,10 +1500,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'rewind',
-    category: 'Session',
-    description: 'Rewind the current session to a previous point',
-    usage: '/rewind [entry-id|label]',
+    ...BUILTIN_COMMAND_METADATA['rewind'],
     handler: async (args, _context, callbacks) => {
       const status = await callbacks.rewindSession?.(args[0]);
       if (status === 'failed') {
@@ -1600,10 +1523,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'sessions',
-    category: 'Session',
-    aliases: ['ls', 'list'],
-    description: 'List recent sessions',
+    ...BUILTIN_COMMAND_METADATA['sessions'],
     handler: async (_args, _context, callbacks) => {
       return callbacks.listSessions();
     },
@@ -1623,10 +1543,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'history',
-    category: 'Session',
-    aliases: ['hist'],
-    description: 'Show conversation history',
+    ...BUILTIN_COMMAND_METADATA['history'],
     handler: async (_args, _context, callbacks) => {
       return callbacks.printHistory();
     },
@@ -1643,11 +1560,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'delete',
-    category: 'Session',
-    aliases: ['rm', 'del'],
-    description: 'Delete a session',
-    usage: '/delete <session-id> or /delete all',
+    ...BUILTIN_COMMAND_METADATA['delete'],
     handler: async (args, context, callbacks) => {
       if (args.length === 0) {
         console.log(chalk.red('\n[Usage: /delete <session-id> or /delete all]'));
@@ -1684,11 +1597,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'model',
-    category: 'Settings',
-    aliases: ['m'],
-    description: 'Show or switch provider/model',
-    usage: '/model [<provider>[/<model>] | /<model>]',
+    ...BUILTIN_COMMAND_METADATA['model'],
     handler: async (args, _context, callbacks, currentConfig) => {
       if (callbacks.config) return hostModelCommand(args, callbacks, currentConfig);
       // Read config once and pass providerModels to avoid repeated file I/O
@@ -1801,10 +1710,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'provider',
-    category: 'Settings',
-    description: 'Inspect provider semantics and policy constraints',
-    usage: '/provider [<provider>[/<model>]]',
+    ...BUILTIN_COMMAND_METADATA['provider'],
     handler: async (args, _context, _callbacks, currentConfig) => {
       const input = (args[0] ?? '').trim();
 
@@ -1968,11 +1874,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'reasoning',
-    category: 'Settings',
-    aliases: ['reason', 'thinking', 'think', 't'],
-    description: 'Show or set native reasoning effort',
-    usage: '/reasoning [off|auto|low|medium|high|xhigh|max]',
+    ...BUILTIN_COMMAND_METADATA['reasoning'],
     handler: async (args, _context, callbacks, currentConfig) => {
       if (callbacks.config) return hostEffortCommand(args, callbacks, currentConfig);
       await handleReasoningEffortCommand('reasoning', args, callbacks, currentConfig);
@@ -1986,10 +1888,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'effort',
-    category: 'Settings',
-    description: 'Show or set native reasoning effort',
-    usage: '/effort [level]',
+    ...BUILTIN_COMMAND_METADATA['effort'],
     handler: async (args, _context, callbacks, currentConfig) => {
       if (callbacks.config) return hostEffortCommand(args, callbacks, currentConfig);
       await handleReasoningEffortCommand('effort', args, callbacks, currentConfig);
@@ -2011,11 +1910,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'agent-mode',
-    category: 'Settings',
-    aliases: ['am'],
-    description: 'Show or set agent mode',
-    usage: '/agent-mode [ama]',
+    ...BUILTIN_COMMAND_METADATA['agent-mode'],
     handler: async (args, _context, callbacks, currentConfig) => {
       if (args.length === 0) {
         const mode = currentConfig.hostSettings ? currentConfig.hostSettings.agentMode?.toUpperCase() ?? 'Host default' : currentConfig.agentMode.toUpperCase();
@@ -2058,10 +1953,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'auto',
-    category: 'Permission',
-    aliases: ['a'],
-    description: 'Quick switch to auto mode',
+    ...BUILTIN_COMMAND_METADATA['auto'],
     handler: async (_args, _context, callbacks, currentConfig) => {
       currentConfig.permissionMode = 'auto';
       callbacks.setPermissionMode?.('auto');
@@ -2084,10 +1976,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'skill',
-    category: 'Skills and Memory',
-    description: 'Skill namespace - list or invoke skills',
-    usage: '/skill[:name] [args]',
+    ...BUILTIN_COMMAND_METADATA['skill'],
     handler: async (args, context) => {
       // When /skill:name is used, parseCommand extracts the name and executeCommand
       // calls executeSkillCommand directly. Plain /skill lists the namespace.
@@ -2117,11 +2006,7 @@ export const BUILTIN_COMMANDS: Command[] = [
     },
   },
   {
-    name: 'stall-log',
-    category: 'Settings',
-    description: 'Toggle Stall Sidecar log line (off by default)',
-    usage: '/stall-log [on|off]',
-    argumentHint: 'on | off',
+    ...BUILTIN_COMMAND_METADATA['stall-log'],
     handler: async (args, _context, callbacks) => {
       if (callbacks.config) return hostExecutionConfigCommand('stallLog', args, callbacks.config);
       const raw = args[0]?.toLowerCase();
@@ -2930,7 +2815,8 @@ function initCommandRegistry(projectRoot?: string): void {
   }
 
   // Register all commands: built-in plus discovered user/project commands.
-  registerAllCommands(commandRegistry, projectRoot);
+  registerBuiltinList(commandRegistry, BUILTIN_COMMANDS);
+  registerProjectCommands(commandRegistry, projectRoot);
 }
 
 export function getCommandRegistry(projectRoot?: string): CommandRegistry {

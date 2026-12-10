@@ -1,3 +1,4 @@
+import { BUILTIN_COMMAND_METADATA } from '@kodax-ai/host/internal/commands/builtins';
 /**
  * FEATURE_192 v0.7.44 Phase D — `/goal` slash command.
  *
@@ -318,11 +319,7 @@ async function doClear(
 }
 
 export const goalCommand: Command = {
-  name: 'goal',
-  category: 'Tasks',
-  description: 'Manage a persistent session goal',
-  usage: '/goal [<objective> [--tokens N] | status | pause | resume | clear | help]',
-  argumentHint: '<objective> | status | pause | resume | clear | help',
+  ...BUILTIN_COMMAND_METADATA['goal'],
   handler: async (args, context, callbacks) => {
     const sub = (args[0] ?? 'status').toLowerCase();
     if (sub === 'help' || sub === '--help' || sub === '-h') {

@@ -1,3 +1,4 @@
+import { BUILTIN_COMMAND_METADATA } from '@kodax-ai/host/internal/commands/builtins';
 /**
  * FEATURE_308 — `/memory` over the note memory: see what the agent reads at
  * startup, review the notes it is still unsure about, approve or forget one.
@@ -124,11 +125,7 @@ export async function runNoteMemoryCommand(place: NotePlace, args: readonly stri
 }
 
 export const memoryCommand: Command = {
-  name: 'memory',
-  category: 'Skills and Memory',
-  description: 'View or manage durable Memory',
-  usage: '/memory [list|candidates|show|approve|forget|help]',
-  argumentHint: 'list | candidates | show <id> | approve <id> | forget <id> | help',
+  ...BUILTIN_COMMAND_METADATA['memory'],
   handler: async (args, context, callbacks) => {
     const options = callbacks.createKodaXOptions?.() ?? { provider: '' };
     const cwd = options.context?.executionCwd ?? context.runtimeInfo?.executionCwd

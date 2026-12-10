@@ -5,6 +5,7 @@
     { "path": "./packages/agent" },
     { "path": "./packages/coding" },
     { "path": "./packages/artifacts" },
+    { "path": "./packages/host" },
     { "path": "./packages/repl" }
   ]
 }

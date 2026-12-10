@@ -26,36 +26,8 @@ import type { InteractiveContext } from '../interactive/context.js';
 import type { PermissionMode } from '../permission/types.js';
 import type { UIContext } from '../ui/context.js';
 
-export type CommandSource = 'builtin' | 'extension' | 'skill' | 'prompt';
-
-export type CommandPriority = 'critical' | 'high' | 'medium' | 'low';
-
-export interface CommandHook {
-  matcher?: string;
-  command: string;
-}
-
-export interface CommandHooks {
-  SessionStart?: CommandHook[];
-  UserPromptSubmit?: CommandHook[];
-  PreToolUse?: CommandHook[];
-  PostToolUse?: CommandHook[];
-  Stop?: CommandHook[];
-  SubagentStop?: CommandHook[];
-  Notification?: CommandHook[];
-}
-
-export interface CommandExecutionMetadata {
-  disableModelInvocation?: boolean;
-  userInvocable?: boolean;
-  allowedTools?: string;
-  context?: 'fork';
-  agent?: string;
-  argumentHint?: string;
-  model?: string;
-  hooks?: CommandHooks;
-  frontmatter?: Record<string, unknown>;
-}
+import type { CommandCategory, CommandExecutionMetadata, CommandHooks, CommandPriority, CommandSource } from '@kodax-ai/host/internal/commands/metadata';
+export * from '@kodax-ai/host/internal/commands/metadata';
 
 export interface CurrentConfig {
   /** Present on Host-bound displays; omitted values remain unknown rather than local defaults. */
@@ -422,12 +394,6 @@ export type CommandHandler = (
   currentConfig: CurrentConfig
 ) => Promise<CommandResult | void>;
 
-/** The `/help` sections, in display order. Every user-facing built-in command names one. */
-export const HELP_CATEGORIES = [
-  'General', 'Session', 'Permission', 'Settings', 'Tasks', 'Skills and Memory', 'Integrations',
-] as const;
-export type CommandCategory = typeof HELP_CATEGORIES[number];
-
 export interface CommandDefinition {
   name: string;
   aliases?: string[];
@@ -449,25 +415,6 @@ export interface CommandDefinition {
   model?: string;
   hooks?: CommandHooks;
   frontmatter?: Record<string, unknown>;
-}
-
-export interface CommandInfo {
-  name: string;
-  aliases?: string[];
-  description: string;
-  category?: CommandCategory;
-  source: CommandSource;
-  usage?: string;
-  priority?: CommandPriority;
-  location?: 'user' | 'project' | 'path';
-  path?: string;
-  userInvocable?: boolean;
-  disableModelInvocation?: boolean;
-  allowedTools?: string;
-  context?: 'fork';
-  agent?: string;
-  argumentHint?: string;
-  model?: string;
 }
 
 /**
@@ -496,37 +443,7 @@ export interface Command {
   frontmatter?: Record<string, unknown>;
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function deriveArgumentHintFromUsage(usage: string | undefined, name: string): string | undefined {
-  if (!usage) {
-    return undefined;
-  }
-
-  const normalizedUsage = usage.trim();
-  if (!normalizedUsage.startsWith('/')) {
-    return undefined;
-  }
-
-  const prefixPattern = new RegExp(`^/${escapeRegExp(name)}(?:\\s+)?`, 'i');
-  const derivedHint = normalizedUsage.replace(prefixPattern, '').trim();
-  return derivedHint.length > 0 ? derivedHint : undefined;
-}
-
-export function toCommandDefinition(
-  cmd: Command,
-  source: CommandSource = 'builtin'
-): CommandDefinition {
-  return {
-    ...cmd,
-    source: cmd.source ?? source,
-    userInvocable: cmd.userInvocable ?? true,
-    disableModelInvocation: cmd.disableModelInvocation ?? false,
-    argumentHint: cmd.argumentHint ?? deriveArgumentHintFromUsage(cmd.usage, cmd.name),
-  };
-}
+export { normalizeCommand as toCommandDefinition } from '@kodax-ai/host/internal/commands/metadata';
 
 export interface WorkflowHostControl {
   start(input: {

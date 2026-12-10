@@ -38,7 +38,7 @@ import {
 } from '../cli_option_helpers.js';
 import type { KodaXHostClient } from '../host-protocol/host-client.js';
 import { emitKodaXDiagnostic, killPidTree, readProcessStartIdentity } from '@kodax-ai/agent';
-import { KODAX_DIR } from '@kodax-ai/repl';
+import { KODAX_DIR } from '@kodax-ai/host/headless';
 import { configureKodaXDeviceCommands, connectHostOwner } from '../device-cli.js';
 import type { HostResult } from '../host-protocol/methods.js';
 import { version } from '../cli-version.js';

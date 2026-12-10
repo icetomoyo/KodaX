@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 // The Runtime imports these from the UI-free entry, so that is the module to spy on.
-import * as repl from '@kodax-ai/repl/headless';
+import * as repl from '@kodax-ai/host/headless';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
 

@@ -43,7 +43,6 @@
 
 import { loadGenerationCheckpoint } from '../../generation-checkpoint.js';
 import type {
-  KodaXContentBlock,
   KodaXExtensionSessionRecord,
   KodaXExtensionSessionState,
   KodaXOptions,

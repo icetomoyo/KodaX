@@ -1,13 +1,10 @@
+import { BUILTIN_COMMAND_METADATA } from '@kodax-ai/host/internal/commands/builtins';
 import chalk from 'chalk';
 import type { Command, SessionRecoverStatus } from './types.js';
 import { normalizeRecoveryPrompt } from '../session/recovery.js';
 
 export const recoverCommand: Command = {
-  name: 'recover',
-  category: 'Session',
-  aliases: ['handoff'],
-  description: 'Create a fresh session from safe memory and continue',
-  usage: '/recover [prompt]',
+  ...BUILTIN_COMMAND_METADATA['recover'],
   handler: async (args, _context, callbacks) => {
     if (!callbacks.recoverSession) {
       console.log(chalk.red('\n[Recover is not available in this host]\n'));

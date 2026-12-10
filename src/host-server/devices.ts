@@ -12,7 +12,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
-import { writeCoreConfigAtomically } from '@kodax-ai/repl/headless';
+import { writeCoreConfigAtomically } from '@kodax-ai/host/headless';
 
 import { reportHostSecurityEvent } from '../runtime-daemon/security-log.js';
 

@@ -1,7 +1,7 @@
 /** Product SDK entry — @kodax-ai/kodax/client. */
 import type { ClientExitReceipt } from '@kodax-ai/coding/client-contract';
 import path from 'node:path';
-import { KODAX_DIR } from '@kodax-ai/repl';
+import { KODAX_DIR } from '@kodax-ai/host/headless';
 import { listRuntimeDaemonSlots, resolveRuntimeDaemonPathsFromConfigHome } from './runtime-daemon/state.js';
 import { runtimeClientPrincipal, readExitReceipts, verifyExitReceipt } from './runtime-daemon/client-lifecycle.js';
 import type { RuntimeClientInfo } from './runtime-client-info.js';

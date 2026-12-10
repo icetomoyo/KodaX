@@ -14,7 +14,7 @@ import {
   type ExtensionsIntegrationDocument,
   type IntegrationConfigStatus,
   type McpIntegrationDocument,
-} from "@kodax-ai/repl/headless";
+} from "@kodax-ai/host/headless";
 
 export interface IntegrationHotReloadHandle {
   readonly statuses: () => readonly IntegrationConfigStatus[];

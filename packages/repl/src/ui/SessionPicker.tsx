@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { ClientSessionSummary } from '@kodax-ai/coding/client-contract';
+import type { SessionPickerItem } from '@kodax-ai/host/internal/session/picker-item';
+export type { SessionPickerItem } from '@kodax-ai/host/internal/session/picker-item';
 import { Box, Text, render, useApp, useInput, useTerminalSize } from '../tui/renderer-runtime.js';
 import { SYMBOLS, useTheme } from './themes/index.js';
 import { resolveInteractiveSurfacePreference } from '../tui/runtime.js';
@@ -16,11 +17,6 @@ function SelectionLoadingIndicator(): React.ReactElement {
   }, []);
   return <Text>{frames[frame]} Loading selected session...</Text>;
 }
-
-export type SessionPickerItem = Pick<
-  ClientSessionSummary,
-  'id' | 'title' | 'msgCount' | 'createdAt' | 'lastMessageAt' | 'surface'
->;
 
 export interface SessionPickerPage {
   readonly items: readonly SessionPickerItem[];

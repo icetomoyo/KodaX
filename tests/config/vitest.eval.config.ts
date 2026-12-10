@@ -30,6 +30,8 @@ export default defineConfig({
   resolve: {
     // Subpath aliases must precede their package-root aliases (prefix match).
     alias: {
+      '@kodax-ai/host/internal': resolveFromRoot('packages', 'host', 'src'),
+      '@kodax-ai/host/headless': resolveFromRoot('packages', 'host', 'src', 'headless.ts'),
       '@kodax-ai/kodax/media': resolveFromRoot('src', 'sdk-media.ts'),
       '@kodax-ai/kodax/session': resolveFromRoot('src', 'sdk-session.ts'),
       '@kodax-ai/kodax/runtime': resolveFromRoot('src', 'sdk-runtime.ts'),

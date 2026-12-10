@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { KodaXEvents, KodaXActivityEventMeta, ProviderRecoveryEvent } from '@kodax-ai/coding';
 import type { ClientViewItem } from '@kodax-ai/coding/client-contract';
-import { createRecoveryHistoryItem, createRetryHistoryItem } from '@kodax-ai/repl/headless';
+import { createRecoveryHistoryItem, createRetryHistoryItem } from '@kodax-ai/host/headless';
 
 /**
  * The icon the Host gives each kind of notice it writes. A v1 item carries the

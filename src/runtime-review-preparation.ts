@@ -19,7 +19,7 @@ import {
   buildReviewPrompt,
   buildReviewWorkflowRequest,
   parseReviewInvocation,
-} from "@kodax-ai/repl/headless";
+} from "@kodax-ai/host/headless";
 
 const execFileAsync = promisify(execFile);
 

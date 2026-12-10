@@ -21,7 +21,7 @@ import {
   type Skill,
 } from "@kodax-ai/agent";
 import type { KodaXSkillInvocationContext } from "@kodax-ai/coding";
-import { commandDiscoveryDirs, discoverCommands } from "@kodax-ai/repl/headless";
+import { commandDiscoveryDirs, discoverCommands } from "@kodax-ai/host/headless";
 import type {
   RuntimePreparedAgentsLean,
   RuntimePreparedReview,

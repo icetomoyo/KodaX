@@ -1,3 +1,4 @@
+import { BUILTIN_COMMAND_METADATA } from '@kodax-ai/host/internal/commands/builtins';
 /**
  * FEATURE_217/229 /workflow slash command wiring.
  * Parser, formatting, live updates, and builder helpers live beside this file.
@@ -298,11 +299,7 @@ function buildSavedWorkflowProcessMetadata(input: {
 }
 
 export const workflowCommand: Command = {
-  name: 'workflow',
-  category: 'Tasks',
-  description: 'Run a dynamic multi-agent workflow',
-  usage: '/workflow [help | list | runs | show | pause | resume | stop | delete | prune | rerun | save | rename | revise | create | <name> [args] | <request>]',
-  argumentHint: 'help | list | runs [--all|--limit N] | show [runId] | pause <runId> | resume <runId> | stop [runId] | delete [--force] [--run|--saved] <runId|savedName> | prune --dry-run|--keep N|--older-than Nd | rerun <runId|savedName> [args] | save <runId> <name> | rename <runId|alias|savedName> <newName> | revise [--replace] <runId|alias|savedName> <change> | create <request> | <name> [args]',
+  ...BUILTIN_COMMAND_METADATA['workflow'],
   detailedHelp: printWorkflowHelp,
   handler: async (args, context, callbacks) => {
     const invocation = parseWorkflowInvocation(args);

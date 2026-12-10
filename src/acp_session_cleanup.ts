@@ -1,5 +1,5 @@
 import type { KodaXSessionData } from '@kodax-ai/agent';
-import { FileSessionStorage } from '@kodax-ai/repl';
+import { FileSessionStorage } from '@kodax-ai/host/headless';
 
 export interface AcpPollutionCandidate {
   readonly id: string;

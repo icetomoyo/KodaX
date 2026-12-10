@@ -367,14 +367,14 @@ const commonOptions = {
   // (Production `kodax` always has DEV unset; dev mode runs via tsx not bundle.)
   //
   // KODAX_VERSION: bake the root package.json version into the bundle so
-  // `getVersion()` in packages/repl/src/common/utils.ts hits the env-var
+  // `getVersion()` in packages/host/src/common/utils.ts hits the env-var
   // branch and never reaches the brittle filesystem lookup (which assumes
   // `../../package.json` from `import.meta.url`, true only for the dev
   // tsx path — after esbuild + npm install the bundle lives at
   // node_modules/@kodax-ai/kodax/dist/ and `../../` resolves to the
   // @kodax-ai/ scope dir, NOT the package root, so the lookup falls back
   // to '0.0.0' in the banner). Same mechanism Bun --compile uses for the
-  // standalone binary build (see packages/repl/src/common/utils.ts:265).
+  // standalone binary build (see packages/host/src/common/utils.ts:265).
   define: {
     KODAX_DAEMON_SCHEMA_RESOURCE: 'true',
     // The loader also keeps a runtime Bun gate: this Node distribution is fed
@@ -463,8 +463,10 @@ assertStartupInputBoundary('Resume', resumeResult, [
   'packages/agent/',
   'packages/coding/',
   'packages/llm/',
-  'packages/repl/src/interactive/storage.ts',
-  'packages/repl/src/session/conversation-page-cache.ts',
+  'packages/host/src/session/storage.ts',
+  'packages/host/dist/session/storage.js',
+  'packages/host/src/session/conversation-page-cache.ts',
+  'packages/host/dist/session/conversation-page-cache.js',
 ], [
   // These Node-only leaves serve resume discovery without loading the agent/LLM graph.
   'packages/agent/src/runtime/macos-git.ts',
@@ -671,7 +673,7 @@ cpSync(path.join(repoRoot, 'packages/coding/src/self-knowledge/manual-topics.jso
 cpSync(path.join(repoRoot, 'packages/coding/src/prompts/static-text.json'), path.join(distDir, 'static-text.json'));
 cpSync(path.join(repoRoot, 'src/windows-native-scripts.json'), path.join(distDir, 'windows-native-scripts.json'));
 cpSync(path.join(repoRoot, 'packages/agent/src/runtime/windows-effect-job-programs.json'), path.join(distDir, 'windows-effect-job-programs.json'));
-cpSync(path.join(repoRoot, 'packages/repl/src/common/generated-config-templates.json'), path.join(distDir, 'generated-config-templates.json'));
+cpSync(path.join(repoRoot, 'packages/host/src/common/generated-config-templates.json'), path.join(distDir, 'generated-config-templates.json'));
 log(`  ✓ dist/provider-capabilities.json copied`);
 
 // ---- sanity check: helper script depth contract -------------------------

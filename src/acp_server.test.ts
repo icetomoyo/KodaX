@@ -74,8 +74,8 @@ vi.mock('@kodax-ai/coding', async (importOriginal) => {
   };
 });
 
-vi.mock('@kodax-ai/repl', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@kodax-ai/repl')>();
+vi.mock('@kodax-ai/host/headless', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@kodax-ai/host/headless')>();
   return {
     ...actual,
     KODAX_CONFIG_FILE: 'C:/Users/test/.kodax/config.json',

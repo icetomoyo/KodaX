@@ -1,5 +1,5 @@
-import { isConversationTurnInput, scanConversationToolPairing } from '@kodax-ai/repl/headless';
-import type { SessionConversationHistoryData } from '@kodax-ai/repl/headless';
+import { isConversationTurnInput, scanConversationToolPairing } from '@kodax-ai/host/headless';
+import type { SessionConversationHistoryData } from '@kodax-ai/host/headless';
 import type { ClientHistoryTurnResolution, ClientHistoryTurnSelector, ClientViewItem } from '@kodax-ai/coding/client-contract';
 import { parseHistoryEntryItemId, projectHistoryEntry } from './client-history.js';
 import type { RuntimeConversationHistoryPageInput, RuntimeConversationHistorySlice,

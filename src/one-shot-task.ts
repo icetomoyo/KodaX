@@ -7,7 +7,7 @@
 import type { KodaXOptions, KodaXResult } from '@kodax-ai/coding';
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 import { mapLegacyReasoningModeToEffortIntent } from '@kodax-ai/llm';
-import { getGitRoot } from '@kodax-ai/repl';
+import { getGitRoot } from '@kodax-ai/host/headless';
 
 import { HostProtocolError } from './host-protocol/codec.js';
 import {

@@ -1,3 +1,4 @@
+import { BUILTIN_COMMAND_METADATA } from '@kodax-ai/host/internal/commands/builtins';
 /**
  * /bg — the Session's background work: shell commands started in the
  * background and child Agents still at work. A Stop of the turn leaves them
@@ -62,12 +63,7 @@ function printHelp(): void {
 }
 
 export const backgroundCommand: Command = {
-  name: 'bg',
-  aliases: ['background'],
-  category: 'Tasks',
-  description: 'List or stop background commands and child Agents',
-  usage: '/bg [stop <id>|all]',
-  argumentHint: '[stop <id>|all]',
+  ...BUILTIN_COMMAND_METADATA['bg'],
   detailedHelp: printHelp,
   handler: async (args, _context, callbacks) => {
     const background = callbacks.background;

@@ -1,3 +1,4 @@
+import { BUILTIN_COMMAND_METADATA } from '@kodax-ai/host/internal/commands/builtins';
 import { migrateLegacyWorkMode } from '@kodax-ai/coding';
 import type { ClientSessionSettings } from '@kodax-ai/coding/client-contract';
 import type { Command, CurrentConfig } from './types.js';
@@ -16,10 +17,7 @@ function parseScriptToggle(raw: string): NonNullable<ClientSessionSettings['tool
 
 /** Orthogonal tool orchestration toggle: switch between Script mode (default) and Direct native calls at any idle turn. */
 export const scriptCommand: Command = {
-  name: 'script',
-  category: 'Settings',
-  description: 'Toggle script tool orchestration (on|off) at any idle turn',
-  usage: '/script [on|off]',
+  ...BUILTIN_COMMAND_METADATA['script'],
   handler: async (args, _context, callbacks, current) => {
     if (!args.length) {
       const mode = effectiveToolMode(current);

@@ -12,7 +12,7 @@ import {
   type SessionPickerItem,
   type SessionDedupeReport,
   formatSessionTimestamp,
-} from '@kodax-ai/repl';
+} from '@kodax-ai/host/headless';
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 import { ensureKodaXHostClient } from '../local-host-client.js';
 import type { CliHost } from './cli-host.js';

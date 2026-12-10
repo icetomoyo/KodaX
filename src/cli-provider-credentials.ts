@@ -1,6 +1,6 @@
 import { KODAX_PROVIDER_SNAPSHOTS, createOAuthRefreshDriver, openOAuthSession, createFileProviderCredentialStore, createCustomProvider, getProvider, type KodaXCustomProviderConfig, type OAuthCredentialSession } from '@kodax-ai/llm';
 import path from 'node:path';
-import { getProviderSetupCatalog } from '@kodax-ai/repl';
+import { getProviderSetupCatalog } from '@kodax-ai/host/headless';
 import { getAgentConfigPath, protectMcpCredentialDirectories } from '@kodax-ai/agent';
 import { createNativeCloudCredentialResolver } from './native-cloud-credentials.js';
 import { providerOAuthStore, migrateProviderOAuthRegistration, assertProviderOAuthSessionScope } from './provider-oauth-store.js';

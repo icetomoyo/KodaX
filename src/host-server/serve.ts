@@ -19,7 +19,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
-import { IntegrationConfigController, type IntegrationConfigStatus } from '@kodax-ai/repl/headless';
+import { IntegrationConfigController, type IntegrationConfigStatus } from '@kodax-ai/host/headless';
 
 import type { HostCloseReason } from '../host-protocol/close.js';
 import { HostProtocolError } from '../host-protocol/codec.js';

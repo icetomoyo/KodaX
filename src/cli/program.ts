@@ -1,6 +1,6 @@
 import { Command } from 'commander';
 import { RUNTIME_HOST_SLOT } from '../runtime-daemon/state.js';
-import { KODAX_DIR } from '@kodax-ai/repl';
+import { KODAX_DIR } from '@kodax-ai/host/headless';
 import { configureLazyIntegrationCommands } from '../integration-cli-lazy.js';
 import { loadIntegrationCli } from '../cli-lazy-components.js';
 import { configureKodaXRootCommand, exitWithUsageCode, loadLazyCommand } from './root.js';

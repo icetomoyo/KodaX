@@ -274,7 +274,7 @@ import type {
   KodaXTaskResultMetadata,
   ProviderCredentialLeaseScope,
 } from "@kodax-ai/llm";
-import * as replApi from "@kodax-ai/repl/headless";
+import * as hostInfrastructure from "@kodax-ai/host/headless";
 import { resolveWindowsSandboxV2Executable } from "./windows-sandbox-v2.js";
 import type { KodaXExtensionSessionRecord } from "@kodax-ai/agent";
 import type {
@@ -366,7 +366,7 @@ import {
   upsertCustomProvider,
   upsertMcpServer,
   validateMcpServerConfig,
-} from "@kodax-ai/repl/headless";
+} from "@kodax-ai/host/headless";
 import {
   createRuntimePermissionMatcher,
   hasDynamicExpansionForPermissionShell,
@@ -397,7 +397,7 @@ import type {
   SessionReadOptions,
   SessionSummary,
   SessionTranscriptEntry,
-} from "@kodax-ai/repl/headless";
+} from "@kodax-ai/host/headless";
 import {
   McpCapabilityProvider,
   cleanupManagedRunChildProcess,
@@ -639,7 +639,7 @@ function resolveRuntimeDaemonClientLocation(homeDir: string | undefined): {
     homeDir: resolvedHome,
     configHome:
       homeDir === undefined
-        ? path.resolve(replApi.KODAX_DIR)
+        ? path.resolve(hostInfrastructure.KODAX_DIR)
         : path.join(resolvedHome, ".kodax"),
   };
 }
@@ -3645,7 +3645,7 @@ function createRuntimeSessionDiagnosticsRecord(
     schemaVersion: 1,
     captureStartedAt,
     capturedAt: new Date().toISOString(),
-    sdkVersion: replApi.KODAX_VERSION,
+    sdkVersion: hostInfrastructure.KODAX_VERSION,
     runtimeVersion: identity.version,
     daemonVersion: identity.mode === "daemon" ? identity.version : null,
     runtimeId: boundary.runtimeId,
@@ -4434,7 +4434,7 @@ async function createKodaXRuntimeInternal(
     mode: "embedded",
     profile: options.profile ?? "default",
     startedAt: new Date().toISOString(),
-    version: process.env.KODAX_VERSION ?? replApi.KODAX_VERSION,
+    version: process.env.KODAX_VERSION ?? hostInfrastructure.KODAX_VERSION,
     build: LOCAL_RUNTIME_BUILD,
     isolation: "inline",
   };
@@ -5428,9 +5428,9 @@ async function createKodaXRuntimeInternal(
           await sessionAdmission.loadExecutable(input.sessionId!);
           const liveSettings = resolveEffectiveRuntimeSessionSettings(readRuntimeConfig(path.join(configHome, 'config.json')),
             (await settingsOwner.read(input.sessionId!)).value);
-          const mode = replApi.normalizePermissionMode(liveSettings.permissionMode);
+          const mode = hostInfrastructure.normalizePermissionMode(liveSettings.permissionMode);
           if (mode === 'plan') throw new Error('Dynamic context disabled by host. Skill `!`cmd`` blocks are not allowed in Plan mode.');
-          if (!replApi.isBashReadCommand(command)) throw new Error('Dynamic context permits only read-only commands.');
+          if (!hostInfrastructure.isBashReadCommand(command)) throw new Error('Dynamic context permits only read-only commands.');
           const output = await toolBash({ command, timeout: 10 }, {
             configHome,
             backups: new Map(), executionCwd: cwd, gitRoot: workspace,
@@ -6586,7 +6586,7 @@ function createRuntimeSessionService(
   };
   const acquireTranscriptSnapshotIo = (): (() => void) => {
     if (transcriptSnapshotsClosing) {
-      throw new replApi.SessionReadError(
+      throw new hostInfrastructure.SessionReadError(
         "read_cancelled",
         "Runtime history read cancelled because the Runtime is closing",
       );
@@ -6606,7 +6606,7 @@ function createRuntimeSessionService(
   };
   const ensureTranscriptSnapshotDir = async (budget: RuntimeReadBudget): Promise<string> => {
     if (transcriptSnapshotsClosing) {
-      throw new replApi.SessionReadError(
+      throw new hostInfrastructure.SessionReadError(
         "read_cancelled",
         "Runtime history read cancelled because the Runtime is closing",
       );
@@ -6691,7 +6691,7 @@ function createRuntimeSessionService(
     byteSize: number,
   ): void => {
     if (transcriptSnapshotsClosing) {
-      throw new replApi.SessionReadError(
+      throw new hostInfrastructure.SessionReadError(
         "read_cancelled",
         "Runtime history read cancelled because the Runtime is closing",
       );
@@ -6840,7 +6840,7 @@ function createRuntimeSessionService(
         sessionReadOptionsFromBudget(budget),
       );
     } catch (error: unknown) {
-      if (error instanceof replApi.SessionReadError && error.code === 'data_changed') {
+      if (error instanceof hostInfrastructure.SessionReadError && error.code === 'data_changed') {
         throw createSessionReadResyncError(error);
       }
       throw error;
@@ -6916,7 +6916,7 @@ function createRuntimeSessionService(
         return await readSessionCaptureOnce(sessionId, budget);
       } catch (error: unknown) {
         if (
-          !(error instanceof replApi.SessionReadError)
+          !(error instanceof hostInfrastructure.SessionReadError)
           || error.code !== "data_changed"
         ) throw error;
         const delayMs = RUNTIME_SESSION_CAPTURE_RETRY_DELAYS_MS[attempt];
@@ -6939,7 +6939,7 @@ function createRuntimeSessionService(
     conversation?: RuntimeConversationSnapshotMetadata,
   ): Promise<string> => {
     if (transcriptSnapshotsClosing) {
-      throw new replApi.SessionReadError(
+      throw new hostInfrastructure.SessionReadError(
         "read_cancelled",
         "Runtime history read cancelled because the Runtime is closing",
       );
@@ -7075,7 +7075,7 @@ function createRuntimeSessionService(
         }
         sessionReadOptionsFromBudget(budget);
         const revision = view === "conversation" && conversation !== undefined
-          ? replApi.createSessionConversationHistoryRevision({
+          ? hostInfrastructure.createSessionConversationHistoryRevision({
               sourceRevision: conversation.sourceRevision,
               status: conversation.status,
               issues: conversation.issues,
@@ -7133,7 +7133,7 @@ function createRuntimeSessionService(
     const { entries, revision } = materialized;
     if (transcriptSnapshotsClosing) {
       removeTranscriptSnapshotFile(filePath);
-      throw new replApi.SessionReadError(
+      throw new hostInfrastructure.SessionReadError(
         "read_cancelled",
         "Runtime history read cancelled because the Runtime is closing",
       );
@@ -7793,7 +7793,7 @@ function createRuntimeSessionService(
       readPage: (cursor, limit) => service.conversationPage({ sessionId: input.sessionId, cursor, limit }, sessionReadOptionsFromBudget(budget)),
       readSource: async () => {
         const capture = await readSessionCapture(input.sessionId, budget);
-        return replApi.conversationHistoryFromCapture(capture, () => sessionReadOptionsFromBudget(budget));
+        return hostInfrastructure.conversationHistoryFromCapture(capture, () => sessionReadOptionsFromBudget(budget));
       },
       transcriptSource: (revision, index) => {
         const snapshot = getTranscriptSnapshot(input.sessionId, revision, 'transcript');
@@ -8349,7 +8349,7 @@ function createRuntimeSessionService(
       const budget = createRuntimeReadBudget(options);
       const capture = await readSessionCapture(sessionId, budget);
       sessionReadOptionsFromBudget(budget);
-      const history = replApi.conversationHistoryFromCapture(
+      const history = hostInfrastructure.conversationHistoryFromCapture(
         capture,
         () => sessionReadOptionsFromBudget(budget),
       );
@@ -8411,11 +8411,11 @@ function createRuntimeSessionService(
             return toRuntimeConversationPage(prepared);
           }
         } catch (error: unknown) {
-          if (error instanceof replApi.ConversationPageCacheCapacityError) {
+          if (error instanceof hostInfrastructure.ConversationPageCacheCapacityError) {
             throw createRuntimeHistoryPageCapacityError();
           }
           if (
-            error instanceof replApi.SessionReadError
+            error instanceof hostInfrastructure.SessionReadError
             && error.code === "data_changed"
           ) {
             throw createSessionReadResyncError(error);
@@ -8451,7 +8451,7 @@ function createRuntimeSessionService(
       }
       const capture = await readSessionCapture(input.sessionId, budget);
       sessionReadOptionsFromBudget(budget);
-      const history = replApi.conversationHistoryFromCapture(
+      const history = hostInfrastructure.conversationHistoryFromCapture(
         capture,
         () => sessionReadOptionsFromBudget(budget),
       );
@@ -8482,11 +8482,11 @@ function createRuntimeSessionService(
           );
           if (prepared !== null) return toRuntimeConversationPage(prepared);
         } catch (error: unknown) {
-          if (error instanceof replApi.ConversationPageCacheCapacityError) {
+          if (error instanceof hostInfrastructure.ConversationPageCacheCapacityError) {
             throw createRuntimeHistoryPageCapacityError();
           }
           if (
-            error instanceof replApi.SessionReadError
+            error instanceof hostInfrastructure.SessionReadError
             && error.code === "data_changed"
           ) {
             throw createSessionReadResyncError(error);
@@ -8613,7 +8613,7 @@ function createRuntimeSessionService(
         }
       } catch (error: unknown) {
         if (
-          error instanceof replApi.SessionReadError
+          error instanceof hostInfrastructure.SessionReadError
           && error.code === "data_changed"
         ) {
           throw createSessionReadResyncError(error);
@@ -8682,7 +8682,7 @@ function createRuntimeSessionService(
           historyTurnSource = undefined;
           clearTimeout(historyTurnSourceTimer);
           const capture = await readSessionCapture(sessionId, budget);
-          const history = replApi.conversationHistoryFromCapture(capture, () => sessionReadOptionsFromBudget(budget));
+          const history = hostInfrastructure.conversationHistoryFromCapture(capture, () => sessionReadOptionsFromBudget(budget));
           saved = { sessionId, history, boundaryRevision: capture.boundaryRevision,
             expectedHead: capture.transcript.lineage?.activeEntryId ?? null };
           if (capture.sourceRevisionState.files.reduce((bytes, file) => bytes + file.byteLength, 0)
@@ -8697,12 +8697,12 @@ function createRuntimeSessionService(
         return await resolveHistoryTurnAtSnapshot({ sessionId, history, selector,
           conversationRevision: async () => {
             if (source.revision !== undefined) return source.revision;
-            let chain = replApi.emptyConversationEntryChain();
+            let chain = hostInfrastructure.emptyConversationEntryChain();
             for (let start = 0; start < history.entries.length; start += MAX_RUNTIME_TRANSCRIPT_SNAPSHOT_WRITE_BATCH_ENTRIES) {
               await yieldToRuntimeReadBudget(budget);
-              chain = replApi.extendConversationEntryChain(chain, history.entries.slice(start, start + MAX_RUNTIME_TRANSCRIPT_SNAPSHOT_WRITE_BATCH_ENTRIES));
+              chain = hostInfrastructure.extendConversationEntryChain(chain, history.entries.slice(start, start + MAX_RUNTIME_TRANSCRIPT_SNAPSHOT_WRITE_BATCH_ENTRIES));
             }
-            const revision = replApi.createSessionConversationHistoryRevision(history, chain);
+            const revision = hostInfrastructure.createSessionConversationHistoryRevision(history, chain);
             await yieldToRuntimeReadBudget(budget);
             source.revision = revision;
             return revision;
@@ -8719,7 +8719,7 @@ function createRuntimeSessionService(
       } catch (error: unknown) {
         if (isTransientConversationBoundaryError(error)) {
           if (isRecord(error) && isRecord(error.data) && typeof error.data.reason === 'string') throw error;
-          if (error instanceof replApi.SessionReadError) throw createSessionReadResyncError(error);
+          if (error instanceof hostInfrastructure.SessionReadError) throw createSessionReadResyncError(error);
           throw createRuntimeResyncError(normalizeError(error).message);
         }
         throw error;
@@ -8988,7 +8988,7 @@ function createRuntimeSessionService(
       const rawSettings = (await this.getSettingsVersioned(sessionId)).value;
       const settings = resolveEffectiveRuntimeSessionSettings(readRuntimeConfig(path.join(configHome, 'config.json')),
         rawSettings);
-      if (replApi.normalizePermissionMode(settings.permissionMode) !== "auto") {
+      if (hostInfrastructure.normalizePermissionMode(settings.permissionMode) !== "auto") {
         return undefined;
       }
       const live = readAutoModeStats(sessionId);
@@ -15135,7 +15135,7 @@ function createRuntimeConfigService(
   },
 ): RuntimeConfigService {
   const { configFile } = options;
-  replApi.applyExecutionConfigEnvironment(toClientConfig(readRuntimeConfig(configFile)));
+  hostInfrastructure.applyExecutionConfigEnvironment(toClientConfig(readRuntimeConfig(configFile)));
   return {
     async read() {
       ensureOpen();
@@ -15153,7 +15153,7 @@ function createRuntimeConfigService(
       const normalized = sanitizeRuntimeConfigPatch(patch);
       patchRuntimeConfig(configFile, normalized, patchOptions?.expectedRevision);
       clearRemovedExecutionConfig(toClientConfig(readRuntimeConfig(configFile)));
-      replApi.applyExecutionConfigEnvironment(normalized, true);
+      hostInfrastructure.applyExecutionConfigEnvironment(normalized, true);
       if ('disablePromptCache' in normalized) cancelPromptCacheWarming();
       else if ('cacheWarming' in normalized) stopPromptCacheWarming();
       options.onChanged?.();
@@ -15166,7 +15166,7 @@ function createRuntimeConfigService(
       if (configFile !== undefined) {
         registerRuntimeConfiguredCustomProviders(configFile);
         clearRemovedExecutionConfig(toClientConfig(readRuntimeConfig(configFile)));
-        replApi.applyExecutionConfigEnvironment(toClientConfig(readRuntimeConfig(configFile)));
+        hostInfrastructure.applyExecutionConfigEnvironment(toClientConfig(readRuntimeConfig(configFile)));
         options.onChanged?.();
         return {
           ok: true,
@@ -15189,7 +15189,7 @@ function createRuntimeCatalogService(
   return {
     async reasoningEfforts(input) {
       ensureOpen();
-      return replApi.getProviderReasoningEffortOptions(input.provider, input.model, configFile === undefined ? undefined : path.dirname(configFile));
+      return hostInfrastructure.getProviderReasoningEffortOptions(input.provider, input.model, configFile === undefined ? undefined : path.dirname(configFile));
     },
 
     async probeReasoningEfforts(input) {
@@ -15197,7 +15197,7 @@ function createRuntimeCatalogService(
       const access = (input as typeof input & { readonly providerCredentialAccess?: ProviderCredentialLeaseAccess }).providerCredentialAccess;
       if (input.credential && !access) throw createRuntimeCredentialUnavailableError('Provider probing requires a current Host broker binding.');
       const scope = access ? createProviderCredentialLeaseScope(access) : undefined;
-      const probe = () => replApi.probeProviderReasoningEfforts({
+      const probe = () => hostInfrastructure.probeProviderReasoningEfforts({
         ...input, configHome: configFile === undefined ? undefined : path.dirname(configFile),
         resolve: resolveProvider, now: () => new Date().toISOString(), signal: access?.signal,
       });
@@ -16104,7 +16104,7 @@ function buildRunOptions(input: {
   const readOnlyRoots = record.readOnlyRoots ?? [];
   // Every mode issues receipts for the calls its user approves.
   const textApprovals = createTrustedTextApprovals(executionCwd, () => (
-    replApi.normalizePermissionMode(record.permissionMode) !== undefined
+    hostInfrastructure.normalizePermissionMode(record.permissionMode) !== undefined
   ));
   record.trustedTextApprovals = textApprovals;
   const runtimeTrustedTextMutationHost = createTrustedTextMutationHost(
@@ -16204,7 +16204,7 @@ function buildRunOptions(input: {
     },
   } satisfies KodaXShellSandbox;
   const resolveShellPermissionMode = () =>
-    replApi.normalizePermissionMode(record.permissionMode);
+    hostInfrastructure.normalizePermissionMode(record.permissionMode);
   const authorizeShellHostExecution = async (
     request: Parameters<
       NonNullable<KodaXContextOptions["authorizeShellHostExecution"]>
@@ -16216,7 +16216,7 @@ function buildRunOptions(input: {
     runtimeAutoGuardrail,
   });
   const executeSkillDynamicContext = options.skillDynamicContext?.execute ?? (async (command: string) => {
-    if (!replApi.isBashReadCommand(command)) throw new Error('Dynamic context permits only read-only commands.');
+    if (!hostInfrastructure.isBashReadCommand(command)) throw new Error('Dynamic context permits only read-only commands.');
     const output = await toolBash({ command, timeout: 10 }, {
       configHome: input.defaultConfigHome,
       ...ownerSafeContext, backups: new Map(), executionCwd, gitRoot: workspaceRoot,
@@ -16236,7 +16236,7 @@ function buildRunOptions(input: {
       : {
           async execute(command, cwd) {
             if (
-              replApi.normalizePermissionMode(record.permissionMode) === "plan"
+              hostInfrastructure.normalizePermissionMode(record.permissionMode) === "plan"
             ) {
               throw new Error(
                 "Dynamic context disabled by host. Skill `!`cmd`` blocks are not allowed in Plan mode.",
@@ -16282,7 +16282,7 @@ function buildRunOptions(input: {
       // the shell sandbox keeps them out of commands.
       assertReadablePath: (candidate: string) => {
         ownerSafeContext.assertReadablePath?.(candidate);
-        if (replApi.normalizePermissionMode(record.permissionMode) !== 'full-access'
+        if (hostInfrastructure.normalizePermissionMode(record.permissionMode) !== 'full-access'
           && isAgentHomeCredentialPath(candidate, executionCwd)) {
           throw new Error('KodaX credentials are readable by tools only under Full Access.');
         }
@@ -22700,7 +22700,7 @@ function wrapKodaXEvents(input: {
       if (exactCallKey !== undefined) approvedAtAdmission.delete(exactCallKey);
       const forcedPermission = exactCallKey !== undefined
         && record.forcedPermissionCalls?.delete(exactCallKey) === true;
-      const permissionMode = replApi.normalizePermissionMode(record.permissionMode);
+      const permissionMode = hostInfrastructure.normalizePermissionMode(record.permissionMode);
       const kodaxState = classifyRuntimeKodaXStateWrite(record, tool, toolInput);
       if (kodaxState.refusal !== undefined) return kodaxState.refusal;
       const readOnlyRefusal = runtimeReadOnlyRootRefusal(record, tool, toolInput);
@@ -22784,7 +22784,7 @@ function wrapKodaXEvents(input: {
         // permission authority with the exact current call.
         return true;
       }
-      if (replApi.normalizePermissionMode(record.permissionMode) === "plan") {
+      if (hostInfrastructure.normalizePermissionMode(record.permissionMode) === "plan") {
         const planDecision = resolveRuntimePermissionPolicy(
           record,
           tool,
@@ -23317,7 +23317,7 @@ async function loadRequiredSession(
       return data;
     } catch (error: unknown) {
       if (
-        !(error instanceof replApi.SessionReadError)
+        !(error instanceof hostInfrastructure.SessionReadError)
         || error.code !== "data_changed"
       ) throw error;
       const delayMs = RUNTIME_SESSION_LOAD_RETRY_DELAYS_MS[attempt];
@@ -23347,7 +23347,7 @@ async function retryChangedPreflightRead<T>(
     } catch (error: unknown) {
       const delayMs = RUNTIME_PREFLIGHT_READ_RETRY_DELAYS_MS[attempt];
       if (
-        !(error instanceof replApi.SessionReadError)
+        !(error instanceof hostInfrastructure.SessionReadError)
         || error.code !== "data_changed"
         || delayMs === undefined
       ) throw error;
@@ -23378,7 +23378,7 @@ function sessionReadOptionsFromBudget(
   budget: RuntimeReadBudget,
 ): SessionReadOptions {
   if (budget.signal?.aborted) {
-    throw new replApi.SessionReadError(
+    throw new hostInfrastructure.SessionReadError(
       "read_cancelled",
       "Runtime history read cancelled",
     );
@@ -23388,7 +23388,7 @@ function sessionReadOptionsFromBudget(
   }
   const timeoutMs = budget.deadline - Date.now();
   if (timeoutMs <= 0) {
-    throw new replApi.SessionReadError(
+    throw new hostInfrastructure.SessionReadError(
       "read_timeout",
       "Runtime history read timed out",
     );
@@ -23413,7 +23413,7 @@ function awaitRuntimeReadOperation<T>(
   const limits: Promise<T>[] = [];
   if (options.timeoutMs !== undefined) {
     limits.push(new Promise<T>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new replApi.SessionReadError(
+      timer = setTimeout(() => reject(new hostInfrastructure.SessionReadError(
         "read_timeout",
         "Runtime history read timed out",
       )), options.timeoutMs);
@@ -23422,7 +23422,7 @@ function awaitRuntimeReadOperation<T>(
   }
   if (options.signal !== undefined) {
     limits.push(new Promise<T>((_resolve, reject) => {
-      onAbort = () => reject(new replApi.SessionReadError(
+      onAbort = () => reject(new hostInfrastructure.SessionReadError(
         "read_cancelled",
         "Runtime history read cancelled",
       ));
@@ -23645,7 +23645,7 @@ function runtimeConversationRevisionContext(
 function createRuntimeConversationHistoryRevision(
   history: SessionConversationHistoryData,
 ): string {
-  return replApi.createSessionConversationHistoryRevision(history);
+  return hostInfrastructure.createSessionConversationHistoryRevision(history);
 }
 
 function createRuntimeTranscriptRevisionFromSerialized(
@@ -24358,7 +24358,7 @@ function canonicalizeRuntimeSessionSettingsPatch(
   ) {
     return patch;
   }
-  const permissionMode = replApi.normalizePermissionMode(
+  const permissionMode = hostInfrastructure.normalizePermissionMode(
     patch.permissionMode,
   );
   if (permissionMode === undefined) {
@@ -24488,7 +24488,7 @@ function runtimeAutoModeClassifierModelError(
   settings: RuntimeSessionSettings,
   model: string | undefined,
 ): RuntimeAutoModeConfigurationError | undefined {
-  if (replApi.normalizePermissionMode(settings.permissionMode) !== "auto") {
+  if (hostInfrastructure.normalizePermissionMode(settings.permissionMode) !== "auto") {
     return undefined;
   }
   if (settings.autoModeClassifierModel !== undefined) {
@@ -24626,7 +24626,7 @@ function parseRuntimeSessionSettings(value: unknown): RuntimeSessionSettings {
   setStringIfPresent(settings, "provider", value.provider);
   setStringIfPresent(settings, "model", value.model);
   if (typeof value.permissionMode === "string") {
-    const permissionMode = replApi.normalizePermissionMode(
+    const permissionMode = hostInfrastructure.normalizePermissionMode(
       value.permissionMode === "default"
         ? "accept-edits"
         : value.permissionMode,
@@ -24807,7 +24807,7 @@ function readRuntimeConfig(
 
 /** integrations/extensions.json, while it exists: the Host then loads extensions from it and ignores config.json's. */
 function managedExtensionsFile(configFile: string | undefined): string | undefined {
-  const file = replApi.resolveIntegrationConfigPath('extensions', path.dirname(configFile ?? getAgentConfigPath("config.json")));
+  const file = hostInfrastructure.resolveIntegrationConfigPath('extensions', path.dirname(configFile ?? getAgentConfigPath("config.json")));
   return fs.existsSync(file) ? file : undefined;
 }
 
@@ -24816,7 +24816,7 @@ function withManagedExtensions(config: Record<string, unknown>, configFile: stri
   if (managedExtensionsFile(configFile) === undefined) return config;
   const { extensions: _ignored, ...rest } = config;
   try {
-    const { paths } = replApi.readExtensionsIntegration(path.dirname(configFile ?? getAgentConfigPath("config.json"))).document;
+    const { paths } = hostInfrastructure.readExtensionsIntegration(path.dirname(configFile ?? getAgentConfigPath("config.json"))).document;
     return { ...rest, extensions: [...paths] };
   } catch (error: unknown) {
     // A broken file must not hide every other setting; the extension watcher reports it in its own status.
@@ -24835,12 +24835,12 @@ function writeManagedExtensions(
   patch: Partial<Pick<ReplRuntimeConfigPatch, RuntimeConfigPatchKey>>,
 ): boolean {
   if (!Object.hasOwn(patch, 'extensions') || managedExtensionsFile(configFile) === undefined) return false;
-  replApi.writeIntegrationDocument({
+  hostInfrastructure.writeIntegrationDocument({
     domain: 'extensions',
     configHome: path.dirname(configFile ?? getAgentConfigPath("config.json")),
     // Cleared, the file stays and lists none: removing it would bring config.json's copy back.
     document: { version: 1, paths: patch.extensions ?? [] },
-    validate: replApi.parseExtensionsIntegrationDocument,
+    validate: hostInfrastructure.parseExtensionsIntegrationDocument,
   });
   return true;
 }
@@ -24867,7 +24867,7 @@ async function authorizeRuntimeShellHostExecution(input: {
   const mode = input.request.permissionMode
     ?? (input.request.reason === "direct-host"
       ? "full-access"
-      : replApi.normalizePermissionMode(input.record.permissionMode));
+      : hostInfrastructure.normalizePermissionMode(input.record.permissionMode));
   const trustedProjectPolicy = input.record.trustedProjectExecPolicySnapshotPath;
   if (trustedProjectPolicy !== undefined && !fs.existsSync(trustedProjectPolicy)) {
     return formatExecPolicyConfigurationError({
@@ -24987,7 +24987,7 @@ function buildRuntimeEffectiveConfigSnapshot(options: {
     options.configFile ?? getAgentConfigPath("config.json"),
   );
   const bindings = new Map(
-    replApi.KODAX_CONFIG_ENV_BINDINGS.map((binding) => [
+    hostInfrastructure.KODAX_CONFIG_ENV_BINDINGS.map((binding) => [
       binding.configPath,
       binding.env,
     ] as const),
@@ -25014,7 +25014,7 @@ function buildRuntimeEffectiveConfigSnapshot(options: {
       continue;
     }
     if (environmentValue !== undefined && envName !== undefined) {
-      const source = replApi.inspectConfigEnvironmentSource(envName);
+      const source = hostInfrastructure.inspectConfigEnvironmentSource(envName);
       entries[configPath] = effectiveConfigEntry(
         environmentValue,
         source === "persisted" ? "persisted" : "environment",
@@ -25044,7 +25044,7 @@ function buildRuntimeEffectiveConfigSnapshot(options: {
   for (const key of RUN_CONFIG_KEYS) {
     const value = runtimeConfigPathValue(persisted.config, key);
     const env = bindings.get(key);
-    if (value !== undefined && (!env || replApi.inspectConfigEnvironmentSource(env) !== 'environment')) {
+    if (value !== undefined && (!env || hostInfrastructure.inspectConfigEnvironmentSource(env) !== 'environment')) {
       entries[key] = effectiveConfigEntry(value, 'persisted', true, 200, key);
     }
   }
@@ -25332,7 +25332,7 @@ function listRuntimeCommands(
 }
 
 function listReplCommands(projectRoot?: string): readonly ReplCommandInfo[] {
-  return replApi.listRegisteredCommands(projectRoot);
+  return hostInfrastructure.listRegisteredCommands(projectRoot);
 }
 
 function replCommandToRuntimeCommandInfo(
@@ -27056,7 +27056,7 @@ function runtimeFileToolTarget(
   tool: string,
   input: Readonly<Record<string, unknown>>,
 ): string | undefined {
-  if (!replApi.FILE_MODIFICATION_TOOLS.has(tool) || typeof input.path !== "string") return undefined;
+  if (!hostInfrastructure.FILE_MODIFICATION_TOOLS.has(tool) || typeof input.path !== "string") return undefined;
   return resolveToolTargetPath(input.path, { executionCwd: resolveRuntimeExecutionCwd(record) });
 }
 
@@ -27246,7 +27246,7 @@ function isRuntimeAutoModeGuardrail(
 function getRuntimeAutoModeGuardrail(
   record: RuntimeRunRecord,
 ): RuntimeOwnedAutoModeGuardrail | undefined {
-  if (replApi.normalizePermissionMode(record.permissionMode) !== "auto") {
+  if (hostInfrastructure.normalizePermissionMode(record.permissionMode) !== "auto") {
     return undefined;
   }
   return record.start?.options.guardrails?.find(isRuntimeAutoModeGuardrail);
@@ -27436,7 +27436,7 @@ function createRuntimeSessionAutoModeGuardrail(input: {
     },
     async beforeTool(call, ctx) {
       if (call.name === "bash") {
-        const liveMode = replApi.normalizePermissionMode(
+        const liveMode = hostInfrastructure.normalizePermissionMode(
           input.settingsOwner.peek(input.sessionId)?.value.permissionMode
             ?? input.getRecord()?.permissionMode,
         );
@@ -27560,7 +27560,7 @@ async function createRuntimeAutoModeGuardrail(input: {
   ) => void;
 }): Promise<RuntimeOwnedAutoModeGuardrail | undefined> {
   if (
-    replApi.normalizePermissionMode(input.settings.permissionMode) !== "auto"
+    hostInfrastructure.normalizePermissionMode(input.settings.permissionMode) !== "auto"
   ) {
     return undefined;
   }
@@ -27599,7 +27599,7 @@ async function createRuntimeAutoModeGuardrail(input: {
   input.cache.set(input.sessionId, sessionCache);
   const cached = sessionCache.get(cacheKey);
   if (cached) return cached.guardrail;
-  const bootstrap = await replApi.bootstrapAutoMode({
+  const bootstrap = await hostInfrastructure.bootstrapAutoMode({
     projectRoot,
     executionCwd,
     trustProcessEnvironmentPathExpansion,
@@ -27621,7 +27621,7 @@ async function createRuntimeAutoModeGuardrail(input: {
         : {}),
     },
     sharedState,
-    extraCollectors: [replApi.replBashPathSignalCollector],
+    extraCollectors: [hostInfrastructure.replBashPathSignalCollector],
     // Tools lent to this Run carry their declared side effect and, when the lender offers it, the call's target facts.
     lookupRunTool: (toolName) => runScopedToolForReview(input.getRecord()?.start?.options.extensionRuntime, toolName),
   });
@@ -27660,7 +27660,7 @@ function resolveRuntimePermissionPolicy(
   if (RUNTIME_PERMISSION_BRIDGE_TOOLS.has(tool)) return true;
   const readOnlyRefusal = runtimeReadOnlyRootRefusal(record, tool, input);
   if (readOnlyRefusal !== undefined) return readOnlyRefusal;
-  const mode = replApi.normalizePermissionMode(record.permissionMode);
+  const mode = hostInfrastructure.normalizePermissionMode(record.permissionMode);
   if (mode === undefined) return undefined;
   if (mode === "full-access") {
     // Deleting an important folder asks the user even here.
@@ -27682,7 +27682,7 @@ function resolveRuntimePermissionPolicy(
     const runScopedTools = runScopedToolMap(
       listRunScopedTools(record.start?.options.extensionRuntime),
     );
-    const blockReason = replApi.getPlanModeBlockReason(
+    const blockReason = hostInfrastructure.getPlanModeBlockReason(
       tool,
       input,
       projectRoot,
@@ -27699,14 +27699,14 @@ function resolveRuntimePermissionPolicy(
   if (tool === "bash") {
     const command = typeof input.command === "string" ? input.command : "";
     if (
-      replApi.isBashReadCommandAutoAllowed(
+      hostInfrastructure.isBashReadCommandAutoAllowed(
         command,
         projectRoot ?? executionCwd,
         executionCwd,
       )
     ) return true;
     if (
-      replApi.isCommandOnProtectedPath(
+      hostInfrastructure.isCommandOnProtectedPath(
         command,
         projectRoot ?? executionCwd,
         executionCwd,
@@ -27715,14 +27715,14 @@ function resolveRuntimePermissionPolicy(
       return undefined;
   }
   // Admission issues a write receipt, so the path check never skips.
-  if (replApi.FILE_MODIFICATION_TOOLS.has(tool)) {
+  if (hostInfrastructure.FILE_MODIFICATION_TOOLS.has(tool)) {
     const targetPath = typeof input.path === "string" ? input.path : undefined;
     const resolvedTarget = targetPath === undefined
       ? undefined
       : resolveToolTargetPath(targetPath, { executionCwd });
     // A write in one of the Session's writable roots counts as one in the project.
     const alwaysConfirm = (target: string): boolean => [projectRoot ?? executionCwd, ...(record.writableRoots ?? [])]
-      .every(root => replApi.isAlwaysConfirmPath(target, root));
+      .every(root => hostInfrastructure.isAlwaysConfirmPath(target, root));
     if (
       resolvedTarget !== undefined &&
       (alwaysConfirm(resolvedTarget)
@@ -27734,7 +27734,7 @@ function resolveRuntimePermissionPolicy(
   if (tool === "mcp_call" && mode === "accept-edits") {
     return facts.mcpReadOnly === true ? true : undefined;
   }
-  return replApi.computeConfirmTools(mode).has(tool) ? undefined : true;
+  return hostInfrastructure.computeConfirmTools(mode).has(tool) ? undefined : true;
 }
 
 function decisionToToolDecision(
@@ -27965,14 +27965,14 @@ function createRuntimeResyncError(
 
 /** Keeps the storage conflict reason so a client can tell a live writer from changed history. */
 function createSessionReadResyncError(
-  error: replApi.SessionReadError,
+  error: hostInfrastructure.SessionReadError,
   message = error.message,
 ): Error & { readonly code: "resync_required" } {
   return createRuntimeResyncError(message, error.reason ?? 'source_changed');
 }
 
 function normalizeConversationBoundaryMutationError(error: unknown): Error {
-  if (error instanceof replApi.SessionReadError && error.code === "data_changed") {
+  if (error instanceof hostInfrastructure.SessionReadError && error.code === "data_changed") {
     return createSessionReadResyncError(
       error,
       "Conversation history changed; acquire a fresh history boundary",
@@ -28076,7 +28076,7 @@ function normalizeRuntimeSnapshotMaterializationError(
       : Object.assign(new Error("Transcript snapshot operation failed"), error);
   }
   if (closing) {
-    return new replApi.SessionReadError(
+    return new hostInfrastructure.SessionReadError(
       "read_cancelled",
       "Runtime history read cancelled because the Runtime is closing",
     );
