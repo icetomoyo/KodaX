@@ -151,7 +151,7 @@ export type {
   RuntimeWorkflowService,
   RuntimeWorkflowSnapshot,
   RuntimeWorkflowSummary,
-} from './sdk-runtime-public.js';
+} from './sdk-runtime.js';
 export {
   KODAX_ASRT_VERSION,
   doctorKodaXSandbox,

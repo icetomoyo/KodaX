@@ -24,6 +24,16 @@ Markdown Agent / SDK profile 的行为指令通过 `agentProfile.instructions` �
 读写学到的 Skill（`runtime.learning`、`client.learning`、Host `learning.*`）的客户端见[自动 Skill 学习删除](#自动-skill-学习删除未发布)。
 接入 `toolMode` / Script 模式的上层应用（如 **KBot**、**KodaX Space**）升级适配见[正交工具编排模式简化：`toolMode: 'direct' | 'script'` 与默认 `'script'`](#正交工具编排模式简化toolmode-direct--script-与默认-scriptv080未发布)。
 
+## SDK 公开导出面（v0.8.0，未发布）
+
+| 原导入 | v0.8.0 接入方式 |
+| --- | --- |
+| `/client` 的 `KodaXProductClient`、v1 域服务及其方法参数或结果 | 用 `KodaXHostClient` 表示连接，用 `HostCallParams<'session.list'>` 和 `HostCallResult<'session.list', 'local'>` 从方法名取得协议类型。 |
+| `/client` 的 `createExecutionProfile`、`RuntimeExecutionBindingService`、`RuntimeExecutionBindingResolver`、`RuntimeExecutionBindingRequest` | 会话执行策略通过 `session.create` 的 `policy` 指定。需要借用 Main 提供的凭据或工具时，调用 `lease.register`，将引用传给启动运行的命令。 |
+| `/runtime` 的内部 `Runtime*` 引擎服务、输入与事件载荷类型 | 通过 `createKodaXHost` 创建 Host，调用 `host.connect` 取得客户端。本地会话观察使用 `HostSessionView<'local'>`，RPC 参数及结果使用上述协议类型。 |
+
+Space 可信 Main 使用的 `KodaXClientHostAuthorization` 和 `RuntimeExecutionAuthorization` 仍从 `/client` 导入。`/runtime` 继续提供 `createProviderCredentialAuthorizer`、OAuth 和 Cloud 凭据工具、Host 所有权查询、`copyKodaXDataRoot` 及存储修复 API。[Host 客户端指南](../public_docs/sdk/host-client.zh-CN.md)
+
 ## 笔记记忆（v0.8.0，未发布）
 
 `@kodax-ai/kodax/experimental-memory` 已移除，`createMemoryAgent` 不再提供。`@kodax-ai/agent` 和 `@kodax-ai/kodax/agent` 也已移除 `createMemoryControlPlane`、提案存储和旧治理类型。使用 `runtime.memory.forProject(root).controller` 的客户端需改用下表的 Host v2 方法，并从启动探测、打包清单和 import 中移除旧入口。`memory_intent`、`memory_recall` 及 `kodax memory review-drain` 维护命令已删除。REPL 的 `/memory` 管理笔记。

@@ -15,7 +15,12 @@ import type {
   KodaXReasoningMode,
   KodaXSkillInvocationContext,
 } from '@kodax-ai/coding';
-import type { ClientLoadedExtension, ClientSessionSettings, KodaXProductClient } from '@kodax-ai/coding/client-contract';
+import type {
+  ClientCapabilityProbeResult, ClientCommandInfo, ClientCommandResult, ClientCommandService,
+  ClientConfig, ClientEffectiveExecutionConfig, ClientLineageSummary, ClientLoadedExtension,
+  ClientMcpServerStatus, ClientMcpTool, ClientModelCatalog, ClientModelSelection, ClientProviderInfo,
+  ClientReviewInput, ClientReviewService, ClientSession, ClientSessionFilter, ClientSessionSettings, ClientSessionSummary,
+} from '@kodax-ai/coding/client-contract';
 import type * as readline from 'readline';
 import type { InteractiveContext } from '../interactive/context.js';
 import type { PermissionMode } from '../permission/types.js';
@@ -54,7 +59,7 @@ export interface CommandExecutionMetadata {
 
 export interface CurrentConfig {
   /** Present on Host-bound displays; omitted values remain unknown rather than local defaults. */
-  hostSettings?: import('@kodax-ai/coding/client-contract').ClientSessionSettings;
+  hostSettings?: ClientSessionSettings;
   provider: string;
   model?: string;
   effort?: string;
@@ -127,10 +132,10 @@ export type SessionTurnResolution =
  * unbound REPLs keep the direct SessionStorage paths (standalone).
  */
 export interface SessionCommandBinding {
-  list?: KodaXProductClient['sessions']['list'];
-  read?: KodaXProductClient['sessions']['read'];
-  getSettings?: KodaXProductClient['sessions']['getSettings'];
-  readLineage?: KodaXProductClient['sessions']['readLineage'];
+  list?(filter?: ClientSessionFilter): Promise<readonly ClientSessionSummary[]>;
+  read?(sessionId: string): Promise<ClientSession>;
+  getSettings?(sessionId: string): Promise<ClientSessionSettings>;
+  readLineage?(sessionId: string): Promise<ClientLineageSummary | null>;
   delete(sessionId: string): Promise<void>;
   deleteAll(input: { readonly gitRoot?: string }): Promise<void>;
   /** Returns false when no lineage entry matches the selector. */
@@ -207,17 +212,36 @@ export interface HostExtensionsReport {
   readonly failures: readonly { readonly stage: string; readonly target: string; readonly message: string }[];
 }
 
+interface CommandCatalog {
+  providers(): Promise<readonly ClientProviderInfo[]>;
+  models(filter?: { readonly provider?: string }): Promise<readonly ClientModelCatalog[]>;
+  reasoningEfforts(input: ClientModelSelection): Promise<readonly string[]>;
+}
+
 export interface CommandCallbacks {
-  config?: KodaXProductClient['config'];
-  catalog?: Pick<KodaXProductClient['catalog'], 'providers' | 'models' | 'reasoningEfforts'>;
-  commandClient?: KodaXProductClient['commands'];
-  listHostCommands?: KodaXProductClient['catalog']['commands'];
+  config?: {
+    read(): Promise<ClientConfig>;
+    readEffective(): Promise<ClientEffectiveExecutionConfig>;
+    patch(patch: { [K in keyof ClientConfig]?: ClientConfig[K] | null }): Promise<ClientConfig>;
+    reload(): Promise<{ readonly ok: true; readonly config: ClientConfig }>;
+  };
+  catalog?: CommandCatalog;
+  commandClient?: ClientCommandService;
+  listHostCommands?: (workspaceRoot: string) => Promise<readonly ClientCommandInfo[]>;
   inspectExtensions?: () => Promise<HostExtensionsReport>;
-  mcp?: Pick<KodaXProductClient['mcp'], 'status' | 'listTools'>;
+  mcp?: {
+    status(): Promise<readonly ClientMcpServerStatus[]>;
+    listTools(filter?: { readonly server?: string; readonly forceRefresh?: boolean }): Promise<readonly {
+      readonly serverId: string; readonly tools: readonly ClientMcpTool[]; readonly cachedAt?: string;
+    }[]>;
+  };
   /** Host-owned reasoning-effort probing; unbound keeps the local provider path. */
-  providerCapabilities?: Pick<KodaXProductClient['catalog'], 'reasoningEfforts' | 'probeReasoningEfforts' | 'forgetCapabilities'>;
-  startReview?: KodaXProductClient['review']['start'];
-  reviewAgentsLean?: KodaXProductClient['agents']['reviewLean'];
+  providerCapabilities?: Pick<CommandCatalog, 'reasoningEfforts'> & {
+    probeReasoningEfforts(input: ClientModelSelection & { readonly efforts: readonly string[] }): Promise<readonly ClientCapabilityProbeResult[]>;
+    forgetCapabilities(input?: { readonly provider?: string; readonly model?: string }): Promise<void>;
+  };
+  startReview?: ClientReviewService['start'];
+  reviewAgentsLean?: (input: Omit<ClientReviewInput, 'args'>) => Promise<ClientCommandResult>;
   exit: () => void | Promise<void>;
   /**
    * False when exiting should wait one more request: the user was just told
@@ -360,7 +384,7 @@ export interface CommandResultData {
 }
 
 export function clientCommandResult(
-  result: Awaited<ReturnType<KodaXProductClient['commands']['execute']>>,
+  result: ClientCommandResult,
 ): CommandResultData {
   const message = result.message !== undefined ? { message: result.message } : {};
   return result.kind === 'started'

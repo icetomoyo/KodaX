@@ -6,14 +6,13 @@ import { listRuntimeDaemonSlots, resolveRuntimeDaemonPathsFromConfigHome } from 
 import { runtimeClientPrincipal, readExitReceipts, verifyExitReceipt } from './runtime-daemon/client-lifecycle.js';
 import type { RuntimeClientInfo } from './runtime-client-info.js';
 
-export type * from '@kodax-ai/coding/client-contract';
-export { createExecutionProfile } from './execution-profile.js';
 export type {
-  KodaXClientHostAuthorization, KodaXClientHostServices, KodaXClientExecutionRequest, RuntimeExecutionAuthorization, KodaXClientWorkflowHostPolicy,
-  RuntimeExecutionProfile, RuntimeExecutionProfileSource, RuntimeDefaultSkill,
-  RuntimeBusinessBinding, RuntimeExecutionBindingSnapshot, RuntimeExecutionBindingRequest,
-  RuntimeExecutionBindingResolver, RuntimeExecutionBindingService,
-} from './client-host-authorization.js';
+  ClientExitReceipt, ClientHostStartupPhase, ClientStartupProgress,
+  ClientCommandResult, ClientImageAttachmentContent, ClientSessionView, ClientSubmitInput,
+  ClientViewItem, ClientWorkflowStartInput,
+} from '@kodax-ai/coding/client-contract';
+// Used by trusted Main applications to authorize execution and credential requests.
+export type { KodaXClientHostAuthorization, RuntimeExecutionAuthorization } from './client-host-authorization.js';
 export type { RuntimeClientInfo } from './runtime-client-info.js';
 
 export { ensureKodaXHostClient, type EnsureKodaXHostClientOptions } from './local-host-client.js';

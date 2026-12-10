@@ -14,6 +14,10 @@ import { ensureKodaXRuntime } from '@kodax-ai/kodax/runtime';
 import { connectKodaXRuntime } from '@kodax-ai/kodax/runtime';
 // @ts-expect-error v1 createKodaXRuntime was removed from root entry in FEATURE_314 T15.
 import { createKodaXRuntime as createFromRoot } from '@kodax-ai/kodax';
+// @ts-expect-error The engine catalog service is internal.
+import type { RuntimeCatalogService } from '@kodax-ai/kodax/runtime';
+// @ts-expect-error The engine's binding resolver is internal.
+import type { RuntimeExecutionBindingResolver } from '@kodax-ai/kodax/runtime';
 // @ts-expect-error The internal owner constructor is not publicly exported.
 import { createKodaXHostRuntime } from '@kodax-ai/kodax/runtime';
 // @ts-expect-error Inline rollback is not publicly exported.

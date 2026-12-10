@@ -1,6 +1,5 @@
 import {
   connectKodaXHost,
-  createExecutionProfile,
   createRequestId,
   ensureKodaXHostClient,
   HostProtocolError,
@@ -19,6 +18,12 @@ import {
   type RuntimeClientInfo,
   type SpawnKodaXHostClientOptions,
 } from '@kodax-ai/kodax/client';
+// @ts-expect-error The v1 profile builder is internal.
+import { createExecutionProfile } from '@kodax-ai/kodax/client';
+// @ts-expect-error The v1 product facade was retired.
+import type { KodaXProductClient } from '@kodax-ai/kodax/client';
+// @ts-expect-error Execution binding services belong to the engine.
+import type { RuntimeExecutionBindingService } from '@kodax-ai/kodax/client';
 // @ts-expect-error v1 ensureKodaXClient was removed in T15.
 import { ensureKodaXClient } from '@kodax-ai/kodax/client';
 // @ts-expect-error v1 connectKodaXClient was removed in T15.

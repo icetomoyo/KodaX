@@ -22,7 +22,7 @@ describe('published Runtime ownership boundary', () => {
   );
 
   it('client entry exposes v2 Host clients and offline exit recovery without v1 connections', () => {
-    for (const name of ['ensureKodaXClient', 'connectKodaXClient', 'KODAX_RUNTIME_SDK_CAPABILITIES', 'supportsRuntimeCapability']) {
+    for (const name of ['createExecutionProfile', 'ensureKodaXClient', 'connectKodaXClient', 'KODAX_RUNTIME_SDK_CAPABILITIES', 'supportsRuntimeCapability']) {
       expect(client).not.toHaveProperty(name);
     }
     expect(client.ensureKodaXHostClient).toBeTypeOf('function');
@@ -31,7 +31,11 @@ describe('published Runtime ownership boundary', () => {
     expect(client.readKodaXClientExits).toBeTypeOf('function');
   });
 
-  it('offers a Host in this process, which owns a home of its own', () => {
-    expect(runtime.createKodaXHost).toBeTypeOf('function');
+  it('exposes the Host and its trusted embedding tools', () => {
+    for (const entry of [
+      runtime.createKodaXHost, runtime.createProviderCredentialAuthorizer,
+      runtime.bindOAuthCredentials, runtime.bindCloudCredentials, runtime.copyKodaXDataRoot,
+      runtime.inspectStorageRepair, runtime.applyStorageRepair,
+    ]) expect(entry).toBeTypeOf('function');
   });
 });

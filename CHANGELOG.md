@@ -8,6 +8,11 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking
 
+- FEATURE_322 narrows the `@kodax-ai/kodax/client` and `/runtime` exports.
+  Use `KodaXHostClient`, `HostCallParams` and `HostCallResult` for v2 calls.
+  The v1 product facade types, execution binding services and standalone
+  `createExecutionProfile` builder are now internal. [SDK migration](docs/SDK_MIGRATION.md#sdk-公开导出面v080未发布)
+
 - FEATURE_309 removes `@kodax-ai/kodax/experimental-memory`, the governed
   memory controller and reviewer APIs, and the `kodax memory` maintenance
   commands. `KODAX_MEMORY_NOTES=0` no longer selects a second store. Use
