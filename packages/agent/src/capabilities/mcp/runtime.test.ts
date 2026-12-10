@@ -71,6 +71,7 @@ function createNdjsonServerSource(options: {
   startsPath: string;
   protocolPath?: string;
   responseProtocolVersion?: string;
+  legacyDiscovery?: boolean;
 }): string {
   const responseProtocolVersion = options.responseProtocolVersion ?? '2025-11-25';
   return `
@@ -101,7 +102,7 @@ function handle(message) {
       id: message.id,
       result: {
         protocolVersion: ${JSON.stringify(responseProtocolVersion)},
-        capabilities: { tools: {}, resources: {}, prompts: {} },
+        ${options.legacyDiscovery ? '' : 'capabilities: { tools: {}, resources: {}, prompts: {} },'}
         serverInfo: { name: 'runtime-test', version: '1.0.0' },
       },
     });
@@ -116,7 +117,9 @@ function handle(message) {
     return;
   }
   if (method === 'resources/templates/list') {
-    writeList(message.id, 'resourceTemplates');
+    ${options.legacyDiscovery
+      ? "writeMessage({ jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Unnegotiated template discovery' } });"
+      : "writeList(message.id, 'resourceTemplates');"}
     return;
   }
   if (method === 'prompts/list') {
@@ -1575,6 +1578,18 @@ describe('McpServerRuntime protocol compatibility', () => {
         serverId: 'test-server',
         isError: false,
       });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('limits discovery to the legacy lists when initialize omits capabilities', async () => {
+    const dir = await createTempDir();
+    const source = createNdjsonServerSource({ startsPath: path.join(dir, 'starts.txt'), legacyDiscovery: true });
+    const runtime = await createRuntime(dir, await writeScript(dir, source), 1_000, 1_000);
+    try {
+      await runtime.refreshCatalog(true);
+      expect(runtime.getDiagnostics().tools).toBe(1);
     } finally {
       await runtime.dispose();
     }

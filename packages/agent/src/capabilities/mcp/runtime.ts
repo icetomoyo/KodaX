@@ -1017,12 +1017,13 @@ export class McpServerRuntime {
       const tools = hasServerCapability(this.serverCapabilities, 'tools')
         ? await this.listDescriptors('tools/list', cachedAt)
         : [];
-      let resources: McpCapabilityDescriptor[] = [];
-      if (hasServerCapability(this.serverCapabilities, 'resources')) {
-        const staticResources = await this.listDescriptors('resources/list', cachedAt);
+      let resources = hasServerCapability(this.serverCapabilities, 'resources')
+        ? await this.listDescriptors('resources/list', cachedAt)
+        : [];
+      if (asRecord(this.serverCapabilities?.resources)) {
         const templates = await this.listDescriptors('resources/templates/list', cachedAt);
-        const staticIds = new Set(staticResources.map(resource => resource.id));
-        resources = [...staticResources, ...templates.filter(template => !staticIds.has(template.id))];
+        const staticIds = new Set(resources.map(resource => resource.id));
+        resources = [...resources, ...templates.filter(template => !staticIds.has(template.id))];
       }
       const prompts = hasServerCapability(this.serverCapabilities, 'prompts')
         ? await this.listDescriptors('prompts/list', cachedAt)
