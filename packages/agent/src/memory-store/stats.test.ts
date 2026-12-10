@@ -21,6 +21,15 @@ it('writes nothing for zero deltas', async () => {
   await expect(fs.stat(path.join(dir, STATS_FILE))).rejects.toThrow();
 });
 
+it('keeps concurrent reads and reflections from Hosts sharing a directory', async () => {
+  const alias = path.join(dir, 'alias');
+  const root = path.join(dir, 'real');
+  await fs.mkdir(root);
+  await fs.symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  await Promise.all([addMemoryStats(root, { reads: 1 }), addMemoryStats(alias, { reflections: 1 })]);
+  expect(await readMemoryStats(root)).toMatchObject({ reads: 1, reflections: 1 });
+});
+
 it('starts over from a corrupt file', async () => {
   await fs.writeFile(path.join(dir, STATS_FILE), '{oops');
   await addMemoryStats(dir, { reads: 1 }, new Date('2026-11-03T00:00:00Z'));

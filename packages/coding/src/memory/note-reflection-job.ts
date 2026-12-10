@@ -144,13 +144,18 @@ export function scheduleNoteRunFinish(run: NoteRunFinish, judge?: ReflectionJudg
       if (!signal?.aborted) throw error;
       if (started) await queued;
     }
-    if (signal?.aborted && !started && finish.reflect && canReflectWith(run.provider, run.model)) {
-      // The store may still be locked by another Host. This independent pending
-      // record survives process exit without racing that Host's cursor or notes.
-      await deferSessionReflection({
-        cursorRoot: run.place.roots.user, sessionId: run.sessionId,
-        project: projectKeyOf(run.place), messages: run.messages,
-      });
+    if (signal?.aborted && !started) {
+      try {
+        if (finish.reflect && canReflectWith(run.provider, run.model)) {
+          await deferSessionReflection({
+            cursorRoot: run.place.roots.user, sessionId: run.sessionId,
+            project: projectKeyOf(run.place), messages: run.messages,
+          });
+        }
+      } finally {
+        // Reads use the store's short write lock, independent of another Host's provider.
+        await finishNoteRun({ ...finish, reflect: false });
+      }
     }
   };
   const work = (signal?: AbortSignal) => queue(signal).catch((error: unknown) => {

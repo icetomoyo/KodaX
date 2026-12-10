@@ -1,4 +1,5 @@
 /** FEATURE_308 — public note store. */
+export { noteStoreKey } from './fs-util.js';
 export { createNoteStore, INDEX_FILE } from './store.js';
 export type { NewNote, NotePatch, NoteResult, NoteStore } from './store.js';
 export { applyMemoryOperation } from './memory-op.js';

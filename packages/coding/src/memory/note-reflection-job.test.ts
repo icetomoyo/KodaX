@@ -169,7 +169,7 @@ describe('finishNoteRun', () => {
 });
 
 describe('scheduleNoteRunFinish', () => {
-  it('persists a cancelled run queued behind another Host sharing its user store', async () => {
+  it.each([true, false])('persists queued reads before close when reflection is %s', async reflect => {
     const shared = finish().place;
     const placeB = { ...shared, roots: { ...shared.roots, project: path.join(home, 'project-b') } };
     const blocked = provider([]);
@@ -182,24 +182,34 @@ describe('scheduleNoteRunFinish', () => {
     const a = scheduleNoteRunFinish(finish({ provider: blocked }));
     const ownerB = new AbortController();
     const bProvider = provider([]);
+    const user = createNoteStore(placeB.roots.user, 'user');
+    await user.write({ id: 'build', type: 'project', description: 'Build with make', body: 'x' });
+    const opened: KodaXMessage[] = [
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'read-1', name: 'read', input: { path: path.join(user.root, 'build.md') } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'read-1', content: 'Build with make' }] },
+    ];
     let b: Promise<void> | undefined;
     try {
       await vi.waitFor(() => expect(blocked.stream).toHaveBeenCalled());
       let closed = false;
-      b = scheduleNoteRunFinish(finish({ sessionId: 'queued-session', place: placeB, provider: bProvider,
+      b = scheduleNoteRunFinish(finish({ sessionId: 'queued-session', place: placeB, provider: bProvider, reflect, messages: messages(opened),
         ownWork: work => work(ownerB.signal) })).then(() => { closed = true; });
       ownerB.abort();
       await vi.waitFor(() => expect(closed).toBe(true), { timeout: 2_000 });
       expect(bProvider.stream).not.toHaveBeenCalled();
       const dir = path.join(shared.roots.user, '.pending-reflection');
-      expect(fs.readdirSync(dir).map(file => fs.readFileSync(path.join(dir, file), 'utf8')).join('\n')).toContain('queued-session');
+      const pending = fs.readdirSync(dir).map(file => fs.readFileSync(path.join(dir, file), 'utf8')).join('\n');
+      expect(pending.includes('queued-session')).toBe(reflect);
+      expect(await user.list()).toMatchObject([{ id: 'build', used: 1, lastUsedAt: expect.any(String) }]);
+      expect(await readMemoryStats(user.root)).toMatchObject({ reads: 1 });
     } finally {
       release();
       await Promise.all([a, b]);
     }
     const recovery = provider([]);
     await scheduleNoteRunFinish(finish({ sessionId: 'later', place: placeB, provider: recovery, messages: [] }));
-    expect(recovery.stream).toHaveBeenCalledOnce();
+    expect(recovery.stream).toHaveBeenCalledTimes(reflect ? 1 : 0);
+    expect(await readMemoryStats(user.root)).toMatchObject({ reads: 1 });
     expect(fs.readdirSync(path.join(shared.roots.user, '.pending-reflection'))).toEqual([]);
   });
 

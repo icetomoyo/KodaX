@@ -47,6 +47,17 @@ describe('organizeStore', () => {
     expect(report).toEqual({ stale: [], duplicates: [] });
   });
 
+  it('keeps a note read by a closing Host after the organizer checked its age', async () => {
+    await store.write({ id: 'read', type: 'project', description: 'Build here', body: 'x', source: 'inferred' });
+    const now = inDays(STALE_AFTER_DAYS + 1);
+    const report = await organizeStore({ ...store, edit: async (id, patch, expected) => {
+      await store.recordUse({ [id]: 1 }, now);
+      return store.edit(id, patch, expected);
+    } }, now);
+    expect(report.stale).toEqual([]);
+    expect((await statuses()).read).toBe('active');
+  });
+
   it('archives the weaker of two notes that carry the same description', async () => {
     await store.write({ id: 'inferred-copy', type: 'feedback', description: 'Run tests with `make check-fast`.', body: 'x', source: 'inferred' });
     await store.write({ id: 'stated', type: 'feedback', description: 'run tests with make check-fast', body: 'x', source: 'user' });

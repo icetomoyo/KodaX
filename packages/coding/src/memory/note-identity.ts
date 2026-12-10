@@ -58,6 +58,11 @@ export function canonicalMemoryProjectId(remoteUrl: string): string {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
     try {
       const parsed = new URL(value);
+      if (parsed.protocol === 'file:' && !parsed.hostname) {
+        // The legacy mapper kept the local spelling, including localhost and spaces.
+        const localPath = value.slice('file:'.length).replace(/[?#].*$/, '');
+        return canonicalRemoteIdentity('file', localPath);
+      }
       if (parsed.hostname.length > 0 && parsed.pathname.length > 1) {
         return canonicalRemoteIdentity(
           `${parsed.hostname.toLowerCase()}${parsed.port.length > 0 ? `:${parsed.port}` : ''}`,

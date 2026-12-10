@@ -1,14 +1,10 @@
-import * as path from 'node:path';
-import { canonicalizeAgentHomePolicyPath } from '../permissions/agent-home-policy.js';
+import { noteStoreKey } from '@kodax-ai/agent';
 
 const tails = new Map<string, Promise<void>>();
 
 /** Passes sharing either store wait for one another. Independent Hosts can finish concurrently. */
 export function enqueueNoteWork(roots: readonly string[], task: () => Promise<void>): Promise<void> {
-  const keys = roots.map(root => {
-    const absolute = canonicalizeAgentHomePolicyPath(path.resolve(root)) ?? path.resolve(root);
-    return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
-  });
+  const keys = roots.map(noteStoreKey);
   const next = Promise.allSettled(keys.map(key => tails.get(key))).then(task);
   for (const key of keys) tails.set(key, next);
   const release = () => {

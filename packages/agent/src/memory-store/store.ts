@@ -10,7 +10,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
 import { emitKodaXDiagnostic } from '../diagnostics.js';
-import { atomicWrite, isNotFound, readOrUndefined } from './fs-util.js';
+import { atomicWrite, isNotFound, readOrUndefined, serializeNoteWrite } from './fs-util.js';
 import { buildIndex, buildOverflowIndex, OVERFLOW_FILE } from './index-builder.js';
 import { parseNote, serializeNote, type MemoryNote, type NoteScope, type NoteSource, type NoteStatus, type NoteType } from './record.js';
 import { keepRevision } from './revisions.js';
@@ -79,16 +79,8 @@ function secretIn(fields: Readonly<Record<string, string | undefined>>): NoteRes
   return undefined;
 }
 
-/** One queue per directory, shared by every store object on it, so callers in one process never interleave writes. */
-const rootQueues = new Map<string, Promise<unknown>>();
-
 export function createNoteStore(root: string, scope: NoteScope): NoteStore {
-  const queueKey = path.resolve(root);
-  const serialized = <T>(task: () => Promise<T>): Promise<T> => {
-    const run = (rootQueues.get(queueKey) ?? Promise.resolve()).then(task, task);
-    rootQueues.set(queueKey, run.catch(() => undefined));
-    return run;
-  };
+  const serialized = <T>(task: () => Promise<T>): Promise<T> => serializeNoteWrite(root, task);
 
   const fileOf = (id: string): string => path.join(root, `${id}.md`);
 

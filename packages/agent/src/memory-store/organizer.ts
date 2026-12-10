@@ -52,8 +52,12 @@ export async function organizeStore(store: NoteStore, now: Date = new Date()): P
   const live: MemoryNote[] = [];
   for (const note of await store.list()) {
     if (note.status === 'archived') continue;
-    if (note.source === 'inferred' && now.getTime() - await lastTouched(store, note) > STALE_AFTER_DAYS * DAY_MS) stale.push(note.id);
-    else live.push(note);
+    if (note.source === 'inferred' && now.getTime() - await lastTouched(store, note) > STALE_AFTER_DAYS * DAY_MS) {
+      const archived = await store.edit(note.id, { status: 'archived' }, current =>
+        current.source === 'inferred' && current.status === note.status
+        && current.used === note.used && current.lastUsedAt === note.lastUsedAt);
+      if (archived.ok) stale.push(note.id);
+    } else live.push(note);
   }
 
   const duplicates: string[] = [];
@@ -66,6 +70,6 @@ export async function organizeStore(store: NoteStore, now: Date = new Date()): P
     duplicates.push(...[...group].sort(better).slice(1).map((note) => note.id));
   }
 
-  for (const id of [...stale, ...duplicates]) await store.edit(id, { status: 'archived' });
+  for (const id of duplicates) await store.edit(id, { status: 'archived' });
   return { stale, duplicates };
 }

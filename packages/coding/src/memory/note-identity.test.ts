@@ -36,4 +36,6 @@ it('canonicalizes HTTPS, SCP and SSH without retaining credentials and hashes un
   for (const invalid of ['not a parseable remote', 'https://oauth2:fixture-secret@[invalid/Repo']) {
     expect(canonicalMemoryProjectId(invalid)).toMatch(/^remote-hash:[0-9a-f]{64}$/);
   }
+  expect(canonicalMemoryProjectId('file:///repo.git')).toBe('remote:file/repo');
+  expect(canonicalMemoryProjectId('file://localhost/path with spaces/repo.git')).toBe('remote:file/localhost/path with spaces/repo');
 });

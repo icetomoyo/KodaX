@@ -6,7 +6,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
-import { atomicWrite, readOrUndefined } from './fs-util.js';
+import { atomicWrite, readOrUndefined, serializeNoteWrite } from './fs-util.js';
 import type { ReflectionOpInput } from './reflection-op.js';
 import { parseStateFile } from './state-file.js';
 
@@ -31,11 +31,13 @@ export async function readMemoryStats(root: string): Promise<MemoryStats | undef
 export async function addMemoryStats(root: string, delta: Partial<Record<MemoryStatName, number>>, now: Date = new Date()): Promise<void> {
   const changes = Object.entries(delta).filter(([, value]) => value !== undefined && value > 0) as [MemoryStatName, number][];
   if (changes.length === 0) return;
-  const current: Record<string, number | string> = { ...(await readMemoryStats(root) ?? { since: now.toISOString() }) };
-  for (const [name, value] of changes) {
-    const before = current[name];
-    current[name] = (typeof before === 'number' ? before : 0) + value;
-  }
-  await fs.mkdir(root, { recursive: true });
-  await atomicWrite(path.join(root, STATS_FILE), JSON.stringify(current));
+  await serializeNoteWrite(root, async () => {
+    const current: Record<string, number | string> = { ...(await readMemoryStats(root) ?? { since: now.toISOString() }) };
+    for (const [name, value] of changes) {
+      const before = current[name];
+      current[name] = (typeof before === 'number' ? before : 0) + value;
+    }
+    await fs.mkdir(root, { recursive: true });
+    await atomicWrite(path.join(root, STATS_FILE), JSON.stringify(current));
+  });
 }
