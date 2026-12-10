@@ -397,6 +397,14 @@ describe('clientViewToHistoryItems (T17)', () => {
     expect(rows.map(row => row.text).join('\n')).toContain('Uploading (25%)');
   });
 
+  it.each([
+    ['Indexing', 'Indexing (7)'], ['Progress 7', 'Progress 7'],
+  ])('renders a counter without a total for %s', (message, expected) => {
+    const [group] = clientViewToHistoryItems([viewItem({ id: 'scan', type: 'tool', text: '',
+      tool: { callId: 'one', name: 'mcp_call', status: 'running', progress: message, progressValue: 7 } })]);
+    expect(group?.type === 'tool_group' && group.tools[0]?.progressLines).toEqual([expected]);
+  });
+
   it('maps awaiting_approval tools to the approval status', () => {
     const [group] = clientViewToHistoryItems([
       viewItem({

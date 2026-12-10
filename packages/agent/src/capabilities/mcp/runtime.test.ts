@@ -1,9 +1,12 @@
 import http from 'node:http';
+import type { CapabilityProgressUpdate } from '@kodax-ai/llm';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getToolCallTimeoutMs, McpServerRuntime } from './runtime.js';
+import { McpCapabilityProvider } from './provider.js';
+import { setKodaXDiagnosticSink } from '../../diagnostics.js';
 import type { McpReverseCapabilities } from './reverse-capabilities.js';
 import { createFetchHttpFixture } from '../../../../../tests/fetch-http-fixture.js';
 
@@ -1415,6 +1418,61 @@ describe('McpServerRuntime protocol compatibility', () => {
     expect(observedProtocolHeaders.every((header) => header === '2025-06-18')).toBe(true);
   });
 
+  it.each(['cold connection', 'expired session', 'OAuth step-up'])('cancels only the waiting resource reader during %s', async mode => {
+    const dir = await createTempDir();
+    let handshakes = 0;
+    const expectedHandshakes = mode === 'expired session' ? 2 : 1;
+    const reads: unknown[] = [];
+    let waiting = false;
+    let releaseSetup!: () => void;
+    const gate = new Promise<void>(resolve => { releaseSetup = resolve; });
+    const holdSetup = async () => { waiting = true; await gate; };
+    const server = await startHttpServer(async (req, res) => {
+      if (req.url === '/.well-known/oauth-protected-resource') {
+        await holdSetup();
+        res.writeHead(404).end();
+        return;
+      }
+      if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+      const request = asRecord(JSON.parse(await readRequestBody(req)))!;
+      if (request.method === 'initialize') {
+        handshakes++;
+        if (mode !== 'OAuth step-up' && handshakes === expectedHandshakes) await holdSetup();
+        writeJsonRpcResponse(res, request.id, { protocolVersion: '2025-11-25', capabilities: { resources: {} },
+          serverInfo: { name: 'manual', version: '1' } }, { 'MCP-Session-Id': String(handshakes) });
+      } else if (request.method === 'resources/read') {
+        const uri = asRecord(request.params)?.uri;
+        reads.push(uri);
+        if (mode === 'OAuth step-up' && uri === 'cancel') {
+          res.writeHead(403, { 'WWW-Authenticate': 'Bearer error="insufficient_scope", scope="manual"' }).end();
+        } else if (mode === 'expired session' && handshakes === 1) res.writeHead(404).end();
+        else writeJsonRpcResponse(res, request.id, { contents: [{ text: 'ok' }] });
+      } else res.writeHead(202).end();
+    });
+    const provider = new McpCapabilityProvider({ docs: { type: 'streamable-http', url: server.url } }, { cacheDir: dir,
+      reverse: { elicitationModes: { url: true }, elicit: async () => ({ action: 'decline' }) } });
+    const abort = new AbortController();
+    const cancelled = provider.read('mcp:docs:resource:cancel', {}, { signal: abort.signal })
+      .then(() => undefined, (error: unknown) => error);
+    let survivor: Promise<unknown> | undefined;
+    try {
+      await expect.poll(() => waiting).toBe(true);
+      survivor = provider.read('mcp:docs:resource:keep');
+      abort.abort();
+      const nextTurn = new Promise<string>(resolve => setImmediate(() => resolve('still pending')));
+      expect(await Promise.race([cancelled, nextTurn])).toMatchObject({ name: 'AbortError' });
+      releaseSetup();
+      await expect(survivor).resolves.toMatchObject({ content: 'ok' });
+      expect(handshakes).toBe(expectedHandshakes);
+      expect(reads).toEqual(mode === 'cold connection' ? ['keep'] : ['cancel', 'keep']);
+    } finally {
+      releaseSetup();
+      await Promise.allSettled([cancelled, survivor]);
+      await provider.dispose();
+      await server.stop();
+    }
+  });
+
   it('reinitializes streamable HTTP when a session expires during a request', async () => {
     const dir = await createTempDir();
     let initializeCount = 0;
@@ -2316,6 +2374,25 @@ describe('McpServerRuntime call lifecycle', () => {
     }
   });
 
+  it('finishes the tool when its progress listener throws', async () => {
+    const dir = await createTempDir();
+    const cancelPath = path.join(dir, 'cancel.jsonl');
+    const runtime = await createRuntime(dir, await writeScript(dir, createLifecycleServerSource({
+      cancelPath, progressCall: { steps: 1, intervalMs: 20 },
+    })));
+    const diagnostic = vi.fn();
+    const restore = setKodaXDiagnosticSink(diagnostic);
+    try {
+      const result = await runtime.callTool('slow_tool', {}, { onProgress: () => { throw new Error('View closed'); } });
+      expect(result.content).toBe('done after progress');
+      expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({ source: 'agent:mcp', level: 'warn' }));
+      await expect(readFile(cancelPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      restore();
+      await runtime.dispose();
+    }
+  });
+
   it('filters malformed fields and noisy counters per call while preserving phases and completion', async () => {
     const dir = await createTempDir();
     const scriptPath = await writeScript(dir, createLifecycleServerSource({
@@ -2323,6 +2400,7 @@ describe('McpServerRuntime call lifecycle', () => {
       progressBurst: [
         { progress: 'invalid', total: 0, message: '  ' },
         { message: 'Connecting', progress: 'invalid', total: -3 },
+        { message: 'Working '.repeat(2048), progress: 1 },
         { progress: 0, total: 100, message: 'Copying' },
         { progress: 0, total: 100, message: 'Copying' },
         ...Array.from({ length: 99 }, (_, i) => ({ progress: i + 1, total: 100, message: 'Copying' })),
@@ -2332,10 +2410,13 @@ describe('McpServerRuntime call lifecycle', () => {
       ],
     }));
     const runtime = await createRuntime(dir, scriptPath);
-    const updates: unknown[] = [];
+    const updates: CapabilityProgressUpdate[] = [];
     try {
       await runtime.callTool('slow_tool', {}, { onProgress: update => updates.push(update) });
-      expect(updates.slice(0, 2)).toEqual([{ message: 'Connecting' }, { progress: 0, total: 100, message: 'Copying' }]);
+      expect(updates[0]).toEqual({ message: 'Connecting' });
+      expect(updates[1]?.message).toMatch(/^Working .*…$/u);
+      expect(updates[1]?.message?.length).toBeLessThanOrEqual(1024);
+      expect(updates[2]).toEqual({ progress: 0, total: 100, message: 'Copying' });
       expect(updates.slice(-2)).toEqual([{ progress: 100, total: 100, message: 'Copying' }, { progress: 0 }]);
       expect(updates.length).toBeLessThan(10);
     } finally {

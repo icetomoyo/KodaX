@@ -781,7 +781,8 @@ function formatToolStatusDetail(tool: ToolCall): string | undefined {
 
 /** The server may report work units without knowing the final count. */
 export function formatToolProgressLine(message: string, value?: number, total?: number): string {
-  if (value === undefined || total === undefined || total <= 0) return message;
+  if (value === undefined) return message;
+  if (total === undefined || total <= 0) return message === `Progress ${value}` ? message : `${message} (${value})`;
   const percent = Math.round(Math.max(0, Math.min(1, value / total)) * 100);
   return `${message} (${percent}%)`;
 }

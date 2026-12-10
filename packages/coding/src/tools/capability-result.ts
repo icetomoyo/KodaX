@@ -61,10 +61,12 @@ export function renderCapabilityToolResult(
   const structured = stringifyStructured(result.structuredContent);
   let output: ToolResult;
   if (result.content !== undefined && typeof result.content !== 'string') {
+    const includeStructured = structured && !result.content.some(item =>
+      item.type === 'text' && matchesStructuredContent(item.text, result.structuredContent));
     output = [
       { type: 'text', text: `${errorPrefix}${render(undefined)}` },
       ...result.content,
-      ...(structured ? [{ type: 'text' as const, text: `Structured content:\n${structured}` }] : []),
+      ...(includeStructured ? [{ type: 'text' as const, text: `Structured content:\n${structured}` }] : []),
     ];
   } else {
     const content = result.content?.trim() ? result.content : undefined;

@@ -155,12 +155,16 @@ function readString(value: unknown): string | undefined {
 
 // Limit counter-only updates per request. A new phase or completion is immediately visible.
 const PROGRESS_INTERVAL_MS = 80;
+// Match the 1,024-character live tool preview used by the coding shell.
+const PROGRESS_MESSAGE_MAX_CHARS = 1_024;
 
 function progressReporter(report: NonNullable<CapabilityExecuteOptions['onProgress']>) {
   let previous: CapabilityProgressUpdate | undefined;
   let lastReportAt = 0;
   return (params: Record<string, unknown>): void => {
-    const message = readString(params.message);
+    const stage = readString(params.message);
+    const message = stage && stage.length > PROGRESS_MESSAGE_MAX_CHARS
+      ? `${stage.slice(0, PROGRESS_MESSAGE_MAX_CHARS - 1).replace(/[\uD800-\uDBFF]$/u, '')}…` : stage;
     const progress = typeof params.progress === 'number' && Number.isFinite(params.progress) ? params.progress : undefined;
     const total = progress !== undefined && typeof params.total === 'number' && Number.isFinite(params.total) && params.total > 0
       ? params.total : undefined;
@@ -397,7 +401,7 @@ function buildResourceDescriptor(
     serverId,
     kind: 'resource',
     name: uri,
-    title: readString(raw.title),
+    title: readString(raw.title) ?? readString(raw.name),
     summary,
     tags: toStringArray(raw.tags),
     risk: deriveMcpCapabilityRisk('resource', uri, annotations),
@@ -971,7 +975,7 @@ export class McpServerRuntime {
     structuredContent?: unknown;
     metadata?: Record<string, unknown>;
   }> {
-    await this.connect();
+    await this.waitForSetup('resources/read', controls?.signal, () => this.connect());
     const response = await this.request('resources/read', {
       uri: name,
       ...options,
@@ -1098,6 +1102,21 @@ export class McpServerRuntime {
     }
     for (const settle of elicitationWaiters) {
       settle();
+    }
+  }
+
+  /** Stop this caller's wait without aborting a handshake that other requests may need. */
+  private async waitForSetup<T>(method: string, signal: AbortSignal | undefined, start: () => Promise<T>): Promise<T> {
+    if (!signal) return start();
+    const cancelled = () => createMcpCancelledError(this.serverId, method);
+    if (signal.aborted) throw cancelled();
+    let onAbort!: () => void;
+    const aborted = new Promise<never>((_, reject) => { onAbort = () => reject(cancelled()); });
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      return await Promise.race([start(), aborted]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
     }
   }
 
@@ -1384,23 +1403,20 @@ export class McpServerRuntime {
     try {
       return await this.sendRequest(method, params, timeoutMs, options);
     } catch (error) {
-      if (retryExpiredSession && error instanceof McpExpiredSessionError) {
+      if (!retryExpiredSession) throw error;
+      if (error instanceof McpAuthRequiredError) {
+        const stepUpScope = extractInsufficientScope(error.wwwAuthenticate);
+        const token = await this.waitForSetup(method, options.signal,
+          () => this.runOAuthLogin(error.wwwAuthenticate, stepUpScope));
+        if (!token) throw error;
+      } else if (!(error instanceof McpExpiredSessionError)) {
+        throw error;
+      }
+      await this.waitForSetup(method, options.signal, async () => {
         await this.resetTransport();
         await this.connect();
-        return this.request(method, params, timeoutMs, false, options);
-      }
-      // FEATURE_222 — mid-session 401 (token expired) or 403 insufficient_scope
-      // (step-up): re-authenticate, reconnect, and retry the request once.
-      if (retryExpiredSession && error instanceof McpAuthRequiredError) {
-        const stepUpScope = extractInsufficientScope(error.wwwAuthenticate);
-        const token = await this.runOAuthLogin(error.wwwAuthenticate, stepUpScope);
-        if (token) {
-          await this.resetTransport();
-          await this.connect();
-          return this.request(method, params, timeoutMs, false, options);
-        }
-      }
-      throw error;
+      });
+      return this.request(method, params, timeoutMs, false, options);
     }
   }
 
@@ -1474,8 +1490,8 @@ export class McpServerRuntime {
             try {
               report?.(params);
             } catch (error) {
-              record.reject(new Error('MCP progress callback failed', { cause: error }));
-              cancelOnServer('Client progress callback failed');
+              emitKodaXDiagnostic({ source: 'agent:mcp', level: 'warn',
+                message: `MCP progress listener failed for "${this.serverId}".`, detail: error });
             }
           },
         } : {}),

@@ -35,6 +35,20 @@ it.each(['mcp_call', 'run-scoped', 'resource', 'mcp_resource'])(
   },
 );
 
+it('keeps multimodal evidence and its script projection while displaying equivalent JSON once', async () => {
+  const evidence = [{ type: 'text', text: '{ "count": 2 }' }, image, { type: 'text', text: 'complete' }] as const;
+  const result: CapabilityResult = { kind: 'tool', content: evidence, structuredContent: { count: 2 } };
+  const projections: unknown[] = [];
+  const ctx = {
+    backups: new Map(), toolCallId: 'multimodal',
+    recordToolResultProjection: (_id: string, projection: unknown) => projections.push(projection),
+    extensionRuntime: { executeCapability: async () => result },
+  } as unknown as KodaXToolExecutionContext;
+  const displayed = await toolMcpCall({ id: 'mcp:test:tool:read' }, ctx);
+  expect(Array.isArray(displayed) && displayed.slice(1)).toEqual(evidence);
+  expect(projections).toMatchObject([{ sourceContent: evidence, data: { kind: 'json', value: { count: 2 } } }]);
+});
+
 it('propagates projection listener failures instead of treating them as optional snapshot limits', () => {
   expect(() => renderCapabilityToolResult({ kind: 'tool', content: 'original', structuredContent: { value: 7 } },
     content => content ?? '', { backups: new Map(), toolCallId: 'listener-fence',

@@ -7,9 +7,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
 import { KodaXBaseProvider, registerModelProvider, type KodaXStreamResult, type KodaXToolUseBlock } from '@kodax-ai/llm';
 
-import { createFetchHttpFixture } from '../tests/fetch-http-fixture.js';
-import { createRequestId, type HostSessionView } from './host-protocol/host-client.js';
-import { createKodaXHost } from './kodax-host.js';
+import { createFetchHttpFixture } from './fetch-http-fixture.js';
+import { createRequestId, type HostSessionView } from '../src/host-protocol/host-client.js';
+import { createKodaXHost } from '../src/kodax-host.js';
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -47,7 +47,7 @@ async function startServer() {
         const event = (fields: Record<string, unknown>) =>
           'event: message\ndata: ' + JSON.stringify({ jsonrpc: '2.0', ...fields }) + '\n\n';
         res.write(event({ method: 'notifications/progress', params: { progressToken: params._meta?.progressToken,
-          progress: 2, total: 5, message: phase } }));
+          progress: 2, total: 5, message: phase + ' page'.repeat(8000) } }));
         finishTool = () => res.end(event({ id, result: { content: [{ type: 'text', text: 'Index ready' }] } }));
         break;
       }
@@ -124,7 +124,8 @@ it.each(['direct', 'default script'] as const)('streams MCP progress, reads a te
   queue('intro-chapter', 'mcp_read_resource', { id: resourceId('docs://manual/intro') }, '({length:r.text().length,last:r.json().last})');
   const runId = await submit('Index the manual and read its introduction.');
   const indexTool = () => items.find(item => item.tool?.name === 'mcp_call')?.tool;
-  await expect.poll(indexTool, { timeout: 15_000 }).toMatchObject({ status: 'running', progress: phase, progressValue: 2, progressTotal: 5 });
+  await expect.poll(indexTool, { timeout: 15_000 }).toMatchObject({ status: 'running', progress: expect.stringContaining(phase), progressValue: 2, progressTotal: 5 });
+  expect(indexTool()?.progress?.length).toBeLessThanOrEqual(1024);
   server.finishTool!();
   await expect.poll(() => server.finishChapter, { timeout: 15_000 }).toBeTypeOf('function');
   await expect.poll(indexTool).toMatchObject({ status: 'success' });

@@ -131,7 +131,7 @@ describe('MCP retrieval tools', () => {
           protocolVersion: '2025-11-25', capabilities: { resources: {} }, serverInfo: { name: 'docs', version: '1' },
         };
         else if (method === 'resources/templates/list') response.result = {
-          resourceTemplates: [{ name: 'Manual', uriTemplate: 'docs://manual/{chapter}', description: 'Read a chapter' }],
+          resourceTemplates: [{ name: 'Encyclopedia', uriTemplate: 'docs://manual/{chapter}' }],
         };
         else if (method === 'resources/read') response.result = {
           contents: [{ uri: params.uri, text: 'Chapter from ' + params.uri }],
@@ -147,7 +147,7 @@ describe('MCP retrieval tools', () => {
         docs: { type: 'stdio', command: process.execPath, args: [scriptPath] },
       }, { cacheDir: dir });
       const id = 'mcp:docs:resource:docs%3A%2F%2Fmanual%2F%7Bchapter%7D';
-      expect(await toolMcpSearch({ kind: 'resource', query: 'chapter' }, ctx)).toContain(id);
+      expect(await toolMcpSearch({ kind: 'resource', query: 'Encyclopedia' }, ctx)).toContain(id);
       const description = await toolMcpDescribe({ id }, ctx);
       expect(description).toContain('URI Template: docs://manual/{chapter}');
       expect(description).toContain('mcp_read_resource');
