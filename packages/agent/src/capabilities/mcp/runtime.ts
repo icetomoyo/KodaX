@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { McpServerConfig as KodaXMcpServerConfig } from './config.js';
 import { getActiveMcpCallContext, runWithMcpCallContext } from './call-context.js';
-import type { CapabilityResult, KodaXToolResultContentItem } from '@kodax-ai/llm';
+import type { CapabilityExecuteOptions, CapabilityProgressUpdate, CapabilityResult, KodaXToolResultContentItem } from '@kodax-ai/llm';
 import { prepareValidatedImageBlock, validateImageBytesInRun } from '@kodax-ai/llm';
 import { persistImageAsBlock } from '../../media/persist-image.js';
 import { getVisualImageAdmission } from '../../media/visual-admission.js';
@@ -53,13 +53,11 @@ interface JsonRpcRequestRecord {
   /** Host call context captured when the request was sent (may be absent). */
   context?: unknown;
   /** Restarts the idle timeout; present only on requests that carry a progressToken. */
-  onProgress?: () => void;
+  onProgress?: (params: Record<string, unknown>) => void;
 }
 
 /** Per-call options for client→server requests. */
-export interface McpRequestOptions {
-  /** Aborting rejects the request and sends notifications/cancelled. */
-  signal?: AbortSignal;
+export interface McpRequestOptions extends CapabilityExecuteOptions {
   /** Attach a progressToken so server progress notifications keep the request alive. */
   trackProgress?: boolean;
 }
@@ -153,6 +151,30 @@ function collectContentMetadata(value: unknown): unknown[] | undefined {
 
 function readString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+// Limit counter-only updates per request. A new phase or completion is immediately visible.
+const PROGRESS_INTERVAL_MS = 80;
+
+function progressReporter(report: NonNullable<CapabilityExecuteOptions['onProgress']>) {
+  let previous: CapabilityProgressUpdate | undefined;
+  let lastReportAt = 0;
+  return (params: Record<string, unknown>): void => {
+    const message = readString(params.message);
+    const progress = typeof params.progress === 'number' && Number.isFinite(params.progress) ? params.progress : undefined;
+    const total = progress !== undefined && typeof params.total === 'number' && Number.isFinite(params.total) && params.total > 0
+      ? params.total : undefined;
+    if (progress === undefined && message === undefined) return;
+    const now = performance.now();
+    if (previous && previous.message === message) {
+      if (previous.progress === progress && previous.total === total) return;
+      const complete = progress !== undefined && total !== undefined && progress >= total;
+      if (!complete && now - lastReportAt < PROGRESS_INTERVAL_MS) return;
+    }
+    previous = { message, progress, total };
+    lastReportAt = now;
+    report(previous);
+  };
 }
 
 function readTextContent(value: unknown): string | undefined {
@@ -768,7 +790,7 @@ export class McpServerRuntime {
   async callTool(
     name: string,
     args: Record<string, unknown>,
-    options: { signal?: AbortSignal } = {},
+    options: CapabilityExecuteOptions = {},
   ): Promise<{
     content?: CapabilityResult['content'];
     isError?: boolean;
@@ -803,7 +825,7 @@ export class McpServerRuntime {
           { name, arguments: args },
           getToolCallTimeoutMs(this.config),
           true,
-          { signal: options.signal, trackProgress: true },
+          { ...options, trackProgress: true },
         );
         const record = asRecord(response);
         const contentMetadata = collectContentMetadata(record?.content);
@@ -1383,6 +1405,7 @@ export class McpServerRuntime {
         signal?.removeEventListener('abort', onAbort);
         this.pending.delete(requestId);
       };
+      const report = options.onProgress && progressReporter(options.onProgress);
       const record: JsonRpcRequestRecord = {
         resolve: (value) => { settle(); resolve(value); },
         reject: (error) => { settle(); reject(error); },
@@ -1391,9 +1414,14 @@ export class McpServerRuntime {
         ...(trackProgress ? {
           // A progress notification proves the server is still working, so the
           // idle timeout restarts. Abort remains the caller's hard stop.
-          onProgress: () => {
-            clearTimeout(record.timeout);
-            record.timeout = armTimeout();
+          onProgress: (params) => {
+            record.timeout.refresh();
+            try {
+              report?.(params);
+            } catch (error) {
+              record.reject(new Error('MCP progress callback failed', { cause: error }));
+              cancelOnServer('Client progress callback failed');
+            }
           },
         } : {}),
       };
@@ -1454,8 +1482,8 @@ export class McpServerRuntime {
 
     // Server notification (no id).
     if (method === 'notifications/progress') {
-      const token = asRecord(payload.params)?.progressToken;
-      if (typeof token === 'number') this.pending.get(token)?.onProgress?.();
+      const params = asRecord(payload.params);
+      if (params && typeof params.progressToken === 'number') this.pending.get(params.progressToken)?.onProgress?.(params);
       return;
     }
     if (method.endsWith('/list_changed')) {

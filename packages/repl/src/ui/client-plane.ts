@@ -41,6 +41,7 @@ import type { ConfirmResult } from '../permission/types.js';
 import type { HistoryItem, ToolCall, ToolCallStatus } from './types.js';
 import { ToolCallStatus as RenderToolStatus } from './types.js';
 import type { RuntimeStopCallbacks } from '../interactive/runtime-stop.js';
+import { formatToolProgressLine } from './utils/tool-display.js';
 import { formatActivityDuration, formatShellTokens } from './view-models/shell-chrome.js';
 
 /** Terminal projection of one client round; `result` is the legacy shape Ink's loop expects. */
@@ -699,6 +700,8 @@ function itemFingerprint(item: ClientViewItem): string {
     item.sidecar?.delivery ?? '',
     item.tool?.status ?? '',
     item.tool?.progress ?? '',
+    item.tool?.progressValue ?? '',
+    item.tool?.progressTotal ?? '',
     item.tool?.endedAt ?? 0,
     item.endedAt ?? 0,
     item.tool?.inputText === undefined
@@ -893,7 +896,7 @@ function mapViewItem(item: ClientViewItem, streaming: boolean): HistoryItem {
       } : {}),
       ...(item.text.length > 0 ? { output: boundedText(item) } : {}),
       ...(item.tool.progress !== undefined
-        ? { progressLines: [item.tool.progress] }
+        ? { progressLines: [formatToolProgressLine(item.tool.progress, item.tool.progressValue, item.tool.progressTotal)] }
         : {}),
       startTime: item.tool.startedAt ?? item.timestamp ?? 0,
       ...(item.tool.endedAt !== undefined ? { endTime: item.tool.endedAt } : {}),

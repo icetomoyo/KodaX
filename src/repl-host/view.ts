@@ -105,6 +105,8 @@ export function toClientItem(item: LocalViewItem, textRevision?: number): Client
         ...(tool.inputText !== undefined ? { inputText: tool.inputText } : {}),
         ...(tool.inputTotal !== undefined ? { totalInputLength: tool.inputTotal } : {}),
         ...(tool.progress !== undefined ? { progress: tool.progress } : {}),
+        ...(tool.progressValue !== undefined ? { progressValue: tool.progressValue } : {}),
+        ...(tool.progressTotal !== undefined ? { progressTotal: tool.progressTotal } : {}),
         ...(tool.startedAt !== undefined ? { startedAt: tool.startedAt } : {}),
         ...(tool.endedAt !== undefined ? { endedAt: tool.endedAt } : {}),
         ...(tool.change !== undefined ? { fileChange: toClientFileChange(tool.change) } : {}),

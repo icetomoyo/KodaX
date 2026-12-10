@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { setKodaXDiagnosticSink } from '@kodax-ai/agent';
-import type { CapabilityResult } from '@kodax-ai/llm';
+import type { CapabilityExecuteOptions, CapabilityResult } from '@kodax-ai/llm';
 import { createScriptPilot } from './pilot.js';
 import { buildRuntimeSessionState } from '../runtime-session-state.js';
 import { executeRunScopedTool } from '../run-scoped-tools.js';
@@ -34,7 +34,8 @@ function largestSupportedDepth(start: number): number {
 }
 
 function fixture(result: CapabilityResult, route: 'host' | 'mcp' = 'host') {
-  const executeCapability = vi.fn(async () => result);
+  const executeCapability = vi.fn(async (_provider: string, _id: string, _args: Record<string, unknown>,
+    _options?: CapabilityExecuteOptions) => result);
   const definition = { name, description: 'Returns a measured grid.', inputSchema: { type: 'object', properties: {} },
     capabilityId: 'mcp:fixture:tool:sample-grid', sideEffect: 'readonly', planModeAllowed: true };
   const ctx = { backups: new Map(), extensionRuntime: {
@@ -47,6 +48,31 @@ function fixture(result: CapabilityResult, route: 'host' | 'mcp' = 'host') {
   const call = route === 'host' ? `tools['${name}']({})` : `tools.mcp_call({id:'${definition.capabilityId}'})`;
   return { executeCapability, budget, dispatch, definition, call, pilot: createScriptPilot(dispatch, budget) };
 }
+
+it.each(['mcp', 'host'] as const)('%s reports numeric progress under the script leaf call id', async route => {
+  const result: CapabilityResult = { kind: 'tool', content: 'done' };
+  const { executeCapability, dispatch, budget, call } = fixture(result, route);
+  executeCapability.mockImplementationOnce(async (_provider, _id, _args, options) => {
+    options?.onProgress?.({ progress: 0 });
+    options?.onProgress?.({ progress: 2, total: 8 });
+    options?.onProgress?.({ message: 'Finishing', progress: 7, total: 8 });
+    options?.onProgress?.({ message: 'Published' });
+    return result;
+  });
+  const onToolUseStart = vi.fn();
+  const onToolProgress = vi.fn();
+  const pilot = createScriptPilot({ ...dispatch, events: { ...dispatch.events, onToolUseStart, onToolProgress } }, budget);
+  const cell = await pilot.run(`return await ${call};`, limits);
+  expect(cell.status, cell.error).toBe('completed');
+  const id = onToolUseStart.mock.calls[0]?.[0].id;
+  expect(id).toEqual(expect.any(String));
+  expect(onToolProgress.mock.calls.map(([update]) => update)).toEqual([
+    { id, message: 'Progress 0', progress: 0 },
+    { id, message: 'Progress 2/8', progress: 2, total: 8 },
+    { id, message: 'Finishing', progress: 7, total: 8 },
+    { id, message: 'Published' },
+  ]);
+});
 
 it('computes directly from original structured Host data while retaining opaque warnings', async () => {
   const structuredContent = { axes: ['x', 'y'], samples: [[2, 3], [5, 7]], optional: null, exact: true };

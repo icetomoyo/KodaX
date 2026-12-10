@@ -23,6 +23,7 @@ import type {
   ExtensionRuntimeContract,
   RunScopedToolDefinition,
 } from '../extensions/runtime-contract.js';
+import { mcpExecuteOptions } from '../tools/mcp-call.js';
 import { renderRetrievalResult } from '../tools/retrieval.js';
 import { renderCapabilityToolResult } from '../tools/capability-result.js';
 import type { LocalToolDefinition, StructuredToolResult, ToolResult } from '../tools/types.js';
@@ -117,7 +118,7 @@ export async function executeRunScopedTool(
       'mcp',
       definition.capabilityId,
       input,
-      { signal: ctx.abortSignal, ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}) },
+      { ...mcpExecuteOptions(ctx), ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}) },
     );
     return {
       content: renderRunScopedContent(ctx, definition, result),

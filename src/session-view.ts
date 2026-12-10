@@ -462,7 +462,8 @@ export class SessionViewOwner {
       onToolProgress: (update, meta) => {
         if (!isPrimary(meta)) { childActivity('progress', update.message, meta); return; }
         const item = state.items.find((item) => item.id === toolItemId(update.id));
-        if (item?.tool) upsert({ ...item, tool: { ...item.tool, progress: update.message } });
+        if (item?.tool?.status === 'running') upsert({ ...item, tool: { ...item.tool,
+          progress: update.message, progressValue: update.progress, progressTotal: update.total } });
       },
       onToolResult: (result, meta) => {
         if (!isPrimary(meta)) { childActivity('tool', `${result.name} completed`, meta); return; }
@@ -475,7 +476,8 @@ export class SessionViewOwner {
           : /^\[(?:Cancelled|Blocked)\]/.test(result.content) ? 'cancelled' : 'success';
         upsert({ id: toolItemId(result.id), type: 'tool', text: result.content, timestamp: Date.now(),
           ...(result.toolResult ? { attachments: toolResultAttachments(result.toolResult.content) } : {}),
-          sourceTurnId: meta?.turnId ?? previous?.sourceTurnId, tool: { ...previous?.tool, resultRecorded: true, callId: result.id, name: result.name, status, endedAt: Date.now(), progress: undefined,
+          sourceTurnId: meta?.turnId ?? previous?.sourceTurnId, tool: { ...previous?.tool, resultRecorded: true, callId: result.id, name: result.name, status, endedAt: Date.now(),
+            progress: undefined, progressValue: undefined, progressTotal: undefined,
             outputPath: toolResultOutputPath(result.toolResult), fileChange: toolResultFileChange(result.toolResult) } });
         this.checkpoint(sessionId);
       },
@@ -535,8 +537,8 @@ export class SessionViewOwner {
     let settled = false;
     state.items.forEach((item, index) => {
       if (item.sourceRunId !== runId || (item.tool?.status !== 'running' && item.tool?.status !== 'awaiting_approval')) return;
-      const { progress: _progress, ...tool } = item.tool;
-      state.items[index] = { ...item, tool: { ...tool, status: 'cancelled', endedAt } };
+      state.items[index] = { ...item, tool: { ...item.tool, status: 'cancelled', endedAt,
+        progress: undefined, progressValue: undefined, progressTotal: undefined } };
       settled = true;
     });
     if (settled) this.changed(sessionId);

@@ -24,6 +24,8 @@ interface Reported {
   started: boolean;
   settled: boolean;
   progress?: string;
+  progressValue?: number;
+  progressTotal?: number;
 }
 
 export interface OneShotProgress {
@@ -106,9 +108,13 @@ export function createOneShotProgress(
         const input = toolInput(item);
         events?.onToolUseStart?.({ id, name, ...(input !== undefined ? { input } : {}) });
       }
-      if (item.tool.progress !== undefined && item.tool.progress !== seen.progress) {
-        seen.progress = item.tool.progress;
-        events?.onToolProgress?.({ id, message: item.tool.progress });
+      const { progress, progressValue, progressTotal } = item.tool;
+      if (progress !== undefined && (progress !== seen.progress
+        || progressValue !== seen.progressValue || progressTotal !== seen.progressTotal)) {
+        seen.progress = progress;
+        seen.progressValue = progressValue;
+        seen.progressTotal = progressTotal;
+        events?.onToolProgress?.({ id, message: progress, progress: progressValue, total: progressTotal });
       }
       if (settled) {
         seen.settled = true;

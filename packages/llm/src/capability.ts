@@ -52,10 +52,17 @@ export interface CapabilityPromptContextOptions {
   readonly servers?: readonly string[];
 }
 
+export interface CapabilityProgressUpdate {
+  readonly progress?: number;
+  readonly total?: number;
+  readonly message?: string;
+}
+
 /** Per-call options for {@link CapabilityProvider.execute}. */
 export interface CapabilityExecuteOptions {
   /** Aborting cancels the in-flight execution; providers should reject promptly. */
   signal?: AbortSignal;
+  onProgress?: (update: CapabilityProgressUpdate) => void;
 }
 
 export interface CapabilityProvider {

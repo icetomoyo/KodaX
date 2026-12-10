@@ -477,8 +477,8 @@ export function createContextForToolCall(
           : {}),
         ...(reportsProgress
           ? {
-              reportToolProgress: (message: string) => {
-                events.onToolProgress?.({ id: progressId, message },
+              reportToolProgress: (message, detail) => {
+                events.onToolProgress?.({ id: progressId, message, ...detail },
                   createToolEventMeta(events, progressId, toolExecution(toolCall).id));
               },
             }

@@ -1,4 +1,5 @@
 import { normalizeMcpCapabilityId } from '@kodax-ai/agent';
+import type { CapabilityExecuteOptions } from '@kodax-ai/llm';
 import type { KodaXToolExecutionContext } from '../types.js';
 import type { CapabilityRuntimeContract } from '../extensions/runtime-contract.js';
 import { readOptionalString } from './internal.js';
@@ -48,6 +49,23 @@ export async function isReadOnlyMcpCall(
   return hints.readOnlyHint === true && hints.destructiveHint !== true && hints.destructive !== true;
 }
 
+/** Both mcp_call and a materialized tool report progress on their own tool call. */
+export function mcpExecuteOptions(ctx: KodaXToolExecutionContext): CapabilityExecuteOptions {
+  const report = ctx.reportToolProgress;
+  if (!report) return { signal: ctx.abortSignal };
+  return {
+    signal: ctx.abortSignal,
+    onProgress: ({ message, progress, total }) => {
+      if (progress !== undefined) {
+        const fallback = total === undefined ? `Progress ${progress}` : `Progress ${progress}/${total}`;
+        report(message ?? fallback, { progress, total });
+      } else if (message) {
+        report(message);
+      }
+    },
+  };
+}
+
 export async function toolMcpCall(
   input: Record<string, unknown>,
   ctx: KodaXToolExecutionContext,
@@ -68,9 +86,7 @@ export async function toolMcpCall(
       ? input.args as Record<string, unknown>
       : {};
 
-    const result = await ctx.extensionRuntime.executeCapability('mcp', capabilityId, args, {
-      signal: ctx.abortSignal,
-    });
+    const result = await ctx.extensionRuntime.executeCapability('mcp', capabilityId, args, mcpExecuteOptions(ctx));
     return renderCapabilityToolResult(result, (content) => renderRetrievalResult({
       tool: 'mcp_call',
       scope: 'remote',

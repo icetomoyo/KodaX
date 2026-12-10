@@ -55,6 +55,8 @@ const ToolCall = z.object({
   /** What a file tool changed, once it ran. A client that shows no diffs ignores it. */
   change: FileChange.optional(),
   progress: z.string().optional(),
+  progressValue: z.number().optional(),
+  progressTotal: z.number().positive().optional(),
   startedAt: z.int().optional(),
   endedAt: z.int().optional(),
 });

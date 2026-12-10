@@ -779,6 +779,13 @@ function formatToolStatusDetail(tool: ToolCall): string | undefined {
   }
 }
 
+/** The server may report work units without knowing the final count. */
+export function formatToolProgressLine(message: string, value?: number, total?: number): string {
+  if (value === undefined || total === undefined || total <= 0) return message;
+  const percent = Math.round(Math.max(0, Math.min(1, value / total)) * 100);
+  return `${message} (${percent}%)`;
+}
+
 function formatToolProgressExplanation(tool: ToolCall): string[] {
   switch (tool.status) {
     case ToolCallStatus.Scheduled:
@@ -881,8 +888,8 @@ export function formatToolCallInlineText(tool: ToolCall): string {
   const duration = formatDuration(tool.startTime, tool.endTime);
   const progress = tool.status === ToolCallStatus.Executing && tool.progress !== undefined
     ? `${tool.progress}%`
-    : tool.status === ToolCallStatus.Executing && tool.preview
-      ? tool.preview
+    : tool.status === ToolCallStatus.Executing
+      ? tool.progressLines?.at(-1) ?? tool.preview
       : undefined;
   const suffixParts = [statusDetail, progress, duration].filter(Boolean);
   return suffixParts.length > 0 ? `${summary} (${suffixParts.join(" - ")})` : summary;

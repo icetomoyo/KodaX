@@ -99,6 +99,8 @@ type JsonEvent =
       type: 'tool.progress';
       id: string;
       message: string;
+      progress?: number;
+      total?: number;
     } & JsonActivityMeta)
   | ({
       type: 'managed_task.status';
@@ -362,6 +364,8 @@ export function createJsonEvents(options: JsonEventOutputOptions = {}): KodaXEve
         type: 'tool.progress',
         id: update.id,
         message: update.message,
+        progress: update.progress,
+        total: update.total,
         ...activityMetaFields(meta),
       });
     },

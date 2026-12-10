@@ -996,6 +996,8 @@ export interface ClientViewItem {
     /** What a file tool changed, once it ran. */
     readonly fileChange?: ProposedFileChange;
     readonly progress?: string;
+    readonly progressValue?: number;
+    readonly progressTotal?: number;
     readonly startedAt?: number;
     readonly endedAt?: number;
   };

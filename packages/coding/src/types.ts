@@ -560,7 +560,7 @@ export interface KodaXEvents {
   runMemoryWork?: (work: (signal: AbortSignal) => Promise<void>) => Promise<void>;
   /** FEATURE_067 v2: Real-time tool execution progress update. Updates the tool's display in the REPL transcript. */
   onToolProgress?: (
-    update: { id: string; message: string; extension?: {
+    update: { id: string; message: string; readonly progress?: number; readonly total?: number; extension?: {
       version: 1; sessionId: string; runId: string; invocationId: string; extensionId: string; data?: KodaXJsonValue;
     } },
     meta?: KodaXToolEventMeta,
@@ -3153,7 +3153,7 @@ export interface KodaXToolExecutionContext {
   onChildProgress?: (note: string) => void;
   /** FEATURE_067 v2: Callback for long-running tools to report execution progress to the REPL transcript.
    *  The string will be displayed as the tool's "Running:" line in the transcript. */
-  reportToolProgress?: (message: string) => void;
+  reportToolProgress?: (message: string, detail?: { progress?: number; total?: number }) => void;
   /** Mutation tracker for scope-aware protocol responses. Populated by createWorkerEvents. */
   mutationTracker?: ManagedMutationTracker;
   /** Per-run research evidence tracker feeding L1 Fact-First evidence-gap reflection (FEATURE_335 T05). */

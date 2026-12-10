@@ -65,6 +65,34 @@ it('checkpoints output ownership and actual tool execution without treating a pr
   await owner.close();
 });
 
+it.each(['result', 'cancelled run'])('keeps numeric tool progress live only through %s', async ending => {
+  let saved: KodaXSessionData['uiHistory'];
+  const owner = new SessionViewOwner(async () => ({ session: { id: 'session', title: 'Progress' },
+    settings: {}, items: [], queue: [], interactions: [], runs: [] }), async (_session, _runs, items) => {
+      saved = persistSessionViewItems(items);
+    });
+  const views: ClientSessionView[] = [];
+  const observation = await owner.observe('session', view => views.push(view));
+  const events = owner.events('session', 'run');
+  const tool = { id: 'call', name: 'mcp_call' };
+  const latest = () => views.at(-1)?.items.find(item => item.tool?.callId === tool.id)?.tool;
+  try {
+    events.onToolUseStart?.(tool);
+    events.onToolProgress?.({ id: tool.id, message: 'Copying', progress: 0, total: 4 });
+    await expect.poll(latest).toMatchObject({ progress: 'Copying', progressValue: 0, progressTotal: 4 });
+    owner.checkpoint('session');
+    await owner.flush('session');
+    expect(JSON.stringify(saved)).not.toMatch(/Copying|progressValue|progressTotal/);
+    if (ending === 'result') events.onToolResult?.({ ...tool, content: 'done' });
+    else owner.settleRun('session', 'run');
+    events.onToolProgress?.({ id: tool.id, message: 'Late', progress: 4, total: 4 });
+    await expect.poll(() => latest()?.status).toBe(ending === 'result' ? 'success' : 'cancelled');
+    expect(latest()?.progress).toBeUndefined();
+    expect(latest()?.progressValue).toBeUndefined();
+    expect(latest()?.progressTotal).toBeUndefined();
+  } finally { observation.close(); await owner.close(); }
+});
+
 it('retains separate checkpoints when different outputs reuse a tool call ID', async () => {
   let saved: KodaXSessionData['uiHistory'];
   const owner = new SessionViewOwner(async () => ({ session: { id: 'session', title: 'Repeated calls' },

@@ -464,6 +464,8 @@ export function toViewItem(
       outputSaved: tool.outputPath !== undefined ? true : undefined,
       change: tool.fileChange === undefined ? undefined : toFileChange(tool.fileChange, workspaceRoot),
       progress: tool.progress,
+      progressValue: tool.progressValue,
+      progressTotal: tool.progressTotal,
       startedAt: wholeNumber(tool.startedAt),
       endedAt: wholeNumber(tool.endedAt),
     },

@@ -389,6 +389,14 @@ describe('clientViewToHistoryItems (T17)', () => {
     });
   });
 
+  it('renders the MCP phase and percentage together on a running tool row', () => {
+    const items = clientViewToHistoryItems([viewItem({ id: 'upload', type: 'tool', text: '',
+      tool: { callId: 'one', name: 'mcp_call', status: 'running', progress: 'Uploading',
+        progressValue: 1, progressTotal: 4 } })]);
+    const rows = buildTranscriptRows({ items, viewportWidth: 100 });
+    expect(rows.map(row => row.text).join('\n')).toContain('Uploading (25%)');
+  });
+
   it('maps awaiting_approval tools to the approval status', () => {
     const [group] = clientViewToHistoryItems([
       viewItem({

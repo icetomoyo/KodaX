@@ -199,7 +199,7 @@ export class McpCapabilityProvider implements CapabilityProvider {
       throw new Error(`Capability ${normalizedId} is not an MCP tool.`);
     }
     const runtime = this.requireRuntime(serverId);
-    const result = await runtime.callTool(name, input, { signal: options?.signal });
+    const result = await runtime.callTool(name, input, options);
     return {
       kind: 'tool',
       content: result.content,

@@ -2183,6 +2183,7 @@ function createLifecycleServerSource(options: {
   cancelPath: string;
   stderrOnInit?: string;
   progressCall?: { steps: number; intervalMs: number };
+  progressBurst?: readonly JsonObject[];
   messagelessError?: boolean;
 }): string {
   return `
@@ -2210,6 +2211,11 @@ function handle(message) {
   }
   if (method === 'tools/call') {
     ${options.messagelessError ? "write({ jsonrpc: '2.0', id: message.id, error: { code: -32000 } }); return;" : ''}
+    ${options.progressBurst ? `
+    for (const update of ${JSON.stringify(options.progressBurst)}) {
+      write({ jsonrpc: '2.0', method: 'notifications/progress', params: { ...update, progressToken: message.params._meta.progressToken } });
+    }
+    write({ jsonrpc: '2.0', id: message.id, result: { content: [] } });` : ''}
     ${options.progressCall ? `
     const token = message.params && message.params._meta && message.params._meta.progressToken;
     let step = 0;
@@ -2272,6 +2278,33 @@ describe('McpServerRuntime call lifecycle', () => {
       await expect(runtime.callTool('slow_tool', {}, { signal: AbortSignal.abort() }))
         .rejects.toThrow(/cancel/i);
       expect(await readFile(cancelPath, 'utf8').catch(() => '')).toBe('');
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('filters malformed fields and noisy counters per call while preserving phases and completion', async () => {
+    const dir = await createTempDir();
+    const scriptPath = await writeScript(dir, createLifecycleServerSource({
+      cancelPath: path.join(dir, 'cancel.jsonl'),
+      progressBurst: [
+        { progress: 'invalid', total: 0, message: '  ' },
+        { message: 'Connecting', progress: 'invalid', total: -3 },
+        { progress: 0, total: 100, message: 'Copying' },
+        { progress: 0, total: 100, message: 'Copying' },
+        ...Array.from({ length: 99 }, (_, i) => ({ progress: i + 1, total: 100, message: 'Copying' })),
+        { progress: 100, total: 100, message: 'Copying' },
+        { progress: 100, total: 100, message: 'Copying' },
+        { progress: 0, total: 'unknown' },
+      ],
+    }));
+    const runtime = await createRuntime(dir, scriptPath);
+    const updates: unknown[] = [];
+    try {
+      await runtime.callTool('slow_tool', {}, { onProgress: update => updates.push(update) });
+      expect(updates.slice(0, 2)).toEqual([{ message: 'Connecting' }, { progress: 0, total: 100, message: 'Copying' }]);
+      expect(updates.slice(-2)).toEqual([{ progress: 100, total: 100, message: 'Copying' }, { progress: 0 }]);
+      expect(updates.length).toBeLessThan(10);
     } finally {
       await runtime.dispose();
     }
@@ -2476,6 +2509,10 @@ describe('McpServerRuntime call lifecycle', () => {
         res.end();
         return;
       }
+      if (method === 'tools/call' && attempt === 2) {
+        res.destroy(); // Server received the second explicit invocation before the connection dropped.
+        return;
+      }
       const status = failFirst[method];
       if (status !== undefined && attempt === 1) {
         res.writeHead(status);
@@ -2502,6 +2539,8 @@ describe('McpServerRuntime call lifecycle', () => {
       expect(attempts.get('initialize')).toBe(2);
       expect(attempts.get('tools/list')).toBe(2);
       expect(attempts.get('tools/call')).toBe(1);
+      await expect(runtime.callTool('echo', {})).rejects.toThrow();
+      expect(attempts.get('tools/call')).toBe(2);
     } finally {
       await runtime.dispose();
       await server.stop();

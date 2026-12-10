@@ -482,7 +482,7 @@ import {
   mergeLiveThinkingContent,
 } from "./utils/live-streaming.js";
 import { buildManagedRunContext } from "./utils/managed-run-context.js";
-import { formatToolCallInlineText } from "./utils/tool-display.js";
+import { formatToolProgressLine } from "./utils/tool-display.js";
 import { calculateViewportBudget } from "./utils/viewport-budget.js";
 import { calculateVisualLayout } from "./utils/textUtils.js";
 import {
@@ -3318,6 +3318,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       ...tool,
       status,
       endTime: Date.now(),
+      progressLines: undefined,
       error,
       output,
     }));
@@ -3338,6 +3339,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         ...tool,
         status,
         endTime: finalizedAt,
+        progressLines: undefined,
         ...patch,
       });
     }
@@ -7876,7 +7878,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     onToolSandboxObservation: (update) => {
       setSandboxFooterNotice((current) => nextSandboxFooterNotice(current, update.observation));
     },
-    onToolProgress: (update: { id: string; message: string }, meta?: KodaXToolEventMeta) => {
+    onToolProgress: (update: { id: string; message: string; progress?: number; total?: number }, meta?: KodaXToolEventMeta) => {
       if (userInterruptedRef.current) return;
       if (upsertChildActivityRecord(meta, "progress", update.message)) {
         return;
@@ -7887,8 +7889,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       // 1. Update live tool state (progressLines rendered inside tool block)
       const updatedTool = updateLiveToolCallById(update.id, (tool) => ({
         ...tool,
-        preview: truncated,
-        progressLines: [...(tool.progressLines ?? []).slice(-4), truncated],
+        progressLines: [...(tool.progressLines ?? []).slice(-4), formatToolProgressLine(truncated, update.progress, update.total)],
       }));
       // 2. Sync to foreground turn → displayHistory → transcript re-renders
       if (updatedTool && managedForegroundOwnerRef.current.workerId) {
