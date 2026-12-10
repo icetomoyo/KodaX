@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { prepareAsrtWfp } from './prepare-asrt-wfp.mjs';
 
@@ -20,7 +21,21 @@ function stageNative() {
   cpSync(source, destination, { recursive: true, dereference: true });
 }
 
-function stageSandboxRuntime() {
+async function publishSandboxRuntime(source) {
+  // A temporary Windows file lock can delay publishing the staged directory.
+  for (let retry = 0; ; retry++) {
+    try {
+      renameSync(source, vendor);
+      return;
+    } catch (error) {
+      const transientLock = ['EPERM', 'EBUSY', 'EACCES'].includes(error?.code);
+      if (process.platform !== 'win32' || retry >= 4 || !transientLock) throw error;
+      await delay(50 * 2 ** retry);
+    }
+  }
+}
+
+async function stageSandboxRuntime() {
   // npm excludes peers from bundleDependencies. Reuse the product SDK's npm
   // inventory to ship the same ASRT files, transitive packages and licenses.
   const inventory = execFileSync(process.execPath, [process.env.npm_execpath,
@@ -39,7 +54,7 @@ function stageSandboxRuntime() {
     }
     prepareAsrtWfp(path.join(staging, 'node_modules/@anthropic-ai/sandbox-runtime/package.json'));
     rmSync(vendor, { recursive: true, force: true });
-    renameSync(path.join(staging, 'node_modules'), vendor);
+    await publishSandboxRuntime(path.join(staging, 'node_modules'));
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
@@ -50,5 +65,5 @@ if (process.argv.includes('--clean')) {
   rmSync(vendor, { recursive: true, force: true });
 } else {
   stageNative();
-  stageSandboxRuntime();
+  await stageSandboxRuntime();
 }

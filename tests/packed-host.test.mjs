@@ -21,8 +21,16 @@ test('the installed Host loads native bindings, serves a client and reads image 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-packed-host-'));
   try {
     assert.ok(npmCli, 'npm CLI is required to pack the Host workspace');
+    const env = { ...process.env };
+    const lock = path.join(root, 'simulated-pack-lock');
+    if (process.platform === 'win32') {
+      const preload = new URL('./fixtures/host-pack-lock.mjs', import.meta.url).href;
+      env.NODE_OPTIONS = [env.NODE_OPTIONS, '--import=' + preload].filter(Boolean).join(' ');
+      env.KODAX_TEST_HOST_PACK_LOCK = lock;
+    }
     const packed = await run(process.execPath, [npmCli, 'pack', '--workspace=@kodax-ai/host', '--json', '--pack-destination', root],
-      { cwd: repo, maxBuffer: 8 * 1024 * 1024 });
+      { cwd: repo, env, maxBuffer: 8 * 1024 * 1024 });
+    if (process.platform === 'win32') assert.equal(await fs.readFile(lock, 'utf8'), 'EPERM');
     const [{ filename, files }] = JSON.parse(packed.stdout);
     // A consuming monorepo can have a packages/host directory without the product CLI.
     const packageRoot = path.join(root, 'packages/host');
